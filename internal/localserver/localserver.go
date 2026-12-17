@@ -3,6 +3,7 @@ package localserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,9 +11,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
@@ -112,6 +116,58 @@ func NormalizeLoopbackURL(addr string) string {
 		return "http://" + addr
 	}
 	return addr
+}
+
+const maxLoopbackPortFallbacks = 20
+
+// listenLocal binds addr. On Windows, an occupied loopback port is retried on a
+// bounded sequence of next ports and the successfully bound listener is kept.
+// Port 0, non-loopback addresses and non-conflict errors are returned unchanged.
+func listenLocal(addr string) (net.Listener, string, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err == nil {
+		if strings.HasSuffix(addr, ":0") {
+			return ln, ln.Addr().String(), nil
+		}
+		return ln, addr, nil
+	}
+	if goruntime.GOOS != "windows" || !isAddrInUse(err) {
+		return nil, "", err
+	}
+	host, portText, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		return nil, "", err
+	}
+	port, convErr := strconv.Atoi(portText)
+	if convErr != nil || port <= 0 || port > 65535 || !isLoopbackHost(host) {
+		return nil, "", err
+	}
+	for offset := 1; offset <= maxLoopbackPortFallbacks && port+offset <= 65535; offset++ {
+		next, nextErr := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port+offset)))
+		if nextErr == nil {
+			actual := next.Addr().String()
+			log.Printf("listen %s unavailable (%v); using %s", addr, err, actual)
+			return next, actual, nil
+		}
+		if !isAddrInUse(nextErr) {
+			return nil, "", nextErr
+		}
+	}
+	return nil, "", err
+}
+
+func isAddrInUse(err error) bool {
+	return errors.Is(err, syscall.EADDRINUSE) ||
+		errors.Is(err, syscall.Errno(10048)) ||
+		errors.Is(err, syscall.Errno(10013))
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // StatePath returns the path to server.json next to dataPath.
@@ -342,14 +398,11 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 			actualAddr = ln.Addr().String()
 		}
 	} else {
-		ln, err = net.Listen("tcp", addr)
+		ln, actualAddr, err = listenLocal(addr)
 		if err != nil {
 			_ = st.Close()
 			closeLogOnErr()
 			return nil, fmt.Errorf("listen %s: %w", addr, err)
-		}
-		if strings.HasSuffix(addr, ":0") {
-			actualAddr = ln.Addr().String()
 		}
 	}
 	baseURL := NormalizeLoopbackURL(actualAddr)
