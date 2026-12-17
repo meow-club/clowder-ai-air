@@ -14,6 +14,7 @@ import {
   Info,
   LogIn,
   MessageSquare,
+  Square,
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -96,6 +97,7 @@ interface TimelineDmGroupRowProps {
   onOpenFile: (fileRef: string) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic?: (topicId: string) => void;
+  onCancelAgent?: (agentId: string) => void;
 }
 
 function areDmMessagesEqual(a: readonly Message[], b: readonly Message[]): boolean {
@@ -118,6 +120,7 @@ export const TimelineDmGroupRow = memo(
     onOpenFile,
     onFillComposer,
     onSelectTopic,
+    onCancelAgent,
   }: TimelineDmGroupRowProps) {
     const pairNames: string[] = [];
     const seenIds = new Set<string>();
@@ -196,9 +199,23 @@ export const TimelineDmGroupRow = memo(
                   </span>
                   <span className="msg-meta">{formatTime(dm.createdAt)}</span>
                   {dm.status === "streaming" && (
-                    <span className="msg-meta" style={{ color: "var(--blue)" }}>
-                      回复中…
-                    </span>
+                    <>
+                      <span className="msg-meta" style={{ color: "var(--blue)" }}>
+                        回复中…
+                      </span>
+                      {onCancelAgent && dm.agentId && (
+                        <button
+                          type="button"
+                          className="dm-stop-btn"
+                          title={`停止 ${fromName} 当前私聊回复`}
+                          aria-label={`停止 ${fromName} 当前私聊回复`}
+                          onClick={() => onCancelAgent(dm.agentId!)}
+                        >
+                          <Square size={8.5} fill="currentColor" strokeWidth={0} />
+                          <span>停止</span>
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
                 {dm.content && (
@@ -231,6 +248,7 @@ export const TimelineDmGroupRow = memo(
     prev.onOpenFile === next.onOpenFile &&
     prev.onFillComposer === next.onFillComposer &&
     prev.onSelectTopic === next.onSelectTopic &&
+    prev.onCancelAgent === next.onCancelAgent &&
     areDmMessagesEqual(prev.messages, next.messages),
 );
 
@@ -265,6 +283,7 @@ interface TimelineMessageRowProps {
   spawnedTopics?: Topic[];
   onSpawnFromMessage?: (message: Message) => void;
   onSelectTopic?: (topicId: string) => void;
+  onCancelAgent?: (agentId: string) => void;
 }
 
 export const TimelineMessageRow = memo(function TimelineMessageRow({
@@ -295,10 +314,18 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   spawnedTopics,
   onSpawnFromMessage,
   onSelectTopic,
+  onCancelAgent,
 }: TimelineMessageRowProps) {
   const fileActions = useFileActions();
   const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
+  const [stoppingSelf, setStoppingSelf] = useState(false);
   const attCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (m.status !== "streaming" && stoppingSelf) {
+      setStoppingSelf(false);
+    }
+  }, [m.status, stoppingSelf]);
 
   useEffect(() => {
     return () => {
@@ -811,47 +838,71 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             )}
           </div>
 
-          {(hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage)) && (
-            <div className="msg-agent-head-right">
-              {hasMetaInfo && (
-                <span className="msg-info-wrap">
-                  <button
-                    type="button"
-                    className="msg-icon-btn"
-                    aria-label="查看模型与用量"
-                  >
-                    <Info size={13} />
-                  </button>
-                  <span className="msg-info-pop" role="tooltip">
-                    {modelLine && <span>{modelLine}</span>}
-                    {hasUsage && (
-                      <span>
-                        输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens
+          {(hasMetaInfo ||
+            Boolean(m.content) ||
+            Boolean(onSpawnFromMessage) ||
+            (m.status === "streaming" && Boolean(m.agentId) && Boolean(onCancelAgent))) && (
+            <div className="msg-agent-head-actions">
+              {(hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage)) && (
+                <div className="msg-agent-head-right">
+                  {hasMetaInfo && (
+                    <span className="msg-info-wrap">
+                      <button
+                        type="button"
+                        className="msg-icon-btn"
+                        aria-label="查看模型与用量"
+                      >
+                        <Info size={13} />
+                      </button>
+                      <span className="msg-info-pop" role="tooltip">
+                        {modelLine && <span>{modelLine}</span>}
+                        {hasUsage && (
+                          <span>
+                            输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                </span>
+                    </span>
+                  )}
+                  {onSpawnFromMessage && (
+                    <button
+                      type="button"
+                      className="msg-icon-btn"
+                      title="从此消息开子话题"
+                      aria-label="从此消息开子话题"
+                      onClick={() => onSpawnFromMessage(m)}
+                    >
+                      <GitBranch size={13} />
+                    </button>
+                  )}
+                  {m.content && (
+                    <button
+                      type="button"
+                      className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
+                      title={isCopied ? "已复制" : "复制回复"}
+                      aria-label={isCopied ? "已复制" : "复制回复"}
+                      onClick={() => onCopyContent(m.id, m.content)}
+                    >
+                      {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                  )}
+                </div>
               )}
-              {onSpawnFromMessage && (
+              {m.status === "streaming" && m.agentId && onCancelAgent && (
                 <button
                   type="button"
-                  className="msg-icon-btn"
-                  title="从此消息开子话题"
-                  aria-label="从此消息开子话题"
-                  onClick={() => onSpawnFromMessage(m)}
+                  className="msg-stop-btn"
+                  disabled={stoppingSelf}
+                  title={`停止 ${ag?.displayName ?? m.senderName ?? m.agentId} 当前回合`}
+                  aria-label={`停止 ${ag?.displayName ?? m.senderName ?? m.agentId} 当前回合`}
+                  onClick={() => {
+                    if (!m.agentId || stoppingSelf) return;
+                    setStoppingSelf(true);
+                    onCancelAgent(m.agentId);
+                  }}
                 >
-                  <GitBranch size={13} />
-                </button>
-              )}
-              {m.content && (
-                <button
-                  type="button"
-                  className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
-                  title={isCopied ? "已复制" : "复制回复"}
-                  aria-label={isCopied ? "已复制" : "复制回复"}
-                  onClick={() => onCopyContent(m.id, m.content)}
-                >
-                  {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                  <Square size={8.5} fill="currentColor" strokeWidth={0} />
+                  <span>{stoppingSelf ? "停止中" : "停止"}</span>
                 </button>
               )}
             </div>

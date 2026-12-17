@@ -147,3 +147,46 @@
   white-space: nowrap;
   max-width: 280px;
 }
+
+.msg-agent-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.msg-stop-btn,
+.dm-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: filter 0.12s ease, opacity 0.12s ease;
+}
+
+.dm-stop-btn {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  margin-left: 2px;
+}
+
+.msg-stop-btn:hover:not(:disabled),
+.dm-stop-btn:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.msg-stop-btn:disabled,
+.dm-stop-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

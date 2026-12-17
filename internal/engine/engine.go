@@ -1383,7 +1383,9 @@ func (e *Engine) interruptSlotForReplace(topicID, agentID string) bool {
 }
 
 // cancelSlots stops running agent(s) and clears pending queues without touching topic DB state.
-func (e *Engine) cancelSlots(topicID, agentID string) {
+// It returns true if at least one matching busy/queued slot was canceled.
+func (e *Engine) cancelSlots(topicID, agentID string) bool {
+	matched := false
 	e.mu.Lock()
 	for k, s := range e.slots {
 		if k.topicID != topicID {
@@ -1391,6 +1393,9 @@ func (e *Engine) cancelSlots(topicID, agentID string) {
 		}
 		if agentID != "" && k.agentID != agentID {
 			continue
+		}
+		if s.busy || len(s.queue) > 0 || s.active != nil {
+			matched = true
 		}
 		for _, pending := range s.queue {
 			if pending.done != nil {
@@ -1403,6 +1408,7 @@ func (e *Engine) cancelSlots(topicID, agentID string) {
 		}
 	}
 	e.mu.Unlock()
+	return matched
 }
 
 // CancelForDrainTimeout interrupts a locally running turn because a hot-handover
@@ -1454,34 +1460,95 @@ func (e *Engine) CancelForDrainTimeout(topicID, agentID string, timeout time.Dur
 	}
 }
 
-// Cancel stops running agent(s) and clears pending queues.
-func (e *Engine) Cancel(topicID, agentID string) {
-	e.cancelSlots(topicID, agentID)
-	e.cancelRemote(topicID, agentID)
-	if agentID == "" {
-		_, _, _ = e.store.ClearTopicQueue(context.Background(), topicID)
-		_, _ = e.store.SetTopicQueuePaused(context.Background(), topicID, false, "")
-		e.publishQueueUpdated(topicID)
+// otherActiveAgentIDs returns sorted agent IDs (excluding excludedAgentID)
+// that currently hold a busy/queued local slot or active remote slot in topicID.
+func (e *Engine) otherActiveAgentIDs(topicID, excludedAgentID string) []string {
+	if excludedAgentID == "" {
+		return nil
 	}
-	if tp, err := e.store.GetTopic(context.Background(), topicID); err == nil {
-		if tp.Archived {
-			return
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	seen := map[string]struct{}{}
+	for k, s := range e.slots {
+		if k.topicID != topicID || k.agentID == excludedAgentID {
+			continue
 		}
-		stopEndless := agentID == "" || (tp.LeadAgentID != "" && tp.LeadAgentID == agentID)
-		if stopEndless {
-			tp.EndlessMode = false
-			tp.EndlessRounds = 0
+		if s.busy || len(s.queue) > 0 {
+			seen[k.agentID] = struct{}{}
 		}
+	}
+	for k, list := range e.remoteSlots {
+		if k.topicID != topicID || k.agentID == excludedAgentID || len(list) == 0 {
+			continue
+		}
+		seen[k.agentID] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (e *Engine) cancelTopic(topicID, agentID string, keepQueue bool) {
+	agentID = strings.TrimSpace(agentID)
+	canceledLocal := e.cancelSlots(topicID, agentID)
+	canceledRemote := e.cancelRemote(topicID, agentID)
+	canceledTarget := canceledLocal || canceledRemote
+	remainingIDs := e.otherActiveAgentIDs(topicID, agentID)
+
+	ctx := context.Background()
+	if !keepQueue && agentID == "" {
+		_, _, _ = e.store.ClearTopicQueue(ctx, topicID)
+		_, _ = e.store.SetTopicQueuePaused(ctx, topicID, false, "")
+		e.publishQueueUpdated(topicID)
+	} else if keepQueue && len(remainingIDs) == 0 && (agentID == "" || canceledTarget) {
+		if qs, err := e.store.GetTopicQueueState(ctx, topicID); err == nil && len(qs.Items) > 0 && !qs.Paused {
+			_, _ = e.store.SetTopicQueuePaused(ctx, topicID, true, "已停止当前运行，排队项已暂挂，点击恢复继续")
+			e.publishQueueUpdated(topicID)
+		}
+	}
+
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil || tp.Archived {
+		return
+	}
+	stopEndless := agentID == "" || (tp.LeadAgentID != "" && tp.LeadAgentID == agentID)
+	if agentID != "" && !canceledTarget && !(stopEndless && tp.EndlessMode) {
+		return
+	}
+	if stopEndless {
+		tp.EndlessMode = false
+		tp.EndlessRounds = 0
+	}
+	if len(remainingIDs) > 0 {
+		names := make([]string, 0, len(remainingIDs))
+		for _, id := range remainingIDs {
+			if ag, aErr := e.store.GetAgent(ctx, id); aErr == nil && strings.TrimSpace(ag.DisplayName) != "" {
+				names = append(names, ag.DisplayName)
+			} else {
+				names = append(names, id)
+			}
+		}
+		tp.Status = store.TopicWorking
+		tp.StatusNote = fmt.Sprintf("%s 干活中", strings.Join(names, "、"))
+	} else {
 		tp.NeedsReplyNote = ""
 		tp.Status = store.TopicIdle
 		tp.StatusNote = "已手动停止"
-		if updated, uErr := e.store.UpdateTopic(context.Background(), tp); uErr == nil {
-			e.publishTopicUpdated(updated)
-		}
-		if stopEndless {
-			e.CancelEndlessTimer(topicID)
-		}
 	}
+	if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
+		e.publishTopicUpdated(updated)
+	}
+	if stopEndless {
+		e.CancelEndlessTimer(topicID)
+	}
+}
+
+// Cancel stops running agent(s) and clears pending queues when agentID is empty.
+func (e *Engine) Cancel(topicID, agentID string) {
+	e.cancelTopic(topicID, agentID, false)
 }
 
 // RetryAgent re-dispatches an idle agent on the latest non-error trigger message
@@ -3048,9 +3115,13 @@ func (e *Engine) topicHasBusyLocked(topicID, excludeAgentID string) bool {
 		}
 	}
 	for k, list := range e.remoteSlots {
-		if k.topicID == topicID && len(list) > 0 {
-			return true
+		if k.topicID != topicID || len(list) == 0 {
+			continue
 		}
+		if excludeAgentID != "" && k.agentID == excludeAgentID {
+			continue
+		}
+		return true
 	}
 	return false
 }

@@ -684,7 +684,7 @@ func (e *Engine) trySteerRemote(topicID, agentID, steerText, seenMsgID string, s
 	return false, lastErr
 }
 
-func (e *Engine) cancelRemote(topicID, agentID string) {
+func (e *Engine) cancelRemote(topicID, agentID string) bool {
 	e.mu.Lock()
 	seen := map[*handoff.BridgeClient]struct{}{}
 	var clients []*handoff.BridgeClient
@@ -709,6 +709,7 @@ func (e *Engine) cancelRemote(topicID, agentID string) {
 		_ = bc.Cancel(ctx, handoff.CancelRequest{TopicID: topicID, AgentID: agentID})
 		cancel()
 	}
+	return len(clients) > 0
 }
 
 func (e *Engine) tryQueueHandoffRemote(ctx context.Context, in QueueHandoffInput, fromID string) (QueueHandoffResult, bool, error) {

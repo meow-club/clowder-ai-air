@@ -224,3 +224,142 @@ func TestQueuePerTargetDispatchAndCancelKeepQueue(t *testing.T) {
 	}
 	close(releaseSteer)
 }
+
+func TestCancelSingleAgentWhileSiblingRunning(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "engine-per-agent-cancel.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	codexStarted := make(chan struct{}, 1)
+	claudeStarted := make(chan struct{}, 1)
+	codexCanceled := make(chan struct{}, 1)
+	claudeCanceled := make(chan struct{}, 1)
+
+	mock := &runtime.MockRunner{
+		Handler: func(rctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+			if req.AgentID == "codex" {
+				select {
+				case codexStarted <- struct{}{}:
+				default:
+				}
+				<-rctx.Done()
+				select {
+				case codexCanceled <- struct{}{}:
+				default:
+				}
+				return
+			}
+			select {
+			case claudeStarted <- struct{}{}:
+			default:
+			}
+			<-rctx.Done()
+			select {
+			case claudeCanceled <- struct{}{}:
+			default:
+			}
+		},
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	_, _ = st.CreateAgent(ctx, store.Agent{ID: "codex", Name: "Codex", DisplayName: "砚砚", Adapter: "mock", Available: true})
+	_, _ = st.CreateAgent(ctx, store.Agent{ID: "claude", Name: "Claude", DisplayName: "小黑", Adapter: "mock", Available: true})
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "per-agent-cancel"}, nil)
+	eng := New(st, reg)
+	defer eng.CancelAll()
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@砚砚 @小黑 一起干活"}); err != nil {
+		t.Fatalf("post parallel: %v", err)
+	}
+	select {
+	case <-codexStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for codex to start")
+	}
+	select {
+	case <-claudeStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for claude to start")
+	}
+
+	qItem, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@小黑 排队任务", Delivery: DeliveryQueue})
+	if err != nil || !qItem.Queued {
+		t.Fatalf("queue follow-up: %+v err=%v", qItem, err)
+	}
+
+	// Stop ONLY codex while claude is still running.
+	eng.CancelRunningKeepQueue(tp.ID, "codex")
+	select {
+	case <-codexCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for codex to cancel")
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		active := eng.ActiveAgents(tp.ID)
+		return len(active) == 1 && active[0] == "claude"
+	}, "only claude remains active")
+
+	// Topic must remain working (reflecting claude) and queue must NOT be paused yet.
+	gotTp, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get topic: %v", err)
+	}
+	if gotTp.Status != store.TopicWorking {
+		t.Fatalf("expected topic to stay working while claude runs, got %q (note=%q)", gotTp.Status, gotTp.StatusNote)
+	}
+	if !strings.Contains(gotTp.StatusNote, "小黑") {
+		t.Fatalf("expected status note to mention remaining agent 小黑, got %q", gotTp.StatusNote)
+	}
+	qs, err := eng.GetTopicQueue(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get queue: %v", err)
+	}
+	if qs.Paused || len(qs.Items) != 1 {
+		t.Fatalf("expected queue unpaused with 1 item while claude still runs, got %+v", qs)
+	}
+
+	// Stale cancel on already-stopped codex must be a no-op.
+	eng.CancelRunningKeepQueue(tp.ID, "codex")
+	if curTp, _ := st.GetTopic(ctx, tp.ID); curTp.Status != store.TopicWorking {
+		t.Fatalf("stale cancel clobbered working topic: %+v", curTp)
+	}
+
+	// Now stop the last remaining agent (claude) -> topic goes idle and queue pauses.
+	eng.CancelRunningKeepQueue(tp.ID, "claude")
+	select {
+	case <-claudeCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for claude to cancel")
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		return len(eng.ActiveAgents(tp.ID)) == 0
+	}, "all active agents stopped")
+
+	gotTp, err = st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get topic after stopping all: %v", err)
+	}
+	if gotTp.Status != store.TopicIdle {
+		t.Fatalf("expected topic idle after stopping last agent, got %q", gotTp.Status)
+	}
+	qs, err = eng.GetTopicQueue(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get queue after stopping all: %v", err)
+	}
+	if !qs.Paused || len(qs.Items) != 1 {
+		t.Fatalf("expected queue paused with 1 preserved item after stopping last agent, got %+v", qs)
+	}
+
+	// Stale single-agent cancel must not clobber needs_reply status.
+	if _, err := st.UpdateTopicStatus(ctx, tp.ID, store.TopicNeedsReply, "等你拍板", "等你拍板"); err != nil {
+		t.Fatalf("set needs_reply: %v", err)
+	}
+	eng.CancelRunningKeepQueue(tp.ID, "codex")
+	if curTp, _ := st.GetTopic(ctx, tp.ID); curTp.Status != store.TopicNeedsReply || curTp.NeedsReplyNote != "等你拍板" {
+		t.Fatalf("stale single-agent cancel clobbered needs_reply: %+v", curTp)
+	}
+}

@@ -557,3 +557,122 @@
 .composer-stop-btn:hover {
   filter: brightness(0.95);
 }
+
+.composer-stop-split {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-stop-main {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px 0 0 8px;
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.composer-stop-caret {
+  height: 30px;
+  width: 24px;
+  border-radius: 0 8px 8px 0;
+  background: var(--danger-tint);
+  color: var(--danger);
+  border-left: 1px solid color-mix(in srgb, var(--danger) 18%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.composer-stop-main:hover,
+.composer-stop-caret:hover {
+  filter: brightness(0.95);
+}
+
+.composer-stop-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 210px;
+  max-width: 260px;
+  background: var(--elevated);
+  border-radius: 10px;
+  box-shadow: var(--shadow-pop);
+  padding: 4px;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.composer-stop-menu-title {
+  padding: 5px 8px 4px;
+  font-size: 11px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.composer-stop-item {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  color: var(--ink-strong);
+  font-size: 12.5px;
+}
+
+.composer-stop-item:hover {
+  background: var(--hover);
+}
+
+.composer-stop-item-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composer-stop-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.composer-stop-item-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: color 0.12s ease;
+}
+
+.composer-stop-item:hover .composer-stop-item-act {
+  color: var(--danger);
+}
+
+.composer-stop-divider {
+  height: 1px;
+  background: var(--hairline);
+  margin: 3px 6px;
+}
+
+.composer-stop-item.is-all {
+  color: var(--danger);
+}
+
+.composer-stop-item.is-all:hover {
+  background: var(--danger-tint);
+}

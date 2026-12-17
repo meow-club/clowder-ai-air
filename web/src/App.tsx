@@ -1812,9 +1812,18 @@ export function App() {
                 const settled = await api.resolveApproval(approvalId, body);
                 upsertApproval(settled);
               }}
-              onCancel={async (keepQueue = false) => {
-                suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);
-                const res = await api.cancelTopic(activeTopic.id, { keepQueue });
+              onCancel={async (keepQueue = false, agentId?: string) => {
+                const targetAgentId = (agentId ?? "").trim();
+                const remaining = targetAgentId
+                  ? activeAgents.filter((id) => id !== targetAgentId)
+                  : [];
+                if (!targetAgentId || remaining.length === 0) {
+                  suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);
+                }
+                const res = await api.cancelTopic(activeTopic.id, {
+                  keepQueue,
+                  agentId: targetAgentId || undefined,
+                });
                 if (res.queue) {
                   setTopicQueue(res.queue);
                 }

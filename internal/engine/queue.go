@@ -600,33 +600,8 @@ func buildSteerArgs(senderLabel, content string, attachments []store.Attachment)
 }
 
 // CancelRunningKeepQueue stops currently running agent slot(s) in the topic without deleting
-// persisted queue_entries. If queued items exist, the topic queue is automatically paused
-// so subsequent items do not immediately auto-fire until the user clicks resume.
+// persisted queue_entries. If no other agents remain active and queued items exist, the topic
+// queue is automatically paused so subsequent items do not immediately auto-fire until resumed.
 func (e *Engine) CancelRunningKeepQueue(topicID, agentID string) {
-	e.cancelSlots(topicID, agentID)
-	e.cancelRemote(topicID, agentID)
-	ctx := context.Background()
-	if qs, err := e.store.GetTopicQueueState(ctx, topicID); err == nil && len(qs.Items) > 0 && !qs.Paused {
-		_, _ = e.store.SetTopicQueuePaused(ctx, topicID, true, "已停止当前运行，排队项已暂挂，点击恢复继续")
-		e.publishQueueUpdated(topicID)
-	}
-	if tp, err := e.store.GetTopic(ctx, topicID); err == nil {
-		if tp.Archived {
-			return
-		}
-		stopEndless := agentID == "" || (tp.LeadAgentID != "" && tp.LeadAgentID == agentID)
-		if stopEndless {
-			tp.EndlessMode = false
-			tp.EndlessRounds = 0
-		}
-		tp.NeedsReplyNote = ""
-		tp.Status = store.TopicIdle
-		tp.StatusNote = "已手动停止"
-		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
-			e.publishTopicUpdated(updated)
-		}
-		if stopEndless {
-			e.CancelEndlessTimer(topicID)
-		}
-	}
+	e.cancelTopic(topicID, agentID, true)
 }
