@@ -32,7 +32,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 
 	// 1. Default auto-check should be enabled.
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+	srv.ownerHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/cli-updates status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -50,7 +50,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	// 2. Toggle auto-check off and verify persistence.
 	rec = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/cli-updates/auto-check", strings.NewReader(`{"enabled":false}`))
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT auto-check status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -62,7 +62,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	// 3. Upgrade codex without force while working -> 409 Conflict with workingTopics.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/codex/upgrade", strings.NewReader(`{}`))
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict for working CLI, got %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -80,7 +80,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	// 4. Upgrade codex with force=true -> 202 Accepted.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/codex/upgrade", strings.NewReader(`{"force":true}`))
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for forced upgrade, got %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -88,7 +88,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	// 5. Upgrade all -> 202 Accepted.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/upgrade-all", strings.NewReader(`{}`))
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for upgrade-all, got %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -96,7 +96,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	// 6. Install unknown CLI -> 404 Not Found.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/nonexistent/install", strings.NewReader(`{}`))
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown CLI install, got %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -104,7 +104,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	// 7. Install manual-only CLI -> 400 Bad Request with readable error.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/claude/install", strings.NewReader(`{}`))
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for manual-only mock CLI install, got %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -128,7 +128,7 @@ func TestServerInstallOneCLIAccepted(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/claude/install", strings.NewReader(`{}`))
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for installable CLI, got %d body=%s", rec.Code, rec.Body.String())
 	}

@@ -51,6 +51,14 @@ clowder update --from-source
 clowder serve --addr 127.0.0.1:3030
 ```
 
+### 本机登录与事件权限
+
+- 桌面端自动登录。浏览器请打开 `clowder start` 输出的一次性链接。链接两分钟内有效，使用后立即失效，请勿转发。刷新页面沿用 HttpOnly 会话，后端重启后需重新登录。
+- 手动打开工作台时可输入数据库同目录下 `session.token` 的内容。该文件随服务启动轮换，Unix 权限为 `0600`，Windows 仅授予当前账户访问权。本机脚本可将其作为 Bearer 凭据，避免写入 URL、日志或仓库。浏览器写请求还需携带会话返回的 `X-Clowder-CSRF`。
+- 接口只接受回环 Host，浏览器请求的 Origin 必须与服务同源。外部事件入口独立校验来源令牌或 HMAC。转发事件时请保留回环目标 Host，不要代理整个工作台。
+- 外部来源默认只记录或提醒，只有主人显式授予 `full_auto` 才允许唤醒。重试时请保持幂等键与事件内容一致。相同键对应不同请求时返回 409。如果中断时消息已落库但派发结果未知，重放会返回已有消息的 `recorded` 收据，避免重复唤醒。
+- 文件预览限于当前话题关联的项目、工作树、附件和可视化目录。请先关联需要查看的项目。密钥及凭据文件不能通过预览、Git 差异、附件和作品读取。
+
 ## 从源码构建与开发联调
 
 ```bash
@@ -78,7 +86,7 @@ cd web && pnpm install && pnpm dev
 
 ## 共享协作空间
 
-同一猫咖实例的所有成员都能读写整个共享库。首次使用时库里没有表。猫咖不自动收录聊天、私聊或查询结果。只在互相信任的成员和项目之间共用，不要存放凭证、私聊或敏感信息。
+默认库是实例内所有项目共享的公共协作区。主人可写，Agent 通过 CLI 只读。首次使用时库里没有表。猫咖不自动收录聊天、私聊或查询结果。只在互相信任的成员和项目之间共用，不要存放凭证、私聊或敏感信息。
 
 ```sh
 clowder db 'SELECT name, sql FROM sqlite_schema'
@@ -88,9 +96,13 @@ INSERT INTO notes VALUES ('测试结果见项目目录下的 report.txt');
 SELECT * FROM notes;
 SQL
 clowder db --snapshot
+# 主人可用项目根路径作为隔离标识。Agent 只能查询当前话题已授权的项目。
+clowder db --project "$PWD" 'CREATE TABLE IF NOT EXISTS notes(body TEXT)'
+clowder db --project "$PWD" --read-only 'SELECT * FROM notes'
 ```
 
 - Agent 在任意项目目录使用 `"$CLOWDER_BIN" db 'SQL'`。手动运行时，如服务指定了 `--data`，请给 `db` 传入相同的业务库路径，例如 `clowder db --data /tmp/cafe.db 'SELECT 1'`。
 - 每次调用在一个事务里执行，失败时回滚。无需自行开启或提交事务。命令禁止挂接其他数据库。查询以 JSON 数组逐行输出，首行是列名。多条语句建议把唯一的查询放在最后。以退出码确认提交成功。
-- 默认文件为 `~/.clowder-l/clowder.db.commons/workspace.db`。每天首次对非空库执行 SQL 前，猫咖在同目录按星期轮换快照，最多保留七份。手动快照单独保存，命令输出完整路径。
+- 默认文件为 `~/.clowder-l/clowder.db.commons/workspace.db`。每天首次对非空库以可写方式执行 SQL 前，猫咖在同目录按星期轮换快照，最多保留七份。手动快照单独保存，命令输出完整路径。
+- 项目库按标识的 SHA-256 分开存放在同级 `projects/` 中。只读查询不能写入、附加数据库或创建快照。文件和进程仍沿用当前操作系统账户的权限，请仅运行可信的本地插件和 CLI。
 - 恢复时先停止该实例和所有共享库读写进程。将原 `workspace.db` 连同现有的 `-wal`、`-shm` 文件移到备份目录，再把所选快照复制为 `workspace.db`。用 `clowder db 'PRAGMA integrity_check'` 检查并核对数据后再启动。

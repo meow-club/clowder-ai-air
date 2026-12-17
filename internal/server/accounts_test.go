@@ -36,7 +36,7 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 	tok := "sk-ant-oat01-SecretTokenForRESTTest999"
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/accounts/claude-token", bytes.NewBufferString(`{"token":"`+tok+`","alias":"测试 Token"}`))
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -57,7 +57,7 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 	// 2. Rename alias via PATCH /api/v1/accounts/{id}.
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/accounts/"+created.Account.ID, bytes.NewBufferString(`{"alias":"公司 Claude"}`))
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on PATCH, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -68,7 +68,7 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 	// 3. Toggle auto-switch via POST /api/v1/accounts/auto-switch.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/auto-switch", bytes.NewBufferString(`{"adapter":"codex","enabled":true}`))
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on auto-switch, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -80,7 +80,7 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 	dsKey := "sk-deepseek-rest-test-secret-7788"
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/token", bytes.NewBufferString(`{"adapter":"deepseek","token":"`+dsKey+`","alias":"DS 备用 Key"}`))
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 on generic /accounts/token, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -91,7 +91,7 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 	// 5. GET /api/v1/accounts must expose capability descriptors for EVERY built-in CLI in runtime.BuiltinSpecs().
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on GET /api/v1/accounts, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -157,7 +157,7 @@ func TestAgentIndependentAccountBindingEndToEnd(t *testing.T) {
 	// PATCH agent 1 to bind Claude account should be rejected (adapter mismatch).
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+ag1.ID, bytes.NewBufferString(`{"accountId":"`+cl1.ID+`"}`))
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for cross-adapter accountId, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -165,7 +165,7 @@ func TestAgentIndependentAccountBindingEndToEnd(t *testing.T) {
 	// PATCH agent 1 to switch to ds2 should succeed and persist.
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+ag1.ID, bytes.NewBufferString(`{"accountId":"`+ds2.ID+`"}`))
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 switching agent account, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -190,7 +190,7 @@ func TestAgentIndependentAccountBindingEndToEnd(t *testing.T) {
 	// Deleting ds2 via DELETE /api/v1/accounts/{id} must automatically clear accountId on both agents bound to ds2.
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/accounts/"+ds2.ID, nil)
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 deleting account ds2, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -223,7 +223,7 @@ func TestAccountsAPIProvidersHTTP(t *testing.T) {
 		`{"preset":"deepseek","name":"DeepSeek","apiKey":"sk-http-secret-1111","keyAlias":"主 Key","targets":{"pi":true,"deepseek":true}}`,
 	))
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 creating provider, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -246,7 +246,7 @@ func TestAccountsAPIProvidersHTTP(t *testing.T) {
 		`{"alias":"备用 Key","apiKey":"sk-http-secret-2222","active":false}`,
 	))
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 adding key, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -270,7 +270,7 @@ func TestAccountsAPIProvidersHTTP(t *testing.T) {
 	}
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+ag.ID, bytes.NewBufferString(`{"accountId":"`+secondKey.BindingID+`"}`))
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 binding pi agent to provkey, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -278,7 +278,7 @@ func TestAccountsAPIProvidersHTTP(t *testing.T) {
 	codexAg, _ := st.CreateAgent(ctx, store.Agent{Name: "cx-cat", Adapter: "codex", Available: true})
 	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+codexAg.ID, bytes.NewBufferString(`{"accountId":"`+secondKey.BindingID+`"}`))
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code == http.StatusOK {
 		t.Fatalf("expected error binding codex agent to provkey, got 200")
 	}
@@ -287,7 +287,7 @@ func TestAccountsAPIProvidersHTTP(t *testing.T) {
 
 	req = httptest.NewRequest(http.MethodDelete, "/api/v1/accounts/providers/"+created.Provider.ID, nil)
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 deleting provider, got %d: %s", rec.Code, rec.Body.String())
 	}

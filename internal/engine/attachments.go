@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 )
 
 const stagingSubdir = "_staging"
@@ -17,7 +19,7 @@ func AttachmentsRootDir(dataPath string) (string, error) {
 	if dataPath == "" {
 		return "", errors.New("missing instance data path")
 	}
-	return filepath.Abs(dataPath + ".attachments")
+	return fileguard.ManagedDir(dataPath + ".attachments")
 }
 
 // TopicAttachmentsDir returns the per-topic directory for committed attachments.
@@ -29,7 +31,7 @@ func TopicAttachmentsDir(dataPath, topicID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, topicID), nil
+	return fileguard.ManagedDir(root, topicID)
 }
 
 // StagingAttachmentsDir returns the staging directory for attachments uploaded before a topic/message is posted.
@@ -38,7 +40,7 @@ func StagingAttachmentsDir(dataPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, stagingSubdir), nil
+	return fileguard.ManagedDir(root, stagingSubdir)
 }
 
 // TopicAttachmentsDir resolves the attachment directory for a topic on this Engine instance.

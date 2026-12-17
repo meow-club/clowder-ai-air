@@ -53,6 +53,7 @@ type Server struct {
 	autoArchiver  *autoArchiveLoop
 	cliUpdateLoop *cliUpdateLoop
 	mux           *http.ServeMux
+	auth          sessionAuth
 	fsWatcher *fsWatcher
 	version   string
 
@@ -271,7 +272,7 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) Handler() http.Handler {
-	base := httpLogMiddleware(corsMiddleware(s.mux))
+	base := httpLogMiddleware(s.securityMiddleware(corsMiddleware(s.mux)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")

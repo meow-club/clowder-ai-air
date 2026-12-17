@@ -1,3 +1,4 @@
+import { csrfHeaders } from "./session.ts";
 import { isDesktopApp } from "./desktopBridge.ts";
 
 export type ClientErrorKind = "react" | "error" | "unhandledrejection";
@@ -82,22 +83,12 @@ export function reportClientError(input: ClientErrorReport): boolean {
   };
 
   const body = JSON.stringify(payload);
-  try {
-    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-      const blob = new Blob([body], { type: "application/json" });
-      if (navigator.sendBeacon(ENDPOINT, blob)) {
-        return true;
-      }
-    }
-  } catch {
-    // fall back to fetch
-  }
 
   try {
     if (typeof fetch === "function") {
       void fetch(ENDPOINT, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...csrfHeaders("POST") },
         body,
         keepalive: true,
       }).catch(() => {

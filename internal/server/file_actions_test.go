@@ -235,7 +235,7 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 		return nil
 	}
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	ctx := context.Background()
@@ -338,31 +338,17 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 		t.Fatalf("unexpected download response: status=%d cd=%q body=%q", dlResp.StatusCode, dlResp.Header.Get("Content-Disposition"), string(dlBody))
 	}
 
-	// 6. Outside workspace file preview and download both succeed.
-	outResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(outsideFile))
-	if err != nil {
-		t.Fatal(err)
+	// 6. Neither preview nor download may escape.
+	for _, suffix := range []string{"", "&download=1"} {
+		resp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(outsideFile) + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 403 {
+			t.Fatalf("outside: %d", resp.StatusCode)
+		}
 	}
-	var outMeta struct {
-		Content     string `json:"content"`
-		DownloadURL string `json:"downloadUrl"`
-	}
-	_ = json.NewDecoder(outResp.Body).Decode(&outMeta)
-	outResp.Body.Close()
-	if outResp.StatusCode != http.StatusOK || outMeta.Content != "# Outside\n" || outMeta.DownloadURL == "" {
-		t.Fatalf("expected 200 outside file preview, got %d %+v", outResp.StatusCode, outMeta)
-	}
-	outDLResp, err := http.Get(ts.URL + outMeta.DownloadURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outDLBody, _ := io.ReadAll(outDLResp.Body)
-	outDLResp.Body.Close()
-	if outDLResp.StatusCode != http.StatusOK || string(outDLBody) != "# Outside\n" {
-		t.Fatalf("expected 200 outside file download, got %d %q", outDLResp.StatusCode, string(outDLBody))
-	}
-
-	// 7. POST /file/reveal accepts file:// URI with line range AND existing absolute path outside workspace on loopback.
 	postJSON := func(endpoint string, payload any) *http.Response {
 		b, _ := json.Marshal(payload)
 		r, err := http.Post(ts.URL+endpoint, "application/json", bytes.NewReader(b))
@@ -381,8 +367,8 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 
 	r2 := postJSON("/api/v1/topics/"+tp.ID+"/file/reveal", map[string]string{"path": outsideFile})
 	r2.Body.Close()
-	if r2.StatusCode != http.StatusOK || len(revealed) != 2 {
-		t.Fatalf("expected loopback reveal 200 for existing outside file, got %d revealed=%v", r2.StatusCode, revealed)
+	if r2.StatusCode != http.StatusForbidden || len(revealed) != 1 {
+		t.Fatalf("expected loopback reveal 403 for existing outside file, got %d revealed=%v", r2.StatusCode, revealed)
 	}
 
 	// 8. POST /file/open opens regular file and blocks executable (.exe).
@@ -403,7 +389,7 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 	req.RemoteAddr = "192.168.1.99:54321"
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for remote reveal, got %d", rec.Code)
 	}
@@ -441,7 +427,7 @@ func TestLocalOpenURLEndpointAndOSCommandSpecs(t *testing.T) {
 		return nil
 	}
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	post := func(raw string) int {
@@ -475,7 +461,7 @@ func TestLocalOpenURLEndpointAndOSCommandSpecs(t *testing.T) {
 	req.RemoteAddr = "10.0.0.5:12345"
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for remote open-url, got %d", rec.Code)
 	}

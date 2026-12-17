@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
@@ -97,6 +98,10 @@ func extractReferencedLocalPaths(
 		}
 		resolved, ok := resolveExplicitExistingLocalPath(m[1])
 		if !ok {
+			continue
+		}
+		// Validate both names but preserve the caller’s spelling for CLI grants and deduplication.
+		if _, err := fileguard.Resolve(filepath.Dir(resolved), resolved); err != nil {
 			continue
 		}
 		info, err := os.Stat(resolved)

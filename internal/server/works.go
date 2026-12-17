@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -223,6 +224,10 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
+	if sensitivePath(header.Filename) {
+		writeErr(w, 403, os.ErrPermission)
+		return
+	}
 	fileName := sanitizeWorkFileName(header.Filename)
 	rawHead := make([]byte, 4096)
 	nHead, readErr := io.ReadFull(file, rawHead)
@@ -239,6 +244,10 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 	kind, mimeType, maxBytes := classifyWorkFile(fileName, head)
 
 	topicID := strings.TrimSpace(r.FormValue("topicId"))
+	actor, _ := store.ActorFromContext(r.Context())
+	if actor.Kind == "agent" {
+		topicID = actor.TopicID
+	}
 	topicTitle := ""
 	projectName := ""
 	if topicID != "" {
@@ -258,6 +267,9 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agentID := strings.TrimSpace(r.FormValue("agentId"))
+	if actor.Kind == "agent" {
+		agentID = actor.ID
+	}
 	agentName := ""
 	if agentID != "" {
 		if ag, aErr := s.store.GetResolvedAgent(r.Context(), agentID); aErr == nil {
@@ -355,7 +367,10 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 		SourcePath:  sourcePath,
 	}, func(workID string, version int) (string, int64, error) {
 		relDir := filepath.Join(workID, fmt.Sprintf("v%d", version))
-		absDir := filepath.Join(worksRoot, relDir)
+		absDir, dirErr := fileguard.ManagedDir(worksRoot, workID, fmt.Sprintf("v%d", version))
+		if dirErr != nil {
+			return "", 0, dirErr
+		}
 		if mkErr := os.MkdirAll(absDir, 0o700); mkErr != nil {
 			return "", 0, mkErr
 		}
@@ -547,7 +562,11 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 	}
 
 	target := filepath.Join(worksRoot, filepath.FromSlash(ver.StorageRelPath))
-	resolved, err := resolveWithinRoot(target, worksRoot)
+	if sensitivePath(ver.FileName) {
+		writeErr(w, 403, os.ErrPermission)
+		return
+	}
+	f, err := openGuardedFile(worksRoot, target)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
@@ -557,15 +576,6 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	f, err := os.Open(resolved)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
 	defer f.Close()
 
 	info, err := f.Stat()
@@ -587,7 +597,7 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		ext := strings.ToLower(filepath.Ext(ver.FileName))
 		if work.Kind == store.WorkKindHTML || ext == ".html" || ext == ".htm" {
 			w.Header().Set("Content-Security-Policy", visualHTMLCSP)
-		} else if ext == ".svg" || ver.MimeType == "image/svg+xml" {
+		} else if ext == ".svg" || activeDocument(ver.MimeType) {
 			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
 		}
 	}

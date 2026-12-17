@@ -356,6 +356,9 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
+	if err := s.migrateIngressV2(ctx); err != nil {
+		return err
+	}
 	// Idempotent column migrations for existing Clowder-L SQLite files.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN external_key TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN schedule_id TEXT NOT NULL DEFAULT ''`)

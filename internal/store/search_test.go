@@ -141,14 +141,14 @@ func TestSearchTopicsAndMessages(t *testing.T) {
 	}
 
 	// 6. ViewerAgentID isolates unrelated DMs.
-	res, err = st.Search(ctx, SearchOptions{Query: "omega-secret", ViewerAgentID: "gemini"})
+	res, err = st.Search(WithActor(ctx, ActorContext{Kind: "agent", ID: "gemini", TopicID: topicA.ID}), SearchOptions{Query: "omega-secret"})
 	if err != nil {
 		t.Fatalf("search dm viewer gemini: %v", err)
 	}
 	if len(res.Messages) != 0 {
 		t.Fatalf("expected 0 hits for unrelated agent gemini, got %+v", res.Messages)
 	}
-	res, err = st.Search(ctx, SearchOptions{Query: "omega-secret", ViewerAgentID: "codex"})
+	res, err = st.Search(WithActor(ctx, ActorContext{Kind: "agent", ID: "codex", TopicID: topicA.ID}), SearchOptions{Query: "omega-secret"})
 	if err != nil {
 		t.Fatalf("search dm viewer codex: %v", err)
 	}

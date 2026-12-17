@@ -24,13 +24,13 @@ import (
 )
 
 const (
-	maxAttachmentBytes    = 32 * 1024 * 1024 // 32 MB per uploaded attachment
-	maxAttachmentsPerMsg  = 16
-	stagingCleanupPeriod  = 30 * time.Minute
-	stagingMaxAge         = 24 * time.Hour
-	maxFileSearchVisited  = 8000
-	defaultFileSearchCap  = 20
-	maxFileSearchCap      = 50
+	maxAttachmentBytes   = 32 * 1024 * 1024 // 32 MB per uploaded attachment
+	maxAttachmentsPerMsg = 16
+	stagingCleanupPeriod = 30 * time.Minute
+	stagingMaxAge        = 24 * time.Hour
+	maxFileSearchVisited = 8000
+	defaultFileSearchCap = 20
+	maxFileSearchCap     = 50
 )
 
 var (
@@ -126,6 +126,10 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 	head = head[:nHead]
 
+	if sensitivePath(header.Filename) {
+		writeErr(w, 403, os.ErrPermission)
+		return
+	}
 	origName := sanitizeAttachmentName(header.Filename)
 	mimeType := detectAttachmentMIME(origName, header.Header.Get("Content-Type"), head)
 	if filepath.Ext(origName) == "" {
@@ -196,10 +200,18 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 			fullPath, origName, err = findAttachmentInDir(dir, attID)
 		}
 	}
+	if errors.Is(err, os.ErrPermission) {
+		writeErr(w, 403, err)
+		return
+	}
 	if fullPath == "" {
 		if dir, dErr := s.engine.StagingAttachmentsDir(); dErr == nil {
 			fullPath, origName, err = findAttachmentInDir(dir, attID)
 		}
+	}
+	if errors.Is(err, os.ErrPermission) {
+		writeErr(w, 403, err)
+		return
 	}
 	if err != nil || fullPath == "" {
 		writeErr(w, http.StatusNotFound, errors.New("attachment not found"))
@@ -281,6 +293,10 @@ func (s *Server) handleGetTopicAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	fullPath, origName, err := findAttachmentInDir(dir, attID)
+	if errors.Is(err, os.ErrPermission) {
+		writeErr(w, 403, err)
+		return
+	}
 	if err != nil || fullPath == "" {
 		writeErr(w, http.StatusNotFound, errors.New("attachment not found"))
 		return
@@ -345,12 +361,12 @@ func moveFile(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
 	}
-	in, err := os.Open(src)
+	in, err := openGuardedFile(filepath.Dir(src), src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -367,18 +383,27 @@ func moveFile(src, dst string) error {
 	return nil
 }
 
+func activeDocument(contentType string) bool {
+	media := strings.ToLower(contentType)
+	return strings.Contains(media, "html") || strings.Contains(media, "xml")
+}
+
 func serveAttachmentFile(w http.ResponseWriter, r *http.Request, fullPath, origName string) {
-	info, err := os.Stat(fullPath)
-	if err != nil || info.IsDir() {
-		writeErr(w, http.StatusNotFound, errors.New("attachment not found"))
+	if sensitivePath(origName) {
+		writeErr(w, 403, os.ErrPermission)
 		return
 	}
-	f, err := os.Open(fullPath)
+	f, err := openGuardedFile(filepath.Dir(fullPath), fullPath)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, 403, os.ErrPermission)
 		return
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
 
 	head := make([]byte, 512)
 	n, _ := f.Read(head)
@@ -393,7 +418,7 @@ func serveAttachmentFile(w http.ResponseWriter, r *http.Request, fullPath, origN
 
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if ext == ".svg" || mimeType == "image/svg+xml" {
+	if ext == ".svg" || activeDocument(mimeType) {
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
 	}
 
@@ -414,7 +439,7 @@ func inspectAttachmentFile(attID, origName, fullPath, topicID string) store.Atta
 	}
 
 	var sample []byte
-	if f, err := os.Open(fullPath); err == nil {
+	if f, err := openGuardedFile(filepath.Dir(fullPath), fullPath); err == nil {
 		sample, _ = io.ReadAll(io.LimitReader(f, 512*1024))
 		_ = f.Close()
 	}
@@ -472,7 +497,11 @@ func findAttachmentInDir(dir, attID string) (fullPath, origName string, err erro
 		}
 		name := entry.Name()
 		if strings.HasPrefix(name, prefix) {
-			return filepath.Join(dir, name), strings.TrimPrefix(name, prefix), nil
+			orig := strings.TrimPrefix(name, prefix)
+			if sensitivePath(orig) || entry.Type()&os.ModeSymlink != 0 {
+				return "", "", os.ErrPermission
+			}
+			return filepath.Join(dir, name), orig, nil
 		}
 	}
 	return "", "", os.ErrNotExist
@@ -650,6 +679,9 @@ func (s *Server) handleSearchTopicFiles(w http.ResponseWriter, r *http.Request) 
 				return fs.SkipAll
 			}
 			if d.IsDir() {
+				return nil
+			}
+			if sensitivePath(name) || d.Type()&os.ModeSymlink != 0 {
 				return nil
 			}
 			if strings.HasPrefix(name, ".") && q == "" {

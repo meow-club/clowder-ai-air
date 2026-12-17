@@ -31,7 +31,7 @@ func TestCommonsEndpointsAndLiveWatcher(t *testing.T) {
 
 	srv := New(st, eng, reg)
 	t.Cleanup(func() { _ = srv.Close() })
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	t.Cleanup(ts.Close)
 
 	// 1. Before any writes, overview reports exists=false without creating .commons/.
@@ -172,7 +172,7 @@ func TestCommonsReadDoesNotTriggerWatcherLoop(t *testing.T) {
 
 	srv := New(st, eng, reg)
 	t.Cleanup(func() { _ = srv.Close() })
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	t.Cleanup(ts.Close)
 
 	subCh, cancel := eng.Broker().Subscribe(engine.GlobalTopicKey)

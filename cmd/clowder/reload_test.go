@@ -67,6 +67,7 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 		t.Fatalf("old server did not become healthy; log:\n%s", oldLog.String())
 	}
 	baseURL := localserver.NormalizeLoopbackURL(st.Addr)
+	client := &http.Client{Transport: localserver.SessionTransport{Base: http.DefaultTransport, DataPath: dbPath}}
 
 	// Ensure we clean up whichever new server takes over.
 	t.Cleanup(func() {
@@ -80,7 +81,7 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 	postJSON := func(path string, body any) map[string]any {
 		t.Helper()
 		b, _ := json.Marshal(body)
-		resp, err := http.Post(baseURL+path, "application/json", bytes.NewReader(b))
+		resp, err := client.Post(baseURL+path, "application/json", bytes.NewReader(b))
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
 		}
@@ -163,7 +164,7 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/topics/"+topicID+"/messages", nil)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("list messages from new server: %v", err)
 	}
@@ -243,6 +244,7 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 		t.Fatalf("v1 server did not become healthy; log:\n%s", v1Log.String())
 	}
 	baseURL := localserver.NormalizeLoopbackURL(st.Addr)
+	client := &http.Client{Transport: localserver.SessionTransport{Base: http.DefaultTransport, DataPath: dbPath}}
 
 	t.Cleanup(func() {
 		if cur, err := localserver.ReadState(dbPath); err == nil && cur.PID > 0 && cur.PID != v1Cmd.Process.Pid {
@@ -254,7 +256,7 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 	postJSON := func(path string, body any) map[string]any {
 		t.Helper()
 		b, _ := json.Marshal(body)
-		resp, err := http.Post(baseURL+path, "application/json", bytes.NewReader(b))
+		resp, err := client.Post(baseURL+path, "application/json", bytes.NewReader(b))
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
 		}
@@ -321,7 +323,7 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/topics/"+topicID+"/messages", nil)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("list messages from v3: %v", err)
 	}
@@ -351,7 +353,7 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 	}
 
 	tpReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/topics/"+topicID, nil)
-	tpGetResp, err := http.DefaultClient.Do(tpReq)
+	tpGetResp, err := client.Do(tpReq)
 	if err != nil {
 		t.Fatalf("get topic from v3: %v", err)
 	}

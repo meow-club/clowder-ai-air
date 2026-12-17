@@ -1,3 +1,4 @@
+import { startSession } from "./lib/session";
 import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/noto-sans-mono";
 import { StrictMode } from "react";
@@ -15,10 +16,10 @@ import { readCachedUIStyle } from "./lib/uiStyle";
 document.documentElement.dataset.uiStyle = readCachedUIStyle();
 installGlobalErrorHandlers();
 
-createRoot(document.getElementById("root")!).render(
+void startSession().then(() => createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
       <App />
     </ErrorBoundary>
   </StrictMode>,
-);
+));

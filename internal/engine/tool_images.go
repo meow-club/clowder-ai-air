@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -303,11 +305,12 @@ func loadToolImageBytes(cand runtime.ToolImage, cwd string) ([]byte, string, boo
 	}
 
 	if resolvedPath != "" {
-		info, err := os.Stat(resolvedPath)
-		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxToolImageBytes {
+		f, err := fileguard.Open(cwd, resolvedPath)
+		if err != nil {
 			return nil, resolvedPath, false
 		}
-		data, err := os.ReadFile(resolvedPath)
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, maxToolImageBytes+1))
 		if err != nil || len(data) == 0 || len(data) > maxToolImageBytes {
 			return nil, resolvedPath, false
 		}

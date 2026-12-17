@@ -43,7 +43,7 @@ func TestAskAndScheduleProposeCLI(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := server.New(st, eng, reg)
 	t.Cleanup(func() { srv.Close() })
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(testOwnerHandler(t, srv))
 	t.Cleanup(ts.Close)
 
 	// 1. clowder ask --option ... --json

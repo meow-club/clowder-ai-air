@@ -105,8 +105,9 @@ func runSessionSearchCLI(args []string, defaultDB string, dirs runtime.SessionSc
 		since = parsed
 	}
 
-	ctx := context.Background()
-	viewerAgentID := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
+	actor := cliActor()
+	ctx := store.WithActor(context.Background(), actor)
+	viewerAgentID := actor.ID
 
 	var hits []unifiedSessionHit
 	var excludeSessionIDs map[string]string
@@ -116,6 +117,8 @@ func runSessionSearchCLI(args []string, defaultDB string, dirs runtime.SessionSc
 		defer ro.Close()
 		if sids, err := ro.ListAllCLISessionIDs(ctx); err == nil {
 			excludeSessionIDs = sids
+		} else if actor.Kind != "owner" {
+			return err
 		}
 		if source == "all" || source == "clowder" {
 			clowderHits, err := searchClowderForSessionCLI(ctx, ro, query, *projectFlag, viewerAgentID, since, limit)
@@ -123,6 +126,8 @@ func runSessionSearchCLI(args []string, defaultDB string, dirs runtime.SessionSc
 				hits = append(hits, clowderHits...)
 			}
 		}
+	} else if actor.Kind != "owner" {
+		return err
 	}
 
 	// 2. Stream native CLI session files.
@@ -345,7 +350,8 @@ func runSessionReadCLI(args []string, defaultDB string, dirs runtime.SessionScan
 		*maxChars = 8000
 	}
 
-	ctx := context.Background()
+	actor := cliActor()
+	ctx := store.WithActor(context.Background(), actor)
 	var result runtime.SessionReadResult
 	var title string
 
@@ -368,10 +374,10 @@ func runSessionReadCLI(args []string, defaultDB string, dirs runtime.SessionScan
 		if err != nil {
 			return err
 		}
-		viewer := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
+
 		var turns []runtime.SessionTurn
 		for _, m := range msgs {
-			if m.Channel == store.ChannelDM && viewer != "" && m.AgentID != viewer && m.RecipientAgentID != viewer {
+			if !store.CanViewMessage(actor, m) {
 				continue
 			}
 			text := strings.TrimSpace(m.Content)
@@ -405,6 +411,21 @@ func runSessionReadCLI(args []string, defaultDB string, dirs runtime.SessionScan
 			Turns:      sliced,
 		}
 	} else {
+		if actor.Kind != "owner" {
+			// Managed native transcripts may contain DMs. Only expose their filtered Clowder copy.
+			ro, err := store.OpenReadOnly(*dataPath)
+			if err != nil {
+				return err
+			}
+			defer ro.Close()
+			managed, err := ro.ListAllCLISessionIDs(ctx)
+			if err != nil {
+				return err
+			}
+			if _, ok := managed[id]; ok {
+				return os.ErrPermission
+			}
+		}
 		res, err := runtime.ReadNativeSession(ctx, source, id, fromTurn, toTurn, *includeTools, dirs)
 		if err != nil {
 			return err

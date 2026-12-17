@@ -161,6 +161,9 @@ type TurnAccountBinding struct {
 }
 
 type Engine struct {
+	ingressMu   sync.Mutex
+	actorGrants sync.Map // per-turn credentials, revoked when executeTask returns
+
 	store   *store.Store
 	runners *runtime.Registry
 	broker  *Broker
@@ -2071,13 +2074,16 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		if binPath == "" {
 			binPath = "clowder"
 		}
+		token, revoke := e.GrantActor(store.AgentActor(agent.ID, tp))
+		defer revoke()
 		runEnv = map[string]string{
-			"CLOWDER_API_URL":    apiURL,
-			"CLOWDER_TOPIC_ID":   task.topicID,
-			"CLOWDER_MESSAGE_ID": msg.ID,
-			"CLOWDER_AGENT_ID":   agent.ID,
-			"CLOWDER_BIN":        binPath,
-			"CLOWDER_DATA_PATH":  dataPath,
+			"CLOWDER_AGENT_TOKEN": token,
+			"CLOWDER_API_URL":     apiURL,
+			"CLOWDER_TOPIC_ID":    task.topicID,
+			"CLOWDER_MESSAGE_ID":  msg.ID,
+			"CLOWDER_AGENT_ID":    agent.ID,
+			"CLOWDER_BIN":         binPath,
+			"CLOWDER_DATA_PATH":   dataPath,
 		}
 	}
 	if visualDir, vErr := TopicVisualDir(dataPath, task.topicID); vErr == nil && visualDir != "" {

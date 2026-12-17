@@ -2,8 +2,9 @@ package engine
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 )
 
 // TopicVisualDir returns the per-topic scratch directory used for inline HTML visuals
@@ -16,11 +17,7 @@ func TopicVisualDir(dataPath, topicID string) (string, error) {
 	if !isSafeSingleSegment(topicID) {
 		return "", errors.New("invalid topic id")
 	}
-	root, err := filepath.Abs(dataPath + ".visuals")
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(root, topicID), nil
+	return fileguard.ManagedDir(dataPath+".visuals", topicID)
 }
 
 // TopicVisualDir resolves the scratch visual directory for a topic on this Engine instance.

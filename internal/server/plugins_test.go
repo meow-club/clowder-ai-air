@@ -68,7 +68,7 @@ func TestPluginHTTPEndpointsAndAssetServing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := srv.Handler()
+	h := srv.ownerHandler()
 
 	// 1. POST /api/v1/plugins/install
 	body, _ := json.Marshal(map[string]any{"source": srcPlugin})

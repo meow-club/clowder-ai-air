@@ -295,9 +295,10 @@ func RequestHandover(ctx context.Context, addr string, req server.HandoverReques
 		return server.HandoverResult{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Close = true // Never reuse this connection across generations.
 
 	client := &http.Client{
-		Transport: &http.Transport{DisableKeepAlives: true},
+		Transport: http.DefaultTransport,
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {

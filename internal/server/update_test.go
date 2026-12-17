@@ -102,7 +102,7 @@ func TestServerUpdateEndpointsCheckAndApply(t *testing.T) {
 
 	// 1. Initial status
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/update/status", nil))
+	s.ownerHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/update/status", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/update/status code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -116,7 +116,7 @@ func TestServerUpdateEndpointsCheckAndApply(t *testing.T) {
 
 	// 2. Check for update -> collects v0.15.0 and v0.14.2 (excludes v0.14.1)
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/check", nil))
+	s.ownerHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/check", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/v1/update/check code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -132,7 +132,7 @@ func TestServerUpdateEndpointsCheckAndApply(t *testing.T) {
 
 	// 3. Apply update -> invokes applyCLIFn and handoverFn
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", nil))
+	s.ownerHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", nil))
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/v1/update/apply code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -182,7 +182,7 @@ func TestServerUpdateRejectsDevSelfUpdate(t *testing.T) {
 	s.SetVersion("dev")
 
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/check", nil))
+	s.ownerHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/check", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("check status code=%d", rec.Code)
 	}
@@ -195,7 +195,7 @@ func TestServerUpdateRejectsDevSelfUpdate(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", nil))
+	s.ownerHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", nil))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for dev self-update apply, got %d", rec.Code)
 	}
@@ -214,7 +214,7 @@ func TestUpdateAutoCheck(t *testing.T) {
 	request := func(method, path, body string, code int) string {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/update/"+path, strings.NewReader(body)))
+		s.ownerHandler().ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/update/"+path, strings.NewReader(body)))
 		if rec.Code != code {
 			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
 		}

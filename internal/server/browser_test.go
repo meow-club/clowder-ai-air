@@ -69,7 +69,7 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, req)
+		srv.ownerHandler().ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -204,7 +204,7 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 	wsReq.RemoteAddr = "127.0.0.1:54322"
 	wsReq.Header.Set("Origin", "https://evil.example.com")
 	wsRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(wsRec, wsReq)
+	srv.ownerHandler().ServeHTTP(wsRec, wsReq)
 	if wsRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for foreign origin, got %d", wsRec.Code)
 	}

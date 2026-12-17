@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -115,7 +114,7 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		rootEval = filepath.Clean(matchedRoot)
 	}
-	if !isPathWithin(target, rootEval) {
+	if sensitivePath(target) || !isPathWithin(target, rootEval) {
 		writeErr(w, http.StatusForbidden, errors.New("target path escapes workspace root"))
 		return
 	}
@@ -125,17 +124,28 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	root, err := os.OpenRoot(rootEval)
+	if err != nil {
+		writeErr(w, 403, err)
+		return
+	}
+	defer root.Close()
+	rel, err := filepath.Rel(rootEval, target)
+	if err != nil {
+		writeErr(w, 403, err)
+		return
+	}
 	if body.IsDir {
-		if err := os.MkdirAll(target, 0o755); err != nil {
+		if err := root.MkdirAll(rel, 0o755); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 	} else {
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
 				writeErr(w, http.StatusConflict, errors.New("file already exists"))
@@ -152,7 +162,7 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 	if info != nil {
 		modMs = info.ModTime().UnixMilli()
 	}
-	rel, _ := filepath.Rel(rootEval, target)
+
 	baseName := filepath.Base(target)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"entry": treeEntry{
@@ -235,7 +245,7 @@ func (s *Server) handleSearchTopicFS(w http.ResponseWriter, r *http.Request) {
 			}
 
 			name := d.Name()
-			if alwaysIgnoredTreeEntries[name] {
+			if sensitivePath(name) || alwaysIgnoredTreeEntries[name] {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -355,10 +365,16 @@ func (s *Server) handleTopicGitStatus(w http.ResponseWriter, r *http.Request) {
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	tctx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
 	defer cancel()
-	fullArgs := append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)
-	cmd := exec.CommandContext(tctx, "git", fullArgs...)
-	procutil.HideWindow(cmd)
-	return cmd.Output()
+	fullArgs := append([]string{"-C", dir, "--literal-pathspecs", "-c", "core.quotepath=false", "-c", "core.fsmonitor=false"}, args...)
+	cmd := procutil.CommandContext(tctx, "git", fullArgs...)
+	out := procutil.NewLimitedBuffer(8<<20, cancel)
+	cmd.Stdout = out
+	cmd.WaitDelay = 2 * time.Second
+	err := cmd.Run()
+	if out.Overflowed() {
+		return nil, errors.New("git output exceeds 8 MiB")
+	}
+	return out.Bytes(), err
 }
 
 func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus {
@@ -427,7 +443,7 @@ func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus
 		}
 		rel = strings.Trim(rel, `"`)
 		relSlash := filepath.ToSlash(rel)
-		if relSlash == "" {
+		if relSlash == "" || sensitivePath(relSlash) {
 			continue
 		}
 
@@ -451,7 +467,7 @@ func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus
 		st := stats[relSlash]
 		fullPath := filepath.Join(proj.Path, filepath.FromSlash(relSlash))
 		if status == "U" && st.add == 0 {
-			st.add = countSmallTextLines(fullPath)
+			st.add = countSmallTextLines(proj.Path, fullPath)
 		}
 
 		res.Files = append(res.Files, gitChangeFile{
@@ -471,12 +487,17 @@ func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus
 	return res
 }
 
-func countSmallTextLines(path string) int {
-	info, err := os.Stat(path)
+func countSmallTextLines(root, path string) int {
+	f, err := openGuardedFile(root, path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 128*1024 {
 		return 0
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(f, 128*1024))
 	if err != nil || len(data) == 0 {
 		return 0
 	}
@@ -542,6 +563,24 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	relSlash := filepath.ToSlash(cleanRel)
 
+	if !filepath.IsLocal(cleanRel) || cleanRel == "." || sensitivePath(cleanRel) {
+		writeErr(w, 403, os.ErrPermission)
+		return
+	}
+	f, openErr := openGuardedFile(matchedProj.Path, target)
+	if openErr == nil {
+		defer f.Close()
+	} else if !errors.Is(openErr, os.ErrNotExist) {
+		writeErr(w, 403, os.ErrPermission)
+		return
+	}
+	// Only individual tracked files, including deletions. A directory pathspec could expose hidden files.
+	if f == nil {
+		if out, err := runGit(r.Context(), matchedProj.Path, "ls-files", "-z", "--", relSlash); err != nil || string(out) != relSlash+"\x00" {
+			writeErr(w, 403, os.ErrPermission)
+			return
+		}
+	}
 	// Check if file is untracked.
 	porcelain, _ := runGit(r.Context(), matchedProj.Path, "status", "--porcelain=v1", "--", relSlash)
 	isUntracked := strings.HasPrefix(string(porcelain), "??")
@@ -551,13 +590,17 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 	var isBinary bool
 
 	if isUntracked {
-		diffText, truncated, isBinary = buildUntrackedDiff(target, relSlash)
+		if f == nil {
+			writeErr(w, 403, os.ErrPermission)
+			return
+		}
+		diffText, truncated, isBinary = buildUntrackedDiff(f, relSlash)
 	} else {
 		// Compare working tree + index against HEAD; fallback for unborn HEAD.
-		out, diffErr := runGit(r.Context(), matchedProj.Path, "diff", "--no-color", "HEAD", "--", relSlash)
+		out, diffErr := runGit(r.Context(), matchedProj.Path, "diff", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "HEAD", "--", relSlash)
 		if diffErr != nil {
-			stagedOut, _ := runGit(r.Context(), matchedProj.Path, "diff", "--no-color", "--cached", "--", relSlash)
-			unstagedOut, _ := runGit(r.Context(), matchedProj.Path, "diff", "--no-color", "--", relSlash)
+			stagedOut, _ := runGit(r.Context(), matchedProj.Path, "diff", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "--cached", "--", relSlash)
+			unstagedOut, _ := runGit(r.Context(), matchedProj.Path, "diff", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "--", relSlash)
 			out = append(stagedOut, unstagedOut...)
 		}
 		if len(out) > maxGitDiffBytes {
@@ -582,12 +625,7 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func buildUntrackedDiff(fullPath, relSlash string) (diffText string, truncated bool, isBinary bool) {
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return "", false, false
-	}
-	defer f.Close()
+func buildUntrackedDiff(f *os.File, relSlash string) (diffText string, truncated bool, isBinary bool) {
 
 	data, err := io.ReadAll(io.LimitReader(f, maxGitDiffBytes+1))
 	if err != nil {

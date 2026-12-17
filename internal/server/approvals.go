@@ -46,7 +46,6 @@ type resolveApprovalRequest struct {
 	Decision  string `json:"decision"` // "approve" | "reject" | "choose"
 	Option    string `json:"option"`
 	Reason    string `json:"reason"`
-	DecidedBy string `json:"decidedBy"`
 }
 
 type cancelApprovalRequest struct {
@@ -151,7 +150,7 @@ func (s *Server) handleResolveApproval(w http.ResponseWriter, r *http.Request) {
 		Decision:   body.Decision,
 		Option:     body.Option,
 		Reason:     body.Reason,
-		DecidedBy:  body.DecidedBy,
+		DecidedBy:  actorID(r),
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

@@ -27,7 +27,7 @@ func setupTopicServerWithRepo(t *testing.T, repoDir string) (*httptest.Server, s
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 
 	proj, err := st.EnsureProject(context.Background(), filepath.Base(repoDir), repoDir)
 	if err != nil {

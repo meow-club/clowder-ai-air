@@ -81,7 +81,7 @@ func uploadMultipartFile(t *testing.T, handler http.Handler, topicID, filename s
 
 func TestAttachmentUploadCommitPreviewSearchAndCleanup(t *testing.T) {
 	srv, st, eng, mock, dbPath := newAttachmentTestServer(t)
-	h := srv.Handler()
+	h := srv.ownerHandler()
 
 	// 1. Upload PNG image to staging (simulating NewTopicDraft before topic creation)
 	pngBytes, err := base64.StdEncoding.DecodeString(test1x1PNGBase64)
@@ -242,7 +242,7 @@ func TestAttachmentUploadCommitPreviewSearchAndCleanup(t *testing.T) {
 
 func TestAttachmentInvalidIDsRejected(t *testing.T) {
 	srv, st, _, _, _ := newAttachmentTestServer(t)
-	h := srv.Handler()
+	h := srv.ownerHandler()
 	tp, _ := st.CreateTopic(context.Background(), store.Topic{Title: "t"}, nil)
 
 	// Path traversal attempt in attachment ID
@@ -270,7 +270,7 @@ func TestAttachmentInvalidIDsRejected(t *testing.T) {
 
 func TestSearchTopicFilesFuzzyAndSkipIgnoredDirs(t *testing.T) {
 	srv, st, _, _, _ := newAttachmentTestServer(t)
-	h := srv.Handler()
+	h := srv.ownerHandler()
 
 	repoDir := t.TempDir()
 	mustWrite := func(rel string) {

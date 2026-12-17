@@ -375,6 +375,14 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	srv := server.New(st, eng, reg)
+	if err := srv.StartSession(absData); err != nil {
+		bridgeCancel()
+		_ = srv.Close()
+		_ = ln.Close()
+		_ = st.Close()
+		closeLogOnErr()
+		return nil, fmt.Errorf("session initialization: %w", err)
+	}
 	srv.SetPluginsManager(pluginMgr)
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)

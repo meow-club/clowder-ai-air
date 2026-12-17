@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -17,24 +19,25 @@ const (
 )
 
 type EventInput struct {
-	SourceID         string          `json:"sourceId"`
-	SourceName       string          `json:"sourceName,omitempty"`
-	Local            bool            `json:"local,omitempty"`
-	IdempotencyKey   string          `json:"idempotencyKey,omitempty"`
-	EventType        string          `json:"eventType,omitempty"`
-	Title            string          `json:"title,omitempty"`
-	Body             string          `json:"body,omitempty"`
-	URL              string          `json:"url,omitempty"`
-	TopicID          string          `json:"topicId,omitempty"`
-	TopicKey         string          `json:"topicKey,omitempty"`
-	ProjectID        string          `json:"projectId,omitempty"`
-	ProjectPath      string          `json:"projectPath,omitempty"`
-	Targets          []string        `json:"targets,omitempty"`
-	Mode             store.EventMode `json:"mode,omitempty"`
-	MaxWakesPerHour  int             `json:"-"`
-	DefaultProjectID string          `json:"-"`
-	DefaultTopicID   string          `json:"-"`
-	DefaultTargets   []string        `json:"-"`
+	PermissionMode   store.PermissionMode `json:"-"`
+	SourceID         string               `json:"sourceId"`
+	SourceName       string               `json:"sourceName,omitempty"`
+	Local            bool                 `json:"local,omitempty"`
+	IdempotencyKey   string               `json:"idempotencyKey,omitempty"`
+	EventType        string               `json:"eventType,omitempty"`
+	Title            string               `json:"title,omitempty"`
+	Body             string               `json:"body,omitempty"`
+	URL              string               `json:"url,omitempty"`
+	TopicID          string               `json:"topicId,omitempty"`
+	TopicKey         string               `json:"topicKey,omitempty"`
+	ProjectID        string               `json:"projectId,omitempty"`
+	ProjectPath      string               `json:"projectPath,omitempty"`
+	Targets          []string             `json:"targets,omitempty"`
+	Mode             store.EventMode      `json:"mode,omitempty"`
+	MaxWakesPerHour  int                  `json:"-"`
+	DefaultProjectID string               `json:"-"`
+	DefaultTopicID   string               `json:"-"`
+	DefaultTargets   []string             `json:"-"`
 }
 
 type EventResult struct {
@@ -137,7 +140,10 @@ func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
 	return out
 }
 
-func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, error) {
+func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (result EventResult, resultErr error) {
+	// Serialize admission and wake accounting for this local instance.
+	e.ingressMu.Lock()
+	defer e.ingressMu.Unlock()
 	sourceID, err := store.NormalizeIngressSourceID(in.SourceID)
 	if err != nil {
 		return EventResult{}, err
@@ -159,34 +165,31 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	}
 
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
-	claimedExplicit := false
-	if idemKey != "" {
-		existing, claimed, err := e.store.ClaimEventReceipt(ctx, sourceID, idemKey)
-		if err != nil {
-			return EventResult{}, err
+	if !in.Local {
+		if in.ProjectPath != "" {
+			return EventResult{}, errors.New("external project paths are not allowed")
 		}
-		if !claimed && existing != nil {
-			return EventResult{
-				Accepted:     true,
-				Deduplicated: true,
-				TopicID:      existing.TopicID,
-				MessageID:    existing.MessageID,
-				Action:       existing.Action,
-				Reason:       "duplicate idempotency key",
-			}, nil
-		}
-		claimedExplicit = true
-	}
-
-	releaseClaim := func() {
-		if claimedExplicit {
-			_ = e.store.DeleteEventReceipt(context.Background(), sourceID, idemKey)
+		if in.PermissionMode != store.PermissionFullAuto && mode == store.EventModeWake {
+			mode = store.EventModeNotify
 		}
 	}
-
-	tp, _, err := e.resolveEventTopic(ctx, sourceID, sourceName, in, title, body)
+	raw, err := json.Marshal(in)
 	if err != nil {
-		releaseClaim()
+		return EventResult{}, err
+	}
+	receiptKey := idemKey
+	if receiptKey == "" {
+		receiptKey = "auto:" + uuid.NewString()
+	}
+	rec, err := e.store.ClaimEventReceipt(ctx, sourceID, receiptKey, fmt.Sprintf("%x", sha256.Sum256(raw)))
+	if err != nil {
+		return EventResult{}, err
+	}
+	if rec.State == "committed" {
+		return EventResult{Accepted: true, Deduplicated: true, TopicID: rec.TopicID, MessageID: rec.MessageID, Action: rec.Action, Reason: "duplicate idempotency key"}, nil
+	}
+	tp, _, err := e.resolveEventTopic(ctx, sourceID, sourceName, in, title, body, rec.MessageID)
+	if err != nil {
 		return EventResult{}, err
 	}
 
@@ -214,6 +217,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	}
 
 	eventMsg, err := e.store.CreateMessage(ctx, store.Message{
+		ID:         rec.MessageID,
 		TopicID:    tp.ID,
 		Channel:    store.ChannelPublic,
 		SenderType: store.SenderEvent,
@@ -223,7 +227,6 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		Status:     store.StatusComplete,
 	})
 	if err != nil {
-		releaseClaim()
 		return EventResult{}, err
 	}
 
@@ -235,25 +238,23 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	e.publishTopicUpdated(tp)
 	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: eventMsg})
 
-	receiptKey := idemKey
-	if receiptKey == "" {
-		receiptKey = "auto:" + uuid.NewString()
-		_, _, _ = e.store.ClaimEventReceipt(ctx, sourceID, receiptKey)
-	}
-	finalizeReceipt := func(action string, woke bool) {
-		_ = e.store.CompleteEventReceipt(context.Background(), store.EventReceipt{
-			SourceID:       sourceID,
-			IdempotencyKey: receiptKey,
-			TopicID:        tp.ID,
-			MessageID:      eventMsg.ID,
-			Action:         action,
-			Woke:           woke,
-		})
-	}
-
+	// Never acknowledge a pending receipt. If finalization fails, replay
+	// reconciles the reserved message ID without a second dispatch.
+	defer func() {
+		rec.TopicID = tp.ID
+		rec.Action = result.Action
+		if rec.Action == "" {
+			rec.Action = "recorded"
+		}
+		rec.Woke = rec.Action == "woken" || rec.Action == "steered"
+		if err := e.store.CompleteEventReceipt(context.WithoutCancel(ctx), rec); err != nil {
+			result = EventResult{}
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 	switch mode {
 	case store.EventModeRecord:
-		finalizeReceipt("recorded", false)
+
 		return EventResult{
 			Accepted:  true,
 			TopicID:   tp.ID,
@@ -279,7 +280,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		eventMsg.RoutingNote = "已标为等你回复"
 		_ = e.store.UpdateMessage(context.Background(), eventMsg)
 		e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
-		finalizeReceipt("notified", false)
+
 		return EventResult{
 			Accepted:  true,
 			TopicID:   tp.ID,
@@ -300,12 +301,15 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	}
 	if maxWakes > 0 {
 		recent, cErr := e.store.CountRecentEventWakes(ctx, sourceID, time.Now().UTC().Add(-1*time.Hour))
-		if cErr == nil && recent >= maxWakes {
+		if cErr != nil {
+			return EventResult{}, cErr
+		}
+		if recent >= maxWakes {
 			reason := fmt.Sprintf("已达 %s 每小时唤醒上限（%d 次），仅留痕未唤醒", sourceName, maxWakes)
 			eventMsg.RoutingNote = reason
 			_ = e.store.UpdateMessage(context.Background(), eventMsg)
 			e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
-			finalizeReceipt("rate_limited", false)
+
 			return EventResult{
 				Accepted:  true,
 				TopicID:   tp.ID,
@@ -318,12 +322,10 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 
 	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
-		finalizeReceipt("recorded", false)
 		return EventResult{}, err
 	}
 	history, err := e.store.ListMessages(ctx, tp.ID, 0)
 	if err != nil {
-		finalizeReceipt("recorded", false)
 		return EventResult{}, err
 	}
 
@@ -334,7 +336,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 			_ = e.store.UpdateMessage(context.Background(), eventMsg)
 			e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
 		}
-		finalizeReceipt("recorded", false)
+
 		return EventResult{
 			Accepted:  true,
 			TopicID:   tp.ID,
@@ -415,7 +417,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 				summary = fmt.Sprintf("[%s] %s", strings.TrimSpace(eventMsg.EventMeta.EventType), strings.TrimSpace(eventMsg.EventMeta.Title))
 				summary = strings.TrimPrefix(summary, "[] ")
 			}
-			_, _ = e.enqueuePersistentEntry(ctx, store.QueueEntry{
+			if _, err := e.enqueuePersistentEntry(ctx, store.QueueEntry{
 				TopicID:         tp.ID,
 				SourceType:      store.QueueSourceEvent,
 				SourceMessageID: eventMsg.ID,
@@ -425,17 +427,17 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 				Mode:            string(routingMode),
 				RoutingNote:     routingNote,
 				Priority:        1,
-			})
+			}); err != nil {
+				return EventResult{}, err
+			}
 		}
 		if len(idleIDs) > 0 {
 			if err := e.dispatchTargets(tp.ID, idleIDs, routingMode, eventMsg, false, "", routingNote, 0, ""); err != nil {
-				finalizeReceipt("recorded", false)
 				return EventResult{}, err
 			}
 		}
 	}
 
-	finalizeReceipt(action, true)
 	return EventResult{
 		Accepted:  true,
 		TopicID:   tp.ID,
@@ -450,7 +452,7 @@ func (e *Engine) resolveEventTopic(
 	ctx context.Context,
 	sourceID, sourceName string,
 	in EventInput,
-	title, body string,
+	title, body, messageID string,
 ) (store.Topic, bool, error) {
 	if tid := strings.TrimSpace(in.TopicID); tid != "" {
 		tp, err := e.store.GetTopic(ctx, tid)
@@ -502,6 +504,14 @@ func (e *Engine) resolveEventTopic(
 		}
 	}
 
+	// No explicit topic, external key or default. A retry after CreateTopic
+	// must reuse the same topic even when the process died before CreateMessage.
+	reservedID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("clowder:event-topic:"+messageID)).String()
+	if existing, err := e.store.GetTopic(ctx, reservedID); err == nil {
+		return existing, false, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return store.Topic{}, false, err
+	}
 	projectIDs, err := e.resolveEventProjectIDs(ctx, in)
 	if err != nil {
 		return store.Topic{}, false, err
@@ -516,6 +526,7 @@ func (e *Engine) resolveEventTopic(
 		topicTitle = fmt.Sprintf("[%s] 外部事件", sourceName)
 	}
 	created, err := e.store.CreateTopic(ctx, store.Topic{
+		ID:          reservedID,
 		Title:       topicTitle,
 		TitleSource: titleSource,
 	}, projectIDs)

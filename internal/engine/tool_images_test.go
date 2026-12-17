@@ -291,6 +291,13 @@ func TestToolImagesEndToEndReadScreenshotOverwriteAndServe(t *testing.T) {
 	// Verify HTTP serving of both immutable snapshots via existing attachment endpoint
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
+	if err := srv.StartSession(dbPath); err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(filepath.Join(tmpDir, "session.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := srv.Handler()
 
 	for _, tc := range []struct {
@@ -303,7 +310,11 @@ func TestToolImagesEndToEndReadScreenshotOverwriteAndServe(t *testing.T) {
 		{"mcp green", r3.Images[0].URL, pngGreen},
 	} {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.url, nil))
+		req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+		req.Host = "localhost"
+		req.RemoteAddr = "127.0.0.1:23234"
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(key)))
+		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s returned %d: %s", tc.label, tc.url, rec.Code, rec.Body.String())
 		}

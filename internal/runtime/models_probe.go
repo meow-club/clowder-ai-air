@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const modelProbeTimeout = 8 * time.Second
@@ -118,7 +120,7 @@ var (
 )
 
 func probeEnv() []string {
-	env := append([]string{}, os.Environ()...)
+	env := append([]string{}, procutil.SafeEnv(os.Environ())...)
 	env = append(env, "CI=1", "NO_COLOR=1", "TERM=dumb")
 	return env
 }

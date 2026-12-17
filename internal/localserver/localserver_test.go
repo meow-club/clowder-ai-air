@@ -57,7 +57,7 @@ func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 	}
 	defer func() { _ = inst.Close(context.Background()) }()
 
-	resp, err := http.Get(inst.URL() + "/api/v1/agents")
+	resp, err := (&http.Client{Transport: SessionTransport{Base: http.DefaultTransport, DataPath: dbPath}}).Get(inst.URL() + "/api/v1/agents")
 	if err != nil {
 		t.Fatalf("GET /api/v1/agents: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestStartSkipsUnauthenticatedDeepSeekDSH(t *testing.T) {
 	}
 	defer func() { _ = inst.Close(context.Background()) }()
 
-	resp, err := http.Get(inst.URL() + "/api/v1/agents")
+	resp, err := (&http.Client{Transport: SessionTransport{Base: http.DefaultTransport, DataPath: dbPath}}).Get(inst.URL() + "/api/v1/agents")
 	if err != nil {
 		t.Fatalf("GET /api/v1/agents: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestStartLeavesTeamEmptyWhenNoLocalCLIsDetected(t *testing.T) {
 	}
 	defer func() { _ = inst.Close(context.Background()) }()
 
-	resp, err := http.Get(inst.URL() + "/api/v1/agents")
+	resp, err := (&http.Client{Transport: SessionTransport{Base: http.DefaultTransport, DataPath: dbPath}}).Get(inst.URL() + "/api/v1/agents")
 	if err != nil {
 		t.Fatalf("GET /api/v1/agents: %v", err)
 	}
