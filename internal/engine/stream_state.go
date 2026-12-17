@@ -103,6 +103,17 @@ func (sb *streamBuffer) markSegSep() {
 	sb.mu.Unlock()
 }
 
+func (sb *streamBuffer) clearWhitespaceOnlyContent() {
+	sb.mu.Lock()
+	if sb.content.Len() > 0 && strings.TrimSpace(sb.content.String()) == "" {
+		sb.content.Reset()
+		sb.utf16Len = 0
+		sb.needSegSep = false
+		sb.dirty = true
+	}
+	sb.mu.Unlock()
+}
+
 func (sb *streamBuffer) appendTextDelta(text string, maxTailRunes int) (sepRev, rev int64, tail string) {
 	sb.mu.Lock()
 	if text != "" {
@@ -559,6 +570,14 @@ func (seg *runSegment) markSegSep() {
 	seg.mu.Lock()
 	if seg.sb != nil {
 		seg.sb.markSegSep()
+	}
+	seg.mu.Unlock()
+}
+
+func (seg *runSegment) clearWhitespaceOnlyContent() {
+	seg.mu.Lock()
+	if seg.sb != nil {
+		seg.sb.clearWhitespaceOnlyContent()
 	}
 	seg.mu.Unlock()
 }

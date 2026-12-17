@@ -244,7 +244,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 
 		scanner := bufio.NewScanner(proc.stdout)
 		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
-		var sawError bool
+		var sawError, sawResult bool
 		for scanner.Scan() {
 			if ctx.Err() != nil {
 				break
@@ -260,6 +260,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 				emit(ev)
 			})
 			if isResult {
+				sawResult = true
 				// Close stdin cleanly so Claude exits once the current turn finishes.
 				handle.closeStdin()
 			}
@@ -272,8 +273,11 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 			emitTerminalEvent(ch, Event{Kind: EventDone})
 			return
 		}
-		if waitErr != nil && !sawError {
-			msg := waitErr.Error()
+		if !sawError && (waitErr != nil || !sawResult) {
+			msg := "claude 进程未返回结果事件即提前退出"
+			if waitErr != nil {
+				msg = waitErr.Error()
+			}
 			if tail := proc.stderrTail.String(); tail != "" {
 				msg = fmt.Sprintf("%s: %s", msg, tail)
 			}

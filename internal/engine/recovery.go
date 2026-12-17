@@ -197,6 +197,30 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		}
 	}
 
+	// Fatal: explicit model refusal (never retry).
+	if containsAny(lower, "stopreason=refusal", "模型拒绝响应") {
+		return ClassifiedError{
+			Kind:    ErrorKindPermission,
+			Summary: "模型拒绝响应",
+			Hint:    "上游模型拒绝生成回复，请调整请求或切换成员",
+		}
+	}
+
+	// Retryable: output/turn limit truncation (can safely continue from saved session).
+	if containsAny(lower,
+		"stopreason=max_tokens",
+		"stopreason=length",
+		"stopreason=max_turn_requests",
+		"status=incomplete",
+	) {
+		return ClassifiedError{
+			Kind:      ErrorKindTransient,
+			Retryable: true,
+			Summary:   "输出达到单次上限截断",
+			Hint:      "将自动接着截断处续跑",
+		}
+	}
+
 	// Retryable: transient rate limit or upstream overload.
 	if containsAny(lower,
 		"429",
@@ -279,6 +303,11 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"context deadline exceeded",
 		"no such host",
 		": eof",
+		"stopreason=cancelled",
+		"status=interrupted",
+		"未返回结果事件即提前退出",
+		"未返回回合结束信号即提前退出",
+		"上游以异常状态提前结束回合",
 	) || lower == "eof" || strings.HasSuffix(lower, " eof") {
 		return ClassifiedError{
 			Kind:      ErrorKindTransient,
@@ -352,6 +381,13 @@ func buildTransientContinuePrompt(cls ClassifiedError, rawErr string) string {
 		return fmt.Sprintf("[系统自动恢复] 上一轮执行因%s中断（%s），请直接从中断处继续完成剩余工作，不要重复已完成的操作。", summary, brief)
 	}
 	return fmt.Sprintf("[系统自动恢复] 上一轮执行因%s中断，请直接从中断处继续完成剩余工作，不要重复已完成的操作。", summary)
+}
+
+func buildEmptyReplyContinuePrompt(hadProgress bool) string {
+	if hadProgress {
+		return "[系统自动恢复] 你刚才完成思考或工具调用后未输出任何回复正文就结束了回合。请直接向用户输出完整结论或继续完成剩余步骤，不要重复已完成的操作。"
+	}
+	return "[系统自动恢复] 上一次调用未返回任何有效内容，请直接回复用户的请求。"
 }
 
 func formatRetryStepInput(cls ClassifiedError, rawErr string, attempt, maxAttempts int, delay time.Duration, resumeMidTurn bool) string {

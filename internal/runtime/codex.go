@@ -162,8 +162,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 				emitFinal(Event{Kind: EventDone})
 				return
 			}
-			if waitErr != nil && !sawError.Load() && !sawTurnDone.Load() {
-				msg := waitErr.Error()
+			if !sawError.Load() && !sawTurnDone.Load() {
+				msg := "codex 进程未返回回合结束信号即提前退出"
+				if waitErr != nil {
+					msg = waitErr.Error()
+				}
 				if c := connRef.Load(); c != nil {
 					if tail := c.StderrTail(); tail != "" {
 						msg = fmt.Sprintf("%s: %s", msg, tail)
@@ -658,12 +661,15 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 			} `json:"turn"`
 		}
 		if json.Unmarshal(params, &v) == nil {
-			if v.Turn.Status == "failed" || v.Turn.Error != nil {
+			status := strings.ToLower(strings.TrimSpace(v.Turn.Status))
+			if status == "failed" || v.Turn.Error != nil {
 				msg := "codex turn failed"
 				if v.Turn.Error != nil && v.Turn.Error.Message != "" {
 					msg = v.Turn.Error.Message
 				}
 				emit(Event{Kind: EventError, Err: msg})
+			} else if status == "interrupted" || status == "incomplete" {
+				emit(Event{Kind: EventError, Err: fmt.Sprintf("codex 回合未正常完成 (status=%s)", status)})
 			}
 		}
 		return true

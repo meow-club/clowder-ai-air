@@ -187,10 +187,14 @@ func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
 
 	if callErr == nil && len(res.Result) > 0 {
 		emitACPPromptResultUsage(res.Result, h.resolvedModel, h.emit)
-		if h.parser != nil && acpStopReason(res.Result) == "end_turn" {
+		stopReason := acpStopReason(res.Result)
+		if h.parser != nil {
 			if execErr := extractACPExecutorError(h.parser.takeTurnAssistantText()); execErr != "" {
 				callErr = errors.New(execErr)
 			}
+		}
+		if callErr == nil && h.ctx.Err() == nil {
+			callErr = acpAbnormalStopError(stopReason)
 		}
 	}
 
@@ -582,6 +586,23 @@ func acpStopReason(result json.RawMessage) string {
 		return ""
 	}
 	return strings.TrimSpace(resp.StopReason)
+}
+
+func acpAbnormalStopError(stopReason string) error {
+	switch strings.ToLower(strings.TrimSpace(stopReason)) {
+	case "", "end_turn":
+		return nil
+	case "max_tokens":
+		return errors.New("模型输出达到单次上限被截断 (stopReason=max_tokens)")
+	case "max_turn_requests":
+		return errors.New("回合达到最大请求步数上限 (stopReason=max_turn_requests)")
+	case "refusal":
+		return errors.New("模型拒绝响应 (stopReason=refusal)")
+	case "cancelled":
+		return errors.New("上游意外取消了本次回合 (stopReason=cancelled)")
+	default:
+		return fmt.Errorf("上游以异常状态提前结束回合 (stopReason=%s)", stopReason)
+	}
 }
 
 func extractACPExecutorError(lastAssistant string) string {

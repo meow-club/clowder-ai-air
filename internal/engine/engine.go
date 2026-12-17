@@ -135,10 +135,11 @@ type agentSlot struct {
 	activeChannel store.MessageChannel
 	activeMsgID   string
 	activeSeg     *runSegment
-	dmSentTargets map[slotKey]bool
-	pingReason      string
-	pendingAction   *store.ActionIntent
-	cancelReason    string
+	dmSentTargets    map[slotKey]bool
+	pingReason       string
+	pendingAction    *store.ActionIntent
+	proposedApproval bool
+	cancelReason     string
 	cancelTopicNote string
 	startedAt       time.Time
 	lastActivity  string
@@ -1862,6 +1863,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.dmSentTargets = map[slotKey]bool{}
 		s.pingReason = ""
 		s.pendingAction = nil
+		s.proposedApproval = false
 		s.cancelReason = ""
 		s.cancelTopicNote = ""
 		s.startedAt = time.Now().UTC()
@@ -1912,6 +1914,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.dmSentTargets = nil
 		s.pingReason = ""
 		s.pendingAction = nil
+		s.proposedApproval = false
 		s.lastActivity = ""
 		s.recentTools = nil
 		s.recentPaths = nil
@@ -2209,8 +2212,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		toolUseCount           int
 		attempt                int
 		hasModelProgress       bool
+		hasNonWhitespaceText   bool
+		hasThinking            bool
 		retriedFresh           bool
 		transientRetries       int
+		emptyReplyRetries      int
 		currentPrompt          = promptRes.Prompt
 		currentAttachments     = append([]runtime.Attachment(nil), baseTriggerAttachments...)
 		errText                string
@@ -2408,7 +2414,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					if firstContentAt.IsZero() {
 						firstContentAt = time.Now()
 					}
-					hasModelProgress = true
+					if strings.TrimSpace(ev.Text) != "" {
+						hasModelProgress = true
+						hasNonWhitespaceText = true
+					}
 				}
 				evMsgID, sepRev, rev, tail := seg.appendTextDelta(ev.Text, maxLiveTailRunes)
 				if sepRev > 0 {
@@ -2432,6 +2441,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 						firstContentAt = time.Now()
 					}
 					hasModelProgress = true
+					if strings.TrimSpace(ev.Text) != "" {
+						hasThinking = true
+					}
 				}
 				evMsgID, thinkStepID, rev := seg.appendThinking(ev.Text, now)
 				e.mu.Lock()
@@ -2566,7 +2578,67 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 		mergeUsage(attemptUsage)
 
-		if ctx.Err() != nil || errText == "" {
+		if ctx.Err() != nil {
+			break
+		}
+		if errText == "" {
+			// Guard against silent premature STOP where the model finishes with no
+			// visible reply text (e.g. thinking/tools followed by a lone "\n") and
+			// no explicit non-prose side effect (handoff/ping/ask/approve/DM/work).
+			if channel == store.ChannelPublic && !hasNonWhitespaceText {
+				e.mu.Lock()
+				hasSideEffect := slot.pendingAction != nil ||
+					slot.pingReason != "" ||
+					slot.proposedApproval ||
+					len(slot.dmSentTargets) > 0
+				e.mu.Unlock()
+				if !hasSideEffect {
+					if curID := seg.currentMsgID(); curID != "" {
+						if fresh, gErr := e.store.GetMessage(context.Background(), curID); gErr == nil && len(fresh.WorkRefs) > 0 {
+							hasSideEffect = true
+						}
+					}
+				}
+				if !hasSideEffect {
+					const maxEmptyReplyRetries = 1
+					canResume := newSessID != ""
+					canRetryFresh := !hasModelProgress && !canResume
+					if emptyReplyRetries < maxEmptyReplyRetries && (canResume || canRetryFresh) {
+						emptyReplyRetries++
+						stepInput := "模型未输出回复正文即提前结束，立即自动续跑 (1/1)"
+						rawDetail := "模型未输出有效正文即返回结束信号（仅空白或空回复）"
+						applog.Warn("engine", "turn.empty_retry",
+							"topic", applog.ShortID(task.topicID),
+							"agent", agent.ID,
+							"adapter", agent.Adapter,
+							"attempt", emptyReplyRetries,
+							"resumeMid", canResume,
+							"tools", toolUseCount,
+							"hasThinking", hasThinking,
+						)
+						if !recordRecoveryStep(fmt.Sprintf("empty-retry-%d", emptyReplyRetries), "空回复自动续跑", stepInput, rawDetail, 0) {
+							break
+						}
+						seg.clearWhitespaceOnlyContent()
+						if canResume {
+							requestedSessID = newSessID
+							currentPrompt = buildEmptyReplyContinuePrompt(hasThinking || toolUseCount > 0)
+							currentAttachments = nil
+						}
+						seg.markSegSep()
+						attempt++
+						continue
+					}
+					errText = "模型未输出回复正文即提前结束回合"
+					errPhase = "空回复异常"
+					finalCls = ClassifiedError{
+						Kind:    ErrorKindTransient,
+						Summary: "模型空回复中断",
+						Hint:    "发送「继续」即可接着当前进度续跑",
+					}
+					break
+				}
+			}
 			break
 		}
 
@@ -2632,6 +2704,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	stopFlusher()
 	msg, initialSeq, rawReply, finalThinking, finalTools, segHasProgress, didSplit, allSegMsgIDs := seg.finish()
 	cleanReply, textAct := ExtractActionBlock(rawReply, agent.ID, allAgents)
+	if strings.TrimSpace(cleanReply) == "" {
+		cleanReply = ""
+	}
 
 	e.mu.Lock()
 	turnPingReason := slot.pingReason
@@ -2747,6 +2822,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	msg.Usage = usage
 	msg.PreserveSeq = segHasProgress
 
+	totalRetries := transientRetries + emptyReplyRetries
 	switch {
 	case ctx.Err() != nil:
 		msg.Status = store.StatusInterrupted
@@ -2765,7 +2841,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		)
 	case errText != "":
 		msg.Status = store.StatusError
-		msg.ErrorText = formatErrorForUser(finalCls, errText, transientRetries)
+		msg.ErrorText = formatErrorForUser(finalCls, errText, totalRetries)
 		if finalCls.Kind == ErrorKindAuth {
 			e.notifyAuthFailure(agent, finalCls.Summary)
 		}
@@ -2776,7 +2852,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			"model", resolvedModel,
 			"phase", errPhase,
 			"kind", finalCls.Kind,
-			"retries", transientRetries,
+			"retries", totalRetries,
 			"dur", time.Duration(wallMS)*time.Millisecond,
 			"tools", toolUseCount,
 			"err", errText,
@@ -2797,7 +2873,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			"dur", time.Duration(wallMS)*time.Millisecond,
 			"ttft", time.Duration(ttftMS)*time.Millisecond,
 			"tools", toolUseCount,
-			"retries", transientRetries,
+			"retries", totalRetries,
 			"action", actName,
 			"ping", turnPingReason != "",
 		)
@@ -2864,7 +2940,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {
-		e.updateTopicStatus(task.topicID, store.TopicError, formatTopicErrorNote(agent.DisplayName, errPhase, finalCls, errText, transientRetries))
+		e.updateTopicStatus(task.topicID, store.TopicError, formatTopicErrorNote(agent.DisplayName, errPhase, finalCls, errText, totalRetries))
 		if finalCls.Kind == ErrorKindAuth {
 			e.broker.Publish(task.topicID, SSEEvent{
 				Type: "auth_required",
