@@ -1,5 +1,39 @@
 [
   {
+    "version": "2.0.17",
+    "date": "2026-12-17",
+    "items": [
+      {
+        "category": "feature",
+        "text": "支持一键跨平台安装缺失的 Agent CLI（设置 → CLI 工具与 `clowder cli install <id>`）：实时展示下载与安装进度，内置 Claude Code 与 Grok 原生 Go 下载及校验，自动适配 PowerShell / Unix Shell / uv / pnpm / Homebrew / WinGet，并在安装完成后自动刷新 PATH 与检测状态。"
+      },
+      {
+        "category": "feature",
+        "text": "支持细粒度按成员打断：多成员并发干活时，既可在正在输出的消息头部原地单独停止指定成员，也可在输入框「停当前」旁的分选下拉中按头像单停某位成员或全部停止，其余运行中的成员继续执行不受影响。"
+      },
+      {
+        "category": "feature",
+        "text": "放开工作区外本机文件的直接读取与预览：支持在标签页直接查看、渲染、播放与下载绝对路径、`~/...`、`file://`、跨目录相对路径及符号链接指向的本机文件与目录；外部 Markdown 文档内的相对链接与图片自动按当前文档目录解析，右键菜单同步补齐下载与复制图片。"
+      },
+      {
+        "category": "improvement",
+        "text": "引入统一跨平台全局 Tooltip 提示层，替代不一致的浏览器原生 title 浮窗，提供更清爽克制的悬停反馈。"
+      },
+      {
+        "category": "improvement",
+        "text": "Windows 端文件夹选择器升级为原生 IFileOpenDialog（FOS_PICKFOLDERS），并统一前端目录选择器中的跨平台文案。"
+      },
+      {
+        "category": "fix",
+        "text": "更新 Kimi 与 OpenCode 的成员头像及资源库图标为官方品牌 Logo。"
+      },
+      {
+        "category": "fix",
+        "text": "修复话题流内嵌审批卡片与 720px 对话时间线宽度未对齐的问题。"
+      }
+    ]
+  },
+  {
     "version": "2.0.16",
     "date": "2026-12-17",
     "items": [
