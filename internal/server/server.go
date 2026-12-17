@@ -27,7 +27,6 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
-	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -1980,17 +1979,7 @@ func pickLocalFolderOS(ctx context.Context) (string, error) {
 		return filepath.Clean(picked), nil
 
 	case "windows":
-		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", windowsFolderPickerScript())
-		procutil.HideWindow(cmd)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("open Windows folder picker: %s", strings.TrimSpace(string(out)))
-		}
-		picked := strings.TrimSpace(string(out))
-		if picked == "" {
-			return "", errFolderPickerCanceled
-		}
-		return filepath.Clean(picked), nil
+		return pickLocalFolderWindows(ctx)
 
 	case "linux":
 		if path, err := exec.LookPath("zenity"); err == nil {
@@ -2028,18 +2017,6 @@ func pickLocalFolderOS(ctx context.Context) (string, error) {
 	default:
 		return "", errFolderPickerUnsupported
 	}
-}
-
-func windowsFolderPickerScript() string {
-	return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ` +
-		`Add-Type -AssemblyName System.Windows.Forms; ` +
-		`$owner = New-Object System.Windows.Forms.Form; ` +
-		`$owner.TopMost = $true; ` +
-		`$owner.StartPosition = 'CenterScreen'; ` +
-		`$f = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
-		`$f.Description = '选择本地文件夹'; ` +
-		`if ($f.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.SelectedPath) }; ` +
-		`$owner.Dispose()`
 }
 
 // --- Static UI ---

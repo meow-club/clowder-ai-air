@@ -78,13 +78,3 @@ func TestStaticUIHandlerServesAssetsAndSPAFallback(t *testing.T) {
 		}
 	})
 }
-
-func TestWindowsFolderPickerScriptUsesUTF8AndTopMost(t *testing.T) {
-	ps := windowsFolderPickerScript()
-	if !strings.Contains(ps, "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8") {
-		t.Fatalf("Windows folder picker must force UTF-8 console output encoding, got: %s", ps)
-	}
-	if !strings.Contains(ps, "$owner.TopMost = $true") {
-		t.Fatalf("Windows folder picker must attach a TopMost owner form, got: %s", ps)
-	}
-}

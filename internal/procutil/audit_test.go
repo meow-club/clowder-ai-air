@@ -67,7 +67,7 @@ var allowedDynamicExecFuncs = map[string]bool{
 	"internal/server/file_actions.go:revealPathOS":       true,
 	"internal/server/file_actions.go:openPathDefaultOS":  true,
 	"internal/browser/open.go:OpenChromeExtensions":      true, // macOS/Linux branches; Windows branch uses HideWindow
-	"internal/server/server.go:pickLocalFolderOS":        true, // macOS/Linux branches; Windows branch uses HideWindow
+	"internal/server/server.go:pickLocalFolderOS":        true, // macOS/Linux branches; Windows uses native IFileOpenDialog COM
 	"internal/updater/desktop.go:buildDesktopFromSource": true, // macOS/Linux branches; Windows branch uses HideWindow
 }
 
