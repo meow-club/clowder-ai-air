@@ -1,3 +1,4 @@
+import { PluginSlotFrame } from "./PluginSlotFrame";
 import {
   Check,
   ChevronDown,
@@ -812,6 +813,8 @@ export function ScenePanel({
               <span className="scene-tab-count">{topicWorks.length}</span>
             )}
           </button>
+          <PluginSlotFrame slot="scene_tab" topicId={topic.id} onOpenFile={onOpenFile} onOpenWork={onOpenWork}
+            filePath={activeCenterTab?.kind === "file" ? activeCenterTab.fileRef : selectedIsDir ? undefined : selectedPath ?? undefined} />
           <button
             type="button"
             className={`scene-head-plus${refPickerOpen ? " is-active" : ""}`}

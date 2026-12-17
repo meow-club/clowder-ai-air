@@ -1,3 +1,4 @@
+import { PluginSlotFrame } from "./PluginSlotFrame";
 import {
   ArrowUp,
   ChevronDown,
@@ -1331,6 +1332,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           >
             <Paperclip size={14} />
           </button>
+          {variant === "chat" && topicId && (
+            <PluginSlotFrame slot="composer_toolbar" topicId={topicId} onInsert={(text) => editorRef.current?.insertTextAtSelection(text, selection)} />
+          )}
           {variant === "chat" && topicId && onQueueChange && (
             <QueueDrawerPill
               topicId={topicId}

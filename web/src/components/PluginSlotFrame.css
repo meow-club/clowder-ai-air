@@ -1,0 +1,106 @@
+.plugin-slot-entry-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal.plugin-frame-modal {
+  width: min(980px, 94vw);
+  max-width: 94vw;
+  height: min(760px, 88vh);
+  height: min(760px, 88dvh);
+  max-height: 88vh;
+  max-height: 88dvh;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--elevated);
+}
+
+.plugin-frame-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 6px 8px 6px 14px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.plugin-frame-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-strong);
+}
+.plugin-frame-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--scene-bg);
+}
+
+.plugin-frame-iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--paper);
+}
+
+.plugin-frame-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 20px;
+  overflow: auto;
+  text-align: center;
+  color: var(--ink-2);
+  background: var(--scene-bg);
+}
+
+.plugin-slot-entry { min-width: 0; max-width: 100%; }
+.plugin-slot-entry svg { flex-shrink: 0; }
+.scene-tabs .plugin-slot-entry { min-width: 24px; }
+dialog.plugin-frame-modal { margin: auto; color: var(--ink); border: 0; }
+dialog.plugin-frame-modal:not(.is-document) { width: min(640px, 94vw); height: min(600px, 88dvh); }
+dialog.plugin-frame-modal::backdrop { background: var(--scrim); }
+.plugin-frame-notice { padding: 8px 14px; overflow-wrap: anywhere; max-height: 25%; overflow: auto; }
+.plugin-slot-entry:focus-visible, .plugin-frame-modal button:focus-visible {
+  outline: 2px solid var(--blue-hover);
+  outline-offset: -2px;
+}
+
+.plugin-frame-state-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.plugin-frame-state-text {
+  max-width: 42ch;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+}
+
+.plugin-frame-state .btn {
+  margin-top: 4px;
+}

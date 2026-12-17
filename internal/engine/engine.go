@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -161,6 +162,7 @@ type TurnAccountBinding struct {
 }
 
 type Engine struct {
+	Plugins *plugins.Manager // wired before the engine accepts turns
 	store   *store.Store
 	runners *runtime.Registry
 	broker  *Broker
@@ -1616,6 +1618,7 @@ func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic,
 		return store.Topic{}, err
 	}
 	e.publishTopicUpdated(updated)
+	e.Plugins.Sealed(updated, "archived")
 	return updated, nil
 }
 
@@ -1968,6 +1971,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
 	}
 
+	publicTurn := task.trigger.Channel != store.ChannelDM && task.replyChannel != store.ChannelDM
+	var recall string
+	if publicTurn {
+		recall = e.Plugins.Before(ctx, tp, agent.ID, task.trigger.Content)
+	}
 	preparePrompt := func(cliSessID string) (TurnPromptResult, int64) {
 		allMsgs, _ := e.store.ListMessages(ctx, task.topicID, 0)
 		var seenIDs map[string]bool
@@ -2016,6 +2024,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			}
 			res.Prompt += "\n\n" + eb.String()
 		}
+		res.Prompt = recall + res.Prompt
 		return res, seenAtStart
 	}
 
@@ -2076,6 +2085,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			"CLOWDER_TOPIC_ID":   task.topicID,
 			"CLOWDER_MESSAGE_ID": msg.ID,
 			"CLOWDER_AGENT_ID":   agent.ID,
+			"CLOWDER_PROJECT_PATH": cwd,
 			"CLOWDER_BIN":        binPath,
 			"CLOWDER_DATA_PATH":  dataPath,
 		}
@@ -2812,6 +2822,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		watermark = msg.Seq
 	}
 	if msg.Status == store.StatusComplete {
+		if publicTurn {
+			e.Plugins.After(tp, agent.ID, task.trigger.Content, msg.Content, toolUseCount)
+		}
 		// If the CLI silently replaced the session ID mid-flight instead of resuming,
 		// drop stale seen markers so the new CLI session recovers prior topic history next turn.
 		if !retriedFresh && initialRequestedSessID != "" && newSessID != "" && newSessID != initialRequestedSessID {

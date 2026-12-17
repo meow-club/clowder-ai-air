@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/browser"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/websearch"
 )
 
@@ -37,6 +38,8 @@ func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) err
 		return nil
 	}
 	switch args[0] {
+	case "plugin":
+		return plugins.ServeMCP(args[1:], in, out)
 	case "browser":
 		fs := flag.NewFlagSet("mcp browser", flag.ContinueOnError)
 		apiURL := fs.String("api", "", "Clowder server base URL")
@@ -54,7 +57,7 @@ func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) err
 		}
 		return websearch.ServeStdio(in, out, resolveBrowserAPIURL(*apiURL, *dataPath))
 	default:
-		return fmt.Errorf("unknown mcp server %q (supported: browser, web-search)", args[0])
+		return fmt.Errorf("unknown mcp server %q (supported: browser, web-search, plugin)", args[0])
 	}
 }
 

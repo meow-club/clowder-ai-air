@@ -24,9 +24,10 @@ type RegistryFile struct {
 }
 
 type RegistryEntry struct {
+	Digest           string `json:"sha256,omitempty"`
 	ID               string `json:"id"`
 	Enabled          bool   `json:"enabled"`
-	SourceType       string `json:"sourceType"` // "git" | "archive" | "local" | "manual"
+	SourceType       string `json:"sourceType"` // "git" | "archive" | "local" | "manual" | "bundled"
 	Source           string `json:"source,omitempty"`
 	Subpath          string `json:"subpath,omitempty"`
 	Ref              string `json:"ref,omitempty"`
@@ -38,6 +39,9 @@ type RegistryEntry struct {
 
 // PluginInfo is the public status view returned by HTTP APIs and `clowder plugin list`.
 type PluginInfo struct {
+	UISlots          []Surface `json:"uiSlots,omitempty"`
+	ContentProviders []Surface `json:"contentProviders,omitempty"`
+	Digest           string    `json:"sha256,omitempty"`
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Version     string   `json:"version"`
@@ -76,6 +80,7 @@ type loadedPlugin struct {
 // Manager owns external plugin discovery, lifecycle, asset serving, and synchronization
 // into Clowder's 6 core harness registries (runtime, accounts, library, usage, cliupdate, store).
 type Manager struct {
+	host     extensionHost
 	dir       string
 	runners   *runtime.Registry
 	mu        sync.RWMutex
@@ -188,10 +193,26 @@ func (m *Manager) Reload() []PluginInfo {
 			lp.Manifest = mf
 		}
 
+		if lp.Err == "" && mf.SchemaVersion == 2 {
+			sum, scanErr := scanPackage(dirPath, mf)
+			if scanErr != nil {
+				lp.Err = scanErr.Error()
+			} else if entry.Digest != "" && sum != entry.Digest {
+				lp.Err = "插件包摘要已改变，请重新安装"
+			} else {
+				lp.Entry.Digest = sum
+				if entry.Digest == "" {
+					reg.Plugins[dirID] = lp.Entry
+					if err := m.writeRegistryLocked(reg); err != nil {
+						lp.Err = err.Error()
+					}
+				}
+			}
+		}
 		nextLoaded[dirID] = lp
 		order = append(order, dirID)
 
-		if lp.Err != "" || !lp.Enabled {
+		if lp.Err != "" || !lp.Enabled || mf.SchemaVersion == 2 {
 			continue
 		}
 
@@ -296,7 +317,12 @@ func (m *Manager) Remove(id string) error {
 		return err
 	}
 	reg := m.readRegistryLocked()
-	delete(reg.Plugins, id)
+	if e := reg.Plugins[id]; e.SourceType == "bundled" {
+		e.Enabled = false
+		reg.Plugins[id] = e
+	} else {
+		delete(reg.Plugins, id)
+	}
 	if err := m.writeRegistryLocked(reg); err != nil {
 		m.mu.Unlock()
 		return err
@@ -313,7 +339,8 @@ func (m *Manager) ResolveAssetPath(id, relPath string) (string, error) {
 	m.mu.RLock()
 	lp, ok := m.loaded[id]
 	var dir string
-	if ok {
+	if ok && lp.Err == "" && (lp.Manifest.SchemaVersion == 1 ||
+		lp.Enabled && relPath == lp.Manifest.Icon) {
 		dir = lp.Dir
 	}
 	m.mu.RUnlock()
@@ -340,7 +367,9 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 		status = "disabled"
 	}
 	var caps []string
-	if mf.ID != "" {
+	if mf.SchemaVersion == 2 {
+		caps = mf.Capabilities
+	} else if mf.ID != "" {
 		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
 		if mf.Library != nil {
 			caps = append(caps, "资源库写回")
@@ -364,7 +393,12 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 	if hasHook {
 		hookActions = append([]string(nil), mf.Hook.Actions...)
 	}
+	if mf.SchemaVersion == 2 && len(mf.Hooks) > 0 {
+		hasHook = true
+		hookActions = mf.Hooks
+	}
 	return PluginInfo{
+		UISlots: mf.UISlots, ContentProviders: mf.ContentProviders, Digest: lp.Entry.Digest,
 		ID:           lp.ID,
 		Name:         name,
 		Version:      ver,

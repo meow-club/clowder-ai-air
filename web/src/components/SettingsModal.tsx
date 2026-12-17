@@ -1,3 +1,4 @@
+import { PluginSlotFrame } from "./PluginSlotFrame";
 import {
   Camera,
   Cat,
@@ -869,6 +870,7 @@ export function SettingsModal({
             <Webhook size={15} />
             <span>外部事件</span>
           </button>
+          <PluginSlotFrame slot="settings_tab" />
         </nav>
 
         <section className="settings-content">

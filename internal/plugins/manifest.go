@@ -23,10 +23,11 @@ const (
 
 var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// Manifest is the declarative schema for `clowder-plugin.json` (v1).
+// Manifest is the declarative schema for `clowder-plugin.json` (v1 CLI or v2 extensions).
 // A CLI harness plugin with standard ACP support can be defined with zero code;
 // non-standard auth/model/account/BYOK behaviors opt into the language-agnostic Hook protocol.
 type Manifest struct {
+	Extensions
 	SchemaVersion int    `json:"schemaVersion"`
 	ID            string `json:"id"`
 	Version       string `json:"version"`
@@ -200,14 +201,38 @@ type CollectionPluginItem struct {
 
 // ParseManifest reads and validates `clowder-plugin.json` from pluginDir.
 func ParseManifest(pluginDir string) (Manifest, error) {
-	p := filepath.Join(pluginDir, ManifestFileName)
-	raw, err := os.ReadFile(p)
+	root, err := os.OpenRoot(pluginDir)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer root.Close()
+	raw, err := root.ReadFile(ManifestFileName)
 	if err != nil {
 		return Manifest{}, err
 	}
 	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
+	// v1 used to ignore all extension keys, including other vendors' shapes.
+	var legacy struct {
+		*Manifest
+		BundledDefault   json.RawMessage `json:"bundledDefault"`
+		Capabilities     json.RawMessage `json:"capabilities"`
+		UISlots          json.RawMessage `json:"uiSlots"`
+		MCPServers       json.RawMessage `json:"mcpServers"`
+		ContentProviders json.RawMessage `json:"contentProviders"`
+		Hooks            json.RawMessage `json:"hooks"`
+		Permissions      json.RawMessage `json:"permissions"`
+	}
+	legacy.Manifest = &m
+	if err := json.Unmarshal(raw, &legacy); err != nil {
 		return Manifest{}, fmt.Errorf("解析 %s 失败: %w", ManifestFileName, err)
+	}
+	if m.SchemaVersion == 2 {
+		if legacy.Permissions != nil {
+			return Manifest{}, errors.New("v2 权限必须通过 capabilities 声明")
+		}
+		if err := json.Unmarshal(raw, &m.Extensions); err != nil {
+			return Manifest{}, err
+		}
 	}
 	if err := m.Validate(); err != nil {
 		return Manifest{}, err
@@ -220,8 +245,8 @@ func (m *Manifest) Validate() error {
 	if m.SchemaVersion == 0 {
 		m.SchemaVersion = CurrentSchemaVer
 	}
-	if m.SchemaVersion != CurrentSchemaVer {
-		return fmt.Errorf("不支持的插件 schemaVersion=%d（当前仅支持 %d）", m.SchemaVersion, CurrentSchemaVer)
+	if m.SchemaVersion != CurrentSchemaVer && m.SchemaVersion != 2 {
+		return fmt.Errorf("不支持的插件 schemaVersion=%d（支持 1 / 2）", m.SchemaVersion)
 	}
 	m.ID = strings.ToLower(strings.TrimSpace(m.ID))
 	if !validPluginIDRe.MatchString(m.ID) {
@@ -236,6 +261,13 @@ func (m *Manifest) Validate() error {
 		m.Version = "0.0.0"
 	}
 	m.Kind = strings.ToLower(strings.TrimSpace(m.Kind))
+	if m.SchemaVersion == 2 {
+		if m.Kind == "" {
+			m.Kind = "extension"
+		}
+		return m.validateV2()
+	}
+	m.Extensions = Extensions{}
 	if m.Kind == "" {
 		m.Kind = "cli-harness"
 	}

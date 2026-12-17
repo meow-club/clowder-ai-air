@@ -30,6 +30,53 @@ func validateServerName(name string) error {
 	return nil
 }
 
+// SyncPluginMCP reconciles only generated entries. All transports go through
+// clowder mcp plugin so project/agent identity is resolved at invocation time.
+func (m *Manager) SyncPluginMCP(servers []MCPServer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lib, fresh, err := m.loadLocked()
+	if err != nil {
+		return
+	}
+	const marker = "clowder:plugin-v2"
+	previous := map[string]MCPServer{}
+	keep := lib.MCP[:0]
+	for _, s := range lib.MCP {
+		if s.Note == marker && len(s.Args) == 5 && s.Args[0] == "mcp" && s.Args[1] == "plugin" {
+			previous[s.Name] = s
+		} else {
+			keep = append(keep, s)
+		}
+	}
+	if len(servers) == 0 && len(previous) == 0 {
+		return
+	}
+	targets := m.targets()
+	for _, s := range servers {
+		if slices.ContainsFunc(keep, func(k MCPServer) bool { return k.Name == s.Name }) {
+			continue
+		}
+		s.Note = marker
+		if prev, ok := previous[s.Name]; ok {
+			s.Disabled, s.Agents, s.PausedAgents = prev.Disabled, prev.Agents, prev.PausedAgents
+		} else {
+			for _, t := range targets {
+				if t.Installed && t.MCPPath != "" {
+					s.Agents = append(s.Agents, t.ID)
+				}
+			}
+		}
+		keep = append(keep, s)
+	}
+	lib.MCP = keep
+	if m.materializeFreshBuiltinsLocked(lib, fresh) != nil || m.saveLocked(lib) != nil {
+		return
+	}
+	m.syncMCP(lib, targets, &SyncResult{})
+	_ = m.saveLocked(lib)
+}
+
 // syncMCP syncs all library MCP servers to installed targets, only touching entries owned by Clowder.
 func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 	if lib.Applied == nil {
@@ -76,6 +123,17 @@ func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 		for _, member := range g.members {
 			for _, name := range lib.Applied[member.ID].MCP {
 				ownedSet[name] = true
+			}
+		}
+		// Never adopt a user's same-name server just because a plugin was enabled.
+		for name, srv := range desired {
+			if srv.Note != "clowder:plugin-v2" || ownedSet[name] {
+				continue
+			}
+			for _, file := range append([]string{t.MCPPath}, t.MCPAlso...) {
+				if slices.ContainsFunc(readAgentMCPServers(file, t.MCPFormat), func(s MCPServer) bool { return s.Name == name }) {
+					delete(desired, name)
+				}
 			}
 		}
 		if len(desired) == 0 && len(ownedSet) == 0 {
@@ -522,6 +580,9 @@ func renderTOMLMCPBlock(format mcpFormat, s MCPServer) ([]string, error) {
 		if format == fmtCodex {
 			plain := map[string]string{}
 			var envVars []string
+			if s.Note == "clowder:plugin-v2" {
+				envVars = []string{"CLOWDER_AGENT_ID", "CLOWDER_PROJECT_PATH", "CLOWDER_TOPIC_ID"}
+			}
 			for k, v := range s.Env {
 				if m := envRefWhole.FindStringSubmatch(v); m != nil && m[1] == k {
 					envVars = append(envVars, k)

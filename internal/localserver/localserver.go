@@ -295,6 +295,9 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	runtime.HydrateProcessPATH(false)
 	reg := runtime.NewDefaultRegistry()
 	pluginMgr := plugins.NewManager(plugins.DefaultPluginsDir(absData), reg)
+	if exe, err := os.Executable(); err == nil {
+		pluginMgr.Bootstrap(filepath.Join(filepath.Dir(exe), "bundled-plugins"))
+	}
 	if loadedPlugins := pluginMgr.Reload(); len(loadedPlugins) > 0 {
 		log.Printf("loaded %d external plugin(s) from %s", len(loadedPlugins), pluginMgr.Dir())
 	}
@@ -361,6 +364,9 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 
 	eng := engine.New(st, reg)
 	eng.SetCLIEnv(baseURL, cliBin, absData)
+	libMgr := library.NewManager(library.DefaultDirForDB(absData))
+	pluginMgr.StartExtensions(libMgr, cliBin)
+	eng.Plugins = pluginMgr
 
 	bridgeCtx, bridgeCancel := context.WithCancel(context.Background())
 	if taken != nil {
@@ -376,7 +382,6 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 
 	srv := server.New(st, eng, reg)
 	srv.SetPluginsManager(pluginMgr)
-	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)
 	srv.SetLibraryManager(libMgr)
 	srv.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))

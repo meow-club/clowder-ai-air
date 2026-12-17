@@ -1,3 +1,4 @@
+import { PluginSlotFrame } from "./PluginSlotFrame";
 import {
   Archive,
   ArchiveRestore,
@@ -879,6 +880,7 @@ export function Sidebar({
           {schedulesRunning && <span className="sb-nav-live-dot is-breathing" aria-hidden="true" />}
           {schedulesCount > 0 && <span className="sb-nav-count">{schedulesCount}</span>}
         </button>
+        <PluginSlotFrame slot="sidebar_nav" topicId={activeTopicId ?? undefined} />
       </div>
 
       <div className="sb-topic-list-wrap">

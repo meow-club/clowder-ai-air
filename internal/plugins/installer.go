@@ -166,7 +166,12 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 			skipped = append(skipped, fmt.Sprintf("%s（与内置 CLI 同名，已跳过）", id))
 			continue
 		}
-		if err := installPluginDirAtomic(m.dir, id, dp.Dir); err != nil {
+		digest, err := scanPackage(dp.Dir, dp.Manifest)
+		if err != nil {
+			m.mu.Unlock()
+			return InstallResult{}, err
+		}
+		if err := installPluginDirAtomic(m.dir, id, dp.Dir, digest); err != nil {
 			m.mu.Unlock()
 			return InstallResult{}, fmt.Errorf("安装插件 %q 失败: %w", id, err)
 		}
@@ -188,6 +193,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 			Ref:              strings.TrimSpace(req.Ref),
 			Commit:           commit,
 			InstalledVersion: dp.Manifest.Version,
+			Digest:           digest,
 			InstalledAt:      installedAt,
 			UpdatedAt:        now,
 		}
@@ -364,10 +370,26 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 	if err != nil {
 		return nil, err
 	}
+	root, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	contained := func(rel string) bool {
+		if !filepath.IsLocal(rel) {
+			return false
+		}
+		child, err := root.OpenRoot(rel)
+		if err != nil {
+			return false
+		}
+		child.Close()
+		return true
+	}
 	if subpath != "" {
 		cleanSub := filepath.Clean(filepath.FromSlash(subpath))
 		target := filepath.Join(absRoot, cleanSub)
-		if !procutil.HasPathPrefix(target, absRoot) {
+		if !contained(cleanSub) {
 			return nil, fmt.Errorf("subpath %q 越界", subpath)
 		}
 		mf, err := ParseManifest(target)
@@ -391,7 +413,7 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 	}
 
 	// 2. Collection index (`clowder-plugins.json`).
-	if raw, err := os.ReadFile(filepath.Join(absRoot, CollectionFileName)); err == nil {
+	if raw, err := root.ReadFile(CollectionFileName); err == nil {
 		var col CollectionManifest
 		if err := json.Unmarshal(raw, &col); err != nil {
 			return nil, fmt.Errorf("解析 %s 失败: %w", CollectionFileName, err)
@@ -403,7 +425,7 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 				continue
 			}
 			target := filepath.Join(absRoot, rel)
-			if !procutil.HasPathPrefix(target, absRoot) {
+			if !contained(rel) {
 				return nil, fmt.Errorf("合集路径 %q 越界", item.Path)
 			}
 			mf, err := ParseManifest(target)
@@ -426,6 +448,9 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 	seen := map[string]bool{}
 	var out []discoveredPlugin
 	for _, base := range scanBases {
+		if base != absRoot && !contained("plugins") {
+			continue
+		}
 		entries, err := os.ReadDir(base)
 		if err != nil {
 			continue
@@ -589,7 +614,7 @@ func extractZipSafe(zipPath, destDir string) error {
 	}
 	for _, f := range zr.File {
 		target := filepath.Join(absDest, filepath.FromSlash(f.Name))
-		if !procutil.HasPathPrefix(target, absDest) {
+		if f.Mode()&os.ModeSymlink != 0 || !filepath.IsLocal(filepath.FromSlash(f.Name)) || !procutil.HasPathPrefix(target, absDest) {
 			return fmt.Errorf("压缩包路径越界: %s", f.Name)
 		}
 		if f.FileInfo().IsDir() {
@@ -645,7 +670,7 @@ func extractTarGzSafe(tgzPath, destDir string) error {
 			return err
 		}
 		target := filepath.Join(absDest, filepath.FromSlash(hdr.Name))
-		if !procutil.HasPathPrefix(target, absDest) {
+		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink || !filepath.IsLocal(filepath.FromSlash(hdr.Name)) || !procutil.HasPathPrefix(target, absDest) {
 			return fmt.Errorf("压缩包路径越界: %s", hdr.Name)
 		}
 		switch hdr.Typeflag {
@@ -671,7 +696,7 @@ func extractTarGzSafe(tgzPath, destDir string) error {
 	return nil
 }
 
-func installPluginDirAtomic(pluginsDir, id, srcDir string) error {
+func installPluginDirAtomic(pluginsDir, id, srcDir, digest string) error {
 	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
 		return err
 	}
@@ -690,8 +715,12 @@ func installPluginDirAtomic(pluginsDir, id, srcDir string) error {
 		return err
 	}
 	// Verify copied directory still parses cleanly.
-	if _, err := ParseManifest(stageDir); err != nil {
+	mf, err := ParseManifest(stageDir)
+	if err != nil {
 		return err
+	}
+	if sum, err := scanPackage(stageDir, mf); err != nil || sum != digest || mf.ID != id {
+		return errors.New("插件在安装时发生变化，请重试")
 	}
 
 	finalDir := filepath.Join(pluginsDir, id)
