@@ -7,11 +7,20 @@ import {
   FolderPlus,
   MessageSquare,
   PanelRight,
+  Pin,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   STATUS_META,
   isAgentReady,
@@ -49,6 +58,7 @@ import {
 import { sortTimelineMessages } from "../lib/topicStream";
 import { computeTopicRelations } from "../lib/topicTags";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { isTabPinned } from "../lib/workbenchTabs";
 import {
   flushTopicScrollSnapshots,
   getTopicScrollSnapshot,
@@ -91,6 +101,7 @@ interface ChatPaneProps {
   centerTabs: TopicCenterTabs;
   onSelectCenterTab: (tabId: string) => void;
   onCloseCenterTab: (tabId: string) => void;
+  onToggleCenterTabPin: (tabId: string) => void;
   onOpenFileTab: (fileRef: string) => void;
   onToggleScene: () => void;
   onOpenFilesPanel: (openAttachPicker?: boolean) => void;
@@ -221,6 +232,7 @@ export function ChatPane({
   centerTabs,
   onSelectCenterTab,
   onCloseCenterTab,
+  onToggleCenterTabPin,
   onOpenFileTab,
   onToggleScene,
   onOpenFilesPanel,
@@ -270,6 +282,8 @@ export function ChatPane({
     fileRef?: string;
   } | null>(null);
   const centerTabsRef = useRef<HTMLDivElement>(null);
+  const chatColRef = useRef<HTMLElement>(null);
+  const [sceneOverlayInset, setSceneOverlayInset] = useState(0);
   const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
   const [dropNotice, setDropNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -374,12 +388,120 @@ export function ChatPane({
   );
   hasCenterTabsRef.current = Boolean(activeCenterTab);
 
-  // Scroll newly activated center tab into view smoothly.
+  // Keep the active center tab fully visible inside the scrolling strip.
+  const revealActiveCenterTab = useCallback(() => {
+    const strip = centerTabsRef.current;
+    if (!strip) return;
+    const activeEl = strip.querySelector<HTMLElement>(".center-tab.is-active");
+    if (!activeEl) return;
+    const stripRect = strip.getBoundingClientRect();
+    const tabRect = activeEl.getBoundingClientRect();
+    if (tabRect.right > stripRect.right) {
+      strip.scrollLeft += tabRect.right - stripRect.right;
+    } else if (tabRect.left < stripRect.left) {
+      strip.scrollLeft -= stripRect.left - tabRect.left;
+    }
+  }, []);
+
+  // Re-reveal the active center tab whenever the strip itself changes width
+  // (right panel opened/resized, window resized), not only when the tab changes.
   useEffect(() => {
     if (!hasCenterTabs || !centerTabsRef.current) return;
-    const activeEl = centerTabsRef.current.querySelector(".center-tab.is-active") as HTMLElement | null;
-    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [hasCenterTabs, centerTabs.activeTabId, centerTabs.tabs.length]);
+    revealActiveCenterTab();
+    const strip = centerTabsRef.current;
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => revealActiveCenterTab());
+    ro.observe(strip);
+    return () => ro.disconnect();
+  }, [
+    hasCenterTabs,
+    topic.id,
+    centerTabs.activeTabId,
+    centerTabs.tabs.length,
+    revealActiveCenterTab,
+  ]);
+
+  // In narrow layouts the right panel overlays the chat column. Measure that overlap
+  // from the actual DOM geometry so the topbar and viewer toolbar reserve exactly the
+  // covered width and stay fully reachable instead of relying on window-width guesses.
+  useEffect(() => {
+    const col = chatColRef.current;
+    const parent = col?.parentElement;
+    if (!col || !parent) return;
+    const sceneEl = parent.querySelector<HTMLElement>(":scope > .scene-col");
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const colRect = col.getBoundingClientRect();
+      let inset = 0;
+      if (sceneEl) {
+        const sceneRect = sceneEl.getBoundingClientRect();
+        const overlap = Math.round(colRect.right - sceneRect.left);
+        if (sceneRect.width > 0 && overlap > 0) {
+          inset = Math.min(overlap, Math.max(0, Math.round(colRect.width) - 240));
+        }
+      }
+      setSceneOverlayInset((prev) => (prev === inset ? prev : inset));
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(measure);
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    ro?.observe(col);
+    ro?.observe(parent);
+    if (sceneEl) ro?.observe(sceneEl);
+    window.addEventListener("resize", schedule);
+    measure();
+    return () => {
+      window.removeEventListener("resize", schedule);
+      if (raf) window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+    };
+  }, [sceneOpen, topic.id]);
+
+  const focusCenterTab = (tabId: string) => {
+    const nodes = centerTabsRef.current?.querySelectorAll<HTMLElement>("[data-center-tab-id]");
+    if (!nodes) return;
+    for (const node of nodes) {
+      if (node.dataset.centerTabId === tabId) {
+        node.focus({ preventScroll: true });
+        return;
+      }
+    }
+  };
+
+  const handleCenterTabKeyDown = (
+    e: React.KeyboardEvent<HTMLElement>,
+    currentTabId: string,
+  ) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelectCenterTab(currentTabId);
+      return;
+    }
+    if (
+      e.key !== "ArrowLeft" &&
+      e.key !== "ArrowRight" &&
+      e.key !== "Home" &&
+      e.key !== "End"
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const ids = ["chat", ...centerTabs.tabs.map((tab) => tab.id)];
+    const currentIdx = ids.indexOf(currentTabId);
+    if (currentIdx < 0) return;
+    let nextIdx = currentIdx;
+    if (e.key === "ArrowLeft") nextIdx = (currentIdx - 1 + ids.length) % ids.length;
+    else if (e.key === "ArrowRight") nextIdx = (currentIdx + 1) % ids.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else nextIdx = ids.length - 1;
+    const nextId = ids[nextIdx];
+    onSelectCenterTab(nextId);
+    focusCenterTab(nextId);
+  };
 
   // Escape returns from an open file/diff tab back to chat (unless a lightbox or input handles it).
   useEffect(() => {
@@ -1067,10 +1189,17 @@ export function ChatPane({
   const primaryProject = topic.projects[0] ?? null;
   const extraRepoCount = Math.max(0, topic.projects.length - 1);
   const attachedPaths = useMemo(() => topic.projects.map((p) => p.path), [topic.projects]);
+  const chatRightInset = sceneOpen ? sceneOverlayInset : 0;
 
   return (
     <section
+      ref={chatColRef}
       className="chat-col"
+      style={
+        chatRightInset > 0
+          ? ({ "--scene-overlay-inset": `${chatRightInset}px` } as CSSProperties)
+          : undefined
+      }
       data-file-drop-target="chat"
       onDragEnter={(e) => {
         const mode = detectDragMode(e.dataTransfer);
@@ -1115,14 +1244,31 @@ export function ChatPane({
         }
       }}
     >
-      <header className={`chat-topbar${!sceneOpen ? " is-scene-closed" : ""}`}>
+      <header
+        className={`chat-topbar${!sceneOpen ? " is-scene-closed" : ""}`}
+        style={chatRightInset > 0 ? { paddingRight: `${18 + chatRightInset}px` } : undefined}
+      >
         <div className="chat-topbar-left">
           {hasCenterTabs ? (
-            <div className="center-tabs" ref={centerTabsRef} role="tablist" aria-label="主区视图标签">
+            <div
+              className="center-tabs"
+              ref={centerTabsRef}
+              role="tablist"
+              aria-label="主区视图标签"
+              onWheel={(e) => {
+                const strip = centerTabsRef.current;
+                if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                  strip.scrollLeft += e.deltaY;
+                }
+              }}
+            >
               <button
                 type="button"
                 role="tab"
                 aria-selected={centerTabs.activeTabId === "chat"}
+                tabIndex={centerTabs.activeTabId === "chat" ? 0 : -1}
+                data-center-tab-id="chat"
                 className={`center-tab${centerTabs.activeTabId === "chat" ? " is-active" : ""}`}
                 title={
                   primaryProject
@@ -1130,6 +1276,7 @@ export function ChatPane({
                     : topic.title
                 }
                 onClick={() => onSelectCenterTab("chat")}
+                onKeyDown={(e) => handleCenterTabKeyDown(e, "chat")}
               >
                 <MessageSquare size={13.5} strokeWidth={1.85} className="center-tab-ico" />
                 <span className="center-tab-name">对话</span>
@@ -1137,6 +1284,7 @@ export function ChatPane({
 
               {centerTabs.tabs.map((tab) => {
                 const isActive = centerTabs.activeTabId === tab.id;
+                const pinned = isTabPinned(tab);
                 const fullTooltip =
                   tab.kind === "diff"
                     ? `${tab.repoName}/${tab.relPath}（Git 更改）`
@@ -1145,9 +1293,10 @@ export function ChatPane({
                   <div
                     key={tab.id}
                     role="tab"
-                    tabIndex={0}
+                    tabIndex={isActive ? 0 : -1}
                     aria-selected={isActive}
-                    className={`center-tab${isActive ? " is-active" : ""}`}
+                    data-center-tab-id={tab.id}
+                    className={`center-tab${isActive ? " is-active" : ""}${pinned ? " is-pinned" : ""}`}
                     title={fullTooltip}
                     onClick={() => onSelectCenterTab(tab.id)}
                     onContextMenu={(e) => {
@@ -1164,15 +1313,10 @@ export function ChatPane({
                     onAuxClick={(e) => {
                       if (e.button === 1) {
                         e.preventDefault();
-                        onCloseCenterTab(tab.id);
+                        if (!pinned) onCloseCenterTab(tab.id);
                       }
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onSelectCenterTab(tab.id);
-                      }
-                    }}
+                    onKeyDown={(e) => handleCenterTabKeyDown(e, tab.id)}
                   >
                     {tab.kind === "diff" ? (
                       <FileDiff size={13.5} strokeWidth={1.85} className="center-tab-ico is-diff" />
@@ -1183,15 +1327,36 @@ export function ChatPane({
                     <button
                       type="button"
                       className="center-tab-close"
-                      title="关闭标签"
-                      aria-label={`关闭 ${tab.title}`}
+                      style={{
+                        marginRight: pinned ? -4 : -2,
+                        color: pinned ? "var(--amber)" : undefined,
+                      }}
+                      title={pinned ? "取消固定" : "固定标签"}
+                      aria-label={pinned ? `取消固定 ${tab.title}` : `固定 ${tab.title}`}
+                      aria-pressed={pinned}
+                      onAuxClick={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onCloseCenterTab(tab.id);
+                        onToggleCenterTabPin(tab.id);
                       }}
                     >
-                      <X size={12} />
+                      <Pin size={11} fill={pinned ? "currentColor" : "none"} />
                     </button>
+                    {!pinned && (
+                      <button
+                        type="button"
+                        className="center-tab-close"
+                        title="关闭标签"
+                        aria-label={`关闭 ${tab.title}`}
+                        onAuxClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseCenterTab(tab.id);
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
                   </div>
                 );
               })}

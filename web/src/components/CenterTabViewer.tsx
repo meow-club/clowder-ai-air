@@ -13,7 +13,7 @@ import {
   Music,
   WrapText,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   api,
@@ -22,6 +22,11 @@ import {
   type Project,
   type TopicFilePreview,
 } from "../lib/api";
+import {
+  buildSideBySideRows,
+  parseUnifiedDiff,
+  type DiffViewMode,
+} from "../lib/diffView";
 import {
   basenameOfPath,
   canonicalizeFileRef,
@@ -41,6 +46,7 @@ export type CenterTab =
       title: string;
       fileRef: string;
       canonicalPath?: string;
+      pinned?: boolean;
     }
   | {
       id: string;
@@ -50,6 +56,7 @@ export type CenterTab =
       repoName: string;
       relPath: string;
       status: string;
+      pinned?: boolean;
     };
 
 export interface TopicCenterTabs {
@@ -120,66 +127,6 @@ function readInitialWrap(): boolean {
   } catch {
     return true;
   }
-}
-
-interface ParsedDiffLine {
-  kind: "meta" | "hunk" | "add" | "del" | "ctx";
-  oldLine: string;
-  newLine: string;
-  text: string;
-}
-
-function parseUnifiedDiff(raw: string): ParsedDiffLine[] {
-  if (!raw) return [];
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
-  }
-  const out: ParsedDiffLine[] = [];
-  let oldNo = 0;
-  let newNo = 0;
-  let inHunk = false;
-
-  for (const line of lines) {
-    if (line.startsWith("@@ ")) {
-      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (m) {
-        oldNo = Number.parseInt(m[1], 10);
-        newNo = Number.parseInt(m[2], 10);
-      }
-      inHunk = true;
-      out.push({ kind: "hunk", oldLine: "", newLine: "", text: line });
-      continue;
-    }
-    if (!inHunk) {
-      if (
-        line.startsWith("diff --git ") ||
-        line.startsWith("index ") ||
-        line.startsWith("--- ") ||
-        line.startsWith("+++ ") ||
-        line.startsWith("new file mode") ||
-        line.startsWith("deleted file mode")
-      ) {
-        out.push({ kind: "meta", oldLine: "", newLine: "", text: line });
-        continue;
-      }
-    }
-    if (line.startsWith("+")) {
-      out.push({ kind: "add", oldLine: "", newLine: String(newNo++), text: line });
-    } else if (line.startsWith("-")) {
-      out.push({ kind: "del", oldLine: String(oldNo++), newLine: "", text: line });
-    } else if (line.startsWith("\\")) {
-      out.push({ kind: "meta", oldLine: "", newLine: "", text: line });
-    } else {
-      out.push({
-        kind: "ctx",
-        oldLine: oldNo > 0 ? String(oldNo++) : "",
-        newLine: newNo > 0 ? String(newNo++) : "",
-        text: line,
-      });
-    }
-  }
-  return out;
 }
 
 interface CenterTabViewerProps {
@@ -784,6 +731,7 @@ function DiffTabContent({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [diffView, setDiffView] = useState<DiffViewMode>("unified");
 
   useEffect(() => {
     let cancelled = false;
@@ -809,6 +757,7 @@ function DiffTabContent({
   }, [topicId, tab.repoPath, tab.relPath]);
 
   const parsed = useMemo(() => parseUnifiedDiff(data?.diff ?? ""), [data?.diff]);
+  const sideBySideRows = useMemo(() => buildSideBySideRows(parsed), [parsed]);
   const stats = useMemo(() => {
     let add = 0;
     let del = 0;
@@ -852,6 +801,29 @@ function DiffTabContent({
         </div>
 
         <div className="center-viewer-actions">
+          {data && !data.isBinary && parsed.length > 0 && (
+            <div className="center-viewer-seg" role="group" aria-label="差异视图">
+              <button
+                type="button"
+                aria-pressed={diffView === "unified"}
+                className={`center-viewer-seg-btn${diffView === "unified" ? " is-active" : ""}`}
+                onClick={() => setDiffView("unified")}
+                title="统一差异视图"
+              >
+                Unified
+              </button>
+              <button
+                type="button"
+                aria-pressed={diffView === "side-by-side"}
+                className={`center-viewer-seg-btn${diffView === "side-by-side" ? " is-active" : ""}`}
+                onClick={() => setDiffView("side-by-side")}
+                title="左右并排对比"
+              >
+                Side-by-Side
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             className={`center-viewer-icon-btn${softWrap ? " is-active" : ""}`}
@@ -938,6 +910,35 @@ function DiffTabContent({
           <div className="md-file-modal-state">二进制文件更改，不支持文本 diff 预览</div>
         ) : parsed.length === 0 ? (
           <div className="md-file-modal-state">无文本内容差异</div>
+        ) : diffView === "side-by-side" ? (
+          <div className={`git-diff-sbs${softWrap ? " is-wrap" : ""}`}>
+            {sideBySideRows.map((row, i) =>
+              row.kind === "meta" || row.kind === "hunk" ? (
+                <div
+                  key={i}
+                  className={`git-diff-sbs-full ${
+                    row.kind === "hunk" ? "is-hunk" : "is-meta"
+                  }`}
+                >
+                  {row.text || " "}
+                </div>
+              ) : (
+                <Fragment key={i}>
+                  <div className={`git-diff-sbs-cell is-old ${sideBySideCellClass(row.old.kind)}`}>
+                    <span className="git-diff-ln">{row.old.lineNo}</span>
+                    <span className="git-diff-code">{row.old.text || " "}</span>
+                  </div>
+                  <div className={`git-diff-sbs-cell is-new ${sideBySideCellClass(row.new.kind)}`}>
+                    <span className="git-diff-ln">{row.new.lineNo}</span>
+                    <span className="git-diff-code">{row.new.text || " "}</span>
+                  </div>
+                </Fragment>
+              ),
+            )}
+            {data?.truncated && (
+              <div className="md-file-truncated">差异内容超过 256 KB，已截断显示</div>
+            )}
+          </div>
         ) : (
           <div className={`git-diff-lines${softWrap ? " is-wrap" : ""}`}>
             {parsed.map((line, i) => (
@@ -955,4 +956,11 @@ function DiffTabContent({
       </div>
     </div>
   );
+}
+
+function sideBySideCellClass(kind: "ctx" | "add" | "del" | "empty"): string {
+  if (kind === "add") return "is-add";
+  if (kind === "del") return "is-del";
+  if (kind === "empty") return "is-empty";
+  return "is-ctx";
 }

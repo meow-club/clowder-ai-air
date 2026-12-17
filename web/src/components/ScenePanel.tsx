@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  FileDiff,
   FilePlus,
   Files,
   Folder,
@@ -21,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   api,
   type FSSearchHit,
+  type GitRepoStatus,
   type Project,
   type Topic,
   type TreeEntry,
@@ -32,7 +34,7 @@ import {
   parentDirOfPath,
 } from "../lib/fileRef";
 import { isImeComposing } from "../lib/ime";
-import { type CenterTab } from "./CenterTabViewer";
+import { makeDiffCenterTab, type CenterTab } from "./CenterTabViewer";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -41,7 +43,7 @@ import { WORK_KIND_LABELS, formatRelativeWorkTime } from "./WorkPreviewSurface";
 import { type BrowsingWorktree } from "./WorktreePopover";
 import "./ScenePanel.css";
 
-type PanelTab = "files" | "works";
+type PanelTab = "files" | "works" | "changes";
 type SortMode = "name" | "modified" | "type";
 
 const SORT_LABELS: Record<SortMode, string> = {
@@ -130,6 +132,7 @@ interface ScenePanelProps {
   browseWorktree?: BrowsingWorktree | null;
   onResetBrowseWorktree?: () => void;
   onOpenFile: (fileRef: string) => void;
+  onOpenDiff: (tab: CenterTab) => void;
   onQuoteFile: (refText: string) => void;
   onOpenWork: (workId: string, version?: number) => void;
   width?: number;
@@ -155,6 +158,7 @@ export function ScenePanel({
   browseWorktree,
   onResetBrowseWorktree,
   onOpenFile,
+  onOpenDiff,
   onQuoteFile,
   onOpenWork,
   width,
@@ -167,6 +171,13 @@ export function ScenePanel({
   const [showHidden, setShowHidden] = useState<boolean>(readInitialShowHidden);
   const [searchQuery, setSearchQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [gitState, setGitState] = useState<{
+    topicId: string;
+    repos: GitRepoStatus[];
+    loading: boolean;
+    loaded: boolean;
+    error: string | null;
+  }>({ topicId: "", repos: [], loading: false, loaded: false, error: null });
 
   const [expandedRepos, setExpandedRepos] = useState<Record<string, boolean>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
@@ -192,7 +203,9 @@ export function ScenePanel({
   const [searchTruncated, setSearchTruncated] = useState(false);
 
   const sortMenuRef = useRef<HTMLDivElement>(null);
+  const sceneTabsRef = useRef<HTMLDivElement>(null);
   const sceneBodyRef = useRef<HTMLDivElement>(null);
+  const gitRequestSeqRef = useRef(0);
   const pendingScrollPathRef = useRef<string | null>(null);
   const treeCacheRef = useRef(treeCache);
   treeCacheRef.current = treeCache;
@@ -424,6 +437,45 @@ export function ScenePanel({
     };
   }, [activeTab, searchQuery, showHidden, topic.id, effectiveProjects.length, browseWorktree?.path]);
 
+  const loadChanges = useCallback(async () => {
+    const topicId = topic.id;
+    const seq = ++gitRequestSeqRef.current;
+    setGitState((prev) =>
+      prev.topicId === topicId
+        ? { ...prev, loading: true, error: null }
+        : { topicId, repos: [], loading: true, loaded: false, error: null },
+    );
+    try {
+      const repos = await api.getTopicGitStatus(topicId);
+      if (seq !== gitRequestSeqRef.current) return;
+      setGitState({ topicId, repos, loading: false, loaded: true, error: null });
+    } catch (e) {
+      if (seq !== gitRequestSeqRef.current) return;
+      setGitState({
+        topicId,
+        repos: [],
+        loading: false,
+        loaded: false,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }, [topic.id]);
+
+  useEffect(() => {
+    void loadChanges();
+  }, [loadChanges, fsReconnectTick]);
+
+  useEffect(() => {
+    return () => {
+      gitRequestSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const activeEl = sceneTabsRef.current?.querySelector(".scene-tab.is-active") as HTMLElement | null;
+    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab]);
+
   const handleRefresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
@@ -434,11 +486,21 @@ export function ScenePanel({
           const trees = await api.setTopicFSWatch(topic.id, watchClientId, paths);
           applyTreeListings(Object.values(trees));
         }
+      } else if (activeTab === "changes") {
+        await loadChanges();
       }
     } finally {
       window.setTimeout(() => setRefreshing(false), 260);
     }
-  }, [refreshing, activeTab, watchedDirsKey, watchClientId, topic.id, applyTreeListings]);
+  }, [
+    refreshing,
+    activeTab,
+    watchedDirsKey,
+    watchClientId,
+    topic.id,
+    applyTreeListings,
+    loadChanges,
+  ]);
 
   // Reveal and highlight a requested file/folder path in the tree.
   useEffect(() => {
@@ -580,6 +642,17 @@ export function ScenePanel({
 
   const singleRepo = effectiveProjects.length === 1;
   const attachedPaths = topic.projects.map((p) => p.path);
+  const gitReady = gitState.topicId === topic.id;
+  const gitRepos = gitReady ? gitState.repos : [];
+  const gitLoading = gitReady ? gitState.loading : true;
+  const gitLoaded = gitReady && gitState.loaded;
+  const gitError = gitReady ? gitState.error : null;
+  const changeRepos = gitRepos.filter(
+    (repo) => repo.isGitRepo && (repo.files.length > 0 || Boolean(repo.error)),
+  );
+  const changeCount = changeRepos.reduce((sum, repo) => sum + repo.files.length, 0);
+  const searchPlaceholder =
+    activeTab === "files" ? "搜索文件" : activeTab === "changes" ? "搜索更改" : "搜索本话题作品";
 
   const renderInlineCreateRow = (depth: number) => {
     if (!creating) return null;
@@ -786,9 +859,9 @@ export function ScenePanel({
       style={width !== undefined ? { width } : undefined}
     >
       {resizer}
-      {/* Row 1: Top Tabs (文件 / 作品 / +) + Collapse */}
+      {/* Row 1: Top Tabs (文件 / 作品 / 更改 / +) + Collapse */}
       <div className="scene-head">
-        <div className="scene-tabs" role="tablist" aria-label="右侧面板">
+        <div className="scene-tabs" ref={sceneTabsRef} role="tablist" aria-label="右侧面板">
           <button
             type="button"
             role="tab"
@@ -811,6 +884,20 @@ export function ScenePanel({
             {topicWorks.length > 0 && (
               <span className="scene-tab-count">{topicWorks.length}</span>
             )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "changes"}
+            className={`scene-tab${activeTab === "changes" ? " is-active" : ""}`}
+            onClick={() => {
+              setActiveTab("changes");
+              if (activeTab !== "changes") void loadChanges();
+            }}
+          >
+            <FileDiff size={14} strokeWidth={1.8} />
+            <span>更改</span>
+            {changeCount > 0 && <span className="scene-tab-count">{changeCount}</span>}
           </button>
           <button
             type="button"
@@ -931,6 +1018,21 @@ export function ScenePanel({
             </button>
           </div>
         </div>
+      ) : activeTab === "changes" ? (
+        <div className="scene-subbar">
+          <span className="scene-subbar-title">工作区更改</span>
+          <div className="scene-actions">
+            <button
+              type="button"
+              className={`scene-act-btn${refreshing || gitLoading ? " is-spinning" : ""}`}
+              title="刷新更改"
+              aria-label="刷新更改"
+              onClick={() => void handleRefresh()}
+            >
+              <RefreshCw size={14} strokeWidth={1.7} />
+            </button>
+          </div>
+        </div>
       ) : null}
 
       {activeTab === "files" && browseWorktree && (
@@ -957,8 +1059,8 @@ export function ScenePanel({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={activeTab === "files" ? "搜索文件" : "搜索本话题作品"}
-            aria-label={activeTab === "files" ? "搜索文件" : "搜索本话题作品"}
+            placeholder={searchPlaceholder}
+            aria-label={searchPlaceholder}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
               if (e.key === "Escape" && searchQuery) {
@@ -1028,6 +1130,91 @@ export function ScenePanel({
                   </button>
                 ))}
               </div>
+            );
+          })()
+        ) : activeTab === "changes" ? (
+          (() => {
+            const q = searchQuery.trim().toLowerCase();
+            if (gitLoading && !gitLoaded) {
+              return <div className="scene-empty-note">正在读取更改…</div>;
+            }
+            if (gitError) {
+              return (
+                <div className="scene-empty-note" title={gitError}>
+                  无法读取 Git 更改
+                </div>
+              );
+            }
+            if (changeRepos.length === 0) {
+              return <div className="scene-empty-note">当前工作区没有未提交更改</div>;
+            }
+            const filteredRepos = changeRepos
+              .map((repo) => ({
+                repo,
+                files: q
+                  ? repo.files.filter(
+                      (file) =>
+                        file.relPath.toLowerCase().includes(q) ||
+                        file.path.toLowerCase().includes(q),
+                    )
+                  : repo.files,
+              }))
+              .filter(({ repo, files }) => files.length > 0 || Boolean(repo.error));
+            if (filteredRepos.length === 0) {
+              return <div className="scene-empty-note">未找到匹配更改</div>;
+            }
+            const showRepoName = filteredRepos.length > 1;
+            return (
+              <>
+                {filteredRepos.map(({ repo, files }) => (
+                  <div key={repo.projectId || repo.projectPath} className="repo-block">
+                    {showRepoName && (
+                      <div className="scene-change-repo" title={shortenHomePath(repo.projectPath)}>
+                        {repo.projectName}
+                        {repo.branch ? ` · ${repo.branch}` : ""}
+                      </div>
+                    )}
+                    {repo.error && <div className="scene-empty-note">{repo.error}</div>}
+                    {files.map((file) => {
+                      const { fileName, dirPart } = splitRelPath(file.relPath);
+                      const tab = makeDiffCenterTab({
+                        repoPath: repo.projectPath,
+                        repoName: repo.projectName,
+                        relPath: file.relPath,
+                        status: file.status,
+                      });
+                      const isSelected = activeCenterTab?.id === tab.id;
+                      return (
+                        <button
+                          key={file.path}
+                          type="button"
+                          className={`tree-row scene-change-row${isSelected ? " is-selected" : ""}`}
+                          title={file.path}
+                          onClick={() => onOpenDiff(tab)}
+                        >
+                          <span className={`git-status-badge is-${file.status.toLowerCase()}`}>
+                            {file.status}
+                          </span>
+                          <span className="tree-hit-main">
+                            <span className="tree-row-name">{fileName}</span>
+                            {dirPart && <span className="tree-hit-sub">{dirPart}</span>}
+                          </span>
+                          {(file.additions > 0 || file.deletions > 0) && (
+                            <span className="git-diff-stat">
+                              {file.additions > 0 && (
+                                <span className="is-add">+{file.additions}</span>
+                              )}
+                              {file.deletions > 0 && (
+                                <span className="is-del">-{file.deletions}</span>
+                              )}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </>
             );
           })()
         ) : searchQuery.trim() ? (
