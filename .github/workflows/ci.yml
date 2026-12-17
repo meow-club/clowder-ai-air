@@ -70,3 +70,42 @@ jobs:
           pnpm install --frozen-lockfile || pnpm install
           pnpm typecheck
           pnpm test
+
+  arch-guard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check schema and core engine scope
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          CHANGED_FILES="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+
+          SCHEMA_FLAG=0
+          if echo "$CHANGED_FILES" | grep -qx "internal/store/schema_guard_test.go"; then
+            SCHEMA_FLAG=1
+          fi
+          if git diff -U0 "$BASE_SHA" "$HEAD_SHA" -- 'internal/store/*.go' ':(exclude)*_test.go' | grep -E '^\+.*CREATE[[:space:]]+(VIRTUAL[[:space:]]+)?TABLE' >/dev/null; then
+            SCHEMA_FLAG=1
+          fi
+
+          ENGINE_ADDED="$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" -- 'internal/engine/*.go' ':(exclude)*_test.go' | awk '{sum += $1} END {print sum + 0}')"
+
+          {
+            echo "## Architecture Guardrail Summary"
+            echo ""
+            echo "- Schema table change detected: \`$SCHEMA_FLAG\`"
+            echo "- \`internal/engine\` non-test lines added: \`$ENGINE_ADDED\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$SCHEMA_FLAG" -eq 1 ]; then
+            echo "::warning title=Schema 表变更提醒::本 PR 涉及 SQLite 业务表或 schema_guard_test.go 变更。请确认已通过 RFC 对齐，且未引入持久化 Jobs 队列、跨表事务对账或多头状态机（见 CONTRIBUTING.md）。"
+          fi
+          if [ "$ENGINE_ADDED" -gt 400 ]; then
+            echo "::warning title=核心编排改动较大提醒::internal/engine 非测试代码新增 ${ENGINE_ADDED} 行（> 400）。请确认本 PR 仅聚焦单一目标且已提前对齐方案（见 CONTRIBUTING.md）。"
+          fi
