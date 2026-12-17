@@ -24,6 +24,7 @@ func TestBackendControllerRecoversDeadAttachedServerOnSamePort(t *testing.T) {
 	}))
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	writeDesktopServerState(t, dbPath, addr)
 
 	initial, err := resolveOrStartBackend(addr, dbPath, "v2.0.0-test", nil)
 	if err != nil {
@@ -159,6 +160,7 @@ func TestAttachedWatchdogAutoRecoversAfterOutage(t *testing.T) {
 	}))
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	writeDesktopServerState(t, dbPath, addr)
 
 	initial, err := resolveOrStartBackend(addr, dbPath, "v2.0.0-test", nil)
 	if err != nil {

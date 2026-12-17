@@ -102,6 +102,24 @@ func waitForHealthy(addr string, timeout time.Duration) (healthSnapshot, bool) {
 	return healthSnapshot{}, false
 }
 
+// waitForStartedServer waits for the specific child process to publish server.json
+// and answer health on that actual address, never probing an old listener.
+func waitForStartedServer(dataPath string, pid int, timeout time.Duration) (*serverState, bool) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if st, err := readServerState(dataPath); err == nil && st.PID == pid && strings.TrimSpace(st.Addr) != "" {
+			if _, ok := queryServerHealth(st.Addr); ok {
+				return st, true
+			}
+		}
+		if !isProcessAlive(pid) {
+			return nil, false
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	return nil, false
+}
+
 func waitForProcessExit(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -140,10 +158,11 @@ func startDetachedServer(exePath, addr, dataPath string, out io.Writer) error {
 	pid := cmd.Process.Pid
 	_ = cmd.Process.Release()
 
-	if _, ok := waitForHealthy(addr, 8*time.Second); !ok {
+	st, ok := waitForStartedServer(absData, pid, 8*time.Second)
+	if !ok {
 		return fmt.Errorf("服务启动超时（pid=%d），请查看日志：%s", pid, logPath)
 	}
-	fmt.Fprintf(out, "Clowder AI 已在后台启动 (pid=%d, %s)\n", pid, normalizeLoopbackURL(addr))
+	fmt.Fprintf(out, "Clowder AI 已在后台启动 (pid=%d, %s)\n", pid, normalizeLoopbackURL(st.Addr))
 	fmt.Fprintf(out, "日志：%s\n", logPath)
 	return nil
 }
