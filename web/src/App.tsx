@@ -16,6 +16,7 @@ import { InboxDrawer } from "./components/InboxDrawer";
 import { buildInboxPendingEntries } from "./lib/inbox";
 import { DesktopTitlebar } from "./components/DesktopTitlebar";
 import { FileActionProvider } from "./components/FileContextMenu";
+import { GlobalTooltip } from "./components/GlobalTooltip";
 import {
   getDesktopPlatform,
   hasCustomDesktopTitlebar,
@@ -2026,6 +2027,7 @@ export function App() {
       ) : (
         shellContent
       )}
+      <GlobalTooltip />
     </UIStyleContext.Provider>
   );
 }

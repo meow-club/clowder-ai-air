@@ -54,6 +54,7 @@
   --z-popover: 60;
   --z-modal: 80;
   --z-toast: 120;
+  --z-tooltip: 400;
 
   /* Scrollbars */
   --scrollbar-thumb: rgba(55, 53, 47, 0.16);
