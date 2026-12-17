@@ -143,6 +143,7 @@ func TestLocalEventsLoopbackGuardAndZeroConfig(t *testing.T) {
 
 	// Direct loopback works zero-config without pre-creating a source.
 	reqLocal := httptest.NewRequest(http.MethodPost, "/api/v1/local/events", bytes.NewBufferString(`{"source":"ci","topicKey":"build-9","title":"Build 9","body":"tests passed","mode":"record"}`))
+	reqLocal.Host = "127.0.0.1:3030"
 	reqLocal.RemoteAddr = "127.0.0.1:55555"
 	recLocal := httptest.NewRecorder()
 	h.ServeHTTP(recLocal, reqLocal)

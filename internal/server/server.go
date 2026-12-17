@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -2082,11 +2084,77 @@ func writeErr(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
+func splitHostOnly(hostport string) string {
+	h := strings.TrimSpace(hostport)
+	if h == "" {
+		return ""
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	}
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	return strings.ToLower(strings.TrimSpace(h))
+}
+
+func isAllowedLocalHost(hostport string) bool {
+	h := splitHostOnly(hostport)
+	if h == "" {
+		return true
+	}
+	if h == "localhost" || h == "wails.localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	// IP literals (127.0.0.1, ::1, LAN/Tailscale IPs) do not resolve via DNS and are immune to DNS rebinding.
+	return net.ParseIP(h) != nil
+}
+
+func isAllowedRequestOrigin(origin, reqHost string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" && scheme != "wails" {
+		return false
+	}
+	// Allow same-origin requests (e.g. LAN, Tailscale, or user-configured reverse proxy).
+	if strings.EqualFold(strings.TrimSpace(u.Host), strings.TrimSpace(reqHost)) {
+		return true
+	}
+	// Allow local loopback & Wails desktop origins across local dev ports (e.g. Vite :5173 -> :3030).
+	h := splitHostOnly(u.Host)
+	if h == "localhost" || h == "wails.localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")) {
+		// External webhook ingress and browser extension WebSocket enforce their own auth / origin checks.
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/v1/ingest/") || p == "/api/v1/browser/ws" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// Block DNS rebinding attempts against direct loopback connections with foreign domain Host headers.
+		if isLoopbackRequest(r) && !isAllowedLocalHost(r.Host) {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("forbidden host %q", r.Host))
+			return
+		}
+
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !isAllowedRequestOrigin(origin, r.Host) {
+				writeErr(w, http.StatusForbidden, errors.New("forbidden cross-origin request"))
+				return
+			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		}

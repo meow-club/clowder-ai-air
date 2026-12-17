@@ -41,6 +41,7 @@ func TestWebSearchHTTPConfigEnableAndUninstall(t *testing.T) {
 			_ = json.NewEncoder(&buf).Encode(body)
 		}
 		req := httptest.NewRequest(method, path, &buf)
+		req.Host = "127.0.0.1:3030"
 		req.RemoteAddr = "127.0.0.1:54321"
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
