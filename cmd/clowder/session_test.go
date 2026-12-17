@@ -114,6 +114,9 @@ func TestSessionCLISearchDedupPrivacyAndRead(t *testing.T) {
 		}
 	}
 
+	if err := runSessionCLIWithDirs([]string{"read", "claude:sess-dup"}, dbPath, dirs, &out); !os.IsPermission(err) {
+		t.Fatalf("managed transcript must be filtered: %v", err)
+	}
 	// Read external claude session with --turns 1-2
 	out.Reset()
 	if err := runSessionCLIWithDirs([]string{"read", "claude:sess-ext", "--turns", "1-2"}, dbPath, dirs, &out); err != nil {

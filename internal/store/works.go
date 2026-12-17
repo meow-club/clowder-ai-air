@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -152,6 +153,9 @@ func (s *Store) PublishWork(
 	case err != nil:
 		return Work{}, WorkVersion{}, err
 	default:
+		if actor, ok := ActorFromContext(ctx); ok && actor.Kind == "agent" && (actor.TopicID != w.TopicID || actor.ID != w.AgentID) {
+			return Work{}, WorkVersion{}, os.ErrPermission
+		}
 		w.Kind = WorkKind(kindRaw)
 		w.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 		w.LatestVersion++

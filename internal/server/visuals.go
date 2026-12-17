@@ -15,16 +15,17 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 const (
-	maxVisualHTMLBytes   = 512 * 1024       // 512 KB
-	maxVisualMediaBytes  = 8 * 1024 * 1024  // 8 MB
-	maxRawFileBytes      = 16 * 1024 * 1024 // 16 MB (images)
-	maxRichMediaBytes    = 64 * 1024 * 1024 // 64 MB (pdf/video/audio/download)
-	maxPreviewTextBytes  = 256 * 1024       // 256 KB
+	maxVisualHTMLBytes        = 512 * 1024       // 512 KB
+	maxVisualMediaBytes       = 8 * 1024 * 1024  // 8 MB
+	maxRawFileBytes           = 16 * 1024 * 1024 // 16 MB (images)
+	maxRichMediaBytes         = 64 * 1024 * 1024 // 64 MB (pdf/video/audio/download)
+	maxPreviewTextBytes       = 256 * 1024       // 256 KB
 	maxPreviewFullLines       = 800
 	previewWindowLines        = 240
 	maxDirPreviewEntries      = 200
@@ -155,7 +156,7 @@ func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := filepath.Join(dir, name)
-	resolved, err := resolveWithinRoot(target, dir)
+	f, err := openGuardedFile(dir, target)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, http.StatusNotFound, errors.New("visual not found"))
@@ -165,7 +166,8 @@ func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	info, err := os.Stat(resolved)
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		writeErr(w, http.StatusNotFound, errors.New("visual not found"))
 		return
@@ -181,12 +183,6 @@ func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("visual HTML exceeds 512 KB limit"))
 			return
 		}
-		f, err := os.Open(resolved)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		defer f.Close()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", visualHTMLCSP)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -204,12 +200,6 @@ func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusRequestEntityTooLarge, errors.New("visual media exceeds 8 MB limit"))
 		return
 	}
-	f, err := os.Open(resolved)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer f.Close()
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if ext == ".svg" {
@@ -246,11 +236,6 @@ func (s *Server) collectTopicAllowedRoots(ctx context.Context, tp store.Topic) [
 	if adir, aErr := s.engine.TopicAttachmentsDir(tp.ID); aErr == nil && adir != "" {
 		addRoot(adir)
 	}
-	if allProjects, pErr := s.store.ListProjects(ctx); pErr == nil {
-		for _, p := range allProjects {
-			addRoot(p.Path)
-		}
-	}
 	return allowedRoots
 }
 
@@ -277,19 +262,6 @@ func (s *Server) collectTopicScopedRoots(ctx context.Context, tp store.Topic) []
 		add(wtRoot)
 	}
 	return roots
-}
-
-func matchRootForPath(candEval string, roots []string) string {
-	for _, root := range roots {
-		rootEval, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			rootEval = filepath.Clean(root)
-		}
-		if isPathWithin(candEval, rootEval) {
-			return root
-		}
-	}
-	return ""
 }
 
 func formatExternalDisplayPath(resolved string) string {
@@ -321,60 +293,35 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 }
 
 func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
-	topicRoots := s.collectTopicScopedRoots(ctx, tp)
-	ownRoots := make([]string, 0, len(topicRoots)+2)
-	ownRoots = append(ownRoots, topicRoots...)
-	if vdir, vErr := s.engine.TopicVisualDir(tp.ID); vErr == nil && vdir != "" {
-		ownRoots = append(ownRoots, vdir)
+	roots := s.collectTopicAllowedRoots(ctx, tp)
+	if sensitivePath(cleanPath) || (!filepath.IsAbs(cleanPath) && !filepath.IsLocal(cleanPath)) {
+		return "", "", os.ErrPermission
 	}
-	if adir, aErr := s.engine.TopicAttachmentsDir(tp.ID); aErr == nil && adir != "" {
-		ownRoots = append(ownRoots, adir)
-	}
-
-	// 1. Absolute paths (including paths outside attached workspaces, e.g. ~/Obsidian笔记 or /tmp).
-	if filepath.IsAbs(cleanPath) {
-		candEval, statErr := filepath.EvalSymlinks(cleanPath)
-		if statErr != nil {
-			return "", "", statErr
-		}
-		return candEval, matchRootForPath(candEval, ownRoots), nil
-	}
-
-	// 2. Relative path against this topic's own roots (follows symlinks and ../ paths cleanly).
-	trimmed := strings.TrimPrefix(cleanPath, "./")
-	var lastPermErr error
-	for _, root := range ownRoots {
-		joined := filepath.Join(root, trimmed)
-		candEval, rErr := filepath.EvalSymlinks(joined)
-		if rErr == nil {
-			return candEval, matchRootForPath(candEval, ownRoots), nil
-		}
-		if errors.Is(rErr, os.ErrPermission) {
-			lastPermErr = rErr
-		}
-	}
-
-	// 3. Fallback: bare filename or partial relative path within this topic's own projects/worktrees.
-	if len(topicRoots) > 0 {
-		if res, root, fErr := findRelativePathInRoots(cleanPath, topicRoots); fErr == nil {
-			return res, root, nil
-		}
-	}
-
-	// 4. Finally allow exact root-relative matches in other known workspace roots.
-	if trimmed != ".." && !strings.HasPrefix(trimmed, "../") && !strings.HasPrefix(trimmed, `..\`) {
-		for _, root := range s.collectTopicAllowedRoots(ctx, tp) {
-			joined := filepath.Join(root, trimmed)
-			res, rErr := resolveWithinRoot(joined, root)
-			if rErr == nil {
-				return res, matchRootForPath(res, ownRoots), nil
+	for _, root := range roots {
+		candidate := cleanPath
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(root, cleanPath)
+		} else if !fileguard.Within(candidate, root) {
+			canonical, err := filepath.EvalSymlinks(root)
+			if err != nil || !fileguard.Within(candidate, canonical) {
+				continue
 			}
 		}
+		resolved, err := guardPath(root, candidate)
+		if err == nil {
+			return resolved, root, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", "", err
+		}
+		if filepath.IsAbs(cleanPath) {
+			return "", "", os.ErrNotExist
+		}
 	}
-	if lastPermErr != nil {
-		return "", "", lastPermErr
+	if filepath.IsAbs(cleanPath) {
+		return "", "", os.ErrPermission
 	}
-	return "", "", os.ErrNotExist
+	return findRelativePathInRoots(cleanPath, s.collectTopicScopedRoots(ctx, tp))
 }
 
 func writeOpenFileError(w http.ResponseWriter, cleanPath string, err error) {
@@ -390,7 +337,7 @@ func writeOpenFileError(w http.ResponseWriter, cleanPath string, err error) {
 }
 
 // handleGetTopicFile previews a text/code/dir/media file (JSON), serves raw media/sandboxed HTML (?raw=1),
-// or downloads a file (?download=1), supporting both workspace files and explicit local paths outside workspaces.
+// or downloads a file (?download=1), within roots attached to this topic.
 func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
@@ -535,7 +482,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("file too large"))
 			return
 		}
-		f, openErr := os.Open(resolved)
+		f, openErr := openGuardedFile(matchedRoot, resolved)
 		if openErr != nil {
 			writeOpenFileError(w, cleanPath, openErr)
 			return
@@ -561,7 +508,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusRequestEntityTooLarge, errors.New("HTML file exceeds 512 KB preview limit"))
 				return
 			}
-			f, openErr := os.Open(resolved)
+			f, openErr := openGuardedFile(matchedRoot, resolved)
 			if openErr != nil {
 				writeOpenFileError(w, cleanPath, openErr)
 				return
@@ -586,7 +533,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("file too large"))
 			return
 		}
-		f, openErr := os.Open(resolved)
+		f, openErr := openGuardedFile(matchedRoot, resolved)
 		if openErr != nil {
 			writeOpenFileError(w, cleanPath, openErr)
 			return
@@ -619,7 +566,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.Open(resolved)
+	f, err := openGuardedFile(matchedRoot, resolved)
 	if err != nil {
 		writeOpenFileError(w, cleanPath, err)
 		return
@@ -756,29 +703,7 @@ func isSafeVisualFilename(name string) bool {
 }
 
 func resolveWithinRoot(candidate, root string) (string, error) {
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	rootEval, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", os.ErrNotExist
-		}
-		return "", err
-	}
-	candAbs, err := filepath.Abs(candidate)
-	if err != nil {
-		return "", err
-	}
-	candEval, err := filepath.EvalSymlinks(candAbs)
-	if err != nil {
-		return "", err
-	}
-	if !isPathWithin(candEval, rootEval) {
-		return "", os.ErrPermission
-	}
-	return candEval, nil
+	return guardPath(root, candidate)
 }
 
 // findRelativePathInRoots resolves a bare filename or partial relative path
@@ -801,6 +726,7 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 		}
 	}
 
+	denied := false
 	for _, root := range roots {
 		visited := 0
 		var (
@@ -842,8 +768,11 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 					return nil
 				}
 			}
-			cand, cErr := filepath.EvalSymlinks(p)
+			cand, cErr := guardPath(root, p)
 			if cErr != nil {
+				if errors.Is(cErr, os.ErrPermission) {
+					denied = true
+				}
 				return nil
 			}
 			depth := strings.Count(relSlash, "/")
@@ -858,8 +787,11 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 			return nil
 		})
 		if bestPath != "" {
-			return bestPath, matchRootForPath(bestPath, []string{root}), nil
+			return bestPath, root, nil
 		}
+	}
+	if denied {
+		return "", "", os.ErrPermission
 	}
 	return "", "", os.ErrNotExist
 }

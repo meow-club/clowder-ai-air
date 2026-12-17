@@ -43,7 +43,7 @@ func setupApprovalServerTest(t *testing.T) (*store.Store, *engine.Engine, *httpt
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	t.Cleanup(func() { srv.Close() })
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	t.Cleanup(ts.Close)
 	return st, eng, ts, tp
 }
@@ -99,9 +99,10 @@ func TestStructuredDecisionApprovalFlowAndIdempotency(t *testing.T) {
 
 	// 3. Resolve decision with option + human note.
 	resBody, _ := json.Marshal(map[string]any{
-		"decision": "choose",
-		"option":   "opt-1",
-		"reason":   "优先保护主服务稳定性",
+		"decision":  "choose",
+		"decidedBy": "forged",
+		"option":    "opt-1",
+		"reason":    "优先保护主服务稳定性",
 	})
 	resResp, err := http.Post(ts.URL+"/api/v1/approvals/"+created.ID+"/resolve", "application/json", bytes.NewReader(resBody))
 	if err != nil {
@@ -115,7 +116,7 @@ func TestStructuredDecisionApprovalFlowAndIdempotency(t *testing.T) {
 	if err := json.NewDecoder(resResp.Body).Decode(&settled); err != nil {
 		t.Fatal(err)
 	}
-	if settled.Status != store.ApprovalApproved || settled.ChosenOption != "15秒硬超时（推荐）" || settled.DecisionReason != "优先保护主服务稳定性" {
+	if settled.DecidedBy != "owner" || settled.Status != store.ApprovalApproved || settled.ChosenOption != "15秒硬超时（推荐）" || settled.DecisionReason != "优先保护主服务稳定性" {
 		t.Fatalf("unexpected settled decision: %+v", settled)
 	}
 

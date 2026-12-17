@@ -33,7 +33,7 @@ func TestEmitCLILocalAndDedup(t *testing.T) {
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(testOwnerHandler(t, srv))
 	defer ts.Close()
 
 	var out bytes.Buffer
@@ -65,10 +65,11 @@ func TestEmitCLILocalAndDedup(t *testing.T) {
 		"--api", ts.URL,
 		"--source", "ci",
 		"--key", "pr-99",
+		"--title", "CI 失败", "--type", "ci.failed", "--mode", "notify",
 		"--dedup", "run-99",
 		"--json",
 		"-",
-	}, "", strings.NewReader("duplicate body from stdin"), &out2)
+	}, "", strings.NewReader("TestFoo failed"), &out2)
 	if err != nil {
 		t.Fatalf("runEmitCLI dup: %v", err)
 	}

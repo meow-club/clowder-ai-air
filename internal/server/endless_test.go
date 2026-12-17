@@ -45,7 +45,7 @@ func TestHTTPEndlessModeValidationTogglePingBlockAndCancel(t *testing.T) {
 	eng.SetEndlessTuningForTest([]time.Duration{5 * time.Millisecond}, 5*time.Millisecond, 5*time.Millisecond, 0)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	// 1. Creating an endless topic without leadAgentId must be rejected with 400.
@@ -147,7 +147,7 @@ func TestHTTPEndlessGoalManualLockAndClear(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	// 1. Create topic with manual endlessGoal.

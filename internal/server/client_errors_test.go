@@ -41,7 +41,7 @@ func TestHandleClientErrorLogsAndValidates(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Mozilla/5.0 AppleWebKit")
 	rr := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rr, req)
+	s.ownerHandler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d", rr.Code)
 	}
@@ -55,7 +55,7 @@ func TestHandleClientErrorLogsAndValidates(t *testing.T) {
 	// Empty message -> 400
 	reqBad := httptest.NewRequest(http.MethodPost, "/api/v1/client-errors", strings.NewReader(`{"kind":"error","message":"   "}`))
 	rrBad := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rrBad, reqBad)
+	s.ownerHandler().ServeHTTP(rrBad, reqBad)
 	if rrBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty message, got %d", rrBad.Code)
 	}
@@ -64,7 +64,7 @@ func TestHandleClientErrorLogsAndValidates(t *testing.T) {
 	huge := bytes.Repeat([]byte("a"), maxClientErrorBodyBytes+100)
 	reqBig := httptest.NewRequest(http.MethodPost, "/api/v1/client-errors", bytes.NewReader(huge))
 	rrBig := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rrBig, reqBig)
+	s.ownerHandler().ServeHTTP(rrBig, reqBig)
 	if rrBig.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 for oversized body, got %d", rrBig.Code)
 	}
@@ -81,7 +81,7 @@ func TestHandleClientErrorRateLimit(t *testing.T) {
 	for i := 0; i < maxClientErrorsPerMinute+10; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/client-errors", strings.NewReader(`{"kind":"error","message":"spam"}`))
 		rr := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rr, req)
+		s.ownerHandler().ServeHTTP(rr, req)
 		if rr.Code != http.StatusNoContent {
 			t.Fatalf("expected 204 on request %d, got %d", i, rr.Code)
 		}

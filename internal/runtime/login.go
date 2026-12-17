@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -26,11 +28,11 @@ const (
 	AuthStateLoggedOut = "logged_out"
 	AuthStateUnknown   = "unknown"
 
-	loginFlowTimeout       = 5 * time.Minute
-	loginFlowRetention     = 15 * time.Minute
-	loginOutputMaxBytes    = 8 * 1024
-	authStatusCheckTimout  = 3 * time.Second
-	devinAuthCheckTimeout  = 12 * time.Second
+	loginFlowTimeout      = 5 * time.Minute
+	loginFlowRetention    = 15 * time.Minute
+	loginOutputMaxBytes   = 8 * 1024
+	authStatusCheckTimout = 3 * time.Second
+	devinAuthCheckTimeout = 12 * time.Second
 )
 
 // AuthMethodSpec describes one supported CLI sign-in flow (e.g. browser OAuth or device code).
@@ -652,7 +654,7 @@ func buildLoginEnvWithOptions(shimDir, shimPath string, extra map[string]string,
 	}
 	var out []string
 	var curPath string
-	for _, kv := range os.Environ() {
+	for _, kv := range procutil.SafeEnv(os.Environ()) {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue

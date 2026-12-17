@@ -16,7 +16,12 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
-const defaultHookTimeout = 15 * time.Second
+const (
+	defaultHookTimeout       = 15 * time.Second
+	maxHookOutputBytes       = 1 << 20 // hard cap per stream (stdout/stderr)
+	maxHookErrorSnippetBytes = 400
+	hookIOTeardownDelay      = 2 * time.Second
+)
 
 // HookRequest is written as JSON to the plugin hook process's stdin.
 // Any language (Node.js, Python, Go, Rust, Shell, etc.) can implement this protocol.
@@ -73,6 +78,13 @@ func (h *HookSpec) resolveCommand(pluginDir string) []string {
 	return out
 }
 
+func truncateHookError(s string) string {
+	if len(s) > maxHookErrorSnippetBytes {
+		s = strings.ToValidUTF8(s[:maxHookErrorSnippetBytes], "")
+	}
+	return s
+}
+
 // invokeHook executes a language-agnostic plugin hook via stdin/stdout JSON.
 func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec, req HookRequest) (json.RawMessage, error) {
 	if spec == nil {
@@ -85,6 +97,9 @@ func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec,
 	timeout := defaultHookTimeout
 	if spec.TimeoutSeconds > 0 {
 		timeout = time.Duration(spec.TimeoutSeconds) * time.Second
+		if timeout <= 0 {
+			timeout = defaultHookTimeout
+		}
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -98,25 +113,33 @@ func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec,
 	}
 	inputBytes = append(inputBytes, '\n')
 
+	// Each stream has its own hard cap. On overflow we cancel promptly rather
+	// than waiting for the hook timeout, and the error never includes output.
+	stdout := procutil.NewLimitedBuffer(maxHookOutputBytes, cancel)
+	stderr := procutil.NewLimitedBuffer(maxHookOutputBytes, cancel)
+
 	cmd := procutil.CommandContext(tctx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Dir = pluginDir
 	cmd.Stdin = bytes.NewReader(inputBytes)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	// Ensure a descendant holding inherited pipes cannot keep Wait blocked
+	// forever after the direct child exits or is canceled.
+	cmd.WaitDelay = hookIOTeardownDelay
 
-	if err := cmd.Run(); err != nil {
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg == "" {
-			errMsg = strings.TrimSpace(stdout.String())
+	runErr := cmd.Run()
+	if stdout.Overflowed() || stderr.Overflowed() {
+		return nil, fmt.Errorf("plugin hook %s(%s) failed: output limit exceeded: maximum %d bytes per stream", pluginID, req.Action, maxHookOutputBytes)
+	}
+	if runErr != nil {
+		if errors.Is(tctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("plugin hook %s(%s) failed: timed out: %w", pluginID, req.Action, tctx.Err())
 		}
-		if errMsg != "" {
-			if len(errMsg) > 400 {
-				errMsg = errMsg[:400]
-			}
-			return nil, fmt.Errorf("plugin hook %s(%s) failed: %v: %s", pluginID, req.Action, err, errMsg)
+		if tctx.Err() != nil {
+			return nil, fmt.Errorf("plugin hook %s(%s) failed: canceled: %w", pluginID, req.Action, tctx.Err())
 		}
-		return nil, fmt.Errorf("plugin hook %s(%s) failed: %w", pluginID, req.Action, err)
+
+		return nil, fmt.Errorf("plugin hook %s(%s) failed: %w", pluginID, req.Action, runErr)
 	}
 
 	rawOut := bytes.TrimSpace(stdout.Bytes())
@@ -143,8 +166,8 @@ func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec,
 		}
 	}
 	if !resp.OK {
-		if strings.TrimSpace(resp.Error) != "" {
-			return nil, errors.New(strings.TrimSpace(resp.Error))
+		if errText := truncateHookError(strings.TrimSpace(resp.Error)); errText != "" {
+			return nil, errors.New(errText)
 		}
 		return nil, fmt.Errorf("plugin hook %s(%s) returned ok=false", pluginID, req.Action)
 	}

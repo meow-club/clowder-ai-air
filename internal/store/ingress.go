@@ -63,7 +63,7 @@ func (s *Store) GetTopicByExternalKey(ctx context.Context, externalKey string) (
 
 const ingressSelectCols = `
 	id, name, token_prefix, token_hash, hmac_secret,
-	default_project_id, default_topic_id, default_targets_json, default_mode,
+	default_project_id, default_topic_id, default_targets_json, default_mode, permission_mode,
 	max_wakes_per_hour, enabled, last_event_at, created_at, updated_at`
 
 func scanIngressSourceSecret(r scanner) (IngressSourceSecret, error) {
@@ -72,7 +72,7 @@ func scanIngressSourceSecret(r scanner) (IngressSourceSecret, error) {
 	var enabledInt int
 	err := r.Scan(
 		&src.ID, &src.Name, &src.TokenPrefix, &src.TokenHash, &src.HMACSecret,
-		&src.DefaultProjectID, &src.DefaultTopicID, &targetsRaw, &modeRaw,
+		&src.DefaultProjectID, &src.DefaultTopicID, &targetsRaw, &modeRaw, &src.PermissionMode,
 		&src.MaxWakesPerHour, &enabledInt, &lastEventRaw, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
@@ -134,6 +134,14 @@ func (s *Store) CreateIngressSource(ctx context.Context, src IngressSourceSecret
 	if err != nil {
 		return IngressSource{}, err
 	}
+	if src.PermissionMode == "" {
+		src.PermissionMode = PermissionReadOnly
+	}
+	switch src.PermissionMode {
+	case PermissionFullAuto, PermissionAskUser, PermissionReadOnly:
+	default:
+		return IngressSource{}, errors.New("invalid source permission mode")
+	}
 	mode, err := NormalizeEventMode(src.DefaultMode)
 	if err != nil {
 		return IngressSource{}, err
@@ -153,12 +161,12 @@ func (s *Store) CreateIngressSource(ctx context.Context, src IngressSourceSecret
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO ingress_sources (
 			id, name, token_prefix, token_hash, hmac_secret,
-			default_project_id, default_topic_id, default_targets_json, default_mode,
+			default_project_id, default_topic_id, default_targets_json, default_mode,permission_mode,
 			max_wakes_per_hour, enabled, last_event_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
 		id, name, strings.TrimSpace(src.TokenPrefix), strings.TrimSpace(src.TokenHash), strings.TrimSpace(src.HMACSecret),
 		strings.TrimSpace(src.DefaultProjectID), strings.TrimSpace(src.DefaultTopicID), marshalJSON(src.DefaultTargets, "[]"),
-		string(mode), maxWakes, boolToInt(src.Enabled), now, now,
+		string(mode), src.PermissionMode, maxWakes, boolToInt(src.Enabled), now, now,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -177,6 +185,14 @@ func (s *Store) UpdateIngressSource(ctx context.Context, src IngressSourceSecret
 	existing, err := s.GetIngressSource(ctx, src.ID)
 	if err != nil {
 		return IngressSource{}, err
+	}
+	if src.PermissionMode == "" {
+		src.PermissionMode = PermissionReadOnly
+	}
+	switch src.PermissionMode {
+	case PermissionFullAuto, PermissionAskUser, PermissionReadOnly:
+	default:
+		return IngressSource{}, errors.New("invalid source permission mode")
 	}
 	mode, err := NormalizeEventMode(src.DefaultMode)
 	if err != nil {
@@ -209,11 +225,11 @@ func (s *Store) UpdateIngressSource(ctx context.Context, src IngressSourceSecret
 		UPDATE ingress_sources SET
 			name = ?, token_prefix = ?, token_hash = ?, hmac_secret = ?,
 			default_project_id = ?, default_topic_id = ?, default_targets_json = ?,
-			default_mode = ?, max_wakes_per_hour = ?, enabled = ?, updated_at = ?
+			default_mode = ?,permission_mode=?, max_wakes_per_hour = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
 		name, tokenPrefix, tokenHash, hmacSecret,
 		strings.TrimSpace(src.DefaultProjectID), strings.TrimSpace(src.DefaultTopicID), marshalJSON(targets, "[]"),
-		string(mode), maxWakes, boolToInt(src.Enabled), now, existing.ID,
+		string(mode), src.PermissionMode, maxWakes, boolToInt(src.Enabled), now, existing.ID,
 	)
 	if err != nil {
 		return IngressSource{}, err
@@ -247,70 +263,6 @@ func (s *Store) TouchIngressSourceLastEvent(ctx context.Context, id string, at t
 		at = time.Now().UTC()
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE ingress_sources SET last_event_at = ? WHERE id = ?`, at.UTC().Format(time.RFC3339Nano), id)
-	return err
-}
-
-// ClaimEventReceipt atomically reserves (sourceID, idempotencyKey) to prevent concurrent webhook
-// retries from bypassing deduplication. If already present, it returns the existing receipt and claimed=false.
-func (s *Store) ClaimEventReceipt(ctx context.Context, sourceID, idempotencyKey string) (*EventReceipt, bool, error) {
-	sourceID = strings.ToLower(strings.TrimSpace(sourceID))
-	idempotencyKey = strings.TrimSpace(idempotencyKey)
-	if sourceID == "" || idempotencyKey == "" {
-		return nil, false, errors.New("sourceID and idempotencyKey are required")
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO event_receipts (source_id, idempotency_key, created_at)
-		VALUES (?, ?, ?)`, sourceID, idempotencyKey, now)
-	if err != nil {
-		return nil, false, err
-	}
-	n, _ := res.RowsAffected()
-	if n == 1 {
-		return nil, true, nil
-	}
-	existing, err := s.GetEventReceipt(ctx, sourceID, idempotencyKey)
-	if err != nil {
-		return nil, false, err
-	}
-	return &existing, false, nil
-}
-
-func (s *Store) GetEventReceipt(ctx context.Context, sourceID, idempotencyKey string) (EventReceipt, error) {
-	var rec EventReceipt
-	var wokeInt int
-	var createdRaw string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT source_id, idempotency_key, topic_id, message_id, action, woke, created_at
-		FROM event_receipts
-		WHERE source_id = ? AND idempotency_key = ?`,
-		strings.ToLower(strings.TrimSpace(sourceID)), strings.TrimSpace(idempotencyKey),
-	).Scan(&rec.SourceID, &rec.IdempotencyKey, &rec.TopicID, &rec.MessageID, &rec.Action, &wokeInt, &createdRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return EventReceipt{}, ErrNotFound
-	}
-	if err != nil {
-		return EventReceipt{}, err
-	}
-	rec.Woke = wokeInt != 0
-	rec.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
-	return rec, nil
-}
-
-func (s *Store) CompleteEventReceipt(ctx context.Context, rec EventReceipt) error {
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE event_receipts
-		SET topic_id = ?, message_id = ?, action = ?, woke = ?
-		WHERE source_id = ? AND idempotency_key = ?`,
-		strings.TrimSpace(rec.TopicID), strings.TrimSpace(rec.MessageID), strings.TrimSpace(rec.Action),
-		boolToInt(rec.Woke), strings.ToLower(strings.TrimSpace(rec.SourceID)), strings.TrimSpace(rec.IdempotencyKey),
-	)
-	return err
-}
-
-func (s *Store) DeleteEventReceipt(ctx context.Context, sourceID, idempotencyKey string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM event_receipts WHERE source_id = ? AND idempotency_key = ?`,
-		strings.ToLower(strings.TrimSpace(sourceID)), strings.TrimSpace(idempotencyKey))
 	return err
 }
 

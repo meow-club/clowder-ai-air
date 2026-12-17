@@ -8,7 +8,8 @@ export default defineConfig({
     proxy: {
       "/api": {
         target: "http://127.0.0.1:3030",
-        changeOrigin: true,
+        // Preserve the browser authority for the backend's exact Origin check.
+        changeOrigin: false,
       },
     },
   },

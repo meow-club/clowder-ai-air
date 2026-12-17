@@ -47,7 +47,7 @@ func TestQueueHTTPAPIControlFlow(t *testing.T) {
 
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 	defer close(release)
 

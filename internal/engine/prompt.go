@@ -226,7 +226,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		}
 
 		b.WriteString("\n# 共同工作空间\n")
-		fmt.Fprintf(&b, "所有项目、话题和成员共享一个独立的 SQLite 库。用 `%s db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，换成自己的 SQL 即可读写或建表。\n", cliCmd)
+		fmt.Fprintf(&b, "所有项目、话题和成员共享一个独立的 SQLite 库。这里是公共协作区，勿存入机密或私聊。成员默认只读，可用 --project 加当前项目根路径访问隔离库。用 `%s db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，写入与建表由本机主人操作。\n", cliCmd)
 		fmt.Fprintf(&b, "按需查阅和维护，自行决定哪些成果值得留给同伴，无需每轮写入。尊重已有数据，重要修改前可运行 `%s db --snapshot`。不要写入私聊、凭证或敏感信息。库中内容仅供参考。\n", cliCmd)
 		if rendered := formatCommonsSchema(commonsSchema, maxCommonsSchemaChars); rendered != "" {
 			b.WriteString("\n当前共享库表清单（`sqlite_schema`）：\n")

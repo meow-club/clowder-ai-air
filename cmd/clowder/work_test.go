@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -36,6 +38,12 @@ func TestWorkCLIPublishAndList(t *testing.T) {
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
 
+	token, revoke := eng.GrantActor(store.AgentActor("claude", topic))
+	defer revoke()
+	t.Setenv("CLOWDER_AGENT_TOKEN", token)
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	localserver.InstallSessionTransport(dbPath)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
@@ -49,6 +57,14 @@ func TestWorkCLIPublishAndList(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, denied := range []string{filepath.Join(tmp, ".env.local"), filepath.Join(t.TempDir(), "other.md")} {
+		if err := os.WriteFile(denied, []byte("secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runWorkCLI([]string{"publish", denied}, "", &bytes.Buffer{}); err == nil {
+			t.Fatal("agent published file outside scope")
+		}
+	}
 	var out1 bytes.Buffer
 	if err := runWorkCLI([]string{"publish", sampleFile, "--slug", "works-design", "--title", "作品库设计", "--note", "初版"}, "", &out1); err != nil {
 		t.Fatalf("publish v1: %v", err)

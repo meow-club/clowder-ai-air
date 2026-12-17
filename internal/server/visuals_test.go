@@ -68,7 +68,7 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", dbPath)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	ctx := context.Background()
@@ -184,131 +184,31 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 		t.Fatalf("unexpected file preview content: %q", preview.Content)
 	}
 
-	// 6. Outside-workspace absolute path, symlink pointing outside, ../ relative path,
-	// outside raw image, directory preview, percent-encoded path, and project-less topic all succeed.
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(secretFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var outPreview struct {
-		Path    string `json:"path"`
-		RelPath string `json:"relPath"`
-		Content string `json:"content"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&outPreview)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || outPreview.Content != "top-secret" {
-		t.Fatalf("expected 200 for outside file, got %d %+v", resp.StatusCode, outPreview)
-	}
-	if outPreview.RelPath == "secret.txt" || !strings.HasSuffix(outPreview.RelPath, "secret.txt") {
-		t.Fatalf("expected full/tilde relPath for outside file (not bare basename), got %q", outPreview.RelPath)
-	}
-
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("escape.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var symPreview struct {
-		Content string `json:"content"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&symPreview)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || symPreview.Content != "top-secret" {
-		t.Fatalf("expected 200 for symlink pointing outside workspace, got %d %+v", resp.StatusCode, symPreview)
-	}
-
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("../outside/secret.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var parentRelPreview struct {
-		Content string `json:"content"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&parentRelPreview)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || parentRelPreview.Content != "top-secret" {
-		t.Fatalf("expected 200 for ../ outside relative path, got %d %+v", resp.StatusCode, parentRelPreview)
-	}
-
-	// Outside-workspace raw image & directory preview & percent-encoded path.
-	outsideImg := filepath.Join(outsideDir, "outside.png")
-	if err := os.WriteFile(outsideImg, pngBytes, 0644); err != nil {
-		t.Fatal(err)
-	}
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(outsideImg) + "&raw=1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/png" {
-		t.Fatalf("expected 200 image/png for outside raw image, got %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
-	}
-
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(outsideDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var outDirPreview struct {
-		IsDir   bool        `json:"isDir"`
-		Entries []treeEntry `json:"entries"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&outDirPreview)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !outDirPreview.IsDir || len(outDirPreview.Entries) < 2 {
-		t.Fatalf("expected 200 dir preview for outside directory, got %d %+v", resp.StatusCode, outDirPreview)
-	}
-
-	spacedDir := filepath.Join(outsideDir, "Obsidian笔记")
-	if err := os.MkdirAll(spacedDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	spacedFile := filepath.Join(spacedDir, "my note.md")
-	if err := os.WriteFile(spacedFile, []byte("# Hello Spaced\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	encodedPath := strings.ReplaceAll(filepath.ToSlash(spacedFile), " ", "%20")
-	encodedPath = strings.ReplaceAll(encodedPath, "笔记", "%E7%AC%94%E8%AE%B0")
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(encodedPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var encPreview struct {
-		Content string `json:"content"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&encPreview)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(encPreview.Content, "Hello Spaced") {
-		t.Fatalf("expected 200 for percent-encoded outside path, got %d %+v", resp.StatusCode, encPreview)
-	}
-
-	// Topic with NO attached project can still open explicit local paths.
+	// Off-topic paths must fail even for an authenticated owner.
 	noProjTopic, err := st.CreateTopic(ctx, store.Topic{Title: "No Project Topic"}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, target := range []string{secretFile, "../outside/secret.txt", "escape.txt", outsideDir, filepath.Join(outsideDir, "missing.txt"), ".env", "prod.key", "id_rsa.pub", ".git/config"} {
+		for _, suffix := range []string{"", "&raw=1", "&download=1"} {
+			resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(target) + suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 403 {
+				t.Fatalf("%q %s: want 403, got %d", target, suffix, resp.StatusCode)
+			}
+		}
 	}
 	resp, err = http.Get(ts.URL + "/api/v1/topics/" + noProjTopic.ID + "/file?path=" + url.QueryEscape(secretFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var noProjPreview struct {
-		Content string `json:"content"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&noProjPreview)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || noProjPreview.Content != "top-secret" {
-		t.Fatalf("expected 200 for project-less topic opening outside file, got %d %+v", resp.StatusCode, noProjPreview)
+	if resp.StatusCode != 403 {
+		t.Fatal(resp.StatusCode)
 	}
-
-	// Non-existent outside path -> 404 not_found.
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(filepath.Join(outsideDir, "missing.txt")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 for missing outside file, got %d", resp.StatusCode)
-	}
-
 	// 7. Raw image file -> 200, raw Go file -> 415.
 	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("shot.png") + "&raw=1")
 	if err != nil {
@@ -404,7 +304,7 @@ func TestResolveBareAndPartialRelativeFileFallback(t *testing.T) {
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", dbPath)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	proj, err := st.EnsureProject(ctx, "repo", repoDir)
@@ -474,7 +374,7 @@ func TestResolveBareAndPartialRelativeFileFallback(t *testing.T) {
 		t.Fatalf("expected 404 for bare file in unrelated project, got %d", resp.StatusCode)
 	}
 
-	// 4. Symlink inside subdir pointing outside workspace resolves cleanly (e.g. symlinked skills/docs).
+	// A basename fallback must also fail closed on an escaping link.
 	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("SecretLeak.tsx:1"))
 	if err != nil {
 		t.Fatal(err)
@@ -482,7 +382,7 @@ func TestResolveBareAndPartialRelativeFileFallback(t *testing.T) {
 	var symFallbackResp previewResp
 	_ = json.NewDecoder(resp.Body).Decode(&symFallbackResp)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || symFallbackResp.Content != "top-secret" {
-		t.Fatalf("expected 200 for symlinked file in subdir, got %d %+v", resp.StatusCode, symFallbackResp)
+	if resp.StatusCode != http.StatusForbidden || symFallbackResp.Content != "" {
+		t.Fatalf("expected 403 for symlinked file in subdir, got %d %+v", resp.StatusCode, symFallbackResp)
 	}
 }

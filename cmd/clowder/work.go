@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -78,7 +79,18 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve file path: %w", err)
 	}
-	f, err := os.Open(absPath)
+	roots := []string{filepath.Dir(absPath)}
+	if actor := cliActor(); actor.Kind != "owner" {
+		roots = actor.ProjectRoots
+	}
+	var f *os.File
+	err = os.ErrPermission
+	for _, root := range roots {
+		f, err = fileguard.Open(root, absPath)
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("open %s: %w", rawPath, err)
 	}

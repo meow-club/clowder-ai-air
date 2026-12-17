@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
 )
 
 func TestBackendControllerRecoversDeadAttachedServerOnSamePort(t *testing.T) {
@@ -84,7 +86,7 @@ func TestBackendControllerRecoversDeadAttachedServerOnSamePort(t *testing.T) {
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Transport: localserver.SessionTransport{DataPath: dbPath, Base: http.DefaultTransport}}).Do(req)
 	if err != nil {
 		t.Fatalf("PUT /api/v1/ui-style failed after recovery: %v", err)
 	}

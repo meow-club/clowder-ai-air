@@ -18,7 +18,7 @@ type SearchOptions struct {
 	TopicID       string
 	Channel       string // optional: "public" | "dm"
 	Archived      string // optional: "" (all) | "only" | "exclude"
-	ViewerAgentID string // non-empty restricts DM rows to sender/recipient == ViewerAgentID
+	ViewerAgentID string // Deprecated: untrusted hints never authorize DM access. Use WithActor.
 	Since         time.Time
 	Limit         int
 }
@@ -375,10 +375,10 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 		where = append(where, `m.channel = ?`)
 		args = append(args, opts.Channel)
 	}
-	if opts.ViewerAgentID != "" {
-		where = append(where, `(m.channel != 'dm' OR m.agent_id = ? OR m.recipient_agent_id = ?)`)
-		args = append(args, opts.ViewerAgentID, opts.ViewerAgentID)
-	}
+	actor, _ := ActorFromContext(ctx)
+	predicate, viewerArgs := messageVisibilitySQL(actor)
+	where = append(where, predicate)
+	args = append(args, viewerArgs...)
 	if !opts.Since.IsZero() {
 		where = append(where, `m.created_at >= ?`)
 		args = append(args, opts.Since.UTC().Format(time.RFC3339Nano))

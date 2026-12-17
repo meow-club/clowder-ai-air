@@ -87,6 +87,7 @@ type EventMeta struct {
 
 // IngressSource configures one authenticated external event source (/api/v1/ingest/{id}).
 type IngressSource struct {
+	PermissionMode   PermissionMode `json:"permissionMode"`
 	ID               string     `json:"id"`
 	Name             string     `json:"name"`
 	TokenPrefix      string     `json:"tokenPrefix,omitempty"`
@@ -112,6 +113,8 @@ type IngressSourceSecret struct {
 
 // EventReceipt records idempotency deduplication and wake rate-limit history for ingested events.
 type EventReceipt struct {
+	State          string    `json:"state"`
+	Digest         string    `json:"-"`
 	SourceID       string    `json:"sourceId"`
 	IdempotencyKey string    `json:"idempotencyKey"`
 	TopicID        string    `json:"topicId"`

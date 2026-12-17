@@ -79,7 +79,7 @@ func TestWorksPublishVersionRawAndDelete(t *testing.T) {
 	srv := New(st, eng, reg)
 	defer srv.Close()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
 
@@ -238,7 +238,7 @@ func TestWorksPublishDuringDMTurnDoesNotPollutePublicTimeline(t *testing.T) {
 	srv := New(st, eng, reg)
 	defer srv.Close()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
 

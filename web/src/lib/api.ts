@@ -1,3 +1,4 @@
+import { csrfHeaders } from "./session.ts";
 import type { UpdateStatus } from "./desktopBridge";
 export type { DesktopUpdateState, UpdateReleaseNote, UpdateStatus } from "./desktopBridge";
 
@@ -361,6 +362,7 @@ export interface IngressSource {
   defaultProjectId?: string;
   defaultTopicId?: string;
   defaultTargets?: string[];
+  permissionMode: "read_only" | "ask_user" | "full_auto";
   defaultMode: EventMode;
   maxWakesPerHour: number;
   enabled: boolean;
@@ -996,6 +998,7 @@ async function req<T>(path: string, init?: ReqOptions): Promise<T> {
       headers: {
         "Content-Type": "application/json",
         ...(fetchInit.headers ?? {}),
+        ...csrfHeaders(fetchInit.method),
       },
     });
   } catch (err) {
@@ -1149,7 +1152,7 @@ export const api = {
   upgradeCLI: async (id: string, force = false): Promise<CLIUpgradeResult> => {
     const res = await fetch(`/api/v1/cli-updates/${encodeURIComponent(id)}/upgrade`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...csrfHeaders("POST") },
       body: JSON.stringify({ force }),
     });
     const text = await res.text();
@@ -1390,6 +1393,7 @@ export const api = {
     if (topicId) form.append("topicId", topicId);
     const res = await fetch("/api/v1/attachments", {
       method: "POST",
+      headers: csrfHeaders("POST"),
       body: form,
     });
     if (!res.ok) {
@@ -1487,6 +1491,7 @@ export const api = {
     defaultProjectId?: string;
     defaultTopicId?: string;
     defaultTargets?: string[];
+    permissionMode?: "read_only" | "ask_user" | "full_auto";
     defaultMode?: EventMode;
     maxWakesPerHour?: number;
     enabled?: boolean;
@@ -1503,6 +1508,7 @@ export const api = {
       defaultProjectId?: string;
       defaultTopicId?: string;
       defaultTargets?: string[];
+      permissionMode?: "read_only" | "ask_user" | "full_auto";
       defaultMode?: EventMode;
       maxWakesPerHour?: number;
       enabled?: boolean;

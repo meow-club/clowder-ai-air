@@ -33,6 +33,9 @@ func main() {
 	if len(os.Args) >= 2 {
 		sub = os.Args[1]
 	}
+	if sub != "serve" {
+		localserver.InstallSessionTransport(clientDataPath(defaultDB, os.Args))
+	}
 	switch sub {
 	case "serve":
 		err = runServer(os.Args[2:], defaultDB)

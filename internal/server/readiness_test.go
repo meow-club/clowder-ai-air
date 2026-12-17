@@ -69,7 +69,7 @@ func TestEvaluateAgentsReadinessAndRoutingIsolation(t *testing.T) {
 	}
 	srv.harnessesMu.Unlock()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	resp, err := http.Get(ts.URL + "/api/v1/agents")

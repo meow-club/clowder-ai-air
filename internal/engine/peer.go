@@ -109,7 +109,7 @@ func (e *Engine) snapshotActiveByTopic() map[string][]slotActivitySnapshot {
 	}
 	byTopic := map[string][]slotActivitySnapshot{}
 	for k, s := range e.slots {
-		if !s.busy {
+		if !s.busy || s.activeChannel == store.ChannelDM {
 			continue
 		}
 		var toolsCopy []string
@@ -236,7 +236,7 @@ func (e *Engine) ListPeerTopics(ctx context.Context, opts ListPeerTopicsOptions)
 		}
 
 		var lastSummary *PeerMessageSummary
-		if m, ok := latestMsgs[t.ID]; ok {
+		if m, ok := latestMsgs[t.ID]; ok && m.Channel != store.ChannelDM {
 			s := summarizePeerMessage(m, agentNames, 140)
 			lastSummary = &s
 		}
@@ -320,6 +320,7 @@ func (e *Engine) PeekTopic(ctx context.Context, topicID, viewerAgentID, viewerTo
 		return TopicPeek{}, err
 	}
 
+	actor, _ := store.ActorFromContext(ctx)
 	visible := make([]PeerMessageSummary, 0, limit)
 	for _, m := range rawMsgs {
 		if m.Status == store.StatusStreaming && strings.TrimSpace(m.Content) == "" {
@@ -328,7 +329,7 @@ func (e *Engine) PeekTopic(ctx context.Context, topicID, viewerAgentID, viewerTo
 		if strings.TrimSpace(m.Content) == "" {
 			continue
 		}
-		if m.Channel == store.ChannelDM && !dmVisibleToPeerViewer(m, viewerAgentID, viewerTopicID) {
+		if !store.CanViewMessage(actor, m) {
 			continue
 		}
 		visible = append(visible, summarizePeerMessage(m, agentNames, 500))
@@ -429,43 +430,8 @@ func (e *Engine) SameProjectActivePeers(ctx context.Context, currentTopic store.
 	return hints
 }
 
-func dmVisibleToPeerViewer(m store.Message, viewerAgentID, viewerTopicID string) bool {
-	if viewerAgentID == "" {
-		return false
-	}
-	// Viewing own topic: normal visibility rule.
-	if viewerTopicID == "" || viewerTopicID == m.TopicID {
-		return dmVisibleToAgent(m, viewerAgentID)
-	}
-	// Viewing another topic: only cross-topic DMs exchanged directly with (viewerTopicID, viewerAgentID).
-	if m.PeerTopicID != viewerTopicID {
-		return false
-	}
-	if m.PeerDirection == store.PeerDirIn {
-		return m.AgentID == viewerAgentID
-	}
-	if m.PeerDirection == store.PeerDirOut {
-		return m.RecipientAgentID == viewerAgentID
-	}
-	return false
-}
-
-// dmVisibleToAgent determines whether an agent inside m.TopicID should see DM message m.
 func dmVisibleToAgent(m store.Message, agentID string) bool {
-	if agentID == "" {
-		return false
-	}
-	switch m.PeerDirection {
-	case store.PeerDirOut:
-		// Outbound cross-topic DM copy stored in sender's topic: only sender in this topic owns it.
-		return m.AgentID == agentID
-	case store.PeerDirIn:
-		// Inbound cross-topic DM stored in recipient's topic: only recipient in this topic owns it.
-		return m.RecipientAgentID == agentID
-	default:
-		// Same-topic DM: visible to both sender and recipient.
-		return m.AgentID == agentID || m.RecipientAgentID == agentID
-	}
+	return store.CanViewMessage(store.ActorContext{Kind: "agent", ID: agentID, TopicID: m.TopicID}, m)
 }
 
 func summarizePeerMessage(m store.Message, agentNames map[string]string, maxRunes int) PeerMessageSummary {

@@ -471,18 +471,18 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string,
 	args = append(args, repoURL, destDir)
 
 	cmd := procutil.CommandContext(tctx, "git", args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(procutil.SafeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		// Fallback when ref is a commit SHA (shallow --branch does not accept raw commit hash).
 		if ref != "" {
 			_ = os.RemoveAll(destDir)
 			c2 := procutil.CommandContext(tctx, "git", "clone", repoURL, destDir)
-			c2.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+			c2.Env = append(procutil.SafeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 			if out2, err2 := c2.CombinedOutput(); err2 != nil {
 				return "", fmt.Errorf("git clone 失败: %s", strings.TrimSpace(string(out2)))
 			}
 			co := procutil.CommandContext(tctx, "git", "-C", destDir, "checkout", ref)
-			co.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+			co.Env = append(procutil.SafeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 			if out3, err3 := co.CombinedOutput(); err3 != nil {
 				return "", fmt.Errorf("git checkout %s 失败: %s", ref, strings.TrimSpace(string(out3)))
 			}
@@ -507,7 +507,7 @@ func gitLSRemoteHead(ctx context.Context, repoURL, ref string) (string, error) {
 		target = "HEAD"
 	}
 	cmd := procutil.CommandContext(tctx, "git", "ls-remote", repoURL, target)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(procutil.SafeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("检查远端更新失败: %s", strings.TrimSpace(string(out)))

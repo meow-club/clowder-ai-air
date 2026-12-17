@@ -43,7 +43,7 @@ func TestLibraryHTTPWorkflow(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, req)
+		srv.ownerHandler().ServeHTTP(rec, req)
 		return rec
 	}
 

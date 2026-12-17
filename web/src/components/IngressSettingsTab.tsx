@@ -35,6 +35,7 @@ type IngressView = "list" | "detail" | "new";
 interface SourceDraft {
   id: string;
   name: string;
+  permissionMode: IngressSource["permissionMode"];
   defaultMode: EventMode;
   defaultProjectId: string;
   defaultTargets: string[];
@@ -56,7 +57,8 @@ function blankDraft(): SourceDraft {
   return {
     id: "",
     name: "",
-    defaultMode: "wake",
+    permissionMode: "read_only",
+    defaultMode: "notify",
     defaultProjectId: "",
     defaultTargets: [],
     maxWakesText: "10",
@@ -70,6 +72,7 @@ function draftFromSource(src: IngressSource): SourceDraft {
   return {
     id: src.id,
     name: src.name,
+    permissionMode: src.permissionMode ?? "read_only",
     defaultMode: src.defaultMode,
     defaultProjectId: src.defaultProjectId ?? "",
     defaultTargets: [...(src.defaultTargets ?? [])],
@@ -256,6 +259,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
     view === "detail" &&
       selectedSource &&
       (draft.name.trim() !== selectedSource.name ||
+        draft.permissionMode !== selectedSource.permissionMode ||
         draft.defaultMode !== selectedSource.defaultMode ||
         draft.defaultProjectId !== (selectedSource.defaultProjectId ?? "") ||
         !sameTargets(draft.defaultTargets, selectedSource.defaultTargets ?? []) ||
@@ -283,6 +287,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
         id,
         name: draft.name.trim() || id,
         defaultMode: draft.defaultMode,
+        permissionMode: draft.permissionMode,
         defaultProjectId: draft.defaultProjectId,
         defaultTargets: draft.defaultTargets,
         maxWakesPerHour: maxWakes,
@@ -315,6 +320,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
       const payload: Parameters<typeof api.updateIngressSource>[1] = {
         name: draft.name.trim() || selectedSource.id,
         defaultMode: draft.defaultMode,
+        permissionMode: draft.permissionMode,
         defaultProjectId: draft.defaultProjectId,
         defaultTargets: draft.defaultTargets,
         maxWakesPerHour: maxWakes,
@@ -536,11 +542,22 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
             {/* Group 2: Routing & Limits */}
             <div className="inset-group">
               <div className="inset-row">
+                <span className="inset-label">外部事件权限</span>
+                <select className="ingress-inset-select" value={draft.permissionMode}
+                  onChange={e => setDraft({ ...draft, permissionMode: e.target.value as IngressSource["permissionMode"] })}>
+                  <option value="read_only">只读 · 仅记录或提醒</option>
+                  <option value="ask_user">请求确认 · 仅提醒主人</option>
+                  <option value="full_auto">信任此来源 · 允许自动运行和写入</option>
+                </select>
+              </div>
+              <div className="inset-div" />
+              <div className="inset-row">
                 <span className="inset-label">默认处理方式</span>
                 <div className="theme-seg">
                   {(["wake", "record", "notify"] as EventMode[]).map((m) => (
                     <button
                       key={m}
+                      disabled={m === "wake" && draft.permissionMode !== "full_auto"}
                       type="button"
                       className={`theme-seg-btn${draft.defaultMode === m ? " is-active" : ""}`}
                       onClick={() => setDraft({ ...draft, defaultMode: m })}

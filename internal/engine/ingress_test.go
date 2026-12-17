@@ -38,7 +38,7 @@ func TestIngestEventTopicKeyDedupUnreadAndRateLimit(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. First event creates topic by external_key, wakes codex, preserves unreadCount.
-	res1, err := eng.IngestEvent(ctx, EventInput{
+	first := EventInput{PermissionMode: store.PermissionFullAuto,
 		SourceID:        "github",
 		SourceName:      "GitHub",
 		IdempotencyKey:  "gh-1",
@@ -50,7 +50,8 @@ func TestIngestEventTopicKeyDedupUnreadAndRateLimit(t *testing.T) {
 		Targets:         []string{"codex"},
 		Mode:            store.EventModeWake,
 		MaxWakesPerHour: 1,
-	})
+	}
+	res1, err := eng.IngestEvent(ctx, first)
 	if err != nil {
 		t.Fatalf("ingest event 1: %v", err)
 	}
@@ -71,15 +72,7 @@ func TestIngestEventTopicKeyDedupUnreadAndRateLimit(t *testing.T) {
 	}
 
 	// 2. Duplicate idempotency key returns deduplicated=true without adding another message.
-	resDup, err := eng.IngestEvent(ctx, EventInput{
-		SourceID:       "github",
-		IdempotencyKey: "gh-1",
-		Title:          "PR #42 新评论",
-		Body:           "duplicate retry",
-		TopicKey:       "pr/42",
-		Targets:        []string{"codex"},
-		Mode:           store.EventModeWake,
-	})
+	resDup, err := eng.IngestEvent(ctx, first)
 	if err != nil {
 		t.Fatalf("ingest duplicate event: %v", err)
 	}
@@ -88,7 +81,7 @@ func TestIngestEventTopicKeyDedupUnreadAndRateLimit(t *testing.T) {
 	}
 
 	// 3. Second distinct event with same topicKey reuses topic, hits hourly wake cap (1), degrades to rate_limited.
-	res2, err := eng.IngestEvent(ctx, EventInput{
+	res2, err := eng.IngestEvent(ctx, EventInput{PermissionMode: store.PermissionFullAuto,
 		SourceID:        "github",
 		SourceName:      "GitHub",
 		IdempotencyKey:  "gh-2",

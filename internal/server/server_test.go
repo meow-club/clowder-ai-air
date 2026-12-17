@@ -39,7 +39,7 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	// 1. Create multi-project topic.
@@ -118,7 +118,7 @@ func TestHTTPPeerDMEndpoint(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "DM HTTP"}, nil)
@@ -159,7 +159,7 @@ func TestHTTPPingReadDismissAndGlobalEvents(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	// Subscribe to global topic events stream.
@@ -261,7 +261,7 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	// Build a sample repo dir with ignored entries and mixed files/dirs.
@@ -353,7 +353,7 @@ func TestSearchEndpoint(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder")
@@ -408,7 +408,7 @@ func TestUpdateAgentReasoningEffort(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	patch := func(model, effort string) store.Agent {
@@ -457,7 +457,7 @@ func TestTopicAgentEffortsAPI(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	createResp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", bytes.NewReader([]byte(`{
@@ -526,7 +526,7 @@ func TestTopicArchiveLifecycle(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder-archive-test")
@@ -718,7 +718,7 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	type syncResp struct {
@@ -780,7 +780,7 @@ func TestTopicTitleSourceAPI(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	// Creating with empty title marks titleSource=auto.
@@ -858,7 +858,7 @@ func TestHTTPListMessagesHydratesActiveStreamAndRev(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "切换恢复"}, nil)
@@ -984,7 +984,7 @@ func TestReorderAgentsAPI(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	initial, err := st.ListAgents(context.Background())
@@ -1067,7 +1067,7 @@ func TestReorderTopicsAPIAndSSE(t *testing.T) {
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(srv.ownerHandler())
 	defer ts.Close()
 
 	a, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)

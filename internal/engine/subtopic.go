@@ -98,7 +98,7 @@ func (e *Engine) buildTopicLineage(ctx context.Context, tp store.Topic) TopicLin
 		}
 	}
 	if strings.TrimSpace(tp.SourceMessageID) != "" {
-		if srcMsg, mErr := e.store.GetMessage(ctx, tp.SourceMessageID); mErr == nil {
+		if srcMsg, mErr := e.store.GetMessage(ctx, tp.SourceMessageID); mErr == nil && srcMsg.TopicID == tp.SourceTopicID && srcMsg.Channel != store.ChannelDM {
 			out.SourceAuthor = strings.TrimSpace(srcMsg.SenderName)
 			if out.SourceAuthor == "" && srcMsg.SenderType == store.SenderUser {
 				out.SourceAuthor = "用户"
@@ -140,6 +140,24 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		title = "新子话题"
 	}
 
+	if actor, ok := store.ActorFromContext(ctx); ok && actor.Kind == "agent" {
+		if actor.TopicID != src.ID {
+			return SpawnSubtopicResult{}, errors.New("outside delegated topic")
+		}
+		req.FromAgent, req.FromAgentID = true, actor.ID
+		for _, id := range req.ProjectIDs {
+			found := false
+			for _, p := range src.Projects {
+				if p.ID == id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return SpawnSubtopicResult{}, errors.New("outside delegated projects")
+			}
+		}
+	}
 	nextDepth := 0
 	if req.FromAgent {
 		if src.SpawnDepth >= MaxAgentSpawnDepth {

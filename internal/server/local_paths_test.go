@@ -33,7 +33,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/fs/clipboard-paths", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -66,19 +66,12 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	remoteReq := httptest.NewRequest(http.MethodGet, "/api/v1/fs/clipboard-paths", nil)
 	remoteReq.RemoteAddr = "192.168.1.55:44444"
 	remoteRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(remoteRec, remoteReq)
+	srv.ownerHandler().ServeHTTP(remoteRec, remoteReq)
 	if calledRemote {
 		t.Fatalf("remote request must not invoke host clipboard reader")
 	}
-	var remoteResp struct {
-		Paths       []LocalPathItem `json:"paths"`
-		Unsupported bool            `json:"unsupported"`
-	}
-	if err := json.NewDecoder(remoteRec.Body).Decode(&remoteResp); err != nil {
-		t.Fatalf("decode remote response: %v", err)
-	}
-	if !remoteResp.Unsupported || len(remoteResp.Paths) != 0 {
-		t.Fatalf("expected unsupported + empty paths for remote client, got %+v", remoteResp)
+	if remoteRec.Code != http.StatusForbidden {
+		t.Fatalf("remote clipboard: got %d", remoteRec.Code)
 	}
 
 	// 3. Pick files: picked, canceled, unsupported, remote blocked.
@@ -88,7 +81,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	pickReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
 	pickReq.RemoteAddr = "127.0.0.1:54321"
 	pickRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(pickRec, pickReq)
+	srv.ownerHandler().ServeHTTP(pickRec, pickReq)
 	if pickRec.Code != http.StatusOK {
 		t.Fatalf("pick-files expected 200, got %d: %s", pickRec.Code, pickRec.Body.String())
 	}
@@ -106,7 +99,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	cancelReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
 	cancelReq.RemoteAddr = "127.0.0.1:54321"
 	cancelRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(cancelRec, cancelReq)
+	srv.ownerHandler().ServeHTTP(cancelRec, cancelReq)
 	var cancelResp map[string]any
 	_ = json.NewDecoder(cancelRec.Body).Decode(&cancelResp)
 	if cancelResp["canceled"] != true {
@@ -117,7 +110,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	unsupReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
 	unsupReq.RemoteAddr = "127.0.0.1:54321"
 	unsupRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(unsupRec, unsupReq)
+	srv.ownerHandler().ServeHTTP(unsupRec, unsupReq)
 	var unsupResp map[string]any
 	_ = json.NewDecoder(unsupRec.Body).Decode(&unsupResp)
 	if unsupResp["unsupported"] != true {
@@ -132,7 +125,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	remotePickReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
 	remotePickReq.RemoteAddr = "10.0.0.9:55555"
 	remotePickRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(remotePickRec, remotePickReq)
+	srv.ownerHandler().ServeHTTP(remotePickRec, remotePickReq)
 	if remotePickCalled {
 		t.Fatalf("remote pick-files must not invoke native picker")
 	}

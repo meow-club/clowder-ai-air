@@ -113,26 +113,63 @@ func TestIngressSourceCRUDAndTopicExternalKey(t *testing.T) {
 	}
 
 	// Event receipts: atomic claim, dedup, and recent wake counting.
-	existing, claimed, err := st.ClaimEventReceipt(ctx, "github", "deliv-1")
-	if err != nil || !claimed || existing != nil {
-		t.Fatalf("first claim failed: existing=%+v claimed=%v err=%v", existing, claimed, err)
+	rec, err := st.ClaimEventReceipt(ctx, "github", "deliv-1", "digest")
+	if err != nil || rec.State != "pending" {
+		t.Fatalf("first claim: %+v %v", rec, err)
 	}
-	if err := st.CompleteEventReceipt(ctx, EventReceipt{
-		SourceID:       "github",
-		IdempotencyKey: "deliv-1",
-		TopicID:        tp.ID,
-		MessageID:      msg.ID,
-		Action:         "woken",
-		Woke:           true,
-	}); err != nil {
-		t.Fatalf("complete receipt: %v", err)
+	if _, err = st.CreateMessage(ctx, Message{ID: rec.MessageID, TopicID: tp.ID, SenderType: SenderEvent, Content: "event"}); err != nil {
+		t.Fatal(err)
 	}
-	existing, claimed, err = st.ClaimEventReceipt(ctx, "github", "deliv-1")
-	if err != nil || claimed || existing == nil || existing.MessageID != msg.ID {
-		t.Fatalf("second claim should deduplicate: existing=%+v claimed=%v err=%v", existing, claimed, err)
+	rec.TopicID, rec.Action, rec.Woke = tp.ID, "woken", true
+	if err = st.CompleteEventReceipt(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := st.ClaimEventReceipt(ctx, "github", "deliv-1", "digest")
+	if err != nil || existing.State != "committed" || existing.MessageID != rec.MessageID {
+		t.Fatalf("replay: %+v %v", existing, err)
 	}
 	cnt, err := st.CountRecentEventWakes(ctx, "github", time.Now().UTC().Add(-1*time.Hour))
 	if err != nil || cnt != 1 {
 		t.Fatalf("expected 1 recent wake, got %d err=%v", cnt, err)
+	}
+}
+
+func TestIngressLegacyEmptyClaim(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	tp, err := st.CreateTopic(ctx, Topic{Title: "legacy"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"before", "after"} {
+		if _, err := st.db.ExecContext(ctx, "INSERT INTO event_receipts(source_id,idempotency_key,created_at) VALUES('legacy',?,?)", key, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		var m Message
+		if key == "after" {
+			m, err = st.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderEvent, Content: "event", EventMeta: &EventMeta{SourceID: "legacy", ExternalID: key}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec, err := st.ClaimEventReceipt(ctx, "legacy", key, "digest")
+		if err != nil || rec.MessageID == "" || rec.Digest != "digest" {
+			t.Fatal(rec, err)
+		}
+		if key == "before" {
+			if rec.State != "pending" {
+				t.Fatal(rec)
+			}
+			rec.TopicID, rec.Action = tp.ID, "recorded"
+			if err := st.CompleteEventReceipt(ctx, rec); err == nil {
+				t.Fatal("committed a missing message")
+			}
+		} else if rec.State != "committed" || rec.MessageID != m.ID || rec.TopicID != tp.ID || rec.Action != "recorded" {
+			t.Fatal(rec)
+		}
 	}
 }

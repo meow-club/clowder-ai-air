@@ -43,7 +43,7 @@ func setupIngressTestServer(t *testing.T) (*Server, *engine.Engine) {
 
 func TestIngressSourceLifecycleAuthHMACAndDedup(t *testing.T) {
 	srv, eng := setupIngressTestServer(t)
-	h := srv.Handler()
+	h := srv.ownerHandler()
 
 	// 1. Create ingress source via management API.
 	createBody := `{"id":"github","name":"GitHub","hmacSecret":"topsecret","defaultTargets":["codex"],"defaultMode":"wake","maxWakesPerHour":5}`
@@ -65,7 +65,7 @@ func TestIngressSourceLifecycleAuthHMACAndDedup(t *testing.T) {
 	}
 
 	// 2. Reject missing/wrong token.
-	evBody := `{"topicKey":"pr/10","title":"PR #10 评论","body":"请看下这里"}`
+	evBody := `{"permissionMode":"full_auto","mode":"wake","local":true,"topicKey":"pr/10","title":"PR #10 评论","body":"请看下这里"}`
 	reqNoAuth := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/github", bytes.NewBufferString(evBody))
 	recNoAuth := httptest.NewRecorder()
 	h.ServeHTTP(recNoAuth, reqNoAuth)
@@ -98,10 +98,18 @@ func TestIngressSourceLifecycleAuthHMACAndDedup(t *testing.T) {
 	}
 	var dupRes engine.EventResult
 	_ = json.Unmarshal(recHMAC.Body.Bytes(), &dupRes)
+	if dupRes.TopicID == "" || dupRes.MessageID == "" || dupRes.Action != "notified" || created.Source.PermissionMode != store.PermissionReadOnly || len(dupRes.Targets) > 0 {
+		t.Fatalf("unexpected read-only receipt: %+v", dupRes)
+	}
+	t.Logf("external wake with forged full_auto -> %s, targets=%d", dupRes.Action, len(dupRes.Targets))
 	if !dupRes.Deduplicated {
 		t.Fatalf("expected deduplicated=true, got %+v", dupRes)
 	}
 
+	changed := boundaryRequest(srv, "POST", "/api/v1/ingest/github", created.Token, `{"idempotencyKey":"deliv-10","topicKey":"pr/10","body":"changed","permissionMode":"full_auto","mode":"wake"}`)
+	if changed.Code != 409 {
+		t.Fatalf("same ID with changed request: %d", changed.Code)
+	}
 	// 5. Rotate token invalidates old token.
 	reqRot := httptest.NewRequest(http.MethodPost, "/api/v1/ingress/sources/github/rotate-token", nil)
 	recRot := httptest.NewRecorder()
@@ -120,7 +128,7 @@ func TestIngressSourceLifecycleAuthHMACAndDedup(t *testing.T) {
 
 func TestLocalEventsLoopbackGuardAndZeroConfig(t *testing.T) {
 	srv, eng := setupIngressTestServer(t)
-	h := srv.Handler()
+	h := srv.ownerHandler()
 
 	// Non-loopback remote addr must be rejected.
 	reqRemote := httptest.NewRequest(http.MethodPost, "/api/v1/local/events", bytes.NewBufferString(`{"source":"ci","body":"hello"}`))

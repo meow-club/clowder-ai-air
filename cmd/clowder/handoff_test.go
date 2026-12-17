@@ -65,7 +65,7 @@ func TestHandoffCLIRoundTripLoop(t *testing.T) {
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(testOwnerHandler(t, srv))
 	defer ts.Close()
 	tsURL = ts.URL
 	eng.SetCLIEnv(ts.URL, "clowder", "")

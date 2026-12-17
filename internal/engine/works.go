@@ -2,8 +2,9 @@ package engine
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/fileguard"
 )
 
 // WorksRootDir returns the immutable snapshot directory for published works
@@ -13,7 +14,7 @@ func WorksRootDir(dataPath string) (string, error) {
 	if dataPath == "" {
 		return "", errors.New("missing instance data path")
 	}
-	return filepath.Abs(dataPath + ".works")
+	return fileguard.ManagedDir(dataPath + ".works")
 }
 
 // WorksRootDir resolves the global works snapshot directory for this Engine instance.

@@ -49,6 +49,7 @@ func main() {
 	dataPath := fs.String("data", localserver.DefaultDBPath(), "SQLite database path")
 	// Ignore OS-injected launcher args (e.g. macOS -psn_0_...) without failing startup.
 	_ = fs.Parse(filterDesktopArgs(os.Args[1:]))
+	localserver.InstallSessionTransport(*dataPath)
 	if closeLog, logErr := applog.InitFile(localserver.LogPath(*dataPath)); logErr == nil {
 		defer closeLog()
 	}
@@ -234,7 +235,7 @@ func main() {
 		windowURL = bridge.WindowURL(backend.URL)
 	}
 
-	newWin := app.Window.NewWithOptions(buildMainWindowOptions(windowURL))
+	newWin := app.Window.NewWithOptions(buildMainWindowOptions(localserver.BrowserURL(windowURL, *dataPath)))
 	uiMu.Lock()
 	mainWin = newWin
 	uiMu.Unlock()
@@ -278,7 +279,7 @@ func main() {
 	trayMenu.Add("在浏览器中打开").OnClick(func(_ *application.Context) {
 		curURL, _, _ := backendCtrl.Current()
 		if curURL != "" {
-			_ = app.Browser.OpenURL(curURL)
+			_ = app.Browser.OpenURL(localserver.BrowserURL(curURL, *dataPath))
 		}
 	})
 	trayMenu.AddSeparator()
@@ -342,10 +343,10 @@ func main() {
 		if br != nil {
 			nextWindowURL = br.WindowURL(next.URL)
 		}
-		urlChanged := normalizeOriginOrURL(prevURL) != normalizeOriginOrURL(next.URL)
+		nextWindowURL = localserver.BrowserURL(nextWindowURL, *dataPath)
 		application.InvokeAsync(func() {
 			infoItem.SetLabel(formatModeLabel(next.URL, next.Attached))
-			if urlChanged && w != nil {
+			if w != nil {
 				w.SetURL(nextWindowURL)
 			}
 		})

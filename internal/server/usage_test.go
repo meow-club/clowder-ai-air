@@ -72,7 +72,7 @@ func TestUsageEndpoints(t *testing.T) {
 	// 1. Summary
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage/summary?period=7d&tz=Asia/Shanghai", nil)
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.ownerHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("summary status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -94,7 +94,7 @@ func TestUsageEndpoints(t *testing.T) {
 	})
 	reqPut := httptest.NewRequest(http.MethodPut, "/api/v1/usage/settings", bytes.NewReader(payload))
 	recPut := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recPut, reqPut)
+	srv.ownerHandler().ServeHTTP(recPut, reqPut)
 	if recPut.Code != http.StatusOK {
 		t.Fatalf("save settings status=%d body=%s", recPut.Code, recPut.Body.String())
 	}
@@ -102,7 +102,7 @@ func TestUsageEndpoints(t *testing.T) {
 	// Verify summary reflects custom price & CNY immediately
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/usage/summary?period=7d", nil)
 	rec2 := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec2, req2)
+	srv.ownerHandler().ServeHTTP(rec2, req2)
 	var sum2 usage.SummaryResponse
 	_ = json.Unmarshal(rec2.Body.Bytes(), &sum2)
 	if sum2.Currency != "CNY" || sum2.USDToCNY != 7.3 || len(sum2.ByModel) != 1 || sum2.ByModel[0].PriceSource != "custom" {
@@ -112,7 +112,7 @@ func TestUsageEndpoints(t *testing.T) {
 	// 3. Requests & CSV & Heatmap
 	reqLed := httptest.NewRequest(http.MethodGet, "/api/v1/usage/requests?period=7d&splitBy=agent", nil)
 	recLed := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recLed, reqLed)
+	srv.ownerHandler().ServeHTTP(recLed, reqLed)
 	if recLed.Code != http.StatusOK {
 		t.Fatalf("requests status=%d", recLed.Code)
 	}
@@ -124,14 +124,14 @@ func TestUsageEndpoints(t *testing.T) {
 
 	reqCSV := httptest.NewRequest(http.MethodGet, "/api/v1/usage/requests.csv?period=7d", nil)
 	recCSV := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recCSV, reqCSV)
+	srv.ownerHandler().ServeHTTP(recCSV, reqCSV)
 	if recCSV.Code != http.StatusOK || !strings.Contains(recCSV.Body.String(), "gpt-6-sol") {
 		t.Fatalf("csv failed status=%d", recCSV.Code)
 	}
 
 	reqHM := httptest.NewRequest(http.MethodGet, "/api/v1/usage/heatmap?tz=Asia/Shanghai", nil)
 	recHM := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(recHM, reqHM)
+	srv.ownerHandler().ServeHTTP(recHM, reqHM)
 	if recHM.Code != http.StatusOK {
 		t.Fatalf("heatmap status=%d", recHM.Code)
 	}

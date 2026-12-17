@@ -143,7 +143,7 @@ func startDetachedServer(exePath, addr, dataPath string, out io.Writer) error {
 	if _, ok := waitForHealthy(addr, 8*time.Second); !ok {
 		return fmt.Errorf("服务启动超时（pid=%d），请查看日志：%s", pid, logPath)
 	}
-	fmt.Fprintf(out, "Clowder AI 已在后台启动 (pid=%d, %s)\n", pid, normalizeLoopbackURL(addr))
+	fmt.Fprintf(out, "Clowder AI 已在后台启动 (pid=%d, %s)\n", pid, localserver.BrowserURL(normalizeLoopbackURL(addr), absData))
 	fmt.Fprintf(out, "日志：%s\n", logPath)
 	return nil
 }
@@ -195,7 +195,7 @@ func runStartCLI(args []string, defaultDB string, out io.Writer) error {
 	if svc, ok := detectInstalledOSService(); ok && sameCleanPath(svc.DataPath, absData) {
 		if st, err := readServerState(absData); err == nil && isProcessAlive(st.PID) {
 			if _, healthy := queryServerHealth(st.Addr); healthy {
-				fmt.Fprintf(out, "Clowder AI 已在运行中 (pid=%d, %s，开机自启托管)\n", st.PID, normalizeLoopbackURL(st.Addr))
+				fmt.Fprintf(out, "Clowder AI 已在运行中 (pid=%d, %s，开机自启托管)\n", st.PID, localserver.BrowserURL(normalizeLoopbackURL(st.Addr), absData))
 				return nil
 			}
 		}
@@ -204,7 +204,7 @@ func runStartCLI(args []string, defaultDB string, out io.Writer) error {
 
 	if st, err := readServerState(absData); err == nil && isProcessAlive(st.PID) {
 		if _, healthy := queryServerHealth(st.Addr); healthy {
-			fmt.Fprintf(out, "Clowder AI 已在运行中 (pid=%d, %s)\n", st.PID, normalizeLoopbackURL(st.Addr))
+			fmt.Fprintf(out, "Clowder AI 已在运行中 (pid=%d, %s)\n", st.PID, localserver.BrowserURL(normalizeLoopbackURL(st.Addr), absData))
 			return nil
 		}
 	}

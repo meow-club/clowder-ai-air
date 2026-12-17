@@ -85,7 +85,7 @@ func probeUnixLoginShellPATH() []string {
 
 	cmd := procutil.CommandContext(ctx, shell, "-lc", script)
 	cmd.Stdin = nil
-	cmd.Env = append(os.Environ(), "TERM=dumb", "CI=1")
+	cmd.Env = append(procutil.SafeEnv(os.Environ()), "TERM=dumb", "CI=1")
 	out, err := cmd.Output()
 	if err != nil && len(out) == 0 {
 		return nil

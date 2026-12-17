@@ -173,6 +173,11 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r = r.WithContext(store.WithActor(r.Context(), store.ActorContext{Kind: "ingress", ID: src.ID, TopicID: src.DefaultTopicID}))
+	if p.ProjectPath != "" || (p.ProjectID != "" && p.ProjectID != src.DefaultProjectID) || (p.TopicID != "" && p.TopicID != src.DefaultTopicID) {
+		writeErr(w, 403, errors.New("source cannot choose a different project or topic"))
+		return
+	}
 	mode := p.Mode
 	if strings.TrimSpace(string(mode)) == "" {
 		mode = src.DefaultMode
@@ -182,6 +187,7 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		SourceID:         src.ID,
 		SourceName:       src.Name,
 		Local:            false,
+		PermissionMode:   src.PermissionMode,
 		IdempotencyKey:   resolveIdempotencyKey(r, p),
 		EventType:        p.EventType,
 		Title:            p.Title,
@@ -200,6 +206,9 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrReceiptConflict) {
+			status = http.StatusConflict
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			status = http.StatusNotFound
 		}
@@ -283,6 +292,9 @@ func (s *Server) handleLocalEvent(w http.ResponseWriter, r *http.Request) {
 	res, err := s.engine.IngestEvent(r.Context(), in)
 	if err != nil {
 		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrReceiptConflict) {
+			status = http.StatusConflict
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			status = http.StatusNotFound
 		}
@@ -310,15 +322,16 @@ func (s *Server) handleListIngressSources(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID               string          `json:"id"`
-		Name             string          `json:"name"`
-		HMACSecret       string          `json:"hmacSecret"`
-		DefaultProjectID string          `json:"defaultProjectId"`
-		DefaultTopicID   string          `json:"defaultTopicId"`
-		DefaultTargets   []string        `json:"defaultTargets"`
-		DefaultMode      store.EventMode `json:"defaultMode"`
-		MaxWakesPerHour  int             `json:"maxWakesPerHour"`
-		Enabled          *bool           `json:"enabled"`
+		ID               string               `json:"id"`
+		Name             string               `json:"name"`
+		HMACSecret       string               `json:"hmacSecret"`
+		DefaultProjectID string               `json:"defaultProjectId"`
+		DefaultTopicID   string               `json:"defaultTopicId"`
+		DefaultTargets   []string             `json:"defaultTargets"`
+		PermissionMode   store.PermissionMode `json:"permissionMode"`
+		DefaultMode      store.EventMode      `json:"defaultMode"`
+		MaxWakesPerHour  int                  `json:"maxWakesPerHour"`
+		Enabled          *bool                `json:"enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -342,6 +355,7 @@ func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Reques
 			DefaultTopicID:   body.DefaultTopicID,
 			DefaultTargets:   body.DefaultTargets,
 			DefaultMode:      body.DefaultMode,
+			PermissionMode:   body.PermissionMode,
 			MaxWakesPerHour:  body.MaxWakesPerHour,
 			Enabled:          enabled,
 		},
@@ -375,14 +389,15 @@ func (s *Server) handleUpdateIngressSource(w http.ResponseWriter, r *http.Reques
 	}
 
 	var body struct {
-		Name             *string          `json:"name"`
-		HMACSecret       *string          `json:"hmacSecret"`
-		DefaultProjectID *string          `json:"defaultProjectId"`
-		DefaultTopicID   *string          `json:"defaultTopicId"`
-		DefaultTargets   *[]string        `json:"defaultTargets"`
-		DefaultMode      *store.EventMode `json:"defaultMode"`
-		MaxWakesPerHour  *int             `json:"maxWakesPerHour"`
-		Enabled          *bool            `json:"enabled"`
+		Name             *string               `json:"name"`
+		HMACSecret       *string               `json:"hmacSecret"`
+		DefaultProjectID *string               `json:"defaultProjectId"`
+		DefaultTopicID   *string               `json:"defaultTopicId"`
+		DefaultTargets   *[]string             `json:"defaultTargets"`
+		PermissionMode   *store.PermissionMode `json:"permissionMode"`
+		DefaultMode      *store.EventMode      `json:"defaultMode"`
+		MaxWakesPerHour  *int                  `json:"maxWakesPerHour"`
+		Enabled          *bool                 `json:"enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -406,6 +421,9 @@ func (s *Server) handleUpdateIngressSource(w http.ResponseWriter, r *http.Reques
 	}
 	if body.DefaultTargets != nil {
 		next.DefaultTargets = *body.DefaultTargets
+	}
+	if body.PermissionMode != nil {
+		next.PermissionMode = *body.PermissionMode
 	}
 	if body.DefaultMode != nil {
 		next.DefaultMode = *body.DefaultMode

@@ -42,7 +42,7 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(testOwnerHandler(t, srv))
 	defer ts.Close()
 	eng.SetCLIEnv(ts.URL, "clowder", "")
 
