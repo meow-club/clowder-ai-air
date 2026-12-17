@@ -19,6 +19,105 @@
   font-weight: 400;
 }
 
+.general-conn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.general-conn-chip.is-offline {
+  color: var(--danger);
+}
+
+.general-conn-retry {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--blue);
+  transition: background 120ms ease;
+}
+
+.general-conn-retry:hover:not(:disabled) {
+  background: var(--blue-tint);
+}
+
+.general-conn-retry:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.general-style-feedback {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--paper));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 24%, transparent);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.general-style-feedback-icon {
+  flex: none;
+}
+
+.general-style-feedback-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.general-style-feedback-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.general-style-feedback-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  transition: background 120ms ease;
+}
+
+.general-style-feedback-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.general-style-feedback-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.general-style-feedback-close {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: var(--ink-3);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.general-style-feedback-close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
 .general-look-grid {
   display: grid;
   grid-template-columns: 1fr 1fr 164px;

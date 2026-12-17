@@ -131,6 +131,14 @@ func main() {
 		log.Fatalf("clowder desktop startup failed: %v", err)
 	}
 	applog.Info("desktop", "backend.ready", "url", backend.URL, "attached", backend.Attached)
+	backendCtrl := newDesktopBackendController(backend, *addr, *dataPath, version, handoverHooks, &quitting)
+	watchdogStop := make(chan struct{})
+	var stopWatchdogOnce sync.Once
+	stopWatchdog := func() {
+		stopWatchdogOnce.Do(func() {
+			close(watchdogStop)
+		})
+	}
 	if !useWailsSingleInstance() && takingOver {
 		_ = acquireDesktopInstanceWithWait(*dataPath, 5*time.Second)
 	}
@@ -198,6 +206,7 @@ func main() {
 		},
 		OnShutdown: func() {
 			quitting.Store(true)
+			stopWatchdog()
 			releaseDesktopInstance()
 			uiMu.Lock()
 			curBridge := bridge
@@ -205,11 +214,9 @@ func main() {
 			if curBridge != nil {
 				_ = curBridge.Close()
 			}
-			if backend.Instance != nil && !backend.Instance.HandedOff() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = backend.Instance.Close(ctx)
-			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = backendCtrl.CloseEmbedded(ctx)
 		},
 	})
 	uiMu.Lock()
@@ -269,7 +276,10 @@ func main() {
 		showMainWindow()
 	})
 	trayMenu.Add("在浏览器中打开").OnClick(func(_ *application.Context) {
-		_ = app.Browser.OpenURL(backend.URL)
+		curURL, _, _ := backendCtrl.Current()
+		if curURL != "" {
+			_ = app.Browser.OpenURL(curURL)
+		}
 	})
 	trayMenu.AddSeparator()
 
@@ -291,11 +301,13 @@ func main() {
 		})
 	}
 
-	modeLabel := fmt.Sprintf("版本 %s · 内置服务 (%s)", version, backend.URL)
-	if backend.Attached {
-		modeLabel = fmt.Sprintf("版本 %s · 后台服务 (%s)", version, backend.URL)
+	formatModeLabel := func(urlStr string, attached bool) string {
+		if attached {
+			return fmt.Sprintf("版本 %s · 后台服务 (%s)", version, urlStr)
+		}
+		return fmt.Sprintf("版本 %s · 内置服务 (%s)", version, urlStr)
 	}
-	infoItem := trayMenu.Add(modeLabel)
+	infoItem := trayMenu.Add(formatModeLabel(backend.URL, backend.Attached))
 	infoItem.SetEnabled(false)
 
 	var deskUpdater *desktopUpdater
@@ -308,9 +320,37 @@ func main() {
 	deskUpdater = newDesktopUpdater(app, mainWin, backend.URL, backend.Instance, &quitting, updateItem, version)
 	if bridge != nil {
 		bridge.SetUpdateHandler(deskUpdater)
+		bridge.SetBackendRecoverHandler(backendCtrl.RecoverNow)
 		deskUpdater.SetCallbacks(bridge.EmitUpdateStatus, bridge.EmitOpenUpdateModal)
 	}
 	deskUpdater.StartBackgroundLoop()
+
+	backendCtrl.SetOnBackendChanged(func(prevURL string, next *backendTarget) {
+		if next == nil {
+			return
+		}
+		uiMu.Lock()
+		w, br := mainWin, bridge
+		uiMu.Unlock()
+		if br != nil {
+			_ = br.SetAllowedOrigin(next.URL)
+		}
+		if deskUpdater != nil {
+			deskUpdater.SetBackend(next.URL, next.Instance)
+		}
+		nextWindowURL := next.URL
+		if br != nil {
+			nextWindowURL = br.WindowURL(next.URL)
+		}
+		urlChanged := normalizeOriginOrURL(prevURL) != normalizeOriginOrURL(next.URL)
+		application.InvokeAsync(func() {
+			infoItem.SetLabel(formatModeLabel(next.URL, next.Attached))
+			if urlChanged && w != nil {
+				w.SetURL(nextWindowURL)
+			}
+		})
+	})
+	backendCtrl.StartAttachedWatchdog(watchdogStop)
 
 	trayMenu.AddSeparator()
 	trayMenu.Add("退出 Clowder AI").OnClick(func(_ *application.Context) {

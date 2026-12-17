@@ -22,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   api,
+  formatUIStyleSaveError,
   isAgentReady,
   type AccountsSnapshot,
   type Agent,
@@ -118,6 +119,15 @@ export function SettingsModal({
   const { presets } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
   const [switchingStyle, setSwitchingStyle] = useState(false);
+  const [uiStyleError, setUIStyleError] = useState<{
+    message: string;
+    retryStyle: UIStyle;
+  } | null>(null);
+  useEffect(() => {
+    if (uiStyleError && uiStyle === uiStyleError.retryStyle) {
+      setUIStyleError(null);
+    }
+  }, [uiStyle, uiStyleError]);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState,
@@ -668,17 +678,29 @@ export function SettingsModal({
   };
 
   const handleSelectUIStyle = async (next: UIStyle) => {
-    if (next === uiStyle || switchingStyle) return;
+    if (switchingStyle) return;
+    if (next === uiStyle) {
+      setUIStyleError(null);
+      return;
+    }
     flushPendingMemberSave();
     clearMemberSaveTimer();
-    // Drop cached member draft so switching tabs or closing Settings right after a style toggle
-    // never flushes a stale pre-switch resolved name as a user rename.
-    activeAgentIdRef.current = "";
-    syncedAgentSigRef.current = "";
-    draftRef.current = { draft: null, aliasesText: "" };
+    setUIStyleError(null);
     setSwitchingStyle(true);
     try {
       await onChangeUIStyle(next);
+      // Drop cached member draft only after switch succeeds so switching tabs or closing
+      // Settings right after a style toggle never flushes a stale pre-switch resolved name.
+      activeAgentIdRef.current = "";
+      syncedAgentSigRef.current = "";
+      draftRef.current = { draft: null, aliasesText: "" };
+    } catch (e) {
+      if (mountedRef.current) {
+        setUIStyleError({
+          message: formatUIStyleSaveError(e),
+          retryStyle: next,
+        });
+      }
     } finally {
       if (mountedRef.current) setSwitchingStyle(false);
     }
@@ -1941,9 +1963,11 @@ export function SettingsModal({
               themePref={themePref}
               uiStyle={uiStyle}
               switchingStyle={switchingStyle}
+              uiStyleError={uiStyleError}
               notificationPrefs={notificationPrefs}
               onChangeTheme={onChangeTheme}
               onSelectUIStyle={handleSelectUIStyle}
+              onDismissUIStyleError={() => setUIStyleError(null)}
               onChangeNotificationPrefs={onChangeNotificationPrefs}
             />
           )}

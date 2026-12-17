@@ -905,14 +905,118 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
+export interface ReqOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+const apiNetworkErrorListeners = new Set<(err: ApiError) => void>();
+
+export function subscribeApiNetworkErrors(fn: (err: ApiError) => void): () => void {
+  apiNetworkErrorListeners.add(fn);
+  return () => {
+    apiNetworkErrorListeners.delete(fn);
+  };
+}
+
+function notifyApiNetworkError(err: ApiError): void {
+  for (const fn of Array.from(apiNetworkErrorListeners)) {
+    try {
+      fn(err);
+    } catch {
+      // isolate listener errors
+    }
+  }
+}
+
+export function isBackendReachabilityError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.code === "network_error" || err.code === "timeout";
+  }
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes("failed to fetch") ||
+      msg.includes("load failed") ||
+      msg.includes("networkerror") ||
+      msg.includes("fetch failed") ||
+      msg.includes("econnrefused") ||
+      msg.includes("err_connection_refused")
+    );
+  }
+  return false;
+}
+
+export function formatUIStyleSaveError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.code === "timeout") {
+      return "切换超时，未收到本地服务响应，已保留当前风格";
+    }
+    if (err.code === "network_error") {
+      return "无法连接到本地服务，切换未保存，已保留当前风格";
+    }
+    return `切换未保存（${err.message}），已保留当前风格`;
+  }
+  if (isBackendReachabilityError(err)) {
+    return "无法连接到本地服务，切换未保存，已保留当前风格";
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return `切换未保存（${err.message.trim()}），已保留当前风格`;
+  }
+  return "切换未保存，已保留当前风格";
+}
+
+async function req<T>(path: string, init?: ReqOptions): Promise<T> {
+  const { timeoutMs, signal: callerSignal, ...fetchInit } = init ?? {};
+  let controller: AbortController | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  let onCallerAbort: (() => void) | null = null;
+
+  if (timeoutMs && timeoutMs > 0 && typeof AbortController !== "undefined") {
+    controller = new AbortController();
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        controller.abort(callerSignal.reason);
+      } else {
+        onCallerAbort = () => controller?.abort(callerSignal.reason);
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+    }, timeoutMs);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...fetchInit,
+      signal: controller ? controller.signal : callerSignal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(fetchInit.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    if (timedOut) {
+      const apiErr = new ApiError(0, "请求超时，未收到本地服务响应", "timeout");
+      notifyApiNetworkError(apiErr);
+      throw apiErr;
+    }
+    if (callerSignal?.aborted) {
+      throw err;
+    }
+    const apiErr = new ApiError(0, "无法连接到本地服务，请确认服务正在运行", "network_error");
+    notifyApiNetworkError(apiErr);
+    throw apiErr;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (callerSignal && onCallerAbort) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
     let code: string | undefined;
@@ -1018,7 +1122,8 @@ export interface HealthSnapshot {
 
 export const api = {
   // Health & Updates
-  getHealth: () => req<HealthSnapshot>("/api/v1/health"),
+  getHealth: (opts?: { timeoutMs?: number }) =>
+    req<HealthSnapshot>("/api/v1/health", { timeoutMs: opts?.timeoutMs ?? 5_000 }),
   getUpdateStatus: () => req<UpdateStatus>("/api/v1/update/status"),
   getAutoCheck: () => req<{ enabled: boolean }>("/api/v1/update/auto-check"),
   setAutoCheck: (enabled: boolean) =>
@@ -1120,11 +1225,13 @@ export const api = {
     req<{ plugins: PluginInfo[] }>("/api/v1/plugins/reload", { method: "POST" }),
 
   // UI Style
-  getUIStyle: () => req<UIStyleSnapshot>("/api/v1/ui-style"),
-  setUIStyle: (style: UIStyle) =>
+  getUIStyle: (opts?: { timeoutMs?: number }) =>
+    req<UIStyleSnapshot>("/api/v1/ui-style", { timeoutMs: opts?.timeoutMs ?? 8_000 }),
+  setUIStyle: (style: UIStyle, opts?: { timeoutMs?: number }) =>
     req<UIStyleSnapshot & { agents: Agent[] }>("/api/v1/ui-style", {
       method: "PUT",
       body: JSON.stringify({ style }),
+      timeoutMs: opts?.timeoutMs ?? 10_000,
     }),
 
   // Agents
@@ -2768,6 +2875,7 @@ export interface GlobalSSEHandlers {
   onPluginsUpdated?: (d: { plugins: PluginInfo[]; presets?: CatCafePreset[] }) => void;
   onServerHandover?: () => void;
   onReconnect?: () => void;
+  onDisconnect?: () => void;
 }
 
 // Share a single EventSource("/api/v1/events") across all in-page subscribers (App, appUpdate, etc.)
@@ -2786,11 +2894,13 @@ function dispatchGlobal<T>(fn: (sub: GlobalSSEHandlers, data: T) => void, data: 
   }
 }
 
-function ensureSharedGlobalES(): void {
+function ensureSharedGlobalES(preserveOpenedOnce = false): void {
   if (sharedGlobalES || typeof EventSource === "undefined") return;
   const es = new EventSource("/api/v1/events");
   sharedGlobalES = es;
-  sharedGlobalOpenedOnce = false;
+  if (!preserveOpenedOnce) {
+    sharedGlobalOpenedOnce = false;
+  }
 
   const wireJson = <T,>(eventName: string, call: (sub: GlobalSSEHandlers, data: T) => void) => {
     es.addEventListener(eventName, (e) => {
@@ -2843,14 +2953,33 @@ function ensureSharedGlobalES(): void {
       }
     }
   });
+  es.addEventListener("error", () => {
+    for (const sub of Array.from(globalSSESubs)) {
+      try {
+        sub.onDisconnect?.();
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  });
 }
 
-function closeSharedGlobalES(): void {
+function closeSharedGlobalES(preserveOpenedOnce = false): void {
   if (sharedGlobalES) {
     sharedGlobalES.close();
     sharedGlobalES = null;
   }
-  sharedGlobalOpenedOnce = false;
+  if (!preserveOpenedOnce) {
+    sharedGlobalOpenedOnce = false;
+  }
+}
+
+/** Force-recreate the shared global EventSource when recovering from a dropped backend connection. */
+export function reconnectGlobalEvents(): void {
+  if (globalSSESubs.size === 0 || typeof EventSource === "undefined") return;
+  const hadOpened = sharedGlobalOpenedOnce;
+  closeSharedGlobalES(hadOpened);
+  ensureSharedGlobalES(hadOpened);
 }
 
 export function subscribeGlobalEvents(h: GlobalSSEHandlers): () => void {

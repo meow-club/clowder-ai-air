@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   Archive,
   Bell,
   BellOff,
@@ -12,6 +13,8 @@ import {
   Sun,
   Terminal,
   Volume2,
+  WifiOff,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -21,6 +24,11 @@ import {
   setAutoCheck,
   subscribeAppUpdateState,
 } from "../lib/appUpdate";
+import {
+  getBackendConnectionState,
+  retryBackendConnection,
+  subscribeBackendConnection,
+} from "../lib/backendConnection";
 import { api, type TopicAutoArchiveStatus, type UIStyle } from "../lib/api";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
@@ -48,9 +56,11 @@ interface GeneralSettingsTabProps {
   themePref: ThemePref;
   uiStyle: UIStyle;
   switchingStyle: boolean;
+  uiStyleError: { message: string; retryStyle: UIStyle } | null;
   notificationPrefs: NotificationPrefs;
   onChangeTheme: (pref: ThemePref) => void;
   onSelectUIStyle: (style: UIStyle) => Promise<void> | void;
+  onDismissUIStyleError: () => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
 }
 
@@ -90,9 +100,11 @@ export function GeneralSettingsTab({
   themePref,
   uiStyle,
   switchingStyle,
+  uiStyleError,
   notificationPrefs,
   onChangeTheme,
   onSelectUIStyle,
+  onDismissUIStyleError,
   onChangeNotificationPrefs,
 }: GeneralSettingsTabProps) {
   const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() =>
@@ -103,6 +115,26 @@ export function GeneralSettingsTab({
     getAppUpdateState,
     getAppUpdateState,
   );
+  const backendConn = useSyncExternalStore(
+    subscribeBackendConnection,
+    getBackendConnectionState,
+    getBackendConnectionState,
+  );
+  const [errAtRecoveredSeq, setErrAtRecoveredSeq] = useState<number | null>(null);
+  useEffect(() => {
+    if (uiStyleError) {
+      setErrAtRecoveredSeq(backendConn.recoveredSeq);
+    } else {
+      setErrAtRecoveredSeq(null);
+    }
+    // Capture recoveredSeq only when a new style error is recorded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uiStyleError]);
+  const reconnectedSinceErr =
+    Boolean(uiStyleError) &&
+    backendConn.status === "connected" &&
+    errAtRecoveredSeq !== null &&
+    backendConn.recoveredSeq > errAtRecoveredSeq;
   const [savingAutoCheck, setSavingAutoCheck] = useState(false);
   const [autoCheckError, setAutoCheckError] = useState("");
   const saveAutoCheck = async (enabled: boolean) => {
@@ -382,6 +414,28 @@ export function GeneralSettingsTab({
     <div className="settings-body settings-body-general">
       <div className="general-sec-head">
         <span>外观与风格</span>
+        {backendConn.status !== "connected" && (
+          <span
+            className={`general-conn-chip${backendConn.status === "disconnected" ? " is-offline" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
+            <WifiOff size={11} aria-hidden="true" />
+            <span>
+              {backendConn.status === "reconnecting" ? "正在重连本地服务…" : "本地服务已断开"}
+            </span>
+            {backendConn.status === "disconnected" && (
+              <button
+                type="button"
+                className="general-conn-retry"
+                disabled={backendConn.checking}
+                onClick={() => void retryBackendConnection()}
+              >
+                重连
+              </button>
+            )}
+          </span>
+        )}
       </div>
       <div className="general-look-grid">
         <button
@@ -487,6 +541,35 @@ export function GeneralSettingsTab({
           </div>
         </div>
       </div>
+
+      {uiStyleError && (
+        <div className="general-style-feedback" role="alert" aria-live="assertive">
+          <AlertCircle size={13} aria-hidden="true" className="general-style-feedback-icon" />
+          <span className="general-style-feedback-text">
+            {uiStyleError.message}
+            {reconnectedSinceErr ? "（连接已恢复，可点击重试）" : ""}
+          </span>
+          <div className="general-style-feedback-actions">
+            <button
+              type="button"
+              className="general-style-feedback-btn"
+              disabled={switchingStyle}
+              onClick={() => void onSelectUIStyle(uiStyleError.retryStyle)}
+            >
+              <RefreshCw size={11} className={switchingStyle ? "is-spinning" : undefined} />
+              <span>{switchingStyle ? "切换中…" : "重试"}</span>
+            </button>
+            <button
+              type="button"
+              className="general-style-feedback-close"
+              aria-label="关闭错误提示"
+              onClick={onDismissUIStyleError}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>
         <span>通知与提示音</span>

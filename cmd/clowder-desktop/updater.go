@@ -97,6 +97,19 @@ func (u *desktopUpdater) SetCallbacks(onStateChange func(updater.UpdateStatus), 
 	u.mu.Unlock()
 }
 
+func (u *desktopUpdater) SetBackend(backendURL string, embedded *localserver.Instance) {
+	u.mu.Lock()
+	u.backendURL = backendURL
+	u.embedded = embedded
+	u.mu.Unlock()
+}
+
+func (u *desktopUpdater) getBackend() (string, *localserver.Instance) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.backendURL, u.embedded
+}
+
 func (u *desktopUpdater) Status() updater.UpdateStatus {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -212,8 +225,9 @@ func (u *desktopUpdater) showWindow() {
 // returning the cached status untouched when automatic checks are disabled or
 // the backend preference cannot be read.
 func (u *desktopUpdater) CheckAuto() updater.UpdateStatus {
+	backendURL, _ := u.getBackend()
 	client := http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(strings.TrimRight(u.backendURL, "/") + "/api/v1/update/auto-check")
+	resp, err := client.Get(strings.TrimRight(backendURL, "/") + "/api/v1/update/auto-check")
 	if err != nil {
 		return u.Status()
 	}
@@ -473,11 +487,12 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 }
 
 func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag string, forceRestart bool) {
+	backendURL, embedded := u.getBackend()
 	// 1. Embedded desktop on Unix: hand off the live socket to the new desktop app
 	// immediately even while topics are working; this process hides and drains silently.
-	if u.embedded != nil && handoff.Supported() {
+	if embedded != nil && handoff.Supported() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		_, err := u.embedded.Handover(ctx, server.HandoverRequest{Reason: "desktop update " + tag})
+		_, err := embedded.Handover(ctx, server.HandoverRequest{Reason: "desktop update " + tag})
 		cancel()
 		if err == nil {
 			return
@@ -487,10 +502,10 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 
 	// 2. Attached desktop (external server): hot-reload the external server if supported,
 	// then relaunch this thin desktop shell without interrupting any running agents.
-	if u.embedded == nil {
+	if embedded == nil {
 		if handoff.Supported() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			_, _ = localserver.RequestHandover(ctx, u.backendURL, server.HandoverRequest{
+			_, _ = localserver.RequestHandover(ctx, backendURL, server.HandoverRequest{
 				ExePath: install.CLIBinPath,
 				Reason:  "desktop update " + tag,
 			})
@@ -509,7 +524,7 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 
 	// 3. Fallback (Windows or handover failure): guard against interrupting active topics unless forced.
 	if !forceRestart {
-		if working, err := updater.QueryWorkingTopics(u.backendURL); err == nil && len(working) > 0 {
+		if working, err := updater.QueryWorkingTopics(backendURL); err == nil && len(working) > 0 {
 			u.updateStatus(func(st *updater.UpdateStatus) {
 				st.State = updater.UpdateStateWaitingIdle
 				st.WorkingTopics = working
@@ -550,7 +565,7 @@ func (u *desktopUpdater) quitForRelaunch() {
 			timeout = defaultQuitWatchdogTimeout
 		}
 		exitFn := u.forceExitFn
-		embedded := u.embedded
+		_, embedded := u.getBackend()
 		go func() {
 			timer := time.NewTimer(timeout)
 			defer timer.Stop()

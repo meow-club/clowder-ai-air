@@ -853,16 +853,31 @@ export function App() {
 
   // Keep sidebar status & unread counts fresh across all background topics.
   useEffect(() => {
+    let sawDisconnectBeforeFirstReady = false;
+    const syncAfterReconnect = () => {
+      void refreshUIStyle();
+      void refreshAgents();
+      void refreshProjects();
+      void refreshTopics();
+      void refreshWorks();
+      void refreshCommonsCount();
+      void refreshSchedules();
+      void refreshInbox();
+      setCommonsRevision((n) => n + 1);
+    };
     return subscribeGlobalEvents({
+      onReady: () => {
+        if (sawDisconnectBeforeFirstReady) {
+          sawDisconnectBeforeFirstReady = false;
+          syncAfterReconnect();
+        }
+      },
+      onDisconnect: () => {
+        sawDisconnectBeforeFirstReady = true;
+      },
       onReconnect: () => {
-        void refreshUIStyle();
-        void refreshAgents();
-        void refreshTopics();
-        void refreshWorks();
-        void refreshCommonsCount();
-        void refreshSchedules();
-        void refreshInbox();
-        setCommonsRevision((n) => n + 1);
+        sawDisconnectBeforeFirstReady = false;
+        syncAfterReconnect();
       },
       onUIStyleChanged: ({ style, agents: nextAgents }) => {
         setUIStyle(style);
@@ -992,7 +1007,7 @@ export function App() {
         upsertApproval(a);
       },
     });
-  }, [refreshUIStyle, refreshAgents, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, refreshInbox, upsertWork, removeWork, upsertApproval, scheduleWorktreeRefresh, getCurrentFocusContext]);
+  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, refreshInbox, upsertWork, removeWork, upsertApproval, scheduleWorktreeRefresh, getCurrentFocusContext]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {

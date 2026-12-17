@@ -29,6 +29,14 @@ export interface DesktopWindowState {
   focused: boolean;
 }
 
+export interface DesktopBackendRecoveryResult {
+  status: "healthy" | "recovered" | "failed";
+  url?: string;
+  attached?: boolean;
+  navigated?: boolean;
+  error?: string;
+}
+
 export type DesktopUpdateState =
   | "idle"
   | "checking"
@@ -290,6 +298,16 @@ export async function clearDesktopNativeNotification(tag: string): Promise<void>
 export async function openDesktopNotificationSettings(): Promise<boolean> {
   const res = await bridgeFetch("/settings", { method: "POST" });
   return Boolean(res && res.ok);
+}
+
+export async function recoverDesktopBackend(): Promise<DesktopBackendRecoveryResult | null> {
+  const res = await bridgeFetch("/backend/recover", { method: "POST" });
+  if (!res || !res.ok) return null;
+  try {
+    return (await res.json()) as DesktopBackendRecoveryResult;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchDesktopUpdateStatus(): Promise<UpdateStatus | null> {

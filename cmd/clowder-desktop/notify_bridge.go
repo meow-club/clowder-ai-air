@@ -263,12 +263,14 @@ type bridgeSSEEvent struct {
 }
 
 type desktopBridge struct {
-	server        *http.Server
-	baseURL       string
-	token         string
+	server   *http.Server
+	baseURL  string
+	token    string
+	notifier nativeNotifier
+	onFocus  func()
+
+	originMu      sync.RWMutex
 	allowedOrigin string
-	notifier      nativeNotifier
-	onFocus       func()
 
 	updateMu sync.RWMutex
 	updater  desktopUpdateHandler
@@ -278,6 +280,9 @@ type desktopBridge struct {
 
 	windowMu   sync.RWMutex
 	windowCtrl desktopWindowController
+
+	backendRecoverMu sync.RWMutex
+	backendRecoverFn func() desktopBackendRecoveryResult
 
 	mu      sync.Mutex
 	clients map[chan bridgeSSEEvent]struct{}
@@ -347,6 +352,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/window/toggle-maximise", b.handleWindowToggleMaximise)
 	mux.HandleFunc("/window/close", b.handleWindowClose)
 	mux.HandleFunc("/window/appearance", b.handleWindowAppearance)
+	mux.HandleFunc("/backend/recover", b.handleBackendRecover)
 	mux.HandleFunc("/events", b.handleEvents)
 
 	b.server = &http.Server{
@@ -385,6 +391,37 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 	}
 	u.Fragment = desktopBridgeHashPrefix + base64.RawURLEncoding.EncodeToString(payload)
 	return u.String()
+}
+
+func (b *desktopBridge) SetAllowedOrigin(backendURL string) error {
+	origin, err := extractOrigin(backendURL)
+	if err != nil {
+		return err
+	}
+	b.originMu.Lock()
+	b.allowedOrigin = origin
+	b.originMu.Unlock()
+	return nil
+}
+
+func (b *desktopBridge) getAllowedOrigin() string {
+	b.originMu.RLock()
+	origin := b.allowedOrigin
+	b.originMu.RUnlock()
+	return origin
+}
+
+func (b *desktopBridge) SetBackendRecoverHandler(fn func() desktopBackendRecoveryResult) {
+	b.backendRecoverMu.Lock()
+	b.backendRecoverFn = fn
+	b.backendRecoverMu.Unlock()
+}
+
+func (b *desktopBridge) getBackendRecoverHandler() func() desktopBackendRecoveryResult {
+	b.backendRecoverMu.RLock()
+	fn := b.backendRecoverFn
+	b.backendRecoverMu.RUnlock()
+	return fn
 }
 
 func (b *desktopBridge) SetUpdateHandler(h desktopUpdateHandler) {
@@ -538,7 +575,7 @@ func (b *desktopBridge) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
-			if origin != b.allowedOrigin {
+			if origin != b.getAllowedOrigin() {
 				http.Error(w, "forbidden origin", http.StatusForbidden)
 				return
 			}
@@ -772,6 +809,27 @@ func (b *desktopBridge) handleUpdateOpenRelease(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleBackendRecover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	fn := b.getBackendRecoverHandler()
+	if fn == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, desktopBackendRecoveryResult{
+			Status: "failed",
+			Error:  "backend recovery unavailable",
+		})
+		return
+	}
+	res := fn()
+	writeBridgeJSON(w, http.StatusOK, res)
 }
 
 func validateDesktopExternalURL(raw string) (string, error) {

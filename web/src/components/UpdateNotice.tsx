@@ -1,4 +1,4 @@
-import { ArrowUp, RefreshCw, X } from "lucide-react";
+import { ArrowUp, RefreshCw, WifiOff, X } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   applyAppUpdate,
@@ -8,6 +8,12 @@ import {
   startAppUpdateMonitor,
   subscribeAppUpdateState,
 } from "../lib/appUpdate";
+import {
+  getBackendConnectionState,
+  retryBackendConnection,
+  startBackendConnectionMonitor,
+  subscribeBackendConnection,
+} from "../lib/backendConnection";
 import {
   dismissCLIUpdateNotice,
   getCLIUpdateState,
@@ -39,9 +45,15 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
     getCLIUpdateState,
     getCLIUpdateState,
   );
+  const backendConn = useSyncExternalStore(
+    subscribeBackendConnection,
+    getBackendConnectionState,
+    getBackendConnectionState,
+  );
 
   useEffect(() => startAppUpdateMonitor(), []);
   useEffect(() => startCLIUpdateMonitor(), []);
+  useEffect(() => startBackendConnectionMonitor(), []);
 
   const { status, dismissed, modalOpen, reloadNeeded, reloadVersion } = update;
   const isBusy =
@@ -63,8 +75,9 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
   const updatableCLIs = clis.filter((c) => c.installed && c.updateAvailable);
   const showCLIPill =
     cliBusy || (cliSnap.autoCheck && updatableCLIs.length > 0 && !cliUpdate.dismissed);
+  const showConnPill = backendConn.status !== "connected";
 
-  if (!showAppPill && !showCLIPill && !modalOpen) return null;
+  if (!showConnPill && !showAppPill && !showCLIPill && !modalOpen) return null;
 
   const latestTag = formatTag(reloadNeeded ? reloadVersion : status.latestVersion);
   const isDesktop = status.runtimeKind === "desktop";
@@ -124,8 +137,39 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
 
   return (
     <>
-      {(showAppPill || showCLIPill) && (
-        <div className="update-corner-stack" role="region" aria-label="版本更新通知">
+      {(showConnPill || showAppPill || showCLIPill) && (
+        <div className="update-corner-stack" role="region" aria-label="状态与版本通知">
+          {showConnPill && (
+            <div
+              className={`update-pill${backendConn.status === "disconnected" ? " is-error" : ""}`}
+              role="status"
+              aria-live="assertive"
+            >
+              {backendConn.status === "reconnecting" ? (
+                <RefreshCw size={13} aria-hidden="true" className="update-spin" />
+              ) : (
+                <WifiOff size={13} aria-hidden="true" />
+              )}
+              <span className="update-pill__text">
+                {backendConn.status === "reconnecting"
+                  ? backendConn.handoverInProgress
+                    ? "本地服务热切换中…"
+                    : "正在重连本地服务…"
+                  : "与本地服务失去连接"}
+              </span>
+              {backendConn.status === "disconnected" && (
+                <button
+                  type="button"
+                  className="update-pill__action"
+                  disabled={backendConn.checking}
+                  onClick={() => void retryBackendConnection()}
+                >
+                  重试连接
+                </button>
+              )}
+            </div>
+          )}
+
           {showAppPill && (
             <div
               className={`update-pill${status.state === "error" ? " is-error" : ""}`}
