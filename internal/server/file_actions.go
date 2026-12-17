@@ -243,32 +243,17 @@ func (s *Server) resolveTopicLocalActionPath(ctx context.Context, topicID, rawPa
 	}
 
 	resolved, _, resolveErr := s.resolveTopicFile(ctx, tp, cleanPath)
-	if resolveErr == nil {
-		info, statErr := os.Stat(resolved)
-		if statErr != nil {
-			return "", nil, os.ErrNotExist
-		}
-		return resolved, info, nil
+	if resolveErr != nil {
+		return "", nil, resolveErr
 	}
-
-	// For loopback-only local OS actions (Reveal / Open), allow explicit existing absolute
-	// paths even if outside attached workspaces (e.g. ~/Obsidian笔记 or /tmp/output.png).
-	if errors.Is(resolveErr, os.ErrPermission) && filepath.IsAbs(cleanPath) {
-		candEval, statErr := filepath.EvalSymlinks(cleanPath)
-		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				return "", nil, os.ErrNotExist
-			}
-			return "", nil, statErr
+	info, statErr := os.Stat(resolved)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrPermission) {
+			return "", nil, os.ErrPermission
 		}
-		info, statErr := os.Stat(candEval)
-		if statErr != nil {
-			return "", nil, os.ErrNotExist
-		}
-		return candEval, info, nil
+		return "", nil, os.ErrNotExist
 	}
-
-	return "", nil, resolveErr
+	return resolved, info, nil
 }
 
 func (s *Server) handleRevealTopicFile(w http.ResponseWriter, r *http.Request) {
@@ -394,7 +379,7 @@ func writeFileActionError(w http.ResponseWriter, err error) {
 	case errors.Is(err, os.ErrNotExist):
 		writeErr(w, http.StatusNotFound, errors.New("file not found"))
 	case errors.Is(err, os.ErrPermission):
-		writeErr(w, http.StatusForbidden, errors.New("path outside allowed workspace roots"))
+		writeErr(w, http.StatusForbidden, errors.New("permission denied"))
 	default:
 		writeErr(w, http.StatusBadRequest, err)
 	}

@@ -22,7 +22,7 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { api, topicFileDownloadUrl, type Project } from "../lib/api";
+import { api, topicFileDownloadUrl, topicFileRawUrl, type Project } from "../lib/api";
 import { copyImageUrlToClipboard } from "../lib/messageCopy";
 import {
   formatLinkHeaderLabel,
@@ -489,8 +489,9 @@ export function FileActionProvider({
     const relPathText = matched?.relPath || "";
     const showCopyRelative = Boolean(relPathText && relPathText !== fullPathText);
     const downloadHref =
-      target.downloadUrl ||
-      (!isDir && matched ? topicFileDownloadUrl(topicId, target.fileRef) : undefined);
+      target.downloadUrl || (!isDir ? topicFileDownloadUrl(topicId, target.fileRef) : undefined);
+    const effectiveImageSrc =
+      target.imageSrc || (isImage && !isDir ? topicFileRawUrl(topicId, target.fileRef) : undefined);
 
     return (
       <div
@@ -598,13 +599,13 @@ export function FileActionProvider({
             <span>引用到输入框</span>
           </button>
 
-          {isImage && target.imageSrc && typeof ClipboardItem !== "undefined" && (
+          {isImage && effectiveImageSrc && typeof ClipboardItem !== "undefined" && (
             <button
               type="button"
               role="menuitem"
               className="file-ctx-item"
               onClick={() => {
-                const imgSrc = target.imageSrc!;
+                const imgSrc = effectiveImageSrc;
                 closeMenu();
                 void copyImageUrlToClipboard(imgSrc)
                   .then((ok) => {

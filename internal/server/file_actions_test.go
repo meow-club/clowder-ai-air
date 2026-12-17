@@ -338,18 +338,28 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 		t.Fatalf("unexpected download response: status=%d cd=%q body=%q", dlResp.StatusCode, dlResp.Header.Get("Content-Disposition"), string(dlBody))
 	}
 
-	// 6. Outside workspace returns 403 with machine-readable code.
+	// 6. Outside workspace file preview and download both succeed.
 	outResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(outsideFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var outErr struct {
-		Code string `json:"code"`
+	var outMeta struct {
+		Content     string `json:"content"`
+		DownloadURL string `json:"downloadUrl"`
 	}
-	_ = json.NewDecoder(outResp.Body).Decode(&outErr)
+	_ = json.NewDecoder(outResp.Body).Decode(&outMeta)
 	outResp.Body.Close()
-	if outResp.StatusCode != http.StatusForbidden || outErr.Code != "outside_workspace" {
-		t.Fatalf("expected 403 outside_workspace, got %d %+v", outResp.StatusCode, outErr)
+	if outResp.StatusCode != http.StatusOK || outMeta.Content != "# Outside\n" || outMeta.DownloadURL == "" {
+		t.Fatalf("expected 200 outside file preview, got %d %+v", outResp.StatusCode, outMeta)
+	}
+	outDLResp, err := http.Get(ts.URL + outMeta.DownloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDLBody, _ := io.ReadAll(outDLResp.Body)
+	outDLResp.Body.Close()
+	if outDLResp.StatusCode != http.StatusOK || string(outDLBody) != "# Outside\n" {
+		t.Fatalf("expected 200 outside file download, got %d %q", outDLResp.StatusCode, string(outDLBody))
 	}
 
 	// 7. POST /file/reveal accepts file:// URI with line range AND existing absolute path outside workspace on loopback.

@@ -19,6 +19,7 @@ import {
   normalizeLocalFileHrefForSanitize,
   parseLocalFileRef,
   rehypeNormalizeLocalFileHrefs,
+  resolveRelativeFileRef,
 } from "../src/lib/fileRef.ts";
 import { parseCodePathRef } from "../src/components/markdown/preprocess.ts";
 
@@ -291,4 +292,28 @@ test("ReactMarkdown + rehypeNormalizeLocalFileHrefs + rehypeSanitize preserves f
   // Dangerous schemes remain stripped by sanitize + urlTransform.
   assert.equal(renderHref("[xss](javascript:alert(1))"), undefined);
   assert.equal(renderHref("[xss2](javascript:457)"), undefined);
+});
+
+test("resolveRelativeFileRef resolves relative links/images against external and workspace base directories", () => {
+  const base = "/Users/alice/Obsidian笔记/Project";
+  assert.equal(resolveRelativeFileRef("./arch.md#L10-L20", base), "/Users/alice/Obsidian笔记/Project/arch.md:10-20");
+  assert.equal(resolveRelativeFileRef("../INDEX.md", base), "/Users/alice/Obsidian笔记/INDEX.md");
+  assert.equal(resolveRelativeFileRef("images/flow.png", base), "/Users/alice/Obsidian笔记/Project/images/flow.png");
+  assert.equal(resolveRelativeFileRef("my%20note.md:5", base), "/Users/alice/Obsidian笔记/Project/my note.md:5");
+  assert.equal(resolveRelativeFileRef("sub/", base), "/Users/alice/Obsidian笔记/Project/sub/");
+
+  // Already-absolute references remain untouched.
+  assert.equal(resolveRelativeFileRef("/tmp/abs.md", base), "/tmp/abs.md");
+  assert.equal(resolveRelativeFileRef("~/other.md", base), "~/other.md");
+  assert.equal(resolveRelativeFileRef("file:///tmp/a.md#L3", base), "file:///tmp/a.md#L3");
+
+  // Windows & tilde base directories preserve separator & root prefix.
+  assert.equal(
+    resolveRelativeFileRef("../other.md:5", "C:\\Users\\alice\\Notes\\Sub"),
+    "C:\\Users\\alice\\Notes\\other.md:5",
+  );
+  assert.equal(
+    resolveRelativeFileRef("./pic.png", "~/Obsidian/Proj"),
+    "~/Obsidian/Proj/pic.png",
+  );
 });

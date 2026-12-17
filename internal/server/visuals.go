@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -278,12 +279,48 @@ func (s *Server) collectTopicScopedRoots(ctx context.Context, tp store.Topic) []
 	return roots
 }
 
-func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
-	// 1. Absolute paths and direct matches against this topic's own roots first.
-	if filepath.IsAbs(cleanPath) {
-		return resolveTopicFilePath(cleanPath, s.collectTopicAllowedRoots(ctx, tp))
+func matchRootForPath(candEval string, roots []string) string {
+	for _, root := range roots {
+		rootEval, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			rootEval = filepath.Clean(root)
+		}
+		if isPathWithin(candEval, rootEval) {
+			return root
+		}
 	}
+	return ""
+}
 
+func formatExternalDisplayPath(resolved string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homeEval, eErr := filepath.EvalSymlinks(home)
+		if eErr != nil {
+			homeEval = filepath.Clean(home)
+		}
+		if procutil.SamePath(resolved, homeEval) {
+			return "~"
+		}
+		if procutil.HasPathPrefix(resolved, homeEval) {
+			if rel, rErr := filepath.Rel(homeEval, resolved); rErr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				return "~/" + filepath.ToSlash(rel)
+			}
+		}
+	}
+	return resolved
+}
+
+func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
+	resolved, matchedRoot, err = s.resolveTopicFileOnce(ctx, tp, cleanPath)
+	if errors.Is(err, os.ErrNotExist) && strings.Contains(cleanPath, "%") {
+		if unescaped, uErr := url.PathUnescape(cleanPath); uErr == nil && unescaped != cleanPath {
+			return s.resolveTopicFileOnce(ctx, tp, filepath.Clean(unescaped))
+		}
+	}
+	return resolved, matchedRoot, err
+}
+
+func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
 	topicRoots := s.collectTopicScopedRoots(ctx, tp)
 	ownRoots := make([]string, 0, len(topicRoots)+2)
 	ownRoots = append(ownRoots, topicRoots...)
@@ -294,26 +331,66 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 		ownRoots = append(ownRoots, adir)
 	}
 
-	if len(ownRoots) > 0 {
-		resolved, matchedRoot, err = resolveTopicFilePath(cleanPath, ownRoots)
-		if err == nil || !errors.Is(err, os.ErrNotExist) {
-			return resolved, matchedRoot, err
+	// 1. Absolute paths (including paths outside attached workspaces, e.g. ~/Obsidian笔记 or /tmp).
+	if filepath.IsAbs(cleanPath) {
+		candEval, statErr := filepath.EvalSymlinks(cleanPath)
+		if statErr != nil {
+			return "", "", statErr
+		}
+		return candEval, matchRootForPath(candEval, ownRoots), nil
+	}
+
+	// 2. Relative path against this topic's own roots (follows symlinks and ../ paths cleanly).
+	trimmed := strings.TrimPrefix(cleanPath, "./")
+	var lastPermErr error
+	for _, root := range ownRoots {
+		joined := filepath.Join(root, trimmed)
+		candEval, rErr := filepath.EvalSymlinks(joined)
+		if rErr == nil {
+			return candEval, matchRootForPath(candEval, ownRoots), nil
+		}
+		if errors.Is(rErr, os.ErrPermission) {
+			lastPermErr = rErr
 		}
 	}
 
-	// 2. Fallback: bare filename or partial relative path within this topic's own projects/worktrees.
+	// 3. Fallback: bare filename or partial relative path within this topic's own projects/worktrees.
 	if len(topicRoots) > 0 {
 		if res, root, fErr := findRelativePathInRoots(cleanPath, topicRoots); fErr == nil {
 			return res, root, nil
 		}
 	}
 
-	// 3. Finally allow exact root-relative matches in other known workspace roots.
-	return resolveTopicFilePath(cleanPath, s.collectTopicAllowedRoots(ctx, tp))
+	// 4. Finally allow exact root-relative matches in other known workspace roots.
+	if trimmed != ".." && !strings.HasPrefix(trimmed, "../") && !strings.HasPrefix(trimmed, `..\`) {
+		for _, root := range s.collectTopicAllowedRoots(ctx, tp) {
+			joined := filepath.Join(root, trimmed)
+			res, rErr := resolveWithinRoot(joined, root)
+			if rErr == nil {
+				return res, matchRootForPath(res, ownRoots), nil
+			}
+		}
+	}
+	if lastPermErr != nil {
+		return "", "", lastPermErr
+	}
+	return "", "", os.ErrNotExist
+}
+
+func writeOpenFileError(w http.ResponseWriter, cleanPath string, err error) {
+	if errors.Is(err, os.ErrPermission) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "permission denied",
+			"code":  "permission_denied",
+			"path":  cleanPath,
+		})
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, err)
 }
 
 // handleGetTopicFile previews a text/code/dir/media file (JSON), serves raw media/sandboxed HTML (?raw=1),
-// or downloads an allowed file (?download=1), restricted strictly to the topic's allowed roots.
+// or downloads a file (?download=1), supporting both workspace files and explicit local paths outside workspaces.
 func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
@@ -350,8 +427,8 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 			})
 		case errors.Is(err, os.ErrPermission):
 			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "path outside allowed workspace roots",
-				"code":  "outside_workspace",
+				"error": "permission denied",
+				"code":  "permission_denied",
 				"path":  cleanPath,
 			})
 		default:
@@ -362,6 +439,14 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 
 	info, err := os.Stat(resolved)
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "permission denied",
+				"code":  "permission_denied",
+				"path":  cleanPath,
+			})
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]any{
 			"error": "file not found",
 			"code":  "not_found",
@@ -370,8 +455,8 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	relPath := filepath.Base(resolved)
 	displayName := filepath.Base(resolved)
+	relPath := formatExternalDisplayPath(resolved)
 	if matchedRoot != "" {
 		if rootEval, rErr := filepath.EvalSymlinks(matchedRoot); rErr == nil {
 			matchedRoot = rootEval
@@ -403,6 +488,14 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		listing, listErr := readTreeListing(resolved, false)
+		if listErr != nil && errors.Is(listErr, os.ErrPermission) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "permission denied",
+				"code":  "permission_denied",
+				"path":  cleanPath,
+			})
+			return
+		}
 		entries := []treeEntry{}
 		truncatedDirs := false
 		if listErr == nil {
@@ -427,6 +520,11 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !info.Mode().IsRegular() {
+		writeErr(w, http.StatusBadRequest, errors.New("unsupported non-regular file"))
+		return
+	}
+
 	ext := strings.ToLower(filepath.Ext(resolved))
 	mediaKind, mediaMIME, isPreviewMedia := classifyRawPreviewMedia(ext)
 	isImage := mediaKind == "image"
@@ -439,7 +537,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		}
 		f, openErr := os.Open(resolved)
 		if openErr != nil {
-			writeErr(w, http.StatusInternalServerError, openErr)
+			writeOpenFileError(w, cleanPath, openErr)
 			return
 		}
 		defer f.Close()
@@ -465,7 +563,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 			}
 			f, openErr := os.Open(resolved)
 			if openErr != nil {
-				writeErr(w, http.StatusInternalServerError, openErr)
+				writeOpenFileError(w, cleanPath, openErr)
 				return
 			}
 			defer f.Close()
@@ -490,7 +588,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		}
 		f, openErr := os.Open(resolved)
 		if openErr != nil {
-			writeErr(w, http.StatusInternalServerError, openErr)
+			writeOpenFileError(w, cleanPath, openErr)
 			return
 		}
 		defer f.Close()
@@ -523,7 +621,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 
 	f, err := os.Open(resolved)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeOpenFileError(w, cleanPath, err)
 		return
 	}
 	defer f.Close()
@@ -683,49 +781,6 @@ func resolveWithinRoot(candidate, root string) (string, error) {
 	return candEval, nil
 }
 
-func resolveTopicFilePath(cleanPath string, allowedRoots []string) (resolved, matchedRoot string, err error) {
-	if len(allowedRoots) == 0 {
-		return "", "", os.ErrPermission
-	}
-	if filepath.IsAbs(cleanPath) {
-		candEval, statErr := filepath.EvalSymlinks(cleanPath)
-		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				return "", "", os.ErrNotExist
-			}
-			return "", "", statErr
-		}
-		for _, root := range allowedRoots {
-			rootEval, rErr := filepath.EvalSymlinks(root)
-			if rErr != nil {
-				continue
-			}
-			if isPathWithin(candEval, rootEval) {
-				return candEval, root, nil
-			}
-		}
-		return "", "", os.ErrPermission
-	}
-
-	// Relative path: search attached roots in order.
-	trimmed := strings.TrimPrefix(cleanPath, "./")
-	var lastPermErr error
-	for _, root := range allowedRoots {
-		joined := filepath.Join(root, trimmed)
-		res, rErr := resolveWithinRoot(joined, root)
-		if rErr == nil {
-			return res, root, nil
-		}
-		if errors.Is(rErr, os.ErrPermission) {
-			lastPermErr = rErr
-		}
-	}
-	if lastPermErr != nil {
-		return "", "", lastPermErr
-	}
-	return "", "", os.ErrNotExist
-}
-
 // findRelativePathInRoots resolves a bare filename or partial relative path
 // (e.g. "LeadRoster.tsx" or "components/LeadRoster.tsx") inside the topic's own
 // project/worktree roots when direct root-relative lookup does not exist.
@@ -787,7 +842,7 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 					return nil
 				}
 			}
-			cand, cErr := resolveWithinRoot(p, root)
+			cand, cErr := filepath.EvalSymlinks(p)
 			if cErr != nil {
 				return nil
 			}
@@ -803,7 +858,7 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 			return nil
 		})
 		if bestPath != "" {
-			return bestPath, root, nil
+			return bestPath, matchRootForPath(bestPath, []string{root}), nil
 		}
 	}
 	return "", "", os.ErrNotExist

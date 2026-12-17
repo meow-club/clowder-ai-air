@@ -214,6 +214,81 @@ export function parentDirOfPath(p: string): string {
 }
 
 /**
+ * Resolves a relative local file reference (e.g. `./arch.md#L10`, `../INDEX.md`, `assets/a.png`)
+ * against a document's parent directory (`baseDir`), preserving line suffixes and trailing slashes.
+ * Already-absolute references (`/abs`, `~/...`, `C:\...`, `file://...`) are returned unchanged.
+ */
+export function resolveRelativeFileRef(fileRef: string, baseDir: string): string {
+  const trimmedBase = baseDir.trim();
+  if (!trimmedBase) return fileRef;
+  const parsed = parseLocalFileRef(fileRef);
+  if (!parsed.path || isAbsoluteFilePath(parsed.path)) {
+    return fileRef;
+  }
+
+  const useBackslash = trimmedBase.includes("\\") && !trimmedBase.includes("/");
+  const sep = useBackslash ? "\\" : "/";
+  const normBase = trimmedBase.replace(/\\/g, "/").replace(/\/+$/, "");
+
+  let prefix = "";
+  let restBase = normBase;
+  const driveMatch = normBase.match(/^([A-Za-z]:)(?:\/(.*))?$/);
+  const uncMatch = normBase.match(/^(\/\/[^/]+\/[^/]+)(?:\/(.*))?$/);
+  if (driveMatch) {
+    prefix = `${driveMatch[1]}${sep}`;
+    restBase = driveMatch[2] ?? "";
+  } else if (uncMatch) {
+    prefix = `${useBackslash ? uncMatch[1].replace(/\//g, "\\") : uncMatch[1]}${sep}`;
+    restBase = uncMatch[2] ?? "";
+  } else if (normBase === "~" || normBase.startsWith("~/")) {
+    prefix = `~${sep}`;
+    restBase = normBase === "~" ? "" : normBase.slice(2);
+  } else if (normBase.startsWith("/")) {
+    prefix = "/";
+    restBase = normBase.slice(1);
+  }
+
+  const stack: string[] = [];
+  for (const seg of restBase.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else if (!prefix) {
+        stack.push("..");
+      }
+    } else {
+      stack.push(seg);
+    }
+  }
+  for (const seg of parsed.path.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else if (!prefix) {
+        stack.push("..");
+      }
+    } else {
+      stack.push(seg);
+    }
+  }
+
+  let joined = `${prefix}${stack.join(sep)}`;
+  if (!joined) joined = prefix || ".";
+  if (parsed.isDirHint && !joined.endsWith(sep)) {
+    joined += sep;
+  }
+  if (parsed.startLine && parsed.startLine > 0) {
+    joined +=
+      parsed.endLine && parsed.endLine > parsed.startLine
+        ? `:${parsed.startLine}-${parsed.endLine}`
+        : `:${parsed.startLine}`;
+  }
+  return joined;
+}
+
+/**
  * Parses a local file reference (`file://...`, POSIX path, Windows path, or relative path)
  * into a decoded path + optional line range.
  */

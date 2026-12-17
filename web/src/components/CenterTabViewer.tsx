@@ -22,7 +22,12 @@ import {
   type Project,
   type TopicFilePreview,
 } from "../lib/api";
-import { basenameOfPath, canonicalizeFileRef, parseLocalFileRef } from "../lib/fileRef";
+import {
+  basenameOfPath,
+  canonicalizeFileRef,
+  parentDirOfPath,
+  parseLocalFileRef,
+} from "../lib/fileRef";
 import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
@@ -540,21 +545,21 @@ function FileTabContent({
         ) : errorInfo ? (
           <div className="center-viewer-fallback">
             <div className="center-viewer-fallback-title">
-              {errorInfo.code === "outside_workspace"
-                ? "此文件不在当前工作区目录内"
+              {errorInfo.code === "permission_denied"
+                ? "无权读取该文件"
                 : errorInfo.code === "not_found"
                   ? "找不到该文件"
                   : "无法预览文件"}
             </div>
             <div className="center-viewer-fallback-sub">
-              {errorInfo.code === "outside_workspace"
-                ? "出于安全限制，未直接读取工作区外文件内容；你可以用本机应用打开或在文件管理器中查看。"
+              {errorInfo.code === "permission_denied"
+                ? "当前系统账号没有此文件或目录的读取权限；你可以尝试在文件管理器中查看。"
                 : errorInfo.code === "not_found"
                   ? "文件可能已被移动、重命名或清理。"
                   : errorInfo.message}
             </div>
             <div className="center-viewer-fallback-path">{errorInfo.path || parsedTabRef.displayPath}</div>
-            {fileActions && errorInfo.code === "outside_workspace" && (
+            {fileActions && errorInfo.code === "permission_denied" && (
               <div className="center-viewer-fallback-actions">
                 <button
                   type="button"
@@ -699,6 +704,7 @@ function FileTabContent({
             <MarkdownContent
               content={data?.content ?? ""}
               topicId={topicId}
+              basePath={data?.path ? parentDirOfPath(data.path) : undefined}
               agents={agents}
               onOpenFile={onOpenFile}
             />

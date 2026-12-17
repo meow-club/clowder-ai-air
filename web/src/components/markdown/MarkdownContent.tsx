@@ -45,6 +45,7 @@ import {
   markdownUrlTransform,
   parseLocalFileRef,
   rehypeNormalizeLocalFileHrefs,
+  resolveRelativeFileRef,
   type LocalFileMediaKind,
 } from "../../lib/fileRef";
 import { useUIStyle } from "../../lib/uiStyle";
@@ -59,6 +60,7 @@ import { parseCodePathRef, preprocessMarkdown } from "./preprocess";
 export interface MarkdownContentProps {
   content: string;
   topicId?: string;
+  basePath?: string;
   agents?: Agent[];
   streaming?: boolean;
   compact?: boolean;
@@ -159,6 +161,7 @@ function extractGitHubAlert(children: ReactNode): { kind: AlertKind; body: React
 function resolveImageSrc(
   src: string | undefined,
   topicId?: string,
+  basePath?: string,
 ): { url: string; localFileRef?: string } | null {
   if (!src) return null;
   const s = src.trim();
@@ -173,7 +176,8 @@ function resolveImageSrc(
     return { url: s };
   }
   if (topicId) {
-    return { url: topicFileRawUrl(topicId, s), localFileRef: s };
+    const localRef = basePath ? resolveRelativeFileRef(s, basePath) : s;
+    return { url: topicFileRawUrl(topicId, localRef), localFileRef: localRef };
   }
   return { url: s };
 }
@@ -250,6 +254,7 @@ function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntr
 
 interface MarkdownRenderContext {
   topicId?: string;
+  basePath?: string;
   streaming: boolean;
   mentionAliasTable: readonly MentionAliasEntry[];
   onOpenFile?: (fileRef: string) => void;
@@ -307,17 +312,21 @@ function createMarkdownComponents(
       if (!insideLink && !className && ctx.onOpenFile && ctx.topicId && !text.includes("\n")) {
         const ref = parseCodePathRef(text);
         if (ref) {
-          const parsed = parseLocalFileRef(ref.raw);
-          const mediaKind = classifyFileRefMediaKind(ref.raw);
+          const resolvedRaw =
+            ctx.basePath && /^(?:\.\.?[\\/])/.test(ref.path)
+              ? resolveRelativeFileRef(ref.raw, ctx.basePath)
+              : ref.raw;
+          const parsed = parseLocalFileRef(resolvedRaw);
+          const mediaKind = classifyFileRefMediaKind(resolvedRaw);
           return (
             <button
               type="button"
               className="md-file-ref"
               title={`点击打开 ${parsed.displayPath}（右键更多操作）`}
-              onClick={() => ctx.onOpenFile?.(ref.raw)}
+              onClick={() => ctx.onOpenFile?.(resolvedRaw)}
               onContextMenu={(e) => {
                 ctx.fileActions?.openContextMenu(e, {
-                  fileRef: ref.raw,
+                  fileRef: resolvedRaw,
                   isDir: mediaKind === "dir",
                 });
               }}
@@ -372,7 +381,9 @@ function createMarkdownComponents(
       const ctx = ctxRef.current;
       const classified = classifyMarkdownHref(href);
       if (classified.kind === "file" && ctx.onOpenFile && ctx.topicId) {
-        const fileRef = classified.fileRef;
+        const fileRef = ctx.basePath
+          ? resolveRelativeFileRef(classified.fileRef, ctx.basePath)
+          : classified.fileRef;
         const parsed = parseLocalFileRef(fileRef);
         const mediaKind = classifyFileRefMediaKind(fileRef);
         return (
@@ -428,7 +439,7 @@ function createMarkdownComponents(
 
     img({ src, alt, title }) {
       const ctx = ctxRef.current;
-      const resolved = resolveImageSrc(src, ctx.topicId);
+      const resolved = resolveImageSrc(src, ctx.topicId, ctx.basePath);
       if (!resolved) return null;
       const isRemoteImg = !resolved.localFileRef && /^https?:\/\//i.test(resolved.url);
       const openLightbox = () =>
@@ -474,6 +485,7 @@ function createMarkdownComponents(
 function MarkdownContentInner({
   content,
   topicId,
+  basePath,
   agents,
   streaming = false,
   compact = false,
@@ -500,6 +512,7 @@ function MarkdownContentInner({
 
   const ctxRef = useRef<MarkdownRenderContext>({
     topicId,
+    basePath,
     streaming,
     mentionAliasTable,
     onOpenFile,
@@ -510,6 +523,7 @@ function MarkdownContentInner({
   });
   ctxRef.current = {
     topicId,
+    basePath,
     streaming,
     mentionAliasTable,
     onOpenFile,
