@@ -28,6 +28,13 @@ func TestIsNewerVersion(t *testing.T) {
 		{"v2.1.0", "v2.0.9", false},
 		{"v2.1.0", "2.1.0", false},
 		{"v2.0.0-beta.1", "v2.0.0", true},
+		{"v2.1.0-beta.2", "v2.1.0-beta.10", true},
+		{"v2.1.0-beta.10", "v2.1.0-beta.2", false},
+		{"v2.1.0-beta.1", "v2.1.0-beta.1.1", true},
+		{"v2.1.0-beta.2", "v2.1.0-rc.1", true},
+		{"v2.1.0-beta.3", "v2.1.0", true},
+		{"v2.1.0", "v2.1.0-beta.3", false},
+		{"v2.0.17", "v2.1.0-beta.1", true},
 		{"v2.0.0-16-gf8ab4bd31", "v2.0.0", false},
 		{"v2.0.0-16-gf8ab4bd31-dirty", "v2.0.0", false},
 		{"v2.0.0-dirty", "v2.0.0", false},
@@ -557,5 +564,126 @@ func TestResolveUIReleaseNotesFallsBackWhenChangelogMissing(t *testing.T) {
 	body, notes := ResolveUIReleaseNotes(srv.URL, "test/clowder", "v2.0.0", latest, true)
 	if body != latest.Body || len(notes) != 1 || notes[0].Body != latest.Body {
 		t.Fatalf("expected fallback to GitHub Release body, got body=%q notes=%+v", body, notes)
+	}
+}
+
+func TestIsPrereleaseVersionAndNormalizeReleaseChannel(t *testing.T) {
+	if !IsPrereleaseVersion("v2.1.0-beta.1") || !IsPrereleaseVersion("2.1.0-rc.2") {
+		t.Fatal("expected beta/rc tags to be detected as prerelease")
+	}
+	if IsPrereleaseVersion("v2.1.0") || IsPrereleaseVersion("v2.1.0-16-gf8ab4bd31") || IsPrereleaseVersion("v2.1.0-dirty") || IsPrereleaseVersion("dev") {
+		t.Fatal("stable/dev/git-describe tags must not be treated as prerelease")
+	}
+	if !IsPrereleaseVersion("v2.1.0-beta.1-3-gabcdef-dirty") {
+		t.Fatal("git-describe build ahead of a beta tag should still report prerelease")
+	}
+
+	if ch, ok := NormalizeReleaseChannel(""); !ok || ch != ChannelStable {
+		t.Fatalf("empty channel -> %q, %v", ch, ok)
+	}
+	if ch, ok := NormalizeReleaseChannel(" BETA "); !ok || ch != ChannelBeta {
+		t.Fatalf("beta channel -> %q, %v", ch, ok)
+	}
+	if ch, ok := NormalizeReleaseChannel("canary"); ok || ch != ChannelStable {
+		t.Fatalf("invalid channel -> %q, %v", ch, ok)
+	}
+}
+
+func TestFetchReleaseForChannelStableAndBeta(t *testing.T) {
+	var releases []Release
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/clowder/releases/latest":
+			_ = json.NewEncoder(w).Encode(Release{
+				TagName: "v2.0.17",
+				Name:    "Clowder AI v2.0.17",
+				HTMLURL: "https://github.com/test/clowder/releases/tag/v2.0.17",
+			})
+		case "/repos/test/clowder/releases":
+			_ = json.NewEncoder(w).Encode(releases)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Beta channel picks highest semver prerelease (v2.1.0-beta.10 > beta.2 > v2.0.17) and skips drafts.
+	releases = []Release{
+		{TagName: "v2.2.0-beta.1", Draft: true, Prerelease: true},
+		{TagName: "v2.1.0-beta.2", Prerelease: true},
+		{TagName: "v2.1.0-beta.10", Prerelease: true},
+		{TagName: "v2.0.17", Prerelease: false},
+	}
+	stableRel, err := FetchReleaseForChannel(srv.URL, "test/clowder", "", "v2.0.16", ChannelStable)
+	if err != nil || stableRel.TagName != "v2.0.17" || stableRel.Prerelease {
+		t.Fatalf("stable channel got (%+v, %v)", stableRel, err)
+	}
+	betaRel, err := FetchReleaseForChannel(srv.URL, "test/clowder", "", "v2.0.17", ChannelBeta)
+	if err != nil || betaRel.TagName != "v2.1.0-beta.10" || !betaRel.Prerelease {
+		t.Fatalf("beta channel got (%+v, %v)", betaRel, err)
+	}
+
+	// 2. When a newer stable release (v2.1.0) ships after v2.1.0-beta.10, beta channel upgrades to v2.1.0.
+	releases = append(releases, Release{TagName: "v2.1.0", Prerelease: false})
+	betaToStable, err := FetchReleaseForChannel(srv.URL, "test/clowder", "", "v2.1.0-beta.10", ChannelBeta)
+	if err != nil || betaToStable.TagName != "v2.1.0" || betaToStable.Prerelease {
+		t.Fatalf("expected beta channel to converge onto v2.1.0, got (%+v, %v)", betaToStable, err)
+	}
+}
+
+func TestFetchReleaseForBetaChannelFallsBackToWebOnRateLimit(t *testing.T) {
+	origWeb := githubWebBase
+	t.Cleanup(func() { githubWebBase = origWeb })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/clowder/releases":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		case "/test/clowder/releases":
+			_, _ = w.Write([]byte(`
+				<a href="/test/clowder/releases/tag/v2.0.17">v2.0.17</a>
+				<a href="/test/clowder/releases/tag/v2.1.0-beta.2">v2.1.0-beta.2</a>
+				<a href="/test/clowder/releases/tag/v2.1.0-beta.10">v2.1.0-beta.10</a>
+			`))
+		case "/test/clowder/releases/expanded_assets/v2.1.0-beta.10":
+			_, _ = w.Write([]byte(`
+				<a href="/test/clowder/releases/download/v2.1.0-beta.10/checksums.txt">checksums.txt</a>
+				<a href="/test/clowder/releases/download/v2.1.0-beta.10/clowder_v2.1.0-beta.10_darwin_arm64.tar.gz">cli</a>
+			`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	githubWebBase = srv.URL
+	rel, err := FetchReleaseForChannel(srv.URL, "test/clowder", "", "v2.0.17", ChannelBeta)
+	if err != nil {
+		t.Fatalf("beta web fallback failed: %v", err)
+	}
+	if rel.TagName != "v2.1.0-beta.10" || !rel.Prerelease || rel.FindAsset("checksums.txt") == nil {
+		t.Fatalf("unexpected beta web fallback release: %+v", rel)
+	}
+}
+
+func TestReleaseNotesFromChangelogForChannelFiltersPrereleases(t *testing.T) {
+	entries := []ChangelogEntry{
+		{Version: "2.1.0", Date: "2026-12-20", Items: []ChangelogItem{{Category: "feature", Text: "正式版大更新"}}},
+		{Version: "2.1.0-beta.2", Date: "2026-12-19", Items: []ChangelogItem{{Category: "fix", Text: "Beta 2 修复"}}},
+		{Version: "2.1.0-beta.1", Date: "2026-12-18", Items: []ChangelogItem{{Category: "feature", Text: "Beta 1 尝鲜"}}},
+		{Version: "2.0.17", Date: "2026-12-17", Items: []ChangelogItem{{Category: "fix", Text: "旧稳定版"}}},
+	}
+
+	// Stable channel upgrading v2.0.17 -> v2.1.0 should skip intermediate beta entries.
+	stableNotes := ReleaseNotesFromChangelogForChannel("test/clowder", "v2.0.17", "v2.1.0", &Release{TagName: "v2.1.0"}, entries, ChannelStable, true)
+	if len(stableNotes) != 1 || stableNotes[0].Tag != "v2.1.0" || stableNotes[0].Prerelease {
+		t.Fatalf("stable channel should exclude intermediate betas, got %+v", stableNotes)
+	}
+
+	// Beta channel upgrading v2.0.17 -> v2.1.0-beta.2 should include beta.2 and beta.1 with Prerelease=true.
+	betaNotes := ReleaseNotesFromChangelogForChannel("test/clowder", "v2.0.17", "v2.1.0-beta.2", &Release{TagName: "v2.1.0-beta.2", Prerelease: true}, entries, ChannelBeta, true)
+	if len(betaNotes) != 2 || betaNotes[0].Tag != "v2.1.0-beta.2" || !betaNotes[0].Prerelease || betaNotes[1].Tag != "v2.1.0-beta.1" || !betaNotes[1].Prerelease {
+		t.Fatalf("beta channel should include beta history, got %+v", betaNotes)
 	}
 }

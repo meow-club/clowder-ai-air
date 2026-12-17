@@ -23,7 +23,8 @@ type CLIReleaseOptions struct {
 	TargetBin      string
 	CurrentVersion string
 	TargetVersion  string
-	Release        *Release // optional pre-fetched release payload
+	Channel        ReleaseChannel // stable (default) | beta
+	Release        *Release       // optional pre-fetched release payload
 	Repo           string
 	APIBase        string
 	GOOS           string
@@ -169,7 +170,7 @@ func UpdateCLIFromGitHubRelease(opts CLIReleaseOptions) (string, bool, error) {
 	rel := opts.Release
 	if rel == nil {
 		var err error
-		rel, err = FetchRelease(apiBase, repo, opts.TargetVersion, opts.CurrentVersion)
+		rel, err = FetchReleaseForChannel(apiBase, repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
 		if err != nil {
 			return "", false, err
 		}

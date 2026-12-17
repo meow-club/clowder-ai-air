@@ -28,6 +28,26 @@ const (
 	defaultWebBase = "https://github.com"
 )
 
+// ReleaseChannel selects which GitHub Releases stream to track.
+type ReleaseChannel string
+
+const (
+	ChannelStable ReleaseChannel = "stable"
+	ChannelBeta   ReleaseChannel = "beta"
+)
+
+// NormalizeReleaseChannel parses a release channel string. Empty defaults to ChannelStable.
+func NormalizeReleaseChannel(raw string) (ReleaseChannel, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(ChannelStable):
+		return ChannelStable, true
+	case string(ChannelBeta):
+		return ChannelBeta, true
+	default:
+		return ChannelStable, false
+	}
+}
+
 var (
 	githubWebBase = defaultWebBase
 	ghTokenFn     = readGHCLIToken
@@ -68,9 +88,16 @@ func ResolveRepoAndAPIBase(repo, apiBase string) (string, string) {
 	return r, base
 }
 
-// FetchReleases lists recent GitHub Releases (excluding drafts and prereleases).
+// FetchReleases lists recent stable GitHub Releases (excluding drafts and prereleases).
 // Best-effort helper for collecting intermediate release notes between versions.
 func FetchReleases(apiBase, repo, currentVersion string, limit int) ([]Release, error) {
+	return FetchReleasesForChannel(apiBase, repo, currentVersion, ChannelStable, limit)
+}
+
+// FetchReleasesForChannel lists recent GitHub Releases for the given channel (excluding drafts).
+// On ChannelBeta, both stable releases and prereleases are returned; on ChannelStable, prereleases are excluded.
+func FetchReleasesForChannel(apiBase, repo, currentVersion string, channel ReleaseChannel, limit int) ([]Release, error) {
+	ch, _ := NormalizeReleaseChannel(string(channel))
 	repo, base := ResolveRepoAndAPIBase(repo, apiBase)
 	if limit <= 0 || limit > 30 {
 		limit = 15
@@ -99,17 +126,30 @@ func FetchReleases(apiBase, repo, currentVersion string, limit int) ([]Release, 
 	}
 	out := make([]Release, 0, len(raw))
 	for _, rel := range raw {
-		if rel.Draft || rel.Prerelease || strings.TrimSpace(rel.TagName) == "" {
+		tag := strings.TrimSpace(rel.TagName)
+		if rel.Draft || tag == "" {
 			continue
 		}
+		isPre := rel.Prerelease || IsPrereleaseVersion(tag)
+		if ch != ChannelBeta && isPre {
+			continue
+		}
+		rel.Prerelease = isPre
 		out = append(out, rel)
 	}
 	return out, nil
 }
 
-// CollectIntermediateReleases selects releases strictly newer than currentVersion
+// CollectIntermediateReleases selects stable releases strictly newer than currentVersion
 // and up to targetTag (inclusive), falling back to latestRel when history is unavailable.
 func CollectIntermediateReleases(currentVersion, targetTag string, latestRel *Release, history []Release) []Release {
+	return CollectIntermediateReleasesForChannel(currentVersion, targetTag, latestRel, history, ChannelStable)
+}
+
+// CollectIntermediateReleasesForChannel selects channel-eligible releases strictly newer than
+// currentVersion and up to targetTag (inclusive), falling back to latestRel when history is unavailable.
+func CollectIntermediateReleasesForChannel(currentVersion, targetTag string, latestRel *Release, history []Release, channel ReleaseChannel) []Release {
+	ch, _ := NormalizeReleaseChannel(string(channel))
 	targetNorm := NormalizeVersionTag(targetTag)
 	if targetNorm == "" && latestRel != nil {
 		targetNorm = NormalizeVersionTag(latestRel.TagName)
@@ -122,6 +162,10 @@ func CollectIntermediateReleases(currentVersion, targetTag string, latestRel *Re
 		if tagNorm == "" || seen[tagNorm] {
 			continue
 		}
+		isPre := rel.Prerelease || IsPrereleaseVersion(rel.TagName)
+		if ch != ChannelBeta && isPre && tagNorm != targetNorm {
+			continue
+		}
 		if targetNorm != "" && IsNewerVersion(targetNorm, rel.TagName) {
 			continue
 		}
@@ -131,11 +175,14 @@ func CollectIntermediateReleases(currentVersion, targetTag string, latestRel *Re
 		if !curIsSemver && targetNorm != "" && tagNorm != targetNorm {
 			continue
 		}
+		rel.Prerelease = isPre
 		seen[tagNorm] = true
 		out = append(out, rel)
 	}
 	if len(out) == 0 && latestRel != nil && strings.TrimSpace(latestRel.TagName) != "" {
-		out = append(out, *latestRel)
+		relCopy := *latestRel
+		relCopy.Prerelease = relCopy.Prerelease || IsPrereleaseVersion(relCopy.TagName)
+		out = append(out, relCopy)
 	}
 	return out
 }
@@ -159,9 +206,17 @@ func (r *Release) FindAsset(name string) *Asset {
 	return nil
 }
 
-// FetchRelease queries GitHub Releases API for the latest release (when tag == "")
+// FetchRelease queries GitHub Releases API for the latest stable release (when tag == "")
 // or a specific release tag.
 func FetchRelease(apiBase, repo, tag, currentVersion string) (*Release, error) {
+	return FetchReleaseForChannel(apiBase, repo, tag, currentVersion, ChannelStable)
+}
+
+// FetchReleaseForChannel queries GitHub Releases API for the latest release matching channel
+// (when tag == "") or a specific release tag.
+// On ChannelBeta, both stable releases and prereleases are considered and the highest SemVer wins.
+func FetchReleaseForChannel(apiBase, repo, tag, currentVersion string, channel ReleaseChannel) (*Release, error) {
+	ch, _ := NormalizeReleaseChannel(string(channel))
 	base := strings.TrimRight(strings.TrimSpace(apiBase), "/")
 	if base == "" {
 		base = DefaultAPIBase
@@ -170,9 +225,14 @@ func FetchRelease(apiBase, repo, tag, currentVersion string) (*Release, error) {
 	if repo == "" {
 		repo = DefaultRepo
 	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" && ch == ChannelBeta {
+		return fetchLatestBetaRelease(base, repo, currentVersion)
+	}
+
 	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", base, repo)
-	if strings.TrimSpace(tag) != "" {
-		endpoint = fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, repo, strings.TrimSpace(tag))
+	if trimmedTag != "" {
+		endpoint = fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, repo, trimmedTag)
 	}
 
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
@@ -195,7 +255,7 @@ func FetchRelease(apiBase, repo, tag, currentVersion string) (*Release, error) {
 		return nil, fmt.Errorf("未找到发布版本（%s）。如尚未发布 Release，可用 `clowder update --from-source` 从本地源码更新", endpoint)
 	}
 	if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) && shouldUseGitHubWebFallback(base) {
-		if webRel, webErr := fetchReleaseViaWeb(githubWebBase, repo, tag, currentVersion); webErr == nil {
+		if webRel, webErr := fetchReleaseViaWeb(githubWebBase, repo, trimmedTag, currentVersion); webErr == nil {
 			return webRel, nil
 		}
 	}
@@ -210,7 +270,61 @@ func FetchRelease(apiBase, repo, tag, currentVersion string) (*Release, error) {
 	if strings.TrimSpace(rel.TagName) == "" {
 		return nil, errors.New("release tag_name is empty")
 	}
+	rel.Prerelease = rel.Prerelease || IsPrereleaseVersion(rel.TagName)
 	return &rel, nil
+}
+
+func fetchLatestBetaRelease(base, repo, currentVersion string) (*Release, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=30", base, repo)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", userAgentFor(currentVersion))
+	applyGitHubAuth(req)
+
+	client := netproxy.NewHTTPClient(20 * time.Second)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("查询 GitHub Release 失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("未找到发布版本（%s）。如尚未发布 Release，可用 `clowder update --from-source` 从本地源码更新", endpoint)
+	}
+	if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) && shouldUseGitHubWebFallback(base) {
+		if webRel, webErr := fetchLatestBetaReleaseViaWeb(githubWebBase, repo, currentVersion); webErr == nil {
+			return webRel, nil
+		}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("GitHub API 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var raw []Release
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("解析 GitHub Release 列表失败: %w", err)
+	}
+	var best *Release
+	for i := range raw {
+		rel := raw[i]
+		tag := strings.TrimSpace(rel.TagName)
+		if rel.Draft || tag == "" {
+			continue
+		}
+		rel.Prerelease = rel.Prerelease || IsPrereleaseVersion(tag)
+		if best == nil || IsNewerVersion(best.TagName, rel.TagName) {
+			cp := rel
+			best = &cp
+		}
+	}
+	if best == nil {
+		return nil, fmt.Errorf("未找到发布版本（%s）。如尚未发布 Release，可用 `clowder update --from-source` 从本地源码更新", endpoint)
+	}
+	return best, nil
 }
 
 // DownloadToFile streams urlStr to destPath (capped at 512 MiB) and fsyncs.
@@ -298,6 +412,14 @@ func IsReleaseSemver(v string) bool {
 	return ok
 }
 
+// IsPrereleaseVersion reports whether v is a prerelease semver tag (e.g. v2.1.0-beta.1),
+// ignoring local git-describe distance/dirty suffixes.
+func IsPrereleaseVersion(v string) bool {
+	norm := describeSuffix.ReplaceAllString(NormalizeVersionTag(v), "")
+	sv, ok := parseSemver(norm)
+	return ok && sv.pre != ""
+}
+
 // git describe --tags --always --dirty appends commit distance and hash.
 // Compare against the base tag so a local build ahead of a release does
 // not look like a prerelease of that same release.
@@ -336,7 +458,65 @@ func IsNewerVersion(current, latest string) bool {
 	if curSV.pre == "" && latSV.pre != "" {
 		return false
 	}
-	return latSV.pre > curSV.pre
+	return comparePrerelease(curSV.pre, latSV.pre) < 0
+}
+
+// comparePrerelease compares two SemVer 2.0.0 pre-release strings (e.g. "beta.2" vs "beta.10").
+// Returns -1 if a < b, 0 if a == b, +1 if a > b.
+func comparePrerelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	pa := strings.Split(a, ".")
+	pb := strings.Split(b, ".")
+	n := len(pa)
+	if len(pb) < n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		if pa[i] == pb[i] {
+			continue
+		}
+		na, aNum := parseNonNegInt(pa[i])
+		nb, bNum := parseNonNegInt(pb[i])
+		switch {
+		case aNum && bNum:
+			if na < nb {
+				return -1
+			}
+			return 1
+		case aNum && !bNum:
+			// SemVer 2.0.0: numeric identifiers always have lower precedence than non-numeric.
+			return -1
+		case !aNum && bNum:
+			return 1
+		default:
+			if pa[i] < pb[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(pa) < len(pb) {
+		return -1
+	}
+	return 1
+}
+
+func parseNonNegInt(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 type semver struct {
@@ -444,7 +624,78 @@ func shouldUseGitHubWebFallback(apiBase string) bool {
 		strings.TrimRight(githubWebBase, "/") != defaultWebBase
 }
 
-var expandedAssetHrefRe = regexp.MustCompile(`href="([^"]+/releases/download/[^"]+)"`)
+var (
+	expandedAssetHrefRe = regexp.MustCompile(`href="([^"]+/releases/download/[^"]+)"`)
+	releaseTagHrefRe    = regexp.MustCompile(`href="([^"]+/releases/tag/[^"]+)"`)
+)
+
+// fetchLatestBetaReleaseViaWeb resolves the highest SemVer release (including prereleases)
+// from github.com/<repo>/releases HTML when the REST API is rate-limited.
+func fetchLatestBetaReleaseViaWeb(webBase, repo, currentVersion string) (*Release, error) {
+	base := strings.TrimRight(strings.TrimSpace(webBase), "/")
+	if base == "" {
+		base = defaultWebBase
+	}
+	endpoint := fmt.Sprintf("%s/%s/releases", base, repo)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgentFor(currentVersion))
+	req.Header.Set("Accept", "text/html")
+
+	client := netproxy.NewHTTPClient(20 * time.Second)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("releases web HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+
+	prefix := strings.ToLower(fmt.Sprintf("/%s/releases/tag/", repo))
+	matches := releaseTagHrefRe.FindAllStringSubmatch(string(body), -1)
+	var bestTag string
+	for _, m := range matches {
+		href := strings.TrimSpace(m[1])
+		pathPart := href
+		if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") {
+			if u, uErr := url.Parse(href); uErr == nil {
+				pathPart = u.Path
+			}
+		}
+		if !strings.HasPrefix(strings.ToLower(pathPart), prefix) {
+			continue
+		}
+		tag := extractTagFromReleaseLocation(pathPart)
+		if tag == "" || !IsReleaseSemver(tag) {
+			continue
+		}
+		if bestTag == "" || IsNewerVersion(bestTag, tag) {
+			bestTag = tag
+		}
+	}
+	if bestTag == "" {
+		return nil, errors.New("GitHub Web 发布页未包含有效版本标签")
+	}
+
+	assets, err := fetchExpandedReleaseAssets(base, repo, bestTag, currentVersion)
+	if err != nil {
+		return nil, err
+	}
+	return &Release{
+		TagName:    bestTag,
+		Name:       bestTag,
+		HTMLURL:    fmt.Sprintf("%s/%s/releases/tag/%s", base, repo, url.PathEscape(bestTag)),
+		Prerelease: IsPrereleaseVersion(bestTag),
+		Assets:     assets,
+	}, nil
+}
 
 // fetchReleaseViaWeb resolves the latest (or given) release tag and its downloadable
 // assets via github.com web endpoints, which are not subject to GitHub's 60 req/hr
@@ -488,10 +739,11 @@ func fetchReleaseViaWeb(webBase, repo, tag, currentVersion string) (*Release, er
 		return nil, err
 	}
 	return &Release{
-		TagName: resolvedTag,
-		Name:    resolvedTag,
-		HTMLURL: fmt.Sprintf("%s/%s/releases/tag/%s", base, repo, url.PathEscape(resolvedTag)),
-		Assets:  assets,
+		TagName:    resolvedTag,
+		Name:       resolvedTag,
+		HTMLURL:    fmt.Sprintf("%s/%s/releases/tag/%s", base, repo, url.PathEscape(resolvedTag)),
+		Prerelease: IsPrereleaseVersion(resolvedTag),
+		Assets:     assets,
 	}, nil
 }
 

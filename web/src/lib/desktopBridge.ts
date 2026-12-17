@@ -48,12 +48,15 @@ export type DesktopUpdateState =
   | "waiting_idle"
   | "error";
 
+export type UpdateChannel = "stable" | "beta";
+
 export interface UpdateReleaseNote {
   tag: string;
   name?: string;
   body?: string;
   htmlUrl?: string;
   publishedAt?: string;
+  prerelease?: boolean;
 }
 
 export interface UpdateStatus {
@@ -61,9 +64,11 @@ export interface UpdateStatus {
   runtimeKind: "desktop" | "server" | string;
   supportsHotHandover?: boolean;
   currentVersion: string;
+  channel?: UpdateChannel;
   state: DesktopUpdateState;
   available: boolean;
   latestVersion?: string;
+  latestPrerelease?: boolean;
   releaseName?: string;
   releaseBody?: string;
   releaseUrl?: string;

@@ -131,10 +131,17 @@ func FormatChangelogEntryMarkdown(entry ChangelogEntry) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-// ReleaseNotesFromChangelog selects structured changelog entries for the UI modal:
+// ReleaseNotesFromChangelog selects structured stable changelog entries for the UI modal:
 // when includeHistory is true, it collects all entries strictly newer than currentVersion
 // up to targetTag (inclusive); otherwise it returns only the entry matching targetTag.
 func ReleaseNotesFromChangelog(repo, currentVersion, targetTag string, latestRel *Release, entries []ChangelogEntry, includeHistory bool) []UpdateReleaseNote {
+	return ReleaseNotesFromChangelogForChannel(repo, currentVersion, targetTag, latestRel, entries, ChannelStable, includeHistory)
+}
+
+// ReleaseNotesFromChangelogForChannel selects channel-eligible structured changelog entries.
+// On ChannelStable, intermediate prerelease entries are skipped unless they match targetTag.
+func ReleaseNotesFromChangelogForChannel(repo, currentVersion, targetTag string, latestRel *Release, entries []ChangelogEntry, channel ReleaseChannel, includeHistory bool) []UpdateReleaseNote {
+	ch, _ := NormalizeReleaseChannel(string(channel))
 	targetNorm := NormalizeVersionTag(targetTag)
 	if targetNorm == "" && latestRel != nil {
 		targetNorm = NormalizeVersionTag(latestRel.TagName)
@@ -154,6 +161,10 @@ func ReleaseNotesFromChangelog(repo, currentVersion, targetTag string, latestRel
 	for _, entry := range entries {
 		verNorm := NormalizeVersionTag(entry.Version)
 		if verNorm == "" {
+			continue
+		}
+		isPre := IsPrereleaseVersion(verNorm)
+		if ch != ChannelBeta && isPre && verNorm != targetNorm {
 			continue
 		}
 		if includeHistory {
@@ -181,6 +192,7 @@ func ReleaseNotesFromChangelog(repo, currentVersion, targetTag string, latestRel
 			Body:        body,
 			HTMLURL:     fmt.Sprintf("%s/%s/releases/tag/%s", webBase, repo, url.PathEscape(tag)),
 			PublishedAt: entry.Date,
+			Prerelease:  isPre,
 		}
 		if verNorm == targetNorm {
 			hasTarget = true
@@ -197,6 +209,7 @@ func ReleaseNotesFromChangelog(repo, currentVersion, targetTag string, latestRel
 				if note.PublishedAt == "" {
 					note.PublishedAt = strings.TrimSpace(latestRel.PublishedAt)
 				}
+				note.Prerelease = note.Prerelease || latestRel.Prerelease || IsPrereleaseVersion(note.Tag)
 			}
 		}
 		out = append(out, note)
@@ -207,19 +220,25 @@ func ReleaseNotesFromChangelog(repo, currentVersion, targetTag string, latestRel
 	return out
 }
 
-// ResolveUIReleaseNotes produces the in-app update modal release notes for latestRel.
+// ResolveUIReleaseNotes produces the in-app update modal release notes for latestRel on the stable channel.
+func ResolveUIReleaseNotes(apiBase, repo, currentVersion string, latestRel *Release, includeHistory bool) (string, []UpdateReleaseNote) {
+	return ResolveUIReleaseNotesForChannel(apiBase, repo, currentVersion, latestRel, ChannelStable, includeHistory)
+}
+
+// ResolveUIReleaseNotesForChannel produces the in-app update modal release notes for latestRel.
 // It prefers the structured changelog.json at latestRel.TagName so the UI displays clean
 // Chinese changelog items without GitHub Release download tables (and avoids extra GitHub API
 // calls), falling back to GitHub Releases API payloads when changelog.json is unavailable.
-func ResolveUIReleaseNotes(apiBase, repo, currentVersion string, latestRel *Release, includeHistory bool) (string, []UpdateReleaseNote) {
+func ResolveUIReleaseNotesForChannel(apiBase, repo, currentVersion string, latestRel *Release, channel ReleaseChannel, includeHistory bool) (string, []UpdateReleaseNote) {
 	if latestRel == nil {
 		return "", nil
 	}
+	ch, _ := NormalizeReleaseChannel(string(channel))
 	resolvedRepo, resolvedAPI := ResolveRepoAndAPIBase(repo, apiBase)
 	allowRawFetch := resolvedAPI == DefaultAPIBase || strings.TrimRight(strings.TrimSpace(githubRawBase), "/") != defaultRawBase
 	if allowRawFetch && strings.TrimSpace(latestRel.TagName) != "" {
 		if entries, err := FetchChangelog(resolvedRepo, latestRel.TagName, currentVersion); err == nil {
-			if notes := ReleaseNotesFromChangelog(resolvedRepo, currentVersion, latestRel.TagName, latestRel, entries, includeHistory); len(notes) > 0 {
+			if notes := ReleaseNotesFromChangelogForChannel(resolvedRepo, currentVersion, latestRel.TagName, latestRel, entries, ch, includeHistory); len(notes) > 0 {
 				return notes[0].Body, notes
 			}
 		}
@@ -230,10 +249,10 @@ func ResolveUIReleaseNotes(apiBase, repo, currentVersion string, latestRel *Rele
 		return strings.TrimSpace(latestRel.Body), notes
 	}
 
-	history, histErr := FetchReleases(resolvedAPI, resolvedRepo, currentVersion, 15)
+	history, histErr := FetchReleasesForChannel(resolvedAPI, resolvedRepo, currentVersion, ch, 20)
 	var collected []Release
 	if histErr == nil {
-		collected = CollectIntermediateReleases(currentVersion, latestRel.TagName, latestRel, history)
+		collected = CollectIntermediateReleasesForChannel(currentVersion, latestRel.TagName, latestRel, history, ch)
 	} else {
 		collected = []Release{*latestRel}
 	}

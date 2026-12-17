@@ -91,7 +91,10 @@ func (s *Server) publishUpdateState(st updater.UpdateStatus) {
 	})
 }
 
-const autoCheckKey = "update_auto_check"
+const (
+	autoCheckKey     = "update_auto_check"
+	updateChannelKey = "update_channel"
+)
 
 func (s *Server) autoCheckEnabled(ctx context.Context) (bool, error) {
 	raw, err := s.store.GetSetting(ctx, autoCheckKey)
@@ -102,6 +105,18 @@ func (s *Server) autoCheckEnabled(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	return strconv.ParseBool(raw)
+}
+
+func (s *Server) updateChannel(ctx context.Context) (updater.ReleaseChannel, error) {
+	raw, err := s.store.GetSetting(ctx, updateChannelKey)
+	if err != nil {
+		return updater.ChannelStable, err
+	}
+	ch, ok := updater.NormalizeReleaseChannel(raw)
+	if !ok {
+		return updater.ChannelStable, nil
+	}
+	return ch, nil
 }
 
 func (s *Server) handleGetAutoCheck(w http.ResponseWriter, r *http.Request) {
@@ -130,9 +145,76 @@ func (s *Server) handleSetAutoCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, data)
 }
 
+func (s *Server) handleGetUpdateChannel(w http.ResponseWriter, r *http.Request) {
+	ch, err := s.updateChannel(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"channel": string(ch)})
+}
+
+func (s *Server) handleSetUpdateChannel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Channel *string `json:"channel"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.Channel == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("channel must be \"stable\" or \"beta\""))
+		return
+	}
+	raw := strings.TrimSpace(*body.Channel)
+	if raw == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("channel must be \"stable\" or \"beta\""))
+		return
+	}
+	ch, ok := updater.NormalizeReleaseChannel(raw)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("channel must be \"stable\" or \"beta\""))
+		return
+	}
+	if err := s.store.SetSetting(r.Context(), updateChannelKey, string(ch)); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.updateMu.Lock()
+	mgr := s.updateMgr
+	s.updateMu.Unlock()
+	if mgr != nil {
+		mgr.mu.Lock()
+		changed := !mgr.busy && mgr.status.Channel != ch
+		if changed {
+			mgr.status.Channel = ch
+			mgr.status.State = updater.UpdateStateIdle
+			mgr.status.Available = false
+			mgr.status.LatestVersion = ""
+			mgr.status.LatestPrerelease = false
+			mgr.status.ReleaseName = ""
+			mgr.status.ReleaseBody = ""
+			mgr.status.ReleaseURL = ""
+			mgr.status.PublishedAt = ""
+			mgr.status.Releases = nil
+			mgr.status.CanSelfUpdate = false
+			mgr.status.UnsupportedReason = ""
+			mgr.status.Error = ""
+		}
+		snap := copyUpdateStatus(mgr.status)
+		mgr.mu.Unlock()
+		if changed {
+			s.publishUpdateState(snap)
+		}
+	}
+	data := map[string]string{"channel": string(ch)}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "update_channel", Data: data})
+	writeJSON(w, http.StatusOK, data)
+}
+
 func (s *Server) handleGetUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ensureUpdateMgr()
-	writeJSON(w, http.StatusOK, mgr.snapshot())
+	snap := mgr.snapshot()
+	if ch, err := s.updateChannel(r.Context()); err == nil {
+		snap.Channel = ch
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +232,11 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	channel, chErr := s.updateChannel(r.Context())
+	if chErr != nil {
+		channel = updater.ChannelStable
+	}
+
 	mgr.mu.Lock()
 	if mgr.busy {
 		snap := copyUpdateStatus(mgr.status)
@@ -163,6 +250,7 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		curVer = mgr.status.CurrentVersion
 	}
 	mgr.status.CurrentVersion = curVer
+	mgr.status.Channel = channel
 	mgr.status.State = updater.UpdateStateChecking
 	mgr.status.Error = ""
 	snapChecking := copyUpdateStatus(mgr.status)
@@ -177,7 +265,7 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
-	rel, err := updater.FetchRelease(apiBase, repo, "", curVer)
+	rel, err := updater.FetchReleaseForChannel(apiBase, repo, "", curVer, channel)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	if err != nil {
@@ -196,14 +284,17 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
 	hasUpdate := updater.IsNewerVersion(curVer, rel.TagName)
 	if !hasUpdate {
-		releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(apiBase, repo, curVer, rel, false)
+		releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(apiBase, repo, curVer, rel, channel, false)
 		mgr.mu.Lock()
 		mgr.status.CheckedAt = nowStr
+		mgr.status.Channel = channel
 		mgr.status.State = updater.UpdateStateUpToDate
 		mgr.status.Available = false
 		mgr.status.LatestVersion = rel.TagName
+		mgr.status.LatestPrerelease = isPre
 		mgr.status.ReleaseName = strings.TrimSpace(rel.Name)
 		mgr.status.ReleaseBody = releaseBody
 		mgr.status.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
@@ -219,7 +310,7 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(apiBase, repo, curVer, rel, true)
+	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(apiBase, repo, curVer, rel, channel, true)
 
 	assetName := updater.ReleaseAssetName(rel.TagName, goruntime.GOOS, goruntime.GOARCH)
 	hasAsset := rel.FindAsset(assetName) != nil && rel.FindAsset("checksums.txt") != nil
@@ -242,9 +333,11 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 
 	mgr.mu.Lock()
 	mgr.status.CheckedAt = nowStr
+	mgr.status.Channel = channel
 	mgr.status.State = updater.UpdateStateAvailable
 	mgr.status.Available = true
 	mgr.status.LatestVersion = rel.TagName
+	mgr.status.LatestPrerelease = isPre
 	mgr.status.ReleaseName = strings.TrimSpace(rel.Name)
 	mgr.status.ReleaseBody = releaseBody
 	mgr.status.ReleaseURL = strings.TrimSpace(rel.HTMLURL)

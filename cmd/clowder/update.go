@@ -17,6 +17,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
@@ -26,6 +27,7 @@ type githubAsset = updater.Asset
 type updateOptions struct {
 	Check       bool
 	Version     string
+	Channel     string
 	FromSource  bool
 	SourceDir   string
 	Repo        string
@@ -46,6 +48,7 @@ func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 	fs.SetOutput(out)
 	checkOnly := fs.Bool("check", false, "Only check whether a newer release is available")
 	targetVer := fs.String("version", "", "Install a specific release tag (e.g. v2.0.1)")
+	channel := fs.String("channel", "", "Release channel: stable or beta (defaults to saved setting)")
 	fromSource := fs.Bool("from-source", false, "Build and update from local source repository")
 	sourceDir := fs.String("source-dir", "", "Path to local clowder-ai source repository (implies --from-source)")
 	repo := fs.String("repo", releaseRepo, "GitHub release repository (owner/name)")
@@ -61,6 +64,7 @@ func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 	opts := updateOptions{
 		Check:       *checkOnly,
 		Version:     strings.TrimSpace(*targetVer),
+		Channel:     strings.TrimSpace(*channel),
 		FromSource:  *fromSource || strings.TrimSpace(*sourceDir) != "",
 		SourceDir:   strings.TrimSpace(*sourceDir),
 		Repo:        strings.TrimSpace(*repo),
@@ -124,8 +128,33 @@ func executeUpdate(opts updateOptions, out io.Writer) error {
 	return maybeRestartAfterUpdate(targetBin, opts.DataPath, newVer, opts.Force, desktopInst, desktopUpdated && desktopWasRunning, out)
 }
 
+func resolveCLIUpdateChannel(explicit, dataPath string) (updater.ReleaseChannel, error) {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		ch, ok := updater.NormalizeReleaseChannel(trimmed)
+		if !ok {
+			return updater.ChannelStable, fmt.Errorf("无效的更新频道 %q（仅支持 stable 或 beta）", explicit)
+		}
+		return ch, nil
+	}
+	if strings.TrimSpace(dataPath) != "" {
+		if ro, err := store.OpenReadOnly(dataPath); err == nil {
+			defer ro.Close()
+			if raw, err := ro.GetSetting(context.Background(), "update_channel"); err == nil && strings.TrimSpace(raw) != "" {
+				if ch, ok := updater.NormalizeReleaseChannel(raw); ok {
+					return ch, nil
+				}
+			}
+		}
+	}
+	return updater.ChannelStable, nil
+}
+
 func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *updater.DesktopInstall, out io.Writer) (string, bool, error) {
-	rel, err := updater.FetchRelease(opts.APIBase, opts.Repo, opts.Version, version)
+	ch, err := resolveCLIUpdateChannel(opts.Channel, opts.DataPath)
+	if err != nil {
+		return "", false, err
+	}
+	rel, err := updater.FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.Version, version, ch)
 	if err != nil {
 		return "", false, err
 	}
@@ -134,13 +163,17 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		return "", false, errors.New("release tag_name is empty")
 	}
 
+	channelLabel := ""
+	if opts.Version == "" && ch == updater.ChannelBeta {
+		channelLabel = "，频道：Beta"
+	}
 	sameTag := updater.NormalizeVersionTag(version) == updater.NormalizeVersionTag(tag)
 	if !opts.Force && (sameTag || (opts.Version == "" && !updater.IsNewerVersion(version, tag))) {
-		fmt.Fprintf(out, "没有更新的发布版本（当前：%s，发布版：%s）\n", version, tag)
+		fmt.Fprintf(out, "没有更新的发布版本（当前：%s，发布版：%s%s）\n", version, tag, channelLabel)
 		return "", false, nil
 	}
 	if opts.Check {
-		fmt.Fprintf(out, "发现新版本：%s（当前：%s）\n发布页：%s\n执行 `clowder update` 即可升级。\n", tag, version, rel.HTMLURL)
+		fmt.Fprintf(out, "发现新版本：%s（当前：%s%s）\n发布页：%s\n执行 `clowder update` 即可升级。\n", tag, version, channelLabel, rel.HTMLURL)
 		return "", false, nil
 	}
 
@@ -148,6 +181,7 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		TargetBin:      targetBin,
 		CurrentVersion: version,
 		TargetVersion:  tag,
+		Channel:        ch,
 		Release:        rel,
 		Repo:           opts.Repo,
 		APIBase:        opts.APIBase,

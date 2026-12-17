@@ -1,5 +1,5 @@
-import type { UpdateStatus } from "./desktopBridge";
-export type { DesktopUpdateState, UpdateReleaseNote, UpdateStatus } from "./desktopBridge";
+import type { UpdateChannel, UpdateStatus } from "./desktopBridge";
+export type { DesktopUpdateState, UpdateChannel, UpdateReleaseNote, UpdateStatus } from "./desktopBridge";
 
 export type UIStyle = "catcafe" | "minimal";
 
@@ -1131,6 +1131,12 @@ export const api = {
     req<{ enabled: boolean }>("/api/v1/update/auto-check", {
       method: "PUT",
       body: JSON.stringify({ enabled }),
+    }),
+  getUpdateChannel: () => req<{ channel: UpdateChannel }>("/api/v1/update/channel"),
+  setUpdateChannel: (channel: UpdateChannel) =>
+    req<{ channel: UpdateChannel }>("/api/v1/update/channel", {
+      method: "PUT",
+      body: JSON.stringify({ channel }),
     }),
   checkUpdate: (automatic = false) =>
     req<UpdateStatus>(automatic ? "/api/v1/update/check?automatic=1" : "/api/v1/update/check", { method: "POST" }),
@@ -2869,6 +2875,7 @@ export interface GlobalSSEHandlers {
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
   onAutoCheck?: (enabled: boolean) => void;
+  onUpdateChannel?: (channel: UpdateChannel) => void;
   onUpdateState?: (st: UpdateStatus) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
@@ -2938,6 +2945,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     s.onUIStyleChanged?.(d),
   );
   wireJson<{ enabled: boolean }>("update_auto_check", (s, d) => s.onAutoCheck?.(d.enabled));
+  wireJson<{ channel: UpdateChannel }>("update_channel", (s, d) => s.onUpdateChannel?.(d.channel));
   wireJson<UpdateStatus>("update_state", (s, d) => s.onUpdateState?.(d));
   wireJson<CLIUpdateSnapshot>("cli_update_state", (s, d) => s.onCLIUpdateState?.(d));
   wireJson<{ enabled: boolean }>("cli_update_auto_check", (s, d) => s.onCLIUpdateAutoCheck?.(d.enabled));

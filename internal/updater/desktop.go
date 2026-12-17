@@ -37,7 +37,8 @@ type DesktopInstall struct {
 type DesktopReleaseOptions struct {
 	Install        *DesktopInstall
 	CurrentVersion string
-	TargetVersion  string // empty for latest
+	TargetVersion  string         // empty for latest in Channel
+	Channel        ReleaseChannel // stable (default) | beta
 	Repo           string
 	APIBase        string
 	GOOS           string
@@ -240,7 +241,7 @@ func CheckDesktopRelease(opts DesktopReleaseOptions) (*Release, *Asset, bool, er
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
-	rel, err := FetchRelease(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion)
+	rel, err := FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
 	if err != nil {
 		return nil, nil, false, err
 	}

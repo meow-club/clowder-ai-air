@@ -13,6 +13,7 @@ import {
   checkForAppUpdate,
   closeUpdateModal,
   dismissUpdateNotice,
+  isPrereleaseVersion,
   openUpdateReleasePage,
   type AppUpdateViewState,
 } from "../lib/appUpdate";
@@ -140,6 +141,9 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
         <header className="update-modal__head">
           <div className="update-modal__title-wrap">
             <h2>{title}</h2>
+            {(status.latestPrerelease || isPrereleaseVersion(latestTag)) && (
+              <span className="update-release-badge">Beta</span>
+            )}
             {subtitle && <span className="update-modal__subtitle">{subtitle}</span>}
           </div>
           <button
@@ -213,6 +217,9 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   <section key={rel.tag} className="update-release-block">
                     <div className="update-release-head">
                       <span className="update-release-ver">{tag}</span>
+                      {(rel.prerelease || isPrereleaseVersion(rel.tag)) && (
+                        <span className="update-release-badge">Beta</span>
+                      )}
                       {showName && <span className="update-release-name">{rel.name}</span>}
                       {dateStr && <span className="update-release-date">{dateStr}</span>}
                     </div>

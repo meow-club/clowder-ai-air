@@ -139,6 +139,19 @@
   color: var(--ink-strong);
 }
 
+.update-release-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
 .update-release-name {
   font-size: 13px;
   font-weight: 500;

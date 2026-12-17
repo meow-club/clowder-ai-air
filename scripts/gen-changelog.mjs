@@ -29,6 +29,23 @@ function parseSemver(v) {
   return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] || "" };
 }
 
+function comparePrereleaseAsc(a, b) {
+  if (a === b) return 0;
+  const pa = a.split(".");
+  const pb = b.split(".");
+  const n = Math.min(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    if (pa[i] === pb[i]) continue;
+    const aNum = /^\d+$/.test(pa[i]);
+    const bNum = /^\d+$/.test(pb[i]);
+    if (aNum && bNum) return Number(pa[i]) - Number(pb[i]);
+    if (aNum && !bNum) return -1;
+    if (!aNum && bNum) return 1;
+    return pa[i].localeCompare(pb[i]);
+  }
+  return pa.length - pb.length;
+}
+
 function compareVersionsDesc(a, b) {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
@@ -39,7 +56,7 @@ function compareVersionsDesc(a, b) {
   if (pa.pre === pb.pre) return 0;
   if (!pa.pre) return -1;
   if (!pb.pre) return 1;
-  return pb.pre.localeCompare(pa.pre);
+  return comparePrereleaseAsc(pb.pre, pa.pre);
 }
 
 function cleanRepoUrl(raw) {
@@ -94,9 +111,18 @@ function loadReleases() {
 }
 
 function formatDesktopDownloadSection(version, repoUrl) {
-  const tag = `v${normalizeVersion(version)}`;
+  const norm = normalizeVersion(version);
+  const tag = `v${norm}`;
   const base = `${repoUrl}/releases/download/${tag}`;
-  return [
+  const isPre = Boolean(parseSemver(norm)?.pre);
+  const lines = [];
+  if (isPre) {
+    lines.push(
+      "> **Beta 预发布版**：面向团队日常协作与提前体验；如需自动接收 Beta 更新，可在客户端「设置 → 通用 → 更新频道」切换为 **Beta 版**。",
+      "",
+    );
+  }
+  lines.push(
     "### 桌面客户端下载",
     "",
     "| 平台 | 安装包 | 说明 |",
@@ -108,7 +134,8 @@ function formatDesktopDownloadSection(version, repoUrl) {
     `| **Linux（amd64）** | [Clowder-AI_${tag}_linux_amd64.deb](${base}/Clowder-AI_${tag}_linux_amd64.deb) / [.rpm](${base}/Clowder-AI_${tag}_linux_amd64.rpm) / [.tar.gz](${base}/Clowder-AI_${tag}_linux_amd64.tar.gz) | Ubuntu / Debian / Fedora / 通用压缩包 |`,
     "",
     `> 下方 Assets 中的 \`clowder_${tag}_*\` 为独立命令行二进制，\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。`,
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 function formatReleaseMarkdown(release) {

@@ -1,4 +1,4 @@
-import { api, subscribeGlobalEvents, type UpdateStatus } from "./api.ts";
+import { api, subscribeGlobalEvents, type UpdateChannel, type UpdateStatus } from "./api.ts";
 import {
   applyDesktopUpdate,
   checkDesktopUpdate,
@@ -12,6 +12,7 @@ import {
 
 export interface AppUpdateViewState {
   autoCheck: boolean | null;
+  channel: UpdateChannel | null;
   status: UpdateStatus;
   dismissed: boolean;
   modalOpen: boolean;
@@ -42,6 +43,18 @@ function isReleaseSemver(raw: string): boolean {
   return /^\d+\.\d+(\.\d+)?$/.test(s);
 }
 
+const DESCRIBE_SUFFIX_RE = /(-[0-9]+-g[0-9a-f]+(-dirty)?|-dirty)$/;
+
+export function isPrereleaseVersion(raw?: string): boolean {
+  if (!raw) return false;
+  const norm = raw
+    .trim()
+    .replace(/^[vV]/, "")
+    .split("+")[0]
+    .replace(DESCRIBE_SUFFIX_RE, "");
+  return /^\d+\.\d+(\.\d+)?-[0-9A-Za-z.-]+$/.test(norm);
+}
+
 function loadDismissedVersion(): string {
   try {
     return window.sessionStorage.getItem(DISMISS_STORAGE_KEY) || "";
@@ -61,6 +74,7 @@ function saveDismissedVersion(ver: string): void {
 
 let state: AppUpdateViewState = {
   autoCheck: null,
+  channel: null,
   status: DEFAULT_STATUS,
   dismissed: false,
   modalOpen: false,
@@ -103,7 +117,12 @@ function applyIncomingStatus(next: UpdateStatus): void {
       lastCheckedAtMs = parsed;
     }
   }
+  const nextChannel =
+    state.channel === null && (next.channel === "stable" || next.channel === "beta")
+      ? next.channel
+      : state.channel;
   setState({
+    channel: nextChannel,
     status: next,
     dismissed,
     checking: next.state === "checking",
@@ -132,6 +151,7 @@ export function resetAppUpdateForTest(): void {
   lastCheckedAtMs = 0;
   state = {
     autoCheck: null,
+    channel: null,
     status: DEFAULT_STATUS,
     dismissed: false,
     modalOpen: false,
@@ -149,10 +169,47 @@ function useDesktopBridgeUpdates(): boolean {
 }
 
 let preferenceRevision = 0;
+let channelRevision = 0;
 
 function applyAutoCheck(autoCheck: boolean): void {
   preferenceRevision++;
   setState({ autoCheck });
+}
+
+function applyUpdateChannel(channel: UpdateChannel): void {
+  channelRevision++;
+  const prevChannel = state.channel;
+  const resetStale =
+    prevChannel !== null &&
+    prevChannel !== channel &&
+    !isBusyState(state.status.state) &&
+    state.status.state !== "waiting_idle";
+  if (resetStale) {
+    saveDismissedVersion("");
+    setState({
+      channel,
+      dismissed: false,
+      actionError: "",
+      status: {
+        ...state.status,
+        channel,
+        state: "idle",
+        available: false,
+        latestVersion: "",
+        latestPrerelease: false,
+        releaseName: "",
+        releaseBody: "",
+        releaseUrl: "",
+        publishedAt: "",
+        releases: undefined,
+        canSelfUpdate: false,
+        unsupportedReason: "",
+        error: "",
+      },
+    });
+    return;
+  }
+  setState({ channel });
 }
 
 async function loadAutoCheck(): Promise<void> {
@@ -166,9 +223,30 @@ async function loadAutoCheck(): Promise<void> {
   }
 }
 
+async function loadUpdateChannel(): Promise<void> {
+  const revision = channelRevision;
+  try {
+    const { channel } = await api.getUpdateChannel();
+    if (revision === channelRevision && (channel === "stable" || channel === "beta")) {
+      applyUpdateChannel(channel);
+    }
+  } catch {
+    if (revision === channelRevision) setState({ channel: null });
+  }
+}
+
 export async function setAutoCheck(enabled: boolean): Promise<void> {
   const saved = await api.setAutoCheck(enabled);
   applyAutoCheck(saved.enabled);
+}
+
+export async function setUpdateChannel(channel: UpdateChannel): Promise<void> {
+  const saved = await api.setUpdateChannel(channel);
+  const next: UpdateChannel = saved.channel === "beta" ? "beta" : "stable";
+  applyUpdateChannel(next);
+  if (state.autoCheck) {
+    void checkForAppUpdate({ silent: true });
+  }
 }
 
 async function fetchStatusOnce(): Promise<void> {
@@ -364,6 +442,7 @@ export function startAppUpdateMonitor(): () => void {
   let unsubGlobal = () => {};
 
   void loadAutoCheck();
+  void loadUpdateChannel();
   void fetchStatusOnce();
   void checkServerVersionDrift();
 
@@ -376,6 +455,7 @@ export function startAppUpdateMonitor(): () => void {
 
   unsubGlobal = subscribeGlobalEvents({
     onAutoCheck: applyAutoCheck,
+    onUpdateChannel: applyUpdateChannel,
     onUpdateState: (st) => {
       if (!useDesktopBridgeUpdates()) applyIncomingStatus(st);
     },
@@ -386,6 +466,7 @@ export function startAppUpdateMonitor(): () => void {
     },
     onReconnect: () => {
       void loadAutoCheck();
+      void loadUpdateChannel();
       void fetchStatusOnce();
       void checkServerVersionDrift();
     },

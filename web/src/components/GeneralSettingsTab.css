@@ -477,6 +477,20 @@
   flex-shrink: 0;
 }
 
+.general-beta-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--amber-tint);
+  color: var(--amber);
+  flex-shrink: 0;
+}
+
 .general-row-hint {
   font-size: 11.5px;
   color: var(--ink-3);

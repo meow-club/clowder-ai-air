@@ -20,8 +20,10 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   checkForAppUpdate,
   getAppUpdateState,
+  isPrereleaseVersion,
   openUpdateModal,
   setAutoCheck,
+  setUpdateChannel,
   subscribeAppUpdateState,
 } from "../lib/appUpdate";
 import {
@@ -29,7 +31,7 @@ import {
   retryBackendConnection,
   subscribeBackendConnection,
 } from "../lib/backendConnection";
-import { api, type TopicAutoArchiveStatus, type UIStyle } from "../lib/api";
+import { api, type TopicAutoArchiveStatus, type UIStyle, type UpdateChannel } from "../lib/api";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
   getDesktopBridgeInfo,
@@ -147,6 +149,20 @@ export function GeneralSettingsTab({
       setAutoCheckError("保存失败，请重试");
     } finally {
       setSavingAutoCheck(false);
+    }
+  };
+  const [savingChannel, setSavingChannel] = useState(false);
+  const [channelError, setChannelError] = useState("");
+  const saveUpdateChannel = async (channel: UpdateChannel) => {
+    if (channel === updateState.channel) return;
+    setSavingChannel(true);
+    setChannelError("");
+    try {
+      await setUpdateChannel(channel);
+    } catch {
+      setChannelError("保存失败，请重试");
+    } finally {
+      setSavingChannel(false);
     }
   };
   const [testNoticeMsg, setTestNoticeMsg] = useState("");
@@ -966,11 +982,49 @@ export function GeneralSettingsTab({
         </div>
         <div className="inset-div" />
         <div className="general-inset-row">
+          <div className="general-row-copy">
+            <div className="general-row-inline">
+              <span className="general-row-title">更新频道</span>
+              <span className="general-row-hint" aria-live="polite">
+                {channelError || (updateState.channel === null
+                  ? "暂未读取到设置"
+                  : updateState.channel === "beta"
+                    ? "接收团队日常协作的 Beta 预发布版与正式版"
+                    : isPrereleaseVersion(updateState.status.currentVersion)
+                      ? "当前为 Beta 版，将在下个正式版发布时自动切回"
+                      : "仅接收经过验证的正式版（推荐）")}
+              </span>
+            </div>
+          </div>
+          <div className="general-row-ctrl">
+            <div className="theme-seg" role="group" aria-label="更新频道">
+              {(
+                [
+                  ["stable", "正式版"],
+                  ["beta", "Beta 版"],
+                ] as const
+              ).map(([ch, label]) => (
+                <button
+                  key={ch}
+                  type="button"
+                  className={`theme-seg-btn${updateState.channel === ch ? " is-active" : ""}`}
+                  aria-pressed={updateState.channel === ch}
+                  disabled={savingChannel}
+                  onClick={() => void saveUpdateChannel(ch)}
+                >
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="inset-div" />
+        <div className="general-inset-row">
           <div
             className="general-row-copy"
             title={
               updateState.status.available
-                ? `发现新版本 ${updateState.status.latestVersion}，可查看更新内容并一键升级`
+                ? `发现${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? " Beta " : ""}新版本 ${updateState.status.latestVersion}，可查看更新内容并一键升级`
                 : updateState.status.state === "up_to_date"
                   ? "当前已是最新版本"
                   : updateState.status.error
@@ -993,9 +1047,12 @@ export function GeneralSettingsTab({
                     : `v${updateState.status.currentVersion}`
                   : ""}
               </span>
+              {isPrereleaseVersion(updateState.status.currentVersion) && (
+                <span className="general-beta-tag">Beta</span>
+              )}
               <span className="general-row-hint">
                 {updateState.status.available
-                  ? `发现新版本 ${updateState.status.latestVersion}`
+                  ? `发现${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? " Beta " : ""}新版本 ${updateState.status.latestVersion}`
                   : updateState.status.state === "up_to_date"
                     ? "已是最新版本"
                     : updateState.status.error

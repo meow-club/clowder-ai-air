@@ -12,10 +12,11 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/release-local.sh <vX.Y.Z> [options]
+  scripts/release-local.sh <vX.Y.Z|vX.Y.Z-beta.N> [options]
 
 Options:
-  --notes-file <path>        Optional Markdown override (defaults to reading <vX.Y.Z> from changelog.json)
+  --prerelease               Force marking the GitHub Release as a Pre-release (auto-enabled for tags with '-' suffix, e.g. v2.1.0-beta.1)
+  --notes-file <path>        Optional Markdown override (defaults to reading <TAG> from changelog.json)
   --notes <markdown>         Optional inline Markdown override (defaults to changelog.json)
   --render-notes-only        Render and validate the full release body (from changelog.json or override) to stdout and exit
   --dry-run                  Build and verify all 19 assets locally without committing, tagging, pushing, or publishing
@@ -39,6 +40,7 @@ DRY_RUN=0
 SKIP_TESTS=0
 SKIP_BUMP=0
 RENDER_NOTES_ONLY=0
+FORCE_PRERELEASE=0
 NOTES_FILE=""
 NOTES_INLINE=""
 REPO=""
@@ -51,6 +53,10 @@ while [ $# -gt 0 ]; do
     -h|--help)
       usage
       exit 0
+      ;;
+    --prerelease)
+      FORCE_PRERELEASE=1
+      shift
       ;;
     --notes-file)
       NOTES_FILE="${2:?--notes-file requires a path}"
@@ -115,12 +121,16 @@ if ! [[ "${UPLOAD_JOBS}" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-  echo "Invalid release tag '${TAG}' (expected vX.Y.Z)" >&2
+if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "Invalid release tag '${TAG}' (expected vX.Y.Z or vX.Y.Z-beta.N)" >&2
   exit 1
 fi
 APP_VER="${TAG#v}"
 BASE_VER="$(echo "${APP_VER}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+IS_PRERELEASE="${FORCE_PRERELEASE}"
+if [[ "${APP_VER}" == *-* ]]; then
+  IS_PRERELEASE=1
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "${ROOT}"
@@ -498,14 +508,24 @@ git push origin main
 git push origin "${TAG}"
 
 CREATED_DRAFT=0
+PRERELEASE_FLAG="--prerelease=false"
+if [ "${IS_PRERELEASE}" -eq 1 ]; then
+  PRERELEASE_FLAG="--prerelease"
+fi
 if gh release view "${TAG}" -R "${REPO}" >/dev/null 2>&1; then
-  gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${RENDERED_NOTES_TMP}" -R "${REPO}"
+  gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${RENDERED_NOTES_TMP}" "${PRERELEASE_FLAG}" -R "${REPO}"
 else
-  gh release create "${TAG}" \
-    --draft \
-    -R "${REPO}" \
-    --title "Clowder AI ${TAG}" \
+  CREATE_ARGS=(
+    "${TAG}"
+    --draft
+    -R "${REPO}"
+    --title "Clowder AI ${TAG}"
     --notes-file "${RENDERED_NOTES_TMP}"
+  )
+  if [ "${IS_PRERELEASE}" -eq 1 ]; then
+    CREATE_ARGS+=(--prerelease)
+  fi
+  gh release create "${CREATE_ARGS[@]}"
   CREATED_DRAFT=1
 fi
 
@@ -550,9 +570,13 @@ if [ "${REMOTE_COUNT}" -lt "${#ASSET_PATHS[@]}" ]; then
 fi
 
 if [ "${CREATED_DRAFT}" -eq 1 ]; then
-  gh release edit "${TAG}" --draft=false -R "${REPO}"
+  gh release edit "${TAG}" --draft=false "${PRERELEASE_FLAG}" -R "${REPO}"
 fi
 
 TOTAL_SEC=$(( $(date +%s) - START_TS ))
+CHANNEL_LABEL="stable"
+if [ "${IS_PRERELEASE}" -eq 1 ]; then
+  CHANNEL_LABEL="beta/prerelease"
+fi
 echo ""
-echo "RELEASE PUBLISHED: ${TAG} (${REMOTE_COUNT} assets, upload ${UPLOAD_SEC}s, total ${TOTAL_SEC}s) -> https://github.com/${REPO}/releases/tag/${TAG}"
+echo "RELEASE PUBLISHED (${CHANNEL_LABEL}): ${TAG} (${REMOTE_COUNT} assets, upload ${UPLOAD_SEC}s, total ${TOTAL_SEC}s) -> https://github.com/${REPO}/releases/tag/${TAG}"

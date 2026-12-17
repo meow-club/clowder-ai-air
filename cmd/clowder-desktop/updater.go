@@ -247,6 +247,33 @@ func (u *desktopUpdater) checkInBackground() {
 	_ = u.CheckAuto()
 }
 
+func (u *desktopUpdater) fetchUpdateChannel() updater.ReleaseChannel {
+	backendURL, _ := u.getBackend()
+	if strings.TrimSpace(backendURL) == "" {
+		return updater.ChannelStable
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(strings.TrimRight(backendURL, "/") + "/api/v1/update/channel")
+	if err != nil {
+		return updater.ChannelStable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return updater.ChannelStable
+	}
+	var cfg struct {
+		Channel string `json:"channel"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&cfg) != nil {
+		return updater.ChannelStable
+	}
+	ch, ok := updater.NormalizeReleaseChannel(cfg.Channel)
+	if !ok {
+		return updater.ChannelStable
+	}
+	return ch
+}
+
 // CheckSync checks GitHub Releases synchronously and returns the latest UpdateStatus.
 func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 	u.mu.Lock()
@@ -264,14 +291,17 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 		u.mu.Unlock()
 	}()
 
+	channel := u.fetchUpdateChannel()
 	u.setMenuLabel("正在检查更新…", false)
 	u.updateStatus(func(st *updater.UpdateStatus) {
+		st.Channel = channel
 		st.State = updater.UpdateStateChecking
 		st.Error = ""
 	})
 
 	rel, asset, hasUpdate, err := updater.CheckDesktopRelease(updater.DesktopReleaseOptions{
 		CurrentVersion: u.currentVersion,
+		Channel:        channel,
 		Repo:           u.repo,
 		APIBase:        u.apiBase,
 		GOOS:           runtime.GOOS,
@@ -284,6 +314,7 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 	if err != nil {
 		snap := u.updateStatus(func(st *updater.UpdateStatus) {
 			st.CheckedAt = nowStr
+			st.Channel = channel
 			if st.Available {
 				st.State = updater.UpdateStateAvailable
 			} else {
@@ -299,13 +330,16 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 		return snap
 	}
 
+	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
 	if !hasUpdate {
-		releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(u.apiBase, u.repo, u.currentVersion, rel, false)
+		releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(u.apiBase, u.repo, u.currentVersion, rel, channel, false)
 		snap := u.updateStatus(func(st *updater.UpdateStatus) {
 			st.CheckedAt = nowStr
+			st.Channel = channel
 			st.State = updater.UpdateStateUpToDate
 			st.Available = false
 			st.LatestVersion = rel.TagName
+			st.LatestPrerelease = isPre
 			st.ReleaseName = strings.TrimSpace(rel.Name)
 			st.ReleaseBody = releaseBody
 			st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
@@ -322,7 +356,7 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 		return snap
 	}
 
-	releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(u.apiBase, u.repo, u.currentVersion, rel, true)
+	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(u.apiBase, u.repo, u.currentVersion, rel, channel, true)
 
 	install, canSelfUpdate := updater.DetectCurrentDesktopInstall()
 	unsupportedReason := ""
@@ -346,9 +380,11 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 	u.setMenuLabel("发现新版本 "+rel.TagName+"…", true)
 	return u.updateStatus(func(st *updater.UpdateStatus) {
 		st.CheckedAt = nowStr
+		st.Channel = channel
 		st.State = updater.UpdateStateAvailable
 		st.Available = true
 		st.LatestVersion = rel.TagName
+		st.LatestPrerelease = isPre
 		st.ReleaseName = strings.TrimSpace(rel.Name)
 		st.ReleaseBody = releaseBody
 		st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)

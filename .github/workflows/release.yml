@@ -149,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          APP_VER="${TAG#v}"
+          APP_VER="$(echo "${TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
           for ARCH in arm64 amd64; do
             make desktop-macos SKIP_WEB_BUILD=1 VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${ARCH}"
             OUT="Clowder-AI_${TAG}_darwin_${ARCH}.dmg"
@@ -195,7 +195,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          APP_VER="${TAG#v}"
+          APP_VER="$(echo "${TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
           go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
           export PATH="$(go env GOPATH)/bin:${PATH}"
           make desktop-linux SKIP_WEB_BUILD=1 WAILS3=wails3 VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" LINUX_ARCH="amd64"
@@ -249,7 +249,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          APP_VER="${TAG#v}"
+          APP_VER="$(echo "${TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
           export PATH="$PATH:/c/Program Files (x86)/NSIS"
           if ! command -v makensis >/dev/null 2>&1; then
             choco install nsis -y --no-progress
@@ -370,11 +370,18 @@ jobs:
           else
             node scripts/gen-changelog.mjs --release-notes "${TAG}" --repo "${GITHUB_REPOSITORY}" --strict > "${NOTES_PATH}"
           fi
+          PRERELEASE_FLAG="--prerelease=false"
+          CREATE_EXTRA=()
+          if [[ "${TAG#v}" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+            CREATE_EXTRA+=(--prerelease)
+          fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${files[@]}" --clobber
-            gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${NOTES_PATH}"
+            gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${NOTES_PATH}" "${PRERELEASE_FLAG}"
           else
             gh release create "${TAG}" "${files[@]}" \
               --title "Clowder AI ${TAG}" \
-              --notes-file "${NOTES_PATH}"
+              --notes-file "${NOTES_PATH}" \
+              "${CREATE_EXTRA[@]}"
           fi

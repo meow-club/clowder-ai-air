@@ -285,6 +285,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/client-errors", s.handleClientError)
 	s.mux.HandleFunc("GET /api/v1/update/auto-check", s.handleGetAutoCheck)
 	s.mux.HandleFunc("PUT /api/v1/update/auto-check", s.handleSetAutoCheck)
+	s.mux.HandleFunc("GET /api/v1/update/channel", s.handleGetUpdateChannel)
+	s.mux.HandleFunc("PUT /api/v1/update/channel", s.handleSetUpdateChannel)
 	s.mux.HandleFunc("GET /api/v1/update/status", s.handleGetUpdateStatus)
 	s.mux.HandleFunc("POST /api/v1/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("POST /api/v1/update/apply", s.handleApplyUpdate)

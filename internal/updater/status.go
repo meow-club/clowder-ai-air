@@ -24,6 +24,7 @@ type UpdateReleaseNote struct {
 	Body        string `json:"body,omitempty"`
 	HTMLURL     string `json:"htmlUrl,omitempty"`
 	PublishedAt string `json:"publishedAt,omitempty"`
+	Prerelease  bool   `json:"prerelease,omitempty"`
 }
 
 // UpdateStatus is the unified JSON payload shared by desktop bridge and server update APIs.
@@ -32,19 +33,21 @@ type UpdateStatus struct {
 	RuntimeKind         string              `json:"runtimeKind"` // "desktop" | "server"
 	SupportsHotHandover bool                `json:"supportsHotHandover"`
 	CurrentVersion      string              `json:"currentVersion"`
-	State             UpdateState         `json:"state"`
-	Available         bool                `json:"available"`
-	LatestVersion     string              `json:"latestVersion,omitempty"`
-	ReleaseName       string              `json:"releaseName,omitempty"`
-	ReleaseBody       string              `json:"releaseBody,omitempty"`
-	ReleaseURL        string              `json:"releaseUrl,omitempty"`
-	PublishedAt       string              `json:"publishedAt,omitempty"`
-	Releases          []UpdateReleaseNote `json:"releases,omitempty"`
-	CanSelfUpdate     bool                `json:"canSelfUpdate"`
-	UnsupportedReason string              `json:"unsupportedReason,omitempty"`
-	WorkingTopics     []string            `json:"workingTopics,omitempty"`
-	Error             string              `json:"error,omitempty"`
-	CheckedAt         string              `json:"checkedAt,omitempty"`
+	Channel             ReleaseChannel      `json:"channel,omitempty"`
+	State               UpdateState         `json:"state"`
+	Available           bool                `json:"available"`
+	LatestVersion       string              `json:"latestVersion,omitempty"`
+	LatestPrerelease    bool                `json:"latestPrerelease,omitempty"`
+	ReleaseName         string              `json:"releaseName,omitempty"`
+	ReleaseBody         string              `json:"releaseBody,omitempty"`
+	ReleaseURL          string              `json:"releaseUrl,omitempty"`
+	PublishedAt         string              `json:"publishedAt,omitempty"`
+	Releases            []UpdateReleaseNote `json:"releases,omitempty"`
+	CanSelfUpdate       bool                `json:"canSelfUpdate"`
+	UnsupportedReason   string              `json:"unsupportedReason,omitempty"`
+	WorkingTopics       []string            `json:"workingTopics,omitempty"`
+	Error               string              `json:"error,omitempty"`
+	CheckedAt           string              `json:"checkedAt,omitempty"`
 }
 
 // ReleaseNotesFromHistory converts Release objects into trimmed UI release notes.
@@ -64,6 +67,7 @@ func ReleaseNotesFromHistory(releases []Release) []UpdateReleaseNote {
 			Body:        strings.TrimSpace(rel.Body),
 			HTMLURL:     strings.TrimSpace(rel.HTMLURL),
 			PublishedAt: strings.TrimSpace(rel.PublishedAt),
+			Prerelease:  rel.Prerelease || IsPrereleaseVersion(tag),
 		})
 	}
 	return out

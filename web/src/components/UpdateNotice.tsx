@@ -4,6 +4,7 @@ import {
   applyAppUpdate,
   dismissUpdateNotice,
   getAppUpdateState,
+  isPrereleaseVersion,
   openUpdateModal,
   startAppUpdateMonitor,
   subscribeAppUpdateState,
@@ -94,7 +95,12 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
   } else if (status.state === "error" && status.available) {
     label = latestTag ? `更新 ${latestTag} 失败` : "更新失败";
   } else if (latestTag) {
-    label = isDesktop ? `发现新版客户端 ${latestTag}` : `发现新版本 ${latestTag}`;
+    const isBeta = Boolean(status.latestPrerelease) || isPrereleaseVersion(latestTag);
+    label = isBeta
+      ? `发现 Beta 新版本 ${latestTag}`
+      : isDesktop
+        ? `发现新版客户端 ${latestTag}`
+        : `发现新版本 ${latestTag}`;
   }
 
   const actionLabel = reloadNeeded

@@ -6,9 +6,11 @@ import {
   closeUpdateModal,
   dismissUpdateNotice,
   getAppUpdateState,
+  isPrereleaseVersion,
   openUpdateModal,
   resetAppUpdateForTest,
   setAutoCheck,
+  setUpdateChannel,
 } from "../src/lib/appUpdate.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 
@@ -208,6 +210,69 @@ test("automatic checks require an enabled preference, manual checks remain avail
     ]);
   } finally {
     setDesktopBridgeForTest(null);
+    resetAppUpdateForTest();
+    cleanup();
+  }
+});
+
+test("update channel preference persists, clears stale status, and honors autoCheck", async () => {
+  const calls: string[] = [];
+  const cleanup = installMockGlobals(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/update/auto-check") {
+      return Response.json(JSON.parse(String(init?.body)));
+    }
+    if (url === "/api/v1/update/channel") {
+      assert.equal(init?.method, "PUT");
+      return Response.json(JSON.parse(String(init?.body)));
+    }
+    calls.push(url);
+    return Response.json({
+      managed: true,
+      runtimeKind: "server",
+      currentVersion: "v2.0.17",
+      channel: "beta",
+      state: "available",
+      available: true,
+      latestVersion: "v2.1.0-beta.1",
+      latestPrerelease: true,
+      canSelfUpdate: true,
+    });
+  });
+
+  try {
+    resetAppUpdateForTest();
+    setDesktopBridgeForTest(null);
+
+    assert.equal(isPrereleaseVersion("v2.1.0-beta.1"), true);
+    assert.equal(isPrereleaseVersion("v2.1.0-beta.1-3-gabcdef"), true);
+    assert.equal(isPrereleaseVersion("v2.1.0"), false);
+    assert.equal(isPrereleaseVersion("v2.1.0-16-gf8ab4bd31-dirty"), false);
+    assert.equal(isPrereleaseVersion("dev"), false);
+
+    // With autoCheck disabled, switching channel updates preference without contacting GitHub.
+    await setAutoCheck(false);
+    await setUpdateChannel("beta");
+    assert.equal(getAppUpdateState().channel, "beta");
+    assert.deepEqual(calls, []);
+
+    // Manual check finds beta update.
+    await checkForAppUpdate();
+    assert.equal(getAppUpdateState().status.available, true);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.1.0-beta.1");
+
+    // Switching back to stable clears stale beta availability immediately.
+    await setUpdateChannel("stable");
+    assert.equal(getAppUpdateState().channel, "stable");
+    assert.equal(getAppUpdateState().status.available, false);
+    assert.equal(getAppUpdateState().status.state, "idle");
+
+    // With autoCheck enabled, switching channel triggers a silent check.
+    await setAutoCheck(true);
+    await setUpdateChannel("beta");
+    assert.equal(getAppUpdateState().channel, "beta");
+    assert.deepEqual(calls, ["/api/v1/update/check", "/api/v1/update/check?automatic=1"]);
+  } finally {
     resetAppUpdateForTest();
     cleanup();
   }

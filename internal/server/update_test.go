@@ -244,3 +244,100 @@ func TestUpdateAutoCheck(t *testing.T) {
 		t.Fatal("background check did not resume")
 	}
 }
+
+func TestUpdateChannelEndpointsAndSwitching(t *testing.T) {
+	assetBeta := updater.ReleaseAssetName("v2.1.0-beta.2", goruntime.GOOS, goruntime.GOARCH)
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/clowder/releases/latest":
+			_ = json.NewEncoder(w).Encode(updater.Release{
+				TagName: "v2.0.17",
+				Name:    "Clowder AI v2.0.17",
+				HTMLURL: "https://github.com/test/clowder/releases/tag/v2.0.17",
+			})
+		case "/repos/test/clowder/releases":
+			_ = json.NewEncoder(w).Encode([]updater.Release{
+				{
+					TagName:    "v2.1.0-beta.2",
+					Name:       "Clowder AI v2.1.0-beta.2",
+					HTMLURL:    "https://github.com/test/clowder/releases/tag/v2.1.0-beta.2",
+					Body:       "### 新功能\n- Beta 协作功能",
+					Prerelease: true,
+					Assets: []updater.Asset{
+						{Name: assetBeta, BrowserDownloadURL: "http://example.invalid/" + assetBeta},
+						{Name: "checksums.txt", BrowserDownloadURL: "http://example.invalid/checksums.txt"},
+					},
+				},
+				{
+					TagName:    "v2.0.17",
+					Name:       "Clowder AI v2.0.17",
+					Prerelease: false,
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gh.Close()
+
+	t.Setenv("CLOWDER_UPDATE_REPO", "test/clowder")
+	t.Setenv("CLOWDER_UPDATE_API_BASE", gh.URL)
+
+	s := newUpdateTestServer(t)
+	s.SetVersion("v2.0.17")
+
+	request := func(method, path, body string, code int) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/update/"+path, strings.NewReader(body)))
+		if rec.Code != code {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+		return strings.TrimSpace(rec.Body.String())
+	}
+
+	// Default channel is stable.
+	if got := request("GET", "channel", "", 200); got != `{"channel":"stable"}` {
+		t.Fatalf("default channel=%s", got)
+	}
+	for _, invalid := range []string{`{}`, `{"channel":""}`, `{"channel":"nightly"}`, `{"channel":123}`} {
+		request("PUT", "channel", invalid, 400)
+	}
+
+	// On stable, v2.0.17 is up to date (ignores v2.1.0-beta.2).
+	var st updater.UpdateStatus
+	if err := json.Unmarshal([]byte(request("POST", "check", "", 200)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Available || st.Channel != updater.ChannelStable || st.LatestVersion != "v2.0.17" {
+		t.Fatalf("unexpected stable check status: %+v", st)
+	}
+
+	// Switch to beta -> discovers v2.1.0-beta.2.
+	if got := request("PUT", "channel", `{"channel":"beta"}`, 200); got != `{"channel":"beta"}` {
+		t.Fatalf("set beta=%s", got)
+	}
+	if err := json.Unmarshal([]byte(request("POST", "check", "", 200)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Available || !st.LatestPrerelease || st.Channel != updater.ChannelBeta || st.LatestVersion != "v2.1.0-beta.2" {
+		t.Fatalf("unexpected beta check status: %+v", st)
+	}
+
+	// Switch back to stable -> clears stale beta availability; if already running v2.1.0-beta.2,
+	// checking stable stays up-to-date (no forced downgrade to v2.0.17).
+	request("PUT", "channel", `{"channel":"stable"}`, 200)
+	if err := json.Unmarshal([]byte(request("GET", "status", "", 200)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Available || st.Channel != updater.ChannelStable {
+		t.Fatalf("switching channel should reset stale availability: %+v", st)
+	}
+	s.SetVersion("v2.1.0-beta.2")
+	if err := json.Unmarshal([]byte(request("POST", "check", "", 200)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Available || st.State != updater.UpdateStateUpToDate {
+		t.Fatalf("expected natural convergence (no downgrade from v2.1.0-beta.2 to v2.0.17), got %+v", st)
+	}
+}
