@@ -111,7 +111,8 @@ CREATE TABLE IF NOT EXISTS topics (
 	auto_hops_used INTEGER NOT NULL DEFAULT 0,
 	dm_count_used INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
+	updated_at TEXT NOT NULL,
+	last_activity_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS topic_projects (
@@ -377,6 +378,15 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_activity_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE topics
+		SET last_activity_at = COALESCE(
+			(SELECT m.created_at FROM messages m WHERE m.topic_id = topics.id AND (m.channel = '' OR m.channel = 'public') ORDER BY m.seq DESC LIMIT 1),
+			NULLIF(updated_at, ''),
+			created_at
+		)
+		WHERE last_activity_at = ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN source_topic_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN source_message_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN spawn_depth INTEGER NOT NULL DEFAULT 0`)
@@ -1131,10 +1141,20 @@ const topicSelectCols = `
 	   AND m.sender_type IN ('agent', 'event', 'schedule')
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
-	t.lead_agent_id, t.endless_mode, t.endless_rounds, t.endless_goal, t.endless_goal_source, t.source_topic_id, t.source_message_id, t.spawn_depth, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
+	t.lead_agent_id, t.endless_mode, t.endless_rounds, t.endless_goal, t.endless_goal_source, t.source_topic_id, t.source_message_id, t.spawn_depth, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at, t.last_activity_at`
+
+// topicActiveOrderClause keeps pinned topics anchored at the top in user-defined sort_order,
+// while unpinned topics automatically float by most recent real public interaction (last_activity_at).
+const topicActiveOrderClause = `ORDER BY t.pinned DESC, CASE WHEN t.pinned = 1 THEN t.sort_order ELSE 0 END ASC, COALESCE(NULLIF(t.last_activity_at, ''), t.updated_at) DESC, t.id ASC`
+
+// formatSortableTimestamp emits a fixed-width UTC RFC3339Nano timestamp so SQLite string
+// comparisons stay strictly monotonic even across whole-second boundaries.
+func formatSortableTimestamp(ts time.Time) string {
+	return ts.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.sort_order ASC, t.updated_at DESC`)
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause)
 }
 
 func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
@@ -1142,7 +1162,7 @@ func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
 }
 
 func (s *Store) ListAllTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, ``, `ORDER BY t.pinned DESC, t.sort_order ASC, t.updated_at DESC`)
+	return s.listTopicsQuery(ctx, ``, topicActiveOrderClause)
 }
 
 func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string) ([]Topic, error) {
@@ -1334,6 +1354,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 	t.AgentEfforts = normalizeAgentEfforts(t.AgentEfforts)
 	t.CreatedAt = now
 	t.UpdatedAt = now
+	if t.LastActivityAt.IsZero() {
+		t.LastActivityAt = now
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1349,9 +1372,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 			archivedAtRaw = now.Format(time.RFC3339Nano)
 		}
 	}
-	if !t.Archived && t.SortOrder == 0 {
+	if !t.Archived && t.Pinned && t.SortOrder == 0 {
 		var minOrder int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(sort_order), 0) FROM topics WHERE archived_at = ''`).Scan(&minOrder); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(sort_order), 0) FROM topics WHERE archived_at = '' AND pinned = 1`).Scan(&minOrder); err != nil {
 			return Topic{}, err
 		}
 		t.SortOrder = minOrder - 1
@@ -1359,10 +1382,10 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, endless_mode, endless_rounds, endless_goal, endless_goal_source, source_topic_id, source_message_id, spawn_depth, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, endless_mode, endless_rounds, endless_goal, endless_goal_source, source_topic_id, source_message_id, spawn_depth, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at, last_activity_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), strings.TrimSpace(t.SourceTopicID), strings.TrimSpace(t.SourceMessageID), max(0, t.SpawnDepth), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
-		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), formatSortableTimestamp(t.LastActivityAt),
 	)
 	if err != nil {
 		return Topic{}, err
@@ -1423,12 +1446,22 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	if t.LastReadSeq < existing.LastReadSeq {
 		t.LastReadSeq = existing.LastReadSeq
 	}
-	t.SortOrder = existing.SortOrder
+	t.LastActivityAt = existing.LastActivityAt
+	if t.LastActivityAt.IsZero() {
+		t.LastActivityAt = existing.UpdatedAt
+	}
 	if existing.Archived && !t.Archived {
+		// Unarchiving brings the restored topic back to the top of the unpinned list.
+		t.LastActivityAt = t.UpdatedAt
+	}
+	t.SortOrder = existing.SortOrder
+	if !t.Archived && !existing.Pinned && t.Pinned {
 		var minOrder int64
-		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(sort_order), 0) FROM topics WHERE archived_at = ''`).Scan(&minOrder); err == nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(sort_order), 0) FROM topics WHERE archived_at = '' AND pinned = 1`).Scan(&minOrder); err == nil {
 			t.SortOrder = minOrder - 1
 		}
+	} else if existing.Pinned && !t.Pinned {
+		t.SortOrder = 0
 	}
 
 	archivedAtRaw := ""
@@ -1446,11 +1479,11 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 		UPDATE topics SET
 			title = ?, title_source = ?, external_key = ?, schedule_id = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
 			lead_agent_id = ?, endless_mode = ?, endless_rounds = ?, endless_goal = ?, endless_goal_source = ?, source_topic_id = ?, source_message_id = ?, spawn_depth = ?, preferred_agent_ids_json = ?, agent_efforts_json = ?,
-			pinned = ?, sort_order = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
+			pinned = ?, sort_order = ?, archived_at = ?, dm_count_used = ?, updated_at = ?, last_activity_at = ?
 		WHERE id = ?`,
 		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
 		t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), strings.TrimSpace(t.SourceTopicID), strings.TrimSpace(t.SourceMessageID), max(0, t.SpawnDepth), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
-		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
+		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), formatSortableTimestamp(t.LastActivityAt), t.ID,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -1533,8 +1566,24 @@ func (s *Store) ListActiveEndlessTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`)
 }
 
-// ReorderTopics persists a user-defined display order across active topics without
-// mutating updated_at timestamps. Unmentioned active topics keep their relative order after topicIDs.
+// TouchTopicActivity bumps a topic's last_activity_at (and updated_at) on real human/public
+// interactions that do not immediately insert a message row (e.g. deferred queued submission).
+func (s *Store) TouchTopicActivity(ctx context.Context, topicID string) (Topic, error) {
+	now := time.Now().UTC()
+	if _, err := s.db.ExecContext(
+		ctx,
+		`UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`,
+		now.Format(time.RFC3339Nano),
+		formatSortableTimestamp(now),
+		topicID,
+	); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+// ReorderTopics persists a user-defined display order across active topics (governing pinned
+// topic order) without mutating updated_at or last_activity_at timestamps.
 func (s *Store) ReorderTopics(ctx context.Context, topicIDs []string) ([]Topic, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1542,7 +1591,7 @@ func (s *Store) ReorderTopics(ctx context.Context, topicIDs []string) ([]Topic, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM topics WHERE archived_at = '' ORDER BY pinned DESC, sort_order ASC, updated_at DESC`)
+	rows, err := tx.QueryContext(ctx, `SELECT t.id FROM topics t WHERE t.archived_at = '' `+topicActiveOrderClause)
 	if err != nil {
 		return nil, err
 	}
@@ -1766,8 +1815,14 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 		return Message{}, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
-		return Message{}, err
+	if m.Channel == ChannelPublic {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), formatSortableTimestamp(now), m.TopicID); err != nil {
+			return Message{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+			return Message{}, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1969,8 +2024,8 @@ func (s *Store) SealMessageSegment(ctx context.Context, m Message) (Message, err
 	defer func() { _ = tx.Rollback() }()
 
 	var currentSeq int64
-	var workRefsRaw, createdAtRaw string
-	if err := tx.QueryRowContext(ctx, `SELECT seq, work_refs_json, created_at FROM messages WHERE id = ?`, m.ID).Scan(&currentSeq, &workRefsRaw, &createdAtRaw); err != nil {
+	var channelRaw, workRefsRaw, createdAtRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT seq, channel, work_refs_json, created_at FROM messages WHERE id = ?`, m.ID).Scan(&currentSeq, &channelRaw, &workRefsRaw, &createdAtRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Message{}, ErrNotFound
 		}
@@ -1993,8 +2048,14 @@ func (s *Store) SealMessageSegment(ctx context.Context, m Message) (Message, err
 	); err != nil {
 		return Message{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
-		return Message{}, err
+	if channelRaw == "" || channelRaw == string(ChannelPublic) {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), formatSortableTimestamp(now), m.TopicID); err != nil {
+			return Message{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+			return Message{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Message{}, err
@@ -2051,9 +2112,9 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 	defer func() { _ = tx.Rollback() }()
 
 	var currentSeq int64
-	var workRefsRaw, prevContent, prevThinking, prevToolsRaw, createdAtRaw string
-	if err := tx.QueryRowContext(ctx, `SELECT seq, work_refs_json, content, thinking, tool_events_json, created_at FROM messages WHERE id = ?`, m.ID).
-		Scan(&currentSeq, &workRefsRaw, &prevContent, &prevThinking, &prevToolsRaw, &createdAtRaw); err != nil {
+	var channelRaw, workRefsRaw, prevContent, prevThinking, prevToolsRaw, createdAtRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT seq, channel, work_refs_json, content, thinking, tool_events_json, created_at FROM messages WHERE id = ?`, m.ID).
+		Scan(&currentSeq, &channelRaw, &workRefsRaw, &prevContent, &prevThinking, &prevToolsRaw, &createdAtRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Message{}, ErrNotFound
 		}
@@ -2090,8 +2151,14 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 		return Message{}, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
-		return Message{}, err
+	if (channelRaw == "" || channelRaw == string(ChannelPublic)) && (m.Status == StatusComplete || m.Status == StatusError) {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), formatSortableTimestamp(now), m.TopicID); err != nil {
+			return Message{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+			return Message{}, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -2419,11 +2486,11 @@ func normalizeAgentEfforts(in map[string]string) map[string]string {
 
 func scanTopic(r scanner) (Topic, error) {
 	var t Topic
-	var statusRaw, prefRaw, effortsRaw, archivedRaw, createdRaw, updatedRaw string
+	var statusRaw, prefRaw, effortsRaw, archivedRaw, createdRaw, updatedRaw, lastActivityRaw string
 	var endlessMode, pinned int
 	err := r.Scan(
 		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
-		&t.LeadAgentID, &endlessMode, &t.EndlessRounds, &t.EndlessGoal, &t.EndlessGoalSource, &t.SourceTopicID, &t.SourceMessageID, &t.SpawnDepth, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
+		&t.LeadAgentID, &endlessMode, &t.EndlessRounds, &t.EndlessGoal, &t.EndlessGoalSource, &t.SourceTopicID, &t.SourceMessageID, &t.SpawnDepth, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw, &lastActivityRaw,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -2446,6 +2513,14 @@ func scanTopic(r scanner) (Topic, error) {
 	}
 	t.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 	t.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+	if strings.TrimSpace(lastActivityRaw) != "" {
+		if parsed, pErr := time.Parse(time.RFC3339Nano, lastActivityRaw); pErr == nil {
+			t.LastActivityAt = parsed
+		}
+	}
+	if t.LastActivityAt.IsZero() {
+		t.LastActivityAt = t.UpdatedAt
+	}
 	return t, nil
 }
 

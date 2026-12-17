@@ -246,6 +246,7 @@ type Topic struct {
 	QueueRevision     int64       `json:"queueRevision,omitempty"`
 	CreatedAt         time.Time   `json:"createdAt"`
 	UpdatedAt         time.Time   `json:"updatedAt"`
+	LastActivityAt    time.Time   `json:"lastActivityAt"`
 }
 
 type QueueSourceType string

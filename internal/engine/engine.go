@@ -702,6 +702,9 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 			if enqErr != nil {
 				return PostResult{}, enqErr
 			}
+			if touched, tErr := e.store.TouchTopicActivity(ctx, in.TopicID); tErr == nil {
+				e.publishTopicUpdated(touched)
+			}
 			snap, _ := e.buildQueueSnapshot(ctx, in.TopicID)
 			return PostResult{
 				Routing:     routing,

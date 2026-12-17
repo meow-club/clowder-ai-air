@@ -1070,9 +1070,15 @@ func TestReorderTopicsAPIAndSSE(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	a, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)
-	b, _ := st.CreateTopic(ctx, store.Topic{Title: "B"}, nil)
-	c, _ := st.CreateTopic(ctx, store.Topic{Title: "C"}, nil)
+	a, _ := st.CreateTopic(ctx, store.Topic{Title: "置顶A", Pinned: true}, nil)
+	time.Sleep(2 * time.Millisecond)
+	b, _ := st.CreateTopic(ctx, store.Topic{Title: "置顶B", Pinned: true}, nil)
+	time.Sleep(2 * time.Millisecond)
+	c, _ := st.CreateTopic(ctx, store.Topic{Title: "置顶C", Pinned: true}, nil)
+	time.Sleep(2 * time.Millisecond)
+	uOld, _ := st.CreateTopic(ctx, store.Topic{Title: "普通旧"}, nil)
+	time.Sleep(2 * time.Millisecond)
+	uNew, _ := st.CreateTopic(ctx, store.Topic{Title: "普通新"}, nil)
 
 	sseCtx, cancelSSE := context.WithCancel(ctx)
 	defer cancelSSE()
@@ -1128,9 +1134,9 @@ func TestReorderTopicsAPIAndSSE(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	want := []string{a.ID, c.ID, b.ID}
-	if len(out.Topics) != 3 {
-		t.Fatalf("expected 3 topics, got %d", len(out.Topics))
+	want := []string{a.ID, c.ID, b.ID, uNew.ID, uOld.ID}
+	if len(out.Topics) != len(want) {
+		t.Fatalf("expected %d topics, got %d", len(want), len(out.Topics))
 	}
 	for i := range want {
 		if out.Topics[i].ID != want[i] {
@@ -1164,6 +1170,35 @@ func TestReorderTopicsAPIAndSSE(t *testing.T) {
 	for i := range want {
 		if listWrap.Topics[i].ID != want[i] {
 			t.Fatalf("GET /api/v1/topics[%d] = %q, want %q", i, listWrap.Topics[i].ID, want[i])
+		}
+	}
+
+	// Posting a public message to uOld floats uOld directly below pinned [a, c, b].
+	time.Sleep(2 * time.Millisecond)
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    uOld.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderUser,
+		Content:    "唤醒旧会话",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listResp2, err := http.Get(ts.URL + "/api/v1/topics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listResp2.Body.Close()
+	var listWrap2 struct {
+		Topics []store.Topic `json:"topics"`
+	}
+	if err := json.NewDecoder(listResp2.Body).Decode(&listWrap2); err != nil {
+		t.Fatal(err)
+	}
+	wantFloated := []string{a.ID, c.ID, b.ID, uOld.ID, uNew.ID}
+	for i := range wantFloated {
+		if listWrap2.Topics[i].ID != wantFloated[i] {
+			t.Fatalf("after interaction GET /api/v1/topics[%d] = %q, want %q", i, listWrap2.Topics[i].ID, wantFloated[i])
 		}
 	}
 }

@@ -78,6 +78,111 @@ test("buildSidebarTreeRows caps visual depth at level 3 for deep nesting", () =>
   assert.equal(topicRow?.visualDepth, 3);
 });
 
+test("buildSidebarTreeRows unifies pinned zone and floats unpinned branches & untagged topics by latest activity", () => {
+  const pinnedTagged = makeTopic({
+    id: "p-tag",
+    title: "无睡眠流式神经记忆",
+    tags: ["stream-lm"],
+    pinned: true,
+    sortOrder: 1,
+    lastActivityAt: "2026-12-10T00:00:00Z",
+  });
+  const pinnedUntagged1 = makeTopic({
+    id: "p-u1",
+    title: "增强猫猫对猫咖环境与CLI的感知",
+    pinned: true,
+    sortOrder: 2,
+    lastActivityAt: "2026-12-11T00:00:00Z",
+  });
+  const pinnedUntagged2 = makeTopic({
+    id: "p-u2",
+    title: "科研实验总览器设计讨论",
+    pinned: true,
+    sortOrder: 3,
+    lastActivityAt: "2026-12-12T00:00:00Z",
+  });
+  const unpinnedTaggedParent = makeTopic({
+    id: "u-tag-root",
+    title: "队列细粒度控制方案设计",
+    tags: ["队列"],
+    pinned: false,
+    lastActivityAt: "2026-12-13T00:00:00Z",
+  });
+  const unpinnedTaggedChild = makeTopic({
+    id: "u-tag-child",
+    title: "队列子话题",
+    tags: ["队列/实现"],
+    pinned: false,
+    lastActivityAt: "2026-12-14T00:00:00Z",
+  });
+  const hotUntagged = makeTopic({
+    id: "u-hot",
+    title: "排查 Issue #2 风格切换静默失败",
+    pinned: false,
+    lastActivityAt: "2026-12-17T00:00:00Z",
+  });
+  const oldUntagged = makeTopic({
+    id: "u-old",
+    title: "旧普通话题",
+    pinned: false,
+    lastActivityAt: "2026-12-09T00:00:00Z",
+  });
+
+  const built = buildSidebarTreeRows(
+    [
+      pinnedTagged,
+      pinnedUntagged1,
+      pinnedUntagged2,
+      unpinnedTaggedParent,
+      unpinnedTaggedChild,
+      hotUntagged,
+      oldUntagged,
+    ],
+    { "队列": true },
+  );
+
+  // All pinned units (tagged & untagged) must appear first in sortOrder ASC;
+  // then unpinned topics & tag branches interleave strictly by latest activity DESC.
+  assert.deepEqual(
+    built.units.map((u) => u.key),
+    [
+      "branch:stream-lm",
+      "topic::p-u1",
+      "topic::p-u2",
+      "topic::u-hot",
+      "branch:队列",
+      "topic::u-old",
+    ],
+  );
+
+  // When a nested child subtopic inside the unpinned tag branch gets newer activity,
+  // the entire branch floats above hotUntagged (still below all pinned units).
+  const activeChild = { ...unpinnedTaggedChild, lastActivityAt: "2026-12-18T00:00:00Z" };
+  const builtAfterChildActivity = buildSidebarTreeRows(
+    [
+      pinnedTagged,
+      pinnedUntagged1,
+      pinnedUntagged2,
+      unpinnedTaggedParent,
+      activeChild,
+      hotUntagged,
+      oldUntagged,
+    ],
+    { "队列": true },
+  );
+  assert.deepEqual(
+    builtAfterChildActivity.units.map((u) => u.key),
+    [
+      "branch:stream-lm",
+      "topic::p-u1",
+      "topic::p-u2",
+      "branch:队列",
+      "topic::u-hot",
+      "topic::u-old",
+    ],
+  );
+});
+
 test("computeTopicRelations resolves parent/child/sibling across multiple mounted tags", () => {
   const root = makeTopic({ id: "t1", title: "账号重构", tags: ["账号重构"] });
   const be = makeTopic({ id: "t2", title: "后端", tags: ["账号重构/后端"] });

@@ -10,6 +10,7 @@ import {
   filterTopics,
   getTopicAgentIds,
   hasActiveTopicFilter,
+  movePinnedUnit,
   moveTopicInMainList,
   NO_PROJECT_FILTER,
   upsertActiveTopic,
@@ -33,6 +34,7 @@ function makeTopic(overrides: Partial<Topic>): Topic {
     archived: overrides.archived ?? false,
     createdAt: overrides.createdAt ?? "2026-12-15T00:00:00Z",
     updatedAt: overrides.updatedAt ?? "2026-12-15T00:00:00Z",
+    lastActivityAt: overrides.lastActivityAt,
   };
 }
 
@@ -166,24 +168,46 @@ test("collectFilterProjects and computeTopicStatusCounts report accurate counts"
   });
 });
 
-test("topic drag reorder helpers preserve pinned groups, urgent slots, and deterministic sorting", () => {
-  const p1 = makeTopic({ id: "p1", pinned: true, sortOrder: 1 });
-  const p2 = makeTopic({ id: "p2", pinned: true, sortOrder: 2 });
-  const u1 = makeTopic({ id: "u1", pinned: false, sortOrder: 3 });
-  const u2 = makeTopic({ id: "u2", pinned: false, sortOrder: 4 });
-  const u3 = makeTopic({ id: "u3", pinned: false, sortOrder: 5 });
+test("topic drag reorder helpers restrict dragging to pinned zone and float unpinned by lastActivityAt", () => {
+  const p1 = makeTopic({
+    id: "p1",
+    pinned: true,
+    sortOrder: 1,
+    lastActivityAt: "2026-12-15T08:00:00Z",
+  });
+  const p2 = makeTopic({
+    id: "p2",
+    pinned: true,
+    sortOrder: 2,
+    lastActivityAt: "2026-12-15T12:00:00Z",
+  });
+  const u1 = makeTopic({
+    id: "u1",
+    pinned: false,
+    sortOrder: 1,
+    lastActivityAt: "2026-12-15T10:00:00Z",
+  });
+  const u2 = makeTopic({
+    id: "u2",
+    pinned: false,
+    sortOrder: 2,
+    lastActivityAt: "2026-12-15T09:00:00Z",
+  });
+  const u3 = makeTopic({
+    id: "u3",
+    pinned: false,
+    sortOrder: 3,
+    lastActivityAt: "2026-12-15T07:00:00Z",
+  });
   const mainList = [p1, p2, u1, u2, u3];
 
-  // Adjacent slots are no-ops.
-  assert.equal(moveTopicInMainList(mainList, 2, 2), null);
-  assert.equal(moveTopicInMainList(mainList, 2, 3), null);
+  // Unpinned items cannot be manually dragged (they float automatically on interaction).
+  assert.equal(moveTopicInMainList(mainList, 2, 4), null);
+  assert.equal(moveTopicInMainList(mainList, 4, 0), null);
 
-  // Dragging unpinned u3 up above p1 clamps to start of unpinned group (slot 2).
-  const clampedUp = moveTopicInMainList(mainList, 4, 0);
-  assert.deepEqual(
-    clampedUp?.map((t) => t.id),
-    ["p1", "p2", "u3", "u1", "u2"],
-  );
+  // Adjacent pinned slots are no-ops.
+  assert.equal(moveTopicInMainList(mainList, 0, 0), null);
+  assert.equal(moveTopicInMainList(mainList, 0, 1), null);
 
   // Dragging pinned p1 down past unpinned clamps to end of pinned group (slot 2).
   const clampedDown = moveTopicInMainList(mainList, 0, 5);
@@ -192,14 +216,13 @@ test("topic drag reorder helpers preserve pinned groups, urgent slots, and deter
     ["p2", "p1", "u1", "u2", "u3"],
   );
 
-  // Dragging u1 down after u2 (slot 4) places u1 between u2 and u3.
-  const movedDown = moveTopicInMainList(mainList, 2, 4);
-  assert.deepEqual(
-    movedDown?.map((t) => t.id),
-    ["p1", "p2", "u2", "u1", "u3"],
-  );
+  // movePinnedUnit reorders any pinned unit slice cleanly.
+  assert.equal(movePinnedUnit(["a", "b", "c"], 1, 1), null);
+  assert.equal(movePinnedUnit(["a", "b", "c"], 1, 2), null);
+  assert.deepEqual(movePinnedUnit(["a", "b", "c"], 0, 3), ["b", "c", "a"]);
+  assert.deepEqual(movePinnedUnit(["a", "b", "c"], 2, 0), ["c", "a", "b"]);
 
-  // applyMainTopicOrder keeps urgent topics in their relative slots.
+  // applyMainTopicOrder keeps urgent/unmentioned topics in their relative slots.
   const urg1 = makeTopic({ id: "urg1", status: "needs_reply", sortOrder: 1 });
   const urg2 = makeTopic({ id: "urg2", status: "error", sortOrder: 4 });
   const all = [urg1, u1, u2, urg2, u3];
@@ -211,22 +234,45 @@ test("topic drag reorder helpers preserve pinned groups, urgent slots, and deter
     "u2",
   ]);
 
-  // compareTopics & upsertActiveTopic honor pinned -> sortOrder -> updatedAt DESC.
-  const newer = makeTopic({
-    id: "u2",
-    pinned: false,
-    sortOrder: 4,
-    updatedAt: "2026-12-15T12:00:00Z",
+  // Pinned topics stay ordered by sortOrder ASC even when p2 has newer lastActivityAt.
+  assert.ok(compareTopics(p1, p2) < 0);
+
+  // Metadata-only update on u3 (updatedAt changes, lastActivityAt unchanged) must NOT float u3.
+  const u3Renamed = makeTopic({
+    ...u3,
+    title: "仅改标题",
+    updatedAt: "2026-12-15T15:00:00Z",
+    lastActivityAt: u3.lastActivityAt,
   });
-  const afterUpdate = upsertActiveTopic([u1, u2, u3], newer);
+  const afterMetaUpdate = upsertActiveTopic([p1, p2, u1, u2, u3], u3Renamed);
   assert.deepEqual(
-    afterUpdate.map((t) => t.id),
-    ["u1", "u2", "u3"],
+    afterMetaUpdate.map((t) => t.id),
+    ["p1", "p2", "u1", "u2", "u3"],
   );
-  const newestCreated = makeTopic({ id: "u0", pinned: false, sortOrder: -1 });
+
+  // Real interaction on u3 (lastActivityAt bumps) floats u3 directly below pinned [p1, p2],
+  // ignoring its higher legacy sortOrder.
+  const u3Active = makeTopic({
+    ...u3,
+    updatedAt: "2026-12-15T16:00:00Z",
+    lastActivityAt: "2026-12-15T16:00:00Z",
+  });
+  const afterInteract = upsertActiveTopic(afterMetaUpdate, u3Active);
   assert.deepEqual(
-    upsertActiveTopic(afterUpdate, newestCreated).map((t) => t.id),
-    ["u0", "u1", "u2", "u3"],
+    afterInteract.map((t) => t.id),
+    ["p1", "p2", "u3", "u1", "u2"],
   );
-  assert.ok(compareTopics(p1, newestCreated) < 0);
+
+  // Sub-millisecond tie-break uses fixed-width timestamp string ordering.
+  const subA = makeTopic({
+    id: "sub-a",
+    pinned: false,
+    lastActivityAt: "2026-12-15T16:00:00.000000100Z",
+  });
+  const subB = makeTopic({
+    id: "sub-b",
+    pinned: false,
+    lastActivityAt: "2026-12-15T16:00:00.000000900Z",
+  });
+  assert.ok(compareTopics(subB, subA) < 0);
 });

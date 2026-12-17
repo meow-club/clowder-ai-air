@@ -427,6 +427,11 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 					Type: "message_created",
 					Data: msg,
 				})
+				if freshTopic, tErr := s.store.GetTopic(r.Context(), topicID); tErr == nil {
+					ev := engine.SSEEvent{Type: "topic_updated", Data: freshTopic}
+					s.engine.Broker().Publish(topicID, ev)
+					s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+				}
 			}
 		}
 	}

@@ -1,4 +1,9 @@
 import type { Topic, TopicRelation } from "./api";
+import {
+  compareActivityTimestampsDesc,
+  compareTopics,
+  getTopicActivityTimestamp,
+} from "./topicFilter.ts";
 
 export const MAX_VISUAL_TREE_DEPTH = 3;
 
@@ -59,8 +64,21 @@ export interface SidebarTagRow {
   descendantUnread: number;
 }
 
+export interface SidebarTopUnit {
+  key: string;
+  kind: "topic" | "branch";
+  pinned: boolean;
+  pinSortOrder: number;
+  pinTopicIds: string[];
+  latestActivity: string;
+  tieBreakId: string;
+  topic?: Topic;
+  rows: SidebarTagRow[];
+}
+
 export interface BuiltSidebarTree {
   hasTaggedTopics: boolean;
+  units: SidebarTopUnit[];
   rows: SidebarTagRow[];
   untaggedTopics: Topic[];
 }
@@ -114,12 +132,14 @@ export function buildTagPrefixTree(topics: Topic[]): TagTreeNode {
 }
 
 /**
- * Refined-B sidebar tree builder:
+ * Refined-B sidebar tree builder with unified top-level ordering:
  * - Underlying model is 100% flomo multi-level tags (supporting multi-mount & virtual groups).
  * - Whenever a tag path has EXACTLY 1 direct topic, that topic row itself acts as the
  *   collapsible parent node (eliminating double "folder + same-name topic" clutter).
  * - When a tag path has 0 or >=2 direct topics, it renders a quiet borderless group row.
- * - Untagged topics stay flat below, untouched.
+ * - Top-level tag branches and untagged topics are unified in a single ordering:
+ *   pinned units always stay at the top (ordered by sortOrder ASC), followed by all unpinned
+ *   topics and tag branches interleaved by most recent real interaction time DESC.
  */
 export function buildSidebarTreeRows(
   topics: Topic[],
@@ -139,12 +159,73 @@ export function buildSidebarTreeRows(
     }
   }
 
+  const makeUntaggedUnit = (t: Topic): SidebarTopUnit => ({
+    key: `topic::${t.id}`,
+    kind: "topic",
+    pinned: t.pinned,
+    pinSortOrder: t.pinned ? (t.sortOrder ?? 0) : 0,
+    pinTopicIds: t.pinned ? [t.id] : [],
+    latestActivity: getTopicActivityTimestamp(t),
+    tieBreakId: t.id,
+    topic: t,
+    rows: [
+      {
+        key: `topic::${t.id}`,
+        kind: "topic",
+        depth: 0,
+        visualDepth: 0,
+        tagPath: "",
+        topic: t,
+        hasChildren: false,
+        collapsed: false,
+        descendantCount: 0,
+        descendantWorking: false,
+        descendantUrgent: false,
+        descendantUnread: 0,
+      },
+    ],
+  });
+
   if (!hasTaggedTopics) {
-    return { hasTaggedTopics: false, rows: [], untaggedTopics: topics };
+    const units = topics.map(makeUntaggedUnit);
+    return { hasTaggedTopics: false, units, rows: [], untaggedTopics: topics };
   }
 
   const root = buildTagPrefixTree(topics);
-  const rows: SidebarTagRow[] = [];
+
+  const computeNodeMeta = (node: TagTreeNode) => {
+    const pinnedTopics: Topic[] = [];
+    let latestActivity = "";
+    for (const id of node.allTopicIds) {
+      const tp = byId.get(id);
+      if (!tp) continue;
+      if (tp.pinned) pinnedTopics.push(tp);
+      const act = getTopicActivityTimestamp(tp);
+      if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) {
+        latestActivity = act;
+      }
+    }
+    pinnedTopics.sort(compareTopics);
+    const pinned = pinnedTopics.length > 0;
+    const pinSortOrder = pinned ? (pinnedTopics[0].sortOrder ?? 0) : 0;
+    const pinTopicIds = pinnedTopics.map((tp) => tp.id);
+    const tieBreakId =
+      node.directTopics.length === 1 ? node.directTopics[0].id : `tag:${node.path}`;
+    return { pinned, pinSortOrder, pinTopicIds, latestActivity, tieBreakId };
+  };
+
+  const compareMeta = (
+    a: { pinned: boolean; pinSortOrder: number; latestActivity: string; tieBreakId: string },
+    b: { pinned: boolean; pinSortOrder: number; latestActivity: string; tieBreakId: string },
+  ): number => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.pinned && a.pinSortOrder !== b.pinSortOrder) {
+      return a.pinSortOrder - b.pinSortOrder;
+    }
+    const actCmp = compareActivityTimestampsDesc(a.latestActivity, b.latestActivity);
+    if (actCmp !== 0) return actCmp;
+    return a.tieBreakId.localeCompare(b.tieBreakId);
+  };
 
   const computeAgg = (node: TagTreeNode, excludeTopicId?: string) => {
     let working = false;
@@ -165,78 +246,105 @@ export function buildSidebarTreeRows(
     return { count, working, urgent, unread };
   };
 
-  const walk = (node: TagTreeNode, depth: number) => {
-    for (const child of node.children) {
-      const visualDepth = Math.min(depth, MAX_VISUAL_TREE_DEPTH);
-      const isCol = Boolean(collapsedPaths[child.path]);
-      const hasSubTags = child.children.length > 0;
+  const walkNode = (child: TagTreeNode, depth: number, targetRows: SidebarTagRow[]) => {
+    const visualDepth = Math.min(depth, MAX_VISUAL_TREE_DEPTH);
+    const isCol = Boolean(collapsedPaths[child.path]);
+    const sortedChildren = [...child.children].sort((a, b) =>
+      compareMeta(computeNodeMeta(a), computeNodeMeta(b)),
+    );
+    const hasSubTags = sortedChildren.length > 0;
+    const sortedDirect = [...child.directTopics].sort(compareTopics);
 
-      if (child.directTopics.length === 1) {
-        // Refined-B auto-merge: single direct topic absorbs the tag node cleanly.
-        const mergedTopic = child.directTopics[0];
-        const agg = computeAgg(child, mergedTopic.id);
-        rows.push({
-          key: `topic:${child.path}:${mergedTopic.id}`,
-          kind: "topic",
-          depth,
-          visualDepth,
-          tagPath: child.path,
-          topic: mergedTopic,
-          hasChildren: hasSubTags,
-          collapsed: isCol,
-          descendantCount: agg.count,
-          descendantWorking: agg.working,
-          descendantUrgent: agg.urgent,
-          descendantUnread: agg.unread,
-        });
-        if (hasSubTags && !isCol) {
-          walk(child, depth + 1);
+    if (sortedDirect.length === 1) {
+      // Refined-B auto-merge: single direct topic absorbs the tag node cleanly.
+      const mergedTopic = sortedDirect[0];
+      const agg = computeAgg(child, mergedTopic.id);
+      targetRows.push({
+        key: `topic:${child.path}:${mergedTopic.id}`,
+        kind: "topic",
+        depth,
+        visualDepth,
+        tagPath: child.path,
+        topic: mergedTopic,
+        hasChildren: hasSubTags,
+        collapsed: isCol,
+        descendantCount: agg.count,
+        descendantWorking: agg.working,
+        descendantUrgent: agg.urgent,
+        descendantUnread: agg.unread,
+      });
+      if (hasSubTags && !isCol) {
+        for (const sub of sortedChildren) {
+          walkNode(sub, depth + 1, targetRows);
         }
-      } else {
-        // Pure virtual group (0 direct) or multi-sibling group (>=2 direct).
-        const agg = computeAgg(child);
-        const hasInside = hasSubTags || child.directTopics.length > 0;
-        rows.push({
-          key: `group:${child.path}`,
-          kind: "group",
-          depth,
-          visualDepth,
-          tagPath: child.path,
-          groupName: child.name,
-          hasChildren: hasInside,
-          collapsed: isCol,
-          descendantCount: agg.count,
-          descendantWorking: agg.working,
-          descendantUrgent: agg.urgent,
-          descendantUnread: agg.unread,
-        });
-        if (!isCol) {
-          const tDepth = depth + 1;
-          const tVisual = Math.min(tDepth, MAX_VISUAL_TREE_DEPTH);
-          for (const t of child.directTopics) {
-            rows.push({
-              key: `topic:${child.path}:${t.id}`,
-              kind: "topic",
-              depth: tDepth,
-              visualDepth: tVisual,
-              tagPath: child.path,
-              topic: t,
-              hasChildren: false,
-              collapsed: false,
-              descendantCount: 0,
-              descendantWorking: false,
-              descendantUrgent: false,
-              descendantUnread: 0,
-            });
-          }
-          walk(child, depth + 1);
+      }
+    } else {
+      // Pure virtual group (0 direct) or multi-sibling group (>=2 direct).
+      const agg = computeAgg(child);
+      const hasInside = hasSubTags || sortedDirect.length > 0;
+      targetRows.push({
+        key: `group:${child.path}`,
+        kind: "group",
+        depth,
+        visualDepth,
+        tagPath: child.path,
+        groupName: child.name,
+        hasChildren: hasInside,
+        collapsed: isCol,
+        descendantCount: agg.count,
+        descendantWorking: agg.working,
+        descendantUrgent: agg.urgent,
+        descendantUnread: agg.unread,
+      });
+      if (!isCol) {
+        const tDepth = depth + 1;
+        const tVisual = Math.min(tDepth, MAX_VISUAL_TREE_DEPTH);
+        for (const t of sortedDirect) {
+          targetRows.push({
+            key: `topic:${child.path}:${t.id}`,
+            kind: "topic",
+            depth: tDepth,
+            visualDepth: tVisual,
+            tagPath: child.path,
+            topic: t,
+            hasChildren: false,
+            collapsed: false,
+            descendantCount: 0,
+            descendantWorking: false,
+            descendantUrgent: false,
+            descendantUnread: 0,
+          });
+        }
+        for (const sub of sortedChildren) {
+          walkNode(sub, depth + 1, targetRows);
         }
       }
     }
   };
 
-  walk(root, 0);
-  return { hasTaggedTopics: true, rows, untaggedTopics };
+  const units: SidebarTopUnit[] = [];
+  for (const child of root.children) {
+    const meta = computeNodeMeta(child);
+    const branchRows: SidebarTagRow[] = [];
+    walkNode(child, 0, branchRows);
+    units.push({
+      key: `branch:${child.path}`,
+      kind: "branch",
+      pinned: meta.pinned,
+      pinSortOrder: meta.pinSortOrder,
+      pinTopicIds: meta.pinTopicIds,
+      latestActivity: meta.latestActivity,
+      tieBreakId: meta.tieBreakId,
+      rows: branchRows,
+    });
+  }
+  for (const t of untaggedTopics) {
+    units.push(makeUntaggedUnit(t));
+  }
+
+  units.sort(compareMeta);
+  const rows = units.flatMap((u) => u.rows);
+  return { hasTaggedTopics: true, units, rows, untaggedTopics };
 }
 
 /**

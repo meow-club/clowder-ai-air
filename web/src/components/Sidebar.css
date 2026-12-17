@@ -765,10 +765,43 @@ body.is-dragging-topic * {
 }
 
 /* Refined-B multi-level tag tree (quiet, guides appear only on list hover) */
-.sb-tag-tree {
+.sb-tag-tree,
+.sb-unit-list {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.sb-pinned-unit {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sb-pinned-unit.is-dragging {
+  opacity: 0.42;
+}
+
+.sb-pinned-unit.is-drop-before::before,
+.sb-pinned-unit.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--blue);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.sb-pinned-unit.is-drop-before::before {
+  top: -2px;
+}
+
+.sb-pinned-unit.is-drop-after::after {
+  bottom: -2px;
 }
 
 .sb-tree-guide {

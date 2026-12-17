@@ -418,6 +418,9 @@ func (e *Engine) ResolveApproval(ctx context.Context, in ResolveApprovalInput) (
 	})
 	if msgErr == nil {
 		_, _ = e.store.MarkTopicRead(ctx, settled.TopicID, receiptMsg.Seq)
+		if fresh, fErr := e.store.GetTopic(ctx, settled.TopicID); fErr == nil {
+			e.publishTopicUpdated(fresh)
+		}
 		e.broker.Publish(settled.TopicID, SSEEvent{Type: "message_created", Data: receiptMsg})
 
 		if targetAgent := strings.TrimSpace(settled.AgentID); targetAgent != "" {

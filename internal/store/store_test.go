@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStoreTopicProjectsAndSettings(t *testing.T) {
@@ -806,109 +807,294 @@ func TestTopicSortOrderAndReorder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond)
 	t2, err := s.CreateTopic(ctx, Topic{Title: "话题2"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond)
 	t3, err := s.CreateTopic(ctx, Topic{Title: "话题3"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond)
 	p1, err := s.CreateTopic(ctx, Topic{Title: "置顶1", Pinned: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(2 * time.Millisecond)
+	p2, err := s.CreateTopic(ctx, Topic{Title: "置顶2", Pinned: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	// Newly created topics get strictly decreasing sort_order, with pinned still first.
+	// Pinned topics stay on top (newest pinned first by sort_order ASC),
+	// followed by unpinned topics ordered by last_activity_at DESC.
+	assertOrder := func(label string, list []Topic, want []string) {
+		t.Helper()
+		if len(list) != len(want) {
+			t.Fatalf("%s: got %d topics, want %d", label, len(list), len(want))
+		}
+		for i := range want {
+			if list[i].ID != want[i] {
+				got := make([]string, len(list))
+				for j, item := range list {
+					got[j] = item.ID
+				}
+				t.Fatalf("%s[%d] = %q, want %q (got=%v, want=%v)", label, i, list[i].ID, want[i], got, want)
+			}
+		}
+	}
+
 	listed, err := s.ListTopics(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotIDs := []string{listed[0].ID, listed[1].ID, listed[2].ID, listed[3].ID}
-	wantIDs := []string{p1.ID, t3.ID, t2.ID, t1.ID}
-	for i := range wantIDs {
-		if gotIDs[i] != wantIDs[i] {
-			t.Fatalf("initial order[%d] = %q, want %q (all=%v)", i, gotIDs[i], wantIDs[i], gotIDs)
-		}
-	}
+	assertOrder("initial", listed, []string{p2.ID, p1.ID, t3.ID, t2.ID, t1.ID})
 
-	// Reorder unpinned topics, ignoring unknown IDs and keeping unmentioned active topics.
-	prevT1Updated := t1.UpdatedAt
-	reordered, err := s.ReorderTopics(ctx, []string{t1.ID, "non-existent", t3.ID, t1.ID})
+	// ReorderTopics reorders pinned topics without mutating updated_at or last_activity_at.
+	prevP1Updated := p1.UpdatedAt
+	prevP1Activity := p1.LastActivityAt
+	reordered, err := s.ReorderTopics(ctx, []string{p1.ID, "non-existent", p2.ID, p1.ID})
 	if err != nil {
 		t.Fatalf("ReorderTopics: %v", err)
 	}
-	// Pinned p1 stays first (pinned DESC), then t1, t3, and unmentioned t2 at the end.
-	wantAfterReorder := []string{p1.ID, t1.ID, t3.ID, t2.ID}
-	for i := range wantAfterReorder {
-		if reordered[i].ID != wantAfterReorder[i] {
-			t.Fatalf("after reorder[%d] = %q, want %q", i, reordered[i].ID, wantAfterReorder[i])
-		}
-	}
-	// ReorderTopics must not bump updated_at.
-	afterT1, err := s.GetTopic(ctx, t1.ID)
+	assertOrder("after pinned reorder", reordered, []string{p1.ID, p2.ID, t3.ID, t2.ID, t1.ID})
+	afterP1, err := s.GetTopic(ctx, p1.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !afterT1.UpdatedAt.Equal(prevT1Updated) {
-		t.Fatalf("ReorderTopics mutated updated_at: got %v, want %v", afterT1.UpdatedAt, prevT1Updated)
+	if !afterP1.UpdatedAt.Equal(prevP1Updated) {
+		t.Fatalf("ReorderTopics mutated updated_at: got %v, want %v", afterP1.UpdatedAt, prevP1Updated)
+	}
+	if !afterP1.LastActivityAt.Equal(prevP1Activity) {
+		t.Fatalf("ReorderTopics mutated last_activity_at: got %v, want %v", afterP1.LastActivityAt, prevP1Activity)
 	}
 
-	// Updating a lower-ranked topic (bumping updated_at) must not break the manual order.
-	t2.Title = "话题2-有新消息"
-	if _, err := s.UpdateTopic(ctx, t2); err != nil {
+	// Non-interaction metadata edits (title, tags, projects, MarkTopicRead) must NOT float unpinned topics.
+	time.Sleep(2 * time.Millisecond)
+	t1.Title = "话题1-改名不上浮"
+	if _, err := s.UpdateTopic(ctx, t1); err != nil {
 		t.Fatal(err)
 	}
-	listedAfterUpdate, err := s.ListTopics(ctx)
+	if _, err := s.SetTopicTags(ctx, t1.ID, []string{"标签A"}); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := s.EnsureProject(ctx, "demo", filepath.Join(t.TempDir(), "demo"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range wantAfterReorder {
-		if listedAfterUpdate[i].ID != wantAfterReorder[i] {
-			t.Fatalf("after UpdateTopic[%d] = %q, want %q", i, listedAfterUpdate[i].ID, wantAfterReorder[i])
-		}
+	if _, err := s.SetTopicProjects(ctx, t1.ID, []string{proj.ID}); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := s.MarkTopicRead(ctx, t1.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterMeta, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrder("after metadata edits", listedAfterMeta, []string{p1.ID, p2.ID, t3.ID, t2.ID, t1.ID})
 
-	// Creating a new topic after reorder puts it at the top of unpinned (below p1).
-	t4, err := s.CreateTopic(ctx, Topic{Title: "话题4"}, nil)
+	// Quiet peer DM messages must NOT float unpinned topics.
+	time.Sleep(2 * time.Millisecond)
+	dmMsg, err := s.CreateMessage(ctx, Message{
+		TopicID:          t1.ID,
+		Channel:          ChannelDM,
+		SenderType:       SenderAgent,
+		AgentID:          "codex",
+		RecipientAgentID: "claude",
+		Content:          "私聊不顶置",
+		Status:           StatusStreaming,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	listedAfterCreate, err := s.ListTopics(ctx)
+	dmMsg.Status = StatusComplete
+	if _, err := s.FinalizeMessage(ctx, dmMsg); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterDM, err := s.ListTopics(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAfterCreate := []string{p1.ID, t4.ID, t1.ID, t3.ID, t2.ID}
-	for i := range wantAfterCreate {
-		if listedAfterCreate[i].ID != wantAfterCreate[i] {
-			t.Fatalf("after CreateTopic[%d] = %q, want %q", i, listedAfterCreate[i].ID, wantAfterCreate[i])
-		}
-	}
+	assertOrder("after DM", listedAfterDM, []string{p1.ID, p2.ID, t3.ID, t2.ID, t1.ID})
 
-	// Archiving and unarchiving brings the restored topic to the top of unpinned.
-	t2Now, err := s.GetTopic(ctx, t2.ID)
+	// Real public user interaction floats t1 to the top of unpinned (below pinned p1, p2).
+	time.Sleep(2 * time.Millisecond)
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:    t1.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderUser,
+		Content:    "继续聊 t1",
+		Status:     StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterUserMsg, err := s.ListTopics(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t2Now.Archived = true
-	if _, err := s.UpdateTopic(ctx, t2Now); err != nil {
-		t.Fatal(err)
-	}
-	t2Arch, err := s.GetTopic(ctx, t2.ID)
+	assertOrder("after public user message on t1", listedAfterUserMsg, []string{p1.ID, p2.ID, t1.ID, t3.ID, t2.ID})
+
+	// Finalizing an agent's public reply on t2 floats t2 above t1 (still below pinned).
+	agentMsg, err := s.CreateMessage(ctx, Message{
+		TopicID:    t2.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderAgent,
+		AgentID:    "claude",
+		Status:     StatusStreaming,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t2Arch.Archived = false
-	t2Arch.ArchivedAt = nil
-	if _, err := s.UpdateTopic(ctx, t2Arch); err != nil {
+	time.Sleep(2 * time.Millisecond)
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:    t3.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderUser,
+		Content:    "t3 也有消息",
+		Status:     StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	agentMsg.Content = "t2 回复完成"
+	agentMsg.Status = StatusComplete
+	if _, err := s.FinalizeMessage(ctx, agentMsg); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterAgentDone, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrder("after public finalize on t2", listedAfterAgentDone, []string{p1.ID, p2.ID, t2.ID, t3.ID, t1.ID})
+
+	// New public activity on a lower-ranked pinned topic (p2) must NOT reorder pinned topics.
+	time.Sleep(2 * time.Millisecond)
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:    p2.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderUser,
+		Content:    "置顶2发消息",
+		Status:     StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterPinnedMsg, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrder("pinned order stable on activity", listedAfterPinnedMsg, []string{p1.ID, p2.ID, t2.ID, t3.ID, t1.ID})
+
+	// Archiving and unarchiving t1 brings the restored topic to the top of unpinned.
+	time.Sleep(2 * time.Millisecond)
+	t1Now, err := s.GetTopic(ctx, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1Now.Archived = true
+	if _, err := s.UpdateTopic(ctx, t1Now); err != nil {
+		t.Fatal(err)
+	}
+	t1Arch, err := s.GetTopic(ctx, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	t1Arch.Archived = false
+	t1Arch.ArchivedAt = nil
+	if _, err := s.UpdateTopic(ctx, t1Arch); err != nil {
 		t.Fatal(err)
 	}
 	listedAfterUnarchive, err := s.ListTopics(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if listedAfterUnarchive[0].ID != p1.ID || listedAfterUnarchive[1].ID != t2.ID {
-		t.Fatalf("expected unarchived t2 right after pinned p1, got %q, %q", listedAfterUnarchive[0].ID, listedAfterUnarchive[1].ID)
+	assertOrder("after unarchive t1", listedAfterUnarchive, []string{p1.ID, p2.ID, t1.ID, t2.ID, t3.ID})
+
+	// Unpinning p2 places it back into the unpinned zone by its own last_activity_at
+	// (which is older than t1's unarchive, newer than t2's finalize).
+	p2Cur, err := s.GetTopic(ctx, p2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2Cur.Pinned = false
+	if _, err := s.UpdateTopic(ctx, p2Cur); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterUnpin, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrder("after unpin p2", listedAfterUnpin, []string{p1.ID, t1.ID, p2.ID, t2.ID, t3.ID})
+}
+
+func TestMigrateBackfillsLastActivityAt(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	s1, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open s1: %v", err)
+	}
+	tWithMsgs, err := s1.CreateTopic(ctx, Topic{Title: "有消息话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tEmpty, err := s1.CreateTopic(ctx, Topic{Title: "空话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubMsg, err := s1.CreateMessage(ctx, Message{
+		TopicID:    tWithMsgs.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderUser,
+		Content:    "公屏消息",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := s1.CreateMessage(ctx, Message{
+		TopicID:          tWithMsgs.ID,
+		Channel:          ChannelDM,
+		SenderType:       SenderAgent,
+		AgentID:          "codex",
+		RecipientAgentID: "claude",
+		Content:          "更晚的私聊",
+		Status:           StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate pre-migration rows where last_activity_at is empty.
+	if _, err := s1.db.ExecContext(ctx, `UPDATE topics SET last_activity_at = ''`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen s2: %v", err)
+	}
+	defer s2.Close()
+
+	gotWithMsgs, err := s2.GetTopic(ctx, tWithMsgs.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotWithMsgs.LastActivityAt.Equal(pubMsg.CreatedAt) {
+		t.Fatalf("expected last_activity_at backfilled from latest public message %v, got %v", pubMsg.CreatedAt, gotWithMsgs.LastActivityAt)
+	}
+	gotEmpty, err := s2.GetTopic(ctx, tEmpty.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotEmpty.LastActivityAt.Equal(gotEmpty.UpdatedAt) {
+		t.Fatalf("expected empty topic last_activity_at to fall back to updated_at %v, got %v", gotEmpty.UpdatedAt, gotEmpty.LastActivityAt)
 	}
 }
 

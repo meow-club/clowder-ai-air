@@ -175,22 +175,48 @@ export function computeTopicStatusCounts(
 }
 
 /**
- * Deterministic topic comparator matching backend SQL:
- * pinned DESC, sort_order ASC, updated_at DESC.
+ * Canonical activity timestamp string for sorting unpinned topics:
+ * prefers real public interaction time (`lastActivityAt`), falling back to `updatedAt`.
  */
-export function compareTopics(a: Topic, b: Topic): number {
-  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-  const ao = a.sortOrder ?? 0;
-  const bo = b.sortOrder ?? 0;
-  if (ao !== bo) return ao - bo;
-  const at = Date.parse(a.updatedAt) || 0;
-  const bt = Date.parse(b.updatedAt) || 0;
-  return bt - at;
+export function getTopicActivityTimestamp(t: Topic): string {
+  return t.lastActivityAt || t.updatedAt || t.createdAt || "";
 }
 
 /**
- * Move an item in mainList from `fromIndex` to gap `dropSlot` (0..mainList.length),
- * clamping within the dragged topic's `pinned` group. Returns null on no-op.
+ * Descending comparator for ISO-8601 / RFC3339Nano activity timestamps.
+ * Uses epoch milliseconds first and falls back to string comparison for sub-millisecond ties.
+ */
+export function compareActivityTimestampsDesc(aRaw: string, bRaw: string): number {
+  const at = Date.parse(aRaw) || 0;
+  const bt = Date.parse(bRaw) || 0;
+  if (bt !== at) return bt - at;
+  if (bRaw === aRaw) return 0;
+  return bRaw > aRaw ? 1 : -1;
+}
+
+/**
+ * Deterministic topic comparator matching backend SQL:
+ * pinned DESC, (pinned ? sort_order : 0) ASC, COALESCE(last_activity_at, updated_at) DESC, id ASC.
+ */
+export function compareTopics(a: Topic, b: Topic): number {
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  if (a.pinned) {
+    const ao = a.sortOrder ?? 0;
+    const bo = b.sortOrder ?? 0;
+    if (ao !== bo) return ao - bo;
+  }
+  const actCmp = compareActivityTimestampsDesc(
+    getTopicActivityTimestamp(a),
+    getTopicActivityTimestamp(b),
+  );
+  if (actCmp !== 0) return actCmp;
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Move a pinned item in `items` from `fromIndex` to gap `dropSlot` (0..pinnedCount).
+ * Unpinned items automatically float by recent interaction and cannot be manually dragged.
+ * Returns null on no-op or when dragging an unpinned item.
  */
 export function moveTopicInMainList(
   mainList: Topic[],
@@ -199,17 +225,35 @@ export function moveTopicInMainList(
 ): Topic[] | null {
   if (fromIndex < 0 || fromIndex >= mainList.length) return null;
   const dragged = mainList[fromIndex];
-  let groupStart = 0;
+  if (!dragged.pinned) return null;
   let groupEnd = mainList.length - 1;
-  if (dragged.pinned) {
-    while (groupEnd >= 0 && !mainList[groupEnd].pinned) groupEnd--;
-  } else {
-    while (groupStart < mainList.length && mainList[groupStart].pinned) groupStart++;
-  }
-  const clampedSlot = Math.max(groupStart, Math.min(groupEnd + 1, dropSlot));
+  while (groupEnd >= 0 && !mainList[groupEnd].pinned) groupEnd--;
+  if (groupEnd <= 0) return null;
+  const clampedSlot = Math.max(0, Math.min(groupEnd + 1, dropSlot));
   if (clampedSlot === fromIndex || clampedSlot === fromIndex + 1) return null;
 
   const next = [...mainList];
+  const [moved] = next.splice(fromIndex, 1);
+  const insertAt = clampedSlot > fromIndex ? clampedSlot - 1 : clampedSlot;
+  next.splice(insertAt, 0, moved);
+  return next;
+}
+
+/**
+ * Reorder any homogeneous list of draggable pinned units from `fromIndex` to gap `dropSlot`.
+ * Returns null on no-op.
+ */
+export function movePinnedUnit<T>(
+  pinnedUnits: T[],
+  fromIndex: number,
+  dropSlot: number,
+): T[] | null {
+  if (fromIndex < 0 || fromIndex >= pinnedUnits.length || pinnedUnits.length <= 1) {
+    return null;
+  }
+  const clampedSlot = Math.max(0, Math.min(pinnedUnits.length, dropSlot));
+  if (clampedSlot === fromIndex || clampedSlot === fromIndex + 1) return null;
+  const next = [...pinnedUnits];
   const [moved] = next.splice(fromIndex, 1);
   const insertAt = clampedSlot > fromIndex ? clampedSlot - 1 : clampedSlot;
   next.splice(insertAt, 0, moved);

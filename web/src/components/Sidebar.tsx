@@ -20,7 +20,7 @@ import {
   Settings,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { STATUS_META, type Agent, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
@@ -31,7 +31,7 @@ import {
   EMPTY_TOPIC_FILTER,
   filterTopics,
   hasActiveTopicFilter,
-  moveTopicInMainList,
+  movePinnedUnit,
   NO_PROJECT_FILTER,
   type TopicFilterState,
   type TopicStatusFilter,
@@ -40,6 +40,7 @@ import {
   ancestorTagPathsForTopic,
   buildSidebarTreeRows,
   type SidebarTagRow,
+  type SidebarTopUnit,
 } from "../lib/topicTags";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./Sidebar.css";
@@ -184,11 +185,10 @@ export function Sidebar({
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
 
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dropSlot, setDropSlot] = useState<number | null>(null);
   const dragStateRef = useRef<{
-    id: string;
-    pinned: boolean;
+    key: string;
     fromIndex: number;
     groupEnd: number;
     dropSlot: number | null;
@@ -214,17 +214,14 @@ export function Sidebar({
   const useTagTree = !filterActive && !query.trim();
   const builtTree = useMemo(() => {
     if (!useTagTree) {
-      return { hasTaggedTopics: false, rows: [] as SidebarTagRow[], untaggedTopics: mainList };
+      return {
+        hasTaggedTopics: false,
+        units: [] as SidebarTopUnit[],
+        rows: [] as SidebarTagRow[],
+        untaggedTopics: mainList,
+      };
     }
-    const built = buildSidebarTreeRows(filteredItems, collapsedTagPaths, activeTopicId);
-    if (!built.hasTaggedTopics) {
-      return { hasTaggedTopics: false, rows: [] as SidebarTagRow[], untaggedTopics: mainList };
-    }
-    return {
-      hasTaggedTopics: true,
-      rows: built.rows,
-      untaggedTopics: built.untaggedTopics,
-    };
+    return buildSidebarTreeRows(filteredItems, collapsedTagPaths, activeTopicId);
   }, [useTagTree, filteredItems, mainList, collapsedTagPaths, activeTopicId]);
 
   useEffect(() => {
@@ -252,35 +249,31 @@ export function Sidebar({
     });
   }, [activeTopicId, builtTree.hasTaggedTopics, topics]);
 
-  const mainListRef = useRef<Topic[]>(mainList);
-  mainListRef.current = mainList;
+  const pinnedUnits = useMemo(
+    () => (useTagTree ? builtTree.units.filter((u) => u.pinned) : []),
+    [useTagTree, builtTree.units],
+  );
+  const pinnedUnitsRef = useRef<SidebarTopUnit[]>(pinnedUnits);
+  pinnedUnitsRef.current = pinnedUnits;
   const onReorderTopicsRef = useRef(onReorderTopics);
   onReorderTopicsRef.current = onReorderTopics;
   const canReorder =
-    !filterActive &&
-    !query.trim() &&
-    !builtTree.hasTaggedTopics &&
-    mainList.length > 1 &&
+    useTagTree &&
+    pinnedUnits.length > 1 &&
     Boolean(onReorderTopics);
 
   const computeDropSlot = useCallback(
-    (clientY: number, fromIndex: number, pinned: boolean): { slot: number | null; groupEnd: number } => {
+    (clientY: number, fromIndex: number): { slot: number | null; groupEnd: number } => {
       const container = listRef.current;
-      const list = mainListRef.current;
-      let groupStart = 0;
-      let groupEnd = list.length - 1;
-      if (pinned) {
-        while (groupEnd >= 0 && !list[groupEnd].pinned) groupEnd--;
-      } else {
-        while (groupStart < list.length && list[groupStart].pinned) groupStart++;
-      }
-      if (!container || groupStart > groupEnd) return { slot: null, groupEnd };
+      const list = pinnedUnitsRef.current;
+      const groupEnd = list.length - 1;
+      if (!container || groupEnd <= 0) return { slot: null, groupEnd };
 
-      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-topic-main-id]"));
+      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-pinned-unit-key]"));
       if (rows.length !== list.length) return { slot: null, groupEnd };
 
       let slot = groupEnd + 1;
-      for (let i = groupStart; i <= groupEnd; i++) {
+      for (let i = 0; i <= groupEnd; i++) {
         const rect = rows[i].getBoundingClientRect();
         if (clientY < rect.top + rect.height / 2) {
           slot = i;
@@ -295,23 +288,18 @@ export function Sidebar({
     [],
   );
 
-  const handleTopicPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>, t: Topic, idx: number) => {
-      if (!canReorder || e.button !== 0) return;
+  const handlePinnedUnitPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, unit: SidebarTopUnit, pinnedIdx: number) => {
+      if (!canReorder || !unit.pinned || e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest("button, .topic-row-actions")) return;
 
-      const list = mainListRef.current;
-      let groupCount = 0;
-      for (const item of list) {
-        if (item.pinned === t.pinned) groupCount++;
-      }
-      if (groupCount <= 1) return;
+      const list = pinnedUnitsRef.current;
+      if (list.length <= 1) return;
 
       dragStateRef.current = {
-        id: t.id,
-        pinned: t.pinned,
-        fromIndex: idx,
+        key: unit.key,
+        fromIndex: pinnedIdx,
         groupEnd: list.length - 1,
         dropSlot: null,
         startX: e.clientX,
@@ -346,7 +334,7 @@ export function Sidebar({
           const prevScroll = container.scrollTop;
           container.scrollTop += delta;
           if (container.scrollTop !== prevScroll) {
-            const { slot, groupEnd } = computeDropSlot(cur.lastClientY, cur.fromIndex, cur.pinned);
+            const { slot, groupEnd } = computeDropSlot(cur.lastClientY, cur.fromIndex);
             cur.groupEnd = groupEnd;
             if (slot !== cur.dropSlot) {
               cur.dropSlot = slot;
@@ -371,9 +359,9 @@ export function Sidebar({
           suppressClickRef.current = true;
           document.body.classList.add("is-dragging-topic");
           window.getSelection()?.removeAllRanges();
-          setDraggingId(cur.id);
+          setDraggingKey(cur.key);
         }
-        const { slot, groupEnd } = computeDropSlot(ev.clientY, cur.fromIndex, cur.pinned);
+        const { slot, groupEnd } = computeDropSlot(ev.clientY, cur.fromIndex);
         cur.groupEnd = groupEnd;
         if (slot !== cur.dropSlot) {
           cur.dropSlot = slot;
@@ -397,7 +385,7 @@ export function Sidebar({
 
         const cur = dragStateRef.current;
         dragStateRef.current = null;
-        setDraggingId(null);
+        setDraggingKey(null);
         setDropSlot(null);
 
         if (cur?.active) {
@@ -405,13 +393,25 @@ export function Sidebar({
             suppressClickRef.current = false;
           }, 0);
           if (ev.type === "pointerup" && cur.dropSlot !== null) {
-            const reordered = moveTopicInMainList(
-              mainListRef.current,
+            const reordered = movePinnedUnit(
+              pinnedUnitsRef.current,
               cur.fromIndex,
               cur.dropSlot,
             );
             if (reordered) {
-              onReorderTopicsRef.current?.(reordered.map((item) => item.id));
+              const seen = new Set<string>();
+              const orderedPinnedIds: string[] = [];
+              for (const item of reordered) {
+                for (const id of item.pinTopicIds) {
+                  if (!seen.has(id)) {
+                    seen.add(id);
+                    orderedPinnedIds.push(id);
+                  }
+                }
+              }
+              if (orderedPinnedIds.length > 0) {
+                onReorderTopicsRef.current?.(orderedPinnedIds);
+              }
             }
           }
         }
@@ -567,7 +567,11 @@ export function Sidebar({
     ? `${mainList.length}/${pool.length}`
     : `${mainList.length}`;
 
-  const renderTopicRow = (t: Topic, urgentStyle: boolean, mainIndex?: number) => {
+  const renderTopicRow = (
+    t: Topic,
+    urgentStyle: boolean,
+    pinnedDrag?: { unit: SidebarTopUnit; index: number },
+  ) => {
     const st = STATUS_META[t.status] ?? (urgentStyle ? STATUS_META.needs_reply : STATUS_META.idle);
     const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
     const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
@@ -575,23 +579,23 @@ export function Sidebar({
     const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
 
     const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
-    const isMainDraggable = mainIndex !== undefined && canReorder;
-    const isDragging = isMainDraggable && draggingId === t.id;
+    const isPinnedDraggable = Boolean(pinnedDrag) && canReorder;
+    const isDragging = isPinnedDraggable && draggingKey === pinnedDrag!.unit.key;
     const dragCur = dragStateRef.current;
     const showDropBefore =
-      isMainDraggable &&
-      draggingId !== null &&
+      isPinnedDraggable &&
+      draggingKey !== null &&
       dropSlot !== null &&
       dragCur !== null &&
       dropSlot <= dragCur.groupEnd &&
-      dropSlot === mainIndex;
+      dropSlot === pinnedDrag!.index;
     const showDropAfter =
-      isMainDraggable &&
-      draggingId !== null &&
+      isPinnedDraggable &&
+      draggingKey !== null &&
       dropSlot !== null &&
       dragCur !== null &&
       dropSlot === dragCur.groupEnd + 1 &&
-      mainIndex === dragCur.groupEnd;
+      pinnedDrag!.index === dragCur.groupEnd;
 
     if (urgentStyle && isUrgentStatus) {
       return (
@@ -646,9 +650,13 @@ export function Sidebar({
     return (
       <div
         key={t.id}
-        data-topic-main-id={mainIndex !== undefined ? t.id : undefined}
+        data-pinned-unit-key={isPinnedDraggable ? pinnedDrag!.unit.key : undefined}
         className={`topic-row is-compact${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
-        onPointerDown={mainIndex !== undefined ? (e) => handleTopicPointerDown(e, t, mainIndex) : undefined}
+        onPointerDown={
+          isPinnedDraggable
+            ? (e) => handlePinnedUnitPointerDown(e, pinnedDrag!.unit, pinnedDrag!.index)
+            : undefined
+        }
         onClick={() => {
           if (suppressClickRef.current) {
             suppressClickRef.current = false;
@@ -993,22 +1001,122 @@ export function Sidebar({
               </div>
             )}
 
-            {builtTree.hasTaggedTopics ? (
-              <div className="sb-tag-tree">
-                {builtTree.rows.map((row) => {
-                  const padLeft = 8 + row.visualDepth * 13;
-                  const guides: number[] = [];
-                  for (let g = 1; g <= row.visualDepth; g++) {
-                    guides.push(8 + (g - 1) * 13 + 6);
+            {useTagTree && builtTree.units.length > 0 ? (
+              <div className={builtTree.hasTaggedTopics ? "sb-tag-tree" : "sb-unit-list"}>
+                {builtTree.units.map((unit) => {
+                  const pinnedIdx =
+                    unit.pinned && canReorder
+                      ? pinnedUnits.findIndex((u) => u.key === unit.key)
+                      : -1;
+                  const pinnedDrag =
+                    pinnedIdx >= 0 ? { unit, index: pinnedIdx } : undefined;
+
+                  if (unit.kind === "topic" && unit.topic) {
+                    return renderTopicRow(unit.topic, false, pinnedDrag);
                   }
 
-                  if (row.kind === "group") {
+                  const renderedRows = unit.rows.map((row) => {
+                    const padLeft = 8 + row.visualDepth * 13;
+                    const guides: number[] = [];
+                    for (let g = 1; g <= row.visualDepth; g++) {
+                      guides.push(8 + (g - 1) * 13 + 6);
+                    }
+
+                    if (row.kind === "group") {
+                      return (
+                        <div
+                          key={row.key}
+                          className="sb-tag-group-row"
+                          style={{ paddingLeft: `${padLeft}px` }}
+                          onClick={() => {
+                            if (suppressClickRef.current) {
+                              suppressClickRef.current = false;
+                              return;
+                            }
+                            toggleTagCollapsed(row.tagPath);
+                          }}
+                        >
+                          {guides.map((left) => (
+                            <span
+                              key={left}
+                              className="sb-tree-guide"
+                              style={{ left: `${left}px` }}
+                              aria-hidden="true"
+                            />
+                          ))}
+                          <button
+                            type="button"
+                            className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
+                            aria-label={row.collapsed ? "展开分组" : "折叠分组"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleTagCollapsed(row.tagPath);
+                            }}
+                          >
+                            <ChevronRight size={11} />
+                          </button>
+                          <span className="sb-tag-group-name" title={row.tagPath}>
+                            {row.groupName}
+                          </span>
+                          <span className="sb-tag-group-meta">
+                            {row.collapsed && row.descendantUrgent ? (
+                              <span className="dot" style={{ background: "var(--amber)" }} />
+                            ) : row.collapsed && row.descendantWorking ? (
+                              <span
+                                className="dot is-breathing"
+                                style={{ background: "var(--blue)" }}
+                              />
+                            ) : null}
+                            <span>{row.descendantCount}</span>
+                          </span>
+                          <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+                            {onNewTopicWithTag && (
+                              <button
+                                type="button"
+                                className="icon-btn sb-row-act"
+                                title={`在「${row.groupName}」下新建话题`}
+                                aria-label="在此分组下新建话题"
+                                onClick={() => onNewTopicWithTag(row.tagPath)}
+                              >
+                                <Plus size={12} />
+                              </button>
+                            )}
+                            {onArchiveTagBranch && (
+                              <button
+                                type="button"
+                                className="icon-btn sb-row-act"
+                                title={`归档「${row.groupName}」下的话题`}
+                                aria-label="归档整个标签分组"
+                                onClick={() => onArchiveTagBranch(row.tagPath)}
+                              >
+                                <Archive size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const t = row.topic!;
+                    const st = STATUS_META[t.status] ?? STATUS_META.idle;
+                    const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
+                    const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
+                    const isWorking = t.status === "working";
+                    const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
+                    const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
+
                     return (
                       <div
                         key={row.key}
-                        className="sb-tag-group-row"
+                        className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}`}
                         style={{ paddingLeft: `${padLeft}px` }}
-                        onClick={() => toggleTagCollapsed(row.tagPath)}
+                        onClick={() => {
+                          if (suppressClickRef.current) {
+                            suppressClickRef.current = false;
+                            return;
+                          }
+                          onSelectTopic(t.id);
+                        }}
                       >
                         {guides.map((left) => (
                           <span
@@ -1018,180 +1126,143 @@ export function Sidebar({
                             aria-hidden="true"
                           />
                         ))}
-                        <button
-                          type="button"
-                          className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
-                          aria-label={row.collapsed ? "展开分组" : "折叠分组"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleTagCollapsed(row.tagPath);
-                          }}
-                        >
-                          <ChevronRight size={11} />
-                        </button>
-                        <span className="sb-tag-group-name" title={row.tagPath}>
-                          {row.groupName}
-                        </span>
-                        <span className="sb-tag-group-meta">
-                          {row.collapsed && row.descendantUrgent ? (
-                            <span className="dot" style={{ background: "var(--amber)" }} />
-                          ) : row.collapsed && row.descendantWorking ? (
-                            <span
-                              className="dot is-breathing"
-                              style={{ background: "var(--blue)" }}
-                            />
-                          ) : null}
-                          <span>{row.descendantCount}</span>
-                        </span>
-                        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-                          {onNewTopicWithTag && (
+                        <div className="topic-row-top">
+                          {row.hasChildren && (
                             <button
                               type="button"
-                              className="icon-btn sb-row-act"
-                              title={`在「${row.groupName}」下新建话题`}
-                              aria-label="在此分组下新建话题"
-                              onClick={() => onNewTopicWithTag(row.tagPath)}
+                              className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
+                              title={row.collapsed ? "展开子话题" : "折叠子话题"}
+                              aria-label={row.collapsed ? "展开子话题" : "折叠子话题"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleTagCollapsed(row.tagPath);
+                              }}
                             >
-                              <Plus size={12} />
+                              <ChevronRight size={11} />
                             </button>
                           )}
-                          {onArchiveTagBranch && (
+                          {isWorking && (
+                            <span className="dot is-breathing" style={{ background: st.color }} />
+                          )}
+                          {!isWorking && isUrgentStatus && (
+                            <span className="dot" style={{ background: st.color }} />
+                          )}
+                          <span className="topic-row-title">{t.title}</span>
+                          {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
+                            <span
+                              className="dot sb-tree-agg-dot"
+                              style={{ background: "var(--amber)" }}
+                              title="包含待回复子话题"
+                            />
+                          )}
+                          {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
+                            <span
+                              className="dot is-breathing sb-tree-agg-dot"
+                              style={{ background: "var(--blue)" }}
+                              title="包含干活中子话题"
+                            />
+                          )}
+                          {t.endlessMode && !t.archived && (
+                            <InfinityIcon
+                              size={12}
+                              className="topic-row-endless"
+                              aria-label="无穷模式持续推进中"
+                            />
+                          )}
+                          {hasActiveSchedule && (
+                            <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
+                          )}
+                          {t.pinned && !t.archived && (
+                            <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
+                          )}
+                          {!t.archived && (topicPendingCounts?.get(t.id) ?? 0) > 0 && (
+                            <span
+                              className="topic-row-pending"
+                              title={`${topicPendingCounts?.get(t.id)} 项待审批/拍板`}
+                            >
+                              {topicPendingCounts?.get(t.id)}
+                            </span>
+                          )}
+                          {unread && (
+                            <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+                              {t.unreadCount > 99 ? "99+" : t.unreadCount}
+                            </span>
+                          )}
+                          <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+                            {onSpawnSubtopic && (
+                              <button
+                                type="button"
+                                className="icon-btn sb-row-act"
+                                title="在此下新建子话题"
+                                aria-label="在此下新建子话题"
+                                onClick={() => onSpawnSubtopic(t, row.tagPath)}
+                              >
+                                <Plus size={12} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
+                              title={t.pinned ? "取消置顶" : "置顶"}
+                              aria-label={t.pinned ? "取消置顶" : "置顶"}
+                              aria-pressed={t.pinned}
+                              onClick={() => onTogglePin(t)}
+                            >
+                              <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
+                            </button>
                             <button
                               type="button"
                               className="icon-btn sb-row-act"
-                              title={`归档「${row.groupName}」下的话题`}
-                              aria-label="归档整个标签分组"
-                              onClick={() => onArchiveTagBranch(row.tagPath)}
+                              title={
+                                row.hasChildren
+                                  ? "归档本话题及子话题"
+                                  : "归档话题（隐藏但可搜索）"
+                              }
+                              aria-label="归档话题"
+                              onClick={() => onArchiveTopic(t)}
                             >
                               <Archive size={12} />
                             </button>
-                          )}
+                          </div>
                         </div>
+                      </div>
+                    );
+                  });
+
+                  if (pinnedDrag) {
+                    const dragCur = dragStateRef.current;
+                    const isUnitDragging = draggingKey === unit.key;
+                    const showUnitDropBefore =
+                      draggingKey !== null &&
+                      dropSlot !== null &&
+                      dragCur !== null &&
+                      dropSlot <= dragCur.groupEnd &&
+                      dropSlot === pinnedDrag.index;
+                    const showUnitDropAfter =
+                      draggingKey !== null &&
+                      dropSlot !== null &&
+                      dragCur !== null &&
+                      dropSlot === dragCur.groupEnd + 1 &&
+                      pinnedDrag.index === dragCur.groupEnd;
+                    return (
+                      <div
+                        key={unit.key}
+                        data-pinned-unit-key={unit.key}
+                        className={`sb-pinned-unit${isUnitDragging ? " is-dragging" : ""}${showUnitDropBefore ? " is-drop-before" : ""}${showUnitDropAfter ? " is-drop-after" : ""}`}
+                        onPointerDown={(e) =>
+                          handlePinnedUnitPointerDown(e, unit, pinnedDrag.index)
+                        }
+                      >
+                        {renderedRows}
                       </div>
                     );
                   }
 
-                  const t = row.topic!;
-                  const st = STATUS_META[t.status] ?? STATUS_META.idle;
-                  const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
-                  const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
-                  const isWorking = t.status === "working";
-                  const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
-                  const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
-
-                  return (
-                    <div
-                      key={row.key}
-                      className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}`}
-                      style={{ paddingLeft: `${padLeft}px` }}
-                      onClick={() => onSelectTopic(t.id)}
-                    >
-                      {guides.map((left) => (
-                        <span
-                          key={left}
-                          className="sb-tree-guide"
-                          style={{ left: `${left}px` }}
-                          aria-hidden="true"
-                        />
-                      ))}
-                      <div className="topic-row-top">
-                        {row.hasChildren && (
-                          <button
-                            type="button"
-                            className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
-                            title={row.collapsed ? "展开子话题" : "折叠子话题"}
-                            aria-label={row.collapsed ? "展开子话题" : "折叠子话题"}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleTagCollapsed(row.tagPath);
-                            }}
-                          >
-                            <ChevronRight size={11} />
-                          </button>
-                        )}
-                        {isWorking && (
-                          <span className="dot is-breathing" style={{ background: st.color }} />
-                        )}
-                        {!isWorking && isUrgentStatus && (
-                          <span className="dot" style={{ background: st.color }} />
-                        )}
-                        <span className="topic-row-title">{t.title}</span>
-                        {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
-                          <span
-                            className="dot sb-tree-agg-dot"
-                            style={{ background: "var(--amber)" }}
-                            title="包含待回复子话题"
-                          />
-                        )}
-                        {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
-                          <span
-                            className="dot is-breathing sb-tree-agg-dot"
-                            style={{ background: "var(--blue)" }}
-                            title="包含干活中子话题"
-                          />
-                        )}
-                        {t.endlessMode && !t.archived && (
-                          <InfinityIcon
-                            size={12}
-                            className="topic-row-endless"
-                            aria-label="无穷模式持续推进中"
-                          />
-                        )}
-                        {hasActiveSchedule && (
-                          <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
-                        )}
-                        {t.pinned && !t.archived && (
-                          <Pin size={11} className="topic-row-pin" aria-label="已置顶" />
-                        )}
-                        {unread && (
-                          <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
-                            {t.unreadCount > 99 ? "99+" : t.unreadCount}
-                          </span>
-                        )}
-                        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-                          {onSpawnSubtopic && (
-                            <button
-                              type="button"
-                              className="icon-btn sb-row-act"
-                              title="在此下新建子话题"
-                              aria-label="在此下新建子话题"
-                              onClick={() => onSpawnSubtopic(t, row.tagPath)}
-                            >
-                              <Plus size={12} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="icon-btn sb-row-act"
-                            title={t.pinned ? "取消置顶" : "置顶"}
-                            onClick={() => onTogglePin(t)}
-                          >
-                            <Pin size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn sb-row-act"
-                            title={
-                              row.hasChildren
-                                ? "归档本话题及子话题"
-                                : "归档话题（隐藏但可搜索）"
-                            }
-                            aria-label="归档话题"
-                            onClick={() => onArchiveTopic(t)}
-                          >
-                            <Archive size={12} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
+                  return <Fragment key={unit.key}>{renderedRows}</Fragment>;
                 })}
-                {builtTree.untaggedTopics.map((t) => renderTopicRow(t, false))}
               </div>
             ) : mainList.length > 0 ? (
-              mainList.map((t, idx) =>
-                renderTopicRow(t, filterActive, filterActive || query.trim() ? undefined : idx),
-              )
+              mainList.map((t) => renderTopicRow(t, filterActive))
             ) : filterActive || query.trim() ? (
               <div className="sb-empty">
                 <span>当前条件下没有匹配的话题</span>

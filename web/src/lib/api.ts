@@ -79,6 +79,7 @@ export interface Topic {
   archivedAt?: string;
   createdAt: string;
   updatedAt: string;
+  lastActivityAt?: string;
 }
 
 export interface TopicRelation {
