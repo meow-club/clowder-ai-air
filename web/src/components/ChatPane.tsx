@@ -321,7 +321,6 @@ export function ChatPane({
     onOpenFileTab,
     onSelectCenterTab,
     onSend,
-    onCancel,
     onResolveDecision,
     onResolveApproval,
     onOpenWork,
@@ -332,7 +331,6 @@ export function ChatPane({
     onOpenFileTab,
     onSelectCenterTab,
     onSend,
-    onCancel,
     onResolveDecision,
     onResolveApproval,
     onOpenWork,
@@ -502,10 +500,6 @@ export function ChatPane({
 
   const handleRequestHarnessLoginStable = useCallback((req: HarnessLoginRequest) => {
     callbacksRef.current.onRequestHarnessLogin?.(req);
-  }, []);
-
-  const handleCancelAgentStable = useCallback((agentId: string) => {
-    void callbacksRef.current.onCancel(true, agentId);
   }, []);
 
   const detectDragMode = (dt: DataTransfer): "none" | "files" | "ref" => {
@@ -1592,7 +1586,6 @@ export function ChatPane({
                   onOpenFile={handleOpenFile}
                   onFillComposer={handleFillComposer}
                   onSelectTopic={onSelectTopic ? handleSelectTopicStable : undefined}
-                  onCancelAgent={handleCancelAgentStable}
                 />
               );
             }
@@ -1640,7 +1633,6 @@ export function ChatPane({
                 spawnedTopics={spawnedByMessage.get(m.id)}
                 onSpawnFromMessage={onSpawnSubtopic ? handleSpawnFromMessage : undefined}
                 onSelectTopic={onSelectTopic}
-                onCancelAgent={handleCancelAgentStable}
               />
             );
           })}
