@@ -14,26 +14,40 @@ var (
 	reActionTag      = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>\\s*$")
 	reAnyActionFence = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```")
 	reAnyActionTag   = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>")
+	reStripFence     = regexp.MustCompile("(?s)```[ \\t]*clowder-act(?:i(?:o(?:n)?)?)?\\b.*?(?:```|\\z)")
+	reStripTag       = regexp.MustCompile("(?is)<clowder-act(?:i(?:o(?:n)?)?)?\\b.*?(?:</clowder-act(?:ion)?\\s*>|\\z)")
+	reStripCloseTag  = regexp.MustCompile("(?i)</clowder-act(?:ion)?\\s*(?:>|\\z)")
 )
 
 const maxTrailingProseRunesAfterAction = 300
 
+func stripActionControlBlocks(text string) string {
+	cleaned := reStripFence.ReplaceAllString(text, "")
+	cleaned = reStripTag.ReplaceAllString(cleaned, "")
+	cleaned = reStripCloseTag.ReplaceAllString(cleaned, "")
+	if cleaned == text {
+		return text
+	}
+	return strings.TrimSpace(cleaned)
+}
+
 // ExtractActionBlock parses and strips a single trailing explicit Layer 1 action block
 // from an agent reply. Returns (cleanText, nil) when no valid block is present.
-func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (string, *store.ActionIntent) {
+func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (clean string, act *store.ActionIntent) {
+	defer func() { clean = stripActionControlBlocks(clean) }()
 	trimmed := strings.TrimSpace(reply)
 	if trimmed == "" {
 		return reply, nil
 	}
 
 	if loc := reActionFence.FindStringSubmatchIndex(trimmed); loc != nil {
-		if act, ok := parseActionIntentJSON(trimmed[loc[2]:loc[3]], speakerAgentID, agents); ok {
-			return strings.TrimSpace(trimmed[:loc[0]]), act
+		if parsed, ok := parseActionIntentJSON(trimmed[loc[2]:loc[3]], speakerAgentID, agents); ok {
+			return strings.TrimSpace(trimmed[:loc[0]]), parsed
 		}
 	}
 	if loc := reActionTag.FindStringSubmatchIndex(trimmed); loc != nil {
-		if act, ok := parseActionIntentJSON(trimmed[loc[2]:loc[3]], speakerAgentID, agents); ok {
-			return strings.TrimSpace(trimmed[:loc[0]]), act
+		if parsed, ok := parseActionIntentJSON(trimmed[loc[2]:loc[3]], speakerAgentID, agents); ok {
+			return strings.TrimSpace(trimmed[:loc[0]]), parsed
 		}
 	}
 
@@ -59,7 +73,7 @@ func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (str
 	if !isShortTrailingProse(after) {
 		return reply, nil
 	}
-	act, ok := parseActionIntentJSON(trimmed[bestLoc[2]:bestLoc[3]], speakerAgentID, agents)
+	parsed, ok := parseActionIntentJSON(trimmed[bestLoc[2]:bestLoc[3]], speakerAgentID, agents)
 	if !ok {
 		return reply, nil
 	}
@@ -67,11 +81,11 @@ func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (str
 	before := strings.TrimRight(trimmed[:bestLoc[0]], " \t\r\n")
 	switch {
 	case before == "":
-		return after, act
+		return after, parsed
 	case after == "":
-		return before, act
+		return before, parsed
 	default:
-		return before + "\n\n" + after, act
+		return before + "\n\n" + after, parsed
 	}
 }
 

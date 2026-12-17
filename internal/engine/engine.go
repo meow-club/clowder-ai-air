@@ -124,7 +124,34 @@ type queuedTask struct {
 	endlessRound        int
 	endlessFreshSession bool
 	prioritize          bool
-	done                chan struct{}
+	done                chan store.MessageStatus
+}
+
+func (t queuedTask) finish(status store.MessageStatus) {
+	if t.done == nil {
+		return
+	}
+	select {
+	case t.done <- status:
+	default:
+	}
+}
+
+func formatParallelSummary(targets []string, statuses []store.MessageStatus) string {
+	parts := make([]string, 0, len(targets))
+	for i, id := range targets {
+		label := "失败"
+		if i < len(statuses) {
+			switch statuses[i] {
+			case store.StatusComplete:
+				label = "成功"
+			case store.StatusInterrupted:
+				label = "取消"
+			}
+		}
+		parts = append(parts, "@"+id+" "+label)
+	}
+	return "并行结果：" + strings.Join(parts, "；")
 }
 
 type agentSlot struct {
@@ -190,6 +217,7 @@ type Engine struct {
 	endlessTimers        map[string]endlessTimerEntry
 	endlessCancelEpoch   map[string]uint64
 	endlessTimerSeq      uint64
+	topicStopEpoch       map[string]uint64
 	beforeRunHook          func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	defaultEffortFn        func(ctx context.Context, adapter, model string) string
 	agentReadinessFn       func(ctx context.Context, agents []store.Agent) []store.Agent
@@ -335,6 +363,7 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		endless:              defaultEndlessTuning(),
 		endlessTimers:        map[string]endlessTimerEntry{},
 		endlessCancelEpoch:   map[string]uint64{},
+		topicStopEpoch:       map[string]uint64{},
 		streams:              map[string]*streamBuffer{},
 		topicDrainLocks:      map[string]*sync.Mutex{},
 	}
@@ -413,9 +442,7 @@ func (e *Engine) CancelAll() {
 	e.shuttingDown = true
 	for _, s := range e.slots {
 		for _, pending := range s.queue {
-			if pending.done != nil {
-				close(pending.done)
-			}
+			pending.finish(store.StatusInterrupted)
 		}
 		s.queue = nil
 		if s.active != nil {
@@ -558,6 +585,19 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 	return true, nil
 }
 
+func (e *Engine) commitSteerSegment(topicID, agentID, msgID string) {
+	if strings.TrimSpace(msgID) == "" {
+		return
+	}
+	e.mu.Lock()
+	var seg *runSegment
+	if s := e.slots[slotKey{topicID: topicID, agentID: agentID}]; s != nil && s.busy {
+		seg = s.activeSeg
+	}
+	e.mu.Unlock()
+	seg.commitSteer(0, msgID)
+}
+
 func toRuntimeAttachments(atts []store.Attachment) []runtime.Attachment {
 	if len(atts) == 0 {
 		return nil
@@ -589,6 +629,9 @@ func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (R
 	history, err := e.store.ListMessages(ctx, topicID, 0)
 	if err != nil {
 		return RoutingDecision{}, err
+	}
+	if blocked := findUnavailableMentions(content, agents); len(blocked) > 0 {
+		return RoutingDecision{}, unavailableMentionError(blocked)
 	}
 	active := e.ActiveAgents(topicID)
 	activeSet := map[string]bool{}
@@ -628,6 +671,9 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	history, err := e.store.ListMessages(ctx, in.TopicID, 0)
 	if err != nil {
 		return PostResult{}, err
+	}
+	if blocked := findUnavailableMentions(content, agents); len(blocked) > 0 {
+		return PostResult{}, unavailableMentionError(blocked)
 	}
 
 	delivery := normalizeDeliveryMode(in.Delivery)
@@ -1390,6 +1436,12 @@ func (e *Engine) interruptSlotForReplace(topicID, agentID string) bool {
 func (e *Engine) cancelSlots(topicID, agentID string) bool {
 	matched := false
 	e.mu.Lock()
+	if agentID == "" {
+		if e.topicStopEpoch == nil {
+			e.topicStopEpoch = map[string]uint64{}
+		}
+		e.topicStopEpoch[topicID]++
+	}
 	for k, s := range e.slots {
 		if k.topicID != topicID {
 			continue
@@ -1401,9 +1453,7 @@ func (e *Engine) cancelSlots(topicID, agentID string) bool {
 			matched = true
 		}
 		for _, pending := range s.queue {
-			if pending.done != nil {
-				close(pending.done)
-			}
+			pending.finish(store.StatusInterrupted)
 		}
 		s.queue = nil
 		if s.active != nil {
@@ -1438,9 +1488,7 @@ func (e *Engine) CancelForDrainTimeout(topicID, agentID string, timeout time.Dur
 			hasPublic = true
 		}
 		for _, pending := range s.queue {
-			if pending.done != nil {
-				close(pending.done)
-			}
+			pending.finish(store.StatusInterrupted)
 		}
 		s.queue = nil
 		s.cancelReason = msgReason
@@ -1675,7 +1723,7 @@ func (e *Engine) dispatchTargetsWithPriority(
 		go func() {
 			defer e.wg.Done()
 			for _, agentID := range targets {
-				done := make(chan struct{})
+				done := make(chan store.MessageStatus, 1)
 				if err := e.enqueue(queuedTask{
 					topicID:     topicID,
 					agentID:     agentID,
@@ -1697,10 +1745,13 @@ func (e *Engine) dispatchTargetsWithPriority(
 	}
 
 	if len(targets) > 1 && thenNotify != "" {
-		// Parallel fan-out with lightweight barrier before notifying `thenNotify`.
-		barriers := make([]chan struct{}, 0, len(targets))
+		// Parallel fan-out with lightweight in-memory barrier before notifying `thenNotify`.
+		e.mu.Lock()
+		stopEpoch := e.topicStopEpoch[topicID]
+		e.mu.Unlock()
+		barriers := make([]chan store.MessageStatus, 0, len(targets))
 		for _, agentID := range targets {
-			done := make(chan struct{})
+			done := make(chan store.MessageStatus, 1)
 			if err := e.enqueue(queuedTask{
 				topicID:     topicID,
 				agentID:     agentID,
@@ -1712,28 +1763,52 @@ func (e *Engine) dispatchTargetsWithPriority(
 				prioritize:  prioritizeIDs[agentID],
 				done:        done,
 			}); err != nil {
-				return err
+				done <- store.StatusError
 			}
 			barriers = append(barriers, done)
 		}
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			for _, ch := range barriers {
-				<-ch
+			statuses := make([]store.MessageStatus, len(barriers))
+			for i, ch := range barriers {
+				status := <-ch
+				if status == "" {
+					status = store.StatusError
+				}
+				statuses[i] = status
+			}
+			e.mu.Lock()
+			stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != stopEpoch
+			e.mu.Unlock()
+			ctx := context.Background()
+			tp, err := e.store.GetTopic(ctx, topicID)
+			if stopped || err != nil || tp.Archived {
+				return
+			}
+			summary := formatParallelSummary(targets, statuses)
+			content, hop := summary, hopDepth
+			if thenNotify != "human" {
+				content = fmt.Sprintf("%s。交由 @%s 汇总收口。", summary, thenNotify)
+				hop++
+			}
+			summaryMsg, mErr := e.store.CreateMessage(ctx, store.Message{
+				TopicID:    topicID,
+				SenderType: store.SenderSystem,
+				Content:    content,
+				Status:     store.StatusComplete,
+				HopDepth:   hop,
+			})
+			if mErr == nil && summaryMsg.ID != "" {
+				e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: summaryMsg})
 			}
 			if thenNotify == "human" {
 				e.settleTopicWhenIdle(topicID, "", "")
 				return
 			}
-			summaryMsg, _ := e.store.CreateMessage(context.Background(), store.Message{
-				TopicID:    topicID,
-				SenderType: store.SenderSystem,
-				Content:    fmt.Sprintf("并行成员（%s）已全部完成，交由 @%s 汇总收口。", strings.Join(targets, "、"), thenNotify),
-				Status:     store.StatusComplete,
-				HopDepth:   hopDepth + 1,
-			})
-			e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: summaryMsg})
+			if mErr != nil || summaryMsg.ID == "" {
+				return
+			}
 			_ = e.dispatchTargets(topicID, []string{thenNotify}, ModeExecute, summaryMsg, false, "汇总各方并行产出并给出结论", "", hopDepth+1, "")
 		}()
 		return nil
@@ -1884,9 +1959,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			case <-waitCh:
 			case <-runCtx.Done():
 				cancel()
-				if task.done != nil {
-					close(task.done)
-				}
+				task.finish(store.StatusInterrupted)
 				aborted = true
 			}
 			if aborted {
@@ -1897,7 +1970,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			continue
 		}
 
-		e.executeTask(runCtx, s, task)
+		status := e.executeTask(runCtx, s, task)
 		cancel()
 		e.mu.Lock()
 		if s.handleReady != nil {
@@ -1918,13 +1991,20 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.liveTail = ""
 		s.hopDepth = 0
 		e.mu.Unlock()
-		if task.done != nil {
-			close(task.done)
-		}
+		task.finish(status)
 	}
 }
 
-func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTask) {
+func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTask) (status store.MessageStatus) {
+	defer func() {
+		if status == "" {
+			if ctx.Err() != nil {
+				status = store.StatusInterrupted
+			} else {
+				status = store.StatusError
+			}
+		}
+	}()
 	agent, err := e.store.GetResolvedAgent(ctx, task.agentID)
 	if err != nil {
 		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("未找到成员 %q", task.agentID))
@@ -2650,6 +2730,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		freshTail, gErr := e.store.GetMessage(context.Background(), msg.ID)
 		if gErr == nil && len(freshTail.WorkRefs) == 0 {
 			if dErr := e.store.DeleteMessage(context.Background(), msg.ID); dErr == nil {
+				status = store.StatusComplete
 				e.unregisterStream(msg.ID)
 				if !retriedFresh && initialRequestedSessID != "" && newSessID != "" && newSessID != initialRequestedSessID {
 					_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
@@ -2802,6 +2883,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			"ping", turnPingReason != "",
 		)
 	}
+	status = msg.Status
 
 	if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
 		msg = finalized
@@ -2955,6 +3037,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	// Post-completion trigger chain: explicit action -> quiet idle.
 	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
+	return
 }
 
 func (e *Engine) maybeApplyAgentEndlessGoal(topicID, rawGoal string) {
