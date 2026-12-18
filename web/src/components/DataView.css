@@ -14,22 +14,6 @@
   overflow: hidden;
 }
 
-.data-tabpanel {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  overflow: hidden;
-}
-
-.data-scope-tabs {
-  flex-shrink: 0;
-}
-
-.data-scope-title {
-  flex-shrink: 0;
-}
-
 .data-layout {
   flex: 1;
   min-width: 0;
@@ -177,7 +161,6 @@
 .data-topbar-left {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
@@ -1133,15 +1116,5 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   }
   .data-drawer-grid {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 640px) {
-  .data-scope-title {
-    display: none;
-  }
-
-  .data-topbar {
-    padding: 6px 10px;
   }
 }

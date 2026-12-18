@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   BookOpen,
-  Brain,
   Check,
   ChevronRight,
   Copy,
@@ -33,7 +32,6 @@ import {
   type LibraryMCPServer,
   type LibraryProject,
   type LibraryViewData,
-  type MemoryStatus,
   type Project,
   type WebSearchConfig,
   type WebSearchStatus,
@@ -118,7 +116,6 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
   const cachedBrowserStatus = getCached<BrowserStatus>(VIEW_CACHE_KEYS.browserStatus) ?? null;
   const cachedWebSearchStatus = getCached<WebSearchStatus>(VIEW_CACHE_KEYS.webSearchStatus) ?? null;
-  const cachedMemoryStatus = getCached<MemoryStatus>(VIEW_CACHE_KEYS.memoryStatus) ?? null;
   const [tab, setTab] = useState<LibraryTab>("instructions");
   const [data, setData] = useState<LibraryViewData | null>(cachedView);
   const [loading, setLoading] = useState(!cachedView);
@@ -222,10 +219,6 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   );
   const [webSearchSaving, setWebSearchSaving] = useState(false);
 
-  // Built-in Clowder Memory MCP status (independent memory.db, auto-dream off by default)
-  const [memoryStatus, setMemoryStatus] = useState<MemoryStatus | null>(cachedMemoryStatus);
-  const [confirmUninstallMemory, setConfirmUninstallMemory] = useState(false);
-
   const applyView = useCallback(
     (v: LibraryViewData, resetDrafts = false) => {
       const normalized: LibraryViewData = {
@@ -324,18 +317,6 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     }
   }, []);
 
-  const refreshMemoryStatus = useCallback(async () => {
-    try {
-      const st = await fetchCached(
-        VIEW_CACHE_KEYS.memoryStatus,
-        () => api.getMemoryStatus(),
-      );
-      setMemoryStatus(st);
-    } catch {
-      // ignore transient status poll error
-    }
-  }, []);
-
   useEffect(() => {
     if (browserStatus) {
       setCached(VIEW_CACHE_KEYS.browserStatus, browserStatus);
@@ -349,28 +330,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   }, [webSearchStatus]);
 
   useEffect(() => {
-    if (memoryStatus) {
-      setCached(VIEW_CACHE_KEYS.memoryStatus, memoryStatus);
-    }
-  }, [memoryStatus]);
-
-  useEffect(() => {
     if (tab !== "mcp" && !browserGuideOpen) return;
     void refreshBrowserStatus(!browserStatus);
-    if (tab === "mcp") {
-      void refreshWebSearchStatus(!webSearchStatus);
-      void refreshMemoryStatus();
-    }
+    if (tab === "mcp") void refreshWebSearchStatus(!webSearchStatus);
     const intervalMs = browserGuideOpen ? 1500 : 5000;
     const id = window.setInterval(() => void refreshBrowserStatus(false), intervalMs);
     return () => window.clearInterval(id);
-  }, [
-    tab,
-    browserGuideOpen,
-    refreshBrowserStatus,
-    refreshWebSearchStatus,
-    refreshMemoryStatus,
-  ]);
+  }, [tab, browserGuideOpen, refreshBrowserStatus, refreshWebSearchStatus]);
 
   const handleEnableBuiltInWebSearch = async () => {
     setBusy(true);
@@ -399,41 +365,6 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       setWebSearchStatus(res.status);
       setWebSearchOpen(false);
       setNotice({ kind: "ok", text: "已卸载 Clowder Web Search 并从所有 Agent 配置撤回" });
-    } catch (e) {
-      setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleEnableBuiltInMemory = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const res = await api.enableMemoryMCP();
-      applyView(res.view);
-      setMemoryStatus(res.status);
-      setConfirmUninstallMemory(false);
-      setNotice({
-        kind: "ok",
-        text: "已启用 Clowder Memory 并同步给所有 Agent",
-      });
-    } catch (e) {
-      setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleUninstallBuiltInMemory = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const res = await api.uninstallMemoryMCP();
-      applyView(res.view);
-      setMemoryStatus(res.status);
-      setConfirmUninstallMemory(false);
-      setNotice({ kind: "ok", text: "已卸载 Clowder Memory 并从所有 Agent 配置撤回" });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -2217,101 +2148,6 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         <span>添加</span>
                                       </button>
                                     </>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })()}
-
-                        {/* Built-in #3: Clowder Memory (independent memory.db + stdio MCP) */}
-                        {(() => {
-                          const hasMemoryMCP = data.mcp.some((m) => m.name === "clowder-memory");
-                          const installed = hasMemoryMCP || Boolean(memoryStatus?.installed);
-                          const memoryEnabled = Boolean(memoryStatus?.config?.enabled);
-                          const memoryProvider = memoryStatus
-                            ? (memoryStatus.providers ?? []).find(
-                                (p) => p.bindingID === memoryStatus.config.providerBindingID,
-                              )
-                            : undefined;
-                          const memorySub = installed
-                            ? memoryEnabled
-                              ? `自动摘要已开启${
-                                  memoryProvider ? ` · ${memoryProvider.label}` : ""
-                                }${
-                                  memoryStatus?.config?.model
-                                    ? ` × ${memoryStatus.config.model}`
-                                    : ""
-                                }`
-                              : "独立 memory.db · 默认不自动摘要"
-                            : "独立 memory.db · stdio MCP 一键同步全部 CLI";
-                          return (
-                            <div className="lib-group-item">
-                              <div className="lib-row">
-                                <span className="lib-glyph lib-browser-glyph">
-                                  <Brain size={14} />
-                                  <span
-                                    className={`lib-browser-dot${installed ? " is-on" : ""}`}
-                                  />
-                                </span>
-                                <div className="lib-who">
-                                  <div className="lib-name-line">
-                                    <span className="lib-name">Clowder Memory</span>
-                                    {installed ? (
-                                      <span className="lib-tag is-green">已接入</span>
-                                    ) : (
-                                      <span className="lib-tag">内置</span>
-                                    )}
-                                    <span
-                                      className={`lib-tag${memoryEnabled ? " is-warn" : ""}`}
-                                    >
-                                      {memoryEnabled ? "自动摘要开启" : "自动摘要关闭"}
-                                    </span>
-                                  </div>
-                                  <div className="lib-sub">{memorySub}</div>
-                                </div>
-                                <div className="lib-browser-acts">
-                                  {installed ? (
-                                    confirmUninstallMemory ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          className="lib-btn is-danger-fill"
-                                          disabled={busy}
-                                          onClick={() => void handleUninstallBuiltInMemory()}
-                                        >
-                                          确认卸载
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="lib-btn is-ghost"
-                                          disabled={busy}
-                                          autoFocus
-                                          onClick={() => setConfirmUninstallMemory(false)}
-                                        >
-                                          取消
-                                        </button>
-                                      </>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        className="lib-btn is-ghost is-danger"
-                                        disabled={busy}
-                                        onClick={() => setConfirmUninstallMemory(true)}
-                                      >
-                                        卸载
-                                      </button>
-                                    )
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className="lib-btn is-primary"
-                                      disabled={busy}
-                                      onClick={() => void handleEnableBuiltInMemory()}
-                                    >
-                                      <Plus size={13} />
-                                      <span>添加</span>
-                                    </button>
                                   )}
                                 </div>
                               </div>

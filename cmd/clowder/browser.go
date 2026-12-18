@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/browser"
-	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/websearch"
 )
 
@@ -34,7 +33,7 @@ func resolveBrowserAPIURL(explicit, defaultDB string) string {
 
 func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "用法:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]\n  clowder mcp memory     [--api http://127.0.0.1:3030]")
+		fmt.Fprintln(out, "用法:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]")
 		return nil
 	}
 	switch args[0] {
@@ -54,16 +53,8 @@ func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) err
 			return err
 		}
 		return websearch.ServeStdio(in, out, resolveBrowserAPIURL(*apiURL, *dataPath))
-	case "memory":
-		fs := flag.NewFlagSet("mcp memory", flag.ContinueOnError)
-		apiURL := fs.String("api", "", "Clowder server base URL")
-		dataPath := fs.String("data", defaultDB, "SQLite database path")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		return memory.ServeStdio(in, out, resolveBrowserAPIURL(*apiURL, *dataPath))
 	default:
-		return fmt.Errorf("unknown mcp server %q (supported: browser, web-search, memory)", args[0])
+		return fmt.Errorf("unknown mcp server %q (supported: browser, web-search)", args[0])
 	}
 }
 

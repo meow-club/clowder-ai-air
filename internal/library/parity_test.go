@@ -77,119 +77,6 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 	}
 }
 
-// TestAllBuiltinHarnessesMemoryMCPParityAddUninstall verifies clowder-memory is
-// added to and cleanly removed from every built-in runtime CLI target.
-func TestAllBuiltinHarnessesMemoryMCPParityAddUninstall(t *testing.T) {
-	specs := runtime.BuiltinSpecs()
-	targetIDs := make([]string, 0, len(specs))
-	for _, sp := range specs {
-		id := TargetIDForRuntimeSpec(sp.ID)
-		if !slices.Contains(targetIDs, id) {
-			targetIDs = append(targetIDs, id)
-		}
-	}
-	home := t.TempDir()
-	// Mark every built-in library target installed in the isolated home.
-	for _, dir := range []string{
-		".claude", ".codex", ".gemini/antigravity-cli", ".antigravity",
-		".config/devin", ".dsh", ".pi/agent", ".kimi-code", ".grok",
-		".zcode", ".codebuddy", ".workbuddy", ".cursor", ".config/opencode",
-	} {
-		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(dir)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".gemini", "settings.json"), []byte(`{}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	mgr := NewManager(filepath.Join(home, ".clowder-l", "library"), Options{
-		HomeDir:     home,
-		DisablePATH: true,
-	})
-	targets := DetectTargets(home, false)
-	byID := targetMap(targets)
-	for _, tid := range targetIDs {
-		tg, ok := byID[tid]
-		if !ok || !tg.Installed {
-			t.Fatalf("target %q not detected/installed for memory parity test", tid)
-		}
-	}
-	agents := append([]string{}, targetIDs...)
-	if _, err := mgr.UpsertMCP(MCPServer{
-		Name:      "clowder-memory",
-		Transport: "stdio",
-		Command:   "/usr/local/bin/clowder",
-		Args:      []string{"mcp", "memory"},
-		Agents:    agents,
-		Local:     true,
-		Note:      "built-in memory",
-	}); err != nil {
-		t.Fatalf("UpsertMCP clowder-memory: %v", err)
-	}
-	view, err := mgr.View()
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, srv := range view.MCP {
-		if srv.Name == "clowder-memory" {
-			found = true
-			for _, tid := range targetIDs {
-				if !slices.Contains(srv.Agents, tid) {
-					t.Fatalf("clowder-memory missing agent target %q: %v", tid, srv.Agents)
-				}
-			}
-		}
-	}
-	if !found {
-		t.Fatal("clowder-memory missing from library view")
-	}
-	checkFiles := func(mustContain bool) {
-		t.Helper()
-		for _, tid := range targetIDs {
-			tg := byID[tid]
-			paths := append([]string{tg.MCPPath}, tg.MCPAlso...)
-			for _, p := range paths {
-				if p == "" {
-					continue
-				}
-				raw, err := os.ReadFile(p)
-				if err != nil {
-					if os.IsNotExist(err) && !mustContain {
-						continue
-					}
-					t.Fatalf("target %s read %s: %v", tid, p, err)
-				}
-				has := strings.Contains(string(raw), "clowder-memory")
-				if mustContain && !has {
-					t.Fatalf("target %s file %s missing clowder-memory:\n%s", tid, p, raw)
-				}
-				if !mustContain && has {
-					t.Fatalf("target %s file %s still contains clowder-memory after uninstall:\n%s", tid, p, raw)
-				}
-			}
-		}
-	}
-	checkFiles(true)
-	if _, err := mgr.DeleteMCP("clowder-memory"); err != nil {
-		t.Fatalf("DeleteMCP clowder-memory: %v", err)
-	}
-	viewAfter, err := mgr.View()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, srv := range viewAfter.MCP {
-		if srv.Name == "clowder-memory" {
-			t.Fatalf("clowder-memory still in library view after uninstall: %+v", srv)
-		}
-	}
-	checkFiles(false)
-}
-
 // TestKimiLibrarySyncRoundTrip verifies end-to-end instructions, MCP (fmtKimi), and skills sync for Kimi Code.
 func TestKimiLibrarySyncRoundTrip(t *testing.T) {
 	home := t.TempDir()
@@ -451,10 +338,10 @@ func TestDetectTargetsDesktopAndPluginSingleSourceOfTruth(t *testing.T) {
 	pluginInstalled := false
 	RegisterPluginTargets([]PluginTargetSpec{
 		{
-			ID:       "fakeplug",
-			Name:     "Fake Plugin",
-			Binaries: []string{"fakeplug"},
-			ResolveBinary: func() (string, bool) {
+			ID:               "fakeplug",
+			Name:             "Fake Plugin",
+			Binaries:         []string{"fakeplug"},
+			ResolveBinary:    func() (string, bool) {
 				if pluginInstalled {
 					return "/fake/bin/fakeplug", true
 				}

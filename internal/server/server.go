@@ -28,7 +28,6 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
-	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -50,9 +49,6 @@ type Server struct {
 	plugins       *plugins.Manager
 	browser       *browser.Relay
 	webSearch     *websearch.Service
-	memoryMu      sync.Mutex
-	memory        *memory.Service
-	memoryDir     string
 	relay         *relay.Manager
 	browserURL    string
 	browserBin    string
@@ -174,7 +170,6 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
-	s.initMemory()
 	s.cliUpdateLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
@@ -208,9 +203,6 @@ func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverReq
 
 // StartScheduler begins evaluating recurring cron schedules and background auto-archive on the active server.
 func (s *Server) StartScheduler() {
-	if mem := s.memoryService(); mem != nil {
-		_ = mem.ResumeAuto(context.Background())
-	}
 	if s.scheduler != nil {
 		s.scheduler.Start()
 	}
@@ -230,12 +222,6 @@ func (s *Server) StartScheduler() {
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
 func (s *Server) StopScheduler() {
-	s.memoryMu.Lock()
-	mem := s.memory
-	s.memoryMu.Unlock()
-	if mem != nil {
-		mem.PauseAuto()
-	}
 	if s.scheduler != nil {
 		s.scheduler.Stop()
 	}
@@ -275,7 +261,6 @@ func (s *Server) StopStreams() {
 
 func (s *Server) Close() error {
 	s.StopScheduler()
-	s.closeMemory()
 	if s.quotas != nil {
 		s.quotas.Close()
 	}
@@ -304,11 +289,6 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
-		}
-		if relay.IsRemoteTunnel(r.Context()) &&
-			(r.URL.Path == "/api/v1/memory" || strings.HasPrefix(r.URL.Path, "/api/v1/memory/")) {
-			writeErr(w, http.StatusForbidden, errors.New("memory API is local-only"))
-			return
 		}
 		base.ServeHTTP(w, r)
 	})
@@ -528,7 +508,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/web-search/search", s.handleWebSearchDirect)
 	s.mux.HandleFunc("POST /api/v1/web-search/enable-mcp", s.handleWebSearchEnableMCP)
 	s.mux.HandleFunc("POST /api/v1/web-search/uninstall", s.handleWebSearchUninstall)
-	s.registerMemoryRoutes()
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)

@@ -1745,8 +1745,6 @@ export function App() {
             refreshRevision={commonsRevision}
             justUpdated={commonsJustUpdated}
             onTableCountChange={setCommonsTableCount}
-            agents={agents}
-            projects={projects}
           />
         ) : usageOpen ? (
           <UsagePage
