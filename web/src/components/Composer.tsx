@@ -1024,7 +1024,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       (effectiveRoutingPreview?.targetAgentIds?.length ?? 0) >= 2,
   );
   const boxClassName = [
-    variant === "draft" ? "draft-composer" : "composer-box",
+    "composer-box",
     isSteerable ? "is-steerable" : "",
     !isSteerable && isMultiTarget ? "is-multi-target" : "",
   ]
@@ -1219,7 +1219,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       <RichComposerInput
         ref={editorRef}
         autoFocus={autoFocus}
-        className={variant === "draft" ? "draft-editor" : "composer-editor"}
+        className="composer-editor"
         value={draft.text}
         placeholder={placeholder}
         placeholderContent={placeholderContent}
@@ -1293,7 +1293,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         }}
       />
 
-      <div className={variant === "draft" ? "draft-composer-foot" : "composer-bar"}>
+      <div className="composer-bar">
         <div className="composer-left-tools">
           {leftSlot}
           <MemberMentionPicker

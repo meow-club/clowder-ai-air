@@ -302,3 +302,52 @@ test("lightbox & diagram canvases avoid flex-center overflow clipping and route 
     );
   }
 });
+
+test("draft and chat composers share a single unified paper-card surface and geometry", () => {
+  const composerTsx = fs.readFileSync(
+    path.join(SRC_DIR, "components/Composer.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    composerTsx,
+    /\bdraft-composer\b|\bdraft-editor\b|\bdraft-composer-foot\b/,
+    "Composer.tsx must share .composer-box / .composer-editor / .composer-bar across draft and chat variants",
+  );
+
+  const composerCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/Composer.css"),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    composerCss,
+    /\.draft-composer\b|\.draft-editor\b|\.draft-composer-foot\b/,
+    "Composer.css must not reintroduce divergent .draft-composer skin rules",
+  );
+  const boxMatch = composerCss.match(/^\.composer-box\s*\{([\s\S]*?)\}/m);
+  assert.ok(boxMatch, "Composer.css must define .composer-box");
+  assert.match(boxMatch[1], /border-radius:\s*14px\b/);
+  assert.match(boxMatch[1], /background:\s*var\(--composer-surface\)/);
+  assert.match(boxMatch[1], /box-shadow:\s*var\(--composer-shadow\)/);
+
+  // Theme overrides on :root[...] .composer-box must only set CSS variables so
+  // semantic state rings (.is-steerable / .is-multi-target) are never shadowed by specificity.
+  for (const m of composerCss.matchAll(/:root\[[^\]]+\]\s+\.composer-box\s*\{([\s\S]*?)\}/g)) {
+    assert.doesNotMatch(
+      m[1],
+      /\bbox-shadow\s*:/,
+      "theme-scoped .composer-box overrides should set --composer-shadow* variables instead of box-shadow directly",
+    );
+  }
+
+  const editorMatch = composerCss.match(/^\.composer-editor\s*\{([\s\S]*?)\}/m);
+  assert.ok(editorMatch, "Composer.css must define .composer-editor");
+  assert.match(editorMatch[1], /min-height:\s*48px\b/);
+
+  const qdockCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/QueueDockPanel.css"),
+    "utf8",
+  );
+  const trayMatch = qdockCss.match(/^\.qdock-tray\s*\{([\s\S]*?)\}/m);
+  assert.ok(trayMatch, "QueueDockPanel.css must define .qdock-tray");
+  assert.match(trayMatch[1], /border-radius:\s*14px\s+14px\s+0\s+0\b/);
+});

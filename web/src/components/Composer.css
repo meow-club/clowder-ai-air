@@ -26,49 +26,63 @@
 }
 
 .composer-box {
+  --composer-surface: var(--paper);
+  --composer-shadow: 0 1px 4px rgba(15, 15, 15, 0.032), 0 0 0 1px var(--hairline);
+  --composer-shadow-focus: 0 4px 16px rgba(15, 15, 15, 0.06), 0 0 0 1px var(--hairline-strong);
   position: relative;
+  z-index: 2;
+  width: 100%;
   max-width: 720px;
   min-width: 0;
   margin: 0 auto;
-  border-radius: 12px;
-  background: var(--subtle);
-  box-shadow: 0 0 0 1px transparent;
-  padding: 10px 12px 8px;
+  border-radius: 14px;
+  background: var(--composer-surface);
+  box-shadow: var(--composer-shadow);
+  padding: 11px 13px 9px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   transition: background 140ms ease, box-shadow 140ms ease;
 }
 
-.composer-box:focus-within {
-  background: var(--paper);
-  box-shadow: 0 2px 12px rgba(15, 15, 15, 0.045), 0 0 0 1px var(--hairline-strong);
+:root[data-ui-style="catcafe"] .composer-box {
+  --composer-shadow: 0 1px 5px rgba(56, 40, 24, 0.036), 0 0 0 1px var(--hairline);
+  --composer-shadow-focus: 0 4px 16px rgba(56, 40, 24, 0.068), 0 0 0 1px var(--hairline-strong);
 }
 
-:root[data-theme="dark"] .composer-box:focus-within {
-  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--hairline-strong);
+:root[data-theme="dark"] .composer-box {
+  --composer-surface: color-mix(in srgb, var(--elevated) 72%, var(--paper));
+  --composer-shadow: 0 1px 5px rgba(0, 0, 0, 0.26), 0 0 0 1px var(--hairline);
+  --composer-shadow-focus: 0 5px 18px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--hairline-strong);
+}
+
+.composer-box:focus-within {
+  background: var(--composer-surface);
+  box-shadow: var(--composer-shadow-focus);
 }
 
 .composer-box.is-steerable {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 36%, transparent);
+  box-shadow:
+    0 1px 5px color-mix(in srgb, var(--green) 8%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--green) 38%, transparent);
 }
 
 .composer-box.is-steerable:focus-within {
   box-shadow:
-    0 3px 14px color-mix(in srgb, var(--green) 11%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--green) 52%, transparent);
+    0 4px 16px color-mix(in srgb, var(--green) 13%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--green) 54%, transparent);
 }
 
-.composer-box.is-multi-target,
-.draft-composer.is-multi-target {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 30%, transparent);
-}
-
-.composer-box.is-multi-target:focus-within,
-.draft-composer.is-multi-target:focus-within {
+.composer-box.is-multi-target {
   box-shadow:
-    0 3px 14px color-mix(in srgb, var(--blue) 10%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--blue) 46%, transparent);
+    0 1px 5px color-mix(in srgb, var(--blue) 7%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--blue) 32%, transparent);
+}
+
+.composer-box.is-multi-target:focus-within {
+  box-shadow:
+    0 4px 16px color-mix(in srgb, var(--blue) 12%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--blue) 48%, transparent);
 }
 
 .rich-composer-field {
@@ -150,8 +164,8 @@
 }
 
 .composer-editor {
-  min-height: 42px;
-  max-height: 200px;
+  min-height: 48px;
+  max-height: 220px;
   font-size: 14px;
   line-height: 1.62;
 }
@@ -202,8 +216,8 @@
 .composer-pill.is-file {
   padding-left: 5.5px;
   color: var(--ink);
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
+  background: var(--subtle);
+  box-shadow: 0 0 0 1px var(--hairline);
   font-family: var(--font-code);
   font-size: 12px;
   font-weight: 450;
@@ -238,8 +252,8 @@
   gap: 8px;
 }
 
-.draft-composer:focus-within .mention-picker-wrap {
-  --stack-ring: var(--paper);
+.composer-box .mention-picker-wrap {
+  --stack-ring: var(--composer-surface);
 }
 
 .mention-pop {
@@ -325,43 +339,6 @@
 .mention-item:hover,
 .mention-item.is-selected {
   background: var(--hover);
-}
-
-.draft-composer {
-  position: relative;
-  min-width: 0;
-  border-radius: 14px;
-  background: var(--subtle);
-  box-shadow: 0 0 0 1px var(--hairline);
-  padding: 13px 14px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.draft-composer:focus-within {
-  background: var(--paper);
-  box-shadow: 0 4px 18px rgba(15, 15, 15, 0.055), 0 0 0 1px var(--hairline-strong);
-}
-
-:root[data-theme="dark"] .draft-composer:focus-within {
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--hairline-strong);
-}
-
-.draft-editor {
-  min-height: 68px;
-  max-height: 240px;
-  font-size: 14.5px;
-  line-height: 1.66;
-}
-
-.draft-composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--hairline);
 }
 
 .composer-left-tools {
@@ -710,12 +687,8 @@
   font-weight: 600;
   line-height: 15px;
   text-align: center;
-  box-shadow: 0 0 0 1.5px var(--subtle);
+  box-shadow: 0 0 0 1.5px var(--composer-surface);
   pointer-events: none;
-}
-
-.composer-box:focus-within .composer-stop-badge {
-  box-shadow: 0 0 0 1.5px var(--paper);
 }
 
 .composer-queue-icon-btn {
