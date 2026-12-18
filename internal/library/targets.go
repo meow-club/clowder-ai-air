@@ -51,6 +51,7 @@ type PluginTargetSpec struct {
 	Name             string
 	IconURL          string
 	Binaries         []string
+	ResolveBinary    func() (string, bool)
 	ConfigDirEnv     string
 	ConfigDirUnix    string // e.g. "~/.chrys"
 	ConfigDirWindows string // e.g. "%APPDATA%/chrys"
@@ -268,7 +269,12 @@ func TargetIDForRuntimeSpec(specID string) string {
 	}
 }
 
-// DetectTargets probes homeDir (and PATH when usePATH is true) for supported local agents.
+// DetectTargets probes supported local agents and their config paths.
+// When usePATH is true (normal production mode), built-in and plugin CLI targets use the
+// single runtime.IsAdapterInstalled / ResolveBinary source of truth (matching Settings ->
+// CLI Tools) and desktop-only apps probe real installed app bundles/executables rather than
+// stale config directories. When usePATH is false (isolated unit tests), host binary/app
+// probing is disabled and presence is inferred solely from synthetic directories in homeDir.
 // If homeDir is empty, os.UserHomeDir() is used.
 func DetectTargets(homeDir string, usePATH bool) []*Target {
 	if homeDir == "" {
@@ -285,6 +291,12 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		}
 		return false
 	}
+	hasRuntimeAdapter := func(specID string) bool {
+		if !usePATH {
+			return false
+		}
+		return runtime.IsAdapterInstalled(specID)
+	}
 	hasDir := func(p string) bool {
 		fi, err := os.Stat(p)
 		return err == nil && fi.IsDir()
@@ -292,6 +304,56 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 	hasFile := func(p string) bool {
 		fi, err := os.Stat(p)
 		return err == nil && !fi.IsDir()
+	}
+	hasDesktopApp := func(macAppNames []string, winRelPaths []string) bool {
+		if !usePATH {
+			return false
+		}
+		includeSystem := runtime.PathIncludesSystemDirs(os.Getenv("PATH"))
+		switch goruntime.GOOS {
+		case "darwin":
+			for _, app := range macAppNames {
+				if homeDir != "" && hasDir(filepath.Join(homeDir, "Applications", app)) {
+					return true
+				}
+				if includeSystem && hasDir(filepath.Join("/Applications", app)) {
+					return true
+				}
+			}
+		case "windows":
+			var roots []string
+			if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+				roots = append(roots, local)
+			} else if homeDir != "" {
+				roots = append(roots, filepath.Join(homeDir, "AppData", "Local"))
+			}
+			if includeSystem {
+				if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
+					roots = append(roots, pf)
+				} else {
+					roots = append(roots, `C:\Program Files`)
+				}
+				if pf86 := strings.TrimSpace(os.Getenv("ProgramFiles(x86)")); pf86 != "" {
+					roots = append(roots, pf86)
+				} else {
+					roots = append(roots, `C:\Program Files (x86)`)
+				}
+			}
+			for _, root := range roots {
+				for _, rel := range winRelPaths {
+					if hasFile(filepath.Join(root, filepath.FromSlash(rel))) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	targetInstalled := func(liveInstalled, isolatedDirFixture bool) bool {
+		if usePATH {
+			return liveInstalled
+		}
+		return isolatedDirFixture
 	}
 
 	var out []*Target
@@ -304,7 +366,7 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 			dir = env
 			mcp = filepath.Join(env, ".claude.json")
 		}
-		installed := hasDir(dir) || hasFile(mcp) || hasBin("claude")
+		installed := targetInstalled(hasRuntimeAdapter("claude"), hasDir(dir) || hasFile(mcp))
 		out = append(out, &Target{
 			ID:               "claude",
 			Name:             "Claude Code",
@@ -322,7 +384,7 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		if env := strings.TrimSpace(os.Getenv("CODEX_HOME")); env != "" && usePATH {
 			dir = env
 		}
-		installed := hasDir(dir) || hasBin("codex")
+		installed := targetInstalled(hasRuntimeAdapter("codex"), hasDir(dir))
 		out = append(out, &Target{
 			ID:               "codex",
 			Name:             "Codex",
@@ -338,8 +400,17 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 	// 3. Antigravity CLI (agy) & 4. Antigravity App (share ~/.gemini/config)
 	{
 		cfgDir := filepath.Join(homeDir, ".gemini", "config")
-		agyInstalled := hasDir(filepath.Join(homeDir, ".gemini", "antigravity-cli")) || hasBin("agy")
-		appInstalled := hasDir(filepath.Join(homeDir, ".antigravity")) || hasDir(filepath.Join(homeDir, ".gemini", "antigravity"))
+		agyInstalled := targetInstalled(
+			hasRuntimeAdapter("antigravity"),
+			hasDir(filepath.Join(homeDir, ".gemini", "antigravity-cli")),
+		)
+		appInstalled := targetInstalled(
+			hasDesktopApp(
+				[]string{"Antigravity.app", "Antigravity IDE.app"},
+				[]string{"Programs/Antigravity/Antigravity.exe", "Antigravity/Antigravity.exe"},
+			) || hasBin("antigravity"),
+			hasDir(filepath.Join(homeDir, ".antigravity")) || hasDir(filepath.Join(homeDir, ".gemini", "antigravity")),
+		)
 		out = append(out, &Target{
 			ID:               "agy",
 			Name:             "Antigravity CLI",
@@ -365,7 +436,10 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 	// 5. Gemini CLI
 	{
 		dir := filepath.Join(homeDir, ".gemini")
-		installed := hasFile(filepath.Join(dir, "settings.json")) || hasFile(filepath.Join(dir, "GEMINI.md")) || hasBin("gemini")
+		installed := targetInstalled(
+			hasRuntimeAdapter("gemini"),
+			hasFile(filepath.Join(dir, "settings.json")) || hasFile(filepath.Join(dir, "GEMINI.md")),
+		)
 		out = append(out, &Target{
 			ID:               "gemini",
 			Name:             "Gemini CLI",
@@ -380,7 +454,7 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 	// 6. Devin CLI
 	{
 		dir := filepath.Join(homeDir, ".config", "devin")
-		installed := hasDir(dir) || hasBin("devin")
+		installed := targetInstalled(hasRuntimeAdapter("devin"), hasDir(dir))
 		out = append(out, &Target{
 			ID:               "devin",
 			Name:             "Devin",
@@ -399,7 +473,7 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 			dir = env
 		}
 		patchFiles := dshPatchFiles(dir)
-		installed := hasDir(dir) || hasBin("dsh", "deepseek")
+		installed := targetInstalled(hasRuntimeAdapter("deepseek"), hasDir(dir))
 		var primaryMCP string
 		var alsoMCP []string
 		if len(patchFiles) > 0 {
@@ -424,7 +498,7 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		if env := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); env != "" && usePATH {
 			dir = env
 		}
-		installed := hasDir(dir) || hasBin("pi")
+		installed := targetInstalled(hasRuntimeAdapter("pi"), hasDir(dir))
 		out = append(out, &Target{
 			ID:               "pi",
 			Name:             "Pi",
@@ -447,7 +521,10 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		} else if env := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR")); env != "" && usePATH {
 			dir = env
 		}
-		installed := hasDir(dir) || hasDir(filepath.Join(homeDir, ".kimi-code")) || hasDir(filepath.Join(homeDir, ".kimi")) || hasBin("kimi")
+		installed := targetInstalled(
+			hasRuntimeAdapter("kimi"),
+			hasDir(dir) || hasDir(filepath.Join(homeDir, ".kimi-code")) || hasDir(filepath.Join(homeDir, ".kimi")),
+		)
 		out = append(out, &Target{
 			ID:               "kimi",
 			Name:             "Kimi Code",
@@ -465,7 +542,7 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		if env := strings.TrimSpace(os.Getenv("GROK_HOME")); env != "" && usePATH {
 			dir = env
 		}
-		installed := hasDir(dir) || hasBin("grok")
+		installed := targetInstalled(hasRuntimeAdapter("grok"), hasDir(dir))
 		out = append(out, &Target{
 			ID:               "grok",
 			Name:             "Grok Build",
@@ -477,10 +554,16 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		})
 	}
 
-	// 10. ZCode
+	// 11. ZCode
 	{
 		dir := filepath.Join(homeDir, ".zcode")
-		installed := hasDir(dir) || hasBin("zcode")
+		installed := targetInstalled(
+			hasBin("zcode") || hasDesktopApp(
+				[]string{"ZCode.app"},
+				[]string{"Programs/ZCode/ZCode.exe", "ZCode/ZCode.exe"},
+			),
+			hasDir(dir),
+		)
 		out = append(out, &Target{
 			ID:               "zcode",
 			Name:             "ZCode",
@@ -492,13 +575,23 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		})
 	}
 
-	// 11. CodeBuddy
+	// 12. CodeBuddy
 	{
 		dir := filepath.Join(homeDir, ".codebuddy")
 		if env := strings.TrimSpace(os.Getenv("CODEBUDDY_CONFIG_DIR")); env != "" && usePATH {
 			dir = env
 		}
-		installed := hasDir(dir) || hasBin("codebuddy")
+		installed := targetInstalled(
+			hasBin("codebuddy") || hasDesktopApp(
+				[]string{"CodeBuddy.app", "CodeBuddy IDE.app"},
+				[]string{
+					"Programs/CodeBuddy/CodeBuddy.exe",
+					"Programs/CodeBuddy IDE/CodeBuddy IDE.exe",
+					"CodeBuddy/CodeBuddy.exe",
+				},
+			),
+			hasDir(dir),
+		)
 		out = append(out, &Target{
 			ID:               "codebuddy",
 			Name:             "CodeBuddy",
@@ -510,13 +603,19 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		})
 	}
 
-	// 12. WorkBuddy
+	// 13. WorkBuddy
 	{
 		dir := filepath.Join(homeDir, ".workbuddy")
 		if env := strings.TrimSpace(os.Getenv("WORKBUDDY_CONFIG_DIR")); env != "" && usePATH {
 			dir = env
 		}
-		installed := hasDir(dir)
+		installed := targetInstalled(
+			hasDesktopApp(
+				[]string{"WorkBuddy.app"},
+				[]string{"Programs/WorkBuddy/WorkBuddy.exe", "WorkBuddy/WorkBuddy.exe"},
+			) || hasBin("workbuddy"),
+			hasDir(dir),
+		)
 		out = append(out, &Target{
 			ID:               "workbuddy",
 			Name:             "WorkBuddy",
@@ -529,10 +628,16 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		})
 	}
 
-	// 13. Cursor
+	// 14. Cursor
 	{
 		dir := filepath.Join(homeDir, ".cursor")
-		installed := hasDir(dir) || hasBin("cursor")
+		installed := targetInstalled(
+			hasBin("cursor") || hasDesktopApp(
+				[]string{"Cursor.app"},
+				[]string{"Programs/cursor/Cursor.exe", "cursor/Cursor.exe"},
+			),
+			hasDir(dir),
+		)
 		out = append(out, &Target{
 			ID:               "cursor",
 			Name:             "Cursor",
@@ -545,10 +650,10 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		})
 	}
 
-	// 14. OpenCode
+	// 15. OpenCode
 	{
 		dir := filepath.Join(homeDir, ".config", "opencode")
-		installed := hasDir(dir) || hasBin("opencode")
+		installed := targetInstalled(hasRuntimeAdapter("opencode"), hasDir(dir))
 		out = append(out, &Target{
 			ID:               "opencode",
 			Name:             "OpenCode",
@@ -586,7 +691,18 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		instrPath := resolvePluginTargetPath(homeDir, dir, sp.InstructionsPath, usePATH)
 		mcpPath := resolvePluginTargetPath(homeDir, dir, mcpRaw, usePATH)
 		skillsDir := resolvePluginTargetPath(homeDir, dir, sp.SkillsDir, usePATH)
-		installed := (dir != "" && hasDir(dir)) || (mcpPath != "" && hasFile(mcpPath)) || hasBin(sp.Binaries...)
+		liveInstalled := false
+		if usePATH {
+			if sp.ResolveBinary != nil {
+				p, ok := sp.ResolveBinary()
+				liveInstalled = ok && p != ""
+			} else if _, ok := runtime.FindSpec(sp.ID); ok {
+				liveInstalled = runtime.IsAdapterInstalled(sp.ID)
+			} else {
+				liveInstalled = hasBin(sp.Binaries...)
+			}
+		}
+		installed := targetInstalled(liveInstalled, (dir != "" && hasDir(dir)) || (mcpPath != "" && hasFile(mcpPath)))
 		fmtKind := mcpFormat(strings.TrimSpace(sp.MCPFormat))
 		if fmtKind == "" && mcpPath != "" {
 			fmtKind = fmtClaude

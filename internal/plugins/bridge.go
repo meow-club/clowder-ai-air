@@ -327,6 +327,7 @@ func (p *loadedPlugin) toLibraryTarget() (library.PluginTargetSpec, bool) {
 		Name:             m.Name,
 		IconURL:          p.iconURL(),
 		Binaries:         bins,
+		ResolveBinary:    p.resolvePrimaryBinary,
 		ConfigDirEnv:     lib.ConfigDir.Env,
 		ConfigDirUnix:    lib.ConfigDir.Unix,
 		ConfigDirWindows: lib.ConfigDir.Windows,

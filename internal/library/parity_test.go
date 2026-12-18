@@ -3,6 +3,7 @@ package library
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -119,5 +120,243 @@ func TestKimiLibrarySyncRoundTrip(t *testing.T) {
 	mcpStr := string(mcpBytes)
 	if !strings.Contains(mcpStr, `"transport": "stdio"`) || !strings.Contains(mcpStr, `"toolTimeoutMs": 60000`) {
 		t.Fatalf("unexpected kimi mcp.json content:\n%s", mcpStr)
+	}
+}
+
+func isolateLibraryProbeEnv(t *testing.T) (home string, binDir string) {
+	t.Helper()
+	home = t.TempDir()
+	binDir = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("PATH", binDir)
+	for _, k := range []string{
+		"CLAUDE_CONFIG_DIR", "CODEX_HOME", "DSH_HOME", "DSH_DESKTOP_ROOT",
+		"PI_CODING_AGENT_DIR", "KIMI_CODE_HOME", "KIMI_SHARE_DIR", "GROK_HOME",
+		"GROK_BIN_DIR", "CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR",
+		"NPM_CONFIG_PREFIX", "NPM_CONFIG_CACHE", "PNPM_HOME", "NVM_DIR",
+		"NVM_HOME", "NVM_SYMLINK", "FNM_DIR",
+	} {
+		t.Setenv(k, "")
+	}
+	return home, binDir
+}
+
+func createFakeExecutable(t *testing.T, dir, name string) string {
+	t.Helper()
+	fileName := name
+	content := "#!/bin/sh\nexit 0\n"
+	if goruntime.GOOS == "windows" {
+		fileName = name + ".cmd"
+		content = "@echo off\r\nexit /b 0\r\n"
+	}
+	p := filepath.Join(dir, fileName)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestDetectTargetsMatchesRuntimeSingleSourceOfTruth(t *testing.T) {
+	home, binDir := isolateLibraryProbeEnv(t)
+
+	// 1. Seed stale config directories/files for EVERY built-in target (simulating uninstalled leftovers).
+	staleDirs := []string{
+		filepath.Join(home, ".claude"),
+		filepath.Join(home, ".codex"),
+		filepath.Join(home, ".gemini", "antigravity-cli"),
+		filepath.Join(home, ".antigravity"),
+		filepath.Join(home, ".gemini", "antigravity"),
+		filepath.Join(home, ".gemini", "config"),
+		filepath.Join(home, ".config", "devin"),
+		filepath.Join(home, ".dsh", "profiles", "desktop"),
+		filepath.Join(home, ".pi", "agent"),
+		filepath.Join(home, ".kimi"),
+		filepath.Join(home, ".kimi-code"),
+		filepath.Join(home, ".grok"),
+		filepath.Join(home, ".zcode", "cli"),
+		filepath.Join(home, ".codebuddy"),
+		filepath.Join(home, ".workbuddy", "app"),
+		filepath.Join(home, ".cursor"),
+		filepath.Join(home, ".config", "opencode"),
+	}
+	for _, d := range staleDirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(home, ".claude.json"),
+		filepath.Join(home, ".gemini", "settings.json"),
+	} {
+		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Production mode (usePATH=true): NONE of the stale dirs should be treated as installed.
+	targets := DetectTargets(home, true)
+	for _, tg := range targets {
+		if tg.Installed {
+			t.Errorf("target %q unexpectedly marked Installed=true from stale config dir without executable/app", tg.ID)
+		}
+	}
+
+	// Manager.View() must expose zero targets and Sync() must NOT write into uninstalled dirs.
+	mgr := NewManager(filepath.Join(home, ".clowder-l", "library"), Options{HomeDir: home})
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatalf("View() failed: %v", err)
+	}
+	if len(view.Targets) != 0 {
+		t.Fatalf("expected 0 installed targets with only stale dirs, got %d: %+v", len(view.Targets), view.Targets)
+	}
+	if _, err := mgr.SetInstructionAgents([]string{"claude", "codex", "gemini"}); err != nil {
+		t.Fatalf("SetInstructionAgents: %v", err)
+	}
+	txt := "Should not be written to uninstalled targets."
+	if _, err := mgr.UpdateInstructionSet(DefaultSetID, UpdateInstrSetInput{Text: &txt}); err != nil {
+		t.Fatalf("UpdateInstructionSet: %v", err)
+	}
+	for _, forbidden := range []string{
+		filepath.Join(home, ".claude", "CLAUDE.md"),
+		filepath.Join(home, ".codex", "AGENTS.md"),
+		filepath.Join(home, ".gemini", "GEMINI.md"),
+	} {
+		if _, err := os.Stat(forbidden); err == nil {
+			t.Errorf("uninstalled target file %q should not have been created", forbidden)
+		}
+	}
+
+	// 2. Every built-in runtime CLI must flip Installed in lockstep with runtime.IsAdapterInstalled.
+	cliTargetIDForSpec := func(specID string) string {
+		switch specID {
+		case "deepseek":
+			return "dsh"
+		case "antigravity":
+			return "agy"
+		default:
+			return specID
+		}
+	}
+	for _, sp := range runtime.BuiltinSpecs() {
+		if sp.Binary == "" {
+			continue
+		}
+		tid := cliTargetIDForSpec(sp.ID)
+		if runtime.IsAdapterInstalled(sp.ID) {
+			t.Fatalf("expected runtime.IsAdapterInstalled(%q) == false before installing fake binary", sp.ID)
+		}
+
+		fakeBin := createFakeExecutable(t, binDir, sp.Binary)
+		if !runtime.IsAdapterInstalled(sp.ID) {
+			t.Fatalf("expected runtime.IsAdapterInstalled(%q) == true after placing %s", sp.ID, fakeBin)
+		}
+		byID := targetMap(DetectTargets(home, true))
+		if tg := byID[tid]; tg == nil || !tg.Installed {
+			t.Errorf("spec %q installed via %s, but library target %q reported Installed=%v", sp.ID, fakeBin, tid, tg != nil && tg.Installed)
+		}
+
+		if err := os.Remove(fakeBin); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.IsAdapterInstalled(sp.ID) {
+			t.Fatalf("expected runtime.IsAdapterInstalled(%q) == false after removing %s", sp.ID, fakeBin)
+		}
+		byID = targetMap(DetectTargets(home, true))
+		if tg := byID[tid]; tg != nil && tg.Installed {
+			t.Errorf("spec %q removed, but library target %q still reported Installed=true", sp.ID, tid)
+		}
+	}
+}
+
+func TestDetectTargetsDesktopAndPluginSingleSourceOfTruth(t *testing.T) {
+	home, _ := isolateLibraryProbeEnv(t)
+
+	// 1. Desktop-only apps (macOS / Windows) are detected via real app installation, not stale config dirs.
+	if err := os.MkdirAll(filepath.Join(home, ".workbuddy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	switch goruntime.GOOS {
+	case "darwin":
+		for _, app := range []string{"Cursor.app", "Antigravity.app"} {
+			if err := os.MkdirAll(filepath.Join(home, "Applications", app), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// DeepSeek Harness Desktop bundle without ~/.dsh dir or PATH dsh
+		dshRoot := filepath.Join(home, "DSHDesktop")
+		createFakeExecutable(t, filepath.Join(dshRoot, "Contents", "Resources", "runtime", "cli", "bin"), "dsh")
+		t.Setenv("DSH_DESKTOP_ROOT", dshRoot)
+
+		byID := targetMap(DetectTargets(home, true))
+		if !byID["cursor"].Installed {
+			t.Errorf("expected cursor Installed=true when ~/Applications/Cursor.app exists")
+		}
+		if !byID["antigravity"].Installed {
+			t.Errorf("expected antigravity Installed=true when ~/Applications/Antigravity.app exists")
+		}
+		if !byID["dsh"].Installed {
+			t.Errorf("expected dsh Installed=true when DeepSeek Harness Desktop bundle exists without ~/.dsh")
+		}
+		if byID["workbuddy"].Installed {
+			t.Errorf("expected workbuddy Installed=false with only stale ~/.workbuddy dir")
+		}
+	case "windows":
+		localApp := filepath.Join(home, "AppData", "Local")
+		for _, rel := range []string{"Programs/cursor/Cursor.exe", "Programs/Antigravity/Antigravity.exe"} {
+			p := filepath.Join(localApp, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("exe"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		byID := targetMap(DetectTargets(home, true))
+		if !byID["cursor"].Installed {
+			t.Errorf("expected cursor Installed=true when Cursor.exe exists")
+		}
+		if !byID["antigravity"].Installed {
+			t.Errorf("expected antigravity Installed=true when Antigravity.exe exists")
+		}
+		if byID["workbuddy"].Installed {
+			t.Errorf("expected workbuddy Installed=false with only stale ~/.workbuddy dir")
+		}
+	}
+
+	// 2. External plugin targets follow ResolveBinary rather than stale config directories.
+	t.Cleanup(func() { RegisterPluginTargets(nil) })
+	if err := os.MkdirAll(filepath.Join(home, ".fakeplug"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pluginInstalled := false
+	RegisterPluginTargets([]PluginTargetSpec{
+		{
+			ID:               "fakeplug",
+			Name:             "Fake Plugin",
+			Binaries:         []string{"fakeplug"},
+			ResolveBinary:    func() (string, bool) {
+				if pluginInstalled {
+					return "/fake/bin/fakeplug", true
+				}
+				return "", false
+			},
+			ConfigDirUnix:    "~/.fakeplug",
+			ConfigDirWindows: "~/.fakeplug",
+			InstructionsPath: "AGENTS.md",
+		},
+	})
+	if byID := targetMap(DetectTargets(home, true)); byID["fakeplug"].Installed {
+		t.Fatalf("expected plugin target Installed=false when ResolveBinary returns false despite stale dir")
+	}
+	pluginInstalled = true
+	if byID := targetMap(DetectTargets(home, true)); !byID["fakeplug"].Installed {
+		t.Fatalf("expected plugin target Installed=true when ResolveBinary returns true")
 	}
 }
