@@ -10,6 +10,7 @@ import {
   type ClipboardEvent,
   type CSSProperties,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import type { Agent, CatCafePreset } from "../lib/api";
@@ -109,6 +110,7 @@ function pillTitle(seg: HighlightSegment): string {
 interface RichComposerInputProps {
   value: string;
   placeholder: string;
+  placeholderContent?: ReactNode;
   className: string;
   autoFocus?: boolean;
   agents: Agent[];
@@ -126,6 +128,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
     {
       value,
       placeholder,
+      placeholderContent,
       className,
       autoFocus = false,
       agents,
@@ -400,18 +403,21 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       }
     };
 
+    const hasRichPlaceholder = Boolean(placeholderContent);
+
     return (
       <>
-        <div
-          ref={editorRef}
-          role="textbox"
-          aria-multiline="true"
-          aria-label={placeholder}
-          contentEditable
-          suppressContentEditableWarning
-          spellCheck
-          className={`rich-composer-editor ${className}`}
-          data-placeholder={placeholder}
+        <div className="rich-composer-field">
+          <div
+            ref={editorRef}
+            role="textbox"
+            aria-multiline="true"
+            aria-label={placeholder}
+            contentEditable
+            suppressContentEditableWarning
+            spellCheck
+            className={`rich-composer-editor ${className}${hasRichPlaceholder ? " has-rich-placeholder" : ""}`}
+            data-placeholder={placeholder}
           onFocus={() => {
             focusedRef.current = true;
             onFocusChange(true);
@@ -492,6 +498,12 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
             onKeyDown(e);
           }}
         />
+          {hasRichPlaceholder && (
+            <div className={`rich-composer-placeholder ${className}`} aria-hidden="true">
+              {placeholderContent}
+            </div>
+          )}
+        </div>
         {pillHosts.map((host) =>
           createPortal(renderPillInner(host.seg), host.el, host.id),
         )}

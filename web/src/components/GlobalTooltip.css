@@ -84,7 +84,10 @@
 }
 
 .clowder-tooltip-kbd {
-  font-family: var(--font-code);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-code), sans-serif;
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
@@ -95,6 +98,12 @@
   background: rgba(255, 255, 255, 0.13);
   color: rgba(255, 255, 255, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.clowder-tooltip-kbd-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

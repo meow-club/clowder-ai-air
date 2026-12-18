@@ -71,6 +71,12 @@
     0 0 0 1px color-mix(in srgb, var(--blue) 46%, transparent);
 }
 
+.rich-composer-field {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
 .rich-composer-editor {
   width: 100%;
   min-width: 0;
@@ -91,6 +97,56 @@
   content: attr(data-placeholder);
   color: var(--ink-3);
   pointer-events: none;
+}
+
+.rich-composer-editor.has-rich-placeholder:empty::before {
+  content: none;
+}
+
+.rich-composer-placeholder {
+  display: none;
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  max-height: none;
+  padding-right: 2px;
+  color: var(--ink-3);
+  font-family: var(--font-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+}
+
+.rich-composer-editor.has-rich-placeholder:empty + .rich-composer-placeholder {
+  display: block;
+}
+
+.composer-placeholder-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 5.5px;
+  margin: 0 3px;
+  border-radius: 5px;
+  background: rgba(55, 53, 47, 0.065);
+  color: var(--ink-2);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-code), sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  vertical-align: 0.04em;
+}
+
+.composer-placeholder-kbd:first-child {
+  margin-left: 0;
+}
+
+:root[data-theme="dark"] .composer-placeholder-kbd {
+  background: rgba(255, 255, 255, 0.09);
 }
 
 .composer-editor {

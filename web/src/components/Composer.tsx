@@ -54,6 +54,7 @@ import { isImeComposing } from "../lib/ime";
 import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
+import { ReturnKeyIcon } from "./ReturnKeyIcon";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
 import { QueueDockPanel } from "./QueueDockPanel";
@@ -170,6 +171,7 @@ interface ComposerProps {
 const isMacPlatform =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const queueModifierLabel = isMacPlatform ? "⌘" : "Ctrl";
 const queueShortcutLabel = isMacPlatform ? "⌘↵" : "Ctrl+↵";
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
@@ -992,6 +994,21 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           ? styleCopy.composerProjectPlaceholder
           : styleCopy.composerDefaultPlaceholder;
 
+  const placeholderContent =
+    variant !== "draft" && queueAwareBusy ? (
+      <>
+        <kbd className="composer-placeholder-kbd">
+          <ReturnKeyIcon size={11.5} />
+        </kbd>
+        <span>立刻插入，</span>
+        <kbd className="composer-placeholder-kbd">
+          <span>{queueModifierLabel}</span>
+          <ReturnKeyIcon size={11.5} />
+        </kbd>
+        <span>排入队列…</span>
+      </>
+    ) : undefined;
+
   const popClass = "mention-pop";
   const hasExplicitMentionToken = highlightSegments.some(
     (seg) => seg.kind === "mention" || seg.kind === "group",
@@ -1203,6 +1220,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         className={variant === "draft" ? "draft-editor" : "composer-editor"}
         value={draft.text}
         placeholder={placeholder}
+        placeholderContent={placeholderContent}
         agents={availAgents}
         presets={presets}
         onChange={setText}

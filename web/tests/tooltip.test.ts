@@ -65,6 +65,18 @@ test("parseTooltipContent extracts cross-platform keyboard shortcut keycaps", ()
     main: "上一条",
     kbd: "↑",
   });
+  assert.deepEqual(parseTooltipContent("立刻插入 (↵)"), {
+    main: "立刻插入",
+    kbd: "↵",
+  });
+  assert.deepEqual(parseTooltipContent("排入队列 (\u2318↵)"), {
+    main: "排入队列",
+    kbd: "\u2318↵",
+  });
+  assert.deepEqual(parseTooltipContent("排入队列 (Ctrl+↵)"), {
+    main: "排入队列",
+    kbd: "Ctrl ↵",
+  });
 });
 
 test("parseTooltipContent avoids mis-splitting short qualifiers, currency labels, and enumerations", () => {
