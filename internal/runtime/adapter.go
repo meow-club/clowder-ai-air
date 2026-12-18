@@ -148,6 +148,7 @@ func BuiltinSpecs() []AdapterSpec {
 			SupportsSteer:       true,
 			FallbackModels:      []string{"gpt-5.3-codex", "o3-pro", "o4-mini"},
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
+			ResolveBinary:       resolveCodexBinaryPath,
 			ProbeModels:         probeCodexModels,
 			Auth: &AuthSpec{
 				Methods: []AuthMethodSpec{
