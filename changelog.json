@@ -17,7 +17,7 @@
       },
       {
         "category": "improvement",
-        "text": "支持自动发现并运行 Codex Desktop 内置 CLI、完善原生 Kimi Code 检测与一键安装（兼容 Windows 短路径），已配对手机支持原地重命名并修正 Android 默认设备名，同时在系统提示词中内置官方仓库反馈引导。"
+        "text": "支持自动发现并运行 Codex Desktop 内置 CLI、完善原生 Kimi Code 检测与一键安装（兼容 Windows 短路径），「设置 → CLI 工具」支持随时取消进行中的单个安装或升级，已配对手机支持原地重命名并修正 Android 默认设备名，同时在系统提示词中内置官方仓库反馈引导。"
       },
       {
         "category": "fix",
