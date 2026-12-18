@@ -401,8 +401,8 @@ export async function applyAppUpdate(): Promise<void> {
   }
 }
 
-export function openUpdateModal(): void {
-  setState({ modalOpen: true, actionError: "" });
+export function openUpdateModal(keepError = false): void {
+  setState(keepError ? { modalOpen: true } : { modalOpen: true, actionError: "" });
 }
 
 export function closeUpdateModal(): void {
