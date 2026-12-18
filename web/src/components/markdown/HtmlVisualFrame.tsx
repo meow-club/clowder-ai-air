@@ -612,6 +612,8 @@ export function HtmlVisualFrame({
                 ref={modalIframeRef}
                 className="md-visual-iframe-full"
                 sandbox="allow-scripts"
+                allowFullScreen
+                allow="fullscreen *"
                 srcDoc={srcDoc}
                 title={displayTitle}
               />

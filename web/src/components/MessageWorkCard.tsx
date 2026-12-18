@@ -202,6 +202,8 @@ export function MessageWorkCard({
               title={workRef.title}
               className="msg-work-inline-iframe"
               sandbox="allow-scripts"
+              allowFullScreen
+              allow="fullscreen *"
             />
           )}
 
