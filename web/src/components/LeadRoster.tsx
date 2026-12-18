@@ -406,6 +406,7 @@ export function LeadRoster({
                         {spec.effortPart && (
                           <span
                             className={`runtime-effort-kbd is-compact${spec.effortSource === "topic" ? " is-overridden" : ""}`}
+                            data-effort-tier={spec.effortTier ?? undefined}
                           >
                             {spec.effortPart}
                           </span>

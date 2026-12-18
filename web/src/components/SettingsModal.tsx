@@ -52,7 +52,11 @@ import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
 import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
-import { resolveAgentRuntimeDisplay, shortenModelLabel } from "../lib/topicEffort";
+import {
+  resolveAgentRuntimeDisplay,
+  resolveEffortTier,
+  shortenModelLabel,
+} from "../lib/topicEffort";
 import { fetchCached, getCached, subscribeCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -1017,7 +1021,12 @@ export function SettingsModal({
                                   <span className="member-row-model">{modelText}</span>
                                 )}
                                 {effortText && (
-                                  <span className="member-row-effort">{effortText}</span>
+                                  <span
+                                    className="member-row-effort"
+                                    data-effort-tier={display.effortTier ?? undefined}
+                                  >
+                                    {effortText}
+                                  </span>
                                 )}
                               </span>
                             ) : null}
@@ -1758,7 +1767,15 @@ export function SettingsModal({
                                 : "CLI 默认"}
                           </span>
                           {availableEffortLevels.length > 0 && (
-                            <span className="inset-effort-tag">
+                            <span
+                              className="inset-effort-tag"
+                              data-effort-tier={
+                                resolveEffortTier(
+                                  draft.reasoningEffort || defaultEffortHint,
+                                  availableEffortLevels,
+                                ) ?? undefined
+                              }
+                            >
                               {draft.reasoningEffort
                                 ? formatEffortShort(draft.reasoningEffort)
                                 : defaultEffortHint

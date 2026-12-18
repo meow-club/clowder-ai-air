@@ -26,6 +26,7 @@ import {
 } from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import { collectMessageWorkRefs } from "../lib/works";
+import type { EffortTier } from "../lib/topicEffort";
 import {
   AVATAR_SIZE,
   AgentAvatar,
@@ -247,6 +248,7 @@ interface TimelineMessageRowProps {
   runtimeModelLine?: string;
   runtimeModelBadge?: string;
   runtimeEffortBadge?: string;
+  runtimeEffortTier?: EffortTier | null;
   runtimeEffortOverridden?: boolean;
   worksById?: Map<string, Work>;
   triggerMsg?: Message;
@@ -284,6 +286,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   runtimeModelLine,
   runtimeModelBadge,
   runtimeEffortBadge,
+  runtimeEffortTier,
   runtimeEffortOverridden = false,
   worksById,
   triggerMsg,
@@ -733,6 +736,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const resolvedModelBadge =
     runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? "");
   const resolvedEffortBadge = runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "";
+  const resolvedEffortTier =
+    runtimeEffortTier !== undefined ? runtimeEffortTier : (fallbackRuntime?.effortTier ?? null);
   const modelLine = resolvedModelLine;
   const drawerModelLine = resolvedModelLine;
   const hasMetaInfo = Boolean(modelLine || hasUsage);
@@ -820,6 +825,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             {resolvedEffortBadge && (
               <span
                 className={`runtime-effort-kbd is-compact${runtimeEffortOverridden ? " is-overridden" : ""}`}
+                data-effort-tier={resolvedEffortTier ?? undefined}
                 title={modelLine || resolvedEffortBadge}
               >
                 {resolvedEffortBadge}

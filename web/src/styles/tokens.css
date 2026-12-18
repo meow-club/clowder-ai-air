@@ -38,6 +38,20 @@
   --danger: #d94343;
   --danger-tint: rgba(217, 67, 67, 0.1);
 
+  /* Reasoning effort semantic heat scale (0=off/min -> 5=ultra/persistent) */
+  --effort-0-bg: rgba(74, 56, 38, 0.068);
+  --effort-0-ink: rgba(60, 52, 45, 0.56);
+  --effort-1-bg: rgba(15, 138, 110, 0.105);
+  --effort-1-ink: #0c725a;
+  --effort-2-bg: rgba(35, 131, 226, 0.11);
+  --effort-2-ink: #196ec2;
+  --effort-3-bg: rgba(217, 130, 24, 0.13);
+  --effort-3-ink: #a65c08;
+  --effort-4-bg: rgba(224, 82, 45, 0.13);
+  --effort-4-ink: #bd3b1a;
+  --effort-5-bg: rgba(155, 58, 178, 0.13);
+  --effort-5-ink: #84259c;
+
   /* Shadows */
   --shadow-island: 0 1px 2px rgba(15, 15, 15, 0.04), 0 0 0 1px rgba(15, 15, 15, 0.055);
   --shadow-pop: 0 10px 26px rgba(15, 15, 15, 0.11), 0 2px 6px rgba(15, 15, 15, 0.06),
@@ -90,6 +104,20 @@
   --amber-tint: rgba(230, 169, 68, 0.14);
   --danger: #ff7369;
   --danger-tint: rgba(255, 115, 105, 0.16);
+
+  /* Reasoning effort semantic heat scale (dark) */
+  --effort-0-bg: rgba(255, 255, 255, 0.075);
+  --effort-0-ink: #9c9890;
+  --effort-1-bg: rgba(52, 199, 159, 0.16);
+  --effort-1-ink: #56d4b0;
+  --effort-2-bg: rgba(78, 161, 243, 0.18);
+  --effort-2-ink: #78b9f8;
+  --effort-3-bg: rgba(240, 168, 56, 0.18);
+  --effort-3-ink: #f2b755;
+  --effort-4-bg: rgba(244, 114, 82, 0.19);
+  --effort-4-ink: #f78c70;
+  --effort-5-bg: rgba(198, 114, 224, 0.2);
+  --effort-5-ink: #d995ee;
 
   --shadow-island: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.06);
 

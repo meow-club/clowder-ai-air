@@ -738,6 +738,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           sub: spec.fullText,
           subModel: spec.shortModelPart,
           subEffort: spec.effortPart,
+          subEffortTier: spec.effortTier,
           subEffortOverridden: spec.effortSource === "topic",
           agent: a as Agent | undefined,
         };
@@ -747,6 +748,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         aliases: [] as string[],
         subModel: s.sub,
         subEffort: "",
+        subEffortTier: null,
         subEffortOverridden: false,
       })),
     ];
@@ -1067,6 +1069,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   {item.subEffort && (
                     <span
                       className={`runtime-effort-kbd is-compact${item.subEffortOverridden ? " is-overridden" : ""}`}
+                      data-effort-tier={item.subEffortTier ?? undefined}
                     >
                       {item.subEffort}
                     </span>

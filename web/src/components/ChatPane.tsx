@@ -65,7 +65,7 @@ import {
   setTopicScrollSnapshot,
   type TopicScrollSnapshot,
 } from "../lib/scrollMemory";
-import { resolveAgentRuntimeDisplay } from "../lib/topicEffort";
+import { resolveAgentRuntimeDisplay, type EffortTier } from "../lib/topicEffort";
 import { resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { CenterTabViewer, type TopicCenterTabs } from "./CenterTabViewer";
 import {
@@ -1098,7 +1098,13 @@ export function ChatPane({
   const agentRuntimeMetaById = useMemo(() => {
     const map = new Map<
       string,
-      { line: string; modelBadge: string; effortBadge: string; effortOverridden: boolean }
+      {
+        line: string;
+        modelBadge: string;
+        effortBadge: string;
+        effortTier: EffortTier | null;
+        effortOverridden: boolean;
+      }
     >();
     for (const a of agents) {
       const ov = topic.agentEfforts?.[a.id];
@@ -1108,6 +1114,7 @@ export function ChatPane({
         line: formatted.fullText,
         modelBadge: display.modelShortLabel,
         effortBadge: display.effortLabel,
+        effortTier: display.effortTier,
         effortOverridden: display.effortSource === "topic",
       });
     }
@@ -1800,6 +1807,7 @@ export function ChatPane({
                 runtimeModelLine={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.line : undefined}
                 runtimeModelBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.modelBadge : undefined}
                 runtimeEffortBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortBadge : undefined}
+                runtimeEffortTier={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortTier : null}
                 runtimeEffortOverridden={
                   m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortOverridden : false
                 }

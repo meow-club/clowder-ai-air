@@ -444,7 +444,20 @@
   flex-shrink: 0;
 }
 
-/* Unified ⌘K-style warm-gray keycaps for member model & reasoning effort badges */
+.inset-effort-tag[data-effort-tier] {
+  background: var(--_ef-bg);
+  color: var(--_ef-ink);
+  box-shadow: none;
+}
+
+/* Unified ⌘K-style keycaps + Codex-style semantic heat tiers (0..5) */
+[data-effort-tier="0"] { --_ef-bg: var(--effort-0-bg); --_ef-ink: var(--effort-0-ink); }
+[data-effort-tier="1"] { --_ef-bg: var(--effort-1-bg); --_ef-ink: var(--effort-1-ink); }
+[data-effort-tier="2"] { --_ef-bg: var(--effort-2-bg); --_ef-ink: var(--effort-2-ink); }
+[data-effort-tier="3"] { --_ef-bg: var(--effort-3-bg); --_ef-ink: var(--effort-3-ink); }
+[data-effort-tier="4"] { --_ef-bg: var(--effort-4-bg); --_ef-ink: var(--effort-4-ink); }
+[data-effort-tier="5"] { --_ef-bg: var(--effort-5-bg); --_ef-ink: var(--effort-5-ink); }
+
 .runtime-model-kbd {
   display: inline-flex;
   align-items: center;
@@ -463,6 +476,7 @@
 }
 
 .runtime-effort-kbd {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -470,8 +484,8 @@
   min-width: 22px;
   padding: 0 5.5px;
   border-radius: 5px;
-  background: var(--selected);
-  color: var(--ink);
+  background: var(--_ef-bg, var(--selected));
+  color: var(--_ef-ink, var(--ink));
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
@@ -486,9 +500,16 @@
   font-size: 10px;
 }
 
-.runtime-effort-kbd.is-overridden {
-  background: var(--blue-tint);
-  color: var(--blue);
+.runtime-effort-kbd.is-overridden::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--blue);
+  box-shadow: 0 0 0 1.5px var(--elevated);
 }
 
 .thin-scroll {

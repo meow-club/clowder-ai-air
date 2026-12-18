@@ -13,6 +13,44 @@ export const EFFORT_SHORT: Record<string, string> = {
   persistent: "持续",
 };
 
+/**
+ * Semantic heat tier (0..5) for reasoning effort badges so the same effort word
+ * keeps a consistent visual temperature across harnesses with 3, 4, 5, or 7 tiers.
+ */
+export type EffortTier = 0 | 1 | 2 | 3 | 4 | 5;
+
+const EFFORT_TIER_MAP: Record<string, EffortTier> = {
+  off: 0,
+  none: 0,
+  minimal: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 4,
+  max: 4,
+  ultra: 5,
+  persistent: 5,
+};
+
+export function resolveEffortTier(
+  level: string,
+  availableLevels?: readonly string[],
+): EffortTier | null {
+  const key = level.trim().toLowerCase();
+  if (!key) return null;
+  if (key in EFFORT_TIER_MAP) {
+    return EFFORT_TIER_MAP[key];
+  }
+  if (availableLevels && availableLevels.length > 1) {
+    const idx = availableLevels.findIndex((lv) => lv.trim().toLowerCase() === key);
+    if (idx >= 0) {
+      const scaled = Math.round((idx / (availableLevels.length - 1)) * 4) + 1;
+      return Math.max(1, Math.min(5, scaled)) as EffortTier;
+    }
+  }
+  return 2;
+}
+
 export function formatEffortShort(level: string): string {
   const key = level.trim().toLowerCase();
   return EFFORT_SHORT[key] ?? level;
@@ -84,6 +122,7 @@ export interface AgentRuntimeDisplay {
   isDefaultModel: boolean;
   effort: string;
   effortLabel: string;
+  effortTier: EffortTier | null;
   effortSource: "topic" | "agent" | "default" | "none";
 }
 
@@ -95,6 +134,7 @@ export interface FormattedAgentRuntime {
   modelPart: string;
   shortModelPart: string;
   effortPart: string;
+  effortTier: EffortTier | null;
   fullText: string;
   effortSource: AgentRuntimeDisplay["effortSource"];
 }
@@ -180,6 +220,7 @@ export function resolveAgentRuntimeDisplay(
     isDefaultModel,
     effort,
     effortLabel: effort ? formatEffortShort(effort) : "",
+    effortTier: resolveEffortTier(effort, meta.efforts),
     effortSource,
   };
 }
@@ -214,6 +255,7 @@ export function formatAgentRuntimeParts(
     modelPart,
     shortModelPart,
     effortPart,
+    effortTier: display.effortTier,
     fullText,
     effortSource: display.effortSource,
   };

@@ -7,6 +7,7 @@ import {
   formatEffortShort,
   resolveAgentEffortMeta,
   resolveAgentRuntimeDisplay,
+  resolveEffortTier,
   shortenModelLabel,
 } from "../src/lib/topicEffort.ts";
 
@@ -92,6 +93,33 @@ test("formatEffortShort maps off, minimal, persistent and preserves unknown valu
   assert.equal(formatEffortShort("persistent"), "持续");
   assert.equal(formatEffortShort("ultra"), "Ultra");
   assert.equal(formatEffortShort("custom"), "custom");
+});
+
+test("resolveEffortTier keeps consistent semantic heat tiers across 3-to-7-level harnesses and interpolates unknown labels", () => {
+  assert.equal(resolveEffortTier(""), null);
+  assert.equal(resolveEffortTier("off"), 0);
+  assert.equal(resolveEffortTier("none"), 0);
+  assert.equal(resolveEffortTier("minimal"), 0);
+  assert.equal(resolveEffortTier("low"), 1);
+  assert.equal(resolveEffortTier("medium"), 2);
+  assert.equal(resolveEffortTier("high"), 3);
+  assert.equal(resolveEffortTier("xhigh"), 4);
+  assert.equal(resolveEffortTier("max"), 4);
+  assert.equal(resolveEffortTier("ultra"), 5);
+  assert.equal(resolveEffortTier("persistent"), 5);
+
+  // Same effort word maps to the exact same tier regardless of harness ladder size
+  const devin3 = ["medium", "high", "max"];
+  const codex7 = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  assert.equal(resolveEffortTier("high", devin3), resolveEffortTier("high", codex7));
+  assert.equal(resolveEffortTier("max", devin3), resolveEffortTier("max", codex7));
+
+  // Unknown custom effort labels interpolate monotonically across availableLevels
+  const custom = ["eco", "balanced", "deep", "turbo"];
+  assert.equal(resolveEffortTier("eco", custom), 1);
+  assert.equal(resolveEffortTier("turbo", custom), 5);
+  assert.ok((resolveEffortTier("balanced", custom) ?? 0) < (resolveEffortTier("deep", custom) ?? 0));
+  assert.equal(resolveEffortTier("mystery"), 2);
 });
 
 test("resolveAgentRuntimeDisplay resolves live CLI default model & effort when agent uses defaults", () => {

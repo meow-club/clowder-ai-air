@@ -314,7 +314,7 @@
   min-width: 0;
 }
 
-.mention-item.is-selected .runtime-effort-kbd:not(.is-overridden) {
+.mention-item.is-selected .runtime-effort-kbd[data-effort-tier="0"] {
   background: var(--paper);
 }
 

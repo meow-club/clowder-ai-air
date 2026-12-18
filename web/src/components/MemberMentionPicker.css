@@ -319,7 +319,7 @@
   flex-shrink: 0;
 }
 
-.member-pop-row.is-selected .runtime-effort-kbd:not(.is-overridden) {
+.member-pop-row.is-selected .runtime-effort-kbd[data-effort-tier="0"] {
   background: var(--paper);
 }
 
