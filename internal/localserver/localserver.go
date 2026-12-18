@@ -3,7 +3,6 @@ package localserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -16,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
@@ -155,12 +153,6 @@ func listenLocal(addr string) (net.Listener, string, error) {
 		}
 	}
 	return nil, "", err
-}
-
-func isAddrInUse(err error) bool {
-	return errors.Is(err, syscall.EADDRINUSE) ||
-		errors.Is(err, syscall.Errno(10048)) ||
-		errors.Is(err, syscall.Errno(10013))
 }
 
 func isLoopbackHost(host string) bool {

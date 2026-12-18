@@ -21,7 +21,8 @@
   font-size: 12px;
   font-weight: 400;
   color: var(--ink-2);
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -149,7 +150,8 @@
 }
 
 .cli-inset-group {
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   border-radius: 10px;
   overflow: hidden;
 }
@@ -192,12 +194,11 @@
   width: 24px;
   height: 24px;
   border-radius: 6px;
-  background: var(--paper);
+  background: var(--subtle);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 0 0 1px var(--hairline);
 }
 
 .cli-main {
@@ -256,7 +257,7 @@
   height: 6px;
   border-radius: 50%;
   background: var(--blue);
-  box-shadow: 0 0 0 1.5px var(--subtle);
+  box-shadow: 0 0 0 1.5px var(--card);
 }
 
 .cli-ver-line {
@@ -396,7 +397,7 @@
   margin: 0;
   padding: 6px 8px;
   border-radius: 6px;
-  background: var(--paper);
+  background: var(--subtle);
   color: var(--ink-2);
   font-family: var(--font-code);
   font-size: 11px;
@@ -472,12 +473,11 @@
 .cli-term-tag {
   font-size: 10.5px;
   color: var(--ink-3);
-  background: var(--paper);
+  background: var(--subtle);
   border-radius: 4px;
   padding: 0 5px;
   line-height: 17px;
   flex-shrink: 0;
-  box-shadow: 0 0 0 1px var(--hairline);
 }
 
 .cli-missing-cmd {

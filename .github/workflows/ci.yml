@@ -31,6 +31,7 @@ jobs:
       - name: Run Go tests (Linux with race detector)
         if: matrix.os == 'ubuntu-latest'
         run: |
+          go vet ./cmd/clowder ./internal/...
           go test -race ./cmd/clowder ./internal/...
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...
 
@@ -40,6 +41,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
+          go vet ./cmd/clowder ./internal/...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./cmd/clowder ./internal/...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CGO_ENABLED = "0"
@@ -80,32 +83,97 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check schema and core engine scope
-        run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-          CHANGED_FILES="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
+      - name: Check formatting, PR quality and architecture boundaries
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+
+          CHANGED_FILES="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          FAILED=0
+
+          # 1. Incremental gofmt gate on added/modified Go files in this PR only.
+          UNFORMATTED=""
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            [ -f "$f" ] || continue
+            if [ -n "$(gofmt -l "$f")" ]; then
+              UNFORMATTED="${UNFORMATTED}${f}"$'\n'
+            fi
+          done < <(git diff --name-only --diff-filter=ACM "$BASE_SHA" "$HEAD_SHA" -- '*.go')
+
+          if [ -n "$UNFORMATTED" ]; then
+            echo "::error title=Go 格式门禁失败::以下改动文件未通过 gofmt 检查，请运行 gofmt -w 后重推：$(echo "$UNFORMATTED" | paste -sd ', ' -)"
+            FAILED=1
+          fi
+
+          # 2. Require substantive PR description (reject empty / comment-only template submissions).
+          STRIPPED_BODY="$(python3 - <<'PY'
+          import os, re
+          body = os.environ.get("PR_BODY", "")
+          body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+          lines = [ln.strip() for ln in body.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+          print("\n".join(lines).strip())
+          PY
+          )"
+          BODY_LEN="${#STRIPPED_BODY}"
+          HAS_ISSUE_REF=0
+          if printf '%s' "$STRIPPED_BODY" | grep -Eq '(^|[^[:alnum:]_])#[0-9]+'; then
+            HAS_ISSUE_REF=1
+          fi
+
+          if [ "$BODY_LEN" -lt 20 ]; then
+            echo "::error title=PR 说明缺失::请按 PR 模板写明根因证据、改动层级选择与验证记录，不接受空白或仅保留模板标题的 PR。"
+            FAILED=1
+          fi
+
+          # 3. Schema table, guard-test and core engine scope checks.
           SCHEMA_FLAG=0
-          if echo "$CHANGED_FILES" | grep -qx "internal/store/schema_guard_test.go"; then
+          if printf '%s\n' "$CHANGED_FILES" | grep -qx "internal/store/schema_guard_test.go"; then
             SCHEMA_FLAG=1
           fi
           if git diff -U0 "$BASE_SHA" "$HEAD_SHA" -- 'internal/store/*.go' ':(exclude)*_test.go' | grep -E '^\+.*CREATE[[:space:]]+(VIRTUAL[[:space:]]+)?TABLE' >/dev/null; then
             SCHEMA_FLAG=1
           fi
 
+          GUARD_FILES="$(printf '%s\n' "$CHANGED_FILES" | grep -E '^(internal/store/schema_guard_test\.go|internal/procutil/audit_test\.go|internal/.+/parity_test\.go)$' || true)"
           ENGINE_ADDED="$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" -- 'internal/engine/*.go' ':(exclude)*_test.go' | awk '{sum += $1} END {print sum + 0}')"
 
           {
             echo "## Architecture Guardrail Summary"
             echo ""
+            echo "- Incremental \`gofmt\` clean: \`$([ -z "$UNFORMATTED" ] && echo yes || echo no)\`"
+            echo "- Substantive PR body length: \`$BODY_LEN\`"
             echo "- Schema table change detected: \`$SCHEMA_FLAG\`"
             echo "- \`internal/engine\` non-test lines added: \`$ENGINE_ADDED\`"
+            if [ -n "$GUARD_FILES" ]; then
+              echo "- Guard test files touched: \`$(echo "$GUARD_FILES" | paste -sd ', ' -)\`"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$SCHEMA_FLAG" -eq 1 ]; then
-            echo "::warning title=Schema 表变更提醒::本 PR 涉及 SQLite 业务表或 schema_guard_test.go 变更。请确认已通过 RFC 对齐，且未引入持久化 Jobs 队列、跨表事务对账或多头状态机（见 CONTRIBUTING.md）。"
+          if [ "$SCHEMA_FLAG" -eq 1 ] && [ "$HAS_ISSUE_REF" -eq 0 ]; then
+            echo "::error title=Schema 变更缺少 RFC 关联::本 PR 涉及 SQLite 业务表或 schema_guard_test.go 变更，请在 PR 正文关联已对齐的 RFC Issue（#编号），详见 CONTRIBUTING.md。"
+            FAILED=1
+          elif [ "$SCHEMA_FLAG" -eq 1 ]; then
+            echo "::warning title=Schema 表变更提醒::本 PR 涉及 SQLite 业务表或 schema_guard_test.go 变更，请确认已按 RFC 对齐且未引入多头状态机。"
           fi
-          if [ "$ENGINE_ADDED" -gt 400 ]; then
-            echo "::warning title=核心编排改动较大提醒::internal/engine 非测试代码新增 ${ENGINE_ADDED} 行（> 400）。请确认本 PR 仅聚焦单一目标且已提前对齐方案（见 CONTRIBUTING.md）。"
+
+          if [ "$ENGINE_ADDED" -gt 400 ] && [ "$HAS_ISSUE_REF" -eq 0 ]; then
+            echo "::error title=核心编排大改缺少 RFC 关联::internal/engine 非测试代码新增 ${ENGINE_ADDED} 行（> 400），请先在 RFC Issue 对齐并在 PR 正文关联 #编号，详见 CONTRIBUTING.md。"
+            FAILED=1
+          elif [ "$ENGINE_ADDED" -gt 400 ]; then
+            echo "::warning title=核心编排改动较大提醒::internal/engine 非测试代码新增 ${ENGINE_ADDED} 行（> 400），请确认仅聚焦单一目标。"
           fi
+
+          if [ -n "$GUARD_FILES" ]; then
+            echo "::warning title=架构守卫文件变更::本 PR 修改了守卫测试（$(echo "$GUARD_FILES" | paste -sd ', ' -)），合并前请重点核对未放宽红线门禁。"
+          fi
+
+          exit "$FAILED"

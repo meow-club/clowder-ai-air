@@ -92,7 +92,8 @@
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;
@@ -504,15 +505,11 @@
   border-radius: 999px;
   background: var(--blue);
   color: #ffffff;
-  box-shadow: 0 0 0 1.5px var(--subtle);
+  box-shadow: 0 0 0 1.5px var(--card);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
-}
-
-:root[data-theme="dark"] .ingress-av-check {
-  box-shadow: 0 0 0 1.5px #242422;
 }
 
 .ingress-row-avatars {
@@ -524,15 +521,11 @@
 .ingress-row-av {
   display: inline-flex;
   border-radius: 6px;
-  box-shadow: 0 0 0 1.5px var(--subtle);
+  box-shadow: 0 0 0 1.5px var(--card);
 }
 
 .ingress-row-av + .ingress-row-av {
   margin-left: -4px;
-}
-
-:root[data-theme="dark"] .ingress-row-av {
-  box-shadow: 0 0 0 1.5px #242422;
 }
 
 .ingress-hmac-cell {

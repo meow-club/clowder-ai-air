@@ -242,6 +242,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   padding: 20px 26px 32px;
+  background: var(--canvas);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -256,6 +257,7 @@
   gap: 10px;
   padding: 40px 24px;
   text-align: center;
+  background: var(--canvas);
   color: var(--ink-2);
 }
 
@@ -263,7 +265,8 @@
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   color: var(--ink-3);
   display: flex;
   align-items: center;
@@ -325,7 +328,7 @@
 }
 
 .sched-name-input:focus {
-  background: var(--paper);
+  background: var(--card);
   border-color: var(--hairline-strong);
 }
 
@@ -350,7 +353,8 @@
 /* Variant B: Apple System Settings / IngressSettingsTab Inset Grouped Rows */
 .sched-inset-group {
   flex-shrink: 0;
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   border-radius: 10px;
   overflow: hidden;
 }
@@ -408,10 +412,9 @@
 }
 
 .sched-preset-btn.is-on {
-  background: var(--paper);
+  background: var(--subtle);
   color: var(--ink-strong);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.06);
 }
 
 .sched-inset-input,
@@ -419,8 +422,8 @@
   height: 27px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid var(--hairline);
-  background: var(--paper);
+  border: 1px solid var(--hairline-strong);
+  background: var(--canvas);
   font-size: 12.5px;
   color: var(--ink-strong);
   outline: none;
@@ -445,12 +448,12 @@
   display: inline-flex;
   padding: 2px;
   border-radius: 7px;
-  background: rgba(55, 53, 47, 0.055);
+  background: var(--subtle);
   gap: 2px;
 }
 
 :root[data-theme="dark"] .sched-seg {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(0, 0, 0, 0.26);
 }
 
 .sched-seg button {
@@ -462,10 +465,15 @@
 }
 
 .sched-seg button.is-on {
-  background: var(--paper);
+  background: var(--card);
   color: var(--ink-strong);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.06);
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08), 0 0 0 0.5px var(--hairline);
+}
+
+:root[data-theme="dark"] .sched-seg button.is-on {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 .sched-toggle-chip {
@@ -474,8 +482,7 @@
   border-radius: 6px;
   font-size: 12px;
   color: var(--ink-2);
-  background: var(--paper);
-  border: 1px solid var(--hairline);
+  background: var(--subtle);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -550,7 +557,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1.5px solid var(--subtle);
+  border: 1.5px solid var(--card);
 }
 
 /* Project chips inside inset row */
@@ -558,7 +565,7 @@
   height: 25px;
   padding: 0 7px 0 8px;
   border-radius: 6px;
-  background: var(--paper);
+  background: var(--subtle);
   font-family: var(--font-code);
   font-size: 11.5px;
   color: var(--ink);
@@ -672,7 +679,8 @@
   border-radius: 5px;
   font-size: 11px;
   color: var(--ink-2);
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
   display: inline-flex;
   align-items: center;
 }
@@ -685,7 +693,7 @@
   font-size: 12.5px;
   font-weight: 500;
   border: 1px solid var(--hairline);
-  background: var(--paper);
+  background: var(--card);
   color: var(--ink);
   display: inline-flex;
   align-items: center;
