@@ -603,7 +603,7 @@ function FileTabContent({
           <iframe
             src={data.sandboxUrl}
             title={data.name}
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-downloads"
             allowFullScreen
             allow="fullscreen *"
             className="center-viewer-embed"

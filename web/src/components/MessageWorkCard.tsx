@@ -1,6 +1,12 @@
 import { ChevronDown, ChevronUp, ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { workVersionRawUrl, type Agent, type Work, type WorkCardRef } from "../lib/api";
+import {
+  workHTMLPreviewUrl,
+  workVersionRawUrl,
+  type Agent,
+  type Work,
+  type WorkCardRef,
+} from "../lib/api";
 import { useRelayMediaUrl } from "./RelayImage";
 import { WorkCardThumbnail } from "./WorkCard";
 import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
@@ -71,8 +77,10 @@ export function MessageWorkCard({
   const [docLoading, setDocLoading] = useState(false);
 
   const rawUrl = workVersionRawUrl(workRef.workId, workRef.version);
-  const { resolvedUrl: mediaUrl } = useRelayMediaUrl(expanded ? rawUrl : "");
-  const effectiveRawUrl = mediaUrl || rawUrl;
+  const previewUrl =
+    workRef.kind === "html" ? workHTMLPreviewUrl(workRef.workId, workRef.version) : rawUrl;
+  const { resolvedUrl: mediaUrl } = useRelayMediaUrl(expanded ? previewUrl : "");
+  const effectiveRawUrl = mediaUrl || previewUrl;
   const resolvedMime = useMemo(() => {
     if (work?.latest?.version === workRef.version && work.latest.mimeType) {
       return work.latest.mimeType;
@@ -201,7 +209,7 @@ export function MessageWorkCard({
               src={effectiveRawUrl}
               title={workRef.title}
               className="msg-work-inline-iframe"
-              sandbox="allow-scripts"
+              sandbox="allow-scripts allow-downloads"
               allowFullScreen
               allow="fullscreen *"
             />

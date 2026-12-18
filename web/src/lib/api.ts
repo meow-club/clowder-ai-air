@@ -2841,6 +2841,11 @@ export function workVersionRawUrl(workId: string, version: number, download = fa
   return download ? `${base}?download=1` : base;
 }
 
+// raw 响应带 immutable 缓存，HTML 预览用固定参数区分旧 CSP 缓存。
+export function workHTMLPreviewUrl(workId: string, version: number): string {
+  return `${workVersionRawUrl(workId, version)}?csp=2`;
+}
+
 export type DeliveryMode = "auto" | "queue" | "steer" | "interrupt";
 export type QueueSourceType = "user" | "event" | "schedule" | "handoff" | "system";
 export type DispatchTargetMode = "now" | "steer" | "interrupt" | "keep";
