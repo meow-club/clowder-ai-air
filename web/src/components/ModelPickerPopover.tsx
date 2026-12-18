@@ -132,6 +132,7 @@ interface ModelPickerPopoverProps {
   model: string;
   reasoningEffort: string;
   scanning: boolean;
+  hasReadinessBanner: boolean;
   anchorRef: RefObject<HTMLElement | null>;
   onSelectModel: (model: string, nextEffort: string, shouldClose: boolean) => void;
   onSelectEffort: (effort: string) => void;
@@ -146,6 +147,7 @@ export function ModelPickerPopover({
   model,
   reasoningEffort,
   scanning,
+  hasReadinessBanner,
   anchorRef,
   onSelectModel,
   onSelectEffort,
@@ -205,7 +207,7 @@ export function ModelPickerPopover({
       window.removeEventListener("resize", onWinChange);
       window.removeEventListener("scroll", onWinChange, true);
     };
-  }, [showCustomInput, model, options.length]);
+  }, [showCustomInput, model, options.length, hasReadinessBanner]);
 
   const normalized = useMemo(
     () => options.map((o) => normalizeModelOption(adapter, o)),

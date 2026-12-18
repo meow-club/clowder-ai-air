@@ -63,18 +63,22 @@ func (m *Manager) GetAccountView(ctx context.Context, accountID string) (Account
 		return AccountView{}, false
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	v := m.readVaultLocked()
-	liveIDs, changed := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}
 	idx := findAccountIndex(v.Accounts, accountID, "")
 	if idx < 0 {
+		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
 		return AccountView{}, false
 	}
 	acc := v.Accounts[idx]
-	return toAccountView(acc, liveIDs[acc.Adapter] == acc.ID, m.quotas[acc.ID]), true
+	view := toAccountView(acc, liveIDs[acc.Adapter] == acc.ID, m.quotas[acc.ID])
+	m.mu.Unlock()
+	m.notifySwitchAdapters(changedAdapters)
+	return view, true
 }
 
 // accountProfileDir returns the deterministic persistent directory
@@ -122,25 +126,28 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changed := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}
 	idx := findAccountIndex(v.Accounts, accountID, adp)
 	if idx < 0 {
 		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
 		return PreparedRuntime{}, fmt.Errorf("成员绑定的账号 %q 不存在或已移除，请在「设置 → 团队成员」重新选择账号", accountID)
 	}
 	acc := v.Accounts[idx]
 	wasHostActive := liveIDs[acc.Adapter] == acc.ID
 	if acc.Lapsed != "" {
 		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
 		return PreparedRuntime{}, fmt.Errorf("成员绑定的账号「%s」已失效（%s），请先在「设置 → 账号」重新登录", acc.DisplayAlias(), acc.Lapsed)
 	}
 
 	profileDir := m.accountProfileDir(adp, acc.ID)
 	extraEnv, stripEnv, syncBack, err := drv.PrepareRuntime(ctx, m, acc, profileDir)
 	m.mu.Unlock()
+	m.notifySwitchAdapters(changedAdapters)
 	if err != nil {
 		return PreparedRuntime{}, fmt.Errorf("准备账号「%s」运行环境失败: %w", acc.DisplayAlias(), err)
 	}
