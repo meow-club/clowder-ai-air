@@ -39,6 +39,7 @@ const SINGLE_KEY_SET = new Set([
   "↓",
   "←",
   "→",
+  "↵",
   "+",
   "-",
   "0",
@@ -69,9 +70,9 @@ const SINGLE_KEY_SET = new Set([
 
 // Cross-platform modifier combos: Ctrl+/Alt+/Shift+/Cmd+ and macOS symbol prefixes (\u2318/\u2325/\u21e7/\u2303).
 const MODIFIER_COMBO_RE =
-  /^(?:(?:Ctrl|Cmd|Alt|Shift|Option|Meta)(?:\s*\+\s*|\s+))+(?:[A-Za-z0-9\\/\[\],.;'`\-=+]|Enter|Esc|Tab|Space|Backspace|Delete|Up|Down|Left|Right|↑|↓|←|→|F(?:[1-9]|1[0-2]))$/i;
+  /^(?:(?:Ctrl|Cmd|Alt|Shift|Option|Meta)(?:\s*\+\s*|\s+))+(?:[A-Za-z0-9\\/\[\],.;'`\-=+]|Enter|Esc|Tab|Space|Backspace|Delete|Up|Down|Left|Right|↑|↓|←|→|↵|F(?:[1-9]|1[0-2]))$/i;
 const SYMBOL_COMBO_RE =
-  /^(?:[\u2318\u2325\u21e7\u2303]\s*)+(?:[A-Za-z0-9\\/\[\],.;'`\-=+]|Enter|Esc|Tab|Space|↑|↓|←|→)$/i;
+  /^(?:[\u2318\u2325\u21e7\u2303]\s*)+(?:[A-Za-z0-9\\/\[\],.;'`\-=+]|Enter|Esc|Tab|Space|↑|↓|←|→|↵)$/i;
 
 /**
  * Returns true if the string inside trailing parentheses represents a keyboard shortcut.
