@@ -29,6 +29,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -48,6 +49,7 @@ type Server struct {
 	plugins   *plugins.Manager
 	browser   *browser.Relay
 	webSearch  *websearch.Service
+	relay      *relay.Manager
 	browserURL string
 	browserBin string
 	quotas       *usage.QuotaService
@@ -213,6 +215,9 @@ func (s *Server) StartScheduler() {
 	if s.quotas != nil {
 		s.quotas.StartBackgroundRefresh()
 	}
+	if s.relay != nil {
+		s.relay.Start()
+	}
 }
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
@@ -240,6 +245,9 @@ func (s *Server) SetDraining() {
 	if s.browser != nil {
 		s.browser.Close()
 	}
+	if s.relay != nil {
+		s.relay.Close()
+	}
 }
 
 // StopStreams terminates active SSE streams so clients immediately reconnect to the successor.
@@ -259,6 +267,9 @@ func (s *Server) Close() error {
 	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()
+	}
+	if s.relay != nil {
+		s.relay.Close()
 	}
 	s.commonsMu.Lock()
 	cw := s.commonsWatcher
@@ -341,6 +352,13 @@ func (s *Server) registerRoutes() {
 	// UI Style (Cat Cafe default / Minimal)
 	s.mux.HandleFunc("GET /api/v1/ui-style", s.handleGetUIStyle)
 	s.mux.HandleFunc("PUT /api/v1/ui-style", s.handleSetUIStyle)
+
+	// Remote Devices (E2EE Relay Tunnel & QR Pairing)
+	s.mux.HandleFunc("GET /api/v1/relay/status", s.handleGetRelayStatus)
+	s.mux.HandleFunc("PUT /api/v1/relay/config", s.handleUpdateRelayConfig)
+	s.mux.HandleFunc("POST /api/v1/relay/pair", s.handleCreateRelayPairing)
+	s.mux.HandleFunc("PATCH /api/v1/relay/clients/{id}", s.handleRenameRelayClient)
+	s.mux.HandleFunc("DELETE /api/v1/relay/clients/{id}", s.handleRevokeRelayClient)
 
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)

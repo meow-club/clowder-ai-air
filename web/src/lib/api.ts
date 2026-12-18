@@ -1,5 +1,6 @@
 import type { UpdateChannel, UpdateStatus } from "./desktopBridge";
 export type { DesktopUpdateState, UpdateChannel, UpdateReleaseNote, UpdateStatus } from "./desktopBridge";
+import { relayClient } from "./relayClient.ts";
 
 export type UIStyle = "catcafe" | "minimal";
 
@@ -989,16 +990,32 @@ async function req<T>(path: string, init?: ReqOptions): Promise<T> {
     }, timeoutMs);
   }
 
-  let res: Response;
+  let res: {
+    ok: boolean;
+    status: number;
+    statusText: string;
+    json: () => Promise<unknown> | unknown;
+  };
   try {
-    res = await fetch(path, {
-      ...fetchInit,
-      signal: controller ? controller.signal : callerSignal,
-      headers: {
-        "Content-Type": "application/json",
-        ...(fetchInit.headers ?? {}),
-      },
-    });
+    if (relayClient.isRemoteMode()) {
+      res = await relayClient.request(path, {
+        ...fetchInit,
+        timeoutMs,
+        headers: {
+          "Content-Type": "application/json",
+          ...(fetchInit.headers ?? {}),
+        },
+      });
+    } else {
+      res = await fetch(path, {
+        ...fetchInit,
+        signal: controller ? controller.signal : callerSignal,
+        headers: {
+          "Content-Type": "application/json",
+          ...(fetchInit.headers ?? {}),
+        },
+      });
+    }
   } catch (err) {
     if (timedOut) {
       const apiErr = new ApiError(0, "请求超时，未收到本地服务响应", "timeout");
@@ -1034,6 +1051,36 @@ async function req<T>(path: string, init?: ReqOptions): Promise<T> {
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+export interface RelayPairedClient {
+  clientId: string;
+  name: string;
+  signPub: string;
+  pairedAt: string;
+  lastSeenAt?: string;
+}
+
+export interface RelayStatusView {
+  enabled: boolean;
+  connected: boolean;
+  lastError?: string;
+  relayUrl: string;
+  hasToken: boolean;
+  deviceId: string;
+  fingerprint: string;
+  deviceName: string;
+  activeSessions: number;
+  clients: RelayPairedClient[];
+}
+
+export interface RelayActivePairing {
+  url: string;
+  qrSvg: string;
+  expiresAt: string;
+  deviceId: string;
+  deviceName: string;
+  fingerprint: string;
 }
 
 export interface CLIWorkingTopicRef {
@@ -1401,10 +1448,15 @@ export const api = {
     const form = new FormData();
     form.append("file", file, file.name);
     if (topicId) form.append("topicId", topicId);
-    const res = await fetch("/api/v1/attachments", {
-      method: "POST",
-      body: form,
-    });
+    const res = relayClient.isRemoteMode()
+      ? await relayClient.request("/api/v1/attachments", {
+          method: "POST",
+          body: form,
+        })
+      : await fetch("/api/v1/attachments", {
+          method: "POST",
+          body: form,
+        });
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`;
       try {
@@ -1436,6 +1488,32 @@ export const api = {
       `/api/v1/topics/${encodeURIComponent(topicId)}/decisions/${encodeURIComponent(msgId)}/resolve`,
       { method: "POST", body: JSON.stringify({ option, resolvedBy }) },
     ),
+  getRelayStatus: () => req<RelayStatusView>("/api/v1/relay/status"),
+  updateRelayConfig: (patch: {
+    enabled?: boolean;
+    relayUrl?: string;
+    token?: string;
+    clearToken?: boolean;
+    deviceName?: string;
+  }) =>
+    req<RelayStatusView>("/api/v1/relay/config", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  createRelayPairing: () =>
+    req<RelayActivePairing>("/api/v1/relay/pair", {
+      method: "POST",
+    }),
+  renameRelayClient: (clientId: string, name: string) =>
+    req<RelayStatusView>(`/api/v1/relay/clients/${encodeURIComponent(clientId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+  revokeRelayClient: (clientId: string) =>
+    req<RelayStatusView>(`/api/v1/relay/clients/${encodeURIComponent(clientId)}`, {
+      method: "DELETE",
+    }),
+
   previewRouting: (topicId: string, content: string) =>
     req<RoutingDecision>(`/api/v1/topics/${encodeURIComponent(topicId)}/routing/preview`, {
       method: "POST",
@@ -2814,55 +2892,99 @@ export interface TopicSSEHandlers {
   onReconnect?: () => void;
 }
 
-function parseSSEData<T>(e: Event): { ok: true; value: T } | { ok: false } {
-  try {
-    return { ok: true, value: JSON.parse((e as MessageEvent).data) as T };
-  } catch {
-    return { ok: false };
-  }
-}
-
 export function subscribeTopicEvents(
   topicId: string,
   h: TopicSSEHandlers,
   clientId?: string,
 ): () => void {
   const qs = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
-  const es = new EventSource(`/api/v1/topics/${encodeURIComponent(topicId)}/events${qs}`);
+  const streamPath = `/api/v1/topics/${encodeURIComponent(topicId)}/events${qs}`;
   let openedOnce = false;
 
-  const onJson = <T,>(eventName: string, fn?: (data: T) => void) => {
-    es.addEventListener(eventName, (e) => {
-      if (!fn) return;
-      const parsed = parseSSEData<T>(e);
-      if (parsed.ok) fn(parsed.value);
-    });
+  const dispatchEvent = (eventName: string, rawData: string) => {
+    if (eventName === "ready") {
+      if (openedOnce) h.onReconnect?.();
+      else h.onReady?.();
+      openedOnce = true;
+      return;
+    }
+    let val: unknown;
+    try {
+      val = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+    switch (eventName) {
+      case "message_created":
+        h.onMessageCreated?.(val as Message);
+        break;
+      case "delta":
+        h.onDelta?.(val as Parameters<NonNullable<TopicSSEHandlers["onDelta"]>>[0]);
+        break;
+      case "tool_event":
+        h.onToolEvent?.(val as Parameters<NonNullable<TopicSSEHandlers["onToolEvent"]>>[0]);
+        break;
+      case "message_works_updated":
+        h.onMessageWorksUpdated?.(
+          val as Parameters<NonNullable<TopicSSEHandlers["onMessageWorksUpdated"]>>[0],
+        );
+        break;
+      case "message_done":
+        h.onMessageDone?.(val as Message);
+        break;
+      case "message_deleted":
+        h.onMessageDeleted?.(val as { messageId: string });
+        break;
+      case "topic_updated":
+        h.onTopicUpdated?.(val as Topic);
+        break;
+      case "topic_deleted":
+        h.onTopicDeleted?.(val as { topicId: string });
+        break;
+      case "agent_status":
+        h.onAgentStatus?.(val as Parameters<NonNullable<TopicSSEHandlers["onAgentStatus"]>>[0]);
+        break;
+      case "queue_updated":
+        h.onQueueUpdated?.(val as TopicQueueSnapshot);
+        break;
+      case "approval_updated":
+        h.onApprovalUpdated?.(val as Approval);
+        break;
+      case "auth_required":
+        h.onAuthRequired?.(val as AuthRequiredEvent);
+        break;
+      case "fs_tree_updated":
+        h.onFSTreeUpdated?.(val as TreeListing);
+        break;
+    }
   };
 
-  es.addEventListener("ready", () => {
-    if (openedOnce) h.onReconnect?.();
-    else h.onReady?.();
-    openedOnce = true;
-  });
-  onJson<Message>("message_created", h.onMessageCreated);
-  onJson<Parameters<NonNullable<TopicSSEHandlers["onDelta"]>>[0]>("delta", h.onDelta);
-  onJson<Parameters<NonNullable<TopicSSEHandlers["onToolEvent"]>>[0]>("tool_event", h.onToolEvent);
-  onJson<Parameters<NonNullable<TopicSSEHandlers["onMessageWorksUpdated"]>>[0]>(
+  if (relayClient.isRemoteMode()) {
+    return relayClient.openSSE(streamPath, dispatchEvent);
+  }
+
+  const es = new EventSource(streamPath);
+  const events = [
+    "ready",
+    "message_created",
+    "delta",
+    "tool_event",
     "message_works_updated",
-    h.onMessageWorksUpdated,
-  );
-  onJson<Message>("message_done", h.onMessageDone);
-  onJson<{ messageId: string }>("message_deleted", h.onMessageDeleted);
-  onJson<Topic>("topic_updated", h.onTopicUpdated);
-  onJson<{ topicId: string }>("topic_deleted", h.onTopicDeleted);
-  onJson<Parameters<NonNullable<TopicSSEHandlers["onAgentStatus"]>>[0]>(
+    "message_done",
+    "message_deleted",
+    "topic_updated",
+    "topic_deleted",
     "agent_status",
-    h.onAgentStatus,
-  );
-  onJson<TopicQueueSnapshot>("queue_updated", h.onQueueUpdated);
-  onJson<Approval>("approval_updated", h.onApprovalUpdated);
-  onJson<AuthRequiredEvent>("auth_required", h.onAuthRequired);
-  onJson<TreeListing>("fs_tree_updated", h.onFSTreeUpdated);
+    "queue_updated",
+    "approval_updated",
+    "auth_required",
+    "fs_tree_updated",
+  ];
+  for (const name of events) {
+    es.addEventListener(name, (e) => {
+      dispatchEvent(name, (e as MessageEvent).data ?? "");
+    });
+  }
 
   return () => es.close();
 }
@@ -2887,6 +3009,8 @@ export interface GlobalSSEHandlers {
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
   onUsageQuotasUpdated?: (q: UsageQuotasResponse) => void;
   onPluginsUpdated?: (d: { plugins: PluginInfo[]; presets?: CatCafePreset[] }) => void;
+  onRelayStatusUpdated?: (st: RelayStatusView) => void;
+  onRelayClientPaired?: (c: RelayPairedClient) => void;
   onServerHandover?: () => void;
   onReconnect?: () => void;
   onDisconnect?: () => void;
@@ -2896,6 +3020,7 @@ export interface GlobalSSEHandlers {
 // so each browser tab uses one fewer permanent HTTP/1.1 connection slot.
 const globalSSESubs = new Set<GlobalSSEHandlers>();
 let sharedGlobalES: EventSource | null = null;
+let sharedGlobalRemoteClose: (() => void) | null = null;
 let sharedGlobalOpenedOnce = false;
 
 function dispatchGlobal<T>(fn: (sub: GlobalSSEHandlers, data: T) => void, data: T): void {
@@ -2908,22 +3033,8 @@ function dispatchGlobal<T>(fn: (sub: GlobalSSEHandlers, data: T) => void, data: 
   }
 }
 
-function ensureSharedGlobalES(preserveOpenedOnce = false): void {
-  if (sharedGlobalES || typeof EventSource === "undefined") return;
-  const es = new EventSource("/api/v1/events");
-  sharedGlobalES = es;
-  if (!preserveOpenedOnce) {
-    sharedGlobalOpenedOnce = false;
-  }
-
-  const wireJson = <T,>(eventName: string, call: (sub: GlobalSSEHandlers, data: T) => void) => {
-    es.addEventListener(eventName, (e) => {
-      const parsed = parseSSEData<T>(e);
-      if (parsed.ok) dispatchGlobal(call, parsed.value);
-    });
-  };
-
-  es.addEventListener("ready", () => {
+function handleGlobalSSEEvent(eventName: string, rawData: string): void {
+  if (eventName === "ready") {
     const isReconnect = sharedGlobalOpenedOnce;
     sharedGlobalOpenedOnce = true;
     for (const sub of Array.from(globalSSESubs)) {
@@ -2934,40 +3045,160 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
         // isolate subscriber errors
       }
     }
-  });
-  wireJson<Topic>("topic_updated", (s, d) => s.onTopicUpdated?.(d));
-  wireJson<{ topics: Topic[] }>("topics_reordered", (s, d) => s.onTopicsReordered?.(d));
-  wireJson<{ topicId: string }>("topic_deleted", (s, d) => s.onTopicDeleted?.(d));
-  wireJson<Work>("work_published", (s, d) => s.onWorkPublished?.(d));
-  wireJson<Work>("work_updated", (s, d) => s.onWorkUpdated?.(d));
-  wireJson<{ id: string; slug?: string; topicId?: string }>("work_deleted", (s, d) =>
-    s.onWorkDeleted?.(d),
-  );
-  wireJson<{ updatedAt: string }>("commons_changed", (s, d) => s.onCommonsChanged?.(d));
-  wireJson<{ updatedAt: string }>("schedules_changed", (s, d) => s.onSchedulesChanged?.(d));
-  wireJson<Approval>("approval_updated", (s, d) => s.onApprovalUpdated?.(d));
-  wireJson<{ agents?: Agent[] }>("agents_changed", (s, d) => s.onAgentsChanged?.(d));
-  wireJson<{ style: UIStyle; agents?: Agent[] }>("ui_style_changed", (s, d) =>
-    s.onUIStyleChanged?.(d),
-  );
-  wireJson<{ enabled: boolean }>("update_auto_check", (s, d) => s.onAutoCheck?.(d.enabled));
-  wireJson<{ channel: UpdateChannel }>("update_channel", (s, d) => s.onUpdateChannel?.(d.channel));
-  wireJson<UpdateStatus>("update_state", (s, d) => s.onUpdateState?.(d));
-  wireJson<CLIUpdateSnapshot>("cli_update_state", (s, d) => s.onCLIUpdateState?.(d));
-  wireJson<{ enabled: boolean }>("cli_update_auto_check", (s, d) => s.onCLIUpdateAutoCheck?.(d.enabled));
-  wireJson<UsageQuotasResponse>("usage_quotas_updated", (s, d) => s.onUsageQuotasUpdated?.(d));
-  wireJson<{ plugins: PluginInfo[]; presets?: CatCafePreset[] }>("plugins_updated", (s, d) =>
-    s.onPluginsUpdated?.(d),
-  );
-  es.addEventListener("server_handover", () => {
+    return;
+  }
+  if (eventName === "server_handover") {
     for (const sub of Array.from(globalSSESubs)) {
       try {
         sub.onServerHandover?.();
       } catch {
-        // isolate subscriber errors
+        // isolate
       }
     }
-  });
+    return;
+  }
+  let val: unknown;
+  try {
+    val = JSON.parse(rawData);
+  } catch {
+    return;
+  }
+  switch (eventName) {
+    case "topic_updated":
+      dispatchGlobal((s, d) => s.onTopicUpdated?.(d), val as Topic);
+      break;
+    case "topics_reordered":
+      dispatchGlobal((s, d) => s.onTopicsReordered?.(d), val as { topics: Topic[] });
+      break;
+    case "topic_deleted":
+      dispatchGlobal((s, d) => s.onTopicDeleted?.(d), val as { topicId: string });
+      break;
+    case "work_published":
+      dispatchGlobal((s, d) => s.onWorkPublished?.(d), val as Work);
+      break;
+    case "work_updated":
+      dispatchGlobal((s, d) => s.onWorkUpdated?.(d), val as Work);
+      break;
+    case "work_deleted":
+      dispatchGlobal(
+        (s, d) => s.onWorkDeleted?.(d),
+        val as { id: string; slug?: string; topicId?: string },
+      );
+      break;
+    case "commons_changed":
+      dispatchGlobal((s, d) => s.onCommonsChanged?.(d), val as { updatedAt: string });
+      break;
+    case "schedules_changed":
+      dispatchGlobal((s, d) => s.onSchedulesChanged?.(d), val as { updatedAt: string });
+      break;
+    case "approval_updated":
+      dispatchGlobal((s, d) => s.onApprovalUpdated?.(d), val as Approval);
+      break;
+    case "agents_changed":
+      dispatchGlobal((s, d) => s.onAgentsChanged?.(d), val as { agents?: Agent[] });
+      break;
+    case "ui_style_changed":
+      dispatchGlobal(
+        (s, d) => s.onUIStyleChanged?.(d),
+        val as { style: UIStyle; agents?: Agent[] },
+      );
+      break;
+    case "update_auto_check":
+      dispatchGlobal((s, d) => s.onAutoCheck?.(d), (val as { enabled: boolean }).enabled);
+      break;
+    case "update_channel":
+      dispatchGlobal(
+        (s, d) => s.onUpdateChannel?.(d),
+        (val as { channel: UpdateChannel }).channel,
+      );
+      break;
+    case "update_state":
+      dispatchGlobal((s, d) => s.onUpdateState?.(d), val as UpdateStatus);
+      break;
+    case "cli_update_state":
+      dispatchGlobal((s, d) => s.onCLIUpdateState?.(d), val as CLIUpdateSnapshot);
+      break;
+    case "cli_update_auto_check":
+      dispatchGlobal(
+        (s, d) => s.onCLIUpdateAutoCheck?.(d),
+        (val as { enabled: boolean }).enabled,
+      );
+      break;
+    case "usage_quotas_updated":
+      dispatchGlobal((s, d) => s.onUsageQuotasUpdated?.(d), val as UsageQuotasResponse);
+      break;
+    case "plugins_updated":
+      dispatchGlobal(
+        (s, d) => s.onPluginsUpdated?.(d),
+        val as { plugins: PluginInfo[]; presets?: CatCafePreset[] },
+      );
+      break;
+    case "relay_status_updated":
+      dispatchGlobal((s, d) => s.onRelayStatusUpdated?.(d), val as RelayStatusView);
+      break;
+    case "relay_client_paired":
+      dispatchGlobal((s, d) => s.onRelayClientPaired?.(d), val as RelayPairedClient);
+      break;
+  }
+}
+
+function ensureSharedGlobalES(preserveOpenedOnce = false): void {
+  if (relayClient.isRemoteMode()) {
+    if (sharedGlobalRemoteClose || !relayClient.getActiveHostId()) return;
+    if (!preserveOpenedOnce) sharedGlobalOpenedOnce = false;
+    sharedGlobalRemoteClose = relayClient.openSSE(
+      "/api/v1/events",
+      handleGlobalSSEEvent,
+      () => {
+        sharedGlobalRemoteClose = null;
+        for (const sub of Array.from(globalSSESubs)) {
+          try {
+            sub.onDisconnect?.();
+          } catch {
+            // isolate
+          }
+        }
+      },
+    );
+    return;
+  }
+
+  if (sharedGlobalES || typeof EventSource === "undefined") return;
+  const es = new EventSource("/api/v1/events");
+  sharedGlobalES = es;
+  if (!preserveOpenedOnce) {
+    sharedGlobalOpenedOnce = false;
+  }
+
+  const eventNames = [
+    "ready",
+    "topic_updated",
+    "topics_reordered",
+    "topic_deleted",
+    "work_published",
+    "work_updated",
+    "work_deleted",
+    "commons_changed",
+    "schedules_changed",
+    "approval_updated",
+    "agents_changed",
+    "ui_style_changed",
+    "update_auto_check",
+    "update_channel",
+    "update_state",
+    "cli_update_state",
+    "cli_update_auto_check",
+    "usage_quotas_updated",
+    "plugins_updated",
+    "relay_status_updated",
+    "relay_client_paired",
+    "server_handover",
+  ];
+  for (const name of eventNames) {
+    es.addEventListener(name, (e) => {
+      handleGlobalSSEEvent(name, (e as MessageEvent).data ?? "");
+    });
+  }
   es.addEventListener("error", () => {
     for (const sub of Array.from(globalSSESubs)) {
       try {
@@ -2984,21 +3215,26 @@ function closeSharedGlobalES(preserveOpenedOnce = false): void {
     sharedGlobalES.close();
     sharedGlobalES = null;
   }
+  if (sharedGlobalRemoteClose) {
+    sharedGlobalRemoteClose();
+    sharedGlobalRemoteClose = null;
+  }
   if (!preserveOpenedOnce) {
     sharedGlobalOpenedOnce = false;
   }
 }
 
-/** Force-recreate the shared global EventSource when recovering from a dropped backend connection. */
+/** Force-recreate the shared global EventSource when recovering from a dropped backend connection or switching remote host. */
 export function reconnectGlobalEvents(): void {
-  if (globalSSESubs.size === 0 || typeof EventSource === "undefined") return;
+  if (globalSSESubs.size === 0) return;
+  if (!relayClient.isRemoteMode() && typeof EventSource === "undefined") return;
   const hadOpened = sharedGlobalOpenedOnce;
   closeSharedGlobalES(hadOpened);
   ensureSharedGlobalES(hadOpened);
 }
 
 export function subscribeGlobalEvents(h: GlobalSSEHandlers): () => void {
-  const alreadyOpen = sharedGlobalES !== null && sharedGlobalOpenedOnce;
+  const alreadyOpen = (sharedGlobalES !== null || sharedGlobalRemoteClose !== null) && sharedGlobalOpenedOnce;
   globalSSESubs.add(h);
   ensureSharedGlobalES();
 

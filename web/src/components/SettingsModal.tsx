@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Smartphone,
   Terminal,
   Trash2,
   Users,
@@ -46,6 +47,7 @@ import {
 import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
+import { DevicesSettingsTab } from "./DevicesSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
@@ -71,7 +73,7 @@ import {
 import "./SettingsModal.css";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "accounts" | "cli" | "plugins" | "events";
+export type SettingsTab = "general" | "members" | "accounts" | "cli" | "plugins" | "events" | "devices";
 
 interface SettingsModalProps {
   agents: Agent[];
@@ -97,6 +99,7 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   cli: "CLI 工具",
   plugins: "插件",
   events: "外部事件收件口",
+  devices: "远程设备",
 };
 
 const MEMBER_AUTOSAVE_DEBOUNCE_MS = 450;
@@ -871,10 +874,20 @@ export function SettingsModal({
             <Webhook size={15} />
             <span>外部事件</span>
           </button>
+          <button
+            type="button"
+            className={`settings-nav-item${tab === "devices" ? " is-active" : ""}`}
+            onClick={() => handleSelectTab("devices")}
+          >
+            <Smartphone size={15} />
+            <span>远程设备</span>
+          </button>
         </nav>
 
         <section className="settings-content">
-          {tab === "events" ? (
+          {tab === "devices" ? (
+            <DevicesSettingsTab onClose={handleCloseModal} />
+          ) : tab === "events" ? (
             <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
           ) : tab === "plugins" ? (
             <PluginsSettingsTab

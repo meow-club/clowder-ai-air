@@ -1,24 +1,57 @@
 import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/noto-sans-mono";
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
 import "./styles/primitives.css";
 import "./styles/layout.css";
 import { App } from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { MobileRelayApp } from "./components/MobileRelayApp";
 import "./styles/markdown.css";
 import "./styles/works.css";
 import { installGlobalErrorHandlers } from "./lib/clientError";
+import { relayClient } from "./lib/relayClient";
 import { readCachedUIStyle } from "./lib/uiStyle";
 
 document.documentElement.dataset.uiStyle = readCachedUIStyle();
 installGlobalErrorHandlers();
 
+function RootEntry() {
+  const [boot, setBoot] = useState<{
+    ready: boolean;
+    remoteMode: boolean;
+    pairError?: string;
+  }>({ ready: false, remoteMode: false });
+
+  useEffect(() => {
+    let active = true;
+    void relayClient
+      .bootstrap()
+      .then((res) => {
+        if (active) setBoot({ ready: true, remoteMode: res.remoteMode, pairError: res.pairError });
+      })
+      .catch(() => {
+        if (active) setBoot({ ready: true, remoteMode: false });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!boot.ready) {
+    return null;
+  }
+  if (boot.remoteMode) {
+    return <MobileRelayApp initialPairError={boot.pairError} />;
+  }
+  return <App />;
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <RootEntry />
     </ErrorBoundary>
   </StrictMode>,
 );

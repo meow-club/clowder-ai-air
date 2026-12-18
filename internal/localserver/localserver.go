@@ -27,6 +27,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -433,6 +434,11 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)
 	srv.SetLibraryManager(libMgr)
 	srv.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))
+	if relayMgr, rerr := relay.NewManager(relay.DefaultConfigPathForDB(absData), srv.Handler(), ver); rerr != nil {
+		log.Printf("warn: init relay manager: %v", rerr)
+	} else {
+		srv.SetRelayManager(relayMgr)
+	}
 	srv.SetBrowserEnv(baseURL, cliBin)
 	srv.SetVersion(ver)
 	srv.WarmHarnesses(ctx)
