@@ -1,5 +1,9 @@
 import type { Message, Work, WorkCardRef } from "./api.ts";
 
+export function workQuote(work: Work, version: number): string {
+  return `关于作品「${work.title}」（slug: \`${work.slug}\`, v${version}）：`;
+}
+
 function workTimestampMs(iso: string): number {
   if (!iso) return 0;
   const ms = Date.parse(iso);

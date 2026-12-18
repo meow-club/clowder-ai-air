@@ -20,7 +20,10 @@ import type { EffortTier } from "../lib/topicEffort";
 import { collectMessageWorkRefs } from "../lib/works";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { InlineApprovalCard } from "./InlineApprovalCard";
-import { MessageWorkCard } from "./MessageWorkCard";
+import { LightboxShell } from "./markdown/MediaLightbox";
+import { WorkPreviewSurface } from "./WorkPreviewSurface";
+import { workQuote } from "../lib/works";
+import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { RelayImage } from "./RelayImage";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -118,6 +121,26 @@ export const MobileMessageItem = memo(function MobileMessageItem({
 }: MobileMessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [preview, setPreview] = useState<{ id: string; version?: number; title: string } | null>(null);
+  const openWork: OpenWork = (id, version, ref) =>
+    setPreview({ id, version, title: worksById?.get(id)?.title || ref?.title || "作品" });
+  const workPreview = preview && (
+    <LightboxShell title={preview.title} onClose={() => setPreview(null)}>
+      <WorkPreviewSurface
+        embedded
+        key={preview.id}
+        agents={agents}
+        workId={preview.id}
+        initialVersion={preview.version}
+        initialWork={worksById?.get(preview.id)}
+        onOpenWork={openWork}
+        onQuoteWork={(work, version) => {
+          onFillComposer(workQuote(work, version.version));
+          setPreview(null);
+        }}
+      />
+    </LightboxShell>
+  );
 
   const handleCopyText = async (text: string) => {
     const ok = await writeTextToClipboard(text);
@@ -304,15 +327,15 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       <div className="m-msg-sys-wrap" id={`msg-${msg.id}`}>
         {msg.content && <div className="m-msg-system">{msg.content}</div>}
         {sysWorks.length > 0 && (
-          <div className="m-msg-works">
+          <div className="msg-work-list">
+            {workPreview}
             {sysWorks.map((wr) => (
               <MessageWorkCard
                 key={`${wr.workId}-${wr.version}`}
                 workRef={wr}
                 work={worksById?.get(wr.workId)}
-                topicId={topicId}
-                agents={agents}
-                publisherName={publisherName || "已发布作品"}
+                onOpenWork={openWork}
+                publisherName={publisherName}
               />
             ))}
           </div>
@@ -498,14 +521,14 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       })}
 
       {agentWorkRefs.length > 0 && (
-        <div className="m-msg-works">
+        <div className="msg-work-list">
+          {workPreview}
           {agentWorkRefs.map((wr) => (
             <MessageWorkCard
               key={`${wr.workId}-${wr.version}`}
               workRef={wr}
               work={worksById?.get(wr.workId)}
-              topicId={topicId}
-              agents={agents}
+              onOpenWork={openWork}
             />
           ))}
         </div>

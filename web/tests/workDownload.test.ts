@@ -270,7 +270,7 @@ test("full-size HTML previews delegate fullscreen and allow downloads while inli
     assert.equal(frame.get("allow"), "fullscreen *");
   };
   full("components/WorkPreviewSurface.tsx", "work-detail-iframe");
-  full("components/MessageWorkCard.tsx", "msg-work-inline-iframe");
+  assert.equal(iframes("components/MessageWorkCard.tsx").length, 0);
   full("components/CenterTabViewer.tsx", "center-viewer-embed");
   full("components/markdown/HtmlVisualFrame.tsx", "md-visual-iframe-full");
   const inline = iframes("components/markdown/HtmlVisualFrame.tsx").find(

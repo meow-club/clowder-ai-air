@@ -36,6 +36,7 @@ import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 import "./PluginsSettingsTab.css";
 
 interface PluginsSettingsTabProps {
+  initialPluginId?: string;
   onClose: () => void;
   onChanged?: () => void;
 }
@@ -61,7 +62,7 @@ function repoWebURL(p: PluginInfo): string {
   return /^https?:\/\//i.test(cleaned) ? cleaned : "";
 }
 
-export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabProps) {
+export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: PluginsSettingsTabProps) {
   const { uiStyle, presets } = useUIStyle();
   const [view, setView] = useState<PluginsSubView>("installed");
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
@@ -140,6 +141,21 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
       void loadDiscover();
     }
   }, [view, discoverData, discoverLoading, loadDiscover]);
+
+  const targetSwitch = useRef<HTMLButtonElement>(null);
+  const located = useRef(false);
+  useEffect(() => {
+    if (!initialPluginId || located.current || loading || notice?.kind === "err") return;
+    located.current = true;
+    if (targetSwitch.current) {
+      setExpandedId(initialPluginId);
+      targetSwitch.current.focus();
+      targetSwitch.current.scrollIntoView({ block: "center" });
+    } else {
+      setDiscoverQuery(initialPluginId);
+      setView("discover");
+    }
+  }, [initialPluginId, loading, notice]);
 
   // Focus input & close popover on outside click / Escape
   useEffect(() => {
@@ -724,6 +740,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
                             <button
                               type="button"
                               className={`plg-switch${p.enabled ? " is-on" : ""}`}
+                              ref={p.id === initialPluginId ? targetSwitch : undefined}
                               role="switch"
                               aria-checked={p.enabled}
                               aria-label={p.enabled ? `禁用 ${p.name}` : `启用 ${p.name}`}

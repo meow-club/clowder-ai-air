@@ -117,12 +117,11 @@ export function fetchCached<T>(
     return value;
   });
   inFlight.set(key, run);
-  run.finally(() => {
+  return run.finally(() => {
     if (inFlight.get(key) === run) {
       inFlight.delete(key);
     }
   });
-  return run;
 }
 
 export function clearViewCache(): void {

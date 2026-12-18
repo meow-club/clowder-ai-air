@@ -1,3 +1,4 @@
+import type { OpenWork } from "./MessageWorkCard";
 import {
   Archive,
   ArchiveRestore,
@@ -135,7 +136,8 @@ interface ChatPaneProps {
   onFocusMessageHandled?: () => void;
   onSelectTopic?: (topicId: string) => void;
   works?: Work[];
-  onOpenWork?: (workId: string, version?: number) => void;
+  onOpenWork: OpenWork;
+  focusComposerTick?: number;
   worktreeRepos: ProjectWorktrees[];
   worktreesLoading: boolean;
   onRefreshWorktrees: () => void | Promise<void>;
@@ -267,6 +269,7 @@ export function ChatPane({
   onSelectTopic,
   works = [],
   onOpenWork,
+  focusComposerTick,
   worktreeRepos,
   worktreesLoading,
   onRefreshWorktrees,
@@ -331,6 +334,9 @@ export function ChatPane({
   });
   const dragDepthRef = useRef(0);
   const composerRef = useRef<ComposerHandle>(null);
+  useEffect(() => {
+    if (focusComposerTick) composerRef.current?.focus();
+  }, [focusComposerTick]);
   const copyTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -648,8 +654,8 @@ export function ChatPane({
     [],
   );
 
-  const handleOpenWorkStable = useCallback((workId: string, version?: number) => {
-    callbacksRef.current.onOpenWork?.(workId, version);
+  const handleOpenWorkStable = useCallback<OpenWork>((...args) => {
+    callbacksRef.current.onOpenWork(...args);
   }, []);
 
   const handleSelectTopicStable = useCallback((tid: string) => {
@@ -1929,7 +1935,7 @@ export function ChatPane({
                 onResolveDecision={handleResolveDecisionStable}
                 approval={m.approvalId ? approvalsById?.get(m.approvalId) : undefined}
                 onResolveApproval={onResolveApproval ? handleResolveApprovalStable : undefined}
-                onOpenWork={onOpenWork ? handleOpenWorkStable : undefined}
+                onOpenWork={handleOpenWorkStable}
                 onOpenLightbox={setLightboxImg}
                 onRequestHarnessLogin={onRequestHarnessLogin ? handleRequestHarnessLoginStable : undefined}
                 spawnedTopics={spawnedByMessage.get(m.id)}

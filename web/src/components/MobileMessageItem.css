@@ -284,12 +284,6 @@
   white-space: nowrap;
 }
 
-.m-msg-works {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .m-msg-event {
   border-radius: 12px;
   background: var(--subtle);

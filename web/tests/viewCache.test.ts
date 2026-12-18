@@ -97,3 +97,12 @@ test("viewCache enforces bounded LRU eviction per prefix bucket and supports pre
   assert.equal(getCached<string>("topic:messages:a"), undefined);
   assert.equal(getCached<string>("other:key"), "keep");
 });
+
+test("a failed work detail fetch rejects its caller and allows a fresh retry", async () => {
+  clearViewCache();
+  const key = "works:detail:wk_missing";
+  const error = new Error("not found");
+  await assert.rejects(fetchCached(key, () => Promise.reject(error)), error);
+  assert.equal(hasCached(key), false);
+  assert.equal(await fetchCached(key, async () => "restored"), "restored");
+});

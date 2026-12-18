@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   makeFileCenterTab,
+  makeWorkCenterTab,
   type CenterTab,
 } from "./components/CenterTabViewer";
+import { WorkPreviewSurface } from "./components/WorkPreviewSurface";
+import { HtmlVisualFrame, OpenVisualContext } from "./components/markdown/HtmlVisualFrame";
+import { workQuote } from "./lib/works";
+import type { OpenWork } from "./components/MessageWorkCard";
 import { ChatPane } from "./components/ChatPane";
 import {
   NEW_TOPIC_DRAFT_KEY,
@@ -33,6 +38,7 @@ import {
   type NewTopicButtonPosition,
 } from "./lib/newTopicPrefs";
 import {
+  SCENE_OVERLAY_BREAKPOINT_PX,
   SCENE_WIDTH_SPEC,
   SIDEBAR_WIDTH_SPEC,
   clampPaneWidth,
@@ -45,6 +51,8 @@ import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
 import {
   EMPTY_TOPIC_WORKBENCH,
   closeTab,
+  isPreviewTab,
+  type PreviewTab,
   removeTopicWorkbench,
   sceneWidthFromRatio,
   sceneWidthRatioFromWidth,
@@ -314,6 +322,12 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const [settingsPluginId, setSettingsPluginId] = useState<string>();
+  const openPreviewPlugins = (fileName: string) => {
+    setSettingsPluginId(/\.(docx|pptx|xlsx)$/i.test(fileName) ? "genoffice" : undefined);
+    setSettingsInitialTab("plugins");
+    setSettingsOpen(true);
+  };
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState,
     getCLIUpdateState,
@@ -674,7 +688,7 @@ export function App() {
     setActiveTopicId(id);
   }, []);
 
-  const openWorkView = useCallback((workId?: string | null, version?: number | null) => {
+  const openWorkLibrary = useCallback((workId?: string | null, version?: number | null) => {
     setCreatingNewTopic(false);
     setUsageOpen(false);
     setDataOpen(false);
@@ -761,7 +775,7 @@ export function App() {
 
   const handleQuoteWork = useCallback(
     (w: Work, ver: WorkVersion) => {
-      const refText = `关于作品「${w.title}」（slug: \`${w.slug}\`, v${ver.version}）：`;
+      const refText = workQuote(w, ver.version);
       if (w.topicId) {
         updateTopicDraft(w.topicId, (prev) => ({
           ...prev,
@@ -854,7 +868,7 @@ export function App() {
   useEffect(() => {
     const dispatcher = new NotificationDispatcher((alert) => {
       if (alert.kind === "work" && alert.workId) {
-        openWorkView(alert.workId, alert.workVersion ?? null);
+        openWorkLibrary(alert.workId, alert.workVersion ?? null);
         return;
       }
       if (alert.topicId) {
@@ -869,7 +883,7 @@ export function App() {
         dispatcherRef.current = null;
       }
     };
-  }, [openTopicById, openWorkView, selectCenterTab]);
+  }, [openTopicById, openWorkLibrary, selectCenterTab]);
 
   useEffect(() => {
     const syncNativePerm = () => {
@@ -1361,6 +1375,44 @@ export function App() {
     (activeTopicId ? workbenchByTopic[activeTopicId] : undefined) ??
     EMPTY_TOPIC_WORKBENCH;
   const sceneOpen = activeWorkbench.sceneOpen;
+  const previewTabs = activeWorkbench.tabs.filter(isPreviewTab);
+  const activePreview = previewTabs.find(t => t.id === activeWorkbench.activePreviewId);
+  const centerTabs = useMemo(() => ({
+    tabs: activeWorkbench.tabs.filter(t => !isPreviewTab(t)),
+    activeTabId: activeWorkbench.activeTabId,
+  }), [activeWorkbench.tabs, activeWorkbench.activeTabId]);
+  const [focusComposerTick, setFocusComposerTick] = useState(0);
+  const openPreview = useCallback((tab: PreviewTab) => {
+    if (!activeTopicId) return;
+    setRefPickerOpen(false);
+    applyTopicWorkbench(activeTopicId, curr => {
+      const next = upsertTab(curr, tab);
+      const comfortable = Math.min(sceneMaxWidth, Math.max(480, viewportWidth * 0.44));
+      return setSceneWidthRatio(next, Math.max(curr.sceneWidthRatio ?? 0, comfortable / viewportWidth));
+    });
+  }, [activeTopicId, applyTopicWorkbench, sceneMaxWidth, viewportWidth]);
+
+  const openWorkView: OpenWork = (workId, version, ref) => {
+    const work = works.find(w => w.id === workId) ?? (ref && { ...ref, id: workId, latestVersion: ref.version });
+    // A plugin can publish before the works list refreshes. The surface owns loading and retries.
+    openPreview(makeWorkCenterTab(work ?? workId, version));
+  };
+
+  const quoteInChat = (text: string) => {
+    if (!activeTopic) return;
+    updateTopicDraft(activeTopic.id, prev => ({
+      ...prev,
+      text: prev.text ? `${prev.text}\n${text}` : text,
+    }));
+    selectCenterTab(activeTopic.id, "chat");
+    if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+      applyTopicWorkbench(activeTopic.id, curr => setWorkbenchSceneOpen(curr, false));
+    }
+    setFocusComposerTick(t => t + 1);
+  };
+
+  const showCompanion = companion && companion.config.topicId === activeTopic?.id &&
+    !(sceneOpen && previewTabs.length);
   const effectiveSceneWidth =
     activeWorkbench.sceneWidthRatio !== undefined
       ? sceneWidthFromRatio(activeWorkbench.sceneWidthRatio, viewportWidth, sceneMaxWidth)
@@ -1731,7 +1783,7 @@ export function App() {
         newTopicButtonPosition={newTopicButtonPosition}
         onSelectTopic={openTopicById}
         onToggleInbox={toggleInboxDrawer}
-        onOpenWorks={() => openWorkView(null, null)}
+        onOpenWorks={() => openWorkLibrary(null, null)}
         onOpenLibrary={openLibraryView}
         onOpenUsage={openUsageView}
         onOpenData={openDataView}
@@ -1875,6 +1927,7 @@ export function App() {
               selectCenterTab(topicId, "chat");
               if (msgId) setFocusMessageId(msgId);
             }}
+            onOpenPreviewPlugins={openPreviewPlugins}
             onQuoteWork={handleQuoteWork}
             onWorkUpdated={upsertWork}
             onWorkDeleted={removeWork}
@@ -1895,11 +1948,13 @@ export function App() {
               selectCenterTab(activeTopic.id, "chat");
             }}
             onRevealInFileTree={(absPath) => {
-              applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(curr, true));
+              applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen({ ...curr, activePreviewId: undefined }, true));
               setRevealTreeTarget((prev) => ({ path: absPath, seq: (prev?.seq ?? 0) + 1 }));
             }}
           >
+            <OpenVisualContext.Provider value={openPreview}>
             <ChatPane
+              focusComposerTick={focusComposerTick}
               topic={activeTopic}
               projects={projects}
               messages={topicMessages.topicId === activeTopic.id ? topicMessages.items : []}
@@ -1910,11 +1965,11 @@ export function App() {
               queue={topicQueue}
               onQueueChange={(next) => setTopicQueue(next)}
               sceneOpen={
-                companion && companion.config.topicId === activeTopic.id
+                showCompanion
                   ? companionPanelOpen
                   : sceneOpen
               }
-              centerTabs={workbenchByTopic[activeTopic.id] ?? EMPTY_TOPIC_WORKBENCH}
+              centerTabs={centerTabs}
               onSelectCenterTab={(tabId) => selectCenterTab(activeTopic.id, tabId)}
               onCloseCenterTab={(tabId) => closeCenterTab(activeTopic.id, tabId)}
               onToggleCenterTabPin={(tabId) => toggleCenterTabPin(activeTopic.id, tabId)}
@@ -1922,7 +1977,7 @@ export function App() {
                 upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
               }
               onToggleScene={() => {
-                if (companion && companion.config.topicId === activeTopic.id) {
+                if (showCompanion) {
                   setCompanionPanelOpen((v) => !v);
                   return;
                 }
@@ -1932,7 +1987,7 @@ export function App() {
               }}
               onOpenFilesPanel={(openAttachPicker = false) => {
                 applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen(curr, true),
+                  setWorkbenchSceneOpen({ ...curr, activePreviewId: undefined }, true),
                 );
                 if (openAttachPicker) setRefPickerOpen(true);
               }}
@@ -2009,7 +2064,7 @@ export function App() {
               onFocusMessageHandled={() => setFocusMessageId(null)}
               onSelectTopic={openTopicById}
               works={works}
-              onOpenWork={(workId, version) => openWorkView(workId, version)}
+              onOpenWork={openWorkView}
               worktreeRepos={worktreeRepos}
               worktreesLoading={worktreesLoading}
               onRefreshWorktrees={() => loadWorktrees(activeTopic.id, false)}
@@ -2019,7 +2074,7 @@ export function App() {
                 );
                 setBrowseWorktree(isMain ? null : wt);
                 applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen(curr, true),
+                  setWorkbenchSceneOpen({ ...curr, activePreviewId: undefined }, true),
                 );
               }}
               onRemoveWorktrees={handleRemoveWorktrees}
@@ -2042,8 +2097,8 @@ export function App() {
                 await refreshTopics();
               }}
             />
-
-            {companion && companion.config.topicId === activeTopic.id ? (
+            </OpenVisualContext.Provider>
+            {showCompanion && companion ? (
               companionPanelOpen && (
                 <CompanionPanel
                   snapshot={companion}
@@ -2092,6 +2147,47 @@ export function App() {
             ) : (
               sceneOpen && (
                 <ScenePanel
+                previewTabs={previewTabs}
+                activePreviewId={activePreview?.id}
+                onSelectPreview={(id) => applyTopicWorkbench(activeTopic.id, curr =>
+                  id ? selectTab(curr, id) : { ...curr, activePreviewId: undefined },
+                )}
+                onPinPreview={(id) => toggleCenterTabPin(activeTopic.id, id)}
+                onClosePreview={(id) => closeCenterTab(activeTopic.id, id)}
+                preview={activePreview?.kind === "work" ? (
+                  <WorkPreviewSurface
+                    embedded
+                    key={activePreview.id}
+                    workId={activePreview.workId}
+                    initialVersion={activePreview.version}
+                    initialWork={works.find(w => w.id === activePreview.workId)}
+                    agents={agents}
+                    onVersionChange={version => applyTopicWorkbench(activeTopic.id, curr =>
+                      upsertTab(curr, { ...activePreview, version }),
+                    )}
+                    onOpenPreviewPlugins={openPreviewPlugins}
+                    onWorkResolved={activePreview.slug !== undefined ? undefined : (work, version) =>
+                      applyTopicWorkbench(activeTopic.id, curr =>
+                        curr.activePreviewId === activePreview.id
+                          ? upsertTab(curr, makeWorkCenterTab(work, version))
+                          : curr,
+                      )
+                    }
+                    onOpenLibrary={openWorkLibrary}
+                    onOpenWork={openWorkView}
+                    onQuoteWork={(work, ver) => quoteInChat(workQuote(work, ver.version))}
+                  />
+                ) : activePreview ? (
+                  <HtmlVisualFrame
+                    embedded
+                    key={activePreview.id}
+                    topicId={activeTopic.id}
+                    title={activePreview.title}
+                    html={activePreview.html}
+                    file={activePreview.file}
+                    onFillComposer={quoteInChat}
+                  />
+                ) : null}
                 width={effectiveSceneWidth}
                 resizer={
                   <PaneResizer
@@ -2166,7 +2262,7 @@ export function App() {
                   }));
                   selectCenterTab(activeTopic.id, "chat");
                 }}
-                onOpenWork={(workId, version) => openWorkView(workId, version)}
+                onOpenWork={openWorkView}
               />
               )
             )}
@@ -2185,8 +2281,8 @@ export function App() {
               setSettingsInitialTab("members");
               setSettingsOpen(true);
             }}
-            onOpenWork={(workId, version) => openWorkView(workId, version)}
-            onOpenWorks={() => openWorkView(null, null)}
+            onOpenWork={(workId, version) => openWorkLibrary(workId, version)}
+            onOpenWorks={() => openWorkLibrary(null, null)}
             onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, agentEfforts, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
@@ -2214,6 +2310,7 @@ export function App() {
           newTopicButtonPosition={newTopicButtonPosition}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
+          initialPluginId={settingsInitialTab === "plugins" ? settingsPluginId : undefined}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onChangeUIStyle={handleChangeUIStyle}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveWorkFileKind as kind } from "../src/lib/workFileKind.ts";
+import { isOfficeDocument, resolveWorkFileKind as kind } from "../src/lib/workFileKind.ts";
 
 const OFFICE = "application/vnd.openxmlformats-officedocument.";
 const cases: Array<[string, string, string]> = [
@@ -32,4 +32,13 @@ test("paths, casing and conflicting metadata stay consistent", () => {
     ["docs/README.MD", "", "markdown"], ["C:\\work\\report.JSON", "", "text"], ["icon.SVG", "image/svg+xml", "text"],
     ["图标.png", "image/png", "unsupported"], ["", "", "unsupported"], [undefined, undefined, "unsupported"],
   ] as const) assert.equal(kind(name, mime, false), want, name);
+});
+
+test("Office fallback offers plugin settings for current and legacy formats only", () => {
+  for (const ext of ["doc", "DOCX", "xls", "XLSX", "ppt", "PPTX"]) {
+    assert.ok(isOfficeDocument("材料." + ext));
+  }
+  for (const name of ["文档.pdf", "归档.zip", "docx", "file.docx.exe", "目录.ppt/photo.jpg"]) {
+    assert.equal(isOfficeDocument(name), false);
+  }
 });

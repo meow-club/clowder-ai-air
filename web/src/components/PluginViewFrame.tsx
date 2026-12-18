@@ -150,7 +150,19 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
     return () => window.removeEventListener("message", onMessage);
   }, [src]);
   if (!src) return null;
-  const frame = <iframe ref={frameRef} key={`${src}|${source?.url ?? ""}|${source?.name ?? ""}`} src={src} title={title} sandbox="allow-scripts" className={className ?? (mode === "sidebar_nav" ? "plugin-panel-frame" : undefined)} />;
+  const contentProvider = mode === "content_provider";
+  const frame = (
+    <iframe
+      ref={frameRef}
+      key={`${src}|${source?.url ?? ""}|${source?.name ?? ""}`}
+      src={src}
+      title={title}
+      sandbox="allow-scripts"
+      allowFullScreen={contentProvider}
+      allow={contentProvider ? "fullscreen *" : undefined}
+      className={className ?? (mode === "sidebar_nav" ? "plugin-panel-frame" : undefined)}
+    />
+  );
   if (mode !== "sidebar_nav") return frame;
   return (
     <section className="plugin-panel"><header className="plugin-panel-head"><span className="plugin-panel-title">{title}</span><button type="button" className="plugin-panel-close" aria-label="关闭面板" title="关闭面板" onClick={onClose}><X size={14} /></button></header>{frame}</section>
