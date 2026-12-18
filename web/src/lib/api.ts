@@ -1416,10 +1416,23 @@ export const api = {
     }),
 
   // Messages, Decisions & Routing
-  listMessages: (topicId: string) =>
-    req<{ messages: Message[]; activeAgents: string[]; queue?: TopicQueueSnapshot }>(
-      `/api/v1/topics/${encodeURIComponent(topicId)}/messages`,
-    ),
+  listMessages: (
+    topicId: string,
+    opts?: { compact?: boolean; limit?: number; beforeSeq?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (opts?.compact) qs.set("compact", "1");
+    if (opts?.limit && opts.limit > 0) qs.set("limit", String(opts.limit));
+    if (opts?.beforeSeq && opts.beforeSeq > 0) qs.set("beforeSeq", String(opts.beforeSeq));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<{
+      messages: Message[];
+      activeAgents: string[];
+      queue?: TopicQueueSnapshot;
+      hasMore?: boolean;
+      oldestSeq?: number;
+    }>(`/api/v1/topics/${encodeURIComponent(topicId)}/messages${suffix}`);
+  },
   postMessage: (
     topicId: string,
     content: string,

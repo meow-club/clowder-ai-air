@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func TestServerRelayAPIAndPairingLifecycle(t *testing.T) {
@@ -126,5 +128,88 @@ func TestServerRelayAPIAndPairingLifecycle(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/relay/clients/nonexistent", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for nonexistent client, got %d", rec.Code)
+	}
+}
+
+func TestListMessagesCompactAndPagination(t *testing.T) {
+	srv, st := newTestSecurityServer(t)
+	h := srv.Handler()
+	ctx := t.Context()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "Mobile Perf"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	huge := strings.Repeat("x", 1500)
+	for i := 0; i < 4; i++ {
+		msg := store.Message{
+			TopicID:    tp.ID,
+			Channel:    store.ChannelPublic,
+			SenderType: store.SenderAgent,
+			SenderName: "斑斑",
+			Content:    "reply",
+			Thinking:   huge,
+			ToolEvents: []store.ToolEvent{{ID: "t1", Type: "tool_use", ToolName: "run", Input: huge, Output: huge}},
+			Status:     store.StatusComplete,
+		}
+		if _, err := st.CreateMessage(ctx, msg); err != nil {
+			t.Fatalf("create msg %d: %v", i, err)
+		}
+	}
+	// Also insert a DM message that compact mode must strip.
+	dm := store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelDM,
+		SenderType: store.SenderAgent,
+		Content:    "secret dm",
+		Status:     store.StatusComplete,
+	}
+	if _, err := st.CreateMessage(ctx, dm); err != nil {
+		t.Fatalf("create dm: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages?compact=1&limit=2", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("compact list: %d %s", rec.Code, rec.Body.String())
+	}
+	var page1 struct {
+		Messages  []store.Message `json:"messages"`
+		HasMore   bool            `json:"hasMore"`
+		OldestSeq int64           `json:"oldestSeq"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page1); err != nil {
+		t.Fatalf("decode page1: %v", err)
+	}
+	if len(page1.Messages) != 2 || !page1.HasMore || page1.OldestSeq <= 0 {
+		t.Fatalf("unexpected page1: len=%d hasMore=%v oldest=%d", len(page1.Messages), page1.HasMore, page1.OldestSeq)
+	}
+	for _, m := range page1.Messages {
+		if m.Channel == store.ChannelDM {
+			t.Fatalf("compact mode leaked DM message")
+		}
+		if len([]rune(m.Thinking)) > 1205 {
+			t.Fatalf("expected thinking truncated, got %d runes", len([]rune(m.Thinking)))
+		}
+		if len(m.ToolEvents) != 1 || len([]rune(m.ToolEvents[0].Output)) > 405 {
+			t.Fatalf("expected tool output truncated, got %d runes", len([]rune(m.ToolEvents[0].Output)))
+		}
+	}
+
+	// Fetch older page via beforeSeq.
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages?compact=1&limit=2&beforeSeq="+strconv.FormatInt(page1.OldestSeq, 10), nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("older page: %d %s", rec2.Code, rec2.Body.String())
+	}
+	var page2 struct {
+		Messages []store.Message `json:"messages"`
+		HasMore  bool            `json:"hasMore"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &page2); err != nil {
+		t.Fatalf("decode page2: %v", err)
+	}
+	if len(page2.Messages) != 2 || page2.HasMore {
+		t.Fatalf("unexpected page2: len=%d hasMore=%v", len(page2.Messages), page2.HasMore)
 	}
 }

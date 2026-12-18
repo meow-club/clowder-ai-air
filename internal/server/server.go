@@ -41,24 +41,24 @@ import (
 var embeddedWeb embed.FS
 
 type Server struct {
-	store     *store.Store
-	engine    *engine.Engine
-	runners   *runtime.Registry
-	library   *library.Manager
-	accounts  *accounts.Manager
-	plugins   *plugins.Manager
-	browser   *browser.Relay
-	webSearch  *websearch.Service
-	relay      *relay.Manager
-	browserURL string
-	browserBin string
-	quotas       *usage.QuotaService
+	store         *store.Store
+	engine        *engine.Engine
+	runners       *runtime.Registry
+	library       *library.Manager
+	accounts      *accounts.Manager
+	plugins       *plugins.Manager
+	browser       *browser.Relay
+	webSearch     *websearch.Service
+	relay         *relay.Manager
+	browserURL    string
+	browserBin    string
+	quotas        *usage.QuotaService
 	scheduler     *scheduler.Scheduler
 	autoArchiver  *autoArchiveLoop
 	cliUpdateLoop *cliUpdateLoop
 	mux           *http.ServeMux
-	fsWatcher *fsWatcher
-	version   string
+	fsWatcher     *fsWatcher
+	version       string
 
 	commonsMu           sync.Mutex
 	commonsPathOverride string
@@ -126,25 +126,25 @@ type HandoverResult struct {
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
 	s := &Server{
-		store:     st,
-		engine:    eng,
-		runners:   runners,
-		browser:      browser.NewRelay(),
-		webSearch:    websearch.NewService(),
-		quotas:       usage.NewQuotaService(st),
-		scheduler:    scheduler.New(st, eng),
-		autoArchiver: newAutoArchiveLoop(eng),
-		mux:          http.NewServeMux(),
+		store:                st,
+		engine:               eng,
+		runners:              runners,
+		browser:              browser.NewRelay(),
+		webSearch:            websearch.NewService(),
+		quotas:               usage.NewQuotaService(st),
+		scheduler:            scheduler.New(st, eng),
+		autoArchiver:         newAutoArchiveLoop(eng),
+		mux:                  http.NewServeMux(),
 		pickDirFn:            pickLocalFolderOS,
 		pickFilesFn:          pickLocalFilesOS,
 		readClipboardPathsFn: readClipboardPathsOS,
-		openExtensionsFn: browser.OpenExtensions,
-		detectBrowsersFn: browser.DetectBrowsers,
-		revealDirFn:      browser.RevealExtensionDir,
-		revealFileFn: revealPathOS,
-		openFileFn:   openPathDefaultOS,
-		openURLFn:    openExternalURLOS,
-		sseStopCh:    make(chan struct{}),
+		openExtensionsFn:     browser.OpenExtensions,
+		detectBrowsersFn:     browser.DetectBrowsers,
+		revealDirFn:          browser.RevealExtensionDir,
+		revealFileFn:         revealPathOS,
+		openFileFn:           openPathDefaultOS,
+		openURLFn:            openExternalURLOS,
+		sseStopCh:            make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
 	if eng != nil {
@@ -1477,28 +1477,100 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 
 // --- Messages, Decisions & SSE ---
 
+func truncateRunes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}
+
+func compactMessagesForMobile(msgs []store.Message) []store.Message {
+	out := make([]store.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Channel == store.ChannelDM {
+			continue
+		}
+		cp := m
+		if len(cp.Thinking) > 1200 {
+			cp.Thinking = truncateRunes(cp.Thinking, 1200)
+		}
+		if len(cp.ToolEvents) > 0 {
+			evs := make([]store.ToolEvent, len(cp.ToolEvents))
+			for i, ev := range cp.ToolEvents {
+				ev.Input = truncateRunes(ev.Input, 400)
+				ev.Output = truncateRunes(ev.Output, 400)
+				ev.Images = nil
+				evs[i] = ev
+			}
+			cp.ToolEvents = evs
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	if _, err := s.store.GetTopic(r.Context(), topicID); errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	var afterSeq int64
-	if raw := r.URL.Query().Get("afterSeq"); raw != "" {
+	q := r.URL.Query()
+	var afterSeq, beforeSeq int64
+	var limit int
+	if raw := q.Get("afterSeq"); raw != "" {
 		afterSeq, _ = strconv.ParseInt(raw, 10, 64)
 	}
+	if raw := q.Get("beforeSeq"); raw != "" {
+		beforeSeq, _ = strconv.ParseInt(raw, 10, 64)
+	}
+	if raw := q.Get("limit"); raw != "" {
+		limit, _ = strconv.Atoi(raw)
+	}
+	compact := q.Get("compact") == "1" || q.Get("compact") == "true"
+
 	msgs, err := s.store.ListMessages(r.Context(), topicID, afterSeq)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.engine.HydrateStreamingMessages(topicID, msgs)
+	if compact {
+		msgs = compactMessagesForMobile(msgs)
+	}
+	if beforeSeq > 0 {
+		filtered := make([]store.Message, 0, len(msgs))
+		for _, m := range msgs {
+			if m.Seq < beforeSeq {
+				filtered = append(filtered, m)
+			}
+		}
+		msgs = filtered
+	}
+	hasMore := false
+	if limit > 0 && len(msgs) > limit {
+		hasMore = true
+		msgs = msgs[len(msgs)-limit:]
+	}
+	var oldestSeq int64
+	if len(msgs) > 0 {
+		oldestSeq = msgs[0].Seq
+	}
 	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"messages":     msgs,
 		"activeAgents": s.engine.ActiveAgents(topicID),
 		"queue":        queueSnap,
-	})
+	}
+	if limit > 0 || beforeSeq > 0 || compact {
+		resp["hasMore"] = hasMore
+		resp["oldestSeq"] = oldestSeq
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {

@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   api,
   isAgentReady,
@@ -60,6 +60,89 @@ interface MultiHostInboxEntry extends InboxPendingEntry {
   hostId: string;
   hostName: string;
 }
+
+interface CachedTopicView {
+  messages: Message[];
+  approvals: Record<string, Approval>;
+  hasMore: boolean;
+  oldestSeq: number;
+}
+
+const MOBILE_PAGE_LIMIT = 30;
+const TOPIC_CACHE_MAX = 15;
+
+interface MobileMessageItemProps {
+  msg: Message;
+  agent?: Agent;
+  topicId: string;
+  agents: Agent[];
+  approval?: Approval;
+  onResolveApproval: (
+    approvalId: string,
+    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+  ) => Promise<void>;
+  onOpenFile: (path: string) => void;
+  onFillComposer: (text: string) => void;
+}
+
+const MobileMessageItem = memo(function MobileMessageItem({
+  msg,
+  agent,
+  topicId,
+  agents,
+  approval,
+  onResolveApproval,
+  onOpenFile,
+  onFillComposer,
+}: MobileMessageItemProps) {
+  if (msg.senderType === "user") {
+    return <div className="m-msg-user">{msg.content}</div>;
+  }
+  const hasSteps = Boolean(msg.toolEvents?.length || msg.thinking);
+  return (
+    <div className="m-msg-agent">
+      <div className="m-msg-agent-head">
+        {agent ? (
+          <AgentAvatar agent={agent} size={AVATAR_SIZE.compact} />
+        ) : (
+          <span className="m-sys-av">猫</span>
+        )}
+        <span className="m-msg-agent-name">
+          {agent?.displayName || msg.senderName || "系统"}
+        </span>
+        <span className="m-msg-agent-time">{formatMsgTime(msg.createdAt)}</span>
+      </div>
+      {hasSteps && (
+        <ProcessSteps
+          message={msg}
+          topicId={topicId}
+          agents={agents}
+          onOpenFile={onOpenFile}
+          hasBodyAfter={Boolean(msg.content?.trim())}
+        />
+      )}
+      {msg.content?.trim() && (
+        <div className="m-msg-body">
+          <MarkdownContent
+            content={msg.content}
+            topicId={topicId}
+            agents={agents}
+            streaming={msg.status === "streaming"}
+            onFillComposer={onFillComposer}
+          />
+        </div>
+      )}
+      {approval && (
+        <InlineApprovalCard
+          approval={approval}
+          agents={agents}
+          onResolve={onResolveApproval}
+        />
+      )}
+      {msg.errorText && <div className="msg-error">{msg.errorText}</div>}
+    </div>
+  );
+});
 
 const THEME_KEY = "clowder.mobile.theme";
 
@@ -111,7 +194,12 @@ function topicStatusClass(status: Topic["status"]): string {
   return "is-idle";
 }
 
-function topicStatusLabel(status: Topic["status"] | undefined, online: boolean): string {
+function topicStatusLabel(
+  status: Topic["status"] | undefined,
+  online: boolean,
+  statusKnown: boolean,
+): string {
+  if (!statusKnown) return "连接中…";
   if (!online) return "离线";
   if (status === "working") return "干活中";
   if (status === "needs_reply") return "等你回复";
@@ -154,10 +242,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [activeTopicId, setActiveTopicId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [topicApprovals, setTopicApprovals] = useState<Record<string, Approval>>({});
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [oldestSeq, setOldestSeq] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [hostLoadError, setHostLoadError] = useState("");
   const [pendingByHost, setPendingByHost] = useState<Record<string, MultiHostInboxEntry[]>>({});
   const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
+  const topicCacheRef = useRef<Map<string, CachedTopicView>>(new Map());
+  const prevTopicForScrollRef = useRef("");
 
   // Composer state
   const [draft, setDraft] = useState("");
@@ -260,6 +353,8 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const activeHostId = activeHost?.deviceId ?? "";
   const activeHostName = activeHost?.deviceName ?? "";
   const activeHostOnline = Boolean(activeHost?.online);
+  const activeHostStatusKnown = Boolean(activeHost?.statusKnown);
+  const activeHostSessionReady = Boolean(activeHost?.sessionReady);
 
   // Load active host data when activeHostId changes or comes online
   const loadActiveHostData = useCallback(async () => {
@@ -268,6 +363,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setTopics([]);
       setMessages([]);
       setActiveTopicId("");
+      return;
+    }
+    if (activeHostStatusKnown && !activeHostOnline) {
       return;
     }
     setHostLoadError("");
@@ -308,12 +406,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     } catch (e) {
       setHostLoadError(e instanceof Error ? e.message : String(e));
     }
-  }, [activeHostId, activeHostName]);
+  }, [activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown]);
 
   useEffect(() => {
     if (!activeHostId) return;
+    if (activeHostStatusKnown && !activeHostOnline) return;
     void loadActiveHostData();
-  }, [activeHostId, activeHostOnline, loadActiveHostData]);
+  }, [activeHostId, activeHostOnline, activeHostStatusKnown, activeHostSessionReady, loadActiveHostData]);
 
   // Global SSE subscription on active host
   useEffect(() => {
@@ -343,28 +442,68 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     });
   }, [activeHost?.deviceId, activeHost?.sessionReady, refreshAllHostsInbox]);
 
-  // Load messages & subscribe to active topic SSE
+  const saveTopicCache = useCallback(
+    (cacheKey: string, view: CachedTopicView) => {
+      const m = topicCacheRef.current;
+      m.delete(cacheKey);
+      m.set(cacheKey, view);
+      if (m.size > TOPIC_CACHE_MAX) {
+        const oldestKey = m.keys().next().value;
+        if (oldestKey) m.delete(oldestKey);
+      }
+    },
+    [],
+  );
+
+  // Load messages & subscribe to active topic SSE (compact tail + instant memory cache)
   useEffect(() => {
     const tid = activeTopic?.id;
-    if (!tid || !activeHost?.sessionReady) {
+    if (!tid || !activeHostId) {
       setMessages([]);
+      setHasMoreMessages(false);
+      setOldestSeq(0);
+      return;
+    }
+    const cacheKey = `${activeHostId}:${tid}`;
+    const cached = topicCacheRef.current.get(cacheKey);
+    if (cached) {
+      setMessages(cached.messages);
+      setTopicApprovals(cached.approvals);
+      setHasMoreMessages(cached.hasMore);
+      setOldestSeq(cached.oldestSeq);
+    } else {
+      setMessages([]);
+      setHasMoreMessages(false);
+      setOldestSeq(0);
+    }
+    if (!activeHostSessionReady) {
       return;
     }
     let cancelled = false;
-    setMessagesLoading(true);
+    setMessagesLoading(!cached);
     void Promise.all([
-      api.listMessages(tid),
-      api.listApprovals({ topicId: tid, limit: 100 }).catch(() => ({ approvals: [] as Approval[] })),
+      api.listMessages(tid, { compact: true, limit: MOBILE_PAGE_LIMIT }),
+      api.listApprovals({ topicId: tid, limit: 50 }).catch(() => ({ approvals: [] as Approval[] })),
     ])
       .then(([res, aprRes]) => {
         if (cancelled) return;
         const list = res.messages ?? [];
-        setMessages(list);
         const aprMap: Record<string, Approval> = {};
         for (const a of aprRes.approvals ?? []) {
           aprMap[a.id] = a;
         }
+        const nextHasMore = Boolean(res.hasMore);
+        const nextOldest = res.oldestSeq ?? list[0]?.seq ?? 0;
+        setMessages(list);
         setTopicApprovals(aprMap);
+        setHasMoreMessages(nextHasMore);
+        setOldestSeq(nextOldest);
+        saveTopicCache(cacheKey, {
+          messages: list,
+          approvals: aprMap,
+          hasMore: nextHasMore,
+          oldestSeq: nextOldest,
+        });
         const lastSeq = list[list.length - 1]?.seq ?? 0;
         if (lastSeq > 0) {
           void api.markTopicRead(tid, lastSeq).catch(() => {});
@@ -405,11 +544,48 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       cancelled = true;
       unsub();
     };
-  }, [activeTopic?.id, activeHost?.deviceId, activeHost?.sessionReady, refreshAllHostsInbox]);
+  }, [activeTopic?.id, activeHostId, activeHostSessionReady, refreshAllHostsInbox, saveTopicCache]);
+
+  const handleLoadOlderMessages = async () => {
+    const tid = activeTopic?.id;
+    if (!tid || !activeHostId || !hasMoreMessages || loadingOlder || oldestSeq <= 0) return;
+    setLoadingOlder(true);
+    try {
+      const res = await api.listMessages(tid, {
+        compact: true,
+        limit: MOBILE_PAGE_LIMIT,
+        beforeSeq: oldestSeq,
+      });
+      const older = res.messages ?? [];
+      const nextHasMore = Boolean(res.hasMore);
+      const nextOldest = res.oldestSeq ?? older[0]?.seq ?? oldestSeq;
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const merged = [...older.filter((m) => !seen.has(m.id)), ...prev];
+        saveTopicCache(`${activeHostId}:${tid}`, {
+          messages: merged,
+          approvals: topicApprovals,
+          hasMore: nextHasMore,
+          oldestSeq: nextOldest,
+        });
+        return merged;
+      });
+      setHasMoreMessages(nextHasMore);
+      setOldestSeq(nextOldest);
+    } catch {
+      showToast("加载更早消息失败");
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+    const tid = activeTopic?.id ?? "";
+    if (!tid || messages.length === 0) return;
+    const isTopicSwitch = prevTopicForScrollRef.current !== tid;
+    prevTopicForScrollRef.current = tid;
+    timelineEndRef.current?.scrollIntoView({ behavior: isTopicSwitch ? "auto" : "smooth" });
+  }, [activeTopic?.id, messages.length]);
 
   // Refresh cross-host inbox when opening inbox or topics sheet
   useEffect(() => {
@@ -502,18 +678,32 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     }
   };
 
-  const handleResolveApproval = async (
-    approvalId: string,
-    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
-  ) => {
-    const updated = await api.resolveApproval(approvalId, {
-      ...body,
-      decidedBy: "手机端",
-    });
-    setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
-    showToast("已回执");
-    void refreshAllHostsInbox();
-  };
+  const handleResolveApproval = useCallback(
+    async (
+      approvalId: string,
+      body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+    ) => {
+      const updated = await api.resolveApproval(approvalId, {
+        ...body,
+        decidedBy: "手机端",
+      });
+      setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
+      showToast("已回执");
+      void refreshAllHostsInbox();
+    },
+    [refreshAllHostsInbox, showToast],
+  );
+
+  const handleOpenFileToast = useCallback(
+    (p: string) => {
+      showToast(`文件：${p}`);
+    },
+    [showToast],
+  );
+
+  const handleFillComposer = useCallback((text: string) => {
+    setDraft(text);
+  }, []);
 
   const handleResolveInboxApproval = async (
     entry: MultiHostInboxEntry,
@@ -651,14 +841,25 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     [selectedMentionId, readyAgents],
   );
 
+  const agentById = useMemo(() => {
+    const map = new Map<string, Agent>();
+    for (const a of agents) map.set(a.id, a);
+    return map;
+  }, [agents]);
+
   const styleCtxVal = useMemo(() => ({ uiStyle, presets: catPresets }), [uiStyle, catPresets]);
   const isWorking = activeTopic?.status === "working";
   const hasDraft = draft.trim().length > 0;
-  const headerDotClass = !activeHost?.online
-    ? "is-idle"
-    : activeTopic && activeTopic.status !== "idle"
-      ? topicStatusClass(activeTopic.status)
-      : "is-on";
+  const hostConnecting = Boolean(activeHost && !activeHost.statusKnown);
+  const hostConfirmedOffline = Boolean(activeHost && activeHost.statusKnown && !activeHost.online);
+  const hasLoadedContent = visibleMessages.length > 0 || topics.length > 0;
+  const headerDotClass = hostConnecting
+    ? "is-working"
+    : !activeHost?.online
+      ? "is-idle"
+      : activeTopic && activeTopic.status !== "idle"
+        ? topicStatusClass(activeTopic.status)
+        : "is-on";
 
   const renderTopicRow = (t: Topic, idx: number) => {
     const topicLead = t.leadAgentId ? agents.find((a) => a.id === t.leadAgentId) : undefined;
@@ -717,7 +918,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 <span className={`m-dot ${headerDotClass}`} />
                 <span className="m-head-host">{activeHost.deviceName}</span>
                 <span className="m-head-sep">·</span>
-                <span>{topicStatusLabel(activeTopic?.status, activeHost.online)}</span>
+                <span>
+                  {topicStatusLabel(activeTopic?.status, activeHost.online, activeHost.statusKnown)}
+                </span>
               </span>
             </button>
           ) : (
@@ -753,6 +956,30 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           </div>
         </header>
 
+        {/* ================= Subtle Non-Destructive Connection Banner ================= */}
+        {activeHost && hasLoadedContent && (hostConnecting || hostConfirmedOffline || hostLoadError) && (
+          <div className={`m-conn-bar${hostConfirmedOffline || hostLoadError ? " is-warn" : ""}`}>
+            <span className={`m-dot ${hostConnecting ? "is-working" : "is-needs-reply"}`} />
+            <span className="m-conn-bar-txt">
+              {hostConnecting
+                ? "正在重连中继…"
+                : hostConfirmedOffline
+                  ? `${activeHost.deviceName} 暂时离线，重连后自动同步`
+                  : hostLoadError}
+            </span>
+            <button
+              type="button"
+              className="m-conn-bar-btn"
+              onClick={() => {
+                relayClient.wakeAndVerify();
+                void loadActiveHostData();
+              }}
+            >
+              重试
+            </button>
+          </div>
+        )}
+
         {/* ================= Full-Width Conversation Timeline ================= */}
         <main className="m-timeline">
           {!activeHost ? (
@@ -771,18 +998,29 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 <span>扫码配对电脑</span>
               </button>
             </div>
-          ) : !activeHost.online || hostLoadError ? (
+          ) : !hasLoadedContent && hostConnecting ? (
             <div className="m-empty-center">
               <div className="m-empty-ico">
                 <Lock size={22} />
               </div>
-              <h2>{activeHost.online ? "正在建立加密会话…" : `${activeHost.deviceName} 当前离线`}</h2>
+              <h2>正在连接 {activeHost.deviceName}…</h2>
+              <p>端到端加密通道握手中，请稍候。</p>
+            </div>
+          ) : !hasLoadedContent && (hostConfirmedOffline || hostLoadError) ? (
+            <div className="m-empty-center">
+              <div className="m-empty-ico">
+                <Lock size={22} />
+              </div>
+              <h2>{hostConfirmedOffline ? `${activeHost.deviceName} 当前离线` : "连接暂时中断"}</h2>
               <p>{hostLoadError || "确认目标电脑上的猫咖正在运行且已开启远程互联。"}</p>
               <div className="m-empty-btns">
                 <button
                   type="button"
                   className="btn subtle"
-                  onClick={() => void loadActiveHostData()}
+                  onClick={() => {
+                    relayClient.wakeAndVerify();
+                    void loadActiveHostData();
+                  }}
                 >
                   <RefreshCw size={14} />
                   <span>重试连接</span>
@@ -810,61 +1048,29 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             </div>
           ) : (
             <div className="m-timeline-inner">
-              {visibleMessages.map((msg) => {
-                if (msg.senderType === "user") {
-                  return (
-                    <div key={msg.id} className="m-msg-user">
-                      {msg.content}
-                    </div>
-                  );
-                }
-                const agent = agents.find((a) => a.id === msg.agentId);
-                const hasSteps = Boolean(msg.toolEvents?.length || msg.thinking);
-                const approval = msg.approvalId ? topicApprovals[msg.approvalId] : undefined;
-                return (
-                  <div key={msg.id} className="m-msg-agent">
-                    <div className="m-msg-agent-head">
-                      {agent ? (
-                        <AgentAvatar agent={agent} size={AVATAR_SIZE.compact} />
-                      ) : (
-                        <span className="m-sys-av">猫</span>
-                      )}
-                      <span className="m-msg-agent-name">
-                        {agent?.displayName || msg.senderName || "系统"}
-                      </span>
-                      <span className="m-msg-agent-time">{formatMsgTime(msg.createdAt)}</span>
-                    </div>
-                    {hasSteps && (
-                      <ProcessSteps
-                        message={msg}
-                        topicId={activeTopic.id}
-                        agents={agents}
-                        onOpenFile={(p) => showToast(`文件：${p}`)}
-                        hasBodyAfter={Boolean(msg.content?.trim())}
-                      />
-                    )}
-                    {msg.content?.trim() && (
-                      <div className="m-msg-body">
-                        <MarkdownContent
-                          content={msg.content}
-                          topicId={activeTopic.id}
-                          agents={agents}
-                          streaming={msg.status === "streaming"}
-                          onFillComposer={(text) => setDraft(text)}
-                        />
-                      </div>
-                    )}
-                    {approval && (
-                      <InlineApprovalCard
-                        approval={approval}
-                        agents={agents}
-                        onResolve={handleResolveApproval}
-                      />
-                    )}
-                    {msg.errorText && <div className="msg-error">{msg.errorText}</div>}
-                  </div>
-                );
-              })}
+              {hasMoreMessages && (
+                <button
+                  type="button"
+                  className="m-load-more-btn"
+                  disabled={loadingOlder}
+                  onClick={() => void handleLoadOlderMessages()}
+                >
+                  {loadingOlder ? "正在加载更早消息…" : "加载更早消息"}
+                </button>
+              )}
+              {visibleMessages.map((msg) => (
+                <MobileMessageItem
+                  key={msg.id}
+                  msg={msg}
+                  agent={msg.agentId ? agentById.get(msg.agentId) : undefined}
+                  topicId={activeTopic.id}
+                  agents={agents}
+                  approval={msg.approvalId ? topicApprovals[msg.approvalId] : undefined}
+                  onResolveApproval={handleResolveApproval}
+                  onOpenFile={handleOpenFileToast}
+                  onFillComposer={handleFillComposer}
+                />
+              ))}
               <div ref={timelineEndRef} />
             </div>
           )}

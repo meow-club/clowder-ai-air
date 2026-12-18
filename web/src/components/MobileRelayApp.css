@@ -162,6 +162,56 @@
   box-shadow: 0 0 0 1px var(--hairline);
 }
 
+/* Subtle Non-Destructive Connection Banner */
+.m-conn-bar {
+  padding: 6px 14px;
+  background: var(--subtle);
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.m-conn-bar.is-warn {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
+.m-conn-bar-txt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-conn-bar-btn {
+  font-size: 12px;
+  font-weight: 600;
+  color: inherit;
+  padding: 2px 8px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.m-load-more-btn {
+  align-self: center;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.m-load-more-btn:disabled {
+  opacity: 0.55;
+}
+
 /* Full-Width Conversation Timeline */
 .m-timeline {
   flex: 1;

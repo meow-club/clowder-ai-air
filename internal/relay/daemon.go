@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -284,9 +285,13 @@ func (m *Manager) connectLoop(ctx context.Context) {
 		if !cfg.Enabled || effURL == "" {
 			return
 		}
-		err := m.runSingleConn(ctx, cfg, effURL, id)
+		wasConnected, err := m.runSingleConn(ctx, cfg, effURL, id)
 		if ctx.Err() != nil {
 			return
+		}
+		if wasConnected {
+			// Reset backoff after any healthy registered session so transient drops recover immediately.
+			backoff = 1 * time.Second
 		}
 		if err != nil {
 			m.mu.Lock()
@@ -294,6 +299,7 @@ func (m *Manager) connectLoop(ctx context.Context) {
 			m.lastError = err.Error()
 			m.mu.Unlock()
 			m.notifyStatus()
+			log.Printf("relay: disconnected (%v), retrying in %s", err, backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -307,10 +313,10 @@ func (m *Manager) connectLoop(ctx context.Context) {
 	}
 }
 
-func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL string, id *IdentityKey) error {
+func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL string, id *IdentityKey) (bool, error) {
 	wsURL := BuildDaemonWSURL(effURL)
 	if wsURL == "" {
-		return ErrInvalidRelayURL
+		return false, ErrInvalidRelayURL
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
@@ -326,7 +332,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 	conn, _, err := websocket.Dial(dialCtx, wsURL, dialOpts)
 	dialCancel()
 	if err != nil {
-		return fmt.Errorf("连接中继失败: %w", err)
+		return false, fmt.Errorf("连接中继失败: %w", err)
 	}
 	conn.SetReadLimit(wsReadLimit)
 	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
@@ -336,13 +342,13 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 	chEnv, err := readEnvelope(chCtx, conn)
 	chCancel()
 	if err != nil || chEnv.Op != "challenge" || chEnv.Nonce == "" {
-		return fmt.Errorf("中继握手异常")
+		return false, fmt.Errorf("中继握手异常")
 	}
 
 	devID := id.DeviceID()
 	sig, err := id.Sign(BuildRegisterTranscript(devID, chEnv.Nonce))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := writeEnvelope(ctx, conn, &m.writeMu, Envelope{
 		Op:         "register",
@@ -351,20 +357,20 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 		SignPub:    B64U(id.PublicBytes()),
 		Sig:        B64U(sig),
 	}); err != nil {
-		return err
+		return false, err
 	}
 
 	ackCtx, ackCancel := context.WithTimeout(ctx, registerTimeout)
 	ackEnv, err := readEnvelope(ackCtx, conn)
 	ackCancel()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if ackEnv.Op != "registered" {
 		if ackEnv.Error != "" {
-			return errors.New(ackEnv.Error)
+			return false, errors.New(ackEnv.Error)
 		}
-		return errors.New("中继拒绝注册")
+		return false, errors.New("中继拒绝注册")
 	}
 
 	m.mu.Lock()
@@ -397,7 +403,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 	for {
 		env, err := readEnvelope(ctx, conn)
 		if err != nil {
-			return err
+			return true, err
 		}
 		switch env.Op {
 		case "hs_init":
@@ -702,8 +708,13 @@ func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *
 	}
 	req.Host = "127.0.0.1"
 	req.RemoteAddr = "127.0.0.1:0"
+	acceptGzip := false
 	for k, v := range tf.Headers {
 		lk := strings.ToLower(k)
+		if lk == "x-clowder-accept-gzip" {
+			acceptGzip = strings.TrimSpace(v) == "1"
+			continue
+		}
 		if lk == "origin" || lk == "host" || lk == "referer" {
 			continue
 		}
@@ -726,7 +737,19 @@ func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *
 		Headers: respHeaders,
 	}
 	if rec.Body.Len() > 0 {
-		resFrame.BodyB64 = base64.StdEncoding.EncodeToString(rec.Body.Bytes())
+		rawBody := rec.Body.Bytes()
+		if acceptGzip && len(rawBody) >= 1024 {
+			var gzBuf bytes.Buffer
+			if zw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed); err == nil {
+				_, wErr := zw.Write(rawBody)
+				cErr := zw.Close()
+				if wErr == nil && cErr == nil && gzBuf.Len() < len(rawBody) {
+					resFrame.BodyEnc = "gzip"
+					rawBody = gzBuf.Bytes()
+				}
+			}
+		}
+		resFrame.BodyB64 = base64.StdEncoding.EncodeToString(rawBody)
 	}
 	_ = m.sendEncryptedFrame(ctx, conn, sess, resFrame)
 }
