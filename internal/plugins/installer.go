@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,7 +125,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 		rootDir = src
 	case "git":
 		rootDir = filepath.Join(tmpDir, "repo")
-		commit, err = gitCloneShallow(ctx, src, strings.TrimSpace(req.Ref), rootDir)
+		commit, err = fetchGitSource(ctx, src, strings.TrimSpace(req.Ref), rootDir)
 		if err != nil {
 			return InstallResult{}, err
 		}
@@ -255,7 +258,7 @@ func (m *Manager) CheckUpdates(ctx context.Context) []UpdateCheckItem {
 			k := remoteKey{src: e.Source, ref: e.Ref}
 			cached, ok := remoteCache[k]
 			if !ok {
-				c, err := gitLSRemoteHead(ctx, e.Source, e.Ref)
+				c, err := resolveRemoteGitHead(ctx, e.Source, e.Ref)
 				cached = struct {
 					commit string
 					err    error
@@ -460,6 +463,226 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 	return out, nil
 }
 
+// Overridable GitHub endpoints for unit tests.
+var (
+	githubCodeloadBase = "https://codeload.github.com"
+	githubHTTPSBase    = "https://github.com"
+)
+
+func isHTTPURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+func isFullHexSHA(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseGitHubHTTPSRepo(repoURL string) (owner, repo string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(repoURL))
+	if err != nil || u == nil || u.User != nil {
+		return "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", "", false
+	}
+	allowedHost := "github.com"
+	if baseURL, err := url.Parse(strings.TrimSpace(githubHTTPSBase)); err == nil && baseURL != nil && baseURL.Host != "" {
+		allowedHost = baseURL.Host
+	}
+	if !strings.EqualFold(u.Host, "github.com") && !strings.EqualFold(u.Host, allowedHost) {
+		return "", "", false
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	owner = strings.TrimSpace(parts[0])
+	repo = strings.TrimSuffix(strings.TrimSpace(parts[1]), ".git")
+	if owner == "" || repo == "" || strings.Contains(owner, "..") || strings.Contains(repo, "..") ||
+		strings.ContainsAny(owner, " \t\r\n?#\\") || strings.ContainsAny(repo, " \t\r\n?#\\") {
+		return "", "", false
+	}
+	return owner, repo, true
+}
+
+func gitCommandEnv(repoURL string) []string {
+	env := os.Environ()
+	if isHTTPURL(repoURL) {
+		env = netproxy.ApplyProxyEnv(env, repoURL)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0")
+}
+
+// fetchGitSource downloads a git repository source. For public GitHub HTTPS repos it
+// prefers direct HTTP tarball download (honoring netproxy / system proxy and requiring
+// no local git binary), falling back to proxy-aware git clone on error (e.g. private repos).
+func fetchGitSource(ctx context.Context, repoURL, ref, destDir string) (string, error) {
+	if owner, repo, ok := parseGitHubHTTPSRepo(repoURL); ok {
+		commit, httpErr := fetchGitHubArchive(ctx, repoURL, owner, repo, ref, destDir)
+		if httpErr == nil {
+			return commit, nil
+		}
+		_ = os.RemoveAll(destDir)
+		if _, lookErr := exec.LookPath("git"); lookErr != nil {
+			return "", fmt.Errorf("下载 GitHub 插件失败: %w（本机未安装 git，无法回退 git clone）", httpErr)
+		}
+		commit, gitErr := gitCloneShallow(ctx, repoURL, ref, destDir)
+		if gitErr == nil {
+			return commit, nil
+		}
+		return "", fmt.Errorf("下载 GitHub 插件失败（HTTP 下载: %v；git clone 回退: %v）", httpErr, gitErr)
+	}
+	return gitCloneShallow(ctx, repoURL, ref, destDir)
+}
+
+func fetchGitHubArchive(ctx context.Context, repoURL, owner, repo, ref, destDir string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	var commit string
+	if isFullHexSHA(ref) {
+		commit = strings.ToLower(ref)
+	} else if c, err := httpGitLSRemote(ctx, repoURL, ref); err == nil && c != "" {
+		commit = c
+	}
+
+	tarRef := commit
+	if tarRef == "" {
+		tarRef = ref
+	}
+	if tarRef == "" {
+		tarRef = "HEAD"
+	}
+	tarURL := strings.TrimRight(githubCodeloadBase, "/") + "/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/tar.gz/" + url.PathEscape(tarRef)
+	if err := downloadAndExtractArchiveFormat(ctx, tarURL, destDir, "tar.gz"); err != nil {
+		return "", err
+	}
+	return commit, nil
+}
+
+// resolveRemoteGitHead resolves the remote commit SHA for update checks, preferring
+// Git Smart HTTP (proxy-aware, zero git dependency) for HTTP(S) repositories.
+func resolveRemoteGitHead(ctx context.Context, repoURL, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if isFullHexSHA(ref) {
+		return strings.ToLower(ref), nil
+	}
+	if isHTTPURL(repoURL) {
+		commit, httpErr := httpGitLSRemote(ctx, repoURL, ref)
+		if httpErr == nil && commit != "" {
+			return commit, nil
+		}
+		if _, lookErr := exec.LookPath("git"); lookErr != nil {
+			if httpErr != nil {
+				return "", httpErr
+			}
+			return "", errors.New("检查远端更新失败: 未能解析远端 commit 且本机未安装 git")
+		}
+		if commit, gitErr := gitLSRemoteHead(ctx, repoURL, ref); gitErr == nil {
+			return commit, nil
+		} else if httpErr != nil {
+			return "", fmt.Errorf("检查远端更新失败（HTTP: %v；git 回退: %v）", httpErr, gitErr)
+		} else {
+			return "", gitErr
+		}
+	}
+	return gitLSRemoteHead(ctx, repoURL, ref)
+}
+
+func httpGitLSRemote(ctx context.Context, repoURL, ref string) (string, error) {
+	tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	endpoint := strings.TrimRight(strings.TrimSpace(repoURL), "/") + "/info/refs?service=git-upload-pack"
+	client := netproxy.NewHTTPClient(20 * time.Second)
+	req, err := http.NewRequestWithContext(tctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "git/2.40.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("请求远端仓库信息失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("远端仓库返回 HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return "", err
+	}
+	refs := parseGitPktLineRefs(body)
+	if len(refs) == 0 {
+		return "", errors.New("未解析到远端 Git 引用")
+	}
+	target := strings.TrimSpace(ref)
+	if target == "" || strings.EqualFold(target, "HEAD") {
+		if sha := refs["HEAD"]; sha != "" {
+			return sha, nil
+		}
+		return "", errors.New("远端仓库缺少 HEAD 引用")
+	}
+	for _, candidate := range []string{
+		target,
+		"refs/heads/" + target,
+		"refs/tags/" + target + "^{}",
+		"refs/tags/" + target,
+	} {
+		if sha := refs[candidate]; sha != "" {
+			return sha, nil
+		}
+	}
+	return "", fmt.Errorf("远端仓库未找到引用 %q", target)
+}
+
+func parseGitPktLineRefs(data []byte) map[string]string {
+	refs := map[string]string{}
+	i := 0
+	for i+4 <= len(data) {
+		n, err := strconv.ParseInt(string(data[i:i+4]), 16, 32)
+		if err != nil {
+			break
+		}
+		i += 4
+		if n == 0 {
+			continue // flush-pkt
+		}
+		if n < 4 {
+			break
+		}
+		payloadLen := int(n) - 4
+		if i+payloadLen > len(data) {
+			break
+		}
+		line := string(data[i : i+payloadLen])
+		i += payloadLen
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		if nul := strings.IndexByte(line, 0); nul >= 0 {
+			line = line[:nul]
+		}
+		line = strings.TrimSpace(line)
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && isFullHexSHA(fields[0]) {
+			refs[fields[1]] = strings.ToLower(fields[0])
+		}
+	}
+	return refs
+}
+
 func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string, error) {
 	tctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -470,19 +693,20 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string,
 	}
 	args = append(args, repoURL, destDir)
 
+	env := gitCommandEnv(repoURL)
 	cmd := procutil.CommandContext(tctx, "git", args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		// Fallback when ref is a commit SHA (shallow --branch does not accept raw commit hash).
 		if ref != "" {
 			_ = os.RemoveAll(destDir)
 			c2 := procutil.CommandContext(tctx, "git", "clone", repoURL, destDir)
-			c2.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+			c2.Env = env
 			if out2, err2 := c2.CombinedOutput(); err2 != nil {
 				return "", fmt.Errorf("git clone 失败: %s", strings.TrimSpace(string(out2)))
 			}
 			co := procutil.CommandContext(tctx, "git", "-C", destDir, "checkout", ref)
-			co.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+			co.Env = env
 			if out3, err3 := co.CombinedOutput(); err3 != nil {
 				return "", fmt.Errorf("git checkout %s 失败: %s", ref, strings.TrimSpace(string(out3)))
 			}
@@ -507,7 +731,7 @@ func gitLSRemoteHead(ctx context.Context, repoURL, ref string) (string, error) {
 		target = "HEAD"
 	}
 	cmd := procutil.CommandContext(tctx, "git", "ls-remote", repoURL, target)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = gitCommandEnv(repoURL)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("检查远端更新失败: %s", strings.TrimSpace(string(out)))
@@ -522,6 +746,10 @@ func gitLSRemoteHead(ctx context.Context, repoURL, ref string) (string, error) {
 }
 
 func downloadAndExtractArchive(ctx context.Context, rawURL, destDir string) error {
+	return downloadAndExtractArchiveFormat(ctx, rawURL, destDir, "")
+}
+
+func downloadAndExtractArchiveFormat(ctx context.Context, rawURL, destDir, format string) error {
 	tctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	client := netproxy.NewHTTPClient(90 * time.Second)
@@ -553,8 +781,12 @@ func downloadAndExtractArchive(ctx context.Context, rawURL, destDir string) erro
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
-	lower := strings.ToLower(rawURL)
-	if strings.HasSuffix(lower, ".zip") {
+	useZip := strings.EqualFold(format, "zip")
+	if format == "" {
+		lower := strings.ToLower(rawURL)
+		useZip = strings.HasSuffix(lower, ".zip")
+	}
+	if useZip {
 		if err := extractZipSafe(tmpPath, destDir); err != nil {
 			return err
 		}
@@ -568,6 +800,10 @@ func downloadAndExtractArchive(ctx context.Context, rawURL, destDir string) erro
 	entries, err := os.ReadDir(destDir)
 	if err == nil && len(entries) == 1 && entries[0].IsDir() {
 		inner := filepath.Join(destDir, entries[0].Name())
+		tmpInner := filepath.Join(destDir, fmt.Sprintf(".clowder-unwrap-%d", time.Now().UnixNano()))
+		if os.Rename(inner, tmpInner) == nil {
+			inner = tmpInner
+		}
 		subEntries, _ := os.ReadDir(inner)
 		for _, se := range subEntries {
 			_ = os.Rename(filepath.Join(inner, se.Name()), filepath.Join(destDir, se.Name()))

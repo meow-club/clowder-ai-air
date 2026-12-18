@@ -1,6 +1,8 @@
 package library
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -506,13 +510,8 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 		cleanup = func() { _ = os.RemoveAll(tmpDir) }
 		defer cleanup()
 
-		cloneCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", gitURL, tmpDir)
-		procutil.HideWindow(cmd)
-		cmd.Env = netproxy.ApplyProxyEnv(os.Environ(), gitURL)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("git clone %s: %v (%s)", gitURL, err, strings.TrimSpace(string(out)))
+		if err := fetchSkillRepo(ctx, gitURL, tmpDir); err != nil {
+			return nil, err
 		}
 		scanRoot = tmpDir
 		resolvedSource = gitURL
@@ -581,6 +580,143 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 		return nil, fmt.Errorf("no valid skills could be imported from %s", source)
 	}
 	return imported, nil
+}
+
+var skillGitHubCodeloadBase = "https://codeload.github.com"
+
+func parseGitHubRepoURL(raw string) (owner, repo string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || u.User != nil {
+		return "", "", false
+	}
+	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
+		return "", "", false
+	}
+	if !strings.EqualFold(u.Host, "github.com") {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	owner = strings.TrimSpace(parts[0])
+	repo = strings.TrimSuffix(strings.TrimSpace(parts[1]), ".git")
+	if owner == "" || repo == "" || strings.Contains(owner, "..") || strings.Contains(repo, "..") {
+		return "", "", false
+	}
+	return owner, repo, true
+}
+
+func fetchSkillRepo(ctx context.Context, gitURL, destDir string) error {
+	if owner, repo, ok := parseGitHubRepoURL(gitURL); ok {
+		httpErr := downloadGitHubTarballForSkill(ctx, owner, repo, destDir)
+		if httpErr == nil {
+			return nil
+		}
+		_ = os.RemoveAll(destDir)
+		_ = os.MkdirAll(destDir, 0o755)
+		if _, lookErr := exec.LookPath("git"); lookErr != nil {
+			return fmt.Errorf("download %s: %w (git not installed for fallback)", gitURL, httpErr)
+		}
+		if gitErr := gitCloneSkillRepo(ctx, gitURL, destDir); gitErr != nil {
+			return fmt.Errorf("download %s failed (http: %v; git fallback: %v)", gitURL, httpErr, gitErr)
+		}
+		return nil
+	}
+	return gitCloneSkillRepo(ctx, gitURL, destDir)
+}
+
+func gitCloneSkillRepo(ctx context.Context, gitURL, destDir string) error {
+	cloneCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := procutil.CommandContext(cloneCtx, "git", "clone", "--depth", "1", gitURL, destDir)
+	env := os.Environ()
+	if strings.HasPrefix(strings.ToLower(gitURL), "http://") || strings.HasPrefix(strings.ToLower(gitURL), "https://") {
+		env = netproxy.ApplyProxyEnv(env, gitURL)
+	}
+	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git clone %s: %v (%s)", gitURL, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func downloadGitHubTarballForSkill(ctx context.Context, owner, repo, destDir string) error {
+	tctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	tarURL := strings.TrimRight(skillGitHubCodeloadBase, "/") + "/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/tar.gz/HEAD"
+	client := netproxy.NewHTTPClient(60 * time.Second)
+	req, err := http.NewRequestWithContext(tctx, http.MethodGet, tarURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	gr, err := gzip.NewReader(io.LimitReader(resp.Body, 64*1024*1024))
+	if err != nil {
+		return err
+	}
+	defer gr.Close()
+	absDest, err := filepath.Abs(destDir)
+	if err != nil {
+		return err
+	}
+	tr := tar.NewReader(gr)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(absDest, filepath.FromSlash(hdr.Name))
+		if !procutil.HasPathPrefix(target, absDest) {
+			return fmt.Errorf("tar path escapes destination: %s", hdr.Name)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o755|0o644)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, io.LimitReader(tr, 32*1024*1024))
+			closeErr := out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		}
+	}
+	entries, err := os.ReadDir(absDest)
+	if err == nil && len(entries) == 1 && entries[0].IsDir() {
+		inner := filepath.Join(absDest, entries[0].Name())
+		tmpInner := filepath.Join(absDest, fmt.Sprintf(".clowder-unwrap-%d", time.Now().UnixNano()))
+		if os.Rename(inner, tmpInner) == nil {
+			inner = tmpInner
+		}
+		subEntries, _ := os.ReadDir(inner)
+		for _, se := range subEntries {
+			_ = os.Rename(filepath.Join(inner, se.Name()), filepath.Join(absDest, se.Name()))
+		}
+		_ = os.RemoveAll(inner)
+	}
+	return nil
 }
 
 func normalizeGitSource(s string) string {
