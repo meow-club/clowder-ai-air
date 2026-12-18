@@ -6,6 +6,8 @@ import {
   WORKBENCH_STORAGE_VERSION,
   closeTab,
   isTabPinned,
+  makeWorkCenterTab,
+  sanitizeTopicWorkbench,
   readTopicWorkbench,
   readWorkbenchStore,
   removeTopicWorkbench,
@@ -263,4 +265,57 @@ test("scene open state and width ratio persist per topic and recover after viewp
   // Width helpers clamp invalid widths and ratio input.
   assert.equal(sceneWidthRatioFromWidth(Number.NaN, 1600), 340 / 1600);
   assert.equal(sceneWidthRatioFromWidth(20, 1600), 240 / 1600);
+});
+
+const board = { id: "wk_board", kind: "html", slug: "board", title: "看板", latestVersion: 2 } as const;
+
+test("work previews keep chat visible, pin across versions and restore only within the topic", () => {
+  const storage = makeMemoryStorage();
+  const work = makeWorkCenterTab(board, 1);
+  let state = upsertTab(stateWith([fileTab("a")], "a"), work);
+  assert.equal(state.activeTabId, "chat");
+  assert.equal(state.sceneOpen, true);
+  assert.equal(state.activePreviewId, work.id);
+  state = toggleTabPinned(state, work.id);
+  state = upsertTab(state, makeWorkCenterTab(board));
+  assert.equal(state.tabs.length, 2);
+  assert.deepEqual(state.tabs[1], { ...work, version: 2, pinned: true });
+  assert.equal(closeTab(state, work.id), state);
+  writeTopicWorkbench("a", state, storage);
+  assert.deepEqual(readTopicWorkbench("a", storage), state);
+  assert.deepEqual(readTopicWorkbench("b", storage), EMPTY_TOPIC_WORKBENCH);
+});
+
+test("closing a tab picks a neighbour from the same pane", () => {
+  const one = makeWorkCenterTab(board);
+  const two = makeWorkCenterTab({ ...board, id: "wk_other" });
+  let state = upsertTab(upsertTab(upsertTab(EMPTY_TOPIC_WORKBENCH, one), diffTab("diff")), two);
+  state = closeTab(state, two.id);
+  assert.equal(state.activePreviewId, one.id);
+  state = closeTab(selectTab(state, "diff"), "diff");
+  assert.equal(state.activeTabId, "chat");
+  assert.equal(state.activePreviewId, one.id);
+  state = closeTab(state, one.id);
+  assert.equal(state.activePreviewId, undefined);
+  assert.equal(state.sceneOpen, true);
+});
+
+test("restore rejects invalid versions, misrouted tabs and transient HTML", () => {
+  const tab = makeWorkCenterTab(board);
+  for (const version of [0, -1, 1.5, "1", null]) {
+    const state = sanitizeTopicWorkbench({ tabs: [{ ...tab, version }], activePreviewId: tab.id });
+    assert.equal(state.tabs.length, 0);
+    assert.equal(state.activePreviewId, undefined);
+  }
+  const storage = makeMemoryStorage();
+  const state = upsertTab(stateWith([tab], tab.id), {
+    kind: "visual", title: "临时预览", id: "visual:a", html: "<p>private</p>",
+  });
+  writeTopicWorkbench("a", state, storage);
+  assert.doesNotMatch(storage.data.get(WORKBENCH_STORAGE_KEY)!, /private/);
+  const restored = readTopicWorkbench("a", storage);
+  assert.deepEqual(restored.tabs, [tab]);
+  assert.equal(restored.activePreviewId, undefined);
+  assert.equal(sanitizeTopicWorkbench({ tabs: [tab], activeTabId: tab.id }).activeTabId, "chat");
+  assert.equal(sceneWidthFromRatio(sceneWidthRatioFromWidth(980, 1600), 1600, 1000), 980);
 });

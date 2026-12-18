@@ -13,6 +13,7 @@ import {
   Layers,
   MessageSquareQuote,
   PanelRight,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -33,6 +34,7 @@ import {
   matchProjectRelativePath,
   parentDirOfPath,
 } from "../lib/fileRef";
+import type { PreviewTab } from "../lib/workbenchTabs";
 import { isImeComposing } from "../lib/ime";
 import { makeDiffCenterTab, type CenterTab } from "./CenterTabViewer";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
@@ -127,6 +129,12 @@ interface ScenePanelProps {
   onRemoveProject: (projectId: string) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
+  previewTabs: PreviewTab[];
+  activePreviewId?: string;
+  preview: ReactNode;
+  onSelectPreview: (id?: string) => void;
+  onClosePreview: (id: string) => void;
+  onPinPreview: (id: string) => void;
   activeCenterTab?: CenterTab | null;
   revealTarget?: { path: string; seq: number } | null;
   browseWorktree?: BrowsingWorktree | null;
@@ -153,6 +161,12 @@ export function ScenePanel({
   onRemoveProject,
   onSetPrimaryProject,
   onClose,
+  previewTabs,
+  activePreviewId,
+  preview,
+  onSelectPreview,
+  onClosePreview,
+  onPinPreview,
   activeCenterTab,
   revealTarget,
   browseWorktree,
@@ -165,7 +179,16 @@ export function ScenePanel({
   resizer,
 }: ScenePanelProps) {
   const fileActions = useFileActions();
-  const [activeTab, setActiveTab] = useState<PanelTab>("files");
+  const [panelTab, setPanelTab] = useState<PanelTab>("files");
+  const activeTab = activePreviewId ? "preview" : panelTab;
+  const setActiveTab = (tab: PanelTab) => {
+    if (activePreviewId) onSelectPreview();
+    setPanelTab(tab);
+  };
+  const previewStrip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    previewStrip.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activePreviewId]);
   const [sortMode, setSortMode] = useState<SortMode>("name");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [showHidden, setShowHidden] = useState<boolean>(readInitialShowHidden);
@@ -227,7 +250,7 @@ export function ScenePanel({
   // Switch straight to Files tab when picking a worktree to browse.
   useEffect(() => {
     if (browseWorktree) {
-      setActiveTab("files");
+      setPanelTab("files");
       setSearchQuery("");
       setSelectedPath(null);
       setSelectedIsDir(false);
@@ -507,7 +530,7 @@ export function ScenePanel({
     if (!revealTarget?.path) return;
     const matched = matchProjectRelativePath(revealTarget.path, effectiveProjects);
     if (!matched) return;
-    setActiveTab("files");
+    setPanelTab("files");
     setSearchQuery("");
     setExpandedRepos((prev) => ({ ...prev, [matched.project.path]: true }));
 
@@ -560,7 +583,7 @@ export function ScenePanel({
     (isDir: boolean) => {
       const parentPath = resolveCreateParent();
       if (!parentPath) return;
-      setActiveTab("files");
+      setPanelTab("files");
       setSearchQuery("");
       setCreateName("");
       setCreateError("");
@@ -855,12 +878,44 @@ export function ScenePanel({
 
   return (
     <aside
-      className="scene-col"
+      className={previewTabs.length ? "scene-col has-previews" : "scene-col"}
       style={width !== undefined ? { width } : undefined}
     >
       {resizer}
       {/* Row 1: Top Tabs (文件 / 作品 / 更改 / +) + Collapse */}
       <div className="scene-head">
+        {previewTabs.length > 0 && (
+          <div className="center-tabs scene-previews" ref={previewStrip} role="group" aria-label="已打开的预览"
+            onWheel={event => {
+              if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY;
+            }}>
+            {previewTabs.map(tab => (
+              <div key={tab.id}
+                className={`center-tab${activePreviewId === tab.id ? " is-active" : ""}`}
+                onAuxClick={e => {
+                  if (e.button === 1 && !tab.pinned) onClosePreview(tab.id);
+                }}
+              >
+                <button type="button" className="center-tab-name" title={tab.title}
+                  aria-pressed={activePreviewId === tab.id} onClick={() => onSelectPreview(tab.id)}>
+                  {tab.title}
+                </button>
+                <button type="button" className="center-tab-close"
+                  title={tab.pinned ? "取消固定" : "固定标签"}
+                  aria-label={`${tab.pinned ? "取消固定" : "固定"} ${tab.title}`}
+                  aria-pressed={!!tab.pinned} onClick={() => onPinPreview(tab.id)}>
+                  <Pin size={12} fill={tab.pinned ? "currentColor" : "none"} />
+                </button>
+                {!tab.pinned && (
+                  <button type="button" className="center-tab-close" title="关闭标签"
+                    aria-label={`关闭 ${tab.title}`} onClick={() => onClosePreview(tab.id)}>
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="scene-tabs" ref={sceneTabsRef} role="tablist" aria-label="右侧面板">
           <button
             type="button"
@@ -913,8 +968,8 @@ export function ScenePanel({
         <button
           type="button"
           className="icon-btn"
-          title="收起文件面板"
-          aria-label="收起文件面板"
+          title="收起右侧面板"
+          aria-label="收起右侧面板"
           onClick={onClose}
         >
           <PanelRight size={15} strokeWidth={1.7} />
@@ -936,6 +991,7 @@ export function ScenePanel({
         )}
       </div>
 
+      {preview ?? <>
       {/* Row 2: Sub-toolbar */}
       {activeTab === "works" ? null : activeTab === "files" ? (
         <div className="scene-subbar">
@@ -1391,6 +1447,7 @@ export function ScenePanel({
           })
         )}
       </div>
+      </>}
     </aside>
   );
 }

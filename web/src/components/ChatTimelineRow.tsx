@@ -36,7 +36,7 @@ import "./ChatTimelineRow.css";
 import { useFileActions } from "./FileContextMenu";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { InlineApprovalCard } from "./InlineApprovalCard";
-import { MessageWorkCard } from "./MessageWorkCard";
+import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -270,7 +270,7 @@ interface TimelineMessageRowProps {
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
   ) => Promise<void>;
-  onOpenWork?: (workId: string, version?: number) => void;
+  onOpenWork: OpenWork;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   spawnedTopics?: Topic[];
@@ -680,15 +680,13 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
       >
         {m.content && <div className="msg-system">{m.content}</div>}
         {workRefs.length > 0 && (
-          <div className="msg-work-list" style={{ marginTop: m.content ? 6 : 0 }}>
+          <div className="msg-work-list">
             {workRefs.map((wr) => (
               <MessageWorkCard
                 key={wr.workId}
                 workRef={wr}
                 work={worksById?.get(wr.workId)}
-                topicId={topicId}
-                agents={agents}
-                publisherName={publisherName || "已发布作品"}
+                publisherName={publisherName}
                 onOpenWork={onOpenWork}
               />
             ))}
@@ -992,8 +990,6 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 key={wr.workId}
                 workRef={wr}
                 work={worksById?.get(wr.workId)}
-                topicId={topicId}
-                agents={agents}
                 onOpenWork={onOpenWork}
               />
             ))}

@@ -1,281 +1,54 @@
-import { ChevronDown, ChevronUp, ExternalLink } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
 import {
-  workHTMLPreviewUrl,
-  workVersionRawUrl,
-  type Agent,
-  type Work,
-  type WorkCardRef,
-} from "../lib/api";
-import { resolveWorkFileKind } from "../lib/workFileKind";
-import { useRelayMediaUrl } from "./RelayImage";
-import { WorkCardThumbnail } from "./WorkCard";
-import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
-import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
-import { MarkdownContent } from "./markdown/MarkdownContent";
+  ArrowUpRight, FileCode2, FileImage, FileSpreadsheet, FileText, Film, Music, Presentation,
+} from "lucide-react";
+import type { Work, WorkCardRef } from "../lib/api";
 import "./MessageWorkCard.css";
+
+export type OpenWork = (workId: string, version?: number, ref?: WorkCardRef) => void;
 
 interface MessageWorkCardProps {
   workRef: WorkCardRef;
   work?: Work;
-  topicId: string;
-  agents: Agent[];
-  /** Optional author prefix shown on standalone system-published cards. */
   publisherName?: string;
-  onOpenWork?: (workId: string, version?: number) => void;
+  onOpenWork: OpenWork;
 }
 
-function guessMimeType(fileName: string, kind: WorkCardRef["kind"]): string {
-  const lower = fileName.toLowerCase();
-  if (kind === "html") return "text/html";
-  if (kind === "image") {
-    if (lower.endsWith(".svg")) return "image/svg+xml";
-    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-    if (lower.endsWith(".webp")) return "image/webp";
-    return "image/png";
+function workFormat({ fileName, kind }: WorkCardRef) {
+  const ext = fileName.split(".").pop()?.toLowerCase();
+  switch (ext) {
+    case "doc": case "docx": return ["Word", FileText, "blue"] as const;
+    case "ppt": case "pptx": return ["PPT", Presentation, "amber"] as const;
+    case "xls": case "xlsx": case "csv": return ["Excel", FileSpreadsheet, "green"] as const;
+    case "pdf": return ["PDF", FileText, "danger"] as const;
+    case "html": case "htm": return ["HTML", FileCode2, "blue"] as const;
   }
-  if (kind === "doc") {
-    if (lower.endsWith(".pdf")) return "application/pdf";
-    if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "text/markdown";
-    return "application/octet-stream";
-  }
-  if (lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")) {
-    return "video/mp4";
-  }
-  return "audio/mpeg";
+  if (kind === "image") return ["图片", FileImage, "green"] as const;
+  if (kind === "media") return /\.(mp4|webm|mov|avi|mkv|m4v)$/i.test(fileName)
+    ? ["视频", Film, "amber"] as const : ["音频", Music, "blue"] as const;
+  return ["文档", FileText, "blue"] as const;
 }
 
-/**
- * Direction B inline work attachment card:
- * - Compact mini-thumbnail + title + version pill + quick inline expand/collapse
- * - Clicking "作品库" or title opens the full WorkPreviewSurface.
- */
-export function MessageWorkCard({
-  workRef,
-  work,
-  topicId,
-  agents,
-  publisherName,
-  onOpenWork,
-}: MessageWorkCardProps) {
-  const [expanded, setExpanded] = useState(false);
-  const [docText, setDocText] = useState<string | null>(null);
-  const [docLoading, setDocLoading] = useState(false);
-  const provider = useContentProvider(workRef.fileName);
-
-  const rawUrl = workVersionRawUrl(workRef.workId, workRef.version);
-  const downloadUrl = workVersionRawUrl(workRef.workId, workRef.version, true);
-  const previewUrl =
-    workRef.kind === "html" ? workHTMLPreviewUrl(workRef.workId, workRef.version) : rawUrl;
-  const { resolvedUrl: mediaUrl } = useRelayMediaUrl(expanded ? previewUrl : "");
-  const effectiveRawUrl = mediaUrl || previewUrl;
-  const matchedVersion = useMemo(
-    () =>
-      work?.latest?.version === workRef.version
-        ? work.latest
-        : work?.versions?.find((v) => v.version === workRef.version),
-    [work, workRef.version],
-  );
-  const resolvedMime = useMemo(() => {
-    if (matchedVersion?.mimeType) return matchedVersion.mimeType;
-    return guessMimeType(workRef.fileName, workRef.kind);
-  }, [matchedVersion, workRef.fileName, workRef.kind]);
-
-  const docKind =
-    workRef.kind === "doc"
-      ? resolveWorkFileKind(workRef.fileName, resolvedMime, Boolean(provider))
-      : null;
-  const isDocText = docKind === "text" || docKind === "markdown";
-
-  const thumbWork: Work = useMemo(() => {
-    const latest =
-      matchedVersion &&
-      workRef.kind === "doc" &&
-      !isDocText &&
-      matchedVersion.excerpt
-        ? { ...matchedVersion, excerpt: "" }
-        : matchedVersion;
-    return {
-      id: workRef.workId,
-      slug: workRef.slug,
-      title: workRef.title,
-      kind: workRef.kind,
-      topicId,
-      latestVersion: workRef.version,
-      latest: latest ?? {
-        id: `${workRef.workId}-v${workRef.version}`,
-        workId: workRef.workId,
-        version: workRef.version,
-        fileName: workRef.fileName,
-        mimeType: resolvedMime,
-        sizeBytes: 0,
-        note: workRef.note,
-        createdAt: "",
-      },
-      createdAt: work?.createdAt ?? "",
-      updatedAt: work?.updatedAt ?? "",
-    };
-  }, [work, workRef, topicId, resolvedMime, matchedVersion, isDocText]);
-
-  const isVideo = workRef.kind === "media" && resolvedMime.startsWith("video/");
-
-  useEffect(() => {
-    if (!expanded || !isDocText || !effectiveRawUrl) return;
-    let cancelled = false;
-    setDocLoading(true);
-    fetch(effectiveRawUrl)
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((txt) => {
-        if (!cancelled) setDocText(txt);
-      })
-      .catch(() => {
-        if (!cancelled) setDocText(null);
-      })
-      .finally(() => {
-        if (!cancelled) setDocLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [expanded, isDocText, effectiveRawUrl]);
-
-  const subtitleParts: string[] = [];
-  if (publisherName) subtitleParts.push(`${publisherName} 发布`);
-  if (workRef.note) subtitleParts.push(workRef.note);
-  else if (workRef.fileName) subtitleParts.push(workRef.fileName);
-
+export function MessageWorkCard({ workRef, work, publisherName, onOpenWork }: MessageWorkCardProps) {
+  const [format, Icon, tone] = workFormat(workRef);
+  const title = work?.title || workRef.title || workRef.fileName;
+  const detail = workRef.note || publisherName || (workRef.fileName !== title ? workRef.fileName : "");
   return (
-    <div className="msg-work-card-rich">
-      <div className="msg-work-card-head">
-        <button
-          type="button"
-          className="msg-work-mini-thumb"
-          onClick={() => setExpanded((v) => !v)}
-          aria-expanded={expanded}
-          aria-label={expanded ? `收起「${workRef.title}」预览` : `展开「${workRef.title}」预览`}
-          title={expanded ? "收起原地预览" : "点击原地展开预览"}
-        >
-          <WorkCardThumbnail work={thumbWork} />
-        </button>
-
-        <div className="msg-work-card-main">
-          <div className="msg-work-title-line">
-            <button
-              type="button"
-              className="msg-work-title-btn"
-              onClick={() => onOpenWork?.(workRef.workId, workRef.version)}
-              title={`在作品库查看「${workRef.title}」`}
-            >
-              {workRef.title}
-            </button>
-            <span className={`work-kind-badge work-kind-${workRef.kind}`}>
-              {WORK_KIND_LABELS[workRef.kind] ?? workRef.kind}
-            </span>
-            <span className="work-ver-pill">v{workRef.version}</span>
-          </div>
-          <div className="msg-work-card-sub">{subtitleParts.join(" · ")}</div>
-        </div>
-
-        <div className="msg-work-actions">
-          <button
-            type="button"
-            className={`msg-work-action-btn${expanded ? " is-active" : ""}`}
-            onClick={() => setExpanded((v) => !v)}
-            aria-expanded={expanded}
-          >
-            {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            <span>{expanded ? "收起" : "展开"}</span>
-          </button>
-          {onOpenWork && (
-            <button
-              type="button"
-              className="msg-work-action-btn"
-              onClick={() => onOpenWork(workRef.workId, workRef.version)}
-              title="在作品库打开（查看版本记录与引用）"
-            >
-              <span>作品库</span>
-              <ExternalLink size={12} />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {expanded && (
-        <div className="msg-work-inline-stage">
-          {workRef.kind === "html" && (
-            <iframe
-              key={`${workRef.workId}-${workRef.version}`}
-              src={effectiveRawUrl}
-              title={workRef.title}
-              className="msg-work-inline-iframe"
-              sandbox="allow-scripts allow-downloads"
-              allowFullScreen
-              allow="fullscreen *"
-            />
-          )}
-
-          {workRef.kind === "image" && (
-            <div className="msg-work-inline-media">
-              <img src={effectiveRawUrl} alt={workRef.title} />
-            </div>
-          )}
-
-          {docKind === "pdf" && (
-            <iframe
-              key={`${workRef.workId}-${workRef.version}-pdf`}
-              src={effectiveRawUrl}
-              title={workRef.title}
-              className="msg-work-inline-iframe"
-            />
-          )}
-
-          {docKind === "content_provider" && provider && (
-            <PluginViewFrame
-              mode="content_provider"
-              pluginId={provider.pluginId}
-              entry={provider.entry}
-              title={provider.title}
-              source={{
-                url: rawUrl,
-                name: workRef.fileName,
-                ...(matchedVersion ? { size: matchedVersion.sizeBytes } : {}),
-              }}
-              className="msg-work-inline-iframe"
-              onOpenWork={onOpenWork}
-            />
-          )}
-
-          {isDocText && (
-            docLoading ? (
-              <div className="msg-work-inline-note">正在读取文档…</div>
-            ) : docText === null ? (
-              <div className="msg-work-inline-note">未能加载文档正文，请点右侧「作品库」查看。</div>
-            ) : docKind === "markdown" ? (
-              <div className="msg-work-inline-doc">
-                <MarkdownContent content={docText} topicId={topicId} agents={agents} />
-              </div>
-            ) : (
-              <pre className="msg-work-inline-code">{docText}</pre>
-            )
-          )}
-
-          {docKind === "unsupported" && (
-            <div className="msg-work-inline-note">
-              此格式不支持内嵌预览，可<a href={downloadUrl} download={workRef.fileName} style={{ color: "var(--blue)" }}>下载文件</a>后用本机应用打开。
-            </div>
-          )}
-
-          {workRef.kind === "media" && (
-            <div className="msg-work-inline-media">
-              {isVideo ? (
-                <video key={effectiveRawUrl} src={effectiveRawUrl} controls preload="metadata" />
-              ) : (
-                <audio key={effectiveRawUrl} src={effectiveRawUrl} controls preload="metadata" style={{ width: "100%" }} />
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    <button
+      type="button"
+      className="msg-work-card"
+      title={`打开「${title}」 v${workRef.version}${detail ? " · " + detail : ""}`}
+      onClick={() => onOpenWork(workRef.workId, workRef.version, workRef)}
+    >
+      <span className="msg-work-icon" style={{ color: `var(--${tone})` }}>
+        <Icon size={19} strokeWidth={1.8} aria-hidden />
+      </span>
+      <span className="msg-work-info">
+        <span className="msg-work-title">{title}</span>
+        <span className="msg-work-meta">
+          {format} · v{workRef.version}{detail && <span> · {detail}</span>}
+        </span>
+      </span>
+      <ArrowUpRight size={15} aria-hidden />
+    </button>
   );
 }

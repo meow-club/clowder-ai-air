@@ -12,6 +12,9 @@ import {
   Loader2,
   MessageSquareQuote,
   Music,
+  Maximize2,
+  Minimize2,
+  Library,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -24,6 +27,7 @@ import {
   type WorkKind,
   type WorkVersion,
 } from "../lib/api";
+import { useRelayMediaUrl } from "./RelayImage";
 import { isDesktopApp } from "../lib/desktopBridge";
 import { isImeComposing } from "../lib/ime";
 import {
@@ -78,11 +82,14 @@ interface WorkPreviewSurfaceProps {
   initialWork?: Work | null;
   initialVersion?: number | null;
   agents: Agent[];
-  onBack: () => void;
-  onJumpToTopic: (topicId: string, messageId?: string) => void;
+  embedded?: boolean;
+  onOpenLibrary?: (workId: string, version: number) => void;
+  onVersionChange?: (version: number) => void;
+  onBack?: () => void;
+  onJumpToTopic?: (topicId: string, messageId?: string) => void;
   onQuoteWork: (work: Work, version: WorkVersion) => void;
-  onWorkUpdated: (work: Work) => void;
-  onWorkDeleted: (workId: string) => void;
+  onWorkUpdated?: (work: Work) => void;
+  onWorkDeleted?: (workId: string) => void;
   onOpenWork?: (workId: string, version?: number) => void;
 }
 
@@ -99,6 +106,9 @@ export function WorkPreviewSurface({
   initialWork = null,
   initialVersion,
   agents,
+  embedded,
+  onOpenLibrary,
+  onVersionChange,
   onBack,
   onJumpToTopic,
   onQuoteWork,
@@ -108,7 +118,8 @@ export function WorkPreviewSurface({
 }: WorkPreviewSurfaceProps) {
   const seedWork = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
   const [work, setWork] = useState<Work | null>(seedWork);
-  const [loading, setLoading] = useState(!seedWork);
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(
     initialVersion ?? seedWork?.latestVersion ?? null,
@@ -120,6 +131,26 @@ export function WorkPreviewSurface({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [imageZoomOpen, setImageZoomOpen] = useState(false);
 
+  const surfaceRef = useRef<HTMLElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState(false);
+  useEffect(() => {
+    if (!embedded) return;
+    const sync = () => setFullscreen(Boolean(surfaceRef.current && document.fullscreenElement === surfaceRef.current));
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, [embedded]);
+
+  const toggleFullscreen = async () => {
+    setFullscreenError(false);
+    try {
+      if (fullscreen) await document.exitFullscreen();
+      else await surfaceRef.current?.requestFullscreen();
+    } catch {
+      setFullscreenError(true);
+    }
+  };
+
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
   useEffect(() => {
@@ -128,15 +159,11 @@ export function WorkPreviewSurface({
     if (cached) {
       setWork(cached);
       setTitleDraft(cached.title);
-      setSelectedVersion(
-        initialVersion && cached.versions?.some((v) => v.version === initialVersion)
-          ? initialVersion
-          : cached.latestVersion,
-      );
-      setLoading(false);
+      setSelectedVersion(initialVersion ?? cached.latestVersion);
     } else {
-      setLoading(true);
+      setWork(null);
     }
+    setLoading(true);
     setError(null);
     setConfirmDelete(false);
     setHtmlMode("preview");
@@ -167,17 +194,22 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [workId, initialVersion, initialWork]);
+  }, [workId, initialVersion, initialWork, retry]);
 
   const versions = work?.versions ?? (work?.latest ? [work.latest] : []);
   const activeVer: WorkVersion | null = useMemo(() => {
     if (!versions.length) return null;
     if (selectedVersion != null) {
       const hit = versions.find((v) => v.version === selectedVersion);
-      if (hit) return hit;
+      if (hit || initialVersion) return hit ?? null;
     }
     return versions[0];
-  }, [versions, selectedVersion]);
+  }, [versions, selectedVersion, initialVersion]);
+  const media = useRelayMediaUrl(work && activeVer
+    ? work.kind === "html" && htmlMode === "preview"
+      ? workHTMLPreviewUrl(work.id, activeVer.version)
+      : workVersionRawUrl(work.id, activeVer.version)
+    : null);
   const activeWorkId = work?.id ?? "";
   const activeVersionNum = activeVer?.version ?? 0;
   const downloadScopeKey =
@@ -220,7 +252,7 @@ export function WorkPreviewSurface({
   );
 
   useEffect(() => {
-    if (!work || !activeVer || !needsTextFetch) {
+    if (!work || !activeVer || !needsTextFetch || !media.resolvedUrl) {
       setTextContent(null);
       return;
     }
@@ -233,7 +265,7 @@ export function WorkPreviewSurface({
       return;
     }
     setTextLoading(true);
-    const url = workVersionRawUrl(work.id, activeVer.version);
+    const url = media.resolvedUrl;
     void fetch(url)
       .then(async (res) => {
         if (!res.ok) throw new Error(`加载失败 (${res.status})`);
@@ -255,7 +287,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [work?.id, activeVer?.version, needsTextFetch]);
+  }, [work?.id, activeVer?.version, needsTextFetch, media.resolvedUrl]);
 
   const commitTitle = async () => {
     if (!work) return;
@@ -272,7 +304,7 @@ export function WorkPreviewSurface({
       });
       setWork(updated);
       setTitleDraft(updated.title);
-      onWorkUpdated(updated);
+      onWorkUpdated?.(updated);
     } catch {
       setTitleDraft(work.title);
     }
@@ -288,51 +320,38 @@ export function WorkPreviewSurface({
       await api.deleteWork(work.id);
       deleteCached(workDetailCacheKey(work.id));
       deleteCachedByPrefix(`${VIEW_CACHE_KEYS.workTextPrefix}${work.id}:`);
-      onWorkDeleted(work.id);
+      onWorkDeleted?.(work.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
-  if (loading) {
+  if (error || !work || !activeVer || media.loading || media.failed) {
+    const pending = !error && (media.loading || (loading && !activeVer));
     return (
       <section className="work-detail">
-        <header className="work-detail-head">
-          <div className="work-crumb">
+        {onBack && (
+          <header className="work-detail-head">
             <button type="button" className="work-crumb-back" onClick={onBack}>
-              <ChevronLeft size={15} />
-              <span>作品</span>
+              <ChevronLeft size={15} />作品
             </button>
-          </div>
-        </header>
-        <div className="works-empty">
-          <p>正在加载作品…</p>
+          </header>
+        )}
+        <div className="works-empty" role="status">
+          {pending ? <p>正在加载作品…</p> : (
+            <>
+              <h3>无法打开作品</h3>
+              <p>{error || (media.failed ? "文件加载失败" : "作品不存在或已被删除")}</p>
+              {error && <button type="button" className="work-act-btn" onClick={() => setRetry(n => n + 1)}>重试</button>}
+            </>
+          )}
         </div>
       </section>
     );
   }
 
-  if (error || !work || !activeVer) {
-    return (
-      <section className="work-detail">
-        <header className="work-detail-head">
-          <div className="work-crumb">
-            <button type="button" className="work-crumb-back" onClick={onBack}>
-              <ChevronLeft size={15} />
-              <span>作品</span>
-            </button>
-          </div>
-        </header>
-        <div className="works-empty">
-          <h3>无法打开作品</h3>
-          <p>{error || "作品不存在或已被删除"}</p>
-        </div>
-      </section>
-    );
-  }
-
-  const rawUrl = workVersionRawUrl(work.id, activeVer.version);
-  const downloadUrl = workVersionRawUrl(work.id, activeVer.version, true);
+  const rawUrl = media.resolvedUrl;
+  const downloadUrl = rawUrl.startsWith("blob:") ? rawUrl : workVersionRawUrl(work.id, activeVer.version, true);
   const downloadKey = workDownloadKey(work.id, activeVer.version);
   const activeDownload = downloadState?.key === downloadKey ? downloadState : null;
   const desktopApp = isDesktopApp();
@@ -353,9 +372,9 @@ export function WorkPreviewSurface({
   const isVideo = activeVer.mimeType.startsWith("video/");
 
   return (
-    <section className="work-detail">
+    <section ref={surfaceRef} className={embedded ? "work-detail is-embedded" : "work-detail"}>
       <header className="work-detail-head">
-        <div className="work-crumb">
+        {!embedded && <div className="work-crumb">
           <button type="button" className="work-crumb-back" onClick={onBack}>
             <ChevronLeft size={15} />
             <span>作品</span>
@@ -382,10 +401,23 @@ export function WorkPreviewSurface({
             aria-label="作品标题"
             title="点击重命名作品"
           />
-        </div>
+        </div>}
 
         <div className="work-detail-actions">
-          {versions.length > 1 ? (
+          {embedded && versions.length > 1 ? (
+            <select
+              className="work-version-select"
+              aria-label="切换版本"
+              value={activeVer.version}
+              onChange={e => {
+                const version = Number(e.target.value);
+                setSelectedVersion(version);
+                onVersionChange?.(version);
+              }}
+            >
+              {versions.map(v => <option key={v.id} value={v.version}>v{v.version}</option>)}
+            </select>
+          ) : versions.length > 1 ? (
             <div className="works-seg" role="tablist" aria-label="切换版本">
               {versions.map((v) => (
                 <button
@@ -411,6 +443,7 @@ export function WorkPreviewSurface({
                 type="button"
                 className={htmlMode === "preview" ? "is-active" : ""}
                 onClick={() => setHtmlMode("preview")}
+                aria-label="预览"
                 title="交互预览"
               >
                 <Eye size={13} />
@@ -420,6 +453,7 @@ export function WorkPreviewSurface({
                 type="button"
                 className={htmlMode === "source" ? "is-active" : ""}
                 onClick={() => setHtmlMode("source")}
+                aria-label="源码"
                 title="查看源码"
               >
                 <Code2 size={13} />
@@ -428,7 +462,7 @@ export function WorkPreviewSurface({
             </div>
           )}
 
-          {work.topicId && (
+          {!embedded && work.topicId && onJumpToTopic && (
             <button
               type="button"
               className="work-act-btn"
@@ -443,12 +477,23 @@ export function WorkPreviewSurface({
           <button
             type="button"
             className="work-act-btn is-primary"
-            onClick={() => onQuoteWork(work, activeVer)}
-            title="带着这份作品回到聊天继续讨论或迭代"
+            aria-label="引用续聊"
+            onClick={() => {
+              if (fullscreen) void document.exitFullscreen();
+              onQuoteWork(work, activeVer);
+            }}
+            title={embedded ? "引用到当前对话，继续讨论或提出修改要求" : "带着这份作品回到聊天继续讨论或迭代"}
           >
             <MessageSquareQuote size={13} />
             <span>引用续聊</span>
           </button>
+
+          {embedded && document.fullscreenEnabled && (
+            <button type="button" className="icon-btn" onClick={toggleFullscreen}
+              title={fullscreen ? "退出全屏" : "全屏预览"} aria-label={fullscreen ? "退出全屏" : "全屏预览"}>
+              {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+          )}
 
           {desktopApp ? (
             <button
@@ -478,18 +523,25 @@ export function WorkPreviewSurface({
             </a>
           )}
 
-          <button
+          {onOpenLibrary && (
+            <button type="button" className="icon-btn" title="在作品库查看" aria-label="在作品库查看"
+              onClick={() => onOpenLibrary(work.id, activeVer.version)}>
+              <Library size={15} />
+            </button>
+          )}
+          {!embedded && <button
             type="button"
-            className={`work-act-btn is-danger`}
+            className="work-act-btn is-danger"
             onClick={() => void handleDelete()}
             onBlur={() => setConfirmDelete(false)}
             title="删除作品及全部历史版本"
           >
             <Trash2 size={13} />
             {confirmDelete && <span>确认删除</span>}
-          </button>
+          </button>}
         </div>
       </header>
+      {fullscreenError && <div role="alert" className="work-download-bar">无法进入全屏，请重试。</div>}
 
       {desktopApp && activeDownload && activeDownload.phase !== "idle" && (
         <div className="work-download-bar" role="status" aria-live="polite">
@@ -545,7 +597,7 @@ export function WorkPreviewSurface({
         </div>
       )}
 
-      <div className="work-meta-strip">
+      {!embedded && <div className="work-meta-strip">
         <div className="work-meta-left">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <AgentAvatar agent={authorAgent} size={AVATAR_SIZE.compact} />
@@ -579,13 +631,13 @@ export function WorkPreviewSurface({
           <span style={{ color: "var(--ink-3)" }}>·</span>
           <span>{formatRelativeWorkTime(activeVer.createdAt)}</span>
         </div>
-      </div>
+      </div>}
 
       <div className="work-detail-stage">
         {work.kind === "html" && htmlMode === "preview" && (
           <iframe
             key={`${work.id}-${activeVer.version}`}
-            src={workHTMLPreviewUrl(work.id, activeVer.version)}
+            src={rawUrl}
             title={work.title}
             className="work-detail-iframe"
             sandbox="allow-scripts allow-downloads"
@@ -655,8 +707,13 @@ export function WorkPreviewSurface({
             <FileText size={24} />
             <h3>暂不支持内嵌预览</h3>
             <p>
-              「{activeVer.fileName}」无法按文本读取，请<a href={downloadUrl} download={activeVer.fileName} style={{ color: "var(--blue)" }}>下载文件</a>后用本机应用打开。
+              「{activeVer.fileName}」可下载后用本机应用打开。
             </p>
+            {desktopApp ? (
+              <button type="button" className="work-act-btn" disabled={downloading} onClick={handleDownloadClick}>下载文件</button>
+            ) : (
+              <a className="work-act-btn" href={downloadUrl} download={activeVer.fileName}>下载文件</a>
+            )}
           </div>
         )}
 

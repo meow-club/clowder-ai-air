@@ -33,6 +33,7 @@ import {
   parentDirOfPath,
   parseLocalFileRef,
 } from "../lib/fileRef";
+import type { DocumentTab, WorkbenchTab } from "../lib/workbenchTabs";
 import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
@@ -40,28 +41,12 @@ import { MarkdownContent } from "./markdown/MarkdownContent";
 import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
 import "./CenterTabViewer.css";
 
-export type CenterTab =
-  | {
-      id: string;
-      kind: "file";
-      title: string;
-      fileRef: string;
-      canonicalPath?: string;
-      pinned?: boolean;
-    }
-  | {
-      id: string;
-      kind: "diff";
-      title: string;
-      repoPath: string;
-      repoName: string;
-      relPath: string;
-      status: string;
-      pinned?: boolean;
-    };
+export { makeWorkCenterTab } from "../lib/workbenchTabs";
+
+export type CenterTab = WorkbenchTab;
 
 export interface TopicCenterTabs {
-  tabs: CenterTab[];
+  tabs: DocumentTab[];
   activeTabId: string; // "chat" or CenterTab.id
 }
 
@@ -70,7 +55,7 @@ export const EMPTY_TOPIC_TABS: TopicCenterTabs = {
   activeTabId: "chat",
 };
 
-export function makeFileCenterTab(fileRef: string, projects: Project[]): CenterTab {
+export function makeFileCenterTab(fileRef: string, projects: Project[]): DocumentTab {
   const parsed = parseLocalFileRef(fileRef);
   const canonical = canonicalizeFileRef(fileRef, projects);
   const title = parsed.basename || fileRef;
@@ -88,7 +73,7 @@ export function makeDiffCenterTab(params: {
   repoName: string;
   relPath: string;
   status: string;
-}): CenterTab {
+}): DocumentTab {
   const title = basenameOfPath(params.relPath) || params.relPath;
   return {
     id: `diff:${params.repoPath.replace(/[\\/]+$/, "")}::${params.relPath}`,
@@ -132,7 +117,7 @@ function readInitialWrap(): boolean {
 
 interface CenterTabViewerProps {
   topicId: string;
-  tab: CenterTab;
+  tab: DocumentTab;
   agents: Agent[];
   onOpenFile: (fileRef: string) => void;
   onQuoteFile: (refText: string) => void;

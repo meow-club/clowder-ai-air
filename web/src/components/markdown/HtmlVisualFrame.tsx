@@ -8,10 +8,12 @@ import {
   ExternalLink,
   Eye,
   Maximize2,
+  PanelRightOpen,
   RotateCw,
   Send,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { PreviewTab } from "../../lib/workbenchTabs";
 import { topicFileRawUrl, topicVisualUrl } from "../../lib/api";
 import {
   buildVisualBridgeScript,
@@ -22,7 +24,10 @@ import {
 import { rewriteLocalAssetUrls } from "./htmlVisualRewrite";
 import { LightboxShell } from "./MediaLightbox";
 
+export const OpenVisualContext = createContext<((tab: Extract<PreviewTab, { kind: "visual" }>) => void) | null>(null);
+
 interface HtmlVisualFrameProps {
+  embedded?: boolean;
   /** Inline HTML source (from ```html preview or toggled ```html block). */
   html?: string;
   /** File name in topic scratch visual dir (from ::clowder-visual / ::orca-visual). */
@@ -260,6 +265,7 @@ function VisualResourceNoticeBar({
 }
 
 export function HtmlVisualFrame({
+  embedded,
   html,
   file,
   topicId,
@@ -269,6 +275,7 @@ export function HtmlVisualFrame({
   onSendPrompt,
   onToggleSource,
 }: HtmlVisualFrameProps) {
+  const openVisual = useContext(OpenVisualContext);
   const frameId = useId();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const modalIframeRef = useRef<HTMLIFrameElement>(null);
@@ -430,14 +437,14 @@ export function HtmlVisualFrame({
   };
 
   return (
-    <div className="md-visual-wrap">
+    <div className={embedded ? "md-visual-wrap is-embedded" : "md-visual-wrap"}>
       <div className="md-block-head md-visual-head">
         <div className="md-visual-title-group">
-          <span className="md-block-lang">{displayTitle}</span>
+          {!embedded && <span className="md-block-lang">{displayTitle}</span>}
           {bridgeFeedback && <span className="md-bridge-pill">{bridgeFeedback}</span>}
         </div>
         <div className="md-block-actions">
-          {!loading && !error && !showSource && height > INLINE_HEIGHT_LIMIT && (
+          {!embedded && !loading && !error && !showSource && height > INLINE_HEIGHT_LIMIT && (
             <button
               type="button"
               className="md-head-btn"
@@ -448,6 +455,20 @@ export function HtmlVisualFrame({
             >
               {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
               <span>{expanded ? "收起" : "展开"}</span>
+            </button>
+          )}
+          {openVisual && !embedded && !streaming && !loading && !error && srcDoc && (
+            <button
+              type="button"
+              className="md-head-btn"
+              title="在右侧分屏预览"
+              aria-label="在右侧分屏预览"
+              onClick={() => openVisual({
+                id: `visual:${file || frameId}`, kind: "visual", title: displayTitle,
+                ...(file ? { file } : { html: loadedHtml }),
+              })}
+            >
+              <PanelRightOpen size={13} />
             </button>
           )}
           {onToggleSource ? (
@@ -559,7 +580,7 @@ export function HtmlVisualFrame({
             sandbox="allow-scripts"
             srcDoc={srcDoc}
             title={displayTitle}
-            style={{ height: expanded ? height : Math.min(height, INLINE_HEIGHT_LIMIT) }}
+            style={{ height: embedded ? "100%" : Math.min(height, expanded ? 2400 : INLINE_HEIGHT_LIMIT) }}
           />
         </div>
       )}

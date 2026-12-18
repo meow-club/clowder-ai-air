@@ -1,9 +1,16 @@
+import type { Work, WorkKind } from "./api.ts";
 import { SCENE_WIDTH_SPEC, clampPaneWidth, type StorageLike } from "./paneWidth.ts";
 
 export const WORKBENCH_STORAGE_KEY = "clowder-workbench-v1";
 export const WORKBENCH_STORAGE_VERSION = 1;
 
+export type PreviewTab =
+  | { id: string; kind: "work"; workId: string; version: number; title: string; slug: string; kindTag: WorkKind; pinned?: boolean }
+  // Unpublished visuals are session-only. Never serialize their source.
+  | { id: string; kind: "visual"; title: string; html?: string; file?: string; pinned?: boolean };
+
 export type WorkbenchTab =
+  | PreviewTab
   | {
       id: string;
       kind: "file";
@@ -23,7 +30,21 @@ export type WorkbenchTab =
       pinned?: boolean;
     };
 
+export type DocumentTab = Exclude<WorkbenchTab, PreviewTab>;
+
+export function isPreviewTab(tab: WorkbenchTab): tab is PreviewTab {
+  return tab.kind === "work" || tab.kind === "visual";
+}
+
+export function makeWorkCenterTab(work: Pick<Work, "id" | "title" | "slug" | "kind" | "latestVersion">, version = work.latestVersion): Extract<PreviewTab, { kind: "work" }> {
+  return {
+    id: `work:${work.id}`, kind: "work", workId: work.id,
+    title: work.title, slug: work.slug, kindTag: work.kind, version,
+  };
+}
+
 export interface TopicWorkbench {
+  activePreviewId?: string;
   tabs: WorkbenchTab[];
   activeTabId: string; // "chat" or an open WorkbenchTab.id
   sceneOpen: boolean;
@@ -61,6 +82,13 @@ function sanitizeTab(raw: unknown): WorkbenchTab | null {
   const { id, kind, title } = raw;
   if (!isNonEmptyString(id) || !isNonEmptyString(title)) return null;
   const pinned = raw.pinned === true ? { pinned: true } : {};
+  if (kind === "work") {
+    const { workId, version, slug, kindTag } = raw;
+    if (!isNonEmptyString(workId) || id !== `work:${workId}` || !isNonEmptyString(slug) ||
+        typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
+        (kindTag !== "doc" && kindTag !== "html" && kindTag !== "image" && kindTag !== "media")) return null;
+    return { id, kind, workId, title, version, slug, kindTag, ...pinned };
+  }
   if (kind === "file") {
     if (!isNonEmptyString(raw.fileRef)) return null;
     return {
@@ -127,7 +155,9 @@ export function sanitizeTopicWorkbench(raw: unknown): TopicWorkbench {
   const sceneWidthRatio = sanitizeWidthRatio(record.sceneWidthRatio);
   return {
     tabs,
-    activeTabId: sanitizeActiveTabId(tabs, record.activeTabId),
+    activeTabId: sanitizeActiveTabId(tabs.filter(t => !isPreviewTab(t)), record.activeTabId),
+    ...(tabs.some(t => isPreviewTab(t) && t.id === record.activePreviewId)
+      ? { activePreviewId: record.activePreviewId as string } : {}),
     sceneOpen: record.sceneOpen === true,
     ...(sceneWidthRatio !== undefined ? { sceneWidthRatio } : {}),
   };
@@ -226,6 +256,11 @@ function withTabPinned(tab: WorkbenchTab, pinned: boolean): WorkbenchTab {
 
 export function upsertTab(state: TopicWorkbench, nextTab: WorkbenchTab): TopicWorkbench {
   const idx = state.tabs.findIndex((tab) => tab.id === nextTab.id);
+  if (isPreviewTab(nextTab)) {
+    const tabs = idx < 0 ? [...state.tabs, nextTab] : state.tabs.map((tab, i) =>
+      i === idx ? withTabPinned(nextTab, isTabPinned(tab)) : tab);
+    return { ...state, tabs, activeTabId: "chat", activePreviewId: nextTab.id, sceneOpen: true };
+  }
   if (idx >= 0) {
     const existing = state.tabs[idx];
     // Pinned tabs are protected from being overwritten by a reopen/upsert.
@@ -243,7 +278,11 @@ export function selectTab(state: TopicWorkbench, tabId: string): TopicWorkbench 
   if (tabId === "chat") {
     return state.activeTabId === "chat" ? state : { ...state, activeTabId: "chat" };
   }
-  if (!state.tabs.some((tab) => tab.id === tabId)) return state;
+  const target = state.tabs.find(tab => tab.id === tabId);
+  if (!target) return state;
+  if (isPreviewTab(target)) {
+    return { ...state, sceneOpen: true, activePreviewId: target.id, activeTabId: "chat" };
+  }
   if (state.activeTabId === tabId) return state;
   return { ...state, activeTabId: tabId };
 }
@@ -255,13 +294,12 @@ export function closeTab(state: TopicWorkbench, tabId: string): TopicWorkbench {
   // Pinned tabs ignore close (button and middle-click alike) until unpinned.
   if (isTabPinned(state.tabs[idx])) return state;
   const tabs = state.tabs.filter((tab) => tab.id !== tabId);
-  if (tabs.length === 0) return { ...state, tabs, activeTabId: "chat" };
-  let activeTabId = state.activeTabId;
-  if (activeTabId === tabId) {
-    const fallback = tabs[idx] ?? tabs[idx - 1];
-    activeTabId = fallback ? fallback.id : "chat";
-  }
-  return { ...state, tabs, activeTabId };
+  const preview = isPreviewTab(state.tabs[idx]);
+  const samePane = (t: WorkbenchTab) => isPreviewTab(t) === preview;
+  const fallback = tabs.slice(idx).find(samePane) ?? tabs.slice(0, idx).reverse().find(samePane);
+  if (state.activePreviewId === tabId) return { ...state, tabs, activePreviewId: fallback?.id };
+  if (state.activeTabId === tabId) return { ...state, tabs, activeTabId: fallback?.id ?? "chat" };
+  return { ...state, tabs };
 }
 
 export function toggleTabPinned(state: TopicWorkbench, tabId: string): TopicWorkbench {

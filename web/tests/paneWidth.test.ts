@@ -46,14 +46,14 @@ test("getEffectiveSidebarMaxWidth leaves enough space for main island on narrow 
 });
 
 test("getEffectiveSceneMaxWidth respects side-by-side chat width and overlay breakpoint", () => {
-  // Wide desktop: 1600 - 244 - 36 - 320 = 1000 -> capped at maxWidth (640)
-  assert.equal(getEffectiveSceneMaxWidth(1600, 244), SCENE_WIDTH_SPEC.maxWidth);
+  // Wide desktop: 1600 - 244 - 36 - 320 = 1000, leaving room for the chat
+  assert.equal(getEffectiveSceneMaxWidth(1600, 244), 1000);
   // Medium desktop: 1120 - 360 - 36 - 320 = 404
   assert.equal(getEffectiveSceneMaxWidth(1120, 360), 404);
   // Tight desktop above overlay breakpoint: never shrinks below minWidth
   assert.equal(getEffectiveSceneMaxWidth(1070, 480), SCENE_WIDTH_SPEC.minWidth);
   // Overlay drawer (<= 1060px): constrained by viewport - 80, not sidebar width
-  assert.equal(getEffectiveSceneMaxWidth(900, 300), SCENE_WIDTH_SPEC.maxWidth);
+  assert.equal(getEffectiveSceneMaxWidth(900, 300), 820);
   assert.equal(getEffectiveSceneMaxWidth(600, 300), 520);
   assert.equal(getEffectiveSceneMaxWidth(280, 300), SCENE_WIDTH_SPEC.minWidth);
 });

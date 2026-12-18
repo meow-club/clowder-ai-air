@@ -13,24 +13,22 @@ export function useRelayMediaUrl(src: string | undefined | null): {
 } {
   const needsRelay = relayClient.isRemoteMode() && isRelayTunneledMediaPath(src);
   const activeHostId = needsRelay ? relayClient.getActiveHostId() : "";
-  const [blobUrl, setBlobUrl] = useState<string>("");
-  const [failed, setFailed] = useState(false);
+  const [result, setResult] = useState<{ src: string; host: string; url: string } | null>(null);
+  const current = result?.src === src && result?.host === activeHostId ? result : null;
 
   useEffect(() => {
     if (!needsRelay || !src) {
-      setBlobUrl("");
-      setFailed(false);
+      setResult(null);
       return;
     }
     let cancelled = false;
-    setFailed(false);
     void relayClient
       .fetchBlobUrl(src, activeHostId || undefined)
       .then((url) => {
-        if (!cancelled) setBlobUrl(url);
+        if (!cancelled) setResult({ src, host: activeHostId, url });
       })
       .catch(() => {
-        if (!cancelled) setFailed(true);
+        if (!cancelled) setResult({ src, host: activeHostId, url: "" });
       });
     return () => {
       cancelled = true;
@@ -41,9 +39,9 @@ export function useRelayMediaUrl(src: string | undefined | null): {
     return { resolvedUrl: src ?? "", loading: false, failed: false };
   }
   return {
-    resolvedUrl: blobUrl,
-    loading: !blobUrl && !failed,
-    failed,
+    resolvedUrl: current?.url ?? "",
+    loading: !current,
+    failed: current?.url === "",
   };
 }
 

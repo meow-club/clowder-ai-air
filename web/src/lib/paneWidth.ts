@@ -16,14 +16,14 @@ export const SCENE_WIDTH_SPEC: PaneWidthSpec = {
   storageKey: "clowder-scene-width",
   defaultWidth: 340,
   minWidth: 240,
-  maxWidth: 640,
+  maxWidth: 2560,
 };
 
 // Layout geometry constants matching layout.css & ScenePanel.css
 const SHELL_HORIZONTAL_CHROME_PX = 36; // 12px left + 12px right padding + 12px sidebar resizer gutter
 const MIN_MAIN_ISLAND_WIDTH_PX = 420;
 const MIN_CHAT_COL_WIDTH_PX = 320;
-const SCENE_OVERLAY_BREAKPOINT_PX = 1060;
+export const SCENE_OVERLAY_BREAKPOINT_PX = 1060;
 const SCENE_OVERLAY_MIN_MARGIN_PX = 80;
 
 export interface StorageLike {
