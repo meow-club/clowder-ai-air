@@ -1,7 +1,9 @@
 import { Check, Copy, Download, ExternalLink, FileCode2, FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { openExternalLink } from "../../lib/externalLink";
+import { buildSafeDownloadHref } from "../../lib/mobileSheet";
 import { useFileActions } from "../FileContextMenu";
+import { useRelayMediaUrl } from "../RelayImage";
 import { ZoomableLightbox } from "./MediaLightbox";
 
 interface ImageLightboxProps {
@@ -16,15 +18,17 @@ export function ImageLightbox({ src, alt, fileRef, onOpenFile, onClose }: ImageL
   const [copied, setCopied] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const fileActions = useFileActions();
+  const { resolvedUrl } = useRelayMediaUrl(src);
+  const effectiveSrc = resolvedUrl || src;
 
   useEffect(() => {
     setNaturalSize(null);
-  }, [src]);
+  }, [effectiveSrc]);
 
   const handleCopyImage = async () => {
     try {
       if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return;
-      const resp = await fetch(src);
+      const resp = await fetch(effectiveSrc);
       const blob = await resp.blob();
       const pngBlob =
         blob.type === "image/png"
@@ -55,7 +59,7 @@ export function ImageLightbox({ src, alt, fileRef, onOpenFile, onClose }: ImageL
     }
   };
 
-  const downloadHref = src.includes("?") ? `${src}&download=1` : `${src}?download=1`;
+  const downloadHref = buildSafeDownloadHref(effectiveSrc);
 
   return (
     <ZoomableLightbox
@@ -137,7 +141,7 @@ export function ImageLightbox({ src, alt, fileRef, onOpenFile, onClose }: ImageL
     >
       {({ width, height }) => (
         <img
-          src={src}
+          src={effectiveSrc}
           alt={alt || ""}
           draggable={false}
           className={`md-lightbox-img${width && height ? " is-sized" : ""}`}

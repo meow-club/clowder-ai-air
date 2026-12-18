@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work, type WorkCardRef } from "../lib/api";
+import { useRelayMediaUrl } from "./RelayImage";
 import { WorkCardThumbnail } from "./WorkCard";
 import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -70,6 +71,8 @@ export function MessageWorkCard({
   const [docLoading, setDocLoading] = useState(false);
 
   const rawUrl = workVersionRawUrl(workRef.workId, workRef.version);
+  const { resolvedUrl: mediaUrl } = useRelayMediaUrl(expanded ? rawUrl : "");
+  const effectiveRawUrl = mediaUrl || rawUrl;
   const resolvedMime = useMemo(() => {
     if (work?.latest?.version === workRef.version && work.latest.mimeType) {
       return work.latest.mimeType;
@@ -110,10 +113,10 @@ export function MessageWorkCard({
   const isVideo = workRef.kind === "media" && resolvedMime.startsWith("video/");
 
   useEffect(() => {
-    if (!expanded || !isDocText) return;
+    if (!expanded || !isDocText || !effectiveRawUrl) return;
     let cancelled = false;
     setDocLoading(true);
-    fetch(rawUrl)
+    fetch(effectiveRawUrl)
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((txt) => {
         if (!cancelled) setDocText(txt);
@@ -127,7 +130,7 @@ export function MessageWorkCard({
     return () => {
       cancelled = true;
     };
-  }, [expanded, isDocText, rawUrl]);
+  }, [expanded, isDocText, effectiveRawUrl]);
 
   const subtitleParts: string[] = [];
   if (publisherName) subtitleParts.push(`${publisherName} 发布`);
@@ -195,7 +198,7 @@ export function MessageWorkCard({
           {workRef.kind === "html" && (
             <iframe
               key={`${workRef.workId}-${workRef.version}`}
-              src={rawUrl}
+              src={effectiveRawUrl}
               title={workRef.title}
               className="msg-work-inline-iframe"
               sandbox="allow-scripts"
@@ -204,14 +207,14 @@ export function MessageWorkCard({
 
           {workRef.kind === "image" && (
             <div className="msg-work-inline-media">
-              <img src={rawUrl} alt={workRef.title} />
+              <img src={effectiveRawUrl} alt={workRef.title} />
             </div>
           )}
 
           {workRef.kind === "doc" && isPdfFile(workRef.fileName, resolvedMime) && (
             <iframe
               key={`${workRef.workId}-${workRef.version}-pdf`}
-              src={rawUrl}
+              src={effectiveRawUrl}
               title={workRef.title}
               className="msg-work-inline-iframe"
             />
@@ -234,9 +237,9 @@ export function MessageWorkCard({
           {workRef.kind === "media" && (
             <div className="msg-work-inline-media">
               {isVideo ? (
-                <video key={rawUrl} src={rawUrl} controls preload="metadata" />
+                <video key={effectiveRawUrl} src={effectiveRawUrl} controls preload="metadata" />
               ) : (
-                <audio key={rawUrl} src={rawUrl} controls preload="metadata" style={{ width: "100%" }} />
+                <audio key={effectiveRawUrl} src={effectiveRawUrl} controls preload="metadata" style={{ width: "100%" }} />
               )}
             </div>
           )}

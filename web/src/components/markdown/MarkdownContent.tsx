@@ -51,6 +51,7 @@ import {
 import { useUIStyle } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { useFileActions, type FileActionsContextValue } from "../FileContextMenu";
+import { RelayImage } from "../RelayImage";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
@@ -449,7 +450,7 @@ function createMarkdownComponents(
           fileRef: resolved.localFileRef,
         });
       return (
-        <img
+        <RelayImage
           src={resolved.url}
           alt={alt ?? ""}
           title={

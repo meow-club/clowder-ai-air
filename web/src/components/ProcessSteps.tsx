@@ -14,6 +14,7 @@ import {
 import type { Agent, Message, ToolEvent, ToolImage } from "../lib/api";
 import { formatStepDuration } from "../lib/messageTimeline";
 import { useFileActions } from "./FileContextMenu";
+import { RelayImage } from "./RelayImage";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "../styles/process-steps.css";
 
@@ -626,7 +627,7 @@ function ToolImageTile({
         });
       }}
     >
-      <img
+      <RelayImage
         src={img.url}
         alt={label}
         loading="lazy"
