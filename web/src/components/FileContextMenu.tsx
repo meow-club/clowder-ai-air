@@ -22,13 +22,13 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { api, topicFileDownloadUrl, topicFileRawUrl, type Project } from "../lib/api";
+import { topicFileRawUrl, type Project } from "../lib/api";
 import { copyImageUrlToClipboard } from "../lib/messageCopy";
 import {
   formatLinkHeaderLabel,
-  openExternalLink,
   parseSafeExternalURL,
 } from "../lib/externalLink";
+import { downloadHrefFor, openExternalLink, openTarget } from "../lib/openRouter";
 import {
   classifyFileRefMediaKind,
   detectFallbackHostOS,
@@ -235,7 +235,8 @@ export function FileActionProvider({
   const revealInFileManager = useCallback(
     async (fileRef: string) => {
       try {
-        await api.revealTopicFile(topicId, fileRef);
+        const ok = await openTarget({ kind: "file", topicId, fileRef }, "reveal");
+        if (!ok) showToast(`无法${revealLabel}`, true);
       } catch (err) {
         showToast(formatActionError(err, `无法${revealLabel}`), true);
       }
@@ -246,7 +247,8 @@ export function FileActionProvider({
   const openInDefaultApp = useCallback(
     async (fileRef: string) => {
       try {
-        await api.openTopicFileDefault(topicId, fileRef);
+        const ok = await openTarget({ kind: "file", topicId, fileRef }, "external");
+        if (!ok) showToast("无法用默认应用打开", true);
       } catch (err) {
         showToast(formatActionError(err, "无法用默认应用打开"), true);
       }
@@ -342,6 +344,7 @@ export function FileActionProvider({
         ? target.label?.trim() || formatLinkHeaderLabel(target.url)
         : formatLinkHeaderLabel(target.url);
       const trimmedLabel = (target.label ?? "").trim();
+      const imageDownload = target.imageSrc && downloadHrefFor({ kind: "url", url: target.imageSrc });
       const showCopyText = Boolean(!target.imageSrc && trimmedLabel && trimmedLabel !== target.url);
 
       return (
@@ -460,9 +463,9 @@ export function FileActionProvider({
               </button>
             )}
 
-            {target.imageSrc && (
+            {imageDownload && (
               <a
-                href={target.imageSrc}
+                href={imageDownload}
                 download={target.label || "image"}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -488,8 +491,9 @@ export function FileActionProvider({
     const fullPathText = matched?.absPath || parsed.path;
     const relPathText = matched?.relPath || "";
     const showCopyRelative = Boolean(relPathText && relPathText !== fullPathText);
-    const downloadHref =
-      target.downloadUrl || (!isDir ? topicFileDownloadUrl(topicId, target.fileRef) : undefined);
+    const downloadHref = downloadHrefFor({
+      kind: "file", topicId, fileRef: target.fileRef, isDir, downloadUrl: target.downloadUrl,
+    });
     const effectiveImageSrc =
       target.imageSrc || (isImage && !isDir ? topicFileRawUrl(topicId, target.fileRef) : undefined);
 

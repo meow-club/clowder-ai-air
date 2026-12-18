@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -246,7 +247,7 @@ func (s *Server) handleRevealWorkDownload(w http.ResponseWriter, r *http.Request
 
 	fn := s.revealFileFn
 	if fn == nil {
-		fn = revealPathOS
+		fn = opener.RevealPath
 	}
 	if err := fn(resolved); err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("failed to reveal in file manager: %w", err))

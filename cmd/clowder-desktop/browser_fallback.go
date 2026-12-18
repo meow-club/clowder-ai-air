@@ -10,10 +10,15 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 var openDesktopBrowser, waitDesktopExit, webView2Installed = openDefaultBrowser, waitForDesktopExitSignal, detectWebView2
+
+func openDefaultBrowser(rawURL string) error {
+	return opener.OpenURL(rawURL, opener.URLOptions{})
+}
 
 func isWebViewInitError(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "webview")

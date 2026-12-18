@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 )
 
 // BrowserInfo describes a Chromium-based browser installed on the host that can
@@ -190,11 +192,15 @@ func CopyToClipboard(text string) bool {
 // RevealExtensionDir opens the OS file manager with the extension folder selected
 // so the user can drag it directly onto the extensions page.
 func RevealExtensionDir(dir string) error {
-	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" {
-		clean = DefaultDir()
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		dir = DefaultDir()
 	}
-	return revealDirOS(clean)
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	return opener.RevealPath(abs)
 }
 
 // parseDarwinDefaultBundleID extracts the default HTTPS/HTTP browser bundle ID
