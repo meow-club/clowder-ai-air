@@ -31,6 +31,7 @@ import {
   formatPluginKindLabel,
   installedPluginOrigin,
 } from "../lib/pluginFilter";
+import { syncActivePlugins } from "../lib/activePlugins";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 import "./PluginsSettingsTab.css";
 
@@ -100,18 +101,23 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
   const [discoverUninstalledOnly, setDiscoverUninstalledOnly] = useState(false);
   const [installingDiscoverKey, setInstallingDiscoverKey] = useState<string | null>(null);
 
+  const applyPlugins = useCallback((list: PluginInfo[]) => {
+    syncActivePlugins(list);
+    setPlugins(list);
+  }, []);
+
   const loadList = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.listPlugins();
-      setPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? []);
       setPluginsDir(res.dir ?? "");
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : "加载插件列表失败" });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyPlugins]);
 
   const loadDiscover = useCallback(async (opts?: { refresh?: boolean; direct?: boolean }) => {
     setDiscoverLoading(true);
@@ -204,7 +210,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
         subpath: subpathInput.trim() || undefined,
         ref: refInput.trim() || undefined,
       });
-      setPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? []);
       setSourceInput("");
       setSubpathInput("");
       setRefInput("");
@@ -237,7 +243,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
         subpath: item.subpath || undefined,
         only: [item.id],
       });
-      setPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? []);
       setNotice({ kind: "ok", text: `已安装 ${item.name} (v${item.version})` });
       onChanged?.();
     } catch (err) {
@@ -253,7 +259,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
     setNotice(null);
     try {
       const reloaded = await api.reloadPlugins();
-      setPlugins(reloaded.plugins ?? []);
+      applyPlugins(reloaded.plugins ?? []);
       if ((reloaded.plugins ?? []).length > 0) {
         const res = await api.checkPluginUpdates();
         const map: Record<string, PluginUpdateCheckItem> = {};
@@ -284,7 +290,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
     setNotice(null);
     try {
       const res = await api.updatePlugin(id);
-      setPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? []);
       setUpdates((prev) => {
         const next = { ...prev };
         delete next[id];
@@ -305,7 +311,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
     setNotice(null);
     try {
       const res = await api.updateAllPlugins();
-      setPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? []);
       setUpdates({});
       if (res.errors && res.errors.length > 0) {
         setNotice({ kind: "err", text: `部分插件更新失败：${res.errors.join("；")}` });
@@ -332,7 +338,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
     setNotice(null);
     try {
       const res = await api.togglePlugin(p.id, !p.enabled);
-      setPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? []);
       onChanged?.();
     } catch (err) {
       setNotice({ kind: "err", text: err instanceof Error ? err.message : "切换状态失败" });
@@ -347,7 +353,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
     setNotice(null);
     try {
       const res = await api.removePlugin(p.id);
-      setPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? []);
       if (expandedId === p.id) setExpandedId(null);
       setUpdates((prev) => {
         const next = { ...prev };

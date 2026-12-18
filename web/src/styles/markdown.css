@@ -499,6 +499,13 @@
   background: color-mix(in srgb, var(--subtle) 75%, transparent);
 }
 
+.md-visual-head .md-block-actions {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .md-visual-title-group {
   display: inline-flex;
   align-items: center;
