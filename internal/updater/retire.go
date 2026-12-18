@@ -57,16 +57,24 @@ func pickRetiredSlot(dir string) string {
 // never collide with a still-locked previous generation, and any unlocked older slots
 // (including legacy `<exe>.old` files) are opportunistically swept away.
 func RetireWindowsBinary(targetPath string) (string, error) {
+	CleanRetiredWindowsFiles(filepath.Dir(targetPath), filepath.Base(targetPath))
+	dst, err := retireWindowsBinary(targetPath)
+	if err != nil {
+		return "", replaceFailureError(targetPath, err, nil)
+	}
+	return dst, nil
+}
+
+func retireWindowsBinary(targetPath string) (string, error) {
 	dir := filepath.Dir(targetPath)
 	base := filepath.Base(targetPath)
-	CleanRetiredWindowsFiles(dir, base)
-
 	retireDir := filepath.Join(dir, retiredDirName)
 	if err := os.MkdirAll(retireDir, 0o755); err != nil {
 		return "", err
 	}
 	dst := pickRetiredFileSlot(retireDir, base)
 	if err := procutil.RenameWithRetry(targetPath, dst); err != nil {
+		_ = os.Remove(retireDir) // succeeds only when empty
 		return "", err
 	}
 	return dst, nil
