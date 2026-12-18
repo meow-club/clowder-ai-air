@@ -41,52 +41,50 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)
 	}
 	if s.engine != nil {
-		s.engine.SetBeforeRunHook(func(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, error) {
-			if strings.TrimSpace(agent.AccountID) != "" {
-				prep, err := mgr.PrepareAccountRuntime(ctx, agent.Adapter, agent.AccountID)
-				if err != nil {
-					return engine.TurnAccountBinding{}, err
-				}
-				return engine.TurnAccountBinding{
-					AccountLabel: prep.AccountAlias,
-					ExtraEnv:     prep.ExtraEnv,
-					StripEnv:     prep.StripEnv,
-					Cleanup:      prep.Cleanup,
-				}, nil
-			}
-			var preferredID string
-			var accountLabel string
-			var stripAPIKeyEnv bool
-			if switched, ok := mgr.MaybeAutoSwitch(ctx, agent.Adapter); ok && switched != nil {
-				preferredID = switched.ID
-				accountLabel = switched.Alias
-				stripAPIKeyEnv = true
-			} else if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
-				preferredID = active.ID
-				accountLabel = active.Alias
-			}
-			// Always isolate Codex CODEX_HOME even for unbound members so Clowder
-			// turns never pollute the host ~/.codex session list.
-			if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
-				if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, preferredID, stripAPIKeyEnv); err == nil {
-					label := strings.TrimSpace(prep.AccountAlias)
-					if label == "" {
-						label = accountLabel
-					}
-					return engine.TurnAccountBinding{
-						AccountLabel: label,
-						ExtraEnv:     prep.ExtraEnv,
-						StripEnv:     prep.StripEnv,
-						Cleanup:      prep.Cleanup,
-					}, nil
-				}
-			}
-			if accountLabel != "" {
-				return engine.TurnAccountBinding{AccountLabel: accountLabel}, nil
-			}
-			return engine.TurnAccountBinding{}, nil
-		})
+		s.engine.SetBeforeRunHook(s.resolveTurnAccount)
 	}
+}
+
+// resolveTurnAccount resolves per-member account credentials and isolated runtime env
+// for both normal conversation turns and isolated built-in memory turns.
+func (s *Server) resolveTurnAccount(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, error) {
+	mgr := s.accounts
+	if mgr == nil {
+		return engine.TurnAccountBinding{}, nil
+	}
+	if strings.TrimSpace(agent.AccountID) != "" {
+		prep, err := mgr.PrepareAccountRuntime(ctx, agent.Adapter, agent.AccountID)
+		if err != nil {
+			return engine.TurnAccountBinding{}, err
+		}
+		return engine.TurnAccountBinding{AccountLabel: prep.AccountAlias, ExtraEnv: prep.ExtraEnv, StripEnv: prep.StripEnv, Cleanup: prep.Cleanup}, nil
+	}
+	var preferredID string
+	var accountLabel string
+	var stripAPIKeyEnv bool
+	if switched, ok := mgr.MaybeAutoSwitch(ctx, agent.Adapter); ok && switched != nil {
+		preferredID = switched.ID
+		accountLabel = switched.Alias
+		stripAPIKeyEnv = true
+	} else if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
+		preferredID = active.ID
+		accountLabel = active.Alias
+	}
+	// Always isolate Codex CODEX_HOME even for unbound members so Clowder
+	// turns never pollute the host ~/.codex session list.
+	if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
+		if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, preferredID, stripAPIKeyEnv); err == nil {
+			label := strings.TrimSpace(prep.AccountAlias)
+			if label == "" {
+				label = accountLabel
+			}
+			return engine.TurnAccountBinding{AccountLabel: label, ExtraEnv: prep.ExtraEnv, StripEnv: prep.StripEnv, Cleanup: prep.Cleanup}, nil
+		}
+	}
+	if accountLabel != "" {
+		return engine.TurnAccountBinding{AccountLabel: accountLabel}, nil
+	}
+	return engine.TurnAccountBinding{}, nil
 }
 
 func (s *Server) requireAccounts(w http.ResponseWriter) *accounts.Manager {

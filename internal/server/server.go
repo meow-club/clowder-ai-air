@@ -29,6 +29,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
@@ -52,6 +53,9 @@ type Server struct {
 	plugins       *plugins.Manager
 	browser       *browser.Relay
 	webSearch     *websearch.Service
+	memoryMu      sync.RWMutex
+	memory        *memory.Service
+	memoryDir     string
 	relay         *relay.Manager
 	browserURL    string
 	browserBin    string
@@ -178,6 +182,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
+	s.initMemory(true)
 	s.cliUpdateLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
@@ -275,6 +280,7 @@ func (s *Server) StopStreams() {
 
 func (s *Server) Close() error {
 	s.StopScheduler()
+	s.closeMemory()
 	if s.quotas != nil {
 		s.quotas.Close()
 	}
@@ -303,6 +309,11 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
+		}
+		if (r.URL.Path == "/api/v1/memory" || strings.HasPrefix(r.URL.Path, "/api/v1/memory/")) &&
+			(relay.IsRemoteTunnel(r.Context()) || !isLoopbackRequest(r)) {
+			writeErr(w, http.StatusForbidden, errors.New("memory API is local-only"))
+			return
 		}
 		base.ServeHTTP(w, r)
 	})
@@ -540,6 +551,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/web-search/search", s.handleWebSearchDirect)
 	s.mux.HandleFunc("POST /api/v1/web-search/enable-mcp", s.handleWebSearchEnableMCP)
 	s.mux.HandleFunc("POST /api/v1/web-search/uninstall", s.handleWebSearchUninstall)
+	s.registerMemoryRoutes()
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)

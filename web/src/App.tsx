@@ -200,6 +200,7 @@ export function App() {
   const [commonsTableCount, setCommonsTableCount] = useState(0);
   const [commonsRevision, setCommonsRevision] = useState(0);
   const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
+  const [memoryFocusTick, setMemoryFocusTick] = useState(0);
   const commonsPulseTimerRef = useRef<number | null>(null);
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
@@ -314,6 +315,7 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const [settingsFocusMemberAdd, setSettingsFocusMemberAdd] = useState(false);
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState,
     getCLIUpdateState,
@@ -714,6 +716,16 @@ export function App() {
     setUsageOpen(false);
     setSchedulesOpen(false);
     setDataOpen(true);
+  }, []);
+  const consumeMemoryFocus = useCallback(() => setMemoryFocusTick(0), []);
+  const openLibraryMemory = useCallback(() => {
+    setMemoryFocusTick((n) => n + 1);
+    openDataView();
+  }, [openDataView]);
+  const openMemberSettings = useCallback(() => {
+    setSettingsInitialTab("members");
+    setSettingsFocusMemberAdd(true);
+    setSettingsOpen(true);
   }, []);
 
   const openSchedulesView = useCallback(() => {
@@ -1769,6 +1781,7 @@ export function App() {
           void handleNewTopicWithTag(tagPath);
         }}
         onOpenSettings={() => {
+          setSettingsFocusMemberAdd(false);
           setSettingsInitialTab("general");
           setSettingsOpen(true);
         }}
@@ -1846,6 +1859,11 @@ export function App() {
             refreshRevision={commonsRevision}
             justUpdated={commonsJustUpdated}
             onTableCountChange={setCommonsTableCount}
+            agents={agents}
+            projects={projects}
+            memoryFocusTick={memoryFocusTick}
+            onMemoryFocusConsumed={consumeMemoryFocus}
+            onOpenMemberSettings={openMemberSettings}
           />
         ) : usageOpen ? (
           <UsagePage
@@ -1859,6 +1877,7 @@ export function App() {
           <LibraryView
             workspaceProjects={projects}
             onSummaryChange={setLibraryCount}
+            onOpenMemory={openLibraryMemory}
           />
         ) : worksOpen ? (
           <WorksLibrary
@@ -2182,6 +2201,7 @@ export function App() {
             onRegisterProjectPath={handleRegisterProjectPath}
             onAgentsChanged={refreshAgents}
             onOpenMemberSettings={() => {
+              setSettingsFocusMemberAdd(false);
               setSettingsInitialTab("members");
               setSettingsOpen(true);
             }}
@@ -2214,6 +2234,7 @@ export function App() {
           newTopicButtonPosition={newTopicButtonPosition}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
+          initialFocusMemberAdd={settingsFocusMemberAdd}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onChangeUIStyle={handleChangeUIStyle}
@@ -2224,7 +2245,7 @@ export function App() {
           onRequestHarnessLogin={(req) => setLoginRequest(req)}
           onFeedbackOpenTopic={handleFeedbackOpenTopic}
           onFeedbackCreateAnalysisTopic={handleFeedbackCreateAnalysisTopic}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => { setSettingsOpen(false); setSettingsFocusMemberAdd(false); }}
         />
       )}
 
@@ -2256,6 +2277,7 @@ export function App() {
       <UpdateNotice
         hideAppCornerPill={customDesktopTitlebar}
         onOpenCLISettings={() => {
+          setSettingsFocusMemberAdd(false);
           setSettingsInitialTab("cli");
           setSettingsOpen(true);
         }}

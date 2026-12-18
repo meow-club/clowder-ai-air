@@ -13,14 +13,17 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import {
   api,
+  type Agent,
   type CommonsCell,
   type CommonsColumn,
   type CommonsOverview,
   type CommonsRow,
   type CommonsRowDetail,
   type CommonsRowsPage,
+  type Project,
 } from "../lib/api";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
@@ -38,6 +41,7 @@ import {
   tildePath,
 } from "./dataViewUtils";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { MemoryView } from "./MemoryView";
 import "./DataView.css";
 
 const PAGE_SIZE = 50;
@@ -50,6 +54,42 @@ interface DataViewProps {
   refreshRevision: number;
   justUpdated: boolean;
   onTableCountChange?: (count: number) => void;
+  agents?: Agent[];
+  projects?: Project[];
+  memoryFocusTick?: number;
+  onMemoryFocusConsumed?: () => void;
+  onOpenMemberSettings?: () => void;
+}
+
+type DataScope = "commons" | "memory";
+
+const DATA_SCOPE_TABS: { id: DataScope; label: string }[] = [
+  { id: "commons", label: "共享库" },
+  { id: "memory", label: "长期记忆" },
+];
+
+function DataScopeTabs({ tab, onChange }: { tab: DataScope; onChange: (tab: DataScope) => void }) {
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const idx = DATA_SCOPE_TABS.findIndex((item) => item.id === tab);
+    const len = DATA_SCOPE_TABS.length;
+    const nextIdx = e.key === "Home" ? 0 : e.key === "End" ? len - 1
+      : (idx + (e.key === "ArrowRight" ? 1 : -1) + len) % len;
+    const next = DATA_SCOPE_TABS[nextIdx];
+    onChange(next.id); document.getElementById(`data-tab-${next.id}`)?.focus();
+  };
+  return (
+    <>
+      <span className="data-title data-scope-title">数据</span>
+      <div className="data-mode-seg data-scope-tabs" role="tablist" aria-label="数据页签"
+        onKeyDown={handleKeyDown}>
+        {DATA_SCOPE_TABS.map((item) => <button key={item.id} id={`data-tab-${item.id}`} type="button"
+          role="tab" aria-selected={tab === item.id} aria-controls={`data-panel-${item.id}`}
+          tabIndex={tab === item.id ? 0 : -1} className={tab === item.id ? "is-active" : ""}
+          onClick={() => onChange(item.id)}>{item.label}</button>)}
+      </div>
+    </>);
 }
 
 function readStoredBool(key: string, fallback: boolean): boolean {
@@ -244,7 +284,31 @@ export function DataView({
   refreshRevision,
   justUpdated,
   onTableCountChange,
+  agents = [],
+  projects = [],
+  memoryFocusTick = 0,
+  onMemoryFocusConsumed,
+  onOpenMemberSettings,
 }: DataViewProps) {
+  const [tab, setTab] = useState<DataScope>(() => (memoryFocusTick > 0 ? "memory" : "commons"));
+  useEffect(() => {
+    if (memoryFocusTick > 0) {
+      setTab("memory");
+      onMemoryFocusConsumed?.();
+    }
+  }, [memoryFocusTick, onMemoryFocusConsumed]);
+  const scopeTabs = <DataScopeTabs tab={tab} onChange={setTab} />;
+  if (tab === "memory") return <MemoryView agents={agents} projects={projects} scopeTabs={scopeTabs}
+    onOpenMemberSettings={onOpenMemberSettings} />;
+  return (
+    <div id="data-panel-commons" role="tabpanel" aria-labelledby="data-tab-commons" className="data-tabpanel">
+      <CommonsDataView refreshRevision={refreshRevision} justUpdated={justUpdated}
+        onTableCountChange={onTableCountChange} scopeTabs={scopeTabs} />
+    </div>);
+}
+
+function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, scopeTabs }:
+  DataViewProps & { scopeTabs: ReactNode }) {
   const cachedOverview = getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview) ?? null;
   const initialTable = cachedOverview?.tables[0]?.name ?? "";
   const initialRows = initialTable
@@ -662,7 +726,7 @@ export function DataView({
       <div className="data-island">
         <div className="data-topbar">
           <div className="data-topbar-left">
-            <span className="data-title">数据</span>
+            {scopeTabs}
             <span className="data-meta">正在读取共享 SQLite…</span>
           </div>
         </div>
@@ -675,7 +739,7 @@ export function DataView({
       <div className="data-island">
         <div className="data-topbar">
           <div className="data-topbar-left">
-            <span className="data-title">数据</span>
+            {scopeTabs}
           </div>
           <div className="data-topbar-right">
             <button
@@ -699,7 +763,7 @@ export function DataView({
       <div className="data-island">
         <div className="data-topbar">
           <div className="data-topbar-left">
-            <span className="data-title">数据</span>
+            {scopeTabs}
             <span className="data-meta">共享 SQLite · 只读</span>
           </div>
           <div className="data-topbar-right">
@@ -878,6 +942,7 @@ export function DataView({
         <section className="data-main" aria-label="数据内容">
           <div className="data-topbar">
             <div className="data-topbar-left">
+              {scopeTabs}
               <button
                 type="button"
                 className={`icon-btn${railOpen ? " is-on" : ""}`}

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   BookOpen,
+  Brain,
   Check,
   ChevronRight,
   Copy,
@@ -71,6 +72,7 @@ type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 interface LibraryViewProps {
   workspaceProjects: Project[];
   onSummaryChange?: (count: number) => void;
+  onOpenMemory?: () => void;
 }
 
 function isMacPlatform(): boolean {
@@ -127,7 +129,7 @@ function firstContentLine(text: string): string {
   return "";
 }
 
-export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewProps) {
+export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }: LibraryViewProps) {
   const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
   const cachedBrowserStatus = getCached<BrowserStatus>(VIEW_CACHE_KEYS.browserStatus) ?? null;
   const cachedWebSearchStatus = getCached<WebSearchStatus>(VIEW_CACHE_KEYS.webSearchStatus) ?? null;
@@ -385,6 +387,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     } finally {
       setBusy(false);
     }
+  };
+
+  const toggleBuiltInMemory = async (enable: boolean) => {
+    setBusy(true); setNotice(null);
+    try {
+      const res = await api.setMemoryMCP(enable);
+      applyView(res.view);
+      setNotice({ kind: "ok", text: enable ? "已将 Clowder Memory 添加为 MCP，可供外部 CLI 共享"
+        : "已卸载外部 Clowder Memory MCP，本机长期记忆仍保持启用" });
+    } catch (e) { setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) }); }
+    finally { setBusy(false); }
   };
 
   const handleSaveWebSearchConfig = async (next: WebSearchConfig) => {
@@ -2220,6 +2233,46 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               </div>
                             </div>
                           );
+                        })()}
+
+                        {/* Built-in #3: Clowder Memory (built into Clowder, optional external CLI sync) */}
+                        {(() => {
+                          const synced = data.mcp.some((m) => m.name === "clowder-memory");
+                          const openMemory = () => onOpenMemory?.();
+                          return (
+                            <div className="lib-group-item">
+                              <div className="lib-row is-clickable" role="button" tabIndex={0}
+                                aria-label="管理 Clowder Memory 长期记忆"
+                                onClick={openMemory}
+                                onKeyDown={(e) => {
+                                  if (e.target !== e.currentTarget) return;
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault(); openMemory();
+                                  }
+                                }}>
+                                <span className="lib-glyph lib-browser-glyph"><Brain size={14} />
+                                  <span className="lib-browser-dot is-on" /></span>
+                                <div className="lib-who">
+                                  <div className="lib-name-line"><span className="lib-name">Clowder Memory</span>
+                                    <span className="lib-tag">内置</span>
+                                    {synced && <span className="lib-tag is-green">外部已同步</span>}</div>
+                                  <div className="lib-sub">猫咖内默认启用，添加为 MCP 后可供外部 CLI 共享</div>
+                                </div>
+                                <div className="lib-browser-acts" onClick={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => e.stopPropagation()}>
+                                  <button type="button" className="lib-btn" onClick={openMemory}>
+                                    管理记忆
+                                  </button>
+                                  {synced ? (
+                                    <button type="button" className="lib-btn is-ghost is-danger"
+                                      disabled={busy} onClick={() => void toggleBuiltInMemory(false)}>
+                                      卸载</button>
+                                  ) : (
+                                    <button type="button" className="lib-btn is-primary" disabled={busy}
+                                      onClick={() => void toggleBuiltInMemory(true)}>
+                                      <Plus size={13} /><span>添加</span></button>)}
+                                </div>
+                              </div></div>);
                         })()}
                       </div>
                     );
