@@ -58,19 +58,19 @@ func (e *WorkingTopicsError) Error() string {
 
 // CLIStatus describes one built-in CLI's detected install state, versions, and upgrade progress.
 type CLIStatus struct {
-	ID              string            `json:"id"`
-	Label           string            `json:"label"`
-	Binary          string            `json:"binary"`
-	Color           string            `json:"color,omitempty"`
-	IconURL         string            `json:"iconUrl,omitempty"`
-	Installed       bool              `json:"installed"`
-	Path            string            `json:"path,omitempty"`
-	RealPath        string            `json:"realPath,omitempty"`
-	Version         string            `json:"version,omitempty"`
-	Latest          string            `json:"latest,omitempty"`
-	UpdateAvailable bool              `json:"updateAvailable"`
-	Via             string            `json:"via,omitempty"`
-	ViaLabel        string            `json:"viaLabel,omitempty"`
+	ID              string             `json:"id"`
+	Label           string             `json:"label"`
+	Binary          string             `json:"binary"`
+	Color           string             `json:"color,omitempty"`
+	IconURL         string             `json:"iconUrl,omitempty"`
+	Installed       bool               `json:"installed"`
+	Path            string             `json:"path,omitempty"`
+	RealPath        string             `json:"realPath,omitempty"`
+	Version         string             `json:"version,omitempty"`
+	Latest          string             `json:"latest,omitempty"`
+	UpdateAvailable bool               `json:"updateAvailable"`
+	Via             string             `json:"via,omitempty"`
+	ViaLabel        string             `json:"viaLabel,omitempty"`
 	Command         string             `json:"command,omitempty"`
 	InstallHint     string             `json:"installHint,omitempty"`
 	Install         *InstallCapability `json:"install,omitempty"`
@@ -410,7 +410,8 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 	}
 
 	if plan == nil {
-		if sp.ID == "deepseek" && (runtime.IsDSHDesktopPath(realPath) || runtime.IsDSHDesktopPath(bin)) {
+		if (sp.ID == "deepseek" && (runtime.IsDSHDesktopPath(realPath) || runtime.IsDSHDesktopPath(bin))) ||
+			(sp.ID == "codex" && (runtime.IsCodexDesktopPath(realPath) || runtime.IsCodexDesktopPath(bin))) {
 			st.Via = "desktop"
 			st.ViaLabel = "桌面版内置"
 			return st

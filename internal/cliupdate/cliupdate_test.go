@@ -620,6 +620,18 @@ func TestDeepSeekDesktopCLIUpdateStatus(t *testing.T) {
 	}
 }
 
+func TestCodexDesktopCLIUpdateStatus(t *testing.T) {
+	sp := Spec{ID: "codex", NPM: []string{"@openai/codex"}}
+	bin := filepath.Join(t.TempDir(), "OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0", "app", "resources", "codex.exe")
+	mgr := NewManager(Options{Specs: []Spec{sp}})
+	mgr.resolveBinFn = func(Spec) (string, bool) { return bin, true }
+	mgr.probeVersionFn = func(context.Context, string, []string) (string, int, error) { return "codex-cli 0.120.0", 0, nil }
+	got := mgr.CheckAll(context.Background(), true).CLIs[0]
+	if !got.Installed || got.Via != "desktop" || got.ViaLabel != "桌面版内置" || got.Version != "0.120.0" || got.Command != "" {
+		t.Fatalf("unexpected desktop Codex status: %+v", got)
+	}
+}
+
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -79,6 +80,9 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	bin := r.Binary
 	if bin == "" {
 		bin = "codex"
+		if p, ok := resolveCodexBinaryPath(); ok {
+			bin = p
+		}
 	}
 
 	args := []string{"app-server", "--stdio"}
@@ -340,6 +344,41 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}()
 
 	return handle, nil
+}
+
+func resolveCodexBinaryPath() (string, bool) {
+	if p, ok := ResolveCLIBinary("codex"); ok {
+		return p, true
+	}
+	return platformCodexDesktopBinary(strings.TrimSpace(os.Getenv("CODEX_DESKTOP_ROOT")))
+}
+
+// IsCodexDesktopPath reports whether binPath is a bundled Codex Desktop binary.
+func IsCodexDesktopPath(binPath string) bool {
+	normalize := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			p = r
+		}
+		return strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(p, `\`, "/"))))
+	}
+	s := normalize(binPath)
+	dir, ok := strings.CutSuffix(s, "/app/resources/codex.exe")
+	if ok {
+		if strings.HasPrefix(filepath.Base(dir), "openai.codex_") {
+			return true
+		}
+	} else if dir, ok = strings.CutSuffix(s, "/contents/resources/codex"); ok && filepath.Base(dir) == "codex.app" {
+		return true
+	}
+	if !ok {
+		return false
+	}
+	envRoot := strings.TrimSpace(os.Getenv("CODEX_DESKTOP_ROOT"))
+	return envRoot != "" && !isCodexPrimaryRuntimeDir(dir) && dir == normalize(envRoot)
+}
+
+func isCodexPrimaryRuntimeDir(dir string) bool {
+	return strings.HasPrefix(strings.ToLower(filepath.Base(dir)), "openai.codexprimaryruntime.")
 }
 
 type codexAppServerParser struct {
