@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -16,13 +18,15 @@ import (
 
 const (
 	cliUpdateAutoCheckKey  = "cli_update_auto_check"
+	cliUpdateDismissedKey  = "cli_update_dismissed"
 	cliUpdateInitialDelay  = 5 * time.Second
 	cliUpdateCheckInterval = 15 * time.Minute
 )
 
 type cliUpdateSnapshotResponse struct {
 	cliupdate.Snapshot
-	AutoCheck bool `json:"autoCheck"`
+	AutoCheck         bool              `json:"autoCheck"`
+	DismissedVersions map[string]string `json:"dismissedVersions,omitempty"`
 }
 
 type cliUpdateLoop struct {
@@ -164,20 +168,120 @@ func (s *Server) cliUpdateAutoCheckEnabled(ctx context.Context) (bool, error) {
 	return strconv.ParseBool(strings.TrimSpace(raw))
 }
 
+func (s *Server) loadCLIUpdateDismissedLocked(ctx context.Context) (map[string]string, error) {
+	if s.store == nil {
+		return nil, nil
+	}
+	raw, err := s.store.GetSetting(ctx, cliUpdateDismissedKey)
+	if err != nil {
+		return nil, err
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil, nil
+	}
+	if len(parsed) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(parsed))
+	for k, v := range parsed {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func (s *Server) saveCLIUpdateDismissedLocked(ctx context.Context, m map[string]string) error {
+	if s.store == nil {
+		return nil
+	}
+	if len(m) == 0 {
+		return s.store.SetSetting(ctx, cliUpdateDismissedKey, "")
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return s.store.SetSetting(ctx, cliUpdateDismissedKey, string(b))
+}
+
+// pruneCLIUpdateDismissed removes watermark entries once the installed CLI has caught up
+// to (or surpassed) the dismissed version. Each CLI stores at most one watermark (O(1) per CLI).
+func pruneCLIUpdateDismissed(m map[string]string, clis []cliupdate.CLIStatus) bool {
+	if len(m) == 0 || len(clis) == 0 {
+		return false
+	}
+	changed := false
+	for _, c := range clis {
+		if !c.Installed || strings.TrimSpace(c.Version) == "" {
+			continue
+		}
+		dVer, ok := m[c.ID]
+		if !ok {
+			continue
+		}
+		if !cliupdate.Newer(dVer, c.Version) {
+			delete(m, c.ID)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (s *Server) cliUpdateDismissedVersions(ctx context.Context, snap cliupdate.Snapshot) map[string]string {
+	s.cliDismissedMu.Lock()
+	defer s.cliDismissedMu.Unlock()
+
+	m, err := s.loadCLIUpdateDismissedLocked(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("warn: cli update dismissed setting read failed: %v", err)
+		}
+		return nil
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	if pruneCLIUpdateDismissed(m, snap.CLIs) {
+		if err := s.saveCLIUpdateDismissedLocked(ctx, m); err != nil && ctx.Err() == nil {
+			log.Printf("warn: cli update dismissed setting prune failed: %v", err)
+		}
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func (s *Server) buildCLIUpdateResponse(ctx context.Context, snap cliupdate.Snapshot) cliUpdateSnapshotResponse {
+	autoCheck := true
+	if v, err := s.cliUpdateAutoCheckEnabled(ctx); err == nil {
+		autoCheck = v
+	}
+	return cliUpdateSnapshotResponse{
+		Snapshot:          snap,
+		AutoCheck:         autoCheck,
+		DismissedVersions: s.cliUpdateDismissedVersions(ctx, snap),
+	}
+}
+
 func (s *Server) publishCLIUpdateState(snap cliupdate.Snapshot) {
 	if s.engine == nil {
 		return
 	}
-	autoCheck := true
-	if v, err := s.cliUpdateAutoCheckEnabled(context.Background()); err == nil {
-		autoCheck = v
-	}
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 		Type: "cli_update_state",
-		Data: cliUpdateSnapshotResponse{
-			Snapshot:  snap,
-			AutoCheck: autoCheck,
-		},
+		Data: s.buildCLIUpdateResponse(context.Background(), snap),
 	})
 }
 
@@ -254,9 +358,81 @@ func (s *Server) handleGetCLIUpdates(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	writeJSON(w, http.StatusOK, cliUpdateSnapshotResponse{
-		Snapshot:  snap,
-		AutoCheck: autoCheck,
+		Snapshot:          snap,
+		AutoCheck:         autoCheck,
+		DismissedVersions: s.cliUpdateDismissedVersions(r.Context(), snap),
 	})
+}
+
+func (s *Server) handleDismissCLIUpdates(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Versions map[string]string `json:"versions"`
+	}
+	if r.Body != nil {
+		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, errors.New("invalid dismiss payload"))
+			return
+		}
+	}
+
+	mgr := s.ensureCLIUpdateMgr()
+	snap := mgr.Snapshot(r.Context())
+
+	known := make(map[string]cliupdate.CLIStatus, len(snap.CLIs))
+	for _, c := range snap.CLIs {
+		known[c.ID] = c
+	}
+
+	targets := body.Versions
+	if len(targets) == 0 {
+		targets = make(map[string]string)
+		for _, c := range snap.CLIs {
+			if c.Installed && c.UpdateAvailable && strings.TrimSpace(c.Latest) != "" {
+				targets[c.ID] = strings.TrimSpace(c.Latest)
+			}
+		}
+	}
+
+	s.cliDismissedMu.Lock()
+	m, err := s.loadCLIUpdateDismissedLocked(r.Context())
+	if err != nil {
+		s.cliDismissedMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if m == nil {
+		m = make(map[string]string)
+	}
+	for rawID, rawVer := range targets {
+		id := strings.TrimSpace(rawID)
+		ver := strings.TrimSpace(rawVer)
+		if id == "" || ver == "" {
+			continue
+		}
+		if len(known) > 0 {
+			c, ok := known[id]
+			if !ok {
+				continue
+			}
+			if c.Installed && strings.TrimSpace(c.Version) != "" && !cliupdate.Newer(ver, c.Version) {
+				delete(m, id)
+				continue
+			}
+		}
+		if prev := m[id]; prev == "" || cliupdate.Newer(ver, prev) {
+			m[id] = ver
+		}
+	}
+	pruneCLIUpdateDismissed(m, snap.CLIs)
+	if err := s.saveCLIUpdateDismissedLocked(r.Context(), m); err != nil {
+		s.cliDismissedMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.cliDismissedMu.Unlock()
+
+	s.publishCLIUpdateState(snap)
+	writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))
 }
 
 func (s *Server) handleSetCLIUpdateAutoCheck(w http.ResponseWriter, r *http.Request) {
@@ -293,11 +469,7 @@ func (s *Server) handleCheckCLIUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	mgr := s.ensureCLIUpdateMgr()
 	snap := mgr.CheckAll(r.Context(), force)
-	autoCheck, _ := s.cliUpdateAutoCheckEnabled(r.Context())
-	writeJSON(w, http.StatusOK, cliUpdateSnapshotResponse{
-		Snapshot:  snap,
-		AutoCheck: autoCheck,
-	})
+	writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))
 }
 
 func (s *Server) handleUpgradeOneCLI(w http.ResponseWriter, r *http.Request) {
@@ -339,11 +511,7 @@ func (s *Server) handleUpgradeOneCLI(w http.ResponseWriter, r *http.Request) {
 		_, _ = mgr.UpdateOne(ctx, id, body.Force)
 	}()
 
-	autoCheck, _ := s.cliUpdateAutoCheckEnabled(r.Context())
-	writeJSON(w, http.StatusAccepted, cliUpdateSnapshotResponse{
-		Snapshot:  mgr.Snapshot(r.Context()),
-		AutoCheck: autoCheck,
-	})
+	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), mgr.Snapshot(r.Context())))
 }
 
 func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
@@ -367,11 +535,7 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target.Installed {
-		autoCheck, _ := s.cliUpdateAutoCheckEnabled(r.Context())
-		writeJSON(w, http.StatusOK, cliUpdateSnapshotResponse{
-			Snapshot:  snap,
-			AutoCheck: autoCheck,
-		})
+		writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))
 		return
 	}
 	if target.Install != nil && !target.Install.CanInstall {
@@ -392,11 +556,7 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 		_, _ = mgr.InstallOne(ctx, id)
 	}()
 
-	autoCheck, _ := s.cliUpdateAutoCheckEnabled(r.Context())
-	writeJSON(w, http.StatusAccepted, cliUpdateSnapshotResponse{
-		Snapshot:  mgr.Snapshot(r.Context()),
-		AutoCheck: autoCheck,
-	})
+	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), mgr.Snapshot(r.Context())))
 }
 
 func (s *Server) handleUpgradeAllCLIs(w http.ResponseWriter, r *http.Request) {
@@ -412,9 +572,5 @@ func (s *Server) handleUpgradeAllCLIs(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		mgr.UpdateAll(ctx, body.Force)
 	}()
-	autoCheck, _ := s.cliUpdateAutoCheckEnabled(r.Context())
-	writeJSON(w, http.StatusAccepted, cliUpdateSnapshotResponse{
-		Snapshot:  mgr.Snapshot(r.Context()),
-		AutoCheck: autoCheck,
-	})
+	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), mgr.Snapshot(r.Context())))
 }

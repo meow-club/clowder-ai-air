@@ -95,6 +95,7 @@ type Server struct {
 
 	cliUpdateMu              sync.Mutex
 	cliUpdateMgr             *cliupdate.Manager
+	cliDismissedMu           sync.Mutex
 	cliWorkingTopicsOverride func(context.Context) map[string][]cliupdate.WorkingTopicRef
 
 	clientErrMu          sync.Mutex
@@ -294,6 +295,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/update/apply", s.handleApplyUpdate)
 	s.mux.HandleFunc("GET /api/v1/cli-updates", s.handleGetCLIUpdates)
 	s.mux.HandleFunc("PUT /api/v1/cli-updates/auto-check", s.handleSetCLIUpdateAutoCheck)
+	s.mux.HandleFunc("POST /api/v1/cli-updates/dismiss", s.handleDismissCLIUpdates)
 	s.mux.HandleFunc("POST /api/v1/cli-updates/check", s.handleCheckCLIUpdates)
 	s.mux.HandleFunc("POST /api/v1/cli-updates/upgrade-all", s.handleUpgradeAllCLIs)
 	s.mux.HandleFunc("POST /api/v1/cli-updates/{id}/upgrade", s.handleUpgradeOneCLI)

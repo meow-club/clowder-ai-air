@@ -10,6 +10,7 @@ export interface CLIUpdateViewState {
   snapshot: CLIUpdateSnapshot;
   loaded: boolean;
   dismissed: boolean;
+  noticeableCLIs: CLIUpdateStatus[];
   actionError: string;
 }
 
@@ -20,40 +21,95 @@ const DEFAULT_SNAPSHOT: CLIUpdateSnapshot = {
   autoCheck: true,
 };
 
-const DISMISS_STORAGE_KEY = "clowder-cli-update-dismissed-v1";
 const MIN_FOCUS_REFRESH_MS = 3 * 60_000;
+const DIGITS_RE = /^\d+$/;
 
-function computeUpdatableSig(clis: CLIUpdateStatus[]): string {
-  return clis
-    .filter((c) => c.installed && c.updateAvailable && c.latest)
-    .map((c) => `${c.id}:${c.latest}`)
-    .sort()
-    .join("|");
+function splitFirst(s: string, sep: string): [string, string] {
+  const idx = s.indexOf(sep);
+  if (idx < 0) return [s, ""];
+  return [s.slice(0, idx), s.slice(idx + sep.length)];
 }
 
-function loadDismissedSig(): string {
-  try {
-    return window.sessionStorage.getItem(DISMISS_STORAGE_KEY) || "";
-  } catch {
-    return "";
-  }
+function parseStrictInt(s: string): number | null {
+  return DIGITS_RE.test(s) ? Number(s) : null;
 }
 
-function saveDismissedSig(sig: string): void {
-  try {
-    if (sig) window.sessionStorage.setItem(DISMISS_STORAGE_KEY, sig);
-    else window.sessionStorage.removeItem(DISMISS_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
+/** Reports whether version a is strictly newer than version b (mirrors backend cliupdate.Newer). */
+export function isVersionNewer(a: string, b: string): boolean {
+  const na = a.trim().replace(/^v/, "");
+  const nb = b.trim().replace(/^v/, "");
+  if (!na || !nb || na === nb) return false;
+
+  const [an, apre] = splitFirst(na, "-");
+  const [bn, bpre] = splitFirst(nb, "-");
+  const x = an.split(".");
+  const y = bn.split(".");
+  const maxLen = Math.max(x.length, y.length);
+  for (let i = 0; i < maxLen; i++) {
+    const p = i < x.length ? (parseStrictInt(x[i]) ?? 0) : 0;
+    const q = i < y.length ? (parseStrictInt(y[i]) ?? 0) : 0;
+    if (p !== q) return p > q;
   }
+
+  if (apre === bpre) return false;
+  if (apre === "") return true;
+  if (bpre === "") return false;
+
+  const px = apre.split(".");
+  const py = bpre.split(".");
+  const minPre = Math.min(px.length, py.length);
+  for (let i = 0; i < minPre; i++) {
+    const p = parseStrictInt(px[i]);
+    const q = parseStrictInt(py[i]);
+    if (p !== null && q !== null) {
+      if (p !== q) return p > q;
+    } else if (px[i] !== py[i]) {
+      return px[i] > py[i];
+    }
+  }
+  return px.length > py.length;
+}
+
+function mergeDismissedVersions(
+  serverMap?: Record<string, string>,
+  pendingMap?: Record<string, string>,
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  const add = (src?: Record<string, string>) => {
+    if (!src) return;
+    for (const [id, rawVer] of Object.entries(src)) {
+      const ver = (rawVer || "").trim();
+      if (!id || !ver) continue;
+      const prev = merged[id];
+      if (!prev || isVersionNewer(ver, prev)) {
+        merged[id] = ver;
+      }
+    }
+  };
+  add(serverMap);
+  add(pendingMap);
+  return merged;
+}
+
+function isCLIVersionDismissed(
+  cli: CLIUpdateStatus,
+  dismissedVersions: Record<string, string>,
+): boolean {
+  const dVer = dismissedVersions[cli.id];
+  if (!dVer || !cli.latest) return false;
+  return !isVersionNewer(cli.latest, dVer);
 }
 
 let state: CLIUpdateViewState = {
   snapshot: DEFAULT_SNAPSHOT,
   loaded: false,
   dismissed: false,
+  noticeableCLIs: [],
   actionError: "",
 };
+
+// Optimistic in-flight watermarks (at most one per CLI) so stale SSE snapshots cannot flash the pill back.
+let pendingDismissed: Record<string, string> = {};
 
 const listeners = new Set<() => void>();
 let monitorRefs = 0;
@@ -69,19 +125,25 @@ function setState(patch: Partial<CLIUpdateViewState>): void {
   emit();
 }
 
-function applySnapshot(next: CLIUpdateSnapshot): void {
-  const sig = computeUpdatableSig(next.clis || []);
-  const dismissedSig = loadDismissedSig();
+function computeViewPatch(next: CLIUpdateSnapshot): Pick<CLIUpdateViewState, "dismissed" | "noticeableCLIs"> {
+  const clis = next.clis || [];
+  const effectiveDismissed = mergeDismissedVersions(next.dismissedVersions, pendingDismissed);
+  const updatable = clis.filter((c) => c.installed && c.updateAvailable);
+  const noticeableCLIs = updatable.filter((c) => !isCLIVersionDismissed(c, effectiveDismissed));
   const anyBusy =
     Boolean(next.batch?.running) ||
-    (next.clis || []).some(
-      (c) => c.state === "installing" || c.state === "updating" || c.state === "verifying",
-    );
-  const dismissed = Boolean(!anyBusy && sig && dismissedSig && dismissedSig === sig);
+    clis.some((c) => c.state === "installing" || c.state === "updating" || c.state === "verifying");
+  const dismissed = Boolean(!anyBusy && updatable.length > 0 && noticeableCLIs.length === 0);
+  return { dismissed, noticeableCLIs };
+}
+
+function applySnapshot(next: CLIUpdateSnapshot): void {
+  const { dismissed, noticeableCLIs } = computeViewPatch(next);
   setState({
     snapshot: next,
     loaded: true,
     dismissed,
+    noticeableCLIs,
   });
 }
 
@@ -131,7 +193,7 @@ export async function upgradeOneCLI(
   id: string,
   force = false,
 ): Promise<{ ok: true } | { ok: false; workingTopics: CLIWorkingTopicRef[]; error: string }> {
-  setState({ actionError: "", dismissed: false });
+  setState({ actionError: "" });
   try {
     const res = await api.upgradeCLI(id, force);
     if (!res.ok) {
@@ -147,7 +209,7 @@ export async function upgradeOneCLI(
 }
 
 export async function upgradeAllCLIsNow(force = false): Promise<void> {
-  setState({ actionError: "", dismissed: false });
+  setState({ actionError: "" });
   try {
     const snap = await api.upgradeAllCLIs(force);
     applySnapshot(snap);
@@ -159,7 +221,7 @@ export async function upgradeAllCLIsNow(force = false): Promise<void> {
 export async function installOneCLI(
   id: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  setState({ actionError: "", dismissed: false });
+  setState({ actionError: "" });
   try {
     const snap = await api.installCLI(id);
     applySnapshot(snap);
@@ -171,19 +233,52 @@ export async function installOneCLI(
   }
 }
 
-export function dismissCLIUpdateNotice(): void {
-  const sig = computeUpdatableSig(state.snapshot.clis || []);
-  if (sig) saveDismissedSig(sig);
-  setState({ dismissed: true });
+export async function dismissCLIUpdateNotice(): Promise<void> {
+  const versions: Record<string, string> = {};
+  for (const c of state.noticeableCLIs) {
+    const ver = (c.latest || "").trim();
+    if (c.id && ver) {
+      versions[c.id] = ver;
+    }
+  }
+  if (Object.keys(versions).length === 0) {
+    setState({ dismissed: true, noticeableCLIs: [] });
+    return;
+  }
+
+  pendingDismissed = mergeDismissedVersions(pendingDismissed, versions);
+  const { dismissed, noticeableCLIs } = computeViewPatch(state.snapshot);
+  setState({ dismissed, noticeableCLIs });
+
+  try {
+    const snap = await api.dismissCLIUpdates(versions);
+    const nextPending: Record<string, string> = {};
+    const serverDismissed = snap.dismissedVersions || {};
+    for (const [id, pVer] of Object.entries(pendingDismissed)) {
+      const sVer = serverDismissed[id];
+      const sent = versions[id];
+      const ackedByServer = Boolean(sVer && !isVersionNewer(pVer, sVer));
+      const sameAsSent = Boolean(sent && !isVersionNewer(pVer, sent));
+      if (!ackedByServer && !sameAsSent) {
+        nextPending[id] = pVer;
+      }
+    }
+    pendingDismissed = nextPending;
+    applySnapshot(snap);
+  } catch {
+    // Keep optimistic suppression for the rest of this session if persistence fails transiently.
+  }
 }
 
 /** Test-only reset helper. */
 export function resetCLIUpdateForTest(): void {
   lastFetchAtMs = 0;
+  pendingDismissed = {};
   state = {
     snapshot: DEFAULT_SNAPSHOT,
     loaded: false,
     dismissed: false,
+    noticeableCLIs: [],
     actionError: "",
   };
   emit();

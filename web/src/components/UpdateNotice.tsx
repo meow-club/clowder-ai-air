@@ -73,9 +73,9 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
   const busyCLIs = clis.filter((c) => c.state === "updating" || c.state === "verifying");
   const batchRunning = Boolean(cliSnap.batch?.running);
   const cliBusy = batchRunning || busyCLIs.length > 0;
-  const updatableCLIs = clis.filter((c) => c.installed && c.updateAvailable);
+  const noticeableCLIs = cliUpdate.noticeableCLIs;
   const showCLIPill =
-    cliBusy || (cliSnap.autoCheck && updatableCLIs.length > 0 && !cliUpdate.dismissed);
+    cliBusy || (cliSnap.autoCheck && noticeableCLIs.length > 0);
   const showConnPill = backendConn.status !== "connected";
 
   if (!showConnPill && !showAppPill && !showCLIPill && !modalOpen) return null;
@@ -134,11 +134,11 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
     cliLabel = `正在并行升级 ${busyCLIs.length} 个 CLI…`;
   } else if (busyCLIs.length === 1) {
     cliLabel = `正在升级 ${busyCLIs[0].label}…`;
-  } else if (updatableCLIs.length === 1) {
-    const only = updatableCLIs[0];
+  } else if (noticeableCLIs.length === 1) {
+    const only = noticeableCLIs[0];
     cliLabel = only.latest ? `${only.label} 有新版本 ${only.latest}` : `${only.label} 有新版本`;
-  } else if (updatableCLIs.length > 1) {
-    cliLabel = `${updatableCLIs.length} 个 CLI 有新版本`;
+  } else if (noticeableCLIs.length > 1) {
+    cliLabel = `${noticeableCLIs.length} 个 CLI 有新版本`;
   }
 
   return (
@@ -231,8 +231,8 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
                   type="button"
                   className="update-pill__close"
                   aria-label="暂不提醒 CLI 更新"
-                  title="暂不提醒当前这批 CLI 新版本"
-                  onClick={() => dismissCLIUpdateNotice()}
+                  title="不再提醒当前版本"
+                  onClick={() => void dismissCLIUpdateNotice()}
                 >
                   <X size={12} aria-hidden="true" />
                 </button>

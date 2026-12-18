@@ -1108,6 +1108,7 @@ export interface CLIUpdateSnapshot {
   checkedAt?: string;
   batch?: CLIUpdateBatchStatus;
   autoCheck: boolean;
+  dismissedVersions?: Record<string, string>;
 }
 
 export type CLIUpgradeResult =
@@ -1148,6 +1149,11 @@ export const api = {
     req<{ enabled: boolean }>("/api/v1/cli-updates/auto-check", {
       method: "PUT",
       body: JSON.stringify({ enabled }),
+    }),
+  dismissCLIUpdates: (versions: Record<string, string>) =>
+    req<CLIUpdateSnapshot>("/api/v1/cli-updates/dismiss", {
+      method: "POST",
+      body: JSON.stringify({ versions }),
     }),
   checkCLIUpdates: (force = false) =>
     req<CLIUpdateSnapshot>(force ? "/api/v1/cli-updates/check?force=1" : "/api/v1/cli-updates/check", {

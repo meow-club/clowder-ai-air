@@ -3,8 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -181,5 +184,222 @@ func TestCLIUpdateLoopStopCancelsInFlightCheck(t *testing.T) {
 	case <-stopDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("cliUpdateLoop.Stop blocked instead of cancelling in-flight check")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
+	srv := newUpdateTestServer(t)
+
+	tmp := t.TempDir()
+	claudeDir := filepath.Join(tmp, "lib", "node_modules", "@test", "claude")
+	codexDir := filepath.Join(tmp, "lib", "node_modules", "@test", "codex")
+	claudeBin := filepath.Join(claudeDir, "bin.js")
+	codexBin := filepath.Join(codexDir, "bin.js")
+	writePkgVer := func(dir, binPath, ver string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(binPath, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"version":"`+ver+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writePkgVer(claudeDir, claudeBin, "2.1.341")
+	writePkgVer(codexDir, codexBin, "0.49.0")
+	claudeLatest := "2.1.348"
+	codexLatest := "0.50.0"
+
+	mockHTTP := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			ver := ""
+			switch {
+			case strings.Contains(r.URL.Path, "claude"):
+				ver = claudeLatest
+			case strings.Contains(r.URL.Path, "codex"):
+				ver = codexLatest
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"version":"` + ver + `"}`)),
+			}, nil
+		}),
+	}
+
+	makeMgr := func() *cliupdate.Manager {
+		return cliupdate.NewManager(cliupdate.Options{
+			HTTPClient: mockHTTP,
+			Specs: []cliupdate.Spec{
+				{
+					ID:            "claude",
+					Label:         "Claude Code",
+					Binary:        "claude",
+					NPM:           []string{"@test/claude"},
+					InstallHint:   "claude",
+					ResolveBinary: func() (string, bool) { return claudeBin, true },
+				},
+				{
+					ID:            "codex",
+					Label:         "Codex",
+					Binary:        "codex",
+					NPM:           []string{"@test/codex"},
+					InstallHint:   "codex",
+					ResolveBinary: func() (string, bool) { return codexBin, true },
+				},
+			},
+			OnChange: srv.publishCLIUpdateState,
+		})
+	}
+
+	srv.cliUpdateMgr = makeMgr()
+	srv.cliUpdateMgr.CheckAll(context.Background(), true)
+
+	// 1. Invalid JSON -> 400.
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/dismiss", strings.NewReader(`{bad`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed JSON, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Dismiss claude 2.1.348 + unknown CLI (must be ignored).
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/cli-updates/dismiss",
+		strings.NewReader(`{"versions":{"claude":"2.1.348","unknown-cli":"9.9.9"}}`),
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dismiss status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp cliUpdateSnapshotResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.DismissedVersions) != 1 || resp.DismissedVersions["claude"] != "2.1.348" {
+		t.Fatalf("unexpected dismissedVersions=%+v", resp.DismissedVersions)
+	}
+
+	// 3. Dismissing an older version must not regress the watermark.
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/cli-updates/dismiss",
+		strings.NewReader(`{"versions":{"claude":"2.1.347"}}`),
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("older dismiss status=%d", rec.Code)
+	}
+	resp = cliUpdateSnapshotResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.DismissedVersions["claude"] != "2.1.348" {
+		t.Fatalf("watermark regressed to %q, want 2.1.348", resp.DismissedVersions["claude"])
+	}
+
+	// 4. Dismissing a newer version overwrites the single slot in-place (O(1) storage per CLI).
+	claudeLatest = "2.1.349"
+	srv.cliUpdateMgr.CheckAll(context.Background(), true)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/cli-updates/dismiss",
+		strings.NewReader(`{"versions":{"claude":"2.1.349"}}`),
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("newer dismiss status=%d", rec.Code)
+	}
+	rawSetting, err := srv.store.GetSetting(context.Background(), cliUpdateDismissedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rawSetting, "2.1.348") || !strings.Contains(rawSetting, "2.1.349") {
+		t.Fatalf("expected single overwritten watermark in setting, got %q", rawSetting)
+	}
+
+	// 5. Simulate server restart (fresh Server & Manager backed by the same SQLite store, before check completes).
+	restarted := New(srv.store, nil, nil)
+	restarted.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		HTTPClient: mockHTTP,
+		Specs: []cliupdate.Spec{
+			{ID: "claude", Label: "Claude Code", Binary: "claude", InstallHint: "claude", ResolveBinary: func() (string, bool) { return "", false }},
+			{ID: "codex", Label: "Codex", Binary: "codex", InstallHint: "codex", ResolveBinary: func() (string, bool) { return "", false }},
+		},
+	})
+	rec = httptest.NewRecorder()
+	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restarted GET status=%d", rec.Code)
+	}
+	resp = cliUpdateSnapshotResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.DismissedVersions["claude"] != "2.1.349" {
+		t.Fatalf("watermark lost across restart: %+v", resp.DismissedVersions)
+	}
+	// Also verify watermark survives after the restarted server completes its check while claude is still on 2.1.341.
+	restarted.cliUpdateMgr = makeMgr()
+	restarted.cliUpdateMgr.CheckAll(context.Background(), true)
+	rec = httptest.NewRecorder()
+	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restarted post-check GET status=%d", rec.Code)
+	}
+	resp = cliUpdateSnapshotResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.DismissedVersions["claude"] != "2.1.349" {
+		t.Fatalf("watermark lost after restarted check: %+v", resp.DismissedVersions)
+	}
+
+	// 6. Empty payload dismisses all currently updatable CLIs in snapshot.
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/dismiss", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty dismiss status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	resp = cliUpdateSnapshotResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.DismissedVersions["claude"] != "2.1.349" || resp.DismissedVersions["codex"] != "0.50.0" {
+		t.Fatalf("expected both claude and codex dismissed, got %+v", resp.DismissedVersions)
+	}
+
+	// 7. Once installed versions catch up, stale watermarks are automatically pruned from storage.
+	writePkgVer(claudeDir, claudeBin, "2.1.349")
+	writePkgVer(codexDir, codexBin, "0.50.0")
+	srv.cliUpdateMgr = makeMgr()
+	srv.cliUpdateMgr.CheckAll(context.Background(), true)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-upgrade GET status=%d", rec.Code)
+	}
+	resp = cliUpdateSnapshotResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.DismissedVersions) != 0 {
+		t.Fatalf("expected all watermarks pruned after upgrade, got %+v", resp.DismissedVersions)
+	}
+	rawSetting, err = srv.store.GetSetting(context.Background(), cliUpdateDismissedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawSetting != "" {
+		t.Fatalf("expected empty persisted setting after full prune, got %q", rawSetting)
 	}
 }
