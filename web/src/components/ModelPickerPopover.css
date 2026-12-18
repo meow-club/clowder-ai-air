@@ -311,14 +311,14 @@
 }
 
 .model-pop-a-pill.is-active {
-  background: var(--elevated);
-  color: var(--ink-strong);
+  background: var(--_ef-bg, var(--elevated));
+  color: var(--_ef-ink, var(--ink-strong));
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(15, 15, 15, 0.09), 0 0 0 0.5px rgba(15, 15, 15, 0.06);
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.07);
 }
 
 :root[data-theme="dark"] .model-pop-a-pill.is-active {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 .model-pop-badge {

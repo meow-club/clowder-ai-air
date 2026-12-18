@@ -19,6 +19,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -486,6 +487,82 @@ func waitForServer(t *testing.T, timeout time.Duration, fn func() bool) bool {
 		time.Sleep(25 * time.Millisecond)
 	}
 	return fn()
+}
+
+func TestMemoryEndpointsRejectRemoteRelayAndKeepLocalWebAccess(t *testing.T) {
+	srv, _ := newTestSecurityServer(t)
+	h := srv.Handler()
+	do := func(method, path, body string, remote bool, host, origin string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = host
+		req.RemoteAddr = "127.0.0.1:54321"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if remote {
+			req = req.WithContext(relay.WithRemoteTunnel(req.Context()))
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Entire /api/v1/memory namespace, including MCP and management, must reject relay-forwarded requests.
+	remoteCases := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/v1/memory/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`},
+		{http.MethodGet, "/api/v1/memory/status", ""},
+		{http.MethodPut, "/api/v1/memory/config", `{}`},
+		{http.MethodPost, "/api/v1/memory/enable-mcp", ""},
+		{http.MethodPost, "/api/v1/memory/uninstall", ""},
+		{http.MethodGet, "/api/v1/memory/items", ""},
+		{http.MethodPut, "/api/v1/memory/items/m1", `{"text":"x"}`},
+		{http.MethodDelete, "/api/v1/memory/items/m1", ""},
+		{http.MethodGet, "/api/v1/memory/dreams", ""},
+		{http.MethodPost, "/api/v1/memory/dreams/r1/rollback", ""},
+		{http.MethodPost, "/api/v1/memory/access", `{"agentId":"a","revoked":true}`},
+		{http.MethodGet, "/api/v1/%6demory/status", ""},
+		{http.MethodGet, "/api/v1/memory/unknown", ""},
+	}
+	for _, tc := range remoteCases {
+		rec := do(tc.method, tc.path, tc.body, true, "127.0.0.1:3030", "")
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("remote %s %s: expected 403, got %d (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Local same-origin Web management remains allowed with CORS headers.
+	origin := "http://127.0.0.1:3030"
+	for _, path := range []string{"/api/v1/memory/status", "/api/v1/memory/items", "/api/v1/memory/dreams"} {
+		rec := do(http.MethodGet, path, "", false, "127.0.0.1:3030", origin)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("local same-origin %s: expected 200, got %d (%s)", path, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("local same-origin %s ACAO=%q want %q", path, got, origin)
+		}
+	}
+
+	// Local stdio MCP (loopback, no Origin) remains allowed; browser/foreign origins stay blocked.
+	if rec := do(http.MethodPost, "/api/v1/memory/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, false, "127.0.0.1:3030", ""); rec.Code != http.StatusOK {
+		t.Fatalf("local stdio MCP ping: expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/api/v1/memory/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, false, "127.0.0.1:3030", origin); rec.Code != http.StatusForbidden {
+		t.Fatalf("browser-origin MCP: expected 403, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/api/v1/memory/status", "", false, "rebind.evil.example:3030", ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("DNS-rebinding Host memory request: expected 403, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/api/v1/memory/status", "", false, "127.0.0.1:3030", "https://evil.example.com"); rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign-origin memory management: expected 403, got %d (%s)", rec.Code, rec.Body.String())
+	}
 }
 
 var _ = errors.Is

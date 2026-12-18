@@ -26,7 +26,13 @@ import {
 } from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import { collectMessageWorkRefs } from "../lib/works";
-import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import type { EffortTier } from "../lib/topicEffort";
+import {
+  AVATAR_SIZE,
+  AgentAvatar,
+  getHarnessInfo,
+  resolveFormattedAgentRuntime,
+} from "./AgentAvatar";
 import "./ChatTimelineRow.css";
 import { useFileActions } from "./FileContextMenu";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
@@ -239,6 +245,11 @@ interface TimelineMessageRowProps {
   topicId: string;
   agents: Agent[];
   agentMap: Map<string, Agent>;
+  runtimeModelLine?: string;
+  runtimeModelBadge?: string;
+  runtimeEffortBadge?: string;
+  runtimeEffortTier?: EffortTier | null;
+  runtimeEffortOverridden?: boolean;
   worksById?: Map<string, Work>;
   triggerMsg?: Message;
   directlyFollowsTrigger: boolean;
@@ -272,6 +283,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   topicId,
   agents,
   agentMap,
+  runtimeModelLine,
+  runtimeModelBadge,
+  runtimeEffortBadge,
+  runtimeEffortTier,
+  runtimeEffortOverridden = false,
   worksById,
   triggerMsg,
   directlyFollowsTrigger,
@@ -712,19 +728,18 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
   const timelineBlocks = buildMessageTimeline(m);
   const isWaitingFirstToken = m.status === "streaming" && timelineBlocks.length === 0;
-  const explicitModel = ag?.model?.trim() ?? "";
   const inTok = m.usage?.inputTokens ?? 0;
   const outTok = m.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(m.usage && (inTok || outTok));
-  const harnessLabel = ag ? getHarnessInfo(ag.adapter).label : "";
-  const modelLine = explicitModel
-    ? `${harnessLabel ? `${harnessLabel} · ` : ""}${explicitModel}`
-    : harnessLabel
-      ? `${harnessLabel}（默认模型）`
-      : "";
-  const drawerModelLine = explicitModel
-    ? `${harnessLabel ? `${harnessLabel} · ` : ""}${explicitModel}`
-    : harnessLabel;
+  const fallbackRuntime = ag ? resolveFormattedAgentRuntime(ag) : null;
+  const resolvedModelLine = runtimeModelLine ?? fallbackRuntime?.fullText ?? "";
+  const resolvedModelBadge =
+    runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? "");
+  const resolvedEffortBadge = runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "";
+  const resolvedEffortTier =
+    runtimeEffortTier !== undefined ? runtimeEffortTier : (fallbackRuntime?.effortTier ?? null);
+  const modelLine = resolvedModelLine;
+  const drawerModelLine = resolvedModelLine;
   const hasMetaInfo = Boolean(modelLine || hasUsage);
   const isSelfContinuation = Boolean(
     triggerMsg &&
@@ -802,7 +817,20 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 <Compass size={12} />
               </span>
             )}
-            {explicitModel && <span className="msg-model">{explicitModel}</span>}
+            {resolvedModelBadge && (
+              <span className="runtime-model-kbd" title={modelLine || resolvedModelBadge}>
+                {resolvedModelBadge}
+              </span>
+            )}
+            {resolvedEffortBadge && (
+              <span
+                className={`runtime-effort-kbd is-compact${runtimeEffortOverridden ? " is-overridden" : ""}`}
+                data-effort-tier={resolvedEffortTier ?? undefined}
+                title={modelLine || resolvedEffortBadge}
+              >
+                {resolvedEffortBadge}
+              </span>
+            )}
             <span className="msg-meta">{formatTime(m.createdAt)}</span>
             {m.status === "interrupted" && (
               <span className="msg-meta" style={{ color: "var(--amber)" }}>

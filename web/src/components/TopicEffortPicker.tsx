@@ -6,6 +6,7 @@ import {
   computeNextAgentEfforts,
   formatEffortShort,
   resolveAgentEffortMeta,
+  resolveEffortTier,
   type AgentEffortMeta,
 } from "../lib/topicEffort";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
@@ -153,11 +154,14 @@ export function TopicEffortPicker({
     void onChangeAgentEfforts(computeNextAgentEfforts(agentEfforts, agent, nextEffort));
   };
 
+  const primaryTier = resolveEffortTier(primaryEffective, primaryMeta.efforts);
+
   return (
     <div className="topic-effort-wrap" ref={wrapRef}>
       <button
         type="button"
         className={`topic-effort-trigger${anyTargetOverridden ? " is-overridden" : ""}${open ? " is-open" : ""}`}
+        data-effort-tier={targetAgents.length <= 1 ? (primaryTier ?? undefined) : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
         title={triggerTitle}
@@ -172,7 +176,7 @@ export function TopicEffortPicker({
           <InfinityIcon size={13} strokeWidth={2.1} className="topic-effort-inf" />
         )}
         <span>{triggerText}</span>
-        {hiddenOverrideCount > 0 && targetAgents.length <= 1 && !primaryOverride && (
+        {(anyTargetOverridden || (hiddenOverrideCount > 0 && targetAgents.length <= 1 && !primaryOverride)) && (
           <span className="topic-effort-dot" aria-hidden="true" />
         )}
         <ChevronDown size={11} strokeWidth={2} className="topic-effort-chev" />
@@ -202,7 +206,10 @@ export function TopicEffortPicker({
                     <AgentAvatar agent={a} size={AVATAR_SIZE.inline} />
                     <span className="topic-effort-tab-name">{a.displayName}</span>
                     {base && (
-                      <span className={`topic-effort-tab-val${ov ? " is-overridden" : ""}`}>
+                      <span
+                        className={`topic-effort-tab-val${ov ? " is-overridden" : ""}`}
+                        data-effort-tier={resolveEffortTier(base, metaById.get(a.id)?.efforts) ?? undefined}
+                      >
                         {ov === "persistent" ? "∞" : formatEffortShort(base)}
                       </span>
                     )}
@@ -234,6 +241,7 @@ export function TopicEffortPicker({
             {activeMeta.efforts.map((lv) => {
               const isSelected = activeSelected === lv;
               const isPersistent = lv === "persistent";
+              const tier = resolveEffortTier(lv, activeMeta.efforts);
               return (
                 <button
                   key={lv}
@@ -241,6 +249,7 @@ export function TopicEffortPicker({
                   role="radio"
                   aria-checked={isSelected}
                   className={`topic-effort-pill${isSelected ? " is-active" : ""}${isPersistent ? " is-persistent" : ""}`}
+                  data-effort-tier={tier ?? undefined}
                   title={lv}
                   onClick={() => {
                     if (activeOverride === lv) {

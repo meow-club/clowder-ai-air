@@ -1,13 +1,15 @@
 import { AtSign, Check, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, CatCafePreset, RoutingDecision } from "../lib/api";
+import type { Agent, CatCafePreset, DetectedHarness, RoutingDecision } from "../lib/api";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
-import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import "./MemberMentionPicker.css";
 
 interface MemberMentionPickerProps {
   agents: Agent[];
+  harnesses?: DetectedHarness[];
+  agentEfforts?: Record<string, string>;
   draft: string;
   onDraftChange: (next: string) => void;
   onFocusInput?: () => void;
@@ -93,6 +95,8 @@ function insertHandleIntoDraft(draft: string, handle: string): string {
 
 export function MemberMentionPicker({
   agents,
+  harnesses = [],
+  agentEfforts,
   draft,
   onDraftChange,
   onFocusInput,
@@ -333,28 +337,50 @@ export function MemberMentionPicker({
             {agents.map((a) => {
               const sel = isAgentMentioned(draft, a, presets);
               const isImplicitHit = !isExplicit && implicitTargetIds.has(a.id);
-              const spec = formatHarnessModel(a.adapter, a.model);
+              const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
               return (
                 <button
                   key={a.id}
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={sel}
-                  className={`member-pop-row${sel ? " is-selected" : ""}`}
+                  title={spec.fullText}
+                  className={`member-pop-row is-member${sel ? " is-selected" : ""}`}
                   onClick={() => toggleAgent(a)}
                 >
                   <span className="member-pop-left">
                     <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
-                    <span className="member-pop-name">{a.displayName}</span>
-                    <span className="member-pop-sub" title={spec}>{spec}</span>
-                  </span>
-                  {sel ? (
-                    <Check size={13} className="member-pop-check" />
-                  ) : isImplicitHit ? (
-                    <span className="member-pop-default">
-                      {summary.kind === "steer" ? "实时插话" : "当前默认"}
+                    <span className="member-pop-stack">
+                      <span className="member-pop-top">
+                        <span className="member-pop-name">{a.displayName}</span>
+                        {!sel && isImplicitHit && (
+                          <span className="member-pop-default">
+                            {summary.kind === "steer" ? "实时插话" : "当前默认"}
+                          </span>
+                        )}
+                      </span>
+                      <span className="member-pop-sub">
+                        <span className="member-pop-harness">{spec.harnessLabel}</span>
+                        <span className="member-pop-x" aria-hidden="true">
+                          {spec.modelShortLabel ? "×" : "·"}
+                        </span>
+                        <span className="member-pop-model">
+                          {spec.modelShortLabel || "默认模型"}
+                        </span>
+                      </span>
                     </span>
-                  ) : null}
+                  </span>
+                  <span className="member-pop-right">
+                    {spec.effortPart && (
+                      <span
+                        className={`runtime-effort-kbd${spec.effortSource === "topic" ? " is-overridden" : ""}`}
+                        data-effort-tier={spec.effortTier ?? undefined}
+                      >
+                        {spec.effortPart}
+                      </span>
+                    )}
+                    {sel && <Check size={13} className="member-pop-check" />}
+                  </span>
                 </button>
               );
             })}

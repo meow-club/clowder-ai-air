@@ -11,6 +11,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 )
 
 // SetMemoryDir overrides the directory used for the independent memory.db.
@@ -168,17 +169,27 @@ func (p memoryProviderPool) ResolveProviderBinding(bindingID string) (memory.Pro
 }
 
 func (s *Server) registerMemoryRoutes() {
-	s.mux.HandleFunc("POST /api/v1/memory/mcp", s.handleMemoryMCP)
-	s.mux.HandleFunc("GET /api/v1/memory/status", s.handleMemoryStatus)
-	s.mux.HandleFunc("PUT /api/v1/memory/config", s.handleMemoryConfig)
-	s.mux.HandleFunc("POST /api/v1/memory/enable-mcp", s.handleMemoryEnableMCP)
-	s.mux.HandleFunc("POST /api/v1/memory/uninstall", s.handleMemoryUninstall)
-	s.mux.HandleFunc("GET /api/v1/memory/items", s.handleMemoryItems)
-	s.mux.HandleFunc("PUT /api/v1/memory/items/{id}", s.handleMemoryUpdateItem)
-	s.mux.HandleFunc("DELETE /api/v1/memory/items/{id}", s.handleMemoryDeleteItem)
-	s.mux.HandleFunc("GET /api/v1/memory/dreams", s.handleMemoryDreams)
-	s.mux.HandleFunc("POST /api/v1/memory/dreams/{id}/rollback", s.handleMemoryDreamRollback)
-	s.mux.HandleFunc("POST /api/v1/memory/access", s.handleMemoryAccess)
+	s.mux.HandleFunc("POST /api/v1/memory/mcp", s.localMemoryOnly(s.handleMemoryMCP))
+	s.mux.HandleFunc("GET /api/v1/memory/status", s.localMemoryOnly(s.handleMemoryStatus))
+	s.mux.HandleFunc("PUT /api/v1/memory/config", s.localMemoryOnly(s.handleMemoryConfig))
+	s.mux.HandleFunc("POST /api/v1/memory/enable-mcp", s.localMemoryOnly(s.handleMemoryEnableMCP))
+	s.mux.HandleFunc("POST /api/v1/memory/uninstall", s.localMemoryOnly(s.handleMemoryUninstall))
+	s.mux.HandleFunc("GET /api/v1/memory/items", s.localMemoryOnly(s.handleMemoryItems))
+	s.mux.HandleFunc("PUT /api/v1/memory/items/{id}", s.localMemoryOnly(s.handleMemoryUpdateItem))
+	s.mux.HandleFunc("DELETE /api/v1/memory/items/{id}", s.localMemoryOnly(s.handleMemoryDeleteItem))
+	s.mux.HandleFunc("GET /api/v1/memory/dreams", s.localMemoryOnly(s.handleMemoryDreams))
+	s.mux.HandleFunc("POST /api/v1/memory/dreams/{id}/rollback", s.localMemoryOnly(s.handleMemoryDreamRollback))
+	s.mux.HandleFunc("POST /api/v1/memory/access", s.localMemoryOnly(s.handleMemoryAccess))
+}
+
+func (s *Server) localMemoryOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if relay.IsRemoteTunnel(r.Context()) {
+			writeErr(w, http.StatusForbidden, errors.New("memory API is local-only"))
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) memoryStatusPayload(ctx context.Context) (map[string]any, error) {

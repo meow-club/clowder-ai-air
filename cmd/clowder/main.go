@@ -36,6 +36,8 @@ func main() {
 	switch sub {
 	case "serve":
 		err = runServer(os.Args[2:], defaultDB)
+	case "relay":
+		err = runRelayCLI(os.Args[2:], os.Stdout)
 	case "start":
 		err = runStartCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "stop":
@@ -135,6 +137,7 @@ func printMainHelp(out io.Writer) {
 
 用法:
   clowder [serve] [--addr 127.0.0.1:3030] [--data ~/.clowder-l/clowder.db]
+  clowder relay   [--addr 127.0.0.1:8787] [--token ...]     启动无状态 E2EE 中继与手机 PWA 静态服务
   clowder start   [--addr ...] [--data ...] [--autostart]   后台启动服务
   clowder stop    [--data ...] [--force]                    停止后台服务
   clowder restart [--addr ...] [--data ...] [--force] [--cold] 重启后台服务（默认无中断热交接）

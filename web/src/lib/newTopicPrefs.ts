@@ -2,7 +2,11 @@ import { isAgentReady, type Agent, type Project, type Topic } from "./api.ts";
 
 export const NEW_TOPIC_PROJECT_PREF_KEY = "clowder-new-topic-project-id";
 export const NEW_TOPIC_LEAD_AGENT_PREF_KEY = "clowder-new-topic-lead-agent-id";
+export const NEW_TOPIC_BUTTON_POSITION_KEY = "clowder-new-topic-button-position";
 export const NEW_TOPIC_NONE_PROJECT = "__none__";
+
+export type NewTopicButtonPosition = "top" | "bottom";
+export const DEFAULT_NEW_TOPIC_BUTTON_POSITION: NewTopicButtonPosition = "top";
 
 export type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
@@ -12,6 +16,33 @@ function getDefaultStorage(): StorageLike | null {
     return window.localStorage;
   } catch {
     return null;
+  }
+}
+
+export function readNewTopicButtonPosition(
+  storage: StorageLike | null = getDefaultStorage(),
+): NewTopicButtonPosition {
+  if (!storage) return DEFAULT_NEW_TOPIC_BUTTON_POSITION;
+  try {
+    const raw = storage.getItem(NEW_TOPIC_BUTTON_POSITION_KEY);
+    if (raw === "top" || raw === "bottom") {
+      return raw;
+    }
+    return DEFAULT_NEW_TOPIC_BUTTON_POSITION;
+  } catch {
+    return DEFAULT_NEW_TOPIC_BUTTON_POSITION;
+  }
+}
+
+export function writeNewTopicButtonPosition(
+  position: NewTopicButtonPosition,
+  storage: StorageLike | null = getDefaultStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(NEW_TOPIC_BUTTON_POSITION_KEY, position);
+  } catch {
+    // Ignore storage quota/privacy errors.
   }
 }
 

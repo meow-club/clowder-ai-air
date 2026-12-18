@@ -24,6 +24,10 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { createPortal } from "react-dom";
 import { STATUS_META, type Agent, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import {
+  DEFAULT_NEW_TOPIC_BUTTON_POSITION,
+  type NewTopicButtonPosition,
+} from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import {
   collectFilterProjects,
@@ -93,6 +97,7 @@ interface SidebarProps {
   archiveToast?: { topicIds: string[]; label: string } | null;
   onUndoArchive?: (topicIds: string[]) => void;
   hideTopSearchBar?: boolean;
+  newTopicButtonPosition?: NewTopicButtonPosition;
   width?: number;
 }
 
@@ -151,6 +156,7 @@ export function Sidebar({
   archiveToast = null,
   onUndoArchive,
   hideTopSearchBar = false,
+  newTopicButtonPosition = DEFAULT_NEW_TOPIC_BUTTON_POSITION,
   width,
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
@@ -823,6 +829,20 @@ export function Sidebar({
         </div>
       )}
 
+      {newTopicButtonPosition === "top" && (
+        <div className="sb-top-action">
+          <button
+            type="button"
+            className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
+            title="新建话题"
+            onClick={onNewTopic}
+          >
+            <Plus size={15} strokeWidth={2} />
+            <span>新话题</span>
+          </button>
+        </div>
+      )}
+
       <div className="sb-nav">
         <button
           type="button"
@@ -1302,29 +1322,54 @@ export function Sidebar({
       </div>
 
       <div className="sb-footer">
-        <button
-          type="button"
-          className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
-          title="新建话题"
-          onClick={onNewTopic}
-        >
-          <Plus size={15} strokeWidth={2} />
-          <span>新话题</span>
-        </button>
-        <button
-          type="button"
-          className="icon-btn sb-settings-btn"
-          title={
-            cliUpdatableCount > 0
-              ? `设置（${cliUpdatableCount} 个 CLI 有新版本）`
-              : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）"
-          }
-          aria-label="设置"
-          onClick={onOpenSettings}
-        >
-          <Settings size={15} />
-          {cliUpdatableCount > 0 && <span className="sb-settings-dot" aria-hidden="true" />}
-        </button>
+        {newTopicButtonPosition === "bottom" ? (
+          <>
+            <button
+              type="button"
+              className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
+              title="新建话题"
+              onClick={onNewTopic}
+            >
+              <Plus size={15} strokeWidth={2} />
+              <span>新话题</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn sb-settings-btn"
+              title={
+                cliUpdatableCount > 0
+                  ? `设置（${cliUpdatableCount} 个 CLI 有新版本）`
+                  : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）"
+              }
+              aria-label="设置"
+              onClick={onOpenSettings}
+            >
+              <Settings size={15} />
+              {cliUpdatableCount > 0 && <span className="sb-settings-dot" aria-hidden="true" />}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="sb-settings-row"
+            title={
+              cliUpdatableCount > 0
+                ? `设置（${cliUpdatableCount} 个 CLI 有新版本）`
+                : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）"
+            }
+            aria-label="设置"
+            onClick={onOpenSettings}
+          >
+            <Settings size={15} />
+            <span>设置</span>
+            {cliUpdatableCount > 0 && (
+              <span className="sb-settings-update-pill">
+                <span className="sb-settings-update-dot" aria-hidden="true" />
+                <span>{cliUpdatableCount} 更新</span>
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {filterOpen &&

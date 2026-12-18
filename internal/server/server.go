@@ -30,6 +30,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -51,6 +52,7 @@ type Server struct {
 	webSearch  *websearch.Service
 	memory     *memory.Service
 	memoryDir  string
+	relay      *relay.Manager
 	browserURL string
 	browserBin string
 	quotas       *usage.QuotaService
@@ -220,6 +222,9 @@ func (s *Server) StartScheduler() {
 	if s.quotas != nil {
 		s.quotas.StartBackgroundRefresh()
 	}
+	if s.relay != nil {
+		s.relay.Start()
+	}
 }
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
@@ -247,6 +252,9 @@ func (s *Server) SetDraining() {
 	if s.browser != nil {
 		s.browser.Close()
 	}
+	if s.relay != nil {
+		s.relay.Close()
+	}
 }
 
 // StopStreams terminates active SSE streams so clients immediately reconnect to the successor.
@@ -268,6 +276,9 @@ func (s *Server) Close() error {
 	if s.browser != nil {
 		s.browser.Close()
 	}
+	if s.relay != nil {
+		s.relay.Close()
+	}
 	s.commonsMu.Lock()
 	cw := s.commonsWatcher
 	s.commonsWatcher = nil
@@ -286,6 +297,11 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
+		}
+		if relay.IsRemoteTunnel(r.Context()) &&
+			(r.URL.Path == "/api/v1/memory" || strings.HasPrefix(r.URL.Path, "/api/v1/memory/")) {
+			writeErr(w, http.StatusForbidden, errors.New("memory API is local-only"))
+			return
 		}
 		base.ServeHTTP(w, r)
 	})
@@ -349,6 +365,13 @@ func (s *Server) registerRoutes() {
 	// UI Style (Cat Cafe default / Minimal)
 	s.mux.HandleFunc("GET /api/v1/ui-style", s.handleGetUIStyle)
 	s.mux.HandleFunc("PUT /api/v1/ui-style", s.handleSetUIStyle)
+
+	// Remote Devices (E2EE Relay Tunnel & QR Pairing)
+	s.mux.HandleFunc("GET /api/v1/relay/status", s.handleGetRelayStatus)
+	s.mux.HandleFunc("PUT /api/v1/relay/config", s.handleUpdateRelayConfig)
+	s.mux.HandleFunc("POST /api/v1/relay/pair", s.handleCreateRelayPairing)
+	s.mux.HandleFunc("PATCH /api/v1/relay/clients/{id}", s.handleRenameRelayClient)
+	s.mux.HandleFunc("DELETE /api/v1/relay/clients/{id}", s.handleRevokeRelayClient)
 
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
@@ -606,11 +629,32 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 			}
 		}
 		// Use an independent bounded context so one cancelled HTTP tab does not abort shared warmup.
-		probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		probeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		detected := runtime.DetectLocalHarnesses(probeCtx)
 		cancel()
 
 		s.harnessesMu.Lock()
+		if len(s.harnessesCache) > 0 {
+			prevByID := make(map[string]runtime.DetectedHarness, len(s.harnessesCache))
+			for _, prev := range s.harnessesCache {
+				prevByID[prev.ID] = prev
+			}
+			for i := range detected {
+				cur := detected[i]
+				if cur.ModelsSource == "live" || !cur.Installed {
+					continue
+				}
+				if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" {
+					detected[i].Models = prev.Models
+					detected[i].ModelOptions = prev.ModelOptions
+					detected[i].ModelsSource = prev.ModelsSource
+					detected[i].DefaultModel = prev.DefaultModel
+					detected[i].DefaultModelLabel = prev.DefaultModelLabel
+					detected[i].DefaultEffortLevels = prev.DefaultEffortLevels
+					detected[i].DefaultEffort = prev.DefaultEffort
+				}
+			}
+		}
 		s.harnessesCache = detected
 		s.harnessesInFlight = nil
 		close(ch)

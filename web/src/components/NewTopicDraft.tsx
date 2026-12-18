@@ -345,6 +345,8 @@ export function NewTopicDraft({
 
             <LeadRoster
               agents={agents}
+              harnesses={harnesses}
+              agentEfforts={agentEfforts}
               leadAgentId={leadAgentId}
               endlessMode={endlessMode}
               placement="hero"

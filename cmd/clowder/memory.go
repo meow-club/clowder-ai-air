@@ -103,6 +103,45 @@ func memoryREST(ctx context.Context, client *http.Client, base, method, path str
 	return raw, nil
 }
 
+// parseFlagsInterspersed accepts flags before, between, or after positional
+// arguments so documented forms like `memory search <query> --json` work.
+func parseFlagsInterspersed(fs *flag.FlagSet, args []string) error {
+	var flags, positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if len(a) < 2 || a[0] != '-' {
+			positional = append(positional, a)
+			continue
+		}
+		name := strings.TrimLeft(a, "-")
+		hasValue := false
+		if j := strings.IndexByte(name, '='); j >= 0 {
+			name = name[:j]
+			hasValue = true
+		}
+		flags = append(flags, a)
+		if hasValue {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flags = append(flags, args[i])
+		}
+	}
+	return fs.Parse(append(append(flags, "--"), positional...))
+}
+
 func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 	apiURL := ""
 	dataPath := defaultDB
@@ -184,7 +223,7 @@ stdio MCP 桥: clowder mcp memory`)
 		scope := fs.String("scope", "all", "Scope filter (all|global|project|agent)")
 		limit := fs.Int("limit", 10, "Maximum results")
 		asJSON := fs.Bool("json", false, "Print raw JSON")
-		if err := fs.Parse(rest); err != nil {
+		if err := parseFlagsInterspersed(fs, rest); err != nil {
 			return err
 		}
 		query := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -268,7 +307,7 @@ stdio MCP 桥: clowder mcp memory`)
 	case "items":
 		fs := flag.NewFlagSet("memory items", flag.ContinueOnError)
 		asJSON := fs.Bool("json", false, "Print raw JSON")
-		if err := fs.Parse(rest); err != nil {
+		if err := parseFlagsInterspersed(fs, rest); err != nil {
 			return err
 		}
 		q := strings.TrimSpace(strings.Join(fs.Args(), " "))

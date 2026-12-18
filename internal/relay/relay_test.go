@@ -1,0 +1,475 @@
+package relay
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestCryptoIdentityAndSessionCipher(t *testing.T) {
+	id, err := GenerateIdentityKey()
+	if err != nil {
+		t.Fatalf("gen identity: %v", err)
+	}
+	restored, err := ParseIdentityPrivateKey(id.PrivateBytes())
+	if err != nil {
+		t.Fatalf("restore identity: %v", err)
+	}
+	if restored.DeviceID() != id.DeviceID() {
+		t.Fatalf("device id mismatch: %s vs %s", restored.DeviceID(), id.DeviceID())
+	}
+
+	msg := []byte("hello-e2ee")
+	sig, err := id.Sign(msg)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	if !VerifyRawSignature(restored.PublicBytes(), msg, sig) {
+		t.Fatalf("expected valid signature")
+	}
+	if VerifyRawSignature(restored.PublicBytes(), []byte("tampered"), sig) {
+		t.Fatalf("expected tampered message to fail signature verification")
+	}
+
+	ephC, _ := ecdh.P256().GenerateKey(rand.Reader)
+	ephD, _ := ecdh.P256().GenerateKey(rand.Reader)
+	t2 := []byte("transcript-v1")
+
+	cCipher, err := DeriveSessionCipher("sess-1", ephC, ephD.PublicKey().Bytes(), t2, false)
+	if err != nil {
+		t.Fatalf("client cipher: %v", err)
+	}
+	dCipher, err := DeriveSessionCipher("sess-1", ephD, ephC.PublicKey().Bytes(), t2, true)
+	if err != nil {
+		t.Fatalf("daemon cipher: %v", err)
+	}
+
+	seq, ct := cCipher.Seal([]byte("secret-payload"))
+	pt, err := dCipher.Open(seq, ct)
+	if err != nil || string(pt) != "secret-payload" {
+		t.Fatalf("open failed: pt=%q err=%v", string(pt), err)
+	}
+
+	// Replay same seq must fail.
+	if _, err := dCipher.Open(seq, ct); err == nil {
+		t.Fatalf("expected replayed sequence to be rejected")
+	}
+
+	// Tampered ciphertext must fail.
+	seq2, ct2 := dCipher.Seal([]byte("reply-payload"))
+	ct2[0] ^= 0xFF
+	if _, err := cCipher.Open(seq2, ct2); err == nil {
+		t.Fatalf("expected tampered ciphertext to fail")
+	}
+}
+
+// testPhoneClient simulates the browser Web Crypto E2EE client in Go for end-to-end verification.
+type testPhoneClient struct {
+	id   *IdentityKey
+	name string
+}
+
+func newTestPhoneClient(t *testing.T, name string) *testPhoneClient {
+	t.Helper()
+	id, err := GenerateIdentityKey()
+	if err != nil {
+		t.Fatalf("gen phone key: %v", err)
+	}
+	return &testPhoneClient{id: id, name: name}
+}
+
+func (p *testPhoneClient) handshake(
+	t *testing.T,
+	ctx context.Context,
+	conn *websocket.Conn,
+	sessionID string,
+	deviceID string,
+	daemonSignPub []byte,
+	pairSecret []byte,
+) (*SessionCipher, HandshakeResp, error) {
+	t.Helper()
+	eph, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, HandshakeResp{}, err
+	}
+	nonce, _ := RandomBytes(16)
+	ephB64 := B64U(eph.PublicKey().Bytes())
+	nonceB64 := B64U(nonce)
+	clientID := p.id.DeviceID()
+	t1 := BuildHandshakeInitTranscript(deviceID, clientID, ephB64, nonceB64)
+	sig, err := p.id.Sign(t1)
+	if err != nil {
+		return nil, HandshakeResp{}, err
+	}
+
+	initMsg := HandshakeInit{
+		ClientID:      clientID,
+		ClientSignPub: B64U(p.id.PublicBytes()),
+		ClientEphPub:  ephB64,
+		ClientNonce:   nonceB64,
+		ClientName:    p.name,
+		Sig:           B64U(sig),
+	}
+	if len(pairSecret) > 0 {
+		initMsg.PairProof = B64U(ComputePairProof(pairSecret, t1))
+	}
+	rawInit, _ := json.Marshal(initMsg)
+
+	var wmu = &syncMutexStub{}
+	_ = wmu
+	rawEnv, _ := json.Marshal(Envelope{
+		Op:        "hs_init",
+		DeviceID:  deviceID,
+		SessionID: sessionID,
+		Payload:   rawInit,
+	})
+	if err := conn.Write(ctx, websocket.MessageText, rawEnv); err != nil {
+		return nil, HandshakeResp{}, err
+	}
+
+	env, err := readEnvelope(ctx, conn)
+	if err != nil {
+		return nil, HandshakeResp{}, err
+	}
+	if env.Op == "error" {
+		return nil, HandshakeResp{}, fmt.Errorf("%s", env.Error)
+	}
+	if env.Op != "hs_resp" {
+		return nil, HandshakeResp{}, fmt.Errorf("unexpected op %q", env.Op)
+	}
+	var resp HandshakeResp
+	if err := json.Unmarshal(env.Payload, &resp); err != nil {
+		return nil, HandshakeResp{}, err
+	}
+	t2 := BuildHandshakeRespTranscript(deviceID, clientID, ephB64, nonceB64, resp.DaemonEphPub, resp.DaemonNonce)
+	respSig, err := DecodeB64U(resp.Sig)
+	if err != nil {
+		return nil, HandshakeResp{}, err
+	}
+	if !VerifyRawSignature(daemonSignPub, t2, respSig) {
+		return nil, HandshakeResp{}, fmt.Errorf("daemon signature verification failed")
+	}
+	daemonEphRaw, err := DecodeB64U(resp.DaemonEphPub)
+	if err != nil {
+		return nil, HandshakeResp{}, err
+	}
+	sc, err := DeriveSessionCipher(sessionID, eph, daemonEphRaw, t2, false)
+	if err != nil {
+		return nil, HandshakeResp{}, err
+	}
+	return sc, resp, nil
+}
+
+type syncMutexStub struct{}
+
+func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
+	const relayToken = "top-secret-relay-access-token"
+	hub := NewHub(relayToken, nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	// Local Clowder HTTP/SSE mock handler
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("GET /api/v1/topics", func(w http.ResponseWriter, r *http.Request) {
+		if !IsRemoteTunnel(r.Context()) {
+			t.Errorf("expected IsRemoteTunnel=true")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"t1","title":"秘密研发计划"}]`))
+	})
+	localMux.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		_, _ = fmt.Fprint(w, "event: hello\ndata: {\"ok\":true}\n\n")
+		flusher.Flush()
+		_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"text\":\"hi\"}\n\n")
+		flusher.Flush()
+		<-r.Context().Done()
+	})
+	localMux.HandleFunc("POST /api/v1/local/handover", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"should":"never-be-reachable"}`))
+	})
+	localMux.HandleFunc("/api/v1/memory/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("memory endpoint reached over remote tunnel: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	cfgPath := filepath.Join(t.TempDir(), "relay.json")
+	mgr, err := NewManager(cfgPath, localMux, "test-1.0")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	enabled := true
+	urlStr := hubSrv.URL
+	tok := relayToken
+	devName := "Mac Mini 测试机"
+	if _, err := mgr.UpdateConfig(&enabled, &urlStr, &tok, &devName); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+
+	// Wait until daemon connects to hub.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.Status().Connected && hub.OnlineDeviceCount() == 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !mgr.Status().Connected {
+		t.Fatalf("daemon did not connect: %+v", mgr.Status())
+	}
+
+	// Verify missing token is rejected by hub.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	clientWSNoTok := strings.Replace(hubSrv.URL, "http://", "ws://", 1) + "/relay/client"
+	if _, resp, err := websocket.Dial(ctx, clientWSNoTok, nil); err == nil {
+		t.Fatalf("expected missing token to fail")
+	} else if resp != nil && resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for missing token, got %d", resp.StatusCode)
+	}
+
+	// Create one-time QR pairing ticket.
+	pair, err := mgr.CreatePairing()
+	if err != nil {
+		t.Fatalf("create pairing: %v", err)
+	}
+	if !strings.Contains(pair.URL, "#pair=") || !strings.Contains(pair.QRSVG, "<svg") {
+		t.Fatalf("unexpected pairing output: url=%q", pair.URL)
+	}
+	frag := strings.SplitN(pair.URL, "#pair=", 2)[1]
+	rawPair, err := DecodeB64U(frag)
+	if err != nil {
+		t.Fatalf("decode pair fragment: %v", err)
+	}
+	var payload PairingPayload
+	if err := json.Unmarshal(rawPair, &payload); err != nil {
+		t.Fatalf("unmarshal pair payload: %v", err)
+	}
+	daemonSignPub, _ := DecodeB64U(payload.SignPub)
+	pairSecret, _ := DecodeB64U(payload.PairSecret)
+
+	// Connect phone client with valid token.
+	clientWS := clientWSNoTok + "?token=" + payload.Token
+	conn, _, err := websocket.Dial(ctx, clientWS, nil)
+	if err != nil {
+		t.Fatalf("dial client ws: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	phone := newTestPhoneClient(t, "Pixel 9 Chrome")
+
+	// Wrong pairSecret must fail.
+	if _, _, err := phone.handshake(t, ctx, conn, "sess-bad", payload.DeviceID, daemonSignPub, []byte("wrong-secret")); err == nil {
+		t.Fatalf("expected wrong pairSecret to fail")
+	}
+
+	// Valid QR pairSecret succeeds and binds phone permanently.
+	sc, resp, err := phone.handshake(t, ctx, conn, "sess-1", payload.DeviceID, daemonSignPub, pairSecret)
+	if err != nil {
+		t.Fatalf("pairing handshake failed: %v", err)
+	}
+	if !resp.Paired || resp.DeviceName != devName {
+		t.Fatalf("unexpected handshake resp: %+v", resp)
+	}
+
+	// Send encrypted HTTP GET /api/v1/topics.
+	sendReq := func(tf TunnelFrame) TunnelFrame {
+		t.Helper()
+		pt, _ := json.Marshal(tf)
+		seq, ct := sc.Seal(pt)
+		raw, _ := json.Marshal(Envelope{
+			Op:        "frame",
+			DeviceID:  payload.DeviceID,
+			SessionID: "sess-1",
+			Seq:       seq,
+			Ct:        base64.StdEncoding.EncodeToString(ct),
+		})
+		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+			t.Fatalf("write frame: %v", err)
+		}
+		env, err := readEnvelope(ctx, conn)
+		if err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
+		ctBytes, _ := base64.StdEncoding.DecodeString(env.Ct)
+		dec, err := sc.Open(env.Seq, ctBytes)
+		if err != nil {
+			t.Fatalf("decrypt resp: %v", err)
+		}
+		var out TunnelFrame
+		if err := json.Unmarshal(dec, &out); err != nil {
+			t.Fatalf("unmarshal tunnel frame: %v", err)
+		}
+		return out
+	}
+
+	res := sendReq(TunnelFrame{Type: "http_req", ID: "r1", Method: "GET", Path: "/api/v1/topics"})
+	if res.Status != 200 {
+		t.Fatalf("expected 200, got %d", res.Status)
+	}
+	body, _ := base64.StdEncoding.DecodeString(res.BodyB64)
+	if !strings.Contains(string(body), "秘密研发计划") {
+		t.Fatalf("unexpected body: %s", string(body))
+	}
+
+	// Blocked local-only endpoint MUST return 403 over tunnel.
+	blocked := sendReq(TunnelFrame{Type: "http_req", ID: "r2", Method: "POST", Path: "/api/v1/local/handover"})
+	if blocked.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 for blocked local endpoint, got %d", blocked.Status)
+	}
+	for i, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/memory/mcp"},
+		{http.MethodGet, "/api/v1/memory/status"},
+		{http.MethodPut, "/api/v1/memory/config"},
+		{http.MethodGet, "/api/v1/memory/items"},
+		{http.MethodDelete, "/api/v1/memory/items/m1"},
+		{http.MethodGet, "/api/v1/memory/dreams"},
+		{http.MethodPost, "/api/v1/memory/dreams/r1/rollback"},
+		{http.MethodPost, "/api/v1/memory/access"},
+		{http.MethodPost, "/api/v1/memory/uninstall"},
+		{http.MethodGet, "/api/v1/%6demory/status"},
+		{http.MethodPost, "/api/v1/memory%2fmcp"},
+	} {
+		res := sendReq(TunnelFrame{Type: "http_req", ID: fmt.Sprintf("mem-%d", i), Method: tc.method, Path: tc.path})
+		if res.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 for remote memory endpoint %s %s, got %d", tc.method, tc.path, res.Status)
+		}
+	}
+	allowedAfter := sendReq(TunnelFrame{Type: "http_req", ID: "mem-allowed", Method: http.MethodGet, Path: "/api/v1/topics"})
+	if allowedAfter.Status != http.StatusOK {
+		t.Fatalf("expected normal topic GET path to stay allowed, got %d", allowedAfter.Status)
+	}
+
+	// Streaming SSE over E2EE tunnel.
+	sseOpenPt, _ := json.Marshal(TunnelFrame{Type: "sse_open", ID: "sse1", Path: "/api/v1/events"})
+	sseSeq, sseCt := sc.Seal(sseOpenPt)
+	sseRaw, _ := json.Marshal(Envelope{Op: "frame", DeviceID: payload.DeviceID, SessionID: "sess-1", Seq: sseSeq, Ct: base64.StdEncoding.EncodeToString(sseCt)})
+	if err := conn.Write(ctx, websocket.MessageText, sseRaw); err != nil {
+		t.Fatalf("write sse_open: %v", err)
+	}
+	var gotSSE strings.Builder
+	for gotSSE.Len() < 40 {
+		env, err := readEnvelope(ctx, conn)
+		if err != nil {
+			t.Fatalf("read sse chunk: %v", err)
+		}
+		ctBytes, _ := base64.StdEncoding.DecodeString(env.Ct)
+		dec, err := sc.Open(env.Seq, ctBytes)
+		if err != nil {
+			t.Fatalf("decrypt sse chunk: %v", err)
+		}
+		var tf TunnelFrame
+		_ = json.Unmarshal(dec, &tf)
+		if tf.Type == "sse_chunk" {
+			gotSSE.WriteString(tf.Chunk)
+		}
+	}
+	if !strings.Contains(gotSSE.String(), "event: hello") || !strings.Contains(gotSSE.String(), "event: message_delta") {
+		t.Fatalf("unexpected SSE stream: %q", gotSSE.String())
+	}
+
+	// Reconnect WITHOUT pairSecret using persisted client public key.
+	_, resp2, err := phone.handshake(t, ctx, conn, "sess-2", payload.DeviceID, daemonSignPub, nil)
+	if err != nil {
+		t.Fatalf("returning paired client handshake failed: %v", err)
+	}
+	if resp2.Paired {
+		t.Fatalf("expected returning client Paired=false")
+	}
+
+	// Revoke phone -> live sessions dropped and future handshakes rejected.
+	if err := mgr.RevokeClient(phone.id.DeviceID()); err != nil {
+		t.Fatalf("revoke client: %v", err)
+	}
+	// Drain session_close messages, then verify reconnect fails.
+	conn2, _, err := websocket.Dial(ctx, clientWS, nil)
+	if err != nil {
+		t.Fatalf("dial conn2: %v", err)
+	}
+	defer func() { _ = conn2.Close(websocket.StatusNormalClosure, "") }()
+	if _, _, err := phone.handshake(t, ctx, conn2, "sess-3", payload.DeviceID, daemonSignPub, nil); err == nil {
+		t.Fatalf("expected revoked client to be rejected")
+	}
+}
+
+func TestRemotePathGuardBlocksEntireMemoryNamespace(t *testing.T) {
+	blocked := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/memory/mcp"},
+		{http.MethodGet, "/api/v1/memory/status"},
+		{http.MethodPut, "/api/v1/memory/config"},
+		{http.MethodPost, "/api/v1/memory/enable-mcp"},
+		{http.MethodPost, "/api/v1/memory/uninstall"},
+		{http.MethodGet, "/api/v1/memory/items"},
+		{http.MethodPut, "/api/v1/memory/items/m1"},
+		{http.MethodDelete, "/api/v1/memory/items/m1"},
+		{http.MethodGet, "/api/v1/memory/dreams"},
+		{http.MethodPost, "/api/v1/memory/dreams/r1/rollback"},
+		{http.MethodPost, "/api/v1/memory/access"},
+		{http.MethodGet, "/api/v1/memory/status?token=x"},
+		{http.MethodGet, "/api/v1/memory"},
+		{http.MethodGet, "/api/v1/%6demory/status"},
+		{http.MethodPost, "/api/v1/memory%2fmcp"},
+	}
+	for _, tc := range blocked {
+		if isAllowedRemotePath(tc.method, tc.path) {
+			t.Errorf("remote relay must block %s %s", tc.method, tc.path)
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/topics"},
+		{http.MethodGet, "/api/v1/events"},
+		{http.MethodGet, "/api/v1/relay/status"},
+	} {
+		if !isAllowedRemotePath(tc.method, tc.path) {
+			t.Errorf("remote relay should keep allowing %s %s", tc.method, tc.path)
+		}
+	}
+	if isAllowedRemotePath(http.MethodPut, "/api/v1/relay/config") {
+		t.Error("remote relay must keep blocking relay config writes")
+	}
+}
+
+func TestQREncoderVariousLengths(t *testing.T) {
+	cases := []string{
+		"https://clowder.babelgo.cn/#pair=abc",
+		strings.Repeat("A", 140), // Version >= 7 (includes version info bits)
+		"https://clowder.babelgo.cn/#pair=" + strings.Repeat("aB3_-9Xy", 50), // ~433 bytes (Version 14)
+	}
+	for _, tc := range cases {
+		svg, err := RenderQRSVG(tc)
+		if err != nil {
+			t.Fatalf("RenderQRSVG(%d bytes): %v", len(tc), err)
+		}
+		if !strings.HasPrefix(svg, "<svg ") || !strings.Contains(svg, "<path ") {
+			t.Fatalf("invalid svg output")
+		}
+		txt, err := RenderQRUnicode(tc)
+		if err != nil || len(txt) < 20 {
+			t.Fatalf("RenderQRUnicode failed: %v", err)
+		}
+	}
+}

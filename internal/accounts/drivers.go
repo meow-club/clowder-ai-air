@@ -71,13 +71,6 @@ func BuiltinDrivers() []AccountDriver {
 }
 
 func isHarnessInstalled(spec clowderruntime.AdapterSpec) bool {
-	if spec.ResolveBinary != nil {
-		p, ok := spec.ResolveBinary()
-		return ok && p != ""
-	}
-	if spec.Binary != "" {
-		p, ok := clowderruntime.ResolveCLIBinary(spec.Binary)
-		return ok && p != ""
-	}
-	return false
+	p, ok := clowderruntime.ResolveSpecBinary(spec)
+	return ok && p != ""
 }

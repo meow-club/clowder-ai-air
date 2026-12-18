@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent, Project, Topic } from "../src/lib/api.ts";
 import {
+  DEFAULT_NEW_TOPIC_BUTTON_POSITION,
+  NEW_TOPIC_BUTTON_POSITION_KEY,
   NEW_TOPIC_LEAD_AGENT_PREF_KEY,
   NEW_TOPIC_PROJECT_PREF_KEY,
   readLastNewTopicLeadAgentId,
   readLastNewTopicProjectId,
+  readNewTopicButtonPosition,
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
   resolveRecentProjectIds,
   writeLastNewTopicLeadAgentId,
   writeLastNewTopicProjectId,
+  writeNewTopicButtonPosition,
   type StorageLike,
 } from "../src/lib/newTopicPrefs.ts";
 import { computeDraftRoutingPreview } from "../src/lib/routingPreview.ts";
@@ -228,4 +232,37 @@ test("resolveRecentProjectIds returns unique existing project IDs ordered by top
   ]);
   assert.deepEqual(resolveRecentProjectIds([], topics, 3), []);
   assert.deepEqual(resolveRecentProjectIds(extraProjects, [], 3), []);
+});
+
+test("new topic button position defaults to top and persists valid selections", () => {
+  const storage = new MemoryStorage();
+
+  assert.equal(DEFAULT_NEW_TOPIC_BUTTON_POSITION, "top");
+  assert.equal(readNewTopicButtonPosition(storage), "top");
+  assert.equal(readNewTopicButtonPosition(null), "top");
+
+  writeNewTopicButtonPosition("bottom", storage);
+  assert.equal(storage.getItem(NEW_TOPIC_BUTTON_POSITION_KEY), "bottom");
+  assert.equal(readNewTopicButtonPosition(storage), "bottom");
+
+  writeNewTopicButtonPosition("top", storage);
+  assert.equal(readNewTopicButtonPosition(storage), "top");
+
+  // Unknown or corrupted persisted values fall back to default ("top")
+  storage.setItem(NEW_TOPIC_BUTTON_POSITION_KEY, "middle");
+  assert.equal(readNewTopicButtonPosition(storage), "top");
+  storage.setItem(NEW_TOPIC_BUTTON_POSITION_KEY, "");
+  assert.equal(readNewTopicButtonPosition(storage), "top");
+
+  // Throwing storage does not crash reads or writes
+  const brokenStorage: StorageLike = {
+    getItem() {
+      throw new Error("denied");
+    },
+    setItem() {
+      throw new Error("quota");
+    },
+  };
+  assert.equal(readNewTopicButtonPosition(brokenStorage), "top");
+  assert.doesNotThrow(() => writeNewTopicButtonPosition("bottom", brokenStorage));
 });

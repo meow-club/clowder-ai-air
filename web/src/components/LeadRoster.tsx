@@ -1,14 +1,16 @@
 import { Check, Compass, Infinity as InfinityIcon, Lock, Target, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isAgentReady, type Agent } from "../lib/api";
+import { isAgentReady, type Agent, type DetectedHarness } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
-import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import "./LeadRoster.css";
 
 interface LeadRosterProps {
   topicId?: string;
   agents: Agent[];
+  harnesses?: DetectedHarness[];
+  agentEfforts?: Record<string, string>;
   leadAgentId: string;
   endlessMode?: boolean;
   endlessRounds?: number;
@@ -37,6 +39,8 @@ const isMac =
 export function LeadRoster({
   topicId,
   agents,
+  harnesses = [],
+  agentEfforts,
   leadAgentId,
   endlessMode = false,
   endlessRounds = 0,
@@ -369,35 +373,48 @@ export function LeadRoster({
                 +{overflowOthers.length}
               </button>
               {moreOpen && (
-                <div className={`proj-popover${popUp ? " is-up" : ""}`} style={{ left: "auto", right: 0, width: 224 }}>
-                  {overflowOthers.map((a) => (
+                <div className={`proj-popover${popUp ? " is-up" : ""}`} style={{ left: "auto", right: 0, width: 296 }}>
+                  {overflowOthers.map((a) => {
+                    const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
+                    return (
                     <button
                       key={a.id}
                       type="button"
                       className="proj-pop-item"
+                      title={spec.fullText}
                       onClick={() => void handlePick(a.id)}
                     >
-                      <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
+                      <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
                         <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
-                        <span style={{ fontWeight: 500, color: "var(--ink-strong)", whiteSpace: "nowrap", flexShrink: 0 }}>
-                          {a.displayName}
+                        <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0, flex: 1, textAlign: "left" }}>
+                          <span style={{ fontWeight: 500, color: "var(--ink-strong)", whiteSpace: "nowrap" }}>
+                            {a.displayName}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              color: "var(--ink-3)",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              minWidth: 0,
+                            }}
+                          >
+                            {spec.shortModelPart}
+                          </span>
                         </span>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            color: "var(--ink-3)",
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            minWidth: 0,
-                          }}
-                          title={a.model || getHarnessInfo(a.adapter).label}
-                        >
-                          {a.model || getHarnessInfo(a.adapter).label}
-                        </span>
+                        {spec.effortPart && (
+                          <span
+                            className={`runtime-effort-kbd is-compact${spec.effortSource === "topic" ? " is-overridden" : ""}`}
+                            data-effort-tier={spec.effortTier ?? undefined}
+                          >
+                            {spec.effortPart}
+                          </span>
+                        )}
                       </span>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

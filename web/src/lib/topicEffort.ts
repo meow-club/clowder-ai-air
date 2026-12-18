@@ -1,7 +1,9 @@
-import type { Agent, DetectedHarness } from "./api";
+import type { Agent, DetectedHarness, ModelOption } from "./api";
 
 export const EFFORT_SHORT: Record<string, string> = {
+  off: "关闭",
   none: "关闭",
+  minimal: "最低",
   low: "低",
   medium: "中",
   high: "高",
@@ -10,6 +12,44 @@ export const EFFORT_SHORT: Record<string, string> = {
   ultra: "Ultra",
   persistent: "持续",
 };
+
+/**
+ * Semantic heat tier (0..5) for reasoning effort badges so the same effort word
+ * keeps a consistent visual temperature across harnesses with 3, 4, 5, or 7 tiers.
+ */
+export type EffortTier = 0 | 1 | 2 | 3 | 4 | 5;
+
+const EFFORT_TIER_MAP: Record<string, EffortTier> = {
+  off: 0,
+  none: 0,
+  minimal: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 4,
+  max: 4,
+  ultra: 5,
+  persistent: 5,
+};
+
+export function resolveEffortTier(
+  level: string,
+  availableLevels?: readonly string[],
+): EffortTier | null {
+  const key = level.trim().toLowerCase();
+  if (!key) return null;
+  if (key in EFFORT_TIER_MAP) {
+    return EFFORT_TIER_MAP[key];
+  }
+  if (availableLevels && availableLevels.length > 1) {
+    const idx = availableLevels.findIndex((lv) => lv.trim().toLowerCase() === key);
+    if (idx >= 0) {
+      const scaled = Math.round((idx / (availableLevels.length - 1)) * 4) + 1;
+      return Math.max(1, Math.min(5, scaled)) as EffortTier;
+    }
+  }
+  return 2;
+}
 
 export function formatEffortShort(level: string): string {
   const key = level.trim().toLowerCase();
@@ -21,21 +61,204 @@ export interface AgentEffortMeta {
   defaultEffort: string;
 }
 
+const TRAILING_GROUP_SUFFIX_RE =
+  /\s*·\s*(routing group|ChatGPT|Devin|Grok|DeepSeek|OpenCode Go)$/i;
+
+function pickCleanModelLabel(adapter: string, opt: ModelOption): string {
+  const raw = (opt.label || opt.id).trim();
+  if (!raw) return "";
+  if ((adapter === "claude" || adapter === "codex") && opt.id.includes("/")) {
+    return raw.replace(TRAILING_GROUP_SUFFIX_RE, "").trim() || raw;
+  }
+  return raw;
+}
+
+function findEffectiveModelOption(
+  agentModel: string,
+  harness?: DetectedHarness,
+): ModelOption | undefined {
+  const options = harness?.modelOptions ?? [];
+  const explicit = agentModel.trim();
+  if (explicit) {
+    return options.find((o) => o.id === explicit);
+  }
+  const defId = (harness?.defaultModel ?? "").trim();
+  if (defId) {
+    const byId = options.find((o) => o.id === defId);
+    if (byId) return byId;
+  }
+  return options.find((o) => o.isDefault);
+}
+
 export function resolveAgentEffortMeta(
-  agent: Agent,
-  harnesses: DetectedHarness[],
+  agent: Pick<Agent, "adapter" | "model">,
+  harnesses: readonly DetectedHarness[],
 ): AgentEffortMeta {
   const harness = harnesses.find((h) => h.id === agent.adapter);
-  const options = harness?.modelOptions ?? [];
-  const selectedOpt = agent.model
-    ? options.find((o) => o.id === agent.model)
-    : undefined;
+  const explicit = (agent.model ?? "").trim();
+  const selectedOpt = findEffectiveModelOption(explicit, harness);
+  const explicitDisablesEffort = Boolean(
+    explicit &&
+      selectedOpt &&
+      selectedOpt.effortLevels !== undefined &&
+      selectedOpt.effortLevels.length === 0 &&
+      !(selectedOpt.defaultEffort ?? "").trim(),
+  );
+  if (explicitDisablesEffort) {
+    return { efforts: [], defaultEffort: "" };
+  }
   const efforts =
     selectedOpt?.effortLevels && selectedOpt.effortLevels.length > 0
       ? selectedOpt.effortLevels
       : harness?.defaultEffortLevels ?? [];
-  const defaultEffort = selectedOpt?.defaultEffort || harness?.defaultEffort || "";
+  const defaultEffort = (selectedOpt?.defaultEffort || harness?.defaultEffort || "").trim();
   return { efforts, defaultEffort };
+}
+
+export interface AgentRuntimeDisplay {
+  modelId: string;
+  modelLabel: string;
+  modelShortLabel: string;
+  isDefaultModel: boolean;
+  effort: string;
+  effortLabel: string;
+  effortTier: EffortTier | null;
+  effortSource: "topic" | "agent" | "default" | "none";
+}
+
+export interface FormattedAgentRuntime {
+  harnessLabel: string;
+  modelLabel: string;
+  modelShortLabel: string;
+  isDefaultModel: boolean;
+  modelPart: string;
+  shortModelPart: string;
+  effortPart: string;
+  effortTier: EffortTier | null;
+  fullText: string;
+  effortSource: AgentRuntimeDisplay["effortSource"];
+}
+
+const ACCOUNT_PREFIX_SEGMENT_RE = /\b(account|official|api|proxy|relay|default)\b/i;
+
+/**
+ * Strips redundant account/channel segments separated by " · " for compact UI display
+ * while preserving the full label for tooltips.
+ * Examples:
+ * - "DeepSeek Account · DeepSeek-V4.1-Flash" -> "DeepSeek-V4.1-Flash"
+ * - "GPT-6.1 Sol · ChatGPT" -> "GPT-6.1 Sol"
+ */
+export function shortenModelLabel(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed || !trimmed.includes("·")) return trimmed;
+  const parts = trimmed
+    .split(/\s*·\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return trimmed;
+  if (ACCOUNT_PREFIX_SEGMENT_RE.test(parts[0])) {
+    return parts.slice(1).join(" · ");
+  }
+  if (/[\d-]/.test(parts[0])) {
+    return parts[0];
+  }
+  return parts[parts.length - 1];
+}
+
+export function resolveAgentRuntimeDisplay(
+  agent: Pick<Agent, "adapter" | "model" | "reasoningEffort">,
+  harnesses: readonly DetectedHarness[],
+  topicEffortOverride?: string,
+): AgentRuntimeDisplay {
+  const harness = harnesses.find((h) => h.id === agent.adapter);
+  const explicit = (agent.model ?? "").trim();
+  const matchedOpt = findEffectiveModelOption(explicit, harness);
+
+  let modelId = "";
+  let modelLabel = "";
+  const isDefaultModel = explicit === "";
+  if (!isDefaultModel) {
+    modelId = explicit;
+    modelLabel = matchedOpt ? pickCleanModelLabel(agent.adapter, matchedOpt) : explicit;
+  } else {
+    const defId = (harness?.defaultModel ?? "").trim();
+    const defLabel = (harness?.defaultModelLabel ?? "").trim();
+    modelId = defId || (matchedOpt?.id ?? "").trim();
+    if (defLabel) {
+      modelLabel =
+        matchedOpt && matchedOpt.id === defId && defLabel === matchedOpt.label
+          ? pickCleanModelLabel(agent.adapter, matchedOpt)
+          : defLabel;
+    } else if (matchedOpt) {
+      modelLabel = pickCleanModelLabel(agent.adapter, matchedOpt);
+    } else {
+      modelLabel = modelId;
+    }
+  }
+
+  const topicOv = (topicEffortOverride ?? "").trim();
+  const agentEffort = (agent.reasoningEffort ?? "").trim();
+  const meta = resolveAgentEffortMeta(agent, harnesses);
+
+  let effort = "";
+  let effortSource: AgentRuntimeDisplay["effortSource"] = "none";
+  if (topicOv) {
+    effort = topicOv;
+    effortSource = "topic";
+  } else if (agentEffort) {
+    effort = agentEffort;
+    effortSource = "agent";
+  } else if (meta.defaultEffort) {
+    effort = meta.defaultEffort;
+    effortSource = "default";
+  }
+
+  return {
+    modelId,
+    modelLabel,
+    modelShortLabel: shortenModelLabel(modelLabel),
+    isDefaultModel,
+    effort,
+    effortLabel: effort ? formatEffortShort(effort) : "",
+    effortTier: resolveEffortTier(effort, meta.efforts),
+    effortSource,
+  };
+}
+
+export function formatAgentRuntimeParts(
+  harnessLabel: string,
+  display: AgentRuntimeDisplay,
+): FormattedAgentRuntime {
+  const label = harnessLabel.trim();
+  const modelPart = display.modelLabel
+    ? label
+      ? `${label} × ${display.modelLabel}`
+      : display.modelLabel
+    : label
+      ? `${label} · 默认模型`
+      : "默认模型";
+  const shortModel = display.modelShortLabel || display.modelLabel;
+  const shortModelPart = shortModel
+    ? label
+      ? `${label} × ${shortModel}`
+      : shortModel
+    : label
+      ? `${label} · 默认模型`
+      : "默认模型";
+  const effortPart = display.effortLabel;
+  const fullText = effortPart ? `${modelPart} · ${effortPart}` : modelPart;
+  return {
+    harnessLabel: label,
+    modelLabel: display.modelLabel,
+    modelShortLabel: shortModel,
+    isDefaultModel: display.isDefaultModel,
+    modelPart,
+    shortModelPart,
+    effortPart,
+    effortTier: display.effortTier,
+    fullText,
+    effortSource: display.effortSource,
+  };
 }
 
 export function computeNextAgentEfforts(

@@ -388,6 +388,49 @@ func TestHybridRecallGraphAndIndexes(t *testing.T) {
 	if m2.Scope != ScopeProject || m2.ProjectID != project || m2.AgentID != "" {
 		t.Fatalf("unexpected item metadata: %+v", m2)
 	}
+
+	// Forget/delete must remove all derived index dependencies and never appear in recall.
+	if err := svc.Forget(ctx, actor, m1.ID); err != nil {
+		t.Fatalf("forget: %v", err)
+	}
+	for _, table := range []string{"memories_fts", "memory_embeddings", "memory_entities", "memory_edges"} {
+		var n int
+		col := "memory_id"
+		if table == "memories_fts" {
+			col = "rowid"
+		}
+		if err := st.db.QueryRow("SELECT count(*) FROM "+table+" WHERE "+col+"=(SELECT rowid FROM memories WHERE id=?)", m1.ID).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if n != 0 {
+			t.Fatalf("forgotten memory left %d derived rows in %s", n, table)
+		}
+	}
+	if res, err := svc.Search(ctx, actor, Query{Query: "PostgreSQL", Limit: 10}); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, m := range res {
+			if m.ID == m1.ID {
+				t.Fatalf("forgotten memory recalled: %+v", res)
+			}
+		}
+	}
+	if err := svc.DeleteItem(ctx, m2.ID); err != nil {
+		t.Fatalf("delete item: %v", err)
+	}
+	for _, table := range []string{"memories_fts", "memory_embeddings", "memory_entities", "memory_edges"} {
+		var n int
+		col := "memory_id"
+		if table == "memories_fts" {
+			col = "rowid"
+		}
+		if err := st.db.QueryRow("SELECT count(*) FROM "+table+" WHERE "+col+"=(SELECT rowid FROM memories WHERE id=?)", m2.ID).Scan(&n); err != nil {
+			t.Fatalf("count %s after delete: %v", table, err)
+		}
+		if n != 0 {
+			t.Fatalf("deleted memory left %d derived rows in %s", n, table)
+		}
+	}
 }
 
 func mcpCallRaw(t *testing.T, svc *Service, actor Actor, remoteAddr, origin, method string, params any, id any) (int, map[string]any) {
@@ -513,6 +556,24 @@ func TestMCPFourToolsAndRevocation(t *testing.T) {
 		t.Fatal("revoked save must fail")
 	}
 	if err := svc.SetAccess(ctx, "", "agent-a", false); err != nil {
+		t.Fatal(err)
+	}
+	// Project revocation also empties search and context, including global entries.
+	if err := svc.SetAccess(ctx, projA, "", true); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = mcpToolText(t, svc, a, "memory_search", map[string]any{"query": "外部"})
+	if isErr || strings.TrimSpace(text) != "[]" {
+		t.Fatalf("project-revoked search must be empty [], got isErr=%v text=%s", isErr, text)
+	}
+	text, isErr = mcpToolText(t, svc, a, "memory_context", map[string]any{})
+	if isErr || strings.TrimSpace(text) != "{}" {
+		t.Fatalf("project-revoked context must be empty {}, got isErr=%v text=%s", isErr, text)
+	}
+	if _, isErr = mcpToolText(t, svc, a, "memory_search", map[string]any{"query": "外部", "project": projB}); !isErr {
+		t.Fatal("forged project search under project revocation must be denied")
+	}
+	if err := svc.SetAccess(ctx, projA, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if text, _ = mcpToolText(t, svc, a, "memory_forget", map[string]any{"id": saved.ID}); !strings.Contains(text, `"forgotten":true`) {

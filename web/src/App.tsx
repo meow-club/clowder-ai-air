@@ -25,7 +25,12 @@ import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { PaneResizer } from "./components/PaneResizer";
-import { writeLastNewTopicLeadAgentId } from "./lib/newTopicPrefs";
+import {
+  readNewTopicButtonPosition,
+  writeLastNewTopicLeadAgentId,
+  writeNewTopicButtonPosition,
+  type NewTopicButtonPosition,
+} from "./lib/newTopicPrefs";
 import {
   SCENE_WIDTH_SPEC,
   SIDEBAR_WIDTH_SPEC,
@@ -146,6 +151,9 @@ function readInitialTheme(): ThemePref {
 
 export function App() {
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
+  const [newTopicButtonPosition, setNewTopicButtonPosition] = useState<NewTopicButtonPosition>(
+    () => readNewTopicButtonPosition(),
+  );
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
@@ -1587,6 +1595,11 @@ export function App() {
   const customDesktopTitlebar = hasCustomDesktopTitlebar();
   const desktopPlatform = getDesktopPlatform();
 
+  const handleChangeNewTopicButtonPosition = useCallback((next: NewTopicButtonPosition) => {
+    setNewTopicButtonPosition(next);
+    writeNewTopicButtonPosition(next);
+  }, []);
+
   const shellContent = (
     <div className="app-shell">
       <Sidebar
@@ -1616,6 +1629,7 @@ export function App() {
           setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
         }
         hideTopSearchBar={customDesktopTitlebar}
+        newTopicButtonPosition={newTopicButtonPosition}
         onSelectTopic={openTopicById}
         onToggleInbox={toggleInboxDrawer}
         onOpenWorks={() => openWorkView(null, null)}
@@ -2034,11 +2048,13 @@ export function App() {
           projects={projects}
           themePref={themePref}
           uiStyle={uiStyle}
+          newTopicButtonPosition={newTopicButtonPosition}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onChangeUIStyle={handleChangeUIStyle}
+          onChangeNewTopicButtonPosition={handleChangeNewTopicButtonPosition}
           onChangeNotificationPrefs={setNotificationPrefs}
           onAgentsChanged={refreshAgents}
           onHarnessesLoaded={setHarnesses}

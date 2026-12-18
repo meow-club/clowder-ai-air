@@ -14,9 +14,6 @@ func (e *Engine) notifyMemory(ev memoryEvent) {
 	e.mu.Lock()
 	ch := e.memoryCh
 	e.mu.Unlock()
-	if ch == nil {
-		return
-	}
 	select {
 	case ch <- ev:
 	default:

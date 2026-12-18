@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ReturnKeyIcon } from "./ReturnKeyIcon";
 import {
   TOOLTIP_COOLDOWN_MS,
   TOOLTIP_SHOW_DELAY_MS,
@@ -13,6 +14,17 @@ import "./GlobalTooltip.css";
 interface ActiveTooltipState {
   text: string;
   visible: boolean;
+}
+
+function renderTooltipKbd(kbd: string) {
+  if (!kbd.includes("↵")) return kbd;
+  const parts = kbd.split("↵");
+  return parts.map((part, idx) => (
+    <span key={idx} className="clowder-tooltip-kbd-seg">
+      {part}
+      {idx < parts.length - 1 && <ReturnKeyIcon size={10.5} />}
+    </span>
+  ));
 }
 
 export function GlobalTooltip() {
@@ -350,7 +362,7 @@ export function GlobalTooltip() {
         {parsed.kbd ? (
           <div className="clowder-tooltip-head">
             <span className="clowder-tooltip-main">{parsed.main}</span>
-            <kbd className="clowder-tooltip-kbd">{parsed.kbd}</kbd>
+            <kbd className="clowder-tooltip-kbd">{renderTooltipKbd(parsed.kbd)}</kbd>
           </div>
         ) : (
           <div className="clowder-tooltip-main">{parsed.main}</div>

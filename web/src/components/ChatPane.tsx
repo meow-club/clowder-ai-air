@@ -65,6 +65,8 @@ import {
   setTopicScrollSnapshot,
   type TopicScrollSnapshot,
 } from "../lib/scrollMemory";
+import { resolveAgentRuntimeDisplay, type EffortTier } from "../lib/topicEffort";
+import { resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { CenterTabViewer, type TopicCenterTabs } from "./CenterTabViewer";
 import {
   TimelineDmGroupRow,
@@ -1093,6 +1095,31 @@ export function ChatPane({
   ]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const agentRuntimeMetaById = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        line: string;
+        modelBadge: string;
+        effortBadge: string;
+        effortTier: EffortTier | null;
+        effortOverridden: boolean;
+      }
+    >();
+    for (const a of agents) {
+      const ov = topic.agentEfforts?.[a.id];
+      const display = resolveAgentRuntimeDisplay(a, harnesses, ov);
+      const formatted = resolveFormattedAgentRuntime(a, harnesses, ov);
+      map.set(a.id, {
+        line: formatted.fullText,
+        modelBadge: display.modelShortLabel,
+        effortBadge: display.effortLabel,
+        effortTier: display.effortTier,
+        effortOverridden: display.effortSource === "topic",
+      });
+    }
+    return map;
+  }, [agents, harnesses, topic.agentEfforts]);
   const worksById = useMemo(() => new Map(works.map((w) => [w.id, w])), [works]);
   const messageById = useMemo(
     () => new Map(orderedMessages.map((m) => [m.id, m])),
@@ -1561,6 +1588,8 @@ export function ChatPane({
           <LeadRoster
             topicId={topic.id}
             agents={agents}
+            harnesses={harnesses}
+            agentEfforts={topic.agentEfforts}
             leadAgentId={topic.leadAgentId}
             endlessMode={Boolean(topic.endlessMode)}
             endlessRounds={topic.endlessRounds ?? 0}
@@ -1775,6 +1804,13 @@ export function ChatPane({
                 topicId={topic.id}
                 agents={agents}
                 agentMap={agentMap}
+                runtimeModelLine={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.line : undefined}
+                runtimeModelBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.modelBadge : undefined}
+                runtimeEffortBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortBadge : undefined}
+                runtimeEffortTier={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortTier : null}
+                runtimeEffortOverridden={
+                  m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortOverridden : false
+                }
                 worksById={hasWorks ? worksById : undefined}
                 triggerMsg={triggerMsg}
                 directlyFollowsTrigger={directlyFollowsTrigger}

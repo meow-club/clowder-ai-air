@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Smartphone,
   Terminal,
   Trash2,
   Users,
@@ -43,13 +44,20 @@ import {
   hasMemberChanges,
   reorderAgentIds,
 } from "../lib/memberDraft";
+import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
+import { DevicesSettingsTab } from "./DevicesSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
 import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
+import {
+  resolveAgentRuntimeDisplay,
+  resolveEffortTier,
+  shortenModelLabel,
+} from "../lib/topicEffort";
 import { fetchCached, getCached, subscribeCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -57,6 +65,7 @@ import {
   AgentAvatar,
   HarnessGlyph,
   getHarnessInfo,
+  resolveFormattedAgentRuntime,
   resizeImageToAvatarDataURL,
   syncDetectedHarnesses,
 } from "./AgentAvatar";
@@ -69,18 +78,20 @@ import {
 import "./SettingsModal.css";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "accounts" | "cli" | "plugins" | "events";
+export type SettingsTab = "general" | "members" | "accounts" | "cli" | "plugins" | "events" | "devices";
 
 interface SettingsModalProps {
   agents: Agent[];
   projects?: Project[];
   themePref: ThemePref;
   uiStyle: UIStyle;
+  newTopicButtonPosition: NewTopicButtonPosition;
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
+  onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
   onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void;
@@ -95,6 +106,7 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   cli: "CLI 工具",
   plugins: "插件",
   events: "外部事件收件口",
+  devices: "远程设备",
 };
 
 const MEMBER_AUTOSAVE_DEBOUNCE_MS = 450;
@@ -105,11 +117,13 @@ export function SettingsModal({
   projects = [],
   themePref,
   uiStyle,
+  newTopicButtonPosition,
   notificationPrefs,
   initialTab = "general",
   harnessesRefreshTick = 0,
   onChangeTheme,
   onChangeUIStyle,
+  onChangeNewTopicButtonPosition,
   onChangeNotificationPrefs,
   onAgentsChanged,
   onHarnessesLoaded,
@@ -869,10 +883,20 @@ export function SettingsModal({
             <Webhook size={15} />
             <span>外部事件</span>
           </button>
+          <button
+            type="button"
+            className={`settings-nav-item${tab === "devices" ? " is-active" : ""}`}
+            onClick={() => handleSelectTab("devices")}
+          >
+            <Smartphone size={15} />
+            <span>远程设备</span>
+          </button>
         </nav>
 
         <section className="settings-content">
-          {tab === "events" ? (
+          {tab === "devices" ? (
+            <DevicesSettingsTab onClose={handleCloseModal} />
+          ) : tab === "events" ? (
             <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
           ) : tab === "plugins" ? (
             <PluginsSettingsTab
@@ -917,20 +941,15 @@ export function SettingsModal({
                     <div className="member-split-empty">{styleCopy.emptyMembersLabel}</div>
                   ) : (
                     displayedAgents.map((a, idx) => {
-                      const ah = harnesses.find((x) => x.id === a.adapter);
-                      const aOpts = resolveHarnessModelOptions(ah, a.adapter);
-                      const modelText = a.model
-                        ? getDisplayModelTitle(a.adapter, a.model, aOpts)
-                        : "";
-                      const effortText = a.reasoningEffort
-                        ? formatEffortShort(a.reasoningEffort)
-                        : "";
+                      const display = resolveAgentRuntimeDisplay(a, harnesses);
+                      const spec = resolveFormattedAgentRuntime(a, harnesses);
+                      const modelText = display.modelShortLabel || "默认模型";
+                      const effortText = display.effortLabel;
                       const tooltipParts = [
                         a.displayName,
                         a.runtimeUnavailable
                           ? `未就绪：${a.runtimeUnavailableReason || "未登录或缺少凭证"}`
-                          : modelText || getHarnessInfo(a.adapter).label,
-                        !a.runtimeUnavailable ? effortText : "",
+                          : spec.fullText,
                         displayedAgents.length > 1 ? "按住上下拖动调序" : "",
                       ].filter(Boolean);
                       const isDragging = dragState?.id === a.id;
@@ -1007,7 +1026,12 @@ export function SettingsModal({
                                   <span className="member-row-model">{modelText}</span>
                                 )}
                                 {effortText && (
-                                  <span className="member-row-effort">{effortText}</span>
+                                  <span
+                                    className="member-row-effort"
+                                    data-effort-tier={display.effortTier ?? undefined}
+                                  >
+                                    {effortText}
+                                  </span>
                                 )}
                               </span>
                             ) : null}
@@ -1741,10 +1765,22 @@ export function SettingsModal({
                           onClick={() => setOpenPop(openPop === "model" ? "none" : "model")}
                         >
                           <span className="inset-value-txt">
-                            {getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)}
+                            {draft.model
+                              ? getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)
+                              : defaultModelHint
+                                ? `CLI 默认 · ${shortenModelLabel(defaultModelHint)}`
+                                : "CLI 默认"}
                           </span>
                           {availableEffortLevels.length > 0 && (
-                            <span className="inset-effort-tag">
+                            <span
+                              className="inset-effort-tag"
+                              data-effort-tier={
+                                resolveEffortTier(
+                                  draft.reasoningEffort || defaultEffortHint,
+                                  availableEffortLevels,
+                                ) ?? undefined
+                              }
+                            >
                               {draft.reasoningEffort
                                 ? formatEffortShort(draft.reasoningEffort)
                                 : defaultEffortHint
@@ -1962,11 +1998,13 @@ export function SettingsModal({
             <GeneralSettingsTab
               themePref={themePref}
               uiStyle={uiStyle}
+              newTopicButtonPosition={newTopicButtonPosition}
               switchingStyle={switchingStyle}
               uiStyleError={uiStyleError}
               notificationPrefs={notificationPrefs}
               onChangeTheme={onChangeTheme}
               onSelectUIStyle={handleSelectUIStyle}
+              onChangeNewTopicButtonPosition={onChangeNewTopicButtonPosition}
               onDismissUIStyleError={() => setUIStyleError(null)}
               onChangeNotificationPrefs={onChangeNotificationPrefs}
             />

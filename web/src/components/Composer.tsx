@@ -52,11 +52,12 @@ import {
 } from "../lib/composerCompletion";
 import { isImeComposing } from "../lib/ime";
 import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
-import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
+import { ReturnKeyIcon } from "./ReturnKeyIcon";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
-import { QueueDrawerPill } from "./QueueDrawerPill";
+import { QueueDockPanel } from "./QueueDockPanel";
 import { TopicEffortPicker } from "./TopicEffortPicker";
 import "./Composer.css";
 
@@ -170,6 +171,7 @@ interface ComposerProps {
 const isMacPlatform =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const queueModifierLabel = isMacPlatform ? "⌘" : "Ctrl";
 const queueShortcutLabel = isMacPlatform ? "⌘↵" : "Ctrl+↵";
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
@@ -727,19 +729,31 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             extraAliases.push(preset.nickname, preset.minimalName, preset.adapter);
           }
         }
+        const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
         return {
           id: a.id,
           handle: a.name,
           label: a.displayName,
           aliases: [...(a.aliases ?? []), ...extraAliases],
-          sub: formatHarnessModel(a.adapter, a.model),
+          sub: spec.fullText,
+          subModel: spec.shortModelPart,
+          subEffort: spec.effortPart,
+          subEffortTier: spec.effortTier,
+          subEffortOverridden: spec.effortSource === "topic",
           agent: a as Agent | undefined,
         };
       }),
-      ...specials.map((s) => ({ ...s, aliases: [] as string[] })),
+      ...specials.map((s) => ({
+        ...s,
+        aliases: [] as string[],
+        subModel: s.sub,
+        subEffort: "",
+        subEffortTier: null,
+        subEffortOverridden: false,
+      })),
     ];
     return filterAndRankMentions(items, mentionQuery);
-  }, [mentionQuery, availAgents, variant, presets]);
+  }, [mentionQuery, availAgents, variant, presets, harnesses, agentEfforts]);
 
   useEffect(() => {
     if (hashQuery === null || !topicId || !hasProjects) {
@@ -982,6 +996,21 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           ? styleCopy.composerProjectPlaceholder
           : styleCopy.composerDefaultPlaceholder;
 
+  const placeholderContent =
+    variant !== "draft" && queueAwareBusy ? (
+      <>
+        <kbd className="composer-placeholder-kbd">
+          <ReturnKeyIcon size={11.5} />
+        </kbd>
+        <span>立刻插入，</span>
+        <kbd className="composer-placeholder-kbd">
+          <span>{queueModifierLabel}</span>
+          <ReturnKeyIcon size={11.5} />
+        </kbd>
+        <span>排入队列…</span>
+      </>
+    ) : undefined;
+
   const popClass = "mention-pop";
   const hasExplicitMentionToken = highlightSegments.some(
     (seg) => seg.kind === "mention" || seg.kind === "group",
@@ -1036,7 +1065,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               </span>
               {item.sub && (
                 <span className="mention-item-sub" title={item.sub}>
-                  {item.sub}
+                  <span className="mention-item-sub-model">{item.subModel}</span>
+                  {item.subEffort && (
+                    <span
+                      className={`runtime-effort-kbd is-compact${item.subEffortOverridden ? " is-overridden" : ""}`}
+                      data-effort-tier={item.subEffortTier ?? undefined}
+                    >
+                      {item.subEffort}
+                    </span>
+                  )}
                 </span>
               )}
             </button>
@@ -1185,6 +1222,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         className={variant === "draft" ? "draft-editor" : "composer-editor"}
         value={draft.text}
         placeholder={placeholder}
+        placeholderContent={placeholderContent}
         agents={availAgents}
         presets={presets}
         onChange={setText}
@@ -1260,6 +1298,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           {leftSlot}
           <MemberMentionPicker
             agents={availAgents}
+            harnesses={harnesses}
+            agentEfforts={agentEfforts}
             draft={draft.text}
             onDraftChange={setText}
             onFocusInput={() => editorRef.current?.focus()}
@@ -1285,17 +1325,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           >
             <Paperclip size={14} />
           </button>
-          {variant === "chat" && topicId && onQueueChange && (
-            <QueueDrawerPill
-              topicId={topicId}
-              queue={queue}
-              agents={agents}
-              activeAgents={activeAgents}
-              onQueueChange={onQueueChange}
-              onRecallDraft={handleRecallDraft}
-              onError={setSendError}
-            />
-          )}
         </div>
 
         <div className="composer-right-tools">
@@ -1492,5 +1521,22 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   if (variant === "draft") {
     return inner;
   }
-  return <div className="composer-wrap">{inner}</div>;
+  return (
+    <div className="composer-wrap">
+      <div className="composer-stack">
+        {topicId && onQueueChange && (
+          <QueueDockPanel
+            topicId={topicId}
+            queue={queue}
+            agents={agents}
+            activeAgents={activeAgents}
+            onQueueChange={onQueueChange}
+            onRecallDraft={handleRecallDraft}
+            onError={setSendError}
+          />
+        )}
+        {inner}
+      </div>
+    </div>
+  );
 });

@@ -568,7 +568,16 @@ type DetectedHarness struct {
 
 var semverRe = regexp.MustCompile(`v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?`)
 
-func resolveSpecBinary(sp AdapterSpec) (string, bool) {
+// PathIncludesSystemDirs guards host-wide registry/login-shell/system fallbacks so real
+// LaunchAgent/systemd/Explorer processes discover user CLIs while synthetic isolated test
+// PATHs (e.g. t.Setenv("PATH", tempBinDir)) never leak host binaries or system apps.
+func PathIncludesSystemDirs(pathEnv string) bool {
+	return pathIncludesSystemDirs(pathEnv)
+}
+
+// ResolveSpecBinary locates the executable for an AdapterSpec using the single shared
+// resolution rule across CLI tools detection, multi-account drivers, and Library targets.
+func ResolveSpecBinary(sp AdapterSpec) (string, bool) {
 	if sp.ResolveBinary != nil {
 		return sp.ResolveBinary()
 	}
@@ -578,13 +587,24 @@ func resolveSpecBinary(sp AdapterSpec) (string, bool) {
 	return "", false
 }
 
+// IsAdapterInstalled reports whether the built-in or plugin CLI harness identified by
+// specID currently resolves to a real local executable or bundled runtime.
+func IsAdapterInstalled(specID string) bool {
+	sp, ok := FindSpec(specID)
+	if !ok {
+		return false
+	}
+	p, ok := ResolveSpecBinary(sp)
+	return ok && p != ""
+}
+
 // DetectInstalledAdapters quickly scans local executables (no subprocess probes)
 // and returns installed built-in adapter IDs in canonical BuiltinSpecs() order.
 func DetectInstalledAdapters() []string {
 	specs := AllSpecs()
 	installed := make([]string, 0, len(specs))
 	for _, sp := range specs {
-		if p, ok := resolveSpecBinary(sp); ok && p != "" {
+		if p, ok := ResolveSpecBinary(sp); ok && p != "" {
 			installed = append(installed, sp.ID)
 		}
 	}
@@ -604,7 +624,7 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 	results := make([]probeResult, len(specs))
 	var wg sync.WaitGroup
 	for i, sp := range specs {
-		p, ok := resolveSpecBinary(sp)
+		p, ok := ResolveSpecBinary(sp)
 		if !ok || p == "" {
 			continue
 		}
@@ -681,7 +701,7 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 		go func(idx int, sp AdapterSpec) {
 			defer wg.Done()
 
-			p, ok := resolveSpecBinary(sp)
+			p, ok := ResolveSpecBinary(sp)
 			if !ok || p == "" {
 				return
 			}

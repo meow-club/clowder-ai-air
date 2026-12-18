@@ -17,7 +17,7 @@ import {
 import { createPortal } from "react-dom";
 import type { DetectedHarness, ModelOption } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
-import { EFFORT_SHORT, formatEffortShort } from "../lib/topicEffort";
+import { EFFORT_SHORT, formatEffortShort, resolveEffortTier } from "../lib/topicEffort";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./ModelPickerPopover.css";
 
@@ -503,6 +503,7 @@ export function ModelPickerPopover({
                     role="radio"
                     aria-checked={active}
                     className={`model-pop-a-pill${active ? " is-active" : ""}`}
+                    data-effort-tier={resolveEffortTier(lv, availableEfforts) ?? undefined}
                     title={lv}
                     onClick={() => onSelectEffort(lv)}
                   >
