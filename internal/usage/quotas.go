@@ -21,9 +21,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	_ "time/tzdata"
 
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -146,10 +148,13 @@ type QuotaService struct {
 
 func NewQuotaService(st *store.Store) *QuotaService {
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	tr := netproxy.NewTransport()
+	tr.IdleConnTimeout = 30 * time.Second
 	qs := &QuotaService{
 		store: st,
 		httpClient: &http.Client{
-			Timeout: 12 * time.Second,
+			Timeout:   12 * time.Second,
+			Transport: tr,
 		},
 		ttl:             defaultQuotaTTL,
 		cached:          map[string]QuotaCard{},
@@ -182,6 +187,32 @@ func NewQuotaService(st *store.Store) *QuotaService {
 	}
 	qs.loadCacheFromStore()
 	return qs
+}
+
+// fetchQuotaGET retries an idempotent GET once after a transient connection EOF/reset.
+func (qs *QuotaService) fetchQuotaGET(req *http.Request) (*http.Response, error) {
+	resp, err := qs.httpClient.Do(req)
+	if err == nil || req.Method != http.MethodGet || !isTransientQuotaErr(err) {
+		return resp, err
+	}
+	if err = req.Context().Err(); err != nil {
+		return resp, err
+	}
+	qs.httpClient.CloseIdleConnections()
+	retry := req.Clone(req.Context())
+	retry.Close = true
+	resp, err = qs.httpClient.Do(retry)
+	if err != nil && isTransientQuotaErr(err) {
+		if err = req.Context().Err(); err == nil {
+			err = errors.New("网络或代理连接被远端关闭，请稍后重试")
+		}
+	}
+	return resp, err
+}
+
+func isTransientQuotaErr(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.Errno(10054)) // Windows WSAECONNRESET
 }
 
 // SetOnUpdated registers a callback invoked after cached quota cards are refreshed.
@@ -1121,7 +1152,7 @@ func (qs *QuotaService) probeCodex(ctx context.Context, now time.Time) (QuotaCar
 		req.Header.Set("chatgpt-account-id", auth.Tokens.AccountID)
 	}
 
-	resp, err := qs.httpClient.Do(req)
+	resp, err := qs.fetchQuotaGET(req)
 	if err != nil {
 		card.Error = fmt.Sprintf("请求失败: %v", err)
 		return card, true
