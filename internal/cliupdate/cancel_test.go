@@ -464,6 +464,38 @@ func TestManagerCancelUpgradeDuringVerifyingAndNPMOptionalDepMend(t *testing.T) 
 	}
 }
 
+func TestManagerCancelReturnsWhenCallerDisconnects(t *testing.T) {
+	mgr := NewManager(Options{Specs: []Spec{{ID: "demo", Binary: "demo-missing-bin"}}})
+	started, release := make(chan struct{}), make(chan struct{})
+	mgr.resolveBinFn = func(Spec) (string, bool) {
+		close(started)
+		<-release // Hold the operation open even after its cancellation.
+		return "", false
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := mgr.UpdateOne(context.Background(), "demo", true)
+		done <- err
+	}()
+	t.Cleanup(func() {
+		close(release)
+		if err := waitFor(t, done, "canceled upgrade"); err != nil {
+			t.Errorf("upgrade: %v", err)
+		}
+	})
+	waitFor(t, started, "binary detection")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	returned := make(chan bool, 1)
+	go func() {
+		_, known := mgr.Cancel(ctx, "demo")
+		returned <- known
+	}()
+	if !waitFor(t, returned, "disconnected caller") {
+		t.Fatal("expected a known CLI")
+	}
+}
+
 func TestManagerUpgradeCanceledBeforeBinaryDetection(t *testing.T) {
 	mgr := NewManager(Options{Specs: []Spec{{
 		ID: "demo", Label: "Demo", Binary: "demo-missing-bin", InstallHint: "demo",

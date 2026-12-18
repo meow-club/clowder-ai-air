@@ -3,10 +3,13 @@
 package procutil
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"strconv"
+	"syscall"
+	"time"
 )
 
 // ConfigureProcessTree prepares cmd so the whole process tree can be terminated
@@ -25,11 +28,18 @@ func KillProcessTree(cmd *exec.Cmd) error {
 	if pid <= 0 {
 		return nil
 	}
-	tk := Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tk := CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
 	tkErr := tk.Run()
 	killErr := cmd.Process.Kill()
 	if errors.Is(killErr, os.ErrProcessDone) {
-		killErr = nil
+		return nil
+	}
+	// On Windows Go reports EINVAL after Wait releases the handle.
+	const taskkillNotFound = 128
+	if errors.Is(killErr, syscall.EINVAL) && tk.ProcessState != nil && tk.ProcessState.ExitCode() == taskkillNotFound {
+		return nil
 	}
 	if killErr != nil {
 		return killErr

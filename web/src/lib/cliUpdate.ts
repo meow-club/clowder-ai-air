@@ -115,6 +115,7 @@ const listeners = new Set<() => void>();
 let monitorRefs = 0;
 let stopMonitorFn: (() => void) | null = null;
 let lastFetchAtMs = 0;
+let latestRevision = 0;
 
 function emit(): void {
   for (const fn of [...listeners]) fn();
@@ -138,6 +139,11 @@ function computeViewPatch(next: CLIUpdateSnapshot): Pick<CLIUpdateViewState, "di
 }
 
 function applySnapshot(next: CLIUpdateSnapshot): void {
+  // Requests and SSE can complete out of order. Equal revisions may refresh view metadata.
+  if (next.revision !== undefined) {
+    if (next.revision < latestRevision) return;
+    latestRevision = next.revision;
+  }
   const { dismissed, noticeableCLIs } = computeViewPatch(next);
   setState({
     snapshot: next,
@@ -160,12 +166,9 @@ export function subscribeCLIUpdateState(listener: () => void): () => void {
 
 export async function fetchCLIUpdatesOnce(): Promise<CLIUpdateSnapshot | null> {
   lastFetchAtMs = Date.now();
-  const base = state.snapshot;
   try {
     const snap = await api.getCLIUpdates();
-    if (state.snapshot === base) {
-      applySnapshot(snap);
-    }
+    applySnapshot(snap);
     return snap;
   } catch {
     return null;
@@ -174,12 +177,9 @@ export async function fetchCLIUpdatesOnce(): Promise<CLIUpdateSnapshot | null> {
 
 export async function checkCLIUpdatesNow(force = true): Promise<CLIUpdateSnapshot | null> {
   setState({ actionError: "" });
-  const base = state.snapshot;
   try {
     const snap = await api.checkCLIUpdates(force);
-    if (state.snapshot === base) {
-      applySnapshot(snap);
-    }
+    applySnapshot(snap);
     return snap;
   } catch (err) {
     setState({ actionError: err instanceof Error ? err.message : String(err) });
@@ -200,15 +200,12 @@ export async function upgradeOneCLI(
   force = false,
 ): Promise<{ ok: true } | { ok: false; workingTopics: CLIWorkingTopicRef[]; error: string }> {
   setState({ actionError: "" });
-  const base = state.snapshot;
   try {
     const res = await api.upgradeCLI(id, force);
     if (!res.ok) {
       return res;
     }
-    if (state.snapshot === base) {
-      applySnapshot(res.snapshot);
-    }
+    applySnapshot(res.snapshot);
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -219,12 +216,9 @@ export async function upgradeOneCLI(
 
 export async function upgradeAllCLIsNow(force = false): Promise<void> {
   setState({ actionError: "" });
-  const base = state.snapshot;
   try {
     const snap = await api.upgradeAllCLIs(force);
-    if (state.snapshot === base) {
-      applySnapshot(snap);
-    }
+    applySnapshot(snap);
   } catch (err) {
     setState({ actionError: err instanceof Error ? err.message : String(err) });
   }
@@ -234,12 +228,9 @@ export async function installOneCLI(
   id: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   setState({ actionError: "" });
-  const base = state.snapshot;
   try {
     const snap = await api.installCLI(id);
-    if (state.snapshot === base) {
-      applySnapshot(snap);
-    }
+    applySnapshot(snap);
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -252,38 +243,15 @@ export async function cancelOneCLI(
   id: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   setState({ actionError: "" });
-  const base = state.snapshot;
   try {
     const snap = await api.cancelCLIUpdate(id);
-    if (state.snapshot === base) {
-      applySnapshot(snap);
-    } else if (isBusyStatus(statusOf(state.snapshot, id))) {
-      // A newer snapshot arrived while waiting; if it still shows this CLI busy,
-      // fetch the settled state once instead of letting the stale response win.
-      const fetchBase = state.snapshot;
-      const fresh = await api.getCLIUpdates();
-      if (state.snapshot === fetchBase) {
-        applySnapshot(fresh);
-      }
-    }
+    applySnapshot(snap);
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     setState({ actionError: msg });
     return { ok: false, error: msg };
   }
-}
-
-function statusOf(snapshot: CLIUpdateSnapshot, id: string): CLIUpdateStatus | undefined {
-  return (snapshot.clis || []).find((c) => c.id === id);
-}
-
-function isBusyStatus(status: CLIUpdateStatus | undefined): boolean {
-  return (
-    status?.state === "installing" ||
-    status?.state === "updating" ||
-    status?.state === "verifying"
-  );
 }
 
 export async function dismissCLIUpdateNotice(): Promise<void> {
@@ -326,6 +294,7 @@ export async function dismissCLIUpdateNotice(): Promise<void> {
 /** Test-only reset helper. */
 export function resetCLIUpdateForTest(): void {
   lastFetchAtMs = 0;
+  latestRevision = 0;
   pendingDismissed = {};
   state = {
     snapshot: DEFAULT_SNAPSHOT,

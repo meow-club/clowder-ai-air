@@ -105,6 +105,7 @@ type BatchStatus struct {
 
 // Snapshot is the complete state exposed by GET /api/v1/cli-updates and SSE events.
 type Snapshot struct {
+	Revision       uint64       `json:"revision"`
 	CLIs           []CLIStatus  `json:"clis"`
 	Checking       bool         `json:"checking"`
 	UpdatableCount int          `json:"updatableCount"`
@@ -142,6 +143,7 @@ type Manager struct {
 	latests  memo
 
 	mu        sync.Mutex
+	revision  uint64
 	items     map[string]CLIStatus
 	checking  bool
 	checkedAt string
@@ -209,6 +211,8 @@ func NewManager(opts Options) *Manager {
 		onChange:       opts.OnChange,
 		onUpdated:      opts.OnUpdated,
 		items:          items,
+		// A browser can survive a server restart. Seed once, then advance only under mu.
+		revision: uint64(time.Now().UnixMicro()),
 	}
 	m.resolveBinFn = ResolveSpecBinary
 	m.detectPlanFn = DetectInstallPlan
@@ -258,6 +262,7 @@ func (m *Manager) ReloadSpecs() {
 	m.specs = next
 	m.specByID = nextByID
 	m.items = nextItems
+	m.revision++
 	m.mu.Unlock()
 }
 
@@ -306,12 +311,18 @@ func (m *Manager) buildSnapshotLocked(working map[string][]WorkingTopicRef) Snap
 		batchCopy = &b
 	}
 	return Snapshot{
+		Revision:       m.revision,
 		CLIs:           clis,
 		Checking:       m.checking,
 		UpdatableCount: updatable,
 		CheckedAt:      m.checkedAt,
 		Batch:          batchCopy,
 	}
+}
+
+func (m *Manager) setItemLocked(id string, st CLIStatus) {
+	m.items[id] = st
+	m.revision++
 }
 
 func (m *Manager) emitChange(ctx context.Context) {
@@ -356,15 +367,14 @@ func (m *Manager) enterVerifying(opCtx, ctx context.Context, id, step string, pr
 	st.State = "verifying"
 	st.Step = step
 	st.Progress = progress
-	m.items[id] = st
+	m.setItemLocked(id, st)
 	m.mu.Unlock()
 	m.emitChange(ctx)
 	return true
 }
 
-// Cancel immediately cancels the CLI's active install/upgrade (if any), waits for the
-// operation to release its package-manager lock and settle its state, and returns the
-// latest snapshot. The boolean reports whether id is a known CLI.
+// Cancel cancels the CLI's active install/upgrade and waits for cleanup or ctx
+// cancellation. The boolean reports whether id is a known CLI.
 func (m *Manager) Cancel(ctx context.Context, id string) (Snapshot, bool) {
 	id = strings.TrimSpace(id)
 	var op *activeCLIOperation
@@ -385,7 +395,10 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Snapshot, bool) {
 	// A verifying operation has already closed its cancel window; don't block
 	// the caller on a potentially long version probe just to return a snapshot.
 	if canceled {
-		<-op.done
+		select {
+		case <-op.done:
+		case <-ctx.Done():
+		}
 	}
 	return m.Snapshot(ctx), true
 }
@@ -400,6 +413,7 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 		return snap
 	}
 	m.checking = true
+	m.revision++
 	m.mu.Unlock()
 
 	if force {
@@ -429,7 +443,7 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 				next.Error = cur.Error
 				next.ErrorOutput = cur.ErrorOutput
 			}
-			m.items[spec.ID] = next
+			m.setItemLocked(spec.ID, next)
 			m.mu.Unlock()
 		}(sp)
 	}
@@ -438,6 +452,7 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 	m.mu.Lock()
 	m.checking = false
 	m.checkedAt = nowStr
+	m.revision++
 	m.mu.Unlock()
 
 	snap := m.Snapshot(ctx)
@@ -643,7 +658,7 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 	cur.Progress = 0
 	cur.Error = ""
 	cur.ErrorOutput = ""
-	m.items[sp.ID] = cur
+	m.setItemLocked(sp.ID, cur)
 	opCtx, op := m.beginOperationLocked(sp.ID, ctx)
 	m.mu.Unlock()
 	m.emitChange(ctx)
@@ -675,7 +690,7 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 	capCopy := plan.Cap
 	cur.Install = &capCopy
 	cur.InstallHint = effectiveInstallHint(sp, &capCopy)
-	m.items[sp.ID] = cur
+	m.setItemLocked(sp.ID, cur)
 	m.mu.Unlock()
 
 	lockKey := plan.LockKey
@@ -689,7 +704,7 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 		st.State = "installing"
 		st.Step = "等待同类安装完成…"
 		st.Progress = 0
-		m.items[sp.ID] = st
+		m.setItemLocked(sp.ID, st)
 		m.mu.Unlock()
 		m.emitChange(ctx)
 
@@ -716,7 +731,7 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 		}
 		st.Step = step
 		st.Progress = pct
-		m.items[sp.ID] = st
+		m.setItemLocked(sp.ID, st)
 		m.mu.Unlock()
 		m.emitChange(ctx)
 	}
@@ -837,6 +852,7 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 		CurrentID:    targets[0].ID,
 		CurrentLabel: targets[0].Label,
 	}
+	m.revision++
 	m.mu.Unlock()
 	m.emitChange(ctx)
 
@@ -849,6 +865,7 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 				m.mu.Lock()
 				if m.batch != nil {
 					m.batch.Done++
+					m.revision++
 				}
 				m.mu.Unlock()
 				return
@@ -859,6 +876,7 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 					if m.batch != nil {
 						m.batch.Skipped = append(m.batch.Skipped, fmt.Sprintf("%s（%d 个话题干活中）", spec.Label, len(wt)))
 						m.batch.Done++
+						m.revision++
 					}
 					m.mu.Unlock()
 					m.emitChange(ctx)
@@ -886,6 +904,7 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 					m.batch.Changed = append(m.batch.Changed, spec.Label)
 				}
 				m.batch.Done++
+				m.revision++
 				m.refreshBatchCurrentLocked()
 			}
 			m.mu.Unlock()
@@ -900,6 +919,7 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 		m.batch.CurrentID = ""
 		m.batch.CurrentLabel = ""
 		m.batch.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		m.revision++
 	}
 	m.mu.Unlock()
 
@@ -961,7 +981,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	cur.Progress = 0
 	cur.Error = ""
 	cur.ErrorOutput = ""
-	m.items[sp.ID] = cur
+	m.setItemLocked(sp.ID, cur)
 	opCtx, op := m.beginOperationLocked(sp.ID, ctx)
 	m.mu.Unlock()
 	m.emitChange(ctx)
@@ -1026,7 +1046,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		st.Progress = 0
 		st.Error = ""
 		st.ErrorOutput = ""
-		m.items[sp.ID] = st
+		m.setItemLocked(sp.ID, st)
 		m.mu.Unlock()
 		m.emitChange(ctx)
 
@@ -1056,7 +1076,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	st.Step = "执行 " + filepath.Base(cmdArgs[0]) + "…"
 	st.Error = ""
 	st.ErrorOutput = ""
-	m.items[sp.ID] = st
+	m.setItemLocked(sp.ID, st)
 	m.mu.Unlock()
 	m.emitChange(ctx)
 
@@ -1119,7 +1139,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 			st.State = "updating"
 			st.Step = "补装可选依赖…"
 			st.Progress = 0
-			m.items[sp.ID] = st
+			m.setItemLocked(sp.ID, st)
 			m.mu.Unlock()
 			m.emitChange(ctx)
 			if errors.Is(opCtx.Err(), context.Canceled) {
@@ -1144,7 +1164,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 				after.Error = msg
 				after.ErrorOutput = broken
 				m.mu.Lock()
-				m.items[sp.ID] = after
+				m.setItemLocked(sp.ID, after)
 				m.mu.Unlock()
 				m.emitChange(ctx)
 				return after, errors.New(msg)
@@ -1158,7 +1178,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		after.Error = msg
 		after.ErrorOutput = lastNonEmptyLines(string(out), 4)
 		m.mu.Lock()
-		m.items[sp.ID] = after
+		m.setItemLocked(sp.ID, after)
 		m.mu.Unlock()
 		m.emitChange(ctx)
 		return after, errors.New(msg)
@@ -1207,7 +1227,7 @@ func clearOperation(st *CLIStatus) {
 
 func (m *Manager) saveStatus(ctx context.Context, st CLIStatus) {
 	m.mu.Lock()
-	m.items[st.ID] = st
+	m.setItemLocked(st.ID, st)
 	m.mu.Unlock()
 	m.emitChange(ctx)
 }
@@ -1231,7 +1251,7 @@ func (m *Manager) setItemError(id, msg, tail string) {
 	st.Progress = 0
 	st.Error = msg
 	st.ErrorOutput = tail
-	m.items[id] = st
+	m.setItemLocked(id, st)
 }
 
 func (m *Manager) failLockedOperation(ctx context.Context, id, action string, lockErr error) (CLIStatus, error) {

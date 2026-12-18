@@ -1152,6 +1152,7 @@ export interface CLIUpdateBatchStatus {
 }
 
 export interface CLIUpdateSnapshot {
+  revision?: number;
   clis: CLIUpdateStatus[];
   checking: boolean;
   updatableCount: number;

@@ -177,11 +177,9 @@ func TestServerCancelCLIUpdateRouteContract(t *testing.T) {
 		t.Fatalf("unknown cancel status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Blank CLI id -> 400, including the raw empty segment that ServeMux would redirect.
-	for _, path := range []string{"/api/v1/cli-updates/%20/cancel", "/api/v1/cli-updates//cancel"} {
-		if rec := post(path, ""); rec.Code != http.StatusBadRequest {
-			t.Fatalf("blank cancel %s status=%d body=%s", path, rec.Code, rec.Body.String())
-		}
+	// Blank CLI id -> 400.
+	if rec := post("/api/v1/cli-updates/%20/cancel", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank cancel status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Idle known CLI cancel -> 200 with the latest complete snapshot.
@@ -224,6 +222,9 @@ func TestServerCancelCLIUpdateRouteContract(t *testing.T) {
 	var activeResp cliUpdateSnapshotResponse
 	if err := json.Unmarshal(cancelRec.Body.Bytes(), &activeResp); err != nil {
 		t.Fatal(err)
+	}
+	if activeResp.Revision <= idleResp.Revision {
+		t.Fatalf("install and cancel did not advance revision: %d -> %d", idleResp.Revision, activeResp.Revision)
 	}
 	if !activeResp.AutoCheck || len(activeResp.CLIs) != 2 {
 		t.Fatalf("active cancel response missing full snapshot fields: %+v", activeResp)

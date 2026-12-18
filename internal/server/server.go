@@ -285,17 +285,7 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) Handler() http.Handler {
-	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Go's ServeMux answers a doubled-slash path with a 301 before route
-		// matching. Handle the empty CLI id for cancel locally without changing
-		// path cleanup for any other route.
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli-updates//cancel" {
-			s.handleCancelCLIUpdate(w, r)
-			return
-		}
-		s.mux.ServeHTTP(w, r)
-	})
-	base := httpLogMiddleware(corsMiddleware(dispatch))
+	base := httpLogMiddleware(corsMiddleware(s.mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
