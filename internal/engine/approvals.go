@@ -273,6 +273,13 @@ func (e *Engine) CreateApproval(ctx context.Context, in CreateApprovalInput) (st
 		}
 		e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: cardMsg})
 	}
+	if fromID != "" {
+		e.mu.Lock()
+		if s := e.slots[slotKey{topicID: topicID, agentID: fromID}]; s != nil && s.busy {
+			s.proposedApproval = true
+		}
+		e.mu.Unlock()
+	}
 
 	// Surface topic attention status (same lifecycle rule as PingHuman).
 	notePrefix := "待审批"

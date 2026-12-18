@@ -324,8 +324,11 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 			emitFinal(Event{Kind: EventDone})
 			return
 		}
-		if waitErr != nil && !sawError.Load() && !sawSettled {
-			msg := waitErr.Error()
+		if !sawError.Load() && !sawSettled {
+			msg := "Pi 进程未返回回合结束信号即提前退出"
+			if waitErr != nil {
+				msg = waitErr.Error()
+			}
 			if tail := proc.stderrTail.String(); tail != "" {
 				msg = fmt.Sprintf("%s: %s", msg, tail)
 			}
@@ -571,6 +574,9 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 			} else if strings.TrimSpace(p.streamedText) == "" {
 				emit(Event{Kind: EventTextDelta, Text: tx})
 			}
+		}
+		if strings.EqualFold(strings.TrimSpace(env.Message.StopReason), "length") {
+			emit(Event{Kind: EventError, Err: "模型输出达到单次上限被截断 (stopReason=length)"})
 		}
 
 	case "tool_execution_start":

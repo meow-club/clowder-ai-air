@@ -31,6 +31,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 
 	// 1. Loopback clipboard read returns verified existing files & folders, deduplicated.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/fs/clipboard-paths", nil)
+	req.Host = "127.0.0.1:3030"
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -86,6 +87,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 		return []string{bigFile, subDir}, nil
 	}
 	pickReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
+	pickReq.Host = "127.0.0.1:3030"
 	pickReq.RemoteAddr = "127.0.0.1:54321"
 	pickRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(pickRec, pickReq)
@@ -104,6 +106,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 
 	srv.pickFilesFn = func(_ context.Context) ([]string, error) { return nil, errLocalPickerCanceled }
 	cancelReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
+	cancelReq.Host = "127.0.0.1:3030"
 	cancelReq.RemoteAddr = "127.0.0.1:54321"
 	cancelRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(cancelRec, cancelReq)
@@ -115,6 +118,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 
 	srv.pickFilesFn = func(_ context.Context) ([]string, error) { return nil, errLocalPickerUnsupported }
 	unsupReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
+	unsupReq.Host = "127.0.0.1:3030"
 	unsupReq.RemoteAddr = "127.0.0.1:54321"
 	unsupRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(unsupRec, unsupReq)

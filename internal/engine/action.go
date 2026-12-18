@@ -10,31 +10,66 @@ import (
 )
 
 var (
-	reActionFence    = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```\\s*$")
-	reActionTag      = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>\\s*$")
-	reAnyActionFence = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```")
-	reAnyActionTag   = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>")
-	reStripFence     = regexp.MustCompile("(?s)```[ \\t]*clowder-act(?:i(?:o(?:n)?)?)?\\b.*?(?:```|\\z)")
-	reStripTag       = regexp.MustCompile("(?is)<clowder-act(?:i(?:o(?:n)?)?)?\\b.*?(?:</clowder-act(?:ion)?\\s*>|\\z)")
-	reStripCloseTag  = regexp.MustCompile("(?i)</clowder-act(?:ion)?\\s*(?:>|\\z)")
+	reActionFence         = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```\\s*$")
+	reActionTag           = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>\\s*$")
+	reAnyActionFence      = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```")
+	reAnyActionTag        = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>")
+	reTrailingBrokenFence = regexp.MustCompile("(?s)```[ \\t]*clowder-act(?:i(?:o(?:n)?)?)?\\b[\\s\\S]*$")
+	reTrailingBrokenTag   = regexp.MustCompile("(?is)<clowder-act(?:i(?:o(?:n)?)?)?\\b[\\s\\S]*$")
+	reOrphanCloseTag      = regexp.MustCompile("(?i)</clowder-act(?:i(?:o(?:n)?)?)?\\s*(?:>|\\z)")
 )
 
 const maxTrailingProseRunesAfterAction = 300
 
-func stripActionControlBlocks(text string) string {
-	cleaned := reStripFence.ReplaceAllString(text, "")
-	cleaned = reStripTag.ReplaceAllString(cleaned, "")
-	cleaned = reStripCloseTag.ReplaceAllString(cleaned, "")
-	if cleaned == text {
-		return text
+func joinStrippedParts(before, after string) string {
+	before = strings.TrimRight(before, " \t\r\n")
+	after = strings.TrimSpace(after)
+	switch {
+	case before == "":
+		return after
+	case after == "":
+		return before
+	default:
+		return before + "\n\n" + after
 	}
-	return strings.TrimSpace(cleaned)
+}
+
+// stripTrailingBrokenActionBlocks removes truncated, unclosed, or malformed trailing
+// control fragments (and orphan closing tags) without stripping intact documentation
+// examples embedded earlier in long prose.
+func stripTrailingBrokenActionBlocks(text string) string {
+	cleaned := text
+
+	// 1. Remove dangling unclosed fence at the very end (e.g. "```clowder-action\n{\"action\":\"done\"").
+	if loc := reTrailingBrokenFence.FindStringIndex(cleaned); loc != nil {
+		tail := cleaned[loc[0]:]
+		restAfterHeader := tail[len("```"):]
+		if !strings.Contains(restAfterHeader, "```") {
+			cleaned = strings.TrimSpace(cleaned[:loc[0]])
+		}
+	}
+
+	// 2. Remove dangling unclosed/truncated opening tag at the very end (e.g. "<clowder-act" or "<clowder-action>{...").
+	if loc := reTrailingBrokenTag.FindStringIndex(cleaned); loc != nil {
+		tail := cleaned[loc[0]:]
+		if !reAnyActionTag.MatchString(tail) && utf8.RuneCountInString(tail) <= 600 {
+			cleaned = strings.TrimSpace(cleaned[:loc[0]])
+		}
+	}
+
+	// 3. Remove orphan closing tags ("</clowder-action>" or truncated "</clowder-act") when no open tag matches them.
+	if !strings.Contains(strings.ToLower(cleaned), "<clowder-action>") {
+		if replaced := reOrphanCloseTag.ReplaceAllString(cleaned, ""); replaced != cleaned {
+			cleaned = strings.TrimSpace(replaced)
+		}
+	}
+
+	return cleaned
 }
 
 // ExtractActionBlock parses and strips a single trailing explicit Layer 1 action block
 // from an agent reply. Returns (cleanText, nil) when no valid block is present.
 func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (clean string, act *store.ActionIntent) {
-	defer func() { clean = stripActionControlBlocks(clean) }()
 	trimmed := strings.TrimSpace(reply)
 	if trimmed == "" {
 		return reply, nil
@@ -42,12 +77,12 @@ func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (cle
 
 	if loc := reActionFence.FindStringSubmatchIndex(trimmed); loc != nil {
 		if parsed, ok := parseActionIntentJSON(trimmed[loc[2]:loc[3]], speakerAgentID, agents); ok {
-			return strings.TrimSpace(trimmed[:loc[0]]), parsed
+			return stripTrailingBrokenActionBlocks(strings.TrimSpace(trimmed[:loc[0]])), parsed
 		}
 	}
 	if loc := reActionTag.FindStringSubmatchIndex(trimmed); loc != nil {
 		if parsed, ok := parseActionIntentJSON(trimmed[loc[2]:loc[3]], speakerAgentID, agents); ok {
-			return strings.TrimSpace(trimmed[:loc[0]]), parsed
+			return stripTrailingBrokenActionBlocks(strings.TrimSpace(trimmed[:loc[0]])), parsed
 		}
 	}
 
@@ -66,27 +101,26 @@ func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (cle
 		}
 	}
 	if bestLoc == nil {
+		if cleaned := stripTrailingBrokenActionBlocks(trimmed); cleaned != trimmed {
+			return cleaned, nil
+		}
 		return reply, nil
 	}
 
 	after := strings.TrimSpace(trimmed[bestLoc[1]:])
 	if !isShortTrailingProse(after) {
+		if cleaned := stripTrailingBrokenActionBlocks(trimmed); cleaned != trimmed {
+			return cleaned, nil
+		}
 		return reply, nil
 	}
 	parsed, ok := parseActionIntentJSON(trimmed[bestLoc[2]:bestLoc[3]], speakerAgentID, agents)
 	if !ok {
-		return reply, nil
+		// The final block is near the tail but its JSON is malformed: strip only this broken tail block.
+		return stripTrailingBrokenActionBlocks(joinStrippedParts(trimmed[:bestLoc[0]], after)), nil
 	}
 
-	before := strings.TrimRight(trimmed[:bestLoc[0]], " \t\r\n")
-	switch {
-	case before == "":
-		return after, parsed
-	case after == "":
-		return before, parsed
-	default:
-		return before + "\n\n" + after, parsed
-	}
+	return stripTrailingBrokenActionBlocks(joinStrippedParts(trimmed[:bestLoc[0]], after)), parsed
 }
 
 func isShortTrailingProse(after string) bool {

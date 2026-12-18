@@ -1,6 +1,22 @@
-import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, RotateCw, Send } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Code2,
+  Copy,
+  ExternalLink,
+  Eye,
+  Maximize2,
+  RotateCw,
+  Send,
+} from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { topicFileRawUrl, topicVisualUrl } from "../../lib/api";
+import {
+  buildVisualBridgeScript,
+  formatVisualResourceNotice,
+  parseVisualResourceNotice,
+  type VisualResourceNotice,
+} from "./htmlVisualFallback";
 import { rewriteLocalAssetUrls } from "./htmlVisualRewrite";
 import { LightboxShell } from "./MediaLightbox";
 
@@ -137,7 +153,6 @@ function buildThemeCss(theme: "dark" | "light"): string {
 }
 
 function buildSandboxedSrcDoc(rawHtml: string, frameId: string, theme: "dark" | "light"): string {
-  const safeId = JSON.stringify(frameId);
   const prelude = `<meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${IFRAME_CSP}">
 <style id="clowder-theme-vars">${buildThemeCss(theme)}</style>
@@ -198,53 +213,7 @@ body {
 }
 </style>
 <script>
-(function () {
-  var FRAME_ID = ${safeId};
-  function post(type, payload) {
-    try {
-      window.parent.postMessage(Object.assign({ __clowderVisual: true, id: FRAME_ID, type: type }, payload || {}), "*");
-    } catch (e) {}
-  }
-  var lastH = 0;
-  function measure() {
-    var body = document.body;
-    if (!body) return;
-    var rectH = body.getBoundingClientRect ? body.getBoundingClientRect().height : 0;
-    var h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight, rectH));
-    if (h > 0 && Math.abs(h - lastH) > 1) {
-      lastH = h;
-      post("resize", { height: h });
-    }
-  }
-  window.clowder = {
-    fill: function (text) {
-      if (typeof text === "string" && text.trim()) post("fill", { text: text });
-    },
-    send: function (text) {
-      if (typeof text === "string" && text.trim()) post("send", { text: text });
-    },
-    notifyHeight: measure
-  };
-  window.addEventListener("message", function (ev) {
-    var d = ev.data;
-    if (d && d.__clowderTheme && typeof d.css === "string") {
-      var el = document.getElementById("clowder-theme-vars");
-      if (el) el.textContent = d.css;
-    }
-  });
-  window.addEventListener("DOMContentLoaded", function () {
-    measure();
-    if (typeof ResizeObserver !== "undefined" && document.body) {
-      new ResizeObserver(measure).observe(document.body);
-    }
-    setTimeout(measure, 120);
-    setTimeout(measure, 500);
-  });
-  window.addEventListener("load", function () {
-    measure();
-    setTimeout(measure, 250);
-  });
-})();
+${buildVisualBridgeScript(frameId)}
 </script>`;
 
   const trimmed = rawHtml.trim();
@@ -258,6 +227,32 @@ body {
     );
   }
   return `<!doctype html><html><head>\n${prelude}\n</head><body>\n${trimmed}\n</body></html>`;
+}
+
+function VisualResourceNoticeBar({
+  notice,
+  onViewSource,
+}: {
+  notice: VisualResourceNotice;
+  onViewSource: () => void;
+}) {
+  return (
+    <div className="md-visual-notice" role="status" aria-live="polite">
+      <span className="md-visual-notice-icon" aria-hidden="true">
+        <AlertTriangle size={12} />
+      </span>
+      <span className="md-visual-notice-text">{formatVisualResourceNotice(notice)}</span>
+      <button
+        type="button"
+        className="md-head-btn md-visual-notice-btn"
+        onClick={onViewSource}
+        title="查看安全源码"
+      >
+        <Code2 size={12} />
+        <span>查看源码</span>
+      </button>
+    </div>
+  );
 }
 
 export function HtmlVisualFrame({
@@ -285,6 +280,7 @@ export function HtmlVisualFrame({
   const [theme, setTheme] = useState<"dark" | "light">(getResolvedTheme);
   const [bridgeFeedback, setBridgeFeedback] = useState<string | null>(null);
   const [pendingSendText, setPendingSendText] = useState<string | null>(null);
+  const [resourceNotice, setResourceNotice] = useState<VisualResourceNotice | null>(null);
 
   const fetchVisual = useCallback(async () => {
     if (!file || !topicId) return;
@@ -312,6 +308,7 @@ export function HtmlVisualFrame({
   }, [file, topicId]);
 
   useEffect(() => {
+    setResourceNotice(null);
     if (html !== undefined) {
       setLoadedHtml(html);
       setLoading(false);
@@ -350,8 +347,17 @@ export function HtmlVisualFrame({
         text?: string;
       } | null;
       if (!d || !d.__clowderVisual || d.id !== frameId) return;
+      const fromInline = ev.source === iframeRef.current?.contentWindow;
+      const fromModal = ev.source === modalIframeRef.current?.contentWindow;
+      if (!fromInline && !fromModal) return;
 
-      if (d.type === "resize" && typeof d.height === "number" && Number.isFinite(d.height)) {
+      if (d.type === "resource") {
+        const notice = parseVisualResourceNotice(d, frameId);
+        if (notice) setResourceNotice(notice);
+        return;
+      }
+
+      if (d.type === "resize" && fromInline && typeof d.height === "number" && Number.isFinite(d.height)) {
         const clamped = Math.max(36, Math.min(2400, Math.ceil(d.height)));
         setHeight(clamped);
       } else if (d.type === "fill" && typeof d.text === "string" && d.text.trim()) {
@@ -392,6 +398,32 @@ export function HtmlVisualFrame({
     window.setTimeout(() => setCopied(false), 1200);
   };
 
+  const handleReload = () => {
+    setResourceNotice(null);
+    setReloadTick((n) => n + 1);
+  };
+
+  const toggleSourceView = () => {
+    setResourceNotice(null);
+    setShowSource((v) => !v);
+  };
+
+  const handleSwitchToHostSource = () => {
+    setResourceNotice(null);
+    setFullscreen(false);
+    onToggleSource?.();
+  };
+
+  const openSourceView = () => {
+    setResourceNotice(null);
+    if (onToggleSource) {
+      setFullscreen(false);
+      onToggleSource();
+      return;
+    }
+    setShowSource(true);
+  };
+
   return (
     <div className="md-visual-wrap">
       <div className="md-block-head md-visual-head">
@@ -404,7 +436,7 @@ export function HtmlVisualFrame({
             <button
               type="button"
               className="md-head-btn"
-              onClick={onToggleSource}
+              onClick={handleSwitchToHostSource}
               title="查看源码"
             >
               <Code2 size={12} />
@@ -414,7 +446,7 @@ export function HtmlVisualFrame({
             <button
               type="button"
               className={`md-head-btn${showSource ? " is-active" : ""}`}
-              onClick={() => setShowSource((v) => !v)}
+              onClick={toggleSourceView}
               title={showSource ? "查看视图" : "查看源码"}
             >
               {showSource ? <Eye size={12} /> : <Code2 size={12} />}
@@ -424,7 +456,7 @@ export function HtmlVisualFrame({
           <button
             type="button"
             className="md-head-btn"
-            onClick={() => setReloadTick((n) => n + 1)}
+            onClick={handleReload}
             title="重新加载"
           >
             <RotateCw size={12} />
@@ -488,6 +520,10 @@ export function HtmlVisualFrame({
         </div>
       )}
 
+      {resourceNotice && !showSource && !loading && !error && (
+        <VisualResourceNoticeBar notice={resourceNotice} onViewSource={openSourceView} />
+      )}
+
       {loading ? (
         <div className="md-visual-state">正在加载交互视图…</div>
       ) : error ? (
@@ -516,28 +552,71 @@ export function HtmlVisualFrame({
           size="wide"
           onClose={() => setFullscreen(false)}
           controls={
-            file && topicId ? (
-              <a
+            <>
+              <button
+                type="button"
                 className="md-head-btn"
-                href={topicVisualUrl(topicId, file)}
-                target="_blank"
-                rel="noopener noreferrer"
+                onClick={handleReload}
+                title="重新加载"
               >
-                <ExternalLink size={12} />
-                <span>新标签页</span>
-              </a>
-            ) : undefined
+                <RotateCw size={12} />
+              </button>
+              {onToggleSource ? (
+                <button
+                  type="button"
+                  className="md-head-btn"
+                  onClick={handleSwitchToHostSource}
+                  title="查看源码"
+                >
+                  <Code2 size={12} />
+                  <span>源码</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`md-head-btn${showSource ? " is-active" : ""}`}
+                  onClick={toggleSourceView}
+                  title={showSource ? "查看视图" : "查看源码"}
+                >
+                  {showSource ? <Eye size={12} /> : <Code2 size={12} />}
+                  <span>{showSource ? "预览" : "源码"}</span>
+                </button>
+              )}
+              {file && topicId && (
+                <a
+                  className="md-head-btn"
+                  href={topicVisualUrl(topicId, file)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLink size={12} />
+                  <span>新标签页</span>
+                </a>
+              )}
+            </>
           }
         >
-          <div className="md-lightbox-iframe-wrap">
-            <iframe
-              ref={modalIframeRef}
-              className="md-visual-iframe-full"
-              sandbox="allow-scripts"
-              srcDoc={srcDoc}
-              title={displayTitle}
-            />
-          </div>
+          {resourceNotice && !showSource && (
+            <VisualResourceNoticeBar notice={resourceNotice} onViewSource={openSourceView} />
+          )}
+          {showSource ? (
+            <div className="md-visual-fullsource">
+              <pre className="md-code-pre">
+                <code>{loadedHtml}</code>
+              </pre>
+            </div>
+          ) : (
+            <div className="md-lightbox-iframe-wrap">
+              <iframe
+                key={`${frameId}-modal-${reloadTick}`}
+                ref={modalIframeRef}
+                className="md-visual-iframe-full"
+                sandbox="allow-scripts"
+                srcDoc={srcDoc}
+                title={displayTitle}
+              />
+            </div>
+          )}
         </LightboxShell>
       )}
     </div>

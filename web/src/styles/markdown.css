@@ -747,6 +747,47 @@
   color: var(--danger);
 }
 
+.md-visual-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--amber-tint);
+  font-size: 12px;
+  color: var(--ink-strong);
+}
+
+.md-visual-notice-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--amber);
+}
+
+.md-visual-notice-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.md-visual-notice-btn {
+  flex-shrink: 0;
+}
+
+.md-visual-fullsource {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--paper);
+}
+
+.md-visual-fullsource .md-code-pre {
+  min-height: 100%;
+  box-sizing: border-box;
+}
+
 .md-visual-confirm {
   display: flex;
   align-items: center;

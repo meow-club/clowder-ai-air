@@ -21,6 +21,19 @@ import (
 
 const maxIngressBodyBytes = 256 * 1024
 
+func eventModePrivilege(m store.EventMode) int {
+	switch m {
+	case store.EventModeRecord:
+		return 1
+	case store.EventModeNotify:
+		return 2
+	case store.EventModeWake:
+		return 3
+	default:
+		return 0
+	}
+}
+
 func generateIngressToken() (token, prefix, hash string, err error) {
 	var raw [24]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -173,9 +186,22 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mode := p.Mode
-	if strings.TrimSpace(string(mode)) == "" {
-		mode = src.DefaultMode
+	defaultMode, err := store.NormalizeEventMode(src.DefaultMode)
+	if err != nil {
+		defaultMode = store.EventModeWake
+	}
+	mode := defaultMode
+	if strings.TrimSpace(string(p.Mode)) != "" {
+		reqMode, mErr := store.NormalizeEventMode(p.Mode)
+		if mErr != nil {
+			writeErr(w, http.StatusBadRequest, mErr)
+			return
+		}
+		if eventModePrivilege(reqMode) > eventModePrivilege(defaultMode) {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("requested event mode %q exceeds source allowed mode %q", reqMode, defaultMode))
+			return
+		}
+		mode = reqMode
 	}
 
 	res, err := s.engine.IngestEvent(r.Context(), engine.EventInput{

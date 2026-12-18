@@ -2153,10 +2153,8 @@ func TestExtractActionBlockTrailingProseFallback(t *testing.T) {
 	if actDoc != nil {
 		t.Fatalf("expected documentation example not to trigger, got %+v", actDoc)
 	}
-	if strings.Contains(cleanDoc, "clowder-action") || strings.Contains(cleanDoc, `"action":"handoff"`) ||
-		!strings.Contains(cleanDoc, "协议说明如下") || !strings.Contains(cleanDoc, "下面还有一段代码示例") ||
-		!strings.Contains(cleanDoc, `fmt.Println("ok")`) {
-		t.Fatalf("expected doc reply prose retained with action example stripped, got %q", cleanDoc)
+	if cleanDoc != docReply {
+		t.Fatalf("expected doc reply untouched, got %q", cleanDoc)
 	}
 
 	// 3. Example in middle + valid trailing action block at end -> trailing block wins.

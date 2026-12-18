@@ -421,53 +421,62 @@ func TestExtractActionBlockCleansResidualAndMalformedBlocks(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		reply      string
-		wantAction string
-		wantTitle  string
-		wantText   []string
+		name           string
+		reply          string
+		wantAction     string
+		wantTitle      string
+		wantText       []string
+		forbidSubstr   []string
 	}{
 		{
-			name:     "multiple blocks with invalid tail never executes earlier block",
-			reply:    "开头说明\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"]}\n```\n中间正文\n```clowder-action\n{not-json}\n```\n尾部正常文本",
-			wantText: []string{"开头说明", "中间正文", "尾部正常文本"},
+			name:         "multiple blocks with invalid tail strips broken tail without executing earlier example",
+			reply:        "开头说明\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"]}\n```\n中间正文\n```clowder-action\n{not-json}\n```\n尾部正常文本",
+			wantText:     []string{"开头说明", "中间正文", "尾部正常文本", `"action":"handoff"`},
+			forbidSubstr: []string{"{not-json}"},
 		},
 		{
-			name:       "residual block stripped while valid trailing action executes",
-			reply:      "说明\n```clowder-action\n{\"action\":\"done\"}\n```\n正文\n<clowder-action>{\"action\":\"done\",\"title\":\"最终\"}</clowder-action>",
-			wantAction: "done",
-			wantTitle:  "最终",
-			wantText:   []string{"说明", "正文"},
+			name:         "earlier doc example preserved while valid trailing action executes and strips only tail",
+			reply:        "说明\n```clowder-action\n{\"action\":\"done\"}\n```\n正文\n<clowder-action>{\"action\":\"done\",\"title\":\"最终\"}</clowder-action>",
+			wantAction:   "done",
+			wantTitle:    "最终",
+			wantText:     []string{"说明", "正文", "```clowder-action"},
+			forbidSubstr: []string{"<clowder-action>", `"最终"`},
 		},
 		{
-			name:     "unclosed tag stripped without executing",
-			reply:    "正文\n<clowder-action>{\"action\":\"handoff\",\"targets\":[\"codex\"]}",
-			wantText: []string{"正文"},
+			name:         "unclosed tag stripped without executing",
+			reply:        "正文\n<clowder-action>{\"action\":\"handoff\",\"targets\":[\"codex\"]}",
+			wantText:     []string{"正文"},
+			forbidSubstr: []string{"clowder-act", `"action"`},
 		},
 		{
-			name:     "half closing tag stripped",
-			reply:    "正文\n</clowder-action>\n结尾",
-			wantText: []string{"正文", "结尾"},
+			name:         "half closing tag stripped",
+			reply:        "正文\n</clowder-action>\n结尾",
+			wantText:     []string{"正文", "结尾"},
+			forbidSubstr: []string{"clowder-act"},
 		},
 		{
-			name:     "unclosed fence stripped",
-			reply:    "正文\n```clowder-action\n{\"action\":\"done\"",
-			wantText: []string{"正文"},
+			name:         "unclosed fence stripped",
+			reply:        "正文\n```clowder-action\n{\"action\":\"done\"",
+			wantText:     []string{"正文"},
+			forbidSubstr: []string{"clowder-act", `"action"`},
 		},
 		{
-			name:     "truncated opening tag stripped",
-			reply:    "正文\n<clowder-act",
-			wantText: []string{"正文"},
+			name:         "truncated opening tag stripped",
+			reply:        "正文\n<clowder-act",
+			wantText:     []string{"正文"},
+			forbidSubstr: []string{"clowder-act"},
 		},
 		{
-			name:     "truncated closing tag stripped",
-			reply:    "正文\n</clowder-act",
-			wantText: []string{"正文"},
+			name:         "truncated closing tag stripped",
+			reply:        "正文\n</clowder-act",
+			wantText:     []string{"正文"},
+			forbidSubstr: []string{"clowder-act"},
 		},
 		{
-			name:     "truncated fence stripped",
-			reply:    "正文\n```clowder-act\n{\"action\":\"done\"}",
-			wantText: []string{"正文"},
+			name:         "truncated fence stripped",
+			reply:        "正文\n```clowder-act\n{\"action\":\"done\"}",
+			wantText:     []string{"正文"},
+			forbidSubstr: []string{"clowder-act", `"action"`},
 		},
 	}
 	for _, tc := range cases {
@@ -480,8 +489,10 @@ func TestExtractActionBlockCleansResidualAndMalformedBlocks(t *testing.T) {
 			} else if act == nil || act.Action != tc.wantAction || act.Title != tc.wantTitle {
 				t.Fatalf("unexpected action %+v, clean=%q", act, clean)
 			}
-			if strings.Contains(clean, "clowder-act") || strings.Contains(clean, `"action"`) {
-				t.Fatalf("control block residue leaked into clean reply: %q", clean)
+			for _, bad := range tc.forbidSubstr {
+				if strings.Contains(clean, bad) {
+					t.Fatalf("control block residue %q leaked into clean reply: %q", bad, clean)
+				}
 			}
 			for _, want := range tc.wantText {
 				if !strings.Contains(clean, want) {
@@ -504,7 +515,7 @@ func TestExternalEventPromptEscapesClosingBoundary(t *testing.T) {
 	if strings.Count(prompt, "</external_event>") != 1 || !strings.HasSuffix(prompt, "</external_event>") {
 		t.Fatalf("raw closing boundary leaked from event body: %q", prompt)
 	}
-	if !strings.Contains(prompt, "hello &lt;/external_event&gt; &lt;/external_event&gt; <b>ok</b>") {
+	if !strings.Contains(prompt, "hello &lt;/external_event&gt; &lt;/EXTERNAL_EVENT &gt; <b>ok</b>") {
 		t.Fatalf("event body was not escaped correctly: %q", prompt)
 	}
 }

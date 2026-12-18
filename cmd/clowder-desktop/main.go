@@ -77,6 +77,7 @@ func main() {
 
 	var (
 		quitting atomic.Bool
+		uiReady  atomic.Bool
 		uiMu     sync.Mutex
 		app      *application.App
 		mainWin  *application.WebviewWindow
@@ -179,6 +180,27 @@ func main() {
 	bridge = br
 	uiMu.Unlock()
 
+	cleanupDesktop := sync.OnceFunc(func() {
+		quitting.Store(true)
+		stopWatchdog()
+		releaseDesktopInstance()
+		uiMu.Lock()
+		curBridge := bridge
+		uiMu.Unlock()
+		if curBridge != nil {
+			_ = curBridge.Close()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = backendCtrl.CloseEmbedded(ctx)
+	})
+
+	if fallbackIfWebView2Missing(backend.URL, cleanupDesktop) {
+		return
+	}
+
+	currentBackendURL := func() string { curURL, _, _ := backendCtrl.Current(); return curURL }
+
 	var singleInst *application.SingleInstanceOptions
 	if useWailsSingleInstance() {
 		singleInst = &application.SingleInstanceOptions{
@@ -189,6 +211,12 @@ func main() {
 		}
 	}
 
+	var onError func(error)
+	if runtime.GOOS == "windows" {
+		onError = func(err error) {
+			handleDesktopError(err, false, quitting.Load(), uiReady.Load(), currentBackendURL, cleanupDesktop)
+		}
+	}
 	newApp := application.New(application.Options{
 		Name:        "Clowder AI",
 		Description: "本地多 Agent 协作工作台",
@@ -204,20 +232,8 @@ func main() {
 			quitting.Store(true)
 			return true
 		},
-		OnShutdown: func() {
-			quitting.Store(true)
-			stopWatchdog()
-			releaseDesktopInstance()
-			uiMu.Lock()
-			curBridge := bridge
-			uiMu.Unlock()
-			if curBridge != nil {
-				_ = curBridge.Close()
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = backendCtrl.CloseEmbedded(ctx)
-		},
+		OnShutdown:   cleanupDesktop,
+		ErrorHandler: onError,
 	})
 	uiMu.Lock()
 	app = newApp
@@ -235,6 +251,7 @@ func main() {
 	}
 
 	newWin := app.Window.NewWithOptions(buildMainWindowOptions(windowURL))
+	newWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { uiReady.Store(true) })
 	uiMu.Lock()
 	mainWin = newWin
 	uiMu.Unlock()
@@ -360,6 +377,9 @@ func main() {
 	tray.SetMenu(trayMenu)
 
 	if err := app.Run(); err != nil {
+		if runtime.GOOS == "windows" && handleDesktopError(err, true, quitting.Load(), uiReady.Load(), currentBackendURL, cleanupDesktop) {
+			return
+		}
 		log.Fatalf("clowder desktop exited with error: %v", err)
 	}
 }
@@ -377,12 +397,12 @@ func resolveOrStartBackend(addr, dataPath, ver string, handover *localserver.Han
 				}, nil
 			}
 		}
-		// 2. Reuse an already-running Clowder server listening on the requested address.
-		if _, ok := localserver.QueryHealth(addr); ok {
-			return &backendTarget{
-				URL:      localserver.NormalizeLoopbackURL(addr),
-				Attached: true,
-			}, nil
+		// 2. Non-Windows may reuse a server listening on the requested address.
+		// Windows only trusts the server.json identity record above.
+		if runtime.GOOS != "windows" {
+			if _, ok := localserver.QueryHealth(addr); ok {
+				return &backendTarget{URL: localserver.NormalizeLoopbackURL(addr), Attached: true}, nil
+			}
 		}
 	}
 

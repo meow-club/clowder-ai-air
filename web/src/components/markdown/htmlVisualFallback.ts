@@ -1,0 +1,268 @@
+export type VisualResourceKind = "script" | "style";
+export type VisualResourceStatus = "offline" | "failed" | "blocked" | "timeout";
+
+export interface VisualResourceNotice {
+  status: VisualResourceStatus;
+  kind: VisualResourceKind;
+}
+
+/** Time budget for an external script/stylesheet inside the sandbox before warning. */
+export const VISUAL_RESOURCE_TIMEOUT_MS = 8000;
+
+/**
+ * Validates resource-warning messages coming from the sandboxed preview iframe.
+ * The caller must additionally verify `MessageEvent.source` matches the live iframe window.
+ */
+export function parseVisualResourceNotice(
+  data: unknown,
+  frameId: string,
+): VisualResourceNotice | null {
+  if (!data || typeof data !== "object") return null;
+  const msg = data as Record<string, unknown>;
+  if (msg.__clowderVisual !== true || msg.id !== frameId || msg.type !== "resource") return null;
+  if (msg.kind !== "script" && msg.kind !== "style") return null;
+  if (
+    msg.status !== "offline" &&
+    msg.status !== "failed" &&
+    msg.status !== "blocked" &&
+    msg.status !== "timeout"
+  ) {
+    return null;
+  }
+  return { status: msg.status, kind: msg.kind };
+}
+
+export function formatVisualResourceNotice(notice: VisualResourceNotice): string {
+  const target = notice.kind === "script" ? "外部脚本" : "外部样式";
+  if (notice.status === "offline") {
+    return `当前处于离线状态，${target}未能加载，预览可能不完整。`;
+  }
+  if (notice.status === "blocked") {
+    return `${target}被安全策略拦截，预览可能不完整。`;
+  }
+  if (notice.status === "timeout") {
+    return `${target}加载超时，预览可能不完整。`;
+  }
+  return `${target}加载失败，预览可能不完整。`;
+}
+
+/**
+ * Builds the sandboxed preview prelude script: height measurement, clowder bridge,
+ * theme sync, and the passive resource guard for external scripts/styles.
+ *
+ * The guard only observes events/DOM inside its own iframe and `navigator.onLine`;
+ * it never probes the network and never reads cross-origin DOM.
+ */
+export function buildVisualBridgeScript(frameId: string): string {
+  const safeId = JSON.stringify(frameId).replace(/</g, "\\u003c");
+  return `(function () {
+  var FRAME_ID = ${safeId};
+  function post(type, payload) {
+    try {
+      window.parent.postMessage(Object.assign({ __clowderVisual: true, id: FRAME_ID, type: type }, payload || {}), "*");
+    } catch (e) {}
+  }
+  var lastH = 0;
+  function measure() {
+    var body = document.body;
+    if (!body) return;
+    var rectH = body.getBoundingClientRect ? body.getBoundingClientRect().height : 0;
+    var h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight, rectH));
+    if (h > 0 && Math.abs(h - lastH) > 1) {
+      lastH = h;
+      post("resize", { height: h });
+    }
+  }
+  window.clowder = {
+    fill: function (text) {
+      if (typeof text === "string" && text.trim()) post("fill", { text: text });
+    },
+    send: function (text) {
+      if (typeof text === "string" && text.trim()) post("send", { text: text });
+    },
+    notifyHeight: measure
+  };
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== window.parent) return;
+    var d = ev.data;
+    if (d && d.__clowderTheme && typeof d.css === "string") {
+      var el = document.getElementById("clowder-theme-vars");
+      if (el) el.textContent = d.css;
+    }
+  });
+  window.addEventListener("DOMContentLoaded", function () {
+    measure();
+    if (typeof ResizeObserver !== "undefined" && document.body) {
+      new ResizeObserver(measure).observe(document.body);
+    }
+    setTimeout(measure, 120);
+    setTimeout(measure, 500);
+  });
+  window.addEventListener("load", function () {
+    measure();
+    setTimeout(measure, 250);
+  });
+
+  /* Passive offline/failure guard for external scripts and stylesheets. */
+  (function () {
+    var TIMEOUT_MS = ${VISUAL_RESOURCE_TIMEOUT_MS};
+    var reported = false;
+    var pending = [];
+    var started = false;
+
+    function postResource(status, kind) {
+      if (reported) return;
+      reported = true;
+      post("resource", { status: status, kind: kind });
+    }
+
+    function isOffline() {
+      try {
+        return typeof navigator !== "undefined" && !!navigator && navigator.onLine === false;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function describeResource(el) {
+      if (!el || el.nodeType !== 1) return null;
+      var tag = String(el.tagName || "").toLowerCase();
+      function getAttr(name) {
+        try {
+          return el.getAttribute ? el.getAttribute(name) : el[name];
+        } catch (e) {
+          return null;
+        }
+      }
+      if (tag === "script") {
+        var type = String(getAttr("type") || "").trim().toLowerCase();
+        if (
+          type &&
+          type !== "module" &&
+          type !== "text/javascript" &&
+          type !== "application/javascript" &&
+          type !== "text/ecmascript" &&
+          type !== "application/ecmascript"
+        ) {
+          return null;
+        }
+        var src = getAttr("src");
+        if (src !== null && src !== undefined && String(src).trim()) {
+          return { kind: "script", url: String(src).trim() };
+        }
+        return null;
+      }
+      if (tag === "link") {
+        var rel = String(getAttr("rel") || "").toLowerCase();
+        var href = getAttr("href");
+        if (
+          rel.indexOf("stylesheet") !== -1 &&
+          href !== null &&
+          href !== undefined &&
+          String(href).trim()
+        ) {
+          return { kind: "style", url: String(href).trim() };
+        }
+      }
+      return null;
+    }
+
+    function track(el) {
+      var info = describeResource(el);
+      if (!info) return;
+      for (var i = 0; i < pending.length; i++) {
+        if (pending[i].el === el) return;
+      }
+      var entry = { el: el, kind: info.kind, done: false, timer: 0 };
+      pending.push(entry);
+      function clearTimer() {
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = 0;
+        }
+      }
+      if (el.addEventListener) {
+        el.addEventListener("load", function () {
+          if (entry.done) return;
+          entry.done = true;
+          clearTimer();
+        });
+        el.addEventListener("error", function () {
+          if (entry.done) return;
+          entry.done = true;
+          clearTimer();
+          postResource(isOffline() ? "offline" : "failed", info.kind);
+        });
+      }
+      entry.timer = setTimeout(function () {
+        if (entry.done) return;
+        entry.done = true;
+        entry.timer = 0;
+        postResource(isOffline() ? "offline" : "timeout", info.kind);
+      }, TIMEOUT_MS);
+    }
+
+    function scanNode(node) {
+      if (!node) return;
+      if (node.nodeType === 1) {
+        track(node);
+      }
+      try {
+        if (node.querySelectorAll) {
+          var list = node.querySelectorAll("script[src], link[rel]");
+          for (var i = 0; i < list.length; i++) track(list[i]);
+        }
+      } catch (e) {}
+    }
+
+    function startObserver() {
+      if (started) return;
+      started = true;
+      try {
+        if (typeof MutationObserver !== "undefined") {
+          var mo = new MutationObserver(function (records) {
+            for (var i = 0; i < records.length; i++) {
+              var added = records[i].addedNodes || [];
+              for (var j = 0; j < added.length; j++) scanNode(added[j]);
+            }
+          });
+          mo.observe(document, { childList: true, subtree: true });
+        }
+      } catch (e) {}
+      if (typeof MutationObserver === "undefined" && document.addEventListener) {
+        document.addEventListener("DOMContentLoaded", function () {
+          scanNode(document);
+        });
+      }
+    }
+
+    window.addEventListener("error", function (ev) {
+      var info = describeResource(ev && ev.target);
+      if (info) postResource(isOffline() ? "offline" : "failed", info.kind);
+    }, true);
+
+    function onPolicyViolation(ev) {
+      try {
+        var directive = String(
+          (ev && (ev.effectiveDirective || ev.violatedDirective)) || "",
+        ).toLowerCase();
+        var kind =
+          directive.indexOf("script-src") === 0
+            ? "script"
+            : directive.indexOf("style-src") === 0
+              ? "style"
+              : "";
+        if (!kind) return;
+        postResource("blocked", kind);
+      } catch (e) {}
+    }
+    if (document.addEventListener) {
+      document.addEventListener("securitypolicyviolation", onPolicyViolation, true);
+    }
+    window.addEventListener("securitypolicyviolation", onPolicyViolation, true);
+
+    startObserver();
+    scanNode(document);
+  })();
+})()`;
+}

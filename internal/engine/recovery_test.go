@@ -599,3 +599,221 @@ func TestAuthErrorPublishesEventAndRetryAgent(t *testing.T) {
 		t.Fatalf("expected successful reply after RetryAgent, got %+v", last)
 	}
 }
+
+func TestEmptyReplyAfterThinkingAndToolsAutoContinues(t *testing.T) {
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var secondReq runtime.RunRequest
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		n := calls.Add(1)
+		if n == 1 {
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "agy-empty-1", Model: "gemini-4-neon"})
+			emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "已完成代码检查，准备回答"})
+			emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t1", ToolName: "run_command", ToolInput: `{"cmd":"grep"}`})
+			emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "run_command", ToolOutput: "ok", ToolStatus: "ok"})
+			// Reproduce model finishing cleanly with a lone newline and zero prose.
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "\n"})
+			emit(runtime.Event{Kind: runtime.EventUsage, Model: "gemini-4-neon", InputTokens: 2000, OutputTokens: 2300, ReasoningTokens: 2297})
+			return
+		}
+		mu.Lock()
+		secondReq = req
+		mu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "这是补全后的完整结论。"})
+		emit(runtime.Event{Kind: runtime.EventUsage, Model: "gemini-4-neon", InputTokens: 300, OutputTokens: 120})
+	})
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "空回复自动续跑"}, nil)
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 解释这几个安全边界"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected 2 attempts (initial empty + 1 auto-continue), got %d", got)
+	}
+	mu.Lock()
+	req2 := secondReq
+	mu.Unlock()
+	if req2.SessionID != "agy-empty-1" {
+		t.Fatalf("expected retry to resume agy-empty-1, got %q", req2.SessionID)
+	}
+	if !strings.Contains(req2.Prompt, "未输出任何回复正文") {
+		t.Fatalf("expected empty-reply continuation prompt, got: %s", req2.Prompt)
+	}
+
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Status != store.TopicIdle {
+		t.Fatalf("expected TopicIdle after recovery, got %+v", tpAfter)
+	}
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	last := msgs[len(msgs)-1]
+	if last.Status != store.StatusComplete || last.ErrorText != "" {
+		t.Fatalf("expected StatusComplete with no error, got status=%q err=%q", last.Status, last.ErrorText)
+	}
+	if last.Content != "这是补全后的完整结论。" {
+		t.Fatalf("expected whitespace-only prefix cleared and clean content, got %q", last.Content)
+	}
+	var sawRecoveryStep bool
+	for _, ev := range last.ToolEvents {
+		if ev.ToolName == "空回复自动续跑" && ev.Type == "tool_result" && ev.Status == "ok" {
+			sawRecoveryStep = true
+		}
+	}
+	if !sawRecoveryStep {
+		t.Fatalf("expected visible empty-reply recovery step, got %+v", last.ToolEvents)
+	}
+}
+
+func TestEmptyReplyExhaustedSurfacesErrorAndPreservesSession(t *testing.T) {
+	var calls atomic.Int32
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		n := calls.Add(1)
+		if n == 1 {
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "agy-empty-2", Model: "gemini-4-neon"})
+			emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "思考完但没输出"})
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "\n"})
+	})
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "连续空回复冒泡报错"}, nil)
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 分析一下"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected bounded 2 attempts (1 initial + 1 empty retry), got %d", got)
+	}
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Status != store.TopicError {
+		t.Fatalf("expected TopicError instead of silent idle, got %+v", tpAfter)
+	}
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	last := msgs[len(msgs)-1]
+	if last.Status != store.StatusError {
+		t.Fatalf("expected StatusError, got %q", last.Status)
+	}
+	if last.Content != "" {
+		t.Fatalf("expected stray newline cleared from content, got %q", last.Content)
+	}
+	if !strings.Contains(last.ErrorText, "已自动重试 1 次仍失败") {
+		t.Fatalf("expected retry count in ErrorText, got %q", last.ErrorText)
+	}
+	sess, _ := st.GetAgentSession(ctx, tp.ID, "claude")
+	if sess.CLISessionID != "agy-empty-2" {
+		t.Fatalf("expected session agy-empty-2 preserved for manual continue, got %+v", sess)
+	}
+}
+
+func TestEmptyReplyWithExplicitSideEffectDoesNotRetry(t *testing.T) {
+	var calls atomic.Int32
+	var engRef *Engine
+	var topicID string
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		calls.Add(1)
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-side-effect"})
+		// Agent explicitly triggers `clowder ping` without prose output.
+		if _, err := engRef.PingHuman(ctx, PingHumanInput{
+			TopicID:     topicID,
+			FromAgentID: "claude",
+			Reason:      "请确认方案 A 或 B",
+		}); err != nil {
+			emit(runtime.Event{Kind: runtime.EventError, Err: err.Error()})
+		}
+	})
+	engRef = eng
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "纯动作不误判空回复"}, nil)
+	topicID = tp.ID
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 决定一下"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected 1 attempt when side-effect ping occurred, got %d", got)
+	}
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	last := msgs[len(msgs)-1]
+	if last.Status != store.StatusComplete || last.PingReason != "请确认方案 A 或 B" {
+		t.Fatalf("expected clean StatusComplete with pingReason, got status=%q ping=%q err=%q", last.Status, last.PingReason, last.ErrorText)
+	}
+}
+
+func TestEmptyReplyStatelessWhitespaceRetriesFresh(t *testing.T) {
+	var calls atomic.Int32
+	var mu sync.Mutex
+	var prompts []string
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		n := calls.Add(1)
+		mu.Lock()
+		prompts = append(prompts, req.Prompt)
+		mu.Unlock()
+		if n == 1 {
+			// Stateless CLI emits only whitespace with zero tools/thinking and no SessionID.
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "  \n"})
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "无会话重试成功"})
+	})
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "无会话空白重试"}, nil)
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 你好"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected 2 attempts, got %d", got)
+	}
+	mu.Lock()
+	p0, p1 := prompts[0], prompts[1]
+	mu.Unlock()
+	if p0 != p1 {
+		t.Fatalf("expected stateless fresh retry to preserve original prompt, got:\n1: %s\n2: %s", p0, p1)
+	}
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	last := msgs[len(msgs)-1]
+	if last.Status != store.StatusComplete || last.Content != "无会话重试成功" {
+		t.Fatalf("expected clean reply, got status=%q content=%q err=%q", last.Status, last.Content, last.ErrorText)
+	}
+}
+
+func TestClassifyRuntimeErrorSilentStopKinds(t *testing.T) {
+	cases := []struct {
+		name      string
+		errText   string
+		wantKind  RuntimeErrorKind
+		retryable bool
+	}{
+		{"acp max_tokens", "模型输出达到单次上限被截断 (stopReason=max_tokens)", ErrorKindTransient, true},
+		{"pi length", "模型输出达到单次上限被截断 (stopReason=length)", ErrorKindTransient, true},
+		{"acp max_turn_requests", "回合达到最大请求步数上限 (stopReason=max_turn_requests)", ErrorKindTransient, true},
+		{"codex incomplete", "codex 回合未正常完成 (status=incomplete)", ErrorKindTransient, true},
+		{"acp cancelled", "上游意外取消了本次回合 (stopReason=cancelled)", ErrorKindTransient, true},
+		{"codex interrupted", "codex 回合未正常完成 (status=interrupted)", ErrorKindTransient, true},
+		{"claude premature exit", "claude 进程未返回结果事件即提前退出", ErrorKindTransient, true},
+		{"pi premature exit", "Pi 进程未返回回合结束信号即提前退出", ErrorKindTransient, true},
+		{"acp refusal fatal", "模型拒绝响应 (stopReason=refusal)", ErrorKindPermission, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClassifyRuntimeError(nil, tc.errText)
+			if got.Kind != tc.wantKind || got.Retryable != tc.retryable {
+				t.Fatalf("ClassifyRuntimeError(%q) = %+v, want kind=%q retryable=%v", tc.errText, got, tc.wantKind, tc.retryable)
+			}
+		})
+	}
+}
