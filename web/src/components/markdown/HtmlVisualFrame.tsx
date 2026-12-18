@@ -611,7 +611,9 @@ export function HtmlVisualFrame({
                 key={`${frameId}-modal-${reloadTick}`}
                 ref={modalIframeRef}
                 className="md-visual-iframe-full"
-                sandbox="allow-scripts"
+                sandbox="allow-scripts allow-downloads"
+                allowFullScreen
+                allow="fullscreen *"
                 srcDoc={srcDoc}
                 title={displayTitle}
               />

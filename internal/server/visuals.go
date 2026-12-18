@@ -20,18 +20,18 @@ import (
 )
 
 const (
-	maxVisualHTMLBytes   = 512 * 1024       // 512 KB
-	maxVisualMediaBytes  = 8 * 1024 * 1024  // 8 MB
-	maxRawFileBytes      = 16 * 1024 * 1024 // 16 MB (images)
-	maxRichMediaBytes    = 64 * 1024 * 1024 // 64 MB (pdf/video/audio/download)
-	maxPreviewTextBytes  = 256 * 1024       // 256 KB
+	maxVisualHTMLBytes        = 512 * 1024       // 512 KB
+	maxVisualMediaBytes       = 8 * 1024 * 1024  // 8 MB
+	maxRawFileBytes           = 16 * 1024 * 1024 // 16 MB (images)
+	maxRichMediaBytes         = 64 * 1024 * 1024 // 64 MB (pdf/video/audio/download)
+	maxPreviewTextBytes       = 256 * 1024       // 256 KB
 	maxPreviewFullLines       = 800
 	previewWindowLines        = 240
 	maxDirPreviewEntries      = 200
 	maxResolveFallbackVisited = 12000
 )
 
-const visualHTMLCSP = "sandbox allow-scripts; default-src 'none'; " +
+const visualHTMLCSP = "sandbox allow-scripts allow-downloads; default-src 'none'; " +
 	"script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; " +
 	"style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://fonts.googleapis.com; " +
 	"font-src data: https://fonts.gstatic.com https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; " +

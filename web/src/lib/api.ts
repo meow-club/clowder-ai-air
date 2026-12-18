@@ -321,6 +321,12 @@ export interface Work {
   updatedAt: string;
 }
 
+export interface WorkDownloadResult {
+  ok: boolean;
+  path: string;
+  index: number;
+}
+
 export interface Attachment {
   id: string;
   name: string;
@@ -2119,6 +2125,16 @@ export const api = {
     req<{ deleted: boolean; id: string }>(`/api/v1/works/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+  downloadWorkVersion: (workId: string, version: number) =>
+    req<WorkDownloadResult>(
+      `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/download`,
+      { method: "POST" },
+    ),
+  revealWorkDownload: (workId: string, version: number, index: number) =>
+    req<{ ok: boolean }>(
+      `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/download/reveal`,
+      { method: "POST", body: JSON.stringify({ index }) },
+    ),
 
   // Library (Instructions, Skills, MCP & Project-level Overrides)
   getLibrary: () => req<LibraryViewData>("/api/v1/library"),
@@ -2975,6 +2991,11 @@ export interface UsageQuotasResponse {
 export function workVersionRawUrl(workId: string, version: number, download = false): string {
   const base = `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/raw`;
   return download ? `${base}?download=1` : base;
+}
+
+// raw 响应带 immutable 缓存，HTML 预览用固定参数区分旧 CSP 缓存。
+export function workHTMLPreviewUrl(workId: string, version: number): string {
+  return `${workVersionRawUrl(workId, version)}?csp=2`;
 }
 
 export type DeliveryMode = "auto" | "queue" | "steer" | "interrupt";

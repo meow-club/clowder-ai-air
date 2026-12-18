@@ -113,9 +113,7 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for chart-1.html, got %d: %s", resp.StatusCode, body)
 	}
-	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox allow-scripts") {
-		t.Fatalf("missing sandbox CSP header: %q", resp.Header.Get("Content-Security-Policy"))
-	}
+	assertWorksHTMLCSP(t, resp.Header.Get("Content-Security-Policy"))
 	if string(body) != htmlBody {
 		t.Fatalf("unexpected html body: %q", body)
 	}

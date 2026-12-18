@@ -76,6 +76,7 @@ type Server struct {
 	revealFileFn     func(path string) error
 	openFileFn       func(path string) error
 	openURLFn        func(rawURL string) error
+	workDownloadsFn  func() (string, error)
 
 	detectedBrowsersMu    sync.Mutex
 	detectedBrowsersCache []browser.BrowserInfo
@@ -146,6 +147,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		revealFileFn:         revealPathOS,
 		openFileFn:           openPathDefaultOS,
 		openURLFn:            openExternalURLOS,
+		workDownloadsFn:      defaultWorkDownloadsDir,
 		sseStopCh:            make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
@@ -469,6 +471,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/works/{id}", s.handleUpdateWork)
 	s.mux.HandleFunc("DELETE /api/v1/works/{id}", s.handleDeleteWork)
 	s.mux.HandleFunc("GET /api/v1/works/{id}/versions/{ver}/raw", s.handleGetWorkVersionRaw)
+	s.mux.HandleFunc("POST /api/v1/works/{id}/versions/{ver}/download", s.handleDownloadWorkVersion)
+	s.mux.HandleFunc("POST /api/v1/works/{id}/versions/{ver}/download/reveal", s.handleRevealWorkDownload)
 
 	// Shared SQLite commons workspace (strictly read-only structured inspection)
 	s.mux.HandleFunc("GET /api/v1/commons/overview", s.handleCommonsOverview)
