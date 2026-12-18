@@ -512,39 +512,6 @@
   flex-shrink: 0;
 }
 
-.general-days-custom {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 7px;
-  background: var(--subtle);
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-
-.general-days-input {
-  width: 44px;
-  border: none;
-  background: transparent;
-  color: var(--ink-strong);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  outline: none;
-}
-
-.general-days-input::-webkit-inner-spin-button,
-.general-days-input::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
-.general-days-unit {
-  font-size: 11.5px;
-  color: var(--ink-3);
-}
-
 .general-event-row {
   height: 33px;
   padding: 0 13px;

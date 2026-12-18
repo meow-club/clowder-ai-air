@@ -21,10 +21,17 @@ import {
   type CompanionSnapshot,
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { NumberField } from "./NumberField";
 import "./CompanionPanel.css";
 
 const ALL_TOKEN = "*";
 const LOOP_WHEN_PRESETS = ["今天下午", "明天上午", "3 天后", "本周末"];
+const MEMORY_MAX_CHARS_PRESETS = [
+  { value: 100, label: "100 字", sub: "精简" },
+  { value: 150, label: "150 字", sub: "标准" },
+  { value: 300, label: "300 字", sub: "详尽" },
+  { value: 600, label: "600 字", sub: "长文" },
+];
 
 interface CompanionPanelProps {
   snapshot: CompanionSnapshot;
@@ -454,20 +461,22 @@ export function CompanionPanel({
                     }
                   }}
                 />
-                <input
-                  className="comp-input"
-                  style={{ width: 72, textAlign: "center" }}
-                  type="number"
+                <NumberField
+                  value={draftMaxChars}
                   min={60}
                   max={1200}
                   step={20}
-                  value={draftMaxChars}
-                  onChange={(e) => setDraftMaxChars(Number(e.target.value) || 160)}
-                  onBlur={() => {
-                    const clamped = Math.max(60, Math.min(1200, Number(draftMaxChars) || 160));
-                    setDraftMaxChars(clamped);
-                    if (clamped !== editingMem.maxChars) {
-                      void handlePatchMemory(editingMem.id, { maxChars: clamped });
+                  unit="字"
+                  variant="card"
+                  popTitle="常用字数上限"
+                  rangeHint="60 – 1200 字"
+                  presets={MEMORY_MAX_CHARS_PRESETS}
+                  slider={{ min: 60, max: 800, step: 20 }}
+                  ariaLabel="字数上限"
+                  onChange={setDraftMaxChars}
+                  onCommit={(next) => {
+                    if (next !== editingMem.maxChars) {
+                      void handlePatchMemory(editingMem.id, { maxChars: next });
                     }
                   }}
                 />
@@ -1060,19 +1069,23 @@ export function CompanionPanel({
                     ),
                   )}
                 </div>
-                <div style={{ width: 82 }}>
+                <div>
                   <div className="comp-field-label">
                     <span>字数上限</span>
                   </div>
-                  <input
-                    className="comp-input"
-                    style={{ textAlign: "center" }}
-                    type="number"
+                  <NumberField
+                    value={nmMax}
                     min={60}
                     max={1200}
                     step={20}
-                    value={nmMax}
-                    onChange={(e) => setNmMax(Number(e.target.value) || 160)}
+                    unit="字"
+                    variant="card"
+                    popTitle="常用字数上限"
+                    rangeHint="60 – 1200 字"
+                    presets={MEMORY_MAX_CHARS_PRESETS}
+                    slider={{ min: 60, max: 800, step: 20 }}
+                    ariaLabel="字数上限"
+                    onChange={setNmMax}
                   />
                 </div>
               </div>

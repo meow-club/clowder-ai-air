@@ -28,6 +28,7 @@ import {
 } from "../lib/api";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
+import { NumberField } from "./NumberField";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import "./UsagePage.css";
 import "./UsageQuotas.css";
@@ -2536,50 +2537,54 @@ function ModelPriceModal({
         <div className="usage-form-grid">
           <div className="usage-field">
             <label htmlFor="up-in">输入 (Input)</label>
-            <input
+            <NumberField
               id="up-in"
-              type="number"
-              step="0.01"
-              min="0"
+              prefix="$"
+              step={0.01}
+              min={0}
+              fullWidth
               placeholder="例如 3.00"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={setInput}
             />
           </div>
           <div className="usage-field">
             <label htmlFor="up-out">输出 (Output)</label>
-            <input
+            <NumberField
               id="up-out"
-              type="number"
-              step="0.01"
-              min="0"
+              prefix="$"
+              step={0.01}
+              min={0}
+              fullWidth
               placeholder="例如 15.00"
               value={output}
-              onChange={(e) => setOutput(e.target.value)}
+              onChange={setOutput}
             />
           </div>
           <div className="usage-field">
             <label htmlFor="up-cr">缓存读取 (Cache Read)</label>
-            <input
+            <NumberField
               id="up-cr"
-              type="number"
-              step="0.01"
-              min="0"
+              prefix="$"
+              step={0.01}
+              min={0}
+              fullWidth
               placeholder="留空默认输入 × 0.1"
               value={cacheRead}
-              onChange={(e) => setCacheRead(e.target.value)}
+              onChange={setCacheRead}
             />
           </div>
           <div className="usage-field">
             <label htmlFor="up-cw">缓存写入 (Cache Write)</label>
-            <input
+            <NumberField
               id="up-cw"
-              type="number"
-              step="0.01"
-              min="0"
+              prefix="$"
+              step={0.01}
+              min={0}
+              fullWidth
               placeholder="留空默认输入 × 1.25"
               value={cacheWrite}
-              onChange={(e) => setCacheWrite(e.target.value)}
+              onChange={setCacheWrite}
             />
           </div>
         </div>

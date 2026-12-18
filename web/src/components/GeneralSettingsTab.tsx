@@ -33,6 +33,14 @@ import {
 } from "../lib/backendConnection";
 import { api, type TopicAutoArchiveStatus, type UIStyle, type UpdateChannel } from "../lib/api";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
+import { NumberField } from "./NumberField";
+
+const AUTO_ARCHIVE_DAY_PRESETS = [
+  { value: 14, label: "14 天", sub: "双周" },
+  { value: 60, label: "60 天", sub: "两月" },
+  { value: 240, label: "240 天", sub: "长留" },
+  { value: 365, label: "365 天", sub: "一年" },
+];
 import {
   getDesktopBridgeInfo,
   getDesktopPlatform,
@@ -184,9 +192,6 @@ export function GeneralSettingsTab({
       },
   );
   const [autoArchiveLoaded, setAutoArchiveLoaded] = useState(Boolean(cachedAutoArchive));
-  const [autoArchiveDaysDraft, setAutoArchiveDaysDraft] = useState(() =>
-    String(cachedAutoArchive?.days ?? 120),
-  );
   const [autoArchiveSaving, setAutoArchiveSaving] = useState(false);
   const [autoArchiveRunning, setAutoArchiveRunning] = useState(false);
   const [autoArchiveFeedback, setAutoArchiveFeedback] = useState("");
@@ -227,7 +232,6 @@ export function GeneralSettingsTab({
       .then((res) => {
         if (cancelled) return;
         setAutoArchive(res);
-        setAutoArchiveDaysDraft(String(res.days));
         setAutoArchiveLoaded(true);
       })
       .catch(() => {
@@ -239,6 +243,7 @@ export function GeneralSettingsTab({
   }, []);
 
   const saveAutoArchiveConfig = async (next: { enabled: boolean; days: number }) => {
+    const prev = autoArchive;
     const clampedDays = Math.max(1, Math.min(3650, Math.round(next.days)));
     setAutoArchiveSaving(true);
     setAutoArchiveFeedback("");
@@ -249,23 +254,12 @@ export function GeneralSettingsTab({
       });
       setCached(VIEW_CACHE_KEYS.autoArchive, saved);
       setAutoArchive(saved);
-      setAutoArchiveDaysDraft(String(saved.days));
     } catch (err) {
-      setAutoArchiveDaysDraft(String(autoArchive.days));
+      setAutoArchive(prev);
       setAutoArchiveFeedback(err instanceof Error ? err.message : "保存自动归档配置失败");
     } finally {
       setAutoArchiveSaving(false);
     }
-  };
-
-  const commitCustomAutoArchiveDays = () => {
-    const parsed = Number.parseInt(autoArchiveDaysDraft.trim(), 10);
-    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 3650) {
-      setAutoArchiveDaysDraft(String(autoArchive.days));
-      return;
-    }
-    if (parsed === autoArchive.days) return;
-    void saveAutoArchiveConfig({ enabled: autoArchive.enabled, days: parsed });
   };
 
   const handleRunAutoArchiveNow = async () => {
@@ -960,26 +954,26 @@ export function GeneralSettingsTab({
                     </button>
                   ))}
                 </div>
-                <label className="general-days-custom" title="自定义静置天数（1 - 3650 天）">
-                  <input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    step={1}
-                    className="general-days-input"
-                    aria-label="自定义静置天数"
-                    disabled={!autoArchiveLoaded || autoArchiveSaving}
-                    value={autoArchiveDaysDraft}
-                    onChange={(e) => setAutoArchiveDaysDraft(e.target.value)}
-                    onBlur={commitCustomAutoArchiveDays}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.currentTarget.blur();
-                      }
-                    }}
-                  />
-                  <span className="general-days-unit">天</span>
-                </label>
+                <NumberField
+                  value={autoArchive.days}
+                  min={1}
+                  max={3650}
+                  step={15}
+                  unit="天"
+                  variant="inset"
+                  size="sm"
+                  popTitle="自定义归档天数"
+                  rangeHint="1 – 3650 天"
+                  presets={AUTO_ARCHIVE_DAY_PRESETS}
+                  slider={{ min: 7, max: 365, step: 1 }}
+                  disabled={!autoArchiveLoaded || autoArchiveSaving}
+                  ariaLabel="自定义静置天数"
+                  title="自定义静置天数（1 - 3650 天）"
+                  onChange={(days) => setAutoArchive((prev) => ({ ...prev, days }))}
+                  onCommit={(days) => {
+                    void saveAutoArchiveConfig({ enabled: autoArchive.enabled, days });
+                  }}
+                />
               </div>
             </div>
           </>

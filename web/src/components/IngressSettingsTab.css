@@ -401,11 +401,6 @@
   font-size: 12.5px;
 }
 
-.ingress-inset-input.is-num {
-  max-width: 92px;
-  flex: 0 0 92px;
-}
-
 .ingress-inset-select {
   border: none;
   outline: none;

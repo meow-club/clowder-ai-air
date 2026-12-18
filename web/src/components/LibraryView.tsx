@@ -48,8 +48,23 @@ import {
   resolveWebSearchSources,
   WebSearchConfigModal,
 } from "./WebSearchConfigModal";
+import { NumberField } from "./NumberField";
 import "./LibraryView.css";
 import "./LibraryModals.css";
+
+const BROWSER_IDLE_MIN_PRESETS = [
+  { value: 0, label: "不关闭", sub: "常驻" },
+  { value: 5, label: "5 分钟", sub: "省内存" },
+  { value: 15, label: "15 分钟", sub: "推荐" },
+  { value: 30, label: "30 分钟", sub: "宽松" },
+];
+
+const BROWSER_MAX_TABS_PRESETS = [
+  { value: 5, label: "5 页", sub: "轻量" },
+  { value: 10, label: "10 页", sub: "标准" },
+  { value: 20, label: "20 页", sub: "多任务" },
+  { value: 50, label: "50 页", sub: "上限" },
+];
 
 type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 
@@ -2051,28 +2066,45 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 </div>
                               </div>
                               <div className="lib-browser-cfg">
-                                <label className="lib-browser-cfg-item">
-                                  <span>空闲自动关闭（分钟）</span>
-                                  <input
-                                    type="number"
+                                <div className="lib-browser-cfg-item">
+                                  <span>空闲自动关闭</span>
+                                  <NumberField
+                                    value={Math.max(0, Number(idleMinDraft) || 0)}
                                     min={0}
                                     max={60}
-                                    className="lib-input lib-num-input"
-                                    value={idleMinDraft}
-                                    onChange={(e) => setIdleMinDraft(e.target.value)}
+                                    step={5}
+                                    unit="分钟"
+                                    sentinel={{ value: 0, label: "不关闭" }}
+                                    variant="recessed"
+                                    size="sm"
+                                    popTitle="空闲自动关闭"
+                                    rangeHint="0 = 不关闭"
+                                    presets={BROWSER_IDLE_MIN_PRESETS}
+                                    slider={{ min: 5, max: 60, step: 5 }}
+                                    disabled={busy}
+                                    ariaLabel="空闲自动关闭分钟数"
+                                    onChange={(next) => setIdleMinDraft(String(next))}
                                   />
-                                </label>
-                                <label className="lib-browser-cfg-item">
-                                  <span>单会话上限（页）</span>
-                                  <input
-                                    type="number"
+                                </div>
+                                <div className="lib-browser-cfg-item">
+                                  <span>单会话上限</span>
+                                  <NumberField
+                                    value={Math.max(0, Number(maxTabsDraft) || 0)}
                                     min={0}
                                     max={50}
-                                    className="lib-input lib-num-input"
-                                    value={maxTabsDraft}
-                                    onChange={(e) => setMaxTabsDraft(e.target.value)}
+                                    step={1}
+                                    unit="页"
+                                    variant="recessed"
+                                    size="sm"
+                                    popTitle="单会话标签页上限"
+                                    rangeHint="1 – 50 页"
+                                    presets={BROWSER_MAX_TABS_PRESETS}
+                                    slider={{ min: 1, max: 30, step: 1 }}
+                                    disabled={busy}
+                                    ariaLabel="单会话标签页上限"
+                                    onChange={(next) => setMaxTabsDraft(String(next))}
                                   />
-                                </label>
+                                </div>
                                 <button
                                   type="button"
                                   className="lib-btn"

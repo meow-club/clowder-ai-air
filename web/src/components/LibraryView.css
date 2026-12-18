@@ -345,13 +345,6 @@
   color: var(--ink-2);
 }
 
-.lib-num-input {
-  width: 62px;
-  height: 28px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
 .lib-group-item + .lib-group-item,
 .lib-card > .lib-row + .lib-row,
 .lib-subcard > .lib-row + .lib-row {

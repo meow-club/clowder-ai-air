@@ -22,7 +22,15 @@ import {
 } from "../lib/api";
 import { fetchCached, getCached, hasCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { NumberField } from "./NumberField";
 import "./IngressSettingsTab.css";
+
+const MAX_WAKES_PRESETS = [
+  { value: -1, label: "不限", sub: "默认" },
+  { value: 10, label: "10 次", sub: "保守" },
+  { value: 30, label: "30 次", sub: "常规" },
+  { value: 60, label: "60 次", sub: "高频" },
+];
 
 interface IngressSettingsTabProps {
   agents: Agent[];
@@ -568,16 +576,27 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
               </div>
               <div className="inset-div" />
               <div className="inset-row">
-                <span className="inset-label">
-                  每小时最多唤醒次数 <span className="ingress-hint">（-1 不限）</span>
-                </span>
-                <input
-                  type="number"
+                <span className="inset-label">每小时最多唤醒次数</span>
+                <NumberField
+                  value={
+                    draft.maxWakesText.trim() !== "" && Number.isFinite(Number(draft.maxWakesText))
+                      ? Number(draft.maxWakesText)
+                      : -1
+                  }
                   min={-1}
                   max={500}
-                  className="ingress-inset-input is-num"
-                  value={draft.maxWakesText}
-                  onChange={(e) => setDraft({ ...draft, maxWakesText: e.target.value })}
+                  step={5}
+                  unit="次"
+                  sentinel={{ value: -1, label: "不限" }}
+                  variant="inset"
+                  size="sm"
+                  popTitle="每小时唤醒上限"
+                  rangeHint="防循环触发"
+                  customPlaceholder="输入次数"
+                  presets={MAX_WAKES_PRESETS}
+                  slider={{ min: 5, max: 120, step: 5 }}
+                  ariaLabel="每小时最多唤醒次数"
+                  onChange={(next) => setDraft({ ...draft, maxWakesText: String(next) })}
                 />
               </div>
               {availableAgents.length > 0 && (

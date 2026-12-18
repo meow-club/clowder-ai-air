@@ -87,23 +87,6 @@
   font-weight: 500;
 }
 
-.usage-field input {
-  height: 32px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid var(--hairline-strong);
-  background: var(--paper);
-  color: var(--ink-strong);
-  font-family: inherit;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  outline: none;
-}
-
-.usage-field input:focus {
-  border-color: var(--blue);
-}
-
 .usage-modal-foot {
   display: flex;
   align-items: center;
