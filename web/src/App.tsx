@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  EMPTY_TOPIC_TABS,
   makeFileCenterTab,
   type CenterTab,
-  type TopicCenterTabs,
 } from "./components/CenterTabViewer";
 import { ChatPane } from "./components/ChatPane";
 import {
@@ -38,6 +36,21 @@ import {
   writeSavedPaneWidth,
 } from "./lib/paneWidth";
 import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
+import {
+  EMPTY_TOPIC_WORKBENCH,
+  closeTab,
+  removeTopicWorkbench,
+  sceneWidthFromRatio,
+  sceneWidthRatioFromWidth,
+  selectTab,
+  setSceneOpen as setWorkbenchSceneOpen,
+  setSceneWidthRatio,
+  toggleTabPinned,
+  upsertTab,
+  readWorkbenchStore,
+  writeTopicWorkbench,
+  type TopicWorkbench,
+} from "./lib/workbenchTabs";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
 import {
@@ -139,7 +152,7 @@ export function App() {
   const [sidebarWidthPref, setSidebarWidthPref] = useState<number>(() =>
     readSavedPaneWidth(SIDEBAR_WIDTH_SPEC),
   );
-  const [sceneWidthPref, setSceneWidthPref] = useState<number>(() =>
+  const [defaultSceneWidthPref] = useState<number>(() =>
     readSavedPaneWidth(SCENE_WIDTH_SPEC),
   );
   const [hostOS, setHostOS] = useState<string>("");
@@ -218,58 +231,68 @@ export function App() {
   }>({ topicId: null, items: [], loaded: false });
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
   const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
-  const [sceneOpen, setSceneOpen] = useState(false);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
-  const [centerTabsByTopic, setCenterTabsByTopic] = useState<Record<string, TopicCenterTabs>>({});
+  const [workbenchByTopic, setWorkbenchByTopic] = useState<Record<string, TopicWorkbench>>(
+    () => readWorkbenchStore(),
+  );
+  const workbenchByTopicRef = useRef<Record<string, TopicWorkbench>>(workbenchByTopic);
+  workbenchByTopicRef.current = workbenchByTopic;
 
-  const upsertCenterTab = useCallback((topicId: string, nextTab: CenterTab) => {
-    setCenterTabsByTopic((prev) => {
-      const curr = prev[topicId] ?? EMPTY_TOPIC_TABS;
-      const existsIdx = curr.tabs.findIndex((t) => t.id === nextTab.id);
-      const nextTabs =
-        existsIdx >= 0
-          ? curr.tabs.map((t, i) => (i === existsIdx ? nextTab : t))
-          : [...curr.tabs, nextTab];
-      return {
-        ...prev,
-        [topicId]: { tabs: nextTabs, activeTabId: nextTab.id },
-      };
-    });
-  }, []);
-
-  const selectCenterTab = useCallback((topicId: string, tabId: string) => {
-    setCenterTabsByTopic((prev) => {
-      const curr = prev[topicId];
-      if (!curr || curr.activeTabId === tabId) return prev;
-      return {
-        ...prev,
-        [topicId]: { ...curr, activeTabId: tabId },
-      };
-    });
-  }, []);
-
-  const closeCenterTab = useCallback((topicId: string, tabId: string) => {
-    setCenterTabsByTopic((prev) => {
-      const curr = prev[topicId];
-      if (!curr) return prev;
-      const idx = curr.tabs.findIndex((t) => t.id === tabId);
-      if (idx < 0) return prev;
-      const nextTabs = curr.tabs.filter((t) => t.id !== tabId);
-      if (nextTabs.length === 0) {
-        const copy = { ...prev };
-        delete copy[topicId];
-        return copy;
+  const applyTopicWorkbench = useCallback(
+    (
+      topicId: string,
+      updater: (curr: TopicWorkbench) => TopicWorkbench,
+      persist = true,
+    ) => {
+      const existed = topicId in workbenchByTopicRef.current;
+      const curr = workbenchByTopicRef.current[topicId] ?? EMPTY_TOPIC_WORKBENCH;
+      const next = updater(curr);
+      if (next !== curr) {
+        const merged = { ...workbenchByTopicRef.current, [topicId]: next };
+        workbenchByTopicRef.current = merged;
+        setWorkbenchByTopic(merged);
       }
-      let nextActive = curr.activeTabId;
-      if (curr.activeTabId === tabId) {
-        const fallback = nextTabs[idx] ?? nextTabs[idx - 1];
-        nextActive = fallback ? fallback.id : "chat";
-      }
-      return {
-        ...prev,
-        [topicId]: { tabs: nextTabs, activeTabId: nextActive },
-      };
-    });
+      if (persist && (next !== curr || existed)) writeTopicWorkbench(topicId, next);
+    },
+    [],
+  );
+
+  const upsertCenterTab = useCallback(
+    (topicId: string, nextTab: CenterTab) => {
+      applyTopicWorkbench(topicId, (curr) => upsertTab(curr, nextTab));
+    },
+    [applyTopicWorkbench],
+  );
+
+  const selectCenterTab = useCallback(
+    (topicId: string, tabId: string) => {
+      applyTopicWorkbench(topicId, (curr) => selectTab(curr, tabId));
+    },
+    [applyTopicWorkbench],
+  );
+
+  const closeCenterTab = useCallback(
+    (topicId: string, tabId: string) => {
+      applyTopicWorkbench(topicId, (curr) => closeTab(curr, tabId));
+    },
+    [applyTopicWorkbench],
+  );
+
+  const toggleCenterTabPin = useCallback(
+    (topicId: string, tabId: string) => {
+      applyTopicWorkbench(topicId, (curr) => toggleTabPinned(curr, tabId));
+    },
+    [applyTopicWorkbench],
+  );
+
+  const removeTopicWorkbenchState = useCallback((topicId: string) => {
+    if (topicId in workbenchByTopicRef.current) {
+      const merged = { ...workbenchByTopicRef.current };
+      delete merged[topicId];
+      workbenchByTopicRef.current = merged;
+      setWorkbenchByTopic(merged);
+    }
+    removeTopicWorkbench(topicId);
   }, []);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -380,11 +403,6 @@ export function App() {
     sidebarMaxWidth,
   );
   const sceneMaxWidth = getEffectiveSceneMaxWidth(viewportWidth, effectiveSidebarWidth);
-  const effectiveSceneWidth = clampPaneWidth(
-    sceneWidthPref,
-    SCENE_WIDTH_SPEC,
-    sceneMaxWidth,
-  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1302,6 +1320,15 @@ export function App() {
   const activeTopic =
     topics.find((t) => t.id === activeTopicId) ??
     (externalTopic?.id === activeTopicId ? externalTopic : null);
+  const activeWorkbench =
+    (activeTopic ? workbenchByTopic[activeTopic.id] : undefined) ??
+    (activeTopicId ? workbenchByTopic[activeTopicId] : undefined) ??
+    EMPTY_TOPIC_WORKBENCH;
+  const sceneOpen = activeWorkbench.sceneOpen;
+  const effectiveSceneWidth =
+    activeWorkbench.sceneWidthRatio !== undefined
+      ? sceneWidthFromRatio(activeWorkbench.sceneWidthRatio, viewportWidth, sceneMaxWidth)
+      : clampPaneWidth(defaultSceneWidthPref, SCENE_WIDTH_SPEC, sceneMaxWidth);
   const resolvingTopic =
     !creatingNewTopic && !activeTopic && (!topicsLoaded || Boolean(activeTopicId));
   const showDraftCanvas =
@@ -1551,12 +1578,7 @@ export function App() {
     deleteCached(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`);
     deleteTopicScrollSnapshot(topicId);
     deleteTopicDraft(topicId);
-    setCenterTabsByTopic((prev) => {
-      if (!(topicId in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[topicId];
-      return copy;
-    });
+    removeTopicWorkbenchState(topicId);
     setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
     setActiveTopicId((curr) => (curr === topicId ? topics.find((t) => t.id !== topicId)?.id ?? null : curr));
     await refreshTopics();
@@ -1758,7 +1780,7 @@ export function App() {
               selectCenterTab(activeTopic.id, "chat");
             }}
             onRevealInFileTree={(absPath) => {
-              setSceneOpen(true);
+              applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(curr, true));
               setRevealTreeTarget((prev) => ({ path: absPath, seq: (prev?.seq ?? 0) + 1 }));
             }}
           >
@@ -1773,15 +1795,22 @@ export function App() {
               queue={topicQueue}
               onQueueChange={(next) => setTopicQueue(next)}
               sceneOpen={sceneOpen}
-              centerTabs={centerTabsByTopic[activeTopic.id] ?? EMPTY_TOPIC_TABS}
+              centerTabs={workbenchByTopic[activeTopic.id] ?? EMPTY_TOPIC_WORKBENCH}
               onSelectCenterTab={(tabId) => selectCenterTab(activeTopic.id, tabId)}
               onCloseCenterTab={(tabId) => closeCenterTab(activeTopic.id, tabId)}
+              onToggleCenterTabPin={(tabId) => toggleCenterTabPin(activeTopic.id, tabId)}
               onOpenFileTab={(fileRef) =>
                 upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
               }
-              onToggleScene={() => setSceneOpen((v) => !v)}
+              onToggleScene={() =>
+                applyTopicWorkbench(activeTopic.id, (curr) =>
+                  setWorkbenchSceneOpen(curr, !curr.sceneOpen),
+                )
+              }
               onOpenFilesPanel={(openAttachPicker = false) => {
-                setSceneOpen(true);
+                applyTopicWorkbench(activeTopic.id, (curr) =>
+                  setWorkbenchSceneOpen(curr, true),
+                );
                 if (openAttachPicker) setRefPickerOpen(true);
               }}
               onAttachRefProject={handleAttachRefProject}
@@ -1866,7 +1895,9 @@ export function App() {
                   r.worktrees.some((w) => w.isMain && w.path === wt.path),
                 );
                 setBrowseWorktree(isMain ? null : wt);
-                setSceneOpen(true);
+                applyTopicWorkbench(activeTopic.id, (curr) =>
+                  setWorkbenchSceneOpen(curr, true),
+                );
               }}
               onRemoveWorktrees={handleRemoveWorktrees}
               onRequestHarnessLogin={(req) => setLoginRequest(req)}
@@ -1893,14 +1924,28 @@ export function App() {
                     minWidth={SCENE_WIDTH_SPEC.minWidth}
                     maxWidth={sceneMaxWidth}
                     label="调整右侧面板宽度"
-                    onChange={(next) => setSceneWidthPref(next)}
+                    onChange={(next) => {
+                      const ratio = sceneWidthRatioFromWidth(next, viewportWidth);
+                      applyTopicWorkbench(
+                        activeTopic.id,
+                        (curr) => setSceneWidthRatio(curr, ratio),
+                        false,
+                      );
+                    }}
                     onCommit={(finalWidth) => {
-                      const saved = writeSavedPaneWidth(SCENE_WIDTH_SPEC, finalWidth);
-                      setSceneWidthPref(saved);
+                      const ratio = sceneWidthRatioFromWidth(finalWidth, viewportWidth);
+                      applyTopicWorkbench(activeTopic.id, (curr) =>
+                        setSceneWidthRatio(curr, ratio),
+                      );
                     }}
                     onReset={() => {
-                      const saved = writeSavedPaneWidth(SCENE_WIDTH_SPEC, SCENE_WIDTH_SPEC.defaultWidth);
-                      setSceneWidthPref(saved);
+                      const ratio = sceneWidthRatioFromWidth(
+                        SCENE_WIDTH_SPEC.defaultWidth,
+                        viewportWidth,
+                      );
+                      applyTopicWorkbench(activeTopic.id, (curr) =>
+                        setSceneWidthRatio(curr, ratio),
+                      );
                     }}
                   />
                 }
@@ -1917,12 +1962,14 @@ export function App() {
                 onRemoveProject={handleRemoveProject}
                 onSetPrimaryProject={handleSetPrimaryProject}
                 onClose={() => {
-                  setSceneOpen(false);
+                  applyTopicWorkbench(activeTopic.id, (curr) =>
+                    setWorkbenchSceneOpen(curr, false),
+                  );
                   setRefPickerOpen(false);
                 }}
                 activeCenterTab={
                   (() => {
-                    const st = centerTabsByTopic[activeTopic.id];
+                    const st = workbenchByTopic[activeTopic.id];
                     if (!st || st.activeTabId === "chat") return null;
                     return st.tabs.find((t) => t.id === st.activeTabId) ?? null;
                   })()
@@ -1933,6 +1980,7 @@ export function App() {
                 onOpenFile={(fileRef) =>
                   upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
                 }
+                onOpenDiff={(tab) => upsertCenterTab(activeTopic.id, tab)}
                 onQuoteFile={(refText) => {
                   updateTopicDraft(activeTopic.id, (prev) => ({
                     ...prev,

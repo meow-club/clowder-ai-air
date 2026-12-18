@@ -36,6 +36,17 @@
   align-items: center;
   gap: 2px;
   min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.scene-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.scene-head > .icon-btn {
+  flex-shrink: 0;
 }
 
 .scene-tab {
@@ -49,6 +60,7 @@
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
+  flex-shrink: 0;
   transition: background 120ms ease, color 120ms ease;
 }
 
@@ -108,6 +120,12 @@
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.scene-subbar-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
 .scene-sort-wrap {
@@ -540,4 +558,30 @@
 
 .scene-wt-banner-reset:hover {
   background: rgba(35, 131, 226, 0.14);
+}
+
+.scene-change-row {
+  width: 100%;
+  padding: 0 6px 0 10px;
+  text-align: left;
+}
+
+.scene-change-row .git-status-badge {
+  min-width: 20px;
+  text-align: center;
+  font-size: 10.5px;
+}
+
+.scene-change-row .git-diff-stat {
+  flex-shrink: 0;
+}
+
+.scene-change-repo {
+  padding: 6px 6px 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
