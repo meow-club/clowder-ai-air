@@ -142,6 +142,7 @@ func TestClaudePrematureExitWithoutResultEmitsError(t *testing.T) {
 	tmpDir := t.TempDir()
 	script := filepath.Join(tmpDir, "fake-claude.sh")
 	body := `#!/bin/sh
+IFS= read -r _prompt_line
 printf '{"type":"system","subtype":"init","session_id":"claude-early-1","model":"claude-sonnet"}\n'
 printf '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"说到一半进程退了"}]}}\n'
 exit 0
