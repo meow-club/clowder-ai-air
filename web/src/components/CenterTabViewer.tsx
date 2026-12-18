@@ -604,6 +604,8 @@ function FileTabContent({
             src={data.sandboxUrl}
             title={data.name}
             sandbox="allow-scripts"
+            allowFullScreen
+            allow="fullscreen *"
             className="center-viewer-embed"
           />
         ) : data?.isBinary ? (

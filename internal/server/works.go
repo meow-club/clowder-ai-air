@@ -516,49 +516,14 @@ func (s *Server) handleDeleteWork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request) {
-	if s.engine == nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("work storage unavailable"))
-		return
-	}
-	worksRoot, err := s.engine.WorksRootDir()
+	worksRoot, err := s.engineWorksRoot()
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
-
-	id := strings.TrimSpace(r.PathValue("id"))
-	verNum, err := strconv.Atoi(strings.TrimSpace(r.PathValue("ver")))
-	if err != nil || verNum <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid version number"))
-		return
-	}
-	work, err := s.store.GetWork(r.Context(), id)
+	work, ver, resolved, status, err := s.resolveWorkVersionSnapshot(r, worksRoot)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	ver, err := s.store.GetWorkVersion(r.Context(), work.ID, verNum)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	target := filepath.Join(worksRoot, filepath.FromSlash(ver.StorageRelPath))
-	resolved, err := resolveWithinRoot(target, worksRoot)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
-			return
-		}
-		writeErr(w, http.StatusForbidden, errors.New("invalid work snapshot path"))
+		writeErr(w, status, err)
 		return
 	}
 
@@ -598,4 +563,54 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 	}
 
 	http.ServeContent(w, r, ver.FileName, info.ModTime(), f)
+}
+
+func (s *Server) engineWorksRoot() (string, error) {
+	if s.engine == nil {
+		return "", errors.New("work storage unavailable")
+	}
+	worksRoot, err := s.engine.WorksRootDir()
+	if err != nil {
+		return "", err
+	}
+	return worksRoot, nil
+}
+
+func (s *Server) resolveWorkVersion(r *http.Request) (store.Work, store.WorkVersion, int, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	verNum, err := strconv.Atoi(strings.TrimSpace(r.PathValue("ver")))
+	if err != nil || verNum <= 0 {
+		return store.Work{}, store.WorkVersion{}, http.StatusBadRequest, errors.New("invalid version number")
+	}
+	work, err := s.store.GetWork(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Work{}, store.WorkVersion{}, http.StatusNotFound, err
+		}
+		return store.Work{}, store.WorkVersion{}, http.StatusInternalServerError, err
+	}
+	ver, err := s.store.GetWorkVersion(r.Context(), work.ID, verNum)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Work{}, store.WorkVersion{}, http.StatusNotFound, err
+		}
+		return store.Work{}, store.WorkVersion{}, http.StatusInternalServerError, err
+	}
+	return work, ver, 0, nil
+}
+
+func (s *Server) resolveWorkVersionSnapshot(r *http.Request, worksRoot string) (store.Work, store.WorkVersion, string, int, error) {
+	work, ver, status, err := s.resolveWorkVersion(r)
+	if err != nil {
+		return store.Work{}, store.WorkVersion{}, "", status, err
+	}
+	target := filepath.Join(worksRoot, filepath.FromSlash(ver.StorageRelPath))
+	resolved, err := resolveWithinRoot(target, worksRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return store.Work{}, store.WorkVersion{}, "", http.StatusNotFound, errors.New("snapshot file missing")
+		}
+		return store.Work{}, store.WorkVersion{}, "", http.StatusForbidden, errors.New("invalid work snapshot path")
+	}
+	return work, ver, resolved, 0, nil
 }

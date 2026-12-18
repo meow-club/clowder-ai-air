@@ -1,16 +1,20 @@
 import {
+  AlertCircle,
   ChevronLeft,
+  Check,
   Code2,
   Download,
   ExternalLink,
   Eye,
   FileText,
   Film,
+  FolderOpen,
+  Loader2,
   MessageSquareQuote,
   Music,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   workVersionRawUrl,
@@ -19,6 +23,7 @@ import {
   type WorkKind,
   type WorkVersion,
 } from "../lib/api";
+import { isDesktopApp } from "../lib/desktopBridge";
 import { isImeComposing } from "../lib/ime";
 import {
   deleteCached,
@@ -28,6 +33,11 @@ import {
   setCached,
   VIEW_CACHE_KEYS,
 } from "../lib/viewCache";
+import {
+  createWorkDownloadController,
+  workDownloadKey,
+  type WorkDownloadState,
+} from "../lib/workDownload";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -179,6 +189,35 @@ export function WorkPreviewSurface({
     }
     return versions[0];
   }, [versions, selectedVersion]);
+  const activeWorkId = work?.id ?? "";
+  const activeVersionNum = activeVer?.version ?? 0;
+  const downloadScopeKey =
+    activeWorkId && activeVersionNum > 0 ? workDownloadKey(activeWorkId, activeVersionNum) : "";
+  const [downloadState, setDownloadState] = useState<WorkDownloadState | null>(null);
+  const downloadControllerRef = useRef<ReturnType<typeof createWorkDownloadController> | null>(null);
+  useEffect(() => {
+    setDownloadState(null);
+    if (!downloadScopeKey) {
+      downloadControllerRef.current = null;
+      return;
+    }
+    const controller = createWorkDownloadController(
+      activeWorkId,
+      activeVersionNum,
+      {
+        downloadWorkVersion: (id, version) => api.downloadWorkVersion(id, version),
+        revealWorkDownload: (id, version, index) => api.revealWorkDownload(id, version, index),
+      },
+      (next) => setDownloadState(next),
+    );
+    downloadControllerRef.current = controller;
+    return () => {
+      if (downloadControllerRef.current === controller) {
+        downloadControllerRef.current = null;
+      }
+      controller.dispose();
+    };
+  }, [downloadScopeKey, activeWorkId, activeVersionNum]);
 
   const needsTextFetch = Boolean(
     work &&
@@ -301,6 +340,16 @@ export function WorkPreviewSurface({
 
   const rawUrl = workVersionRawUrl(work.id, activeVer.version);
   const downloadUrl = workVersionRawUrl(work.id, activeVer.version, true);
+  const downloadKey = workDownloadKey(work.id, activeVer.version);
+  const activeDownload = downloadState?.key === downloadKey ? downloadState : null;
+  const desktopApp = isDesktopApp();
+  const downloading = activeDownload?.phase === "downloading";
+  const handleDownloadClick = () => {
+    void downloadControllerRef.current?.download();
+  };
+  const handleRevealClick = () => {
+    void downloadControllerRef.current?.reveal();
+  };
   const authorAgent = activeVer.agentId
     ? agentMap.get(activeVer.agentId)
     : work.agentId
@@ -408,15 +457,33 @@ export function WorkPreviewSurface({
             <span>引用续聊</span>
           </button>
 
-          <a
-            href={downloadUrl}
-            download={activeVer.fileName}
-            className="icon-btn"
-            title={`下载 ${activeVer.fileName}`}
-            aria-label="下载作品"
-          >
-            <Download size={14} />
-          </a>
+          {desktopApp ? (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleDownloadClick}
+              disabled={downloading}
+              aria-busy={downloading}
+              title={downloading ? "正在保存…" : `下载 ${activeVer.fileName}`}
+              aria-label="下载作品"
+            >
+              {downloading ? (
+                <Loader2 size={14} className="is-spinning" />
+              ) : (
+                <Download size={14} />
+              )}
+            </button>
+          ) : (
+            <a
+              href={downloadUrl}
+              download={activeVer.fileName}
+              className="icon-btn"
+              title={`下载 ${activeVer.fileName}`}
+              aria-label="下载作品"
+            >
+              <Download size={14} />
+            </a>
+          )}
 
           <button
             type="button"
@@ -430,6 +497,60 @@ export function WorkPreviewSurface({
           </button>
         </div>
       </header>
+
+      {desktopApp && activeDownload && activeDownload.phase !== "idle" && (
+        <div className="work-download-bar" role="status" aria-live="polite">
+          {activeDownload.phase === "downloading" && (
+            <div className="work-download-row">
+              <Loader2 size={13} className="is-spinning work-download-ico" />
+              <span className="work-download-text">
+                正在保存 {activeVer.fileName}…
+              </span>
+            </div>
+          )}
+          {activeDownload.phase === "error" && (
+            <div className="work-download-row is-error">
+              <AlertCircle size={13} className="work-download-ico" />
+              <span className="work-download-text">
+                保存失败（{activeVer.fileName}）：{activeDownload.error}
+              </span>
+              <button type="button" className="work-act-btn" onClick={handleDownloadClick}>
+                <span>重试</span>
+              </button>
+            </div>
+          )}
+          {activeDownload.phase !== "downloading" && activeDownload.saved && (
+            <div className="work-download-row is-saved">
+              <Check size={13} className="work-download-ico" />
+              <span className="work-download-text">
+                已保存到{" "}
+                <span className="work-download-path">{activeDownload.saved.path}</span>
+              </span>
+              <button
+                type="button"
+                className="work-act-btn"
+                onClick={handleRevealClick}
+                disabled={activeDownload.revealBusy}
+                aria-busy={activeDownload.revealBusy}
+              >
+                <FolderOpen size={13} />
+                <span>
+                  {activeDownload.revealBusy
+                    ? "正在打开…"
+                    : activeDownload.revealError
+                      ? "重试打开"
+                      : "打开所在目录"}
+                </span>
+              </button>
+              {activeDownload.revealError && (
+                <span className="work-download-text is-error">
+                  无法打开所在目录：{activeDownload.revealError}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="work-meta-strip">
         <div className="work-meta-left">
@@ -475,6 +596,8 @@ export function WorkPreviewSurface({
             title={work.title}
             className="work-detail-iframe"
             sandbox="allow-scripts"
+            allowFullScreen
+            allow="fullscreen *"
           />
         )}
 

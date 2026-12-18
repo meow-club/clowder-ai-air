@@ -321,6 +321,12 @@ export interface Work {
   updatedAt: string;
 }
 
+export interface WorkDownloadResult {
+  ok: boolean;
+  path: string;
+  index: number;
+}
+
 export interface Attachment {
   id: string;
   name: string;
@@ -1967,6 +1973,16 @@ export const api = {
     req<{ deleted: boolean; id: string }>(`/api/v1/works/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+  downloadWorkVersion: (workId: string, version: number) =>
+    req<WorkDownloadResult>(
+      `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/download`,
+      { method: "POST" },
+    ),
+  revealWorkDownload: (workId: string, version: number, index: number) =>
+    req<{ ok: boolean }>(
+      `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/download/reveal`,
+      { method: "POST", body: JSON.stringify({ index }) },
+    ),
 
   // Library (Instructions, Skills, MCP & Project-level Overrides)
   getLibrary: () => req<LibraryViewData>("/api/v1/library"),
