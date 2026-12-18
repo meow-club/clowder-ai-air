@@ -117,27 +117,10 @@ export async function openExternalLink(rawUrl: string): Promise<boolean> {
       return true;
     }
     try {
-      // Open a same-origin blank page first: a null return then reliably means
-      // the browser blocked the popup. Sever opener and navigate via an anchor
-      // carrying a no-referrer policy so the local origin is never sent.
-      const win = window.open("about:blank", "_blank");
-      if (!win) return false;
-      try {
-        win.opener = null;
-        const link = win.document.createElement("a");
-        link.href = parsed.url;
-        link.rel = "noopener noreferrer";
-        link.referrerPolicy = "no-referrer";
-        link.click();
-        return true;
-      } catch {
-        try {
-          win.close();
-        } catch {
-          // Ignore failures while closing the aborted blank window.
-        }
-        return false;
-      }
+      // With noopener the browser returns null even when the tab opens, so a
+      // normal initiation counts as success and only thrown errors are failures.
+      window.open(parsed.url, "_blank", "noopener,noreferrer");
+      return true;
     } catch {
       return false;
     }

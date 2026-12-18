@@ -408,6 +408,36 @@ func TestFeedbackStatusAndSubmitWithFakeGH(t *testing.T) {
 	}
 }
 
+func TestFeedbackHandlersRejectNonLoopbackRequests(t *testing.T) {
+	srv, _ := newFeedbackTestServer(t)
+	handler := srv.Handler()
+	t.Setenv("PATH", t.TempDir())
+	for _, ep := range [][2]string{
+		{http.MethodGet, "/api/v1/feedback/status"},
+		{http.MethodGet, "/api/v1/feedback/log-summary"},
+		{http.MethodPost, "/api/v1/feedback/submit"},
+	} {
+		for _, src := range []struct{ remote, header string }{
+			{remote: "192.168.1.50:51234"},
+			{remote: "127.0.0.1:54321", header: "X-Forwarded-For"},
+			{remote: "127.0.0.1:54321", header: "Forwarded"},
+			{remote: "127.0.0.1:54321", header: "X-Real-IP"},
+		} {
+			req := httptest.NewRequest(ep[0], ep[1], strings.NewReader("{"))
+			req.Host = "127.0.0.1"
+			req.RemoteAddr = src.remote
+			if src.header != "" {
+				req.Header.Set(src.header, "203.0.113.5")
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s %s %s status = %d body=%s", ep[0], ep[1], src.remote, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
+
 func TestFeedbackSubmitFailureDoesNotRecordOrLeakGHOutput(t *testing.T) {
 	fixture := installFakeGH(t, "fail")
 	srv, dir := newFeedbackTestServer(t)
