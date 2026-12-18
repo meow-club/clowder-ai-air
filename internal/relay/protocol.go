@@ -67,6 +67,7 @@ type TunnelFrame struct {
 	Status  int               `json:"status,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 	BodyB64 string            `json:"bodyB64,omitempty"`
+	BodyEnc string            `json:"bodyEnc,omitempty"` // "" | "gzip"
 	Chunk   string            `json:"chunk,omitempty"`
 	Error   string            `json:"error,omitempty"`
 }

@@ -18,8 +18,10 @@ import {
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import {
   buildMemoryMCPJson,
+  findMemoryProject,
   isAgentRevoked,
   isProjectRevoked,
+  normalizeMemoryProjectKey,
   parseNonNegativeInt,
   revocationKey,
 } from "./memoryViewUtils";
@@ -98,9 +100,10 @@ export function MemorySettingsDrawer({
   const [copyErr, setCopyErr] = useState<string | null>(null);
 
   const agentMap = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
-  const projectMap = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
 
-  const selectedProject = selectedProjectId ? projectMap.get(selectedProjectId) ?? null : null;
+  const selectedProject = selectedProjectId
+    ? findMemoryProject(projects, selectedProjectId) ?? null
+    : null;
   const selectedAgent = selectedAgentId ? agentMap.get(selectedAgentId) ?? null : null;
   const selectedProvider = status
     ? (status.providers ?? []).find(
@@ -136,7 +139,7 @@ export function MemorySettingsDrawer({
   }, [saved]);
 
   useEffect(() => {
-    if (selectedProjectId && !projects.some((project) => project.id === selectedProjectId)) {
+    if (selectedProjectId && !findMemoryProject(projects, selectedProjectId)) {
       setSelectedProjectId("");
     }
   }, [projects, selectedProjectId]);
@@ -325,7 +328,9 @@ export function MemorySettingsDrawer({
   const revocations = status?.revocations ?? [];
 
   const renderRevocationLabel = (revocation: MemoryRevocation) => {
-    const project = revocation.projectId ? projectMap.get(revocation.projectId) : undefined;
+    const project = revocation.projectId
+      ? findMemoryProject(projects, revocation.projectId)
+      : undefined;
     const agent = revocation.agentId ? agentMap.get(revocation.agentId) : undefined;
     const parts: string[] = [];
     if (revocation.projectId) parts.push(`项目 ${project?.name || revocation.projectId}`);
@@ -451,12 +456,15 @@ export function MemorySettingsDrawer({
                             const nextProvider = providers.find(
                               (provider) => provider.bindingID === nextId,
                             );
+                            const currentModel = draft.model.trim();
+                            const prevModels = selectedProvider?.models ?? [];
+                            const shouldReplaceModel =
+                              currentModel.length === 0 || prevModels.includes(currentModel);
                             patchDraft({
                               providerBindingID: nextId,
-                              model:
-                                draft.model.trim().length > 0
-                                  ? draft.model
-                                  : nextProvider?.models[0] ?? "",
+                              model: shouldReplaceModel
+                                ? nextProvider?.models[0] ?? ""
+                                : draft.model,
                             });
                           }}
                         >
@@ -587,8 +595,11 @@ export function MemorySettingsDrawer({
                       >
                         <option value="">选择项目…</option>
                         {projects.map((project) => (
-                          <option key={project.id} value={project.id}>
-                            {project.name} · {project.id}
+                          <option
+                            key={project.id}
+                            value={normalizeMemoryProjectKey(project.path)}
+                          >
+                            {project.name} · {project.path}
                           </option>
                         ))}
                       </select>
@@ -606,8 +617,7 @@ export function MemorySettingsDrawer({
                     )}
                     {selectedProjectId && (
                       <div className="mem-field-hint mem-mono">
-                        项目 ID：{selectedProjectId}
-                        {selectedProject ? ` · ${selectedProject.path}` : ""}
+                        项目路径：{selectedProject ? selectedProject.path : selectedProjectId}
                       </div>
                     )}
                   </div>
@@ -732,10 +742,11 @@ export function MemorySettingsDrawer({
                                 disabled={Boolean(accessBusy)}
                                 onClick={() => void handleRestoreRevocation(revocation)}
                               >
-                                {accessBusy
-                                  ? accessBusy.includes(revocation.projectId || revocation.agentId)
-                                    ? "恢复中…"
-                                    : "恢复"
+                                {accessBusy ===
+                                (revocation.projectId
+                                  ? `project:${revocation.projectId}:${revocation.agentId}`
+                                  : `agent:${revocation.agentId}`)
+                                  ? "恢复中…"
                                   : "恢复"}
                               </button>
                             </div>

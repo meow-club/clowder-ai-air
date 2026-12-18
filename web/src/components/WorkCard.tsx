@@ -2,6 +2,7 @@ import { FileText, Film, Globe, Music } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { RelayImage, useRelayMediaUrl } from "./RelayImage";
 import { formatRelativeWorkTime, formatWorkSize } from "./WorkPreviewSurface";
 
 const AUDIO_WAVE_HEIGHTS = [16, 30, 42, 22, 38, 28, 18, 36, 44, 26, 20, 34, 24, 14];
@@ -10,6 +11,8 @@ const AUDIO_WAVE_HEIGHTS = [16, 30, 42, 22, 38, 28, 18, 36, 44, 26, 20, 34, 24, 
 function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
+  const { resolvedUrl } = useRelayMediaUrl(visible ? src : "");
+  const effectiveSrc = resolvedUrl || src;
 
   useEffect(() => {
     const el = hostRef.current;
@@ -33,9 +36,9 @@ function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
 
   return (
     <div ref={hostRef} style={{ width: "100%", height: "100%", position: "relative" }}>
-      {visible ? (
+      {visible && effectiveSrc ? (
         <iframe
-          src={src}
+          src={effectiveSrc}
           title={title}
           className="work-html-thumb-frame"
           sandbox="allow-scripts"
@@ -57,7 +60,7 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
   const rawUrl = latest ? workVersionRawUrl(work.id, latest.version) : "";
 
   if (work.kind === "image" && rawUrl) {
-    return <img src={rawUrl} alt={work.title} loading="lazy" />;
+    return <RelayImage src={rawUrl} alt={work.title} loading="lazy" />;
   }
 
   if (work.kind === "html" && rawUrl) {

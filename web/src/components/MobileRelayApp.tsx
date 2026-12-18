@@ -1,23 +1,37 @@
 import {
-  ArrowUp,
+  Archive,
+  ArrowDown,
   Check,
+  ChevronDown,
   Compass,
+  Copy,
+  FileCode2,
+  Folder,
   Inbox,
+  Infinity as InfinityIcon,
   Laptop,
+  List,
   Lock,
   Monitor,
-  PanelLeft,
+  Pin,
   Plus,
   QrCode,
   RefreshCw,
   Search,
   Server,
-  Settings,
-  Square,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import {
   api,
   isAgentReady,
@@ -27,13 +41,22 @@ import {
   type Agent,
   type Approval,
   type CatCafePreset,
+  type DeliveryMode,
+  type DetectedHarness,
   type InboxSnapshot,
   type Message,
+  type Project,
   type Topic,
+  type TopicFilePreview,
+  type TopicQueueSnapshot,
   type UIStyle,
+  type Work,
 } from "../lib/api";
 import { buildInboxPendingEntries, type InboxPendingEntry } from "../lib/inbox";
+import { writeTextToClipboard } from "../lib/messageCopy";
+import { parseFileRefRange } from "../lib/mobileSheet";
 import { relayClient, type RelayHostState } from "../lib/relayClient";
+import { resolveAgentRuntimeDisplay } from "../lib/topicEffort";
 import { applyTopicStreamEvent } from "../lib/topicStream";
 import {
   DEFAULT_CAT_CAFE_PRESETS,
@@ -41,24 +64,58 @@ import {
   readCachedUIStyle,
   writeCachedUIStyle,
 } from "../lib/uiStyle";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { InlineApprovalCard } from "./InlineApprovalCard";
-import { MarkdownContent } from "./markdown/MarkdownContent";
-import { ProcessSteps } from "./ProcessSteps";
+import {
+  AVATAR_SIZE,
+  AgentAvatar,
+  resolveFormattedAgentRuntime,
+  syncDetectedHarnesses,
+} from "./AgentAvatar";
+import { MobileBottomSheet } from "./MobileBottomSheet";
+import { MobileComposer } from "./MobileComposer";
+import {
+  MobileDmGroupRow,
+  MobileMessageItem,
+  groupMobileTimelineItems,
+  type AgentRuntimeBadgeMeta,
+} from "./MobileMessageItem";
+import { RelayImage } from "./RelayImage";
+import { ImageLightbox } from "./markdown/FilePreviewModal";
 import "./MobileRelayApp.css";
 
 interface MobileRelayAppProps {
   initialPairError?: string;
 }
 
-type MobileOverlay = "none" | "drawer" | "inbox" | "devices";
+type MobileSheet =
+  | "none"
+  | "topics"
+  | "inbox"
+  | "devices"
+  | "topicSettings"
+  | "newTopic"
+  | "filePreview";
 type ThemeChoice = "system" | "light" | "dark";
+type TopicQuickFilter = "all" | "active" | "unread" | "needs_reply" | "pinned";
 
 interface MultiHostInboxEntry extends InboxPendingEntry {
   hostId: string;
   hostName: string;
 }
 
+interface CachedTopicView {
+  messages: Message[];
+  approvals: Record<string, Approval>;
+  activeAgents: string[];
+  queue: TopicQueueSnapshot | null;
+  works: Work[];
+  hasMore: boolean;
+  oldestSeq: number;
+}
+
+const MOBILE_PAGE_LIMIT = 15;
+const TOPIC_CACHE_MAX = 15;
+const BOTTOM_PIN_THRESHOLD = 56;
+const JUMP_BTN_THRESHOLD = 140;
 const THEME_KEY = "clowder.mobile.theme";
 
 function readThemeChoice(): ThemeChoice {
@@ -71,24 +128,35 @@ function readThemeChoice(): ThemeChoice {
   return "system";
 }
 
-function applyDocumentTheme(choice: ThemeChoice): void {
+function resolveDocumentTheme(choice: ThemeChoice): "light" | "dark" {
   const prefersDark =
     typeof window !== "undefined" &&
     window.matchMedia &&
     window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const resolved = choice === "system" ? (prefersDark ? "dark" : "light") : choice;
-  document.documentElement.dataset.theme = resolved;
+  return choice === "system" ? (prefersDark ? "dark" : "light") : choice;
+}
+
+function syncThemeColorMeta(resolved: "light" | "dark", uiStyle: UIStyle): void {
+  if (typeof document === "undefined") return;
+  const color = resolved === "dark" ? "#1c1c1b" : uiStyle === "catcafe" ? "#fffefb" : "#ffffff";
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.appendChild(meta);
+  }
+  meta.content = color;
 }
 
 function pickHostIcon(name: string) {
   const low = name.toLowerCase();
   if (low.includes("win") || low.includes("server") || low.includes("linux") || low.includes("nas")) {
-    return <Server size={17} />;
+    return <Server size={15} />;
   }
   if (low.includes("air") || low.includes("book") || low.includes("laptop")) {
-    return <Laptop size={17} />;
+    return <Laptop size={15} />;
   }
-  return <Monitor size={17} />;
+  return <Monitor size={15} />;
 }
 
 function topicStatusClass(status: Topic["status"]): string {
@@ -98,15 +166,17 @@ function topicStatusClass(status: Topic["status"]): string {
   return "is-idle";
 }
 
-function formatMsgTime(iso?: string): string {
-  if (!iso) return "";
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-  } catch {
-    return "";
-  }
+function topicStatusLabel(
+  status: Topic["status"] | undefined,
+  online: boolean,
+  statusKnown: boolean,
+): string {
+  if (!statusKnown) return "连接中…";
+  if (!online) return "离线";
+  if (status === "working") return "干活中";
+  if (status === "needs_reply") return "等你回复";
+  if (status === "error") return "出错了";
+  return "在线";
 }
 
 export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
@@ -119,36 +189,72 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [catPresets, setCatPresets] = useState<CatCafePreset[]>(DEFAULT_CAT_CAFE_PRESETS);
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readThemeChoice());
 
-  const [overlay, setOverlay] = useState<MobileOverlay>(() =>
+  const [sheet, setSheet] = useState<MobileSheet>(() =>
     snap.hosts.length === 0 ? "devices" : "none",
   );
   const [searchQuery, setSearchQuery] = useState("");
+  const [topicFilter, setTopicFilter] = useState<TopicQuickFilter>("all");
   const [inboxTab, setInboxTab] = useState<"pending" | "history">("pending");
   const [inboxScope, setInboxScope] = useState<"all" | "current">("all");
+  const [resolvingAprId, setResolvingAprId] = useState("");
 
   // Active host state
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [activeTopicId, setActiveTopicId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
+  const [messagesTopicId, setMessagesTopicId] = useState("");
+  const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
+  const [topicWorks, setTopicWorks] = useState<Work[]>([]);
   const [topicApprovals, setTopicApprovals] = useState<Record<string, Approval>>({});
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [oldestSeq, setOldestSeq] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [hostLoadError, setHostLoadError] = useState("");
   const [pendingByHost, setPendingByHost] = useState<Record<string, MultiHostInboxEntry[]>>({});
   const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
 
-  // Composer state
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [mentionOpen, setMentionOpen] = useState(false);
-  const [selectedMentionId, setSelectedMentionId] = useState("");
-  const timelineEndRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // Scroll & timeline state
+  const topicCacheRef = useRef<Map<string, CachedTopicView>>(new Map());
+  const timelineRef = useRef<HTMLElement | null>(null);
+  const timelineInnerRef = useRef<HTMLDivElement | null>(null);
+  const topSentinelRef = useRef<HTMLDivElement | null>(null);
+  const scrolledTopicRef = useRef("");
+  const lastTailIdRef = useRef("");
+  const isPinnedBottomRef = useRef(true);
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
 
-  // Pairing UI state
+  // Composer & visual viewport state
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [externalFillRequest, setExternalFillRequest] = useState<{ id: number; text: string } | null>(null);
+  const [viewportStyle, setViewportStyle] = useState<CSSProperties | undefined>(undefined);
+
+  // Topic settings & new topic state
+  const [titleDraft, setTitleDraft] = useState("");
+  const [endlessGoalDraft, setEndlessGoalDraft] = useState("");
+  const [topicSettingsBusy, setTopicSettingsBusy] = useState(false);
+  const [newTopicTitle, setNewTopicTitle] = useState("");
+  const [newTopicProjectId, setNewTopicProjectId] = useState("");
+  const [creatingTopic, setCreatingTopic] = useState(false);
+
+  // File preview & lightbox state
+  const [filePreviewRef, setFilePreviewRef] = useState("");
+  const [filePreviewData, setFilePreviewData] = useState<TopicFilePreview | null>(null);
+  const [filePreviewLoading, setFilePreviewLoading] = useState(false);
+  const [filePreviewError, setFilePreviewError] = useState("");
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string; fileRef?: string } | null>(null);
+
+  // Pairing & device management state
   const [pairInput, setPairInput] = useState("");
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState(initialPairError ?? "");
+  const [confirmRemoveHostId, setConfirmRemoveHostId] = useState("");
   const [toastMsg, setToastMsg] = useState("");
   const [scanning, setScanning] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -161,14 +267,20 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     }, 2400);
   }, []);
 
-  // Theme & UI style sync
+  // Theme & UI style sync (including dynamic status bar theme-color)
   useEffect(() => {
     document.documentElement.dataset.uiStyle = uiStyle;
     writeCachedUIStyle(uiStyle);
-  }, [uiStyle]);
+    syncThemeColorMeta(resolveDocumentTheme(themeChoice), uiStyle);
+  }, [uiStyle, themeChoice]);
 
   useEffect(() => {
-    applyDocumentTheme(themeChoice);
+    const apply = () => {
+      const resolved = resolveDocumentTheme(themeChoice);
+      document.documentElement.dataset.theme = resolved;
+      syncThemeColorMeta(resolved, uiStyle);
+    };
+    apply();
     try {
       localStorage.setItem(THEME_KEY, themeChoice);
     } catch {
@@ -176,10 +288,31 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     }
     if (themeChoice !== "system" || !window.matchMedia) return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => applyDocumentTheme("system");
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [themeChoice]);
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [themeChoice, uiStyle]);
+
+  // Adapt cleanly to iOS Safari / Android Chrome soft keyboard via visualViewport
+  useEffect(() => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!vv) return;
+    const syncViewport = () => {
+      const height = Math.round(vv.height);
+      const top = Math.max(0, Math.round(vv.offsetTop));
+      if (height > 0 && (Math.abs(height - window.innerHeight) > 4 || top > 0)) {
+        setViewportStyle({ height: `${height}px`, top: `${top}px`, bottom: "auto" });
+      } else {
+        setViewportStyle(undefined);
+      }
+    };
+    syncViewport();
+    vv.addEventListener("resize", syncViewport);
+    vv.addEventListener("scroll", syncViewport);
+    return () => {
+      vv.removeEventListener("resize", syncViewport);
+      vv.removeEventListener("scroll", syncViewport);
+    };
+  }, []);
 
   const activeHost: RelayHostState | undefined = useMemo(
     () => snap.hosts.find((h) => h.deviceId === snap.activeHostId) ?? snap.hosts[0],
@@ -222,21 +355,34 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     setPendingByHost(nextMap);
   }, []);
 
-  // Load active host data when activeHostId changes or comes online
+  const activeHostId = activeHost?.deviceId ?? "";
+  const activeHostName = activeHost?.deviceName ?? "";
+  const activeHostOnline = Boolean(activeHost?.online);
+  const activeHostStatusKnown = Boolean(activeHost?.statusKnown);
+  const activeHostSessionReady = Boolean(activeHost?.sessionReady);
+
+  // Load active host data (agents, harnesses for model/effort badges, projects, topics, inbox)
   const loadActiveHostData = useCallback(async () => {
-    if (!activeHost) {
+    if (!activeHostId) {
       setAgents([]);
+      setHarnesses([]);
+      setProjects([]);
       setTopics([]);
       setMessages([]);
       setActiveTopicId("");
       return;
     }
+    if (activeHostStatusKnown && !activeHostOnline) {
+      return;
+    }
     setHostLoadError("");
     try {
-      await relayClient.ensureSession(activeHost.deviceId);
-      const [styleSnap, agList, tpList, inboxSnap] = await Promise.all([
+      await relayClient.ensureSession(activeHostId);
+      const [styleSnap, agList, harnessRes, projList, tpList, inboxSnap] = await Promise.all([
         api.getUIStyle().catch(() => null),
         api.listAgents(),
+        api.listHarnesses(false).catch(() => null),
+        api.listProjects().catch(() => [] as Project[]),
         api.listTopics(),
         api.getInbox().catch(() => null),
       ]);
@@ -245,16 +391,24 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         if (styleSnap.presets?.length) setCatPresets(styleSnap.presets);
       }
       setAgents(agList);
+      if (harnessRes && harnessRes.length > 0) {
+        syncDetectedHarnesses(harnessRes);
+        setHarnesses(harnessRes);
+      }
+      setProjects(projList);
       setTopics(tpList);
       if (inboxSnap) {
         setHandledApprovals(inboxSnap.handledApprovals ?? []);
         const entries = buildInboxPendingEntries(inboxSnap.pendingApprovals ?? [], tpList);
+        const displayName =
+          relayClient.getSnapshot().hosts.find((h) => h.deviceId === activeHostId)?.deviceName ??
+          activeHostName;
         setPendingByHost((prev) => ({
           ...prev,
-          [activeHost.deviceId]: entries.map((e) => ({
+          [activeHostId]: entries.map((e) => ({
             ...e,
-            hostId: activeHost.deviceId,
-            hostName: activeHost.deviceName,
+            hostId: activeHostId,
+            hostName: displayName,
           })),
         }));
       }
@@ -266,12 +420,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     } catch (e) {
       setHostLoadError(e instanceof Error ? e.message : String(e));
     }
-  }, [activeHost]);
+  }, [activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown]);
 
   useEffect(() => {
-    if (!activeHost) return;
+    if (!activeHostId) return;
+    if (activeHostStatusKnown && !activeHostOnline) return;
     void loadActiveHostData();
-  }, [activeHost?.deviceId, activeHost?.online, loadActiveHostData]);
+  }, [activeHostId, activeHostOnline, activeHostStatusKnown, activeHostSessionReady, loadActiveHostData]);
 
   // Global SSE subscription on active host
   useEffect(() => {
@@ -294,6 +449,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       },
       onAgentsChanged: ({ agents: next }) => {
         if (next) setAgents(next);
+        void api
+          .listHarnesses(false)
+          .then((res) => {
+            if (res && res.length > 0) {
+              syncDetectedHarnesses(res);
+              setHarnesses(res);
+            }
+          })
+          .catch(() => {});
       },
       onUIStyleChanged: ({ style }) => {
         setUiStyle(style);
@@ -301,28 +465,91 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     });
   }, [activeHost?.deviceId, activeHost?.sessionReady, refreshAllHostsInbox]);
 
-  // Load messages & subscribe to active topic SSE
+  const saveTopicCache = useCallback(
+    (cacheKey: string, view: CachedTopicView) => {
+      const m = topicCacheRef.current;
+      m.delete(cacheKey);
+      m.set(cacheKey, view);
+      if (m.size > TOPIC_CACHE_MAX) {
+        const oldestKey = m.keys().next().value;
+        if (oldestKey) m.delete(oldestKey);
+      }
+    },
+    [],
+  );
+
+  // Load messages, activeAgents, queue, works & subscribe to active topic SSE
   useEffect(() => {
     const tid = activeTopic?.id;
-    if (!tid || !activeHost?.sessionReady) {
+    if (!tid || !activeHostId) {
       setMessages([]);
+      setMessagesTopicId("");
+      setActiveAgents([]);
+      setTopicQueue(null);
+      setTopicWorks([]);
+      setHasMoreMessages(false);
+      setOldestSeq(0);
+      return;
+    }
+    const cacheKey = `${activeHostId}:${tid}`;
+    const cached = topicCacheRef.current.get(cacheKey);
+    if (cached) {
+      setMessages(cached.messages);
+      setMessagesTopicId(tid);
+      setTopicApprovals(cached.approvals);
+      setActiveAgents(cached.activeAgents);
+      setTopicQueue(cached.queue);
+      setTopicWorks(cached.works);
+      setHasMoreMessages(cached.hasMore);
+      setOldestSeq(cached.oldestSeq);
+    } else {
+      setMessages([]);
+      setMessagesTopicId("");
+      setActiveAgents([]);
+      setTopicQueue(null);
+      setTopicWorks([]);
+      setHasMoreMessages(false);
+      setOldestSeq(0);
+    }
+    if (!activeHostSessionReady) {
       return;
     }
     let cancelled = false;
-    setMessagesLoading(true);
+    setMessagesLoading(!cached);
     void Promise.all([
-      api.listMessages(tid),
-      api.listApprovals({ topicId: tid, limit: 100 }).catch(() => ({ approvals: [] as Approval[] })),
+      api.listMessages(tid, { compact: true, limit: MOBILE_PAGE_LIMIT }),
+      api.listApprovals({ topicId: tid, limit: 50 }).catch(() => ({ approvals: [] as Approval[] })),
+      api.listWorks({ topicId: tid, limit: 30 }).catch(() => ({ works: [] as Work[] })),
     ])
-      .then(([res, aprRes]) => {
+      .then(([res, aprRes, worksRes]) => {
         if (cancelled) return;
         const list = res.messages ?? [];
-        setMessages(list);
         const aprMap: Record<string, Approval> = {};
         for (const a of aprRes.approvals ?? []) {
           aprMap[a.id] = a;
         }
+        const nextActive = res.activeAgents ?? [];
+        const nextQueue = res.queue ?? null;
+        const nextWorks = worksRes.works ?? [];
+        const nextHasMore = Boolean(res.hasMore);
+        const nextOldest = res.oldestSeq ?? list[0]?.seq ?? 0;
+        setMessages(list);
+        setMessagesTopicId(tid);
         setTopicApprovals(aprMap);
+        setActiveAgents(nextActive);
+        setTopicQueue(nextQueue);
+        setTopicWorks(nextWorks);
+        setHasMoreMessages(nextHasMore);
+        setOldestSeq(nextOldest);
+        saveTopicCache(cacheKey, {
+          messages: list,
+          approvals: aprMap,
+          activeAgents: nextActive,
+          queue: nextQueue,
+          works: nextWorks,
+          hasMore: nextHasMore,
+          oldestSeq: nextOldest,
+        });
         const lastSeq = list[list.length - 1]?.seq ?? 0;
         if (lastSeq > 0) {
           void api.markTopicRead(tid, lastSeq).catch(() => {});
@@ -335,6 +562,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
     const unsub = subscribeTopicEvents(tid, {
       onMessageCreated: (m) => {
+        setMessagesTopicId(tid);
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_created", message: m }));
       },
       onDelta: (d) => {
@@ -343,12 +571,30 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       onToolEvent: (ev) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_event", data: ev }));
       },
+      onMessageWorksUpdated: (d) => {
+        setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_works_updated", data: d }));
+        void api
+          .listWorks({ topicId: tid, limit: 30 })
+          .then((r) => setTopicWorks(r.works ?? []))
+          .catch(() => {});
+      },
       onMessageDone: (m) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_done", message: m }));
         if (m.seq > 0) void api.markTopicRead(tid, m.seq).catch(() => {});
       },
       onMessageDeleted: ({ messageId }) => {
         setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      },
+      onAgentStatus: ({ agentId, status }) => {
+        setActiveAgents((prev) => {
+          if (status === "working") {
+            return prev.includes(agentId) ? prev : [...prev, agentId];
+          }
+          return prev.filter((id) => id !== agentId);
+        });
+      },
+      onQueueUpdated: (nextQueue) => {
+        setTopicQueue(nextQueue);
       },
       onTopicUpdated: (tp) => {
         setTopics((prev) => prev.map((t) => (t.id === tp.id ? tp : t)));
@@ -363,18 +609,165 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       cancelled = true;
       unsub();
     };
-  }, [activeTopic?.id, activeHost?.deviceId, activeHost?.sessionReady, refreshAllHostsInbox]);
+  }, [activeTopic?.id, activeHostId, activeHostSessionReady, refreshAllHostsInbox, saveTopicCache]);
 
-  useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+  const handleLoadOlderMessages = useCallback(async () => {
+    const tid = activeTopic?.id;
+    if (!tid || !activeHostId || !hasMoreMessages || loadingOlder || oldestSeq <= 0) return;
+    setLoadingOlder(true);
+    try {
+      const res = await api.listMessages(tid, {
+        compact: true,
+        limit: MOBILE_PAGE_LIMIT,
+        beforeSeq: oldestSeq,
+      });
+      const older = res.messages ?? [];
+      const nextHasMore = Boolean(res.hasMore);
+      const nextOldest = res.oldestSeq ?? older[0]?.seq ?? oldestSeq;
+      const el = timelineRef.current;
+      if (el) {
+        prependAnchorRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
+      }
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const merged = [...older.filter((m) => !seen.has(m.id)), ...prev];
+        saveTopicCache(`${activeHostId}:${tid}`, {
+          messages: merged,
+          approvals: topicApprovals,
+          activeAgents,
+          queue: topicQueue,
+          works: topicWorks,
+          hasMore: nextHasMore,
+          oldestSeq: nextOldest,
+        });
+        return merged;
+      });
+      setHasMoreMessages(nextHasMore);
+      setOldestSeq(nextOldest);
+    } catch {
+      prependAnchorRef.current = null;
+      showToast("加载更早消息失败");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [
+    activeTopic?.id,
+    activeHostId,
+    hasMoreMessages,
+    loadingOlder,
+    oldestSeq,
+    saveTopicCache,
+    topicApprovals,
+    activeAgents,
+    topicQueue,
+    topicWorks,
+    showToast,
+  ]);
 
-  // Refresh cross-host inbox when opening inbox or drawer
+  // Auto-load older messages when scrolling near top
   useEffect(() => {
-    if (overlay === "inbox" || overlay === "drawer") {
+    const root = timelineRef.current;
+    const sentinel = topSentinelRef.current;
+    if (!root || !sentinel || !hasMoreMessages || loadingOlder) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && scrolledTopicRef.current === activeTopic?.id) {
+          void handleLoadOlderMessages();
+        }
+      },
+      { root, rootMargin: "160px 0px 0px 0px" },
+    );
+    io.observe(sentinel);
+    return () => io.disconnect();
+  }, [hasMoreMessages, loadingOlder, activeTopic?.id, handleLoadOlderMessages]);
+
+  const handleTimelineScroll = useCallback(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const pinned = dist <= BOTTOM_PIN_THRESHOLD;
+    isPinnedBottomRef.current = pinned;
+    if (pinned) {
+      setShowJumpToBottom(false);
+      setHasUnreadBelow(false);
+    } else {
+      setShowJumpToBottom(dist > JUMP_BTN_THRESHOLD);
+    }
+  }, []);
+
+  const jumpToBottom = useCallback((smooth = true) => {
+    const el = timelineRef.current;
+    if (!el) return;
+    isPinnedBottomRef.current = true;
+    setShowJumpToBottom(false);
+    setHasUnreadBelow(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  }, []);
+
+  // Pre-paint scroll anchoring: instant bottom on topic switch, preserve anchor on prepend,
+  // follow tail when pinned or show "new message" pill when scrolled up.
+  useLayoutEffect(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    const anchor = prependAnchorRef.current;
+    if (anchor) {
+      prependAnchorRef.current = null;
+      const delta = el.scrollHeight - anchor.scrollHeight;
+      if (delta > 0) {
+        el.scrollTop = anchor.scrollTop + delta;
+      }
+      return;
+    }
+    const tid = activeTopic?.id ?? "";
+    if (!tid || messagesTopicId !== tid || messages.length === 0) return;
+    const tailMsg = messages[messages.length - 1];
+    const tailId = tailMsg?.id ?? "";
+    if (scrolledTopicRef.current !== tid) {
+      scrolledTopicRef.current = tid;
+      lastTailIdRef.current = tailId;
+      isPinnedBottomRef.current = true;
+      setShowJumpToBottom(false);
+      setHasUnreadBelow(false);
+      el.scrollTop = el.scrollHeight;
+      const raf = window.requestAnimationFrame(() => {
+        if (timelineRef.current && scrolledTopicRef.current === tid) {
+          timelineRef.current.scrollTop = timelineRef.current.scrollHeight;
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    if (tailId && lastTailIdRef.current !== tailId) {
+      lastTailIdRef.current = tailId;
+      if (isPinnedBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      } else if (tailMsg && tailMsg.channel !== "dm") {
+        setHasUnreadBelow(true);
+      }
+    }
+  }, [activeTopic?.id, messagesTopicId, messages]);
+
+  // Keep pinned to bottom while streaming text grows or lazy images settle
+  useEffect(() => {
+    const inner = timelineInnerRef.current;
+    if (!inner || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      const el = timelineRef.current;
+      if (!el || scrolledTopicRef.current !== activeTopic?.id) return;
+      if (isPinnedBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [activeTopic?.id]);
+
+  // Refresh cross-host inbox when opening the inbox sheet
+  useEffect(() => {
+    if (sheet === "inbox") {
       void refreshAllHostsInbox();
     }
-  }, [overlay, refreshAllHostsInbox]);
+  }, [sheet, refreshAllHostsInbox]);
 
   const totalPendingCount = useMemo(
     () => Object.values(pendingByHost).reduce((acc, arr) => acc + arr.length, 0),
@@ -391,72 +784,354 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
   const filteredTopics = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return topics;
-    return topics.filter(
+    let list = topics.filter((t) => !t.archived);
+    if (topicFilter === "active") {
+      list = list.filter((t) => t.status === "working");
+    } else if (topicFilter === "unread") {
+      list = list.filter((t) => t.unreadCount > 0);
+    } else if (topicFilter === "needs_reply") {
+      list = list.filter((t) => t.status === "needs_reply" || t.status === "error");
+    } else if (topicFilter === "pinned") {
+      list = list.filter((t) => t.pinned);
+    }
+    if (!q) return list;
+    return list.filter(
       (t) =>
         t.title.toLowerCase().includes(q) ||
-        (t.statusNote ?? "").toLowerCase().includes(q),
+        (t.statusNote ?? "").toLowerCase().includes(q) ||
+        (t.needsReplyNote ?? "").toLowerCase().includes(q) ||
+        t.projects.some((p) => p.name.toLowerCase().includes(q)),
     );
-  }, [topics, searchQuery]);
+  }, [topics, searchQuery, topicFilter]);
 
-  const handleSend = async () => {
-    const raw = draft.trim();
-    if (!raw || !activeTopic || sending) return;
-    const mentionAgent = selectedMentionId
-      ? agents.find((a) => a.id === selectedMentionId)
-      : undefined;
-    const content =
-      mentionAgent && !raw.includes(`@${mentionAgent.displayName}`) && !raw.includes(`@${mentionAgent.name}`)
-        ? `@${mentionAgent.displayName || mentionAgent.name} ${raw}`
-        : raw;
+  const activeAttentionTopics = useMemo(
+    () => filteredTopics.filter((t) => t.status !== "idle"),
+    [filteredTopics],
+  );
 
-    setSending(true);
-    setDraft("");
-    setMentionOpen(false);
-    try {
-      await api.postMessage(activeTopic.id, content);
-    } catch (e) {
-      setDraft(raw);
-      showToast(e instanceof Error ? e.message : "发送失败");
-    } finally {
-      setSending(false);
-    }
-  };
+  const recentIdleTopics = useMemo(
+    () => filteredTopics.filter((t) => t.status === "idle"),
+    [filteredTopics],
+  );
 
-  const handleStopTopic = async () => {
+  const handleSendMessage = useCallback(
+    async (content: string, attachmentIds: string[], delivery?: DeliveryMode) => {
+      if (!activeTopic) throw new Error("当前没有选中的话题");
+      isPinnedBottomRef.current = true;
+      const res = await api.postMessage(activeTopic.id, content, {
+        attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+        delivery,
+      });
+      if (res.queue) {
+        setTopicQueue(res.queue);
+      }
+      return { queued: Boolean(res.queued) };
+    },
+    [activeTopic],
+  );
+
+  const handleCancelTopic = useCallback(
+    async (keepQueue = true, agentId?: string) => {
+      if (!activeTopic) return;
+      try {
+        const res = await api.cancelTopic(activeTopic.id, { keepQueue, agentId });
+        if (res.queue) setTopicQueue(res.queue);
+        showToast(agentId ? "已停止该成员" : "已停止当前运行");
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : "停止失败");
+      }
+    },
+    [activeTopic, showToast],
+  );
+
+  const handleDismissStatus = useCallback(async () => {
     if (!activeTopic) return;
     try {
-      await api.cancelTopic(activeTopic.id);
-      showToast("已停止当前运行");
+      const updated = await api.dismissNeedsReply(activeTopic.id);
+      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      showToast("已标为已知晓");
+      void refreshAllHostsInbox();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "停止失败");
+      showToast(e instanceof Error ? e.message : "操作失败");
     }
+  }, [activeTopic, showToast, refreshAllHostsInbox]);
+
+  const handleChangeAgentEfforts = useCallback(
+    async (nextEfforts: Record<string, string>) => {
+      if (!activeTopic) return;
+      try {
+        const updated = await api.updateTopic(activeTopic.id, { agentEfforts: nextEfforts });
+        setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : "调整思考强度失败");
+      }
+    },
+    [activeTopic, showToast],
+  );
+
+  const selectTopic = useCallback(
+    (tid: string, targetHostId?: string) => {
+      const nextHostId = targetHostId || activeHostId;
+      if (targetHostId && targetHostId !== activeHostId) {
+        relayClient.setActiveHost(targetHostId);
+      }
+      if (tid !== activeTopicId || (targetHostId && targetHostId !== activeHostId)) {
+        scrolledTopicRef.current = "";
+        lastTailIdRef.current = "";
+        isPinnedBottomRef.current = true;
+        setShowJumpToBottom(false);
+        setHasUnreadBelow(false);
+        const cached = nextHostId ? topicCacheRef.current.get(`${nextHostId}:${tid}`) : undefined;
+        if (cached) {
+          setMessages(cached.messages);
+          setMessagesTopicId(tid);
+          setTopicApprovals(cached.approvals);
+          setActiveAgents(cached.activeAgents);
+          setTopicQueue(cached.queue);
+          setTopicWorks(cached.works);
+          setHasMoreMessages(cached.hasMore);
+          setOldestSeq(cached.oldestSeq);
+          setMessagesLoading(false);
+        } else {
+          setMessages([]);
+          setMessagesTopicId("");
+          setActiveAgents([]);
+          setTopicQueue(null);
+          setTopicWorks([]);
+          setHasMoreMessages(false);
+          setOldestSeq(0);
+          setMessagesLoading(true);
+        }
+        setActiveTopicId(tid);
+      }
+      setSheet("none");
+    },
+    [activeHostId, activeTopicId],
+  );
+
+  const openNewTopicSheet = () => {
+    setNewTopicTitle("");
+    setNewTopicProjectId(activeTopic?.projects[0]?.id ?? "");
+    setSheet("newTopic");
   };
 
-  const handleCreateTopic = async () => {
-    if (!activeHost) return;
+  const handleCreateTopicSubmit = async () => {
+    if (!activeHost || creatingTopic) return;
+    setCreatingTopic(true);
     try {
-      const created = await api.createTopic({ title: "手机新话题" });
+      const created = await api.createTopic({
+        title: newTopicTitle.trim() || undefined,
+        projectIds: newTopicProjectId ? [newTopicProjectId] : undefined,
+      });
       setTopics((prev) => [created, ...prev]);
-      setActiveTopicId(created.id);
-      setOverlay("none");
-      window.setTimeout(() => inputRef.current?.focus(), 120);
+      selectTopic(created.id);
+      setMessagesTopicId(created.id);
+      setMessagesLoading(false);
+      showToast("已创建新话题");
     } catch (e) {
       showToast(e instanceof Error ? e.message : "创建话题失败");
+    } finally {
+      setCreatingTopic(false);
     }
   };
 
-  const handleResolveApproval = async (
-    approvalId: string,
-    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+  const openTopicSettingsSheet = () => {
+    if (!activeTopic) return;
+    setTitleDraft(activeTopic.title);
+    setEndlessGoalDraft(activeTopic.endlessGoal ?? "");
+    setSheet("topicSettings");
+  };
+
+  const handleSetLeadAgent = async (agentId: string) => {
+    if (!activeTopic || topicSettingsBusy) return;
+    setTopicSettingsBusy(true);
+    try {
+      const nextLead = activeTopic.leadAgentId === agentId ? "" : agentId;
+      const updated = await api.updateTopic(activeTopic.id, { leadAgentId: nextLead });
+      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      showToast(nextLead ? "已更新本话题统筹" : "已取消本话题统筹");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "设置失败");
+    } finally {
+      setTopicSettingsBusy(false);
+    }
+  };
+
+  const handleToggleEndless = async () => {
+    if (!activeTopic || topicSettingsBusy) return;
+    setTopicSettingsBusy(true);
+    try {
+      const nextEnabled = !activeTopic.endlessMode;
+      const updated = await api.updateTopic(activeTopic.id, { endlessMode: nextEnabled });
+      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      showToast(nextEnabled ? "已开启无穷模式" : "已关闭无穷模式");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "切换失败");
+    } finally {
+      setTopicSettingsBusy(false);
+    }
+  };
+
+  const handleSaveEndlessGoal = async () => {
+    if (!activeTopic || topicSettingsBusy) return;
+    setTopicSettingsBusy(true);
+    try {
+      const updated = await api.updateTopic(activeTopic.id, {
+        endlessGoal: endlessGoalDraft.trim(),
+      });
+      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      showToast("已保存无穷目标");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "保存失败");
+    } finally {
+      setTopicSettingsBusy(false);
+    }
+  };
+
+  const handleSaveTopicTitle = async () => {
+    const clean = titleDraft.trim();
+    if (!activeTopic || !clean || clean === activeTopic.title || topicSettingsBusy) return;
+    setTopicSettingsBusy(true);
+    try {
+      const updated = await api.updateTopic(activeTopic.id, { title: clean });
+      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      showToast("已更新标题");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "更新标题失败");
+    } finally {
+      setTopicSettingsBusy(false);
+    }
+  };
+
+  const handleTogglePinTopic = async () => {
+    if (!activeTopic || topicSettingsBusy) return;
+    setTopicSettingsBusy(true);
+    try {
+      const updated = await api.updateTopic(activeTopic.id, { pinned: !activeTopic.pinned });
+      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      showToast(updated.pinned ? "已置顶话题" : "已取消置顶");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setTopicSettingsBusy(false);
+    }
+  };
+
+  const handleArchiveActiveTopic = async () => {
+    if (!activeTopic || topicSettingsBusy) return;
+    setTopicSettingsBusy(true);
+    try {
+      const updated = await api.updateTopic(activeTopic.id, { archived: true });
+      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      const nextVisible = topics.find((t) => t.id !== activeTopic.id && !t.archived);
+      setSheet("none");
+      if (nextVisible) {
+        selectTopic(nextVisible.id);
+      } else {
+        setActiveTopicId("");
+      }
+      showToast("已归档话题");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "归档失败");
+    } finally {
+      setTopicSettingsBusy(false);
+    }
+  };
+
+  const handleOpenFilePreview = useCallback(
+    (rawRef: string) => {
+      if (!activeTopic) return;
+      const parsed = parseFileRefRange(rawRef);
+      setFilePreviewRef(rawRef);
+      setFilePreviewData(null);
+      setFilePreviewError("");
+      setFilePreviewLoading(true);
+      setSheet("filePreview");
+      void api
+        .getTopicFile(activeTopic.id, parsed.path, {
+          start: parsed.startLine,
+          end: parsed.endLine,
+        })
+        .then((data) => {
+          setFilePreviewData(data);
+        })
+        .catch((e) => {
+          setFilePreviewError(e instanceof Error ? e.message : "读取文件失败");
+        })
+        .finally(() => {
+          setFilePreviewLoading(false);
+        });
+    },
+    [activeTopic],
+  );
+
+  const handleResolveApproval = useCallback(
+    async (
+      approvalId: string,
+      body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+    ) => {
+      const updated = await api.resolveApproval(approvalId, {
+        ...body,
+        decidedBy: "手机端",
+      });
+      setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
+      showToast("已回执");
+      void refreshAllHostsInbox();
+    },
+    [refreshAllHostsInbox, showToast],
+  );
+
+  const handleResolveDecision = useCallback(
+    async (msgId: string, option: string) => {
+      if (!activeTopic) return;
+      try {
+        const updated = await api.resolveDecision(activeTopic.id, msgId, option, "手机端");
+        setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+        showToast(`已拍板：${option}`);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : "拍板失败");
+      }
+    },
+    [activeTopic, showToast],
+  );
+
+  const handleFillComposer = useCallback((text: string) => {
+    setExternalFillRequest({ id: Date.now(), text });
+  }, []);
+
+  const handleResolveInboxApproval = async (
+    entry: MultiHostInboxEntry,
+    body: { decision: "approve" | "reject" | "choose"; option?: string },
   ) => {
-    const updated = await api.resolveApproval(approvalId, {
-      ...body,
-      decidedBy: "手机端",
-    });
-    setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
-    showToast("已回执");
-    void refreshAllHostsInbox();
+    const apr = entry.approval;
+    if (!apr || resolvingAprId) return;
+    setResolvingAprId(apr.id);
+    try {
+      const payload = { ...body, decidedBy: "手机端" };
+      if (entry.hostId === activeHost?.deviceId) {
+        const updated = await api.resolveApproval(apr.id, payload);
+        setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
+      } else {
+        const res = await relayClient.request(
+          `/api/v1/approvals/${encodeURIComponent(apr.id)}/resolve`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+          entry.hostId,
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      }
+      showToast(
+        body.option ? `已选：${body.option}` : body.decision === "approve" ? "已批准" : "已拒绝",
+      );
+      await refreshAllHostsInbox();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setResolvingAprId("");
+    }
   };
 
   const handlePairSubmit = async (raw: string) => {
@@ -467,7 +1142,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     try {
       const host = await relayClient.pairFromPayload(text);
       setPairInput("");
-      setOverlay("none");
+      setSheet("none");
       showToast(`已加密配对：${host.deviceName}`);
     } catch (e) {
       setPairError(e instanceof Error ? e.message : String(e));
@@ -485,6 +1160,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   }, []);
 
   useEffect(() => () => stopCameraScan(), [stopCameraScan]);
+
+  const closeSheet = useCallback(() => {
+    stopCameraScan();
+    setConfirmRemoveHostId("");
+    setSheet("none");
+  }, [stopCameraScan]);
 
   const startCameraScan = async () => {
     setPairError("");
@@ -547,678 +1228,1271 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     [activeTopic?.leadAgentId, agents],
   );
 
-  const visibleMessages = useMemo(
-    () => messages.filter((m) => m.channel !== "dm"),
-    [messages],
+  const agentById = useMemo(() => {
+    const map = new Map<string, Agent>();
+    for (const a of agents) map.set(a.id, a);
+    return map;
+  }, [agents]);
+
+  const worksById = useMemo(() => {
+    const map = new Map<string, Work>();
+    for (const w of topicWorks) map.set(w.id, w);
+    return map;
+  }, [topicWorks]);
+
+  const agentRuntimeMetaById = useMemo(() => {
+    const map = new Map<string, AgentRuntimeBadgeMeta>();
+    for (const a of agents) {
+      const ov = activeTopic?.agentEfforts?.[a.id];
+      const display = resolveAgentRuntimeDisplay(a, harnesses, ov);
+      const formatted = resolveFormattedAgentRuntime(a, harnesses, ov);
+      map.set(a.id, {
+        line: formatted.fullText,
+        modelBadge: display.modelShortLabel,
+        effortBadge: display.effortLabel,
+        effortTier: display.effortTier,
+        effortOverridden: display.effortSource === "topic",
+      });
+    }
+    return map;
+  }, [agents, harnesses, activeTopic?.agentEfforts]);
+
+  const timelineItems = useMemo(
+    () => (messagesTopicId === activeTopic?.id ? groupMobileTimelineItems(messages) : []),
+    [messages, messagesTopicId, activeTopic?.id],
   );
 
+  const effectiveActiveAgents = useMemo(() => {
+    const ids = new Set<string>(activeAgents);
+    for (const m of messages) {
+      if (m.status === "streaming" && m.agentId) ids.add(m.agentId);
+    }
+    return Array.from(ids);
+  }, [activeAgents, messages]);
+
+  const recentResponderId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.channel !== "dm" && m.senderType === "agent" && m.agentId) {
+        return m.agentId;
+      }
+    }
+    return activeTopic?.preferredAgentIds?.[0] ?? "";
+  }, [messages, activeTopic?.preferredAgentIds]);
+
   const styleCtxVal = useMemo(() => ({ uiStyle, presets: catPresets }), [uiStyle, catPresets]);
+  const isWorking = activeTopic?.status === "working" || effectiveActiveAgents.length > 0;
+  const statusDismissible =
+    activeTopic?.status === "needs_reply" || activeTopic?.status === "error";
+  const hostConnecting = Boolean(activeHost && !activeHost.statusKnown);
+  const hostConfirmedOffline = Boolean(activeHost && activeHost.statusKnown && !activeHost.online);
+  const hasLoadedContent = timelineItems.length > 0 || topics.length > 0;
+  const headerDotClass = hostConnecting
+    ? "is-working"
+    : !activeHost?.online
+      ? "is-idle"
+      : activeTopic && activeTopic.status !== "idle"
+        ? topicStatusClass(activeTopic.status)
+        : "is-on";
+
+  const renderTopicRow = (t: Topic, idx: number) => {
+    const topicLead = t.leadAgentId ? agentById.get(t.leadAgentId) : undefined;
+    const primaryProj = t.projects[0];
+    return (
+      <div key={t.id}>
+        {idx > 0 && <div className="m-bs-div" />}
+        <button
+          type="button"
+          className={`m-bs-row${t.id === activeTopic?.id ? " is-selected" : ""}${t.unreadCount > 0 ? " is-unread" : ""}`}
+          onClick={() => selectTopic(t.id)}
+        >
+          {topicLead ? (
+            <AgentAvatar agent={topicLead} size={AVATAR_SIZE.compact} />
+          ) : (
+            <span className="m-bs-row-dotwrap">
+              <span className={`m-dot ${topicStatusClass(t.status)}`} />
+            </span>
+          )}
+          <span className="m-bs-row-main">
+            <span className="m-bs-row-title-line">
+              {t.pinned && <Pin size={11} className="m-topic-pin-ico" />}
+              <span className="m-bs-row-title">{t.title || "未命名话题"}</span>
+              {t.endlessMode && (
+                <InfinityIcon size={12} className="m-topic-endless-ico" />
+              )}
+            </span>
+            <span className={`m-bs-row-sub${t.status === "error" ? " is-err" : ""}`}>
+              {primaryProj ? `${primaryProj.name}${t.needsReplyNote || t.statusNote ? ` · ${t.needsReplyNote || t.statusNote}` : ""}` : (t.needsReplyNote || t.statusNote || "纯讨论")}
+            </span>
+          </span>
+          {t.unreadCount > 0 ? (
+            <span className="m-topic-unread">{t.unreadCount}</span>
+          ) : (
+            <span className={`m-dot ${topicStatusClass(t.status)}`} />
+          )}
+        </button>
+      </div>
+    );
+  };
+
+  const filePreviewLines = useMemo(() => {
+    if (!filePreviewData?.content) return [];
+    return filePreviewData.content.split(/\r?\n/);
+  }, [filePreviewData?.content]);
 
   return (
     <UIStyleContext.Provider value={styleCtxVal}>
-      <div className="m-shell">
-        {/* ================= Top Bar (46px authentic Clowder chat-topbar) ================= */}
-        <header className="m-topbar">
-          <div className="m-topbar-left">
+      <div className="m-shell" style={viewportStyle}>
+        {/* ================= Quiet Borderless Paper Header ================= */}
+        <header className="m-header">
+          {activeHost ? (
             <button
               type="button"
-              className="icon-btn m-menu-btn"
-              onClick={() => setOverlay("drawer")}
-              aria-label="打开设备与话题列表"
+              className="m-head-txt"
+              onClick={() => setSheet("topics")}
+              aria-label="切换话题或电脑"
             >
-              <PanelLeft size={17} />
-              {totalPendingCount > 0 && <span className="m-menu-dot" />}
-            </button>
-            {activeHost ? (
-              <>
-                <button
-                  type="button"
-                  className="m-crumb-host"
-                  onClick={() => setOverlay("drawer")}
-                >
-                  <span className={`m-dot ${activeHost.online ? "is-on" : "is-idle"}`} />
-                  <span>{activeHost.deviceName}</span>
-                </button>
-                <span className="m-crumb-sep">/</span>
-                <span className="m-crumb-title">
+              <span className="m-head-title-line">
+                <span className="m-head-title">
                   {activeTopic?.title || (hostLoadError ? "连接异常" : "暂无话题")}
                 </span>
-              </>
-            ) : (
-              <span className="m-crumb-title">猫咖远程工作台</span>
-            )}
-          </div>
-
-          <div className="m-topbar-right">
-            {activeTopic && activeTopic.status !== "idle" && (
-              <span
-                className={`m-status-pill ${topicStatusClass(activeTopic.status)}`}
-                onClick={() => {
-                  if (activeTopic.status === "needs_reply" || activeTopic.status === "error") {
-                    void api
-                      .dismissNeedsReply(activeTopic.id)
-                      .then((u) => setTopics((prev) => prev.map((t) => (t.id === u.id ? u : t))))
-                      .catch(() => {});
-                  }
-                }}
-              >
-                <span className={`m-dot ${topicStatusClass(activeTopic.status)}`} />
-                {activeTopic.status === "working"
-                  ? "干活中"
-                  : activeTopic.status === "needs_reply"
-                    ? "等你回复"
-                    : "出错了"}
+                {activeTopic?.endlessMode && (
+                  <InfinityIcon size={13} className="m-head-endless-ico" />
+                )}
               </span>
-            )}
-            {leadAgent && (
-              <span className="m-lead-badge" title={`统筹：${leadAgent.displayName}`}>
-                <AgentAvatar agent={leadAgent} size={AVATAR_SIZE.control} />
-                <span className="m-lead-compass">
-                  <Compass size={9} />
+              <span className="m-head-sub">
+                <span className={`m-dot ${headerDotClass}`} />
+                <span className="m-head-host">{activeHost.deviceName}</span>
+                {activeTopic?.projects[0] && (
+                  <>
+                    <span className="m-head-sep">·</span>
+                    <span className="m-head-proj">{activeTopic.projects[0].name}</span>
+                  </>
+                )}
+                <span className="m-head-sep">·</span>
+                <span>
+                  {topicStatusLabel(activeTopic?.status, activeHost.online, activeHost.statusKnown)}
                 </span>
               </span>
+            </button>
+          ) : (
+            <div className="m-head-txt">
+              <span className="m-head-title">猫咖远程工作台</span>
+              <span className="m-head-sub">
+                <Lock size={11} />
+                <span>端到端加密</span>
+              </span>
+            </div>
+          )}
+
+          <div className="m-head-right">
+            {activeHost && (
+              <button
+                type="button"
+                className={`m-inbox-pill${totalPendingCount === 0 ? " is-clear" : ""}`}
+                onClick={() => setSheet("inbox")}
+                aria-label={`收件箱，${totalPendingCount} 条待办`}
+              >
+                <Inbox size={13} />
+                <span>{totalPendingCount > 0 ? `待办 ${totalPendingCount}` : "待办"}</span>
+              </button>
+            )}
+            {activeHost && activeTopic && (
+              <button
+                type="button"
+                className={`m-lead-btn${leadAgent ? " has-lead" : ""}`}
+                onClick={openTopicSettingsSheet}
+                title={leadAgent ? `统筹：${leadAgent.displayName}（点击调整话题设置）` : "设置本话题统筹与选项"}
+                aria-label={leadAgent ? `统筹：${leadAgent.displayName}` : "话题设置"}
+              >
+                {leadAgent ? (
+                  <>
+                    <AgentAvatar agent={leadAgent} size={AVATAR_SIZE.control} />
+                    <span className="m-lead-compass">
+                      <Compass size={9} />
+                    </span>
+                  </>
+                ) : (
+                  <Compass size={15} />
+                )}
+              </button>
             )}
           </div>
         </header>
 
-        {/* ================= Main Conversation Timeline ================= */}
-        <main className="m-timeline">
-          {!activeHost ? (
-            <div className="m-empty-center">
-              <div className="m-empty-ico">
-                <QrCode size={24} />
-              </div>
-              <h2>连接你的电脑猫咖</h2>
-              <p>所有通信经由端到端加密隧道直达本机，腾讯云中继仅盲转密文。</p>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => setOverlay("devices")}
-              >
-                <QrCode size={14} />
-                <span>扫码配对电脑</span>
-              </button>
-            </div>
-          ) : !activeHost.online || hostLoadError ? (
-            <div className="m-empty-center">
-              <div className="m-empty-ico">
-                <Lock size={22} />
-              </div>
-              <h2>{activeHost.online ? "正在建立加密会话…" : `${activeHost.deviceName} 当前离线`}</h2>
-              <p>{hostLoadError || "确认目标电脑上的猫咖正在运行且已开启远程互联。"}</p>
-              <div className="m-empty-btns">
-                <button
-                  type="button"
-                  className="btn subtle"
-                  onClick={() => void loadActiveHostData()}
-                >
-                  <RefreshCw size={14} />
-                  <span>重试连接</span>
-                </button>
+        {/* ================= Subtle Non-Destructive Connection Banner ================= */}
+        {activeHost && hasLoadedContent && (hostConnecting || hostConfirmedOffline || hostLoadError) && (
+          <div className={`m-conn-bar${hostConfirmedOffline || hostLoadError ? " is-warn" : ""}`}>
+            <span className={`m-dot ${hostConnecting ? "is-working" : "is-needs-reply"}`} />
+            <span className="m-conn-bar-txt">
+              {hostConnecting
+                ? "正在重连中继…"
+                : hostConfirmedOffline
+                  ? `${activeHost.deviceName} 暂时离线，重连后自动同步`
+                  : hostLoadError}
+            </span>
+            <button
+              type="button"
+              className="m-conn-bar-btn"
+              onClick={() => {
+                relayClient.wakeAndVerify();
+                void loadActiveHostData();
+              }}
+            >
+              重试
+            </button>
+          </div>
+        )}
+
+        {/* ================= Dismissible Needs-Reply / Error Banner ================= */}
+        {activeHost?.online && activeTopic && statusDismissible && (
+          <div className={`m-status-bar${activeTopic.status === "error" ? " is-err" : ""}`}>
+            <span className={`m-dot ${topicStatusClass(activeTopic.status)}`} />
+            <span className="m-status-bar-txt">
+              {activeTopic.needsReplyNote ||
+                activeTopic.statusNote ||
+                (activeTopic.status === "error" ? "本话题运行出错" : "等待你的回复")}
+            </span>
+            <button
+              type="button"
+              className="m-status-bar-btn"
+              onClick={() => void handleDismissStatus()}
+            >
+              已知晓
+            </button>
+          </div>
+        )}
+
+        {/* ================= Full-Width Conversation Timeline ================= */}
+        <div className="m-timeline-stage">
+          <main
+            className="m-timeline"
+            ref={timelineRef}
+            onScroll={handleTimelineScroll}
+          >
+            {!activeHost ? (
+              <div className="m-empty-center">
+                <div className="m-empty-ico">
+                  <QrCode size={24} />
+                </div>
+                <h2>连接你的电脑猫咖</h2>
+                <p>所有通信经由端到端加密隧道直达本机，中继服务器仅盲转密文。</p>
                 <button
                   type="button"
                   className="btn primary"
-                  onClick={() => setOverlay("drawer")}
+                  onClick={() => setSheet("devices")}
                 >
-                  切换设备
+                  <QrCode size={14} />
+                  <span>扫码配对电脑</span>
                 </button>
               </div>
-            </div>
-          ) : messagesLoading && visibleMessages.length === 0 ? (
-            <div className="m-empty-center">
-              <p>正在解密同步话题…</p>
-            </div>
-          ) : !activeTopic ? (
-            <div className="m-empty-center">
-              <p>这台电脑还没有话题</p>
-              <button type="button" className="btn primary" onClick={() => void handleCreateTopic()}>
-                <Plus size={14} />
-                <span>新建话题</span>
-              </button>
-            </div>
-          ) : (
-            <div className="m-timeline-inner">
-              {visibleMessages.map((msg) => {
-                if (msg.senderType === "user") {
-                  return (
-                    <div key={msg.id} className="m-msg-user">
-                      {msg.content}
-                    </div>
-                  );
-                }
-                const agent = agents.find((a) => a.id === msg.agentId);
-                const hasSteps = Boolean(msg.toolEvents?.length || msg.thinking);
-                const approval = msg.approvalId ? topicApprovals[msg.approvalId] : undefined;
-                return (
-                  <div key={msg.id} className="m-msg-agent">
-                    {agent ? (
-                      <AgentAvatar agent={agent} size={AVATAR_SIZE.control} />
-                    ) : (
-                      <span className="m-sys-av">猫</span>
-                    )}
-                    <div className="m-msg-agent-col">
-                      <div className="m-msg-agent-head">
-                        <span className="m-msg-agent-name">
-                          {agent?.displayName || msg.senderName || "系统"}
-                        </span>
-                        <span className="m-msg-agent-time">{formatMsgTime(msg.createdAt)}</span>
-                      </div>
-                      {hasSteps && (
-                        <ProcessSteps
-                          message={msg}
-                          topicId={activeTopic.id}
-                          agents={agents}
-                          onOpenFile={(p) => showToast(`文件：${p}`)}
-                          hasBodyAfter={Boolean(msg.content?.trim())}
-                        />
-                      )}
-                      {msg.content?.trim() && (
-                        <div className="m-msg-body">
-                          <MarkdownContent
-                            content={msg.content}
-                            topicId={activeTopic.id}
-                            agents={agents}
-                            streaming={msg.status === "streaming"}
-                            onFillComposer={(text) => setDraft(text)}
-                          />
-                        </div>
-                      )}
-                      {approval && (
-                        <InlineApprovalCard
-                          approval={approval}
-                          agents={agents}
-                          onResolve={handleResolveApproval}
-                        />
-                      )}
-                      {msg.errorText && <div className="msg-error">{msg.errorText}</div>}
-                    </div>
-                  </div>
-                );
-              })}
-              <div ref={timelineEndRef} />
-            </div>
-          )}
-        </main>
-
-        {/* ================= Bottom Composer (authentic borderless Clowder box) ================= */}
-        {activeHost && activeHost.online && activeTopic && (
-          <footer className="m-composer-wrap">
-            <div className="m-composer-box">
-              {mentionOpen && (
-                <div className="m-mention-pop">
-                  <button
-                    type="button"
-                    className={`m-mention-row${selectedMentionId === "" ? " is-active" : ""}`}
-                    onClick={() => {
-                      setSelectedMentionId("");
-                      setMentionOpen(false);
-                    }}
-                  >
-                    <span>自动路由（默认）</span>
-                    {selectedMentionId === "" && <Check size={13} />}
-                  </button>
-                  {readyAgents.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={`m-mention-row${selectedMentionId === a.id ? " is-active" : ""}`}
-                      onClick={() => {
-                        setSelectedMentionId(a.id);
-                        setMentionOpen(false);
-                      }}
-                    >
-                      <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
-                      <span>{a.displayName}</span>
-                      {selectedMentionId === a.id && <Check size={13} />}
-                    </button>
-                  ))}
+            ) : !hasLoadedContent && hostConnecting ? (
+              <div className="m-empty-center">
+                <div className="m-empty-ico">
+                  <Lock size={22} />
                 </div>
-              )}
-
-              <textarea
-                ref={inputRef}
-                className="m-composer-input"
-                rows={1}
-                placeholder="输入消息，或用键盘语音听写…"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-              />
-              <div className="m-composer-bar">
-                <button
-                  type="button"
-                  className="m-mention-trigger"
-                  onClick={() => setMentionOpen((v) => !v)}
-                  title="选择点名成员"
-                >
-                  <span className="m-av-stack">
-                    {(selectedMentionId
-                      ? [
-                          ...readyAgents.filter((a) => a.id === selectedMentionId),
-                          ...readyAgents.filter((a) => a.id !== selectedMentionId).slice(0, 2),
-                        ]
-                      : readyAgents.slice(0, 3)
-                    ).map((a, idx) => (
-                      <span
-                        key={a.id}
-                        className={`m-av-stack-item${selectedMentionId && idx > 0 ? " is-dim" : ""}`}
-                      >
-                        <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
-                      </span>
-                    ))}
-                  </span>
-                </button>
-
-                <div className="m-composer-right">
-                  {activeTopic.status === "working" && (
-                    <button
-                      type="button"
-                      className="m-stop-btn"
-                      onClick={() => void handleStopTopic()}
-                      title="停止当前运行"
-                      aria-label="停止当前运行"
-                    >
-                      <Square size={12} fill="currentColor" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="m-send-btn"
-                    disabled={!draft.trim() || sending}
-                    onClick={() => void handleSend()}
-                    title="发送"
-                    aria-label="发送"
-                  >
-                    <ArrowUp size={16} />
-                  </button>
-                </div>
+                <h2>正在连接 {activeHost.deviceName}…</h2>
+                <p>端到端加密通道握手中，请稍候。</p>
               </div>
-            </div>
-          </footer>
-        )}
-
-        {/* ================= Slide-Over Scheme B Drawer (52px Host Rail + Clowder Sidebar) ================= */}
-        {overlay === "drawer" && (
-          <div className="m-scrim" onClick={() => setOverlay("none")}>
-            <aside className="m-drawer" onClick={(e) => e.stopPropagation()}>
-              {/* Left 52px Host Rail */}
-              <div className="m-host-rail">
-                {snap.hosts.map((h) => {
-                  const cnt = pendingByHost[h.deviceId]?.length ?? 0;
-                  return (
-                    <button
-                      key={h.deviceId}
-                      type="button"
-                      className={`m-host-btn${h.deviceId === activeHost?.deviceId ? " is-active" : ""}${!h.online ? " is-offline" : ""}`}
-                      title={`${h.deviceName}${h.online ? "（在线）" : "（离线）"}`}
-                      onClick={() => {
-                        relayClient.setActiveHost(h.deviceId);
-                      }}
-                    >
-                      {pickHostIcon(h.deviceName)}
-                      <span className={`m-host-dot${h.online ? " is-on" : ""}`} />
-                      {cnt > 0 && <span className="m-host-badge">{cnt}</span>}
-                    </button>
-                  );
-                })}
-                <div className="m-rail-spacer" />
-                <button
-                  type="button"
-                  className="m-host-btn"
-                  title="配对新电脑"
-                  onClick={() => setOverlay("devices")}
-                >
-                  <Plus size={16} />
-                </button>
-                <span className="m-rail-lock" title="端到端加密已开启">
-                  <Lock size={13} />
-                </span>
-              </div>
-
-              {/* Right Authentic Clowder Sidebar */}
-              <div className="m-sb">
-                <div className="m-sb-host-head">
-                  <span className="m-sb-host-name">{activeHost?.deviceName || "未连接"}</span>
-                  <span className={`m-sb-host-state${activeHost?.online ? " is-on" : ""}`}>
-                    {activeHost?.online ? "在线" : "离线"}
-                  </span>
+            ) : !hasLoadedContent && (hostConfirmedOffline || hostLoadError) ? (
+              <div className="m-empty-center">
+                <div className="m-empty-ico">
+                  <Lock size={22} />
                 </div>
-
-                <div className="m-sb-search">
-                  <Search size={14} />
-                  <input
-                    type="text"
-                    placeholder="搜索话题…"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  className="m-sb-nav-row"
-                  onClick={() => setOverlay("inbox")}
-                >
-                  <Inbox size={15} />
-                  <span>收件箱</span>
-                  <span className={`m-sb-badge${totalPendingCount === 0 ? " is-zero" : ""}`}>
-                    {totalPendingCount}
-                  </span>
-                </button>
-
-                <div className="m-sb-sec">
-                  <span>话题</span>
-                  <span>{filteredTopics.length}</span>
-                </div>
-
-                <div className="m-sb-topics">
-                  {filteredTopics.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`m-topic-row${t.id === activeTopic?.id ? " is-selected" : ""}${t.unreadCount > 0 ? " is-unread" : ""}`}
-                      onClick={() => {
-                        setActiveTopicId(t.id);
-                        setOverlay("none");
-                      }}
-                    >
-                      <div className="m-topic-row-main">
-                        <span className={`m-dot ${topicStatusClass(t.status)}`} />
-                        <span className="m-topic-row-title">{t.title || "未命名话题"}</span>
-                        {t.unreadCount > 0 && (
-                          <span className="m-topic-unread">{t.unreadCount}</span>
-                        )}
-                      </div>
-                      {(t.statusNote || t.needsReplyNote) && (
-                        <div className={`m-topic-sub${t.status === "error" ? " is-err" : ""}`}>
-                          {t.needsReplyNote || t.statusNote}
-                        </div>
-                      )}
-                    </button>
-                  ))}
-                  {filteredTopics.length === 0 && (
-                    <div className="m-sb-empty">没有匹配的话题</div>
-                  )}
-                </div>
-
-                <div className="m-sb-footer">
-                  <button
-                    type="button"
-                    className="m-sb-new-btn"
-                    disabled={!activeHost?.online}
-                    onClick={() => void handleCreateTopic()}
-                  >
-                    <Plus size={15} />
-                    <span>新建话题</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="设备与外观设置"
-                    onClick={() => setOverlay("devices")}
-                  >
-                    <Settings size={15} />
-                  </button>
-                </div>
-              </div>
-            </aside>
-          </div>
-        )}
-
-        {/* ================= Cross-Device Inbox Sheet ================= */}
-        {overlay === "inbox" && (
-          <div className="m-scrim" onClick={() => setOverlay("none")}>
-            <section className="m-full-sheet" onClick={(e) => e.stopPropagation()}>
-              <div className="m-sheet-head">
-                <div className="m-sheet-head-top">
-                  <h3>收件箱</h3>
-                  <div className="m-sheet-head-right">
-                    <span className="m-seg">
-                      <button
-                        type="button"
-                        className={`m-seg-btn${inboxTab === "pending" ? " is-active" : ""}`}
-                        onClick={() => setInboxTab("pending")}
-                      >
-                        待办
-                      </button>
-                      <button
-                        type="button"
-                        className={`m-seg-btn${inboxTab === "history" ? " is-active" : ""}`}
-                        onClick={() => setInboxTab("history")}
-                      >
-                        历史
-                      </button>
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => setOverlay("none")}
-                      aria-label="关闭"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                </div>
-                {inboxTab === "pending" && (
-                  <div className="m-filter-row">
-                    <button
-                      type="button"
-                      className={`m-fpill${inboxScope === "all" ? " is-active" : ""}`}
-                      onClick={() => setInboxScope("all")}
-                    >
-                      全部设备
-                    </button>
-                    {activeHost && (
-                      <button
-                        type="button"
-                        className={`m-fpill${inboxScope === "current" ? " is-active" : ""}`}
-                        onClick={() => setInboxScope("current")}
-                      >
-                        仅 {activeHost.deviceName}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="m-sheet-list">
-                {inboxTab === "pending" ? (
-                  visibleInboxEntries.length === 0 ? (
-                    <div className="m-sheet-empty">全部待办已清空</div>
-                  ) : (
-                    visibleInboxEntries.map((entry) => (
-                      <button
-                        key={`${entry.hostId}:${entry.key}`}
-                        type="button"
-                        className="m-inbox-item"
-                        onClick={() => {
-                          if (entry.hostId !== activeHost?.deviceId) {
-                            relayClient.setActiveHost(entry.hostId);
-                          }
-                          setActiveTopicId(entry.topicId);
-                          setOverlay("none");
-                        }}
-                      >
-                        <div className="m-inbox-top">
-                          <span className="m-inbox-host">{entry.hostName}</span>
-                          <span className="m-inbox-kind">{entry.badgeLabel}</span>
-                        </div>
-                        <div className="m-inbox-title">{entry.title}</div>
-                        <div className="m-inbox-sub">{entry.topicTitle}</div>
-                      </button>
-                    ))
-                  )
-                ) : handledApprovals.length === 0 ? (
-                  <div className="m-sheet-empty">暂无历史审批记录</div>
-                ) : (
-                  handledApprovals.map((apr) => (
-                    <button
-                      key={apr.id}
-                      type="button"
-                      className="m-inbox-item"
-                      onClick={() => {
-                        setActiveTopicId(apr.topicId);
-                        setOverlay("none");
-                      }}
-                    >
-                      <div className="m-inbox-top">
-                        <span className="m-inbox-host">{activeHost?.deviceName}</span>
-                        <span className="m-inbox-kind">
-                          {apr.status === "approved" ? "已通过" : apr.status}
-                        </span>
-                      </div>
-                      <div className="m-inbox-title">{apr.title}</div>
-                      <div className="m-inbox-sub">{apr.topicTitle || "未命名话题"}</div>
-                    </button>
-                  ))
-                )}
-              </div>
-            </section>
-          </div>
-        )}
-
-        {/* ================= Devices & QR Pairing Sheet ================= */}
-        {overlay === "devices" && (
-          <div
-            className="m-scrim"
-            onClick={() => {
-              if (snap.hosts.length > 0) {
-                stopCameraScan();
-                setOverlay("none");
-              }
-            }}
-          >
-            <section className="m-full-sheet" onClick={(e) => e.stopPropagation()}>
-              <div className="m-sheet-head">
-                <div className="m-sheet-head-top">
-                  <h3>已配对电脑</h3>
-                  {snap.hosts.length > 0 && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => {
-                        stopCameraScan();
-                        setOverlay("none");
-                      }}
-                      aria-label="关闭"
-                    >
-                      <X size={16} />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="m-pair-body">
-                {pairError && <div className="msg-error">{pairError}</div>}
-
-                <button
-                  type="button"
-                  className="btn primary m-scan-btn"
-                  disabled={pairBusy}
-                  onClick={() => (scanning ? stopCameraScan() : void startCameraScan())}
-                >
-                  <QrCode size={15} />
-                  <span>{scanning ? "停止扫码" : "扫描电脑端配对二维码"}</span>
-                </button>
-
-                {scanning && (
-                  <div className="m-scan-preview">
-                    <video ref={videoRef} playsInline muted />
-                  </div>
-                )}
-
-                <div className="m-paste-pair">
-                  <input
-                    type="text"
-                    placeholder="或粘贴电脑端复制的配对链接（含 #pair=）…"
-                    value={pairInput}
-                    onChange={(e) => setPairInput(e.target.value)}
-                  />
+                <h2>{hostConfirmedOffline ? `${activeHost.deviceName} 当前离线` : "连接暂时中断"}</h2>
+                <p>{hostLoadError || "确认目标电脑上的猫咖正在运行且已开启远程互联。"}</p>
+                <div className="m-empty-btns">
                   <button
                     type="button"
                     className="btn subtle"
-                    disabled={!pairInput.trim() || pairBusy}
-                    onClick={() => void handlePairSubmit(pairInput)}
+                    onClick={() => {
+                      relayClient.wakeAndVerify();
+                      void loadActiveHostData();
+                    }}
                   >
-                    {pairBusy ? "配对中…" : "绑定"}
+                    <RefreshCw size={14} />
+                    <span>重试连接</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => setSheet("devices")}
+                  >
+                    管理设备
                   </button>
                 </div>
-
-                {snap.hosts.length > 0 && (
-                  <div className="inset-group">
-                    {snap.hosts.map((h) => (
-                      <div key={h.deviceId} className="inset-row m-dev-row">
-                        <button
-                          type="button"
-                          className="m-dev-row-main"
-                          onClick={() => {
-                            relayClient.setActiveHost(h.deviceId);
-                            setOverlay("none");
-                          }}
-                        >
-                          <span className="m-dev-row-title">
-                            <span className={`m-dot ${h.online ? "is-on" : "is-idle"}`} />
-                            <strong>{h.deviceName}</strong>
-                          </span>
-                          <span className="m-dev-fp">{h.fingerprint}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="移除此电脑"
-                          onClick={() => void relayClient.removeHost(h.deviceId)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))}
+              </div>
+            ) : messagesLoading && timelineItems.length === 0 ? (
+              <div className="m-empty-center">
+                <p>正在解密同步话题…</p>
+              </div>
+            ) : !activeTopic ? (
+              <div className="m-empty-center">
+                <p>这台电脑还没有话题</p>
+                <button type="button" className="btn primary" onClick={openNewTopicSheet}>
+                  <Plus size={14} />
+                  <span>新建话题</span>
+                </button>
+              </div>
+            ) : (
+              <div className="m-timeline-inner" ref={timelineInnerRef}>
+                {hasMoreMessages && (
+                  <div ref={topSentinelRef} className="m-load-more-wrap">
+                    <button
+                      type="button"
+                      className="m-load-more-btn"
+                      disabled={loadingOlder}
+                      onClick={() => void handleLoadOlderMessages()}
+                    >
+                      {loadingOlder ? "正在加载更早消息…" : "加载更早消息"}
+                    </button>
                   </div>
                 )}
 
-                <div className="inset-group">
-                  <div className="inset-row m-dev-row">
-                    <span style={{ fontSize: 13, fontWeight: 500, color: "var(--ink-strong)" }}>
-                      外观主题
-                    </span>
-                    <span className="m-seg">
-                      <button
-                        type="button"
-                        className={`m-seg-btn${themeChoice === "system" ? " is-active" : ""}`}
-                        onClick={() => setThemeChoice("system")}
-                      >
-                        自动
-                      </button>
-                      <button
-                        type="button"
-                        className={`m-seg-btn${themeChoice === "light" ? " is-active" : ""}`}
-                        onClick={() => setThemeChoice("light")}
-                      >
-                        浅色
-                      </button>
-                      <button
-                        type="button"
-                        className={`m-seg-btn${themeChoice === "dark" ? " is-active" : ""}`}
-                        onClick={() => setThemeChoice("dark")}
-                      >
-                        深色
-                      </button>
-                    </span>
+                {timelineItems.length === 0 && (
+                  <div className="m-empty-topic-hint">
+                    直接输入需求，或点左下角头像呼叫成员开始对话。
                   </div>
-                  <div className="inset-row m-dev-row">
-                    <span style={{ fontSize: 13, fontWeight: 500, color: "var(--ink-strong)" }}>
-                      端到端加密
-                    </span>
-                    <span className="m-dev-fp">ECDH P-256 · AES-GCM</span>
-                  </div>
+                )}
+
+                {timelineItems.map((item) => {
+                  if (item.kind === "dm_group") {
+                    return (
+                      <MobileDmGroupRow
+                        key={item.id}
+                        messages={item.messages}
+                        topicId={activeTopic.id}
+                        agents={agents}
+                        agentById={agentById}
+                        onOpenFile={handleOpenFilePreview}
+                        onFillComposer={handleFillComposer}
+                        onSelectTopic={(tid) => selectTopic(tid)}
+                      />
+                    );
+                  }
+                  const msg = item.message;
+                  const ag = msg.agentId ? agentById.get(msg.agentId) : undefined;
+                  const isLead = Boolean(
+                    msg.agentId && activeTopic.leadAgentId && msg.agentId === activeTopic.leadAgentId,
+                  );
+                  return (
+                    <MobileMessageItem
+                      key={msg.id}
+                      msg={msg}
+                      agent={ag}
+                      isLead={isLead}
+                      runtimeMeta={msg.agentId ? agentRuntimeMetaById.get(msg.agentId) : undefined}
+                      topicId={activeTopic.id}
+                      agents={agents}
+                      agentById={agentById}
+                      worksById={worksById}
+                      approval={msg.approvalId ? topicApprovals[msg.approvalId] : undefined}
+                      onResolveApproval={handleResolveApproval}
+                      onResolveDecision={handleResolveDecision}
+                      onOpenFile={handleOpenFilePreview}
+                      onFillComposer={handleFillComposer}
+                      onOpenLightbox={setLightboxImg}
+                      onToast={showToast}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </main>
+
+          {(showJumpToBottom || hasUnreadBelow) && (
+            <button
+              type="button"
+              className={`m-jump-bottom${hasUnreadBelow ? " has-new" : ""}`}
+              onClick={() => jumpToBottom(true)}
+              aria-label={hasUnreadBelow ? "有新消息，点击回到底部" : "回到底部"}
+            >
+              {hasUnreadBelow && <span className="m-jump-dot" />}
+              <ArrowDown size={14} />
+              {hasUnreadBelow && <span>新消息</span>}
+            </button>
+          )}
+        </div>
+
+        {/* ================= Thumb-Zone Quick Strip + Upgraded MobileComposer ================= */}
+        {activeHost && (
+          <footer className="m-bottom">
+            {!composerFocused && (
+              <div className="m-thumb-strip">
+                <button
+                  type="button"
+                  className="m-chip"
+                  onClick={() => setSheet("topics")}
+                >
+                  <List size={13} />
+                  <span>话题</span>
+                  {topics.filter((t) => !t.archived).length > 0 && (
+                    <span className="m-chip-cnt">{topics.filter((t) => !t.archived).length}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="m-chip"
+                  onClick={() => setSheet("devices")}
+                >
+                  <span className={`m-dot ${activeHost.online ? "is-on" : "is-idle"}`} />
+                  <span className="m-chip-label">{activeHost.deviceName}</span>
+                  <ChevronDown size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="m-chip"
+                  onClick={() => setSheet("inbox")}
+                >
+                  <Inbox size={13} />
+                  <span>收件箱</span>
+                  {totalPendingCount > 0 && (
+                    <span className="m-chip-cnt is-warn">{totalPendingCount}</span>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {activeHost.online && activeTopic && (
+              <MobileComposer
+                draftKey={`mobile:${activeHost.deviceId}:${activeTopic.id}`}
+                topicId={activeTopic.id}
+                leadAgentId={activeTopic.leadAgentId}
+                fallbackAgentId={recentResponderId}
+                agents={agents}
+                harnesses={harnesses}
+                agentEfforts={activeTopic.agentEfforts ?? {}}
+                onChangeAgentEfforts={handleChangeAgentEfforts}
+                activeAgents={effectiveActiveAgents}
+                isWorking={isWorking}
+                endlessMode={Boolean(activeTopic.endlessMode)}
+                queue={topicQueue}
+                onQueueChange={setTopicQueue}
+                onSend={handleSendMessage}
+                onCancel={handleCancelTopic}
+                onFocusChange={setComposerFocused}
+                onToast={showToast}
+                onOpenLightbox={setLightboxImg}
+                externalFillRequest={externalFillRequest}
+              />
+            )}
+          </footer>
+        )}
+
+        {/* ================= Bottom Sheet: Topics & Host Switcher ================= */}
+        <MobileBottomSheet
+          open={sheet === "topics"}
+          onClose={closeSheet}
+          ariaLabel="话题与设备"
+          header={
+            <>
+              <h3>话题与设备</h3>
+              <div className="m-bs-head-right">
+                <button
+                  type="button"
+                  className="btn subtle btn-sm"
+                  disabled={!activeHost?.online}
+                  onClick={openNewTopicSheet}
+                >
+                  <Plus size={13} />
+                  <span>新话题</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={closeSheet}
+                  aria-label="关闭"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </>
+          }
+        >
+          <div className="m-dev-pills">
+            {snap.hosts.map((h) => {
+              const cnt = pendingByHost[h.deviceId]?.length ?? 0;
+              return (
+                <button
+                  key={h.deviceId}
+                  type="button"
+                  className={`m-dev-pill${h.deviceId === activeHost?.deviceId ? " is-active" : ""}`}
+                  onClick={() => relayClient.setActiveHost(h.deviceId)}
+                >
+                  <span className={`m-dot ${h.online ? "is-on" : "is-idle"}`} />
+                  <span>{h.deviceName}</span>
+                  {cnt > 0 && <span className="m-dev-pill-cnt">{cnt}</span>}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className="m-dev-pill"
+              onClick={() => setSheet("devices")}
+            >
+              <Plus size={13} />
+              <span>配对</span>
+            </button>
+          </div>
+
+          <div className="m-bs-search">
+            <Search size={14} />
+            <input
+              type="text"
+              enterKeyHint="search"
+              placeholder="搜索话题或项目…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setSearchQuery("")}
+                aria-label="清除搜索"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="m-filter-pills">
+            {(
+              [
+                { id: "all", label: "全部" },
+                { id: "active", label: "干活中" },
+                { id: "unread", label: "未读" },
+                { id: "needs_reply", label: "待处理" },
+                { id: "pinned", label: "置顶" },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`m-filter-pill${topicFilter === f.id ? " is-active" : ""}`}
+                onClick={() => setTopicFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          {activeAttentionTopics.length > 0 && (
+            <>
+              <div className="m-bs-sec">
+                <span>进行中与待处理</span>
+                <span>{activeAttentionTopics.length}</span>
+              </div>
+              <div className="m-bs-group">
+                {activeAttentionTopics.map((t, idx) => renderTopicRow(t, idx))}
+              </div>
+            </>
+          )}
+
+          {recentIdleTopics.length > 0 && (
+            <>
+              <div className="m-bs-sec">
+                <span>最近话题</span>
+                <span>{recentIdleTopics.length}</span>
+              </div>
+              <div className="m-bs-group">
+                {recentIdleTopics.map((t, idx) => renderTopicRow(t, idx))}
+              </div>
+            </>
+          )}
+
+          {filteredTopics.length === 0 && (
+            <div className="m-bs-empty">没有匹配的话题</div>
+          )}
+        </MobileBottomSheet>
+
+        {/* ================= Bottom Sheet: New Topic ================= */}
+        <MobileBottomSheet
+          open={sheet === "newTopic"}
+          onClose={closeSheet}
+          expandable={false}
+          ariaLabel="新建话题"
+          header={
+            <>
+              <h3>新建话题</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={closeSheet}
+                aria-label="关闭"
+              >
+                <X size={16} />
+              </button>
+            </>
+          }
+        >
+          <div className="m-bs-group m-form-card">
+            <label className="m-form-field">
+              <span className="m-form-label">话题标题（可选）</span>
+              <input
+                type="text"
+                className="m-form-input"
+                placeholder="留空将在首条消息后自动命名…"
+                value={newTopicTitle}
+                onChange={(e) => setNewTopicTitle(e.target.value)}
+              />
+            </label>
+
+            <div className="m-form-field">
+              <span className="m-form-label">关联工作目录</span>
+              <div className="m-proj-pick-list">
+                <button
+                  type="button"
+                  className={`m-proj-pick-item${newTopicProjectId === "" ? " is-selected" : ""}`}
+                  onClick={() => setNewTopicProjectId("")}
+                >
+                  <span>纯讨论（不挂目录）</span>
+                  {newTopicProjectId === "" && <Check size={14} className="m-check-ico" />}
+                </button>
+                {projects.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`m-proj-pick-item${newTopicProjectId === p.id ? " is-selected" : ""}`}
+                    onClick={() => setNewTopicProjectId(p.id)}
+                  >
+                    <Folder size={13.5} className="m-proj-ico" />
+                    <span className="m-proj-name">{p.name}</span>
+                    {newTopicProjectId === p.id && <Check size={14} className="m-check-ico" />}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="btn primary m-scan-btn"
+              disabled={creatingTopic}
+              onClick={() => void handleCreateTopicSubmit()}
+            >
+              <Plus size={14} />
+              <span>{creatingTopic ? "创建中…" : "创建并进入话题"}</span>
+            </button>
+          </div>
+        </MobileBottomSheet>
+
+        {/* ================= Bottom Sheet: Topic Settings (Lead Roster / Endless / Rename / Archive) ================= */}
+        <MobileBottomSheet
+          open={sheet === "topicSettings" && Boolean(activeTopic)}
+          onClose={closeSheet}
+          ariaLabel="话题设置"
+          header={
+            <>
+              <h3>话题设置</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={closeSheet}
+                aria-label="关闭"
+              >
+                <X size={16} />
+              </button>
+            </>
+          }
+        >
+          {activeTopic && (
+            <>
+              <div className="m-bs-sec">
+                <span>本话题统筹（点头像切换或取消）</span>
+                {leadAgent && <span>当前：{leadAgent.displayName}</span>}
+              </div>
+              <div className="m-bs-group m-lead-picker-card">
+                <div className="m-lead-avatar-grid">
+                  {readyAgents.map((a) => {
+                    const isPicked = activeTopic.leadAgentId === a.id;
+                    const spec = resolveFormattedAgentRuntime(
+                      a,
+                      harnesses,
+                      activeTopic.agentEfforts?.[a.id],
+                    );
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`m-lead-avatar-cell${isPicked ? " is-picked" : ""}`}
+                        disabled={topicSettingsBusy}
+                        onClick={() => void handleSetLeadAgent(a.id)}
+                        title={spec.fullText}
+                      >
+                        <span className="m-lead-avatar-wrap">
+                          <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
+                          {isPicked && (
+                            <span className="m-lead-compass">
+                              <Compass size={10} />
+                            </span>
+                          )}
+                        </span>
+                        <span className="m-lead-avatar-name">{a.displayName}</span>
+                        {spec.effortPart && (
+                          <span
+                            className="runtime-effort-kbd is-compact"
+                            data-effort-tier={spec.effortTier ?? undefined}
+                          >
+                            {spec.effortPart}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-            </section>
+
+              <div className="m-bs-sec">
+                <span>无穷模式</span>
+                {activeTopic.endlessMode && (
+                  <span>已跑 {activeTopic.endlessRounds ?? 0} 轮</span>
+                )}
+              </div>
+              <div className="m-bs-group">
+                <div className="m-dev-row">
+                  <div className="m-bs-row-main">
+                    <span className="m-dev-label">持续自主推进</span>
+                    <span className="m-bs-row-sub">成员完成一轮后自动继续，直到达成目标</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm${activeTopic.endlessMode ? " primary" : " subtle"}`}
+                    disabled={topicSettingsBusy}
+                    onClick={() => void handleToggleEndless()}
+                  >
+                    <InfinityIcon size={13} />
+                    <span>{activeTopic.endlessMode ? "已开启" : "开启"}</span>
+                  </button>
+                </div>
+                {activeTopic.endlessMode && (
+                  <>
+                    <div className="m-bs-div" />
+                    <div className="m-goal-box">
+                      <textarea
+                        rows={2}
+                        className="m-goal-input"
+                        placeholder="写明本话题的终态验收目标…"
+                        value={endlessGoalDraft}
+                        onChange={(e) => setEndlessGoalDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn subtle btn-sm"
+                        disabled={topicSettingsBusy}
+                        onClick={() => void handleSaveEndlessGoal()}
+                      >
+                        保存目标
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {activeTopic.projects.length > 0 && (
+                <>
+                  <div className="m-bs-sec">
+                    <span>关联工作目录</span>
+                    <span>{activeTopic.projects.length}</span>
+                  </div>
+                  <div className="m-bs-group">
+                    {activeTopic.projects.map((p, idx) => (
+                      <div key={p.id}>
+                        {idx > 0 && <div className="m-bs-div" />}
+                        <div className="m-dev-row">
+                          <Folder size={14} className="m-proj-ico" />
+                          <div className="m-bs-row-main">
+                            <span className="m-bs-row-title">{p.name}</span>
+                            <span className="m-bs-row-sub">{p.path}</span>
+                          </div>
+                          {idx === 0 && <span className="m-role-pill">主目录</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              <div className="m-bs-sec">
+                <span>标题与管理</span>
+              </div>
+              <div className="m-bs-group">
+                <div className="m-rename-row">
+                  <input
+                    type="text"
+                    className="m-form-input"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    placeholder="输入话题标题…"
+                  />
+                  <button
+                    type="button"
+                    className="btn subtle btn-sm"
+                    disabled={
+                      topicSettingsBusy ||
+                      !titleDraft.trim() ||
+                      titleDraft.trim() === activeTopic.title
+                    }
+                    onClick={() => void handleSaveTopicTitle()}
+                  >
+                    保存
+                  </button>
+                </div>
+                <div className="m-bs-div" />
+                <button
+                  type="button"
+                  className="m-bs-row"
+                  disabled={topicSettingsBusy}
+                  onClick={() => void handleTogglePinTopic()}
+                >
+                  <Pin size={14} />
+                  <span className="m-bs-row-main">
+                    <span className="m-bs-row-title">
+                      {activeTopic.pinned ? "取消置顶" : "置顶此话题"}
+                    </span>
+                  </span>
+                </button>
+                <div className="m-bs-div" />
+                <button
+                  type="button"
+                  className="m-bs-row m-stop-all-row"
+                  disabled={topicSettingsBusy}
+                  onClick={() => void handleArchiveActiveTopic()}
+                >
+                  <Archive size={14} />
+                  <span className="m-bs-row-main">
+                    <span className="m-bs-row-title">归档话题</span>
+                    <span className="m-bs-row-sub">隐藏于默认列表，可随时在电脑端恢复</span>
+                  </span>
+                </button>
+              </div>
+            </>
+          )}
+        </MobileBottomSheet>
+
+        {/* ================= Bottom Sheet: File Preview ================= */}
+        <MobileBottomSheet
+          open={sheet === "filePreview"}
+          onClose={closeSheet}
+          initialExpanded
+          ariaLabel="文件预览"
+          header={
+            <>
+              <div className="m-file-head-title">
+                <FileCode2 size={14} />
+                <h3>{filePreviewData?.name || filePreviewRef || "文件预览"}</h3>
+              </div>
+              <div className="m-bs-head-right">
+                {filePreviewRef && (
+                  <button
+                    type="button"
+                    className="btn subtle btn-sm"
+                    onClick={() => {
+                      void writeTextToClipboard(filePreviewRef).then((ok) =>
+                        showToast(ok ? "已复制路径" : "复制失败"),
+                      );
+                    }}
+                  >
+                    <Copy size={12} />
+                    <span>路径</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={closeSheet}
+                  aria-label="关闭"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </>
+          }
+        >
+          {filePreviewData?.relPath && (
+            <div className="m-file-path-bar">{filePreviewData.relPath}</div>
+          )}
+          {filePreviewLoading ? (
+            <div className="m-bs-empty">正在读取文件…</div>
+          ) : filePreviewError ? (
+            <div className="msg-error">{filePreviewError}</div>
+          ) : filePreviewData?.isImage && filePreviewData.rawUrl ? (
+            <div className="m-file-img-wrap">
+              <RelayImage
+                src={filePreviewData.rawUrl}
+                alt={filePreviewData.name}
+                className="m-file-img"
+                onClick={() =>
+                  setLightboxImg({
+                    src: filePreviewData.rawUrl!,
+                    alt: filePreviewData.name,
+                    fileRef: filePreviewData.path,
+                  })
+                }
+              />
+            </div>
+          ) : filePreviewData?.isBinary ? (
+            <div className="m-bs-empty">二进制文件暂不支持文本预览</div>
+          ) : filePreviewLines.length > 0 ? (
+            <div className="m-file-code-card">
+              <pre className="m-file-code">
+                {filePreviewLines.map((line, i) => {
+                  const lineNo = (filePreviewData?.startLine ?? 1) + i;
+                  const highlighted = Boolean(
+                    filePreviewData?.focusStart &&
+                      lineNo >= filePreviewData.focusStart &&
+                      lineNo <= (filePreviewData.focusEnd ?? filePreviewData.focusStart),
+                  );
+                  return (
+                    <div
+                      key={lineNo}
+                      className={`m-file-line${highlighted ? " is-focus" : ""}`}
+                    >
+                      <span className="m-file-ln">{lineNo}</span>
+                      <span className="m-file-code-txt">{line || " "}</span>
+                    </div>
+                  );
+                })}
+              </pre>
+            </div>
+          ) : (
+            <div className="m-bs-empty">文件内容为空</div>
+          )}
+        </MobileBottomSheet>
+
+        {/* ================= Bottom Sheet: Cross-Device Inbox ================= */}
+        <MobileBottomSheet
+          open={sheet === "inbox"}
+          onClose={closeSheet}
+          ariaLabel="收件箱"
+          header={
+            <>
+              <h3>收件箱</h3>
+              <div className="m-bs-head-right">
+                <span className="m-seg">
+                  <button
+                    type="button"
+                    className={`m-seg-btn${inboxTab === "pending" ? " is-active" : ""}`}
+                    onClick={() => setInboxTab("pending")}
+                  >
+                    待办
+                  </button>
+                  <button
+                    type="button"
+                    className={`m-seg-btn${inboxTab === "history" ? " is-active" : ""}`}
+                    onClick={() => setInboxTab("history")}
+                  >
+                    历史
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={closeSheet}
+                  aria-label="关闭"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </>
+          }
+        >
+          {inboxTab === "pending" && snap.hosts.length > 1 && (
+            <div className="m-dev-pills">
+              <button
+                type="button"
+                className={`m-dev-pill${inboxScope === "all" ? " is-active" : ""}`}
+                onClick={() => setInboxScope("all")}
+              >
+                全部设备
+              </button>
+              {activeHost && (
+                <button
+                  type="button"
+                  className={`m-dev-pill${inboxScope === "current" ? " is-active" : ""}`}
+                  onClick={() => setInboxScope("current")}
+                >
+                  仅 {activeHost.deviceName}
+                </button>
+              )}
+            </div>
+          )}
+
+          {inboxTab === "pending" ? (
+            visibleInboxEntries.length === 0 ? (
+              <div className="m-bs-empty">全部待办已清空</div>
+            ) : (
+              visibleInboxEntries.map((entry) => {
+                const apr = entry.approval;
+                const busy = Boolean(apr && resolvingAprId === apr.id);
+                const jumpToEntry = () => {
+                  selectTopic(entry.topicId, entry.hostId);
+                };
+                return (
+                  <div key={`${entry.hostId}:${entry.key}`} className="m-inbox-card">
+                    <button type="button" className="m-inbox-card-top" onClick={jumpToEntry}>
+                      <span className="m-inbox-host">
+                        {entry.hostName} · {entry.topicTitle}
+                      </span>
+                      <span className={`m-inbox-kind${entry.kind === "error" ? " is-err" : ""}`}>
+                        {entry.badgeLabel}
+                      </span>
+                    </button>
+                    <button type="button" className="m-inbox-card-title" onClick={jumpToEntry}>
+                      {entry.title}
+                    </button>
+                    {apr?.summary && <div className="m-inbox-card-sub">{apr.summary}</div>}
+                    {apr && apr.status === "pending" && (
+                      <div className="m-inbox-actions">
+                        {apr.kind === "decision" && apr.options && apr.options.length > 0 ? (
+                          apr.options.map((opt, idx) => (
+                            <button
+                              key={opt.id || opt.label}
+                              type="button"
+                              className={`btn btn-sm${opt.recommended || idx === 0 ? " primary" : " subtle"}`}
+                              disabled={busy}
+                              onClick={() =>
+                                void handleResolveInboxApproval(entry, {
+                                  decision: "choose",
+                                  option: opt.label,
+                                })
+                              }
+                            >
+                              {opt.label}
+                            </button>
+                          ))
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="btn primary btn-sm"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleResolveInboxApproval(entry, { decision: "approve" })
+                              }
+                            >
+                              <Check size={13} />
+                              <span>批准</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn subtle btn-sm"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleResolveInboxApproval(entry, { decision: "reject" })
+                              }
+                            >
+                              拒绝
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )
+          ) : handledApprovals.length === 0 ? (
+            <div className="m-bs-empty">暂无历史审批记录</div>
+          ) : (
+            <div className="m-bs-group">
+              {handledApprovals.map((apr, idx) => (
+                <div key={apr.id}>
+                  {idx > 0 && <div className="m-bs-div" />}
+                  <button
+                    type="button"
+                    className="m-bs-row"
+                    onClick={() => selectTopic(apr.topicId)}
+                  >
+                    <span className="m-bs-row-main">
+                      <span className="m-bs-row-title">{apr.title}</span>
+                      <span className="m-bs-row-sub">{apr.topicTitle || "未命名话题"}</span>
+                    </span>
+                    <span className="m-inbox-kind is-done">
+                      {apr.chosenOption || (apr.status === "approved" ? "已通过" : apr.status)}
+                    </span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </MobileBottomSheet>
+
+        {/* ================= Bottom Sheet: Devices & Appearance ================= */}
+        <MobileBottomSheet
+          open={sheet === "devices"}
+          onClose={closeSheet}
+          dismissible={snap.hosts.length > 0}
+          ariaLabel="设备与设置"
+          header={
+            <>
+              <h3>设备与设置</h3>
+              {snap.hosts.length > 0 && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={closeSheet}
+                  aria-label="关闭"
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </>
+          }
+        >
+          {pairError && <div className="msg-error">{pairError}</div>}
+
+          <button
+            type="button"
+            className="btn primary m-scan-btn"
+            disabled={pairBusy}
+            onClick={() => (scanning ? stopCameraScan() : void startCameraScan())}
+          >
+            <QrCode size={15} />
+            <span>{scanning ? "停止扫码" : "扫描电脑端配对二维码"}</span>
+          </button>
+
+          {scanning && (
+            <div className="m-scan-preview">
+              <video ref={videoRef} playsInline muted />
+            </div>
+          )}
+
+          <div className="m-paste-pair">
+            <input
+              type="text"
+              placeholder="或粘贴电脑端复制的配对链接（含 #pair=）…"
+              value={pairInput}
+              onChange={(e) => setPairInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn subtle"
+              disabled={!pairInput.trim() || pairBusy}
+              onClick={() => void handlePairSubmit(pairInput)}
+            >
+              {pairBusy ? "配对中…" : "绑定"}
+            </button>
           </div>
+
+          {snap.hosts.length > 0 && (
+            <>
+              <div className="m-bs-sec">
+                <span>已配对电脑</span>
+                <span>{snap.hosts.length} 台</span>
+              </div>
+              <div className="m-bs-group">
+                {snap.hosts.map((h, idx) => (
+                  <div key={h.deviceId}>
+                    {idx > 0 && <div className="m-bs-div" />}
+                    <div className={`m-dev-row${h.deviceId === activeHost?.deviceId ? " is-selected" : ""}`}>
+                      <button
+                        type="button"
+                        className="m-dev-row-main"
+                        onClick={() => {
+                          relayClient.setActiveHost(h.deviceId);
+                          closeSheet();
+                        }}
+                      >
+                        <span className="m-dev-row-ico">{pickHostIcon(h.deviceName)}</span>
+                        <span className="m-bs-row-main">
+                          <span className="m-dev-row-title">
+                            <span className={`m-dot ${h.online ? "is-on" : "is-idle"}`} />
+                            <span>{h.deviceName}</span>
+                          </span>
+                          <span className="m-dev-fp">{h.fingerprint}</span>
+                        </span>
+                        {h.deviceId === activeHost?.deviceId && (
+                          <Check size={14} className="m-check-ico" />
+                        )}
+                      </button>
+                      {confirmRemoveHostId === h.deviceId ? (
+                        <div className="m-dev-rm-confirm">
+                          <button
+                            type="button"
+                            className="btn btn-sm m-btn-danger"
+                            onClick={() => {
+                              setConfirmRemoveHostId("");
+                              void relayClient.removeHost(h.deviceId);
+                            }}
+                          >
+                            确认移除
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label="取消移除"
+                            onClick={() => setConfirmRemoveHostId("")}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="icon-btn m-dev-rm-btn"
+                          title="移除此电脑"
+                          aria-label={`移除 ${h.deviceName}`}
+                          onClick={() => setConfirmRemoveHostId(h.deviceId)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="m-bs-sec">
+            <span>外观与安全</span>
+          </div>
+          <div className="m-bs-group">
+            <div className="m-dev-row">
+              <span className="m-dev-label">外观主题</span>
+              <span className="m-seg">
+                <button
+                  type="button"
+                  className={`m-seg-btn${themeChoice === "system" ? " is-active" : ""}`}
+                  onClick={() => setThemeChoice("system")}
+                >
+                  自动
+                </button>
+                <button
+                  type="button"
+                  className={`m-seg-btn${themeChoice === "light" ? " is-active" : ""}`}
+                  onClick={() => setThemeChoice("light")}
+                >
+                  浅色
+                </button>
+                <button
+                  type="button"
+                  className={`m-seg-btn${themeChoice === "dark" ? " is-active" : ""}`}
+                  onClick={() => setThemeChoice("dark")}
+                >
+                  深色
+                </button>
+              </span>
+            </div>
+            <div className="m-bs-div" />
+            <div className="m-dev-row">
+              <span className="m-dev-label">端到端加密</span>
+              <span className="m-dev-fp">ECDH P-256 · AES-GCM</span>
+            </div>
+          </div>
+        </MobileBottomSheet>
+
+        {lightboxImg && (
+          <ImageLightbox
+            src={lightboxImg.src}
+            alt={lightboxImg.alt}
+            fileRef={lightboxImg.fileRef}
+            onOpenFile={(ref) => {
+              setLightboxImg(null);
+              handleOpenFilePreview(ref);
+            }}
+            onClose={() => setLightboxImg(null)}
+          />
         )}
 
         {toastMsg && <div className="m-toast">{toastMsg}</div>}

@@ -51,22 +51,32 @@ func WithLazyOpen() Option {
 	return func(s *Service) { s.lazy = true }
 }
 
+// WithDeferredAuto prevents NewService / lazy open from starting the background
+// automation worker until ResumeAuto (or an explicit SetConfig) is called.
+// Used by the host Server so a booting hot-handover successor does not touch
+// memory.db background jobs until handover ack completes.
+func WithDeferredAuto() Option {
+	return func(s *Service) { s.autoDeferred = true }
+}
+
 // Service owns the independent memory database, configuration and single worker.
 type Service struct {
-	mu          sync.Mutex
-	dir         string
-	st          *Store
-	openErr     error
-	closed      bool
-	tempDir     string
-	cfg         Config
-	pool        ProviderPool
-	events      <-chan Event
-	resolver    TopicResolver
-	installedFn func() bool
-	nowFn       func() time.Time
-	idleMinutes int
-	lazy        bool
+	mu           sync.Mutex
+	dir          string
+	st           *Store
+	openErr      error
+	closed       bool
+	tempDir      string
+	cfg          Config
+	pool         ProviderPool
+	events       <-chan Event
+	resolver     TopicResolver
+	installedFn  func() bool
+	nowFn        func() time.Time
+	idleMinutes  int
+	lazy         bool
+	autoDeferred bool
+	autoPaused   bool
 
 	workerCancel  context.CancelFunc
 	workerDone    chan struct{}
@@ -97,7 +107,24 @@ func NewService(dir string, opts ...Option) (*Service, error) {
 func (s *Service) ResumeAuto(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ensureOpenLocked()
+	s.autoDeferred = false
+	s.autoPaused = false
+	if err := s.ensureOpenLocked(); err != nil {
+		return err
+	}
+	if s.cfg.Enabled && !s.workerRunning {
+		s.startWorkerLocked(s.st)
+	}
+	return nil
+}
+
+// PauseAuto stops the background automation worker without closing memory.db
+// (used when draining during hot handover so only the successor runs jobs).
+func (s *Service) PauseAuto() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.autoPaused = true
+	s.stopWorkerLocked()
 }
 
 func (s *Service) SetProviderPool(p ProviderPool) {
@@ -171,7 +198,7 @@ func (s *Service) ensureOpenLocked() error {
 	}
 	s.st = st
 	s.cfg = cfg
-	if cfg.Enabled && !s.workerRunning {
+	if cfg.Enabled && !s.autoDeferred && !s.autoPaused && !s.workerRunning {
 		s.startWorkerLocked(st)
 	}
 	return nil
@@ -299,8 +326,9 @@ func (s *Service) SetConfig(ctx context.Context, c Config) (Config, error) {
 		return Config{}, err
 	}
 	s.cfg = c
+	s.autoDeferred = false
 	if c.Enabled {
-		if !s.workerRunning {
+		if !s.autoPaused && !s.workerRunning {
 			s.startWorkerLocked(s.st)
 		}
 	} else {

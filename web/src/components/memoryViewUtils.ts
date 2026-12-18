@@ -1,4 +1,4 @@
-import type { MemoryMCP, MemoryRevocation } from "../lib/api";
+import type { MemoryMCP, MemoryRevocation, Project } from "../lib/api";
 
 export const MEMORY_KINDS = [
   { value: "profile", label: "画像" },
@@ -67,9 +67,27 @@ export function revocationKey(revocation: MemoryRevocation): string {
   return `${revocation.projectId || "*"}::${revocation.agentId || "*"}`;
 }
 
-export function isProjectRevoked(revocations: MemoryRevocation[], projectId: string): boolean {
-  if (!projectId) return false;
-  return revocations.some((item) => item.projectId === projectId && !item.agentId);
+export function normalizeMemoryProjectKey(raw: string): string {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed.length <= 1) return trimmed;
+  const cleaned = trimmed.replace(/[\\/]+$/, "");
+  return cleaned || "/";
+}
+
+export function findMemoryProject(projects: Project[], key: string): Project | undefined {
+  const norm = normalizeMemoryProjectKey(key);
+  if (!norm) return undefined;
+  return projects.find(
+    (project) => normalizeMemoryProjectKey(project.path) === norm || project.id === norm,
+  );
+}
+
+export function isProjectRevoked(revocations: MemoryRevocation[], projectKey: string): boolean {
+  const norm = normalizeMemoryProjectKey(projectKey);
+  if (!norm) return false;
+  return revocations.some(
+    (item) => normalizeMemoryProjectKey(item.projectId) === norm && !item.agentId,
+  );
 }
 
 export function isAgentRevoked(revocations: MemoryRevocation[], agentId: string): boolean {

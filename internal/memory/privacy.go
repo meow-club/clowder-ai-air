@@ -13,9 +13,9 @@ import (
 // secretRe matches credential-looking material at the entry, indexing, LLM
 // output and job-payload boundaries. A secret-looking memory is rejected as a
 // whole; event payloads are redacted before being queued.
-var secretRe = regexp.MustCompile(`(?i)(-----[\w ]*private key|\b(?:sk|rk|pk|xox[baprs])-[a-z0-9_-]{6,}|\b(?:gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|npm_|hf_|sk_live_|sk_test_|ya29\.)[a-z0-9_-]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|[a-z]+://[^ /:@]+:[^ /@]+@|\b(?:bearer|basic)\s+\S+|(?:token|api[-_ ]?key|secret|private[-_ ]?key|access[-_ ]?key|password|passwd|pwd|authorization|cookie|密码|密钥|令牌)["' ]*\s*(?:[:=：]|is\s|为|是|\s)\s*\S+|\b[A-Z_][A-Z_0-9]{2,}=["']?[^\s]+)`)
+var secretRe = regexp.MustCompile(`(?i)(-----[\w ]*private key|\b(?:sk|rk|pk|xox[baprs])-[a-z0-9_-]{6,}|\b(?:gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|AIza|npm_|hf_|sk_live_|sk_test_|ya29\.)[a-z0-9_-]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|[a-z]+://[^ /:@]+:[^ /@]+@|\b(?:bearer|basic)\s+\S+|(?:token|api[-_ ]?key|secret|private[-_ ]?key|access[-_ ]?key|password|passwd|pwd|authorization|cookie|密码|密钥|令牌)["' ]*\s*(?:[:=：]|is\s+|为|是)\s*\S+|(?-i:\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD|WD)?|PWD|AUTH|CREDENTIAL|COOKIE)[A-Z0-9_]*=["']?[^\s]+))`)
 
-var opaqueRe = regexp.MustCompile(`\b[0-9a-zA-Z_+-]{40,}={0,2}`)
+var opaqueRe = regexp.MustCompile(`\b[0-9a-zA-Z_+/]{40,}={0,2}`)
 
 func safeID(s string) bool {
 	return !secretRe.MatchString(s) && !strings.ContainsRune(s, 0)
@@ -26,7 +26,9 @@ func safe(s string) bool {
 		return false
 	}
 	for _, v := range opaqueRe.FindAllString(s, -1) {
-		if strings.IndexFunc(v, unicode.IsDigit) >= 0 && strings.IndexFunc(v, unicode.IsLetter) >= 0 {
+		if strings.IndexFunc(v, unicode.IsDigit) >= 0 &&
+			strings.IndexFunc(v, unicode.IsUpper) >= 0 &&
+			strings.IndexFunc(v, unicode.IsLower) >= 0 {
 			return false
 		}
 	}

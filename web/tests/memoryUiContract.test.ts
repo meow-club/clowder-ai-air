@@ -55,9 +55,9 @@ test("MemorySettingsDrawer has config, warning, real-ID revocations, MCP JSON an
   assert.match(source, /每小时预算/);
   assert.match(source, /每日预算/);
   assert.match(source, /成员 ID：/);
-  assert.match(source, /项目 ID：/);
+  assert.match(source, /项目路径：/);
   assert.match(source, /<AgentAvatar/);
-  assert.match(source, /value=\{project\.id\}/);
+  assert.match(source, /normalizeMemoryProjectKey\(project\.path\)/);
   assert.match(source, /member|agent\.id/);
   assert.match(source, /revoked: false/);
   assert.match(source, /不会在此展示明文 Key/);

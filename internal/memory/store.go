@@ -190,7 +190,9 @@ func (s *Store) reserve(ctx context.Context, n int) error {
 		if err != nil {
 			return err
 		}
-		if n <= 0 || n+u.Hour > c.HourlyTokens || n+u.Day > c.DailyTokens {
+		if n <= 0 ||
+			(c.HourlyTokens > 0 && n+u.Hour > c.HourlyTokens) ||
+			(c.DailyTokens > 0 && n+u.Day > c.DailyTokens) {
 			return ErrBudget
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO budget(bucket,tokens) VALUES(?,?),(?,?)
@@ -664,7 +666,11 @@ func (s *Store) ListAll(ctx context.Context, q string) ([]ItemView, error) {
 		if len(q) > 8192 {
 			return nil, ErrInvalid
 		}
-		for _, term := range strings.Fields(q) {
+		fields := strings.Fields(q)
+		if len(fields) > 32 {
+			fields = fields[:32]
+		}
+		for _, term := range fields {
 			cond += " AND (instr(lower(m.text),lower(?))>0 OR instr(lower(m.payload),lower(?))>0)"
 			args = append(args, term, term)
 		}

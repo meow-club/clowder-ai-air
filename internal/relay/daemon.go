@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -36,7 +37,7 @@ func WithRemoteTunnel(ctx context.Context) context.Context {
 }
 
 // Manager runs inside the local Clowder daemon, maintaining the outbound E2EE tunnel
-// to the user's Tencent Cloud relay and handling pairing & remote dispatch.
+// to the official (or custom self-hosted) relay and handling pairing & remote dispatch.
 type Manager struct {
 	store        *configStore
 	localHandler http.Handler
@@ -47,6 +48,7 @@ type Manager struct {
 	connected  bool
 	lastError  string
 	loopCancel context.CancelFunc
+	loopDone   chan struct{}
 	connCancel context.CancelFunc
 	writeMu    sync.Mutex
 	activeConn *websocket.Conn
@@ -106,7 +108,7 @@ func (m *Manager) SetPairedObserver(fn func(PairedClient)) {
 // Start begins maintaining the outbound relay connection if enabled in relay.json.
 func (m *Manager) Start() {
 	cfg, _ := m.store.snapshot()
-	if cfg.Enabled && cfg.RelayURL != "" {
+	if cfg.Enabled && EffectiveRelayURL(cfg.RelayURL) != "" {
 		m.ensureLoopRunning()
 	}
 }
@@ -130,17 +132,27 @@ func (m *Manager) Status() StatusView {
 	if clients == nil {
 		clients = []PairedClient{}
 	}
+	usingCustom := IsCustomRelayURL(cfg.RelayURL)
+	customURL := ""
+	hasToken := false
+	if usingCustom {
+		customURL = NormalizeRelayHTTPBase(cfg.RelayURL)
+		hasToken = cfg.Token != ""
+	}
 	return StatusView{
-		Enabled:        cfg.Enabled,
-		Connected:      connected,
-		LastError:      lastErr,
-		RelayURL:       cfg.RelayURL,
-		HasToken:       cfg.Token != "",
-		DeviceID:       devID,
-		Fingerprint:    FormatFingerprint(devID),
-		DeviceName:     cfg.DeviceName,
-		ActiveSessions: activeSess,
-		Clients:        clients,
+		Enabled:         cfg.Enabled,
+		Connected:       connected,
+		LastError:       lastErr,
+		RelayURL:        EffectiveRelayURL(cfg.RelayURL),
+		DefaultRelayURL: DefaultRelayHTTPBase(),
+		CustomRelayURL:  customURL,
+		UsingCustom:     usingCustom,
+		HasToken:        hasToken,
+		DeviceID:        devID,
+		Fingerprint:     FormatFingerprint(devID),
+		DeviceName:      cfg.DeviceName,
+		ActiveSessions:  activeSess,
+		Clients:         clients,
 	}
 }
 
@@ -151,7 +163,7 @@ func (m *Manager) UpdateConfig(enabled *bool, relayURL *string, token *string, d
 		return StatusView{}, err
 	}
 	m.stopLoop()
-	if cfg.Enabled && cfg.RelayURL != "" {
+	if cfg.Enabled && EffectiveRelayURL(cfg.RelayURL) != "" {
 		m.ensureLoopRunning()
 	} else {
 		m.mu.Lock()
@@ -223,21 +235,28 @@ func (m *Manager) ensureLoopRunning() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	m.running = true
 	m.loopCancel = cancel
+	m.loopDone = done
 	m.mu.Unlock()
 
-	go m.connectLoop(ctx)
+	go func() {
+		defer close(done)
+		m.connectLoop(ctx)
+	}()
 }
 
 func (m *Manager) stopLoop() {
 	m.mu.Lock()
 	loopCancel := m.loopCancel
+	loopDone := m.loopDone
 	connCancel := m.connCancel
 	conn := m.activeConn
 	m.running = false
 	m.connected = false
 	m.loopCancel = nil
+	m.loopDone = nil
 	m.connCancel = nil
 	m.activeConn = nil
 	sessions := m.sessions
@@ -256,6 +275,9 @@ func (m *Manager) stopLoop() {
 	for _, s := range sessions {
 		s.closeAllSSE()
 	}
+	if loopDone != nil {
+		<-loopDone
+	}
 }
 
 func (m *Manager) connectLoop(ctx context.Context) {
@@ -265,12 +287,17 @@ func (m *Manager) connectLoop(ctx context.Context) {
 			return
 		}
 		cfg, id := m.store.snapshot()
-		if !cfg.Enabled || cfg.RelayURL == "" {
+		effURL := EffectiveRelayURL(cfg.RelayURL)
+		if !cfg.Enabled || effURL == "" {
 			return
 		}
-		err := m.runSingleConn(ctx, cfg, id)
+		wasConnected, err := m.runSingleConn(ctx, cfg, effURL, id)
 		if ctx.Err() != nil {
 			return
+		}
+		if wasConnected {
+			// Reset backoff after any healthy registered session so transient drops recover immediately.
+			backoff = 1 * time.Second
 		}
 		if err != nil {
 			m.mu.Lock()
@@ -278,6 +305,7 @@ func (m *Manager) connectLoop(ctx context.Context) {
 			m.lastError = err.Error()
 			m.mu.Unlock()
 			m.notifyStatus()
+			log.Printf("relay: disconnected (%v), retrying in %s", err, backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -291,16 +319,16 @@ func (m *Manager) connectLoop(ctx context.Context) {
 	}
 }
 
-func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *IdentityKey) error {
-	wsURL := BuildDaemonWSURL(cfg.RelayURL)
+func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL string, id *IdentityKey) (bool, error) {
+	wsURL := BuildDaemonWSURL(effURL)
 	if wsURL == "" {
-		return ErrInvalidRelayURL
+		return false, ErrInvalidRelayURL
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	dialOpts := &websocket.DialOptions{}
-	if cfg.Token != "" {
+	if IsCustomRelayURL(cfg.RelayURL) && cfg.Token != "" {
 		dialOpts.HTTPHeader = http.Header{
 			"Authorization": []string{"Bearer " + cfg.Token},
 		}
@@ -310,7 +338,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *Ident
 	conn, _, err := websocket.Dial(dialCtx, wsURL, dialOpts)
 	dialCancel()
 	if err != nil {
-		return fmt.Errorf("连接中继失败: %w", err)
+		return false, fmt.Errorf("连接中继失败: %w", err)
 	}
 	conn.SetReadLimit(wsReadLimit)
 	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
@@ -320,13 +348,13 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *Ident
 	chEnv, err := readEnvelope(chCtx, conn)
 	chCancel()
 	if err != nil || chEnv.Op != "challenge" || chEnv.Nonce == "" {
-		return fmt.Errorf("中继握手异常")
+		return false, fmt.Errorf("中继握手异常")
 	}
 
 	devID := id.DeviceID()
 	sig, err := id.Sign(BuildRegisterTranscript(devID, chEnv.Nonce))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := writeEnvelope(ctx, conn, &m.writeMu, Envelope{
 		Op:         "register",
@@ -335,20 +363,20 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *Ident
 		SignPub:    B64U(id.PublicBytes()),
 		Sig:        B64U(sig),
 	}); err != nil {
-		return err
+		return false, err
 	}
 
 	ackCtx, ackCancel := context.WithTimeout(ctx, registerTimeout)
 	ackEnv, err := readEnvelope(ackCtx, conn)
 	ackCancel()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if ackEnv.Op != "registered" {
 		if ackEnv.Error != "" {
-			return errors.New(ackEnv.Error)
+			return false, errors.New(ackEnv.Error)
 		}
-		return errors.New("中继拒绝注册")
+		return false, errors.New("中继拒绝注册")
 	}
 
 	m.mu.Lock()
@@ -358,7 +386,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *Ident
 	m.lastError = ""
 	m.mu.Unlock()
 	m.notifyStatus()
-	log.Printf("relay: connected to %s as %s (%s)", cfg.RelayURL, cfg.DeviceName, devID)
+	log.Printf("relay: connected to %s as %s (%s)", effURL, cfg.DeviceName, devID)
 
 	startPingLoop(ctx, conn, cancel)
 
@@ -381,7 +409,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *Ident
 	for {
 		env, err := readEnvelope(ctx, conn)
 		if err != nil {
-			return err
+			return true, err
 		}
 		switch env.Op {
 		case "hs_init":
@@ -690,8 +718,13 @@ func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *
 	}
 	req.Host = "127.0.0.1"
 	req.RemoteAddr = "127.0.0.1:0"
+	acceptGzip := false
 	for k, v := range tf.Headers {
 		lk := strings.ToLower(k)
+		if lk == "x-clowder-accept-gzip" {
+			acceptGzip = strings.TrimSpace(v) == "1"
+			continue
+		}
 		if lk == "origin" || lk == "host" || lk == "referer" {
 			continue
 		}
@@ -714,7 +747,19 @@ func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *
 		Headers: respHeaders,
 	}
 	if rec.Body.Len() > 0 {
-		resFrame.BodyB64 = base64.StdEncoding.EncodeToString(rec.Body.Bytes())
+		rawBody := rec.Body.Bytes()
+		if acceptGzip && len(rawBody) >= 1024 {
+			var gzBuf bytes.Buffer
+			if zw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed); err == nil {
+				_, wErr := zw.Write(rawBody)
+				cErr := zw.Close()
+				if wErr == nil && cErr == nil && gzBuf.Len() < len(rawBody) {
+					resFrame.BodyEnc = "gzip"
+					rawBody = gzBuf.Bytes()
+				}
+			}
+		}
+		resFrame.BodyB64 = base64.StdEncoding.EncodeToString(rawBody)
 	}
 	_ = m.sendEncryptedFrame(ctx, conn, sess, resFrame)
 }

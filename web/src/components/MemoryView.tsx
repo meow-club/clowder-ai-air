@@ -33,6 +33,7 @@ import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewC
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { MemorySettingsDrawer } from "./MemorySettingsDrawer";
 import {
+  findMemoryProject,
   formatMemoryDateTime,
   isMemoryKind,
   MEMORY_KINDS,
@@ -88,10 +89,6 @@ export function MemoryView({ agents, projects, scopeTabs }: MemoryViewProps) {
   const dreamsReqSeq = useRef(0);
 
   const agentMap = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
-  const projectMap = useMemo(
-    () => new Map(projects.map((project) => [project.id, project])),
-    [projects],
-  );
 
   const loadStatus = useCallback(
     async (opts?: { force?: boolean; showLoading?: boolean }) => {
@@ -517,7 +514,9 @@ export function MemoryView({ agents, projects, scopeTabs }: MemoryViewProps) {
                 <div className="mem-list">
                   {items.map((item) => {
                     const agent = item.agentId ? agentMap.get(item.agentId) : undefined;
-                    const project = item.projectId ? projectMap.get(item.projectId) : undefined;
+                    const project = item.projectId
+                      ? findMemoryProject(projects, item.projectId)
+                      : undefined;
                     const isEditing = editingId === item.id;
                     const isConfirmDelete = confirmDeleteId === item.id;
                     const scopeClass =
@@ -543,7 +542,10 @@ export function MemoryView({ agents, projects, scopeTabs }: MemoryViewProps) {
                               </span>
                             )}
                             {item.projectId && (
-                              <span className="mem-owner" title={`项目 ID：${item.projectId}`}>
+                              <span
+                                className="mem-owner"
+                                title={project ? `项目路径：${project.path}` : `项目：${item.projectId}`}
+                              >
                                 <Folder size={11} />
                                 <span>{project?.name || item.projectId}</span>
                               </span>

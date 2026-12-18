@@ -1308,4 +1308,167 @@ func TestStoreWALSingleConnectionConcurrentAccess(t *testing.T) {
 	}
 }
 
+func TestZeroTokenBudgetsMeanUnlimited(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	svc := mustOpen(t, dir)
+	if _, err := svc.SetConfig(ctx, Config{
+		Enabled:           false,
+		ProviderBindingID: "provkey:mock:key1",
+		Model:             "mock-model",
+		HourlyTokens:      0,
+		DailyTokens:       0,
+	}); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	st, err := svc.ensureOpen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.reserve(ctx, 50000); err != nil {
+		t.Fatalf("0/0 token budgets must mean unlimited, got %v", err)
+	}
+	// Hourly=0 (unlimited) + Daily=100000 should allow 50000 total (100000 total with previous) then reject next.
+	if _, err := svc.SetConfig(ctx, Config{
+		Enabled:           false,
+		ProviderBindingID: "provkey:mock:key1",
+		Model:             "mock-model",
+		HourlyTokens:      0,
+		DailyTokens:       100000,
+	}); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	if err := st.reserve(ctx, 40000); err != nil {
+		t.Fatalf("within daily cap should pass, got %v", err)
+	}
+	if err := st.reserve(ctx, 20000); !errors.Is(err, ErrBudget) {
+		t.Fatalf("exceeding daily cap should return ErrBudget, got %v", err)
+	}
+}
+
+func TestDeferredAutoPauseAndResumeLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	// First persist Enabled=true.
+	svc1 := mustOpen(t, dir)
+	if _, err := svc1.SetConfig(ctx, Config{
+		Enabled:           true,
+		ProviderBindingID: "provkey:mock:key1",
+		Model:             "mock-model",
+		HourlyTokens:      10000,
+		DailyTokens:       100000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !svc1.WorkerRunning() {
+		t.Fatal("expected worker running after SetConfig(Enabled=true)")
+	}
+	if err := svc1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen with WithDeferredAuto (as Server does before StartScheduler / handover ack).
+	svc2, err := NewService(dir, WithDeferredAuto())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc2.Close()
+	if svc2.WorkerRunning() {
+		t.Fatal("WithDeferredAuto must not start worker before ResumeAuto")
+	}
+	// ResumeAuto starts worker cleanly.
+	if err := svc2.ResumeAuto(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !svc2.WorkerRunning() {
+		t.Fatal("ResumeAuto must start worker when Enabled=true")
+	}
+	// PauseAuto stops worker cleanly without closing DB (used during hot handover drain).
+	svc2.PauseAuto()
+	if svc2.WorkerRunning() {
+		t.Fatal("PauseAuto must stop worker")
+	}
+	// Store remains readable/writable while paused.
+	if _, err := svc2.Status(ctx); err != nil {
+		t.Fatalf("Status while paused failed: %v", err)
+	}
+}
+
+func TestScheduleIdleDeduplicatesQueuedDreamJobs(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	var nowMs atomic.Int64
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	nowMs.Store(base.UnixMilli())
+	svc := mustOpen(t, dir, WithNow(func() time.Time { return time.UnixMilli(nowMs.Load()) }))
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(dir, "proj-a")}
+	if _, err := svc.Save(ctx, actor, Input{Text: "项目构建使用 go test", Kind: KindFact, Scope: ScopeProject}); err != nil {
+		t.Fatal(err)
+	}
+	// Keep automation paused so worker does not drain jobs during this check.
+	svc.PauseAuto()
+	if _, err := svc.SetConfig(ctx, Config{
+		Enabled:           true,
+		ProviderBindingID: "provkey:mock:key1",
+		Model:             "mock-model",
+		HourlyTokens:      10000,
+		DailyTokens:       100000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Advance past idle cutoff and invoke TriggerIdleDream across 3 distinct minutes.
+	nowMs.Store(base.Add(45 * time.Minute).UnixMilli())
+	if err := svc.TriggerIdleDream(ctx); err != nil {
+		t.Fatal(err)
+	}
+	nowMs.Store(base.Add(46 * time.Minute).UnixMilli())
+	if err := svc.TriggerIdleDream(ctx); err != nil {
+		t.Fatal(err)
+	}
+	nowMs.Store(base.Add(47 * time.Minute).UnixMilli())
+	if err := svc.TriggerIdleDream(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.ensureOpen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := st.db.QueryRow(`SELECT count(*) FROM jobs WHERE kind='dream' AND state IN ('queued','running')`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("scheduleIdle should enqueue at most 1 active dream job per scope, got %d", count)
+	}
+}
+
+func TestSecretDetectionAvoidsEngineeringFalsePositives(t *testing.T) {
+	allowed := []string{
+		"构建命令使用 CGO_ENABLED=0 GOOS=windows go build ./cmd/clowder",
+		"参考文档 https://github.com/meow-club/clowder-ai-air/issues?tab=issues&page=1",
+		"项目约定：不要把 token 写入日志文件，每小时 token 预算保持在 32000",
+		"基线提交为 c0d1a585e86f1653ce89facd3ca750a8821852f1",
+		"默认模型偏好 anthropic/claude-sonnet-4-5-20250929-thinking-budget",
+	}
+	for _, text := range allowed {
+		if !safe(text) {
+			t.Errorf("safe(%q) = false, want true", text)
+		}
+	}
+	rejected := []string{
+		"OPENAI_API_KEY=sk-1234567890abcdef",
+		"DB_PASSWORD=mysecretvalue",
+		"api key: super-secret-val",
+		"密码：12345678",
+		"token=abc12345",
+		"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature123",
+		"opaque token aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL3oR6uX9aB2",
+	}
+	for _, text := range rejected {
+		if safe(text) {
+			t.Errorf("safe(%q) = true, want false", text)
+		}
+	}
+}
+
 var _ = fmt.Sprintf

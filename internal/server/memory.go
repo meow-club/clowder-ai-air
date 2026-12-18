@@ -18,15 +18,17 @@ import (
 // In production it defaults to the directory containing the host database.
 func (s *Server) SetMemoryDir(dir string) {
 	dir = strings.TrimSpace(dir)
-	s.memoryDir = dir
 	events := make(chan memory.Event, 64)
-	opts := s.memoryOptions(events)
+	opts := append([]memory.Option{memory.WithDeferredAuto()}, s.memoryOptions(events)...)
 	if dir == "" || !memoryDBExists(dir) {
 		opts = append([]memory.Option{memory.WithLazyOpen()}, opts...)
 	}
 	svc, _ := memory.NewService(dir, opts...)
+	s.memoryMu.Lock()
+	s.memoryDir = dir
 	old := s.memory
 	s.memory = svc
+	s.memoryMu.Unlock()
 	if s.engine != nil {
 		s.engine.SetMemoryNotifier(events)
 	}
@@ -45,19 +47,23 @@ func (s *Server) memoryOptions(events chan memory.Event) []memory.Option {
 }
 
 func (s *Server) initMemory() {
+	s.memoryMu.Lock()
 	dir := strings.TrimSpace(s.memoryDir)
+	s.memoryMu.Unlock()
 	if dir == "" && s.store != nil {
 		if p := s.store.Path(); p != "" && p != ":memory:" {
 			dir = filepath.Dir(p)
 		}
 	}
 	events := make(chan memory.Event, 64)
-	opts := s.memoryOptions(events)
+	opts := append([]memory.Option{memory.WithDeferredAuto()}, s.memoryOptions(events)...)
 	if dir == "" || !memoryDBExists(dir) {
 		opts = append([]memory.Option{memory.WithLazyOpen()}, opts...)
 	}
 	svc, _ := memory.NewService(dir, opts...)
+	s.memoryMu.Lock()
 	s.memory = svc
+	s.memoryMu.Unlock()
 	if s.engine != nil {
 		s.engine.SetMemoryNotifier(events)
 	}
@@ -72,15 +78,25 @@ func memoryDBExists(dir string) bool {
 }
 
 func (s *Server) memoryService() *memory.Service {
-	if s.memory == nil {
+	s.memoryMu.Lock()
+	svc := s.memory
+	s.memoryMu.Unlock()
+	if svc == nil {
 		s.initMemory()
+		s.memoryMu.Lock()
+		svc = s.memory
+		s.memoryMu.Unlock()
 	}
-	return s.memory
+	return svc
 }
 
 func (s *Server) closeMemory() {
-	if s.memory != nil {
-		_ = s.memory.Close()
+	s.memoryMu.Lock()
+	svc := s.memory
+	s.memory = nil
+	s.memoryMu.Unlock()
+	if svc != nil {
+		_ = svc.Close()
 	}
 }
 
@@ -421,6 +437,23 @@ func (s *Server) handleMemoryDreamRollback(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) canonicalMemoryProject(ctx context.Context, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || s.store == nil {
+		return raw
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return raw
+	}
+	for _, p := range projects {
+		if p.ID == raw && strings.TrimSpace(p.Path) != "" {
+			return strings.TrimSpace(p.Path)
+		}
+	}
+	return raw
+}
+
 func (s *Server) handleMemoryAccess(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ProjectID string `json:"projectId"`
@@ -431,7 +464,8 @@ func (s *Server) handleMemoryAccess(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid access payload"))
 		return
 	}
-	if err := s.memoryService().SetAccess(r.Context(), body.ProjectID, body.AgentID, body.Revoked); err != nil {
+	projectOwner := s.canonicalMemoryProject(r.Context(), body.ProjectID)
+	if err := s.memoryService().SetAccess(r.Context(), projectOwner, body.AgentID, body.Revoked); err != nil {
 		writeMemoryError(w, err)
 		return
 	}

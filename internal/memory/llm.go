@@ -91,7 +91,7 @@ func modelEndpoint(raw, protocol string) (string, error) {
 	return u.String(), nil
 }
 
-func postJSON(ctx context.Context, endpoint, key string, body []byte) ([]byte, error) {
+func postJSON(ctx context.Context, endpoint, protocol, key string, body []byte) ([]byte, error) {
 	if len(body) > modelMaxRequest {
 		return nil, errModelTooLarge
 	}
@@ -103,11 +103,12 @@ func postJSON(ctx context.Context, endpoint, key string, body []byte) ([]byte, e
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if strings.HasSuffix(req.URL.Path, "/messages") {
+	isAnthropic := strings.EqualFold(protocol, "anthropic-messages")
+	if isAnthropic {
 		req.Header.Set("anthropic-version", "2023-06-01")
 	}
 	if key != "" {
-		if strings.HasSuffix(req.URL.Path, "/messages") {
+		if isAnthropic {
 			req.Header.Set("x-api-key", key)
 		} else {
 			req.Header.Set("Authorization", "Bearer "+key)
@@ -194,7 +195,7 @@ func chatComplete(ctx context.Context, p ProviderConfig, model, system, input st
 	if err != nil {
 		return "", errModelRequest
 	}
-	data, err := postJSON(ctx, endpoint, p.APIKey, body)
+	data, err := postJSON(ctx, endpoint, p.Protocol, p.APIKey, body)
 	if err != nil {
 		return "", err
 	}

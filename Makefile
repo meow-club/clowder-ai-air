@@ -1,4 +1,4 @@
-.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local
+.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -150,3 +150,14 @@ desktop-linux: $(WEB_BUILD_DEP)
 release-local:
 	@test -n "$(TAG)" || (echo "usage: make release-local TAG=v2.0.6 [FLAGS='--dry-run']" >&2; exit 1)
 	bash scripts/release-local.sh "$(TAG)" $(if $(NOTES_FILE),--notes-file "$(NOTES_FILE)") $(FLAGS)
+
+# Cross-compile linux/amd64 clowder (with embedded webdist) and deploy to the official relay host.
+# Usage: make deploy-relay [RELAY_HOST=shanghaigo] [SKIP_WEB_BUILD=1]
+RELAY_HOST ?= shanghaigo
+deploy-relay: $(WEB_BUILD_DEP)
+	@test -f internal/server/webdist/index.html || (echo "missing internal/server/webdist/index.html (run build-web first)" >&2; exit 1)
+	mkdir -p bin
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/clowder-linux-amd64 ./cmd/clowder
+	scp bin/clowder-linux-amd64 "$(RELAY_HOST):/tmp/clowder-linux-amd64"
+	ssh "$(RELAY_HOST)" 'set -euo pipefail; sudo install -m 0755 /tmp/clowder-linux-amd64 /usr/local/bin/.clowder.tmp; sudo mv -f /usr/local/bin/.clowder.tmp /usr/local/bin/clowder; rm -f /tmp/clowder-linux-amd64; sudo systemctl restart clowder-relay.service; sleep 1; sudo systemctl is-active clowder-relay.service; curl -fsS http://127.0.0.1:8787/relay/health; echo ""'
+	rm -f bin/clowder-linux-amd64

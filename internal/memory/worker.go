@@ -399,7 +399,7 @@ func (s *Service) scheduleIdle(ctx context.Context, st *Store, idleMinutes int) 
 		if err != nil {
 			return err
 		}
-		if !c.Enabled {
+		if !c.Enabled || strings.TrimSpace(c.ProviderBindingID) == "" || strings.TrimSpace(c.Model) == "" {
 			return nil
 		}
 		now := st.now()
@@ -408,6 +408,11 @@ func (s *Service) scheduleIdle(ctx context.Context, st *Store, idleMinutes int) 
 		rows, err := tx.QueryContext(ctx, `SELECT m.scope,m.owner FROM memories m
  WHERE m.archived=''
  AND NOT EXISTS(SELECT 1 FROM revoked r WHERE (m.scope='project' AND r.scope='project' AND r.owner=m.owner) OR (m.scope='agent' AND r.scope='agent' AND r.owner=m.owner))
+ AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.kind='dream' AND j.state IN ('queued','running') AND (
+  (m.scope='global' AND j.project='' AND j.agent='')
+  OR (m.scope='project' AND j.project=m.owner)
+  OR (m.scope='agent' AND j.project='' AND j.agent=m.owner)
+ ))
  GROUP BY m.scope,m.owner HAVING max(m.updated)<=? AND max(m.updated)>COALESCE(
  (SELECT max(at) FROM dream_runs d WHERE d.reason<>'correction' AND d.scope=m.scope AND d.owner=m.owner),0)`, cutoff)
 		if err != nil {

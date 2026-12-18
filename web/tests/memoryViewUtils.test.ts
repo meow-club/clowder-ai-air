@@ -6,12 +6,14 @@ import {
   MEMORY_MCP_SERVER_NAME,
   buildMemoryMCPConfig,
   buildMemoryMCPJson,
+  findMemoryProject,
   formatMemoryDateTime,
   isAgentRevoked,
   isMemoryKind,
   isProjectRevoked,
   memoryKindLabel,
   memoryScopeLabel,
+  normalizeMemoryProjectKey,
   parseNonNegativeInt,
   revocationKey,
 } from "../src/components/memoryViewUtils.ts";
@@ -95,6 +97,25 @@ test("revocation helpers separate project-only and agent-only entries", () => {
   assert.equal(revocationKey(revocations[0]), "proj-1::*");
   assert.equal(revocationKey(revocations[1]), "*::agent-1");
   assert.equal(revocationKey(revocations[2]), "proj-2::agent-2");
+  // Trailing slashes normalize identically to backend cleanProject.
+  assert.equal(normalizeMemoryProjectKey("/repo/app/"), "/repo/app");
+  assert.equal(normalizeMemoryProjectKey("C:\\repo\\app\\"), "C:\\repo\\app");
+  assert.equal(
+    isProjectRevoked([{ projectId: "/repo/app", agentId: "" }], "/repo/app/"),
+    true,
+  );
+  const matched = findMemoryProject(
+    [{ id: "uuid-1", name: "App", path: "/repo/app/", createdAt: "" }],
+    "/repo/app",
+  );
+  assert.equal(matched?.id, "uuid-1");
+  assert.equal(
+    findMemoryProject(
+      [{ id: "uuid-1", name: "App", path: "/repo/app", createdAt: "" }],
+      "uuid-1",
+    )?.name,
+    "App",
+  );
 });
 
 test("formatMemoryDateTime formats RFC3339 timestamps and preserves invalid input", () => {

@@ -50,6 +50,7 @@ type Server struct {
 	plugins       *plugins.Manager
 	browser       *browser.Relay
 	webSearch     *websearch.Service
+	memoryMu      sync.Mutex
 	memory        *memory.Service
 	memoryDir     string
 	relay         *relay.Manager
@@ -207,8 +208,8 @@ func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverReq
 
 // StartScheduler begins evaluating recurring cron schedules and background auto-archive on the active server.
 func (s *Server) StartScheduler() {
-	if s.memory != nil {
-		_ = s.memory.ResumeAuto(context.Background())
+	if mem := s.memoryService(); mem != nil {
+		_ = mem.ResumeAuto(context.Background())
 	}
 	if s.scheduler != nil {
 		s.scheduler.Start()
@@ -229,6 +230,12 @@ func (s *Server) StartScheduler() {
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
 func (s *Server) StopScheduler() {
+	s.memoryMu.Lock()
+	mem := s.memory
+	s.memoryMu.Unlock()
+	if mem != nil {
+		mem.PauseAuto()
+	}
 	if s.scheduler != nil {
 		s.scheduler.Stop()
 	}
@@ -1491,28 +1498,100 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 
 // --- Messages, Decisions & SSE ---
 
+func truncateRunes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}
+
+func compactMessagesForMobile(msgs []store.Message) []store.Message {
+	out := make([]store.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Channel == store.ChannelDM {
+			continue
+		}
+		cp := m
+		if len(cp.Thinking) > 1200 {
+			cp.Thinking = truncateRunes(cp.Thinking, 1200)
+		}
+		if len(cp.ToolEvents) > 0 {
+			evs := make([]store.ToolEvent, len(cp.ToolEvents))
+			for i, ev := range cp.ToolEvents {
+				ev.Input = truncateRunes(ev.Input, 400)
+				ev.Output = truncateRunes(ev.Output, 400)
+				ev.Images = nil
+				evs[i] = ev
+			}
+			cp.ToolEvents = evs
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	if _, err := s.store.GetTopic(r.Context(), topicID); errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	var afterSeq int64
-	if raw := r.URL.Query().Get("afterSeq"); raw != "" {
+	q := r.URL.Query()
+	var afterSeq, beforeSeq int64
+	var limit int
+	if raw := q.Get("afterSeq"); raw != "" {
 		afterSeq, _ = strconv.ParseInt(raw, 10, 64)
 	}
+	if raw := q.Get("beforeSeq"); raw != "" {
+		beforeSeq, _ = strconv.ParseInt(raw, 10, 64)
+	}
+	if raw := q.Get("limit"); raw != "" {
+		limit, _ = strconv.Atoi(raw)
+	}
+	compact := q.Get("compact") == "1" || q.Get("compact") == "true"
+
 	msgs, err := s.store.ListMessages(r.Context(), topicID, afterSeq)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.engine.HydrateStreamingMessages(topicID, msgs)
+	if compact {
+		msgs = compactMessagesForMobile(msgs)
+	}
+	if beforeSeq > 0 {
+		filtered := make([]store.Message, 0, len(msgs))
+		for _, m := range msgs {
+			if m.Seq < beforeSeq {
+				filtered = append(filtered, m)
+			}
+		}
+		msgs = filtered
+	}
+	hasMore := false
+	if limit > 0 && len(msgs) > limit {
+		hasMore = true
+		msgs = msgs[len(msgs)-limit:]
+	}
+	var oldestSeq int64
+	if len(msgs) > 0 {
+		oldestSeq = msgs[0].Seq
+	}
 	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"messages":     msgs,
 		"activeAgents": s.engine.ActiveAgents(topicID),
 		"queue":        queueSnap,
-	})
+	}
+	if limit > 0 || beforeSeq > 0 || compact {
+		resp["hasMore"] = hasMore
+		resp["oldestSeq"] = oldestSeq
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {

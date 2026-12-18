@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	wsReadLimit      = 16 << 20 // 16 MiB for encrypted payloads / image attachments
-	wsWriteTimeout   = 20 * time.Second
-	wsPingInterval   = 25 * time.Second
-	registerTimeout  = 10 * time.Second
+	wsReadLimit     = 16 << 20 // 16 MiB for encrypted payloads / image attachments
+	wsWriteTimeout  = 30 * time.Second
+	wsPingInterval  = 25 * time.Second
+	wsPingTimeout   = 20 * time.Second
+	registerTimeout = 10 * time.Second
 )
 
 // Hub is the stateless blind relay server deployed on Tencent Cloud (`clowder relay`).
@@ -160,7 +161,7 @@ func startPingLoop(ctx context.Context, conn *websocket.Conn, cancel context.Can
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+				pctx, pcancel := context.WithTimeout(ctx, wsPingTimeout)
 				err := conn.Ping(pctx)
 				pcancel()
 				if err != nil {

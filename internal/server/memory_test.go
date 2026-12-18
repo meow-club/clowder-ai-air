@@ -313,16 +313,23 @@ func TestMemoryHTTPContractMCPDreamAndPersistence(t *testing.T) {
 	if isErr || !strings.Contains(text, "外部共享全局事实") {
 		t.Fatalf("restored search should see global: %s", text)
 	}
-	// Project revocation endpoint works independently.
-	rec = doReq(http.MethodPost, "/api/v1/memory/access", map[string]any{"projectId": projA, "revoked": true}, nil, "", "")
+	// Project revocation endpoint works independently (accepting both path and registered project UUID).
+	rec = doReq(http.MethodPost, "/api/v1/memory/access", map[string]any{"projectId": proj.ID, "revoked": true}, nil, "", "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("revoke project: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("revoke project by uuid: %d %s", rec.Code, rec.Body.String())
 	}
 	text, _ = mcpTextOf(mcpReq(actorHeaders, "memory_search", map[string]any{"query": "全局"}))
 	if strings.TrimSpace(text) != "[]" {
-		t.Fatalf("project revocation must empty search: %s", text)
+		t.Fatalf("project revocation by uuid must empty search: %s", text)
 	}
-	_ = doReq(http.MethodPost, "/api/v1/memory/access", map[string]any{"projectId": projA, "revoked": false}, nil, "", "")
+	rec = doReq(http.MethodPost, "/api/v1/memory/access", map[string]any{"projectId": projA, "revoked": false}, nil, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restore project by path: %d %s", rec.Code, rec.Body.String())
+	}
+	text, _ = mcpTextOf(mcpReq(actorHeaders, "memory_search", map[string]any{"query": "全局"}))
+	if !strings.Contains(text, "外部共享全局事实") {
+		t.Fatalf("restored project should see global again: %s", text)
+	}
 
 	// 6. Loopback and Origin enforcement.
 	if rec := doReq(http.MethodPost, "/api/v1/memory/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"}, nil, "10.0.0.5:1234", ""); rec.Code != http.StatusForbidden {
@@ -452,6 +459,17 @@ func TestMemoryHTTPContractMCPDreamAndPersistence(t *testing.T) {
 	srv2.SetAccountsManager(acctMgr)
 	srv2.SetLibraryManager(libMgr)
 	defer srv2.Close()
+	if srv2.memoryService().WorkerRunning() {
+		t.Fatal("memory worker must stay deferred on New() until StartScheduler() for hot handover safety")
+	}
+	srv2.StartScheduler()
+	if !srv2.memoryService().WorkerRunning() {
+		t.Fatal("StartScheduler() must resume memory worker when config.Enabled=true")
+	}
+	srv2.SetDraining()
+	if srv2.memoryService().WorkerRunning() {
+		t.Fatal("SetDraining() must pause memory worker immediately during handover drain")
+	}
 	rec = func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/memory/status", nil)
 		req.Host = "127.0.0.1:3030"

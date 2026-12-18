@@ -258,7 +258,7 @@ stdio MCP 桥: clowder mcp memory`)
 		kind := fs.String("kind", "fact", "Memory kind")
 		scope := fs.String("scope", "", "Scope (global|project|agent)")
 		tags := fs.String("tags", "", "Comma-separated tags")
-		if err := fs.Parse(rest); err != nil {
+		if err := parseFlagsInterspersed(fs, rest); err != nil {
 			return err
 		}
 		text := strings.TrimSpace(strings.Join(fs.Args(), " "))

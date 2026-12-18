@@ -25,6 +25,7 @@ import {
 
 export interface RelayHostState extends PairedHost {
   online: boolean;
+  statusKnown: boolean;
   sessionReady: boolean;
   lastError?: string;
   daemonVersion?: string;
@@ -35,6 +36,7 @@ export interface RelayClientSnapshot {
   hosts: RelayHostState[];
   activeHostId: string;
   relayConnected: boolean;
+  relayState: "idle" | "connecting" | "connected" | "reconnecting";
 }
 
 interface WireEnvelope {
@@ -68,6 +70,7 @@ interface TunnelFrame {
   status?: number;
   headers?: Record<string, string>;
   bodyB64?: string;
+  bodyEnc?: string;
   chunk?: string;
   error?: string;
 }
@@ -119,6 +122,29 @@ interface PendingHandshake {
 const ACTIVE_HOST_STORAGE_KEY = "clowder.relay.activeHostId";
 const td = new TextDecoder();
 const te = new TextEncoder();
+const SUPPORTS_GZIP_STREAM = typeof DecompressionStream !== "undefined";
+
+async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  void writer.write(compressed as BufferSource).then(() => writer.close());
+  const chunks: Uint8Array[] = [];
+  const reader = ds.readable.getReader();
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
 
 function randomId(prefix: string): string {
   const b = new Uint8Array(8);
@@ -185,10 +211,21 @@ class RelayClientManager {
   private hosts = new Map<string, RelayHostState>();
   private activeHostId = "";
   private listeners = new Set<() => void>();
+  private snapshot: RelayClientSnapshot = {
+    remoteMode: false,
+    hosts: [],
+    activeHostId: "",
+    relayConnected: false,
+    relayState: "idle",
+  };
 
   // Relay socket keyed by `${relayUrl}|${token || ""}`
   private sockets = new Map<string, WebSocket>();
   private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private reconnectAttempts = new Map<string, number>();
+  private hasEverConnected = false;
+  private wakeInstalled = false;
+  private pendingPings = new Map<string, { resolve: () => void; timer: ReturnType<typeof setTimeout> }>();
   private sessions = new Map<string, LiveSession>(); // deviceId -> live session
   private sessionById = new Map<string, LiveSession>();
   private handshakes = new Map<string, PendingHandshake>(); // sessionId -> pending
@@ -204,19 +241,36 @@ class RelayClientManager {
   }
 
   getSnapshot(): RelayClientSnapshot {
-    const hosts = Array.from(this.hosts.values());
+    return this.snapshot;
+  }
+
+  private buildSnapshot(): RelayClientSnapshot {
+    const hosts = Array.from(this.hosts.values(), (h) => ({ ...h }));
     let relayConnected = false;
+    let relayConnecting = false;
+    const openState = typeof WebSocket !== "undefined" ? WebSocket.OPEN : 1;
+    const connectingState = typeof WebSocket !== "undefined" ? WebSocket.CONNECTING : 0;
     for (const ws of this.sockets.values()) {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws.readyState === openState) {
         relayConnected = true;
         break;
       }
+      if (ws.readyState === connectingState) {
+        relayConnecting = true;
+      }
+    }
+    let relayState: RelayClientSnapshot["relayState"] = "idle";
+    if (relayConnected) {
+      relayState = "connected";
+    } else if (hosts.length > 0) {
+      relayState = this.hasEverConnected && !relayConnecting ? "reconnecting" : this.hasEverConnected ? "reconnecting" : "connecting";
     }
     return {
       remoteMode: this.remoteMode,
       hosts,
       activeHostId: this.activeHostId,
       relayConnected,
+      relayState,
     };
   }
 
@@ -228,6 +282,7 @@ class RelayClientManager {
   }
 
   private emit(): void {
+    this.snapshot = this.buildSnapshot();
     for (const fn of Array.from(this.listeners)) {
       try {
         fn();
@@ -263,10 +318,11 @@ class RelayClientManager {
     }
 
     this.remoteMode = true;
+    this.installWakeListeners();
     this.identity = await loadOrCreateClientIdentity();
     const saved = await loadPairedHosts();
     for (const h of saved) {
-      this.hosts.set(h.deviceId, { ...h, online: false, sessionReady: false });
+      this.hosts.set(h.deviceId, { ...h, online: false, statusKnown: false, sessionReady: false });
     }
 
     const storedActive =
@@ -351,14 +407,27 @@ class RelayClientManager {
       pairedAt: now,
       lastConnectedAt: now,
       online: true,
+      statusKnown: true,
       sessionReady: false,
     };
+    const prevHost = this.hosts.get(parsed.deviceId);
     this.hosts.set(parsed.deviceId, hostState);
     this.emit();
 
-    const ws = await this.openOrGetSocket(parsed.relay, parsed.token);
-    const pairSecret = b64uDecode(parsed.pairSecret);
-    const sess = await this.performHandshake(ws, hostState, pairSecret);
+    let sess: LiveSession;
+    try {
+      const ws = await this.openOrGetSocket(parsed.relay, parsed.token);
+      const pairSecret = b64uDecode(parsed.pairSecret);
+      sess = await this.performHandshake(ws, hostState, pairSecret);
+    } catch (err) {
+      if (prevHost) {
+        this.hosts.set(parsed.deviceId, prevHost);
+      } else {
+        this.hosts.delete(parsed.deviceId);
+      }
+      this.emit();
+      throw err;
+    }
     this.sessions.set(hostState.deviceId, sess);
     this.sessionById.set(sess.sessionId, sess);
 
@@ -382,6 +451,79 @@ class RelayClientManager {
     this.sendWatchOnAllSockets();
     this.emit();
     return hostState;
+  }
+
+  private installWakeListeners(): void {
+    if (this.wakeInstalled || typeof window === "undefined") return;
+    this.wakeInstalled = true;
+    const onWake = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      this.wakeAndVerify();
+    };
+    window.addEventListener("online", onWake);
+    window.addEventListener("focus", onWake);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onWake);
+    }
+  }
+
+  /** Immediately resumes relay sockets after mobile sleep/backgrounding and checks half-open tunnels. */
+  wakeAndVerify(): void {
+    if (!this.remoteMode || this.hosts.size === 0) return;
+    for (const timer of this.reconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.reconnectTimers.clear();
+
+    const seen = new Set<string>();
+    for (const h of this.hosts.values()) {
+      const key = this.socketKey(h.relayUrl, h.token);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const ws = this.sockets.get(key);
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        this.reconnectAttempts.set(key, 0);
+        void this.openOrGetSocket(h.relayUrl, h.token).catch(() => {
+          this.scheduleSocketReconnect(h.relayUrl, h.token);
+        });
+      } else if (ws.readyState === WebSocket.OPEN) {
+        this.sendWatchForSocket(key, ws);
+        // Probe active host's E2EE tunnel to catch silently dead sockets after phone sleep.
+        const activeSess = this.activeHostId ? this.sessions.get(this.activeHostId) : undefined;
+        if (activeSess && this.socketKey(h.relayUrl, h.token) === key) {
+          void this.probeSessionOrReset(activeSess, key, ws);
+        }
+      }
+    }
+  }
+
+  private async probeSessionOrReset(sess: LiveSession, key: string, ws: WebSocket): Promise<void> {
+    const pingId = randomId("p");
+    const ok = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingPings.delete(pingId);
+        resolve(false);
+      }, 4000);
+      this.pendingPings.set(pingId, {
+        resolve: () => {
+          clearTimeout(timer);
+          resolve(true);
+        },
+        timer,
+      });
+      void this.sendEncrypted(sess, { t: "ping", id: pingId }).catch(() => {
+        clearTimeout(timer);
+        this.pendingPings.delete(pingId);
+        resolve(false);
+      });
+    });
+    if (!ok && this.sockets.get(key) === ws) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private socketKey(relayUrl: string, token?: string): string {
@@ -432,6 +574,8 @@ class RelayClientManager {
 
       ws.addEventListener("open", () => {
         settled = true;
+        this.hasEverConnected = true;
+        this.reconnectAttempts.set(key, 0);
         this.sendWatchForSocket(key, ws);
         this.emit();
         resolve(ws);
@@ -452,10 +596,10 @@ class RelayClientManager {
         if (this.sockets.get(key) === ws) {
           this.sockets.delete(key);
         }
-        // Drop sessions on this relay
+        // Mark sessions dropped & status unknown while relay socket reconnects (avoid false "offline" screen).
         for (const h of this.hosts.values()) {
           if (this.socketKey(h.relayUrl, h.token) === key) {
-            h.online = false;
+            h.statusKnown = false;
             h.sessionReady = false;
             this.dropSession(h.deviceId, "relay_disconnected");
           }
@@ -472,7 +616,7 @@ class RelayClientManager {
       ws.addEventListener("error", () => {
         if (!settled) {
           settled = true;
-          reject(new Error("无法连接到腾讯云中继"));
+          reject(new Error("无法连接到中继服务器"));
         }
       });
     });
@@ -485,12 +629,16 @@ class RelayClientManager {
       (h) => this.socketKey(h.relayUrl, h.token) === key,
     );
     if (!stillUsed) return;
+    const attempt = this.reconnectAttempts.get(key) ?? 0;
+    const delays = [600, 1200, 2500, 5000];
+    const delay = delays[Math.min(attempt, delays.length - 1)];
+    this.reconnectAttempts.set(key, attempt + 1);
     const timer = setTimeout(() => {
       this.reconnectTimers.delete(key);
       void this.openOrGetSocket(relayUrl, token).catch(() => {
         this.scheduleSocketReconnect(relayUrl, token);
       });
-    }, 2500);
+    }, delay);
     this.reconnectTimers.set(key, timer);
   }
 
@@ -559,6 +707,7 @@ class RelayClientManager {
           host.deviceName = resp.deviceName || host.deviceName;
           host.daemonVersion = resp.daemonVersion;
           host.online = true;
+          host.statusKnown = true;
           host.sessionReady = true;
           host.lastError = undefined;
           host.lastConnectedAt = new Date().toISOString();
@@ -646,12 +795,13 @@ class RelayClientManager {
     if (env.op === "device_status" && env.deviceId) {
       const h = this.hosts.get(env.deviceId);
       if (h) {
-        const wasOnline = h.online;
+        const wasReady = h.online && h.statusKnown && h.sessionReady;
         h.online = Boolean(env.online);
+        h.statusKnown = true;
         if (env.deviceName) h.deviceName = env.deviceName;
         if (!h.online) {
           this.dropSession(h.deviceId, "device_offline");
-        } else if (!wasOnline && h.deviceId === this.activeHostId) {
+        } else if (!wasReady && h.deviceId === this.activeHostId) {
           void this.ensureSession(h.deviceId).catch(() => {});
         }
         this.emit();
@@ -735,12 +885,26 @@ class RelayClientManager {
         this.emit();
         return;
       }
-      if (tf.t === "http_res" && tf.id) {
+      if (tf.t === "pong" && tf.id) {
+        const p = this.pendingPings.get(tf.id);
+        if (p) {
+          this.pendingPings.delete(tf.id);
+          p.resolve();
+        }
+      } else if (tf.t === "http_res" && tf.id) {
         const pending = sess.pendingHttp.get(tf.id);
         if (!pending) return;
         sess.pendingHttp.delete(tf.id);
         clearTimeout(pending.timer);
-        const bytes = tf.bodyB64 ? b64StdDecode(tf.bodyB64) : new Uint8Array(0);
+        let bytes = tf.bodyB64 ? b64StdDecode(tf.bodyB64) : new Uint8Array(0);
+        if (tf.bodyEnc === "gzip" && bytes.byteLength > 0) {
+          try {
+            bytes = await gunzipBytes(bytes);
+          } catch {
+            pending.reject(new Error("响应解压失败"));
+            return;
+          }
+        }
         const status = tf.status ?? 200;
         pending.resolve({
           ok: status >= 200 && status < 300,
@@ -791,6 +955,9 @@ class RelayClientManager {
     const reqId = randomId("r");
     const method = (init?.method ?? "GET").toUpperCase();
     const headers: Record<string, string> = {};
+    if (SUPPORTS_GZIP_STREAM) {
+      headers["X-Clowder-Accept-Gzip"] = "1";
+    }
     if (init?.headers) {
       if (init.headers instanceof Headers) {
         init.headers.forEach((v, k) => {

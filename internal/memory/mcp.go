@@ -197,8 +197,7 @@ func (s *Service) Tools() []map[string]any {
 	strs := func(d string) map[string]any {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 16, "description": d}
 	}
-	scopeAll := append([]string{"all"}, Kinds[:0]...)
-	scopeAll = []string{"all", ScopeProject, ScopeGlobal, ScopeAgent}
+	scopeAll := []string{"all", ScopeProject, ScopeGlobal, ScopeAgent}
 	scopeSave := []string{ScopeProject, ScopeGlobal, ScopeAgent}
 	return []map[string]any{
 		{

@@ -16,10 +16,39 @@ var (
 	ErrClientNotFound  = errors.New("paired client not found")
 )
 
+// DefaultOfficialRelayURL is the built-in official Clowder E2EE blind relay.
+// Users connect here with zero configuration unless they specify a custom relayUrl.
+// May be overridden at build time via -ldflags "-X github.com/meow-club/clowder-ai-air/internal/relay.DefaultOfficialRelayURL=...".
+var DefaultOfficialRelayURL = "https://clowder.shrc.babelgo.cn"
+
 const (
 	pairingTTL         = 5 * time.Minute
 	pairingMaxFailures = 5
 )
+
+// DefaultRelayHTTPBase returns the normalized built-in official relay base URL.
+func DefaultRelayHTTPBase() string {
+	return NormalizeRelayHTTPBase(DefaultOfficialRelayURL)
+}
+
+// EffectiveRelayURL resolves the active relay HTTP base URL: customURL when set,
+// otherwise the built-in official relay URL.
+func EffectiveRelayURL(customURL string) string {
+	if norm := NormalizeRelayHTTPBase(customURL); norm != "" {
+		return norm
+	}
+	return DefaultRelayHTTPBase()
+}
+
+// IsCustomRelayURL reports whether customURL points to a non-default user-configured relay.
+func IsCustomRelayURL(customURL string) bool {
+	norm := NormalizeRelayHTTPBase(customURL)
+	if norm == "" {
+		return false
+	}
+	def := DefaultRelayHTTPBase()
+	return def == "" || norm != def
+}
 
 // PairedClient represents an authorized remote browser/phone identity.
 type PairedClient struct {
@@ -42,26 +71,29 @@ type Config struct {
 
 // ActivePairing describes an ephemeral one-time QR pairing session.
 type ActivePairing struct {
-	URL        string `json:"url"`
-	QRSVG      string `json:"qrSvg"`
-	ExpiresAt  string `json:"expiresAt"`
-	DeviceID   string `json:"deviceId"`
-	DeviceName string `json:"deviceName"`
+	URL         string `json:"url"`
+	QRSVG       string `json:"qrSvg"`
+	ExpiresAt   string `json:"expiresAt"`
+	DeviceID    string `json:"deviceId"`
+	DeviceName  string `json:"deviceName"`
 	Fingerprint string `json:"fingerprint"`
 }
 
 // StatusView is the safe public snapshot returned to the UI and CLI (never leaks private scalar or raw token).
 type StatusView struct {
-	Enabled       bool           `json:"enabled"`
-	Connected     bool           `json:"connected"`
-	LastError     string         `json:"lastError,omitempty"`
-	RelayURL      string         `json:"relayUrl"`
-	HasToken      bool           `json:"hasToken"`
-	DeviceID      string         `json:"deviceId"`
-	Fingerprint   string         `json:"fingerprint"`
-	DeviceName    string         `json:"deviceName"`
-	ActiveSessions int           `json:"activeSessions"`
-	Clients       []PairedClient `json:"clients"`
+	Enabled         bool           `json:"enabled"`
+	Connected       bool           `json:"connected"`
+	LastError       string         `json:"lastError,omitempty"`
+	RelayURL        string         `json:"relayUrl"`
+	DefaultRelayURL string         `json:"defaultRelayUrl"`
+	CustomRelayURL  string         `json:"customRelayUrl"`
+	UsingCustom     bool           `json:"usingCustom"`
+	HasToken        bool           `json:"hasToken"`
+	DeviceID        string         `json:"deviceId"`
+	Fingerprint     string         `json:"fingerprint"`
+	DeviceName      string         `json:"deviceName"`
+	ActiveSessions  int            `json:"activeSessions"`
+	Clients         []PairedClient `json:"clients"`
 }
 
 // DefaultConfigPathForDB returns <dbDir>/relay.json alongside clowder.db.
@@ -176,12 +208,22 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 		trimmed := strings.TrimSpace(*relayURL)
 		if trimmed == "" {
 			cs.cfg.RelayURL = ""
+			if token == nil {
+				cs.cfg.Token = ""
+			}
 		} else {
 			norm := NormalizeRelayHTTPBase(trimmed)
 			if norm == "" {
 				return Config{}, ErrInvalidRelayURL
 			}
-			cs.cfg.RelayURL = norm
+			if def := DefaultRelayHTTPBase(); def != "" && norm == def {
+				cs.cfg.RelayURL = ""
+				if token == nil {
+					cs.cfg.Token = ""
+				}
+			} else {
+				cs.cfg.RelayURL = norm
+			}
 		}
 	}
 	if token != nil {
@@ -195,8 +237,8 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 		cs.cfg.DeviceName = name
 	}
 	if enabled != nil {
-		if *enabled && cs.cfg.RelayURL == "" {
-			return Config{}, fmt.Errorf("请先填写腾讯云中继地址")
+		if *enabled && EffectiveRelayURL(cs.cfg.RelayURL) == "" {
+			return Config{}, fmt.Errorf("请先填写中继服务器地址")
 		}
 		cs.cfg.Enabled = *enabled
 	}
@@ -213,8 +255,9 @@ func (cs *configStore) CreatePairing() (ActivePairing, error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
-	if cs.cfg.RelayURL == "" {
-		return ActivePairing{}, fmt.Errorf("请先配置腾讯云中继地址")
+	effURL := EffectiveRelayURL(cs.cfg.RelayURL)
+	if effURL == "" {
+		return ActivePairing{}, fmt.Errorf("请先配置中继服务器地址")
 	}
 	secret, err := RandomBytes(32)
 	if err != nil {
@@ -226,10 +269,14 @@ func (cs *configStore) CreatePairing() (ActivePairing, error) {
 		expiresAt: exp,
 	}
 	devID := cs.identity.DeviceID()
+	pairToken := ""
+	if IsCustomRelayURL(cs.cfg.RelayURL) {
+		pairToken = cs.cfg.Token
+	}
 	payload := PairingPayload{
 		Version:    1,
-		Relay:      cs.cfg.RelayURL,
-		Token:      cs.cfg.Token,
+		Relay:      effURL,
+		Token:      pairToken,
 		DeviceID:   devID,
 		DeviceName: cs.cfg.DeviceName,
 		SignPub:    B64U(cs.identity.PublicBytes()),
