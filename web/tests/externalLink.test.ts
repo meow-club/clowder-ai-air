@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   formatLinkHeaderLabel,
+  openExternalLink,
   parseSafeExternalURL,
   shouldInterceptDesktopAnchorClick,
 } from "../src/lib/externalLink.ts";
+import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 
 test("parseSafeExternalURL allows safe external schemes and blocks XSS/local schemes", () => {
   assert.deepEqual(parseSafeExternalURL("https://github.com/org/repo?a=1&b=2"), {
@@ -88,4 +90,32 @@ test("shouldInterceptDesktopAnchorClick intercepts external links without breaki
     }),
     false,
   );
+});
+
+test("openExternalLink opens browser links directly with noopener and reports failures", async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  setDesktopBridgeForTest(null);
+  const target = "https://github.com/meow-club/clowder-ai-air/issues/19";
+  try {
+    const calls: Array<[string, string, string]> = [];
+    (globalThis as { window?: unknown }).window = {
+      open: (url: string, name: string, features: string) => {
+        calls.push([url, name, features]);
+        return null;
+      },
+    };
+    assert.equal(await openExternalLink(target), true);
+    assert.deepEqual(calls, [[target, "_blank", "noopener,noreferrer"]]);
+    (globalThis as { window?: unknown }).window = {
+      open: () => { throw new Error("blocked"); },
+    };
+    assert.equal(await openExternalLink(target), false);
+    assert.equal(await openExternalLink("javascript:alert(1)"), false);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
 });

@@ -422,6 +422,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	srv := server.New(st, eng, reg)
+	srv.SetFeedbackDataPath(absData)
 	srv.SetPluginsManager(pluginMgr)
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)

@@ -900,3 +900,22 @@ body.is-reordering-members * {
   background: var(--hover);
   color: var(--ink-strong);
 }
+
+@media (max-width: 520px) {
+  .settings-modal.is-feedback .settings-nav {
+    width: 104px;
+    padding: 10px 4px;
+    gap: 2px;
+  }
+
+  .settings-modal.is-feedback .settings-nav-title {
+    padding: 2px 4px 8px;
+  }
+
+  .settings-modal.is-feedback .settings-nav-item {
+    height: 30px;
+    padding: 0 4px;
+    gap: 5px;
+    font-size: 11.5px;
+  }
+}

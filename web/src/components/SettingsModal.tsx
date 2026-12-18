@@ -12,6 +12,7 @@ import {
   Puzzle,
   RefreshCw,
   RotateCcw,
+  Send,
   Settings,
   Smartphone,
   Terminal,
@@ -49,6 +50,7 @@ import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
 import { DevicesSettingsTab } from "./DevicesSettingsTab";
+import { FeedbackView } from "./FeedbackView";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
@@ -79,7 +81,15 @@ import {
 import "./SettingsModal.css";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "accounts" | "cli" | "plugins" | "events" | "devices";
+export type SettingsTab =
+  | "general"
+  | "members"
+  | "accounts"
+  | "cli"
+  | "plugins"
+  | "events"
+  | "devices"
+  | "feedback";
 
 interface SettingsModalProps {
   agents: Agent[];
@@ -97,6 +107,12 @@ interface SettingsModalProps {
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
   onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
+  onFeedbackOpenTopic: (topicId: string) => void;
+  onFeedbackCreateAnalysisTopic: (input: {
+    agentId: string;
+    title: string;
+    prompt: string;
+  }) => Promise<{ id: string; title: string }>;
   onClose: () => void;
 }
 
@@ -108,6 +124,7 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   plugins: "插件",
   events: "外部事件收件口",
   devices: "远程设备",
+  feedback: "意见反馈",
 };
 
 const MEMBER_AUTOSAVE_DEBOUNCE_MS = 450;
@@ -129,6 +146,8 @@ export function SettingsModal({
   onAgentsChanged,
   onHarnessesLoaded,
   onRequestHarnessLogin,
+  onFeedbackOpenTopic,
+  onFeedbackCreateAnalysisTopic,
   onClose,
 }: SettingsModalProps) {
   const { presets } = useUIStyle();
@@ -823,7 +842,7 @@ export function SettingsModal({
       }}
     >
       <div
-        className="settings-modal"
+        className={`settings-modal${tab === "feedback" ? " is-feedback" : ""}`}
         onClick={(e) => {
           e.stopPropagation();
           if (openPop !== "none") setOpenPop("none");
@@ -893,6 +912,14 @@ export function SettingsModal({
           >
             <Smartphone size={15} />
             <span>远程设备</span>
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item${tab === "feedback" ? " is-active" : ""}`}
+            onClick={() => handleSelectTab("feedback")}
+          >
+            <Send size={15} />
+            <span>意见反馈</span>
           </button>
         </nav>
 
@@ -2007,6 +2034,14 @@ export function SettingsModal({
               )}
             </div>
           ) : (
+            tab === "feedback" ? (
+              <FeedbackView
+                agents={agents}
+                onOpenTopic={onFeedbackOpenTopic}
+                onOpenMemberSettings={() => handleSelectTab("members")}
+                onCreateAnalysisTopic={onFeedbackCreateAnalysisTopic}
+              />
+            ) : (
             <GeneralSettingsTab
               themePref={themePref}
               uiStyle={uiStyle}
@@ -2020,6 +2055,7 @@ export function SettingsModal({
               onDismissUIStyleError={() => setUIStyleError(null)}
               onChangeNotificationPrefs={onChangeNotificationPrefs}
             />
+            )
           )}
             </>
           )}

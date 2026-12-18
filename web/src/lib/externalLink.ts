@@ -101,8 +101,8 @@ export async function openExternalLink(rawUrl: string): Promise<boolean> {
     const openedViaBridge = await openDesktopExternalURL(parsed.url);
     if (openedViaBridge) return true;
     try {
-      await api.openExternalURL(parsed.url);
-      return true;
+      const res = await api.openExternalURL(parsed.url);
+      if (res?.ok) return true;
     } catch {
       // Fall through to window.open as last resort.
     }
@@ -116,8 +116,14 @@ export async function openExternalLink(rawUrl: string): Promise<boolean> {
       a.click();
       return true;
     }
-    const win = window.open(parsed.url, "_blank", "noopener,noreferrer");
-    return Boolean(win);
+    try {
+      // With noopener the browser returns null even when the tab opens, so a
+      // normal initiation counts as success and only thrown errors are failures.
+      window.open(parsed.url, "_blank", "noopener,noreferrer");
+      return true;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
