@@ -455,6 +455,7 @@ func TestDesktopBridgeOpenExternalURL(t *testing.T) {
 		"data:text/html,<script>alert(1)</script>",
 		"https://",
 		"https://example.com/\r\nX-Injected: 1",
+		"https://example.com/\x00foo",
 		"",
 	} {
 		if code := postURL(b.token, bad); code != http.StatusBadRequest {
@@ -463,5 +464,8 @@ func TestDesktopBridgeOpenExternalURL(t *testing.T) {
 	}
 	if len(opened) != 2 || opened[0] != "https://github.com/org/repo?a=1&b=2" || opened[1] != "mailto:hi@example.com" {
 		t.Fatalf("unexpected opened URLs: %v", opened)
+	}
+	if goruntimeErr := openDesktopExternalURL(nil, "https://example.com/\x00bad"); goruntimeErr == nil {
+		t.Fatal("expected error for NUL/uninitialized external URL open")
 	}
 }

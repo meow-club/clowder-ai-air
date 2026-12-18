@@ -63,7 +63,7 @@ var allowedDynamicExecFuncs = map[string]bool{
 	"cmd/clowder-desktop/main.go:launchDesktopSuccessor": true,
 	"internal/updater/retire.go:LaunchDesktopBeside":     true,
 	"internal/updater/desktop.go:launchDesktopAppOS":     true,
-	"internal/server/file_actions.go:openExternalURLOS":  true,
+	"internal/server/file_actions_other.go:openExternalURLPlatform": true,
 	"internal/server/file_actions.go:revealPathOS":       true,
 	"internal/server/file_actions.go:openPathDefaultOS":  true,
 	"internal/browser/open.go:OpenChromeExtensions":      true, // macOS/Linux branches; Windows branch uses HideWindow

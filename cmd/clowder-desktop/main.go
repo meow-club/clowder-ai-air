@@ -239,7 +239,9 @@ func main() {
 	app = newApp
 	uiMu.Unlock()
 	if bridge != nil {
-		bridge.SetOpenURLHandler(newApp.Browser.OpenURL)
+		bridge.SetOpenURLHandler(func(u string) error {
+			return openDesktopExternalURL(newApp, u)
+		})
 	}
 
 	// Standard app menu ensures Cmd+C/V/X/A/Z/Q work properly inside macOS WKWebView.
@@ -295,7 +297,7 @@ func main() {
 	trayMenu.Add("在浏览器中打开").OnClick(func(_ *application.Context) {
 		curURL, _, _ := backendCtrl.Current()
 		if curURL != "" {
-			_ = app.Browser.OpenURL(curURL)
+			_ = openDesktopExternalURL(app, curURL)
 		}
 	})
 	trayMenu.AddSeparator()

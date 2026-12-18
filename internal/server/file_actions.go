@@ -94,13 +94,11 @@ func buildOpenDefaultSpec(goos, absPath string, isDir bool) osCmdSpec {
 	}
 }
 
-// buildOpenURLSpec returns the OS command spec for opening an external http(s)/mailto/tel URL.
+// buildOpenURLSpec returns the OS command spec for opening an external http(s)/mailto/tel URL on non-Windows hosts.
 func buildOpenURLSpec(goos, rawURL string) osCmdSpec {
 	switch goos {
 	case "darwin":
 		return osCmdSpec{Name: "open", Args: []string{rawURL}}
-	case "windows":
-		return osCmdSpec{Name: "rundll32.exe", Args: []string{"url.dll,FileProtocolHandler", rawURL}}
 	default:
 		return osCmdSpec{Name: "xdg-open", Args: []string{rawURL}}
 	}
@@ -136,8 +134,7 @@ func openExternalURLOS(rawURL string) error {
 	if err != nil {
 		return err
 	}
-	spec := buildOpenURLSpec(goruntime.GOOS, safeURL)
-	return exec.Command(spec.Name, spec.Args...).Start()
+	return openExternalURLPlatform(safeURL)
 }
 
 func isWindowsDriveRoot(p string) bool {

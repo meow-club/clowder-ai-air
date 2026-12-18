@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -23,5 +24,17 @@ func detectWebView2() bool {
 }
 
 func openDefaultBrowser(rawURL string) error {
-	return windows.ShellExecute(0, nil, windows.StringToUTF16Ptr(rawURL), nil, nil, windows.SW_SHOWNORMAL)
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	urlPtr, err := windows.UTF16PtrFromString(rawURL)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verbPtr, urlPtr, nil, nil, windows.SW_SHOWNORMAL)
+}
+
+func openDesktopExternalURL(_ *application.App, rawURL string) error {
+	return openDefaultBrowser(rawURL)
 }

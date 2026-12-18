@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // revealPathWindows invokes explorer.exe with an explicit raw command line so paths
@@ -24,4 +26,16 @@ func revealPathWindows(absPath string, isDir bool) error {
 		}
 	}
 	return cmd.Start()
+}
+
+func openExternalURLPlatform(safeURL string) error {
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	urlPtr, err := windows.UTF16PtrFromString(safeURL)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verbPtr, urlPtr, nil, nil, windows.SW_SHOWNORMAL)
 }

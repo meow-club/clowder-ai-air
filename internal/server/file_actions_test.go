@@ -415,13 +415,12 @@ func TestLocalOpenURLEndpointAndOSCommandSpecs(t *testing.T) {
 	if mac.Name != "open" || len(mac.Args) != 1 || mac.Args[0] != "https://example.com/a?x=1&y=2" {
 		t.Fatalf("unexpected darwin open-url spec: %+v", mac)
 	}
-	win := buildOpenURLSpec("windows", "https://example.com/a?x=1&y=2")
-	if win.Name != "rundll32.exe" || len(win.Args) != 2 || win.Args[0] != "url.dll,FileProtocolHandler" {
-		t.Fatalf("unexpected windows open-url spec: %+v", win)
-	}
 	lin := buildOpenURLSpec("linux", "https://example.com/a?x=1&y=2")
 	if lin.Name != "xdg-open" || len(lin.Args) != 1 || lin.Args[0] != "https://example.com/a?x=1&y=2" {
 		t.Fatalf("unexpected linux open-url spec: %+v", lin)
+	}
+	if err := openExternalURLOS("https://example.com/\x00bad"); err == nil {
+		t.Fatal("expected error for NUL byte in external URL")
 	}
 
 	tmp := t.TempDir()
