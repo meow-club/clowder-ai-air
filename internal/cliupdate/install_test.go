@@ -88,23 +88,60 @@ func TestResolveInstallPlanAcrossOS(t *testing.T) {
 		t.Fatalf("opencode on windows with npm = %#v, want npm", ocWin)
 	}
 
-	// 5. macOS with curl+bash+uv: Kimi prefers uv tool, OpenCode prefers official script, Grok uses native downloader.
-	macEnv := installEnv{
-		goos:   "darwin",
-		goarch: "arm64",
-		lookTool: func(name string) (string, bool) {
-			switch name {
-			case "bash", "curl", "uv", "brew", "npm":
-				return "/usr/local/bin/" + name, true
+	// 5. macOS/Linux/Windows with uv/pipx: Kimi still uses the official script
+	// (execution, copy command, and UI hint), and missing shell prerequisites stay
+	// on the script manual hint instead of falling back to uv/pipx.
+	const (
+		kimiUnixCommand    = "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"
+		kimiWindowsCommand = "irm https://code.kimi.com/kimi-code/install.ps1 | iex"
+	)
+	kimiEnv := func(goos, goarch string, shell bool) installEnv {
+		return installEnv{
+			goos:   goos,
+			goarch: goarch,
+			lookTool: func(name string) (string, bool) {
+				unix := name == "bash" || name == "curl" || name == "brew" || name == "npm"
+				win := name == "powershell.exe"
+				if name == "uv" || name == "pipx" || shell && (goos == "windows" && win || goos != "windows" && unix) {
+					return "/fake/" + name, true
+				}
+				return "", false
+			},
+			npmAllowScr: func(context.Context, string, string) bool { return false },
+		}
+	}
+	for _, tc := range []struct {
+		goos, goarch, method, script, shellBin string
+	}{
+		{"darwin", "arm64", "script", kimiUnixCommand, "/fake/bash"},
+		{"linux", "amd64", "script", kimiUnixCommand, "/fake/bash"},
+		{"windows", "amd64", "powershell", kimiWindowsCommand, "/fake/powershell.exe"},
+	} {
+		for _, shell := range []bool{true, false} {
+			env := kimiEnv(tc.goos, tc.goarch, shell)
+			plan := resolveFreshInstallPlan(defs["kimi"], env)
+			if plan == nil {
+				t.Fatalf("kimi on %s (shell=%v) returned nil plan", tc.goos, shell)
 			}
-			return "", false
-		},
-		npmAllowScr: func(context.Context, string, string) bool { return false },
+			if shell {
+				if !plan.Cap.CanInstall || plan.Cap.Method != tc.method || plan.Script != tc.script || len(plan.Cmd) != 1 || plan.Cmd[0] != tc.shellBin {
+					t.Fatalf("kimi on %s with uv/pipx = %#v, want %s script %q", tc.goos, plan, tc.method, tc.script)
+				}
+			} else if plan.Cap.CanInstall || plan.Cap.Method != "manual" {
+				t.Fatalf("kimi on %s without shell must stay manual, got %#v", tc.goos, plan)
+			}
+			if plan.Cap.Command != tc.script || plan.Cap.Source != "code.kimi.com" {
+				t.Fatalf("kimi on %s (shell=%v) cap = %#v, want command %q", tc.goos, shell, plan.Cap, tc.script)
+			}
+			if copyCmd, _ := preferredCopyCommand(defs["kimi"], env); copyCmd != tc.script {
+				t.Fatalf("kimi on %s copy = %q, want %q", tc.goos, copyCmd, tc.script)
+			}
+			if hint := effectiveInstallHint(defs["kimi"], &plan.Cap); hint != tc.script {
+				t.Fatalf("kimi on %s UI hint = %q, want %q", tc.goos, hint, tc.script)
+			}
+		}
 	}
-	kimiMac := resolveFreshInstallPlan(defs["kimi"], macEnv)
-	if kimiMac == nil || !kimiMac.Cap.CanInstall || kimiMac.Cap.Method != "uv" {
-		t.Fatalf("kimi on mac with uv = %#v, want uv", kimiMac)
-	}
+	macEnv := kimiEnv("darwin", "arm64", true)
 	ocMac := resolveFreshInstallPlan(defs["opencode"], macEnv)
 	if ocMac == nil || !ocMac.Cap.CanInstall || ocMac.Cap.Method != "script" {
 		t.Fatalf("opencode on mac = %#v, want official script", ocMac)

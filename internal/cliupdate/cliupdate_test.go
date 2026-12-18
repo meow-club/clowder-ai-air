@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,6 +206,97 @@ func TestDetectInstallPlan(t *testing.T) {
 	}
 	if p != nil && (p.Via != "npm" || p.ViaLabel != "npm · mise" || p.Pkg != "@earendil-works/pi-coding-agent") {
 		t.Fatalf("unexpected mise npm plan = %#v", p)
+	}
+}
+
+func TestDetectInstallPlanKimiNativeAndLegacyPythonTools(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("KIMI_INSTALL_DIR", "")
+	t.Setenv("PATH", t.TempDir())
+	kimi := builtinSpecDefs()["kimi"]
+	name := exeName("kimi")
+
+	custom := t.TempDir()
+	for _, tc := range []struct {
+		dir, env string
+		native   bool
+	}{
+		{filepath.Join(home, ".kimi-code", "bin"), "", true},
+		{filepath.Join(home, ".kimi", "bin"), "", false},
+		{filepath.Join(home, ".kimi-code-other", "bin"), "", false},
+		{filepath.Join(custom, "bin"), custom, true},
+		{filepath.Join(t.TempDir(), "bin"), "", false},
+	} {
+		t.Setenv("KIMI_INSTALL_DIR", tc.env)
+		bin := filepath.Join(tc.dir, name)
+		mustWriteFile(t, bin, "bin")
+		_, plan := DetectInstallPlan(context.Background(), kimi, bin, "2.10.1")
+		if !tc.native {
+			if plan != nil {
+				t.Fatalf("kimi non-native path %q plan = %#v, want nil", bin, plan)
+			}
+			continue
+		}
+		if plan == nil || plan.Via != "self" || plan.LatestFn == nil || !slices.Equal(plan.Cmd, []string{bin, "upgrade", "--yes"}) {
+			t.Fatalf("kimi native path %q plan = %#v", bin, plan)
+		}
+	}
+
+	// Existing uv/pipx kimi-cli installs remain detectable and upgradable.
+	toolDir := t.TempDir()
+	for _, name := range []string{"uv", "pipx"} {
+		if err := os.WriteFile(filepath.Join(toolDir, exeName(name)), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", toolDir)
+	for _, tc := range []struct {
+		tool, sub string
+		args      []string
+	}{
+		{"uv", filepath.Join("uv", "tools", "kimi-cli", "bin"), []string{"tool", "upgrade", "kimi-cli"}},
+		{"pipx", filepath.Join("pipx", "venvs", "kimi-cli", "bin"), []string{"upgrade", "kimi-cli"}},
+	} {
+		bin := filepath.Join(t.TempDir(), tc.sub, name)
+		mustWriteFile(t, bin, "#!/bin/sh\n")
+		_, plan := DetectInstallPlan(context.Background(), kimi, bin, "0.24.1")
+		want := append([]string{filepath.Join(toolDir, exeName(tc.tool))}, tc.args...)
+		if plan == nil || plan.Via != tc.tool || plan.Pkg != "kimi-cli" || !slices.Equal(plan.Cmd, want) {
+			t.Fatalf("kimi legacy %s plan = %#v, want %q", tc.tool, plan, want)
+		}
+	}
+}
+
+func TestFetchKimiLatest(t *testing.T) {
+	origURL := kimiLatestURL
+	t.Cleanup(func() { kimiLatestURL = origURL })
+
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{http.StatusOK, "2.10.1\n", true},
+		{http.StatusServiceUnavailable, "2.10.1\n", false},
+		{http.StatusOK, "<html>not a version</html>\n", false},
+		{http.StatusOK, "2.10.1 extra\n", false},
+		{http.StatusOK, "\n", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		kimiLatestURL = srv.URL
+		got, err := fetchKimiLatest(context.Background(), srv.Client())
+		srv.Close()
+		if tc.ok && (err != nil || got != "2.10.1") {
+			t.Fatalf("fetchKimiLatest(%q) = %q, %v; want 2.10.1", tc.body, got, err)
+		}
+		if !tc.ok && err == nil {
+			t.Fatalf("fetchKimiLatest(%q) = %q, want error", tc.body, got)
+		}
 	}
 }
 

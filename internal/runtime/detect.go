@@ -121,6 +121,7 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 			preferred = append(preferred, filepath.Join(home, ".opencode", "bin"))
 		}
 	case "kimi":
+		preferred = append(preferred, kimiNativeInstallBinDirs(home)...)
 		if home != "" {
 			preferred = append(preferred, filepath.Join(home, ".kimi", "bin"))
 		}
@@ -154,6 +155,32 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 
 	// 4. Common user / package-manager / version-manager bin directories omitted in minimal daemon or GUI app PATH.
 	return findBinaryInDirs(name, collectFallbackBinDirs(home))
+}
+
+// kimiNativeInstallBinDirs returns the official Kimi Code installer bin directories
+// (custom KIMI_INSTALL_DIR and default ~/.kimi-code) in priority order.
+func kimiNativeInstallBinDirs(home string) []string {
+	var dirs []string
+	if custom := strings.TrimSpace(os.Getenv("KIMI_INSTALL_DIR")); custom != "" {
+		dirs = append(dirs, filepath.Join(custom, "bin"))
+	}
+	if home != "" {
+		dirs = append(dirs, filepath.Join(home, ".kimi-code", "bin"))
+	}
+	return dirs
+}
+
+// IsKimiNativeInstallPath reports whether path is inside an official Kimi Code
+// native install directory (KIMI_INSTALL_DIR/bin or ~/.kimi-code/bin).
+func IsKimiNativeInstallPath(path string) bool {
+	home, _ := os.UserHomeDir()
+	parent := filepath.Dir(filepath.FromSlash(path))
+	for _, dir := range kimiNativeInstallBinDirs(home) {
+		if procutil.SamePath(parent, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectFallbackBinDirs(home string) []string {
@@ -539,23 +566,23 @@ func isExecutableFile(p string) bool {
 // DetectedHarness describes a locally probeable CLI harness, its runtime availability,
 // and its live (or fallback) model & reasoning effort catalog.
 type DetectedHarness struct {
-	ID                  string        `json:"id"`
-	Label               string        `json:"label"`
-	Binary              string        `json:"binary"`
-	Color               string        `json:"color,omitempty"`
-	IconURL             string        `json:"iconUrl,omitempty"`
-	Source              string        `json:"source,omitempty"` // "builtin" | "plugin"
-	PluginID            string        `json:"pluginId,omitempty"`
-	PluginVersion       string        `json:"pluginVersion,omitempty"`
-	SupportsSteer       bool          `json:"supportsSteer,omitempty"`
-	Installed           bool          `json:"installed"`
-	Path                string        `json:"path,omitempty"`
-	Version             string        `json:"version,omitempty"`
-	Models              []string      `json:"models"`
-	ModelOptions        []ModelOption `json:"modelOptions,omitempty"`
-	ModelsSource        string        `json:"modelsSource,omitempty"` // "live" | "fallback"
-	DefaultModel        string        `json:"defaultModel,omitempty"`
-	DefaultModelLabel   string        `json:"defaultModelLabel,omitempty"`
+	ID                  string           `json:"id"`
+	Label               string           `json:"label"`
+	Binary              string           `json:"binary"`
+	Color               string           `json:"color,omitempty"`
+	IconURL             string           `json:"iconUrl,omitempty"`
+	Source              string           `json:"source,omitempty"` // "builtin" | "plugin"
+	PluginID            string           `json:"pluginId,omitempty"`
+	PluginVersion       string           `json:"pluginVersion,omitempty"`
+	SupportsSteer       bool             `json:"supportsSteer,omitempty"`
+	Installed           bool             `json:"installed"`
+	Path                string           `json:"path,omitempty"`
+	Version             string           `json:"version,omitempty"`
+	Models              []string         `json:"models"`
+	ModelOptions        []ModelOption    `json:"modelOptions,omitempty"`
+	ModelsSource        string           `json:"modelsSource,omitempty"` // "live" | "fallback"
+	DefaultModel        string           `json:"defaultModel,omitempty"`
+	DefaultModelLabel   string           `json:"defaultModelLabel,omitempty"`
 	DefaultEffortLevels []string         `json:"defaultEffortLevels,omitempty"`
 	DefaultEffort       string           `json:"defaultEffort,omitempty"`
 	AuthStatus          string           `json:"authStatus,omitempty"` // "logged_in" | "logged_out" | "unknown"
