@@ -1,12 +1,16 @@
 package runtime
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDSHDesktopDiscoveryPriorityAndVersion(t *testing.T) {
@@ -206,5 +210,151 @@ func TestParseACPGroupedModelOptionsDSH(t *testing.T) {
 	preferDSHAccountDefaultModel(&res)
 	if res.DefaultModel != `["deepseek-account","deepseek-flash"]` || res.Options[0].IsDefault || !res.Options[1].IsDefault {
 		t.Fatalf("preferDSHAccountDefaultModel did not promote deepseek-account option: %+v", res)
+	}
+}
+
+func dshSnapshot(in, out, read, write int) string {
+	return fmt.Sprintf(`{"version":7,"record":{"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":%d,"outputTokens":%d,"cacheReadTokens":%d,"cacheWriteTokens":%d}}},"modelSelection":{"val":{"lastUsed":{"provider":"deepseek-official","model":"deepseek-v4-flash"}}}}}}`, in, out, read, write)
+}
+
+// TestDeepSeekSnapshotACPHelper acts as a deterministic mock DSH ACP server.
+func TestDeepSeekSnapshotACPHelper(t *testing.T) {
+	if os.Getenv("GO_WANT_DSH_SNAPSHOT_HELPER") == "" {
+		return
+	}
+	defer os.Exit(0)
+	scenario := os.Getenv("DSH_TEST_SCENARIO")
+	const sid = "dsh-sess-1"
+	enc := json.NewEncoder(os.Stdout)
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}})
+		case "session/new", "session/load":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
+		case "session/prompt":
+			path := os.Getenv("DSH_TEST_SNAPSHOT_PATH")
+			if scenario == "missing" {
+				_ = os.Remove(path)
+			} else {
+				body := dshSnapshot(9001, 130, 12, 3)
+				if scenario == "first" {
+					body = dshSnapshot(8901, 110, 0, 0)
+				}
+				if scenario == "corrupt" {
+					body = "{corrupt"
+				}
+				_ = os.MkdirAll(filepath.Dir(path), 0o755)
+				_ = os.WriteFile(path, []byte(body), 0o644)
+			}
+			update := map[string]any{"sessionUpdate": "usage_update", "used": 436543, "size": 1048576}
+			if scenario == "protocol_update" {
+				update["inputTokens"], update["outputTokens"] = 7, 3
+			}
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": sid, "update": update}})
+			result := map[string]any{"stopReason": "end_turn"}
+			if scenario == "prompt_result" {
+				result["usage"] = map[string]any{"inputTokens": 9, "outputTokens": 4, "cachedReadTokens": 2, "cachedWriteTokens": 1}
+			}
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}
+	}
+}
+
+func runDeepSeekSnapshot(t *testing.T, scenario, baseline string) []Event {
+	t.Helper()
+	home := t.TempDir()
+	snapshot := filepath.Join(home, "storages", "session_projcache", "sessions", "dsh-sess-1.json")
+	if baseline != "" {
+		_ = os.MkdirAll(filepath.Dir(snapshot), 0o755)
+		if err := os.WriteFile(snapshot, []byte(baseline), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := RunRequest{Cwd: t.TempDir(), Prompt: "hello", Env: map[string]string{
+		"GO_WANT_DSH_SNAPSHOT_HELPER": "1", "DSH_TEST_SCENARIO": scenario,
+		"DSH_TEST_SNAPSHOT_PATH": snapshot, "DSH_HOME": home, "DEEPSEEK_API_KEY": "",
+	}}
+	if baseline != "" {
+		req.SessionID = "dsh-sess-1"
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	runner := &DeepSeekRunner{Binary: os.Args[0], Args: []string{"-test.run=TestDeepSeekSnapshotACPHelper"}}
+	handle, err := runner.Run(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []Event
+	for ev := range handle.Events() {
+		events = append(events, ev)
+	}
+	return events
+}
+
+func snapshotUsageEvent(t *testing.T, events []Event) *Event {
+	var usage *Event
+	done := -1
+	for i := range events {
+		switch events[i].Kind {
+		case EventError:
+			t.Fatalf("unexpected error: %s", events[i].Err)
+		case EventUsage:
+			if usage != nil || done >= 0 {
+				t.Fatalf("usage must be single and precede done: %+v", events)
+			}
+			usage = &events[i]
+		case EventDone:
+			done = i
+		}
+	}
+	if done != len(events)-1 {
+		t.Fatalf("missing final done: %+v", events)
+	}
+	return usage
+}
+
+func TestDeepSeekSnapshotUsage(t *testing.T) {
+	const tuple = `["deepseek-official","deepseek-v4-flash"]`
+	tests := []struct {
+		name, scenario string
+		baseline       string
+		want           *[4]int
+	}{
+		{"first_turn_v7_nested", "first", "", &[4]int{8901, 110, 0, 0}},
+		{"resume_four_dimension_delta", "resume", dshSnapshot(8901, 110, 0, 0), &[4]int{100, 20, 12, 3}},
+		{"missing_after_snapshot_quiet", "missing", dshSnapshot(8901, 110, 0, 0), nil},
+		{"corrupt_after_snapshot_quiet", "corrupt", dshSnapshot(8901, 110, 0, 0), nil},
+		{"acp_usage_update_dedupes", "protocol_update", dshSnapshot(8901, 110, 0, 0), &[4]int{7, 3, 0, 0}},
+		{"acp_prompt_result_dedupes", "prompt_result", dshSnapshot(8901, 110, 0, 0), &[4]int{9, 4, 2, 1}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := snapshotUsageEvent(t, runDeepSeekSnapshot(t, tc.scenario, tc.baseline))
+			if usage == nil || tc.want == nil {
+				if (usage != nil) != (tc.want != nil) {
+					t.Fatalf("usage presence mismatch: got=%v want=%v", usage != nil, tc.want != nil)
+				}
+				return
+			}
+			if usage == nil {
+				t.Fatal("missing usage")
+			}
+			got := [4]int{usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens}
+			if got != *tc.want {
+				t.Fatalf("usage = %v, want %v", got, *tc.want)
+			}
+			if (tc.scenario == "first" || tc.scenario == "resume") && usage.Model != tuple {
+				t.Fatalf("usage model = %q, want %q", usage.Model, tuple)
+			}
+		})
 	}
 }
