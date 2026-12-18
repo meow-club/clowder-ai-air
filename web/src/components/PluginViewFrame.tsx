@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, subscribeGlobalEvents, type PluginInfo } from "../lib/api";
+import { handlePluginState } from "../lib/pluginState";
 import { useUIStyle } from "../lib/uiStyle";
 import "./PluginViewFrame.css";
 export interface ActivePluginSlot { key: string; pluginId: string; entry: string; title: string }
@@ -91,6 +92,9 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
           if (props.mode !== "composer_toolbar") return reply(false, "当前挂点不支持该操作");
           if (typeof data.text !== "string" || !data.text || data.text.length > 8000) return reply(false, "文本无效或过长");
           reply(true, null); props.onInsertText?.(data.text); props.onClose?.(); return;
+        }
+        if (intent === "readPluginState" || intent === "writePluginState") {
+          return handlePluginState(data as Record<string, unknown>, props.mode, pluginId, reply);
         }
         if (intent === "readScopedContext") {
           if (props.mode === "sidebar_nav") {
