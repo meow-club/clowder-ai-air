@@ -92,46 +92,23 @@ test("shouldInterceptDesktopAnchorClick intercepts external links without breaki
   );
 });
 
-test("openExternalLink opens a blank window without opener or referrer and reports failures", async () => {
+test("openExternalLink opens browser links directly with noopener and reports failures", async () => {
   const prevWindow = (globalThis as { window?: unknown }).window;
   setDesktopBridgeForTest(null);
   const target = "https://github.com/meow-club/clowder-ai-air/issues/19";
   try {
-    let openedBlank = false;
-    let clicked = false;
-    let closed = false;
-    const link = { href: "", rel: "", referrerPolicy: "", click: () => { clicked = true; } };
-    const fakeWin = {
-      opener: {} as unknown,
-      document: { createElement: (tag: string) => (assert.equal(tag, "a"), link) },
-      close: () => { closed = true; },
-    };
+    const calls: Array<[string, string, string]> = [];
     (globalThis as { window?: unknown }).window = {
-      open: (url: string, name?: string) => {
-        openedBlank = url === "about:blank" && name === "_blank";
-        return fakeWin;
+      open: (url: string, name: string, features: string) => {
+        calls.push([url, name, features]);
+        return null;
       },
     };
     assert.equal(await openExternalLink(target), true);
-    assert.equal(openedBlank, true);
-    assert.equal(fakeWin.opener, null);
-    assert.equal(link.href, target);
-    assert.equal(link.rel, "noopener noreferrer");
-    assert.equal(link.referrerPolicy, "no-referrer");
-    assert.equal(clicked, true);
-    assert.equal(closed, false);
-
-    let failedClosed = false;
-    const failingWin = {
-      opener: {} as unknown,
-      document: { createElement: () => { throw new Error("blocked"); } },
-      close: () => { failedClosed = true; },
+    assert.deepEqual(calls, [[target, "_blank", "noopener,noreferrer"]]);
+    (globalThis as { window?: unknown }).window = {
+      open: () => { throw new Error("blocked"); },
     };
-    (globalThis as { window?: unknown }).window = { open: () => failingWin };
-    assert.equal(await openExternalLink(target), false);
-    assert.equal(failedClosed, true);
-
-    (globalThis as { window?: unknown }).window = { open: () => null };
     assert.equal(await openExternalLink(target), false);
     assert.equal(await openExternalLink("javascript:alert(1)"), false);
   } finally {

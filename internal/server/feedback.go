@@ -107,6 +107,10 @@ func (s *Server) feedbackArtifactPaths() (logPath, recordsPath string) {
 }
 
 func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("feedback endpoint is only available on localhost"))
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), feedbackGHStatusTimeout)
 	defer cancel()
 	installed, loggedIn := probeFeedbackGH(ctx)
@@ -120,6 +124,10 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFeedbackLogSummary(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("feedback endpoint is only available on localhost"))
+		return
+	}
 	logPath, _ := s.feedbackArtifactPaths()
 	writeJSON(w, http.StatusOK, feedbackLogSummaryResponse{
 		LogSummary: readFeedbackLogSummary(logPath),
@@ -127,6 +135,10 @@ func (s *Server) handleFeedbackLogSummary(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleFeedbackSubmit(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("feedback endpoint is only available on localhost"))
+		return
+	}
 	var body feedbackSubmitBody
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("反馈内容格式无效"))
@@ -424,8 +436,6 @@ func (s *Server) loadFeedbackRecords() []feedbackRecord {
 		rec.Number = number
 		rec.URL = issueURL
 		rec.Type = code
-		rec.Title = redactSingleLineFeedback(rec.Title)
-		rec.AnalysisTopicTitle = redactSingleLineFeedback(rec.AnalysisTopicTitle)
 		out = append(out, rec)
 	}
 	return out
@@ -443,12 +453,11 @@ func (s *Server) appendFeedbackRecord(rec feedbackRecord) error {
 	rec.Number = number
 	rec.URL = issueURL
 	rec.Type = code
-	rec.Title = redactSingleLineFeedback(rec.Title)
-	if rec.Title == "" {
+	if strings.TrimSpace(rec.Title) == "" {
 		return errors.New("empty feedback record title")
 	}
 	rec.AnalysisTopicID = strings.TrimSpace(rec.AnalysisTopicID)
-	rec.AnalysisTopicTitle = redactSingleLineFeedback(rec.AnalysisTopicTitle)
+	rec.AnalysisTopicTitle = strings.TrimSpace(rec.AnalysisTopicTitle)
 
 	_, recordsPath := s.feedbackArtifactPaths()
 	if recordsPath == "" {

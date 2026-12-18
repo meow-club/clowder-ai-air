@@ -16,19 +16,18 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, isAgentReady, type Agent } from "../lib/api";
 import { openExternalLink } from "../lib/externalLink";
+import { useUIStyle } from "../lib/uiStyle";
 import {
   appendAdoptedAnalysis,
   buildAnalysisInstruction,
   buildAnalysisTopicTitle,
-  buildFeedbackMarkdown,
-  buildPrefilledIssueURL,
+  buildFeedbackIssue,
   feedbackOSLabel,
   feedbackTypeLabel,
   feedbackVersionLabel,
   FEEDBACK_TYPE_OPTIONS,
   findLatestCompleteAgentReply,
   loadFeedbackDraft,
-  redactFeedbackText,
   saveFeedbackDraft,
   validateFeedbackInput,
   type FeedbackDraft,
@@ -104,6 +103,7 @@ export function FeedbackView({
   onOpenMemberSettings,
   onCreateAnalysisTopic,
 }: FeedbackViewProps) {
+  const { presets } = useUIStyle();
   const [draft, setDraft] = useState<FeedbackDraft>(() => loadFeedbackDraft());
   const [status, setStatus] = useState<FeedbackStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
@@ -123,7 +123,6 @@ export function FeedbackView({
   const [submitFailed, setSubmitFailed] = useState(false);
   const [copiedLogin, setCopiedLogin] = useState(false);
   const busyRef = useRef(false);
-  const statusPromiseRef = useRef<Promise<FeedbackStatus | null> | null>(null);
 
   useEffect(() => {
     saveFeedbackDraft(draft);
@@ -132,22 +131,16 @@ export function FeedbackView({
   const refreshStatus = useCallback(async () => {
     setStatusLoading(true);
     setStatusError("");
-    const task = (async (): Promise<FeedbackStatus | null> => {
-      try {
-        const next = await api.getFeedbackStatus();
-        setStatus(next);
-        if (Array.isArray(next.records)) setRecords(next.records);
-        return next;
-      } catch (e) {
-        setStatus(null);
-        setStatusError(errText(e, "检测 gh 状态失败"));
-        return null;
-      } finally {
-        setStatusLoading(false);
-      }
-    })();
-    statusPromiseRef.current = task;
-    return task;
+    try {
+      const next = await api.getFeedbackStatus();
+      setStatus(next);
+      if (Array.isArray(next.records)) setRecords(next.records);
+    } catch (e) {
+      setStatus(null);
+      setStatusError(errText(e, "检测 gh 状态失败"));
+    } finally {
+      setStatusLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -159,7 +152,19 @@ export function FeedbackView({
   const osName = status?.os?.trim() || "";
   const hasVersion = Boolean(version);
   const hasOS = Boolean(osName);
-  const inputLocked = busy === "submit" || busy === "fallback" || busy === "analysis";
+  const inputLocked = Boolean(busy);
+  const feedbackInput = useMemo(
+    () => ({
+      type: draft.type,
+      title: draft.title,
+      description: draft.description,
+      includeVersion: hasVersion && draft.includeVersion,
+      includeOS: hasOS && draft.includeOS,
+      version,
+      os: osName,
+    }),
+    [draft, hasOS, hasVersion, osName, version],
+  );
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const selectedAgent = useMemo(
     () => readyAgents.find((a) => a.id === selectedAgentId) ?? readyAgents[0] ?? null,
@@ -175,6 +180,13 @@ export function FeedbackView({
     setFallbackResult(null);
     setSubmitFailed(false);
   }, []);
+
+  const ensureDraftValid = useCallback((): boolean => {
+    const invalid = validateFeedbackInput(draft);
+    if (!invalid) return true;
+    setError(invalid);
+    return false;
+  }, [draft]);
 
   const copyLoginCommand = useCallback(async () => {
     setSubmitFailed(false);
@@ -195,12 +207,7 @@ export function FeedbackView({
   }, []);
 
   const submitDirect = useCallback(async () => {
-    if (busyRef.current) return;
-    const invalid = validateFeedbackInput(draft);
-    if (invalid) {
-      setError(invalid);
-      return;
-    }
+    if (busyRef.current || !ensureDraftValid()) return;
     busyRef.current = true;
     setBusy("submit");
     setError("");
@@ -235,30 +242,16 @@ export function FeedbackView({
       busyRef.current = false;
       setBusy("");
     }
-  }, [draft]);
+  }, [draft, ensureDraftValid]);
 
   const submitBrowser = useCallback(async () => {
-    if (busyRef.current) return;
-    const invalid = validateFeedbackInput(draft);
-    if (invalid) {
-      setError(invalid);
-      return;
-    }
+    if (busyRef.current || !ensureDraftValid()) return;
     busyRef.current = true;
     setBusy("fallback");
     setError("");
     setSubmitFailed(false);
     try {
-      const markdown = buildFeedbackMarkdown({
-        type: draft.type,
-        title: draft.title,
-        description: draft.description,
-        includeVersion: hasVersion && draft.includeVersion,
-        includeOS: hasOS && draft.includeOS,
-        version,
-        os: osName,
-      });
-      const { url, bodyIncluded } = buildPrefilledIssueURL(draft.title, markdown);
+      const { markdown, url, bodyIncluded } = buildFeedbackIssue(feedbackInput);
       // Queue clipboard first while the click still has focus, then open the URL.
       const copyPromise = writeTextToClipboard(markdown);
       const openPromise = openExternalLink(url).catch(() => false);
@@ -270,15 +263,10 @@ export function FeedbackView({
       busyRef.current = false;
       setBusy("");
     }
-  }, [draft, hasOS, hasVersion, osName, version]);
+  }, [ensureDraftValid, feedbackInput]);
 
   const startAnalysis = useCallback(async () => {
-    if (busyRef.current || !selectedAgent) return;
-    const invalid = validateFeedbackInput(draft);
-    if (invalid) {
-      setError(invalid);
-      return;
-    }
+    if (busyRef.current || !selectedAgent || !ensureDraftValid()) return;
     busyRef.current = true;
     setBusy("analysis");
     setError("");
@@ -287,12 +275,6 @@ export function FeedbackView({
     setSubmitFailed(false);
     let created: { id: string; title: string };
     try {
-      let activeStatus = status;
-      if (statusLoading && statusPromiseRef.current) {
-        activeStatus = await statusPromiseRef.current;
-      }
-      const activeVersion = activeStatus?.version?.trim() || "";
-      const activeOS = activeStatus?.os?.trim() || "";
       let logSummary = "";
       try {
         logSummary = (await api.getFeedbackLogSummary()).logSummary || "";
@@ -301,26 +283,20 @@ export function FeedbackView({
       }
       created = await onCreateAnalysisTopic({
         agentId: selectedAgent.id,
-        title: buildAnalysisTopicTitle(draft.title),
+        title: buildAnalysisTopicTitle(feedbackInput.title, agents, presets),
         prompt: buildAnalysisInstruction({
-          type: draft.type,
-          title: draft.title,
-          description: draft.description,
-          includeVersion: Boolean(activeVersion) && draft.includeVersion,
-          includeOS: Boolean(activeOS) && draft.includeOS,
-          version: activeVersion,
-          os: activeOS,
+          ...feedbackInput,
           logSummary,
+          agents,
+          presets,
         }),
       });
-      const nextDraft: FeedbackDraft = {
+      saveFeedbackDraft({
         ...draft,
         analysisTopicId: created.id,
         analysisTopicTitle: created.title,
         adoptedMessageId: "",
-      };
-      setDraft(nextDraft);
-      saveFeedbackDraft(nextDraft);
+      });
     } catch (e) {
       setAnalysisError(errText(e, "创建分析话题失败，请重试"));
       return;
@@ -329,7 +305,7 @@ export function FeedbackView({
       setBusy("");
     }
     onOpenTopic(created.id);
-  }, [draft, onCreateAnalysisTopic, onOpenTopic, selectedAgent, status, statusLoading]);
+  }, [agents, draft, ensureDraftValid, feedbackInput, onCreateAnalysisTopic, onOpenTopic, presets, selectedAgent]);
 
   const adoptAnalysis = useCallback(async () => {
     const topicId = draft.analysisTopicId;
@@ -346,23 +322,19 @@ export function FeedbackView({
         setError("关联话题里还没有已完成的猫回复。");
         return;
       }
-      const clean = redactFeedbackText(reply.content.trim());
-      if (!clean) {
-        setError("最新回复没有可采用的文本内容。");
-        return;
-      }
       if (draft.adoptedMessageId === reply.id) {
         setNotice("已采用这条最新回复，未重复加入。");
         return;
       }
-      if (draft.description.includes(clean)) {
+      const nextDescription = appendAdoptedAnalysis(draft.description, reply.content);
+      if (nextDescription === draft.description) {
         setDraft((prev) => ({ ...prev, adoptedMessageId: reply.id }));
         setNotice("分析结果已在描述中，未重复加入。");
         return;
       }
       setDraft((prev) => ({
         ...prev,
-        description: appendAdoptedAnalysis(prev.description, clean),
+        description: nextDescription,
         adoptedMessageId: reply.id,
       }));
       setSubmitSuccess(null);
@@ -457,13 +429,13 @@ export function FeedbackView({
         <div className="feedback-env-opts" aria-label="环境信息">
           <label className="feedback-check">
             <input type="checkbox" checked={hasVersion && draft.includeVersion}
-              disabled={!hasVersion}
+              disabled={!hasVersion || inputLocked}
               onChange={(e) => patchDraft({ includeVersion: e.target.checked })} />
             <span>猫咖版本 <strong>{statusLoading ? "检测中…" : hasVersion ? feedbackVersionLabel(version) : "暂不可用"}</strong></span>
           </label>
           <label className="feedback-check">
             <input type="checkbox" checked={hasOS && draft.includeOS}
-              disabled={!hasOS}
+              disabled={!hasOS || inputLocked}
               onChange={(e) => patchDraft({ includeOS: e.target.checked })} />
             <span>操作系统 <strong>{statusLoading ? "检测中…" : hasOS ? feedbackOSLabel(osName) : "暂不可用"}</strong></span>
           </label>
@@ -493,6 +465,7 @@ export function FeedbackView({
                 <span>{busy === "adopt" ? "正在读取…" : "采用分析结果"}</span>
               </button>
               <button type="button" className="feedback-link-btn"
+                disabled={Boolean(busy)}
                 onClick={() => patchDraft({ analysisTopicId: "", analysisTopicTitle: "", adoptedMessageId: "" })}>
                 取消关联
               </button>
@@ -670,8 +643,8 @@ export function FeedbackView({
             {records.map((rec) => (
               <div className="feedback-record-row" key={`${rec.number}-${rec.url}-${rec.createdAt}`}>
                 <div className="feedback-record-main">
-                  <span className="feedback-record-title" title={redactFeedbackText(rec.title)}>
-                    {redactFeedbackText(rec.title)}
+                  <span className="feedback-record-title" title={rec.title}>
+                    {rec.title}
                   </span>
                   <div className="feedback-record-meta">
                     <span className={`feedback-record-type ${TYPE_TONE_CLASS[rec.type] ?? "is-tone-bug"}`}>
