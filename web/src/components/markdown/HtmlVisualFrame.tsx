@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   ExternalLink,
@@ -33,6 +35,8 @@ interface HtmlVisualFrameProps {
   /** Optional callback when user wants to switch back to code block mode. */
   onToggleSource?: () => void;
 }
+
+const INLINE_HEIGHT_LIMIT = 320;
 
 const IFRAME_CSP =
   "default-src 'none'; " +
@@ -273,6 +277,7 @@ export function HtmlVisualFrame({
   const [loading, setLoading] = useState<boolean>(Boolean(file && !html));
   const [error, setError] = useState<string | null>(null);
   const [height, setHeight] = useState<number>(64);
+  const [expanded, setExpanded] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
@@ -309,6 +314,7 @@ export function HtmlVisualFrame({
 
   useEffect(() => {
     setResourceNotice(null);
+    setExpanded(false);
     if (html !== undefined) {
       setLoadedHtml(html);
       setLoading(false);
@@ -358,8 +364,7 @@ export function HtmlVisualFrame({
       }
 
       if (d.type === "resize" && fromInline && typeof d.height === "number" && Number.isFinite(d.height)) {
-        const clamped = Math.max(36, Math.min(2400, Math.ceil(d.height)));
-        setHeight(clamped);
+        setHeight(Math.max(36, Math.ceil(d.height)));
       } else if (d.type === "fill" && typeof d.text === "string" && d.text.trim()) {
         onFillComposer?.(d.text.trim());
         setBridgeFeedback("已填入输入框");
@@ -432,6 +437,19 @@ export function HtmlVisualFrame({
           {bridgeFeedback && <span className="md-bridge-pill">{bridgeFeedback}</span>}
         </div>
         <div className="md-block-actions">
+          {!loading && !error && !showSource && height > INLINE_HEIGHT_LIMIT && (
+            <button
+              type="button"
+              className="md-head-btn"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              aria-label={expanded ? "收起" : "展开完整高度"}
+              title={expanded ? "收起" : "展开完整高度"}
+            >
+              {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              <span>{expanded ? "收起" : "展开"}</span>
+            </button>
+          )}
           {onToggleSource ? (
             <button
               type="button"
@@ -541,7 +559,7 @@ export function HtmlVisualFrame({
             sandbox="allow-scripts"
             srcDoc={srcDoc}
             title={displayTitle}
-            style={{ height }}
+            style={{ height: expanded ? height : Math.min(height, INLINE_HEIGHT_LIMIT) }}
           />
         </div>
       )}

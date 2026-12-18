@@ -27,17 +27,60 @@ export function pickRecentWorks(works: readonly Work[], limit = 3): Work[] {
 export function collectMessageWorkRefs(
   msg: Pick<Message, "workRef" | "workRefs">,
 ): WorkCardRef[] {
-  const out: WorkCardRef[] = [];
-  const seen = new Set<string>();
-  const push = (ref?: WorkCardRef) => {
-    if (!ref || !ref.workId) return;
-    if (seen.has(ref.workId)) return;
-    seen.add(ref.workId);
-    out.push(ref);
-  };
-  for (const r of msg.workRefs ?? []) {
-    push(r);
+  const refs = new Map<string, WorkCardRef>();
+  for (const ref of [...(msg.workRefs ?? []), msg.workRef]) {
+    if (!ref?.workId) continue;
+    const previous = refs.get(ref.workId);
+    if (!previous || ref.version > previous.version) refs.set(ref.workId, ref);
   }
-  push(msg.workRef);
-  return out;
+  return [...refs.values()];
+}
+
+/** Plan cards before windowing. Keep the newest snapshot on the reply, even if
+ * a standalone system row carries the newer version. Never rewrite stored messages. */
+export function collectTimelineWorkRefs(messages: readonly Message[]) {
+  const byMessage = new Map<string, WorkCardRef[]>();
+  const turn = new Map<string, { owner: Message; ref: WorkCardRef }>();
+  const standalone = new Map<string, string>();
+  const redirects = new Map<string, string>();
+
+  function flush() {
+    for (const { owner, ref } of turn.values()) {
+      const refs = byMessage.get(owner.id) ?? [];
+      refs.push(ref);
+      byMessage.set(owner.id, refs);
+    }
+    // Published versions retain the original system message ID for “回原话题”.
+    for (const [id, workId] of standalone) {
+      const target = turn.get(workId)?.owner.id;
+      if (target && !byMessage.has(id)) redirects.set(id, target);
+    }
+    standalone.clear();
+    turn.clear();
+  }
+
+  for (const m of messages) {
+    if (m.channel === "dm") continue;
+    if (m.senderType !== "agent" && m.senderType !== "system") {
+      flush(); // A user message, external event or schedule starts a new turn.
+      continue;
+    }
+    if (!m.workRef && !m.workRefs?.length) continue;
+    for (const ref of collectMessageWorkRefs(m)) {
+      if (m.senderType === "system" && !m.content && !m.approvalId && !m.decision) {
+        standalone.set(m.id, ref.workId);
+      }
+      const card = turn.get(ref.workId);
+      if (!card) {
+        turn.set(ref.workId, { owner: m, ref });
+        continue;
+      }
+      if (m.senderType === "agent" && (card.owner.senderType === "system" || m.content.trim())) {
+        card.owner = m;
+      }
+      if (ref.version > card.ref.version) card.ref = ref;
+    }
+  }
+  flush();
+  return { byMessage, redirects };
 }
