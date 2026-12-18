@@ -49,7 +49,7 @@ import {
   type DraftAttachment,
 } from "../lib/draftStore";
 import { isImeComposing } from "../lib/ime";
-import { isStalePostSendEcho } from "../lib/mobileSheet";
+import { isStalePostSendEcho, isUncertainSendError } from "../lib/mobileSheet";
 import {
   computeDraftRoutingPreview,
   summarizeRoutingPreview,
@@ -215,9 +215,12 @@ export function MobileComposer({
   const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [focused, setFocused] = useState(false);
   const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [inputEpoch, setInputEpoch] = useState(0);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const inputEpochRef = useRef(0);
+  const lastAppliedFillIdRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const justEndedComposeRef = useRef(false);
   const justEndedTimerRef = useRef<number | null>(null);
@@ -228,6 +231,8 @@ export function MobileComposer({
   // Apply external fill requests (e.g. from visual HTML cards or "reuse user message")
   useEffect(() => {
     if (!externalFillRequest) return;
+    if (lastAppliedFillIdRef.current === externalFillRequest.id) return;
+    lastAppliedFillIdRef.current = externalFillRequest.id;
     onDraftChange((prev) => ({
       ...prev,
       text: externalFillRequest.text,
@@ -242,12 +247,15 @@ export function MobileComposer({
     }, 30);
   }, [externalFillRequest, onDraftChange]);
 
-  // Clear recover banner when switching topics
+  // Clear recover banner and stale IME state when switching topics/hosts
   useEffect(() => {
+    composingRef.current = false;
+    justEndedComposeRef.current = false;
+    lastSentGuardRef.current = { raw: "", guardUntil: 0 };
     setFailedRecoverDraft(null);
     setQueueExpanded(false);
     setActiveSheet("none");
-  }, [topicId]);
+  }, [topicId, draftKey]);
 
   useEffect(() => {
     return () => {
@@ -263,7 +271,7 @@ export function MobileComposer({
     if (!ta) return;
     ta.style.height = "auto";
     ta.style.height = `${Math.min(132, Math.max(24, ta.scrollHeight))}px`;
-  }, [draft.text, topicId]);
+  }, [draft.text, topicId, inputEpoch]);
 
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
 
@@ -554,10 +562,13 @@ export function MobileComposer({
   const canSend = !sending && !hasUploading && !hasErrorAttachment && hasContent;
 
   // IME & voice-dictation safe send:
-  // 1. Force-close any active composition so mobile IME / dictation cannot echo text back after clearing.
-  // 2. Synchronously clear both DOM value and draft store, plus guard against 260ms stale echo.
-  // 3. On uncertain network/timeout errors, never silently dump potentially-sent text back into the box;
-  //    expose a one-tap "恢复文字" bar instead.
+  // 1. Advance inputEpoch BEFORE blur/clear so any synchronous or queued IME/dictation event
+  //    from the retiring <textarea> is ignored, then remount a fresh <textarea> DOM node to
+  //    physically sever Android InputConnection / iOS dictation sessions.
+  // 2. Synchronously clear both DOM value and draft store, plus guard against 900ms stale echo
+  //    (including trailing punctuation finalized after tapping send).
+  // 3. On any send error, keep the box clean and expose the one-tap "恢复文字" bar instead of
+  //    silently dumping potentially-sent text back into the input box.
   const handleSend = useCallback(
     async (delivery?: DeliveryMode) => {
       if (sending || hasUploading || hasErrorAttachment) return;
@@ -571,26 +582,44 @@ export function MobileComposer({
       const attIds = attsSnapshot.map((a) => a.server!.id);
       if (!raw && attIds.length === 0) return;
 
-      // Arm post-send echo guard BEFORE blur() so synchronous compositionend/input flushes
-      // triggered by blur() are also suppressed cleanly on iOS Safari & Android IMEs.
-      lastSentGuardRef.current = { raw, guardUntil: Date.now() + 340 };
-      if (ta && (composingRef.current || document.activeElement === ta)) {
-        composingRef.current = false;
-        ta.blur();
+      const nextEpoch = inputEpochRef.current + 1;
+      inputEpochRef.current = nextEpoch;
+      lastSentGuardRef.current = { raw, guardUntil: Date.now() + 900 };
+      composingRef.current = false;
+      justEndedComposeRef.current = false;
+      if (justEndedTimerRef.current !== null) {
+        window.clearTimeout(justEndedTimerRef.current);
+        justEndedTimerRef.current = null;
       }
+
       if (ta) {
         ta.value = "";
         ta.style.height = "24px";
+        if (document.activeElement === ta) {
+          ta.blur();
+          ta.value = "";
+        }
       }
+
+      setFocused(false);
+      onFocusChange(false);
+      setSelection({ start: 0, end: 0 });
+      setDismissedTriggerKey(null);
       setFailedRecoverDraft(null);
       setSending(true);
+      setInputEpoch(nextEpoch);
       onDraftChange(EMPTY_DRAFT);
+
       window.requestAnimationFrame(() => {
         const el = inputRef.current;
         if (el && isStalePostSendEcho(el.value, raw, Date.now(), lastSentGuardRef.current.guardUntil)) {
           el.value = "";
           el.style.height = "24px";
-          onDraftChange((prev) => (prev.text.trim() === raw ? { ...prev, text: "" } : prev));
+          onDraftChange((prev) =>
+            isStalePostSendEcho(prev.text, raw, Date.now(), lastSentGuardRef.current.guardUntil)
+              ? { ...prev, text: "" }
+              : prev,
+          );
         }
       });
 
@@ -601,24 +630,14 @@ export function MobileComposer({
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : "发送失败";
-        const isUncertainNetwork =
-          msg.includes("超时") ||
-          msg.includes("timeout") ||
-          msg.includes("session_closed") ||
-          msg.includes("offline") ||
-          msg.includes("离线");
-        if (!isUncertainNetwork && !draftRef.current.text.trim() && draftRef.current.attachments.length === 0) {
-          onDraftChange({ text: raw, attachments: attsSnapshot });
-          onToast(msg);
-        } else {
-          setFailedRecoverDraft({ text: raw, attachments: attsSnapshot, reason: msg });
-          onToast(isUncertainNetwork ? "网络波动，如未发出可点上方恢复文字" : msg);
-        }
+        const isUncertainNetwork = isUncertainSendError(msg);
+        setFailedRecoverDraft({ text: raw, attachments: attsSnapshot, reason: msg });
+        onToast(isUncertainNetwork ? "网络波动，如未发出可点上方恢复文字" : msg);
       } finally {
         setSending(false);
       }
     },
-    [sending, hasUploading, hasErrorAttachment, onDraftChange, onSend, onToast],
+    [sending, hasUploading, hasErrorAttachment, onDraftChange, onFocusChange, onSend, onToast],
   );
 
   // Mention sheet toggles (multi-select + @all + clear, synchronized with draft text)
@@ -957,6 +976,7 @@ export function MobileComposer({
         )}
 
         <textarea
+          key={`${draftKey}:${inputEpoch}`}
           ref={inputRef}
           className="m-composer-input"
           rows={1}
@@ -964,14 +984,17 @@ export function MobileComposer({
           placeholder={queueAwareBusy ? "输入随时插话或排队…" : "输入消息，@ 点名，或语音听写…"}
           value={draft.text}
           onFocus={() => {
+            if (inputEpoch !== inputEpochRef.current) return;
             setFocused(true);
             onFocusChange(true);
           }}
           onBlur={() => {
+            if (inputEpoch !== inputEpochRef.current) return;
             setFocused(false);
             onFocusChange(false);
           }}
           onCompositionStart={() => {
+            if (inputEpoch !== inputEpochRef.current) return;
             composingRef.current = true;
             justEndedComposeRef.current = false;
             if (justEndedTimerRef.current !== null) {
@@ -980,6 +1003,7 @@ export function MobileComposer({
             }
           }}
           onCompositionEnd={(e) => {
+            if (inputEpoch !== inputEpochRef.current) return;
             composingRef.current = false;
             justEndedComposeRef.current = true;
             if (justEndedTimerRef.current !== null) {
@@ -996,6 +1020,7 @@ export function MobileComposer({
             }
           }}
           onChange={(e) => {
+            if (inputEpoch !== inputEpochRef.current) return;
             const val = e.target.value;
             const guard = lastSentGuardRef.current;
             if (isStalePostSendEcho(val, guard.raw, Date.now(), guard.guardUntil)) {
@@ -1010,14 +1035,19 @@ export function MobileComposer({
             onDraftChange((prev) => ({ ...prev, text: val }));
           }}
           onSelect={(e) => {
+            if (inputEpoch !== inputEpochRef.current) return;
             const el = e.currentTarget;
             setSelection({
               start: el.selectionStart ?? 0,
               end: el.selectionEnd ?? 0,
             });
           }}
-          onPaste={handlePaste}
+          onPaste={(e) => {
+            if (inputEpoch !== inputEpochRef.current) return;
+            handlePaste(e);
+          }}
           onKeyDown={(e) => {
+            if (inputEpoch !== inputEpochRef.current) return;
             if (isImeComposing(e, composingRef.current, justEndedComposeRef.current)) return;
             if (e.key === "Escape" && effectiveTrigger && triggerKey) {
               e.preventDefault();
