@@ -225,6 +225,7 @@ type Engine struct {
 	fallbackInstructionsFn func(adapter string) string
 	onAuthFailure          func(agent store.Agent, reason string)
 	onTurnSuccess          func(agent store.Agent)
+	memoryCh               chan<- memoryEvent
 	wg                   sync.WaitGroup
 
 	streamMu sync.RWMutex
@@ -1668,6 +1669,7 @@ func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic,
 		return store.Topic{}, err
 	}
 	e.publishTopicUpdated(updated)
+	e.notifyMemory(memoryEvent{Kind: "archive", TopicID: updated.ID})
 	return updated, nil
 }
 
@@ -2942,6 +2944,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		msg.Status = store.StatusComplete
 		msg.ErrorText = ""
 		e.notifyTurnSuccess(agent)
+		if channel != store.ChannelDM {
+			e.notifyMemory(memoryEvent{Kind: "turn", TopicID: task.topicID, AgentID: agent.ID, Project: cwd, Channel: string(channel), MessageID: msg.ID, UserText: task.trigger.Content, AssistantText: msg.Content})
+		}
 		actName := ""
 		if act != nil {
 			actName = act.Action

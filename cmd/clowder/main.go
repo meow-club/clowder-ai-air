@@ -78,6 +78,8 @@ func main() {
 		err = runPluginCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "mcp":
 		err = runMCPCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "memory":
+		err = runMemoryCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "browser":
 		err = runBrowserCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "search":
@@ -144,7 +146,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / accounts / cli / plugin / browser / search / mcp / db / session / peer / topic / handoff / work / ask / approve / schedule / emit / ping
+  clowder library / accounts / cli / plugin / browser / search / memory / mcp / db / session / peer / topic / handoff / work / ask / approve / schedule / emit / ping
 `, formatVersionString())
 }
 

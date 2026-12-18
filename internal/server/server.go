@@ -28,6 +28,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
@@ -48,6 +49,8 @@ type Server struct {
 	plugins   *plugins.Manager
 	browser   *browser.Relay
 	webSearch  *websearch.Service
+	memory     *memory.Service
+	memoryDir  string
 	browserURL string
 	browserBin string
 	quotas       *usage.QuotaService
@@ -168,6 +171,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
+	s.initMemory()
 	s.cliUpdateLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
@@ -201,6 +205,9 @@ func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverReq
 
 // StartScheduler begins evaluating recurring cron schedules and background auto-archive on the active server.
 func (s *Server) StartScheduler() {
+	if s.memory != nil {
+		_ = s.memory.ResumeAuto(context.Background())
+	}
 	if s.scheduler != nil {
 		s.scheduler.Start()
 	}
@@ -253,6 +260,7 @@ func (s *Server) StopStreams() {
 
 func (s *Server) Close() error {
 	s.StopScheduler()
+	s.closeMemory()
 	if s.quotas != nil {
 		s.quotas.Close()
 	}
@@ -490,6 +498,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/web-search/search", s.handleWebSearchDirect)
 	s.mux.HandleFunc("POST /api/v1/web-search/enable-mcp", s.handleWebSearchEnableMCP)
 	s.mux.HandleFunc("POST /api/v1/web-search/uninstall", s.handleWebSearchUninstall)
+	s.registerMemoryRoutes()
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)
