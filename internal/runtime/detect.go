@@ -174,9 +174,16 @@ func kimiNativeInstallBinDirs(home string) []string {
 // native install directory (KIMI_INSTALL_DIR/bin or ~/.kimi-code/bin).
 func IsKimiNativeInstallPath(path string) bool {
 	home, _ := os.UserHomeDir()
-	parent := filepath.Dir(filepath.FromSlash(path))
+	parentInfo, err := os.Stat(filepath.Dir(filepath.FromSlash(path)))
+	if err != nil || !parentInfo.IsDir() {
+		return false
+	}
 	for _, dir := range kimiNativeInstallBinDirs(home) {
-		if procutil.SamePath(parent, dir) {
+		dirInfo, err := os.Stat(dir)
+		if err != nil || !dirInfo.IsDir() {
+			continue
+		}
+		if os.SameFile(parentInfo, dirInfo) {
 			return true
 		}
 	}
