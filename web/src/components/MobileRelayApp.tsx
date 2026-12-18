@@ -18,7 +18,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   api,
   isAgentReady,
@@ -68,7 +77,7 @@ interface CachedTopicView {
   oldestSeq: number;
 }
 
-const MOBILE_PAGE_LIMIT = 30;
+const MOBILE_PAGE_LIMIT = 15;
 const TOPIC_CACHE_MAX = 15;
 
 interface MobileMessageItemProps {
@@ -241,6 +250,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [topics, setTopics] = useState<Topic[]>([]);
   const [activeTopicId, setActiveTopicId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
+  const [messagesTopicId, setMessagesTopicId] = useState("");
   const [topicApprovals, setTopicApprovals] = useState<Record<string, Approval>>({});
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [oldestSeq, setOldestSeq] = useState(0);
@@ -250,14 +260,16 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [pendingByHost, setPendingByHost] = useState<Record<string, MultiHostInboxEntry[]>>({});
   const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
   const topicCacheRef = useRef<Map<string, CachedTopicView>>(new Map());
-  const prevTopicForScrollRef = useRef("");
+  const timelineRef = useRef<HTMLElement | null>(null);
+  const scrolledTopicRef = useRef("");
+  const lastTailIdRef = useRef("");
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
 
   // Composer state
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
   const [selectedMentionId, setSelectedMentionId] = useState("");
-  const timelineEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Pairing UI state
@@ -460,6 +472,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     const tid = activeTopic?.id;
     if (!tid || !activeHostId) {
       setMessages([]);
+      setMessagesTopicId("");
       setHasMoreMessages(false);
       setOldestSeq(0);
       return;
@@ -468,11 +481,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     const cached = topicCacheRef.current.get(cacheKey);
     if (cached) {
       setMessages(cached.messages);
+      setMessagesTopicId(tid);
       setTopicApprovals(cached.approvals);
       setHasMoreMessages(cached.hasMore);
       setOldestSeq(cached.oldestSeq);
     } else {
       setMessages([]);
+      setMessagesTopicId("");
       setHasMoreMessages(false);
       setOldestSeq(0);
     }
@@ -495,6 +510,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         const nextHasMore = Boolean(res.hasMore);
         const nextOldest = res.oldestSeq ?? list[0]?.seq ?? 0;
         setMessages(list);
+        setMessagesTopicId(tid);
         setTopicApprovals(aprMap);
         setHasMoreMessages(nextHasMore);
         setOldestSeq(nextOldest);
@@ -516,6 +532,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
     const unsub = subscribeTopicEvents(tid, {
       onMessageCreated: (m) => {
+        setMessagesTopicId(tid);
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_created", message: m }));
       },
       onDelta: (d) => {
@@ -559,6 +576,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       const older = res.messages ?? [];
       const nextHasMore = Boolean(res.hasMore);
       const nextOldest = res.oldestSeq ?? older[0]?.seq ?? oldestSeq;
+      const el = timelineRef.current;
+      if (el) {
+        prependAnchorRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop };
+      }
       setMessages((prev) => {
         const seen = new Set(prev.map((m) => m.id));
         const merged = [...older.filter((m) => !seen.has(m.id)), ...prev];
@@ -573,23 +594,53 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setHasMoreMessages(nextHasMore);
       setOldestSeq(nextOldest);
     } catch {
+      prependAnchorRef.current = null;
       showToast("加载更早消息失败");
     } finally {
       setLoadingOlder(false);
     }
   };
 
-  useEffect(() => {
+  // Pre-paint scroll anchoring: instant bottom on topic switch, anchor preserve on prepend,
+  // and follow tail only when a genuinely new message arrives near bottom.
+  useLayoutEffect(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    const anchor = prependAnchorRef.current;
+    if (anchor) {
+      prependAnchorRef.current = null;
+      const delta = el.scrollHeight - anchor.scrollHeight;
+      if (delta > 0) {
+        el.scrollTop = anchor.scrollTop + delta;
+      }
+      return;
+    }
     const tid = activeTopic?.id ?? "";
-    if (!tid || messages.length === 0) return;
-    const isTopicSwitch = prevTopicForScrollRef.current !== tid;
-    prevTopicForScrollRef.current = tid;
-    timelineEndRef.current?.scrollIntoView({ behavior: isTopicSwitch ? "auto" : "smooth" });
-  }, [activeTopic?.id, messages.length]);
+    if (!tid || messagesTopicId !== tid || messages.length === 0) return;
+    const tailId = messages[messages.length - 1]?.id ?? "";
+    if (scrolledTopicRef.current !== tid) {
+      scrolledTopicRef.current = tid;
+      lastTailIdRef.current = tailId;
+      el.scrollTop = el.scrollHeight;
+      const raf = window.requestAnimationFrame(() => {
+        if (timelineRef.current && scrolledTopicRef.current === tid) {
+          timelineRef.current.scrollTop = timelineRef.current.scrollHeight;
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    if (tailId && lastTailIdRef.current !== tailId) {
+      lastTailIdRef.current = tailId;
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distFromBottom < 240) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [activeTopic?.id, messagesTopicId, messages]);
 
-  // Refresh cross-host inbox when opening inbox or topics sheet
+  // Refresh cross-host inbox only when opening the inbox sheet (avoid competing with topic switch)
   useEffect(() => {
-    if (sheet === "inbox" || sheet === "topics") {
+    if (sheet === "inbox") {
       void refreshAllHostsInbox();
     }
   }, [sheet, refreshAllHostsInbox]);
@@ -670,8 +721,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     try {
       const created = await api.createTopic({ title: "手机新话题" });
       setTopics((prev) => [created, ...prev]);
-      setActiveTopicId(created.id);
-      setSheet("none");
+      selectTopic(created.id);
+      setMessagesTopicId(created.id);
+      setMessagesLoading(false);
       window.setTimeout(() => inputRef.current?.focus(), 120);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "创建话题失败");
@@ -831,9 +883,40 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     [activeTopic?.leadAgentId, agents],
   );
 
+  const selectTopic = useCallback(
+    (tid: string, targetHostId?: string) => {
+      const nextHostId = targetHostId || activeHostId;
+      if (targetHostId && targetHostId !== activeHostId) {
+        relayClient.setActiveHost(targetHostId);
+      }
+      if (tid !== activeTopicId || (targetHostId && targetHostId !== activeHostId)) {
+        scrolledTopicRef.current = "";
+        lastTailIdRef.current = "";
+        const cached = nextHostId ? topicCacheRef.current.get(`${nextHostId}:${tid}`) : undefined;
+        if (cached) {
+          setMessages(cached.messages);
+          setMessagesTopicId(tid);
+          setTopicApprovals(cached.approvals);
+          setHasMoreMessages(cached.hasMore);
+          setOldestSeq(cached.oldestSeq);
+          setMessagesLoading(false);
+        } else {
+          setMessages([]);
+          setMessagesTopicId("");
+          setHasMoreMessages(false);
+          setOldestSeq(0);
+          setMessagesLoading(true);
+        }
+        setActiveTopicId(tid);
+      }
+      setSheet("none");
+    },
+    [activeHostId, activeTopicId],
+  );
+
   const visibleMessages = useMemo(
-    () => messages.filter((m) => m.channel !== "dm"),
-    [messages],
+    () => (messagesTopicId === activeTopic?.id ? messages.filter((m) => m.channel !== "dm") : []),
+    [messages, messagesTopicId, activeTopic?.id],
   );
 
   const selectedMentionAgent = useMemo(
@@ -869,10 +952,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         <button
           type="button"
           className={`m-bs-row${t.id === activeTopic?.id ? " is-selected" : ""}${t.unreadCount > 0 ? " is-unread" : ""}`}
-          onClick={() => {
-            setActiveTopicId(t.id);
-            setSheet("none");
-          }}
+          onClick={() => selectTopic(t.id)}
         >
           {topicLead ? (
             <AgentAvatar agent={topicLead} size={AVATAR_SIZE.compact} />
@@ -981,7 +1061,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         )}
 
         {/* ================= Full-Width Conversation Timeline ================= */}
-        <main className="m-timeline">
+        <main className="m-timeline" ref={timelineRef}>
           {!activeHost ? (
             <div className="m-empty-center">
               <div className="m-empty-ico">
@@ -1071,7 +1151,6 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   onFillComposer={handleFillComposer}
                 />
               ))}
-              <div ref={timelineEndRef} />
             </div>
           )}
         </main>
@@ -1414,11 +1493,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       const apr = entry.approval;
                       const busy = Boolean(apr && resolvingAprId === apr.id);
                       const jumpToEntry = () => {
-                        if (entry.hostId !== activeHost?.deviceId) {
-                          relayClient.setActiveHost(entry.hostId);
-                        }
-                        setActiveTopicId(entry.topicId);
-                        setSheet("none");
+                        selectTopic(entry.topicId, entry.hostId);
                       };
                       return (
                         <div key={`${entry.hostId}:${entry.key}`} className="m-inbox-card">
@@ -1494,10 +1569,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                         <button
                           type="button"
                           className="m-bs-row"
-                          onClick={() => {
-                            setActiveTopicId(apr.topicId);
-                            setSheet("none");
-                          }}
+                          onClick={() => selectTopic(apr.topicId)}
                         >
                           <span className="m-bs-row-main">
                             <span className="m-bs-row-title">{apr.title}</span>
