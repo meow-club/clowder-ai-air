@@ -8,6 +8,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 func TestBuildSystemPromptOSCLISyntax(t *testing.T) {
@@ -143,6 +144,10 @@ func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
 		"`plugin`",
 		"`topic`",
 		"`ping`",
+		"https://github.com/" + updater.DefaultRepo,
+		"https://github.com/" + updater.DefaultRepo + "/issues",
+		"gh issue create -R " + updater.DefaultRepo,
+		"`clowder status` / `clowder logs`",
 	} {
 		if !strings.Contains(withCLI, want) {
 			t.Errorf("system prompt with CLI missing %q:\n%s", want, withCLI)
@@ -152,6 +157,12 @@ func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
 	withoutCLI := buildSystemPromptForOS(self, topic, []store.Agent{self}, false, nil, "", TopicLineageContext{}, "darwin")
 	if !strings.Contains(withoutCLI, "猫咖（Clowder）") {
 		t.Fatalf("expected host environment notice even when cliEnabled=false")
+	}
+	if !strings.Contains(withoutCLI, "https://github.com/"+updater.DefaultRepo+"/issues") {
+		t.Fatalf("expected official GitHub issues hint even when cliEnabled=false")
+	}
+	if strings.Contains(withoutCLI, "`clowder status` / `clowder logs`") {
+		t.Fatalf("expected CLI diagnostic hint omitted when cliEnabled=false")
 	}
 	if strings.Contains(withoutCLI, "`clowder` 能力速览") {
 		t.Fatalf("expected CLI overview omitted when cliEnabled=false")

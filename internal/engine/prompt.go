@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 const (
@@ -80,6 +81,12 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
 	}
+	cliDiagHint := ""
+	if cliEnabled {
+		cliDiagHint = "可先通过 `clowder status` / `clowder logs` 核对版本与关键日志并排查；"
+	}
+	fmt.Fprintf(&b, "- 官方仓库与反馈：`https://github.com/%s`（Issues：`https://github.com/%s/issues`）。当用户遇到猫咖自身 bug、异常或有功能建议时，%s若确认需向官方反馈（且官方尚未修复或无重复 Issue），主动引导提 Issue，或在用户要求/同意后直接用 `gh issue create -R %s` 代为提交（本机无 `gh` 登录态时整理好标题、复现步骤、环境版本与脱敏日志及提交链接）；提交前务必脱敏，严禁包含 token、API Key 或敏感隐私信息。\n",
+		updater.DefaultRepo, updater.DefaultRepo, cliDiagHint, updater.DefaultRepo)
 
 	if len(topic.Projects) > 0 {
 		fmt.Fprintf(&b, "\n# 本话题关联项目目录\n")
