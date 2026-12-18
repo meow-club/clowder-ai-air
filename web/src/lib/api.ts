@@ -2733,7 +2733,7 @@ export function workVersionRawUrl(workId: string, version: number, download = fa
 
 export type DeliveryMode = "auto" | "queue" | "steer" | "interrupt";
 export type QueueSourceType = "user" | "event" | "schedule" | "handoff" | "system";
-export type DispatchTargetMode = "steer" | "interrupt" | "keep";
+export type DispatchTargetMode = "now" | "steer" | "interrupt" | "keep";
 
 export interface QueueEntry {
   id: string;

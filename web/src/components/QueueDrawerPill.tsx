@@ -22,7 +22,7 @@ import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./QueueDrawerPill.css";
 
 type DrawerFilter = "all" | "user" | "auto";
-type RowTargetChoice = "queue" | "steer" | "interrupt";
+type RowTargetChoice = "queue" | "now";
 
 interface QueueDrawerPillProps {
   topicId: string;
@@ -31,7 +31,7 @@ interface QueueDrawerPillProps {
   activeAgents: string[];
   onQueueChange: (next: TopicQueueSnapshot) => void;
   onRecallDraft: (draft: { content: string; attachments?: Attachment[] }) => void;
-  onNotice?: (text: string) => void;
+  onError?: (text: string) => void;
 }
 
 const SOURCE_META: Record<QueueSourceType, { label: string; cls: string }> = {
@@ -49,7 +49,7 @@ export function QueueDrawerPill({
   activeAgents,
   onQueueChange,
   onRecallDraft,
-  onNotice,
+  onError,
 }: QueueDrawerPillProps) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<DrawerFilter>("all");
@@ -78,8 +78,6 @@ export function QueueDrawerPill({
     for (const id of queue?.activeAgentIds ?? []) s.add(id);
     return s;
   }, [activeAgents, queue?.activeAgentIds]);
-
-  const steerableMap = queue?.steerableAgents ?? {};
 
   // Close drawer cleanly when queue empties out and is not paused, or on outside click / Escape.
   useEffect(() => {
@@ -194,9 +192,8 @@ export function QueueDrawerPill({
         !paused ? "已手动暂停队列，正在运行的成员不受影响" : "",
       );
       onQueueChange(updated);
-      onNotice?.(updated.paused ? "已暂停待发队列" : "已恢复队列自动派发");
     } catch (e) {
-      onNotice?.(e instanceof Error ? e.message : "切换暂停状态失败");
+      onError?.(e instanceof Error ? e.message : "切换暂停状态失败");
     }
   };
 
@@ -205,9 +202,8 @@ export function QueueDrawerPill({
       const updated = await api.clearTopicQueue(topicId);
       onQueueChange(updated);
       setOpen(false);
-      onNotice?.("已清空待发队列");
     } catch (e) {
-      onNotice?.(e instanceof Error ? e.message : "清空队列失败");
+      onError?.(e instanceof Error ? e.message : "清空队列失败");
     }
   };
 
@@ -219,12 +215,9 @@ export function QueueDrawerPill({
       if (recall && res.recalled) {
         onRecallDraft(res.recalled);
         setOpen(false);
-        onNotice?.("已撤回并放回输入框");
-      } else {
-        onNotice?.("已取消该排队消息");
       }
     } catch (e) {
-      onNotice?.(e instanceof Error ? e.message : "操作失败");
+      onError?.(e instanceof Error ? e.message : "操作失败");
     } finally {
       setBusyEntryId(null);
     }
@@ -235,8 +228,8 @@ export function QueueDrawerPill({
     const actions: DispatchTargetAction[] = [];
     for (const agentId of rowTargets) {
       const mode = getChoice(entry.id, agentId);
-      if (mode === "steer" || mode === "interrupt") {
-        actions.push({ agentId, mode });
+      if (mode === "now") {
+        actions.push({ agentId, mode: "now" });
       }
     }
     if (actions.length === 0) return;
@@ -255,12 +248,8 @@ export function QueueDrawerPill({
         delete next[entry.id];
         return next;
       });
-      if (res.skippedAgentIds && res.skippedAgentIds.length > 0) {
-        const names = res.skippedAgentIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、");
-        onNotice?.(`${names} 当前不支持回合中引导，已保留在队列`);
-      }
     } catch (e) {
-      onNotice?.(e instanceof Error ? e.message : "立即执行失败");
+      onError?.(e instanceof Error ? e.message : "立即执行失败");
     } finally {
       setBusyEntryId(null);
     }
@@ -362,10 +351,9 @@ export function QueueDrawerPill({
                 const isExpanded = expandedId === entry.id;
                 const src = SOURCE_META[entry.sourceType] ?? SOURCE_META.user;
                 const rowTargets = getRowTargets(entry);
-                const hasImmediateSelection = rowTargets.some((aid) => {
-                  const m = getChoice(entry.id, aid);
-                  return m === "steer" || m === "interrupt";
-                });
+                const hasImmediateSelection = rowTargets.some(
+                  (aid) => getChoice(entry.id, aid) === "now",
+                );
                 const addableAgents = readyAgents.filter((a) => !rowTargets.includes(a.id));
                 const isBusyRow = busyEntryId === entry.id;
 
@@ -436,7 +424,6 @@ export function QueueDrawerPill({
                           {rowTargets.map((aid) => {
                             const ag = agentMap.get(aid);
                             const isBusy = activeSet.has(aid);
-                            const canSteer = Boolean(steerableMap[aid]);
                             const choice = getChoice(entry.id, aid);
                             return (
                               <div key={aid} className="qdrawer-agent-row">
@@ -451,7 +438,6 @@ export function QueueDrawerPill({
                                   </span>
                                   <span className="qdrawer-agent-status">
                                     {isBusy ? "干活中" : "空闲"}
-                                    {!canSteer && isBusy ? " · 不支持引导" : ""}
                                   </span>
                                 </div>
                                 <div className="qdrawer-mode-seg">
@@ -464,26 +450,11 @@ export function QueueDrawerPill({
                                   </button>
                                   <button
                                     type="button"
-                                    className={`qdrawer-mode-btn${choice === "steer" ? " is-active is-steer" : ""}`}
-                                    disabled={!isBusy || !canSteer}
-                                    title={
-                                      !isBusy
-                                        ? "当前空闲，选择立刻启动即可"
-                                        : !canSteer
-                                          ? "该 CLI 暂不支持回合中引导，仅支持打断立刻做"
-                                          : "不打断当前回合，实时引导补充"
-                                    }
-                                    onClick={() => setChoice(entry.id, aid, "steer")}
+                                    className={`qdrawer-mode-btn${choice === "now" ? " is-active is-steer" : ""}`}
+                                    title={isBusy ? "立刻插入当前回合（按 CLI 能力自动引导或打断顶替）" : "立即启动该成员"}
+                                    onClick={() => setChoice(entry.id, aid, "now")}
                                   >
-                                    引导
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={`qdrawer-mode-btn${choice === "interrupt" ? " is-active is-interrupt" : ""}`}
-                                    title={isBusy ? "打断当前回合并立刻执行" : "立即启动该成员"}
-                                    onClick={() => setChoice(entry.id, aid, "interrupt")}
-                                  >
-                                    {isBusy ? "打断" : "立刻启动"}
+                                    {isBusy ? "立刻插入" : "立刻启动"}
                                   </button>
                                 </div>
                               </div>
@@ -506,11 +477,7 @@ export function QueueDrawerPill({
                                       ...prev,
                                       [entry.id]: [...(prev[entry.id] ?? []), ag.id],
                                     }));
-                                    setChoice(
-                                      entry.id,
-                                      ag.id,
-                                      activeSet.has(ag.id) && steerableMap[ag.id] ? "steer" : "interrupt",
-                                    );
+                                    setChoice(entry.id, ag.id, "now");
                                   }}
                                 >
                                   <AgentAvatar agent={ag} size={AVATAR_SIZE.inline} />

@@ -1,9 +1,9 @@
 import {
   ArrowUp,
-  ChevronDown,
   FileCode2,
   FileText,
   Hash,
+  ListPlus,
   Loader2,
   Maximize2,
   Paperclip,
@@ -170,7 +170,7 @@ interface ComposerProps {
 const isMacPlatform =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-const steerShortcutLabel = isMacPlatform ? "⌘↵" : "Ctrl+↵";
+const queueShortcutLabel = isMacPlatform ? "⌘↵" : "Ctrl+↵";
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   {
@@ -209,49 +209,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
   const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<RoutingDecision | null>(null);
-  const [splitMenuOpen, setSplitMenuOpen] = useState(false);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
-  const [queueNotice, setQueueNotice] = useState("");
-  const splitMenuRef = useRef<HTMLDivElement>(null);
   const stopMenuRef = useRef<HTMLDivElement>(null);
-  const queueNoticeTimerRef = useRef<number | null>(null);
-
-  const showQueueNotice = useCallback((msg: string) => {
-    setQueueNotice(msg);
-    if (queueNoticeTimerRef.current !== null) {
-      window.clearTimeout(queueNoticeTimerRef.current);
-    }
-    queueNoticeTimerRef.current = window.setTimeout(() => {
-      setQueueNotice("");
-      queueNoticeTimerRef.current = null;
-    }, 2600);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (queueNoticeTimerRef.current !== null) {
-        window.clearTimeout(queueNoticeTimerRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!splitMenuOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (splitMenuRef.current && !splitMenuRef.current.contains(e.target as Node)) {
-        setSplitMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSplitMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDocDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [splitMenuOpen]);
 
   const activeAgentItems = useMemo<Agent[]>(() => {
     const byId = new Map(agents.map((a) => [a.id, a]));
@@ -991,18 +950,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     if (!canSend) return;
     const trimmed = draft.text.trim();
     const attIds = readyAttachments.map((a) => a.server!.id);
-    const delivery: DeliveryMode | undefined =
-      explicitDelivery ?? (queueAwareBusy ? "queue" : undefined);
-    setSplitMenuOpen(false);
+    const delivery: DeliveryMode | undefined = explicitDelivery ?? "auto";
     setSending(true);
     setSendError("");
     try {
       await onSend(trimmed, attIds, delivery);
       // Clear draft only after server confirms success so failed sends never lose content.
       onDraftChange({ text: "", attachments: [] });
-      if (delivery === "queue") {
-        showQueueNotice("已排入队列，不打断当前回合");
-      }
     } catch (e) {
       setSendError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1016,14 +970,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         ? "创建中…"
         : "发送"
       : queueAwareBusy
-        ? "排入队列"
+        ? "立刻插入"
         : "发送";
 
   const placeholder =
     variant === "draft"
       ? styleCopy.composerDraftPlaceholder
       : queueAwareBusy
-        ? `回车默认排入队列（不打断当前回合），${steerShortcutLabel} 立即引导…`
+        ? `回车立刻插入，${queueShortcutLabel} 排入队列…`
         : hasProjects
           ? styleCopy.composerProjectPlaceholder
           : styleCopy.composerDefaultPlaceholder;
@@ -1277,9 +1231,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             if (triggerKey) setDismissedKey(triggerKey);
             return;
           }
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && variant === "chat" && activeAgents.length > 0) {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && queueAwareBusy) {
             e.preventDefault();
-            void handleSubmit("steer");
+            void handleSubmit("queue");
             return;
           }
           if (e.key === "Enter" && !e.shiftKey) {
@@ -1339,205 +1293,184 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               activeAgents={activeAgents}
               onQueueChange={onQueueChange}
               onRecallDraft={handleRecallDraft}
-              onNotice={showQueueNotice}
+              onError={setSendError}
             />
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {variant === "chat" && (activeAgentItems.length > 0 || endlessMode) && onCancel && (
-            activeAgentItems.length > 1 ? (
-              <div ref={stopMenuRef} className="composer-stop-split">
-                <button
-                  type="button"
-                  className="composer-stop-main"
-                  onClick={() => {
-                    setStopMenuOpen(false);
-                    void onCancel(true);
-                  }}
-                  title={
-                    endlessMode
-                      ? `停止全部 ${activeAgentItems.length} 位成员并关闭无穷模式（保留待发队列）`
-                      : `停止全部 ${activeAgentItems.length} 位正在干活的成员（保留待发队列）`
-                  }
-                  aria-label={
-                    endlessMode
-                      ? "停止全部并关闭无穷模式"
-                      : `停当前 (${activeAgentItems.length})`
-                  }
-                >
-                  <Square size={10.5} fill="currentColor" strokeWidth={0} />
-                  <span>停当前</span>
-                </button>
-                <button
-                  type="button"
-                  className="composer-stop-caret"
-                  aria-label="选择要停止的成员"
-                  aria-expanded={stopMenuOpen}
-                  title="按成员单独停止"
-                  onClick={() => setStopMenuOpen((v) => !v)}
-                >
-                  <ChevronDown size={13} />
-                </button>
-                {stopMenuOpen && (
-                  <div className="composer-stop-menu" role="menu">
-                    <div className="composer-stop-menu-title">正在干活 · 点选单停</div>
-                    {activeAgentItems.map((ag) => (
-                      <button
-                        key={ag.id}
-                        type="button"
-                        className="composer-stop-item"
-                        role="menuitem"
-                        onClick={() => {
-                          setStopMenuOpen(false);
-                          void onCancel(true, ag.id);
-                        }}
-                      >
-                        <span className="composer-stop-item-who">
-                          <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
-                          <span className="composer-stop-item-name">{ag.displayName}</span>
-                        </span>
-                        <span className="composer-stop-item-act">
-                          <Square size={8.5} fill="currentColor" strokeWidth={0} />
-                          <span>停止</span>
-                        </span>
-                      </button>
-                    ))}
-                    <div className="composer-stop-divider" />
+        <div className="composer-right-tools">
+          {(() => {
+            const hasRunning =
+              variant === "chat" &&
+              (activeAgentItems.length > 0 || endlessMode) &&
+              Boolean(onCancel);
+            const isMultiRunning = activeAgentItems.length > 1;
+            const showOnlyStop = hasRunning && !canSend && !sending && !hasUploading;
+
+            const stopSingleTitle = endlessMode
+              ? "停止并关闭无穷模式（保留待发队列）"
+              : activeAgentItems.length === 1
+                ? `停止 ${activeAgentItems[0].displayName} 当前回合（保留待发队列）`
+                : `停止当前运行回合 (${activeAgentItems.length})，保留待发队列`;
+            const stopSingleAria = endlessMode
+              ? "停止并关闭无穷模式"
+              : activeAgentItems.length === 1
+                ? `停止 ${activeAgentItems[0].displayName}`
+                : `停止 (${activeAgentItems.length})`;
+
+            const renderStopMenu = () =>
+              stopMenuOpen ? (
+                <div className="composer-stop-menu" role="menu">
+                  <div className="composer-stop-menu-title">正在干活 · 点选单停</div>
+                  {activeAgentItems.map((ag) => (
                     <button
+                      key={ag.id}
                       type="button"
-                      className="composer-stop-item is-all"
+                      className="composer-stop-item"
                       role="menuitem"
                       onClick={() => {
                         setStopMenuOpen(false);
-                        void onCancel(true);
+                        void onCancel?.(true, ag.id);
                       }}
                     >
                       <span className="composer-stop-item-who">
-                        <Square size={10} fill="currentColor" strokeWidth={0} />
-                        <span className="composer-stop-item-name">
-                          {endlessMode
-                            ? "停止全部并关闭无穷模式"
-                            : `全部停止（${activeAgentItems.length} 位）`}
-                        </span>
+                        <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
+                        <span className="composer-stop-item-name">{ag.displayName}</span>
+                      </span>
+                      <span className="composer-stop-item-act">
+                        <Square size={8.5} fill="currentColor" strokeWidth={0} />
+                        <span>停止</span>
                       </span>
                     </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="composer-stop-btn"
-                onClick={() => void onCancel(true)}
-                title={
-                  endlessMode
-                    ? "停止并关闭无穷模式（保留待发队列）"
-                    : activeAgentItems.length === 1
-                      ? `停止 ${activeAgentItems[0].displayName} 当前回合（保留待发队列）`
-                      : `仅停止当前运行回合 (${activeAgentItems.length})，保留待发队列`
-                }
-                aria-label={
-                  endlessMode
-                    ? "停止并关闭无穷模式"
-                    : activeAgentItems.length === 1
-                      ? `停止 ${activeAgentItems[0].displayName}`
-                      : `停当前 (${activeAgentItems.length})`
-                }
-              >
-                <Square size={10.5} fill="currentColor" strokeWidth={0} />
-                <span>停当前</span>
-              </button>
-            )
-          )}
-          {queueAwareBusy ? (
-            <div ref={splitMenuRef} className="split-send-wrap">
-              <button
-                type="button"
-                className="split-send-main"
-                disabled={!canSend}
-                onClick={() => void handleSubmit("queue")}
-                title={hasUploading ? "附件上传中…" : "回车默认排入队列，不打断当前回合"}
-              >
-                {sending || hasUploading ? (
-                  <Loader2 size={13.5} className="spin" />
-                ) : (
-                  <>
-                    <span>排入队列</span>
-                    <span className="split-send-kbd">↵</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className="split-send-caret"
-                disabled={!canSend}
-                aria-label="选择发送方式"
-                aria-expanded={splitMenuOpen}
-                onClick={() => setSplitMenuOpen((v) => !v)}
-              >
-                <ChevronDown size={13} />
-              </button>
-              {splitMenuOpen && (
-                <div className="split-send-menu" role="menu">
+                  ))}
+                  <div className="composer-stop-divider" />
                   <button
                     type="button"
-                    className="split-send-item"
+                    className="composer-stop-item is-all"
                     role="menuitem"
-                    onClick={() => void handleSubmit("queue")}
+                    onClick={() => {
+                      setStopMenuOpen(false);
+                      void onCancel?.(true);
+                    }}
                   >
-                    <strong>排入队列（默认 ↵）</strong>
-                    <span>等当前回合结束后自动执行</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="split-send-item"
-                    role="menuitem"
-                    onClick={() => void handleSubmit("steer")}
-                  >
-                    <strong>立即引导当前回合（{steerShortcutLabel}）</strong>
-                    <span>不打断手头工作，实时注入补充要求</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="split-send-item"
-                    role="menuitem"
-                    onClick={() => void handleSubmit("interrupt")}
-                  >
-                    <strong>打断当前回合并立刻做</strong>
-                    <span>终止正在跑的回合，马上切换处理这条</span>
+                    <span className="composer-stop-item-who">
+                      <Square size={10} fill="currentColor" strokeWidth={0} />
+                      <span className="composer-stop-item-name">
+                        {endlessMode
+                          ? "停止全部并关闭无穷模式"
+                          : `全部停止（${activeAgentItems.length} 位）`}
+                      </span>
+                    </span>
                   </button>
                 </div>
-              )}
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="btn primary btn-icon"
-              disabled={!canSend}
-              onClick={() => void handleSubmit()}
-              title={hasUploading ? "附件上传中…" : sendLabel}
-              aria-label={hasUploading ? "附件上传中…" : sendLabel}
-            >
-              {sending || hasUploading ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <ArrowUp size={15} strokeWidth={2.2} />
-              )}
-            </button>
-          )}
+              ) : null;
+
+            if (showOnlyStop) {
+              if (isMultiRunning) {
+                return (
+                  <div ref={stopMenuRef} className="composer-stop-anchor">
+                    <button
+                      type="button"
+                      className="composer-stop-count-btn"
+                      aria-label={`选择要停止的成员 (${activeAgentItems.length})`}
+                      aria-expanded={stopMenuOpen}
+                      title="点选单停或全部停止（保留待发队列）"
+                      onClick={() => setStopMenuOpen((v) => !v)}
+                    >
+                      <Square size={10} fill="currentColor" strokeWidth={0} />
+                      <span>{activeAgentItems.length}</span>
+                    </button>
+                    {renderStopMenu()}
+                  </div>
+                );
+              }
+              return (
+                <button
+                  type="button"
+                  className="composer-stop-icon-btn"
+                  onClick={() => void onCancel?.(true)}
+                  title={stopSingleTitle}
+                  aria-label={stopSingleAria}
+                >
+                  <Square size={10.5} fill="currentColor" strokeWidth={0} />
+                </button>
+              );
+            }
+
+            return (
+              <>
+                {hasRunning &&
+                  (isMultiRunning ? (
+                    <div ref={stopMenuRef} className="composer-stop-anchor">
+                      <button
+                        type="button"
+                        className="composer-stop-ghost-btn"
+                        aria-label={`选择要停止的成员 (${activeAgentItems.length})`}
+                        aria-expanded={stopMenuOpen}
+                        title="点选单停或全部停止（保留待发队列）"
+                        onClick={() => setStopMenuOpen((v) => !v)}
+                      >
+                        <Square size={10} fill="currentColor" strokeWidth={0} />
+                        <span className="composer-stop-badge">{activeAgentItems.length}</span>
+                      </button>
+                      {renderStopMenu()}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="composer-stop-ghost-btn"
+                      onClick={() => void onCancel?.(true)}
+                      title={stopSingleTitle}
+                      aria-label={stopSingleAria}
+                    >
+                      <Square size={10} fill="currentColor" strokeWidth={0} />
+                    </button>
+                  ))}
+                {queueAwareBusy && canSend && (
+                  <button
+                    type="button"
+                    className="composer-queue-icon-btn"
+                    onClick={() => void handleSubmit("queue")}
+                    title={`排入队列 (${queueShortcutLabel} · 不打断当前回合)`}
+                    aria-label="排入队列"
+                  >
+                    <ListPlus size={15} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn primary btn-icon"
+                  disabled={!canSend}
+                  onClick={() => void handleSubmit()}
+                  title={
+                    hasUploading
+                      ? "附件上传中…"
+                      : queueAwareBusy
+                        ? "立刻插入 (↵)"
+                        : sendLabel
+                  }
+                  aria-label={hasUploading ? "附件上传中…" : sendLabel}
+                >
+                  {sending || hasUploading ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <ArrowUp size={15} strokeWidth={2.2} />
+                  )}
+                </button>
+              </>
+            );
+          })()}
         </div>
       </div>
 
-      {(sendError || notice || queueNotice) && (
+      {(sendError || notice) && (
         <div className="composer-feedback">
-          <span>{sendError || notice || queueNotice}</span>
+          <span>{sendError || notice}</span>
           <button
             type="button"
             className="composer-feedback-close"
             onClick={() => {
               setSendError("");
-              setQueueNotice("");
               onClearNotice?.();
             }}
           >

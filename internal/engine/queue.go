@@ -51,6 +51,7 @@ type TopicQueueSnapshot struct {
 type DispatchTargetMode string
 
 const (
+	DispatchModeNow       DispatchTargetMode = "now"
 	DispatchModeSteer     DispatchTargetMode = "steer"
 	DispatchModeInterrupt DispatchTargetMode = "interrupt"
 	DispatchModeKeep      DispatchTargetMode = "keep"
@@ -335,7 +336,7 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 		if _, ok := agentMap[id]; !ok {
 			return DispatchQueueResult{}, fmt.Errorf("unknown agent %q", id)
 		}
-		if act.Mode != DispatchModeSteer && act.Mode != DispatchModeInterrupt {
+		if act.Mode != DispatchModeNow && act.Mode != DispatchModeSteer && act.Mode != DispatchModeInterrupt {
 			return DispatchQueueResult{}, fmt.Errorf("invalid dispatch mode %q", act.Mode)
 		}
 		actionTargets = append(actionTargets, DispatchTargetAction{AgentID: id, Mode: act.Mode})
@@ -372,6 +373,43 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 	for _, act := range actionTargets {
 		busy := e.isAgentActive(topicID, act.AgentID)
 		switch act.Mode {
+		case DispatchModeNow:
+			if busy {
+				if ok, _ := e.trySteerActive(topicID, act.AgentID, steerPayload, "", steerMeta, rtAttachments...); ok {
+					msg, mErr := ensureMaterialized()
+					if mErr != nil {
+						return DispatchQueueResult{}, mErr
+					}
+					_ = e.store.MarkMessagesSeen(ctx, topicID, act.AgentID, []string{msg.ID})
+					e.commitSteerSegment(topicID, act.AgentID, msg.ID)
+					steeredIDs = append(steeredIDs, act.AgentID)
+					consumedIDs = append(consumedIDs, act.AgentID)
+					continue
+				}
+			}
+			msg, mErr := ensureMaterialized()
+			if mErr != nil {
+				return DispatchQueueResult{}, mErr
+			}
+			if busy {
+				if e.interruptSlotForReplace(topicID, act.AgentID) {
+					interruptedIDs = append(interruptedIDs, act.AgentID)
+				}
+			} else {
+				startedIDs = append(startedIDs, act.AgentID)
+			}
+			if err := e.enqueue(queuedTask{
+				topicID:     topicID,
+				agentID:     act.AgentID,
+				trigger:     msg,
+				critique:    entry.Critique,
+				handoffGoal: entry.HandoffGoal,
+				routingNote: entry.RoutingNote,
+				hopDepth:    entry.HopDepth,
+				prioritize:  true,
+			}); err == nil {
+				consumedIDs = append(consumedIDs, act.AgentID)
+			}
 		case DispatchModeSteer:
 			if busy {
 				// Probe live handle directly rather than short-circuiting on static adapter table,

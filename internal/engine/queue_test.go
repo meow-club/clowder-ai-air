@@ -363,3 +363,105 @@ func TestCancelSingleAgentWhileSiblingRunning(t *testing.T) {
 		t.Fatalf("stale single-agent cancel clobbered needs_reply: %+v", curTp)
 	}
 }
+
+func TestQueueDispatchNowAutoSteerOrInterrupt(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "engine-dispatch-now.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	steerStarted := make(chan struct{}, 1)
+	steeredCh := make(chan string, 2)
+	noSteerStarted := make(chan struct{}, 2)
+	noSteerReplaced := make(chan string, 2)
+
+	steerMock := runtime.NewMockRunner()
+	steerMock.SteerHandler = func(rctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		select {
+		case steerStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case s := <-steerCh:
+			steeredCh <- s
+		case <-rctx.Done():
+			emit(runtime.Event{Kind: runtime.EventDone})
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "steered"})
+		emit(runtime.Event{Kind: runtime.EventDone})
+	}
+
+	noSteerMock := runtime.NewMockRunner()
+	noSteerMock.Handler = func(rctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if strings.Contains(req.Prompt, "立刻插入的新指令") {
+			noSteerReplaced <- req.Prompt
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "replaced"})
+			emit(runtime.Event{Kind: runtime.EventDone})
+			return
+		}
+		select {
+		case noSteerStarted <- struct{}{}:
+		default:
+		}
+		<-rctx.Done()
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock-steer", steerMock)
+	reg.Register("mock-nosteer", noSteerMock)
+
+	_, _ = st.CreateAgent(ctx, store.Agent{ID: "codex", Name: "Codex", DisplayName: "砚砚", Adapter: "mock-steer", Available: true})
+	_, _ = st.CreateAgent(ctx, store.Agent{ID: "antigravity", Name: "Antigravity", DisplayName: "斑斑", Adapter: "mock-nosteer", Available: true})
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "dispatch-now"}, nil)
+	eng := New(st, reg)
+	defer eng.CancelAll()
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@砚砚 @斑斑 先跑一个长任务"}); err != nil {
+		t.Fatalf("post initial: %v", err)
+	}
+	<-steerStarted
+	<-noSteerStarted
+
+	qItem, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@砚砚 @斑斑 立刻插入的新指令", Delivery: DeliveryQueue})
+	if err != nil || !qItem.Queued {
+		t.Fatalf("queue message: %+v err=%v", qItem, err)
+	}
+
+	disp, err := eng.DispatchTopicQueueEntry(ctx, tp.ID, qItem.QueuedEntry.ID, DispatchQueueInput{
+		Targets: []DispatchTargetAction{
+			{AgentID: "codex", Mode: DispatchModeNow},
+			{AgentID: "antigravity", Mode: DispatchModeNow},
+		},
+	})
+	if err != nil {
+		t.Fatalf("dispatch now: %v", err)
+	}
+	if len(disp.SteeredIDs) != 1 || disp.SteeredIDs[0] != "codex" {
+		t.Fatalf("expected codex steered, got %+v", disp)
+	}
+	if len(disp.InterruptedIDs) != 1 || disp.InterruptedIDs[0] != "antigravity" {
+		t.Fatalf("expected antigravity interrupted, got %+v", disp)
+	}
+	if len(disp.Queue.Items) != 0 {
+		t.Fatalf("expected queue emptied after dispatch now, got %+v", disp.Queue.Items)
+	}
+	select {
+	case s := <-steeredCh:
+		if !strings.Contains(s, "立刻插入的新指令") {
+			t.Fatalf("unexpected steer payload: %q", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for codex steer")
+	}
+	select {
+	case p := <-noSteerReplaced:
+		if !strings.Contains(p, "立刻插入的新指令") {
+			t.Fatalf("unexpected replacement prompt: %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for antigravity replacement turn")
+	}
+}
