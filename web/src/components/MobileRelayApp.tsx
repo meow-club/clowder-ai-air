@@ -222,9 +222,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     setPendingByHost(nextMap);
   }, []);
 
+  const activeHostId = activeHost?.deviceId ?? "";
+  const activeHostName = activeHost?.deviceName ?? "";
+  const activeHostOnline = Boolean(activeHost?.online);
+
   // Load active host data when activeHostId changes or comes online
   const loadActiveHostData = useCallback(async () => {
-    if (!activeHost) {
+    if (!activeHostId) {
       setAgents([]);
       setTopics([]);
       setMessages([]);
@@ -233,7 +237,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     }
     setHostLoadError("");
     try {
-      await relayClient.ensureSession(activeHost.deviceId);
+      await relayClient.ensureSession(activeHostId);
       const [styleSnap, agList, tpList, inboxSnap] = await Promise.all([
         api.getUIStyle().catch(() => null),
         api.listAgents(),
@@ -249,12 +253,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       if (inboxSnap) {
         setHandledApprovals(inboxSnap.handledApprovals ?? []);
         const entries = buildInboxPendingEntries(inboxSnap.pendingApprovals ?? [], tpList);
+        const displayName =
+          relayClient.getSnapshot().hosts.find((h) => h.deviceId === activeHostId)?.deviceName ??
+          activeHostName;
         setPendingByHost((prev) => ({
           ...prev,
-          [activeHost.deviceId]: entries.map((e) => ({
+          [activeHostId]: entries.map((e) => ({
             ...e,
-            hostId: activeHost.deviceId,
-            hostName: activeHost.deviceName,
+            hostId: activeHostId,
+            hostName: displayName,
           })),
         }));
       }
@@ -266,12 +273,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     } catch (e) {
       setHostLoadError(e instanceof Error ? e.message : String(e));
     }
-  }, [activeHost]);
+  }, [activeHostId, activeHostName]);
 
   useEffect(() => {
-    if (!activeHost) return;
+    if (!activeHostId) return;
     void loadActiveHostData();
-  }, [activeHost?.deviceId, activeHost?.online, loadActiveHostData]);
+  }, [activeHostId, activeHostOnline, loadActiveHostData]);
 
   // Global SSE subscription on active host
   useEffect(() => {

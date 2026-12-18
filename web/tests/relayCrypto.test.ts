@@ -67,3 +67,11 @@ test("HMAC pairProof and ephemeral ECDH + HKDF transcript derivation succeed", a
   const t2 = buildHandshakeRespTranscript("dev1", "cli1", ephA.publicRawB64, "n1", ephB.publicRawB64, "n2");
   assert.ok(t2.length > t1.length);
 });
+
+test("relayClient.getSnapshot returns a referentially stable snapshot for useSyncExternalStore", async () => {
+  const { relayClient } = await import("../src/lib/relayClient.ts");
+  const snap1 = relayClient.getSnapshot();
+  const snap2 = relayClient.getSnapshot();
+  assert.equal(Object.is(snap1, snap2), true);
+  assert.equal(snap1.hosts, snap2.hosts);
+});

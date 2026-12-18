@@ -185,6 +185,12 @@ class RelayClientManager {
   private hosts = new Map<string, RelayHostState>();
   private activeHostId = "";
   private listeners = new Set<() => void>();
+  private snapshot: RelayClientSnapshot = {
+    remoteMode: false,
+    hosts: [],
+    activeHostId: "",
+    relayConnected: false,
+  };
 
   // Relay socket keyed by `${relayUrl}|${token || ""}`
   private sockets = new Map<string, WebSocket>();
@@ -204,10 +210,15 @@ class RelayClientManager {
   }
 
   getSnapshot(): RelayClientSnapshot {
-    const hosts = Array.from(this.hosts.values());
+    return this.snapshot;
+  }
+
+  private buildSnapshot(): RelayClientSnapshot {
+    const hosts = Array.from(this.hosts.values(), (h) => ({ ...h }));
     let relayConnected = false;
+    const openState = typeof WebSocket !== "undefined" ? WebSocket.OPEN : 1;
     for (const ws of this.sockets.values()) {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws.readyState === openState) {
         relayConnected = true;
         break;
       }
@@ -228,6 +239,7 @@ class RelayClientManager {
   }
 
   private emit(): void {
+    this.snapshot = this.buildSnapshot();
     for (const fn of Array.from(this.listeners)) {
       try {
         fn();
@@ -353,12 +365,24 @@ class RelayClientManager {
       online: true,
       sessionReady: false,
     };
+    const prevHost = this.hosts.get(parsed.deviceId);
     this.hosts.set(parsed.deviceId, hostState);
     this.emit();
 
-    const ws = await this.openOrGetSocket(parsed.relay, parsed.token);
-    const pairSecret = b64uDecode(parsed.pairSecret);
-    const sess = await this.performHandshake(ws, hostState, pairSecret);
+    let sess: LiveSession;
+    try {
+      const ws = await this.openOrGetSocket(parsed.relay, parsed.token);
+      const pairSecret = b64uDecode(parsed.pairSecret);
+      sess = await this.performHandshake(ws, hostState, pairSecret);
+    } catch (err) {
+      if (prevHost) {
+        this.hosts.set(parsed.deviceId, prevHost);
+      } else {
+        this.hosts.delete(parsed.deviceId);
+      }
+      this.emit();
+      throw err;
+    }
     this.sessions.set(hostState.deviceId, sess);
     this.sessionById.set(sess.sessionId, sess);
 
