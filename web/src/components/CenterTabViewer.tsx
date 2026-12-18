@@ -37,6 +37,7 @@ import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
 import "./CenterTabViewer.css";
 
 export type CenterTab =
@@ -135,6 +136,7 @@ interface CenterTabViewerProps {
   agents: Agent[];
   onOpenFile: (fileRef: string) => void;
   onQuoteFile: (refText: string) => void;
+  onOpenWork?: (workId: string, version?: number) => void;
 }
 
 export function CenterTabViewer({
@@ -143,6 +145,7 @@ export function CenterTabViewer({
   agents,
   onOpenFile,
   onQuoteFile,
+  onOpenWork,
 }: CenterTabViewerProps) {
   const [softWrap, setSoftWrap] = useState<boolean>(readInitialWrap);
 
@@ -180,6 +183,7 @@ export function CenterTabViewer({
       onToggleWrap={toggleWrap}
       onOpenFile={onOpenFile}
       onQuoteFile={onQuoteFile}
+      onOpenWork={onOpenWork}
     />
   );
 }
@@ -192,6 +196,7 @@ interface FileTabContentProps {
   onToggleWrap: () => void;
   onOpenFile: (fileRef: string) => void;
   onQuoteFile: (refText: string) => void;
+  onOpenWork?: (workId: string, version?: number) => void;
 }
 
 function FileTabContent({
@@ -202,6 +207,7 @@ function FileTabContent({
   onToggleWrap,
   onOpenFile,
   onQuoteFile,
+  onOpenWork,
 }: FileTabContentProps) {
   const fileActions = useFileActions();
   const [data, setData] = useState<TopicFilePreview | null>(null);
@@ -268,6 +274,7 @@ function FileTabContent({
         : data?.isBinary
           ? "binary"
           : "text");
+  const provider = useContentProvider(data && !data.isDir ? data.name || tab.title : undefined);
 
   const isMd = Boolean(
     data &&
@@ -527,6 +534,8 @@ function FileTabContent({
               </div>
             )}
           </div>
+        ) : provider && downloadHref ? (
+          <PluginViewFrame mode="content_provider" pluginId={provider.pluginId} entry={provider.entry} title={provider.title} source={{ url: downloadHref, name: data?.name || tab.title, size: data?.size }} className="center-viewer-embed" onOpenWork={onOpenWork} />
         ) : previewKind === "image" && data?.rawUrl ? (
           <div className="center-viewer-img-wrap">
             <img

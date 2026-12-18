@@ -31,6 +31,7 @@ import {
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
 
 export const WORK_KIND_LABELS: Record<WorkKind, string> = {
   html: "交互页",
@@ -86,6 +87,7 @@ interface WorkPreviewSurfaceProps {
   onQuoteWork: (work: Work, version: WorkVersion) => void;
   onWorkUpdated: (work: Work) => void;
   onWorkDeleted: (workId: string) => void;
+  onOpenWork?: (workId: string, version?: number) => void;
 }
 
 function workDetailCacheKey(workId: string): string {
@@ -106,6 +108,7 @@ export function WorkPreviewSurface({
   onQuoteWork,
   onWorkUpdated,
   onWorkDeleted,
+  onOpenWork,
 }: WorkPreviewSurfaceProps) {
   const seedWork = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
   const [work, setWork] = useState<Work | null>(seedWork);
@@ -179,10 +182,10 @@ export function WorkPreviewSurface({
     }
     return versions[0];
   }, [versions, selectedVersion]);
+  const provider = useContentProvider(activeVer?.fileName);
 
   const needsTextFetch = Boolean(
-    work &&
-      activeVer &&
+    work && activeVer && !provider &&
       ((work.kind === "doc" && !isPDFVersion(activeVer)) ||
         (work.kind === "html" && htmlMode === "source")),
   );
@@ -505,7 +508,9 @@ export function WorkPreviewSurface({
         )}
 
         {work.kind === "doc" && !isPDFVersion(activeVer) && (
-          textLoading ? (
+          provider ? (
+            <PluginViewFrame mode="content_provider" pluginId={provider.pluginId} entry={provider.entry} title={provider.title} source={{ url: rawUrl, name: activeVer.fileName, size: activeVer.sizeBytes }} className="work-detail-iframe" onOpenWork={onOpenWork} />
+          ) : textLoading ? (
             <div className="works-empty">
               <p>正在读取文档内容…</p>
             </div>

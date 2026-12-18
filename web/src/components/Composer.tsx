@@ -7,6 +7,7 @@ import {
   Loader2,
   Maximize2,
   Paperclip,
+  Puzzle,
   Square,
   X,
 } from "lucide-react";
@@ -59,6 +60,7 @@ import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
 import { QueueDockPanel } from "./QueueDockPanel";
 import { TopicEffortPicker } from "./TopicEffortPicker";
+import { PluginViewFrame, usePluginSlots } from "./PluginViewFrame";
 import "./Composer.css";
 
 export const CLOWDER_FILE_REF_MIME = "application/x-clowder-file-ref";
@@ -213,6 +215,22 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<RoutingDecision | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const stopMenuRef = useRef<HTMLDivElement>(null);
+  const pluginSlots = usePluginSlots("composer_toolbar");
+  const [pluginOpen, setPluginOpen] = useState<{ key: string; scope: string } | null>(null);
+  const openPluginKey = pluginOpen?.scope === `${draftKey}\0${topicId ?? ""}` ? pluginOpen.key : null;
+  const pluginWrapRef = useRef<HTMLDivElement>(null);
+  const pluginBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closePlugin = useCallback((focus: boolean) => { setPluginOpen(null); if (focus) requestAnimationFrame(() => pluginBtnRef.current?.focus()); }, []);
+  useEffect(() => setPluginOpen(null), [draftKey, topicId]);
+  useEffect(() => { if (openPluginKey && !pluginSlots.some((slot) => slot.key === openPluginKey)) setPluginOpen(null); }, [openPluginKey, pluginSlots]);
+  useEffect(() => {
+    if (!openPluginKey) return;
+    pluginWrapRef.current?.querySelector<HTMLButtonElement>(".plugin-popover-close")?.focus();
+    const onDown = (event: MouseEvent) => { if (!pluginWrapRef.current?.contains(event.target as Node)) closePlugin(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); closePlugin(true); } };
+    document.addEventListener("mousedown", onDown); document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [closePlugin, openPluginKey]);
 
   const activeAgentItems = useMemo<Agent[]>(() => {
     const byId = new Map(agents.map((a) => [a.id, a]));
@@ -1325,6 +1343,19 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           >
             <Paperclip size={14} />
           </button>
+          {variant === "chat" && pluginSlots.length > 0 && (
+            <div ref={pluginWrapRef} className="plugin-tool-wrap" style={{ display: "contents" }}>
+              {pluginSlots.map((slot) => (
+                <button key={slot.key} type="button" className="composer-tool-btn plugin-tool-btn" title={slot.title} aria-label={slot.title} aria-haspopup="dialog" aria-expanded={openPluginKey === slot.key} onClick={(event) => { pluginBtnRef.current = event.currentTarget; setPluginOpen(openPluginKey === slot.key ? null : { key: slot.key, scope: `${draftKey}\0${topicId ?? ""}` }); }}><Puzzle size={14} /></button>
+              ))}
+              {pluginSlots.map((slot) => openPluginKey === slot.key ? (
+                <div key={slot.key} className="plugin-popover" role="dialog" aria-label={slot.title}>
+                  <div className="plugin-popover-head"><span>{slot.title}</span><button type="button" className="plugin-popover-close" aria-label="关闭" title="关闭" onClick={() => closePlugin(true)}><X size={13} /></button></div>
+                  <PluginViewFrame mode="composer_toolbar" pluginId={slot.pluginId} entry={slot.entry} title={slot.title} className="plugin-popover-frame" onInsertText={(text) => editorRef.current?.insertTextAtSelection(text)} onClose={() => closePlugin(false)} />
+                </div>
+              ) : null)}
+            </div>
+          )}
         </div>
 
         <div className="composer-right-tools">
