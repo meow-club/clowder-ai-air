@@ -25,6 +25,9 @@ interface DevicesSettingsTabProps {
 }
 
 type DevicesView = "overview" | "relay";
+type RelayMode = "official" | "custom";
+
+const FALLBACK_OFFICIAL_RELAY_URL = "https://clowder.shrc.babelgo.cn";
 
 function formatTimeShort(iso?: string): string {
   if (!iso) return "";
@@ -58,9 +61,9 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
   const [savedFlash, setSavedFlash] = useState(false);
 
   const [view, setView] = useState<DevicesView>("overview");
-  const [enableAfterSave, setEnableAfterSave] = useState(false);
 
-  const [relayUrl, setRelayUrl] = useState("");
+  const [relayMode, setRelayMode] = useState<RelayMode>("official");
+  const [customRelayUrl, setCustomRelayUrl] = useState("");
   const [tokenInput, setTokenInput] = useState("");
   const [deviceName, setDeviceName] = useState("");
   const [enabled, setEnabled] = useState(false);
@@ -77,7 +80,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
   const applyStatus = useCallback((st: RelayStatusView, syncInputs: boolean) => {
     setStatus(st);
     if (syncInputs) {
-      setRelayUrl(st.relayUrl || "");
+      setRelayMode(st.usingCustom ? "custom" : "official");
+      setCustomRelayUrl(st.customRelayUrl || "");
       setDeviceName(st.deviceName || "");
       setEnabled(Boolean(st.enabled));
     }
@@ -127,13 +131,13 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     return () => window.clearInterval(t);
   }, [pairing]);
 
-  // Focus relay URL input when pushed into subpage without an existing URL
+  // Focus custom URL input when switching to custom mode without an existing custom URL
   useEffect(() => {
-    if (view === "relay" && !relayUrl.trim()) {
+    if (view === "relay" && relayMode === "custom" && !customRelayUrl.trim()) {
       const id = window.requestAnimationFrame(() => relayInputRef.current?.focus());
       return () => window.cancelAnimationFrame(id);
     }
-  }, [view, relayUrl]);
+  }, [view, relayMode, customRelayUrl]);
 
   const remainingSec = useMemo(() => {
     if (!pairing) return 0;
@@ -149,12 +153,15 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
 
   const hasRelayChanges = useMemo(() => {
     if (!status) return false;
-    return (
-      relayUrl.trim() !== (status.relayUrl || "").trim() ||
-      deviceName.trim() !== (status.deviceName || "").trim() ||
-      tokenInput.trim() !== ""
-    );
-  }, [status, relayUrl, deviceName, tokenInput]);
+    const persistedMode: RelayMode = status.usingCustom ? "custom" : "official";
+    if (relayMode !== persistedMode) return true;
+    if (deviceName.trim() !== (status.deviceName || "").trim()) return true;
+    if (relayMode === "custom") {
+      if (customRelayUrl.trim() !== (status.customRelayUrl || "").trim()) return true;
+      if (tokenInput.trim() !== "") return true;
+    }
+    return false;
+  }, [status, relayMode, customRelayUrl, deviceName, tokenInput]);
 
   const triggerSavedFlash = useCallback(() => {
     setSavedFlash(true);
@@ -165,26 +172,34 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     }, 1800);
   }, []);
 
-  const saveConfig = async (overrides?: {
-    enabled?: boolean;
-    clearToken?: boolean;
-    silentNotice?: boolean;
-  }): Promise<boolean> => {
+  const saveSubpageConfig = async (opts?: { clearToken?: boolean }): Promise<boolean> => {
+    if (relayMode === "custom" && !customRelayUrl.trim()) {
+      setError("请填写自定义中继服务器地址");
+      return false;
+    }
     setSaving(true);
     setError("");
-    if (!overrides?.silentNotice) setNotice("");
+    setNotice("");
     try {
-      const nextEnabled = overrides?.enabled ?? enabled;
-      const st = await api.updateRelayConfig({
-        enabled: nextEnabled,
-        relayUrl: relayUrl.trim(),
-        deviceName: deviceName.trim(),
-        token: overrides?.clearToken ? undefined : tokenInput.trim() || undefined,
-        clearToken: overrides?.clearToken,
-      });
+      const patch =
+        relayMode === "official"
+          ? {
+              relayUrl: "",
+              clearToken: status?.usingCustom ? true : undefined,
+              deviceName: deviceName.trim(),
+            }
+          : {
+              relayUrl: customRelayUrl.trim(),
+              deviceName: deviceName.trim(),
+              token: opts?.clearToken ? undefined : tokenInput.trim() || undefined,
+              clearToken: opts?.clearToken,
+            };
+      const st = await api.updateRelayConfig(patch);
+      if (st.relayUrl !== status?.relayUrl || st.usingCustom !== status?.usingCustom) {
+        setPairing(null);
+      }
       applyStatus(st, true);
       setTokenInput("");
-      setEnableAfterSave(false);
       triggerSavedFlash();
       return true;
     } catch (e) {
@@ -195,19 +210,23 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     }
   };
 
-  const openRelaySubpage = (intentEnable = false) => {
+  const openRelaySubpage = () => {
     setError("");
     setNotice("");
-    setEnableAfterSave(intentEnable);
+    if (status) {
+      setRelayMode(status.usingCustom ? "custom" : "official");
+      setCustomRelayUrl(status.customRelayUrl || "");
+      setDeviceName(status.deviceName || "");
+      setTokenInput("");
+    }
     setView("relay");
   };
 
   const handleBackToOverview = () => {
     setError("");
-    setEnableAfterSave(false);
-    // Reset unsaved draft fields back to persisted status when leaving subpage
     if (status) {
-      setRelayUrl(status.relayUrl || "");
+      setRelayMode(status.usingCustom ? "custom" : "official");
+      setCustomRelayUrl(status.customRelayUrl || "");
       setDeviceName(status.deviceName || "");
       setTokenInput("");
     }
@@ -216,13 +235,19 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
 
   const handleToggleEnabled = async () => {
     const next = !enabled;
-    const savedUrl = (status?.relayUrl || relayUrl).trim();
-    if (next && !savedUrl) {
-      openRelaySubpage(true);
-      return;
-    }
     setEnabled(next);
-    await saveConfig({ enabled: next, silentNotice: true });
+    setSaving(true);
+    setError("");
+    try {
+      const st = await api.updateRelayConfig({ enabled: next });
+      applyStatus(st, true);
+      triggerSavedFlash();
+    } catch (e) {
+      setEnabled(!next);
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCommitInlineName = async () => {
@@ -233,34 +258,35 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
       return;
     }
     if (trimmed === (status.deviceName || "").trim()) return;
-    await saveConfig({ silentNotice: true });
+    setSaving(true);
+    setError("");
+    try {
+      const st = await api.updateRelayConfig({ deviceName: trimmed });
+      applyStatus(st, true);
+      triggerSavedFlash();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleStartPair = async () => {
-    const activeUrl = (status?.relayUrl || relayUrl).trim();
-    if (!activeUrl) {
-      openRelaySubpage(true);
-      return;
-    }
     setPairingBusy(true);
     setError("");
     setNotice("");
     try {
-      if (
+      const trimmedName = deviceName.trim();
+      const needUpdate =
         !status ||
-        status.relayUrl !== relayUrl.trim() ||
-        status.deviceName !== deviceName.trim() ||
-        tokenInput.trim() !== "" ||
-        !status.enabled
-      ) {
+        !status.enabled ||
+        (trimmedName !== "" && trimmedName !== (status.deviceName || "").trim());
+      if (needUpdate) {
         const st = await api.updateRelayConfig({
           enabled: true,
-          relayUrl: activeUrl,
-          deviceName: deviceName.trim(),
-          token: tokenInput.trim() || undefined,
+          deviceName: trimmedName || undefined,
         });
         applyStatus(st, true);
-        setTokenInput("");
       }
       const p = await api.createRelayPairing();
       setNowMs(Date.now());
@@ -301,19 +327,14 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     }
   };
 
-  const handleRelaySubpageSave = async () => {
-    const wantEnable = enableAfterSave && Boolean(relayUrl.trim());
-    const ok = await saveConfig({ enabled: wantEnable ? true : undefined });
-    if (ok && wantEnable) {
-      setView("overview");
-    }
-  };
-
   const deployCmd = `clowder relay --addr 127.0.0.1:8787 --token "你的入网口令"`;
   const clients = status?.clients ?? [];
-  const configuredUrl = (status?.relayUrl || "").trim();
-  const hostRelayLabel = formatRelayHost(configuredUrl) || "尚未配置中继服务器";
-  const hasConfiguredRelay = Boolean(configuredUrl);
+  const defaultRelayUrl = status?.defaultRelayUrl || FALLBACK_OFFICIAL_RELAY_URL;
+  const effectiveUrl = (status?.relayUrl || defaultRelayUrl).trim();
+  const usingCustom = Boolean(status?.usingCustom);
+  const hostRelayLabel = usingCustom
+    ? `自定义 · ${formatRelayHost(effectiveUrl)}`
+    : "官方中继";
 
   const connPill = status && (
     <span
@@ -325,8 +346,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
   );
 
   if (view === "relay") {
-    const canSubmitSub =
-      !saving && !loading && (hasRelayChanges || (enableAfterSave && Boolean(relayUrl.trim())));
+    const customMissing = relayMode === "custom" && !customRelayUrl.trim();
+    const canSubmitSub = !saving && !loading && hasRelayChanges && !customMissing;
     return (
       <>
         <div className="settings-head">
@@ -340,16 +361,16 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
               <span>远程设备</span>
             </button>
             <span className="devices-crumb-sep">/</span>
-            <h3 className="devices-head-title">中继与部署</h3>
+            <h3 className="devices-head-title">中继设置</h3>
           </div>
           <div className="devices-head-right">
             {canSubmitSub && (
               <button
                 type="button"
                 className="btn primary btn-sm"
-                onClick={() => void handleRelaySubpageSave()}
+                onClick={() => void saveSubpageConfig()}
               >
-                {saving ? "保存中…" : enableAfterSave ? "保存并启用" : "保存"}
+                {saving ? "保存中…" : "保存"}
               </button>
             )}
             {!canSubmitSub && savedFlash && (
@@ -372,11 +393,6 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
         <div className="devices-wrap">
           <div className="devices-scroll">
             {error && <div className="devices-alert is-err">{error}</div>}
-            {enableAfterSave && !relayUrl.trim() && (
-              <div className="devices-alert is-info">
-                先填写中继服务器地址，保存后将自动开启远程互联。
-              </div>
-            )}
 
             <div className="devices-sec-head">
               <span>中继服务器</span>
@@ -386,61 +402,111 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
             <div className="inset-group">
               <div className="devices-inset-row">
                 <div className="devices-row-copy">
-                  <span className="devices-row-title">中继地址</span>
+                  <span className="devices-row-title">中继模式</span>
                 </div>
-                <input
-                  ref={relayInputRef}
-                  type="url"
-                  className="devices-seamless-input is-mono"
-                  placeholder="https://relay.example.com"
-                  value={relayUrl}
-                  onChange={(e) => setRelayUrl(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && canSubmitSub) {
-                      e.preventDefault();
-                      void handleRelaySubpageSave();
-                    }
-                  }}
-                />
+                <div className="devices-seg" role="radiogroup" aria-label="中继模式">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={relayMode === "official"}
+                    className={`devices-seg-btn${relayMode === "official" ? " is-active" : ""}`}
+                    onClick={() => {
+                      setError("");
+                      setRelayMode("official");
+                    }}
+                  >
+                    官方中继
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={relayMode === "custom"}
+                    className={`devices-seg-btn${relayMode === "custom" ? " is-active" : ""}`}
+                    onClick={() => {
+                      setError("");
+                      setRelayMode("custom");
+                    }}
+                  >
+                    自定义
+                  </button>
+                </div>
               </div>
 
               <div className="inset-div" />
 
-              <div className="devices-inset-row">
-                <div className="devices-row-copy">
-                  <span className="devices-row-title">入网口令</span>
-                  <span className="devices-row-hint">
-                    {status?.hasToken ? "已设" : "选填"}
+              {relayMode === "official" ? (
+                <div className="devices-inset-row">
+                  <div className="devices-row-copy">
+                    <span className="devices-row-title">官方地址</span>
+                    <span className="devices-row-hint">开箱即用，零配置</span>
+                  </div>
+                  <span className="devices-readonly-val" title={defaultRelayUrl}>
+                    {formatRelayHost(defaultRelayUrl)}
                   </span>
                 </div>
-                <div className="devices-ctrl-inline">
-                  <input
-                    type="password"
-                    className="devices-seamless-input"
-                    placeholder={
-                      status?.hasToken ? "••••••••（留空不变）" : "与服务端 --token 一致"
-                    }
-                    value={tokenInput}
-                    onChange={(e) => setTokenInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && canSubmitSub) {
-                        e.preventDefault();
-                        void handleRelaySubpageSave();
-                      }
-                    }}
-                  />
-                  {status?.hasToken && (
-                    <button
-                      type="button"
-                      className="devices-inline-btn"
-                      disabled={saving}
-                      onClick={() => void saveConfig({ clearToken: true })}
-                    >
-                      清除
-                    </button>
-                  )}
-                </div>
-              </div>
+              ) : (
+                <>
+                  <div className="devices-inset-row">
+                    <div className="devices-row-copy">
+                      <span className="devices-row-title">中继地址</span>
+                    </div>
+                    <input
+                      ref={relayInputRef}
+                      type="url"
+                      className="devices-seamless-input is-mono"
+                      placeholder="https://relay.example.com"
+                      value={customRelayUrl}
+                      onChange={(e) => setCustomRelayUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && canSubmitSub) {
+                          e.preventDefault();
+                          void saveSubpageConfig();
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="inset-div" />
+
+                  <div className="devices-inset-row">
+                    <div className="devices-row-copy">
+                      <span className="devices-row-title">入网口令</span>
+                      <span className="devices-row-hint">
+                        {status?.usingCustom && status?.hasToken ? "已设" : "选填"}
+                      </span>
+                    </div>
+                    <div className="devices-ctrl-inline">
+                      <input
+                        type="password"
+                        className="devices-seamless-input"
+                        placeholder={
+                          status?.usingCustom && status?.hasToken
+                            ? "••••••••（留空不变）"
+                            : "与服务端 --token 一致"
+                        }
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && canSubmitSub) {
+                            e.preventDefault();
+                            void saveSubpageConfig();
+                          }
+                        }}
+                      />
+                      {status?.usingCustom && status?.hasToken && (
+                        <button
+                          type="button"
+                          className="devices-inline-btn"
+                          disabled={saving}
+                          onClick={() => void saveSubpageConfig({ clearToken: true })}
+                        >
+                          清除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="devices-sec-head">
@@ -466,7 +532,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && canSubmitSub) {
                       e.preventDefault();
-                      void handleRelaySubpageSave();
+                      void saveSubpageConfig();
                     }
                   }}
                 />
@@ -494,27 +560,31 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
               </div>
             </div>
 
-            <div className="devices-sec-head">
-              <span>服务端部署命令</span>
-              <span className="devices-sec-meta">Linux 单二进制 + HTTPS 反代</span>
-            </div>
+            {relayMode === "custom" && (
+              <>
+                <div className="devices-sec-head">
+                  <span>自建中继部署命令</span>
+                  <span className="devices-sec-meta">Linux 单二进制 + HTTPS 反代</span>
+                </div>
 
-            <div className="inset-group devices-deploy-card">
-              <div className="devices-cmd-row">
-                <code className="devices-cmd-code">{deployCmd}</code>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handleCopyText(deployCmd, "cmd")}
-                >
-                  {copiedKey === "cmd" ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedKey === "cmd" ? "已复制" : "复制"}</span>
-                </button>
-              </div>
-              <div className="devices-deploy-note">
-                在公网服务器运行同版本二进制，再由 Nginx / Caddy 反代 HTTPS（含 WebSocket Upgrade）即可。
-              </div>
-            </div>
+                <div className="inset-group devices-deploy-card">
+                  <div className="devices-cmd-row">
+                    <code className="devices-cmd-code">{deployCmd}</code>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleCopyText(deployCmd, "cmd")}
+                    >
+                      {copiedKey === "cmd" ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedKey === "cmd" ? "已复制" : "复制"}</span>
+                    </button>
+                  </div>
+                  <div className="devices-deploy-note">
+                    在公网服务器运行同版本二进制，再由 Nginx / Caddy 反代 HTTPS（含 WebSocket Upgrade）即可。
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </>
@@ -539,12 +609,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
             <button
               type="button"
               className={`btn btn-sm${pairing ? " subtle" : " primary"}`}
-              disabled={pairingBusy || loading || (!pairing && !hasConfiguredRelay)}
-              title={
-                !pairing && !hasConfiguredRelay
-                  ? "请先在「配置中继」中填写中继服务器地址"
-                  : undefined
-              }
+              disabled={pairingBusy || loading}
               onClick={() => {
                 if (pairing) {
                   setPairing(null);
@@ -580,9 +645,9 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
               <button
                 type="button"
                 className="devices-alert-action"
-                onClick={() => openRelaySubpage(false)}
+                onClick={openRelaySubpage}
               >
-                检查配置
+                中继设置
               </button>
             </div>
           )}
@@ -613,7 +678,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                   }}
                 />
                 <div className="devices-host-sub">
-                  <span className="devices-host-relay" title={configuredUrl || undefined}>
+                  <span className="devices-host-relay" title={effectiveUrl || undefined}>
                     {hostRelayLabel}
                   </span>
                   {status?.fingerprint && (
@@ -636,10 +701,10 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
             <div className="devices-host-right">
               <button
                 type="button"
-                className={`devices-config-btn${hasConfiguredRelay ? "" : " is-needed"}`}
-                onClick={() => openRelaySubpage(false)}
+                className="devices-config-btn"
+                onClick={openRelaySubpage}
               >
-                <span>{hasConfiguredRelay ? "中继设置" : "配置中继"}</span>
+                <span>中继设置</span>
                 <ChevronRight size={14} />
               </button>
               <button
@@ -759,36 +824,20 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                 <span className="devices-empty-ico">
                   <Smartphone size={18} />
                 </span>
-                <div className="devices-empty-title">
-                  {hasConfiguredRelay
-                    ? "还没有已配对的手机"
-                    : "用手机远程接管本机猫咖"}
-                </div>
+                <div className="devices-empty-title">用手机远程接管本机猫咖</div>
                 <div className="devices-empty-desc">
-                  {hasConfiguredRelay
-                    ? "生成一个一次性配对二维码，手机浏览器扫码即可端到端加密直连这台电脑。"
-                    : "先填好你的中继域名并开启远程互联，再扫码绑定手机；全程端到端加密，无需公网 IP。"}
+                  点击下方生成一次性配对二维码，手机扫码即可经官方中继端到端加密直连这台电脑，无需额外配置。
                 </div>
                 <div className="devices-empty-actions">
-                  {hasConfiguredRelay ? (
-                    <button
-                      type="button"
-                      className="btn primary"
-                      disabled={pairingBusy}
-                      onClick={() => void handleStartPair()}
-                    >
-                      <QrCode size={14} />
-                      <span>{pairingBusy ? "生成中…" : "生成配对二维码"}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() => openRelaySubpage(true)}
-                    >
-                      <span>配置中继服务器</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={pairingBusy}
+                    onClick={() => void handleStartPair()}
+                  >
+                    <QrCode size={14} />
+                    <span>{pairingBusy ? "生成中…" : "生成配对二维码"}</span>
+                  </button>
                 </div>
               </div>
             )
@@ -803,9 +852,9 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
           <button
             type="button"
             className="devices-foot-link"
-            onClick={() => openRelaySubpage(false)}
+            onClick={openRelaySubpage}
           >
-            <span>部署命令与指纹</span>
+            <span>自定义中继与指纹</span>
             <ChevronRight size={13} />
           </button>
         </div>

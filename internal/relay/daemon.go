@@ -30,23 +30,24 @@ func IsRemoteTunnel(ctx context.Context) bool {
 }
 
 // Manager runs inside the local Clowder daemon, maintaining the outbound E2EE tunnel
-// to the user's Tencent Cloud relay and handling pairing & remote dispatch.
+// to the official (or custom self-hosted) relay and handling pairing & remote dispatch.
 type Manager struct {
 	store        *configStore
 	localHandler http.Handler
 	version      string
 
-	mu            sync.RWMutex
-	running       bool
-	connected     bool
-	lastError     string
-	loopCancel    context.CancelFunc
-	connCancel    context.CancelFunc
-	writeMu       sync.Mutex
-	activeConn    *websocket.Conn
-	sessions      map[string]*daemonSession
-	onPairedFn    func(client PairedClient)
-	onStatusFn    func(StatusView)
+	mu         sync.RWMutex
+	running    bool
+	connected  bool
+	lastError  string
+	loopCancel context.CancelFunc
+	loopDone   chan struct{}
+	connCancel context.CancelFunc
+	writeMu    sync.Mutex
+	activeConn *websocket.Conn
+	sessions   map[string]*daemonSession
+	onPairedFn func(client PairedClient)
+	onStatusFn func(StatusView)
 }
 
 type daemonSession struct {
@@ -100,7 +101,7 @@ func (m *Manager) SetPairedObserver(fn func(PairedClient)) {
 // Start begins maintaining the outbound relay connection if enabled in relay.json.
 func (m *Manager) Start() {
 	cfg, _ := m.store.snapshot()
-	if cfg.Enabled && cfg.RelayURL != "" {
+	if cfg.Enabled && EffectiveRelayURL(cfg.RelayURL) != "" {
 		m.ensureLoopRunning()
 	}
 }
@@ -124,17 +125,27 @@ func (m *Manager) Status() StatusView {
 	if clients == nil {
 		clients = []PairedClient{}
 	}
+	usingCustom := IsCustomRelayURL(cfg.RelayURL)
+	customURL := ""
+	hasToken := false
+	if usingCustom {
+		customURL = NormalizeRelayHTTPBase(cfg.RelayURL)
+		hasToken = cfg.Token != ""
+	}
 	return StatusView{
-		Enabled:        cfg.Enabled,
-		Connected:      connected,
-		LastError:      lastErr,
-		RelayURL:       cfg.RelayURL,
-		HasToken:       cfg.Token != "",
-		DeviceID:       devID,
-		Fingerprint:    FormatFingerprint(devID),
-		DeviceName:     cfg.DeviceName,
-		ActiveSessions: activeSess,
-		Clients:        clients,
+		Enabled:         cfg.Enabled,
+		Connected:       connected,
+		LastError:       lastErr,
+		RelayURL:        EffectiveRelayURL(cfg.RelayURL),
+		DefaultRelayURL: DefaultRelayHTTPBase(),
+		CustomRelayURL:  customURL,
+		UsingCustom:     usingCustom,
+		HasToken:        hasToken,
+		DeviceID:        devID,
+		Fingerprint:     FormatFingerprint(devID),
+		DeviceName:      cfg.DeviceName,
+		ActiveSessions:  activeSess,
+		Clients:         clients,
 	}
 }
 
@@ -145,7 +156,7 @@ func (m *Manager) UpdateConfig(enabled *bool, relayURL *string, token *string, d
 		return StatusView{}, err
 	}
 	m.stopLoop()
-	if cfg.Enabled && cfg.RelayURL != "" {
+	if cfg.Enabled && EffectiveRelayURL(cfg.RelayURL) != "" {
 		m.ensureLoopRunning()
 	} else {
 		m.mu.Lock()
@@ -217,21 +228,28 @@ func (m *Manager) ensureLoopRunning() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	m.running = true
 	m.loopCancel = cancel
+	m.loopDone = done
 	m.mu.Unlock()
 
-	go m.connectLoop(ctx)
+	go func() {
+		defer close(done)
+		m.connectLoop(ctx)
+	}()
 }
 
 func (m *Manager) stopLoop() {
 	m.mu.Lock()
 	loopCancel := m.loopCancel
+	loopDone := m.loopDone
 	connCancel := m.connCancel
 	conn := m.activeConn
 	m.running = false
 	m.connected = false
 	m.loopCancel = nil
+	m.loopDone = nil
 	m.connCancel = nil
 	m.activeConn = nil
 	sessions := m.sessions
@@ -250,6 +268,9 @@ func (m *Manager) stopLoop() {
 	for _, s := range sessions {
 		s.closeAllSSE()
 	}
+	if loopDone != nil {
+		<-loopDone
+	}
 }
 
 func (m *Manager) connectLoop(ctx context.Context) {
@@ -259,10 +280,11 @@ func (m *Manager) connectLoop(ctx context.Context) {
 			return
 		}
 		cfg, id := m.store.snapshot()
-		if !cfg.Enabled || cfg.RelayURL == "" {
+		effURL := EffectiveRelayURL(cfg.RelayURL)
+		if !cfg.Enabled || effURL == "" {
 			return
 		}
-		err := m.runSingleConn(ctx, cfg, id)
+		err := m.runSingleConn(ctx, cfg, effURL, id)
 		if ctx.Err() != nil {
 			return
 		}
@@ -285,8 +307,8 @@ func (m *Manager) connectLoop(ctx context.Context) {
 	}
 }
 
-func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *IdentityKey) error {
-	wsURL := BuildDaemonWSURL(cfg.RelayURL)
+func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL string, id *IdentityKey) error {
+	wsURL := BuildDaemonWSURL(effURL)
 	if wsURL == "" {
 		return ErrInvalidRelayURL
 	}
@@ -294,7 +316,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *Ident
 	defer cancel()
 
 	dialOpts := &websocket.DialOptions{}
-	if cfg.Token != "" {
+	if IsCustomRelayURL(cfg.RelayURL) && cfg.Token != "" {
 		dialOpts.HTTPHeader = http.Header{
 			"Authorization": []string{"Bearer " + cfg.Token},
 		}
@@ -352,7 +374,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, id *Ident
 	m.lastError = ""
 	m.mu.Unlock()
 	m.notifyStatus()
-	log.Printf("relay: connected to %s as %s (%s)", cfg.RelayURL, cfg.DeviceName, devID)
+	log.Printf("relay: connected to %s as %s (%s)", effURL, cfg.DeviceName, devID)
 
 	startPingLoop(ctx, conn, cancel)
 

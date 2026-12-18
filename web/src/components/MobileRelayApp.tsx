@@ -629,7 +629,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 <QrCode size={24} />
               </div>
               <h2>连接你的电脑猫咖</h2>
-              <p>所有通信经由端到端加密隧道直达本机，腾讯云中继仅盲转密文。</p>
+              <p>所有通信经由端到端加密隧道直达本机，中继服务器仅盲转密文。</p>
               <button
                 type="button"
                 className="btn primary"

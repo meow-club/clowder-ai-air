@@ -384,7 +384,7 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 func TestQREncoderVariousLengths(t *testing.T) {
 	cases := []string{
 		"https://clowder.babelgo.cn/#pair=abc",
-		strings.Repeat("A", 140), // Version >= 7 (includes version info bits)
+		strings.Repeat("A", 140),                                             // Version >= 7 (includes version info bits)
 		"https://clowder.babelgo.cn/#pair=" + strings.Repeat("aB3_-9Xy", 50), // ~433 bytes (Version 14)
 	}
 	for _, tc := range cases {
@@ -399,5 +399,103 @@ func TestQREncoderVariousLengths(t *testing.T) {
 		if err != nil || len(txt) < 20 {
 			t.Fatalf("RenderQRUnicode failed: %v", err)
 		}
+	}
+}
+
+func TestBuiltInOfficialRelayDefaultAndCustomOverride(t *testing.T) {
+	if DefaultRelayHTTPBase() != "https://clowder.shrc.babelgo.cn" {
+		t.Fatalf("unexpected default official relay url: %q", DefaultRelayHTTPBase())
+	}
+
+	origDefault := DefaultOfficialRelayURL
+	officialHub := NewHub("", nil, "official-1.0")
+	officialSrv := httptest.NewServer(officialHub.Handler())
+	defer officialSrv.Close()
+	DefaultOfficialRelayURL = officialSrv.URL
+	t.Cleanup(func() { DefaultOfficialRelayURL = origDefault })
+
+	customHub := NewHub("secret-tok", nil, "custom-1.0")
+	customSrv := httptest.NewServer(customHub.Handler())
+	defer customSrv.Close()
+
+	cfgPath := filepath.Join(t.TempDir(), "relay.json")
+	mgr, err := NewManager(cfgPath, http.NotFoundHandler(), "test-1.0")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	// 1. Default state: disabled, official relay pre-configured, not custom.
+	st := mgr.Status()
+	if st.Enabled || st.UsingCustom || st.CustomRelayURL != "" || st.RelayURL != officialSrv.URL || st.DefaultRelayURL != officialSrv.URL {
+		t.Fatalf("unexpected default status: %+v", st)
+	}
+
+	// 2. Enabling without specifying relayUrl immediately connects to the official relay.
+	en := true
+	st, err = mgr.UpdateConfig(&en, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("enable with default official relay: %v", err)
+	}
+	if !st.Enabled || st.UsingCustom || st.RelayURL != officialSrv.URL {
+		t.Fatalf("unexpected status after zero-config enable: %+v", st)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.Status().Connected && officialHub.OnlineDeviceCount() == 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !mgr.Status().Connected {
+		t.Fatalf("expected daemon to connect to built-in official relay, status=%+v", mgr.Status())
+	}
+
+	pair, err := mgr.CreatePairing()
+	if err != nil {
+		t.Fatalf("create pairing on official relay: %v", err)
+	}
+	if !strings.HasPrefix(pair.URL, officialSrv.URL+"/#pair=") {
+		t.Fatalf("expected pairing URL on official relay, got %q", pair.URL)
+	}
+
+	// 3. Switch to custom relay + token.
+	customURL := customSrv.URL
+	tok := "secret-tok"
+	st, err = mgr.UpdateConfig(&en, &customURL, &tok, nil)
+	if err != nil {
+		t.Fatalf("switch to custom relay: %v", err)
+	}
+	if !st.UsingCustom || st.CustomRelayURL != customSrv.URL || st.RelayURL != customSrv.URL || !st.HasToken {
+		t.Fatalf("unexpected custom relay status: %+v", st)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.Status().Connected && customHub.OnlineDeviceCount() == 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if customHub.OnlineDeviceCount() != 1 {
+		t.Fatalf("expected daemon connected to custom hub")
+	}
+
+	// 4. Clearing relayUrl (or entering official URL) reverts to official default and clears stale token.
+	empty := ""
+	st, err = mgr.UpdateConfig(nil, &empty, nil, nil)
+	if err != nil {
+		t.Fatalf("reset to official relay: %v", err)
+	}
+	if st.UsingCustom || st.CustomRelayURL != "" || st.RelayURL != officialSrv.URL || st.HasToken {
+		t.Fatalf("expected reset to official default, got %+v", st)
+	}
+
+	sameAsOfficial := officialSrv.URL + "/"
+	st, err = mgr.UpdateConfig(nil, &sameAsOfficial, nil, nil)
+	if err != nil {
+		t.Fatalf("set official url explicitly: %v", err)
+	}
+	if st.UsingCustom || st.CustomRelayURL != "" || st.RelayURL != officialSrv.URL {
+		t.Fatalf("explicit official url should normalize to default mode, got %+v", st)
 	}
 }

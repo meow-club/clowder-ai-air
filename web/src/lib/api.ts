@@ -1066,6 +1066,9 @@ export interface RelayStatusView {
   connected: boolean;
   lastError?: string;
   relayUrl: string;
+  defaultRelayUrl: string;
+  customRelayUrl: string;
+  usingCustom: boolean;
   hasToken: boolean;
   deviceId: string;
   fingerprint: string;

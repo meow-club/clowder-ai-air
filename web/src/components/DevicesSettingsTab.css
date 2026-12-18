@@ -182,11 +182,6 @@
   color: var(--amber);
 }
 
-.devices-alert.is-info {
-  background: var(--blue-tint);
-  color: var(--blue);
-}
-
 /* Host identity & relay summary card (Overview) */
 .devices-host-card {
   border-radius: 10px;
@@ -310,27 +305,12 @@
   background: var(--selected);
 }
 
-.devices-config-btn.is-needed {
-  background: var(--blue-tint);
-  color: var(--blue);
-  box-shadow: none;
-}
-
-.devices-config-btn.is-needed:hover {
-  filter: brightness(0.96);
-}
-
 :root[data-theme="dark"] .devices-config-btn {
   background: rgba(255, 255, 255, 0.065);
 }
 
 :root[data-theme="dark"] .devices-config-btn:hover {
   background: rgba(255, 255, 255, 0.11);
-}
-
-:root[data-theme="dark"] .devices-config-btn.is-needed {
-  background: var(--blue-tint);
-  box-shadow: none;
 }
 
 .devices-switch {
@@ -687,6 +667,47 @@
 .devices-inline-btn:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+.devices-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--subtle);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.devices-seg-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.devices-seg-btn:hover {
+  color: var(--ink-strong);
+}
+
+.devices-seg-btn.is-active {
+  background: var(--card);
+  color: var(--ink-strong);
+  box-shadow: var(--card-shadow);
+}
+
+.devices-readonly-val {
+  font-family: var(--font-code);
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .devices-fp-chip {

@@ -472,7 +472,7 @@ class RelayClientManager {
       ws.addEventListener("error", () => {
         if (!settled) {
           settled = true;
-          reject(new Error("无法连接到腾讯云中继"));
+          reject(new Error("无法连接到中继服务器"));
         }
       });
     });
