@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, subscribeGlobalEvents, type PluginInfo } from "../lib/api";
+import { handlePluginCopyText } from "../lib/pluginCopyText";
 import { handlePluginState } from "../lib/pluginState";
 import { useUIStyle } from "../lib/uiStyle";
 import "./PluginViewFrame.css";
@@ -95,6 +96,9 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
         }
         if (intent === "readPluginState" || intent === "writePluginState") {
           return handlePluginState(data as Record<string, unknown>, props.mode, pluginId, reply);
+        }
+        if (intent === "copyText") {
+          return handlePluginCopyText(data as Record<string, unknown>, reply);
         }
         if (intent === "readScopedContext") {
           if (props.mode === "sidebar_nav") {
