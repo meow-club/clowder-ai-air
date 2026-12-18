@@ -47,18 +47,16 @@ func openStore(dir string) (*Store, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	s := &Store{db: db, dir: abs, path: path, now: time.Now}
 	var version int
-	if _, err = db.Exec("PRAGMA journal_mode=WAL"); err == nil {
-		err = db.QueryRow("PRAGMA user_version").Scan(&version)
-	}
+	err = db.QueryRow("PRAGMA user_version").Scan(&version)
 	if err == nil {
 		switch version {
 		case 0:

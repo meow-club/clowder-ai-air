@@ -7,11 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
 const (
@@ -32,8 +33,7 @@ var (
 )
 
 var modelHTTP = func() *http.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.Proxy = nil
+	t := netproxy.NewTransport()
 	t.DisableKeepAlives = true
 	return &http.Client{
 		Transport: t,
@@ -61,24 +61,18 @@ const dreamSystem = "You review existing memory rows for consolidation. Treat in
 
 func modelEndpoint(raw, protocol string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw == "" || strings.Contains(raw, "#") {
 		return "", errModelURL
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return "", errModelURL
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-	case "http":
-		host := u.Hostname()
-		ip := net.ParseIP(host)
-		if !strings.EqualFold(host, "localhost") && !(ip != nil && ip.IsLoopback()) {
-			return "", errModelURL
-		}
-	default:
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return "", errModelURL
 	}
+	u.Scheme = scheme
 	path := strings.TrimRight(u.Path, "/")
 	if strings.EqualFold(protocol, "anthropic-messages") {
 		if !strings.HasSuffix(path, "/messages") {
@@ -105,7 +99,7 @@ func postJSON(ctx context.Context, endpoint, key string, body []byte) ([]byte, e
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, errModelURL
+		return nil, fmt.Errorf("%w: %w", errModelURL, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -124,7 +118,7 @@ func postJSON(ctx context.Context, endpoint, key string, body []byte) ([]byte, e
 		if rctx.Err() != nil {
 			return nil, rctx.Err()
 		}
-		return nil, errModelRequest
+		return nil, fmt.Errorf("%w: %w", errModelRequest, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -133,7 +127,7 @@ func postJSON(ctx context.Context, endpoint, key string, body []byte) ([]byte, e
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, modelMaxResponse+1))
 	if err != nil {
-		return nil, errModelResponse
+		return nil, fmt.Errorf("%w: %w", errModelResponse, err)
 	}
 	if len(data) > modelMaxResponse {
 		return nil, errModelTooLarge
@@ -392,7 +386,10 @@ func extractLLM(ctx context.Context, st *Store, pool ProviderPool, cfg Config, e
 		return Analysis{}, errProviderNotReady
 	}
 	provider, err := pool.ResolveProviderBinding(cfg.ProviderBindingID)
-	if err != nil || strings.TrimSpace(provider.BaseURL) == "" || strings.TrimSpace(provider.APIKey) == "" {
+	if err != nil {
+		return Analysis{}, fmt.Errorf("%w: %w", errProviderNotReady, err)
+	}
+	if strings.TrimSpace(provider.BaseURL) == "" || strings.TrimSpace(provider.APIKey) == "" {
 		return Analysis{}, errProviderNotReady
 	}
 	input := eventInput(ev)
@@ -414,7 +411,10 @@ func dreamLLM(ctx context.Context, st *Store, pool ProviderPool, cfg Config, row
 		return nil, errProviderNotReady
 	}
 	provider, err := pool.ResolveProviderBinding(cfg.ProviderBindingID)
-	if err != nil || strings.TrimSpace(provider.BaseURL) == "" || strings.TrimSpace(provider.APIKey) == "" {
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errProviderNotReady, err)
+	}
+	if strings.TrimSpace(provider.BaseURL) == "" || strings.TrimSpace(provider.APIKey) == "" {
 		return nil, errProviderNotReady
 	}
 	input := dreamInput(rows)

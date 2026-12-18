@@ -1079,4 +1079,233 @@ func TestServiceOpenFailureDegradesGracefully(t *testing.T) {
 	}
 }
 
+func TestModelEndpointValidationAndPathCompletion(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		protocol string
+		want     string
+		wantErr  bool
+	}{
+		{"openai lan ip", "http://192.168.1.20:8000/v1", "openai-completions", "http://192.168.1.20:8000/v1/chat/completions", false},
+		{"openai private 10", "http://10.0.0.5:8080", "openai-completions", "http://10.0.0.5:8080/chat/completions", false},
+		{"openai internal host query", "http://llm-gateway.internal:8000/v1?api-version=2024-06-01&foo=a%2Fb&empty=&plus=a+b", "openai-completions", "http://llm-gateway.internal:8000/v1/chat/completions?api-version=2024-06-01&foo=a%2Fb&empty=&plus=a+b", false},
+		{"openai complete path query", "https://llm.internal/v1/chat/completions?api-version=2024-06-01", "openai-completions", "https://llm.internal/v1/chat/completions?api-version=2024-06-01", false},
+		{"anthropic lan ip", "http://192.168.0.9:9000", "anthropic-messages", "http://192.168.0.9:9000/v1/messages", false},
+		{"anthropic v1 query", "http://10.1.2.3:9000/v1?api-version=2023-06-01&beta=true", "anthropic-messages", "http://10.1.2.3:9000/v1/messages?api-version=2023-06-01&beta=true", false},
+		{"anthropic complete path", "https://api.example.internal/v1/messages?api-version=2023-06-01", "anthropic-messages", "https://api.example.internal/v1/messages?api-version=2023-06-01", false},
+		{"uppercase scheme", "HTTP://host.example/v1", "openai-completions", "http://host.example/v1/chat/completions", false},
+		{"empty", "", "openai-completions", "", true},
+		{"missing scheme", "//192.168.1.2/v1", "openai-completions", "", true},
+		{"ftp scheme", "ftp://192.168.1.2/v1", "openai-completions", "", true},
+		{"missing host", "http:///v1", "openai-completions", "", true},
+		{"port only host", "http://:8080/v1", "openai-completions", "", true},
+		{"userinfo", "http://user:pass@192.168.1.2/v1", "openai-completions", "", true},
+		{"fragment", "http://192.168.1.2/v1#frag", "openai-completions", "", true},
+		{"empty fragment", "http://192.168.1.2/v1#", "openai-completions", "", true},
+		{"bad port", "http://192.168.1.2:bad/v1", "openai-completions", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := modelEndpoint(tc.raw, tc.protocol)
+			if tc.wantErr {
+				if !errors.Is(err, errModelURL) || got != "" {
+					t.Fatalf("modelEndpoint(%q) = %q, %v; want errModelURL", tc.raw, got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("modelEndpoint(%q): %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("modelEndpoint(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelHTTPUsesNetProxy(t *testing.T) {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		t.Setenv(key, "")
+	}
+	type captured struct {
+		path, rawQuery, host string
+	}
+	var mu sync.Mutex
+	capturedReqs := map[string]captured{}
+	hits := map[string]int{}
+	newProxy := func(name, answer string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			hits[name]++
+			capturedReqs[name] = captured{path: r.URL.Path, rawQuery: r.URL.RawQuery, host: r.Host}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(chatResponseJSON(answer)))
+		}))
+	}
+	proxy1 := newProxy("proxy1", "via-proxy-1")
+	defer proxy1.Close()
+	proxy2 := newProxy("proxy2", "via-proxy-2")
+	defer proxy2.Close()
+
+	var directHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(chatResponseJSON("direct")))
+	}))
+	defer target.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	t.Setenv("HTTP_PROXY", proxy1.URL)
+	got, err := chatComplete(ctx, ProviderConfig{
+		BaseURL:  "http://model.invalid/v1?api-version=2024-06-01&foo=a%2Fb",
+		APIKey:   "test-key",
+		Protocol: "openai-completions",
+	}, "mock-model", "sys", "hi")
+	if err != nil {
+		t.Fatalf("chatComplete via proxy1: %v", err)
+	}
+	if got != "via-proxy-1" {
+		t.Fatalf("proxy1 response = %q", got)
+	}
+	mu.Lock()
+	req1 := capturedReqs["proxy1"]
+	hits1, hits2 := hits["proxy1"], hits["proxy2"]
+	mu.Unlock()
+	if hits1 != 1 || hits2 != 0 {
+		t.Fatalf("proxy hits after first call: %d/%d", hits1, hits2)
+	}
+	if req1.path != "/v1/chat/completions" || req1.rawQuery != "api-version=2024-06-01&foo=a%2Fb" || req1.host != "model.invalid" {
+		t.Fatalf("unexpected proxied request: %+v", req1)
+	}
+
+	// netproxy reads proxy env per request, so switching HTTP_PROXY takes effect
+	// without recreating the package-level modelHTTP client.
+	t.Setenv("HTTP_PROXY", proxy2.URL)
+	got, err = chatComplete(ctx, ProviderConfig{
+		BaseURL:  "http://model.invalid/v1",
+		APIKey:   "test-key",
+		Protocol: "openai-completions",
+	}, "mock-model", "sys", "hi")
+	if err != nil {
+		t.Fatalf("chatComplete via proxy2: %v", err)
+	}
+	if got != "via-proxy-2" {
+		t.Fatalf("proxy2 response = %q", got)
+	}
+	mu.Lock()
+	hits1, hits2 = hits["proxy1"], hits["proxy2"]
+	mu.Unlock()
+	if hits1 != 1 || hits2 != 1 {
+		t.Fatalf("proxy hits after env switch: %d/%d", hits1, hits2)
+	}
+
+	// Loopback targets remain direct even when HTTP_PROXY is configured.
+	got, err = chatComplete(ctx, ProviderConfig{
+		BaseURL:  target.URL,
+		APIKey:   "test-key",
+		Protocol: "openai-completions",
+	}, "mock-model", "sys", "hi")
+	if err != nil {
+		t.Fatalf("chatComplete loopback: %v", err)
+	}
+	if got != "direct" || directHits.Load() != 1 {
+		t.Fatalf("loopback should bypass proxy: reply=%q directHits=%d", got, directHits.Load())
+	}
+	mu.Lock()
+	hits1, hits2 = hits["proxy1"], hits["proxy2"]
+	mu.Unlock()
+	if hits1 != 1 || hits2 != 1 {
+		t.Fatalf("loopback request must not hit proxy: hits=%d/%d", hits1, hits2)
+	}
+}
+
+func TestStoreWALSingleConnectionConcurrentAccess(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	}()
+	var journal string
+	if err := st.db.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil || !strings.EqualFold(journal, "wal") {
+		t.Fatalf("journal_mode = %q, err=%v; want wal", journal, err)
+	}
+	var busyTimeout, foreignKeys, synchronous int
+	if err := st.db.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil || busyTimeout <= 0 {
+		t.Fatalf("busy_timeout = %d, err=%v", busyTimeout, err)
+	}
+	if err := st.db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+		t.Fatalf("foreign_keys = %d, err=%v", foreignKeys, err)
+	}
+	if err := st.db.QueryRow("PRAGMA synchronous").Scan(&synchronous); err != nil || synchronous != 1 {
+		t.Fatalf("synchronous = %d, err=%v; want NORMAL(1)", synchronous, err)
+	}
+	if got := st.db.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("MaxOpenConnections = %d, want 1", got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(dir, "proj")}
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				if _, err := st.Save(ctx, actor, Input{
+					Text:  fmt.Sprintf("并发写入 worker %d 条目 %d", w, i),
+					Kind:  KindFact,
+					Scope: ScopeProject,
+					Tags:  []string{"concurrent"},
+				}); err != nil {
+					errCh <- fmt.Errorf("save: %w", err)
+					return
+				}
+			}
+		}(w)
+	}
+	for r := 0; r < 2; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 8; i++ {
+				if _, err := st.Search(ctx, actor, Query{Query: "并发", Limit: 5}); err != nil {
+					errCh <- fmt.Errorf("search hybrid: %w", err)
+					return
+				}
+				if _, err := st.Search(ctx, actor, Query{Limit: 5}); err != nil {
+					errCh <- fmt.Errorf("search recent: %w", err)
+					return
+				}
+				if _, err := st.ListAll(ctx, ""); err != nil {
+					errCh <- fmt.Errorf("list: %w", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	var firstErr error
+	for err := range errCh {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		t.Fatalf("concurrent store access failed: %v", firstErr)
+	}
+}
+
 var _ = fmt.Sprintf
