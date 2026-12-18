@@ -230,17 +230,9 @@ export function AgentHandChips({
     }
   };
 
-  const stackPx = groups.length > 9 ? -8 : -6;
-
   return (
     <div
       className={`lib-agents ${variant === "hand" ? "is-hand" : "is-bar"}`}
-      style={
-        {
-          "--lib-agent-count": groups.length,
-          "--lib-stack": `${stackPx}px`,
-        } as CSSProperties
-      }
       onClick={(e) => e.stopPropagation()}
     >
       {showAll && groups.length > 1 && (
@@ -248,7 +240,6 @@ export function AgentHandChips({
           type="button"
           disabled={disabled}
           data-all="1"
-          style={{ "--k": Math.max(0, groups.length - 1) } as CSSProperties}
           className={`lib-ag is-all${allOn ? " is-on" : ""}`}
           title={allOn ? "取消全部 Agent" : "分配给全部 Agent"}
           onClick={handleToggleAll}
@@ -256,9 +247,8 @@ export function AgentHandChips({
           全部
         </button>
       )}
-      {groups.map((g, i) => {
+      {groups.map((g) => {
         const on = isGroupOn(g);
-        const k = groups.length - 1 - i;
         const tip = g.overrideExists
           ? `${g.label} · 检测到覆盖文件 ${g.overridePath ?? ""}`
           : on
@@ -273,7 +263,6 @@ export function AgentHandChips({
             aria-label={g.label}
             title={tip}
             data-agent={g.primary.id}
-            style={{ "--k": k } as CSSProperties}
             className={`lib-ag${on ? " is-on" : ""}${g.overrideExists ? " is-warn" : ""}`}
             onClick={(e) => handleToggleGroup(e, g)}
           >

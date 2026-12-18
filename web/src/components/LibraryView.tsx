@@ -1022,57 +1022,67 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       return (
                         <div key={s.id} className="lib-group-item">
                           <div
-                            className={`lib-row is-clickable lib-set${isOpen ? " is-open" : ""}${s.on ? " is-on" : ""}`}
+                            className={`lib-row is-clickable is-stacked lib-set${isOpen ? " is-open" : ""}${s.on ? " is-on" : ""}`}
                             onClick={() => {
                               setOpenSetId(isOpen ? null : s.id);
                               setConfirmRemoveSetId(null);
                               setConfirmResetSetId(null);
                             }}
                           >
-                            <div className="lib-who">
-                              <div className="lib-name-line">
-                                <span className="lib-name">{s.name || "默认全局指令"}</span>
+                            <div className="lib-row-main">
+                              <div className="lib-who">
+                                <div className="lib-name-line">
+                                  <span className="lib-name">{s.name || "默认全局指令"}</span>
+                                </div>
+                                <div className="lib-sub">{summary || "空白"}</div>
                               </div>
-                              <div className="lib-sub">{summary || "空白"}</div>
-                            </div>
 
-                            <div className="lib-tags">
-                              {dirty && <span className="lib-tag is-warn">未保存</span>}
+                              <div className="lib-row-end">
+                                {dirty && (
+                                  <div className="lib-tags">
+                                    <span className="lib-tag is-warn">未保存</span>
+                                  </div>
+                                )}
+
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={s.on}
+                                  aria-label={`开关 ${s.name || "默认全局指令"}`}
+                                  className={`lib-switch${s.on ? " is-on" : ""}`}
+                                  disabled={busy}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void runMutation(() =>
+                                      api.updateLibraryInstrSet(s.id, { on: !s.on }),
+                                    );
+                                  }}
+                                />
+                                <span className="lib-chev">
+                                  <ChevronRight size={13} />
+                                </span>
+                              </div>
                             </div>
 
                             {showInlineHand && (
-                              <AgentHandChips
-                                targets={enabledInstrTargets}
-                                selected={given}
-                                allMeansUnpicked
-                                isAllUnpicked={!s.picked && given.length === 0}
-                                disabled={busy}
-                                onChange={(next, allSelected) =>
-                                  void runMutation(() =>
-                                    api.updateLibraryInstrSet(s.id, {
-                                      agents: allSelected ? [] : next,
-                                      picked: !allSelected,
-                                    }),
-                                  )
-                                }
-                              />
+                              <div className="lib-row-foot is-no-glyph">
+                                <AgentHandChips
+                                  targets={enabledInstrTargets}
+                                  selected={given}
+                                  allMeansUnpicked
+                                  isAllUnpicked={!s.picked && given.length === 0}
+                                  disabled={busy}
+                                  onChange={(next, allSelected) =>
+                                    void runMutation(() =>
+                                      api.updateLibraryInstrSet(s.id, {
+                                        agents: allSelected ? [] : next,
+                                        picked: !allSelected,
+                                      }),
+                                    )
+                                  }
+                                />
+                              </div>
                             )}
-
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={s.on}
-                              aria-label={`开关 ${s.name || "默认全局指令"}`}
-                              className={`lib-switch${s.on ? " is-on" : ""}`}
-                              disabled={busy}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void runMutation(() => api.updateLibraryInstrSet(s.id, { on: !s.on }));
-                              }}
-                            />
-                            <span className="lib-chev">
-                              <ChevronRight size={13} />
-                            </span>
                           </div>
 
                           {isOpen && (
@@ -1462,7 +1472,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {tab === "skills" && (
                 <>
                   <p className="lib-intro">
-                    统一存放与分发技能目录，悬停行右侧图标可快速切换每个 Agent 的启用状态。
+                    统一存放与分发技能目录，点击下方图标可快速切换每个 Agent 的启用状态。
                   </p>
 
                   <div className="lib-toolbar">
@@ -1595,72 +1605,81 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   ) : (
                     <div className="lib-card">
                       {filteredSkills.map((sk) => (
-                        <div key={sk.name} className="lib-row lib-skill-row">
-                          <span className="lib-glyph">
-                            <Sparkles size={13} />
-                          </span>
-                          <div className="lib-who">
-                            <div className="lib-name-line">
-                              <button
-                                type="button"
-                                className="lib-name-btn"
-                                onClick={async () => {
-                                  try {
-                                    const res = await api.getLibrarySkillContent(sk.name);
-                                    setSkillPreview(res);
-                                  } catch {
-                                    setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
-                                  }
-                                }}
-                              >
-                                {sk.name}
-                              </button>
-                              {sk.source && <span className="lib-tag">{sk.source}</span>}
+                        <div key={sk.name} className="lib-row is-stacked lib-skill-row">
+                          <div className="lib-row-main">
+                            <span className="lib-glyph">
+                              <Sparkles size={13} />
+                            </span>
+                            <div className="lib-who">
+                              <div className="lib-name-line">
+                                <button
+                                  type="button"
+                                  className="lib-name-btn"
+                                  title={sk.name}
+                                  onClick={async () => {
+                                    try {
+                                      const res = await api.getLibrarySkillContent(sk.name);
+                                      setSkillPreview(res);
+                                    } catch {
+                                      setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
+                                    }
+                                  }}
+                                >
+                                  {sk.name}
+                                </button>
+                                {sk.source && <span className="lib-tag">{sk.source}</span>}
+                              </div>
+                              {sk.description && (
+                                <div className="lib-sub is-clamp2">{sk.description}</div>
+                              )}
                             </div>
-                            {sk.description && <div className="lib-sub is-clamp2">{sk.description}</div>}
+
+                            <div className="lib-row-end">
+                              <div className="lib-rowacts">
+                                <button
+                                  type="button"
+                                  className="lib-icon-btn"
+                                  title="查看 SKILL.md"
+                                  aria-label={`查看 ${sk.name} 的 SKILL.md`}
+                                  onClick={async () => {
+                                    try {
+                                      setSkillPreview(await api.getLibrarySkillContent(sk.name));
+                                    } catch {
+                                      setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
+                                    }
+                                  }}
+                                >
+                                  <FileText size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="lib-icon-btn is-danger"
+                                  title="删除技能（自动备份）"
+                                  aria-label={`删除技能 ${sk.name}`}
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void runMutation(
+                                      () => api.deleteLibrarySkill(sk.name),
+                                      `已删除技能「${sk.name}」`,
+                                    )
+                                  }
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
                           </div>
 
-                          <div className="lib-rowacts">
-                            <button
-                              type="button"
-                              className="lib-icon-btn"
-                              title="查看 SKILL.md"
-                              aria-label={`查看 ${sk.name} 的 SKILL.md`}
-                              onClick={async () => {
-                                try {
-                                  setSkillPreview(await api.getLibrarySkillContent(sk.name));
-                                } catch {
-                                  setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
-                                }
-                              }}
-                            >
-                              <FileText size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              className="lib-icon-btn is-danger"
-                              title="删除技能（自动备份）"
-                              aria-label={`删除技能 ${sk.name}`}
+                          <div className="lib-row-foot">
+                            <AgentHandChips
+                              targets={skillTargets}
+                              selected={sk.agents}
                               disabled={busy}
-                              onClick={() =>
-                                void runMutation(
-                                  () => api.deleteLibrarySkill(sk.name),
-                                  `已删除技能「${sk.name}」`,
-                                )
+                              onChange={(next) =>
+                                void runMutation(() => api.setLibrarySkillAgents(sk.name, next))
                               }
-                            >
-                              <Trash2 size={13} />
-                            </button>
+                            />
                           </div>
-
-                          <AgentHandChips
-                            targets={skillTargets}
-                            selected={sk.agents}
-                            disabled={busy}
-                            onChange={(next) =>
-                              void runMutation(() => api.setLibrarySkillAgents(sk.name, next))
-                            }
-                          />
                         </div>
                       ))}
                     </div>
@@ -1702,125 +1721,141 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         return (
                           <div
                             key={srv.name}
-                            className={`lib-row lib-mcp-row${srv.disabled ? " is-off" : ""}`}
+                            className={`lib-row is-stacked lib-mcp-row${srv.disabled ? " is-off" : ""}`}
                           >
-                            <span
-                              className={`lib-glyph${isBuiltInBrowser || isBuiltInSearch ? " lib-browser-glyph" : ""}`}
-                            >
-                              {isBuiltInSearch ? (
-                                <Search size={14} />
-                              ) : isBuiltInBrowser || isRemote ? (
-                                <Globe size={14} />
-                              ) : (
-                                <Terminal size={14} />
-                              )}
-                              {isBuiltInBrowser && (
-                                <span
-                                  className={`lib-browser-dot${browserStatus?.connected ? " is-on" : ""}`}
-                                />
-                              )}
-                              {isBuiltInSearch && (
-                                <span
-                                  className={`lib-browser-dot${webSearchStatus?.ready ? " is-on" : ""}`}
-                                />
-                              )}
-                            </span>
-                            <div className="lib-who">
-                              <div className="lib-name-line">
-                                <span className="lib-name is-mono-name">{srv.name}</span>
-                                <span className="lib-tag">{srv.transport}</span>
-                                {isBuiltInBrowser && browserStatus && (
-                                  <span
-                                    className={`lib-tag${browserStatus.connected ? " is-green" : " is-warn"}`}
-                                  >
-                                    {browserStatus.connected
-                                      ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "浏览器"}`
-                                      : "等待扩展连接"}
-                                  </span>
+                            <div className="lib-row-main">
+                              <span
+                                className={`lib-glyph${isBuiltInBrowser || isBuiltInSearch ? " lib-browser-glyph" : ""}`}
+                              >
+                                {isBuiltInSearch ? (
+                                  <Search size={14} />
+                                ) : isBuiltInBrowser || isRemote ? (
+                                  <Globe size={14} />
+                                ) : (
+                                  <Terminal size={14} />
                                 )}
-                                {isBuiltInSearch && webSearchStatus && (
+                                {isBuiltInBrowser && (
                                   <span
-                                    className={`lib-tag${webSearchStatus.ready ? " is-green" : " is-warn"}`}
-                                  >
-                                    {webSearchStatus.ready
-                                      ? `免 Key · ${webSearchStatus.activeBackend}`
-                                      : "无可用引擎"}
-                                  </span>
+                                    className={`lib-browser-dot${browserStatus?.connected ? " is-on" : ""}`}
+                                  />
                                 )}
-                                {srv.local && !isBuiltInBrowser && !isBuiltInSearch && (
-                                  <span className="lib-tag">仅本机</span>
+                                {isBuiltInSearch && (
+                                  <span
+                                    className={`lib-browser-dot${webSearchStatus?.ready ? " is-on" : ""}`}
+                                  />
+                                )}
+                              </span>
+                              <div className="lib-who">
+                                <div className="lib-name-line">
+                                  <span className="lib-name is-mono-name" title={srv.name}>
+                                    {srv.name}
+                                  </span>
+                                  <span className="lib-tag">{srv.transport}</span>
+                                  {isBuiltInBrowser && browserStatus && (
+                                    <span
+                                      className={`lib-tag${browserStatus.connected ? " is-green" : " is-warn"}`}
+                                    >
+                                      {browserStatus.connected
+                                        ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "浏览器"}`
+                                        : "等待扩展连接"}
+                                    </span>
+                                  )}
+                                  {isBuiltInSearch && webSearchStatus && (
+                                    <span
+                                      className={`lib-tag${webSearchStatus.ready ? " is-green" : " is-warn"}`}
+                                    >
+                                      {webSearchStatus.ready
+                                        ? `免 Key · ${webSearchStatus.activeBackend}`
+                                        : "无可用引擎"}
+                                    </span>
+                                  )}
+                                  {srv.local && !isBuiltInBrowser && !isBuiltInSearch && (
+                                    <span className="lib-tag">仅本机</span>
+                                  )}
+                                </div>
+                                <div className="lib-sub is-mono" title={summary}>
+                                  {summary}
+                                </div>
+                                {srv.note && (
+                                  <div className="lib-sub" title={srv.note}>
+                                    {srv.note}
+                                  </div>
                                 )}
                               </div>
-                              <div className="lib-sub is-mono">{summary}</div>
-                              {srv.note && <div className="lib-sub">{srv.note}</div>}
-                            </div>
 
-                            <div className="lib-rowacts">
-                              <button
-                                type="button"
-                                className="lib-icon-btn"
-                                title="编辑"
-                                aria-label={`编辑 ${srv.name}`}
-                                onClick={() => openEditMCPForm(srv)}
-                              >
-                                <Pencil size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                className="lib-icon-btn is-danger"
-                                title={
-                                  isBuiltInBrowser
-                                    ? "卸载 Clowder Browser"
-                                    : isBuiltInSearch
-                                      ? "卸载 Clowder Web Search"
-                                      : "删除并从已分配 Agent 撤回"
-                                }
-                                aria-label={`删除 ${srv.name}`}
-                                disabled={busy}
-                                onClick={() => {
-                                  if (isBuiltInBrowser) {
-                                    setBrowserUninstallModal({
-                                      removeFolder: true,
-                                      openChrome: Boolean(browserStatus?.connected),
-                                    });
-                                    return;
+                              <div className="lib-row-end">
+                                <div className="lib-rowacts">
+                                  <button
+                                    type="button"
+                                    className="lib-icon-btn"
+                                    title="编辑"
+                                    aria-label={`编辑 ${srv.name}`}
+                                    onClick={() => openEditMCPForm(srv)}
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="lib-icon-btn is-danger"
+                                    title={
+                                      isBuiltInBrowser
+                                        ? "卸载 Clowder Browser"
+                                        : isBuiltInSearch
+                                          ? "卸载 Clowder Web Search"
+                                          : "删除并从已分配 Agent 撤回"
+                                    }
+                                    aria-label={`删除 ${srv.name}`}
+                                    disabled={busy}
+                                    onClick={() => {
+                                      if (isBuiltInBrowser) {
+                                        setBrowserUninstallModal({
+                                          removeFolder: true,
+                                          openChrome: Boolean(browserStatus?.connected),
+                                        });
+                                        return;
+                                      }
+                                      if (isBuiltInSearch) {
+                                        void handleUninstallBuiltInWebSearch();
+                                        return;
+                                      }
+                                      void runMutation(
+                                        () => api.deleteLibraryMCP(srv.name),
+                                        `已删除 MCP「${srv.name}」`,
+                                      );
+                                    }}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={!srv.disabled}
+                                  aria-label={`开关 ${srv.name}`}
+                                  className={`lib-switch${!srv.disabled ? " is-on" : ""}`}
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void runMutation(() =>
+                                      api.toggleLibraryMCP(srv.name, Boolean(srv.disabled)),
+                                    )
                                   }
-                                  if (isBuiltInSearch) {
-                                    void handleUninstallBuiltInWebSearch();
-                                    return;
-                                  }
-                                  void runMutation(
-                                    () => api.deleteLibraryMCP(srv.name),
-                                    `已删除 MCP「${srv.name}」`,
-                                  );
-                                }}
-                              >
-                                <Trash2 size={13} />
-                              </button>
+                                />
+                              </div>
                             </div>
 
                             {!srv.disabled && (
-                              <AgentHandChips
-                                targets={mcpTargets}
-                                selected={srv.agents}
-                                disabled={busy}
-                                onChange={(next) =>
-                                  void runMutation(() => api.setLibraryMCPAgents(srv.name, next))
-                                }
-                              />
+                              <div className="lib-row-foot">
+                                <AgentHandChips
+                                  targets={mcpTargets}
+                                  selected={srv.agents}
+                                  disabled={busy}
+                                  onChange={(next) =>
+                                    void runMutation(() => api.setLibraryMCPAgents(srv.name, next))
+                                  }
+                                />
+                              </div>
                             )}
-
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={!srv.disabled}
-                              aria-label={`开关 ${srv.name}`}
-                              className={`lib-switch${!srv.disabled ? " is-on" : ""}`}
-                              disabled={busy}
-                              onClick={() =>
-                                void runMutation(() => api.toggleLibraryMCP(srv.name, Boolean(srv.disabled)))
-                              }
-                            />
                           </div>
                         );
                       })}

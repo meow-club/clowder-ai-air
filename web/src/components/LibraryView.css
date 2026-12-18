@@ -165,7 +165,7 @@
 }
 
 .lib-inner {
-  max-width: 780px;
+  max-width: 840px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -367,9 +367,54 @@
   transition: background 120ms ease;
 }
 
+.lib-row.is-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 11px 14px;
+}
+
+.lib-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+
+.lib-row-main > .lib-glyph {
+  margin-top: 1px;
+}
+
+.lib-row-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 26px;
+}
+
+.lib-row-foot {
+  padding-left: 37px;
+  min-width: 0;
+}
+
+.lib-row-foot.is-no-glyph {
+  padding-left: 0;
+}
+
+.lib-row-foot .lib-ag.is-all {
+  margin-left: -7px;
+}
+
 .lib-row.is-compact {
   min-height: 40px;
-  padding: 6px 12px;
+  padding: 7px 12px;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.lib-row.is-compact > .lib-who {
+  min-width: 140px;
 }
 
 .lib-row.is-clickable {
@@ -393,8 +438,8 @@
   color: var(--ink-2);
 }
 
-.lib-row.is-off > .lib-glyph,
-.lib-row.is-off > .lib-who {
+.lib-row.is-off .lib-glyph,
+.lib-row.is-off .lib-who {
   opacity: 0.5;
 }
 
@@ -403,13 +448,14 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .lib-name-line {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 4px 7px;
   min-width: 0;
 }
 
@@ -417,6 +463,7 @@
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink-strong);
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -441,6 +488,7 @@
   font-weight: 500;
   color: var(--ink-strong);
   text-align: left;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -979,6 +1027,9 @@
     }
   .lib-row {
       flex-wrap: wrap;
+    }
+  .lib-row-foot {
+      padding-left: 0;
     }
   .lib-group-right {
       margin-left: 0;

@@ -351,3 +351,38 @@ test("draft and chat composers share a single unified paper-card surface and geo
   assert.ok(trayMatch, "QueueDockPanel.css must define .qdock-tray");
   assert.match(trayMatch[1], /border-radius:\s*14px\s+14px\s+0\s+0\b/);
 });
+
+test("library MCP and Skill rows stack agent chips below titles without dead-air squeeze", () => {
+  const libCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/LibraryView.css"),
+    "utf8",
+  );
+  const stackedMatch = libCss.match(/^\.lib-row\.is-stacked\s*\{([\s\S]*?)\}/m);
+  assert.ok(stackedMatch, "LibraryView.css must define .lib-row.is-stacked");
+  assert.match(stackedMatch[1], /flex-direction:\s*column\b/);
+
+  const nameLineMatch = libCss.match(/^\.lib-name-line\s*\{([\s\S]*?)\}/m);
+  assert.ok(nameLineMatch, "LibraryView.css must define .lib-name-line");
+  assert.match(nameLineMatch[1], /flex-wrap:\s*wrap\b/);
+
+  const agentsCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/LibraryAgentIcons.css"),
+    "utf8",
+  );
+  const agentsMatch = agentsCss.match(/^\.lib-agents\s*\{([\s\S]*?)\}/m);
+  assert.ok(agentsMatch, "LibraryAgentIcons.css must define .lib-agents");
+  assert.match(agentsMatch[1], /flex-wrap:\s*wrap\b/);
+  assert.doesNotMatch(
+    agentsCss,
+    /--lib-stack|flex-wrap:\s*nowrap/,
+    "LibraryAgentIcons.css must not reintroduce translate-stacked nowrap dead air",
+  );
+
+  const libTsx = fs.readFileSync(
+    path.join(SRC_DIR, "components/LibraryView.tsx"),
+    "utf8",
+  );
+  assert.match(libTsx, /lib-row is-stacked lib-mcp-row/);
+  assert.match(libTsx, /lib-row is-stacked lib-skill-row/);
+  assert.match(libTsx, /className="lib-row-foot"/);
+});
