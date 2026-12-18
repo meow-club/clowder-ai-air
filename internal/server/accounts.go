@@ -54,11 +54,35 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 					Cleanup:      prep.Cleanup,
 				}, nil
 			}
+			var preferredID string
+			var accountLabel string
+			var stripAPIKeyEnv bool
 			if switched, ok := mgr.MaybeAutoSwitch(ctx, agent.Adapter); ok && switched != nil {
-				return engine.TurnAccountBinding{AccountLabel: switched.Alias}, nil
+				preferredID = switched.ID
+				accountLabel = switched.Alias
+				stripAPIKeyEnv = true
+			} else if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
+				preferredID = active.ID
+				accountLabel = active.Alias
 			}
-			if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
-				return engine.TurnAccountBinding{AccountLabel: active.Alias}, nil
+			// Always isolate Codex CODEX_HOME even for unbound members so Clowder
+			// turns never pollute the host ~/.codex session list.
+			if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
+				if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, preferredID, stripAPIKeyEnv); err == nil {
+					label := strings.TrimSpace(prep.AccountAlias)
+					if label == "" {
+						label = accountLabel
+					}
+					return engine.TurnAccountBinding{
+						AccountLabel: label,
+						ExtraEnv:     prep.ExtraEnv,
+						StripEnv:     prep.StripEnv,
+						Cleanup:      prep.Cleanup,
+					}, nil
+				}
+			}
+			if accountLabel != "" {
+				return engine.TurnAccountBinding{AccountLabel: accountLabel}, nil
 			}
 			return engine.TurnAccountBinding{}, nil
 		})
