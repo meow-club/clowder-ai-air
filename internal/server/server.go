@@ -285,7 +285,17 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) Handler() http.Handler {
-	base := httpLogMiddleware(corsMiddleware(s.mux))
+	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Go's ServeMux answers a doubled-slash path with a 301 before route
+		// matching. Handle the empty CLI id for cancel locally without changing
+		// path cleanup for any other route.
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/cli-updates//cancel" {
+			s.handleCancelCLIUpdate(w, r)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+	base := httpLogMiddleware(corsMiddleware(dispatch))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
@@ -311,6 +321,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/cli-updates/upgrade-all", s.handleUpgradeAllCLIs)
 	s.mux.HandleFunc("POST /api/v1/cli-updates/{id}/upgrade", s.handleUpgradeOneCLI)
 	s.mux.HandleFunc("POST /api/v1/cli-updates/{id}/install", s.handleInstallOneCLI)
+	s.mux.HandleFunc("POST /api/v1/cli-updates/{id}/cancel", s.handleCancelCLIUpdate)
 	s.mux.HandleFunc("GET /api/v1/harnesses", s.handleListHarnesses)
 	s.mux.HandleFunc("POST /api/v1/harnesses/{id}/login", s.handleStartHarnessLogin)
 	s.mux.HandleFunc("GET /api/v1/harness-logins/{flowId}", s.handleGetHarnessLogin)

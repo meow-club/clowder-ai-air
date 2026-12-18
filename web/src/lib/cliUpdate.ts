@@ -160,9 +160,12 @@ export function subscribeCLIUpdateState(listener: () => void): () => void {
 
 export async function fetchCLIUpdatesOnce(): Promise<CLIUpdateSnapshot | null> {
   lastFetchAtMs = Date.now();
+  const base = state.snapshot;
   try {
     const snap = await api.getCLIUpdates();
-    applySnapshot(snap);
+    if (state.snapshot === base) {
+      applySnapshot(snap);
+    }
     return snap;
   } catch {
     return null;
@@ -171,9 +174,12 @@ export async function fetchCLIUpdatesOnce(): Promise<CLIUpdateSnapshot | null> {
 
 export async function checkCLIUpdatesNow(force = true): Promise<CLIUpdateSnapshot | null> {
   setState({ actionError: "" });
+  const base = state.snapshot;
   try {
     const snap = await api.checkCLIUpdates(force);
-    applySnapshot(snap);
+    if (state.snapshot === base) {
+      applySnapshot(snap);
+    }
     return snap;
   } catch (err) {
     setState({ actionError: err instanceof Error ? err.message : String(err) });
@@ -194,12 +200,15 @@ export async function upgradeOneCLI(
   force = false,
 ): Promise<{ ok: true } | { ok: false; workingTopics: CLIWorkingTopicRef[]; error: string }> {
   setState({ actionError: "" });
+  const base = state.snapshot;
   try {
     const res = await api.upgradeCLI(id, force);
     if (!res.ok) {
       return res;
     }
-    applySnapshot(res.snapshot);
+    if (state.snapshot === base) {
+      applySnapshot(res.snapshot);
+    }
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -210,9 +219,12 @@ export async function upgradeOneCLI(
 
 export async function upgradeAllCLIsNow(force = false): Promise<void> {
   setState({ actionError: "" });
+  const base = state.snapshot;
   try {
     const snap = await api.upgradeAllCLIs(force);
-    applySnapshot(snap);
+    if (state.snapshot === base) {
+      applySnapshot(snap);
+    }
   } catch (err) {
     setState({ actionError: err instanceof Error ? err.message : String(err) });
   }
@@ -222,15 +234,56 @@ export async function installOneCLI(
   id: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   setState({ actionError: "" });
+  const base = state.snapshot;
   try {
     const snap = await api.installCLI(id);
-    applySnapshot(snap);
+    if (state.snapshot === base) {
+      applySnapshot(snap);
+    }
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     setState({ actionError: msg });
     return { ok: false, error: msg };
   }
+}
+
+export async function cancelOneCLI(
+  id: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  setState({ actionError: "" });
+  const base = state.snapshot;
+  try {
+    const snap = await api.cancelCLIUpdate(id);
+    if (state.snapshot === base) {
+      applySnapshot(snap);
+    } else if (isBusyStatus(statusOf(state.snapshot, id))) {
+      // A newer snapshot arrived while waiting; if it still shows this CLI busy,
+      // fetch the settled state once instead of letting the stale response win.
+      const fetchBase = state.snapshot;
+      const fresh = await api.getCLIUpdates();
+      if (state.snapshot === fetchBase) {
+        applySnapshot(fresh);
+      }
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setState({ actionError: msg });
+    return { ok: false, error: msg };
+  }
+}
+
+function statusOf(snapshot: CLIUpdateSnapshot, id: string): CLIUpdateStatus | undefined {
+  return (snapshot.clis || []).find((c) => c.id === id);
+}
+
+function isBusyStatus(status: CLIUpdateStatus | undefined): boolean {
+  return (
+    status?.state === "installing" ||
+    status?.state === "updating" ||
+    status?.state === "verifying"
+  );
 }
 
 export async function dismissCLIUpdateNotice(): Promise<void> {

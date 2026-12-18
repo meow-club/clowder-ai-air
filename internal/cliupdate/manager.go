@@ -121,6 +121,11 @@ type Options struct {
 	OnUpdated       func(adapterID string)
 }
 
+type activeCLIOperation struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // Manager probes local CLI versions, checks upstream registries in the background,
 // and executes safe, serialized in-place CLI upgrades.
 type Manager struct {
@@ -141,6 +146,8 @@ type Manager struct {
 	checking  bool
 	checkedAt string
 	batch     *BatchStatus
+
+	operations map[string]*activeCLIOperation
 
 	// locks serializes upgrades/installs that share the same package manager / prefix
 	// (e.g. brew, winget, or npm with the same global prefix) while allowing
@@ -180,7 +187,7 @@ func NewManager(opts Options) *Manager {
 	env := defaultInstallEnv()
 	for _, sp := range specs {
 		byID[sp.ID] = sp
-		cap := resolveInstallCap(sp, env)
+		cap := resolveInstallCap(context.Background(), sp, env)
 		items[sp.ID] = CLIStatus{
 			ID:          sp.ID,
 			Label:       sp.Label,
@@ -226,7 +233,7 @@ func (m *Manager) ReloadSpecs() {
 	env := m.getInstallEnv()
 	for _, sp := range next {
 		nextByID[sp.ID] = sp
-		cap := resolveInstallCap(sp, env)
+		cap := resolveInstallCap(context.Background(), sp, env)
 		if prev, ok := m.items[sp.ID]; ok {
 			prev.Label = sp.Label
 			prev.Binary = sp.Binary
@@ -314,6 +321,75 @@ func (m *Manager) emitChange(ctx context.Context) {
 	m.onChange(m.Snapshot(ctx))
 }
 
+func (m *Manager) beginOperationLocked(id string, parent context.Context) (context.Context, *activeCLIOperation) {
+	opCtx, cancel := context.WithCancel(parent)
+	op := &activeCLIOperation{
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	if m.operations == nil {
+		m.operations = make(map[string]*activeCLIOperation)
+	}
+	m.operations[id] = op
+	return opCtx, op
+}
+
+func (m *Manager) endOperation(id string, op *activeCLIOperation) {
+	m.mu.Lock()
+	if m.operations[id] == op {
+		delete(m.operations, id)
+	}
+	m.mu.Unlock()
+	op.cancel()
+	close(op.done)
+}
+
+// enterVerifying atomically closes the cancel window. It returns false when
+// cancellation won the race, leaving the caller to settle the canceled status.
+func (m *Manager) enterVerifying(opCtx, ctx context.Context, id, step string, progress int) bool {
+	m.mu.Lock()
+	if errors.Is(opCtx.Err(), context.Canceled) {
+		m.mu.Unlock()
+		return false
+	}
+	st := m.items[id]
+	st.State = "verifying"
+	st.Step = step
+	st.Progress = progress
+	m.items[id] = st
+	m.mu.Unlock()
+	m.emitChange(ctx)
+	return true
+}
+
+// Cancel immediately cancels the CLI's active install/upgrade (if any), waits for the
+// operation to release its package-manager lock and settle its state, and returns the
+// latest snapshot. The boolean reports whether id is a known CLI.
+func (m *Manager) Cancel(ctx context.Context, id string) (Snapshot, bool) {
+	id = strings.TrimSpace(id)
+	var op *activeCLIOperation
+	canceled := false
+	m.mu.Lock()
+	_, known := m.specByID[id]
+	if known {
+		op = m.operations[id]
+		if op != nil && m.items[id].State != "verifying" {
+			op.cancel()
+			canceled = true
+		}
+	}
+	m.mu.Unlock()
+	if !known {
+		return Snapshot{}, false
+	}
+	// A verifying operation has already closed its cancel window; don't block
+	// the caller on a potentially long version probe just to return a snapshot.
+	if canceled {
+		<-op.done
+	}
+	return m.Snapshot(ctx), true
+}
+
 // CheckAll concurrently inspects all built-in CLIs for installed versions, install methods,
 // and latest upstream versions. When force is true, cached registry responses are expired first.
 func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
@@ -372,7 +448,7 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 }
 
 func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLIStatus {
-	cap := resolveInstallCap(sp, m.getInstallEnv())
+	cap := resolveInstallCap(ctx, sp, m.getInstallEnv())
 	st := CLIStatus{
 		ID:          sp.ID,
 		Label:       sp.Label,
@@ -425,8 +501,34 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 	st.ViaLabel = plan.ViaLabel
 	st.Command = plan.CommandString()
 
-	latest := m.readLatestVersion(ctx, sp, plan)
-	st.Latest = latest
+	st.Latest = m.readLatestVersion(ctx, sp, plan)
+	st.UpdateAvailable = st.Version != "" && st.Latest != "" && Newer(st.Latest, st.Version)
+	return st
+}
+
+// inspectLocal refreshes only the local install state after cancellation. It reuses
+// the card's existing metadata and install detection, and bounds the version probe
+// instead of re-running install capability/source detection.
+func (m *Manager) inspectLocal(ctx context.Context, sp Spec, prev CLIStatus) CLIStatus {
+	st := prev
+	st.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+	clearOperation(&st)
+
+	bin, ok := m.resolveBinFn(sp)
+	if !ok || strings.TrimSpace(bin) == "" {
+		st.Installed, st.Path, st.RealPath, st.Version, st.UpdateAvailable = false, "", "", "", false
+		return st
+	}
+	st.Installed = true
+	if st.Path != bin || strings.TrimSpace(st.RealPath) == "" {
+		st.RealPath = bin
+	}
+	st.Path = bin
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if v := m.readInstalledVersion(pctx, sp, bin, st.RealPath); v != "" {
+		st.Version = v
+	}
 	st.UpdateAvailable = st.Version != "" && st.Latest != "" && Newer(st.Latest, st.Version)
 	return st
 }
@@ -452,7 +554,7 @@ func (m *Manager) readInstalledVersion(ctx context.Context, sp Spec, bin, realPa
 		return ""
 	}
 	stamp := binaryStamp(realPath)
-	return m.versions.get(realPath, stamp, versionTTL, 5*time.Minute, func() (string, error) {
+	return m.versions.get(ctx, realPath, stamp, versionTTL, 5*time.Minute, func() (string, error) {
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		out, _, err := m.probeVersionFn(pctx, bin, os.Environ())
@@ -482,7 +584,7 @@ func (m *Manager) readLatestVersion(ctx context.Context, sp Spec, plan *InstallP
 	if plan.Via == "brew" || plan.Via == "winget" {
 		ttl = brewFreshTTL
 	}
-	return m.latests.get(key, "", ttl, errorRetryTTL, func() (string, error) {
+	return m.latests.get(ctx, key, "", ttl, errorRetryTTL, func() (string, error) {
 		return m.latestFn(ctx, sp, plan)
 	})
 }
@@ -536,9 +638,26 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 		m.mu.Unlock()
 		return cur, nil
 	}
+	cur.State = "installing"
+	cur.Step = "准备安装…"
+	cur.Progress = 0
+	cur.Error = ""
+	cur.ErrorOutput = ""
+	m.items[sp.ID] = cur
+	opCtx, op := m.beginOperationLocked(sp.ID, ctx)
 	m.mu.Unlock()
+	m.emitChange(ctx)
 
-	plan := resolveFreshInstallPlan(sp, m.getInstallEnv())
+	defer m.endOperation(sp.ID, op)
+
+	finishCanceled := func(probe bool) (CLIStatus, error) {
+		return m.settleCanceled(ctx, sp, probe), nil
+	}
+
+	plan := resolveFreshInstallPlanContext(opCtx, sp, m.getInstallEnv())
+	if errors.Is(opCtx.Err(), context.Canceled) {
+		return finishCanceled(false)
+	}
 	if plan == nil || !plan.Cap.CanInstall {
 		msg := fmt.Sprintf("%s 暂不支持自动安装，请按官方说明手动安装", sp.Label)
 		if plan != nil && plan.Cap.MissingPrereq != "" {
@@ -553,21 +672,11 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 
 	m.mu.Lock()
 	cur = m.items[sp.ID]
-	if cur.State == "installing" || cur.State == "updating" || cur.State == "verifying" {
-		m.mu.Unlock()
-		return cur, nil
-	}
 	capCopy := plan.Cap
 	cur.Install = &capCopy
 	cur.InstallHint = effectiveInstallHint(sp, &capCopy)
-	cur.State = "installing"
-	cur.Step = "准备安装…"
-	cur.Progress = 0
-	cur.Error = ""
-	cur.ErrorOutput = ""
 	m.items[sp.ID] = cur
 	m.mu.Unlock()
-	m.emitChange(ctx)
 
 	lockKey := plan.LockKey
 	if lockKey == "" {
@@ -585,14 +694,18 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 		m.emitChange(ctx)
 
 		var lockErr error
-		unlock, lockErr = m.locks.lock(ctx, lockKey)
+		unlock, lockErr = m.locks.lock(opCtx, lockKey)
 		if lockErr != nil {
-			m.setItemError(sp.ID, "安装已取消", "")
-			m.emitChange(ctx)
-			return m.getItem(sp.ID), lockErr
+			if errors.Is(opCtx.Err(), context.Canceled) {
+				return finishCanceled(false)
+			}
+			return m.failLockedOperation(ctx, sp.ID, "安装", lockErr)
 		}
 	}
 	defer unlock()
+	if errors.Is(opCtx.Err(), context.Canceled) {
+		return finishCanceled(false)
+	}
 
 	report := func(step string, pct int) {
 		m.mu.Lock()
@@ -608,44 +721,26 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 		m.emitChange(ctx)
 	}
 
-	ictx, cancel := context.WithTimeout(ctx, upgradeTimeout)
+	ictx, cancel := context.WithTimeout(opCtx, upgradeTimeout)
 	defer cancel()
 
 	out, err := m.executeFreshInstall(ictx, sp, plan, report)
-
-	// Verify installation
-	m.mu.Lock()
-	st := m.items[sp.ID]
-	st.State = "verifying"
-	st.Step = "检测已安装版本…"
-	st.Progress = 95
-	m.items[sp.ID] = st
-	m.mu.Unlock()
-	m.emitChange(ctx)
-
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	if m.hydratePathFn != nil {
 		m.hydratePathFn(true)
 	}
 
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-	after := m.inspectOne(ctx, sp, nowStr)
+	// Verify installation; entering verifying closes the cancel window atomically.
+	if !m.enterVerifying(opCtx, ctx, sp.ID, "检测已安装版本…", 95) {
+		return finishCanceled(true)
+	}
+
+	after := m.inspectOne(opCtx, sp, nowStr)
 
 	// Even when a vendor installer script exits non-zero during trailing setup/PATH tweaks,
 	// treat the install as succeeded if the CLI binary is now genuinely detected.
 	if after.Installed {
-		after.State = "idle"
-		after.Step = ""
-		after.Progress = 0
-		after.Error = ""
-		after.ErrorOutput = ""
-		m.mu.Lock()
-		m.items[sp.ID] = after
-		m.mu.Unlock()
-		m.emitChange(ctx)
-		if m.onUpdated != nil {
-			m.onUpdated(sp.ID)
-		}
-		return after, nil
+		return m.finishSuccess(ctx, sp.ID, after), nil
 	}
 
 	tail := lastNonEmptyLines(string(out), 6)
@@ -670,8 +765,8 @@ func (m *Manager) getInstallEnv() installEnv {
 	return defaultInstallEnv()
 }
 
-func resolveInstallCap(sp Spec, env installEnv) *InstallCapability {
-	plan := resolveFreshInstallPlan(sp, env)
+func resolveInstallCap(ctx context.Context, sp Spec, env installEnv) *InstallCapability {
+	plan := resolveFreshInstallPlanContext(ctx, sp, env)
 	if plan == nil {
 		return nil
 	}
@@ -707,7 +802,11 @@ func (m *Manager) UpdateOne(ctx context.Context, id string, force bool) (CLIStat
 		}
 	}
 
-	return m.runUpgrade(ctx, sp)
+	status, err := m.runUpgrade(ctx, sp)
+	if errors.Is(err, context.Canceled) {
+		return status, nil
+	}
+	return status, err
 }
 
 // UpdateAll upgrades all currently updatable CLIs concurrently across independent package managers
@@ -723,7 +822,7 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 	}
 	for _, sp := range m.specs {
 		st := m.items[sp.ID]
-		if st.Installed && st.UpdateAvailable && st.State != "updating" && st.State != "verifying" {
+		if st.Installed && st.UpdateAvailable && st.State != "installing" && st.State != "updating" && st.State != "verifying" {
 			targets = append(targets, sp)
 		}
 	}
@@ -772,15 +871,18 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 
 			m.mu.Lock()
 			if m.batch != nil {
-				if err != nil {
+				switch {
+				case errors.Is(err, context.Canceled):
+					// Canceled by the user: settle quietly without a batch failure or change entry.
+				case err != nil:
 					m.batch.Failed = append(m.batch.Failed, BatchFailure{
 						ID:    spec.ID,
 						Label: spec.Label,
 						Error: err.Error(),
 					})
-				} else if after.Version != "" && before != "" && after.Version != before {
+				case after.Version != "" && before != "" && after.Version != before:
 					m.batch.Changed = append(m.batch.Changed, fmt.Sprintf("%s %s → %s", spec.Label, before, after.Version))
-				} else {
+				default:
 					m.batch.Changed = append(m.batch.Changed, spec.Label)
 				}
 				m.batch.Done++
@@ -856,13 +958,24 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	beforeVer := cur.Version
 	cur.State = "updating"
 	cur.Step = "准备升级…"
+	cur.Progress = 0
 	cur.Error = ""
 	cur.ErrorOutput = ""
 	m.items[sp.ID] = cur
+	opCtx, op := m.beginOperationLocked(sp.ID, ctx)
 	m.mu.Unlock()
 	m.emitChange(ctx)
 
+	defer m.endOperation(sp.ID, op)
+
+	finishCanceled := func(probe bool) (CLIStatus, error) {
+		return m.settleCanceled(ctx, sp, probe), context.Canceled
+	}
+
 	bin, ok := m.resolveBinFn(sp)
+	if errors.Is(opCtx.Err(), context.Canceled) {
+		return finishCanceled(false)
+	}
 	if !ok || strings.TrimSpace(bin) == "" {
 		err := fmt.Errorf("未检测到本机已安装的 %s", sp.Label)
 		m.setItemError(sp.ID, err.Error(), "")
@@ -870,15 +983,18 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		return m.getItem(sp.ID), err
 	}
 
-	realPath, plan := m.detectPlanFn(ctx, sp, bin, beforeVer)
+	realPath, plan := m.detectPlanFn(opCtx, sp, bin, beforeVer)
 	if realPath == "" {
 		realPath = bin
 	}
 	if beforeVer == "" {
-		beforeVer = m.readInstalledVersion(ctx, sp, bin, realPath)
+		beforeVer = m.readInstalledVersion(opCtx, sp, bin, realPath)
 		if sp.LinePackage != nil && beforeVer != "" {
-			realPath, plan = m.detectPlanFn(ctx, sp, bin, beforeVer)
+			realPath, plan = m.detectPlanFn(opCtx, sp, bin, beforeVer)
 		}
+	}
+	if errors.Is(opCtx.Err(), context.Canceled) {
+		return finishCanceled(false)
 	}
 	if plan == nil || len(plan.Cmd) == 0 {
 		err := fmt.Errorf("无法确定 %s（%s）的安装来源，请按原安装方式手动升级", sp.Label, bin)
@@ -886,10 +1002,10 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		m.emitChange(ctx)
 		return m.getItem(sp.ID), err
 	}
-
 	cmdArgs := append([]string(nil), plan.Cmd...)
 	if sp.Target && plan.Via == "self" {
-		if latest := m.readLatestVersion(ctx, sp, plan); Newer(latest, beforeVer) {
+		latest := m.readLatestVersion(opCtx, sp, plan)
+		if Newer(latest, beforeVer) {
 			cmdArgs = append(cmdArgs, latest)
 		}
 	}
@@ -907,6 +1023,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		st.Command = plan.CommandString()
 		st.State = "updating"
 		st.Step = "等待同类升级完成…"
+		st.Progress = 0
 		st.Error = ""
 		st.ErrorOutput = ""
 		m.items[sp.ID] = st
@@ -914,14 +1031,18 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		m.emitChange(ctx)
 
 		var lockErr error
-		unlock, lockErr = m.locks.lock(ctx, lockKey)
+		unlock, lockErr = m.locks.lock(opCtx, lockKey)
 		if lockErr != nil {
-			m.setItemError(sp.ID, "升级已取消", "")
-			m.emitChange(ctx)
-			return m.getItem(sp.ID), lockErr
+			if errors.Is(opCtx.Err(), context.Canceled) {
+				return finishCanceled(false)
+			}
+			return m.failLockedOperation(ctx, sp.ID, "升级", lockErr)
 		}
 	}
 	defer unlock()
+	if errors.Is(opCtx.Err(), context.Canceled) {
+		return finishCanceled(false)
+	}
 
 	m.mu.Lock()
 	st := m.items[sp.ID]
@@ -939,12 +1060,12 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	m.mu.Unlock()
 	m.emitChange(ctx)
 
-	uctx, cancel := context.WithTimeout(ctx, upgradeTimeout)
+	uctx, cancel := context.WithTimeout(opCtx, upgradeTimeout)
 	defer cancel()
 
 	env := buildUpgradeEnv(plan)
 	out, err := m.runCmdFn(uctx, cmdArgs, env)
-	if err == nil && len(plan.ReshimCmd) > 0 {
+	if err == nil && len(plan.ReshimCmd) > 0 && !errors.Is(opCtx.Err(), context.Canceled) {
 		reshimKey := "reshim:" + strings.ToLower(filepath.Base(plan.ReshimCmd[0]))
 		if unlockReshim, rErr := m.locks.lock(uctx, reshimKey); rErr == nil {
 			_, _ = m.runCmdFn(uctx, plan.ReshimCmd, env)
@@ -952,18 +1073,18 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		}
 	}
 
-	// Verify step
-	m.mu.Lock()
-	st = m.items[sp.ID]
-	st.State = "verifying"
-	st.Step = "校验版本…"
-	m.items[sp.ID] = st
-	m.mu.Unlock()
-	m.emitChange(ctx)
-
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	m.versions.forget(realPath)
 	if (plan.Via == "brew" || plan.Via == "winget") && plan.Pkg != "" {
 		m.latests.forget(plan.Via + ":" + plan.Pkg)
+	}
+	if m.hydratePathFn != nil {
+		m.hydratePathFn(true)
+	}
+
+	// Verify step; entering verifying closes the cancel window atomically.
+	if !m.enterVerifying(opCtx, ctx, sp.ID, "校验版本…", 0) {
+		return finishCanceled(true)
 	}
 
 	if err != nil {
@@ -978,13 +1099,12 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	}
 
 	// Re-inspect the binary after upgrade.
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-	after := m.inspectOne(ctx, sp, nowStr)
+	after := m.inspectOne(opCtx, sp, nowStr)
 
 	// If npm install succeeded with exit 0 but binary fails --version (missing optional native pkg),
 	// retry once with --include=optional (same mend strategy as Magpie #2128).
 	if !sp.SkipVersionProbe && plan.Via == "npm" && after.Installed && after.Path != "" {
-		if broken := m.checkBrokenBinary(ctx, after.Path, env); broken != "" {
+		if broken := m.checkBrokenBinary(opCtx, after.Path, env); broken != "" {
 			mendCmd := append([]string(nil), cmdArgs...)
 			targetVer := after.Version
 			if targetVer == "" {
@@ -992,10 +1112,31 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 			}
 			mendCmd[len(mendCmd)-1] = plan.Pkg + "@" + targetVer
 			mendCmd = append(mendCmd, "--include=optional")
-			if _, mendErr := m.runCmdFn(uctx, mendCmd, env); mendErr == nil {
+
+			// The mend command can run for minutes: reopen the cancel window while it runs.
+			m.mu.Lock()
+			st = m.items[sp.ID]
+			st.State = "updating"
+			st.Step = "补装可选依赖…"
+			st.Progress = 0
+			m.items[sp.ID] = st
+			m.mu.Unlock()
+			m.emitChange(ctx)
+			if errors.Is(opCtx.Err(), context.Canceled) {
+				return finishCanceled(true)
+			}
+
+			_, mendErr := m.runCmdFn(uctx, mendCmd, env)
+			if !m.enterVerifying(opCtx, ctx, sp.ID, "校验版本…", 0) {
+				return finishCanceled(true)
+			}
+			if mendErr == nil {
 				m.versions.forget(after.RealPath)
-				after = m.inspectOne(ctx, sp, nowStr)
-				broken = m.checkBrokenBinary(ctx, after.Path, env)
+				if m.hydratePathFn != nil {
+					m.hydratePathFn(true)
+				}
+				after = m.inspectOne(opCtx, sp, nowStr)
+				broken = m.checkBrokenBinary(opCtx, after.Path, env)
 			}
 			if broken != "" {
 				msg := fmt.Sprintf("%s 升级后自检异常：%s", sp.Label, broken)
@@ -1023,19 +1164,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 		return after, errors.New(msg)
 	}
 
-	after.State = "idle"
-	after.Step = ""
-	after.Error = ""
-	after.ErrorOutput = ""
-	m.mu.Lock()
-	m.items[sp.ID] = after
-	m.mu.Unlock()
-	m.emitChange(ctx)
-
-	if m.onUpdated != nil {
-		m.onUpdated(sp.ID)
-	}
-	return after, nil
+	return m.finishSuccess(ctx, sp.ID, after), nil
 }
 
 func (m *Manager) checkBrokenBinary(ctx context.Context, bin string, env []string) string {
@@ -1051,6 +1180,48 @@ func (m *Manager) checkBrokenBinary(ctx context.Context, bin string, env []strin
 	return fmt.Sprintf("exit status %d", code)
 }
 
+// settleCanceled clears transient operation state after cancellation. When probe is
+// set, a binary now on disk (install) or a changed version (upgrade) is kept as a
+// completed change; otherwise the card's prior version and update entry are retained.
+func (m *Manager) settleCanceled(ctx context.Context, sp Spec, probe bool) CLIStatus {
+	prev := m.getItem(sp.ID)
+	after := prev
+	if probe {
+		after = m.inspectLocal(ctx, sp, prev)
+	}
+	clearOperation(&after)
+	if probe && after.Installed && (!prev.Installed || (prev.Version != "" && after.Version != "" && after.Version != prev.Version)) {
+		return m.finishSuccess(ctx, sp.ID, after)
+	}
+	m.saveStatus(ctx, after)
+	return after
+}
+
+func clearOperation(st *CLIStatus) {
+	st.State = "idle"
+	st.Step = ""
+	st.Progress = 0
+	st.Error = ""
+	st.ErrorOutput = ""
+}
+
+func (m *Manager) saveStatus(ctx context.Context, st CLIStatus) {
+	m.mu.Lock()
+	m.items[st.ID] = st
+	m.mu.Unlock()
+	m.emitChange(ctx)
+}
+
+func (m *Manager) finishSuccess(ctx context.Context, id string, st CLIStatus) CLIStatus {
+	clearOperation(&st)
+	st.ID = id
+	m.saveStatus(ctx, st)
+	if m.onUpdated != nil {
+		m.onUpdated(id)
+	}
+	return st
+}
+
 func (m *Manager) setItemError(id, msg, tail string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1061,6 +1232,16 @@ func (m *Manager) setItemError(id, msg, tail string) {
 	st.Error = msg
 	st.ErrorOutput = tail
 	m.items[id] = st
+}
+
+func (m *Manager) failLockedOperation(ctx context.Context, id, action string, lockErr error) (CLIStatus, error) {
+	msg := fmt.Sprintf("%s失败：%s", action, lockErr)
+	if errors.Is(lockErr, context.DeadlineExceeded) {
+		msg = action + "超时，请检查网络或代理后重试"
+	}
+	m.setItemError(id, msg, "")
+	m.emitChange(ctx)
+	return m.getItem(id), fmt.Errorf("%s：%w", msg, lockErr)
 }
 
 func (m *Manager) getItem(id string) CLIStatus {
@@ -1081,8 +1262,7 @@ func buildUpgradeEnv(plan *InstallPlan) []string {
 }
 
 func defaultRunCommand(ctx context.Context, cmdArgs []string, env []string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
-	procutil.HideWindow(cmd)
+	cmd := procutil.CommandContextTree(ctx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Stdin = nil
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cmd.Dir = home
@@ -1092,8 +1272,7 @@ func defaultRunCommand(ctx context.Context, cmdArgs []string, env []string) ([]b
 }
 
 func defaultProbeVersion(ctx context.Context, bin string, env []string) (string, int, error) {
-	cmd := exec.CommandContext(ctx, bin, "--version")
-	procutil.HideWindow(cmd)
+	cmd := procutil.CommandContextTree(ctx, bin, "--version")
 	cmd.Stdin = nil
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
@@ -1178,7 +1357,10 @@ type memoEntry struct {
 	ready chan struct{}
 }
 
-func (m *memo) get(key, stamp string, okTTL, failTTL time.Duration, ask func() (string, error)) string {
+func (m *memo) get(ctx context.Context, key, stamp string, okTTL, failTTL time.Duration, ask func() (string, error)) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
 	if m.m == nil {
 		m.m = map[string]*memoEntry{}
@@ -1186,19 +1368,28 @@ func (m *memo) get(key, stamp string, okTTL, failTTL time.Duration, ask func() (
 	e := m.m[key]
 	if e != nil && e.stamp == stamp && (e.ready != nil || time.Now().Before(e.until)) {
 		ready := e.ready
+		prev := e.v
 		m.mu.Unlock()
 		if ready != nil {
-			<-ready
-			m.mu.Lock()
-			v := e.v
-			m.mu.Unlock()
-			return v
+			select {
+			case <-ready:
+				m.mu.Lock()
+				v := e.v
+				m.mu.Unlock()
+				return v
+			case <-ctx.Done():
+				return prev
+			}
 		}
-		return e.v
+		return prev
 	}
 	prev := ""
 	if e != nil && e.stamp == stamp {
 		prev = e.v
+	}
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		return prev
 	}
 	e = &memoEntry{v: prev, stamp: stamp, ready: make(chan struct{})}
 	m.m[key] = e

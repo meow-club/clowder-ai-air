@@ -1246,6 +1246,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({}),
     }),
+  cancelCLIUpdate: (id: string) =>
+    req<CLIUpdateSnapshot>(`/api/v1/cli-updates/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
 
   // External CLI Plugins
   listPlugins: () => req<{ plugins: PluginInfo[]; dir: string }>("/api/v1/plugins"),

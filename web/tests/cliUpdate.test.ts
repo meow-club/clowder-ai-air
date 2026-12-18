@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  cancelOneCLI,
   checkCLIUpdatesNow,
   dismissCLIUpdateNotice,
   fetchCLIUpdatesOnce,
@@ -305,6 +306,81 @@ test("cliUpdate keeps optimistic dismissal when a stale poll arrives before dism
     await dismissPromise;
     assert.equal(getCLIUpdateState().dismissed, true);
     assert.equal(getCLIUpdateState().noticeableCLIs.length, 0);
+  } finally {
+    resetCLIUpdateForTest();
+    cleanup();
+  }
+});
+
+test("cliUpdate ignores stale action snapshots after a newer snapshot arrives", async () => {
+  const snap = (state: string, version = "1.0.0") => ({
+    autoCheck: true,
+    checking: false,
+    updatableCount: state === "idle" && version === "1.0.0" ? 1 : 0,
+    clis: [
+      {
+        id: "qa-cli",
+        label: "QA CLI",
+        binary: "qa-cli",
+        installed: true,
+        version,
+        latest: "2.0.0",
+        updateAvailable: state === "idle" && version === "1.0.0",
+        state,
+      },
+    ],
+  });
+  let serverSnapshot = snap("idle");
+  let resolveUpgrade: ((res: Response) => void) | null = null;
+  let resolveCancel: ((res: Response) => void) | null = null;
+  const jsonResponse = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  const cleanup = installMockGlobals((async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/v1/cli-updates") && (!init?.method || init.method === "GET")) {
+      return jsonResponse(serverSnapshot, 200);
+    }
+    if (url.includes("/api/v1/cli-updates/qa-cli/upgrade") && init?.method === "POST") {
+      return await new Promise<Response>((resolve) => {
+        resolveUpgrade = resolve;
+      });
+    }
+    if (url.includes("/api/v1/cli-updates/qa-cli/cancel") && init?.method === "POST") {
+      return await new Promise<Response>((resolve) => {
+        resolveCancel = resolve;
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch);
+
+  try {
+    resetCLIUpdateForTest();
+    await fetchCLIUpdatesOnce();
+
+    const upgradePending = upgradeOneCLI("qa-cli", true);
+    serverSnapshot = snap("updating");
+    await fetchCLIUpdatesOnce();
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.state, "updating");
+
+    // The delayed 202 response carries the pre-upgrade idle snapshot.
+    resolveUpgrade!(jsonResponse(snap("idle"), 202));
+    await upgradePending;
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.state, "updating");
+
+    const cancelPending = cancelOneCLI("qa-cli");
+    serverSnapshot = snap("updating");
+    await fetchCLIUpdatesOnce();
+    serverSnapshot = snap("idle", "2.0.0");
+    // A stale cancel response must neither overwrite the busy state nor win over
+    // the settled snapshot; still-busy UI fetches the completed state once.
+    resolveCancel!(jsonResponse(snap("idle", "1.0.0"), 200));
+    await cancelPending;
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.state, "idle");
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.version, "2.0.0");
   } finally {
     resetCLIUpdateForTest();
     cleanup();

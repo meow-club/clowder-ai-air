@@ -12,6 +12,7 @@ import {
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Agent, CLIUpdateStatus, CLIWorkingTopicRef } from "../lib/api";
 import {
+  cancelOneCLI,
   checkCLIUpdatesNow,
   fetchCLIUpdatesOnce,
   getCLIUpdateState,
@@ -49,6 +50,8 @@ export function CLIToolsSettingsTab({
   const [savingAuto, setSavingAuto] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [installConfirmId, setInstallConfirmId] = useState<string | null>(null);
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(() => new Set());
+  const cancellingIdsRef = useRef<Set<string>>(new Set());
   const [warnConfirm, setWarnConfirm] = useState<{
     id: string;
     topics: CLIWorkingTopicRef[];
@@ -138,6 +141,41 @@ export function CLIToolsSettingsTab({
     setInstallConfirmId(null);
     setShowMissing(true);
     await installOneCLI(id);
+  };
+
+  const handleCancelOne = async (id: string) => {
+    if (cancellingIdsRef.current.has(id)) return;
+    cancellingIdsRef.current.add(id);
+    setCancellingIds(new Set(cancellingIdsRef.current));
+    try {
+      await cancelOneCLI(id);
+    } finally {
+      cancellingIdsRef.current.delete(id);
+      setCancellingIds(new Set(cancellingIdsRef.current));
+    }
+  };
+
+  const renderBusyAction = (c: CLIUpdateStatus) => {
+    if (c.state === "verifying") {
+      return (
+        <button type="button" className="cli-btn-soft" disabled>
+          <RefreshCw size={12} className="cli-spin" />
+          <span>校验中</span>
+        </button>
+      );
+    }
+    const isCancelling = cancellingIds.has(c.id);
+    return (
+      <button
+        type="button"
+        className="cli-btn-soft"
+        disabled={isCancelling}
+        onClick={() => void handleCancelOne(c.id)}
+      >
+        {isCancelling ? <RefreshCw size={12} className="cli-spin" /> : <X size={12} />}
+        <span>{isCancelling ? "取消中…" : "取消"}</span>
+      </button>
+    );
   };
 
   const batch = snapshot.batch;
@@ -385,10 +423,7 @@ export function CLIToolsSettingsTab({
                           onClick={(e) => e.stopPropagation()}
                         >
                           {isBusy ? (
-                            <button type="button" className="cli-btn-soft" disabled>
-                              <RefreshCw size={12} className="cli-spin" />
-                              <span>升级中</span>
-                            </button>
+                            renderBusyAction(c)
                           ) : c.updateAvailable ? (
                             <button
                               type="button"
@@ -604,10 +639,7 @@ export function CLIToolsSettingsTab({
 
                             <div className="cli-right">
                               {isInstalling ? (
-                                <button type="button" className="cli-btn-soft" disabled>
-                                  <RefreshCw size={12} className="cli-spin" />
-                                  <span>{c.state === "verifying" ? "校验中" : "安装中"}</span>
-                                </button>
+                                renderBusyAction(c)
                               ) : inst?.canInstall ? (
                                 <>
                                   {copyCmd && (
