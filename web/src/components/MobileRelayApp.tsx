@@ -1846,7 +1846,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   className={`m-proj-pick-item${newTopicProjectId === "" ? " is-selected" : ""}`}
                   onClick={() => setNewTopicProjectId("")}
                 >
-                  <span>纯讨论（不挂目录）</span>
+                  <span className="m-proj-name">纯讨论（不挂目录）</span>
                   {newTopicProjectId === "" && <Check size={14} className="m-check-ico" />}
                 </button>
                 {projects.map((p) => (

@@ -500,3 +500,59 @@ test("member rows stack display name above model label without single-line colli
   assert.match(popNameMatch[1], /text-overflow:\s*ellipsis\b/);
   assert.match(popNameMatch[1], /min-width:\s*0\b/);
 });
+
+function parsePxPadding(ruleBody: string): [number, number, number, number] | null {
+  const m = ruleBody.match(/\bpadding\s*:\s*([^;]+);/);
+  if (!m) return null;
+  const parts = m[1].trim().split(/\s+/).map((tok) => {
+    const n = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(tok);
+    return n ? Number(n[1]) : Number.NaN;
+  });
+  if (parts.some((v) => Number.isNaN(v))) return null;
+  if (parts.length === 1) return [parts[0], parts[0], parts[0], parts[0]];
+  if (parts.length === 2) return [parts[0], parts[1], parts[0], parts[1]];
+  if (parts.length === 3) return [parts[0], parts[1], parts[2], parts[1]];
+  if (parts.length === 4) return [parts[0], parts[1], parts[2], parts[3]];
+  return null;
+}
+
+test("CSS guard: mobile selection rings use inset shadows and scrollable strips reserve shadow/badge bleed", () => {
+  const insetChecks: Array<[string, RegExp, string]> = [
+    ["components/MobileRelayApp.css", /\.m-proj-pick-item\.is-selected\s*\{([\s\S]*?)\}/, ".m-proj-pick-item.is-selected"],
+    ["components/MobileRelayApp.css", /\.m-lead-avatar-cell\.is-picked\s*\{([\s\S]*?)\}/, ".m-lead-avatar-cell.is-picked"],
+    ["components/MobileComposer.css", /\.m-effort-agent-tab\.is-active\s*\{([\s\S]*?)\}/, ".m-effort-agent-tab.is-active"],
+    ["components/MobileComposer.css", /\.m-effort-pill\.is-active\s*\{([\s\S]*?)\}/, ".m-effort-pill.is-active"],
+  ];
+  for (const [rel, re, label] of insetChecks) {
+    const css = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    const m = css.match(re);
+    assert.ok(m, `${rel} must define ${label}`);
+    assert.match(
+      m[1],
+      /\bbox-shadow\s*:[^;]*\binset\b/,
+      `${rel} ${label} must use an inset box-shadow so scroll/overflow containers never clip its edges`,
+    );
+  }
+
+  const stripPaddingChecks: Array<[string, RegExp, string, [number, number, number, number]]> = [
+    ["components/MobileRelayApp.css", /\.m-dev-pills\s*\{([\s\S]*?)\}/, ".m-dev-pills", [2, 2, 3, 2]],
+    ["components/MobileComposer.css", /\.m-inline-mentions\s*\{([\s\S]*?)\}/, ".m-inline-mentions", [2, 2, 3, 2]],
+    ["components/MobileComposer.css", /\.m-effort-agent-tabs\s*\{([\s\S]*?)\}/, ".m-effort-agent-tabs", [2, 2, 3, 2]],
+    ["components/MobileComposer.css", /\.m-att-strip\s*\{([\s\S]*?)\}/, ".m-att-strip", [5, 5, 3, 2]],
+    ["components/UsagePage.css", /\.usage-heat-scroll\s*\{([\s\S]*?)\}/, ".usage-heat-scroll", [3, 3, 4, 3]],
+  ];
+  for (const [rel, re, label, minPad] of stripPaddingChecks) {
+    const css = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    const m = css.match(re);
+    assert.ok(m, `${rel} must define ${label}`);
+    const pad = parsePxPadding(m[1]);
+    assert.ok(pad, `${rel} ${label} must declare shorthand px padding to avoid clipping outer shadows/outlines/badges`);
+    const sides = ["top", "right", "bottom", "left"] as const;
+    for (let i = 0; i < 4; i += 1) {
+      assert.ok(
+        pad[i] >= minPad[i],
+        `${rel} ${label} padding-${sides[i]} (${pad[i]}px) must be >= ${minPad[i]}px to prevent overflow clipping`,
+      );
+    }
+  }
+});
