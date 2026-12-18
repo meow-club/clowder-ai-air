@@ -52,8 +52,84 @@ func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 			}
 			return pickDSHAccountDefaultModel(meta)
 		},
+		TurnUsage: func(sid string) (acpTokenTotals, string) {
+			totals, model, _ := readDSHSnapshot(req, sid)
+			return totals, model
+		},
 	}
 	return acp.Run(ctx, req)
+}
+
+func dshSessionSnapshotPath(req RunRequest, sid string) (string, bool) {
+	if sid == "" || sid != strings.TrimSpace(sid) || sid == "." || strings.Contains(sid, "..") ||
+		strings.HasSuffix(sid, ".") || strings.ContainsAny(sid, `/\:*?"<>|`) {
+		return "", false
+	}
+	for _, r := range sid {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	home := strings.TrimSpace(req.Env["DSH_HOME"])
+	if home == "" {
+		home = strings.TrimSpace(os.Getenv("DSH_HOME"))
+	}
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+			home = filepath.Join(strings.TrimSpace(h), ".dsh")
+		}
+	}
+	if home == "" {
+		return "", false
+	}
+	return filepath.Join(home, "storages", "session_projcache", "sessions", sid+".json"), true
+}
+
+func readDSHSnapshot(req RunRequest, sid string) (acpTokenTotals, string, bool) {
+	path, ok := dshSessionSnapshotPath(req, sid)
+	if !ok {
+		return acpTokenTotals{}, "", false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return acpTokenTotals{}, "", false
+	}
+	var doc struct {
+		Record struct {
+			Rows struct {
+				TokenUsage struct {
+					Val struct {
+						Totals struct {
+							In    int `json:"uncachedInputTokens"`
+							Out   int `json:"outputTokens"`
+							Read  int `json:"cacheReadTokens"`
+							Write int `json:"cacheWriteTokens"`
+						} `json:"totals"`
+					} `json:"val"`
+				} `json:"tokenUsage"`
+				ModelSelection struct {
+					Val struct {
+						LastUsed struct {
+							Provider string `json:"provider"`
+							Model    string `json:"model"`
+						} `json:"lastUsed"`
+					} `json:"val"`
+				} `json:"modelSelection"`
+			} `json:"rows"`
+		} `json:"record"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return acpTokenTotals{}, "", false
+	}
+	t := doc.Record.Rows.TokenUsage.Val.Totals
+	last := doc.Record.Rows.ModelSelection.Val.LastUsed
+	model := strings.TrimSpace(last.Model)
+	if provider := strings.TrimSpace(last.Provider); provider != "" && model != "" {
+		if b, err := json.Marshal([]string{provider, model}); err == nil {
+			model = string(b)
+		}
+	}
+	return acpTokenTotals{InputTokens: t.In, OutputTokens: t.Out, CacheReadTokens: t.Read, CacheWriteTokens: t.Write}, model, true
 }
 
 func resolveDSHBinaryPath() (string, bool) {

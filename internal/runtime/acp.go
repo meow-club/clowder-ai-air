@@ -32,8 +32,19 @@ type ACPRunner struct {
 	// ResolveDefaultModel optionally selects a fallback model ID when req.Model is empty
 	// (e.g. routing DeepSeek DSH to `deepseek-account` when signed into Desktop without DEEPSEEK_API_KEY).
 	ResolveDefaultModel func(meta acpSessionMeta) string
+	// TurnUsage optionally reads cumulative token totals and the active model from a local
+	// session cache before and after a turn, used only when the ACP stream itself reports no
+	// non-zero token usage for the turn (e.g. DeepSeek DSH local projection snapshots).
+	TurnUsage func(sessionID string) (acpTokenTotals, string)
 	// InitTimeout optionally overrides the ACP initialize/session handshake timeout (default 30s).
 	InitTimeout time.Duration
+}
+
+type acpTokenTotals struct {
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
 }
 
 type acpSelectChoice struct {
@@ -264,6 +275,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		sessionMu       sync.RWMutex
 		readyForUpdates atomic.Bool
 		sawError        atomic.Bool
+		sawTokenUsage   atomic.Bool
 		sawPromptDone   atomic.Bool
 		connRef         atomic.Pointer[jsonrpcConn]
 	)
@@ -271,6 +283,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	emit := func(ev Event) {
 		if ev.Kind == EventError {
 			sawError.Store(true)
+		}
+		if ev.Kind == EventUsage && (ev.InputTokens > 0 || ev.OutputTokens > 0 || ev.CacheReadTokens > 0 || ev.CacheWriteTokens > 0 || ev.ReasoningTokens > 0) {
+			sawTokenUsage.Store(true)
 		}
 		emitEventUnlessCanceled(ctx, eventsCh, ev)
 	}
@@ -457,6 +472,12 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	}
 	parser.defaultModel = resolvedModel
 
+	var usageBaseline acpTokenTotals
+	var usageModel string
+	if r.TurnUsage != nil {
+		usageBaseline, usageModel = r.TurnUsage(meta.SessionID)
+	}
+
 	// Emit session_init before streaming prompt output.
 	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
 	readyForUpdates.Store(true)
@@ -478,6 +499,42 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	}
 	handle.startInitialPrompt(fullPrompt)
 
+	emitTurnUsage := func() {
+		if r.TurnUsage == nil || sawTokenUsage.Load() {
+			return
+		}
+		after, model := r.TurnUsage(meta.SessionID)
+		diff := func(a, b int) int {
+			if a > b {
+				return a - b
+			}
+			return 0
+		}
+		delta := acpTokenTotals{
+			InputTokens:      diff(after.InputTokens, usageBaseline.InputTokens),
+			OutputTokens:     diff(after.OutputTokens, usageBaseline.OutputTokens),
+			CacheReadTokens:  diff(after.CacheReadTokens, usageBaseline.CacheReadTokens),
+			CacheWriteTokens: diff(after.CacheWriteTokens, usageBaseline.CacheWriteTokens),
+		}
+		if delta.InputTokens == 0 && delta.OutputTokens == 0 && delta.CacheReadTokens == 0 && delta.CacheWriteTokens == 0 {
+			return
+		}
+		if model == "" {
+			model = usageModel
+		}
+		if model == "" {
+			model = resolvedModel
+		}
+		emitFinal(Event{
+			Kind:             EventUsage,
+			Model:            model,
+			InputTokens:      delta.InputTokens,
+			OutputTokens:     delta.OutputTokens,
+			CacheReadTokens:  delta.CacheReadTokens,
+			CacheWriteTokens: delta.CacheWriteTokens,
+		})
+	}
+
 	go func() {
 		defer close(eventsCh)
 		defer procCancel()
@@ -497,6 +554,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			handle.mu.Unlock()
 
 			if ctx.Err() != nil {
+				emitTurnUsage()
 				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 				emitFinal(Event{Kind: EventDone})
 				return
@@ -508,6 +566,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 				}
 				emitFinal(Event{Kind: EventError, Err: msg})
 			}
+			emitTurnUsage()
 			emitFinal(Event{Kind: EventDone})
 
 		case <-ctx.Done():
@@ -528,6 +587,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 			sawPromptDone.Store(true)
 			abortConn()
+			emitTurnUsage()
 			emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 			emitFinal(Event{Kind: EventDone})
 		}
@@ -996,31 +1056,31 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 	}
 
 	var u struct {
-		SessionUpdate     string          `json:"sessionUpdate"`
-		ToolCallID        string          `json:"toolCallId"`
-		Title             string          `json:"title"`
-		Tool              string          `json:"tool"`
-		Kind              string          `json:"kind"`
-		Status            string          `json:"status"`
-		Model             string          `json:"model"`
-		RawInput          json.RawMessage `json:"rawInput"`
-		RawOutput         json.RawMessage `json:"rawOutput"`
-		Content           json.RawMessage `json:"content"`
-		Locations         []struct {
+		SessionUpdate string          `json:"sessionUpdate"`
+		ToolCallID    string          `json:"toolCallId"`
+		Title         string          `json:"title"`
+		Tool          string          `json:"tool"`
+		Kind          string          `json:"kind"`
+		Status        string          `json:"status"`
+		Model         string          `json:"model"`
+		RawInput      json.RawMessage `json:"rawInput"`
+		RawOutput     json.RawMessage `json:"rawOutput"`
+		Content       json.RawMessage `json:"content"`
+		Locations     []struct {
 			Path string `json:"path"`
 		} `json:"locations"`
-		InputTokens       int             `json:"inputTokens"`
-		OutputTokens      int             `json:"outputTokens"`
-		CachedReadTokens  int             `json:"cachedReadTokens"`
-		CachedInputTokens int             `json:"cachedInputTokens"`
-		CacheReadTokens   int             `json:"cacheReadTokens"`
-		CachedWriteTokens int             `json:"cachedWriteTokens"`
-		CacheWriteTokens  int             `json:"cacheWriteTokens"`
-		ReasoningTokens   int             `json:"reasoningTokens"`
-		ThoughtTokens     int             `json:"thoughtTokens"`
-		CostUSD           float64         `json:"costUsd"`
-		Cost              float64         `json:"cost"`
-		Meta              map[string]any  `json:"_meta"`
+		InputTokens       int            `json:"inputTokens"`
+		OutputTokens      int            `json:"outputTokens"`
+		CachedReadTokens  int            `json:"cachedReadTokens"`
+		CachedInputTokens int            `json:"cachedInputTokens"`
+		CacheReadTokens   int            `json:"cacheReadTokens"`
+		CachedWriteTokens int            `json:"cachedWriteTokens"`
+		CacheWriteTokens  int            `json:"cacheWriteTokens"`
+		ReasoningTokens   int            `json:"reasoningTokens"`
+		ThoughtTokens     int            `json:"thoughtTokens"`
+		CostUSD           float64        `json:"costUsd"`
+		Cost              float64        `json:"cost"`
+		Meta              map[string]any `json:"_meta"`
 	}
 	if err := json.Unmarshal(payload, &u); err != nil || u.SessionUpdate == "" {
 		return

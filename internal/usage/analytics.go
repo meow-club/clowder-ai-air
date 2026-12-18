@@ -157,9 +157,9 @@ type TopicGroup struct {
 }
 
 type HourBucket struct {
-	Hour   int     `json:"hour"` // 0..23
-	Calls  int     `json:"calls"`
-	Tokens int     `json:"tokens"`
+	Hour    int     `json:"hour"` // 0..23
+	Calls   int     `json:"calls"`
+	Tokens  int     `json:"tokens"`
 	CostUSD float64 `json:"costUsd"`
 }
 
@@ -234,16 +234,16 @@ type LedgerRow struct {
 }
 
 type SplitSeries struct {
-	Key    string    `json:"key"`
-	Label  string    `json:"label"`
-	Color  string    `json:"color,omitempty"`
-	Total  float64   `json:"total"`
-	Tokens int       `json:"tokens"`
-	Calls  int       `json:"calls"`
-	CostUSD float64  `json:"costUsd"`
-	Values []int     `json:"values"` // tokens aligned with Buckets
-	Costs  []float64 `json:"costs"`  // USD aligned with Buckets
-	Counts []int     `json:"counts"` // calls aligned with Buckets
+	Key     string    `json:"key"`
+	Label   string    `json:"label"`
+	Color   string    `json:"color,omitempty"`
+	Total   float64   `json:"total"`
+	Tokens  int       `json:"tokens"`
+	Calls   int       `json:"calls"`
+	CostUSD float64   `json:"costUsd"`
+	Values  []int     `json:"values"` // tokens aligned with Buckets
+	Costs   []float64 `json:"costs"`  // USD aligned with Buckets
+	Counts  []int     `json:"counts"` // calls aligned with Buckets
 }
 
 type FilterOption struct {
@@ -253,22 +253,22 @@ type FilterOption struct {
 }
 
 type LedgerResponse struct {
-	Period     string         `json:"period"`
-	Hourly     bool           `json:"hourly"`
-	Currency   string         `json:"currency"`
-	USDToCNY   float64        `json:"usdToCny"`
-	Totals     Totals         `json:"totals"`
-	TotalRows  int            `json:"totalRows"`
-	Offset     int            `json:"offset"`
-	Limit      int            `json:"limit"`
-	Rows       []LedgerRow    `json:"rows"`
-	Buckets    []Bucket       `json:"buckets"`
-	SplitBy    string         `json:"splitBy"`
-	Series     []SplitSeries  `json:"series"`
-	Speeds     []SpeedRow     `json:"speeds"`
-	Agents     []FilterOption `json:"agents"`
-	Models     []FilterOption `json:"models"`
-	Projects   []FilterOption `json:"projects"`
+	Period    string         `json:"period"`
+	Hourly    bool           `json:"hourly"`
+	Currency  string         `json:"currency"`
+	USDToCNY  float64        `json:"usdToCny"`
+	Totals    Totals         `json:"totals"`
+	TotalRows int            `json:"totalRows"`
+	Offset    int            `json:"offset"`
+	Limit     int            `json:"limit"`
+	Rows      []LedgerRow    `json:"rows"`
+	Buckets   []Bucket       `json:"buckets"`
+	SplitBy   string         `json:"splitBy"`
+	Series    []SplitSeries  `json:"series"`
+	Speeds    []SpeedRow     `json:"speeds"`
+	Agents    []FilterOption `json:"agents"`
+	Models    []FilterOption `json:"models"`
+	Projects  []FilterOption `json:"projects"`
 }
 
 type HeatmapDay struct {
@@ -290,6 +290,7 @@ type HeatmapResponse struct {
 type enrichedRow struct {
 	raw         store.UsageCallRow
 	model       string
+	priceKey    string
 	adapter     string
 	in          int
 	out         int
@@ -313,11 +314,11 @@ func enrichRows(rows []store.UsageCallRow, pricer *Pricer) []enrichedRow {
 		var er enrichedRow
 		er.raw = r
 		er.isErr = r.Status == store.StatusError || r.Status == store.StatusInterrupted
-		er.model = strings.TrimSpace(r.AgentModel)
+		rawModel := strings.TrimSpace(r.AgentModel)
 		er.adapter = strings.TrimSpace(r.AgentAdapter)
 		if r.Usage != nil {
 			if strings.TrimSpace(r.Usage.Model) != "" {
-				er.model = strings.TrimSpace(r.Usage.Model)
+				rawModel = strings.TrimSpace(r.Usage.Model)
 			}
 			if strings.TrimSpace(r.Usage.Adapter) != "" {
 				er.adapter = strings.TrimSpace(r.Usage.Adapter)
@@ -331,11 +332,13 @@ func enrichRows(rows []store.UsageCallRow, pricer *Pricer) []enrichedRow {
 			er.ttftMS = maxInt64(0, r.Usage.TTFTMS)
 			er.toolCalls = maxInt(0, r.Usage.ToolCalls)
 		}
+		er.model = cleanModelID(rawModel)
+		er.priceKey = normalizeModelKey(rawModel)
 		// Keep model empty when neither the CLI nor the agent config recorded one,
 		// rather than fabricating a fake "<adapter>-default" model name.
 		// Total billed/processed tokens (same semantics as Magpie: uncached in + out + cache read + cache write)
 		er.total = er.in + er.out + er.cacheRead + er.cacheWrite
-		er.costUSD, er.priced, er.priceSource = pricer.Cost(er.model, r.Usage)
+		er.costUSD, er.priced, er.priceSource = pricer.Cost(er.priceKey, r.Usage)
 		er.tps = computeTPS(er.out, er.durationMS, er.ttftMS, er.isErr)
 		out = append(out, er)
 	}
@@ -361,9 +364,9 @@ func computeTPS(output int, durationMS, ttftMS int64, isErr bool) float64 {
 }
 
 type totalsAcc struct {
-	t      Totals
-	tps    []float64
-	ttfts  []int64
+	t     Totals
+	tps   []float64
+	ttfts []int64
 }
 
 func (a *totalsAcc) add(r enrichedRow) {
@@ -533,7 +536,7 @@ func BuildSummary(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRa
 		if mg == nil {
 			var mpPtr *ModelPrice
 			if mKey != "" {
-				if mp, ok := pricer.Lookup(mKey); ok {
+				if mp, ok := pricer.Lookup(r.priceKey); ok {
 					mpCopy := mp
 					mpPtr = &mpCopy
 				}

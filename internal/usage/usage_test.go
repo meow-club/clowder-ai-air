@@ -882,3 +882,75 @@ func TestQuotaBackgroundRefreshLoopAndSingleflight(t *testing.T) {
 		t.Fatalf("expected no probes after StopBackgroundRefresh (stopped=%d now=%d)", afterStop, hits.Load())
 	}
 }
+
+func TestPricerTupleLookupCustomPriorityAndCatalogFallback(t *testing.T) {
+	catalog := NewPricer(nil)
+	bare, ok := catalog.Lookup("deepseek-v4-flash")
+	if !ok || bare.Input <= 0 || bare.Output <= 0 {
+		t.Fatalf("bundled deepseek-v4-flash price missing: %+v", bare)
+	}
+	for _, key := range []string{`["deepseek-official","deepseek-v4-flash"]`, "deepseek-official/deepseek-v4-flash"} {
+		if got, ok := catalog.Lookup(key); !ok || got != bare {
+			t.Fatalf("Lookup(%q) = %+v ok=%v, want bundled %+v", key, got, ok, bare)
+		}
+	}
+	provider := ModelPrice{Input: 1, Output: 2, CacheRead: 0.5, CacheWrite: 0.25}
+	custom := NewPricer(map[string]ModelPrice{
+		"deepseek-official/deepseek-v4-flash": provider,
+		"deepseek-v4-flash":                   {Input: 9, Output: 9},
+	})
+	provider.Source = "custom"
+	if got, ok := custom.Lookup(`["deepseek-official","deepseek-v4-flash"]`); !ok || got != provider {
+		t.Fatalf("provider custom tuple price = %+v ok=%v, want %+v", got, ok, provider)
+	}
+	if got, ok := custom.Lookup(`["deepseek-account","deepseek-v4-flash"]`); !ok || got.Input != 9 || got.Output != 9 {
+		t.Fatalf("bare custom fallback = %+v ok=%v", got, ok)
+	}
+}
+
+func TestTupleUsagePricingDisplayAndFilters(t *testing.T) {
+	const tuple = `["deepseek-official","deepseek-v4-flash"]`
+	custom := map[string]ModelPrice{"deepseek-official/deepseek-v4-flash": {Input: 1, Output: 2, CacheRead: 0.5, CacheWrite: 0.25}}
+	usage := &store.Usage{Model: tuple, Adapter: "deepseek", InputTokens: 1_000_000, OutputTokens: 500_000, CacheReadTokens: 1_000_000, CacheWriteTokens: 1_000_000}
+	enriched := enrichRows([]store.UsageCallRow{{AgentModel: tuple, Usage: usage}}, NewPricer(custom))
+	if len(enriched) != 1 || enriched[0].model != "deepseek-v4-flash" || enriched[0].priceSource != "custom" || enriched[0].costUSD != 2.75 {
+		t.Fatalf("enrichRows tuple = %+v", enriched)
+	}
+
+	st := openTestStore(t)
+	ctx := t.Context()
+	ag, err := st.CreateAgent(ctx, store.Agent{Name: "dsh-cat", DisplayName: "DSH Cat", Adapter: "deepseek", Model: tuple, Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "tuple usage"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveSettings(ctx, st, Settings{Currency: "USD", CustomPrices: custom}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := st.CreateMessage(ctx, store.Message{TopicID: topic.ID, SenderType: store.SenderAgent, SenderName: ag.DisplayName, AgentID: ag.ID, Content: "tuple", Status: store.StatusComplete, Usage: usage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := msg.CreatedAt.Add(time.Minute)
+
+	sum, err := BuildSummary(ctx, st, "7d", "", "", time.UTC, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.UnpricedModels) != 0 || sum.Totals.CostUSD != 2.75 || len(sum.ByModel) != 1 || sum.ByModel[0].Model != "deepseek-v4-flash" || sum.ByModel[0].PriceSource != "custom" || sum.ByModel[0].Totals.CostUSD != 2.75 {
+		t.Fatalf("summary tuple = %+v", sum)
+	}
+	led, err := BuildLedger(ctx, st, "7d", "", "", Filter{Model: "deepseek-v4-flash", Loc: time.UTC}, 0, 20, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if led.TotalRows != 1 || len(led.Rows) != 1 || led.Rows[0].Model != "deepseek-v4-flash" || led.Rows[0].PriceSource != "custom" || led.Rows[0].CostUSD != 2.75 || len(led.Models) != 1 || led.Models[0].ID != "deepseek-v4-flash" || len(led.Series) != 1 || led.Series[0].Key != "deepseek-v4-flash" {
+		t.Fatalf("ledger tuple = %+v", led)
+	}
+	if filtered, err := BuildLedger(ctx, st, "7d", "", "", Filter{Query: "deepseek-v4-flash", Loc: time.UTC}, 0, 20, now); err != nil || filtered.TotalRows != 1 {
+		t.Fatalf("query filter = %+v err=%v", filtered, err)
+	}
+}
