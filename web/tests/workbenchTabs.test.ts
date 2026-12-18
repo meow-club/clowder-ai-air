@@ -319,3 +319,16 @@ test("restore rejects invalid versions, misrouted tabs and transient HTML", () =
   assert.equal(sanitizeTopicWorkbench({ tabs: [tab], activeTabId: tab.id }).activeTabId, "chat");
   assert.equal(sceneWidthFromRatio(sceneWidthRatioFromWidth(980, 1600), 1600, 1000), 980);
 });
+
+test("opening a work by id keeps chat visible until metadata can be saved", () => {
+  const pending = makeWorkCenterTab(board.id);
+  const loading = upsertTab(EMPTY_TOPIC_WORKBENCH, pending);
+  assert.equal(loading.sceneOpen, true);
+  assert.equal(loading.activeTabId, "chat");
+  assert.equal(loading.activePreviewId, pending.id);
+  assert.equal(pending.version, undefined);
+  assert.deepEqual(sanitizeTopicWorkbench(loading).tabs, []);
+  const resolved = upsertTab(toggleTabPinned(loading, pending.id), makeWorkCenterTab(board));
+  assert.deepEqual(sanitizeTopicWorkbench(resolved).tabs, [{ ...makeWorkCenterTab(board), pinned: true }]);
+  assert.equal(resolved.activePreviewId, pending.id);
+});

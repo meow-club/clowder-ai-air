@@ -99,6 +99,7 @@ interface SettingsModalProps {
   newTopicButtonPosition: NewTopicButtonPosition;
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
+  initialPluginId?: string;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
@@ -138,6 +139,7 @@ export function SettingsModal({
   newTopicButtonPosition,
   notificationPrefs,
   initialTab = "general",
+  initialPluginId,
   harnessesRefreshTick = 0,
   onChangeTheme,
   onChangeUIStyle,
@@ -930,6 +932,7 @@ export function SettingsModal({
             <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
           ) : tab === "plugins" ? (
             <PluginsSettingsTab
+              initialPluginId={initialPluginId}
               onClose={handleCloseModal}
               onChanged={() => {
                 void loadHarnesses(true);

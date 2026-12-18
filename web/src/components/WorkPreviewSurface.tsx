@@ -43,7 +43,7 @@ import {
   workDownloadKey,
   type WorkDownloadState,
 } from "../lib/workDownload";
-import { resolveWorkFileKind } from "../lib/workFileKind";
+import { isOfficeDocument, resolveWorkFileKind } from "../lib/workFileKind";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -83,6 +83,8 @@ interface WorkPreviewSurfaceProps {
   initialVersion?: number | null;
   agents: Agent[];
   embedded?: boolean;
+  onOpenPreviewPlugins?: (fileName: string) => void;
+  onWorkResolved?: (work: Work, version: number) => void;
   onOpenLibrary?: (workId: string, version: number) => void;
   onVersionChange?: (version: number) => void;
   onBack?: () => void;
@@ -107,6 +109,8 @@ export function WorkPreviewSurface({
   initialVersion,
   agents,
   embedded,
+  onOpenPreviewPlugins,
+  onWorkResolved,
   onOpenLibrary,
   onVersionChange,
   onBack,
@@ -205,6 +209,12 @@ export function WorkPreviewSurface({
     }
     return versions[0];
   }, [versions, selectedVersion, initialVersion]);
+  useEffect(() => {
+    if (!loading && !error && work?.id === workId && activeVer) {
+      onWorkResolved?.(work, activeVer.version);
+    }
+  }, [loading, error, work, workId, activeVer, onWorkResolved]);
+
   const media = useRelayMediaUrl(work && activeVer
     ? work.kind === "html" && htmlMode === "preview"
       ? workHTMLPreviewUrl(work.id, activeVer.version)
@@ -709,6 +719,18 @@ export function WorkPreviewSurface({
             <p>
               「{activeVer.fileName}」可下载后用本机应用打开。
             </p>
+            {onOpenPreviewPlugins && isOfficeDocument(activeVer.fileName) && (
+              <button
+                type="button"
+                className="work-act-btn is-primary"
+                onClick={() => {
+                  if (fullscreen) void document.exitFullscreen();
+                  onOpenPreviewPlugins(activeVer.fileName);
+                }}
+              >
+                打开预览插件设置
+              </button>
+            )}
             {desktopApp ? (
               <button type="button" className="work-act-btn" disabled={downloading} onClick={handleDownloadClick}>下载文件</button>
             ) : (

@@ -322,6 +322,12 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const [settingsPluginId, setSettingsPluginId] = useState<string>();
+  const openPreviewPlugins = (fileName: string) => {
+    setSettingsPluginId(/\.(docx|pptx|xlsx)$/i.test(fileName) ? "genoffice" : undefined);
+    setSettingsInitialTab("plugins");
+    setSettingsOpen(true);
+  };
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState,
     getCLIUpdateState,
@@ -1388,14 +1394,8 @@ export function App() {
 
   const openWorkView: OpenWork = (workId, version, ref) => {
     const work = works.find(w => w.id === workId) ?? (ref && { ...ref, id: workId, latestVersion: ref.version });
-    if (work) {
-      openPreview(makeWorkCenterTab(work, version));
-      return;
-    }
-    // A plugin can publish a work before the global works list has refreshed.
-    void api.getWork(workId).then(w => {
-      if (activeTopicIdRef.current === activeTopicId) openPreview(makeWorkCenterTab(w, version));
-    }).catch(e => showArchiveToast([], String(e)));
+    // A plugin can publish before the works list refreshes. The surface owns loading and retries.
+    openPreview(makeWorkCenterTab(work ?? workId, version));
   };
 
   const quoteInChat = (text: string) => {
@@ -1927,6 +1927,7 @@ export function App() {
               selectCenterTab(topicId, "chat");
               if (msgId) setFocusMessageId(msgId);
             }}
+            onOpenPreviewPlugins={openPreviewPlugins}
             onQuoteWork={handleQuoteWork}
             onWorkUpdated={upsertWork}
             onWorkDeleted={removeWork}
@@ -2164,6 +2165,14 @@ export function App() {
                     onVersionChange={version => applyTopicWorkbench(activeTopic.id, curr =>
                       upsertTab(curr, { ...activePreview, version }),
                     )}
+                    onOpenPreviewPlugins={openPreviewPlugins}
+                    onWorkResolved={activePreview.slug !== undefined ? undefined : (work, version) =>
+                      applyTopicWorkbench(activeTopic.id, curr =>
+                        curr.activePreviewId === activePreview.id
+                          ? upsertTab(curr, makeWorkCenterTab(work, version))
+                          : curr,
+                      )
+                    }
                     onOpenLibrary={openWorkLibrary}
                     onOpenWork={openWorkView}
                     onQuoteWork={(work, ver) => quoteInChat(workQuote(work, ver.version))}
@@ -2301,6 +2310,7 @@ export function App() {
           newTopicButtonPosition={newTopicButtonPosition}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
+          initialPluginId={settingsInitialTab === "plugins" ? settingsPluginId : undefined}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onChangeUIStyle={handleChangeUIStyle}

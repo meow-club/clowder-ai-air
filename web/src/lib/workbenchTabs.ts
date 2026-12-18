@@ -5,7 +5,18 @@ export const WORKBENCH_STORAGE_KEY = "clowder-workbench-v1";
 export const WORKBENCH_STORAGE_VERSION = 1;
 
 export type PreviewTab =
-  | { id: string; kind: "work"; workId: string; version: number; title: string; slug: string; kindTag: WorkKind; pinned?: boolean }
+  // Until the detail request succeeds, a plugin may only have supplied the id.
+  // sanitizeTab persists only complete work metadata.
+  | {
+      id: string;
+      kind: "work";
+      workId: string;
+      title: string;
+      version?: number;
+      slug?: string;
+      kindTag?: WorkKind;
+      pinned?: boolean;
+    }
   // Unpublished visuals are session-only. Never serialize their source.
   | { id: string; kind: "visual"; title: string; html?: string; file?: string; pinned?: boolean };
 
@@ -36,11 +47,15 @@ export function isPreviewTab(tab: WorkbenchTab): tab is PreviewTab {
   return tab.kind === "work" || tab.kind === "visual";
 }
 
-export function makeWorkCenterTab(work: Pick<Work, "id" | "title" | "slug" | "kind" | "latestVersion">, version = work.latestVersion): Extract<PreviewTab, { kind: "work" }> {
-  return {
-    id: `work:${work.id}`, kind: "work", workId: work.id,
-    title: work.title, slug: work.slug, kindTag: work.kind, version,
-  };
+export function makeWorkCenterTab(
+  work: Pick<Work, "id" | "title" | "slug" | "kind" | "latestVersion"> | string,
+  version?: number,
+): Extract<PreviewTab, { kind: "work" }> {
+  const workId = typeof work === "string" ? work : work.id;
+  const tab = { id: `work:${workId}`, kind: "work" as const, workId };
+  return typeof work === "string"
+    ? { ...tab, title: "作品预览", version }
+    : { ...tab, title: work.title, slug: work.slug, kindTag: work.kind, version: version ?? work.latestVersion };
 }
 
 export interface TopicWorkbench {

@@ -16,6 +16,7 @@ interface WorksLibraryProps {
   activeWorkVersion?: number | null;
   onSelectWork: (workId: string | null, version?: number | null) => void;
   onJumpToTopic: (topicId: string, messageId?: string) => void;
+  onOpenPreviewPlugins: (fileName: string) => void;
   onQuoteWork: (work: Work, version: WorkVersion) => void;
   onWorkUpdated: (work: Work) => void;
   onWorkDeleted: (workId: string) => void;
@@ -36,6 +37,7 @@ export function WorksLibrary({
   activeWorkVersion,
   onSelectWork,
   onJumpToTopic,
+  onOpenPreviewPlugins,
   onQuoteWork,
   onWorkUpdated,
   onWorkDeleted,
@@ -97,6 +99,7 @@ export function WorksLibrary({
         agents={agents}
         onBack={() => onSelectWork(null, null)}
         onJumpToTopic={onJumpToTopic}
+        onOpenPreviewPlugins={onOpenPreviewPlugins}
         onQuoteWork={onQuoteWork}
         onWorkUpdated={onWorkUpdated}
         onOpenWork={(workId, version) => onSelectWork(workId, version ?? null)}

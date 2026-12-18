@@ -6,6 +6,10 @@ const BINARY_EXT =
 const BINARY_MIME =
   /^application\/(pdf|zip|x-zip-compressed|gzip|x-7z-compressed|x-rar-compressed|msword|vnd\.(ms-|openxmlformats-officedocument\.|oasis\.opendocument\.))/;
 
+export function isOfficeDocument(fileName: string): boolean {
+  return /\.(docx?|pptx?|xlsx?)$/i.test(fileName);
+}
+
 export function resolveWorkFileKind(
   fileName?: string,
   mimeType?: string,

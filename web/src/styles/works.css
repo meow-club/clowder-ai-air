@@ -669,7 +669,7 @@
 }
 
 .work-detail.is-embedded .work-detail-iframe { min-height: 0; }
-.work-detail.is-embedded .work-act-btn.is-primary { margin-left: auto; }
+.work-detail.is-embedded .work-detail-actions .work-act-btn.is-primary { margin-left: auto; }
 
 .work-version-select {
   font: inherit;
