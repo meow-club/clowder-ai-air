@@ -147,10 +147,8 @@ type QuotaService struct {
 func NewQuotaService(st *store.Store) *QuotaService {
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	qs := &QuotaService{
-		store: st,
-		httpClient: &http.Client{
-			Timeout: 12 * time.Second,
-		},
+		store:           st,
+		httpClient:      newQuotaHTTPClient(),
 		ttl:             defaultQuotaTTL,
 		cached:          map[string]QuotaCard{},
 		cachedAt:        map[string]time.Time{},
