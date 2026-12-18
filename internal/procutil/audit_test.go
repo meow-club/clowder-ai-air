@@ -35,25 +35,25 @@ func isUnixOnlyGoFile(path string) bool {
 // nonConsoleOrUnixExecLiterals lists literal binary names that either only execute
 // on Unix or are Windows GUI-subsystem binaries that never allocate a console window.
 var nonConsoleOrUnixExecLiterals = map[string]bool{
-	"open":          true,
-	"osascript":     true,
-	"xdg-open":      true,
-	"zenity":        true,
-	"kdialog":       true,
-	"gdbus":         true,
-	"launchctl":     true,
-	"systemctl":     true,
-	"pgrep":         true,
-	"pkill":         true,
+	"open":           true,
+	"osascript":      true,
+	"xdg-open":       true,
+	"zenity":         true,
+	"kdialog":        true,
+	"gdbus":          true,
+	"launchctl":      true,
+	"systemctl":      true,
+	"pgrep":          true,
+	"pkill":          true,
 	"/usr/sbin/lsof": true,
-	"xattr":         true,
-	"codesign":      true,
-	"hdiutil":       true,
-	"/bin/sh":       true,
-	"explorer":      true,
-	"explorer.exe":  true,
-	"rundll32":      true,
-	"rundll32.exe":  true,
+	"xattr":          true,
+	"codesign":       true,
+	"hdiutil":        true,
+	"/bin/sh":        true,
+	"explorer":       true,
+	"explorer.exe":   true,
+	"rundll32":       true,
+	"rundll32.exe":   true,
 }
 
 // allowedDynamicExecFuncs lists specific functions whose dynamic exec.Command
@@ -285,6 +285,92 @@ func TestWindowsCompatNoIgnoredSymlinkAudit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("walk %s: %v", top, err)
 		}
+	}
+}
+
+// TestWindowsCompatNoRawSyscallErrnoAudit forbids hardcoded numeric syscall.Errno(...)
+// literals (e.g. syscall.Errno(10054)) in non-test Go code; platform-specific error
+// numbers must use named constants (syscall.WSAECONNRESET, windows.WSAEADDRINUSE, etc.)
+// isolated in *_windows.go / *_unix.go files.
+func TestWindowsCompatNoRawSyscallErrnoAudit(t *testing.T) {
+	root := repoRootDir(t)
+	fset := token.NewFileSet()
+
+	for _, top := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if d.Name() == "webdist" || d.Name() == "node_modules" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel := filepath.ToSlash(mustRel(t, root, path))
+			file, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				t.Errorf("parse %s: %v", rel, err)
+				return nil
+			}
+			for _, pos := range findRawSyscallErrnoLiterals(file) {
+				p := fset.Position(pos)
+				t.Errorf("%s:%d: do not hardcode numeric syscall.Errno(...); use named platform constants in *_windows.go / *_unix.go files", rel, p.Line)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", top, err)
+		}
+	}
+}
+
+func findRawSyscallErrnoLiterals(file *ast.File) []token.Pos {
+	var hits []token.Pos
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Errno" {
+			return true
+		}
+		id, ok := sel.X.(*ast.Ident)
+		if !ok || id.Name != "syscall" {
+			return true
+		}
+		if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.INT {
+			hits = append(hits, call.Pos())
+		}
+		return true
+	})
+	return hits
+}
+
+func TestFindRawSyscallErrnoLiteralsDetectsMagicNumbers(t *testing.T) {
+	fset := token.NewFileSet()
+	src := `package sample
+import (
+	"errors"
+	"syscall"
+)
+func bad(err error) bool {
+	return errors.Is(err, syscall.Errno(10054)) || errors.Is(err, syscall.Errno(0x2746))
+}
+func good(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET)
+}
+`
+	file, err := parser.ParseFile(fset, "sample.go", src, 0)
+	if err != nil {
+		t.Fatalf("parse sample: %v", err)
+	}
+	if hits := findRawSyscallErrnoLiterals(file); len(hits) != 2 {
+		t.Fatalf("hits = %d, want 2", len(hits))
 	}
 }
 

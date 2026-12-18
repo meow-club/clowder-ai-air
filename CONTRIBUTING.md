@@ -17,7 +17,12 @@ Clowder-L 是一个跑在**个人本机上的纯 Go + SQLite（WAL）单进程�
 4. **跨 CLI 能力须全量对齐**
    - `runtime.BuiltinSpecs()` 是内置 CLI 的唯一真源。不接收只针对个别 CLI（如仅 Codex/ACP）硬编码的特判能力；新增跨 CLI 能力须补齐所有内置 CLI 或提供清晰降级，并通过全部 `TestAllBuiltinHarnesses*Parity` 单测。
 5. **保持单二进制与 Windows 兼容**
-   - 不引入 Redis、外部常驻守护进程或 CGO 依赖；后台进程、路径与前端快捷键须通过 `TestWindowsCompat*` 与 Windows 交叉编译门禁。
+   - 不引入 Redis、外部常驻守护进程或 CGO 依赖；后台进程、路径、平台错误常量与前端快捷键须通过 `TestWindowsCompat*` 与 Windows 交叉编译门禁。
+6. **拒绝浅层补丁与未经审阅的 AI 代码堆砌**
+   - 优先在统一机制层（如 `http.RoundTripper`、共享注册表或公共边界）根治问题，避免造局部包装函数后逐处改调用点还漏掉同类入口。
+   - 通用文件禁止写死平台魔数（如 `syscall.Errno(10054)`，由 `TestWindowsCompatNoRawSyscallErrnoAudit` 硬拦）；传输层与底层 helper 须保留原始错误，不要吞错后硬编码 UI 文案。
+   - 单测应验证真实行为与边界，不写只断言 mock 内部调用次数的复述式测试。
+   - 欢迎借助 AI 辅助开发，但提交者必须对每一行代码负责；对于明显未经理解直贴的浅层补丁或自嗨测试，维护者可直接关闭。
 
 ## 什么时候需要先提 RFC 再写代码
 

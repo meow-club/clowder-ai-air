@@ -57,10 +57,9 @@ func TestListenLocalPortZeroAndErrorPolicy(t *testing.T) {
 		t.Fatalf("port 0 not resolved: %q", addr)
 	}
 	for err, want := range map[error]bool{
-		syscall.Errno(10048):                            true,
-		syscall.Errno(10013):                            true,
-		fmt.Errorf("wrapped: %w", syscall.Errno(10048)): true,
-		syscall.Errno(10061):                            false,
+		syscall.EADDRINUSE: true,
+		fmt.Errorf("wrapped: %w", syscall.EADDRINUSE): true,
+		syscall.ECONNREFUSED:                          false,
 	} {
 		if got := isAddrInUse(err); got != want {
 			t.Fatalf("isAddrInUse(%v) = %v, want %v", err, got, want)

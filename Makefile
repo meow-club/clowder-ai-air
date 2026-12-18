@@ -16,6 +16,7 @@ WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
 test: test-windows-compile
+	go vet ./cmd/clowder ./internal/...
 	go test -race ./...
 
 test-windows-compile:
