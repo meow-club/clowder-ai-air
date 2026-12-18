@@ -45,9 +45,9 @@ type Spec struct {
 	Target   bool   // vendor self-updater accepts explicit target version argument
 
 	// Fresh-install metadata (used when the CLI is not yet installed).
-	InstallURL      string
-	InstallURLLabel string
-	InstallNote     string
+	InstallURL       string
+	InstallURLLabel  string
+	InstallNote      string
 	InstallScript    *InstallScript
 	NativeInstall    func(ctx context.Context, client *http.Client, report func(step string, pct int)) error
 	NativeSupportsOS func(goos, goarch string) bool
@@ -210,13 +210,20 @@ func builtinSpecDefs() map[string]Spec {
 		},
 		"kimi": {
 			PyPI:        "kimi-cli",
-			InstallHint: "uv tool install kimi-cli",
+			InstallHint: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
 			InstallURL:  "https://code.kimi.com",
 			InstallScript: &InstallScript{
-				Unix:    "curl -fsSL https://code.kimi.com/install.sh | bash",
-				Windows: "irm https://code.kimi.com/install.ps1 | iex",
+				Unix:    "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+				Windows: "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
 				Source:  "code.kimi.com",
 			},
+			SelfCmd: func(bin, realSlash string) []string {
+				if !runtime.IsKimiNativeInstallPath(realSlash) {
+					return nil
+				}
+				return []string{bin, "upgrade", "--yes"}
+			},
+			LatestFunc: fetchKimiLatest,
 		},
 		"opencode": {
 			NPM:         []string{"@opencode/cli", "opencode-ai"},
@@ -811,6 +818,7 @@ var (
 	}
 	npmDefaultRegistry = "https://registry.npmjs.org"
 	pypiBaseURL        = "https://pypi.org/pypi"
+	kimiLatestURL      = "https://code.kimi.com/kimi-code/latest"
 )
 
 func fetchNPMLatest(ctx context.Context, client *http.Client, pkg string) (string, error) {
@@ -1027,6 +1035,32 @@ func fetchGrokLatest(ctx context.Context, client *http.Client) (string, error) {
 		lastErr = errors.New("grok release channel unavailable")
 	}
 	return "", lastErr
+}
+
+func fetchKimiLatest(ctx context.Context, client *http.Client) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, kimiLatestURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "clowder-ai")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("kimi release channel returned %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256))
+	if err != nil {
+		return "", err
+	}
+	raw := strings.TrimSpace(string(body))
+	v := ParseVersion(" " + raw)
+	if v == "" || v != raw {
+		return "", fmt.Errorf("kimi release channel returned non-version %q", raw)
+	}
+	return v, nil
 }
 
 func readGrokChannel() string {

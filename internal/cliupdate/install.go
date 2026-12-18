@@ -130,7 +130,10 @@ func resolveFreshInstallPlan(sp Spec, env installEnv) *freshInstallPlan {
 	}
 
 	// 2. Python tool managers (uv / pipx) when the CLI is a PyPI tool and manager is already installed.
-	if sp.PyPI != "" {
+	// Specs that also ship an official InstallScript (Kimi) keep PyPI only for legacy uv/pipx
+	// upgrade detection; fresh installs use the official script, falling through to the
+	// script's manual prerequisite hint when its shell is unavailable.
+	if sp.PyPI != "" && sp.InstallScript == nil {
 		if uvBin, ok := env.lookTool("uv"); ok {
 			return &freshInstallPlan{
 				Kind:    "cmd",
@@ -335,7 +338,7 @@ func resolveFreshInstallPlan(sp Spec, env installEnv) *freshInstallPlan {
 		}
 	}
 
-	if sp.PyPI != "" {
+	if sp.PyPI != "" && sp.InstallScript == nil {
 		return &freshInstallPlan{
 			Kind: "manual",
 			Cap: InstallCapability{

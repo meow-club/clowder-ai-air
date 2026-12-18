@@ -21,6 +21,39 @@ func isolateDetectHomeEnv(t *testing.T, home string) {
 	t.Setenv("GROK_BIN_DIR", "")
 	t.Setenv("GROK_HOME", "")
 	t.Setenv("NVM_DIR", "")
+	t.Setenv("KIMI_INSTALL_DIR", "")
+}
+
+func TestResolveCLIBinaryKimiNativePriority(t *testing.T) {
+	home := t.TempDir()
+	isolateDetectHomeEnv(t, home)
+	t.Setenv("PATH", t.TempDir())
+
+	ext, stub := "", "#!/bin/sh\n"
+	if goruntime.GOOS == "windows" {
+		ext, stub = ".exe", "MZ"
+	}
+	custom := t.TempDir()
+	for _, step := range []struct {
+		name, dir, env string
+	}{
+		{"legacy", filepath.Join(home, ".kimi", "bin"), ""},
+		{"default", filepath.Join(home, ".kimi-code", "bin"), ""},
+		{"custom", filepath.Join(custom, "bin"), custom},
+	} {
+		t.Setenv("KIMI_INSTALL_DIR", step.env)
+		want := filepath.Join(step.dir, "kimi"+ext)
+		if err := os.MkdirAll(step.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(want, []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := ResolveCLIBinary("kimi")
+		if !ok || got != want {
+			t.Fatalf("%s: ResolveCLIBinary(kimi) = %q (ok=%v), want %q", step.name, got, ok, want)
+		}
+	}
 }
 
 func TestParseVersionToken(t *testing.T) {
