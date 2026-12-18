@@ -1,0 +1,381 @@
+import {
+  ChevronDown,
+  ChevronRight,
+  GripVertical,
+  Paperclip,
+  Pause,
+  Play,
+  Undo2,
+  X,
+  Zap,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  api,
+  type Agent,
+  type Attachment,
+  type DispatchTargetAction,
+  type QueueEntry,
+  type QueueSourceType,
+  type TopicQueueSnapshot,
+} from "../lib/api";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import "./QueueDockPanel.css";
+
+interface QueueDockPanelProps {
+  topicId: string;
+  queue: TopicQueueSnapshot | null;
+  agents: Agent[];
+  activeAgents: string[];
+  onQueueChange: (next: TopicQueueSnapshot) => void;
+  onRecallDraft: (draft: { content: string; attachments?: Attachment[] }) => void;
+  onError?: (text: string) => void;
+}
+
+const SOURCE_META: Record<QueueSourceType, { label: string; cls: string }> = {
+  user: { label: "我", cls: "is-user" },
+  schedule: { label: "定时", cls: "is-schedule" },
+  event: { label: "事件", cls: "is-event" },
+  handoff: { label: "交接", cls: "is-handoff" },
+  system: { label: "系统", cls: "is-user" },
+};
+
+export function QueueDockPanel({
+  topicId,
+  queue,
+  agents,
+  activeAgents,
+  onQueueChange,
+  onRecallDraft,
+  onError,
+}: QueueDockPanelProps) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<"pause" | "clear" | null>(null);
+
+  const items = queue?.items ?? [];
+  const paused = Boolean(queue?.paused);
+  const pauseReason = queue?.pauseReason ?? "";
+  const prevCountRef = useRef(items.length);
+
+  const agentMap = useMemo(() => {
+    const m = new Map<string, Agent>();
+    for (const a of agents) m.set(a.id, a);
+    return m;
+  }, [agents]);
+
+  const activeSet = useMemo(() => {
+    const s = new Set<string>(activeAgents);
+    for (const id of queue?.activeAgentIds ?? []) s.add(id);
+    return s;
+  }, [activeAgents, queue?.activeAgentIds]);
+
+  // Reset collapse state when switching topics (always expanded by default).
+  useEffect(() => {
+    setCollapsed(false);
+    setDragId(null);
+    setDragOverId(null);
+    setBusyEntryId(null);
+    setBusyAction(null);
+    prevCountRef.current = items.length;
+  }, [topicId]);
+
+  // Auto-expand whenever queue transitions from empty to non-empty.
+  useEffect(() => {
+    if (prevCountRef.current === 0 && items.length > 0) {
+      setCollapsed(false);
+    }
+    prevCountRef.current = items.length;
+  }, [items.length]);
+
+  if (items.length === 0 && !paused) {
+    return null;
+  }
+
+  const uniqueTargetIds = Array.from(
+    new Set(items.flatMap((it) => it.pendingTargets ?? [])),
+  );
+
+  const formatWaitHint = (entry: QueueEntry): string => {
+    if (paused) return "已暂停";
+    const targets = entry.pendingTargets ?? [];
+    const busyTargets = targets.filter((id) => activeSet.has(id));
+    if (busyTargets.length === 0) return "就绪";
+    const names = busyTargets.map((id) => agentMap.get(id)?.displayName ?? id);
+    if (names.length <= 2) return `等 ${names.join("·")}`;
+    return `等 ${names[0]} 等${names.length}位`;
+  };
+
+  const handleReorder = async (fromId: string, toId: string) => {
+    if (!queue || fromId === toId) return;
+    const fromIdx = items.findIndex((i) => i.id === fromId);
+    const toIdx = items.findIndex((i) => i.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    const nextItems = [...items];
+    const [moved] = nextItems.splice(fromIdx, 1);
+    nextItems.splice(toIdx, 0, moved);
+
+    // Optimistic update, roll back on conflict/error.
+    const prevQueue = queue;
+    onQueueChange({ ...queue, items: nextItems });
+    try {
+      const updated = await api.reorderTopicQueue(
+        topicId,
+        queue.revision,
+        nextItems.map((i) => i.id),
+      );
+      onQueueChange(updated);
+    } catch {
+      onQueueChange(prevQueue);
+      try {
+        const fresh = await api.getTopicQueue(topicId);
+        onQueueChange(fresh);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleTogglePause = async () => {
+    if (busyAction) return;
+    setBusyAction("pause");
+    try {
+      const updated = await api.setTopicQueuePaused(
+        topicId,
+        !paused,
+        !paused ? "已手动暂停队列，正在运行的成员不受影响" : "",
+      );
+      onQueueChange(updated);
+    } catch (e) {
+      onError?.(e instanceof Error ? e.message : "切换暂停状态失败");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClear = async () => {
+    if (busyAction) return;
+    setBusyAction("clear");
+    try {
+      const updated = await api.clearTopicQueue(topicId);
+      onQueueChange(updated);
+    } catch (e) {
+      onError?.(e instanceof Error ? e.message : "清空队列失败");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteOrRecall = async (entry: QueueEntry, recall: boolean) => {
+    setBusyEntryId(entry.id);
+    try {
+      const res = await api.deleteTopicQueueEntry(topicId, entry.id, recall);
+      onQueueChange(res.queue);
+      if (recall && res.recalled) {
+        onRecallDraft(res.recalled);
+      }
+    } catch (e) {
+      onError?.(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setBusyEntryId(null);
+    }
+  };
+
+  const handleDispatchNow = async (entry: QueueEntry) => {
+    const targets = entry.pendingTargets ?? [];
+    const actions: DispatchTargetAction[] = targets.map((agentId) => ({
+      agentId,
+      mode: "now",
+    }));
+    if (actions.length === 0) return;
+
+    setBusyEntryId(entry.id);
+    try {
+      const res = await api.dispatchTopicQueueEntry(topicId, entry.id, actions);
+      onQueueChange(res.queue);
+    } catch (e) {
+      onError?.(e instanceof Error ? e.message : "立即插入失败");
+    } finally {
+      setBusyEntryId(null);
+    }
+  };
+
+  return (
+    <div className={`qdock-tray${paused ? " is-paused" : ""}`} role="region" aria-label="待发队列">
+      <div className="qdock-head">
+        <button
+          type="button"
+          className="qdock-head-toggle"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-expanded={!collapsed}
+          title={collapsed ? "展开待发队列" : "收起待发队列"}
+        >
+          <span className="qdock-chev" aria-hidden="true">
+            {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          </span>
+          <strong className="qdock-title">待发队列 {items.length}</strong>
+          {uniqueTargetIds.length > 0 && (
+            <span className="qdock-avatars">
+              {uniqueTargetIds.slice(0, 4).map((id) => {
+                const ag = agentMap.get(id);
+                return ag ? (
+                  <AgentAvatar key={id} agent={ag} size={AVATAR_SIZE.inline} />
+                ) : null;
+              })}
+            </span>
+          )}
+          {collapsed && items.length > 0 && (
+            <span className="qdock-collapsed-preview">{items[0].content || "(附件消息)"}</span>
+          )}
+        </button>
+
+        <div className="qdock-head-acts">
+          <button
+            type="button"
+            className={`qdock-act-btn${paused ? " is-amber" : ""}`}
+            disabled={busyAction !== null}
+            onClick={() => void handleTogglePause()}
+          >
+            {paused ? <Play size={11.5} fill="currentColor" /> : <Pause size={11.5} />}
+            <span>{paused ? "继续执行" : "暂停"}</span>
+          </button>
+          {items.length > 0 && (
+            <button
+              type="button"
+              className="qdock-act-btn is-danger"
+              disabled={busyAction !== null}
+              onClick={() => void handleClear()}
+            >
+              清空排队
+            </button>
+          )}
+        </div>
+      </div>
+
+      {paused && (
+        <div className="qdock-pause-banner">
+          <span>{pauseReason || "排队已暂停，正在运行的成员不受影响"}</span>
+        </div>
+      )}
+
+      {!collapsed && items.length > 0 && (
+        <div className="qdock-list">
+          {items.map((entry) => {
+            const src = SOURCE_META[entry.sourceType] ?? SOURCE_META.user;
+            const rowTargets = entry.pendingTargets ?? [];
+            const hasBusyTarget = rowTargets.some((aid) => activeSet.has(aid));
+            const isBusyRow = busyEntryId === entry.id;
+            const waitHint = formatWaitHint(entry);
+
+            return (
+              <div
+                key={entry.id}
+                className={`qdock-row${dragId === entry.id ? " is-dragging" : ""}${dragOverId === entry.id ? " is-drag-over" : ""}`}
+                draggable={items.length > 1}
+                onDragStart={(e) => {
+                  setDragId(entry.id);
+                  e.dataTransfer.effectAllowed = "move";
+                }}
+                onDragEnd={() => {
+                  setDragId(null);
+                  setDragOverId(null);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragId && dragId !== entry.id) setDragOverId(entry.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === entry.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverId(null);
+                  if (dragId && dragId !== entry.id) {
+                    void handleReorder(dragId, entry.id);
+                  }
+                }}
+              >
+                <span
+                  className={`qdock-grip${items.length <= 1 ? " is-single" : ""}`}
+                  title={items.length > 1 ? "拖动调整顺序" : undefined}
+                >
+                  <GripVertical size={13} />
+                </span>
+                {entry.priority > 0 && (
+                  <span className="qdock-urgent-dot" title="高优先" />
+                )}
+                <span className={`qdock-src ${src.cls}`}>{src.label}</span>
+                <span className="qdock-text" title={entry.content || "(附件消息)"}>
+                  {entry.content || "(附件消息)"}
+                </span>
+                {(entry.attachments?.length ?? 0) > 0 && (
+                  <span
+                    className="qdock-att-chip"
+                    title={`${entry.attachments!.length} 个附件`}
+                  >
+                    <Paperclip size={11} />
+                    <span>{entry.attachments!.length}</span>
+                  </span>
+                )}
+                {rowTargets.length > 0 && (
+                  <span className="qdock-avatars">
+                    {rowTargets.map((aid) => {
+                      const ag = agentMap.get(aid);
+                      return ag ? (
+                        <AgentAvatar key={aid} agent={ag} size={AVATAR_SIZE.inline} />
+                      ) : null;
+                    })}
+                  </span>
+                )}
+                <span className="qdock-wait-hint" title={waitHint}>
+                  {waitHint}
+                </span>
+                <div className="qdock-row-acts">
+                  <button
+                    type="button"
+                    className="qdock-icon-btn is-accent"
+                    disabled={isBusyRow || rowTargets.length === 0}
+                    onClick={() => void handleDispatchNow(entry)}
+                    title={
+                      hasBusyTarget
+                        ? "立刻插入当前回合（按 CLI 能力自动引导或打断顶替）"
+                        : "立刻发送执行"
+                    }
+                    aria-label={hasBusyTarget ? "立刻插入" : "立刻发送"}
+                  >
+                    <Zap size={13} />
+                  </button>
+                  {entry.canRecall && (
+                    <button
+                      type="button"
+                      className="qdock-icon-btn"
+                      disabled={isBusyRow}
+                      onClick={() => void handleDeleteOrRecall(entry, true)}
+                      title="撤回并放回输入框重编"
+                      aria-label="撤回重编"
+                    >
+                      <Undo2 size={13} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="qdock-icon-btn is-danger"
+                    disabled={isBusyRow}
+                    onClick={() => void handleDeleteOrRecall(entry, false)}
+                    title="从队列取消这条"
+                    aria-label="取消排队"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

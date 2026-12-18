@@ -56,7 +56,7 @@ import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
-import { QueueDrawerPill } from "./QueueDrawerPill";
+import { QueueDockPanel } from "./QueueDockPanel";
 import { TopicEffortPicker } from "./TopicEffortPicker";
 import "./Composer.css";
 
@@ -1285,17 +1285,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           >
             <Paperclip size={14} />
           </button>
-          {variant === "chat" && topicId && onQueueChange && (
-            <QueueDrawerPill
-              topicId={topicId}
-              queue={queue}
-              agents={agents}
-              activeAgents={activeAgents}
-              onQueueChange={onQueueChange}
-              onRecallDraft={handleRecallDraft}
-              onError={setSendError}
-            />
-          )}
         </div>
 
         <div className="composer-right-tools">
@@ -1492,5 +1481,22 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   if (variant === "draft") {
     return inner;
   }
-  return <div className="composer-wrap">{inner}</div>;
+  return (
+    <div className="composer-wrap">
+      <div className="composer-stack">
+        {topicId && onQueueChange && (
+          <QueueDockPanel
+            topicId={topicId}
+            queue={queue}
+            agents={agents}
+            activeAgents={activeAgents}
+            onQueueChange={onQueueChange}
+            onRecallDraft={handleRecallDraft}
+            onError={setSendError}
+          />
+        )}
+        {inner}
+      </div>
+    </div>
+  );
 });
