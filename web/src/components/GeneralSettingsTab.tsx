@@ -51,17 +51,20 @@ import {
   type NotificationPrefs,
   type SoundVolume,
 } from "../lib/notifications";
+import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { ThemePref } from "./SettingsModal";
 import "./GeneralSettingsTab.css";
 
 interface GeneralSettingsTabProps {
   themePref: ThemePref;
   uiStyle: UIStyle;
+  newTopicButtonPosition: NewTopicButtonPosition;
   switchingStyle: boolean;
   uiStyleError: { message: string; retryStyle: UIStyle } | null;
   notificationPrefs: NotificationPrefs;
   onChangeTheme: (pref: ThemePref) => void;
   onSelectUIStyle: (style: UIStyle) => Promise<void> | void;
+  onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
   onDismissUIStyleError: () => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
 }
@@ -101,11 +104,13 @@ const EVENT_ROWS: {
 export function GeneralSettingsTab({
   themePref,
   uiStyle,
+  newTopicButtonPosition,
   switchingStyle,
   uiStyleError,
   notificationPrefs,
   onChangeTheme,
   onSelectUIStyle,
+  onChangeNewTopicButtonPosition,
   onDismissUIStyleError,
   onChangeNotificationPrefs,
 }: GeneralSettingsTabProps) {
@@ -586,6 +591,42 @@ export function GeneralSettingsTab({
           </div>
         </div>
       )}
+
+      <div className="inset-group">
+        <div className="general-inset-row">
+          <div
+            className="general-row-copy"
+            title="选择左侧栏「新话题」按钮的摆放位置，仅当前设备生效"
+          >
+            <div className="general-row-inline">
+              <span className="general-row-title">「新话题」按钮位置</span>
+              <span className="general-row-hint">
+                左上角对齐主流工具，左下角贴近输入框
+              </span>
+            </div>
+          </div>
+          <div className="general-row-ctrl">
+            <div className="theme-seg" role="group" aria-label="新话题按钮位置">
+              <button
+                type="button"
+                className={`theme-seg-btn${newTopicButtonPosition === "top" ? " is-active" : ""}`}
+                aria-pressed={newTopicButtonPosition === "top"}
+                onClick={() => onChangeNewTopicButtonPosition("top")}
+              >
+                <span>左上角</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${newTopicButtonPosition === "bottom" ? " is-active" : ""}`}
+                aria-pressed={newTopicButtonPosition === "bottom"}
+                onClick={() => onChangeNewTopicButtonPosition("bottom")}
+              >
+                <span>左下角</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>
         <span>通知与提示音</span>

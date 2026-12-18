@@ -44,6 +44,7 @@ import {
   hasMemberChanges,
   reorderAgentIds,
 } from "../lib/memberDraft";
+import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
@@ -84,11 +85,13 @@ interface SettingsModalProps {
   projects?: Project[];
   themePref: ThemePref;
   uiStyle: UIStyle;
+  newTopicButtonPosition: NewTopicButtonPosition;
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
+  onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
   onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void;
@@ -114,11 +117,13 @@ export function SettingsModal({
   projects = [],
   themePref,
   uiStyle,
+  newTopicButtonPosition,
   notificationPrefs,
   initialTab = "general",
   harnessesRefreshTick = 0,
   onChangeTheme,
   onChangeUIStyle,
+  onChangeNewTopicButtonPosition,
   onChangeNotificationPrefs,
   onAgentsChanged,
   onHarnessesLoaded,
@@ -1993,11 +1998,13 @@ export function SettingsModal({
             <GeneralSettingsTab
               themePref={themePref}
               uiStyle={uiStyle}
+              newTopicButtonPosition={newTopicButtonPosition}
               switchingStyle={switchingStyle}
               uiStyleError={uiStyleError}
               notificationPrefs={notificationPrefs}
               onChangeTheme={onChangeTheme}
               onSelectUIStyle={handleSelectUIStyle}
+              onChangeNewTopicButtonPosition={onChangeNewTopicButtonPosition}
               onDismissUIStyleError={() => setUIStyleError(null)}
               onChangeNotificationPrefs={onChangeNotificationPrefs}
             />
