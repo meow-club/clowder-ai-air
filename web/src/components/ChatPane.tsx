@@ -65,6 +65,8 @@ import {
   setTopicScrollSnapshot,
   type TopicScrollSnapshot,
 } from "../lib/scrollMemory";
+import { resolveAgentRuntimeDisplay } from "../lib/topicEffort";
+import { resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { CenterTabViewer, type TopicCenterTabs } from "./CenterTabViewer";
 import {
   TimelineDmGroupRow,
@@ -1093,6 +1095,21 @@ export function ChatPane({
   ]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const agentRuntimeMetaById = useMemo(() => {
+    const map = new Map<string, { line: string; badge: string }>();
+    for (const a of agents) {
+      const ov = topic.agentEfforts?.[a.id];
+      const display = resolveAgentRuntimeDisplay(a, harnesses, ov);
+      const formatted = resolveFormattedAgentRuntime(a, harnesses, ov);
+      const badge = display.modelLabel
+        ? display.effortLabel
+          ? `${display.modelLabel} · ${display.effortLabel}`
+          : display.modelLabel
+        : "";
+      map.set(a.id, { line: formatted.fullText, badge });
+    }
+    return map;
+  }, [agents, harnesses, topic.agentEfforts]);
   const worksById = useMemo(() => new Map(works.map((w) => [w.id, w])), [works]);
   const messageById = useMemo(
     () => new Map(orderedMessages.map((m) => [m.id, m])),
@@ -1561,6 +1578,8 @@ export function ChatPane({
           <LeadRoster
             topicId={topic.id}
             agents={agents}
+            harnesses={harnesses}
+            agentEfforts={topic.agentEfforts}
             leadAgentId={topic.leadAgentId}
             endlessMode={Boolean(topic.endlessMode)}
             endlessRounds={topic.endlessRounds ?? 0}
@@ -1775,6 +1794,8 @@ export function ChatPane({
                 topicId={topic.id}
                 agents={agents}
                 agentMap={agentMap}
+                runtimeModelLine={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.line : undefined}
+                runtimeModelBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.badge : undefined}
                 worksById={hasWorks ? worksById : undefined}
                 triggerMsg={triggerMsg}
                 directlyFollowsTrigger={directlyFollowsTrigger}

@@ -334,7 +334,7 @@ body.is-reordering-members * {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  max-width: 82px;
+  max-width: 116px;
 }
 
 .member-row-model {

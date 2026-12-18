@@ -1,14 +1,16 @@
 import { Check, Compass, Infinity as InfinityIcon, Lock, Target, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isAgentReady, type Agent } from "../lib/api";
+import { isAgentReady, type Agent, type DetectedHarness } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
-import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import "./LeadRoster.css";
 
 interface LeadRosterProps {
   topicId?: string;
   agents: Agent[];
+  harnesses?: DetectedHarness[];
+  agentEfforts?: Record<string, string>;
   leadAgentId: string;
   endlessMode?: boolean;
   endlessRounds?: number;
@@ -37,6 +39,8 @@ const isMac =
 export function LeadRoster({
   topicId,
   agents,
+  harnesses = [],
+  agentEfforts,
   leadAgentId,
   endlessMode = false,
   endlessRounds = 0,
@@ -369,8 +373,10 @@ export function LeadRoster({
                 +{overflowOthers.length}
               </button>
               {moreOpen && (
-                <div className={`proj-popover${popUp ? " is-up" : ""}`} style={{ left: "auto", right: 0, width: 224 }}>
-                  {overflowOthers.map((a) => (
+                <div className={`proj-popover${popUp ? " is-up" : ""}`} style={{ left: "auto", right: 0, width: 292 }}>
+                  {overflowOthers.map((a) => {
+                    const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
+                    return (
                     <button
                       key={a.id}
                       type="button"
@@ -384,20 +390,30 @@ export function LeadRoster({
                         </span>
                         <span
                           style={{
+                            display: "inline-flex",
+                            alignItems: "center",
                             fontSize: 11,
                             color: "var(--ink-3)",
                             whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
                             minWidth: 0,
+                            flex: "0 1 auto",
                           }}
-                          title={a.model || getHarnessInfo(a.adapter).label}
+                          title={spec.fullText}
                         >
-                          {a.model || getHarnessInfo(a.adapter).label}
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+                            {spec.modelPart}
+                          </span>
+                          {spec.effortPart && (
+                            <span style={{ flexShrink: 0 }}>
+                              {" · "}
+                              {spec.effortPart}
+                            </span>
+                          )}
                         </span>
                       </span>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
