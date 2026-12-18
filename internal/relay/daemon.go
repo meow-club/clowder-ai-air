@@ -42,17 +42,17 @@ type Manager struct {
 	localHandler http.Handler
 	version      string
 
-	mu            sync.RWMutex
-	running       bool
-	connected     bool
-	lastError     string
-	loopCancel    context.CancelFunc
-	connCancel    context.CancelFunc
-	writeMu       sync.Mutex
-	activeConn    *websocket.Conn
-	sessions      map[string]*daemonSession
-	onPairedFn    func(client PairedClient)
-	onStatusFn    func(StatusView)
+	mu         sync.RWMutex
+	running    bool
+	connected  bool
+	lastError  string
+	loopCancel context.CancelFunc
+	connCancel context.CancelFunc
+	writeMu    sync.Mutex
+	activeConn *websocket.Conn
+	sessions   map[string]*daemonSession
+	onPairedFn func(client PairedClient)
+	onStatusFn func(StatusView)
 }
 
 type daemonSession struct {

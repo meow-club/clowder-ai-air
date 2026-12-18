@@ -42,26 +42,26 @@ import (
 var embeddedWeb embed.FS
 
 type Server struct {
-	store     *store.Store
-	engine    *engine.Engine
-	runners   *runtime.Registry
-	library   *library.Manager
-	accounts  *accounts.Manager
-	plugins   *plugins.Manager
-	browser   *browser.Relay
-	webSearch  *websearch.Service
-	memory     *memory.Service
-	memoryDir  string
-	relay      *relay.Manager
-	browserURL string
-	browserBin string
-	quotas       *usage.QuotaService
+	store         *store.Store
+	engine        *engine.Engine
+	runners       *runtime.Registry
+	library       *library.Manager
+	accounts      *accounts.Manager
+	plugins       *plugins.Manager
+	browser       *browser.Relay
+	webSearch     *websearch.Service
+	memory        *memory.Service
+	memoryDir     string
+	relay         *relay.Manager
+	browserURL    string
+	browserBin    string
+	quotas        *usage.QuotaService
 	scheduler     *scheduler.Scheduler
 	autoArchiver  *autoArchiveLoop
 	cliUpdateLoop *cliUpdateLoop
 	mux           *http.ServeMux
-	fsWatcher *fsWatcher
-	version   string
+	fsWatcher     *fsWatcher
+	version       string
 
 	commonsMu           sync.Mutex
 	commonsPathOverride string
@@ -129,25 +129,25 @@ type HandoverResult struct {
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
 	s := &Server{
-		store:     st,
-		engine:    eng,
-		runners:   runners,
-		browser:      browser.NewRelay(),
-		webSearch:    websearch.NewService(),
-		quotas:       usage.NewQuotaService(st),
-		scheduler:    scheduler.New(st, eng),
-		autoArchiver: newAutoArchiveLoop(eng),
-		mux:          http.NewServeMux(),
+		store:                st,
+		engine:               eng,
+		runners:              runners,
+		browser:              browser.NewRelay(),
+		webSearch:            websearch.NewService(),
+		quotas:               usage.NewQuotaService(st),
+		scheduler:            scheduler.New(st, eng),
+		autoArchiver:         newAutoArchiveLoop(eng),
+		mux:                  http.NewServeMux(),
 		pickDirFn:            pickLocalFolderOS,
 		pickFilesFn:          pickLocalFilesOS,
 		readClipboardPathsFn: readClipboardPathsOS,
-		openExtensionsFn: browser.OpenExtensions,
-		detectBrowsersFn: browser.DetectBrowsers,
-		revealDirFn:      browser.RevealExtensionDir,
-		revealFileFn: revealPathOS,
-		openFileFn:   openPathDefaultOS,
-		openURLFn:    openExternalURLOS,
-		sseStopCh:    make(chan struct{}),
+		openExtensionsFn:     browser.OpenExtensions,
+		detectBrowsersFn:     browser.DetectBrowsers,
+		revealDirFn:          browser.RevealExtensionDir,
+		revealFileFn:         revealPathOS,
+		openFileFn:           openPathDefaultOS,
+		openURLFn:            openExternalURLOS,
+		sseStopCh:            make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
 	if eng != nil {

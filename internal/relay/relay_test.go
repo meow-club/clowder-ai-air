@@ -456,7 +456,7 @@ func TestRemotePathGuardBlocksEntireMemoryNamespace(t *testing.T) {
 func TestQREncoderVariousLengths(t *testing.T) {
 	cases := []string{
 		"https://clowder.babelgo.cn/#pair=abc",
-		strings.Repeat("A", 140), // Version >= 7 (includes version info bits)
+		strings.Repeat("A", 140),                                             // Version >= 7 (includes version info bits)
 		"https://clowder.babelgo.cn/#pair=" + strings.Repeat("aB3_-9Xy", 50), // ~433 bytes (Version 14)
 	}
 	for _, tc := range cases {
