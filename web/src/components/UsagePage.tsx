@@ -9,7 +9,8 @@ import {
   Tag,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   api,
   subscribeGlobalEvents,
@@ -27,6 +28,7 @@ import {
   type UsageSummaryResponse,
 } from "../lib/api";
 import { computeQuotaPace } from "../lib/quotaPace";
+import { TOOLTIP_ANCHOR_GAP_PX, TOOLTIP_VIEWPORT_PAD_PX } from "../lib/tooltip";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import "./UsagePage.css";
@@ -1893,6 +1895,33 @@ function LedgerTableRow({
 
 /* ==================== 53-WEEK HEATMAP ==================== */
 
+const HEAT_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const HEAT_AXIS = [
+  { row: 1, label: "周日" },
+  { row: 3, label: "周二" },
+  { row: 5, label: "周四" },
+  { row: 7, label: "周六" },
+];
+
+function heatDayMeta(date: string): { dayNum: number; weekday: number; month: number; label: string } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+    return null;
+  }
+  const weekday = utc.getUTCDay();
+  return {
+    dayNum: Math.floor(utc.getTime() / 86_400_000),
+    weekday,
+    month,
+    label: `${year}年${month}月${day}日 ${HEAT_WEEKDAYS[weekday]}`,
+  };
+}
+
 function HeatmapSection({
   heatmap,
   metric,
@@ -1910,7 +1939,66 @@ function HeatmapSection({
   currency: "USD" | "CNY";
   usdToCny: number;
 }) {
-  const [hovered, setHovered] = useState<UsageHeatmapDay | null>(null);
+  const [tip, setTip] = useState<{ day: UsageHeatmapDay; label: string; el: HTMLElement } | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+
+  const layout = useMemo(() => {
+    const points = heatmap.days.flatMap((day) => {
+      const meta = heatDayMeta(day.date);
+      return meta ? [{ day, meta }] : [];
+    });
+    points.sort((a, b) => a.meta.dayNum - b.meta.dayNum);
+    if (points.length === 0) return { colCount: 0, cells: [], months: [] };
+    const baseDay = points[0].meta.dayNum - points[0].meta.weekday;
+    const colCount = Math.floor((points[points.length - 1].meta.dayNum - baseDay) / 7) + 1;
+    const months: { key: string; col: number; label: string }[] = [];
+    for (const { day, meta } of points) {
+      const key = day.date.slice(0, 7);
+      if (months.length > 0 && months[months.length - 1].key === key) continue;
+      months.push({ key, col: Math.floor((meta.dayNum - baseDay) / 7), label: `${meta.month}月` });
+    }
+    if (months.length > 1 && months[1].col - months[0].col < 3) months.shift();
+    return {
+      colCount,
+      months,
+      cells: points.map(({ day, meta }) => ({
+        day,
+        label: meta.label,
+        col: Math.floor((meta.dayNum - baseDay) / 7),
+        row: meta.weekday,
+      })),
+    };
+  }, [heatmap.days]);
+
+  useEffect(() => {
+    const hide = () => setTip(null);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    window.addEventListener("blur", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("blur", hide);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const tipEl = tipRef.current;
+    if (!tip || !tipEl) return;
+    const anchor = tip.el.getBoundingClientRect();
+    const width = tipEl.offsetWidth;
+    const height = tipEl.offsetHeight;
+    const pad = TOOLTIP_VIEWPORT_PAD_PX;
+    const gap = TOOLTIP_ANCHOR_GAP_PX;
+    let left = anchor.right + gap;
+    if (left + width > window.innerWidth - pad) left = anchor.left - gap - width;
+    left = Math.max(pad, Math.min(left, window.innerWidth - pad - width));
+    let top = anchor.bottom + gap;
+    if (top + height > window.innerHeight - pad) top = anchor.top - gap - height;
+    top = Math.max(pad, Math.min(top, window.innerHeight - pad - height));
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  }, [tip, currency, usdToCny]);
 
   const valOf = (d: UsageHeatmapDay) =>
     metric === "calls" ? d.calls : metric === "cost" ? d.costUsd : d.tokens;
@@ -1953,30 +2041,53 @@ function HeatmapSection({
         </div>
       </div>
 
-      <div className="usage-heat-scroll">
-        <div className="usage-heat-grid" onMouseLeave={() => setHovered(null)}>
-          {heatmap.days.map((d) => {
-            const lvl = levelOf(valOf(d));
-            return (
-              <button
-                key={d.date}
-                type="button"
-                className={`usage-heat-cell ${lvl}${selectedDay === d.date ? " is-selected" : ""}`}
-                onMouseEnter={() => setHovered(d)}
-                onClick={() => onSelectDay(d.date)}
-                aria-label={`${d.date}: ${d.calls} 次调用, ${fmtNum(d.tokens)} tokens`}
-              />
-            );
-          })}
+      <div className="usage-heat-body">
+        <div className="usage-heat-weekdays" aria-hidden="true">
+          {HEAT_AXIS.map((item) => (
+            <span key={item.label} className="usage-heat-weekday" style={{ gridRow: item.row }}>
+              {item.label}
+            </span>
+          ))}
+        </div>
+        <div className="usage-heat-scroll">
+          <div className="usage-heat-inner">
+            <div className="usage-heat-months" aria-hidden="true">
+              {layout.months.map((m) => (
+                <span key={m.key} className="usage-heat-month" style={{ left: m.col * 14 }}>
+                  {m.label}
+                </span>
+              ))}
+            </div>
+            <div
+              className="usage-heat-grid"
+              style={{ gridTemplateColumns: `repeat(${Math.max(1, layout.colCount)}, 11px)` }}
+            >
+              {layout.cells.map(({ day, label, col, row }) => {
+                const lvl = levelOf(valOf(day));
+                return (
+                  <button
+                    key={day.date}
+                    type="button"
+                    className={`usage-heat-cell ${lvl}${selectedDay === day.date ? " is-selected" : ""}`}
+                    style={{ gridColumn: col + 1, gridRow: row + 1 }}
+                    onMouseEnter={(e) => setTip({ day, label, el: e.currentTarget })}
+                    onMouseLeave={() => setTip(null)}
+                    onFocus={(e) => setTip({ day, label, el: e.currentTarget })}
+                    onBlur={() => setTip(null)}
+                    onClick={() => onSelectDay(day.date)}
+                    aria-label={`${label}：${fmtNum(day.tokens)} token · ${day.calls} 次调用 · ${fmtMoney(day.costUsd, currency, usdToCny)}`}
+                    aria-pressed={selectedDay === day.date}
+                    aria-describedby={tip?.day.date === day.date ? "usage-heat-tooltip" : undefined}
+                  />
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
 
       <div className="usage-heat-foot">
-        <span>
-          {hovered
-            ? `${hovered.date} · ${fmtNum(hovered.tokens)} tokens · ${hovered.calls} 次调用 · ${fmtMoney(hovered.costUsd, currency, usdToCny)}`
-            : `${heatmap.startDate} 至 ${heatmap.endDate}`}
-        </span>
+        <span>{`${heatmap.startDate} 至 ${heatmap.endDate}`}</span>
         <span className="usage-heat-scale">
           <span>少</span>
           <span className="usage-heat-cell" />
@@ -1987,6 +2098,22 @@ function HeatmapSection({
           <span>多</span>
         </span>
       </div>
+
+      {tip &&
+        createPortal(
+          <div
+            ref={tipRef}
+            id="usage-heat-tooltip"
+            role="tooltip"
+            className="clowder-tooltip-box usage-heat-tooltip"
+          >
+            <div className="clowder-tooltip-main usage-heat-tooltip-line">{tip.label}</div>
+            <div className="clowder-tooltip-sub usage-heat-tooltip-line">
+              {`${fmtNum(tip.day.tokens)} token · ${tip.day.calls} 次调用 · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`}
+            </div>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }
