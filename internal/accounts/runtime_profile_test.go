@@ -1,10 +1,14 @@
 package accounts
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func TestLinkOrCopyIfMissingFallsBackToCopyOnSymlinkFailure(t *testing.T) {
@@ -43,5 +47,141 @@ func TestLinkOrCopyIfMissingFallsBackToCopyOnSymlinkFailure(t *testing.T) {
 	gotSkill, err := os.ReadFile(filepath.Join(dstSkillsDir, "demo", "SKILL.md"))
 	if err != nil || string(gotSkill) != "skill body" {
 		t.Fatalf("copied skill content = %q (err=%v)", string(gotSkill), err)
+	}
+}
+
+func TestPrepareDefaultCodexRuntimeIsolatesActiveAccountAndSyncsBack(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	hostHome := filepath.Join(tmp, "host-codex")
+	if err := os.MkdirAll(filepath.Join(hostHome, "skills", "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, "AGENTS.md"), []byte("# host codex rules\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, "skills", "demo", "SKILL.md"), []byte("skill-ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, "config.toml"), []byte("cli_auth_credentials_store = \"keyring\"\nmodel = \"gpt-5.4\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initialAuth := `{"tokens":{"access_token":"tok-v1","refresh_token":"ref-v1","account_id":"acct-default"}}`
+	if err := os.WriteFile(filepath.Join(hostHome, "auth.json"), []byte(initialAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.codexHomeFn = func() string { return hostHome }
+
+	active, ok := m.ActiveAccount(ctx, AdapterCodex)
+	if !ok {
+		t.Fatalf("expected active host codex account to be discovered")
+	}
+
+	// Default mode (stripAPIKeyEnv=false) reuses the active account's isolated profile dir
+	// without stripping host OPENAI_API_KEY / CODEX_API_KEY.
+	prep, err := m.PrepareDefaultCodexRuntime(ctx, active.ID, false)
+	if err != nil {
+		t.Fatalf("PrepareDefaultCodexRuntime: %v", err)
+	}
+	isoHome := prep.ExtraEnv["CODEX_HOME"]
+	if isoHome == "" || procutil.SamePath(isoHome, hostHome) {
+		t.Fatalf("expected isolated CODEX_HOME distinct from host %q, got %q", hostHome, isoHome)
+	}
+	wantDir := m.accountProfileDir(AdapterCodex, active.ID)
+	if !procutil.SamePath(isoHome, wantDir) {
+		t.Fatalf("expected isolated CODEX_HOME %q to reuse account profile dir %q", isoHome, wantDir)
+	}
+	if len(prep.StripEnv) != 0 {
+		t.Fatalf("expected empty StripEnv when stripAPIKeyEnv=false, got %v", prep.StripEnv)
+	}
+
+	// Verify config.toml, AGENTS.md, and skills are materialized inside isolated CODEX_HOME.
+	cfgBytes, err := os.ReadFile(filepath.Join(isoHome, "config.toml"))
+	if err != nil {
+		t.Fatalf("read isolated config.toml: %v", err)
+	}
+	if !strings.Contains(string(cfgBytes), `cli_auth_credentials_store = "file"`) || !strings.Contains(string(cfgBytes), `model = "gpt-5.4"`) {
+		t.Fatalf("unexpected isolated config.toml: %s", string(cfgBytes))
+	}
+	if got, err := os.ReadFile(filepath.Join(isoHome, "AGENTS.md")); err != nil || string(got) != "# host codex rules\n" {
+		t.Fatalf("expected AGENTS.md in isolated CODEX_HOME, got %q (err=%v)", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(isoHome, "skills", "demo", "SKILL.md")); err != nil || string(got) != "skill-ok" {
+		t.Fatalf("expected skills in isolated CODEX_HOME, got %q (err=%v)", string(got), err)
+	}
+
+	// Simulate OAuth token rotation inside isolated CODEX_HOME and verify Cleanup syncs back to host & vault.
+	rotatedAuth := `{"tokens":{"access_token":"tok-v2","refresh_token":"ref-v2","account_id":"acct-default"}}`
+	if err := writeFileAtomic(filepath.Join(isoHome, "auth.json"), []byte(rotatedAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if prep.Cleanup == nil {
+		t.Fatalf("expected non-nil Cleanup hook")
+	}
+	prep.Cleanup()
+
+	hostAfter, err := os.ReadFile(filepath.Join(hostHome, "auth.json"))
+	if err != nil || !strings.Contains(string(hostAfter), "tok-v2") {
+		t.Fatalf("expected host auth.json updated after Cleanup, got %q (err=%v)", string(hostAfter), err)
+	}
+
+	// Auto-switch mode (stripAPIKeyEnv=true) must keep StripEnv so env API keys cannot override the switched account.
+	prepSwitched, err := m.PrepareDefaultCodexRuntime(ctx, active.ID, true)
+	if err != nil {
+		t.Fatalf("PrepareDefaultCodexRuntime(strip=true): %v", err)
+	}
+	if len(prepSwitched.StripEnv) == 0 {
+		t.Fatalf("expected StripEnv to be preserved when stripAPIKeyEnv=true")
+	}
+}
+
+func TestPrepareDefaultCodexRuntimeFallbackForAPIKeyAndMissingAuth(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	hostHome := filepath.Join(tmp, "host-codex")
+	if err := os.MkdirAll(hostHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, "config.toml"), []byte("model = \"gpt-5.4\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	apiKeyAuth := `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-host-test-key"}`
+	if err := os.WriteFile(filepath.Join(hostHome, "auth.json"), []byte(apiKeyAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.codexHomeFn = func() string { return hostHome }
+
+	// 1. API-key auth (or unknown/lapsed preferredAccountID) falls back to account-profiles/codex/default.
+	prep, err := m.PrepareDefaultCodexRuntime(ctx, "nonexistent-account", false)
+	if err != nil {
+		t.Fatalf("PrepareDefaultCodexRuntime fallback: %v", err)
+	}
+	isoHome := prep.ExtraEnv["CODEX_HOME"]
+	wantDir := m.accountProfileDir(AdapterCodex, "default")
+	if !procutil.SamePath(isoHome, wantDir) {
+		t.Fatalf("expected fallback CODEX_HOME %q, got %q", wantDir, isoHome)
+	}
+	if len(prep.StripEnv) != 0 {
+		t.Fatalf("fallback must not strip host API key env vars, got %v", prep.StripEnv)
+	}
+	gotAuth, err := os.ReadFile(filepath.Join(isoHome, "auth.json"))
+	if err != nil || !strings.Contains(string(gotAuth), "sk-host-test-key") {
+		t.Fatalf("expected apikey auth.json copied to default isolated profile, got %q (err=%v)", string(gotAuth), err)
+	}
+
+	// 2. When host removes auth.json (pure env-var auth), stale auth.json in default profile must be cleared.
+	if err := os.Remove(filepath.Join(hostHome, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	prep2, err := m.PrepareDefaultCodexRuntime(ctx, "", false)
+	if err != nil {
+		t.Fatalf("PrepareDefaultCodexRuntime without host auth: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(prep2.ProfileDir, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale auth.json removed when host has no auth.json, stat err=%v", err)
 	}
 }

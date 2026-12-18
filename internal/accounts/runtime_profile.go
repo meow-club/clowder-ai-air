@@ -187,6 +187,58 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 	}, nil
 }
 
+// PrepareDefaultCodexRuntime materializes an isolated CODEX_HOME for Codex turns
+// when the member has no explicitly bound account, keeping Clowder conversations
+// out of the host ~/.codex session list while preserving host config, skills,
+// rules, auth (including OAuth token refresh sync-back), and cross-turn resume.
+//
+// When preferredAccountID identifies an active, non-lapsed vault account, it reuses
+// that account's deterministic profile dir (`account-profiles/codex/<id>`) so
+// toggling between default and explicit account binding keeps thread history intact.
+// Otherwise (e.g. API-key auth or env-var credentials), it falls back to
+// `account-profiles/codex/default` without stripping host API-key env vars.
+func (m *Manager) PrepareDefaultCodexRuntime(ctx context.Context, preferredAccountID string, stripAPIKeyEnv bool) (PreparedRuntime, error) {
+	if id := strings.TrimSpace(preferredAccountID); id != "" {
+		if prep, err := m.PrepareAccountRuntime(ctx, AdapterCodex, id); err == nil {
+			if !stripAPIKeyEnv {
+				prep.StripEnv = nil
+			}
+			return prep, nil
+		}
+	}
+
+	profileDir := m.accountProfileDir(AdapterCodex, "default")
+
+	m.mu.Lock()
+	hostHome := m.codexHomeFn()
+	hostAuth, hasHostAuth := m.readCodexLiveRaw(ctx, hostHome)
+	authPath, err := prepareCodexProfileDir(hostHome, profileDir, hostAuth)
+	m.mu.Unlock()
+	if err != nil {
+		return PreparedRuntime{}, fmt.Errorf("准备 Codex 默认隔离环境失败: %w", err)
+	}
+
+	origAuth := cloneRaw(hostAuth)
+	cleanup := func() {
+		latest, ok := readFileTrimmed(authPath)
+		if !ok || rawEqual(latest, origAuth) || !json.Valid(latest) {
+			return
+		}
+		if _, _, validOAuth := parseCodexAuth(latest); !validOAuth && !hasHostAuth {
+			return
+		}
+		syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = m.writeCodexLiveRaw(syncCtx, hostHome, latest)
+	}
+
+	return PreparedRuntime{
+		ProfileDir: profileDir,
+		ExtraEnv:   map[string]string{"CODEX_HOME": profileDir},
+		Cleanup:    cleanup,
+	}, nil
+}
+
 // --- Shared filesystem helpers for preserving host config/skills/MCP inside isolated profiles ---
 
 func ensureSymlinkIfMissing(src, dst string) {
@@ -442,6 +494,26 @@ func mergeClaudeProfileJSON(hostProfilePath, dstProfilePath string, accProfile [
 
 // --- 2. Codex (`codex`) ---
 
+func prepareCodexProfileDir(hostHome, profileDir string, rawAuth []byte) (string, error) {
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		return "", err
+	}
+	symlinkHostItems(hostHome, profileDir, "AGENTS.md", "instructions.md", "skills", "rules", "prompts")
+	// Copy host config.toml forcing file-backed credential storage so macOS Keychain never intercepts CODEX_HOME.
+	if err := writeCodexFileStoreConfig(filepath.Join(hostHome, "config.toml"), filepath.Join(profileDir, "config.toml")); err != nil {
+		return "", err
+	}
+	authPath := filepath.Join(profileDir, "auth.json")
+	if len(rawAuth) > 0 {
+		if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
+			return "", err
+		}
+	} else {
+		_ = os.Remove(authPath)
+	}
+	return authPath, nil
+}
+
 func (codexDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profileDir string) (
 	map[string]string, []string, func(context.Context) (json.RawMessage, json.RawMessage, bool), error,
 ) {
@@ -449,19 +521,8 @@ func (codexDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pr
 	if len(rawAuth) == 0 {
 		return nil, nil, nil, errors.New("缺少 Codex 凭证")
 	}
-	if err := os.MkdirAll(profileDir, 0o700); err != nil {
-		return nil, nil, nil, err
-	}
-
-	hostHome := m.codexHomeFn()
-	symlinkHostItems(hostHome, profileDir, "AGENTS.md", "instructions.md", "skills", "rules", "prompts")
-
-	// Copy host config.toml forcing file-backed credential storage so macOS Keychain never intercepts CODEX_HOME.
-	if err := writeCodexFileStoreConfig(filepath.Join(hostHome, "config.toml"), filepath.Join(profileDir, "config.toml")); err != nil {
-		return nil, nil, nil, err
-	}
-	authPath := filepath.Join(profileDir, "auth.json")
-	if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
+	authPath, err := prepareCodexProfileDir(m.codexHomeFn(), profileDir, rawAuth)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 

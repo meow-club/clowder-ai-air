@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -294,5 +298,115 @@ func TestAccountsAPIProvidersHTTP(t *testing.T) {
 	reloaded, _ := st.GetAgent(ctx, ag.ID)
 	if reloaded.AccountID != "" {
 		t.Fatalf("expected agent binding cleared after deleting provider, got %q", reloaded.AccountID)
+	}
+}
+
+type envCaptureHandle struct {
+	ch <-chan runtime.Event
+}
+
+func (h envCaptureHandle) Events() <-chan runtime.Event { return h.ch }
+func (h envCaptureHandle) Steer(_ context.Context, _ string, _ ...runtime.Attachment) error {
+	return runtime.ErrSteerUnsupported
+}
+
+type envCaptureRunner struct {
+	mu   sync.Mutex
+	reqs []runtime.RunRequest
+	done chan struct{}
+}
+
+func (r *envCaptureRunner) Run(_ context.Context, req runtime.RunRequest) (runtime.RunHandle, error) {
+	r.mu.Lock()
+	r.reqs = append(r.reqs, req)
+	r.mu.Unlock()
+	ch := make(chan runtime.Event, 2)
+	ch <- runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"}
+	ch <- runtime.Event{Kind: runtime.EventDone}
+	close(ch)
+	if r.done != nil {
+		select {
+		case r.done <- struct{}{}:
+		default:
+		}
+	}
+	return envCaptureHandle{ch: ch}, nil
+}
+
+func TestUnboundCodexAgentRunsWithIsolatedCodexHome(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	hostCodexHome := filepath.Join(tmp, "host-codex")
+	if err := os.MkdirAll(hostCodexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostCodexHome, "config.toml"), []byte("model = \"gpt-5.4\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostCodexHome, "auth.json"), []byte(`{"tokens":{"access_token":"host-tok","refresh_token":"host-ref","account_id":"acct-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", hostCodexHome)
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	capture := &envCaptureRunner{done: make(chan struct{}, 2)}
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("codex", capture)
+
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	vaultDir := filepath.Join(tmp, "clowder-data")
+	mgr := accounts.NewManager(filepath.Join(vaultDir, "accounts.json"))
+	srv.SetAccountsManager(mgr)
+
+	// Unbound Codex agent (AccountID == "").
+	ag, err := st.CreateAgent(ctx, store.Agent{
+		Name:        "codex-default",
+		DisplayName: "砚砚",
+		Adapter:     "codex",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "codex isolation"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+topic.ID+"/messages", bytes.NewBufferString(`{"content":"hi","mentions":["`+ag.ID+`"]}`))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("POST /messages failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-capture.done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for codex runner invocation")
+	}
+
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	if len(capture.reqs) != 1 {
+		t.Fatalf("expected 1 codex run request, got %d", len(capture.reqs))
+	}
+	gotCodexHome := capture.reqs[0].Env["CODEX_HOME"]
+	if gotCodexHome == "" {
+		t.Fatalf("expected CODEX_HOME env override for unbound codex agent, got empty")
+	}
+	if procutil.SamePath(gotCodexHome, hostCodexHome) {
+		t.Fatalf("unbound codex agent must not write to host CODEX_HOME %q", hostCodexHome)
+	}
+	wantPrefix := filepath.Join(vaultDir, "account-profiles", "codex")
+	if !procutil.HasPathPrefix(gotCodexHome, wantPrefix) {
+		t.Fatalf("expected isolated CODEX_HOME under %q, got %q", wantPrefix, gotCodexHome)
 	}
 }
