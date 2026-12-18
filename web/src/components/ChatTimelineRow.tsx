@@ -17,7 +17,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { STATUS_META, type Agent, type Approval, type Attachment, type Message, type Topic, type Work } from "../lib/api";
+import { STATUS_META, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
 import {
   copyImageUrlToClipboard,
   getAttachmentCopyText,
@@ -25,7 +25,6 @@ import {
   writeTextToClipboard,
 } from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
-import { collectMessageWorkRefs } from "../lib/works";
 import type { EffortTier } from "../lib/topicEffort";
 import {
   AVATAR_SIZE,
@@ -42,7 +41,7 @@ import { ProcessSteps } from "./ProcessSteps";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export type TimelineItem =
-  | { kind: "message"; message: Message }
+  | { kind: "message"; message: Message; workRefs?: WorkCardRef[] }
   | { kind: "dm_group"; id: string; messages: Message[] };
 
 function isAuthErrorText(text: string): boolean {
@@ -242,6 +241,7 @@ export const TimelineDmGroupRow = memo(
 
 interface TimelineMessageRowProps {
   message: Message;
+  workRefs?: WorkCardRef[];
   topicId: string;
   agents: Agent[];
   agentMap: Map<string, Agent>;
@@ -280,6 +280,7 @@ interface TimelineMessageRowProps {
 
 export const TimelineMessageRow = memo(function TimelineMessageRow({
   message: m,
+  workRefs = [],
   topicId,
   agents,
   agentMap,
@@ -669,7 +670,6 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   }
 
   if (m.senderType === "system") {
-    const sysWorks = collectMessageWorkRefs(m);
     const publisherName =
       (m.agentId ? agentMap.get(m.agentId)?.displayName : undefined) || m.senderName || "";
     return (
@@ -679,9 +679,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         data-scroll-anchor={m.id}
       >
         {m.content && <div className="msg-system">{m.content}</div>}
-        {sysWorks.length > 0 && (
+        {workRefs.length > 0 && (
           <div className="msg-work-list" style={{ marginTop: m.content ? 6 : 0 }}>
-            {sysWorks.map((wr) => (
+            {workRefs.map((wr) => (
               <MessageWorkCard
                 key={wr.workId}
                 workRef={wr}
@@ -785,8 +785,6 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
     : isSelfContinuation && triggerMsg
       ? `接续 ${formatTime(triggerMsg.createdAt)} 的执行`
       : replyRefPrefix;
-
-  const agentWorkRefs = collectMessageWorkRefs(m);
 
   return (
     <article
@@ -987,9 +985,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           </div>
         )}
 
-        {agentWorkRefs.length > 0 && (
+        {workRefs.length > 0 && (
           <div className="msg-work-list">
-            {agentWorkRefs.map((wr) => (
+            {workRefs.map((wr) => (
               <MessageWorkCard
                 key={wr.workId}
                 workRef={wr}

@@ -1,45 +1,49 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, subscribeGlobalEvents, type PluginInfo } from "../lib/api";
+import {
+  findContentProvider,
+  getActivePlugins,
+  slotOf,
+  subscribeActivePlugins,
+  syncActivePlugins,
+  type ActivePluginSlot,
+} from "../lib/activePlugins";
+import { api, subscribeGlobalEvents } from "../lib/api";
 import { handlePluginCopyText } from "../lib/pluginCopyText";
 import { handlePluginState } from "../lib/pluginState";
 import { useUIStyle } from "../lib/uiStyle";
 import "./PluginViewFrame.css";
-export interface ActivePluginSlot { key: string; pluginId: string; entry: string; title: string }
+export type { ActivePluginSlot } from "../lib/activePlugins";
 interface ContentSource { url: string; name: string; size?: number }
 const MAX_BYTES = 32 * 1024 * 1024;
-let activePlugins: PluginInfo[] = [];
-let booted = false, loaded = false;
-const listeners = new Set<() => void>();
-function publishPlugins(list: PluginInfo[]) {
-  activePlugins = list.filter((p) => p.enabled && p.status === "active" && p.kind === "extension");
-  loaded = true; for (const cb of [...listeners]) cb();
-}
+let booted = false;
+const initialPlugins = getActivePlugins();
 async function refreshPlugins() {
-  try { publishPlugins((await api.listPlugins()).plugins ?? []); } catch { /* keep last known */ }
+  const previous = getActivePlugins();
+  try {
+    const { plugins } = await api.listPlugins();
+    // A settings change or SSE update may have overtaken the initial request.
+    if (previous === getActivePlugins()) syncActivePlugins(plugins ?? []);
+  } catch { /* keep last known */ }
 }
 function subscribePlugins(cb: () => void) {
-  listeners.add(cb);
+  const unsubscribe = subscribeActivePlugins(cb);
   if (!booted) {
     booted = true;
-    subscribeGlobalEvents({ onReady: () => { if (!loaded) void refreshPlugins(); }, onPluginsUpdated: ({ plugins }) => publishPlugins(plugins ?? []) });
+    subscribeGlobalEvents({
+      onReady: () => { if (getActivePlugins() === initialPlugins) void refreshPlugins(); },
+      onPluginsUpdated: ({ plugins }) => syncActivePlugins(plugins ?? []),
+    });
     void refreshPlugins();
   }
-  return () => { listeners.delete(cb); };
+  return unsubscribe;
 }
-const useActivePlugins = () => useSyncExternalStore(subscribePlugins, () => activePlugins, () => activePlugins);
-const slotOf = (p: PluginInfo, entry: string, title?: string): ActivePluginSlot => ({ key: `${p.id}:${entry}`, pluginId: p.id, entry, title: title?.trim() || p.name });
+const useActivePlugins = () => useSyncExternalStore(subscribePlugins, getActivePlugins, getActivePlugins);
 export function usePluginSlots(slot: "composer_toolbar" | "sidebar_nav"): ActivePluginSlot[] {
   return useActivePlugins().flatMap((p) => (p.uiSlots ?? []).filter((s) => s?.slot === slot && s.entry?.trim()).map((s) => slotOf(p, s.entry, s.title)));
 }
 export function useContentProvider(fileName?: string): ActivePluginSlot | null {
-  const plugins = useActivePlugins();
-  const lower = fileName?.toLowerCase();
-  if (!lower) return null;
-  for (const p of plugins) for (const cp of p.contentProviders ?? []) {
-    if (cp?.entry?.trim() && Array.isArray(cp.extensions) && cp.extensions.some((raw) => typeof raw === "string" && raw.trim().length > 1 && lower.endsWith((raw.startsWith(".") ? raw : `.${raw}`).toLowerCase()))) return slotOf(p, cp.entry, cp.title);
-  }
-  return null;
+  return findContentProvider(useActivePlugins(), fileName);
 }
 async function digestHex(bytes: ArrayBuffer): Promise<string> {
   if (!crypto?.subtle) throw new Error("当前环境不支持文件校验");

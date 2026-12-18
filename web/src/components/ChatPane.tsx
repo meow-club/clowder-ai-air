@@ -60,6 +60,7 @@ import {
 import { sortTimelineMessages } from "../lib/topicStream";
 import { computeTopicRelations } from "../lib/topicTags";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { collectTimelineWorkRefs } from "../lib/works";
 import { isTabPinned } from "../lib/workbenchTabs";
 import {
   flushTopicScrollSnapshots,
@@ -148,8 +149,9 @@ interface ChatPaneProps {
   onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
 }
 
-function groupTimelineItems(messages: Message[]): TimelineItem[] {
+function groupTimelineItems(messages: Message[]) {
   const items: TimelineItem[] = [];
+  const { byMessage, redirects } = collectTimelineWorkRefs(messages);
   for (const m of messages) {
     if (m.channel === "dm") {
       const prev = items[items.length - 1];
@@ -158,11 +160,11 @@ function groupTimelineItems(messages: Message[]): TimelineItem[] {
       } else {
         items.push({ kind: "dm_group", id: `dm-${m.id}`, messages: [m] });
       }
-    } else {
-      items.push({ kind: "message", message: m });
+    } else if (!redirects.has(m.id)) {
+      items.push({ kind: "message", message: m, workRefs: byMessage.get(m.id) });
     }
   }
-  return items;
+  return { items, redirects };
 }
 
 const BOTTOM_PIN_THRESHOLD = 48;
@@ -761,7 +763,7 @@ export function ChatPane({
 
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const lastOrderedMessage = orderedMessages[orderedMessages.length - 1];
-  const timelineItems = useMemo(() => groupTimelineItems(orderedMessages), [orderedMessages]);
+  const { items: timelineItems, redirects } = useMemo(() => groupTimelineItems(orderedMessages), [orderedMessages]);
   const timelineItemsRef = useRef(timelineItems);
   timelineItemsRef.current = timelineItems;
 
@@ -1100,11 +1102,11 @@ export function ChatPane({
     if (!focusMessageId || !messagesLoaded) return;
     if (!orderedMessages.some((m) => m.id === focusMessageId)) return;
     const raf = window.requestAnimationFrame(() => {
-      handleJumpToMessage(focusMessageId, "auto");
+      handleJumpToMessage(redirects.get(focusMessageId) ?? focusMessageId, "auto");
       onFocusMessageHandled?.();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusMessageId, messagesLoaded, orderedMessages, handleJumpToMessage, onFocusMessageHandled]);
+  }, [focusMessageId, messagesLoaded, orderedMessages, redirects, handleJumpToMessage, onFocusMessageHandled]);
 
   // Follow newly arriving messages only when already pinned to bottom; otherwise surface a quiet indicator.
   useEffect(() => {
@@ -1895,8 +1897,6 @@ export function ChatPane({
                 prevTimelineItem.message.id === triggerMsg.id,
             );
             const isLead = Boolean(m.agentId && topic.leadAgentId && m.agentId === topic.leadAgentId);
-            const hasWorks =
-              m.senderType === "system" || Boolean(m.workRefs && m.workRefs.length > 0);
             return (
               <TimelineMessageRow
                 key={m.id}
@@ -1911,7 +1911,8 @@ export function ChatPane({
                 runtimeEffortOverridden={
                   m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortOverridden : false
                 }
-                worksById={hasWorks ? worksById : undefined}
+                workRefs={item.workRefs}
+                worksById={item.workRefs ? worksById : undefined}
                 triggerMsg={triggerMsg}
                 directlyFollowsTrigger={directlyFollowsTrigger}
                 isLead={isLead}
