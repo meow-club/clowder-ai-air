@@ -98,6 +98,13 @@ func ResolveInstallCapability(sp Spec) *InstallCapability {
 }
 
 func resolveFreshInstallPlan(sp Spec, env installEnv) *freshInstallPlan {
+	return resolveFreshInstallPlanContext(context.Background(), sp, env)
+}
+
+func resolveFreshInstallPlanContext(ctx context.Context, sp Spec, env installEnv) *freshInstallPlan {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	urlLabel := strings.TrimSpace(sp.InstallURLLabel)
 	if urlLabel == "" && strings.TrimSpace(sp.InstallURL) != "" {
 		urlLabel = "官方下载页"
@@ -227,7 +234,7 @@ func resolveFreshInstallPlan(sp Spec, env installEnv) *freshInstallPlan {
 	if len(sp.NPM) > 0 {
 		pkg := sp.NPM[0]
 		if pmName, pmBin, ok := findNodePackageManager(env); ok {
-			cmd, displayCmd, pathFirst := buildNodeInstallCmd(pmName, pmBin, pkg, sp.Scripts, env)
+			cmd, displayCmd, pathFirst := buildNodeInstallCmd(ctx, pmName, pmBin, pkg, sp.Scripts, env)
 			return &freshInstallPlan{
 				Kind:      "cmd",
 				LockKey:   pmName,
@@ -504,7 +511,7 @@ func findNodePackageManager(env installEnv) (name, bin string, ok bool) {
 	return "", "", false
 }
 
-func buildNodeInstallCmd(pmName, pmBin, pkg string, scripts bool, env installEnv) (cmd []string, display string, pathFirst string) {
+func buildNodeInstallCmd(ctx context.Context, pmName, pmBin, pkg string, scripts bool, env installEnv) (cmd []string, display string, pathFirst string) {
 	pathFirst = filepath.Dir(pmBin)
 	displayBin := pmName
 	if env.goos == "windows" && (strings.EqualFold(filepath.Ext(pmBin), ".cmd") || pmName == "npm") {
@@ -535,7 +542,7 @@ func buildNodeInstallCmd(pmName, pmBin, pkg string, scripts bool, env installEnv
 		cmd = []string{pmBin, "install", "-g"}
 		disp := []string{displayBin, "install", "-g"}
 		if scripts && env.npmAllowScr != nil {
-			sctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			sctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			allow := env.npmAllowScr(sctx, pmBin, pathFirst)
 			cancel()
 			if allow {
@@ -618,6 +625,9 @@ func buildInstallEnv(pathFirst string) []string {
 var installSetupTailWait = 4 * time.Second
 
 func (m *Manager) executeFreshInstall(ctx context.Context, sp Spec, plan *freshInstallPlan, report func(step string, pct int)) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch plan.Kind {
 	case "native":
 		if plan.NativeFn == nil {
@@ -651,12 +661,12 @@ func (m *Manager) runInstallerScript(ctx context.Context, sp Spec, plan *freshIn
 		report("正在运行 PowerShell 官方安装脚本…", 0)
 		// Pass script via stdin rather than `-Command <script>` so Windows Defender does not
 		// flag `irm <url> | iex` on the command line (same mitigation as Magpie).
-		cmd = procutil.CommandContext(ctx, plan.Cmd[0], "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "-")
+		cmd = procutil.CommandContextTree(ctx, plan.Cmd[0], "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "-")
 		psBody := "$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;\n" + plan.Script + "\n"
 		cmd.Stdin = strings.NewReader(psBody)
 	} else {
 		report("正在运行官方安装脚本…", 0)
-		cmd = procutil.CommandContext(ctx, plan.Cmd[0], "-c", plan.Script)
+		cmd = procutil.CommandContextTree(ctx, plan.Cmd[0], "-c", plan.Script)
 		cmd.Stdin = nil
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -670,7 +680,6 @@ func (m *Manager) runInstallerScript(ctx context.Context, sp Spec, plan *freshIn
 
 	// Installers like Devin run an interactive `setup` command at the end.
 	// Start them in their own process tree and stop the trailing interactive setup once the binary lands.
-	configureInstallProcTree(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -696,12 +705,11 @@ func (m *Manager) runInstallerScript(ctx context.Context, sp Spec, plan *freshIn
 			}
 			return out.Bytes(), err
 		case <-ctx.Done():
-			killInstallProcTree(cmd)
 			<-done
 			return out.Bytes(), ctx.Err()
 		case <-tailTimer:
 			killedForInstalled = true
-			killInstallProcTree(cmd)
+			_ = procutil.KillProcessTree(cmd)
 			<-done
 			return out.Bytes(), nil
 		case <-tick.C:
@@ -850,7 +858,7 @@ func installClaudeNative(ctx context.Context, client *http.Client, report func(s
 }
 
 func defaultRunClaudeInstallBinary(ctx context.Context, binPath, workDir string) ([]byte, error) {
-	cmd := procutil.CommandContext(ctx, binPath, "install")
+	cmd := procutil.CommandContextTree(ctx, binPath, "install")
 	cmd.Dir = workDir
 	cmd.Stdin = nil
 	cmd.Env = buildInstallEnv("")
@@ -955,6 +963,9 @@ func installGrokNative(ctx context.Context, client *http.Client, report func(ste
 		}
 	}
 	if err := downloadGrokArtifact(ctx, client, artifact+".gz", tmpBin, true, dlProgress); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("下载 Grok %s 失败：%w", ver, err)
+		}
 		if err2 := downloadGrokArtifact(ctx, client, artifact, tmpBin, false, dlProgress); err2 != nil {
 			return fmt.Errorf("下载 Grok %s 失败：%w", ver, err2)
 		}
@@ -965,7 +976,7 @@ func installGrokNative(ctx context.Context, client *http.Client, report func(ste
 
 	report("验证下载文件…", 88)
 	vctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	vcmd := procutil.CommandContext(vctx, tmpBin, "--version")
+	vcmd := procutil.CommandContextTree(vctx, tmpBin, "--version")
 	vErr := vcmd.Run()
 	cancel()
 	if vErr != nil {

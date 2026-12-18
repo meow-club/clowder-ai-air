@@ -115,6 +115,7 @@ const listeners = new Set<() => void>();
 let monitorRefs = 0;
 let stopMonitorFn: (() => void) | null = null;
 let lastFetchAtMs = 0;
+let latestRevision = 0;
 
 function emit(): void {
   for (const fn of [...listeners]) fn();
@@ -138,6 +139,11 @@ function computeViewPatch(next: CLIUpdateSnapshot): Pick<CLIUpdateViewState, "di
 }
 
 function applySnapshot(next: CLIUpdateSnapshot): void {
+  // Requests and SSE can complete out of order. Equal revisions may refresh view metadata.
+  if (next.revision !== undefined) {
+    if (next.revision < latestRevision) return;
+    latestRevision = next.revision;
+  }
   const { dismissed, noticeableCLIs } = computeViewPatch(next);
   setState({
     snapshot: next,
@@ -233,6 +239,21 @@ export async function installOneCLI(
   }
 }
 
+export async function cancelOneCLI(
+  id: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  setState({ actionError: "" });
+  try {
+    const snap = await api.cancelCLIUpdate(id);
+    applySnapshot(snap);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setState({ actionError: msg });
+    return { ok: false, error: msg };
+  }
+}
+
 export async function dismissCLIUpdateNotice(): Promise<void> {
   const versions: Record<string, string> = {};
   for (const c of state.noticeableCLIs) {
@@ -273,6 +294,7 @@ export async function dismissCLIUpdateNotice(): Promise<void> {
 /** Test-only reset helper. */
 export function resetCLIUpdateForTest(): void {
   lastFetchAtMs = 0;
+  latestRevision = 0;
   pendingDismissed = {};
   state = {
     snapshot: DEFAULT_SNAPSHOT,

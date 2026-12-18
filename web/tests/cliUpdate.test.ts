@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  cancelOneCLI,
   checkCLIUpdatesNow,
   dismissCLIUpdateNotice,
   fetchCLIUpdatesOnce,
@@ -9,6 +10,7 @@ import {
   isVersionNewer,
   resetCLIUpdateForTest,
   setCLIAutoCheck,
+  startCLIUpdateMonitor,
   upgradeOneCLI,
 } from "../src/lib/cliUpdate.ts";
 
@@ -306,6 +308,93 @@ test("cliUpdate keeps optimistic dismissal when a stale poll arrives before dism
     assert.equal(getCLIUpdateState().dismissed, true);
     assert.equal(getCLIUpdateState().noticeableCLIs.length, 0);
   } finally {
+    resetCLIUpdateForTest();
+    cleanup();
+  }
+});
+
+function snapshot(revision: number, state: string, progress = 0) {
+  const cli = {
+    installed: true, version: "1.0.0", latest: "2.0.0", updateAvailable: true,
+  };
+  return {
+    revision, autoCheck: true, checking: false, updatableCount: 2,
+    clis: [
+      { ...cli, id: "qa-cli", label: "QA CLI", binary: "qa-cli", state },
+      { ...cli, id: "other", label: "Other", binary: "other", state: "updating", progress },
+    ],
+  };
+}
+
+test("a late 202 cannot replace a newer updating snapshot", async () => {
+  const upgrade = Promise.withResolvers<Response>();
+  const cleanup = installMockGlobals(async (_, init) =>
+    init?.method === "POST" ? upgrade.promise : Response.json(snapshot(2, "updating")),
+  );
+  try {
+    resetCLIUpdateForTest();
+    const pending = upgradeOneCLI("qa-cli", true);
+    await fetchCLIUpdatesOnce();
+    upgrade.resolve(Response.json(snapshot(1, "idle"), { status: 202 }));
+    assert.equal((await pending).ok, true);
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.state, "updating");
+  } finally {
+    resetCLIUpdateForTest();
+    cleanup();
+  }
+});
+
+test("newer check and cancel results survive parallel CLI progress events without a refetch", async () => {
+  const check = Promise.withResolvers<Response>();
+  const cancel = Promise.withResolvers<Response>();
+  let reads = 0;
+  const cleanup = installMockGlobals(async (input) => {
+    const url = String(input);
+    if (url.includes("/check")) return check.promise;
+    if (url.endsWith("/cancel")) return cancel.promise;
+    reads++;
+    return Response.json(snapshot(1, "updating"));
+  });
+  const globals = globalThis as Record<string, unknown>;
+  const { document, EventSource } = globals;
+  globals.document = new EventTarget();
+  globals.window = Object.assign(new EventTarget(), window);
+  let events: EventTarget;
+  globals.EventSource = class extends EventTarget {
+    constructor() { super(); events = this; }
+    close() {}
+  };
+  const push = (snap: ReturnType<typeof snapshot>) =>
+    events.dispatchEvent(new MessageEvent("cli_update_state", { data: JSON.stringify(snap) }));
+  resetCLIUpdateForTest();
+  const stop = startCLIUpdateMonitor();
+  try {
+    const checking = checkCLIUpdatesNow();
+    push({ ...snapshot(2, "updating", 20), checking: true });
+    assert.equal(getCLIUpdateState().snapshot.checking, true);
+    check.resolve(Response.json(snapshot(3, "updating", 30)));
+    await checking;
+    assert.equal(getCLIUpdateState().snapshot.checking, false);
+    assert.equal(getCLIUpdateState().snapshot.revision, 3);
+
+    const canceling = cancelOneCLI("qa-cli");
+    push(snapshot(4, "updating", 40));
+    push(snapshot(5, "updating", 50));
+    assert.equal(getCLIUpdateState().snapshot.clis[1]?.progress, 50);
+    cancel.resolve(Response.json(snapshot(6, "idle", 60)));
+    assert.equal((await canceling).ok, true);
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.state, "idle");
+    assert.equal(getCLIUpdateState().snapshot.clis[1]?.progress, 60);
+    assert.equal(reads, 1, "only the monitor's initial GET is needed");
+
+    push({ ...snapshot(6, "idle", 60), autoCheck: false });
+    push(snapshot(5, "updating", 50));
+    assert.equal(getCLIUpdateState().snapshot.autoCheck, false);
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.state, "idle");
+  } finally {
+    stop();
+    globals.document = document;
+    globals.EventSource = EventSource;
     resetCLIUpdateForTest();
     cleanup();
   }

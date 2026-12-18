@@ -559,6 +559,21 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), mgr.Snapshot(r.Context())))
 }
 
+func (s *Server) handleCancelCLIUpdate(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("missing cli id"))
+		return
+	}
+	mgr := s.ensureCLIUpdateMgr()
+	snap, known := mgr.Cancel(r.Context(), id)
+	if !known {
+		writeErr(w, http.StatusNotFound, errors.New("未知 CLI "+id))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))
+}
+
 func (s *Server) handleUpgradeAllCLIs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force bool `json:"force"`

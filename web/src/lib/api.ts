@@ -1153,6 +1153,7 @@ export interface CLIUpdateBatchStatus {
 }
 
 export interface CLIUpdateSnapshot {
+  revision?: number;
   clis: CLIUpdateStatus[];
   checking: boolean;
   updatableCount: number;
@@ -1244,6 +1245,11 @@ export const api = {
     }),
   installCLI: (id: string) =>
     req<CLIUpdateSnapshot>(`/api/v1/cli-updates/${encodeURIComponent(id)}/install`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  cancelCLIUpdate: (id: string) =>
+    req<CLIUpdateSnapshot>(`/api/v1/cli-updates/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
       body: JSON.stringify({}),
     }),

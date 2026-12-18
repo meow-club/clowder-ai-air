@@ -21,15 +21,15 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	// Inject lightweight mock specs so HTTP tests run hermetically without hitting real registries.
 	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
-			{ID: "claude", Label: "Claude Code", Binary: "claude", InstallHint: "claude"},
-			{ID: "codex", Label: "Codex", Binary: "codex", InstallHint: "codex"},
+			{ID: "qa-missing", Label: "QA Missing CLI", Binary: "qa-missing-bin", InstallHint: "qa-missing-bin"},
+			{ID: "qa-working", Label: "QA Working CLI", Binary: "qa-working-bin", InstallHint: "qa-working-bin"},
 		},
 		WorkingTopicsFn: srv.workingTopicsByAdapter,
 		OnChange:        srv.publishCLIUpdateState,
 	})
 	srv.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
 		return map[string][]cliupdate.WorkingTopicRef{
-			"codex": {{TopicID: "tp_work", Title: "正在跑的实验", AgentID: "codex", AgentName: "砚砚"}},
+			"qa-working": {{TopicID: "tp_work", Title: "正在跑的实验", AgentID: "qa-working", AgentName: "砚砚"}},
 		}
 	}
 
@@ -62,9 +62,9 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 		t.Fatalf("expected autoCheck=false after PUT, got %v err=%v", enabled, err)
 	}
 
-	// 3. Upgrade codex without force while working -> 409 Conflict with workingTopics.
+	// 3. Upgrade working CLI without force -> 409 Conflict with workingTopics.
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/codex/upgrade", strings.NewReader(`{}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/qa-working/upgrade", strings.NewReader(`{}`))
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict for working CLI, got %d body=%s", rec.Code, rec.Body.String())
@@ -80,9 +80,9 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 		t.Fatalf("unexpected conflict payload: %+v", conflict)
 	}
 
-	// 4. Upgrade codex with force=true -> 202 Accepted.
+	// 4. Upgrade working CLI with force=true -> 202 Accepted.
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/codex/upgrade", strings.NewReader(`{"force":true}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/qa-working/upgrade", strings.NewReader(`{"force":true}`))
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for forced upgrade, got %d body=%s", rec.Code, rec.Body.String())
@@ -106,7 +106,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 
 	// 7. Install manual-only CLI -> 400 Bad Request with readable error.
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/claude/install", strings.NewReader(`{}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/qa-missing/install", strings.NewReader(`{}`))
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for manual-only mock CLI install, got %d body=%s", rec.Code, rec.Body.String())
@@ -118,11 +118,11 @@ func TestServerInstallOneCLIAccepted(t *testing.T) {
 	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
 			{
-				ID:            "claude",
-				Label:         "Claude Code",
-				Binary:        "claude",
-				InstallHint:   "curl -fsSL https://claude.ai/install.sh | bash",
-				NativeSource:  "downloads.claude.ai",
+				ID:            "qa-native-cli",
+				Label:         "QA Native CLI",
+				Binary:        "qa-native-cli-missing-bin",
+				InstallHint:   "qa-native-cli-missing-bin",
+				NativeSource:  "example.com",
 				NativeInstall: func(context.Context, *http.Client, func(string, int)) error { return nil },
 			},
 		},
@@ -130,10 +130,113 @@ func TestServerInstallOneCLIAccepted(t *testing.T) {
 	})
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/claude/install", strings.NewReader(`{}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/qa-native-cli/install", strings.NewReader(`{}`))
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for installable CLI, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestServerCancelCLIUpdateRouteContract(t *testing.T) {
+	srv := newUpdateTestServer(t)
+	started := make(chan struct{}, 1)
+	const activeID = "qa-cancel-cli"
+	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		Specs: []cliupdate.Spec{
+			{
+				ID:           activeID,
+				Label:        "QA Cancel CLI",
+				Binary:       "qa-cancel-cli-missing-bin",
+				InstallHint:  "qa-cancel-cli-missing-bin",
+				NativeSource: "example.com",
+				NativeInstall: func(ctx context.Context, _ *http.Client, report func(string, int)) error {
+					report("下载中…", 10)
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			},
+			{ID: "qa-idle", Label: "QA Idle CLI", Binary: "qa-idle-missing-bin", InstallHint: "qa-idle-missing-bin"},
+		},
+		OnChange: srv.publishCLIUpdateState,
+	})
+	t.Cleanup(func() {
+		_, _ = srv.cliUpdateMgr.Cancel(context.Background(), activeID)
+	})
+	post := func(path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return rec
+	}
+
+	// Unknown CLI -> 404.
+	if rec := post("/api/v1/cli-updates/nonexistent/cancel", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Blank CLI id -> 400.
+	if rec := post("/api/v1/cli-updates/%20/cancel", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("blank cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Idle known CLI cancel -> 200 with the latest complete snapshot.
+	rec := post("/api/v1/cli-updates/qa-idle/cancel", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("idle cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var idleResp cliUpdateSnapshotResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &idleResp); err != nil {
+		t.Fatal(err)
+	}
+	if !idleResp.AutoCheck || idleResp.Checking || len(idleResp.CLIs) != 2 {
+		t.Fatalf("expected complete snapshot response, got %+v", idleResp)
+	}
+
+	// Start an active install, cancel it through the route, and expect a settled snapshot.
+	rec = post("/api/v1/cli-updates/"+activeID+"/install", `{}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("install status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("install did not start")
+	}
+
+	cancelDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		cancelDone <- post("/api/v1/cli-updates/"+activeID+"/cancel", "")
+	}()
+	var cancelRec *httptest.ResponseRecorder
+	select {
+	case cancelRec = <-cancelDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel route did not return within 3s")
+	}
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("active cancel status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
+	}
+	var activeResp cliUpdateSnapshotResponse
+	if err := json.Unmarshal(cancelRec.Body.Bytes(), &activeResp); err != nil {
+		t.Fatal(err)
+	}
+	if activeResp.Revision <= idleResp.Revision {
+		t.Fatalf("install and cancel did not advance revision: %d -> %d", idleResp.Revision, activeResp.Revision)
+	}
+	if !activeResp.AutoCheck || len(activeResp.CLIs) != 2 {
+		t.Fatalf("active cancel response missing full snapshot fields: %+v", activeResp)
+	}
+	var active cliupdate.CLIStatus
+	for _, c := range activeResp.CLIs {
+		if c.ID == activeID {
+			active = c
+		}
+	}
+	if active.State != "idle" || active.Step != "" || active.Progress != 0 || active.Error != "" || active.ErrorOutput != "" {
+		t.Fatalf("unexpected canceled CLI status: %+v", active)
 	}
 }
 
