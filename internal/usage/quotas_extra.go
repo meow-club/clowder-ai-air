@@ -172,7 +172,7 @@ func (qs *QuotaService) probeZai(ctx context.Context, now time.Time) (QuotaCard,
 		Windows:  []QuotaWindow{},
 	}
 
-	resp, err := qs.httpClient.Do(req)
+	resp, err := qs.fetchQuotaGET(req)
 	if err != nil {
 		card.Error = fmt.Sprintf("请求失败: %v", err)
 		return card, true
@@ -364,7 +364,7 @@ func (qs *QuotaService) probeKimi(ctx context.Context, now time.Time) (QuotaCard
 			Account:  account,
 			Windows:  []QuotaWindow{},
 		}
-		resp, err := qs.httpClient.Do(req)
+		resp, err := qs.fetchQuotaGET(req)
 		if err != nil {
 			card.Error = fmt.Sprintf("请求失败: %v", err)
 			return card, true
@@ -417,7 +417,7 @@ func (qs *QuotaService) probeKimi(ctx context.Context, now time.Time) (QuotaCard
 		Account:  account,
 		Windows:  []QuotaWindow{},
 	}
-	resp, err := qs.httpClient.Do(req)
+	resp, err := qs.fetchQuotaGET(req)
 	if err != nil {
 		card.Error = fmt.Sprintf("请求失败: %v", err)
 		return card, true
@@ -634,7 +634,7 @@ func (qs *QuotaService) probeDeepSeek(ctx context.Context, now time.Time) (Quota
 		Account:  source,
 		Windows:  []QuotaWindow{},
 	}
-	resp, err := qs.httpClient.Do(req)
+	resp, err := qs.fetchQuotaGET(req)
 	if err != nil {
 		card.Error = fmt.Sprintf("请求失败: %v", err)
 		return card, true

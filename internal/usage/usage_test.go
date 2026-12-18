@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -302,6 +305,64 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 	// Snapshot history persisted in SQLite and attached back.
 	if len(resp.Cards[0].Windows[0].History) != 1 {
 		t.Fatalf("expected 1 persisted history point, got %+v", resp.Cards[0].Windows[0].History)
+	}
+}
+
+type quotaEOFTransport struct {
+	calls, idleClosed int
+	failEOF           int
+	closeFlags        []bool
+	authHeaders       []string
+	body              string
+}
+
+func (t *quotaEOFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.calls++
+	t.closeFlags = append(t.closeFlags, req.Close)
+	t.authHeaders = append(t.authHeaders, req.Header.Get("Authorization"))
+	if t.calls <= t.failEOF {
+		return nil, fmt.Errorf("Get %q: %w", req.URL.String(), io.EOF)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(t.body)), Request: req}, nil
+}
+
+func (t *quotaEOFTransport) CloseIdleConnections() { t.idleClosed++ }
+
+func TestCodexQuotaEOFRetryAndCache(t *testing.T) {
+	qs := isolateQuotaServiceForTest(t, nil)
+	tr, ok := qs.httpClient.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil || tr.IdleConnTimeout != 30*time.Second || qs.httpClient.Timeout != 12*time.Second {
+		t.Fatalf("unexpected default quota transport: timeout=%v transport=%T", qs.httpClient.Timeout, qs.httpClient.Transport)
+	}
+	ctx, codexDir := context.Background(), t.TempDir()
+	_ = os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"tok-1"}}`), 0o600)
+	const usageJSON = `{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":23.5,"limit_window_seconds":18000,"reset_at":4102444800}}}`
+	fake := &quotaEOFTransport{failEOF: 1, body: usageJSON}
+	qs.codexBaseURL, qs.codexHomeFn = "http://quota.invalid", func() string { return codexDir }
+	qs.httpClient = &http.Client{Timeout: 12 * time.Second, Transport: fake}
+
+	resp := qs.GetQuotas(ctx, true, "codex", 0)
+	if len(resp.Cards) != 1 || resp.Cards[0].Error != "" || resp.Cards[0].Plan != "pro" || len(resp.Cards[0].Windows) != 1 || resp.Cards[0].Windows[0].UsedPercent != 23.5 {
+		t.Fatalf("expected refreshed codex card after EOF retry, got %+v", resp.Cards)
+	}
+	if fake.calls != 2 || fake.idleClosed != 1 || len(fake.closeFlags) != 2 || fake.closeFlags[0] || !fake.closeFlags[1] || fake.authHeaders[0] != "Bearer tok-1" || fake.authHeaders[1] != "Bearer tok-1" {
+		t.Fatalf("expected one idle-close retry with preserved headers/Close, calls=%d idleClosed=%d closes=%v auth=%v", fake.calls, fake.idleClosed, fake.closeFlags, fake.authHeaders)
+	}
+
+	fake.failEOF, fake.calls, fake.idleClosed, fake.closeFlags, fake.authHeaders = 99, 0, 0, nil, nil
+	resp = qs.GetQuotas(ctx, true, "codex", 0)
+	card := resp.Cards[0]
+	const wantErr = "请求失败: 网络或代理连接被远端关闭，请稍后重试"
+	if fake.calls != 2 || fake.idleClosed != 1 || len(card.Windows) != 1 || card.Windows[0].UsedPercent != 23.5 || card.Plan != "pro" || card.Error != wantErr || strings.Contains(card.Error, "EOF") || strings.Contains(card.Error, "Get ") || strings.Contains(card.Error, "quota.invalid") {
+		t.Fatalf("unexpected bounded retry/cache/error: calls=%d idleClosed=%d card=%+v", fake.calls, fake.idleClosed, card)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	fake.failEOF, fake.calls, fake.idleClosed = 99, 0, 0
+	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, qs.codexBaseURL+"/wham/usage", nil)
+	if _, err := qs.fetchQuotaGET(req); fake.calls != 1 || fake.idleClosed != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled context must not retry or mask cancel: calls=%d idleClosed=%d err=%v", fake.calls, fake.idleClosed, err)
 	}
 }
 
