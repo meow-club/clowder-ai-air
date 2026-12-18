@@ -1096,17 +1096,20 @@ export function ChatPane({
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const agentRuntimeMetaById = useMemo(() => {
-    const map = new Map<string, { line: string; badge: string }>();
+    const map = new Map<
+      string,
+      { line: string; modelBadge: string; effortBadge: string; effortOverridden: boolean }
+    >();
     for (const a of agents) {
       const ov = topic.agentEfforts?.[a.id];
       const display = resolveAgentRuntimeDisplay(a, harnesses, ov);
       const formatted = resolveFormattedAgentRuntime(a, harnesses, ov);
-      const badge = display.modelLabel
-        ? display.effortLabel
-          ? `${display.modelLabel} · ${display.effortLabel}`
-          : display.modelLabel
-        : "";
-      map.set(a.id, { line: formatted.fullText, badge });
+      map.set(a.id, {
+        line: formatted.fullText,
+        modelBadge: display.modelShortLabel,
+        effortBadge: display.effortLabel,
+        effortOverridden: display.effortSource === "topic",
+      });
     }
     return map;
   }, [agents, harnesses, topic.agentEfforts]);
@@ -1795,7 +1798,11 @@ export function ChatPane({
                 agents={agents}
                 agentMap={agentMap}
                 runtimeModelLine={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.line : undefined}
-                runtimeModelBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.badge : undefined}
+                runtimeModelBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.modelBadge : undefined}
+                runtimeEffortBadge={m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortBadge : undefined}
+                runtimeEffortOverridden={
+                  m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortOverridden : false
+                }
                 worksById={hasWorks ? worksById : undefined}
                 triggerMsg={triggerMsg}
                 directlyFollowsTrigger={directlyFollowsTrigger}

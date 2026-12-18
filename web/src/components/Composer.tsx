@@ -736,7 +736,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           label: a.displayName,
           aliases: [...(a.aliases ?? []), ...extraAliases],
           sub: spec.fullText,
-          subModel: spec.modelPart,
+          subModel: spec.shortModelPart,
           subEffort: spec.effortPart,
           subEffortOverridden: spec.effortSource === "topic",
           agent: a as Agent | undefined,
@@ -1066,9 +1066,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   <span className="mention-item-sub-model">{item.subModel}</span>
                   {item.subEffort && (
                     <span
-                      className={`mention-item-sub-effort${item.subEffortOverridden ? " is-overridden" : ""}`}
+                      className={`runtime-effort-kbd is-compact${item.subEffortOverridden ? " is-overridden" : ""}`}
                     >
-                      {" · "}
                       {item.subEffort}
                     </span>
                   )}

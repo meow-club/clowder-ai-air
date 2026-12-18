@@ -373,7 +373,7 @@ export function LeadRoster({
                 +{overflowOthers.length}
               </button>
               {moreOpen && (
-                <div className={`proj-popover${popUp ? " is-up" : ""}`} style={{ left: "auto", right: 0, width: 292 }}>
+                <div className={`proj-popover${popUp ? " is-up" : ""}`} style={{ left: "auto", right: 0, width: 296 }}>
                   {overflowOthers.map((a) => {
                     const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
                     return (
@@ -381,35 +381,35 @@ export function LeadRoster({
                       key={a.id}
                       type="button"
                       className="proj-pop-item"
+                      title={spec.fullText}
                       onClick={() => void handlePick(a.id)}
                     >
-                      <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
+                      <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
                         <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
-                        <span style={{ fontWeight: 500, color: "var(--ink-strong)", whiteSpace: "nowrap", flexShrink: 0 }}>
-                          {a.displayName}
-                        </span>
-                        <span
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            fontSize: 11,
-                            color: "var(--ink-3)",
-                            whiteSpace: "nowrap",
-                            minWidth: 0,
-                            flex: "0 1 auto",
-                          }}
-                          title={spec.fullText}
-                        >
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
-                            {spec.modelPart}
+                        <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0, flex: 1, textAlign: "left" }}>
+                          <span style={{ fontWeight: 500, color: "var(--ink-strong)", whiteSpace: "nowrap" }}>
+                            {a.displayName}
                           </span>
-                          {spec.effortPart && (
-                            <span style={{ flexShrink: 0 }}>
-                              {" · "}
-                              {spec.effortPart}
-                            </span>
-                          )}
+                          <span
+                            style={{
+                              fontSize: 11,
+                              color: "var(--ink-3)",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              minWidth: 0,
+                            }}
+                          >
+                            {spec.shortModelPart}
+                          </span>
                         </span>
+                        {spec.effortPart && (
+                          <span
+                            className={`runtime-effort-kbd is-compact${spec.effortSource === "topic" ? " is-overridden" : ""}`}
+                          >
+                            {spec.effortPart}
+                          </span>
+                        )}
                       </span>
                     </button>
                     );

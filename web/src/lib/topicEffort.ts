@@ -80,6 +80,7 @@ export function resolveAgentEffortMeta(
 export interface AgentRuntimeDisplay {
   modelId: string;
   modelLabel: string;
+  modelShortLabel: string;
   isDefaultModel: boolean;
   effort: string;
   effortLabel: string;
@@ -87,10 +88,41 @@ export interface AgentRuntimeDisplay {
 }
 
 export interface FormattedAgentRuntime {
+  harnessLabel: string;
+  modelLabel: string;
+  modelShortLabel: string;
+  isDefaultModel: boolean;
   modelPart: string;
+  shortModelPart: string;
   effortPart: string;
   fullText: string;
   effortSource: AgentRuntimeDisplay["effortSource"];
+}
+
+const ACCOUNT_PREFIX_SEGMENT_RE = /\b(account|official|api|proxy|relay|default)\b/i;
+
+/**
+ * Strips redundant account/channel segments separated by " · " for compact UI display
+ * while preserving the full label for tooltips.
+ * Examples:
+ * - "DeepSeek Account · DeepSeek-V4.1-Flash" -> "DeepSeek-V4.1-Flash"
+ * - "GPT-6.1 Sol · ChatGPT" -> "GPT-6.1 Sol"
+ */
+export function shortenModelLabel(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed || !trimmed.includes("·")) return trimmed;
+  const parts = trimmed
+    .split(/\s*·\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return trimmed;
+  if (ACCOUNT_PREFIX_SEGMENT_RE.test(parts[0])) {
+    return parts.slice(1).join(" · ");
+  }
+  if (/[\d-]/.test(parts[0])) {
+    return parts[0];
+  }
+  return parts[parts.length - 1];
 }
 
 export function resolveAgentRuntimeDisplay(
@@ -144,6 +176,7 @@ export function resolveAgentRuntimeDisplay(
   return {
     modelId,
     modelLabel,
+    modelShortLabel: shortenModelLabel(modelLabel),
     isDefaultModel,
     effort,
     effortLabel: effort ? formatEffortShort(effort) : "",
@@ -163,10 +196,23 @@ export function formatAgentRuntimeParts(
     : label
       ? `${label} · 默认模型`
       : "默认模型";
+  const shortModel = display.modelShortLabel || display.modelLabel;
+  const shortModelPart = shortModel
+    ? label
+      ? `${label} × ${shortModel}`
+      : shortModel
+    : label
+      ? `${label} · 默认模型`
+      : "默认模型";
   const effortPart = display.effortLabel;
   const fullText = effortPart ? `${modelPart} · ${effortPart}` : modelPart;
   return {
+    harnessLabel: label,
+    modelLabel: display.modelLabel,
+    modelShortLabel: shortModel,
+    isDefaultModel: display.isDefaultModel,
     modelPart,
+    shortModelPart,
     effortPart,
     fullText,
     effortSource: display.effortSource,

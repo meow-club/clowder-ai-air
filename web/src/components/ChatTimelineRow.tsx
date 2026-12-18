@@ -246,6 +246,8 @@ interface TimelineMessageRowProps {
   agentMap: Map<string, Agent>;
   runtimeModelLine?: string;
   runtimeModelBadge?: string;
+  runtimeEffortBadge?: string;
+  runtimeEffortOverridden?: boolean;
   worksById?: Map<string, Work>;
   triggerMsg?: Message;
   directlyFollowsTrigger: boolean;
@@ -281,6 +283,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   agentMap,
   runtimeModelLine,
   runtimeModelBadge,
+  runtimeEffortBadge,
+  runtimeEffortOverridden = false,
   worksById,
   triggerMsg,
   directlyFollowsTrigger,
@@ -724,10 +728,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const inTok = m.usage?.inputTokens ?? 0;
   const outTok = m.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(m.usage && (inTok || outTok));
-  const resolvedModelLine =
-    runtimeModelLine ?? (ag ? resolveFormattedAgentRuntime(ag).fullText : "");
+  const fallbackRuntime = ag ? resolveFormattedAgentRuntime(ag) : null;
+  const resolvedModelLine = runtimeModelLine ?? fallbackRuntime?.fullText ?? "";
   const resolvedModelBadge =
-    runtimeModelBadge ?? (ag?.model?.trim() ?? "");
+    runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? "");
+  const resolvedEffortBadge = runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "";
   const modelLine = resolvedModelLine;
   const drawerModelLine = resolvedModelLine;
   const hasMetaInfo = Boolean(modelLine || hasUsage);
@@ -807,7 +812,19 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 <Compass size={12} />
               </span>
             )}
-            {resolvedModelBadge && <span className="msg-model">{resolvedModelBadge}</span>}
+            {resolvedModelBadge && (
+              <span className="runtime-model-kbd" title={modelLine || resolvedModelBadge}>
+                {resolvedModelBadge}
+              </span>
+            )}
+            {resolvedEffortBadge && (
+              <span
+                className={`runtime-effort-kbd is-compact${runtimeEffortOverridden ? " is-overridden" : ""}`}
+                title={modelLine || resolvedEffortBadge}
+              >
+                {resolvedEffortBadge}
+              </span>
+            )}
             <span className="msg-meta">{formatTime(m.createdAt)}</span>
             {m.status === "interrupted" && (
               <span className="msg-meta" style={{ color: "var(--amber)" }}>

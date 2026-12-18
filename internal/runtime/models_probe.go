@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const modelProbeTimeout = 8 * time.Second
+const modelProbeTimeout = 12 * time.Second
 
 // ModelOption describes one selectable model returned by a CLI harness.
 type ModelOption struct {

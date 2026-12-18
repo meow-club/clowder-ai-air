@@ -344,31 +344,42 @@ export function MemberMentionPicker({
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={sel}
-                  className={`member-pop-row${sel ? " is-selected" : ""}`}
+                  title={spec.fullText}
+                  className={`member-pop-row is-member${sel ? " is-selected" : ""}`}
                   onClick={() => toggleAgent(a)}
                 >
                   <span className="member-pop-left">
                     <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
-                    <span className="member-pop-name">{a.displayName}</span>
-                    <span className="member-pop-sub" title={spec.fullText}>
-                      <span className="member-pop-model">{spec.modelPart}</span>
-                      {spec.effortPart && (
-                        <span
-                          className={`member-pop-effort${spec.effortSource === "topic" ? " is-overridden" : ""}`}
-                        >
-                          {" · "}
-                          {spec.effortPart}
+                    <span className="member-pop-stack">
+                      <span className="member-pop-top">
+                        <span className="member-pop-name">{a.displayName}</span>
+                        {!sel && isImplicitHit && (
+                          <span className="member-pop-default">
+                            {summary.kind === "steer" ? "实时插话" : "当前默认"}
+                          </span>
+                        )}
+                      </span>
+                      <span className="member-pop-sub">
+                        <span className="member-pop-harness">{spec.harnessLabel}</span>
+                        <span className="member-pop-x" aria-hidden="true">
+                          {spec.modelShortLabel ? "×" : "·"}
                         </span>
-                      )}
+                        <span className="member-pop-model">
+                          {spec.modelShortLabel || "默认模型"}
+                        </span>
+                      </span>
                     </span>
                   </span>
-                  {sel ? (
-                    <Check size={13} className="member-pop-check" />
-                  ) : isImplicitHit ? (
-                    <span className="member-pop-default">
-                      {summary.kind === "steer" ? "实时插话" : "当前默认"}
-                    </span>
-                  ) : null}
+                  <span className="member-pop-right">
+                    {spec.effortPart && (
+                      <span
+                        className={`runtime-effort-kbd${spec.effortSource === "topic" ? " is-overridden" : ""}`}
+                      >
+                        {spec.effortPart}
+                      </span>
+                    )}
+                    {sel && <Check size={13} className="member-pop-check" />}
+                  </span>
                 </button>
               );
             })}

@@ -52,7 +52,7 @@ import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
 import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
-import { resolveAgentRuntimeDisplay } from "../lib/topicEffort";
+import { resolveAgentRuntimeDisplay, shortenModelLabel } from "../lib/topicEffort";
 import { fetchCached, getCached, subscribeCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -934,7 +934,7 @@ export function SettingsModal({
                     displayedAgents.map((a, idx) => {
                       const display = resolveAgentRuntimeDisplay(a, harnesses);
                       const spec = resolveFormattedAgentRuntime(a, harnesses);
-                      const modelText = display.modelLabel || "默认模型";
+                      const modelText = display.modelShortLabel || "默认模型";
                       const effortText = display.effortLabel;
                       const tooltipParts = [
                         a.displayName,
@@ -1754,7 +1754,7 @@ export function SettingsModal({
                             {draft.model
                               ? getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)
                               : defaultModelHint
-                                ? `CLI 默认 · ${defaultModelHint}`
+                                ? `CLI 默认 · ${shortenModelLabel(defaultModelHint)}`
                                 : "CLI 默认"}
                           </span>
                           {availableEffortLevels.length > 0 && (

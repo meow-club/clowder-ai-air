@@ -7,6 +7,7 @@ import {
   formatEffortShort,
   resolveAgentEffortMeta,
   resolveAgentRuntimeDisplay,
+  shortenModelLabel,
 } from "../src/lib/topicEffort.ts";
 
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
@@ -161,13 +162,21 @@ test("resolveAgentRuntimeDisplay resolves live CLI default model & effort when a
   assert.equal(devinFmt.effortPart, "高");
   assert.equal(devinFmt.fullText, "Devin × SWE-2 High · 高");
 
-  // DeepSeek tuple ID resolves to human-readable defaultModelLabel
+  // DeepSeek tuple ID resolves to human-readable defaultModelLabel and compact short label
   const dshAgent = makeAgent({ id: "deepseek", adapter: "deepseek", model: "", reasoningEffort: "" });
   const dshFmt = formatAgentRuntimeParts(
     "DeepSeek (DSH)",
     resolveAgentRuntimeDisplay(dshAgent, harnesses),
   );
   assert.equal(dshFmt.fullText, "DeepSeek (DSH) × DeepSeek Account · DeepSeek-V4.1-Flash · 高");
+  assert.equal(dshFmt.modelShortLabel, "DeepSeek-V4.1-Flash");
+  assert.equal(dshFmt.shortModelPart, "DeepSeek (DSH) × DeepSeek-V4.1-Flash");
+
+  // shortenModelLabel strips redundant account prefixes and trailing channel tags
+  assert.equal(shortenModelLabel("DeepSeek Account · DeepSeek-V4.1-Flash"), "DeepSeek-V4.1-Flash");
+  assert.equal(shortenModelLabel("GPT-6.1 Sol · ChatGPT"), "GPT-6.1 Sol");
+  assert.equal(shortenModelLabel("Gemini 4 Neon"), "Gemini 4 Neon");
+  assert.equal(shortenModelLabel("devin/swe-2-1[1m]"), "devin/swe-2-1[1m]");
 
   // Topic override beats agent global effort and harness default
   const codexAgent = makeAgent({

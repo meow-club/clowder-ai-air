@@ -615,11 +615,32 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 			}
 		}
 		// Use an independent bounded context so one cancelled HTTP tab does not abort shared warmup.
-		probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		probeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		detected := runtime.DetectLocalHarnesses(probeCtx)
 		cancel()
 
 		s.harnessesMu.Lock()
+		if len(s.harnessesCache) > 0 {
+			prevByID := make(map[string]runtime.DetectedHarness, len(s.harnessesCache))
+			for _, prev := range s.harnessesCache {
+				prevByID[prev.ID] = prev
+			}
+			for i := range detected {
+				cur := detected[i]
+				if cur.ModelsSource == "live" || !cur.Installed {
+					continue
+				}
+				if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" {
+					detected[i].Models = prev.Models
+					detected[i].ModelOptions = prev.ModelOptions
+					detected[i].ModelsSource = prev.ModelsSource
+					detected[i].DefaultModel = prev.DefaultModel
+					detected[i].DefaultModelLabel = prev.DefaultModelLabel
+					detected[i].DefaultEffortLevels = prev.DefaultEffortLevels
+					detected[i].DefaultEffort = prev.DefaultEffort
+				}
+			}
+		}
 		s.harnessesCache = detected
 		s.harnessesInFlight = nil
 		close(ch)
