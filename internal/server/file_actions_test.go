@@ -124,62 +124,6 @@ func TestParseFileRefSpecCrossPlatform(t *testing.T) {
 	}
 }
 
-func TestCrossPlatformOSCommandSpecs(t *testing.T) {
-	// macOS
-	macReveal := buildRevealFallbackSpec("darwin", "/Users/a/foo bar.md", false)
-	if macReveal.Name != "open" || len(macReveal.Args) != 2 || macReveal.Args[0] != "-R" || macReveal.Args[1] != "/Users/a/foo bar.md" {
-		t.Fatalf("unexpected darwin reveal spec: %+v", macReveal)
-	}
-	macOpen := buildOpenDefaultSpec("darwin", "/Users/a/foo.pdf", false)
-	if macOpen.Name != "open" || len(macOpen.Args) != 1 || macOpen.Args[0] != "/Users/a/foo.pdf" {
-		t.Fatalf("unexpected darwin open spec: %+v", macOpen)
-	}
-
-	// Windows
-	winReveal := buildRevealFallbackSpec("windows", `C:\Users\a\foo bar.md`, false)
-	if winReveal.Name != "explorer.exe" || len(winReveal.Args) != 1 || winReveal.Args[0] != `/select,C:\Users\a\foo bar.md` {
-		t.Fatalf("unexpected windows reveal spec: %+v", winReveal)
-	}
-	winDrive := buildRevealFallbackSpec("windows", `C:\`, true)
-	if winDrive.Name != "explorer.exe" || len(winDrive.Args) != 1 || winDrive.Args[0] != `C:\` {
-		t.Fatalf("unexpected windows drive root reveal spec: %+v", winDrive)
-	}
-	winOpenFile := buildOpenDefaultSpec("windows", `C:\Users\a\shot.png`, false)
-	if winOpenFile.Name != "rundll32.exe" || len(winOpenFile.Args) != 2 || winOpenFile.Args[0] != "url.dll,FileProtocolHandler" {
-		t.Fatalf("unexpected windows open file spec: %+v", winOpenFile)
-	}
-	winOpenDir := buildOpenDefaultSpec("windows", `C:\Users\a\docs`, true)
-	if winOpenDir.Name != "explorer.exe" || len(winOpenDir.Args) != 1 || winOpenDir.Args[0] != `C:\Users\a\docs` {
-		t.Fatalf("unexpected windows open dir spec: %+v", winOpenDir)
-	}
-
-	// Linux
-	linuxRevealFile := buildRevealFallbackSpec("linux", "/home/alice/repo/DESIGN.md", false)
-	if linuxRevealFile.Name != "xdg-open" || len(linuxRevealFile.Args) != 1 || linuxRevealFile.Args[0] != "/home/alice/repo" {
-		t.Fatalf("unexpected linux reveal file fallback spec: %+v", linuxRevealFile)
-	}
-	linuxRevealDir := buildRevealFallbackSpec("linux", "/home/alice/repo", true)
-	if linuxRevealDir.Name != "xdg-open" || len(linuxRevealDir.Args) != 1 || linuxRevealDir.Args[0] != "/home/alice/repo" {
-		t.Fatalf("unexpected linux reveal dir fallback spec: %+v", linuxRevealDir)
-	}
-	uri := buildFileManagerURI("/home/alice/我的文档/hello world.png")
-	if !strings.HasPrefix(uri, "file:///home/alice/") || !strings.Contains(uri, "hello%20world.png") {
-		t.Fatalf("unexpected linux file URI: %q", uri)
-	}
-
-	// Blocked executable safety guard
-	for _, blocked := range []string{"run.exe", "setup.BAT", "script.ps1", "bad.cmd", "Foo.app"} {
-		if !isBlockedDefaultOpenExt(blocked) {
-			t.Fatalf("expected %q to be blocked for direct default open", blocked)
-		}
-	}
-	for _, allowed := range []string{"DESIGN.md", "shot.png", "report.pdf", "demo.mp4", "main.go"} {
-		if isBlockedDefaultOpenExt(allowed) {
-			t.Fatalf("expected %q to be allowed for default open", allowed)
-		}
-	}
-}
-
 func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
@@ -373,7 +317,7 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 		return r
 	}
 	noteAbs := filepath.Join(repoDir, "docs", "note.go")
-	fileURI := buildFileManagerURI(noteAbs) + "#L1-L1"
+	fileURI := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(noteAbs), "/"), Fragment: "L1-L1"}).String()
 	r1 := postJSON("/api/v1/topics/"+tp.ID+"/file/reveal", map[string]string{"path": fileURI})
 	r1.Body.Close()
 	if r1.StatusCode != http.StatusOK || len(revealed) != 1 {
@@ -410,20 +354,7 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 	}
 }
 
-func TestLocalOpenURLEndpointAndOSCommandSpecs(t *testing.T) {
-	mac := buildOpenURLSpec("darwin", "https://example.com/a?x=1&y=2")
-	if mac.Name != "open" || len(mac.Args) != 1 || mac.Args[0] != "https://example.com/a?x=1&y=2" {
-		t.Fatalf("unexpected darwin open-url spec: %+v", mac)
-	}
-	win := buildOpenURLSpec("windows", "https://example.com/a?x=1&y=2")
-	if win.Name != "rundll32.exe" || len(win.Args) != 2 || win.Args[0] != "url.dll,FileProtocolHandler" {
-		t.Fatalf("unexpected windows open-url spec: %+v", win)
-	}
-	lin := buildOpenURLSpec("linux", "https://example.com/a?x=1&y=2")
-	if lin.Name != "xdg-open" || len(lin.Args) != 1 || lin.Args[0] != "https://example.com/a?x=1&y=2" {
-		t.Fatalf("unexpected linux open-url spec: %+v", lin)
-	}
-
+func TestLocalOpenURLEndpoint(t *testing.T) {
 	tmp := t.TempDir()
 	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
 	if err != nil {
@@ -462,7 +393,7 @@ func TestLocalOpenURLEndpointAndOSCommandSpecs(t *testing.T) {
 	if code := post("mailto:hi@example.com"); code != http.StatusOK {
 		t.Fatalf("expected 200 for mailto, got %d", code)
 	}
-	for _, bad := range []string{"javascript:alert(1)", "file:///tmp/a", "data:text/html,hi", ""} {
+	for _, bad := range []string{"javascript:alert(1)", "file:///tmp/a", "data:text/html,hi", "https://example.org/\x00", "tel:", ""} {
 		if code := post(bad); code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for %q, got %d", bad, code)
 		}

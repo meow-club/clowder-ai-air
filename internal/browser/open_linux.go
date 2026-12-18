@@ -5,7 +5,6 @@ package browser
 import (
 	"context"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -108,10 +107,6 @@ func openExtensionsOS(target BrowserInfo, targetURL string, opts OpenOptions) (O
 		}
 	}
 	return res, nil
-}
-
-func revealDirOS(clean string) error {
-	return exec.Command("xdg-open", filepath.Dir(clean)).Start()
 }
 
 func copyClipboardOS(text string) bool {

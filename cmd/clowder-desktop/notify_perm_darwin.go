@@ -51,8 +51,7 @@ static int clowderQueryDarwinNotificationStatus(void) {
 import "C"
 
 import (
-	"os/exec"
-
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
@@ -74,5 +73,5 @@ func canOpenOSNotificationSettings() bool {
 }
 
 func openOSNotificationSettings() error {
-	return exec.Command("open", "x-apple.systempreferences:com.apple.Notifications-Settings.extension").Start()
+	return opener.OpenNotificationSettings()
 }

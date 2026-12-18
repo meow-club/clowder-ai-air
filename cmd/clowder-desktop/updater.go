@@ -471,7 +471,7 @@ func (u *desktopUpdater) OpenReleasePage() error {
 	if u.app == nil {
 		return errors.New("desktop application is not initialized")
 	}
-	return u.app.Browser.OpenURL(urlStr)
+	return openAppURL(u.app, urlStr)
 }
 
 func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.DesktopInstall) {

@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
+import { downloadHrefFor, openTarget, type Target } from "../src/lib/openRouter.ts";
+
+const file = { kind: "file", topicId: "topic/1", fileRef: "docs/a b.md" } as const;
+const link = { kind: "url", url: "https://example.org/?one=1&two=2#topic" } as const;
+
+test("desktop links validate first, use the bridge, then fall back to the local API", async (t) => {
+  setDesktopBridgeForTest({
+    bridgeUrl: "http://127.0.0.1:4040", token: "test", platform: "windows", canOpenSettings: false,
+  });
+  t.after(() => setDesktopBridgeForTest(null));
+  const requests: string[] = [];
+  let available = true;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push(url);
+    assert.deepEqual(JSON.parse(String(init.body)), { url: link.url });
+    if (!available && url.startsWith("http:")) throw new Error("offline");
+    return Response.json({ ok: true });
+  });
+  for (const url of ["javascript:alert(1)", "file:///tmp/a", "https://example.org/\t", "tel:", "mailto:?subject=x"]) {
+    assert.equal(await openTarget({ kind: "url", url }, "external"), false);
+  }
+  assert.deepEqual(requests, []);
+  assert.equal(await openTarget(link), true);
+  assert.deepEqual(requests, ["http://127.0.0.1:4040/open-url"]);
+  available = false;
+  assert.equal(await openTarget(link, "external"), true);
+  assert.deepEqual(requests.slice(1), ["http://127.0.0.1:4040/open-url", "/api/v1/local/open-url"]);
+});
+
+test("file actions retain topic, path and API errors", async (t) => {
+  const calls: string[] = [];
+  let missing = false;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    calls.push(url);
+    assert.deepEqual(JSON.parse(String(init.body)), { path: file.fileRef });
+    return missing ? Response.json({ error: "file not found" }, { status: 404 }) : Response.json({ ok: true });
+  });
+  assert.equal(await openTarget(file, "external"), true);
+  assert.equal(await openTarget(file, "reveal"), true);
+  assert.deepEqual(calls, ["/api/v1/topics/topic%2F1/file/open", "/api/v1/topics/topic%2F1/file/reveal"]);
+  missing = true;
+  await assert.rejects(openTarget(file, "reveal"), { status: 404 });
+});
+
+test("download preserves explicit sources and native download semantics", async (t) => {
+  const href = "/api/v1/topics/topic%2F1/file?path=docs%2Fa%20b.md&download=1";
+  assert.equal(downloadHrefFor(file), href);
+  assert.equal(downloadHrefFor({ ...file, isDir: true }), undefined);
+  assert.equal(downloadHrefFor({ ...file, downloadUrl: "/attachment/42" }), "/attachment/42");
+  assert.equal(downloadHrefFor({ ...link, url: "javascript:alert(1)" }), undefined);
+  assert.equal(downloadHrefFor({ ...link, url: "tel:123" }), undefined);
+  const clicked: string[] = [];
+  const anchor = { href: "", download: undefined, click() { clicked.push(this.href); } };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => anchor } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else Reflect.deleteProperty(globalThis, "document");
+  });
+  assert.equal(await openTarget(file, "download"), true);
+  assert.equal(anchor.download, "");
+  assert.deepEqual(clicked, [href]);
+});
+
+test("reserved destinations require an explicit handler and never open an arbitrary URL", async () => {
+  const work = { kind: "work", workId: "w" } as const;
+  const visual = { kind: "visual", visualId: "v" } as const;
+  const seen: string[] = [];
+  const handle = (target: Target, intent: string) => {
+    seen.push(target.kind + "/" + intent);
+    return true;
+  };
+  const handlers = { work: handle, visual: handle, browser: handle, previewFile: handle };
+  for (const item of [work, visual, file]) {
+    assert.equal(await openTarget(item), false);
+    assert.equal(await openTarget(item, "preview", handlers), true);
+  }
+  assert.equal(await openTarget(link, "browser"), false);
+  assert.equal(await openTarget({ kind: "url", url: "file:///tmp/x" }, "browser", handlers), false);
+  assert.equal(await openTarget({ kind: "url", url: "mailto:a@b" }, "browser", handlers), false);
+  assert.equal(await openTarget(link, "browser", handlers), true);
+  assert.deepEqual(seen, ["work/preview", "visual/preview", "file/preview", "url/browser"]);
+});

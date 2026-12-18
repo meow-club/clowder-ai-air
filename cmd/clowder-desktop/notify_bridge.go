@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -832,31 +833,6 @@ func (b *desktopBridge) handleBackendRecover(w http.ResponseWriter, r *http.Requ
 	writeBridgeJSON(w, http.StatusOK, res)
 }
 
-func validateDesktopExternalURL(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || len(trimmed) > 4096 || strings.ContainsAny(trimmed, "\r\n\x00") {
-		return "", fmt.Errorf("invalid URL")
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("invalid URL: %w", err)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-		if strings.TrimSpace(u.Host) == "" {
-			return "", fmt.Errorf("URL host is required")
-		}
-		return u.String(), nil
-	case "mailto", "tel":
-		if strings.TrimSpace(u.Opaque) == "" && strings.TrimSpace(u.Path) == "" {
-			return "", fmt.Errorf("URL target is required")
-		}
-		return u.String(), nil
-	default:
-		return "", fmt.Errorf("unsupported URL scheme %q", u.Scheme)
-	}
-}
-
 func (b *desktopBridge) handleOpenExternalURL(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -873,7 +849,7 @@ func (b *desktopBridge) handleOpenExternalURL(w http.ResponseWriter, r *http.Req
 		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
 		return
 	}
-	safeURL, err := validateDesktopExternalURL(body.URL)
+	safeURL, err := opener.ValidateURL(body.URL)
 	if err != nil {
 		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

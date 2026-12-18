@@ -22,7 +22,7 @@ import {
   upgradeAllCLIsNow,
   upgradeOneCLI,
 } from "../lib/cliUpdate";
-import { openExternalLink } from "../lib/externalLink";
+import { openExternalLink } from "../lib/openRouter";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import "./CLIToolsSettingsTab.css";
 
