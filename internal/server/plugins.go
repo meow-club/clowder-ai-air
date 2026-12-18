@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -210,4 +211,42 @@ func (s *Server) handlePluginAsset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, filePath)
+}
+
+var pluginViewHostRe = regexp.MustCompile(`^[A-Za-z0-9.\-:\[\]]+$`)
+
+func (s *Server) handlePluginView(w http.ResponseWriter, r *http.Request) {
+	pm := s.requirePlugins(w)
+	if pm == nil {
+		return
+	}
+	id := r.PathValue("id")
+	if id != strings.ToLower(strings.TrimSpace(id)) {
+		http.NotFound(w, r)
+		return
+	}
+	f, contentType, isHTML, err := pm.OpenView(id, r.PathValue("path"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none';")
+	if isHTML {
+		own := ""
+		if pluginViewHostRe.MatchString(r.Host) {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			own = " " + scheme + "://" + r.Host + "/api/v1/plugins/" + id + "/view/"
+		}
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; connect-src 'none'; frame-ancestors 'self'; "+
+			"script-src 'unsafe-inline'"+own+"; style-src 'unsafe-inline'"+own+"; img-src data:"+own+"; font-src data:"+own+";")
+	}
+	http.ServeContent(w, r, "", time.Time{}, f)
 }

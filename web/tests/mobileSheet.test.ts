@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   buildSafeDownloadHref,
@@ -6,6 +7,7 @@ import {
   computeSheetScrimOpacity,
   isRelayTunneledMediaPath,
   isStalePostSendEcho,
+  isUncertainSendError,
   parseFileRefRange,
   resolveSheetDragRelease,
 } from "../src/lib/mobileSheet.ts";
@@ -168,15 +170,60 @@ test("isRelayTunneledMediaPath and buildSafeDownloadHref handle daemon vs blob/e
   );
 });
 
-test("isStalePostSendEcho suppresses IME/dictation echo only inside guard window for matching text", () => {
-  assert.equal(isStalePostSendEcho("你好世界", "你好世界", 1050, 1200), true);
-  assert.equal(isStalePostSendEcho("  你好世界\n", "你好世界", 1199, 1200), true);
-  // New text typed immediately after sending must not be dropped
-  assert.equal(isStalePostSendEcho("再补一句", "你好世界", 1050, 1200), false);
+test("isStalePostSendEcho suppresses IME/dictation echo including trailing punctuation variants", () => {
+  assert.equal(isStalePostSendEcho("你好世界", "你好世界", 1050, 1900), true);
+  assert.equal(isStalePostSendEcho("  你好世界\n", "你好世界", 1899, 1900), true);
+  // Voice dictation frequently appends terminal punctuation right after tapping send
+  assert.equal(isStalePostSendEcho("手机端发送还是有一个问题。", "手机端发送还是有一个问题", 1400, 1900), true);
+  assert.equal(isStalePostSendEcho("真的吗？！", "真的吗", 1400, 1900), true);
+  assert.equal(isStalePostSendEcho("hello world.", "hello world", 1400, 1900), true);
+  assert.equal(isStalePostSendEcho("你好世界", "你好世界。", 1400, 1900), true);
+  // New text typed immediately after sending must not be dropped (even prefix/suffix edits)
+  assert.equal(isStalePostSendEcho("再补一句", "你好世界", 1050, 1900), false);
+  assert.equal(isStalePostSendEcho("你好世界2", "你好世界", 1050, 1900), false);
+  assert.equal(isStalePostSendEcho("你好", "你好世界", 1050, 1900), false);
+  // Punctuation-only input must not match empty normalized string
+  assert.equal(isStalePostSendEcho("。", "！", 1050, 1900), false);
   // After guard window expires, even identical text is accepted
-  assert.equal(isStalePostSendEcho("你好世界", "你好世界", 1201, 1200), false);
+  assert.equal(isStalePostSendEcho("你好世界", "你好世界", 1901, 1900), false);
   // Empty input is never flagged
-  assert.equal(isStalePostSendEcho("", "你好世界", 1050, 1200), false);
+  assert.equal(isStalePostSendEcho("", "你好世界", 1050, 1900), false);
+});
+
+test("isUncertainSendError flags all relay/transport disconnects and timeouts", () => {
+  const uncertainCases = [
+    "relay_disconnected",
+    "session_closed",
+    "host_offline",
+    "remote_closed",
+    "中继连接已断开",
+    "无法连接到中继服务器",
+    "与目标电脑握手超时",
+    "远程请求超时",
+    "响应解压失败",
+    "TypeError: Failed to fetch",
+    "Load failed",
+    "HTTP 502",
+    "HTTP 503",
+    "HTTP 504",
+  ];
+  for (const msg of uncertainCases) {
+    assert.equal(isUncertainSendError(msg), true, `expected uncertain for: ${msg}`);
+  }
+  const definiteCases = ["当前没有选中的话题", "消息内容不能为空", "HTTP 400", "HTTP 404"];
+  for (const msg of definiteCases) {
+    assert.equal(isUncertainSendError(msg), false, `expected definite for: ${msg}`);
+  }
+});
+
+test("MobileComposer remounts textarea by epoch on send and never silently stuffs failed text back", () => {
+  const src = readFileSync(new URL("../src/components/MobileComposer.tsx", import.meta.url), "utf8");
+  assert.match(src, /key=\{\`\$\{draftKey\}:\$\{inputEpoch\}\`\}/);
+  assert.match(src, /inputEpochRef\.current\s*=\s*nextEpoch/);
+  // Ensure catch block uses recovery banner instead of silently calling onDraftChange({ text: raw ... })
+  const catchSlice = src.slice(src.indexOf("} catch (err) {"), src.indexOf("} finally {"));
+  assert.ok(catchSlice.includes("setFailedRecoverDraft("));
+  assert.equal(catchSlice.includes("onDraftChange("), false);
 });
 
 test("parseFileRefRange extracts clean paths and optional line ranges", () => {

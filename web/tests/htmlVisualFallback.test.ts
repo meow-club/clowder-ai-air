@@ -43,6 +43,7 @@ function createHarness(initialOnline: boolean) {
   const document: any = {
     nodeType: 9,
     body: null,
+    documentElement: { style: {} },
     addEventListener(type: string, fn: Listener) {
       (docListeners[type] ||= []).push(fn);
     },
@@ -64,6 +65,7 @@ function createHarness(initialOnline: boolean) {
   };
   const win: any = {
     parent,
+    innerWidth: 1024,
     addEventListener(type: string, fn: Listener) {
       (winListeners[type] ||= []).push(fn);
     },
@@ -125,6 +127,79 @@ function createHarness(initialOnline: boolean) {
     },
   };
 }
+
+function preview(height: number) {
+  const h = createHarness(true);
+  h.win.innerHeight = 64;
+  h.win.getComputedStyle = (el: any) => el.style;
+  h.document.body = {
+    offsetHeight: height, scrollHeight: height, clientHeight: height, children: [], style: {},
+    getBoundingClientRect() { return { width: h.win.innerWidth, height: this.offsetHeight, top: 0 }; },
+  };
+  h.document.styleSheets = [];
+  return h;
+}
+
+test("matched viewport heights follow the preview width and can shrink after a resize", () => {
+  for (const style of [{ height: "100vh" }, { minHeight: "100dvh" }]) {
+    const h = preview(70);
+    const stage = { offsetHeight: 70, offsetWidth: 1024 };
+    h.document.styleSheets = [{
+      ownerNode: { tagName: "STYLE" }, cssRules: [{ selectorText: "main", style }],
+    }];
+    h.document.querySelectorAll = (selector: string) => selector === "main" ? [stage] : [];
+    h.emitWindow("DOMContentLoaded");
+    assert.equal(h.posted.at(-1)?.msg.height, 576);
+    h.win.innerWidth = 360;
+    stage.offsetWidth = 360;
+    stage.offsetHeight = 576;
+    h.win.innerHeight = h.document.body.offsetHeight = h.document.body.scrollHeight = 576;
+    h.emitWindow("resize");
+    h.win.clowder.notifyHeight();
+    assert.equal(h.posted.at(-1)?.msg.height, 420);
+  }
+});
+
+test("inline viewport plus a footer does not keep growing, and tall articles retain their height", () => {
+  const h = preview(134);
+  const stage = { style: { height: "100vh" }, offsetHeight: 64, offsetWidth: 1024 };
+  h.document.querySelectorAll = (selector: string) => selector === "[style]" ? [stage] : [];
+  h.emitWindow("DOMContentLoaded");
+  h.win.innerHeight = stage.offsetHeight = 576;
+  h.document.body.scrollHeight = 646;
+  h.emitWindow("resize");
+  assert.equal(h.posted.at(-1)?.msg.height, 576);
+
+  const article = preview(940);
+  article.document.body.style.minHeight = "100vh";
+  article.document.body.offsetWidth = 1024;
+  article.document.querySelectorAll = () => [article.document.body];
+  article.emitWindow("DOMContentLoaded");
+  article.win.innerHeight = 940;
+  article.emitWindow("resize");
+  assert.equal(article.posted.at(-1)?.msg.height, 940);
+});
+
+test("fixed stages and clipped slides get room while small charts and toolbars stay compact", () => {
+  const h = preview(70);
+  const panel = {
+    style: { position: "fixed" },
+    getBoundingClientRect: () => ({ top: 40, width: 1024, height: 24 }),
+  };
+  h.document.body.children.push(panel);
+  h.emitWindow("DOMContentLoaded");
+  assert.equal(h.posted.at(-1)?.msg.height, 70);
+  panel.getBoundingClientRect = () => ({ top: 0, width: 1024, height: 64 });
+  h.win.clowder.notifyHeight();
+  assert.equal(h.posted.at(-1)?.msg.height, 576);
+
+  const clipped = preview(64);
+  clipped.document.documentElement.style.overflowY = "hidden";
+  clipped.document.body.style.overflowY = "hidden";
+  clipped.document.body.scrollHeight = 380;
+  clipped.win.clowder.notifyHeight();
+  assert.equal(clipped.posted.at(-1)?.msg.height, 576);
+});
 
 test("prelude bridge keeps clowder bridge ids and only accepts theme updates from parent", () => {
   const harness = createHarness(true);

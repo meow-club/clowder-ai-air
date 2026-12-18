@@ -1668,6 +1668,7 @@ export function ChatPane({
           agents={agents}
           onOpenFile={handleOpenFile}
           onQuoteFile={handleQuoteFile}
+          onOpenWork={onOpenWork}
         />
       )}
 

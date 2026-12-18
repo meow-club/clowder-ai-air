@@ -5,6 +5,7 @@ import {
   Copy,
   Laptop,
   Lock,
+  Pencil,
   QrCode,
   RefreshCw,
   Smartphone,
@@ -56,6 +57,9 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [editingClientId, setEditingClientId] = useState<string | null>(null);
+  const [editingClientName, setEditingClientName] = useState("");
+  const [renamingClientId, setRenamingClientId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
@@ -74,6 +78,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const relayInputRef = useRef<HTMLInputElement>(null);
+  const clientInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const cancelClientRenameRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
 
@@ -295,6 +301,32 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setPairingBusy(false);
+    }
+  };
+
+  const handleCommitClientName = async (clientId: string, originalName: string) => {
+    if (cancelClientRenameRef.current) {
+      cancelClientRenameRef.current = false;
+      setEditingClientId(null);
+      setEditingClientName("");
+      return;
+    }
+    const trimmed = editingClientName.trim();
+    setEditingClientId(null);
+    setEditingClientName("");
+    if (!trimmed || trimmed === (originalName || "").trim() || renamingClientId === clientId) {
+      return;
+    }
+    setRenamingClientId(clientId);
+    setError("");
+    try {
+      const st = await api.renameRelayClient(clientId, trimmed);
+      setStatus(st);
+      triggerSavedFlash();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRenamingClientId(null);
     }
   };
 
@@ -669,6 +701,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                   onChange={(e) => setDeviceName(e.target.value)}
                   onBlur={() => void handleCommitInlineName()}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === "Enter") {
                       e.currentTarget.blur();
                     } else if (e.key === "Escape" && status) {
@@ -783,39 +816,93 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                 <span className="devices-sec-meta">{clients.length} 台</span>
               </div>
               <div className="inset-group">
-                {clients.map((c, idx) => (
-                  <div key={c.clientId}>
-                    {idx > 0 && <div className="inset-div" />}
-                    <div className="devices-client-row">
-                      <div className="devices-client-left">
-                        <span className="devices-client-ico">
-                          <Smartphone size={14} />
-                        </span>
-                        <div className="devices-client-text">
-                          <span className="devices-client-name">
-                            {c.name || "手机浏览器"}
+                {clients.map((c, idx) => {
+                  const isEditing = editingClientId === c.clientId;
+                  const isBusy =
+                    renamingClientId === c.clientId || revokingId === c.clientId;
+                  const displayName = c.name || "手机浏览器";
+                  return (
+                    <div key={c.clientId}>
+                      {idx > 0 && <div className="inset-div" />}
+                      <div className="devices-client-row">
+                        <div className="devices-client-left">
+                          <span className="devices-client-ico">
+                            <Smartphone size={14} />
                           </span>
-                          <span className="devices-client-meta">
-                            {c.clientId.toUpperCase()}
-                            {c.lastSeenAt
-                              ? ` · 最近连接 ${formatTimeShort(c.lastSeenAt)}`
-                              : ""}
-                          </span>
+                          <div className="devices-client-text">
+                            <input
+                              ref={(el) => {
+                                clientInputRefs.current[c.clientId] = el;
+                              }}
+                              type="text"
+                              className="devices-client-name"
+                              value={isEditing ? editingClientName : displayName}
+                              placeholder="手机名称"
+                              maxLength={60}
+                              disabled={isBusy}
+                              aria-label={`设备 ${displayName} 的名称`}
+                              title="点击直接修改设备名称"
+                              onFocus={() => {
+                                cancelClientRenameRef.current = false;
+                                setEditingClientId(c.clientId);
+                                setEditingClientName(displayName);
+                              }}
+                              onChange={(e) => setEditingClientName(e.target.value)}
+                              onBlur={() =>
+                                void handleCommitClientName(c.clientId, c.name || "")
+                              }
+                              onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing) return;
+                                if (e.key === "Enter") {
+                                  e.currentTarget.blur();
+                                } else if (e.key === "Escape") {
+                                  cancelClientRenameRef.current = true;
+                                  setEditingClientId(null);
+                                  setEditingClientName("");
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                            />
+                            <span className="devices-client-meta">
+                              {c.clientId.toUpperCase()}
+                              {c.lastSeenAt
+                                ? ` · 最近连接 ${formatTimeShort(c.lastSeenAt)}`
+                                : ""}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="devices-client-actions">
+                          <button
+                            type="button"
+                            className="icon-btn devices-rename-btn"
+                            title="重命名设备"
+                            aria-label={`重命名 ${displayName}`}
+                            disabled={isBusy}
+                            onClick={() => {
+                              const input = clientInputRefs.current[c.clientId];
+                              if (input) {
+                                input.focus();
+                                input.select();
+                              }
+                            }}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn devices-revoke-btn"
+                            title="吊销此设备权限"
+                            aria-label={`吊销 ${displayName} 权限`}
+                            disabled={isBusy}
+                            onClick={() => void handleRevoke(c.clientId)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        className="icon-btn devices-revoke-btn"
-                        title="吊销此设备权限"
-                        aria-label={`吊销 ${c.name || "手机浏览器"} 权限`}
-                        disabled={revokingId === c.clientId}
-                        onClick={() => void handleRevoke(c.clientId)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           ) : (

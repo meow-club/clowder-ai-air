@@ -59,6 +59,7 @@ import {
   shortenModelLabel,
 } from "../lib/topicEffort";
 import { fetchCached, getCached, subscribeCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
+import { refreshHarnessesThenNotify } from "../lib/harnessRefresh";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
   AVATAR_SIZE,
@@ -510,7 +511,7 @@ export function SettingsModal({
     }
   }, []);
 
-  const loadHarnesses = async (refresh = false) => {
+  const loadHarnesses = async (refresh = false): Promise<boolean> => {
     setScanning(true);
     try {
       const list = await fetchCached(
@@ -521,8 +522,10 @@ export function SettingsModal({
       syncDetectedHarnesses(list);
       setHarnesses(list);
       onHarnessesLoaded?.(list);
+      return true;
     } catch {
       // keep existing fallback
+      return false;
     } finally {
       setScanning(false);
     }
@@ -1171,10 +1174,11 @@ export function SettingsModal({
                       </div>
                     )}
 
-                    {draft.runtimeUnavailable && (
+                    {selectedAgent?.runtimeUnavailable && (
                       <div className="member-unready-banner" role="status">
                         <span className="member-unready-text">
-                          已从默认成员中隐藏：{draft.runtimeUnavailableReason || "未登录或缺少有效凭证"}
+                          已从默认成员中隐藏：
+                          {selectedAgent.runtimeUnavailableReason || "未登录或缺少有效凭证"}
                         </span>
                         <button
                           type="button"
@@ -1799,6 +1803,7 @@ export function SettingsModal({
                             model={draft.model}
                             reasoningEffort={draft.reasoningEffort}
                             scanning={scanning}
+                            hasReadinessBanner={Boolean(selectedAgent?.runtimeUnavailable)}
                             anchorRef={modelTriggerRef}
                             onSelectModel={(nextModel, nextEffort, shouldClose) => {
                               updateMemberDraft(
@@ -1819,7 +1824,12 @@ export function SettingsModal({
                                 true,
                               )
                             }
-                            onRefresh={() => void loadHarnesses(true)}
+                            onRefresh={() =>
+                              void refreshHarnessesThenNotify(
+                                () => loadHarnesses(true),
+                                () => onAgentsChangedRef.current(),
+                              )
+                            }
                             onClose={() => setOpenPop("none")}
                           />
                         )}

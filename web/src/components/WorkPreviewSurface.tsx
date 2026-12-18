@@ -39,9 +39,11 @@ import {
   workDownloadKey,
   type WorkDownloadState,
 } from "../lib/workDownload";
+import { resolveWorkFileKind } from "../lib/workFileKind";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
 
 export const WORK_KIND_LABELS: Record<WorkKind, string> = {
   html: "交互页",
@@ -71,22 +73,6 @@ export function formatRelativeWorkTime(iso: string): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-function isMarkdownVersion(v: WorkVersion): boolean {
-  const lower = v.fileName.toLowerCase();
-  return (
-    lower.endsWith(".md") ||
-    lower.endsWith(".markdown") ||
-    v.mimeType.toLowerCase().includes("markdown")
-  );
-}
-
-function isPDFVersion(v: WorkVersion): boolean {
-  return (
-    v.fileName.toLowerCase().endsWith(".pdf") ||
-    v.mimeType.toLowerCase().includes("application/pdf")
-  );
-}
-
 interface WorkPreviewSurfaceProps {
   workId: string;
   initialWork?: Work | null;
@@ -97,6 +83,7 @@ interface WorkPreviewSurfaceProps {
   onQuoteWork: (work: Work, version: WorkVersion) => void;
   onWorkUpdated: (work: Work) => void;
   onWorkDeleted: (workId: string) => void;
+  onOpenWork?: (workId: string, version?: number) => void;
 }
 
 function workDetailCacheKey(workId: string): string {
@@ -117,6 +104,7 @@ export function WorkPreviewSurface({
   onQuoteWork,
   onWorkUpdated,
   onWorkDeleted,
+  onOpenWork,
 }: WorkPreviewSurfaceProps) {
   const seedWork = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
   const [work, setWork] = useState<Work | null>(seedWork);
@@ -219,11 +207,15 @@ export function WorkPreviewSurface({
       controller.dispose();
     };
   }, [downloadScopeKey, activeWorkId, activeVersionNum]);
+  const provider = useContentProvider(activeVer?.fileName);
+  const docKind =
+    work && work.kind === "doc" && activeVer
+      ? resolveWorkFileKind(activeVer.fileName, activeVer.mimeType, Boolean(provider))
+      : null;
 
   const needsTextFetch = Boolean(
-    work &&
-      activeVer &&
-      ((work.kind === "doc" && !isPDFVersion(activeVer)) ||
+    work && activeVer &&
+      ((docKind === "text" || docKind === "markdown") ||
         (work.kind === "html" && htmlMode === "source")),
   );
 
@@ -263,7 +255,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [work, activeVer, needsTextFetch]);
+  }, [work?.id, activeVer?.version, needsTextFetch]);
 
   const commitTitle = async () => {
     if (!work) return;
@@ -619,7 +611,7 @@ export function WorkPreviewSurface({
           </div>
         )}
 
-        {work.kind === "doc" && isPDFVersion(activeVer) && (
+        {docKind === "pdf" && (
           <iframe
             key={`${work.id}-${activeVer.version}-pdf`}
             src={rawUrl}
@@ -628,12 +620,24 @@ export function WorkPreviewSurface({
           />
         )}
 
-        {work.kind === "doc" && !isPDFVersion(activeVer) && (
+        {docKind === "content_provider" && provider && (
+          <PluginViewFrame
+            mode="content_provider"
+            pluginId={provider.pluginId}
+            entry={provider.entry}
+            title={provider.title}
+            source={{ url: rawUrl, name: activeVer.fileName, size: activeVer.sizeBytes }}
+            className="work-detail-iframe"
+            onOpenWork={onOpenWork}
+          />
+        )}
+
+        {(docKind === "text" || docKind === "markdown") && (
           textLoading ? (
             <div className="works-empty">
               <p>正在读取文档内容…</p>
             </div>
-          ) : isMarkdownVersion(activeVer) ? (
+          ) : docKind === "markdown" ? (
             <div className="work-detail-doc">
               <MarkdownContent
                 content={textContent ?? ""}
@@ -644,6 +648,16 @@ export function WorkPreviewSurface({
           ) : (
             <pre className="work-detail-code">{textContent ?? ""}</pre>
           )
+        )}
+
+        {docKind === "unsupported" && (
+          <div className="works-empty">
+            <FileText size={24} />
+            <h3>暂不支持内嵌预览</h3>
+            <p>
+              「{activeVer.fileName}」无法按文本读取，请<a href={downloadUrl} download={activeVer.fileName} style={{ color: "var(--blue)" }}>下载文件</a>后用本机应用打开。
+            </p>
+          </div>
         )}
 
         {work.kind === "media" && (

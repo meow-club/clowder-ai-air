@@ -107,9 +107,16 @@ export function buildSafeDownloadHref(src: string): string {
   return trimmed.includes("?") ? `${trimmed}&download=1` : `${trimmed}?download=1`;
 }
 
+const TRAILING_ECHO_PUNCT_RE = /[。！？，、；：.!?,;:…\s]+$/u;
+
+function normalizeForEchoCompare(text: string): string {
+  return text.trim().replace(TRAILING_ECHO_PUNCT_RE, "").trim();
+}
+
 /**
  * Determines whether an incoming textarea onChange value right after sending is a stale
- * IME / voice-dictation rebound of the text we just submitted.
+ * IME / voice-dictation rebound of the text we just submitted (including cases where
+ * dictation finalizes trailing punctuation like "。" right after the send tap).
  */
 export function isStalePostSendEcho(
   nextValue: string,
@@ -120,7 +127,21 @@ export function isStalePostSendEcho(
   if (nowMs > guardUntilMs || !lastSentRaw) return false;
   const trimmedNext = nextValue.trim();
   if (!trimmedNext) return false;
-  return trimmedNext === lastSentRaw || nextValue === lastSentRaw;
+  if (trimmedNext === lastSentRaw || nextValue === lastSentRaw) return true;
+  const normNext = normalizeForEchoCompare(trimmedNext);
+  const normSent = normalizeForEchoCompare(lastSentRaw);
+  return Boolean(normNext) && normNext === normSent;
+}
+
+const UNCERTAIN_SEND_ERROR_RE =
+  /超时|timeout|timed out|session_closed|relay_disconnected|remote_closed|disconnected|中继|离线|offline|无法连接|网络|network|failed to fetch|load failed|abort|socket|解压|HTTP\s*50[234]/i;
+
+/**
+ * Returns true when a send error comes from a transport/relay/timeout blip where the
+ * host daemon may have already accepted the message.
+ */
+export function isUncertainSendError(message: string): boolean {
+  return UNCERTAIN_SEND_ERROR_RE.test(message);
 }
 
 /**

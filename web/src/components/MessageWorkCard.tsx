@@ -7,8 +7,10 @@ import {
   type Work,
   type WorkCardRef,
 } from "../lib/api";
+import { resolveWorkFileKind } from "../lib/workFileKind";
 import { useRelayMediaUrl } from "./RelayImage";
 import { WorkCardThumbnail } from "./WorkCard";
+import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
 import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "./MessageWorkCard.css";
@@ -35,28 +37,12 @@ function guessMimeType(fileName: string, kind: WorkCardRef["kind"]): string {
   if (kind === "doc") {
     if (lower.endsWith(".pdf")) return "application/pdf";
     if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "text/markdown";
-    return "text/plain";
+    return "application/octet-stream";
   }
   if (lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")) {
     return "video/mp4";
   }
   return "audio/mpeg";
-}
-
-function isMarkdownFile(fileName: string, mimeType: string): boolean {
-  const lower = fileName.toLowerCase();
-  return (
-    lower.endsWith(".md") ||
-    lower.endsWith(".markdown") ||
-    mimeType.toLowerCase().includes("markdown")
-  );
-}
-
-function isPdfFile(fileName: string, mimeType: string): boolean {
-  return (
-    fileName.toLowerCase().endsWith(".pdf") ||
-    mimeType.toLowerCase().includes("application/pdf")
-  );
 }
 
 /**
@@ -75,26 +61,40 @@ export function MessageWorkCard({
   const [expanded, setExpanded] = useState(false);
   const [docText, setDocText] = useState<string | null>(null);
   const [docLoading, setDocLoading] = useState(false);
+  const provider = useContentProvider(workRef.fileName);
 
   const rawUrl = workVersionRawUrl(workRef.workId, workRef.version);
+  const downloadUrl = workVersionRawUrl(workRef.workId, workRef.version, true);
   const previewUrl =
     workRef.kind === "html" ? workHTMLPreviewUrl(workRef.workId, workRef.version) : rawUrl;
   const { resolvedUrl: mediaUrl } = useRelayMediaUrl(expanded ? previewUrl : "");
   const effectiveRawUrl = mediaUrl || previewUrl;
-  const resolvedMime = useMemo(() => {
-    if (work?.latest?.version === workRef.version && work.latest.mimeType) {
-      return work.latest.mimeType;
-    }
-    const matchedVer = work?.versions?.find((v) => v.version === workRef.version);
-    if (matchedVer?.mimeType) return matchedVer.mimeType;
-    return guessMimeType(workRef.fileName, workRef.kind);
-  }, [work, workRef]);
-
-  const thumbWork: Work = useMemo(() => {
-    const matchedVer =
+  const matchedVersion = useMemo(
+    () =>
       work?.latest?.version === workRef.version
         ? work.latest
-        : work?.versions?.find((v) => v.version === workRef.version);
+        : work?.versions?.find((v) => v.version === workRef.version),
+    [work, workRef.version],
+  );
+  const resolvedMime = useMemo(() => {
+    if (matchedVersion?.mimeType) return matchedVersion.mimeType;
+    return guessMimeType(workRef.fileName, workRef.kind);
+  }, [matchedVersion, workRef.fileName, workRef.kind]);
+
+  const docKind =
+    workRef.kind === "doc"
+      ? resolveWorkFileKind(workRef.fileName, resolvedMime, Boolean(provider))
+      : null;
+  const isDocText = docKind === "text" || docKind === "markdown";
+
+  const thumbWork: Work = useMemo(() => {
+    const latest =
+      matchedVersion &&
+      workRef.kind === "doc" &&
+      !isDocText &&
+      matchedVersion.excerpt
+        ? { ...matchedVersion, excerpt: "" }
+        : matchedVersion;
     return {
       id: workRef.workId,
       slug: workRef.slug,
@@ -102,7 +102,7 @@ export function MessageWorkCard({
       kind: workRef.kind,
       topicId,
       latestVersion: workRef.version,
-      latest: matchedVer ?? {
+      latest: latest ?? {
         id: `${workRef.workId}-v${workRef.version}`,
         workId: workRef.workId,
         version: workRef.version,
@@ -115,9 +115,8 @@ export function MessageWorkCard({
       createdAt: work?.createdAt ?? "",
       updatedAt: work?.updatedAt ?? "",
     };
-  }, [work, workRef, topicId, resolvedMime]);
+  }, [work, workRef, topicId, resolvedMime, matchedVersion, isDocText]);
 
-  const isDocText = workRef.kind === "doc" && !isPdfFile(workRef.fileName, resolvedMime);
   const isVideo = workRef.kind === "media" && resolvedMime.startsWith("video/");
 
   useEffect(() => {
@@ -221,7 +220,7 @@ export function MessageWorkCard({
             </div>
           )}
 
-          {workRef.kind === "doc" && isPdfFile(workRef.fileName, resolvedMime) && (
+          {docKind === "pdf" && (
             <iframe
               key={`${workRef.workId}-${workRef.version}-pdf`}
               src={effectiveRawUrl}
@@ -230,18 +229,40 @@ export function MessageWorkCard({
             />
           )}
 
+          {docKind === "content_provider" && provider && (
+            <PluginViewFrame
+              mode="content_provider"
+              pluginId={provider.pluginId}
+              entry={provider.entry}
+              title={provider.title}
+              source={{
+                url: rawUrl,
+                name: workRef.fileName,
+                ...(matchedVersion ? { size: matchedVersion.sizeBytes } : {}),
+              }}
+              className="msg-work-inline-iframe"
+              onOpenWork={onOpenWork}
+            />
+          )}
+
           {isDocText && (
             docLoading ? (
               <div className="msg-work-inline-note">正在读取文档…</div>
             ) : docText === null ? (
               <div className="msg-work-inline-note">未能加载文档正文，请点右侧「作品库」查看。</div>
-            ) : isMarkdownFile(workRef.fileName, resolvedMime) ? (
+            ) : docKind === "markdown" ? (
               <div className="msg-work-inline-doc">
                 <MarkdownContent content={docText} topicId={topicId} agents={agents} />
               </div>
             ) : (
               <pre className="msg-work-inline-code">{docText}</pre>
             )
+          )}
+
+          {docKind === "unsupported" && (
+            <div className="msg-work-inline-note">
+              此格式不支持内嵌预览，可<a href={downloadUrl} download={workRef.fileName} style={{ color: "var(--blue)" }}>下载文件</a>后用本机应用打开。
+            </div>
           )}
 
           {workRef.kind === "media" && (
