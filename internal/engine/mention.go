@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -39,13 +40,15 @@ type aliasEntry struct {
 	aliasLower string
 	runeLen    int
 	agentID    string
+	explicit   bool
+	callable   bool
 }
 
 func buildAliasTable(agents []store.Agent) []aliasEntry {
 	var list []aliasEntry
 	seen := map[string]bool{}
 	explicitClaimed := map[string]bool{}
-	addEntry := func(raw string, agentID string) {
+	addEntry := func(raw, agentID string, explicit, callable bool) {
 		c := strings.TrimSpace(strings.TrimPrefix(raw, "@"))
 		if c == "" {
 			return
@@ -60,37 +63,42 @@ func buildAliasTable(agents []store.Agent) []aliasEntry {
 			aliasLower: low,
 			runeLen:    utf8.RuneCountInString(low),
 			agentID:    agentID,
+			explicit:   explicit,
+			callable:   callable,
 		})
 	}
 	for _, a := range agents {
-		if !a.IsCallable() {
-			continue
-		}
 		candidates := append([]string{a.Name, a.DisplayName}, a.Aliases...)
+		if !a.IsCallable() {
+			candidates = append([]string{a.ID}, candidates...)
+		}
 		for _, c := range candidates {
 			trimmed := strings.TrimSpace(strings.TrimPrefix(c, "@"))
 			if trimmed == "" {
 				continue
 			}
 			explicitClaimed[strings.ToLower(trimmed)] = true
-			addEntry(trimmed, a.ID)
+			addEntry(trimmed, a.ID, true, a.IsCallable())
 		}
 	}
 	for _, a := range agents {
-		if !a.IsCallable() {
-			continue
-		}
 		for _, implicit := range store.ImplicitMentionAliases(a) {
 			low := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(implicit, "@")))
 			if low == "" || explicitClaimed[low] {
 				continue
 			}
-			addEntry(implicit, a.ID)
+			addEntry(implicit, a.ID, false, a.IsCallable())
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].runeLen != list[j].runeLen {
 			return list[i].runeLen > list[j].runeLen
+		}
+		if list[i].explicit != list[j].explicit {
+			return list[i].explicit
+		}
+		if list[i].callable != list[j].callable {
+			return list[i].callable
 		}
 		return list[i].aliasLower < list[j].aliasLower
 	})
@@ -121,6 +129,37 @@ func stripNonMentionText(s string) string {
 	return s
 }
 
+func findUnavailableMentions(text string, agents []store.Agent) []store.Agent {
+	var out []store.Agent
+	seen := map[string]bool{}
+	parseUserMentions(text, agents, nil, func(a store.Agent) {
+		if !seen[a.ID] {
+			seen[a.ID] = true
+			out = append(out, a)
+		}
+	})
+	return out
+}
+
+func unavailableMentionError(blocked []store.Agent) error {
+	labels := make([]string, 0, len(blocked))
+	for _, a := range blocked {
+		name := strings.TrimSpace(a.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(a.Name)
+		}
+		if name == "" {
+			name = a.ID
+		}
+		label := fmt.Sprintf("%s（@%s）", name, a.ID)
+		if a.RuntimeUnavailable && strings.TrimSpace(a.RuntimeUnavailableReason) != "" {
+			label += "：" + strings.TrimSpace(a.RuntimeUnavailableReason)
+		}
+		labels = append(labels, label)
+	}
+	return fmt.Errorf("成员 %s 当前离线或已禁用，无法 @ 提及", strings.Join(labels, "、"))
+}
+
 func hasTag(text, tag string) bool {
 	low := strings.ToLower(stripNonMentionText(text))
 	target := "#" + strings.ToLower(tag)
@@ -141,13 +180,19 @@ func hasTag(text, tag string) bool {
 
 // ParseUserMentions extracts ordered, deduplicated available agent IDs from user text.
 func ParseUserMentions(text string, agents []store.Agent, topicParticipants []string) []string {
+	return parseUserMentions(text, agents, topicParticipants, nil)
+}
+
+func parseUserMentions(text string, agents []store.Agent, topicParticipants []string, onUnavailable func(store.Agent)) []string {
 	clean := stripNonMentionText(text)
 	low := strings.ToLower(clean)
 	table := buildAliasTable(agents)
 
 	availSet := map[string]bool{}
+	byID := map[string]store.Agent{}
 	availOrder := make([]string, 0, len(agents))
 	for _, a := range agents {
+		byID[a.ID] = a
 		if a.IsCallable() {
 			availSet[a.ID] = true
 			availOrder = append(availOrder, a.ID)
@@ -196,7 +241,13 @@ func ParseUserMentions(text string, agents []store.Agent, topicParticipants []st
 
 		for _, entry := range table {
 			if strings.HasPrefix(rest, entry.aliasLower) && isTokenBoundary(rest, len(entry.aliasLower)) {
-				add(entry.agentID)
+				if availSet[entry.agentID] {
+					add(entry.agentID)
+				} else if onUnavailable != nil {
+					if a, ok := byID[entry.agentID]; ok {
+						onUnavailable(a)
+					}
+				}
 				i += len(entry.aliasLower)
 				break
 			}

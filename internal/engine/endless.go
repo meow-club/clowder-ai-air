@@ -152,6 +152,13 @@ func (e *Engine) StartEndlessTopic(ctx context.Context, topicID string) (bool, e
 	if tp.Archived || !tp.EndlessMode || strings.TrimSpace(tp.LeadAgentID) == "" {
 		return false, nil
 	}
+	qs, err := e.store.GetTopicQueueState(ctx, topicID)
+	if err != nil {
+		return false, err
+	}
+	if qs.Paused {
+		return false, nil
+	}
 	lead, err := e.getResolvedAgent(ctx, tp.LeadAgentID)
 	if err != nil || !lead.IsCallable() {
 		return false, fmt.Errorf("统筹成员不可用")

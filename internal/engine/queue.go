@@ -376,11 +376,13 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 			if busy {
 				// Probe live handle directly rather than short-circuiting on static adapter table,
 				// so mock runners and plugin adapters that implement Steer work seamlessly.
-				msg, mErr := ensureMaterialized()
-				if mErr != nil {
-					return DispatchQueueResult{}, mErr
-				}
-				if ok, _ := e.trySteerActive(topicID, act.AgentID, steerPayload, msg.ID, steerMeta, rtAttachments...); ok {
+				if ok, _ := e.trySteerActive(topicID, act.AgentID, steerPayload, "", steerMeta, rtAttachments...); ok {
+					msg, mErr := ensureMaterialized()
+					if mErr != nil {
+						return DispatchQueueResult{}, mErr
+					}
+					_ = e.store.MarkMessagesSeen(ctx, topicID, act.AgentID, []string{msg.ID})
+					e.commitSteerSegment(topicID, act.AgentID, msg.ID)
 					steeredIDs = append(steeredIDs, act.AgentID)
 					consumedIDs = append(consumedIDs, act.AgentID)
 					continue
@@ -473,9 +475,13 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 	if err != nil {
 		return DispatchQueueResult{}, err
 	}
+	var msgPtr *store.Message
+	if materialized {
+		msgPtr = &triggerMsg
+	}
 	return DispatchQueueResult{
 		Queue:          snap,
-		Message:        &triggerMsg,
+		Message:        msgPtr,
 		SteeredIDs:     steeredIDs,
 		InterruptedIDs: interruptedIDs,
 		StartedIDs:     startedIDs,
