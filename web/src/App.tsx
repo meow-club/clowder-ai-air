@@ -57,6 +57,7 @@ import {
   writeTopicWorkbench,
   type TopicWorkbench,
 } from "./lib/workbenchTabs";
+import { CompanionPanel } from "./components/CompanionPanel";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
 import {
@@ -79,6 +80,7 @@ import {
   type Agent,
   type Approval,
   type CatCafePreset,
+  type CompanionSnapshot,
   type DeliveryMode,
   type DetectedHarness,
   type Message,
@@ -172,6 +174,8 @@ export function App() {
   const notificationPrefsRef = useRef<NotificationPrefs>(notificationPrefs);
   notificationPrefsRef.current = notificationPrefs;
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [companion, setCompanion] = useState<CompanionSnapshot | null>(null);
+  const [companionPanelOpen, setCompanionPanelOpen] = useState<boolean>(true);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
@@ -799,6 +803,15 @@ export function App() {
     };
   }, []);
 
+  const refreshCompanion = useCallback(async () => {
+    try {
+      const snap = await api.getCompanion();
+      setCompanion(snap);
+    } catch {
+      // keep previous companion state if unavailable
+    }
+  }, []);
+
   useEffect(() => {
     void refreshUIStyle();
     void refreshAgents();
@@ -808,7 +821,8 @@ export function App() {
     void refreshCommonsCount();
     void refreshSchedules();
     void refreshInbox();
-  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, refreshInbox]);
+    void refreshCompanion();
+  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, refreshInbox, refreshCompanion]);
 
   useEffect(() => {
     return () => {
@@ -899,6 +913,7 @@ export function App() {
       void refreshCommonsCount();
       void refreshSchedules();
       void refreshInbox();
+      void refreshCompanion();
       setCommonsRevision((n) => n + 1);
     };
     return subscribeGlobalEvents({
@@ -922,6 +937,9 @@ export function App() {
         } else {
           void refreshAgents();
         }
+      },
+      onCompanionUpdated: (snap) => {
+        setCompanion(snap);
       },
       onAgentsChanged: ({ agents: nextAgents }) => {
         if (nextAgents) {
@@ -1622,6 +1640,31 @@ export function App() {
         newTopicActive={showDraftCanvas}
         inboxActive={inboxOpen && !worksOpen && !libraryOpen && !usageOpen && !dataOpen && !schedulesOpen && !activeSidebarSlot}
         inboxPendingCount={inboxPendingCount}
+        companion={companion}
+        companionTopic={
+          companion?.config.topicId
+            ? topics.find((t) => t.id === companion.config.topicId) ?? null
+            : null
+        }
+        onOpenCompanion={() => {
+          void (async () => {
+            let snap = companion;
+            if (!snap || !snap.config.topicId) {
+              try {
+                snap = await api.getCompanion();
+                setCompanion(snap);
+              } catch {
+                return;
+              }
+            }
+            const tid = snap.config.topicId;
+            if (!tid) return;
+            if (!topics.some((t) => t.id === tid)) {
+              await refreshTopics();
+            }
+            openTopicById(tid);
+          })();
+        }}
         topicPendingCounts={topicPendingCounts}
         worksActive={worksOpen}
         worksCount={works.length}
@@ -1825,7 +1868,11 @@ export function App() {
               activeAgents={activeAgents}
               queue={topicQueue}
               onQueueChange={(next) => setTopicQueue(next)}
-              sceneOpen={sceneOpen}
+              sceneOpen={
+                companion && companion.config.topicId === activeTopic.id
+                  ? companionPanelOpen
+                  : sceneOpen
+              }
               centerTabs={workbenchByTopic[activeTopic.id] ?? EMPTY_TOPIC_WORKBENCH}
               onSelectCenterTab={(tabId) => selectCenterTab(activeTopic.id, tabId)}
               onCloseCenterTab={(tabId) => closeCenterTab(activeTopic.id, tabId)}
@@ -1833,11 +1880,15 @@ export function App() {
               onOpenFileTab={(fileRef) =>
                 upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
               }
-              onToggleScene={() =>
+              onToggleScene={() => {
+                if (companion && companion.config.topicId === activeTopic.id) {
+                  setCompanionPanelOpen((v) => !v);
+                  return;
+                }
                 applyTopicWorkbench(activeTopic.id, (curr) =>
                   setWorkbenchSceneOpen(curr, !curr.sceneOpen),
-                )
-              }
+                );
+              }}
               onOpenFilesPanel={(openAttachPicker = false) => {
                 applyTopicWorkbench(activeTopic.id, (curr) =>
                   setWorkbenchSceneOpen(curr, true),
@@ -1941,10 +1992,65 @@ export function App() {
               onSpawnSubtopic={async (opts) => {
                 await handleSpawnSubtopic(activeTopic, opts);
               }}
+              companionSnapshot={
+                companion && companion.config.topicId === activeTopic.id ? companion : null
+              }
+              onSwitchCompanionMainCat={async (agentId) => {
+                const updated = await api.updateCompanionConfig({ mainAgentId: agentId });
+                setCompanion(updated);
+                await refreshTopics();
+              }}
             />
 
-            {sceneOpen && (
-              <ScenePanel
+            {companion && companion.config.topicId === activeTopic.id ? (
+              companionPanelOpen && (
+                <CompanionPanel
+                  snapshot={companion}
+                  agents={agents}
+                  width={effectiveSceneWidth}
+                  resizer={
+                    <PaneResizer
+                      side="right"
+                      variant="edge"
+                      width={effectiveSceneWidth}
+                      defaultWidth={SCENE_WIDTH_SPEC.defaultWidth}
+                      minWidth={SCENE_WIDTH_SPEC.minWidth}
+                      maxWidth={sceneMaxWidth}
+                      label="调整右侧记忆与挂念面板宽度"
+                      onChange={(next) => {
+                        const ratio = sceneWidthRatioFromWidth(next, viewportWidth);
+                        applyTopicWorkbench(
+                          activeTopic.id,
+                          (curr) => setSceneWidthRatio(curr, ratio),
+                          false,
+                        );
+                      }}
+                      onCommit={(finalWidth) => {
+                        const ratio = sceneWidthRatioFromWidth(finalWidth, viewportWidth);
+                        applyTopicWorkbench(activeTopic.id, (curr) =>
+                          setSceneWidthRatio(curr, ratio),
+                        );
+                      }}
+                      onReset={() => {
+                        const ratio = sceneWidthRatioFromWidth(
+                          SCENE_WIDTH_SPEC.defaultWidth,
+                          viewportWidth,
+                        );
+                        applyTopicWorkbench(activeTopic.id, (curr) =>
+                          setSceneWidthRatio(curr, ratio),
+                        );
+                      }}
+                    />
+                  }
+                  onSnapshotChange={(next) => setCompanion(next)}
+                  onSendChatPrompt={(text) => {
+                    void api.postMessage(activeTopic.id, text, {});
+                  }}
+                />
+              )
+            ) : (
+              sceneOpen && (
+                <ScenePanel
                 width={effectiveSceneWidth}
                 resizer={
                   <PaneResizer
@@ -2021,6 +2127,7 @@ export function App() {
                 }}
                 onOpenWork={(workId, version) => openWorkView(workId, version)}
               />
+              )
             )}
           </FileActionProvider>
         ) : (

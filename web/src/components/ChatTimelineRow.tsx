@@ -832,6 +832,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               </span>
             )}
             <span className="msg-meta">{formatTime(m.createdAt)}</span>
+            {m.routingNote?.startsWith("proactive") && (
+              <span className="msg-proactive-pill">主动</span>
+            )}
             {m.status === "interrupted" && (
               <span className="msg-meta" style={{ color: "var(--amber)" }}>
                 已中断
@@ -898,7 +901,15 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           </button>
         )}
 
-        {m.routingNote && <div className="msg-route-note">{m.routingNote}</div>}
+        {m.routingNote && !m.routingNote.startsWith("proactive") && (
+          <div className="msg-route-note">{m.routingNote}</div>
+        )}
+        {m.routingNote?.startsWith("proactive:") &&
+          m.routingNote.slice("proactive:".length).trim() && (
+            <div className="msg-proactive-cue">
+              来自：{m.routingNote.slice("proactive:".length).trim()}
+            </div>
+          )}
 
         {timelineBlocks.map((block, blockIdx) => {
           const isTrailingBlock = blockIdx === timelineBlocks.length - 1;

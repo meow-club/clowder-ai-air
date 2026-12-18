@@ -1,0 +1,388 @@
+package companion
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+const (
+	organizerTickEvery = 2 * time.Minute
+	organizerTimeout   = 4 * time.Minute
+	maxDeltaMsgs       = 45
+	maxMsgSnippetRunes = 420
+)
+
+// Start launches the background auto-organize ticker (stopped cleanly on handover drain / shutdown).
+func (m *Manager) Start() {
+	m.loopMu.Lock()
+	if m.started {
+		m.loopMu.Unlock()
+		return
+	}
+	m.started = true
+	m.stopCh = make(chan struct{})
+	loopCtx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	stopCh := m.stopCh
+	m.loopMu.Unlock()
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		// Wait briefly after boot so local server HTTP/CLI endpoints are ready before checking.
+		select {
+		case <-stopCh:
+			return
+		case <-time.After(15 * time.Second):
+		}
+		m.tick(loopCtx)
+		ticker := time.NewTicker(organizerTickEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				m.tick(loopCtx)
+			}
+		}
+	}()
+}
+
+// Stop halts the background auto-organize ticker.
+func (m *Manager) Stop() {
+	m.loopMu.Lock()
+	if !m.started {
+		m.loopMu.Unlock()
+		return
+	}
+	m.started = false
+	cancel := m.cancel
+	m.cancel = nil
+	close(m.stopCh)
+	m.loopMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.wg.Wait()
+}
+
+func (m *Manager) tick(ctx context.Context) {
+	if m.store == nil || m.runners == nil {
+		return
+	}
+	if _, err := m.EnsureReady(ctx); err != nil {
+		return
+	}
+	now := m.nowFn()
+
+	m.mu.Lock()
+	cfg := m.cfg
+	loops := append([]OpenLoop{}, m.loops...)
+	busy := m.organizing
+	m.mu.Unlock()
+
+	if busy || !cfg.AutoOrganize {
+		return
+	}
+
+	dueLoop := hasDuePendingLoop(loops, now)
+	intervalDue := true
+	if cfg.LastOrganizedAt != "" {
+		if prev, err := time.Parse(time.RFC3339, cfg.LastOrganizedAt); err == nil {
+			interval := time.Duration(cfg.IntervalHours) * time.Hour
+			if interval < time.Hour {
+				interval = time.Hour
+			}
+			intervalDue = now.Sub(prev) >= interval
+		}
+	}
+	// If neither the cadence interval nor any due open loop has arrived, skip with zero DB/LLM cost.
+	if !intervalDue && !dueLoop {
+		return
+	}
+	// Even when a due loop triggers early, wait at least 30 minutes between automatic runs.
+	if !intervalDue && cfg.LastOrganizedAt != "" {
+		if prev, err := time.Parse(time.RFC3339, cfg.LastOrganizedAt); err == nil && now.Sub(prev) < 30*time.Minute {
+			return
+		}
+	}
+
+	var since time.Time
+	if cfg.LastScannedCreatedAt != "" {
+		since, _ = time.Parse(time.RFC3339Nano, cfg.LastScannedCreatedAt)
+	}
+	hasNewUserMsg, err := m.store.HasUserMessageSince(ctx, since)
+	if err != nil {
+		return
+	}
+	if !hasNewUserMsg && !dueLoop {
+		// Zero-cost skip when there is no new conversation and no due open loop.
+		return
+	}
+
+	if _, err := m.OrganizeNow(ctx, false); err != nil {
+		applog.Warn("companion", "auto_organize_failed", "err", err)
+	}
+}
+
+func hasDuePendingLoop(loops []OpenLoop, now time.Time) bool {
+	for _, lp := range loops {
+		if lp.Status == "done" || strings.TrimSpace(lp.DueAt) == "" {
+			continue
+		}
+		if due, err := time.Parse(time.RFC3339, lp.DueAt); err == nil && !due.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// OrganizeNow runs one delta-triggered (with full-history searchable) organize pass via the Main Cat.
+func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult, error) {
+	if m.store == nil || m.runners == nil {
+		return OrganizeResult{}, errors.New("companion organizer dependencies are not configured")
+	}
+	if _, err := m.EnsureReady(ctx); err != nil {
+		return OrganizeResult{}, err
+	}
+
+	m.mu.Lock()
+	if m.organizing {
+		m.mu.Unlock()
+		return OrganizeResult{Skipped: true, SkipReason: "正在整理中，请稍候"}, nil
+	}
+	m.organizing = true
+	m.runUpdatedID = map[string]bool{}
+	m.runSentSay = false
+	cfg := m.cfg
+	mems := append([]Memory{}, m.memories...)
+	loops := append([]OpenLoop{}, m.loops...)
+	m.mu.Unlock()
+
+	m.publishUpdated(ctx)
+
+	var runErr error
+	var res OrganizeResult
+	defer func() {
+		now := m.nowFn()
+		m.mu.Lock()
+		updated := make([]string, 0, len(m.runUpdatedID))
+		for id := range m.runUpdatedID {
+			updated = append(updated, id)
+		}
+		sentSay := m.runSentSay
+		m.organizing = false
+		m.runUpdatedID = nil
+		m.runSentSay = false
+		if runErr != nil {
+			m.cfg.LastOrganizeError = runErr.Error()
+		} else if !res.Skipped {
+			m.cfg.LastOrganizedAt = now.UTC().Format(time.RFC3339)
+			m.cfg.LastOrganizeError = ""
+			m.cfg.RecentlyUpdatedIDs = updated
+			res.UpdatedIDs = updated
+			res.ProactiveSent = sentSay
+			summary := fmt.Sprintf("扫描 %d 个话题 · 更新 %d 条记忆", res.ScannedTopics, len(updated))
+			if sentSay {
+				summary += " · 主动开口 1 次"
+			}
+			m.cfg.LastOrganizeSummary = summary
+			res.Summary = summary
+		}
+		_ = m.saveConfigLocked()
+		m.mu.Unlock()
+		m.publishUpdated(context.Background())
+	}()
+
+	var since time.Time
+	if cfg.LastScannedCreatedAt != "" {
+		since, _ = time.Parse(time.RFC3339Nano, cfg.LastScannedCreatedAt)
+	}
+	deltaMsgs, err := m.store.ListRecentPublicMessagesSince(ctx, since, maxDeltaMsgs)
+	if err != nil {
+		runErr = err
+		return OrganizeResult{}, err
+	}
+	// If manual run has zero delta since watermark, look back at the latest 25 messages across topics.
+	if len(deltaMsgs) == 0 && manual {
+		deltaMsgs, err = m.store.ListRecentPublicMessagesSince(ctx, time.Time{}, 25)
+		if err != nil {
+			runErr = err
+			return OrganizeResult{}, err
+		}
+	}
+	dueLoop := hasDuePendingLoop(loops, m.nowFn())
+	if len(deltaMsgs) == 0 && !dueLoop {
+		res = OrganizeResult{Skipped: true, SkipReason: "暂无新对话或到期挂念"}
+		return res, nil
+	}
+
+	topicSeen := map[string]bool{}
+	var latestCreated time.Time
+	for _, dm := range deltaMsgs {
+		topicSeen[dm.TopicID] = true
+		if dm.CreatedAt.After(latestCreated) {
+			latestCreated = dm.CreatedAt
+		}
+	}
+	res.Ran = true
+	res.ScannedTopics = len(topicSeen)
+	res.ScannedMsgs = len(deltaMsgs)
+
+	agent, err := m.store.GetAgent(ctx, cfg.MainAgentID)
+	if err != nil {
+		runErr = fmt.Errorf("未找到主猫 %q: %w", cfg.MainAgentID, err)
+		return OrganizeResult{}, runErr
+	}
+	runner, rErr := m.runners.Get(agent.Adapter)
+	if rErr != nil {
+		runErr = fmt.Errorf("主猫适配器 %q 不可用: %w", agent.Adapter, rErr)
+		return OrganizeResult{}, runErr
+	}
+
+	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), cfg, mems, loops, deltaMsgs)
+
+	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)
+	defer cancel()
+
+	var cliEnv map[string]string
+	var stripEnv []string
+	var cleanup func()
+	if m.engine != nil {
+		cliEnv = m.engine.BuildCLISubprocessEnv(cfg.TopicID, agent.ID)
+		if binding := m.engine.ResolveTurnAccountBinding(runCtx, agent); binding != nil {
+			if cliEnv == nil {
+				cliEnv = map[string]string{}
+			}
+			for k, v := range binding.ExtraEnv {
+				cliEnv[k] = v
+			}
+			stripEnv = append(stripEnv, binding.StripEnv...)
+			cleanup = binding.Cleanup
+		}
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	cwd := os.TempDir()
+	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+		cwd = home
+	}
+
+	handle, err := runner.Run(runCtx, runtime.RunRequest{
+		AgentID:      agent.ID,
+		Model:        agent.Model,
+		SystemPrompt: sysPrompt,
+		Prompt:       userPrompt,
+		Cwd:          cwd,
+		Env:          cliEnv,
+		StripEnv:     stripEnv,
+	})
+	if err != nil {
+		runErr = err
+		return OrganizeResult{}, err
+	}
+	for ev := range handle.Events() {
+		if ev.Kind == runtime.EventError && ev.Err != "" {
+			runErr = errors.New(ev.Err)
+		}
+	}
+	if runErr != nil {
+		return OrganizeResult{}, runErr
+	}
+
+	if !latestCreated.IsZero() {
+		m.mu.Lock()
+		m.cfg.LastScannedCreatedAt = latestCreated.UTC().Format(time.RFC3339Nano)
+		m.mu.Unlock()
+	}
+	return res, nil
+}
+
+func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, deltaMsgs []store.RecentCrossTopicMessage) (string, string) {
+	var sys strings.Builder
+	sys.WriteString("你是猫咖（Clowder）的日常主猫，当前正在执行一次静默后台「记忆整理与主动性判断」。\n")
+	sys.WriteString("你的目标不是写流水账摘要，而是穿透用户的跨话题对话，更新精炼的活记忆、维护挂念清单，并在真正值得时克制地主动说一句自然短消息。\n\n")
+	sys.WriteString("# 硬性纪律\n")
+	sys.WriteString("1. **无依据绝不瞎编**：没有明确对话证据的记忆必须保持原样或留空，严禁凑字数写空泛客套话。\n")
+	sys.WriteString("2. **尊重锁定**：标为 `[锁定·只读]` 的记忆绝对不要修改。\n")
+	sys.WriteString("3. **终态原地重写**：每条记忆都要精炼、删旧留新，严格控制在字数上限内。\n")
+	sys.WriteString("4. **差量触发，全史可查**：如发现有趣线索（例如反复出现的借口、跨项目共同目标、过往身体不适），可以自由调用 `clowder session search \"关键词\"` 和 `clowder session read <ref>` 翻查历史旧话题交叉印证。\n")
+	sys.WriteString("5. **默认闭嘴门禁**：绝大多数整理回合只需要静默更新记忆/挂念即可结束！**仅当**存在到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
+	sys.WriteString("# 可用 CLI 命令\n")
+	sys.WriteString("- 更新记忆：`\"$CLOWDER_BIN\" companion memory set <id> --content \"精炼正文\" [--sources \"话题1,话题2\"]`\n")
+	sys.WriteString("- 新增挂念：`\"$CLOWDER_BIN\" companion loop add \"简短标题\" --when \"今天下午|明天上午|3 天后|本周末\" [--desc \"具体关心/跟进内容\"] [--memory <记忆ID>]`\n")
+	sys.WriteString("- 闭环/推迟挂念：`\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --when \"后天上午\"`\n")
+	sys.WriteString("- 主动向用户开口（仅真值得说时）：`\"$CLOWDER_BIN\" companion say \"30~100字自然短消息\" [--cue \"简短来源标签\"]`\n")
+
+	var usr strings.Builder
+	fmt.Fprintf(&usr, "当前本地时间：%s\n\n", now.In(time.Local).Format("2006-01-02 15:04 (Mon)"))
+
+	usr.WriteString("## 一、当前全部记忆槽位\n")
+	for _, mem := range mems {
+		lockNote := "可自动更新"
+		if !mem.AutoUpdate {
+			lockNote = "锁定·只读"
+		}
+		content := strings.TrimSpace(mem.Content)
+		if content == "" {
+			content = "（当前为空）"
+		}
+		fmt.Fprintf(&usr, "- `%s` **%s**（上限 %d 字 · %s）\n  - 整理要求：%s\n  - 现有内容：%s\n",
+			mem.ID, mem.Title, mem.MaxChars, lockNote, mem.Prompt, content)
+	}
+
+	usr.WriteString("\n## 二、当前待跟进挂念\n")
+	pendingCnt := 0
+	for _, lp := range loops {
+		if lp.Status == "done" {
+			continue
+		}
+		pendingCnt++
+		dueNote := lp.WhenLabel
+		if lp.DueAt != "" {
+			if due, err := time.Parse(time.RFC3339, lp.DueAt); err == nil {
+				if !due.After(now) {
+					dueNote += " · 已到期"
+				}
+			}
+		}
+		fmt.Fprintf(&usr, "- `%s` [%s] **%s**：%s\n", lp.ID, dueNote, lp.Title, lp.Desc)
+	}
+	if pendingCnt == 0 {
+		usr.WriteString("- （当前无待跟进挂念）\n")
+	}
+
+	usr.WriteString("\n## 三、近期跨话题增量消息\n")
+	if len(deltaMsgs) == 0 {
+		usr.WriteString("（本次由到期挂念触发，无新增跨话题消息）\n")
+	} else {
+		for _, dm := range deltaMsgs {
+			role := "用户"
+			if dm.SenderType == store.SenderAgent {
+				role = dm.SenderName
+				if role == "" {
+					role = dm.AgentID
+				}
+			}
+			snip := strings.ReplaceAll(strings.TrimSpace(dm.Content), "\n", " ")
+			snip = truncateRunes(snip, maxMsgSnippetRunes)
+			fmt.Fprintf(&usr, "- [%s]「%s」%s：%s\n",
+				dm.CreatedAt.In(time.Local).Format("01-02 15:04"),
+				dm.TopicTitle, role, snip)
+		}
+	}
+
+	usr.WriteString("\n请按上述纪律执行整理：直接调用所需 `clowder companion ...` 命令，完成后简短输出一行总结即可。")
+	return sys.String(), usr.String()
+}

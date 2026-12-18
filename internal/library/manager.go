@@ -446,6 +446,74 @@ func (m *Manager) RestoreBuiltinInstructionSet(id string) (InstrSet, SyncResult,
 	return restored, res, err
 }
 
+// UpsertManagedInstructionSet creates or updates an instruction set with a stable explicit ID
+// (e.g. synced companion living memories) and synchronizes it to external CLIs.
+func (m *Manager) UpsertManagedInstructionSet(id, name, text string, agents []string, on bool) (SyncResult, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || id == DefaultSetID {
+		return SyncResult{}, errors.New("managed instruction set id is required")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = id
+	}
+	return m.mutateAndSync(func(lib *Library) error {
+		if err := m.writeSetText(id, text); err != nil {
+			return err
+		}
+		picked := len(agents) > 0
+		sortedAgents := uniqueSortedStrings(agents)
+		for i := range lib.Instructions.Sets {
+			if lib.Instructions.Sets[i].ID == id {
+				lib.Instructions.Sets[i].Name = name
+				lib.Instructions.Sets[i].On = on
+				lib.Instructions.Sets[i].Picked = picked
+				if picked {
+					lib.Instructions.Sets[i].Agents = sortedAgents
+				} else {
+					lib.Instructions.Sets[i].Agents = nil
+				}
+				return nil
+			}
+		}
+		set := InstrSet{
+			ID:     id,
+			Name:   name,
+			On:     on,
+			Picked: picked,
+		}
+		if picked {
+			set.Agents = sortedAgents
+		}
+		lib.Instructions.Sets = append(lib.Instructions.Sets, set)
+		return nil
+	})
+}
+
+// RemoveManagedInstructionSet removes a managed instruction set if present and re-syncs external CLIs.
+func (m *Manager) RemoveManagedInstructionSet(id string) (SyncResult, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || id == DefaultSetID {
+		return SyncResult{}, nil
+	}
+	return m.mutateAndSync(func(lib *Library) error {
+		idx := -1
+		for i, s := range lib.Instructions.Sets {
+			if s.ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil
+		}
+		_ = m.backupFile(m.setFilePath(id))
+		_ = os.Remove(m.setFilePath(id))
+		lib.Instructions.Sets = slices.Delete(lib.Instructions.Sets, idx, idx+1)
+		return nil
+	})
+}
+
 // ============================================================================
 // MCP Mutations
 // ============================================================================

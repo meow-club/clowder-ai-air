@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { STATUS_META, type Agent, type Topic } from "../lib/api";
+import { STATUS_META, type Agent, type CompanionSnapshot, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
@@ -63,6 +63,9 @@ interface SidebarProps {
   newTopicActive?: boolean;
   inboxActive?: boolean;
   inboxPendingCount?: number;
+  companion?: CompanionSnapshot | null;
+  companionTopic?: Topic | null;
+  onOpenCompanion?: () => void;
   topicPendingCounts?: Map<string, number>;
   worksActive?: boolean;
   worksCount?: number;
@@ -123,6 +126,9 @@ export function Sidebar({
   newTopicActive = false,
   inboxActive = false,
   inboxPendingCount = 0,
+  companion = null,
+  companionTopic = null,
+  onOpenCompanion,
   topicPendingCounts,
   worksActive = false,
   worksCount = 0,
@@ -215,10 +221,35 @@ export function Sidebar({
   const isTopicSelectionAllowed =
     !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && !schedulesActive && !activePluginKey;
 
-  const { pool, items: filteredItems } = useMemo(
-    () => filterTopics(topics, archivedTopics, query, filter),
-    [topics, archivedTopics, query, filter],
+  const companionTopicId = companion?.config.topicId || companionTopic?.id || "";
+  const nonCompanionTopics = useMemo(
+    () => (companionTopicId ? topics.filter((t) => t.id !== companionTopicId) : topics),
+    [topics, companionTopicId],
   );
+  const { pool, items: filteredItems } = useMemo(
+    () => filterTopics(nonCompanionTopics, archivedTopics, query, filter),
+    [nonCompanionTopics, archivedTopics, query, filter],
+  );
+  const companionMainAgent = useMemo(
+    () =>
+      agents.find((a) => a.id === companion?.config.mainAgentId) ??
+      agents.find((a) => a.id === companionTopic?.leadAgentId) ??
+      agents[0] ??
+      null,
+    [agents, companion?.config.mainAgentId, companionTopic?.leadAgentId],
+  );
+  const companionActive = Boolean(
+    isTopicSelectionAllowed && companionTopicId && activeTopicId === companionTopicId,
+  );
+  const companionUnread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !companionActive);
+  const companionPendingLoops = companion
+    ? companion.loops.filter((l) => l.status !== "done").length
+    : 0;
+  const companionSubText = companion?.organizing
+    ? "正在整理记忆…"
+    : companionPendingLoops > 0
+      ? `${companionPendingLoops} 条挂念待跟进`
+      : companion?.config.lastOrganizeSummary || "平时聊聊天，我来记住你";
 
   const mainList = filteredItems;
 
@@ -861,6 +892,35 @@ export function Sidebar({
             {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
           </span>
         </button>
+        {onOpenCompanion && companionMainAgent && (
+          <button
+            type="button"
+            className={`sb-companion-item${companionActive ? " is-selected" : ""}`}
+            onClick={onOpenCompanion}
+            title={`${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`}
+          >
+            <span className="sb-companion-ava-wrap">
+              <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
+              {(companionUnread || companion?.organizing) && (
+                <span
+                  className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+            <span className="sb-companion-body">
+              <span className="sb-companion-top">
+                <span className="sb-companion-name">
+                  {companionMainAgent.displayName} · 日常
+                </span>
+                {companionTopic?.status === "working" && (
+                  <span className="sb-companion-working" aria-hidden="true" />
+                )}
+              </span>
+              <span className="sb-companion-sub">{companionSubText}</span>
+            </span>
+          </button>
+        )}
         <button
           type="button"
           className={`sb-nav-item${worksActive ? " is-selected" : ""}`}

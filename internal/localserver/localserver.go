@@ -19,6 +19,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/library"
@@ -425,6 +426,9 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)
 	srv.SetLibraryManager(libMgr)
+	compMgr := companion.NewManager(companion.DefaultDirForDB(absData), st, eng, reg, libMgr)
+	srv.SetCompanionManager(compMgr)
+	_, _ = compMgr.EnsureReady(ctx)
 	srv.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))
 	if relayMgr, rerr := relay.NewManager(relay.DefaultConfigPathForDB(absData), srv.Handler(), ver); rerr != nil {
 		log.Printf("warn: init relay manager: %v", rerr)

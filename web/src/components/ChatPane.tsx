@@ -2,6 +2,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowDown,
+  ChevronDown,
   FileDiff,
   Folder,
   FolderPlus,
@@ -26,6 +27,7 @@ import {
   isAgentReady,
   type Agent,
   type Approval,
+  type CompanionSnapshot,
   type DeliveryMode,
   type DetectedHarness,
   type Message,
@@ -66,7 +68,7 @@ import {
   type TopicScrollSnapshot,
 } from "../lib/scrollMemory";
 import { resolveAgentRuntimeDisplay, type EffortTier } from "../lib/topicEffort";
-import { resolveFormattedAgentRuntime } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { CenterTabViewer, type TopicCenterTabs } from "./CenterTabViewer";
 import {
   TimelineDmGroupRow,
@@ -88,6 +90,7 @@ import { TopicTagPopover } from "./TopicTagPopover";
 import { WorktreePopover, type BrowsingWorktree } from "./WorktreePopover";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import "./ChatPane.css";
+import "./CompanionPanel.css";
 
 interface ChatPaneProps {
   topic: Topic;
@@ -141,6 +144,8 @@ interface ChatPaneProps {
   allTopics?: Topic[];
   onSetTopicTags?: (tags: string[]) => Promise<void>;
   onSpawnSubtopic?: (opts?: { title?: string; sourceMessageId?: string }) => Promise<void>;
+  companionSnapshot?: CompanionSnapshot | null;
+  onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
 }
 
 function groupTimelineItems(messages: Message[]): TimelineItem[] {
@@ -269,7 +274,34 @@ export function ChatPane({
   allTopics = [],
   onSetTopicTags,
   onSpawnSubtopic,
+  companionSnapshot = null,
+  onSwitchCompanionMainCat,
 }: ChatPaneProps) {
+  const isCompanionTopic = Boolean(
+    companionSnapshot && companionSnapshot.config.topicId === topic.id,
+  );
+  const companionMainAgent = useMemo(
+    () =>
+      isCompanionTopic
+        ? agents.find((a) => a.id === companionSnapshot?.config.mainAgentId) ??
+          agents.find((a) => a.id === topic.leadAgentId) ??
+          agents[0] ??
+          null
+        : null,
+    [isCompanionTopic, agents, companionSnapshot?.config.mainAgentId, topic.leadAgentId],
+  );
+  const [mainCatPopOpen, setMainCatPopOpen] = useState(false);
+  const mainCatPopRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!mainCatPopOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (mainCatPopRef.current && !mainCatPopRef.current.contains(e.target as Node)) {
+        setMainCatPopOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [mainCatPopOpen]);
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
   const fileActions = useFileActions();
@@ -1388,6 +1420,59 @@ export function ChatPane({
                 );
               })}
             </div>
+          ) : isCompanionTopic && companionMainAgent ? (
+            <div className="comp-topbar-left" ref={mainCatPopRef}>
+              <button
+                type="button"
+                className="comp-maincat-btn"
+                title="点击切换日常主猫"
+                onClick={() => setMainCatPopOpen((v) => !v)}
+              >
+                <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
+                <span className="comp-maincat-title">
+                  {companionMainAgent.displayName} · 日常
+                </span>
+                <ChevronDown size={13} />
+              </button>
+              <span className="comp-topbar-status">
+                <span
+                  className={`comp-topbar-dot${companionSnapshot?.organizing ? " is-busy" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {companionSnapshot?.organizing
+                    ? "正在整理…"
+                    : companionSnapshot?.config.lastOrganizedAt
+                      ? `已整理`
+                      : "自动整理已开启"}
+                </span>
+              </span>
+              {mainCatPopOpen && onSwitchCompanionMainCat && (
+                <div className="comp-maincat-pop" role="menu" aria-label="选择日常主猫">
+                  <div className="comp-maincat-pop-title">选择日常主猫</div>
+                  {agents.map((ag) => {
+                    const active = ag.id === companionMainAgent.id;
+                    return (
+                      <button
+                        key={ag.id}
+                        type="button"
+                        className={`comp-maincat-pop-row${active ? " is-active" : ""}`}
+                        onClick={() => {
+                          setMainCatPopOpen(false);
+                          if (!active) void onSwitchCompanionMainCat(ag.id);
+                        }}
+                      >
+                        <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
+                        <span>{ag.displayName}</span>
+                        <span className="comp-maincat-pop-role">
+                          {active ? "当前主猫" : ag.adapter}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           ) : (
             <div className="crumb-wrap">
             <div className="crumb-repo-wrap" ref={repoMenuRef}>
@@ -1585,6 +1670,18 @@ export function ChatPane({
         </div>
 
         <div className="chat-topbar-right">
+          {isCompanionTopic ? (
+            <button
+              type="button"
+              className={`icon-btn${sceneOpen ? " is-active" : ""}`}
+              title={sceneOpen ? "收起右侧记忆与挂念" : "展开右侧记忆与挂念"}
+              aria-label={sceneOpen ? "收起右侧记忆与挂念" : "展开右侧记忆与挂念"}
+              onClick={onToggleScene}
+            >
+              <PanelRight size={15} strokeWidth={1.7} />
+            </button>
+          ) : (
+            <>
           <LeadRoster
             topicId={topic.id}
             agents={agents}
@@ -1656,6 +1753,8 @@ export function ChatPane({
             >
               <PanelRight size={15} strokeWidth={1.7} />
             </button>
+          )}
+            </>
           )}
         </div>
       </header>

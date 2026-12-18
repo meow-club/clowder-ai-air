@@ -1,0 +1,384 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/companion"
+)
+
+func runCompanionCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printCompanionUsage(out)
+		return nil
+	}
+	switch args[0] {
+	case "list", "ls", "status":
+		return runCompanionListCLI(args[1:], defaultDB, out)
+	case "organize", "sync":
+		return runCompanionOrganizeCLI(args[1:], defaultDB, out)
+	case "memory", "mem":
+		return runCompanionMemoryCLI(args[1:], defaultDB, out)
+	case "loop", "loops":
+		return runCompanionLoopCLI(args[1:], defaultDB, out)
+	case "say":
+		return runCompanionSayCLI(args[1:], defaultDB, out)
+	default:
+		printCompanionUsage(out)
+		return fmt.Errorf("unknown companion subcommand %q (expected: list | organize | memory | loop | say)", args[0])
+	}
+}
+
+func printCompanionUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage:")
+	fmt.Fprintln(w, "  clowder companion list [--json]")
+	fmt.Fprintln(w, "  clowder companion organize [--json]")
+	fmt.Fprintln(w, "  clowder companion memory set <id> --content <text> [--sources <a,b>] [--json]")
+	fmt.Fprintln(w, "  clowder companion memory clear <id> [--json]")
+	fmt.Fprintln(w, "  clowder companion loop add <title> [--when <label>] [--desc <text>] [--memory <id>] [--json]")
+	fmt.Fprintln(w, "  clowder companion loop done <id> [--json]")
+	fmt.Fprintln(w, "  clowder companion loop snooze <id> [--when <label>] [--json]")
+	fmt.Fprintln(w, "  clowder companion say <text> [--cue <label>] [--json]")
+}
+
+func companionDoJSON(method, endpoint string, payload any, extraHeaders map[string]string, dst any) error {
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, endpoint, body)
+	if err != nil {
+		return err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if resp.StatusCode >= 300 {
+		var errObj struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errObj) == nil && strings.TrimSpace(errObj.Error) != "" {
+			return fmt.Errorf("%s", errObj.Error)
+		}
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if dst != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, dst)
+	}
+	return nil
+}
+
+func runCompanionListCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion list", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var snap companion.Snapshot
+	if err := companionDoJSON(http.MethodGet, base+"/api/v1/companion", nil, nil, &snap); err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(snap)
+	}
+	fmt.Fprintf(out, "主猫: %s · 自动整理: %v（每 %d 小时）· 话题: %s\n",
+		snap.Config.MainAgentID, snap.Config.AutoOrganize, snap.Config.IntervalHours, snap.Config.TopicID)
+	fmt.Fprintf(out, "\n记忆 (%d):\n", len(snap.Memories))
+	for _, m := range snap.Memories {
+		content := strings.TrimSpace(m.Content)
+		if content == "" {
+			content = "（空）"
+		}
+		lock := ""
+		if !m.AutoUpdate {
+			lock = " [锁定]"
+		}
+		fmt.Fprintf(out, "- %s (%s%s, 上限%d字): %s\n", m.ID, m.Title, lock, m.MaxChars, content)
+	}
+	fmt.Fprintf(out, "\n挂念 (%d):\n", len(snap.Loops))
+	for _, lp := range snap.Loops {
+		fmt.Fprintf(out, "- [%s] %s (%s) %s", lp.Status, lp.ID, lp.WhenLabel, lp.Title)
+		if lp.Desc != "" {
+			fmt.Fprintf(out, " — %s", lp.Desc)
+		}
+		fmt.Fprintln(out)
+	}
+	return nil
+}
+
+func runCompanionOrganizeCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion organize", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var res companion.OrganizeResult
+	if err := companionDoJSON(http.MethodPost, base+"/api/v1/companion/organize", nil, nil, &res); err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	if res.Skipped {
+		fmt.Fprintf(out, "已跳过：%s\n", res.SkipReason)
+		return nil
+	}
+	fmt.Fprintf(out, "整理完成：%s\n", res.Summary)
+	return nil
+}
+
+func runCompanionMemoryCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 {
+		printCompanionUsage(out)
+		return fmt.Errorf("missing memory subcommand (expected: set | clear)")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "set":
+		fs := flag.NewFlagSet("companion memory set", flag.ContinueOnError)
+		fs.SetOutput(out)
+		apiFlag := fs.String("api", "", "Clowder API base URL")
+		content := fs.String("content", "", "Memory content")
+		sourcesRaw := fs.String("sources", "", "Comma-separated source topic titles")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		reordered := reorderFlagsFirst(rest, map[string]bool{
+			"-api": true, "--api": true,
+			"-content": true, "--content": true,
+			"-sources": true, "--sources": true,
+		}, map[string]bool{
+			"-json": true, "--json": true,
+			"-h": true, "--help": true,
+		})
+		if err := fs.Parse(reordered); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("missing memory id (usage: clowder companion memory set <id> --content \"...\")")
+		}
+		id := strings.TrimSpace(fs.Arg(0))
+		payload := map[string]any{
+			"content": *content,
+			"byAgent": true,
+		}
+		if strings.TrimSpace(*sourcesRaw) != "" {
+			var srcs []string
+			for _, p := range strings.Split(*sourcesRaw, ",") {
+				if p = strings.TrimSpace(p); p != "" {
+					srcs = append(srcs, p)
+				}
+			}
+			payload["sources"] = srcs
+		}
+		base := resolvePeerAPIURL(*apiFlag, defaultDB)
+		var mem companion.Memory
+		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/memories/"+url.PathEscape(id), payload, map[string]string{"X-Clowder-Actor": "agent"}, &mem); err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(mem)
+		}
+		fmt.Fprintf(out, "已更新记忆 %s（%s）\n", mem.ID, mem.Title)
+		return nil
+
+	case "clear":
+		fs := flag.NewFlagSet("companion memory clear", flag.ContinueOnError)
+		fs.SetOutput(out)
+		apiFlag := fs.String("api", "", "Clowder API base URL")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		reordered := reorderFlagsFirst(rest, map[string]bool{"-api": true, "--api": true}, map[string]bool{"-json": true, "--json": true})
+		if err := fs.Parse(reordered); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("missing memory id")
+		}
+		id := strings.TrimSpace(fs.Arg(0))
+		base := resolvePeerAPIURL(*apiFlag, defaultDB)
+		var mem companion.Memory
+		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/memories/"+url.PathEscape(id), map[string]any{"content": "", "byAgent": true}, map[string]string{"X-Clowder-Actor": "agent"}, &mem); err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(mem)
+		}
+		fmt.Fprintf(out, "已清空记忆 %s（%s）\n", mem.ID, mem.Title)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown memory subcommand %q (expected: set | clear)", sub)
+	}
+}
+
+func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 {
+		printCompanionUsage(out)
+		return fmt.Errorf("missing loop subcommand (expected: add | done | snooze)")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "add":
+		fs := flag.NewFlagSet("companion loop add", flag.ContinueOnError)
+		fs.SetOutput(out)
+		apiFlag := fs.String("api", "", "Clowder API base URL")
+		when := fs.String("when", "明天上午", "Follow-up timing label")
+		due := fs.String("due", "", "Optional RFC3339 due timestamp")
+		desc := fs.String("desc", "", "Description")
+		memID := fs.String("memory", "", "Related memory ID")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		reordered := reorderFlagsFirst(rest, map[string]bool{
+			"-api": true, "--api": true,
+			"-when": true, "--when": true,
+			"-due": true, "--due": true,
+			"-desc": true, "--desc": true,
+			"-memory": true, "--memory": true,
+		}, map[string]bool{"-json": true, "--json": true})
+		if err := fs.Parse(reordered); err != nil {
+			return err
+		}
+		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		if title == "" {
+			return fmt.Errorf("missing loop title (usage: clowder companion loop add \"标题\" --when \"明天上午\")")
+		}
+		base := resolvePeerAPIURL(*apiFlag, defaultDB)
+		var lp companion.OpenLoop
+		err := companionDoJSON(http.MethodPost, base+"/api/v1/companion/loops", companion.CreateLoopInput{
+			Title:          title,
+			Desc:           *desc,
+			WhenLabel:      *when,
+			DueAt:          *due,
+			SourceMemoryID: *memID,
+		}, nil, &lp)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(lp)
+		}
+		fmt.Fprintf(out, "已新增挂念 %s（%s · %s）\n", lp.ID, lp.Title, lp.WhenLabel)
+		return nil
+
+	case "done":
+		fs := flag.NewFlagSet("companion loop done", flag.ContinueOnError)
+		fs.SetOutput(out)
+		apiFlag := fs.String("api", "", "Clowder API base URL")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		reordered := reorderFlagsFirst(rest, map[string]bool{"-api": true, "--api": true}, map[string]bool{"-json": true, "--json": true})
+		if err := fs.Parse(reordered); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("missing loop id")
+		}
+		id := strings.TrimSpace(fs.Arg(0))
+		base := resolvePeerAPIURL(*apiFlag, defaultDB)
+		var lp companion.OpenLoop
+		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), map[string]any{"status": "done"}, nil, &lp); err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(lp)
+		}
+		fmt.Fprintf(out, "已闭环挂念 %s（%s）\n", lp.ID, lp.Title)
+		return nil
+
+	case "snooze":
+		fs := flag.NewFlagSet("companion loop snooze", flag.ContinueOnError)
+		fs.SetOutput(out)
+		apiFlag := fs.String("api", "", "Clowder API base URL")
+		when := fs.String("when", "后天上午", "New timing label")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		reordered := reorderFlagsFirst(rest, map[string]bool{
+			"-api": true, "--api": true,
+			"-when": true, "--when": true,
+		}, map[string]bool{"-json": true, "--json": true})
+		if err := fs.Parse(reordered); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("missing loop id")
+		}
+		id := strings.TrimSpace(fs.Arg(0))
+		base := resolvePeerAPIURL(*apiFlag, defaultDB)
+		var lp companion.OpenLoop
+		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), map[string]any{"whenLabel": *when}, nil, &lp); err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(lp)
+		}
+		fmt.Fprintf(out, "已推迟挂念 %s 至 %s\n", lp.ID, lp.WhenLabel)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown loop subcommand %q (expected: add | done | snooze)", sub)
+	}
+}
+
+func runCompanionSayCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion say", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	cue := fs.String("cue", "", "Short provenance cue")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-cue": true, "--cue": true,
+	}, map[string]bool{"-json": true, "--json": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	content := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if content == "" {
+		return fmt.Errorf("missing message content (usage: clowder companion say \"短消息\" [--cue \"来源\"])")
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var res companion.SayResult
+	if err := companionDoJSON(http.MethodPost, base+"/api/v1/companion/say", map[string]any{
+		"content": content,
+		"cue":     *cue,
+	}, nil, &res); err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(out).Encode(res)
+	}
+	if res.Gated {
+		fmt.Fprintf(out, "已按门禁静默：%s\n", res.GateReason)
+		return nil
+	}
+	fmt.Fprintf(out, "已主动发送至日常对话（topic=%s, msg=%s）\n", res.TopicID, res.MessageID)
+	return nil
+}

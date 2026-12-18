@@ -74,9 +74,9 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "- 本机 CLI：猫咖已将当前二进制目录并入 `PATH` 并注入上下文环境变量（`CLOWDER_BIN`、`CLOWDER_API_URL`、`CLOWDER_TOPIC_ID`、`CLOWDER_AGENT_ID`、`CLOWDER_DATA_PATH`）；在终端中可直接运行 `clowder ...`（或 `%s ...`）%s，完整用法随时可查 `clowder help` / `clowder <子命令> --help`。\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` 能力速览：\n")
 		if topic.EndlessMode {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		} else {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`schedule`（定时任务提案）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		}
 		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")

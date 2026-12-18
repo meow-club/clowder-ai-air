@@ -223,6 +223,7 @@ type Engine struct {
 	defaultEffortFn        func(ctx context.Context, adapter, model string) string
 	agentReadinessFn       func(ctx context.Context, agents []store.Agent) []store.Agent
 	fallbackInstructionsFn func(adapter string) string
+	companionPromptFn      func(agentID, topicID string) string
 	onAuthFailure          func(agent store.Agent, reason string)
 	onTurnSuccess          func(agent store.Agent)
 	wg                   sync.WaitGroup
@@ -268,6 +269,49 @@ func (e *Engine) SetFallbackInstructionsResolver(fn func(adapter string) string)
 	e.mu.Lock()
 	e.fallbackInstructionsFn = fn
 	e.mu.Unlock()
+}
+
+// SetCompanionPromptResolver registers an optional callback that returns living user
+// memories visible to agentID (plus open loops/CLI hints in the main-cat daily topic).
+func (e *Engine) SetCompanionPromptResolver(fn func(agentID, topicID string) string) {
+	e.mu.Lock()
+	e.companionPromptFn = fn
+	e.mu.Unlock()
+}
+
+// BuildCLISubprocessEnv constructs the standard CLOWDER_* environment variables for
+// invoking local CLI subcommands on behalf of (topicID, agentID).
+func (e *Engine) BuildCLISubprocessEnv(topicID, agentID string) map[string]string {
+	apiURL, binPath, dataPath := e.getCLIEnv()
+	if apiURL == "" {
+		return nil
+	}
+	if binPath == "" {
+		binPath = "clowder"
+	}
+	return map[string]string{
+		"CLOWDER_API_URL":   apiURL,
+		"CLOWDER_TOPIC_ID":  topicID,
+		"CLOWDER_AGENT_ID":  agentID,
+		"CLOWDER_BIN":       binPath,
+		"CLOWDER_DATA_PATH": dataPath,
+	}
+}
+
+// ResolveTurnAccountBinding invokes the registered beforeRunHook if present so background
+// organizer turns honor the same per-member account isolation as normal turns.
+func (e *Engine) ResolveTurnAccountBinding(ctx context.Context, agent store.Agent) *TurnAccountBinding {
+	e.mu.Lock()
+	hook := e.beforeRunHook
+	e.mu.Unlock()
+	if hook == nil {
+		return nil
+	}
+	b, err := hook(ctx, agent)
+	if err != nil {
+		return nil
+	}
+	return &b
 }
 
 // SetAuthFailureObserver registers an optional callback notified when a turn fails with ErrorKindAuth.
@@ -2042,6 +2086,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 	e.mu.Lock()
 	fallbackInstrFn := e.fallbackInstructionsFn
+	companionPromptFn := e.companionPromptFn
 	e.mu.Unlock()
 	var fallbackInstr string
 	if fallbackInstrFn != nil {
@@ -2049,6 +2094,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 	lineage := e.buildTopicLineage(ctx, tp)
 	sysPrompt := BuildSystemPromptWithLineage(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage)
+	if companionPromptFn != nil {
+		if compCtx := strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
+			sysPrompt += "\n\n" + compCtx
+		}
+	}
 	var concurrentPeers []ConcurrentPeerHint
 	if apiURL != "" {
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)

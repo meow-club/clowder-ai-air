@@ -26,6 +26,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/browser"
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
+	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
@@ -45,6 +46,7 @@ type Server struct {
 	engine        *engine.Engine
 	runners       *runtime.Registry
 	library       *library.Manager
+	companion     *companion.Manager
 	accounts      *accounts.Manager
 	plugins       *plugins.Manager
 	browser       *browser.Relay
@@ -206,6 +208,9 @@ func (s *Server) StartScheduler() {
 	if s.scheduler != nil {
 		s.scheduler.Start()
 	}
+	if s.companion != nil {
+		s.companion.Start()
+	}
 	if s.autoArchiver != nil {
 		s.autoArchiver.Start()
 	}
@@ -224,6 +229,9 @@ func (s *Server) StartScheduler() {
 func (s *Server) StopScheduler() {
 	if s.scheduler != nil {
 		s.scheduler.Stop()
+	}
+	if s.companion != nil {
+		s.companion.Stop()
 	}
 	if s.autoArchiver != nil {
 		s.autoArchiver.Stop()
@@ -296,6 +304,17 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	// Main-cat companion (daily chat, living memories, open loops & proactive say)
+	s.mux.HandleFunc("GET /api/v1/companion", s.handleGetCompanion)
+	s.mux.HandleFunc("PATCH /api/v1/companion/config", s.handlePatchCompanionConfig)
+	s.mux.HandleFunc("POST /api/v1/companion/organize", s.handleOrganizeCompanion)
+	s.mux.HandleFunc("POST /api/v1/companion/memories", s.handleCreateCompanionMemory)
+	s.mux.HandleFunc("PATCH /api/v1/companion/memories/{id}", s.handlePatchCompanionMemory)
+	s.mux.HandleFunc("DELETE /api/v1/companion/memories/{id}", s.handleDeleteCompanionMemory)
+	s.mux.HandleFunc("POST /api/v1/companion/loops", s.handleCreateCompanionLoop)
+	s.mux.HandleFunc("PATCH /api/v1/companion/loops/{id}", s.handlePatchCompanionLoop)
+	s.mux.HandleFunc("DELETE /api/v1/companion/loops/{id}", s.handleDeleteCompanionLoop)
+	s.mux.HandleFunc("POST /api/v1/companion/say", s.handleCompanionSay)
 	s.mux.HandleFunc("POST /api/v1/client-errors", s.handleClientError)
 	s.mux.HandleFunc("GET /api/v1/update/auto-check", s.handleGetAutoCheck)
 	s.mux.HandleFunc("PUT /api/v1/update/auto-check", s.handleSetAutoCheck)

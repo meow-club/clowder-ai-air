@@ -106,6 +106,27 @@
 }
 
 /* Quiet inline links for subtopics spawned from a specific message */
+.msg-proactive-pill {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--blue);
+  background: var(--blue-tint);
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.45;
+}
+
+.msg-proactive-cue {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  background: var(--subtle);
+  padding: 2px 8px;
+  border-radius: 6px;
+  margin-bottom: 6px;
+}
+
 .msg-spawned-links {
   display: flex;
   flex-wrap: wrap;

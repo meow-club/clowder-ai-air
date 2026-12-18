@@ -2291,7 +2291,107 @@ func (s *Store) LatestPublicMessagesByTopic(ctx context.Context) (map[string]Mes
 	return out, rows.Err()
 }
 
-// --- Agent Sessions ---
+// RecentCrossTopicMessage is a lightweight cross-topic public message slice used by the
+// companion organizer to detect delta user activity and extract living memories.
+type RecentCrossTopicMessage struct {
+	MessageID  string
+	TopicID    string
+	TopicTitle string
+	Seq        int64
+	SenderType SenderType
+	SenderName string
+	AgentID    string
+	Content    string
+	CreatedAt  time.Time
+}
+
+// HasUserMessageSince reports whether any topic received a user message after since.
+func (s *Store) HasUserMessageSince(ctx context.Context, since time.Time) (bool, error) {
+	sinceStr := ""
+	if !since.IsZero() {
+		sinceStr = since.UTC().Format(time.RFC3339Nano)
+	}
+	var count int
+	var err error
+	if sinceStr == "" {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT COUNT(1) FROM messages
+			WHERE sender_type = 'user' AND (channel = '' OR channel = 'public') AND TRIM(content) != ''`,
+		).Scan(&count)
+	} else {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT COUNT(1) FROM messages
+			WHERE sender_type = 'user' AND (channel = '' OR channel = 'public')
+			  AND TRIM(content) != '' AND created_at > ?`,
+			sinceStr,
+		).Scan(&count)
+	}
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// ListRecentPublicMessagesSince returns up to limit recent non-empty completed public messages
+// across all topics created after since (oldest-first within the returned window).
+func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Time, limit int) ([]RecentCrossTopicMessage, error) {
+	if limit <= 0 {
+		limit = 40
+	}
+	sinceStr := ""
+	if !since.IsZero() {
+		sinceStr = since.UTC().Format(time.RFC3339Nano)
+	}
+	var rows *sql.Rows
+	var err error
+	if sinceStr == "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content, m.created_at
+			FROM messages m
+			LEFT JOIN topics t ON t.id = m.topic_id
+			WHERE (m.channel = '' OR m.channel = 'public')
+			  AND m.status != 'streaming'
+			  AND m.sender_type IN ('user', 'agent')
+			  AND TRIM(m.content) != ''
+			ORDER BY m.created_at DESC
+			LIMIT ?`, limit)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content, m.created_at
+			FROM messages m
+			LEFT JOIN topics t ON t.id = m.topic_id
+			WHERE (m.channel = '' OR m.channel = 'public')
+			  AND m.status != 'streaming'
+			  AND m.sender_type IN ('user', 'agent')
+			  AND TRIM(m.content) != ''
+			  AND m.created_at > ?
+			ORDER BY m.created_at DESC
+			LIMIT ?`, sinceStr, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []RecentCrossTopicMessage{}
+	for rows.Next() {
+		var item RecentCrossTopicMessage
+		var senderRaw, createdRaw string
+		if err := rows.Scan(&item.MessageID, &item.TopicID, &item.TopicTitle, &item.Seq, &senderRaw, &item.SenderName, &item.AgentID, &item.Content, &createdRaw); err != nil {
+			return nil, err
+		}
+		item.SenderType = SenderType(senderRaw)
+		item.CreatedAt = parseStoredTime(createdRaw)
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+		out[l], out[r] = out[r], out[l]
+	}
+	return out, nil
+}
 
 func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (AgentSession, error) {
 	var sess AgentSession

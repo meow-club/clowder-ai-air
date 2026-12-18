@@ -424,6 +424,68 @@ export interface ScheduleRunSummary {
   triggeredAt: string;
 }
 
+export interface CompanionConfig {
+  mainAgentId: string;
+  topicId: string;
+  autoOrganize: boolean;
+  intervalHours: number;
+  maxProactivePerDay: number;
+  proactiveCooldownHours: number;
+  lastOrganizedAt?: string;
+  lastScannedCreatedAt?: string;
+  lastOrganizeSummary?: string;
+  lastOrganizeError?: string;
+  proactiveDay?: string;
+  proactiveSentToday: number;
+  lastProactiveAt?: string;
+  recentlyUpdatedIds: string[];
+}
+
+export interface CompanionMemory {
+  id: string;
+  title: string;
+  prompt: string;
+  maxChars: number;
+  visibleAgents: string[];
+  autoUpdate: boolean;
+  syncCli: boolean;
+  content: string;
+  sources: string[];
+  updatedAt?: string;
+  sortOrder: number;
+}
+
+export interface CompanionOpenLoop {
+  id: string;
+  title: string;
+  desc: string;
+  whenLabel: string;
+  dueAt?: string;
+  status: "pending" | "done";
+  sourceMemoryId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompanionSnapshot {
+  config: CompanionConfig;
+  organizing: boolean;
+  memories: CompanionMemory[];
+  loops: CompanionOpenLoop[];
+}
+
+export interface CompanionOrganizeResult {
+  ran: boolean;
+  skipped?: boolean;
+  skipReason?: string;
+  scannedTopics: number;
+  scannedMessages: number;
+  updatedIds: string[];
+  proactiveSent: boolean;
+  summary: string;
+  error?: string;
+}
+
 export interface Message {
   id: string;
   topicId: string;
@@ -1669,6 +1731,89 @@ export const api = {
       `/api/v1/harness-logins/${encodeURIComponent(flowId)}`,
       { method: "DELETE" },
     ).then((r) => r.flow),
+
+  getCompanion: () => req<CompanionSnapshot>("/api/v1/companion"),
+  updateCompanionConfig: (body: {
+    mainAgentId?: string;
+    autoOrganize?: boolean;
+    intervalHours?: number;
+    maxProactivePerDay?: number;
+    proactiveCooldownHours?: number;
+  }) =>
+    req<CompanionSnapshot>("/api/v1/companion/config", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  organizeCompanion: (asyncMode = true) =>
+    req<CompanionOrganizeResult | { started: boolean }>(
+      `/api/v1/companion/organize${asyncMode ? "?async=1" : ""}`,
+      { method: "POST" },
+    ),
+  createCompanionMemory: (body: {
+    title: string;
+    prompt: string;
+    maxChars: number;
+    visibleAgents: string[];
+    autoUpdate?: boolean;
+    syncCli?: boolean;
+    content?: string;
+  }) =>
+    req<CompanionMemory>("/api/v1/companion/memories", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateCompanionMemory: (
+    id: string,
+    body: {
+      title?: string;
+      prompt?: string;
+      maxChars?: number;
+      visibleAgents?: string[];
+      autoUpdate?: boolean;
+      syncCli?: boolean;
+      content?: string;
+      sources?: string[];
+    },
+  ) =>
+    req<CompanionMemory>(`/api/v1/companion/memories/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteCompanionMemory: (id: string) =>
+    req<{ deleted: boolean; id: string }>(
+      `/api/v1/companion/memories/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  createCompanionLoop: (body: {
+    title: string;
+    desc?: string;
+    whenLabel?: string;
+    dueAt?: string;
+    sourceMemoryId?: string;
+  }) =>
+    req<CompanionOpenLoop>("/api/v1/companion/loops", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateCompanionLoop: (
+    id: string,
+    body: {
+      title?: string;
+      desc?: string;
+      whenLabel?: string;
+      dueAt?: string;
+      status?: "pending" | "done";
+    },
+  ) =>
+    req<CompanionOpenLoop>(`/api/v1/companion/loops/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteCompanionLoop: (id: string) =>
+    req<{ deleted: boolean; id: string }>(
+      `/api/v1/companion/loops/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
 
   // Multi-Account Vault
   listAccounts: (refresh = false) =>
@@ -3022,6 +3167,7 @@ export interface GlobalSSEHandlers {
   onWorkDeleted?: (d: { id: string; slug?: string; topicId?: string }) => void;
   onCommonsChanged?: (d: { updatedAt: string }) => void;
   onSchedulesChanged?: (d: { updatedAt: string }) => void;
+  onCompanionUpdated?: (snap: CompanionSnapshot) => void;
   onApprovalUpdated?: (a: Approval) => void;
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
@@ -3114,6 +3260,9 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
     case "schedules_changed":
       dispatchGlobal((s, d) => s.onSchedulesChanged?.(d), val as { updatedAt: string });
       break;
+    case "companion_updated":
+      dispatchGlobal((s, d) => s.onCompanionUpdated?.(d), val as CompanionSnapshot);
+      break;
     case "approval_updated":
       dispatchGlobal((s, d) => s.onApprovalUpdated?.(d), val as Approval);
       break;
@@ -3203,6 +3352,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "work_deleted",
     "commons_changed",
     "schedules_changed",
+    "companion_updated",
     "approval_updated",
     "agents_changed",
     "ui_style_changed",
