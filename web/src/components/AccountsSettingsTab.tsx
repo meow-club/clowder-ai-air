@@ -21,6 +21,7 @@ import {
   type Agent,
   type LoginFlowSnapshot,
 } from "../lib/api";
+import { resetQuotaProbes, startQuotaProbes } from "../lib/accountQuotaProbe";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
@@ -129,8 +130,6 @@ function defaultAddModeFor(cap?: AdapterAccountCapability): AddTabMode {
   if (cap?.canTokenAdd) return "token";
   return "import";
 }
-
-const probedAccountIds = new Set<string>();
 
 function resolveRailSelection(
   data: AccountsSnapshot,
@@ -328,34 +327,18 @@ export function AccountsSettingsTab({
     setConfirmRemoveId("");
   }, [expandedAcc?.id, expandedAcc?.alias]);
 
-  // Auto-probe quota once for accounts in the currently viewed CLI that support quota and have no reading yet.
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Revalidate the queue on list changes, but let in-flight probes finish while mounted.
   useEffect(() => {
     if (!currentCap?.supportsQuota || platformAccounts.length === 0) return;
-    const pending = platformAccounts.filter(
-      (acc) => !acc.lapsed && !acc.quota?.readAt && !probedAccountIds.has(acc.id),
-    );
-    if (pending.length === 0) return;
-    let cancelled = false;
-    (async () => {
-      for (const acc of pending) {
-        if (cancelled) return;
-        probedAccountIds.add(acc.id);
-        setBusyRefreshId(acc.id);
-        try {
-          const res = await api.refreshAccountQuota(acc.id);
-          if (!cancelled) applySnap(res.snapshot);
-        } catch {
-          // silent background probe failure; user can click Refresh manually
-        } finally {
-          if (!cancelled) {
-            setBusyRefreshId((cur) => (cur === acc.id ? "" : cur));
-          }
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    return startQuotaProbes(platformAccounts, mountedRef, applySnap, setBusyRefreshId);
   }, [currentCap?.supportsQuota, platformAccounts, applySnap]);
 
   const followingAgents = useMemo(() => {
@@ -480,7 +463,7 @@ export function AccountsSettingsTab({
     setBusyRefreshAll(true);
     setErrMsg("");
     try {
-      probedAccountIds.clear();
+      resetQuotaProbes();
       const next = await api.refreshAllAccountsQuota();
       applySnap(next);
       showNotice("已刷新全部账号额度");
