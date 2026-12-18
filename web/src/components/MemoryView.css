@@ -1,0 +1,630 @@
+/* MemoryView — Data page memory workspace: quiet paper, grouped rows, no zebra stripes */
+
+.mem-island {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  overflow: hidden;
+  position: relative;
+}
+
+.mem-topbar {
+  flex-wrap: wrap;
+}
+
+.mem-topbar-left {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mem-topbar-right {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.mem-status-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.mem-status-pill.is-on {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.mem-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dot-idle);
+  flex-shrink: 0;
+}
+
+.mem-status-pill.is-on .mem-status-dot {
+  background: var(--green);
+}
+
+.mem-settings-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--subtle);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.mem-settings-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.mem-settings-btn:focus-visible,
+.mem-btn:focus-visible,
+.mem-banner-x:focus-visible,
+.mem-avatar-btn:focus-visible,
+.mem-switch:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.mem-toolbar {
+  min-height: 44px;
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  background: var(--paper);
+}
+
+.mem-view-seg {
+  flex-shrink: 0;
+}
+
+.mem-toolbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mem-count {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mem-search {
+  width: clamp(150px, 24vw, 260px);
+  min-width: 140px;
+}
+
+.mem-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 18px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mem-panel {
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mem-banner {
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.mem-banner.is-ok {
+  background: var(--green-tint);
+  color: var(--green);
+  box-shadow: none;
+}
+
+.mem-banner.is-err {
+  background: var(--danger-tint);
+  color: var(--danger);
+  box-shadow: none;
+}
+
+.mem-banner-x {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-grid;
+  place-items: center;
+  color: inherit;
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+.mem-banner-x:hover {
+  opacity: 1;
+  background: var(--hover);
+}
+
+.mem-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), 0 1px 1px rgba(15, 15, 15, 0.03);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 110ms ease, color 110ms ease, opacity 110ms ease;
+}
+
+.mem-btn:hover:not(:disabled) {
+  background: var(--subtle);
+  color: var(--ink-strong);
+}
+
+.mem-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mem-btn.is-primary {
+  background: var(--ink-strong);
+  color: var(--paper);
+  box-shadow: none;
+}
+
+.mem-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--ink-strong);
+  color: var(--paper);
+}
+
+.mem-btn.is-ghost {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
+  padding: 0 7px;
+}
+
+.mem-btn.is-ghost:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.mem-btn.is-danger {
+  color: var(--danger);
+}
+
+.mem-btn.is-danger:hover:not(:disabled) {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.mem-btn.is-danger-fill {
+  background: var(--danger);
+  color: #fff;
+  box-shadow: none;
+}
+
+.mem-btn.is-danger-fill:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--danger);
+  color: #fff;
+}
+
+.mem-btn.is-ghost.is-danger {
+  color: var(--danger);
+}
+
+.mem-state {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+.mem-state.is-error {
+  color: var(--danger);
+}
+
+.mem-state-ico {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--subtle);
+  color: var(--ink-2);
+  display: inline-grid;
+  place-items: center;
+  margin-bottom: 2px;
+}
+
+.mem-state-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.mem-state-desc {
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.mem-state-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.mem-loading-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.mem-list {
+  background: var(--paper);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.03), 0 0 0 1px var(--hairline);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+:root[data-theme="dark"] .mem-list {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 0 0 1px var(--hairline);
+}
+
+.mem-item {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mem-item + .mem-item {
+  border-top: 1px solid var(--hairline);
+}
+
+.mem-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mem-item-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mem-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--ink-2);
+  background: var(--subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mem-scope-global {
+  background: var(--subtle);
+  color: var(--ink-2);
+}
+
+.mem-scope-project {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
+.mem-scope-agent {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.mem-kind {
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--ink-2);
+}
+
+.mem-tag-muted {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--ink-3);
+}
+
+.mem-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 240px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.mem-owner svg {
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.mem-owner > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-item-meta {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.mem-item-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mem-item-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.mem-rolled-note {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.mem-edit {
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mem-edit-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.mem-edit-kind {
+  width: 190px;
+  max-width: 100%;
+}
+
+.mem-textarea {
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  padding: 8px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline);
+  background: var(--paper);
+  color: var(--ink-strong);
+  font-size: 13px;
+  line-height: 1.6;
+  outline: none;
+}
+
+.mem-textarea:focus {
+  border-color: var(--blue);
+}
+
+.mem-textarea:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mem-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mem-inline-err {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.mem-confirm-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.mem-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.mem-mono {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.mem-input {
+  height: 30px;
+  min-width: 0;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline);
+  background: var(--paper);
+  color: var(--ink-strong);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.mem-input:focus {
+  border-color: var(--blue);
+}
+
+.mem-input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+:root[data-theme="dark"] .mem-input {
+  background: rgba(255, 255, 255, 0.048);
+}
+
+@media (max-width: 760px) {
+  .mem-body {
+    padding: 12px 10px 24px;
+  }
+
+  .mem-toolbar {
+    padding: 6px 10px;
+  }
+
+  .mem-toolbar-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .mem-search {
+    flex: 1;
+    width: auto;
+    max-width: none;
+  }
+
+  .mem-item {
+    padding: 12px;
+  }
+
+  .mem-item-actions {
+    justify-content: flex-start;
+  }
+
+  .mem-confirm-row {
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 520px) {
+  .mem-topbar-right {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .mem-item-top {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .mem-item-meta {
+    margin-left: 0;
+  }
+
+  .mem-owner {
+    max-width: 100%;
+  }
+}
