@@ -1096,7 +1096,17 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   color: var(--ink-2);
   max-width: 100%;
   overflow: hidden;
+}
+
+.data-empty-path > span:first-child {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.data-empty-path > :not(:first-child) {
+  flex-shrink: 0;
 }
 
 .data-empty-path:hover { background: var(--hover); color: var(--ink-strong); }

@@ -133,9 +133,18 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex: 1;
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-strong);
+}
+
+.topic-effort-head-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topic-effort-reset {

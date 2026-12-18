@@ -221,14 +221,16 @@
 }
 
 .ingress-row-meta {
+  display: block;
   font-size: 11.5px;
   color: var(--ink-3);
-  display: flex;
-  align-items: center;
-  gap: 6px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.ingress-row-meta > * + * {
+  margin-left: 6px;
 }
 
 .ingress-row-meta code {

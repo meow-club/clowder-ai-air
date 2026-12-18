@@ -541,10 +541,20 @@
   gap: 5px;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-code);
   font-weight: 600;
+}
+
+.scene-wt-banner-branch > svg {
+  flex-shrink: 0;
+}
+
+.scene-wt-banner-branch > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .scene-wt-banner-reset {

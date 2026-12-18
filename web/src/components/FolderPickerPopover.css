@@ -215,6 +215,16 @@
   color: var(--ink-strong);
   min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
+}
+
+.fp-browse-back > svg {
+  flex-shrink: 0;
+}
+
+.fp-browse-back > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

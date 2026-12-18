@@ -399,7 +399,7 @@ export function SettingsModal({
       const rows = container
         ? Array.from(container.querySelectorAll<HTMLElement>("[data-member-row-id]"))
         : [];
-      let stepHeight = 44;
+      let stepHeight = 52;
       if (rows.length >= 2) {
         const step = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
         if (step > 0) stepHeight = step;
@@ -1018,25 +1018,21 @@ export function SettingsModal({
                           )}
                           <AgentAvatar agent={a} size={AVATAR_SIZE.list} showHarnessCorner />
                           <div className="member-list-txt">
-                            <span className="member-list-name">{a.displayName}</span>
+                            <div className="member-list-top">
+                              <span className="member-list-name">{a.displayName}</span>
+                              {!a.runtimeUnavailable && effortText && (
+                                <span
+                                  className="member-row-effort"
+                                  data-effort-tier={display.effortTier ?? undefined}
+                                >
+                                  {effortText}
+                                </span>
+                              )}
+                            </div>
                             {a.runtimeUnavailable ? (
-                              <span className="member-row-meta">
-                                <span className="member-row-unready">未就绪</span>
-                              </span>
-                            ) : (modelText || effortText) ? (
-                              <span className="member-row-meta">
-                                {modelText && (
-                                  <span className="member-row-model">{modelText}</span>
-                                )}
-                                {effortText && (
-                                  <span
-                                    className="member-row-effort"
-                                    data-effort-tier={display.effortTier ?? undefined}
-                                  >
-                                    {effortText}
-                                  </span>
-                                )}
-                              </span>
+                              <span className="member-row-unready">未就绪</span>
+                            ) : modelText ? (
+                              <span className="member-row-model">{modelText}</span>
                             ) : null}
                           </div>
                         </button>
@@ -1770,7 +1766,13 @@ export function SettingsModal({
                         >
                           <span className="inset-value-txt">
                             {draft.model
-                              ? getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)
+                              ? shortenModelLabel(
+                                  getDisplayModelTitle(
+                                    draft.adapter,
+                                    draft.model,
+                                    currentModelOptions,
+                                  ),
+                                )
                               : defaultModelHint
                                 ? `CLI 默认 · ${shortenModelLabel(defaultModelHint)}`
                                 : "CLI 默认"}

@@ -380,38 +380,25 @@ export function LeadRoster({
                     <button
                       key={a.id}
                       type="button"
-                      className="proj-pop-item"
+                      className="proj-pop-item lead-pop-member-row"
                       title={spec.fullText}
                       onClick={() => void handlePick(a.id)}
                     >
-                      <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+                      <span className="lead-pop-member-left">
                         <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
-                        <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0, flex: 1, textAlign: "left" }}>
-                          <span style={{ fontWeight: 500, color: "var(--ink-strong)", whiteSpace: "nowrap" }}>
-                            {a.displayName}
-                          </span>
-                          <span
-                            style={{
-                              fontSize: 11,
-                              color: "var(--ink-3)",
-                              whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              minWidth: 0,
-                            }}
-                          >
-                            {spec.shortModelPart}
-                          </span>
+                        <span className="lead-pop-member-stack">
+                          <span className="lead-pop-member-name">{a.displayName}</span>
+                          <span className="lead-pop-member-model">{spec.shortModelPart}</span>
                         </span>
-                        {spec.effortPart && (
-                          <span
-                            className={`runtime-effort-kbd is-compact${spec.effortSource === "topic" ? " is-overridden" : ""}`}
-                            data-effort-tier={spec.effortTier ?? undefined}
-                          >
-                            {spec.effortPart}
-                          </span>
-                        )}
                       </span>
+                      {spec.effortPart && (
+                        <span
+                          className={`runtime-effort-kbd is-compact${spec.effortSource === "topic" ? " is-overridden" : ""}`}
+                          data-effort-tier={spec.effortTier ?? undefined}
+                        >
+                          {spec.effortPart}
+                        </span>
+                      )}
                     </button>
                     );
                   })}

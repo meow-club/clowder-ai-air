@@ -222,7 +222,7 @@ export function TopicEffortPicker({
           <div className="topic-effort-head">
             <span className="topic-effort-head-who">
               <AgentAvatar agent={activeAgent} size={AVATAR_SIZE.inline} />
-              <span>{activeAgent.displayName} · 本话题强度</span>
+              <span className="topic-effort-head-name">{activeAgent.displayName} · 本话题强度</span>
             </span>
             {activeOverride ? (
               <button

@@ -146,16 +146,20 @@ const ACCOUNT_PREFIX_SEGMENT_RE = /\b(account|official|api|proxy|relay|default)\
  * while preserving the full label for tooltips.
  * Examples:
  * - "DeepSeek Account · DeepSeek-V4.1-Flash" -> "DeepSeek-V4.1-Flash"
+ * - "Magpie · DeepSeek V4.1 Flash 1214 · routing group" -> "DeepSeek V4.1 Flash 1214"
  * - "GPT-6.1 Sol · ChatGPT" -> "GPT-6.1 Sol"
+ * - "Fable · routing group" -> "Fable"
  */
 export function shortenModelLabel(label: string): string {
   const trimmed = label.trim();
   if (!trimmed || !trimmed.includes("·")) return trimmed;
-  const parts = trimmed
+  const cleaned = trimmed.replace(TRAILING_GROUP_SUFFIX_RE, "").trim() || trimmed;
+  if (!cleaned.includes("·")) return cleaned;
+  const parts = cleaned
     .split(/\s*·\s*/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (parts.length < 2) return trimmed;
+  if (parts.length < 2) return cleaned;
   if (ACCOUNT_PREFIX_SEGMENT_RE.test(parts[0])) {
     return parts.slice(1).join(" · ");
   }

@@ -202,6 +202,12 @@ test("resolveAgentRuntimeDisplay resolves live CLI default model & effort when a
 
   // shortenModelLabel strips redundant account prefixes and trailing channel tags
   assert.equal(shortenModelLabel("DeepSeek Account · DeepSeek-V4.1-Flash"), "DeepSeek-V4.1-Flash");
+  assert.equal(
+    shortenModelLabel("Magpie · DeepSeek V4.1 Flash 1214 · routing group"),
+    "DeepSeek V4.1 Flash 1214",
+  );
+  assert.equal(shortenModelLabel("Fable · routing group"), "Fable");
+  assert.equal(shortenModelLabel("Adaptive · Devin"), "Adaptive");
   assert.equal(shortenModelLabel("GPT-6.1 Sol · ChatGPT"), "GPT-6.1 Sol");
   assert.equal(shortenModelLabel("Gemini 4 Neon"), "Gemini 4 Neon");
   assert.equal(shortenModelLabel("devin/swe-2-1[1m]"), "devin/swe-2-1[1m]");

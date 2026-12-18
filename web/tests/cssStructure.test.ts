@@ -454,3 +454,49 @@ test("style guard: disallow left vertical accent stripes across web/src (blockqu
       violations.join("\n"),
   );
 });
+
+test("CSS guard: disallow flex containers with text-overflow: ellipsis (CSS spec ignores ellipsis on flex)", () => {
+  const violations: string[] = [];
+  for (const file of walkFiles(SRC_DIR, [".css"])) {
+    const rel = relSrc(file);
+    const clean = stripCssComments(fs.readFileSync(file, "utf8"));
+    for (const m of clean.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+      const sel = m[1].replace(/\s+/g, " ").trim();
+      const body = m[2];
+      if (/\btext-overflow\s*:\s*ellipsis\b/.test(body) && /\bdisplay\s*:\s*(inline-)?flex\b/.test(body)) {
+        violations.push(`${rel}: ${sel}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    "text-overflow: ellipsis does not work on display: flex/inline-flex containers; move ellipsis to an inner block/inline-block span or switch to inline-block:\n" +
+      violations.join("\n"),
+  );
+});
+
+test("member rows stack display name above model label without single-line collision", () => {
+  const settingsCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/SettingsModal.css"),
+    "utf8",
+  );
+  const txtMatch = settingsCss.match(/\.member-list-txt\s*\{([\s\S]*?)\}/);
+  assert.ok(txtMatch, "SettingsModal.css must define .member-list-txt");
+  assert.match(txtMatch[1], /flex-direction:\s*column\b/);
+  assert.match(txtMatch[1], /min-width:\s*0\b/);
+
+  const leadCss = fs.readFileSync(path.join(SRC_DIR, "components/LeadRoster.css"), "utf8");
+  const leadRowMatch = leadCss.match(/\.proj-pop-item\.lead-pop-member-row\s*\{([\s\S]*?)\}/);
+  assert.ok(leadRowMatch, "LeadRoster.css must define .proj-pop-item.lead-pop-member-row");
+  assert.match(leadRowMatch[1], /height:\s*auto\b/);
+
+  const mentionCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/MemberMentionPicker.css"),
+    "utf8",
+  );
+  const popNameMatch = mentionCss.match(/\.member-pop-name\s*\{([\s\S]*?)\}/);
+  assert.ok(popNameMatch, "MemberMentionPicker.css must define .member-pop-name");
+  assert.match(popNameMatch[1], /text-overflow:\s*ellipsis\b/);
+  assert.match(popNameMatch[1], /min-width:\s*0\b/);
+});

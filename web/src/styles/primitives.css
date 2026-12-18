@@ -485,8 +485,8 @@
 [data-effort-tier="5"] { --_ef-bg: var(--effort-5-bg); --_ef-ink: var(--effort-5-ink); }
 
 .runtime-model-kbd {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  vertical-align: middle;
   height: 18px;
   padding: 0 5.5px;
   border-radius: 5px;
@@ -494,7 +494,7 @@
   color: var(--ink-2);
   font-size: 10.5px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 18px;
   max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;

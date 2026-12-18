@@ -1063,27 +1063,30 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             <button
               key={item.id}
               type="button"
-              className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
+              className={`mention-item${item.agent ? " is-member" : ""}${idx === safeActiveIdx ? " is-selected" : ""}`}
+              title={item.sub || undefined}
               onMouseEnter={() => setActiveIdx(idx)}
               onMouseDown={(e) => {
                 e.preventDefault();
                 applyMentionCandidate(item);
               }}
             >
-              <span className="mention-item-main">
-                {item.agent ? (
-                  <AgentAvatar agent={item.agent} size={AVATAR_SIZE.control} showHarnessCorner />
-                ) : (
-                  <span className="dot" style={{ background: "var(--blue)" }} />
-                )}
-                <strong className="mention-item-handle">@{item.handle}</strong>
-                {item.label !== item.handle && (
-                  <span className="mention-item-label">{item.label}</span>
-                )}
-              </span>
-              {item.sub && (
-                <span className="mention-item-sub" title={item.sub}>
-                  <span className="mention-item-sub-model">{item.subModel}</span>
+              {item.agent ? (
+                <>
+                  <span className="mention-member-left">
+                    <AgentAvatar agent={item.agent} size={AVATAR_SIZE.control} showHarnessCorner />
+                    <span className="mention-member-stack">
+                      <span className="mention-member-top">
+                        <strong className="mention-item-handle">@{item.handle}</strong>
+                        {item.label !== item.handle && (
+                          <span className="mention-item-label">{item.label}</span>
+                        )}
+                      </span>
+                      {item.subModel && (
+                        <span className="mention-member-model">{item.subModel}</span>
+                      )}
+                    </span>
+                  </span>
                   {item.subEffort && (
                     <span
                       className={`runtime-effort-kbd is-compact${item.subEffortOverridden ? " is-overridden" : ""}`}
@@ -1092,7 +1095,22 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                       {item.subEffort}
                     </span>
                   )}
-                </span>
+                </>
+              ) : (
+                <>
+                  <span className="mention-item-main">
+                    <span className="dot" style={{ background: "var(--blue)" }} />
+                    <strong className="mention-item-handle">@{item.handle}</strong>
+                    {item.label !== item.handle && (
+                      <span className="mention-item-label">{item.label}</span>
+                    )}
+                  </span>
+                  {item.sub && (
+                    <span className="mention-item-sub" title={item.sub}>
+                      <span className="mention-item-sub-model">{item.subModel}</span>
+                    </span>
+                  )}
+                </>
               )}
             </button>
           ))}
