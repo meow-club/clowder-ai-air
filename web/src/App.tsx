@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   makeFileCenterTab,
   type CenterTab,
@@ -25,6 +25,7 @@ import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { PaneResizer } from "./components/PaneResizer";
+import { PluginViewFrame, usePluginSlots } from "./components/PluginViewFrame";
 import {
   readNewTopicButtonPosition,
   writeLastNewTopicLeadAgentId,
@@ -182,6 +183,8 @@ export function App() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [dataOpen, setDataOpen] = useState(false);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [pluginNavKey, setPluginNavKey] = useState<string | null>(null);
+  const activeSidebarSlot = usePluginSlots("sidebar_nav").find((slot) => slot.key === pluginNavKey) ?? null;
   const [inboxOpen, setInboxOpen] = useState(false);
   const [activeInboxKey, setActiveInboxKey] = useState<string | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
@@ -223,6 +226,8 @@ export function App() {
   dataOpenRef.current = dataOpen;
   const schedulesOpenRef = useRef<boolean>(schedulesOpen);
   schedulesOpenRef.current = schedulesOpen;
+  const pluginNavKeyRef = useRef<string | null>(null);
+  pluginNavKeyRef.current = pluginNavKey;
   const topicsRef = useRef<Topic[]>(topics);
   topicsRef.current = topics;
   const reorderSeqRef = useRef(0);
@@ -444,6 +449,9 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [themePref, uiStyle]);
 
+  useEffect(() => { if (pluginNavKey && !activeSidebarSlot) setPluginNavKey(null); }, [pluginNavKey, activeSidebarSlot]);
+  useLayoutEffect(() => { if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic || inboxOpen)) setPluginNavKey(null); }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic, inboxOpen]);
+
   useEffect(() => {
     writeCachedUIStyle(uiStyle);
     document.documentElement.dataset.uiStyle = uiStyle;
@@ -656,6 +664,7 @@ export function App() {
     setUsageOpen(false);
     setDataOpen(false);
     setSchedulesOpen(false);
+    setPluginNavKey(null);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setActiveTopicId(id);
@@ -715,7 +724,7 @@ export function App() {
   }, [refreshSchedules]);
 
   const toggleInboxDrawer = useCallback(() => {
-    const overlayOpen = worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen;
+    const overlayOpen = worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || Boolean(pluginNavKey);
     if (overlayOpen) {
       setWorksOpen(false);
       setLibraryOpen(false);
@@ -744,7 +753,7 @@ export function App() {
       }
       return next;
     });
-  }, [worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, refreshInbox, pendingApprovals]);
+  }, [worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, pluginNavKey, refreshInbox, pendingApprovals]);
 
   const handleQuoteWork = useCallback(
     (w: Work, ver: WorkVersion) => {
@@ -820,6 +829,7 @@ export function App() {
       !usageOpenRef.current &&
       !dataOpenRef.current &&
       !schedulesOpenRef.current &&
+      !pluginNavKeyRef.current &&
       !creatingNewTopicRef.current;
     return {
       windowFocused,
@@ -1345,6 +1355,7 @@ export function App() {
     !usageOpen &&
     !dataOpen &&
     !schedulesOpen &&
+    !activeSidebarSlot &&
     !resolvingTopic &&
     (creatingNewTopic || !activeTopic);
   const schedulesActiveCount = useMemo(
@@ -1609,7 +1620,7 @@ export function App() {
         agents={agents}
         activeTopicId={activeTopicId}
         newTopicActive={showDraftCanvas}
-        inboxActive={inboxOpen && !worksOpen && !libraryOpen && !usageOpen && !dataOpen && !schedulesOpen}
+        inboxActive={inboxOpen && !worksOpen && !libraryOpen && !usageOpen && !dataOpen && !schedulesOpen && !activeSidebarSlot}
         inboxPendingCount={inboxPendingCount}
         topicPendingCounts={topicPendingCounts}
         worksActive={worksOpen}
@@ -1623,6 +1634,10 @@ export function App() {
         schedulesActive={schedulesOpen}
         schedulesCount={schedulesActiveCount}
         schedulesRunning={schedulesRunning}
+        activePluginKey={activeSidebarSlot?.key ?? null}
+        onOpenPluginSlot={(slot) => {
+          setInboxOpen(false); setCreatingNewTopic(false); setRefPickerOpen(false); setWorksOpen(false); setLibraryOpen(false); setUsageOpen(false); setDataOpen(false); setSchedulesOpen(false); setPluginNavKey(slot.key);
+        }}
         activeScheduleTopicIds={activeScheduleTopicIds}
         notificationsMuted={notificationPrefs.muted}
         onToggleMute={() =>
@@ -1702,7 +1717,7 @@ export function App() {
       />
 
       <main className="main-island">
-        {inboxOpen && !schedulesOpen && !dataOpen && !usageOpen && !libraryOpen && !worksOpen && (
+        {inboxOpen && !schedulesOpen && !dataOpen && !usageOpen && !libraryOpen && !worksOpen && !activeSidebarSlot && (
           <InboxDrawer
             pendingApprovals={pendingApprovals}
             handledApprovals={handledApprovals}
@@ -1725,7 +1740,9 @@ export function App() {
             onClose={() => setInboxOpen(false)}
           />
         )}
-        {schedulesOpen ? (
+        {activeSidebarSlot ? (
+          <PluginViewFrame mode="sidebar_nav" pluginId={activeSidebarSlot.pluginId} entry={activeSidebarSlot.entry} title={activeSidebarSlot.title} onClose={() => setPluginNavKey(null)} />
+        ) : schedulesOpen ? (
           <SchedulesView
             agents={agents}
             projects={projects}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,9 +20,11 @@ const (
 	CollectionFileName = "clowder-plugins.json"
 	RegistryFileName   = "registry.json"
 	CurrentSchemaVer   = 1
+	ExtensionSchemaVer = 2
 )
 
 var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+var validContentExtRe = regexp.MustCompile(`^\.[a-z0-9]+$`)
 
 // Manifest is the declarative schema for `clowder-plugin.json` (v1).
 // A CLI harness plugin with standard ACP support can be defined with zero code;
@@ -38,15 +41,27 @@ type Manifest struct {
 	Color         string `json:"color,omitempty"`
 	Icon          string `json:"icon,omitempty"` // relative path inside plugin dir, e.g. "assets/icon.png"
 
-	CatCafe   *CatCafeSpec   `json:"catCafe,omitempty"`
-	Binary    BinarySpec     `json:"binary"`
-	Runtime   RuntimeSpec    `json:"runtime"`
-	Auth      *AuthManifest  `json:"auth,omitempty"`
-	Library   *LibrarySpec   `json:"library,omitempty"`
-	Accounts  *AccountsSpec  `json:"accounts,omitempty"`
-	Usage     *UsageSpec     `json:"usage,omitempty"`
-	CLIUpdate *CLIUpdateSpec `json:"cliUpdate,omitempty"`
-	Hook      *HookSpec      `json:"hook,omitempty"`
+	CatCafe          *CatCafeSpec          `json:"catCafe,omitempty"`
+	Binary           BinarySpec            `json:"binary"`
+	Runtime          RuntimeSpec           `json:"runtime"`
+	Auth             *AuthManifest         `json:"auth,omitempty"`
+	Library          *LibrarySpec          `json:"library,omitempty"`
+	Accounts         *AccountsSpec         `json:"accounts,omitempty"`
+	Usage            *UsageSpec            `json:"usage,omitempty"`
+	CLIUpdate        *CLIUpdateSpec        `json:"cliUpdate,omitempty"`
+	Hook             *HookSpec             `json:"hook,omitempty"`
+	UiSlots          []UISlotSpec          `json:"uiSlots,omitempty"`
+	ContentProviders []ContentProviderSpec `json:"contentProviders,omitempty"`
+}
+type UISlotSpec struct {
+	Slot  string `json:"slot"`
+	Entry string `json:"entry"`
+	Title string `json:"title"`
+}
+type ContentProviderSpec struct {
+	Extensions []string `json:"extensions,omitempty"`
+	Entry      string   `json:"entry"`
+	Title      string   `json:"title"`
 }
 
 type CatCafeSpec struct {
@@ -57,10 +72,10 @@ type CatCafeSpec struct {
 }
 
 type BinarySpec struct {
-	Name             string           `json:"name"`
-	Aliases          []string         `json:"aliases,omitempty"`
-	ExtraDirs        OSPathListSpec   `json:"extraDirs,omitempty"`
-	SkipVersionProbe bool             `json:"skipVersionProbe,omitempty"`
+	Name             string         `json:"name"`
+	Aliases          []string       `json:"aliases,omitempty"`
+	ExtraDirs        OSPathListSpec `json:"extraDirs,omitempty"`
+	SkipVersionProbe bool           `json:"skipVersionProbe,omitempty"`
 }
 
 type OSPathListSpec struct {
@@ -69,15 +84,15 @@ type OSPathListSpec struct {
 }
 
 type RuntimeSpec struct {
-	Protocol            string      `json:"protocol,omitempty"` // "acp" (default)
-	Binary              string      `json:"binary,omitempty"`   // optional override binary for running (e.g. "relay-acp")
-	SiblingOfBinary     bool        `json:"siblingOfBinary,omitempty"`
-	Args                []string    `json:"args,omitempty"`
-	ACP                 *ACPConfig  `json:"acp,omitempty"`
-	SupportsSteer       bool        `json:"supportsSteer,omitempty"`
-	FallbackModels      []string    `json:"fallbackModels,omitempty"`
-	DefaultEffortLevels []string    `json:"defaultEffortLevels,omitempty"`
-	DefaultEffort       string      `json:"defaultEffort,omitempty"`
+	Protocol            string     `json:"protocol,omitempty"` // "acp" (default)
+	Binary              string     `json:"binary,omitempty"`   // optional override binary for running (e.g. "relay-acp")
+	SiblingOfBinary     bool       `json:"siblingOfBinary,omitempty"`
+	Args                []string   `json:"args,omitempty"`
+	ACP                 *ACPConfig `json:"acp,omitempty"`
+	SupportsSteer       bool       `json:"supportsSteer,omitempty"`
+	FallbackModels      []string   `json:"fallbackModels,omitempty"`
+	DefaultEffortLevels []string   `json:"defaultEffortLevels,omitempty"`
+	DefaultEffort       string     `json:"defaultEffort,omitempty"`
 }
 
 type ACPConfig struct {
@@ -105,12 +120,12 @@ type ConfigDirSpec struct {
 }
 
 type LibrarySpec struct {
-	ConfigDir    ConfigDirSpec      `json:"configDir,omitempty"`
-	Instructions string             `json:"instructions,omitempty"`
-	MCPPath      string             `json:"mcpPath,omitempty"`
-	MCPPathOnEnv string             `json:"mcpPathWhenEnv,omitempty"`
-	MCPFormat    string             `json:"mcpFormat,omitempty"`
-	SkillsDir    string             `json:"skillsDir,omitempty"`
+	ConfigDir    ConfigDirSpec       `json:"configDir,omitempty"`
+	Instructions string              `json:"instructions,omitempty"`
+	MCPPath      string              `json:"mcpPath,omitempty"`
+	MCPPathOnEnv string              `json:"mcpPathWhenEnv,omitempty"`
+	MCPFormat    string              `json:"mcpFormat,omitempty"`
+	SkillsDir    string              `json:"skillsDir,omitempty"`
 	Project      *ProjectLibrarySpec `json:"project,omitempty"`
 }
 
@@ -149,18 +164,18 @@ type UsageSpec struct {
 }
 
 type CLIUpdateSpec struct {
-	InstallHint   string                 `json:"installHint,omitempty"`
-	InstallURL    string                 `json:"installUrl,omitempty"`
-	InstallNote   string                 `json:"installNote,omitempty"`
-	InstallScript *PluginInstallScript   `json:"installScript,omitempty"`
-	NPM           []string               `json:"npm,omitempty"`
-	Brew          []string               `json:"brew,omitempty"`
-	BrewCask      bool                   `json:"brewCask,omitempty"`
-	WinGet        []string               `json:"winget,omitempty"`
-	PyPI          string                 `json:"pypi,omitempty"`
-	Scripts       bool                   `json:"scripts,omitempty"`
-	Target        bool                   `json:"target,omitempty"`
-	SelfUpdate    *SelfUpdateMatchSpec   `json:"selfUpdate,omitempty"`
+	InstallHint   string               `json:"installHint,omitempty"`
+	InstallURL    string               `json:"installUrl,omitempty"`
+	InstallNote   string               `json:"installNote,omitempty"`
+	InstallScript *PluginInstallScript `json:"installScript,omitempty"`
+	NPM           []string             `json:"npm,omitempty"`
+	Brew          []string             `json:"brew,omitempty"`
+	BrewCask      bool                 `json:"brewCask,omitempty"`
+	WinGet        []string             `json:"winget,omitempty"`
+	PyPI          string               `json:"pypi,omitempty"`
+	Scripts       bool                 `json:"scripts,omitempty"`
+	Target        bool                 `json:"target,omitempty"`
+	SelfUpdate    *SelfUpdateMatchSpec `json:"selfUpdate,omitempty"`
 }
 
 type PluginInstallScript struct {
@@ -220,8 +235,8 @@ func (m *Manifest) Validate() error {
 	if m.SchemaVersion == 0 {
 		m.SchemaVersion = CurrentSchemaVer
 	}
-	if m.SchemaVersion != CurrentSchemaVer {
-		return fmt.Errorf("不支持的插件 schemaVersion=%d（当前仅支持 %d）", m.SchemaVersion, CurrentSchemaVer)
+	if m.SchemaVersion != CurrentSchemaVer && m.SchemaVersion != ExtensionSchemaVer {
+		return fmt.Errorf("不支持的插件 schemaVersion=%d（当前支持 %d 与 %d）", m.SchemaVersion, CurrentSchemaVer, ExtensionSchemaVer)
 	}
 	m.ID = strings.ToLower(strings.TrimSpace(m.ID))
 	if !validPluginIDRe.MatchString(m.ID) {
@@ -236,6 +251,35 @@ func (m *Manifest) Validate() error {
 		m.Version = "0.0.0"
 	}
 	m.Kind = strings.ToLower(strings.TrimSpace(m.Kind))
+	if m.SchemaVersion == ExtensionSchemaVer {
+		if m.Kind != "extension" {
+			return fmt.Errorf("插件 %q 的 schemaVersion=2 仅支持 kind extension", m.ID)
+		}
+		m.Icon, m.CatCafe, m.Binary, m.Runtime = "", nil, BinarySpec{}, RuntimeSpec{}
+		m.Auth, m.Library, m.Accounts, m.Usage, m.CLIUpdate, m.Hook = nil, nil, nil, nil, nil, nil
+		entries, slots, exts := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		for i := range m.UiSlots {
+			s := &m.UiSlots[i]
+			if (s.Slot != "composer_toolbar" && s.Slot != "sidebar_nav") || strings.TrimSpace(s.Title) == "" || path.Ext(s.Entry) != ".html" || slots[s.Slot] || entries[s.Entry] || !validViewPath(s.Entry) {
+				return fmt.Errorf("插件 %q 的 uiSlots[%d] 无效或重复", m.ID, i)
+			}
+			slots[s.Slot], entries[s.Entry] = true, true
+		}
+		for i := range m.ContentProviders {
+			p := &m.ContentProviders[i]
+			if strings.TrimSpace(p.Title) == "" || path.Ext(p.Entry) != ".html" || entries[p.Entry] || len(p.Extensions) == 0 || !validViewPath(p.Entry) {
+				return fmt.Errorf("插件 %q 的 contentProviders[%d] 无效或重复", m.ID, i)
+			}
+			entries[p.Entry] = true
+			for _, ext := range p.Extensions {
+				if !validContentExtRe.MatchString(ext) || exts[ext] {
+					return fmt.Errorf("插件 %q 的扩展名 %q 无效或重复", m.ID, ext)
+				}
+				exts[ext] = true
+			}
+		}
+		return nil
+	}
 	if m.Kind == "" {
 		m.Kind = "cli-harness"
 	}
@@ -264,6 +308,10 @@ func (m *Manifest) Validate() error {
 		}
 	}
 	return nil
+}
+func validViewPath(rel string) bool {
+	return fs.ValidPath(rel) && filepath.IsLocal(rel) && !strings.ContainsAny(rel, "\\:?#") &&
+		strings.IndexFunc(rel, func(r rune) bool { return r < 0x20 || r == 0x7f }) < 0 && !strings.HasSuffix(rel, ".") && !strings.HasSuffix(rel, " ") && !strings.Contains(rel, "./") && !strings.Contains(rel, " /")
 }
 
 // sanitizeAssetRelPath validates a URL-style relative asset path inside a plugin directory

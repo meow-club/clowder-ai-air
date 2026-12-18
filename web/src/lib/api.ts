@@ -626,6 +626,7 @@ export interface PluginInfo {
   hasHook: boolean;
   hookActions?: string[];
   capabilities?: string[];
+  uiSlots?: { slot: string; entry: string; title?: string }[]; contentProviders?: { extensions: string[]; entry: string; title?: string }[];
 }
 
 export interface PluginInstallRequest {

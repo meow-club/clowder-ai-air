@@ -99,6 +99,7 @@ export function WorksLibrary({
         onJumpToTopic={onJumpToTopic}
         onQuoteWork={onQuoteWork}
         onWorkUpdated={onWorkUpdated}
+        onOpenWork={(workId, version) => onSelectWork(workId, version ?? null)}
         onWorkDeleted={(deletedId) => {
           onWorkDeleted(deletedId);
           onSelectWork(null, null);
