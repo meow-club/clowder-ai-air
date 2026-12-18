@@ -58,6 +58,53 @@ interface FallbackResult {
   markdown: string;
 }
 
+function IssueLink({
+  rec,
+  className,
+  label,
+  ariaLabel,
+}: {
+  rec: FeedbackRecord;
+  className: string;
+  label: string;
+  ariaLabel?: string;
+}) {
+  const [copyState, setCopyState] = useState<"idle" | "ok" | "failed" | null>(null);
+  return (
+    <>
+      <a href={rec.url} target="_blank" rel="noopener noreferrer"
+        className={className} style={{ textDecoration: "none" }}
+        aria-label={ariaLabel}
+        onClick={(e) => {
+          e.preventDefault();
+          setCopyState(null);
+          void openExternalLink(rec.url)
+            .catch(() => false)
+            .then((ok) => {
+              if (!ok) setCopyState("idle");
+            });
+        }}>
+        <ExternalLink size={12} aria-hidden="true" />
+        <span>{label}</span>
+      </a>
+      {copyState && (
+        <div className="msg-error" role="alert">
+          <span>未能打开 #{rec.number}，请重试或检查系统默认浏览器。</span>
+          {copyState === "ok" ? (
+            <span role="status">已复制链接</span>
+          ) : (
+            <button type="button" className="feedback-error-action"
+              onClick={() => void writeTextToClipboard(rec.url).then((ok) => setCopyState(ok ? "ok" : "failed"))}>
+              <Copy size={12} aria-hidden="true" />
+              <span>{copyState === "failed" ? "复制失败，点此重试" : "复制链接"}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 function ResultLine({
   ok,
   text,
@@ -113,7 +160,6 @@ export function FeedbackView({
   const [busy, setBusy] = useState<"" | "submit" | "fallback" | "analysis" | "adopt">("");
   const [error, setError] = useState("");
   const [analysisError, setAnalysisError] = useState("");
-  const [recordError, setRecordError] = useState("");
   const [notice, setNotice] = useState("");
   const [submitSuccess, setSubmitSuccess] = useState<{
     record: FeedbackRecord;
@@ -197,13 +243,6 @@ export function FeedbackView({
     }
     setError("");
     setCopiedLogin(true);
-  }, []);
-
-  const openRecord = useCallback(async (rec: FeedbackRecord) => {
-    setRecordError("");
-    if (!(await openExternalLink(rec.url).catch(() => false))) {
-      setRecordError(`未能打开 #${rec.number}，请重试或检查系统默认浏览器。`);
-    }
   }, []);
 
   const submitDirect = useCallback(async () => {
@@ -529,10 +568,12 @@ export function FeedbackView({
             <div className="feedback-result-line">
               <Check size={14} className="feedback-ok" aria-hidden="true" />
               <span>已创建 GitHub Issue #{submitSuccess.record.number}</span>
-              <button type="button" className="btn btn-sm" onClick={() => void openRecord(submitSuccess.record)}>
-                <ExternalLink size={12} aria-hidden="true" />
-                <span>在浏览器打开 #{submitSuccess.record.number}</span>
-              </button>
+              <IssueLink
+                key={submitSuccess.record.url}
+                rec={submitSuccess.record}
+                className="btn btn-sm"
+                label={`在浏览器打开 #${submitSuccess.record.number}`}
+              />
             </div>
             {!submitSuccess.historySaved && (
               <div className="feedback-result-warn" role="alert">
@@ -635,7 +676,6 @@ export function FeedbackView({
           <Github size={14} aria-hidden="true" />
           <span>提交记录</span>
         </div>
-        {recordError && <div className="msg-error" role="alert">{recordError}</div>}
         {records.length === 0 ? (
           <div className="feedback-empty">暂无提交记录</div>
         ) : (
@@ -650,12 +690,12 @@ export function FeedbackView({
                     <span className={`feedback-record-type ${TYPE_TONE_CLASS[rec.type] ?? "is-tone-bug"}`}>
                       {feedbackTypeLabel(rec.type)}
                     </span>
-                    <button type="button" className="feedback-record-number"
-                      title={`在系统浏览器打开 #${rec.number}`}
-                      onClick={() => void openRecord(rec)}>
-                      <ExternalLink size={12} aria-hidden="true" />
-                      <span>#{rec.number}</span>
-                    </button>
+                    <IssueLink
+                      rec={rec}
+                      className="feedback-record-number"
+                      label={`#${rec.number}`}
+                      ariaLabel={`在浏览器打开 #${rec.number}`}
+                    />
                     <span className="feedback-record-time">{formatRecordTime(rec.createdAt)}</span>
                   </div>
                 </div>
