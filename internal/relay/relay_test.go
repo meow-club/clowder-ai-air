@@ -201,6 +201,10 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"should":"never-be-reachable"}`))
 	})
+	localMux.HandleFunc("/api/v1/memory/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("memory endpoint reached over remote tunnel: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	})
 
 	cfgPath := filepath.Join(t.TempDir(), "relay.json")
 	mgr, err := NewManager(cfgPath, localMux, "test-1.0")
@@ -328,6 +332,31 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 	if blocked.Status != http.StatusForbidden {
 		t.Fatalf("expected 403 for blocked local endpoint, got %d", blocked.Status)
 	}
+	for i, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/memory/mcp"},
+		{http.MethodGet, "/api/v1/memory/status"},
+		{http.MethodPut, "/api/v1/memory/config"},
+		{http.MethodGet, "/api/v1/memory/items"},
+		{http.MethodDelete, "/api/v1/memory/items/m1"},
+		{http.MethodGet, "/api/v1/memory/dreams"},
+		{http.MethodPost, "/api/v1/memory/dreams/r1/rollback"},
+		{http.MethodPost, "/api/v1/memory/access"},
+		{http.MethodPost, "/api/v1/memory/uninstall"},
+		{http.MethodGet, "/api/v1/%6demory/status"},
+		{http.MethodPost, "/api/v1/memory%2fmcp"},
+	} {
+		res := sendReq(TunnelFrame{Type: "http_req", ID: fmt.Sprintf("mem-%d", i), Method: tc.method, Path: tc.path})
+		if res.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 for remote memory endpoint %s %s, got %d", tc.method, tc.path, res.Status)
+		}
+	}
+	allowedAfter := sendReq(TunnelFrame{Type: "http_req", ID: "mem-allowed", Method: http.MethodGet, Path: "/api/v1/topics"})
+	if allowedAfter.Status != http.StatusOK {
+		t.Fatalf("expected normal topic GET path to stay allowed, got %d", allowedAfter.Status)
+	}
 
 	// Streaming SSE over E2EE tunnel.
 	sseOpenPt, _ := json.Marshal(TunnelFrame{Type: "sse_open", ID: "sse1", Path: "/api/v1/events"})
@@ -378,6 +407,49 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 	defer func() { _ = conn2.Close(websocket.StatusNormalClosure, "") }()
 	if _, _, err := phone.handshake(t, ctx, conn2, "sess-3", payload.DeviceID, daemonSignPub, nil); err == nil {
 		t.Fatalf("expected revoked client to be rejected")
+	}
+}
+
+func TestRemotePathGuardBlocksEntireMemoryNamespace(t *testing.T) {
+	blocked := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/memory/mcp"},
+		{http.MethodGet, "/api/v1/memory/status"},
+		{http.MethodPut, "/api/v1/memory/config"},
+		{http.MethodPost, "/api/v1/memory/enable-mcp"},
+		{http.MethodPost, "/api/v1/memory/uninstall"},
+		{http.MethodGet, "/api/v1/memory/items"},
+		{http.MethodPut, "/api/v1/memory/items/m1"},
+		{http.MethodDelete, "/api/v1/memory/items/m1"},
+		{http.MethodGet, "/api/v1/memory/dreams"},
+		{http.MethodPost, "/api/v1/memory/dreams/r1/rollback"},
+		{http.MethodPost, "/api/v1/memory/access"},
+		{http.MethodGet, "/api/v1/memory/status?token=x"},
+		{http.MethodGet, "/api/v1/memory"},
+		{http.MethodGet, "/api/v1/%6demory/status"},
+		{http.MethodPost, "/api/v1/memory%2fmcp"},
+	}
+	for _, tc := range blocked {
+		if isAllowedRemotePath(tc.method, tc.path) {
+			t.Errorf("remote relay must block %s %s", tc.method, tc.path)
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/topics"},
+		{http.MethodGet, "/api/v1/events"},
+		{http.MethodGet, "/api/v1/relay/status"},
+	} {
+		if !isAllowedRemotePath(tc.method, tc.path) {
+			t.Errorf("remote relay should keep allowing %s %s", tc.method, tc.path)
+		}
+	}
+	if isAllowedRemotePath(http.MethodPut, "/api/v1/relay/config") {
+		t.Error("remote relay must keep blocking relay config writes")
 	}
 }
 

@@ -381,6 +381,7 @@ func (e *Engine) ArchiveTopicSubtree(ctx context.Context, rootTopicID, explicitT
 			return ArchiveSubtreeResult{ArchivedIDs: archived, SkippedIDs: skippedIDs}, err
 		}
 		e.publishTopicUpdated(updated)
+		e.notifyMemory(memoryEvent{Kind: "archive", TopicID: updated.ID})
 		archived = append(archived, updated.ID)
 	}
 	return ArchiveSubtreeResult{

@@ -2151,6 +2151,46 @@ export const api = {
       body: JSON.stringify({ resetConfig }),
     }),
 
+  // Built-in Clowder Memory (independent memory.db + stdio MCP, auto-dream off by default)
+  getMemoryStatus: () => req<MemoryStatus>("/api/v1/memory/status"),
+  updateMemoryConfig: (cfg: MemoryConfig) =>
+    req<MemoryStatus>("/api/v1/memory/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  enableMemoryMCP: () =>
+    req<LibraryMutationResponse & { status: MemoryStatus }>("/api/v1/memory/enable-mcp", {
+      method: "POST",
+    }),
+  uninstallMemoryMCP: () =>
+    req<LibraryMutationResponse & { status: MemoryStatus }>("/api/v1/memory/uninstall", {
+      method: "POST",
+    }),
+  listMemoryItems: (q?: string) => {
+    const query = (q ?? "").trim();
+    const suffix = query ? `?q=${encodeURIComponent(query)}` : "";
+    return req<MemoryItemsResponse>(`/api/v1/memory/items${suffix}`);
+  },
+  updateMemoryItem: (id: string, body: { text: string; kind: MemoryKind }) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteMemoryItem: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  listMemoryDreams: () => req<MemoryDreamsResponse>("/api/v1/memory/dreams"),
+  rollbackMemoryDream: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, {
+      method: "POST",
+    }),
+  setMemoryAccess: (body: MemoryAccessRequest) =>
+    req<{ ok: boolean }>("/api/v1/memory/access", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   // Usage & Quotas
   getUsageSummary: (opts: { period?: string; from?: string; to?: string; tz?: string }) => {
     const qs = new URLSearchParams();
@@ -2425,6 +2465,79 @@ export interface WebSearchTestResult {
   source: string;
   elapsedMs: number;
   results: { title: string; url: string; snippet: string }[];
+}
+
+export type MemoryScope = "global" | "project" | "agent";
+export type MemoryKind =
+  | "profile"
+  | "preference"
+  | "rule"
+  | "reference"
+  | "fact"
+  | "procedure"
+  | "episode";
+
+export interface MemoryConfig {
+  enabled: boolean;
+  providerBindingID: string;
+  model: string;
+  hourlyTokens: number;
+  dailyTokens: number;
+}
+
+export interface MemoryProvider {
+  bindingID: string;
+  label: string;
+  models: string[];
+}
+
+export interface MemoryRevocation {
+  projectId: string;
+  agentId: string;
+}
+
+export interface MemoryMCP {
+  command: string;
+  args: string[];
+}
+
+export interface MemoryStatus {
+  installed: boolean;
+  config: MemoryConfig;
+  providers: MemoryProvider[];
+  revocations: MemoryRevocation[];
+  mcp: MemoryMCP;
+}
+
+export interface MemoryItem {
+  id: string;
+  scope: MemoryScope;
+  kind: MemoryKind;
+  text: string;
+  projectId: string;
+  agentId: string;
+  updatedAt: string;
+}
+
+export interface MemoryItemsResponse {
+  items: MemoryItem[];
+}
+
+export interface MemoryDreamRun {
+  id: string;
+  createdAt: string;
+  summary: string;
+  rolledBack: boolean;
+}
+
+export interface MemoryDreamsResponse {
+  runs: MemoryDreamRun[];
+}
+
+export interface MemoryAccessRequest {
+  projectId: string;
+  agentId: string;
+  revoked: boolean;
 }
 
 export interface LibraryTargetInfo {

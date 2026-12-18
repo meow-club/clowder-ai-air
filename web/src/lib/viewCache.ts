@@ -137,6 +137,7 @@ export const VIEW_CACHE_KEYS = {
   library: "library:view",
   browserStatus: "library:browser-status",
   webSearchStatus: "library:web-search-status",
+  memoryStatus: "memory:status",
   ingressSources: "ingress:sources",
   autoArchive: "settings:auto-archive",
   commonsOverview: "commons:overview",
