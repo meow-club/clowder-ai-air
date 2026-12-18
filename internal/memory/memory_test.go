@@ -1,0 +1,317 @@
+package memory
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+)
+
+func must(t *testing.T, ok bool, f string, a ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(f, a...)
+	}
+}
+func openSvc(t *testing.T, dir string, opts ...Option) *Service {
+	svc, err := NewService(dir, opts...)
+	must(t, err == nil, "NewService: %v", err)
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc
+}
+func mcpRaw(svc *Service, actor Actor, remote, origin, method string, params any) (int, map[string]any) {
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	req := httptest.NewRequest("POST", "/api/v1/memory/mcp", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if remote == "" {
+		remote = "127.0.0.1:54321"
+	}
+	req.RemoteAddr = remote
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	rec := httptest.NewRecorder()
+	svc.ServeMCP(rec, req, actor)
+	resp := map[string]any{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	return rec.Code, resp
+}
+func tool(t *testing.T, svc *Service, actor Actor, name string, args any) (string, bool) {
+	code, resp := mcpRaw(svc, actor, "", "", "tools/call", map[string]any{"name": name, "arguments": args})
+	must(t, code == 200 && resp["error"] == nil, "%s: %d %v", name, code, resp)
+	res := resp["result"].(map[string]any)
+	isErr, _ := res["isError"].(bool)
+	return res["content"].([]any)[0].(map[string]any)["text"].(string), isErr
+}
+func save(t *testing.T, svc *Service, a Actor, in Input) Memory {
+	m, err := svc.Save(context.Background(), a, in)
+	must(t, err == nil, "save: %v", err)
+	return m
+}
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+}
+func TestMCPAccessScopesPrivacyAndManualCRUD(t *testing.T) {
+	dir, ctx := t.TempDir(), context.Background()
+	svc := openSvc(t, dir)
+	st, err := svc.Status(ctx)
+	must(t, err == nil && !svc.WorkerRunning() && st.Config == DefaultConfig(), "defaults %+v %v", st, err)
+	_, list := mcpRaw(svc, Actor{}, "", "", "tools/list", nil)
+	tools := list["result"].(map[string]any)["tools"].([]any)
+	must(t, len(tools) == 4 && tools[0].(map[string]any)["name"] == "memory_search" && tools[1].(map[string]any)["name"] == "memory_save" && tools[2].(map[string]any)["name"] == "memory_forget" && tools[3].(map[string]any)["name"] == "memory_context", "tools %v", tools)
+	projA, projB := filepath.Join(dir, "pa"), filepath.Join(dir, "pb")
+	a, b := Actor{Agent: "agent-a", Project: projA}, Actor{Agent: "agent-b", Project: projB}
+	text, isErr := tool(t, svc, a, "memory_save", map[string]any{"text": "项目约定: 使用 SQLite", "scope": "project"})
+	var saved Memory
+	_ = json.Unmarshal([]byte(text), &saved)
+	must(t, !isErr && saved.Scope == ScopeProject && saved.ProjectID == procutil.PathKey(projA), "save %v %s", isErr, text)
+	_, extErr := tool(t, svc, Actor{}, "memory_save", map[string]any{"text": "外部项目", "scope": "project"})
+	_, forgeErr := tool(t, svc, a, "memory_save", map[string]any{"text": "越权", "project": projB})
+	must(t, extErr && forgeErr, "scope denial failed %v %v", extErr, forgeErr)
+	_, forgetErr := tool(t, svc, b, "memory_forget", map[string]any{"id": saved.ID})
+	agentItem := save(t, svc, Actor{Agent: "agent-a"}, Input{Text: "成员专属事实", Scope: ScopeAgent})
+	leaked := !forgetErr
+	for _, other := range []Actor{b, {}} {
+		text, _ = tool(t, svc, other, "memory_search", map[string]any{"query": "项目约定 成员专属"})
+		leaked = leaked || strings.Contains(text, saved.ID) || strings.Contains(text, agentItem.ID)
+	}
+	must(t, !leaked, "scope isolation leaked")
+	_, isErr = tool(t, svc, Actor{}, "memory_save", map[string]any{"text": "外部共享全局事实"})
+	must(t, !isErr, "external global save failed")
+	_, err = svc.Save(ctx, a, Input{Text: "api key: sk-live-supersecret123456"})
+	updErr := svc.UpdateItem(ctx, saved.ID, "token: sk-live-supersecret123456", KindFact)
+	must(t, errors.Is(err, ErrInvalid) && errors.Is(updErr, ErrInvalid) && !strings.Contains(sanitizeEvent(Event{UserText: "token: sk-live-abcdef1234"}).UserText, "sk-live"), "secret/privacy %v %v", err, updErr)
+	for _, tc := range []struct {
+		text string
+		ok   bool
+	}{
+		{"构建命令使用 CGO_ENABLED=0 GOOS=windows go build ./cmd/clowder", true}, {"项目约定：不要把 token 写入日志文件，每小时 token 预算保持在 32000", true},
+		{"基线提交为 c0d1a585e86f1653ce89facd3ca750a8821852f1", true},
+		{"OPENAI_API_KEY=sk-1234567890abcdef", false}, {"DB_PASSWORD=mysecretvalue", false}, {"token=abc12345", false}, {"opaque token aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL3oR6uX9aB2", false},
+	} {
+		must(t, safe(tc.text) == tc.ok, "secret classification %q", tc.text)
+	}
+	_, _ = svc.Save(ctx, Actor{Project: projA}, Input{Text: "界面项目条目", Scope: ScopeProject})
+	items, err := svc.ListItems(ctx, "界面", "")
+	must(t, err == nil && len(items) == 1 && svc.UpdateItem(ctx, items[0].ID, "界面修改条目", KindReference) == nil && svc.DeleteItem(ctx, items[0].ID) == nil, "manual CRUD %v %+v", err, items)
+	_, err = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60})
+	_, dreamErr := svc.Dream(ctx)
+	must(t, errors.Is(err, ErrAgentRequired) && errors.Is(dreamErr, ErrAgentRequired), "validation %v %v", err, dreamErr)
+	code, _ := mcpRaw(svc, a, "10.0.0.9:1234", "", "ping", nil)
+	code2, _ := mcpRaw(svc, a, "", "https://evil.example.com", "ping", nil)
+	must(t, code == 403 && code2 == 403, "loopback/origin %d %d", code, code2)
+}
+func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
+	dir, ctx := t.TempDir(), context.Background()
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(dir, "p")}
+	const leak = "sk-live-abcdef123456"
+	var mu sync.Mutex
+	extCalls, dreamCalls := 0, 0
+	var lastAgent, lastUser, lastSystem, proposal string
+	events := make(chan Event, 8)
+	var nowMs atomic.Int64
+	nowMs.Store(time.Now().UnixMilli())
+	comp := func(_ context.Context, agentID, system, user string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if system == dreamSystem {
+			dreamCalls++
+			if proposal == "" {
+				return `{"proposals":[]}`, nil
+			}
+			return proposal, nil
+		}
+		extCalls++
+		lastAgent, lastUser, lastSystem = agentID, user, system
+		return `{"summary":"整理摘要","facts":[{"text":"项目使用独立 memory.db","kind":"fact"},{"text":"api key: ` + leak + `"}]}`, nil
+	}
+	svc := openSvc(t, dir, WithEvents(events), WithCompleter(comp), WithNow(func() time.Time { return time.UnixMilli(nowMs.Load()) }))
+	lst := func(q string) []ItemView {
+		l, _ := svc.ListItems(ctx, q, ScopeProject)
+		return l
+	}
+	_, err := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil && svc.WorkerRunning(), "enable worker %v", err)
+	events <- Event{Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project, Channel: "public", UserText: "记住 token: " + leak, AssistantText: "好的"}
+	waitFor(t, func() bool { return len(lst("")) > 0 })
+	mu.Lock()
+	gotExt, gotAgent, gotUser, gotSystem := extCalls, lastAgent, lastUser, lastSystem
+	mu.Unlock()
+	must(t, gotExt == 1 && gotAgent == "agent-a" && gotSystem == extractSystem && !strings.Contains(gotUser, leak) && strings.Contains(gotUser, "[redacted]"), "redaction %d %s", gotExt, gotAgent)
+	raw, _ := os.ReadFile(filepath.Join(dir, "memory.db"))
+	must(t, !bytes.Contains(raw, []byte(leak)), "secret in db")
+	events <- Event{Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project, Channel: "dm", AssistantText: "私聊"}
+	events <- Event{Kind: "archive", TopicID: "topic-1"}
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	must(t, extCalls == gotExt && dreamCalls == 0, "DM/archive called model")
+	mu.Unlock()
+	_, err = svc.SetConfig(ctx, Config{DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil && !svc.WorkerRunning(), "disable worker %v", err)
+	save(t, svc, actor, Input{Text: "数据库使用 SQLite", Scope: ScopeProject})
+	save(t, svc, actor, Input{Text: "数据库使用SQLite。", Scope: ScopeProject})
+	runs, err := svc.Dream(ctx)
+	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并"), "dream %v %+v", err, runs)
+	must(t, len(lst("SQLite")) == 1 && svc.RollbackDream(ctx, runs[0].ID) == nil && len(lst("SQLite")) == 2, "dream duplicate/rollback %+v", lst("SQLite"))
+	m5 := save(t, svc, actor, Input{Text: "缓存使用 Redis 集群", Scope: ScopeProject})
+	m6 := save(t, svc, actor, Input{Text: "缓存使用Redis集群。", Scope: ScopeProject})
+	runs, _ = svc.Dream(ctx)
+	active := lst("Redis")
+	dupID := m6.ID
+	must(t, len(active) == 1, "redis dream %+v", active)
+	if active[0].ID == m6.ID {
+		dupID = m5.ID
+	}
+	must(t, svc.DeleteItem(ctx, dupID) == nil && svc.RollbackDream(ctx, runs[0].ID) == nil, "rollback after forget")
+	active = lst("Redis")
+	must(t, len(active) == 1 && active[0].ID != dupID, "rollback revived forgotten %+v", active)
+	dup1 := save(t, svc, actor, Input{Text: "部署使用 Docker Compose。", Scope: ScopeProject})
+	dup2 := save(t, svc, actor, Input{Text: "部署使用 Docker Compose。", Scope: ScopeProject})
+	must(t, dup1.ID == dup2.ID && dup2.Version > dup1.Version, "dedup %+v %+v", dup1, dup2)
+	keyOld := save(t, svc, actor, Input{Text: "部署端口: 8081", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
+	keyNew := save(t, svc, actor, Input{Text: "部署端口: 8082", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
+	runs, _ = svc.ListDreams(ctx)
+	must(t, keyOld.ID != keyNew.ID && len(runs) > 0 && runs[0].Summary == "冲突消解 1 条" && svc.RollbackDream(ctx, runs[0].ID) == nil, "key correction %+v %+v %+v", keyOld, keyNew, runs)
+	active = lst("8081")
+	must(t, len(active) == 1 && active[0].ID == keyOld.ID, "correction rollback %+v", active)
+	semOld := save(t, svc, actor, Input{Text: "生产数据库是 PostgreSQL 15", Scope: ScopeProject})
+	semNew := save(t, svc, actor, Input{Text: "线上库采用 PostgreSQL 15 版本", Scope: ScopeProject})
+	mu.Lock()
+	proposal = `{"proposals":[{"older":"` + semOld.ID + `","newer":"` + semNew.ID + `","reason":"duplicate"}]}`
+	mu.Unlock()
+	runs, err = svc.Dream(ctx)
+	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并") && len(lst("PostgreSQL")) == 1 && svc.RollbackDream(ctx, runs[0].ID) == nil && len(lst("PostgreSQL")) == 2, "completer dream %v %+v", err, runs)
+	_, err = svc.SetConfig(ctx, Config{DreamEnabled: true, DreamIntervalMinutes: 1, AgentID: "agent-a"})
+	must(t, err == nil && svc.WorkerRunning(), "dream worker %v", err)
+	time.Sleep(100 * time.Millisecond)
+	nowMs.Add((2 * time.Minute).Milliseconds())
+	save(t, svc, actor, Input{Text: "自动整理 alpha 词条", Scope: ScopeProject})
+	save(t, svc, actor, Input{Text: "自动整理 alpha词条", Scope: ScopeProject})
+	waitFor(t, func() bool { return len(lst("alpha")) == 1 })
+	must(t, len(lst("alpha")) == 1, "auto dream %+v", lst("alpha"))
+}
+
+const legacyV1Schema = `
+CREATE TABLE memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('global','project','agent')), owner TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, fingerprint TEXT NOT NULL, archived TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL, strength INTEGER GENERATED ALWAYS AS (json_extract(payload,'$.strength')) STORED);
+CREATE INDEX timeline ON memories(scope,owner,archived,updated DESC); CREATE INDEX recent ON memories(archived,updated DESC); CREATE INDEX forgotten ON memories(scope,owner,fingerprint) WHERE archived='forgotten'; CREATE UNIQUE INDEX active_fact ON memories(scope,owner,kind,fingerprint) WHERE archived=''; CREATE INDEX keyed_fact ON memories(scope,owner,kind,json_extract(payload,'$.key')) WHERE archived='' AND json_extract(payload,'$.key') IS NOT NULL;
+CREATE VIRTUAL TABLE memories_fts USING fts5(tokens,tokenize='unicode61'); CREATE TABLE memory_embeddings (memory_id TEXT PRIMARY KEY REFERENCES memories(id), sparse BLOB NOT NULL, model TEXT NOT NULL DEFAULT '', dense BLOB);
+CREATE TABLE memory_entities (memory_id TEXT REFERENCES memories(id), entity TEXT, PRIMARY KEY(memory_id,entity)) WITHOUT ROWID; CREATE INDEX mentions ON memory_entities(entity,memory_id); CREATE TABLE memory_edges (memory_id TEXT REFERENCES memories(id), src TEXT, dst TEXT, weight INTEGER NOT NULL, PRIMARY KEY(memory_id,src,dst)) WITHOUT ROWID;
+CREATE TABLE revoked (scope TEXT, owner TEXT, PRIMARY KEY(scope,owner)); CREATE TABLE actors (agent TEXT, project TEXT, PRIMARY KEY(agent,project)); CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, agent TEXT NOT NULL, project TEXT NOT NULL, payload TEXT NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, lease TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', created INTEGER NOT NULL); CREATE INDEX pending ON jobs(state,due); CREATE TABLE budget (bucket TEXT PRIMARY KEY, tokens INTEGER NOT NULL);
+CREATE TABLE dream_runs (id TEXT PRIMARY KEY, scope TEXT NOT NULL, owner TEXT NOT NULL, at INTEGER NOT NULL, reason TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', changes TEXT NOT NULL, rolled_back INTEGER NOT NULL DEFAULT 0); CREATE INDEX dream_history ON dream_runs(at DESC);
+PRAGMA user_version=1;`
+
+func legacyPayload(id, owner, text, archived string, updated, version int64) string {
+	b, _ := json.Marshal(map[string]any{"id": id, "scope": ScopeProject, "owner": owner, "kind": KindFact, "text": text, "projectId": owner, "tags": []string{"legacy"}, "entities": []string{"sqlite"}, "topic": "legacy-topic", "updated": updated, "updatedAt": nowRFC3339(updated), "version": version, "archived": archived, "strength": 2, "source": "manual", "observation": 1})
+	return string(b)
+}
+func seedLegacyV1(t *testing.T, dir string) string {
+	t.Helper()
+	oldProj := filepath.Join(dir, "legacy")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "memory.db"))
+	must(t, err == nil, "old open: %v", err)
+	changes, _ := json.Marshal([]map[string]any{{"before": json.RawMessage(legacyPayload("legacy-2", oldProj, "旧库去重条目", "", 1700000000001, 2)), "after": json.RawMessage(legacyPayload("legacy-2", oldProj, "旧库去重条目", "duplicate", 1700000000001, 3)), "action": "duplicate"}})
+	sqlText := legacyV1Schema + fmt.Sprintf(`INSERT INTO memories(id,scope,owner,kind,text,fingerprint,archived,updated,version,payload) VALUES('legacy-1','project','%s','fact','旧库记忆 SQLite 数据','%s','',1700000000000,1,'%s'),('legacy-2','project','%s','fact','旧库去重条目','%s','duplicate',1700000000001,3,'%s'); INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES('legacy-run','project','%s',1700000000001,'manual','旧做梦记录','%s',0); INSERT INTO revoked(scope,owner) VALUES('project','%s'); INSERT INTO settings(key,value) VALUES('config','{"enabled":true,"providerBindingID":"provkey:legacy:key1","model":"legacy-model","hourlyTokens":32000,"dailyTokens":180000}');`,
+		oldProj, fingerprint("旧库记忆 SQLite 数据"), legacyPayload("legacy-1", oldProj, "旧库记忆 SQLite 数据", "", 1700000000000, 1),
+		oldProj, fingerprint("旧库去重条目"), legacyPayload("legacy-2", oldProj, "旧库去重条目", "duplicate", 1700000000001, 3),
+		oldProj, strings.ReplaceAll(string(changes), "'", "''"), oldProj)
+	_, err = db.Exec(sqlText)
+	must(t, err == nil, "seed v1: %v", err)
+	must(t, db.Close() == nil, "close old db")
+	return oldProj
+}
+func TestWALAndV1Upgrade(t *testing.T) {
+	ctx := context.Background()
+	st, err := openStore(t.TempDir())
+	must(t, err == nil, "open store: %v", err)
+	var journal, freshTables string
+	_ = st.db.QueryRow("PRAGMA journal_mode").Scan(&journal)
+	_ = st.db.QueryRow(`SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'memories_fts_%' ORDER BY name)`).Scan(&freshTables)
+	must(t, strings.EqualFold(journal, "wal") && st.db.Stats().MaxOpenConnections == 1 && freshTables == "dream_runs,memories,memories_fts,settings", "wal %q tables %s", journal, freshTables)
+	_ = st.Close()
+	oldDir := t.TempDir()
+	oldProj := seedLegacyV1(t, oldDir)
+	svc := openSvc(t, oldDir)
+	status, err := svc.Status(ctx)
+	must(t, err == nil && status.Config == (Config{DreamIntervalMinutes: 60}), "upgrade config %v %+v", err, status)
+	var tables, settingCount, fts int
+	var rawCfg string
+	_ = svc.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'memories_fts_%'`).Scan(&tables)
+	_ = svc.db.QueryRow(`SELECT count(*) FROM settings`).Scan(&settingCount)
+	_ = svc.db.QueryRow(`SELECT value FROM settings WHERE key='config'`).Scan(&rawCfg)
+	_ = svc.db.QueryRow(`SELECT count(*) FROM memories_fts WHERE memories_fts MATCH 'SQLite'`).Scan(&fts)
+	must(t, tables == 4 && settingCount == 1 && fts >= 1 && !strings.Contains(rawCfg, "provider") && !strings.Contains(rawCfg, "model") && !strings.Contains(rawCfg, "hourlyTokens") && !strings.Contains(rawCfg, "dailyTokens") && !strings.Contains(rawCfg, "revoked"), "upgrade cleanup tables=%d settings=%d fts=%d cfg=%s", tables, settingCount, fts, rawCfg)
+	list, err := svc.Search(ctx, Actor{Project: oldProj}, Query{Query: "SQLite", Limit: 10})
+	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-1" && list[0].Updated == 1700000000000 && list[0].Version == 1, "legacy search %v %+v", err, list)
+	runs, err := svc.ListDreams(ctx)
+	must(t, err == nil && len(runs) == 1 && runs[0].ID == "legacy-run" && svc.RollbackDream(ctx, "legacy-run") == nil, "legacy dreams %v %+v", err, runs)
+	list, err = svc.Search(ctx, Actor{Project: oldProj}, Query{Query: "旧库去重条目", Limit: 10})
+	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-2" && list[0].Archived == "", "legacy rollback %v %+v", err, list)
+	_, err = svc.Save(ctx, Actor{Project: oldProj}, Input{Text: "升级后新记忆", Scope: ScopeProject})
+	must(t, err == nil, "upgrade save: %v", err)
+}
+func TestServiceCloseSerializesConfigAndReportsClosed(t *testing.T) {
+	ctx := context.Background()
+	svc, err := NewService(t.TempDir())
+	must(t, err == nil, "open service: %v", err)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = svc.Close()
+	}()
+	wg.Wait()
+	must(t, !svc.WorkerRunning(), "worker restarted after close")
+	_, statusErr := svc.Status(ctx)
+	_, configErr := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, statusErr != nil && configErr != nil, "closed service reported usable: %v %v", statusErr, configErr)
+}
+func TestMigrationFailureRetriesAndDegrades(t *testing.T) {
+	ctx := context.Background()
+	oldDir := t.TempDir()
+	seedLegacyV1(t, oldDir)
+	raw, err := sql.Open("sqlite", filepath.Join(oldDir, "memory.db"))
+	must(t, err == nil, "raw open: %v", err)
+	_, err = raw.Exec(`CREATE TABLE memories_key (x INTEGER)`)
+	must(t, err == nil, "conflict fixture: %v", err)
+	_ = raw.Close()
+	svc, err := NewService(oldDir)
+	must(t, err != nil && svc != nil, "expected migration failure, got %v", err)
+	_, statusErr := svc.Status(ctx)
+	_, searchErr := svc.Search(ctx, Actor{}, Query{Query: "x", Limit: 1})
+	_, saveErr := svc.Save(ctx, Actor{}, Input{Text: "x"})
+	must(t, statusErr != nil && searchErr != nil && saveErr != nil && svc.Close() == nil, "degraded failures %v %v %v", statusErr, searchErr, saveErr)
+	raw, _ = sql.Open("sqlite", filepath.Join(oldDir, "memory.db"))
+	var version int
+	_ = raw.QueryRow("PRAGMA user_version").Scan(&version)
+	_, dropErr := raw.Exec("DROP TABLE memories_key")
+	_ = raw.Close()
+	must(t, version == 1 && dropErr == nil, "failed migration mutated db: version=%d drop=%v", version, dropErr)
+	fixed := openSvc(t, oldDir)
+	list, err := fixed.Search(ctx, Actor{Project: filepath.Join(oldDir, "legacy")}, Query{Query: "SQLite", Limit: 10})
+	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-1", "retry search %v %+v", err, list)
+}

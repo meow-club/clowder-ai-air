@@ -339,7 +339,6 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 	if blocked.Status != http.StatusForbidden {
 		t.Fatalf("expected 403 for blocked local endpoint, got %d", blocked.Status)
 	}
-
 	// Streaming SSE over E2EE tunnel.
 	sseOpenPt, _ := json.Marshal(TunnelFrame{Type: "sse_open", ID: "sse1", Path: "/api/v1/events"})
 	sseSeq, sseCt := sc.Seal(sseOpenPt)
@@ -389,6 +388,17 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 	defer func() { _ = conn2.Close(websocket.StatusNormalClosure, "") }()
 	if _, _, err := phone.handshake(t, ctx, conn2, "sess-3", payload.DeviceID, daemonSignPub, nil); err == nil {
 		t.Fatalf("expected revoked client to be rejected")
+	}
+}
+
+func TestRemotePathGuardBlocksEntireMemoryNamespace(t *testing.T) {
+	for _, p := range []string{
+		"/api/v1/memory/mcp", "/api/v1/memory/status", "/api/v1/memory/items", "/api/v1/memory/dreams", "/api/v1/memory/unknown",
+		"/api/v1/memory", "/api/v1/%6demory/status", "/api/v1/memory%2fmcp",
+	} {
+		if isAllowedRemotePath(http.MethodGet, p) || isAllowedRemotePath(http.MethodPost, p) {
+			t.Errorf("remote relay must block %s", p)
+		}
 	}
 }
 

@@ -37,6 +37,12 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 			Command:   "echo",
 			Args:      []string{"hi"},
 		},
+		"clowder-memory": {
+			Name:      "clowder-memory",
+			Transport: "stdio",
+			Command:   "clowder",
+			Args:      []string{"mcp", "memory"},
+		},
 	}
 
 	for _, sp := range specs {
@@ -63,6 +69,9 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 			}
 			if !slices.Contains(written, "demo") {
 				t.Errorf("CLI %q (%s) MCPFormat=%q 未写入 demo MCP 条目: %v", sp.ID, sp.Label, tg.MCPFormat, written)
+			}
+			if !slices.Contains(written, "clowder-memory") {
+				t.Errorf("CLI %q (%s) MCPFormat=%q 未写入 clowder-memory 条目: %v", sp.ID, sp.Label, tg.MCPFormat, written)
 			}
 		}
 		if strings.TrimSpace(tg.SkillsDir) == "" {

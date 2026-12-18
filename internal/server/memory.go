@@ -1,0 +1,384 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/memory"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const memoryCompleterTimeout = 60 * time.Second
+
+var memoryStripEnv = []string{"CLOWDER_TOPIC_ID", "CLOWDER_MESSAGE_ID", "CLOWDER_AGENT_ID", "CLOWDER_VISUAL_DIR", "ORCA_CHAT_SCRATCH_DIR", "CLOWDER_API_URL", "CLOWDER_DATA_PATH", "CLOWDER_BIN"}
+
+// SetMemoryDir overrides the directory used for the independent memory.db.
+func (s *Server) SetMemoryDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
+	s.memoryDir = dir
+	s.openMemoryLocked(dir)
+}
+func (s *Server) initMemory(requireExisting ...bool) {
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
+	s.initMemoryLocked(requireExisting...)
+}
+func (s *Server) initMemoryLocked(requireExisting ...bool) {
+	dir := strings.TrimSpace(s.memoryDir)
+	if dir == "" && s.store != nil {
+		if p := s.store.Path(); p != "" && p != ":memory:" {
+			dir = filepath.Dir(p)
+		}
+	}
+	if len(requireExisting) > 0 && requireExisting[0] {
+		if dir == "" {
+			return
+		}
+		if _, err := os.Stat(filepath.Join(dir, "memory.db")); err != nil {
+			return
+		}
+	}
+	s.memoryDir = dir
+	s.openMemoryLocked(dir)
+}
+func (s *Server) openMemoryLocked(dir string) {
+	events := make(chan memory.Event, 64)
+	svc, _ := memory.NewService(dir, memory.WithEvents(events), memory.WithCompleter(s.completeMemory))
+	old := s.memory
+	s.memory = svc
+	if s.engine != nil {
+		s.engine.SetMemoryNotifier(events)
+	}
+	if old != nil {
+		_ = old.Close()
+	}
+}
+func (s *Server) memoryService() *memory.Service {
+	s.memoryMu.RLock()
+	svc := s.memory
+	s.memoryMu.RUnlock()
+	if svc != nil {
+		return svc
+	}
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
+	if s.memory == nil {
+		s.initMemoryLocked()
+	}
+	return s.memory
+}
+func (s *Server) closeMemory() {
+	if s == nil {
+		return
+	}
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
+	if s.memory != nil {
+		_ = s.memory.Close()
+		s.memory = nil
+	}
+	if s.engine != nil {
+		s.engine.SetMemoryNotifier(nil)
+	}
+}
+
+// completeMemory runs one isolated agent turn (temporary empty cwd, no topic/session
+// context, account runtime cleaned up) and returns only its assistant text deltas.
+func (s *Server) completeMemory(ctx context.Context, agentID, systemPrompt, userPrompt string) (string, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return "", memory.ErrAgentRequired
+	}
+	if s.store == nil || s.runners == nil {
+		return "", errors.New("memory runtime not ready")
+	}
+	ctx, cancel := context.WithTimeout(ctx, memoryCompleterTimeout)
+	defer cancel()
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("%w: %w", memory.ErrAgentRequired, err)
+	}
+	if err != nil {
+		return "", fmt.Errorf("load memory agent: %w", err)
+	}
+	runner, err := s.runners.Get(agent.Adapter)
+	if err != nil {
+		return "", fmt.Errorf("memory agent runner: %w", err)
+	}
+	var extraEnv map[string]string
+	var stripEnv []string
+	if s.engine != nil {
+		if binding := s.engine.ResolveTurnAccountBinding(ctx, agent); binding != nil {
+			extraEnv = binding.ExtraEnv
+			stripEnv = append(stripEnv, binding.StripEnv...)
+			if binding.Cleanup != nil {
+				defer binding.Cleanup()
+			}
+		}
+	}
+	dir, err := os.MkdirTemp("", "clowder-memory-")
+	if err != nil {
+		return "", fmt.Errorf("memory workdir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	handle, err := runner.Run(ctx, runtime.RunRequest{
+		AgentID: agent.ID, Model: agent.Model, ReasoningEffort: agent.ReasoningEffort, Cwd: dir,
+		SystemPrompt: systemPrompt, Prompt: userPrompt,
+		Env: extraEnv, StripEnv: append(stripEnv, memoryStripEnv...),
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("memory agent run: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("memory agent run: %w", err)
+	}
+	var out strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("memory agent run: %w", ctx.Err())
+		case ev, ok := <-handle.Events():
+			if !ok {
+				if err := ctx.Err(); err != nil {
+					return "", fmt.Errorf("memory agent run: %w", err)
+				}
+				if text := strings.TrimSpace(out.String()); text != "" {
+					return text, nil
+				}
+				return "", errors.New("memory agent returned no text")
+			}
+			if ev.Kind == runtime.EventTextDelta {
+				out.WriteString(ev.Text)
+			} else if ev.Kind == runtime.EventError {
+				if strings.TrimSpace(ev.Err) != "" {
+					return "", fmt.Errorf("memory agent run: %s", ev.Err)
+				}
+				return "", errors.New("memory agent run failed")
+			}
+		}
+	}
+}
+func (s *Server) memoryActor(r *http.Request) memory.Actor {
+	actor := memory.Actor{Agent: strings.TrimSpace(r.Header.Get(memory.HeaderAgentID))}
+	if topicID := strings.TrimSpace(r.Header.Get(memory.HeaderTopicID)); topicID != "" && s.store != nil {
+		if tp, err := s.store.GetTopic(r.Context(), topicID); err == nil && len(tp.Projects) > 0 {
+			actor.Project = procutil.PathKey(tp.Projects[0].Path)
+		}
+	}
+	return actor
+}
+func (s *Server) memoryProjectKey(r *http.Request, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(raw) {
+		return procutil.PathKey(raw), nil
+	}
+	if s.store != nil {
+		projects, err := s.store.ListProjects(r.Context())
+		if err != nil {
+			return "", err
+		}
+		for _, p := range projects {
+			if p.ID == raw {
+				return procutil.PathKey(p.Path), nil
+			}
+		}
+	}
+	return procutil.PathKey(raw), nil
+}
+func (s *Server) memoryRoute(fn func(*http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, err := fn(r)
+		if err != nil {
+			writeMemoryError(w, err)
+			return
+		}
+		if v == nil {
+			v = map[string]bool{"ok": true}
+		}
+		writeJSON(w, http.StatusOK, v)
+	}
+}
+func (s *Server) registerMemoryRoutes() {
+	routes := map[string]func(*http.Request) (any, error){
+		"GET /api/v1/memory/status": s.memStatus, "PUT /api/v1/memory/config": s.memConfig,
+		"GET /api/v1/memory/items": s.memItems, "POST /api/v1/memory/items": s.memCreate,
+		"PUT /api/v1/memory/items/{id}": s.memUpdate, "DELETE /api/v1/memory/items/{id}": s.memDelete,
+		"GET /api/v1/memory/dreams": s.memDreams, "POST /api/v1/memory/dreams": s.memDreamCreate,
+		"POST /api/v1/memory/dreams/{id}/rollback": s.memRollback,
+		"PUT /api/v1/memory/mcp":                   s.memSetMCP,
+	}
+	for pattern, h := range routes {
+		s.mux.HandleFunc(pattern, s.memoryRoute(h))
+	}
+	s.mux.HandleFunc("POST /api/v1/memory/mcp", func(w http.ResponseWriter, r *http.Request) {
+		s.memoryService().ServeMCP(w, r, s.memoryActor(r))
+	})
+}
+func writeMemoryError(w http.ResponseWriter, err error) {
+	status, msg := http.StatusInternalServerError, "internal error"
+	switch {
+	case errors.Is(err, memory.ErrInvalid):
+		status, msg = http.StatusBadRequest, "invalid input"
+	case errors.Is(err, memory.ErrAgentRequired):
+		status, msg = http.StatusBadRequest, "agent not selected"
+	case errors.Is(err, memory.ErrNotFound):
+		status, msg = http.StatusNotFound, "not found"
+	case errors.Is(err, memory.ErrDenied):
+		status, msg = http.StatusForbidden, "access denied"
+	}
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+func (s *Server) memStatus(r *http.Request) (any, error) {
+	return s.memoryService().Status(r.Context())
+}
+func (s *Server) memConfig(r *http.Request) (any, error) {
+	var cfg memory.Config
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, memory.ErrInvalid
+	}
+	saved, err := s.memoryService().SetConfig(r.Context(), cfg)
+	return memory.Status{Config: saved}, err
+}
+func (s *Server) memItems(r *http.Request) (any, error) {
+	q, scope := r.URL.Query().Get("q"), r.URL.Query().Get("scope")
+	actor := s.memoryActor(r)
+	var items []memory.ItemView
+	var err error
+	if strings.TrimSpace(r.Header.Get("X-Clowder-CLI")) == "1" || actor.Agent != "" || actor.Project != "" {
+		items, err = s.memoryService().ListVisibleItems(r.Context(), q, scope, actor)
+	} else {
+		items, err = s.memoryService().ListItems(r.Context(), q, scope)
+	}
+	return map[string]any{"items": items}, err
+}
+func (s *Server) memCreate(r *http.Request) (any, error) {
+	var in struct {
+		Text      string `json:"text"`
+		Kind      string `json:"kind"`
+		Scope     string `json:"scope"`
+		ProjectID string `json:"projectId"`
+		AgentID   string `json:"agentId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return nil, memory.ErrInvalid
+	}
+	actor := memory.Actor{}
+	if in.Scope == memory.ScopeProject {
+		projectKey, err := s.memoryProjectKey(r, in.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		actor.Project = projectKey
+	} else if in.Scope == memory.ScopeAgent {
+		actor.Agent = in.AgentID
+	}
+	_, err := s.memoryService().Save(r.Context(), actor, memory.Input{Text: in.Text, Kind: in.Kind, Scope: in.Scope})
+	return nil, err
+}
+func (s *Server) memUpdate(r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, memory.ErrInvalid
+	}
+	var body memory.Input
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, memory.ErrInvalid
+	}
+	return nil, s.memoryService().UpdateItem(r.Context(), id, body.Text, body.Kind)
+}
+func (s *Server) memDelete(r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, memory.ErrInvalid
+	}
+	return nil, s.memoryService().DeleteItem(r.Context(), id)
+}
+func (s *Server) memDreams(r *http.Request) (any, error) {
+	runs, err := s.memoryService().ListDreams(r.Context())
+	return map[string]any{"runs": runs}, err
+}
+func (s *Server) memDreamCreate(r *http.Request) (any, error) {
+	runs, err := s.memoryService().Dream(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	resp := map[string]any{"ok": true, "runs": runs}
+	if len(runs) > 0 {
+		resp["run"] = runs[0]
+	}
+	return resp, nil
+}
+func (s *Server) memRollback(r *http.Request) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, memory.ErrInvalid
+	}
+	return nil, s.memoryService().RollbackDream(r.Context(), id)
+}
+func (s *Server) memSetMCP(r *http.Request) (any, error) {
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil || in.Enabled == nil {
+		return nil, memory.ErrInvalid
+	}
+	return s.toggleMemoryMCP(r, *in.Enabled)
+}
+func (s *Server) toggleMemoryMCP(r *http.Request, enable bool) (any, error) {
+	mgr := s.libMgr()
+	view, err := mgr.View()
+	if err != nil {
+		return nil, err
+	}
+	var res library.SyncResult
+	if enable {
+		agents := []string{}
+		for _, srv := range view.MCP {
+			if srv.Name == "clowder-memory" {
+				agents = append(agents, srv.Agents...)
+			}
+		}
+		if len(agents) == 0 {
+			for _, t := range view.Targets {
+				if t.CanMCP {
+					agents = append(agents, t.ID)
+				}
+			}
+		}
+		res, err = mgr.UpsertMCP(library.MCPServer{Name: "clowder-memory", Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", "memory"}, Agents: agents, Local: true})
+	} else {
+		for _, m := range view.MCP {
+			if m.Name == "clowder-memory" {
+				res, err = mgr.DeleteMCP("clowder-memory")
+				break
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	updated, err := mgr.View()
+	if err != nil {
+		return nil, err
+	}
+	updated.Problems = res.Problems
+	return map[string]any{"view": updated, "sync": res}, nil
+}

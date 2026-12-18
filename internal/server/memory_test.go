@@ -1,0 +1,512 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/meow-club/clowder-ai-air/internal/accounts"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/memory"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	stdruntime "runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func memTestMust(t *testing.T, ok bool, f string, a ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(f, a...)
+	}
+}
+func TestMemoryHTTPContractCompleterDreamAutoExtractAndPersistence(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open: %v", err)
+	defer st.Close()
+	proj, err := st.EnsureProject(ctx, "proj-a", filepath.Join(root, "proj-a"))
+	memTestMust(t, err == nil, "project: %v", err)
+	_, _ = st.EnsureProject(ctx, "proj-b", filepath.Join(root, "proj-b"))
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "Memory 测试"}, []string{proj.ID})
+	memTestMust(t, err == nil, "topic: %v", err)
+	for _, id := range []string{"cat-memory", "cat-other"} {
+		_, err = st.CreateAgent(ctx, store.Agent{ID: id, Name: id, DisplayName: id, Adapter: "mock", Model: "mock-model-x", ReasoningEffort: "high", Available: true})
+		memTestMust(t, err == nil, "agent %s: %v", id, err)
+	}
+	reg := runtime.NewDefaultRegistry()
+	mock := runtime.NewMockRunner()
+	reg.Register("mock", mock)
+	var mu sync.Mutex
+	var reqs []runtime.RunRequest
+	var memCwd string
+	mock.Handler = func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		reqs = append(reqs, req)
+		mem := strings.Contains(req.SystemPrompt, "Extract durable memories") || strings.Contains(req.SystemPrompt, "consolidation")
+		if mem {
+			memCwd = req.Cwd
+		}
+		mu.Unlock()
+		if mem {
+			entries, err := os.ReadDir(req.Cwd)
+			if err != nil || len(entries) != 0 {
+				t.Errorf("memory cwd not empty: %v %v", entries, err)
+			}
+		}
+		if strings.Contains(req.SystemPrompt, "Extract durable memories") {
+			emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "THINK-LEAK"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"summary":"自动摘要","facts":[{"text":"`})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `公开结论已记住","kind":"fact"}]}`})
+		} else if strings.Contains(req.SystemPrompt, "consolidation") {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"proposals":[]}`})
+		} else {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "聊天回复"})
+		}
+	}
+	home := t.TempDir()
+	for _, dir := range []string{".claude", ".codex"} {
+		_ = os.MkdirAll(filepath.Join(home, dir), 0o755)
+	}
+	libMgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{HomeDir: home, DisablePATH: true})
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	srv.SetLibraryManager(libMgr)
+	srv.SetAccountsManager(accounts.NewManager(filepath.Join(root, "accounts.json")))
+	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	closed := false
+	defer func() {
+		if !closed {
+			_ = srv.Close()
+		}
+	}()
+	h := srv.Handler()
+	do := func(method, path string, body any, hdr map[string]string, remote, origin string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Host = "127.0.0.1:3030"
+		if remote == "" {
+			remote = "127.0.0.1:54321"
+		}
+		req.RemoteAddr = remote
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	mcpCall := func(hdr map[string]string, name string, args any) (string, bool) {
+		rec := do("POST", "/api/v1/memory/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, hdr, "", "")
+		memTestMust(t, rec.Code == 200, "mcp %s: %d %s", name, rec.Code, rec.Body.String())
+		var resp struct {
+			Error  *struct{ Message string } `json:"error"`
+			Result struct {
+				IsError bool                    `json:"isError"`
+				Content []struct{ Text string } `json:"content"`
+			} `json:"result"`
+		}
+		memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &resp) == nil && resp.Error == nil && len(resp.Result.Content) > 0, "mcp resp: %s", rec.Body.String())
+		return resp.Result.Content[0].Text, resp.Result.IsError
+	}
+	getItems := func(path string, hdr map[string]string) []memory.ItemView {
+		rec := do("GET", path, nil, hdr, "", "")
+		memTestMust(t, rec.Code == 200, "items %s: %d %s", path, rec.Code, rec.Body.String())
+		var out struct {
+			Items []memory.ItemView `json:"items"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Items
+	}
+	rec := do("GET", "/api/v1/memory/status", nil, nil, "", "")
+	var status memory.Status
+	_ = json.Unmarshal(rec.Body.Bytes(), &status)
+	memTestMust(t, rec.Code == 200 && status.Config == (memory.Config{DreamIntervalMinutes: 60}), "status: %d %s", rec.Code, rec.Body.String())
+	for _, bad := range []map[string]any{{"providerBindingID": "x", "enabled": true}, {"enabled": true, "dreamIntervalMinutes": 30, "agentId": ""}} {
+		rec = do("PUT", "/api/v1/memory/config", bad, nil, "", "")
+		memTestMust(t, rec.Code == 400, "invalid config accepted: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do("PUT", "/api/v1/memory/config", map[string]any{"enabled": true, "dreamEnabled": false, "dreamIntervalMinutes": 30, "agentId": "cat-memory"}, nil, "", "")
+	var updated memory.Status
+	_ = json.Unmarshal(rec.Body.Bytes(), &updated)
+	memTestMust(t, rec.Code == 200 && updated.Config == (memory.Config{Enabled: true, DreamIntervalMinutes: 30, AgentID: "cat-memory"}), "PUT config: %d %s", rec.Code, rec.Body.String())
+	actorHeaders := map[string]string{memory.HeaderTopicID: topic.ID, memory.HeaderAgentID: "cat-memory"}
+	text, isErr := mcpCall(actorHeaders, "memory_save", map[string]any{"text": "项目约定: 使用 SQLite", "scope": "project"})
+	var saved memory.Memory
+	_ = json.Unmarshal([]byte(text), &saved)
+	memTestMust(t, !isErr && saved.Scope == memory.ScopeProject && saved.ProjectID == procutil.PathKey(proj.Path), "save: %v %s", isErr, text)
+	_, isErr = mcpCall(actorHeaders, "memory_save", map[string]any{"text": "越权", "project": filepath.Join(root, "proj-b")})
+	memTestMust(t, isErr, "forged project accepted")
+	memTestMust(t, len(getItems("/api/v1/memory/items?q=SQLite", actorHeaders)) == 1, "visible items")
+	_, _ = mcpCall(actorHeaders, "memory_save", map[string]any{"text": "缓存使用 Redis 集群", "scope": "project"})
+	_, _ = mcpCall(actorHeaders, "memory_save", map[string]any{"text": "缓存使用Redis集群。", "scope": "project"})
+	rec = do("POST", "/api/v1/memory/dreams", nil, nil, "", "")
+	var dreamResp struct {
+		OK  bool                `json:"ok"`
+		Run memory.DreamRunView `json:"run"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &dreamResp)
+	memTestMust(t, rec.Code == 200 && dreamResp.OK && dreamResp.Run.ID != "" && strings.Contains(dreamResp.Run.Summary, "去重合并"), "manual dream: %d %s", rec.Code, rec.Body.String())
+	rec = do("POST", "/api/v1/memory/dreams/"+dreamResp.Run.ID+"/rollback", nil, nil, "", "")
+	memTestMust(t, rec.Code == 200, "rollback: %d %s", rec.Code, rec.Body.String())
+	t.Setenv("CLOWDER_TOPIC_ID", "topic-leak")
+	_, err = eng.PostUserMessage(ctx, engine.PostInput{TopicID: topic.ID, Content: "@cat-memory 请记住公开结论 token: sk-live-public-leak1234"})
+	memTestMust(t, err == nil, "post: %v", err)
+	eng.Wait()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && len(getItems("/api/v1/memory/items?q=公开结论", nil)) != 1; time.Sleep(25 * time.Millisecond) {
+	}
+	items := getItems("/api/v1/memory/items?q=公开结论", nil)
+	memTestMust(t, len(items) == 1 && items[0].Scope == memory.ScopeProject && items[0].ProjectID == procutil.PathKey(proj.Path) && !strings.Contains(items[0].Text, "THINK-LEAK"), "auto item wrong: %+v", items)
+	_, err = eng.SendPeerDM(ctx, engine.PeerDMInput{TopicID: topic.ID, FromAgentID: "cat-memory", ToAgentID: "cat-other", Content: "PRIVATE_DM_LEAK"})
+	memTestMust(t, err == nil, "send dm: %v", err)
+	eng.Wait()
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	memCwdCopy := memCwd
+	foundExtract := false
+	for _, req := range reqs {
+		if !strings.Contains(req.SystemPrompt, "Extract durable memories") && !strings.Contains(req.SystemPrompt, "consolidation") {
+			continue
+		}
+		stripHasTopic := strings.Contains(strings.Join(req.StripEnv, " "), "CLOWDER_TOPIC_ID")
+		memTestMust(t, req.AgentID == "cat-memory" && req.Model == "mock-model-x" && len(req.AdditionalDirs) == 0 && req.SessionID == "" && req.Env["CLOWDER_TOPIC_ID"] == "" && stripHasTopic, "memory request wrong: %+v", req)
+		if strings.Contains(req.SystemPrompt, "Extract durable memories") {
+			foundExtract = true
+			memTestMust(t, !strings.Contains(req.Prompt, "sk-live-public-leak1234") && strings.Contains(req.Prompt, "[redacted]") && !strings.Contains(req.Prompt, "PRIVATE_DM_LEAK"), "extract prompt leaked: %+v", req)
+		}
+	}
+	mu.Unlock()
+	memTestMust(t, foundExtract && memCwdCopy != "", "auto extraction did not call selected cat")
+	if _, err := os.Stat(memCwdCopy); !os.IsNotExist(err) {
+		t.Fatalf("memory cwd not cleaned: %s (%v)", memCwdCopy, err)
+	}
+	_, _ = mcpCall(actorHeaders, "memory_save", map[string]any{"text": "异常测试甲", "scope": "project"})
+	_, _ = mcpCall(actorHeaders, "memory_save", map[string]any{"text": "异常测试乙", "scope": "project"})
+	mock.BeforeRun = func(req runtime.RunRequest) error {
+		if strings.Contains(req.SystemPrompt, "consolidation") {
+			return errors.New("runner failure sk-live-runner-secret")
+		}
+		return nil
+	}
+	rec = do("POST", "/api/v1/memory/dreams", nil, nil, "", "")
+	memTestMust(t, rec.Code == 500 && strings.Contains(rec.Body.String(), `"internal error"`) && !strings.Contains(rec.Body.String(), "sk-live-runner-secret"), "runner failure leak: %d %s", rec.Code, rec.Body.String())
+	mock.BeforeRun = nil
+	rec = do("PUT", "/api/v1/memory/mcp", map[string]any{"enabled": true}, nil, "", "")
+	var enable struct {
+		View library.View `json:"view"`
+		Sync any          `json:"sync"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &enable)
+	foundMCP, mcpAgents := false, map[string]bool{}
+	for _, m := range enable.View.MCP {
+		if m.Name == "clowder-memory" {
+			foundMCP = true
+			for _, id := range m.Agents {
+				mcpAgents[id] = true
+			}
+			memTestMust(t, m.Command == "/usr/local/bin/clowder" && len(m.Args) == 2 && m.Args[0] == "mcp" && m.Args[1] == "memory", "mcp args: %+v", m)
+		}
+	}
+	for _, target := range enable.View.Targets {
+		if target.CanMCP {
+			memTestMust(t, mcpAgents[target.ID], "clowder-memory not distributed to target %s", target.ID)
+		}
+	}
+	memTestMust(t, rec.Code == 200 && enable.Sync != nil && foundMCP, "enable-mcp: %d %s", rec.Code, rec.Body.String())
+	rec = do("PUT", "/api/v1/memory/mcp", map[string]any{"enabled": false}, nil, "", "")
+	_ = json.Unmarshal(rec.Body.Bytes(), &enable)
+	memTestMust(t, rec.Code == 200 && len(enable.View.MCP) == 0, "uninstall: %d %s", rec.Code, rec.Body.String())
+	mock.Handler = func(ctx context.Context, _ runtime.RunRequest, _ func(runtime.Event)) { <-ctx.Done() }
+	cctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := srv.completeMemory(cctx, "cat-memory", "sys", "user"); done <- err }()
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		memTestMust(t, err != nil, "canceled memory run must fail")
+	case <-time.After(2 * time.Second):
+		t.Fatal("memory completer ignored context cancellation")
+	}
+	_ = srv.Close()
+	closed = true
+	srv2 := New(st, nil, runtime.NewDefaultRegistry())
+	defer srv2.Close()
+	st2, err := srv2.memoryService().Status(ctx)
+	memTestMust(t, err == nil && st2.Config == updated.Config, "config persistence: %+v %v", st2.Config, err)
+}
+func TestMemoryEndpointsRejectRemoteRelayAndKeepLocalWebAccess(t *testing.T) {
+	srv, _ := newTestSecurityServer(t)
+	h := srv.Handler()
+	do := func(method, path, body string, remote bool, host, origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host, req.RemoteAddr = host, "127.0.0.1:54321"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if remote {
+			req = req.WithContext(relay.WithRemoteTunnel(req.Context()))
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, tc := range []struct{ m, p, b string }{
+		{"POST", "/api/v1/memory/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`}, {"GET", "/api/v1/memory/status", ""},
+		{"PUT", "/api/v1/memory/config", `{}`}, {"POST", "/api/v1/memory/items", `{"text":"x","scope":"global"}`},
+		{"DELETE", "/api/v1/memory/items/m1", ""}, {"POST", "/api/v1/memory/dreams/r1/rollback", ""},
+		{"GET", "/api/v1/%6demory/status", ""}, {"GET", "/api/v1/memory/access", ""}, {"GET", "/api/v1/memory/unknown", ""},
+	} {
+		rec := do(tc.m, tc.p, tc.b, true, "127.0.0.1:3030", "")
+		memTestMust(t, rec.Code == 403, "remote %s %s: %d", tc.m, tc.p, rec.Code)
+	}
+	origin := "http://127.0.0.1:3030"
+	rec := do("GET", "/api/v1/memory/status", "", false, "127.0.0.1:3030", origin)
+	memTestMust(t, rec.Code == 200 && rec.Header().Get("Access-Control-Allow-Origin") == origin, "local web access: %d", rec.Code)
+	rec = do("POST", "/api/v1/memory/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, false, "127.0.0.1:3030", origin)
+	memTestMust(t, rec.Code == 403, "browser MCP origin: %d", rec.Code)
+	rec = do("GET", "/api/v1/memory/status", "", false, "rebind.evil.example:3030", "")
+	memTestMust(t, rec.Code == 403, "rebind host: %d", rec.Code)
+}
+
+func TestMemoryHTTPLoopbackForwardedHeadersAndMCPToggleRoute(t *testing.T) {
+	srv, _ := newTestSecurityServer(t)
+	h := srv.Handler()
+	do := func(method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host, req.RemoteAddr = "127.0.0.1:3030", remoteAddr
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, tc := range []struct{ m, p, b string }{
+		{"GET", "/api/v1/memory/status", ""},
+		{"PUT", "/api/v1/memory/config", `{}`},
+		{"POST", "/api/v1/memory/items", `{"text":"x","scope":"global"}`},
+		{"PUT", "/api/v1/memory/mcp", `{"enabled":true}`},
+		{"POST", "/api/v1/memory/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`},
+		{"POST", "/api/v1/memory/enable-mcp", ""},
+		{"POST", "/api/v1/memory/uninstall", ""},
+	} {
+		for _, remote := range []string{"192.0.2.10:4321", "[2001:db8::1]:4321"} {
+			rec := do(tc.m, tc.p, tc.b, remote, nil)
+			memTestMust(t, rec.Code == 403, "non-local %s %s from %s: %d %s", tc.m, tc.p, remote, rec.Code, rec.Body.String())
+		}
+		for _, hdr := range []struct{ k, v string }{
+			{"X-Forwarded-For", "198.51.100.7"}, {"Forwarded", "for=198.51.100.7"}, {"X-Real-IP", "198.51.100.7"},
+		} {
+			rec := do(tc.m, tc.p, tc.b, "127.0.0.1:4321", map[string]string{hdr.k: hdr.v})
+			memTestMust(t, rec.Code == 403, "forwarded %s %s (%s): %d %s", tc.m, tc.p, hdr.k, rec.Code, rec.Body.String())
+		}
+	}
+	rec := do("GET", "/api/v1/memory/status", "", "127.0.0.1:4321", nil)
+	memTestMust(t, rec.Code == 200, "local status: %d %s", rec.Code, rec.Body.String())
+	rec = do("POST", "/api/v1/memory/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "127.0.0.1:4321", nil)
+	memTestMust(t, rec.Code == 200 && strings.Contains(rec.Body.String(), `"jsonrpc":"2.0"`), "local MCP: %d %s", rec.Code, rec.Body.String())
+	for _, body := range []string{`{}`, `{"enabled":"yes"}`, `{"enabled":false,"extra":1}`, `not-json`} {
+		rec = do("PUT", "/api/v1/memory/mcp", body, "127.0.0.1:4321", nil)
+		memTestMust(t, rec.Code == 400 && strings.Contains(rec.Body.String(), "invalid input"), "bad MCP toggle %s: %d %s", body, rec.Code, rec.Body.String())
+	}
+	for _, path := range []string{"/api/v1/memory/enable-mcp", "/api/v1/memory/uninstall"} {
+		rec = do("POST", path, "", "127.0.0.1:4321", nil)
+		memTestMust(t, rec.Code != 200, "removed route %s still works: %d", path, rec.Code)
+	}
+	rec = do("PUT", "/api/v1/memory/mcp", `{"enabled":false}`, "127.0.0.1:4321", nil)
+	memTestMust(t, rec.Code == 200 && strings.Contains(rec.Body.String(), `"view"`), "local MCP disable: %d %s", rec.Code, rec.Body.String())
+}
+
+func TestMemoryUIProjectWriteRecalledBySameProjectCLIAndIsolated(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open store: %v", err)
+	defer st.Close()
+	projA, err := st.EnsureProject(ctx, "proj-a", filepath.Join(root, "ProjA"))
+	memTestMust(t, err == nil, "project A: %v", err)
+	projB, err := st.EnsureProject(ctx, "proj-b", filepath.Join(root, "ProjB"))
+	memTestMust(t, err == nil, "project B: %v", err)
+	topicA, err := st.CreateTopic(ctx, store.Topic{Title: "项目 A 会话"}, []string{projA.ID})
+	memTestMust(t, err == nil, "topic A: %v", err)
+	topicB, err := st.CreateTopic(ctx, store.Topic{Title: "项目 B 会话"}, []string{projB.ID})
+	memTestMust(t, err == nil, "topic B: %v", err)
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	srv.SetLibraryManager(library.NewManager(filepath.Join(root, "library"), library.Options{HomeDir: root, DisablePATH: true}))
+	srv.SetMemoryDir(filepath.Join(root, "memory"))
+	defer srv.Close()
+	h := srv.Handler()
+	do := func(method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Host, req.RemoteAddr = "127.0.0.1:3030", "127.0.0.1:4321"
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	uiProjectA := procutil.PathKey(projA.Path)
+	if stdruntime.GOOS == "windows" {
+		uiProjectA = strings.ToUpper(strings.ReplaceAll(projA.Path, `\`, "/"))
+	}
+	rec := do("POST", "/api/v1/memory/items", map[string]any{
+		"text": "项目A专用约定：使用 SQLite WAL", "kind": "rule", "scope": "project", "projectId": uiProjectA,
+	}, nil)
+	memTestMust(t, rec.Code == 200, "UI create project memory: %d %s", rec.Code, rec.Body.String())
+	rec = do("POST", "/api/v1/memory/items", map[string]any{
+		"text": "项目B旧客户端记忆：仅属于 B", "kind": "fact", "scope": "project", "projectId": projB.ID,
+	}, nil)
+	memTestMust(t, rec.Code == 200, "legacy project id create: %d %s", rec.Code, rec.Body.String())
+	headersA := map[string]string{memory.HeaderTopicID: topicA.ID, memory.HeaderAgentID: "cat-a"}
+	headersB := map[string]string{memory.HeaderTopicID: topicB.ID, memory.HeaderAgentID: "cat-b"}
+	mcpSearch := func(headers map[string]string, query string) string {
+		rec := do("POST", "/api/v1/memory/mcp", map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": "memory_search", "arguments": map[string]any{"query": query}},
+		}, headers)
+		memTestMust(t, rec.Code == 200, "MCP search %s: %d %s", query, rec.Code, rec.Body.String())
+		var rpc struct {
+			Result struct {
+				Content []struct{ Text string } `json:"content"`
+			} `json:"result"`
+		}
+		memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &rpc) == nil && len(rpc.Result.Content) > 0, "MCP response: %s", rec.Body.String())
+		return rpc.Result.Content[0].Text
+	}
+	memTestMust(t, strings.Contains(mcpSearch(headersA, "SQLite WAL"), "项目A专用约定"), "same-project CLI MCP did not recall UI memory")
+	memTestMust(t, !strings.Contains(mcpSearch(headersB, "SQLite WAL"), "项目A专用约定"), "other project leaked UI memory")
+	memTestMust(t, strings.Contains(mcpSearch(headersB, "仅属于 B"), "项目B旧客户端记忆"), "legacy project id mapped to B path not recalled")
+	memTestMust(t, !strings.Contains(mcpSearch(headersA, "仅属于 B"), "项目B旧客户端记忆"), "legacy B memory leaked into A")
+	list := func(headers map[string]string, query string) []memory.ItemView {
+		hdr := map[string]string{"X-Clowder-CLI": "1"}
+		for k, v := range headers {
+			hdr[k] = v
+		}
+		rec := do("GET", "/api/v1/memory/items?q="+query, nil, hdr)
+		memTestMust(t, rec.Code == 200, "CLI items %s: %d %s", query, rec.Code, rec.Body.String())
+		var out struct {
+			Items []memory.ItemView `json:"items"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Items
+	}
+	itemsA := list(headersA, "SQLite%20WAL")
+	memTestMust(t, len(itemsA) == 1 && itemsA[0].ProjectID == procutil.PathKey(projA.Path), "CLI HTTP list A: %+v", itemsA)
+	memTestMust(t, len(list(headersB, "SQLite%20WAL")) == 0, "CLI HTTP list B leaked A memory")
+}
+
+func TestMemoryServerConcurrentOpenReplaceClose(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open store: %v", err)
+	defer st.Close()
+	eng := engine.New(st, runtime.NewDefaultRegistry())
+	srv := &Server{store: st, engine: eng, memoryDir: filepath.Join(root, "initial-memory")}
+	// New leaves memory unopened when memory.db does not exist yet; concurrent first calls must open once.
+	var wg sync.WaitGroup
+	ptrs := make([]*memory.Service, 16)
+	for i := range ptrs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ptrs[i] = srv.memoryService()
+			if ptrs[i] == nil {
+				t.Errorf("memoryService returned nil")
+				return
+			}
+			_, _ = ptrs[i].Status(ctx)
+		}(i)
+	}
+	wg.Wait()
+	for i := 1; i < len(ptrs); i++ {
+		memTestMust(t, ptrs[i] == ptrs[0], "concurrent first open returned different services")
+	}
+	// Concurrent replace, close, and service usage must not race or deadlock.
+	dirs := []string{filepath.Join(root, "m1"), filepath.Join(root, "m2"), filepath.Join(root, "m3")}
+	for _, d := range dirs {
+		memTestMust(t, os.MkdirAll(d, 0o700) == nil, "mkdir %s", d)
+	}
+	done := make(chan struct{})
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 8; j++ {
+				srv.SetMemoryDir(dirs[(i+j)%len(dirs)])
+				svc := srv.memoryService()
+				if svc != nil {
+					_, _ = svc.Status(ctx)
+					_, _ = svc.Save(ctx, memory.Actor{Agent: "cat-a"}, memory.Input{Text: "并发记忆", Kind: memory.KindFact, Scope: memory.ScopeAgent})
+				}
+				if j%4 == 0 {
+					srv.closeMemory()
+				}
+			}
+		}(i)
+	}
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("concurrent memory open/replace/close deadlocked")
+	}
+	srv.SetMemoryDir(filepath.Join(root, "final-memory"))
+	status, statusErr := srv.memoryService().Status(ctx)
+	memTestMust(t, statusErr == nil && status.Config.DreamIntervalMinutes == 60, "final memory service unusable: %+v %v", status, statusErr)
+	srv.closeMemory()
+	// Underlying open error must remain observable instead of being replaced by a synthetic success.
+	notDir := filepath.Join(root, "not-a-dir")
+	memTestMust(t, os.WriteFile(notDir, []byte("x"), 0o600) == nil, "write blocker")
+	srv.SetMemoryDir(filepath.Join(notDir, "memory"))
+	_, openErr := srv.memoryService().Status(ctx)
+	memTestMust(t, openErr != nil, "expected underlying memory open error, got nil")
+	srv.closeMemory()
+}
+
+func TestMemoryProjectKeySkipsProjectScanForAbsolutePathsAndPropagatesErrors(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open store: %v", err)
+	memTestMust(t, st.Close() == nil, "close store")
+	srv := &Server{store: st}
+	req := httptest.NewRequest("POST", "/api/v1/memory/items", nil)
+	abs := filepath.Join(root, "Project")
+	key, err := srv.memoryProjectKey(req, abs)
+	memTestMust(t, err == nil && key == procutil.PathKey(abs), "absolute path should not need project scan: %q %v", key, err)
+	_, err = srv.memoryProjectKey(req, "legacy-project-id")
+	memTestMust(t, err != nil, "store lookup error must be propagated")
+}

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   BookOpen,
+  Brain,
   Check,
   ChevronRight,
   Copy,
@@ -85,6 +86,7 @@ type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 interface LibraryViewProps {
   workspaceProjects: Project[];
   onSummaryChange?: (count: number) => void;
+  onOpenMemory?: () => void;
 }
 
 function isMacPlatform(): boolean {
@@ -141,7 +143,7 @@ function firstContentLine(text: string): string {
   return "";
 }
 
-export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewProps) {
+export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }: LibraryViewProps) {
   const { L } = useI18n();
   const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
   const cachedBrowserStatus = getCached<BrowserStatus>(VIEW_CACHE_KEYS.browserStatus) ?? null;
@@ -403,6 +405,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     } finally {
       setBusy(false);
     }
+  };
+
+  const toggleBuiltInMemory = async (enable: boolean) => {
+    setBusy(true); setNotice(null);
+    try {
+      const res = await api.setMemoryMCP(enable);
+      applyView(res.view);
+      setNotice({ kind: "ok", text: enable ? L("已添加 Clowder Memory，外部 CLI 可通过 MCP 共享记忆", "Added Clowder Memory for external CLIs via MCP")
+        : L("已卸载外部 MCP，本机长尾记忆仍可用", "External MCP uninstalled. Local memory remains available.") });
+    } catch (e) { setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) }); }
+    finally { setBusy(false); }
   };
 
   const handleSaveWebSearchConfig = async (next: WebSearchConfig) => {
@@ -1763,6 +1776,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       {data.mcp.map((srv) => {
                         const isRemote = srv.transport === "http" || srv.transport === "sse";
                         const isBuiltInBrowser = srv.name === "clowder-browser";
+                        const isBuiltInMemory = srv.name === "clowder-memory";
                         const isBuiltInSearch = srv.name === "clowder-web-search";
                         const summary = isRemote
                           ? srv.url
@@ -1770,13 +1784,14 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         return (
                           <div
                             key={srv.name}
+                            onClick={isBuiltInMemory ? (e) => { if (!(e.target as HTMLElement).closest("button, a, input, label")) onOpenMemory?.(); } : undefined}
                             className={`lib-row is-stacked lib-mcp-row${srv.disabled ? " is-off" : ""}`}
                           >
                             <div className="lib-row-main">
                               <span
-                                className={`lib-glyph${isBuiltInBrowser || isBuiltInSearch ? " lib-browser-glyph" : ""}`}
+                                className={`lib-glyph${isBuiltInBrowser || isBuiltInSearch || isBuiltInMemory ? " lib-browser-glyph" : ""}`}
                               >
-                                {isBuiltInSearch ? (
+                                {isBuiltInMemory ? <Brain size={14} /> : isBuiltInSearch ? (
                                   <Search size={14} />
                                 ) : isBuiltInBrowser || isRemote ? (
                                   <Globe size={14} />
@@ -1821,7 +1836,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         : L("无可用引擎", "No active engine")}
                                     </span>
                                   )}
-                                  {srv.local && !isBuiltInBrowser && !isBuiltInSearch && (
+                                  {srv.local && !isBuiltInBrowser && !isBuiltInSearch && !isBuiltInMemory && (
                                     <span className="lib-tag">{L("仅本机", "Local only")}</span>
                                   )}
                                 </div>
@@ -1837,6 +1852,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
                               <div className="lib-row-end">
                                 <div className="lib-rowacts">
+                                  {isBuiltInMemory ? (
+                                    <button type="button" className="lib-btn" onClick={onOpenMemory}>
+                                      {L("管理", "Manage")}
+                                    </button>
+                                  ) : (
                                   <button
                                     type="button"
                                     className="lib-icon-btn"
@@ -1846,17 +1866,19 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   >
                                     <Pencil size={13} />
                                   </button>
+                                  )}
                                   <button
                                     type="button"
                                     className="lib-icon-btn is-danger"
                                     title={
                                       isBuiltInBrowser
                                         ? L("卸载 Clowder Browser", "Uninstall Clowder Browser")
+                                        : isBuiltInMemory ? L("卸载 Clowder Memory", "Uninstall Clowder Memory")
                                         : isBuiltInSearch
                                           ? L("卸载 Clowder Web Search", "Uninstall Clowder Web Search")
                                           : L("删除并从已分配 Agent 撤回", "Delete and remove from assigned agents")
                                     }
-                                    aria-label={L(`删除 ${srv.name}`, `Delete ${srv.name}`)}
+                                    aria-label={isBuiltInMemory ? L("卸载 Clowder Memory", "Uninstall Clowder Memory") : L(`删除 ${srv.name}`, `Delete ${srv.name}`)}
                                     disabled={busy}
                                     onClick={() => {
                                       if (isBuiltInBrowser) {
@@ -1866,6 +1888,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         });
                                         return;
                                       }
+                                      if (isBuiltInMemory) { void toggleBuiltInMemory(false); return; }
                                       if (isBuiltInSearch) {
                                         void handleUninstallBuiltInWebSearch();
                                         return;
@@ -2267,6 +2290,46 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               </div>
                             </div>
                           );
+                        })()}
+
+                        {/* Built-in #3: Clowder Memory (built into Clowder, optional external CLI sync) */}
+                        {(() => {
+                          const synced = data.mcp.some((m) => m.name === "clowder-memory");
+                          const openMemory = () => onOpenMemory?.();
+                          return (
+                            <div className="lib-group-item">
+                              <div className="lib-row is-clickable" role="button" tabIndex={0}
+                                aria-label={L("管理长尾记忆", "Manage long-tail memory")}
+                                onClick={openMemory}
+                                onKeyDown={(e) => {
+                                  if (e.target !== e.currentTarget) return;
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault(); openMemory();
+                                  }
+                                }}>
+                                <span className="lib-glyph lib-browser-glyph"><Brain size={14} />
+                                  <span className="lib-browser-dot is-on" /></span>
+                                <div className="lib-who">
+                                  <div className="lib-name-line"><span className="lib-name">Clowder Memory</span>
+                                    <span className="lib-tag">{L("内置", "Built-in")}</span>
+                                    {synced && <span className="lib-tag is-green">{L("外部已同步", "Synced externally")}</span>}</div>
+                                  <div className="lib-sub">{L("主猫日常默认注入固定主题。长尾记忆按需检索，平时不占上下文。本机 CLI 默认可用，添加 MCP 后可供外部 CLI 共享。", "Daily slots load by default. Long-tail memories only use context when retrieved. Local CLI access is built in. Add MCP for external CLIs.")}</div>
+                                </div>
+                                <div className="lib-browser-acts" onClick={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => e.stopPropagation()}>
+                                  <button type="button" className="lib-btn" onClick={openMemory}>
+                                    {L("管理", "Manage")}
+                                  </button>
+                                  {synced ? (
+                                    <button type="button" className="lib-btn is-ghost is-danger"
+                                      disabled={busy} onClick={() => void toggleBuiltInMemory(false)}>
+                                      {L("卸载", "Uninstall")}</button>
+                                  ) : (
+                                    <button type="button" className="lib-btn is-primary" disabled={busy}
+                                      onClick={() => void toggleBuiltInMemory(true)}>
+                                      <Plus size={13} /><span>{L("添加", "Add")}</span></button>)}
+                                </div>
+                              </div></div>);
                         })()}
                       </div>
                     );
