@@ -139,16 +139,16 @@ var (
 
 // Preferred provider order when the same model ID appears under multiple models.dev providers.
 var providerPriority = map[string]int{
-	"anthropic": 100,
-	"openai":    95,
-	"google":    90,
-	"deepseek":  85,
-	"xai":       80,
-	"mistral":   75,
-	"zhipuai":   70,
+	"anthropic":  100,
+	"openai":     95,
+	"google":     90,
+	"deepseek":   85,
+	"xai":        80,
+	"mistral":    75,
+	"zhipuai":    70,
 	"moonshotai": 65,
-	"minimax":   60,
-	"qwen":      55,
+	"minimax":    60,
+	"qwen":       55,
 }
 
 func loadCatalog() *catalogIndex {
@@ -261,8 +261,39 @@ var (
 )
 
 func normalizeModelKey(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	if provider, model, ok := modelTupleParts(s); ok {
+		s = provider + "/" + model
+	}
+	s = strings.ToLower(s)
 	s = strings.TrimPrefix(s, "models/")
+	return s
+}
+
+// modelTupleParts parses a valid JSON two-string model tuple such as
+// ["deepseek-official","deepseek-v4-flash"] into its provider and model ID.
+func modelTupleParts(s string) (provider, model string, ok bool) {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || s[0] != '[' {
+		return "", "", false
+	}
+	var pair []string
+	if err := json.Unmarshal([]byte(s), &pair); err != nil || len(pair) != 2 {
+		return "", "", false
+	}
+	provider = strings.TrimSpace(pair[0])
+	model = strings.TrimSpace(pair[1])
+	if provider == "" || model == "" {
+		return "", "", false
+	}
+	return provider, model, true
+}
+
+func cleanModelID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if _, model, ok := modelTupleParts(s); ok {
+		return model
+	}
 	return s
 }
 
@@ -336,6 +367,7 @@ func (p *Pricer) Lookup(model string) (ModelPrice, bool) {
 }
 
 func modelCandidates(raw string) []string {
+	raw = normalizeModelKey(raw)
 	seen := map[string]bool{}
 	var out []string
 	add := func(s string) {
