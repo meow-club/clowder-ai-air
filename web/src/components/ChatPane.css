@@ -736,20 +736,19 @@ button.dm-peer-topic:hover {
   gap: 5px;
   max-width: 100%;
   width: fit-content;
-  padding: 1px 7px 1px 8px;
-  border-left: 2px solid var(--hairline-strong);
-  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  background: var(--subtle);
   font-size: 12px;
   line-height: 1.45;
   color: var(--ink-3);
   text-align: left;
-  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  transition: color 0.12s ease, background 0.12s ease;
 }
 
 .msg-reply-ref:hover {
   color: var(--ink-2);
-  border-left-color: var(--blue);
-  background: var(--hover);
+  background: var(--selected);
 }
 
 .msg-reply-ref-icon {

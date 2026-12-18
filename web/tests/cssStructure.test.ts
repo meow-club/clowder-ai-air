@@ -386,3 +386,71 @@ test("library MCP and Skill rows stack agent chips below titles without dead-air
   assert.match(libTsx, /lib-row is-stacked lib-skill-row/);
   assert.match(libTsx, /className="lib-row-foot"/);
 });
+
+const LEFT_ACCENT_STRIPE_CSS_RE =
+  /(?:border-left|border-inline-start)(?:-width)?\s*:[^;{}]*(?<![\d.])(?:[2-9]\d*|\d{2,})(?:\.\d+)?px\b|box-shadow\s*:[^;{}]*inset\s+(?<![\d.])(?:[2-9]\d*|\d{2,})(?:\.\d+)?px\s+0\b/i;
+
+const LEFT_ACCENT_STRIPE_INLINE_RE =
+  /\b(?:borderLeft|borderInlineStart)(?:Width)?\s*:\s*["']?[^"',}]*(?<![\d.])(?:[2-9]\d*|\d{2,})(?:\.\d+)?px\b/i;
+
+// Only semantic Markdown blockquote is allowed to carry a left vertical bar.
+const ALLOWED_LEFT_STRIPE_RULES = new Set([
+  "styles/markdown.css::.md-root blockquote",
+]);
+
+test("style guard: disallow left vertical accent stripes across web/src (blockquote only)", () => {
+  // Self-check regex against synthetic positive and negative edge cases.
+  for (const bad of [
+    "border-left: 3px solid var(--blue);",
+    "border-left: solid 2.5px var(--hairline-strong);",
+    "border-inline-start: 2px solid var(--amber);",
+    "border-left-width: 4px;",
+    "box-shadow: inset 2px 0 0 var(--blue);",
+    "box-shadow: 0 1px 2px rgba(0,0,0,0.05), inset 3px 0 0 #d94343;",
+  ]) {
+    assert.match(bad, LEFT_ACCENT_STRIPE_CSS_RE, `guard regex must catch: ${bad}`);
+  }
+  for (const ok of [
+    "border-left: 1px solid var(--hairline);",
+    "border-left: 1.5px solid var(--hairline);",
+    "box-shadow: inset 0 2px 0 var(--blue);",
+    "box-shadow: inset 0 0 0 1px var(--hairline);",
+  ]) {
+    assert.doesNotMatch(ok, LEFT_ACCENT_STRIPE_CSS_RE, `guard regex must allow: ${ok}`);
+  }
+
+  const violations: string[] = [];
+
+  for (const file of walkFiles(SRC_DIR, [".css"])) {
+    const rel = relSrc(file);
+    const clean = stripCssComments(fs.readFileSync(file, "utf8"));
+    for (const m of clean.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+      const sel = m[1].replace(/\s+/g, " ").trim();
+      const body = m[2];
+      if (!LEFT_ACCENT_STRIPE_CSS_RE.test(body)) continue;
+      if (ALLOWED_LEFT_STRIPE_RULES.has(`${rel}::${sel}`)) continue;
+      const matched = body
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => LEFT_ACCENT_STRIPE_CSS_RE.test(line));
+      violations.push(`${rel} (${sel}): ${matched.join(" | ")}`);
+    }
+  }
+
+  for (const file of walkFiles(SRC_DIR, [".ts", ".tsx"])) {
+    const rel = relSrc(file);
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      if (LEFT_ACCENT_STRIPE_INLINE_RE.test(lines[i])) {
+        violations.push(`${rel}:${i + 1}: ${lines[i].trim()}`);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    "Disallowed left accent stripe detected (only standard Markdown blockquote is exempt; use soft neutral surface washes instead):\n" +
+      violations.join("\n"),
+  );
+});
