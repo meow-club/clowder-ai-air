@@ -220,14 +220,31 @@
 }
 
 .mention-item-sub {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
   font-size: 11.5px;
   color: var(--ink-3);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   min-width: 0;
   flex: 1 1 0;
-  text-align: right;
+}
+
+.mention-item-sub-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mention-item-sub-effort {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.mention-item-sub-effort.is-overridden {
+  color: var(--blue);
+  font-weight: 500;
 }
 
 .mention-item-sub.is-hash {

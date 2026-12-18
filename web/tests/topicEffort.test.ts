@@ -3,8 +3,10 @@ import test from "node:test";
 import type { Agent, DetectedHarness } from "../src/lib/api.ts";
 import {
   computeNextAgentEfforts,
+  formatAgentRuntimeParts,
   formatEffortShort,
   resolveAgentEffortMeta,
+  resolveAgentRuntimeDisplay,
 } from "../src/lib/topicEffort.ts";
 
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
@@ -83,8 +85,150 @@ test("computeNextAgentEfforts stores overrides, removes matches with global defa
   assert.deepEqual(m3, { codex: "persistent" });
 });
 
-test("formatEffortShort maps persistent and preserves unknown values", () => {
+test("formatEffortShort maps off, minimal, persistent and preserves unknown values", () => {
+  assert.equal(formatEffortShort("off"), "关闭");
+  assert.equal(formatEffortShort("minimal"), "最低");
   assert.equal(formatEffortShort("persistent"), "持续");
   assert.equal(formatEffortShort("ultra"), "Ultra");
   assert.equal(formatEffortShort("custom"), "custom");
+});
+
+test("resolveAgentRuntimeDisplay resolves live CLI default model & effort when agent uses defaults", () => {
+  const harnesses: DetectedHarness[] = [
+    ...HARNESSES,
+    {
+      id: "devin",
+      label: "Devin",
+      binary: "devin",
+      installed: true,
+      models: ["swe-2-high"],
+      defaultModel: "swe-2-high",
+      defaultModelLabel: "SWE-2 High",
+      defaultEffort: "high",
+      defaultEffortLevels: ["medium", "high", "max"],
+      modelOptions: [
+        {
+          id: "swe-2-high",
+          label: "SWE-2 High",
+          isDefault: true,
+          defaultEffort: "high",
+          effortLevels: ["medium", "high", "max"],
+        },
+      ],
+    },
+    {
+      id: "deepseek",
+      label: "DeepSeek (DSH)",
+      binary: "dsh",
+      installed: true,
+      models: ['["deepseek-account","deepseek-flash"]'],
+      defaultModel: '["deepseek-account","deepseek-flash"]',
+      defaultModelLabel: "DeepSeek Account · DeepSeek-V4.1-Flash",
+      defaultEffort: "high",
+      defaultEffortLevels: ["off", "low", "high", "max"],
+      modelOptions: [
+        {
+          id: '["deepseek-account","deepseek-flash"]',
+          label: "DeepSeek Account · DeepSeek-V4.1-Flash",
+          isDefault: true,
+          defaultEffort: "high",
+          effortLevels: ["off", "low", "high", "max"],
+        },
+      ],
+    },
+    {
+      id: "kimi",
+      label: "Kimi Code",
+      binary: "kimi",
+      installed: true,
+      models: ["kimi-k2-thinking"],
+      modelsSource: "fallback",
+      defaultModel: "",
+      defaultModelLabel: "",
+      defaultEffort: "",
+    },
+  ];
+
+  // Devin default model + default effort
+  const devinAgent = makeAgent({ id: "devin", adapter: "devin", model: "", reasoningEffort: "" });
+  const devinDisp = resolveAgentRuntimeDisplay(devinAgent, harnesses);
+  assert.equal(devinDisp.isDefaultModel, true);
+  assert.equal(devinDisp.modelLabel, "SWE-2 High");
+  assert.equal(devinDisp.effort, "high");
+  assert.equal(devinDisp.effortSource, "default");
+  const devinFmt = formatAgentRuntimeParts("Devin", devinDisp);
+  assert.equal(devinFmt.modelPart, "Devin × SWE-2 High");
+  assert.equal(devinFmt.effortPart, "高");
+  assert.equal(devinFmt.fullText, "Devin × SWE-2 High · 高");
+
+  // DeepSeek tuple ID resolves to human-readable defaultModelLabel
+  const dshAgent = makeAgent({ id: "deepseek", adapter: "deepseek", model: "", reasoningEffort: "" });
+  const dshFmt = formatAgentRuntimeParts(
+    "DeepSeek (DSH)",
+    resolveAgentRuntimeDisplay(dshAgent, harnesses),
+  );
+  assert.equal(dshFmt.fullText, "DeepSeek (DSH) × DeepSeek Account · DeepSeek-V4.1-Flash · 高");
+
+  // Topic override beats agent global effort and harness default
+  const codexAgent = makeAgent({
+    id: "codex",
+    adapter: "codex",
+    model: "gpt-6.3-astra",
+    reasoningEffort: "high",
+  });
+  const codexAgentFmt = formatAgentRuntimeParts(
+    "Codex",
+    resolveAgentRuntimeDisplay(codexAgent, harnesses),
+  );
+  assert.equal(codexAgentFmt.fullText, "Codex × GPT-6.3 Astra · 高");
+  assert.equal(codexAgentFmt.effortSource, "agent");
+
+  const codexTopicFmt = formatAgentRuntimeParts(
+    "Codex",
+    resolveAgentRuntimeDisplay(codexAgent, harnesses, "persistent"),
+  );
+  assert.equal(codexTopicFmt.fullText, "Codex × GPT-6.3 Astra · 持续");
+  assert.equal(codexTopicFmt.effortSource, "topic");
+
+  // Fallback harness with no probed defaultModel degrades cleanly to 默认模型
+  const kimiAgent = makeAgent({ id: "kimi", adapter: "kimi", model: "", reasoningEffort: "" });
+  const kimiFmt = formatAgentRuntimeParts(
+    "Kimi Code",
+    resolveAgentRuntimeDisplay(kimiAgent, harnesses),
+  );
+  assert.equal(kimiFmt.modelPart, "Kimi Code · 默认模型");
+  assert.equal(kimiFmt.effortPart, "");
+  assert.equal(kimiFmt.fullText, "Kimi Code · 默认模型");
+});
+
+test("resolveAgentRuntimeDisplay omits default effort when selected model explicitly disables effort", () => {
+  const harnesses: DetectedHarness[] = [
+    {
+      id: "claude",
+      label: "Claude Code",
+      binary: "claude",
+      installed: true,
+      models: ["fast-no-effort"],
+      defaultModel: "opus",
+      defaultEffort: "high",
+      defaultEffortLevels: ["low", "medium", "high"],
+      modelOptions: [
+        {
+          id: "fast-no-effort",
+          label: "Fast",
+          effortLevels: [],
+        },
+      ],
+    },
+  ];
+  const agent = makeAgent({
+    id: "claude",
+    adapter: "claude",
+    model: "fast-no-effort",
+    reasoningEffort: "",
+  });
+  const disp = resolveAgentRuntimeDisplay(agent, harnesses);
+  assert.equal(disp.effort, "");
+  assert.equal(disp.effortSource, "none");
+  assert.equal(formatAgentRuntimeParts("Claude Code", disp).fullText, "Claude Code × Fast");
 });

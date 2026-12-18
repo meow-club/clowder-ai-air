@@ -1,13 +1,15 @@
 import { AtSign, Check, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, CatCafePreset, RoutingDecision } from "../lib/api";
+import type { Agent, CatCafePreset, DetectedHarness, RoutingDecision } from "../lib/api";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
-import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import "./MemberMentionPicker.css";
 
 interface MemberMentionPickerProps {
   agents: Agent[];
+  harnesses?: DetectedHarness[];
+  agentEfforts?: Record<string, string>;
   draft: string;
   onDraftChange: (next: string) => void;
   onFocusInput?: () => void;
@@ -93,6 +95,8 @@ function insertHandleIntoDraft(draft: string, handle: string): string {
 
 export function MemberMentionPicker({
   agents,
+  harnesses = [],
+  agentEfforts,
   draft,
   onDraftChange,
   onFocusInput,
@@ -333,7 +337,7 @@ export function MemberMentionPicker({
             {agents.map((a) => {
               const sel = isAgentMentioned(draft, a, presets);
               const isImplicitHit = !isExplicit && implicitTargetIds.has(a.id);
-              const spec = formatHarnessModel(a.adapter, a.model);
+              const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
               return (
                 <button
                   key={a.id}
@@ -346,7 +350,17 @@ export function MemberMentionPicker({
                   <span className="member-pop-left">
                     <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
                     <span className="member-pop-name">{a.displayName}</span>
-                    <span className="member-pop-sub" title={spec}>{spec}</span>
+                    <span className="member-pop-sub" title={spec.fullText}>
+                      <span className="member-pop-model">{spec.modelPart}</span>
+                      {spec.effortPart && (
+                        <span
+                          className={`member-pop-effort${spec.effortSource === "topic" ? " is-overridden" : ""}`}
+                        >
+                          {" · "}
+                          {spec.effortPart}
+                        </span>
+                      )}
+                    </span>
                   </span>
                   {sel ? (
                     <Check size={13} className="member-pop-check" />

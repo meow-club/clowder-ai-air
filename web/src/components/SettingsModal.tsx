@@ -50,6 +50,7 @@ import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
 import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
+import { resolveAgentRuntimeDisplay } from "../lib/topicEffort";
 import { fetchCached, getCached, subscribeCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -57,6 +58,7 @@ import {
   AgentAvatar,
   HarnessGlyph,
   getHarnessInfo,
+  resolveFormattedAgentRuntime,
   resizeImageToAvatarDataURL,
   syncDetectedHarnesses,
 } from "./AgentAvatar";
@@ -917,20 +919,15 @@ export function SettingsModal({
                     <div className="member-split-empty">{styleCopy.emptyMembersLabel}</div>
                   ) : (
                     displayedAgents.map((a, idx) => {
-                      const ah = harnesses.find((x) => x.id === a.adapter);
-                      const aOpts = resolveHarnessModelOptions(ah, a.adapter);
-                      const modelText = a.model
-                        ? getDisplayModelTitle(a.adapter, a.model, aOpts)
-                        : "";
-                      const effortText = a.reasoningEffort
-                        ? formatEffortShort(a.reasoningEffort)
-                        : "";
+                      const display = resolveAgentRuntimeDisplay(a, harnesses);
+                      const spec = resolveFormattedAgentRuntime(a, harnesses);
+                      const modelText = display.modelLabel || "默认模型";
+                      const effortText = display.effortLabel;
                       const tooltipParts = [
                         a.displayName,
                         a.runtimeUnavailable
                           ? `未就绪：${a.runtimeUnavailableReason || "未登录或缺少凭证"}`
-                          : modelText || getHarnessInfo(a.adapter).label,
-                        !a.runtimeUnavailable ? effortText : "",
+                          : spec.fullText,
                         displayedAgents.length > 1 ? "按住上下拖动调序" : "",
                       ].filter(Boolean);
                       const isDragging = dragState?.id === a.id;
@@ -1741,7 +1738,11 @@ export function SettingsModal({
                           onClick={() => setOpenPop(openPop === "model" ? "none" : "model")}
                         >
                           <span className="inset-value-txt">
-                            {getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)}
+                            {draft.model
+                              ? getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)
+                              : defaultModelHint
+                                ? `CLI 默认 · ${defaultModelHint}`
+                                : "CLI 默认"}
                           </span>
                           {availableEffortLevels.length > 0 && (
                             <span className="inset-effort-tag">

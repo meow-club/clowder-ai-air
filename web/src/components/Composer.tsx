@@ -52,7 +52,7 @@ import {
 } from "../lib/composerCompletion";
 import { isImeComposing } from "../lib/ime";
 import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
-import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
@@ -727,19 +727,29 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             extraAliases.push(preset.nickname, preset.minimalName, preset.adapter);
           }
         }
+        const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
         return {
           id: a.id,
           handle: a.name,
           label: a.displayName,
           aliases: [...(a.aliases ?? []), ...extraAliases],
-          sub: formatHarnessModel(a.adapter, a.model),
+          sub: spec.fullText,
+          subModel: spec.modelPart,
+          subEffort: spec.effortPart,
+          subEffortOverridden: spec.effortSource === "topic",
           agent: a as Agent | undefined,
         };
       }),
-      ...specials.map((s) => ({ ...s, aliases: [] as string[] })),
+      ...specials.map((s) => ({
+        ...s,
+        aliases: [] as string[],
+        subModel: s.sub,
+        subEffort: "",
+        subEffortOverridden: false,
+      })),
     ];
     return filterAndRankMentions(items, mentionQuery);
-  }, [mentionQuery, availAgents, variant, presets]);
+  }, [mentionQuery, availAgents, variant, presets, harnesses, agentEfforts]);
 
   useEffect(() => {
     if (hashQuery === null || !topicId || !hasProjects) {
@@ -1036,7 +1046,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               </span>
               {item.sub && (
                 <span className="mention-item-sub" title={item.sub}>
-                  {item.sub}
+                  <span className="mention-item-sub-model">{item.subModel}</span>
+                  {item.subEffort && (
+                    <span
+                      className={`mention-item-sub-effort${item.subEffortOverridden ? " is-overridden" : ""}`}
+                    >
+                      {" · "}
+                      {item.subEffort}
+                    </span>
+                  )}
                 </span>
               )}
             </button>
@@ -1260,6 +1278,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           {leftSlot}
           <MemberMentionPicker
             agents={availAgents}
+            harnesses={harnesses}
+            agentEfforts={agentEfforts}
             draft={draft.text}
             onDraftChange={setText}
             onFocusInput={() => editorRef.current?.focus()}

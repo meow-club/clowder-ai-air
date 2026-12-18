@@ -1,5 +1,10 @@
 import { useId } from "react";
 import type { Agent, DetectedHarness } from "../lib/api";
+import {
+  formatAgentRuntimeParts,
+  resolveAgentRuntimeDisplay,
+  type FormattedAgentRuntime,
+} from "../lib/topicEffort";
 import { AVATAR_GLYPH_SENTINEL, findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 
 export interface HarnessInfo {
@@ -9,6 +14,7 @@ export interface HarnessInfo {
   models: string[];
   iconUrl?: string;
   source?: string;
+  detected?: DetectedHarness;
 }
 
 export const HARNESS_LIST: HarnessInfo[] = [
@@ -96,6 +102,7 @@ export function syncDetectedHarnesses(harnesses: DetectedHarness[]): void {
       models: h.models?.length ? h.models : (prev?.models ?? []),
       iconUrl: h.iconUrl || prev?.iconUrl,
       source: h.source || prev?.source,
+      detected: h,
     };
   }
 }
@@ -111,10 +118,40 @@ export function getHarnessInfo(adapter: string): HarnessInfo {
   );
 }
 
-export function formatHarnessModel(adapter: string, model?: string): string {
-  const h = getHarnessInfo(adapter);
-  const m = (model ?? "").trim();
-  return m ? `${h.label} × ${m}` : `${h.label} · 默认模型`;
+function getEffectiveHarnesses(
+  adapter: string,
+  harnesses?: readonly DetectedHarness[],
+): readonly DetectedHarness[] {
+  if (harnesses && harnesses.some((h) => h.id === adapter)) {
+    return harnesses;
+  }
+  const cached = HARNESS_MAP[adapter]?.detected;
+  return cached ? [cached] : (harnesses ?? []);
+}
+
+export function resolveFormattedAgentRuntime(
+  agent: Pick<Agent, "adapter" | "model" | "reasoningEffort">,
+  harnesses?: readonly DetectedHarness[],
+  topicEffortOverride?: string,
+): FormattedAgentRuntime {
+  const effectiveHarnesses = getEffectiveHarnesses(agent.adapter, harnesses);
+  const h = getHarnessInfo(agent.adapter);
+  const display = resolveAgentRuntimeDisplay(agent, effectiveHarnesses, topicEffortOverride);
+  return formatAgentRuntimeParts(h.label, display);
+}
+
+export function formatHarnessModel(
+  adapter: string,
+  model?: string,
+  harnesses?: readonly DetectedHarness[],
+  reasoningEffort?: string,
+  topicEffortOverride?: string,
+): string {
+  return resolveFormattedAgentRuntime(
+    { adapter, model: model ?? "", reasoningEffort: reasoningEffort ?? "" },
+    harnesses,
+    topicEffortOverride,
+  ).fullText;
 }
 
 /** Exact official brand SVGs (built-in) plus dynamic plugin iconUrl support. */

@@ -173,7 +173,8 @@
 .member-pop {
   position: absolute;
   left: 0;
-  width: 276px;
+  width: 344px;
+  max-width: calc(100vw - 24px);
   background: var(--elevated);
   border-radius: 10px;
   box-shadow: var(--shadow-pop);
@@ -257,12 +258,31 @@
 }
 
 .member-pop-sub {
+  display: inline-flex;
+  align-items: center;
   font-size: 11.5px;
   color: var(--ink-2);
+  white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.member-pop-model {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.member-pop-effort {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+.member-pop-effort.is-overridden {
+  color: var(--blue);
+  font-weight: 500;
 }
 
 .member-pop-all-ico {
