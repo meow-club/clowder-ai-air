@@ -104,6 +104,9 @@ type Server struct {
 	clientErrWindowStart time.Time
 	clientErrCount       int
 	clientErrLogFn       func(string)
+
+	feedbackMu       sync.Mutex
+	feedbackDataPath string
 }
 
 // HandoverRequest configures an in-place hot handover triggered via POST /api/v1/local/handover.
@@ -297,6 +300,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/v1/client-errors", s.handleClientError)
+	s.mux.HandleFunc("GET /api/v1/feedback/status", s.handleFeedbackStatus)
+	s.mux.HandleFunc("GET /api/v1/feedback/log-summary", s.handleFeedbackLogSummary)
+	s.mux.HandleFunc("POST /api/v1/feedback/submit", s.handleFeedbackSubmit)
 	s.mux.HandleFunc("GET /api/v1/update/auto-check", s.handleGetAutoCheck)
 	s.mux.HandleFunc("PUT /api/v1/update/auto-check", s.handleSetAutoCheck)
 	s.mux.HandleFunc("GET /api/v1/update/channel", s.handleGetUpdateChannel)

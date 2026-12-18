@@ -1417,6 +1417,47 @@ export function App() {
     }
   }, []);
 
+  const handleFeedbackOpenTopic = useCallback(
+    (topicId: string) => {
+      openTopicById(topicId);
+      setInboxOpen(false);
+      setSettingsOpen(false);
+    },
+    [openTopicById],
+  );
+
+  const handleFeedbackCreateAnalysisTopic = useCallback(
+    async ({
+      agentId,
+      title,
+      prompt,
+    }: {
+      agentId: string;
+      title: string;
+      prompt: string;
+    }) => {
+      const created = await api.createTopic({
+        title,
+        leadAgentId: agentId,
+        preferredAgentIds: [agentId],
+      });
+      try {
+        await api.postMessage(created.id, prompt);
+      } catch (e) {
+        try {
+          await api.deleteTopic(created.id);
+        } catch {
+          // Best-effort cleanup; surface the original send error.
+        }
+        throw e;
+      }
+      updateKnownTopic(created);
+      await refreshTopics();
+      return { id: created.id, title: created.title };
+    },
+    [refreshTopics, updateKnownTopic],
+  );
+
   const handleReorderTopics = useCallback(
     async (reorderedMainIds: string[]) => {
       const seq = ++reorderSeqRef.current;
@@ -2057,6 +2098,8 @@ export function App() {
           onAgentsChanged={refreshAgents}
           onHarnessesLoaded={setHarnesses}
           onRequestHarnessLogin={(req) => setLoginRequest(req)}
+          onFeedbackOpenTopic={handleFeedbackOpenTopic}
+          onFeedbackCreateAnalysisTopic={handleFeedbackCreateAnalysisTopic}
           onClose={() => setSettingsOpen(false)}
         />
       )}

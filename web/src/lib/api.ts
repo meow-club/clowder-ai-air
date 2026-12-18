@@ -1,6 +1,11 @@
 import type { UpdateChannel, UpdateStatus } from "./desktopBridge";
 export type { DesktopUpdateState, UpdateChannel, UpdateReleaseNote, UpdateStatus } from "./desktopBridge";
 import { relayClient } from "./relayClient.ts";
+import type {
+  FeedbackStatus,
+  FeedbackSubmitRequest,
+  FeedbackSubmitResponse,
+} from "./feedback.ts";
 
 export type UIStyle = "catcafe" | "minimal";
 
@@ -1176,6 +1181,20 @@ export const api = {
   // Health & Updates
   getHealth: (opts?: { timeoutMs?: number }) =>
     req<HealthSnapshot>("/api/v1/health", { timeoutMs: opts?.timeoutMs ?? 5_000 }),
+  getFeedbackStatus: (opts?: { timeoutMs?: number }) =>
+    req<FeedbackStatus>("/api/v1/feedback/status", {
+      timeoutMs: opts?.timeoutMs ?? 15_000,
+    }),
+  getFeedbackLogSummary: (opts?: { timeoutMs?: number }) =>
+    req<{ logSummary: string }>("/api/v1/feedback/log-summary", {
+      timeoutMs: opts?.timeoutMs ?? 5_000,
+    }),
+  submitFeedback: (body: FeedbackSubmitRequest) =>
+    req<FeedbackSubmitResponse>("/api/v1/feedback/submit", {
+      method: "POST",
+      body: JSON.stringify(body),
+      timeoutMs: 60_000,
+    }),
   getUpdateStatus: () => req<UpdateStatus>("/api/v1/update/status"),
   getAutoCheck: () => req<{ enabled: boolean }>("/api/v1/update/auto-check"),
   setAutoCheck: (enabled: boolean) =>

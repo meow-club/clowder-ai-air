@@ -101,8 +101,8 @@ export async function openExternalLink(rawUrl: string): Promise<boolean> {
     const openedViaBridge = await openDesktopExternalURL(parsed.url);
     if (openedViaBridge) return true;
     try {
-      await api.openExternalURL(parsed.url);
-      return true;
+      const res = await api.openExternalURL(parsed.url);
+      if (res?.ok) return true;
     } catch {
       // Fall through to window.open as last resort.
     }
@@ -116,8 +116,31 @@ export async function openExternalLink(rawUrl: string): Promise<boolean> {
       a.click();
       return true;
     }
-    const win = window.open(parsed.url, "_blank", "noopener,noreferrer");
-    return Boolean(win);
+    try {
+      // Open a same-origin blank page first: a null return then reliably means
+      // the browser blocked the popup. Sever opener and navigate via an anchor
+      // carrying a no-referrer policy so the local origin is never sent.
+      const win = window.open("about:blank", "_blank");
+      if (!win) return false;
+      try {
+        win.opener = null;
+        const link = win.document.createElement("a");
+        link.href = parsed.url;
+        link.rel = "noopener noreferrer";
+        link.referrerPolicy = "no-referrer";
+        link.click();
+        return true;
+      } catch {
+        try {
+          win.close();
+        } catch {
+          // Ignore failures while closing the aborted blank window.
+        }
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
   return false;
 }
