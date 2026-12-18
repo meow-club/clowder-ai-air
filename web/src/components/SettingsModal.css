@@ -85,11 +85,13 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  background: var(--canvas);
 }
 
 .settings-head {
   height: 48px;
   padding: 0 18px;
+  background: var(--canvas);
   border-bottom: 1px solid var(--hairline);
   display: flex;
   align-items: center;
@@ -99,6 +101,26 @@
   font-weight: 600;
   color: var(--ink-strong);
   flex-shrink: 0;
+}
+
+.settings-content .field input,
+.settings-content .field textarea,
+.settings-content .field select {
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.settings-content .field input:hover,
+.settings-content .field textarea:hover,
+.settings-content .field select:hover {
+  background: var(--card);
+}
+
+.settings-content .field input:focus,
+.settings-content .field textarea:focus,
+.settings-content .field select:focus {
+  background: var(--card);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 26%, transparent), var(--card-shadow);
 }
 
 .settings-body {
@@ -771,8 +793,8 @@ body.is-reordering-members * {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: var(--subtle);
-  box-shadow: 0 0 0 0.5px var(--hairline-strong);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   display: inline-flex;
   align-items: center;
   justify-content: center;

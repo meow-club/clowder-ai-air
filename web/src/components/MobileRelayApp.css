@@ -899,6 +899,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   padding: 14px;
+  background: var(--canvas);
   display: flex;
   flex-direction: column;
   gap: 14px;

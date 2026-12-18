@@ -190,16 +190,13 @@
 /* Host identity & relay summary card (Overview) */
 .devices-host-card {
   border-radius: 10px;
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   padding: 12px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-
-:root[data-theme="dark"] .devices-host-card {
-  background: rgba(255, 255, 255, 0.048);
 }
 
 .devices-host-left {
@@ -214,13 +211,12 @@
   width: 36px;
   height: 36px;
   border-radius: 9px;
-  background: var(--paper);
+  background: var(--subtle);
   color: var(--ink-strong);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: var(--shadow-island);
 }
 
 .devices-host-txt {
@@ -300,7 +296,7 @@
   height: 28px;
   padding: 0 8px 0 10px;
   border-radius: 7px;
-  background: var(--paper);
+  background: var(--subtle);
   color: var(--ink-strong);
   font-size: 12px;
   font-weight: 500;
@@ -308,13 +304,10 @@
   align-items: center;
   gap: 3px;
   white-space: nowrap;
-  box-shadow:
-    0 1px 2px rgba(15, 15, 15, 0.04),
-    inset 0 0 0 1px var(--hairline);
 }
 
 .devices-config-btn:hover {
-  background: var(--hover);
+  background: var(--selected);
 }
 
 .devices-config-btn.is-needed {
@@ -328,8 +321,11 @@
 }
 
 :root[data-theme="dark"] .devices-config-btn {
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  background: rgba(255, 255, 255, 0.065);
+}
+
+:root[data-theme="dark"] .devices-config-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
 }
 
 :root[data-theme="dark"] .devices-config-btn.is-needed {
@@ -378,11 +374,8 @@
   gap: 14px;
   padding: 12px 14px;
   border-radius: 10px;
-  background: var(--subtle);
-}
-
-:root[data-theme="dark"] .devices-pair-card {
-  background: rgba(255, 255, 255, 0.048);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
 }
 
 .devices-qr-box {
@@ -444,7 +437,7 @@
 .devices-pair-desc code {
   font-family: var(--font-code);
   font-size: 11px;
-  background: var(--paper);
+  background: var(--subtle);
   padding: 1px 5px;
   border-radius: 4px;
 }
@@ -485,13 +478,12 @@
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  background: var(--paper);
+  background: var(--subtle);
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 0 0 1px var(--hairline);
 }
 
 .devices-client-text {
@@ -541,7 +533,8 @@
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: var(--subtle);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;

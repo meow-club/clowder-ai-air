@@ -10,9 +10,11 @@
 
   /* Surfaces */
   --shell: #f4f4f1;
+  --canvas: #f5f5f3;
   --paper: #ffffff;
-  --scene-bg: #fbfbfa;
-  --subtle: #f7f7f5;
+  --card: #ffffff;
+  --scene-bg: #fafaf9;
+  --subtle: #f5f5f3;
   --elevated: #ffffff;
   --hover: rgba(55, 53, 47, 0.048);
   --selected: rgba(55, 53, 47, 0.075);
@@ -53,6 +55,7 @@
   --effort-5-ink: #84259c;
 
   /* Shadows */
+  --card-shadow: 0 1px 2px rgba(15, 15, 15, 0.036), 0 0 0 1px rgba(25, 25, 23, 0.065);
   --shadow-island: 0 1px 2px rgba(15, 15, 15, 0.04), 0 0 0 1px rgba(15, 15, 15, 0.055);
   --shadow-pop: 0 10px 26px rgba(15, 15, 15, 0.11), 0 2px 6px rgba(15, 15, 15, 0.06),
     0 0 0 1px rgba(15, 15, 15, 0.06);
@@ -79,7 +82,9 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --shell: #151514;
+  --canvas: #191918;
   --paper: #1c1c1b;
+  --card: #232321;
   --scene-bg: #181817;
   --subtle: #242422;
   --elevated: #242422;
@@ -119,6 +124,7 @@
   --effort-5-bg: rgba(198, 114, 224, 0.2);
   --effort-5-ink: #d995ee;
 
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.075);
   --shadow-island: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.06);
 
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
@@ -128,10 +134,12 @@
 
 /* Cat Cafe atmosphere — warm oat-latte paper + subtle roasted cinnamon accent. */
 :root[data-ui-style="catcafe"] {
-  --shell: #f5f1ea;
+  --shell: #f2efe9;
+  --canvas: #f5f3ef;
   --paper: #fffefb;
-  --scene-bg: #fcf9f3;
-  --subtle: #f6f1e8;
+  --card: #ffffff;
+  --scene-bg: #f9f7f3;
+  --subtle: #f4f1ec;
   --elevated: #fffefb;
   --hover: rgba(74, 56, 38, 0.052);
   --selected: rgba(74, 56, 38, 0.086);
@@ -140,14 +148,15 @@
   --ink: #3c342d;
   --ink-2: rgba(60, 52, 45, 0.67);
   --ink-3: rgba(60, 52, 45, 0.46);
-  --hairline: rgba(74, 56, 38, 0.092);
-  --hairline-strong: rgba(74, 56, 38, 0.155);
+  --hairline: rgba(74, 56, 38, 0.085);
+  --hairline-strong: rgba(74, 56, 38, 0.15);
   --dot-idle: rgba(74, 56, 38, 0.24);
 
   --blue: #b85f2e;
   --blue-hover: #9e4e22;
   --blue-tint: rgba(184, 95, 46, 0.11);
 
+  --card-shadow: 0 1px 2px rgba(45, 36, 26, 0.038), 0 0 0 1px rgba(60, 50, 38, 0.068);
   --shadow-island: 0 1px 2px rgba(56, 40, 24, 0.045), 0 0 0 1px rgba(74, 56, 38, 0.065);
   --scrollbar-thumb: rgba(74, 56, 38, 0.16);
   --scrollbar-thumb-hover: rgba(74, 56, 38, 0.3);
@@ -156,7 +165,9 @@
 
 :root[data-theme="dark"][data-ui-style="catcafe"] {
   --shell: #171412;
+  --canvas: #1a1714;
   --paper: #1f1b18;
+  --card: #24201c;
   --scene-bg: #1b1815;
   --subtle: #28231e;
   --elevated: #28231e;
@@ -175,6 +186,7 @@
   --blue-hover: #ec9f6e;
   --blue-tint: rgba(224, 141, 88, 0.18);
 
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 244, 232, 0.075);
   --shadow-island: 0 1px 2px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(255, 244, 232, 0.068);
   --scrollbar-thumb: rgba(255, 244, 232, 0.16);
   --scrollbar-thumb-hover: rgba(255, 244, 232, 0.3);

@@ -1,8 +1,8 @@
 /* LibraryView — quiet topbar, cards, hairline rows, inline detail, savebar & toolbars */
 
 .lib-island {
-  --lib-bg: #f7f7f5;
-  --lib-card-bg: var(--paper);
+  --lib-bg: var(--canvas);
+  --lib-card-bg: var(--card);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -10,11 +10,6 @@
   flex-direction: column;
   background: var(--lib-bg);
   overflow: hidden;
-}
-
-:root[data-theme="dark"] .lib-island {
-  --lib-bg: #161615;
-  --lib-card-bg: #1f1f1e;
 }
 
 .lib-topbar {
