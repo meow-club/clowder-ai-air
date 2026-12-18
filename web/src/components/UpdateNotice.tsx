@@ -21,6 +21,7 @@ import {
   startCLIUpdateMonitor,
   subscribeCLIUpdateState,
 } from "../lib/cliUpdate";
+import { shouldShowAppCornerPill } from "../lib/titlebarUpdate";
 import { UpdateModal } from "./UpdateModal";
 import "./UpdateNotice.css";
 
@@ -32,10 +33,11 @@ function formatTag(raw?: string): string {
 
 interface UpdateNoticeProps {
   onOpenCLISettings?: () => void;
+  hideAppCornerPill?: boolean;
 }
 
 /** Quiet HeiNote-style bottom-right corner pills (app update + local CLI updates) + app changelog modal. */
-export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
+export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: UpdateNoticeProps) {
   const update = useSyncExternalStore(
     subscribeAppUpdateState,
     getAppUpdateState,
@@ -56,17 +58,13 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
   useEffect(() => startCLIUpdateMonitor(), []);
   useEffect(() => startBackendConnectionMonitor(), []);
 
-  const { status, dismissed, modalOpen, reloadNeeded, reloadVersion } = update;
+  const { status, modalOpen, reloadNeeded, reloadVersion } = update;
   const isBusy =
     status.state === "downloading" ||
     status.state === "installing" ||
     status.state === "restarting";
   const isWaitingIdle = status.state === "waiting_idle";
-  const showAppPill =
-    reloadNeeded ||
-    isBusy ||
-    isWaitingIdle ||
-    (update.autoCheck && status.available && !dismissed);
+  const showAppPill = shouldShowAppCornerPill(update, hideAppCornerPill);
 
   const cliSnap = cliUpdate.snapshot;
   const clis = cliSnap.clis ?? [];

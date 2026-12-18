@@ -1,5 +1,10 @@
-import { Bell, BellOff, Search } from "lucide-react";
-import { useEffect, useState, type MouseEvent } from "react";
+import {
+  AlertCircle, ArrowUp, Bell, BellOff, CheckCircle2, FileText, LoaderCircle, RefreshCw, Search,
+} from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import {
+  applyAppUpdate, getAppUpdateState, openUpdateModal, subscribeAppUpdateState,
+} from "../lib/appUpdate";
 import {
   closeDesktopWindow,
   fetchDesktopWindowState,
@@ -10,6 +15,7 @@ import {
   triggerNativeWindowDrag,
   type DesktopWindowState,
 } from "../lib/desktopBridge";
+import { projectTitlebarUpdate, type TitlebarUpdateTone } from "../lib/titlebarUpdate";
 import "./DesktopTitlebar.css";
 
 interface DesktopTitlebarProps {
@@ -21,6 +27,10 @@ interface DesktopTitlebarProps {
 
 const INTERACTIVE_SELECTOR = "button, a, input, textarea, select, [data-no-drag='true']";
 
+const UPDATE_ICON: Record<TitlebarUpdateTone, typeof ArrowUp> = {
+  update: ArrowUp, busy: LoaderCircle, ready: CheckCircle2, reload: RefreshCw, error: AlertCircle,
+};
+
 export function DesktopTitlebar({
   platform,
   notificationsMuted,
@@ -29,6 +39,10 @@ export function DesktopTitlebar({
 }: DesktopTitlebarProps) {
   const isMac = platform === "darwin";
   const isWindows = platform === "windows";
+  const update = useSyncExternalStore(subscribeAppUpdateState, getAppUpdateState, getAppUpdateState);
+  const view = projectTitlebarUpdate(update);
+  const Glyph = UPDATE_ICON[view?.tone ?? "update"];
+  const applyingRef = useRef(false);
   const [winState, setWinState] = useState<DesktopWindowState>({
     maximised: false,
     fullscreen: false,
@@ -74,6 +88,18 @@ export function DesktopTitlebar({
 
   const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
 
+  const handleUpdate = () => {
+    const cur = projectTitlebarUpdate(getAppUpdateState());
+    if (!cur) return;
+    if (!cur.apply) {
+      openUpdateModal(cur.tone === "error");
+      return;
+    }
+    if (applyingRef.current) return;
+    applyingRef.current = true;
+    void applyAppUpdate().finally(() => { applyingRef.current = false; });
+  };
+
   return (
     <header
       className={`desktop-titlebar${isMac ? " is-mac" : ""}${isWindows ? " is-win" : ""}${winState.fullscreen ? " is-fullscreen" : ""}${winState.focused ? "" : " is-unfocused"}`}
@@ -114,6 +140,33 @@ export function DesktopTitlebar({
       </button>
 
       <div className="dt-right">
+        {view && (
+          <div className="dt-update" data-tone={view.tone} data-no-drag="true" role="group" aria-label="应用更新">
+            <button
+              type="button"
+              className="dt-update-main"
+              title={view.hint}
+              aria-label={view.hint}
+              onClick={handleUpdate}
+            >
+              <Glyph size={12.5} strokeWidth={2} className={view.tone === "busy" ? "dt-update-spin" : undefined} aria-hidden="true" />
+              <span className="dt-update-label">{view.label}</span>
+              <span className="dt-update-label-compact">{view.short}</span>
+            </button>
+            {view.tone === "update" && view.apply && (
+              <button
+                type="button"
+                className="dt-update-details"
+                title="查看更新日志"
+                aria-label="查看更新日志"
+                onClick={() => openUpdateModal()}
+              >
+                <FileText size={11.5} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           className={`dt-tool-btn${notificationsMuted ? " is-muted" : ""}`}

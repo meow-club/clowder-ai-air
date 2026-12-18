@@ -2087,6 +2087,7 @@ export function App() {
       )}
 
       <UpdateNotice
+        hideAppCornerPill={customDesktopTitlebar}
         onOpenCLISettings={() => {
           setSettingsInitialTab("cli");
           setSettingsOpen(true);
