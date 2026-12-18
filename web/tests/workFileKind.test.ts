@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resolveWorkFileKind as kind } from "../src/lib/workFileKind.ts";
+
+const OFFICE = "application/vnd.openxmlformats-officedocument.";
+const cases: Array<[string, string, string]> = [
+  ["周报.docx", `${OFFICE}wordprocessingml.document`, "unsupported"], ["汇报.pptx", `${OFFICE}presentationml.presentation`, "unsupported"],
+  ["明细.xlsx", `${OFFICE}spreadsheetml.sheet`, "unsupported"], ["资料.zip", "application/zip", "unsupported"],
+  ["旧稿.doc", "application/msword", "unsupported"], ["report.docx", "text/plain", "unsupported"], ["unknown", "", "unsupported"],
+  ["报告.pdf", "", "pdf"], ["file.txt", "application/pdf", "pdf"], ["legacy", "application/pdf; name=x.pdf", "pdf"],
+];
+test("binary, office, archive and PDF files never fall back to text", () => {
+  for (const [name, mime, want] of cases) assert.equal(kind(name, mime, false), want, name);
+});
+test("a matched content provider wins before pdf and text", () => {
+  assert.equal(kind("周报.docx", `${OFFICE}wordprocessingml.document`, true), "content_provider");
+  assert.equal(kind("说明.md", "text/markdown", true), "content_provider");
+  assert.equal(kind("报告.pdf", "application/pdf", true), "content_provider");
+});
+
+test("plain text, markdown and MIME text/* stay readable without a provider", () => {
+  for (const name of ["notes.txt", "table.csv", "app.ts", "config.json", "page.html", "icon.svg", "main.go", "run.sh", "app.log"])
+    assert.equal(kind(name, "", false), "text", name);
+  for (const name of ["notes.md", "notes.markdown"]) assert.equal(kind(name, "", false), "markdown", name);
+  assert.equal(kind("notes.txt", "text/markdown; charset=utf-8", false), "markdown");
+  assert.equal(kind("notes.txt", "text/plain", false), "text");
+  assert.equal(kind("README", "text/plain; charset=utf-8", false), "text");
+  assert.equal(kind("README", "", false), "unsupported");
+});
+test("paths, casing and conflicting metadata stay consistent", () => {
+  for (const [name, mime, want] of [
+    ["docs/README.MD", "", "markdown"], ["C:\\work\\report.JSON", "", "text"], ["icon.SVG", "image/svg+xml", "text"],
+    ["图标.png", "image/png", "unsupported"], ["", "", "unsupported"], [undefined, undefined, "unsupported"],
+  ] as const) assert.equal(kind(name, mime, false), want, name);
+});

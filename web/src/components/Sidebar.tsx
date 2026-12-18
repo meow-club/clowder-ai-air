@@ -16,6 +16,7 @@ import {
   ListFilter,
   Pin,
   Plus,
+  Puzzle,
   Search,
   Settings,
   X,
@@ -47,6 +48,7 @@ import {
   type SidebarTopUnit,
 } from "../lib/topicTags";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
 import "./Sidebar.css";
 
 const isMacPlatform =
@@ -73,6 +75,7 @@ interface SidebarProps {
   schedulesActive?: boolean;
   schedulesCount?: number;
   schedulesRunning?: boolean;
+  activePluginKey?: string | null; onOpenPluginSlot?: (slot: ActivePluginSlot) => void;
   activeScheduleTopicIds?: Set<string>;
   notificationsMuted?: boolean;
   onToggleMute?: () => void;
@@ -132,6 +135,7 @@ export function Sidebar({
   schedulesActive = false,
   schedulesCount = 0,
   schedulesRunning = false,
+  activePluginKey, onOpenPluginSlot,
   activeScheduleTopicIds,
   notificationsMuted = false,
   onToggleMute,
@@ -161,6 +165,7 @@ export function Sidebar({
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
+  const pluginSlots = usePluginSlots("sidebar_nav");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -208,7 +213,7 @@ export function Sidebar({
 
   const filterActive = hasActiveTopicFilter(filter);
   const isTopicSelectionAllowed =
-    !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && !schedulesActive;
+    !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && !schedulesActive && !activePluginKey;
 
   const { pool, items: filteredItems } = useMemo(
     () => filterTopics(topics, archivedTopics, query, filter),
@@ -907,6 +912,7 @@ export function Sidebar({
           {schedulesRunning && <span className="sb-nav-live-dot is-breathing" aria-hidden="true" />}
           {schedulesCount > 0 && <span className="sb-nav-count">{schedulesCount}</span>}
         </button>
+        {pluginSlots.map((slot) => <button key={slot.key} type="button" className={`sb-nav-item${activePluginKey === slot.key ? " is-selected" : ""}`} onClick={() => onOpenPluginSlot?.(slot)} title={slot.title}><Puzzle size={15} strokeWidth={1.8} /><span>{slot.title}</span></button>)}
       </div>
 
       <div className="sb-topic-list-wrap">

@@ -330,6 +330,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/plugins/{id}/update", s.handleUpdatePlugin)
 	s.mux.HandleFunc("DELETE /api/v1/plugins/{id}", s.handleRemovePlugin)
 	s.mux.HandleFunc("GET /api/v1/plugins/{id}/assets/{path...}", s.handlePluginAsset)
+	s.mux.HandleFunc("GET /api/v1/plugins/{id}/view/{path...}", s.handlePluginView)
 
 	// Multi-Account Vault (Magpie-style single-holder credential handoff + per-account quotas)
 	s.mux.HandleFunc("GET /api/v1/accounts", s.handleListAccounts)

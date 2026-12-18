@@ -62,17 +62,55 @@ export function buildVisualBridgeScript(frameId: string): string {
       window.parent.postMessage(Object.assign({ __clowderVisual: true, id: FRAME_ID, type: type }, payload || {}), "*");
     } catch (e) {}
   }
-  var lastH = 0;
+  var lastH = null;
+  var viewportStage = false;
+  function hasViewportLayout(body, preview) {
+    // A fixed stage may contribute nothing to body height. Check its bounds to exclude toolbars.
+    var clipped = window.getComputedStyle(document.documentElement).overflowY === "hidden" ||
+      window.getComputedStyle(body).overflowY === "hidden";
+    for (var node of [body].concat(Array.from(body.children))) {
+      var rect = node.getBoundingClientRect();
+      if (rect.width < window.innerWidth * 0.8 || !rect.height) continue;
+      var css = window.getComputedStyle(node);
+      if (css.position === "fixed" && Math.abs(rect.top) <= 1 && Math.abs(rect.height - window.innerHeight) <= 1) return true;
+      if (clipped && css.overflowY === "hidden" && node.scrollHeight > node.clientHeight && rect.height < preview) return true;
+    }
+    // Computed heights lose their units. Check matched declarations, not examples or unused CSS.
+    function viewportUnits(style) {
+      return /^100[dsl]?vh$/i.test(style.height) || /^100[dsl]?vh$/i.test(style.minHeight);
+    }
+    function visibleStage(el) {
+      // During a width change the old viewport height persists until the parent resizes.
+      return el.offsetWidth >= window.innerWidth * 0.8 && el.offsetHeight > 0 &&
+        (el.offsetHeight <= preview || (viewportStage && el.offsetHeight === window.innerHeight));
+    }
+    for (var el of document.querySelectorAll("[style]")) {
+      if (viewportUnits(el.style) && visibleStage(el)) return true;
+    }
+    for (var sheet of document.styleSheets) {
+      if (!sheet.ownerNode || sheet.ownerNode.tagName !== "STYLE" || sheet.disabled) continue;
+      for (var rule of sheet.cssRules) {
+        if (!rule.selectorText || !rule.style || !viewportUnits(rule.style)) continue;
+        if (Array.from(document.querySelectorAll(rule.selectorText)).some(visibleStage)) return true;
+      }
+    }
+    return false;
+  }
   function measure() {
     var body = document.body;
     if (!body) return;
     var rectH = body.getBoundingClientRect ? body.getBoundingClientRect().height : 0;
     var h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight, rectH));
-    if (h > 0 && Math.abs(h - lastH) > 1) {
+    // Feeding 100vh + a footer back as the next viewport height would grow on every resize.
+    var preview = Math.max(420, Math.ceil(window.innerWidth * 9 / 16));
+    viewportStage = hasViewportLayout(body, preview);
+    if (viewportStage) h = preview;
+    if (lastH === null || Math.abs(h - lastH) > 1) {
       lastH = h;
       post("resize", { height: h });
     }
   }
+  window.addEventListener("resize", measure);
   window.clowder = {
     fill: function (text) {
       if (typeof text === "string" && text.trim()) post("fill", { text: text });

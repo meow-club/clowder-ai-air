@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -38,30 +39,32 @@ type RegistryEntry struct {
 
 // PluginInfo is the public status view returned by HTTP APIs and `clowder plugin list`.
 type PluginInfo struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description,omitempty"`
-	Author      string   `json:"author,omitempty"`
-	Homepage    string   `json:"homepage,omitempty"`
-	Kind        string   `json:"kind"`
-	Color       string   `json:"color,omitempty"`
-	IconURL     string   `json:"iconUrl,omitempty"`
-	AvatarURL   string   `json:"avatarUrl,omitempty"`
-	Enabled     bool     `json:"enabled"`
-	Status      string   `json:"status"` // "active" | "disabled" | "error"
-	Error       string   `json:"error,omitempty"`
-	SourceType  string   `json:"sourceType"`
-	Source      string   `json:"source,omitempty"`
-	Subpath     string   `json:"subpath,omitempty"`
-	Ref         string   `json:"ref,omitempty"`
-	Commit      string   `json:"commit,omitempty"`
-	InstalledAt string   `json:"installedAt,omitempty"`
-	UpdatedAt   string   `json:"updatedAt,omitempty"`
-	Dir         string   `json:"dir"`
-	HasHook     bool     `json:"hasHook"`
-	HookActions []string `json:"hookActions,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	ID               string                `json:"id"`
+	Name             string                `json:"name"`
+	Version          string                `json:"version"`
+	Description      string                `json:"description,omitempty"`
+	Author           string                `json:"author,omitempty"`
+	Homepage         string                `json:"homepage,omitempty"`
+	Kind             string                `json:"kind"`
+	Color            string                `json:"color,omitempty"`
+	IconURL          string                `json:"iconUrl,omitempty"`
+	AvatarURL        string                `json:"avatarUrl,omitempty"`
+	Enabled          bool                  `json:"enabled"`
+	Status           string                `json:"status"` // "active" | "disabled" | "error"
+	Error            string                `json:"error,omitempty"`
+	SourceType       string                `json:"sourceType"`
+	Source           string                `json:"source,omitempty"`
+	Subpath          string                `json:"subpath,omitempty"`
+	Ref              string                `json:"ref,omitempty"`
+	Commit           string                `json:"commit,omitempty"`
+	InstalledAt      string                `json:"installedAt,omitempty"`
+	UpdatedAt        string                `json:"updatedAt,omitempty"`
+	Dir              string                `json:"dir"`
+	HasHook          bool                  `json:"hasHook"`
+	HookActions      []string              `json:"hookActions,omitempty"`
+	Capabilities     []string              `json:"capabilities,omitempty"`
+	UiSlots          []UISlotSpec          `json:"uiSlots,omitempty"`
+	ContentProviders []ContentProviderSpec `json:"contentProviders,omitempty"`
 }
 
 type loadedPlugin struct {
@@ -76,13 +79,13 @@ type loadedPlugin struct {
 // Manager owns external plugin discovery, lifecycle, asset serving, and synchronization
 // into Clowder's 6 core harness registries (runtime, accounts, library, usage, cliupdate, store).
 type Manager struct {
-	dir       string
-	runners   *runtime.Registry
-	mu        sync.RWMutex
-	loaded    map[string]*loadedPlugin
-	order     []string
-	onReload  []func()
-	discover  *discoverState
+	dir      string
+	runners  *runtime.Registry
+	mu       sync.RWMutex
+	loaded   map[string]*loadedPlugin
+	order    []string
+	onReload []func()
+	discover *discoverState
 }
 
 // DefaultPluginsDir returns `<dataDir>/plugins` next to the SQLite database path.
@@ -146,13 +149,13 @@ func (m *Manager) Reload() []PluginInfo {
 	sort.Strings(ids)
 
 	var (
-		rtSpecs       []runtime.AdapterSpec
-		catPresets    []store.CatCafePreset
-		libTargets    []library.PluginTargetSpec
-		accDrivers    []accounts.AccountDriver
-		provSyncers   = map[string]accounts.PluginProviderSyncer{}
-		quotaSpecs    []usage.QuotaSpec
-		cliUpdSpecs   []cliupdate.Spec
+		rtSpecs     []runtime.AdapterSpec
+		catPresets  []store.CatCafePreset
+		libTargets  []library.PluginTargetSpec
+		accDrivers  []accounts.AccountDriver
+		provSyncers = map[string]accounts.PluginProviderSyncer{}
+		quotaSpecs  []usage.QuotaSpec
+		cliUpdSpecs []cliupdate.Spec
 	)
 
 	for _, dirID := range ids {
@@ -191,7 +194,7 @@ func (m *Manager) Reload() []PluginInfo {
 		nextLoaded[dirID] = lp
 		order = append(order, dirID)
 
-		if lp.Err != "" || !lp.Enabled {
+		if lp.Err != "" || !lp.Enabled || lp.Manifest.Kind == "extension" {
 			continue
 		}
 
@@ -317,10 +320,66 @@ func (m *Manager) ResolveAssetPath(id, relPath string) (string, error) {
 		dir = lp.Dir
 	}
 	m.mu.RUnlock()
-	if !ok || dir == "" {
+	if !ok || dir == "" || lp.Manifest.Kind == "extension" {
 		return "", fmt.Errorf("plugin %q not found", id)
 	}
 	return resolveAssetFile(dir, relPath)
+}
+
+var viewAssetTypes = map[string]string{
+	".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+	".json": "application/json; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+	".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".ico": "image/x-icon",
+	".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
+}
+
+func inViewScope(rel, entry string) bool {
+	prefix := ""
+	if dir := path.Dir(entry); dir != "." {
+		prefix = dir + "/"
+	}
+	rest, ok := strings.CutPrefix(rel, prefix)
+	return strings.HasPrefix(rel, "assets/") || ok && (!strings.Contains(rest, "/") || strings.HasPrefix(rest, "assets/"))
+}
+
+func (m *Manager) OpenView(id, rel string) (*os.File, string, bool, error) {
+	m.mu.RLock()
+	lp := m.loaded[id]
+	m.mu.RUnlock()
+	if !validViewPath(rel) || lp == nil || !lp.Enabled || lp.Err != "" || lp.Manifest.Kind != "extension" {
+		return nil, "", false, os.ErrNotExist
+	}
+	html, inStatic := false, false
+	for _, s := range lp.Manifest.UiSlots {
+		html = html || rel == s.Entry
+		inStatic = inStatic || inViewScope(rel, s.Entry)
+	}
+	for _, p := range lp.Manifest.ContentProviders {
+		html = html || rel == p.Entry
+		inStatic = inStatic || inViewScope(rel, p.Entry)
+	}
+	contentType, staticOK := viewAssetTypes[strings.ToLower(path.Ext(rel))]
+	if html {
+		contentType = "text/html; charset=utf-8"
+	} else if !staticOK || !inStatic || strings.Contains("|"+ManifestFileName+"|"+CollectionFileName+"|"+RegistryFileName+"|package.json|package-lock.json|", "|"+strings.ToLower(path.Base(rel))+"|") {
+		return nil, "", false, os.ErrNotExist
+	}
+	root, err := os.OpenRoot(lp.Dir)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer root.Close()
+	for p := rel; p != "."; p = path.Dir(p) {
+		part, err := root.Lstat(filepath.FromSlash(p))
+		if err != nil {
+			return nil, "", false, err
+		}
+		if part.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || (p == rel && !part.Mode().IsRegular()) || (p != rel && !part.IsDir()) {
+			return nil, "", false, os.ErrNotExist
+		}
+	}
+	f, err := root.Open(filepath.FromSlash(rel))
+	return f, contentType, html, err
 }
 
 func (lp *loadedPlugin) toInfo() PluginInfo {
@@ -340,7 +399,7 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 		status = "disabled"
 	}
 	var caps []string
-	if mf.ID != "" {
+	if mf.ID != "" && mf.Kind != "extension" {
 		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
 		if mf.Library != nil {
 			caps = append(caps, "资源库写回")
@@ -364,7 +423,7 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 	if hasHook {
 		hookActions = append([]string(nil), mf.Hook.Actions...)
 	}
-	return PluginInfo{
+	info := PluginInfo{
 		ID:           lp.ID,
 		Name:         name,
 		Version:      ver,
@@ -390,6 +449,10 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 		HookActions:  hookActions,
 		Capabilities: caps,
 	}
+	if status == "active" && mf.Kind == "extension" {
+		info.UiSlots, info.ContentProviders = mf.UiSlots, mf.ContentProviders
+	}
+	return info
 }
 
 func (m *Manager) readRegistryLocked() RegistryFile {

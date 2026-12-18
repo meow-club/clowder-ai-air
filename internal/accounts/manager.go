@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -353,7 +354,9 @@ func accountsSemanticallyEqual(a, b Account) bool {
 		jsonRawEqual(a.Profile, b.Profile)
 }
 
-func upsertAccount(list []Account, incoming Account) ([]Account, Account, bool) {
+// upsertAccount merges incoming into list. It reports whether the entry mutated and whether
+// valid credentials were newly added, rotated, or recovered from a lapsed state.
+func upsertAccount(list []Account, incoming Account) ([]Account, Account, bool, bool) {
 	now := time.Now().UTC()
 	if incoming.ID == "" {
 		incoming.ID = stableAccountID(incoming.Adapter, incoming.User)
@@ -391,18 +394,29 @@ func upsertAccount(list []Account, incoming Account) ([]Account, Account, bool) 
 				incoming.Profile = existing.Profile
 			}
 			if accountsSemanticallyEqual(existing, incoming) {
-				return list, existing, false
+				return list, existing, false, false
 			}
+			validAuth := len(bytes.TrimSpace(incoming.Auth)) > 0 && strings.TrimSpace(incoming.Lapsed) == ""
+			credentialChanged := validAuth &&
+				(!jsonRawEqual(existing.Auth, incoming.Auth) || strings.TrimSpace(existing.Lapsed) != "")
 			list[i] = incoming
-			return list, list[i], true
+			return list, list[i], true, credentialChanged
 		}
 	}
 	list = append(list, incoming)
-	return list, incoming, true
+	return list, incoming, true, len(bytes.TrimSpace(incoming.Auth)) > 0
+}
+
+func (m *Manager) notifySwitchAdapters(adapters []string) {
+	for _, adapter := range adapters {
+		m.notifySwitch(adapter)
+	}
 }
 
 // syncLiveLocked discovers the host CLI's currently signed-in accounts across EVERY registered driver.
-func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map[string]string, changed bool) {
+// It returns adapters whose live credentials were newly added or actually changed (deduped);
+// callers must release m.mu before invoking m.notifySwitchAdapters on that list.
+func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map[string]string, changedAdapters []string, changed bool) {
 	liveIDs = map[string]string{}
 	if len(v.Accounts) > 0 {
 		filtered := v.Accounts[:0]
@@ -442,19 +456,26 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 	wg.Wait()
 
 	for _, res := range results {
+		notify := false
 		for _, inc := range res.found {
 			var saved Account
-			var mutated bool
-			v.Accounts, saved, mutated = upsertAccount(v.Accounts, inc)
+			var mutated, credentialChanged bool
+			v.Accounts, saved, mutated, credentialChanged = upsertAccount(v.Accounts, inc)
 			if res.activeID != "" && (inc.ID == res.activeID || saved.ID == res.activeID) {
 				liveIDs[res.adapter] = saved.ID
 			}
 			if mutated {
 				changed = true
+				if credentialChanged {
+					notify = true
+				}
 			}
 		}
+		if notify {
+			changedAdapters = append(changedAdapters, res.adapter)
+		}
 	}
-	return liveIDs, changed
+	return liveIDs, changedAdapters, changed
 }
 
 // AgentAccountReadiness summarizes whether an agent's bound or default vault credentials
@@ -580,6 +601,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	var liveIDs map[string]string
+	var changedAdapters []string
 	useCached := !forceRefresh &&
 		m.liveSyncTTL > 0 &&
 		!m.liveSyncedAt.IsZero() &&
@@ -593,7 +615,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 		}
 	} else {
 		var changed bool
-		liveIDs, changed = m.syncLiveLocked(ctx, &v)
+		liveIDs, changedAdapters, changed = m.syncLiveLocked(ctx, &v)
 		if m.seedProvidersFromHostLocked(&v) {
 			changed = true
 		}
@@ -616,6 +638,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 	}
 	probesCopy := m.copyProviderProbesLocked()
 	m.mu.Unlock()
+	m.notifySwitchAdapters(changedAdapters)
 
 	views := make([]AccountView, 0, len(v.Accounts))
 	for _, a := range v.Accounts {
@@ -718,7 +741,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
 
 	idx := findAccountIndex(v.Accounts, q, "")
 	if idx < 0 {
@@ -744,6 +767,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 		_ = m.writeVaultLocked(v)
 		qSnap := m.quotas[target.ID]
 		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
 		return toAccountView(target, true, qSnap), nil
 	}
 
@@ -755,6 +779,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 
 	if err := drv.WriteLive(ctx, m, target); err != nil {
 		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
 		applog.Error("accounts", "switch.fail", "adapter", target.Adapter, "account", target.DisplayAlias(), "err", err)
 		return AccountView{}, err
 	}
@@ -768,7 +793,10 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 	out := toAccountView(v.Accounts[idx], true, qSnap)
 	m.mu.Unlock()
 
-	m.notifySwitch(adapter)
+	if !slices.Contains(changedAdapters, adapter) {
+		changedAdapters = append(changedAdapters, adapter)
+	}
+	m.notifySwitchAdapters(changedAdapters)
 	applog.Info("accounts", "switch.ok", "adapter", adapter, "account", target.DisplayAlias())
 	return out, nil
 }
@@ -777,7 +805,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 func (m *Manager) SwitchByAdapter(ctx context.Context, adapter, query string) (AccountView, error) {
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	_, _ = m.syncLiveLocked(ctx, &v)
+	_, _, _ = m.syncLiveLocked(ctx, &v)
 	idx := findAccountIndex(v.Accounts, query, strings.ToLower(strings.TrimSpace(adapter)))
 	if idx < 0 {
 		m.mu.Unlock()
@@ -812,12 +840,11 @@ func findAccountIndex(list []Account, query, adapterFilter string) int {
 // Update edits an account's custom alias and/or inPool status.
 func (m *Manager) Update(ctx context.Context, id string, patch UpdatePatch) (AccountView, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	v := m.readVaultLocked()
-	liveIDs, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
 	idx := findAccountIndex(v.Accounts, id, "")
 	if idx < 0 {
+		m.mu.Unlock()
 		return AccountView{}, fmt.Errorf("未找到账号 %q", id)
 	}
 	if patch.Alias != nil {
@@ -828,16 +855,20 @@ func (m *Manager) Update(ctx context.Context, id string, patch UpdatePatch) (Acc
 	}
 	v.Accounts[idx].UpdatedAt = time.Now().UTC()
 	if err := m.writeVaultLocked(v); err != nil {
+		m.mu.Unlock()
 		return AccountView{}, err
 	}
-	return toAccountView(v.Accounts[idx], liveIDs[v.Accounts[idx].Adapter] == v.Accounts[idx].ID, m.quotas[v.Accounts[idx].ID]), nil
+	view := toAccountView(v.Accounts[idx], liveIDs[v.Accounts[idx].Adapter] == v.Accounts[idx].ID, m.quotas[v.Accounts[idx].ID])
+	m.mu.Unlock()
+	m.notifySwitchAdapters(changedAdapters)
+	return view, nil
 }
 
 // Remove forgets an account from Clowder's vault (never revokes remote subscriptions).
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, _, _ := m.syncLiveLocked(ctx, &v)
 	idx := findAccountIndex(v.Accounts, id, "")
 	if idx < 0 {
 		m.mu.Unlock()
@@ -944,9 +975,9 @@ func (m *Manager) saveImportedAccount(ctx context.Context, inc Account, alias st
 	alias = strings.TrimSpace(alias)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
 	var saved Account
-	v.Accounts, saved, _ = upsertAccount(v.Accounts, inc)
+	v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
 	if alias != "" {
 		for i := range v.Accounts {
 			if v.Accounts[i].ID == saved.ID {
@@ -962,6 +993,7 @@ func (m *Manager) saveImportedAccount(ctx context.Context, inc Account, alias st
 	if err != nil {
 		return AccountView{}, err
 	}
+	m.notifySwitchAdapters(changedAdapters)
 	return toAccountView(saved, liveIDs[saved.Adapter] == saved.ID, qSnap), nil
 }
 
@@ -1036,9 +1068,8 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	v := m.readVaultLocked()
-	_, _ = m.syncLiveLocked(ctx, &v)
+	_, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
 
 	var res ImportResult
 	for _, e := range entries {
@@ -1051,15 +1082,21 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 			continue
 		}
 		var saved Account
-		v.Accounts, saved, _ = upsertAccount(v.Accounts, inc)
+		v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
 		res.Imported++
 		res.Names = append(res.Names, saved.DisplayAlias())
 	}
 
+	var writeErr error
 	if res.Imported > 0 {
-		if err := m.writeVaultLocked(v); err != nil {
-			return res, err
-		}
+		writeErr = m.writeVaultLocked(v)
+	}
+	m.mu.Unlock()
+	if writeErr != nil {
+		return res, writeErr
+	}
+	if res.Imported > 0 {
+		m.notifySwitchAdapters(changedAdapters)
 	}
 	return res, nil
 }
@@ -1068,19 +1105,21 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error) {
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changed := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}
 	idx := findAccountIndex(v.Accounts, id, "")
 	if idx < 0 {
 		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
 		return AccountView{}, fmt.Errorf("未找到账号 %q", id)
 	}
 	acc := v.Accounts[idx]
 	isActive := liveIDs[acc.Adapter] == acc.ID
 	drv, ok := m.Driver(acc.Adapter)
 	m.mu.Unlock()
+	m.notifySwitchAdapters(changedAdapters)
 	if !ok {
 		return AccountView{}, fmt.Errorf("暂不支持查询 %s 额度", acc.Adapter)
 	}
@@ -1161,7 +1200,7 @@ func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switched
 		m.mu.Unlock()
 		return nil, false
 	}
-	liveIDs, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, _, _ := m.syncLiveLocked(ctx, &v)
 	activeID := liveIDs[adp]
 	if activeID == "" {
 		m.mu.Unlock()
@@ -1231,7 +1270,7 @@ func (m *Manager) BestCodexAuth(ctx context.Context) (accessToken, accountID, em
 		found, activeID := drv.ReadLive(ctx, m)
 		for _, inc := range found {
 			var saved Account
-			v.Accounts, saved, _ = upsertAccount(v.Accounts, inc)
+			v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
 			if activeID != "" && (inc.ID == activeID || saved.ID == activeID) {
 				liveID = saved.ID
 			}

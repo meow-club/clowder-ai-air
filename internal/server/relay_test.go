@@ -123,7 +123,17 @@ func TestServerRelayAPIAndPairingLifecycle(t *testing.T) {
 		t.Fatalf("expected reset to official relay, got %+v", st)
 	}
 
-	// 5. Revoking non-existent client returns 404.
+	// 5. Renaming or revoking non-existent client returns 404; empty name returns 400.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/relay/clients/nonexistent", bytes.NewBufferString(`{"name":"我的主力机"}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for renaming nonexistent client, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/relay/clients/nonexistent", bytes.NewBufferString(`{"name":"   "}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty client name, got %d", rec.Code)
+	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/relay/clients/nonexistent", nil))
 	if rec.Code != http.StatusNotFound {
