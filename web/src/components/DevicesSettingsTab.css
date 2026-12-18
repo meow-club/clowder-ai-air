@@ -438,8 +438,8 @@
 }
 
 .devices-client-row {
-  min-height: 42px;
-  padding: 6px 13px;
+  min-height: 50px;
+  padding: 8px 13px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -449,14 +449,14 @@
 .devices-client-left {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
   flex: 1;
 }
 
 .devices-client-ico {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 7px;
   background: var(--subtle);
   color: var(--ink-2);
@@ -468,19 +468,31 @@
 
 .devices-client-text {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
 
 .devices-client-name {
+  width: 100%;
+  max-width: 260px;
+  border: none;
+  outline: none;
+  background: transparent;
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-strong);
+  padding: 1px 6px;
+  margin-left: -6px;
+  border-radius: 5px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.devices-client-name:hover,
+.devices-client-name:focus {
+  background: var(--hover);
 }
 
 .devices-client-meta {
@@ -489,6 +501,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.devices-client-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.devices-rename-btn {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.devices-client-row:hover .devices-rename-btn,
+.devices-client-row:focus-within .devices-rename-btn,
+.devices-rename-btn:focus-visible {
+  opacity: 1;
 }
 
 .devices-revoke-btn:hover {

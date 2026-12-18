@@ -376,11 +376,15 @@ func (cs *configStore) RevokeClient(clientID string) error {
 
 // RenameClient updates a paired client's display name.
 func (cs *configStore) RenameClient(clientID, name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return errors.New("设备名称不能为空")
+	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	for i := range cs.cfg.Clients {
 		if cs.cfg.Clients[i].ClientID == clientID {
-			cs.cfg.Clients[i].Name = strings.TrimSpace(name)
+			cs.cfg.Clients[i].Name = trimmed
 			return cs.saveLocked()
 		}
 	}

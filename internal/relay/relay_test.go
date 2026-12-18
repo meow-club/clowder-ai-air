@@ -283,6 +283,17 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 		t.Fatalf("unexpected handshake resp: %+v", resp)
 	}
 
+	// Paired phone can be renamed with whitespace trimmed; blank names are rejected.
+	if err := mgr.RenameClient(phone.id.DeviceID(), "   "); err == nil {
+		t.Fatalf("expected blank rename to fail")
+	}
+	if err := mgr.RenameClient(phone.id.DeviceID(), "  我的主力手机  "); err != nil {
+		t.Fatalf("rename paired client failed: %v", err)
+	}
+	if got := mgr.Status().Clients; len(got) != 1 || got[0].Name != "我的主力手机" {
+		t.Fatalf("expected renamed client in status, got %+v", got)
+	}
+
 	// Send encrypted HTTP GET /api/v1/topics.
 	sendReq := func(tf TunnelFrame) TunnelFrame {
 		t.Helper()

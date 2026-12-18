@@ -152,20 +152,61 @@ function randomId(prefix: string): string {
   return `${prefix}-${b64uEncode(b)}`;
 }
 
-function guessPhoneName(): string {
-  if (typeof navigator === "undefined") return "手机浏览器";
-  const ua = navigator.userAgent;
+export interface PhoneNameNavigatorLike {
+  userAgent?: string;
+  userAgentData?: {
+    platform?: string;
+    mobile?: boolean;
+    getHighEntropyValues?: (hints: string[]) => Promise<{ model?: string }>;
+  };
+}
+
+const IGNORED_ANDROID_UA_TOKENS = new Set(["k", "wv", "mobile", "tablet", "u", "linux", "android"]);
+
+function cleanAndroidModelCandidate(raw: string): string {
+  const cleaned = raw.replace(/\s*Build\/.*$/i, "").trim();
+  if (!cleaned || cleaned.length <= 1) return "";
+  if (IGNORED_ANDROID_UA_TOKENS.has(cleaned.toLowerCase())) return "";
+  if (/^[a-z]{2}(?:-[a-z]{2}|-[A-Z]{2}|-Hans|-Hant)$/.test(cleaned)) return "";
+  return cleaned;
+}
+
+export function guessPhoneNameFromUA(ua: string, highEntropyModel?: string): string {
+  const modelHint = cleanAndroidModelCandidate(highEntropyModel || "");
   if (/iPhone/i.test(ua)) return "iPhone Safari";
   if (/iPad/i.test(ua)) return "iPad";
   if (/Android/i.test(ua)) {
-    const m = ua.match(/Android [^;]+;\s*([^)]+)\)/);
+    if (modelHint) return modelHint;
+    const m = ua.match(/Android [^;)]*;\s*([^)]+)\)/i);
     if (m && m[1]) {
-      const model = m[1].replace(/Build\/.*$/i, "").trim();
-      if (model) return model;
+      for (const part of m[1].split(";")) {
+        const candidate = cleanAndroidModelCandidate(part);
+        if (candidate) return candidate;
+      }
     }
     return "Android 手机";
   }
+  if (modelHint) return modelHint;
   return "远程浏览器";
+}
+
+export async function resolvePhoneName(nav?: PhoneNameNavigatorLike): Promise<string> {
+  const source =
+    nav ?? (typeof navigator !== "undefined" ? (navigator as PhoneNameNavigatorLike) : undefined);
+  if (!source) return "手机浏览器";
+  const ua = source.userAgent || "";
+  let modelHint = "";
+  if (typeof source.userAgentData?.getHighEntropyValues === "function") {
+    try {
+      const hints = await source.userAgentData.getHighEntropyValues(["model"]);
+      if (typeof hints?.model === "string") {
+        modelHint = hints.model;
+      }
+    } catch {
+      // Ignore client-hints permission/browser errors and fall back to UA parsing.
+    }
+  }
+  return guessPhoneNameFromUA(ua, modelHint);
 }
 
 function toRelayClientWSURL(relayHttpBase: string, token?: string): string {
@@ -683,7 +724,7 @@ class RelayClientManager {
       clientSignPub: this.identity.signPubB64,
       clientEphPub: eph.publicRawB64,
       clientNonce: nonceB64,
-      clientName: guessPhoneName(),
+      clientName: await resolvePhoneName(),
       sig: b64uEncode(sig),
     };
     if (pairSecret && pairSecret.length > 0) {
