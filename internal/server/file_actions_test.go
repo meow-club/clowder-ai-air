@@ -307,9 +307,10 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawHTML.Body.Close()
-	if rawHTML.StatusCode != http.StatusOK || !strings.Contains(rawHTML.Header.Get("Content-Security-Policy"), "sandbox allow-scripts") {
+	if rawHTML.StatusCode != http.StatusOK {
 		t.Fatalf("expected sandboxed HTML response, got %d csp=%q", rawHTML.StatusCode, rawHTML.Header.Get("Content-Security-Policy"))
 	}
+	assertWorksHTMLCSP(t, rawHTML.Header.Get("Content-Security-Policy"))
 
 	// 4. Directory preview returns entries.
 	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("docs"))

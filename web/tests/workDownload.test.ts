@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import ts from "typescript";
-import { api, workVersionRawUrl } from "../src/lib/api.ts";
+import { api, workHTMLPreviewUrl, workVersionRawUrl } from "../src/lib/api.ts";
 import { isDesktopApp, setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 import {
   createWorkDownloadController,
@@ -190,6 +190,15 @@ test("download API posts path-safe endpoints, reveal sends index only, web keeps
     workVersionRawUrl("wk_1", 2, true),
     "/api/v1/works/wk_1/versions/2/raw?download=1",
   );
+  assert.equal(
+    workVersionRawUrl("wk_1", 2),
+    "/api/v1/works/wk_1/versions/2/raw",
+  );
+  const preview = workHTMLPreviewUrl("wk_1", 2);
+  assert.equal(preview, "/api/v1/works/wk_1/versions/2/raw?csp=2");
+  assert.notEqual(preview, workVersionRawUrl("wk_1", 2));
+  assert.equal(preview, workHTMLPreviewUrl("wk_1", 2));
+  assert.equal(preview.includes("download"), false);
   setDesktopBridgeForTest({
     bridgeUrl: "http://127.0.0.1:65100",
     token: "tok",
@@ -246,12 +255,17 @@ function iframes(relative: string): Array<Map<string, string | true>> {
   return out;
 }
 
-test("full-size HTML previews delegate fullscreen while inline and thumbnail frames stay sandboxed", () => {
+function sandboxTokens(value: string | true | undefined): string[] {
+  return typeof value === "string" ? value.trim().split(/\s+/) : [];
+}
+
+test("full-size HTML previews delegate fullscreen and allow downloads while inline and thumbnail frames stay sandboxed", () => {
   const full = (relative: string, className: string) => {
     const frame = iframes(relative).find(
-      (a) => a.get("className") === className && a.get("sandbox") === "allow-scripts",
+      (a) => a.get("className") === className && a.has("sandbox"),
     );
     assert.ok(frame, `${relative}: missing ${className}`);
+    assert.deepEqual(sandboxTokens(frame.get("sandbox")), ["allow-scripts", "allow-downloads"]);
     assert.equal(frame.get("allowFullScreen"), true);
     assert.equal(frame.get("allow"), "fullscreen *");
   };
@@ -263,14 +277,13 @@ test("full-size HTML previews delegate fullscreen while inline and thumbnail fra
     (a) => a.get("className") === "md-visual-iframe",
   );
   assert.ok(inline);
-  assert.equal(inline.get("sandbox"), "allow-scripts");
+  assert.deepEqual(sandboxTokens(inline.get("sandbox")), ["allow-scripts"]);
   assert.equal(inline.has("allowFullScreen"), false);
   assert.equal(inline.has("allow"), false);
-  const thumbs = iframes("components/WorkCard.tsx").filter(
-    (a) => a.get("sandbox") === "allow-scripts",
-  );
+  const thumbs = iframes("components/WorkCard.tsx");
   assert.ok(thumbs.length > 0);
   for (const frame of thumbs) {
+    assert.deepEqual(sandboxTokens(frame.get("sandbox")), ["allow-scripts"]);
     assert.equal(frame.has("allowFullScreen"), false);
     assert.equal(frame.has("allow"), false);
   }

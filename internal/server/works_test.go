@@ -50,6 +50,27 @@ func uploadMultipartWork(t *testing.T, tsURL string, fields map[string]string, f
 	return resp
 }
 
+func assertWorksHTMLCSP(t *testing.T, csp string) {
+	t.Helper()
+	directives := map[string]string{}
+	for _, part := range strings.Split(csp, ";") {
+		fields := strings.Fields(part)
+		if len(fields) == 0 {
+			continue
+		}
+		directives[fields[0]] = strings.Join(fields[1:], " ")
+	}
+	if got := directives["sandbox"]; got != "allow-scripts allow-downloads" {
+		t.Fatalf("expected sandbox allow-scripts allow-downloads only, got %q in %q", got, csp)
+	}
+	if got := directives["default-src"]; got != "'none'" {
+		t.Fatalf("expected default-src 'none', got %q in %q", got, csp)
+	}
+	if got := directives["connect-src"]; got != "'none'" {
+		t.Fatalf("expected connect-src 'none', got %q in %q", got, csp)
+	}
+}
+
 func TestWorksPublishVersionRawAndDelete(t *testing.T) {
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
@@ -147,9 +168,7 @@ func TestWorksPublishVersionRawAndDelete(t *testing.T) {
 	if rawV1.StatusCode != http.StatusOK || !strings.Contains(string(b1), "v1 board") {
 		t.Fatalf("v1 raw mismatch: status=%d body=%s", rawV1.StatusCode, string(b1))
 	}
-	if !strings.Contains(rawV1.Header.Get("Content-Security-Policy"), "sandbox") {
-		t.Fatalf("expected CSP sandbox header on html raw, got %q", rawV1.Header.Get("Content-Security-Policy"))
-	}
+	assertWorksHTMLCSP(t, rawV1.Header.Get("Content-Security-Policy"))
 
 	// 4. Publish markdown doc and confirm automatic excerpt extraction
 	resp3 := uploadMultipartWork(t, ts.URL, map[string]string{

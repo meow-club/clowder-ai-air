@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  workHTMLPreviewUrl,
   workVersionRawUrl,
   type Agent,
   type Work,
@@ -592,10 +593,10 @@ export function WorkPreviewSurface({
         {work.kind === "html" && htmlMode === "preview" && (
           <iframe
             key={`${work.id}-${activeVer.version}`}
-            src={rawUrl}
+            src={workHTMLPreviewUrl(work.id, activeVer.version)}
             title={work.title}
             className="work-detail-iframe"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-downloads"
             allowFullScreen
             allow="fullscreen *"
           />
