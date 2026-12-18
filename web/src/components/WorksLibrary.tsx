@@ -2,6 +2,7 @@ import { Layers, LayoutGrid, List, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type Agent, type Work, type WorkKind, type WorkVersion } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { SelectField } from "./SelectField";
 import { WorkCard } from "./WorkCard";
 import {
   WORK_KIND_LABELS,
@@ -185,19 +186,18 @@ export function WorksLibrary({
         </div>
 
         {projectNames.length > 1 && (
-          <select
-            className="works-project-select"
+          <SelectField
+            variant="filter"
+            align="right"
+            defaultValue="all"
+            ariaLabel="按项目筛选"
             value={projectFilter}
-            onChange={(e) => setProjectFilter(e.target.value)}
-            aria-label="按项目筛选"
-          >
-            <option value="all">全部项目</option>
-            {projectNames.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "all", label: "全部项目" },
+              ...projectNames.map((p) => ({ value: p, label: p })),
+            ]}
+            onChange={setProjectFilter}
+          />
         )}
       </div>
 

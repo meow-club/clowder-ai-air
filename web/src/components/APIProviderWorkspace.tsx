@@ -11,6 +11,12 @@ import {
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { ProviderGlyph } from "./ProviderGlyph";
+import { SelectField, type SelectOption } from "./SelectField";
+
+const API_PROTOCOL_OPTIONS: SelectOption<string>[] = [
+  { value: "openai-completions", label: "OpenAI 兼容" },
+  { value: "anthropic-messages", label: "Anthropic 兼容" },
+];
 
 function formatProtocolLabel(protocol: string): string {
   return protocol === "anthropic-messages" ? "Anthropic 兼容" : "OpenAI 兼容";
@@ -726,15 +732,14 @@ export function AddAPIProviderForm({
             <label className="acct-field-label" htmlFor="prov-proto-select">
               协议类型
             </label>
-            <select
+            <SelectField
               id="prov-proto-select"
-              className="acct-text-input"
+              variant="field"
+              ariaLabel="协议类型"
               value={protocol}
-              onChange={(e) => setProtocol(e.target.value)}
-            >
-              <option value="openai-completions">OpenAI 兼容</option>
-              <option value="anthropic-messages">Anthropic 兼容</option>
-            </select>
+              options={API_PROTOCOL_OPTIONS}
+              onChange={setProtocol}
+            />
           </div>
         </div>
       )}

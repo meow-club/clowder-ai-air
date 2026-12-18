@@ -32,6 +32,7 @@ import { TOOLTIP_ANCHOR_GAP_PX, TOOLTIP_VIEWPORT_PAD_PX } from "../lib/tooltip";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { NumberField } from "./NumberField";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
+import { SelectField } from "./SelectField";
 import "./UsagePage.css";
 import "./UsageQuotas.css";
 import "./UsagePriceModal.css";
@@ -1560,47 +1561,53 @@ function RequestsTab({
     <>
       {/* Filter Toolbar */}
       <div className="usage-filters">
-        <select
-          className="usage-select"
+        <SelectField
+          variant="filter"
+          defaultValue=""
+          ariaLabel="按成员筛选"
           value={filterAgent}
-          onChange={(e) => onChangeAgent(e.target.value)}
-          aria-label="按成员筛选"
-        >
-          <option value="">全部成员</option>
-          {(ledger?.agents ?? []).map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.label} ({a.count})
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "全部成员" },
+            ...(ledger?.agents ?? []).map((a) => ({
+              value: a.id,
+              label: a.label,
+              count: a.count,
+            })),
+          ]}
+          onChange={onChangeAgent}
+        />
 
-        <select
-          className="usage-select"
+        <SelectField
+          variant="filter"
+          defaultValue=""
+          ariaLabel="按模型筛选"
           value={filterModel}
-          onChange={(e) => onChangeModel(e.target.value)}
-          aria-label="按模型筛选"
-        >
-          <option value="">全部模型</option>
-          {(ledger?.models ?? []).map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label} ({m.count})
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "全部模型" },
+            ...(ledger?.models ?? []).map((m) => ({
+              value: m.id,
+              label: m.label,
+              count: m.count,
+            })),
+          ]}
+          onChange={onChangeModel}
+        />
 
-        <select
-          className="usage-select"
+        <SelectField
+          variant="filter"
+          defaultValue=""
+          ariaLabel="按项目筛选"
           value={filterProject}
-          onChange={(e) => onChangeProject(e.target.value)}
-          aria-label="按项目筛选"
-        >
-          <option value="">全部项目</option>
-          {(ledger?.projects ?? []).map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label} ({p.count})
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "全部项目" },
+            ...(ledger?.projects ?? []).map((p) => ({
+              value: p.id,
+              label: p.label,
+              count: p.count,
+            })),
+          ]}
+          onChange={onChangeProject}
+        />
 
         <div className="usage-segs">
           {(

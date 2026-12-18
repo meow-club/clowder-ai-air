@@ -516,23 +516,6 @@
   flex-wrap: wrap;
 }
 
-.usage-select {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid var(--hairline-strong);
-  background: var(--paper);
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  outline: none;
-}
-
-.usage-select:focus {
-  border-color: var(--blue);
-}
-
 .usage-search-input {
   height: 30px;
   width: 210px;

@@ -417,8 +417,7 @@
   font-weight: 600;
 }
 
-.sched-inset-input,
-.sched-inset-select {
+.sched-inset-input {
   height: 27px;
   padding: 0 8px;
   border-radius: 6px;
@@ -434,12 +433,7 @@
   font-size: 12px;
 }
 
-.sched-inset-select {
-  max-width: 240px;
-}
-
-.sched-inset-input:focus,
-.sched-inset-select:focus {
+.sched-inset-input:focus {
   border-color: var(--blue);
 }
 

@@ -23,6 +23,7 @@ import {
 import { fetchCached, getCached, hasCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
+import { SelectField } from "./SelectField";
 import "./IngressSettingsTab.css";
 
 const MAX_WAKES_PRESETS = [
@@ -561,18 +562,17 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
               <div className="inset-div" />
               <div className="inset-row">
                 <span className="inset-label">默认绑定项目</span>
-                <select
-                  className="ingress-inset-select"
+                <SelectField
+                  variant="inset"
+                  defaultValue=""
+                  ariaLabel="默认绑定项目"
                   value={draft.defaultProjectId}
-                  onChange={(e) => setDraft({ ...draft, defaultProjectId: e.target.value })}
-                >
-                  <option value="">不预设项目</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: "", label: "不预设项目" },
+                    ...projects.map((p) => ({ value: p.id, label: p.name })),
+                  ]}
+                  onChange={(next) => setDraft({ ...draft, defaultProjectId: next })}
+                />
               </div>
               <div className="inset-div" />
               <div className="inset-row">

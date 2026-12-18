@@ -49,8 +49,15 @@ import {
   WebSearchConfigModal,
 } from "./WebSearchConfigModal";
 import { NumberField } from "./NumberField";
+import { SelectField, type SelectOption } from "./SelectField";
 import "./LibraryView.css";
 import "./LibraryModals.css";
+
+const MCP_TRANSPORT_OPTIONS: SelectOption<"stdio" | "http" | "sse">[] = [
+  { value: "stdio", label: "stdio", sub: "本地命令" },
+  { value: "http", label: "http", sub: "Streamable HTTP" },
+  { value: "sse", label: "sse", sub: "SSE" },
+];
 
 const BROWSER_IDLE_MIN_PRESETS = [
   { value: 0, label: "不关闭", sub: "常驻" },
@@ -1510,18 +1517,20 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           </button>
                         )}
                       </div>
-                      <select
-                        className="lib-select"
+                      <SelectField
+                        variant="filter"
+                        defaultValue="all"
+                        ariaLabel="按 Agent 筛选"
                         value={skillAgentFilter}
-                        onChange={(e) => setSkillAgentFilter(e.target.value)}
-                      >
-                        <option value="all">全部 Agent</option>
-                        {skillTargets.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            已分配给 {t.name}
-                          </option>
-                        ))}
-                      </select>
+                        options={[
+                          { value: "all", label: "全部 Agent" },
+                          ...skillTargets.map((t) => ({
+                            value: t.id,
+                            label: `已分配给 ${t.name}`,
+                          })),
+                        ]}
+                        onChange={setSkillAgentFilter}
+                      />
                     </div>
 
                     <div className="lib-toolbar-right">
@@ -2344,15 +2353,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 </div>
                 <div className="lib-field">
                   <label>传输方式</label>
-                  <select
-                    className="lib-input"
+                  <SelectField
+                    variant="field"
+                    ariaLabel="传输方式"
                     value={mcpTransport}
-                    onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http" | "sse")}
-                  >
-                    <option value="stdio">stdio（本地命令）</option>
-                    <option value="http">http（Streamable HTTP）</option>
-                    <option value="sse">sse（SSE）</option>
-                  </select>
+                    options={MCP_TRANSPORT_OPTIONS}
+                    onChange={setMcpTransport}
+                  />
                 </div>
 
                 {mcpTransport === "stdio" ? (

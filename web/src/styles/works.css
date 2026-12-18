@@ -218,23 +218,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.works-project-select {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  background: var(--subtle);
-  font-size: 12px;
-  color: var(--ink-2);
-  border: none;
-  outline: none;
-  cursor: pointer;
-}
-
-.works-project-select:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
 /* Gallery & List Body */
 .works-body {
   flex: 1;

@@ -33,7 +33,21 @@ import {
 } from "../lib/pluginFilter";
 import { syncActivePlugins } from "../lib/activePlugins";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
+import { SelectField, type SelectOption } from "./SelectField";
 import "./PluginsSettingsTab.css";
+
+const INSTALLED_ORIGIN_OPTIONS: SelectOption<PluginOriginFilter>[] = [
+  { value: "all", label: "全部来源" },
+  { value: "official", label: "官方" },
+  { value: "community", label: "社区" },
+  { value: "local", label: "本机" },
+];
+
+const DISCOVER_ORIGIN_OPTIONS: SelectOption<"all" | "official" | "community">[] = [
+  { value: "all", label: "全部来源" },
+  { value: "official", label: "官方" },
+  { value: "community", label: "社区" },
+];
 
 interface PluginsSettingsTabProps {
   initialPluginId?: string;
@@ -611,19 +625,15 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                   ))}
                 </div>
                 <div className="plg-filter-right">
-                  <label className="plg-select-wrap">
-                    <select
-                      className="plg-select"
-                      aria-label="按来源筛选"
-                      value={installedOrigin}
-                      onChange={(e) => setInstalledOrigin(e.target.value as PluginOriginFilter)}
-                    >
-                      <option value="all">全部来源</option>
-                      <option value="official">官方</option>
-                      <option value="community">社区</option>
-                      <option value="local">本机</option>
-                    </select>
-                  </label>
+                  <SelectField
+                    variant="filter"
+                    align="right"
+                    defaultValue="all"
+                    ariaLabel="按来源筛选"
+                    value={installedOrigin}
+                    options={INSTALLED_ORIGIN_OPTIONS}
+                    onChange={setInstalledOrigin}
+                  />
                 </div>
               </div>
             )}
@@ -936,20 +946,15 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                   >
                     <span>未安装</span>
                   </button>
-                  <label className="plg-select-wrap">
-                    <select
-                      className="plg-select"
-                      aria-label="按来源筛选"
-                      value={discoverOrigin}
-                      onChange={(e) =>
-                        setDiscoverOrigin(e.target.value as "all" | "official" | "community")
-                      }
-                    >
-                      <option value="all">全部来源</option>
-                      <option value="official">官方</option>
-                      <option value="community">社区</option>
-                    </select>
-                  </label>
+                  <SelectField
+                    variant="filter"
+                    align="right"
+                    defaultValue="all"
+                    ariaLabel="按来源筛选"
+                    value={discoverOrigin}
+                    options={DISCOVER_ORIGIN_OPTIONS}
+                    onChange={setDiscoverOrigin}
+                  />
                 </div>
               </div>
             </div>

@@ -20,6 +20,7 @@ import {
   type Topic,
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { SelectField } from "./SelectField";
 import { getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import "./SchedulesView.css";
 
@@ -858,27 +859,25 @@ export function SchedulesView({
                     <div className="sched-inset-row">
                       <span className="sched-inset-label">指定到话题</span>
                       <div className="sched-inset-ctrl">
-                        <select
-                          className="sched-inset-select"
-                          aria-label="指定到话题"
+                        <SelectField
+                          variant="inset"
+                          defaultValue=""
+                          ariaLabel="指定到话题"
                           value={draft.topicId}
-                          onChange={(e) =>
+                          options={[
+                            { value: "", label: "首次触发自动新建专属话题" },
+                            ...(draft.topicId && !topicMap.has(draft.topicId)
+                              ? [{ value: draft.topicId, label: "当前绑定话题（已归档）" }]
+                              : []),
+                            ...topics.map((t) => ({ value: t.id, label: t.title })),
+                          ]}
+                          onChange={(next) =>
                             updateDraftImmediate((prev) => ({
                               ...prev,
-                              topicId: e.target.value,
+                              topicId: next,
                             }))
                           }
-                        >
-                          <option value="">首次触发自动新建专属话题</option>
-                          {draft.topicId && !topicMap.has(draft.topicId) && (
-                            <option value={draft.topicId}>当前绑定话题（已归档）</option>
-                          )}
-                          {topics.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.title}
-                            </option>
-                          ))}
-                        </select>
+                        />
                         {draft.topicId && (
                           <button
                             type="button"
@@ -917,12 +916,16 @@ export function SchedulesView({
                       </span>
                     ))}
                     {projects.some((p) => !draft.projectPaths.includes(p.path)) && (
-                      <select
-                        className="sched-inset-select"
-                        style={{ maxWidth: 164 }}
+                      <SelectField
+                        variant="action"
+                        placeholder="+ 工作区项目…"
+                        ariaLabel="添加工作区项目"
+                        maxWidth={172}
                         value=""
-                        onChange={(e) => {
-                          const p = e.target.value;
+                        options={projects
+                          .filter((p) => !draft.projectPaths.includes(p.path))
+                          .map((p) => ({ value: p.path, label: p.name }))}
+                        onChange={(p) => {
                           if (p && !draft.projectPaths.includes(p)) {
                             updateDraftImmediate((prev) => ({
                               ...prev,
@@ -930,16 +933,7 @@ export function SchedulesView({
                             }));
                           }
                         }}
-                      >
-                        <option value="">+ 工作区项目…</option>
-                        {projects
-                          .filter((p) => !draft.projectPaths.includes(p.path))
-                          .map((p) => (
-                            <option key={p.id} value={p.path}>
-                              {p.name}
-                            </option>
-                          ))}
-                      </select>
+                      />
                     )}
                     <button
                       type="button"
