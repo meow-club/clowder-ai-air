@@ -4,12 +4,10 @@ package browser
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -193,18 +191,6 @@ func openExtensionsOS(target BrowserInfo, targetURL string, opts OpenOptions) (O
 		}
 	}
 	return res, nil
-}
-
-// revealDirOS invokes explorer.exe with an explicit raw command line so
-// paths containing spaces (such as "Clowder Browser Extension") work reliably
-// with Explorer's non-standard `/select,` argument parser.
-func revealDirOS(absPath string) error {
-	safe := strings.ReplaceAll(absPath, `"`, "")
-	cmd := exec.Command("explorer.exe")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CmdLine: fmt.Sprintf(`explorer.exe /select,"%s"`, safe),
-	}
-	return cmd.Start()
 }
 
 func copyClipboardOS(text string) bool {

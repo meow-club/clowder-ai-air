@@ -3,7 +3,7 @@
 package main
 
 import (
-	"golang.org/x/sys/windows"
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -22,6 +22,6 @@ func detectWebView2() bool {
 	return false
 }
 
-func openDefaultBrowser(rawURL string) error {
-	return windows.ShellExecute(0, nil, windows.StringToUTF16Ptr(rawURL), nil, nil, windows.SW_SHOWNORMAL)
+func openAppURL(_ *application.App, rawURL string) error {
+	return openDefaultBrowser(rawURL)
 }

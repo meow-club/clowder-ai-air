@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, isAgentReady, type Agent } from "../lib/api";
-import { openExternalLink } from "../lib/externalLink";
+import { openExternalLink } from "../lib/openRouter";
 import { useUIStyle } from "../lib/uiStyle";
 import {
   appendAdoptedAnalysis,

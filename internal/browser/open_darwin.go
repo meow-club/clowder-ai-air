@@ -178,10 +178,6 @@ func openExtensionsOS(target BrowserInfo, targetURL string, opts OpenOptions) (O
 	return res, nil
 }
 
-func revealDirOS(clean string) error {
-	return exec.Command("open", "-R", clean).Start()
-}
-
 func copyClipboardOS(text string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

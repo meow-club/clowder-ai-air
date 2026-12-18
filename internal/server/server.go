@@ -29,6 +29,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -147,8 +148,8 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		openExtensionsFn:     browser.OpenExtensions,
 		detectBrowsersFn:     browser.DetectBrowsers,
 		revealDirFn:          browser.RevealExtensionDir,
-		revealFileFn:         revealPathOS,
-		openFileFn:           openPathDefaultOS,
+		revealFileFn:         opener.RevealPath,
+		openFileFn:           opener.OpenFile,
 		openURLFn:            openExternalURLOS,
 		workDownloadsFn:      defaultWorkDownloadsDir,
 		sseStopCh:            make(chan struct{}),

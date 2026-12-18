@@ -4,9 +4,9 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"runtime"
 
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
@@ -30,7 +30,7 @@ func canOpenOSNotificationSettings() bool {
 
 func openOSNotificationSettings() error {
 	if runtime.GOOS == "windows" {
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", "ms-settings:notifications").Start()
+		return opener.OpenNotificationSettings()
 	}
 	return fmt.Errorf("opening notification settings is not supported on %s", runtime.GOOS)
 }

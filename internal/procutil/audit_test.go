@@ -52,8 +52,6 @@ var nonConsoleOrUnixExecLiterals = map[string]bool{
 	"/bin/sh":        true,
 	"explorer":       true,
 	"explorer.exe":   true,
-	"rundll32":       true,
-	"rundll32.exe":   true,
 }
 
 // allowedDynamicExecFuncs lists specific functions whose dynamic exec.Command
@@ -63,10 +61,6 @@ var allowedDynamicExecFuncs = map[string]bool{
 	"cmd/clowder-desktop/main.go:launchDesktopSuccessor": true,
 	"internal/updater/retire.go:LaunchDesktopBeside":     true,
 	"internal/updater/desktop.go:launchDesktopAppOS":     true,
-	"internal/server/file_actions.go:openExternalURLOS":  true,
-	"internal/server/file_actions.go:revealPathOS":       true,
-	"internal/server/file_actions.go:openPathDefaultOS":  true,
-	"internal/browser/open.go:OpenChromeExtensions":      true, // macOS/Linux branches; Windows branch uses HideWindow
 	"internal/server/server.go:pickLocalFolderOS":        true, // macOS/Linux branches; Windows uses native IFileOpenDialog COM
 	"internal/updater/desktop.go:buildDesktopFromSource": true, // macOS/Linux branches; Windows branch uses HideWindow
 }
