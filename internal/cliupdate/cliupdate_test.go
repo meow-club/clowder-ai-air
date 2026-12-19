@@ -38,6 +38,9 @@ func TestAllBuiltinHarnessesCLIUpdateParity(t *testing.T) {
 			continue
 		}
 		sp := specs[i]
+		if sp.SelfCmd != nil && sp.LatestFunc == nil && len(sp.NPM) == 0 && sp.PyPI == "" {
+			t.Errorf("%s missing version source", sp.ID)
+		}
 		if sp.ID != b.ID {
 			t.Errorf("spec[%d].ID = %q, want canonical order %q", i, sp.ID, b.ID)
 		}
@@ -180,7 +183,7 @@ func TestDetectInstallPlan(t *testing.T) {
 	devinWin := filepath.Join(tmp, "AppData", "Local", "devin", "cli", "bin", "devin.exe")
 	mustWriteFile(t, devinWin, "bin")
 	_, devinPlan := DetectInstallPlan(context.Background(), defs["devin"], devinWin, "3000.14.30821")
-	if devinPlan == nil || devinPlan.Via != "self" || !strings.HasSuffix(devinPlan.CommandString(), " update") {
+	if devinPlan == nil || devinPlan.Via != "self" || devinPlan.UpgradeFn == nil || devinPlan.CommandString() == "" {
 		t.Fatalf("devin windows self plan = %#v", devinPlan)
 	}
 
