@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
 	"image/png"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -302,6 +304,53 @@ func TestDesktopBridgeBadgeEndpoint(t *testing.T) {
 	for i := range want {
 		if ctrl.counts[i] != want[i] {
 			t.Fatalf("controller counts[%d] = %d, want %d", i, ctrl.counts[i], want[i])
+		}
+	}
+}
+
+func TestSmallBadgePNG(t *testing.T) {
+	coverage := func(img image.Image) float64 {
+		bounds := img.Bounds()
+		var total float64
+		for y := range bounds.Dy() {
+			for x := range bounds.Dx() {
+				r, _, _, a := img.At(x, y).RGBA()
+				if a > 0 && a < 65535 && r*255 < a*190 {
+					t.Fatalf("dark fringe at %v (%d,%d)", bounds, x, y)
+				}
+				total += float64(a)
+			}
+		}
+		return total / (65535 * float64(bounds.Dx()*bounds.Dy()))
+	}
+	for _, label := range []string{"2", "88", "99+"} {
+		data, err := renderBadgePNG(label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := coverage(src)
+		for _, size := range []int{16, 20, 24, 32} {
+			out, err := smallBadgePNG(data, size, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img, err := png.Decode(bytes.NewReader(out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if img.Bounds() != image.Rect(0, 0, size, size) {
+				t.Fatalf("%s: expected %dpx, got %v", label, size, img.Bounds())
+			}
+			if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+				t.Fatalf("%s at %dpx: opaque corner", label, size)
+			}
+			if got := coverage(img); math.Abs(got-want) > 0.01 {
+				t.Fatalf("%s at %dpx: coverage changed from %f to %f", label, size, want, got)
+			}
 		}
 	}
 }

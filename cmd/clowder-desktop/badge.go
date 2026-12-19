@@ -266,3 +266,45 @@ func renderBadgePNG(label string) ([]byte, error) {
 	err := png.Encode(&buf, img)
 	return buf.Bytes(), err
 }
+
+// smallBadgePNG filters the source before Windows can rescale it. Use a
+// common integer grid so fractional pixel overlaps at 125% and 150% are exact.
+func smallBadgePNG(data []byte, w, h int) ([]byte, error) {
+	src, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	sw, sh := src.Bounds().Dx(), src.Bounds().Dy()
+	if w <= 0 || h <= 0 || w > sw || h > sh || (w == sw && h == sh) {
+		return data, nil
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		top, bottom := y*sh, (y+1)*sh
+		for x := range w {
+			left, right := x*sw, (x+1)*sw
+			var r, g, b, a int64
+			for sy := top / h; sy*h < bottom; sy++ {
+				dy := min(bottom, (sy+1)*h) - max(top, sy*h)
+				for sx := left / w; sx*w < right; sx++ {
+					dx := min(right, (sx+1)*w) - max(left, sx*w)
+					weight := int64(dx * dy)
+					// RGBA returns 16-bit alpha-premultiplied channels.
+					cr, cg, cb, ca := src.At(sx, sy).RGBA()
+					r += int64(cr) * weight
+					g += int64(cg) * weight
+					b += int64(cb) * weight
+					a += int64(ca) * weight
+				}
+			}
+			if a != 0 {
+				channel := func(v int64) uint8 { return uint8((v*255 + a/2) / a) }
+				area := int64(sw*sh) * 257
+				dst.SetNRGBA(x, y, color.NRGBA{channel(r), channel(g), channel(b), uint8((a + area/2) / area)})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	err = png.Encode(&buf, dst)
+	return buf.Bytes(), err
+}
