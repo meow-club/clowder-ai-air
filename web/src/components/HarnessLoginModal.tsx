@@ -18,6 +18,12 @@ import {
   type LoginFlowSnapshot,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import {
+  hasInteractiveMenuCue,
+  LOGIN_OUTPUT_STALL_MS,
+  shouldAutoExpandLoginOutput,
+  terminalLoginCommandForAdapter,
+} from "../lib/loginFlowView";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./HarnessLoginModal.css";
 
@@ -51,12 +57,14 @@ export function HarnessLoginModal({
   const [callbackInput, setCallbackInput] = useState("");
   const [sendingInput, setSendingInput] = useState(false);
   const [inputErr, setInputErr] = useState("");
-  const [copiedKey, setCopiedKey] = useState<"" | "url" | "code">("");
+  const [copiedKey, setCopiedKey] = useState<"" | "url" | "code" | "cmd">("");
   const [showOutput, setShowOutput] = useState(false);
+  const [outputStalled, setOutputStalled] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
   const activeFlowIdRef = useRef<string>("");
   const notifiedSuccessRef = useRef<boolean>(false);
+  const userToggledOutputRef = useRef<boolean>(false);
 
   const info = getHarnessInfo(request.adapter);
   const label = harness?.label || info.label || request.adapter;
@@ -78,7 +86,10 @@ export function HarnessLoginModal({
       setStartErr("");
       setInputErr("");
       setCallbackInput("");
+      setShowOutput(false);
+      setOutputStalled(false);
       notifiedSuccessRef.current = false;
+      userToggledOutputRef.current = false;
       try {
         const snap = await api.startHarnessLogin(adapterId, methodId || undefined);
         activeFlowIdRef.current = snap.flowId;
@@ -170,7 +181,7 @@ export function HarnessLoginModal({
     onClose();
   };
 
-  const handleCopy = async (key: "url" | "code", text: string) => {
+  const handleCopy = async (key: "url" | "code" | "cmd", text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
@@ -215,6 +226,26 @@ export function HarnessLoginModal({
   const isRunning = flow?.status === "starting" || flow?.status === "waiting";
   const isSucceeded = flow?.status === "succeeded";
   const isFailed = flow?.status === "failed" || Boolean(startErr);
+  const hasOutput = Boolean(flow?.output?.trim());
+  const needsStallWatch = Boolean(
+    isRunning && hasOutput && !flow?.authUrl && !flow?.userCode && !flow?.browserLaunched,
+  );
+  const fallbackCmd = terminalLoginCommandForAdapter(request.adapter, harness?.binary);
+
+  useEffect(() => {
+    if (!needsStallWatch) {
+      setOutputStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setOutputStalled(true), LOGIN_OUTPUT_STALL_MS);
+    return () => window.clearTimeout(timer);
+  }, [needsStallWatch, flow?.flowId]);
+
+  useEffect(() => {
+    if (!userToggledOutputRef.current && shouldAutoExpandLoginOutput(flow, outputStalled)) {
+      setShowOutput(true);
+    }
+  }, [flow, outputStalled]);
 
   return (
     <div
@@ -306,28 +337,59 @@ export function HarnessLoginModal({
               </div>
             </div>
           ) : isFailed ? (
-            <div className="login-error-box">
-              <div className="login-error-title">{L("登录未完成", "Sign-in incomplete")}</div>
-              <div className="login-error-detail">
-                {startErr || flow?.error || L("登录进程异常退出", "Sign-in process exited unexpectedly")}
+            <>
+              <div className="login-error-box">
+                <div className="login-error-title">{L("登录未完成", "Sign-in incomplete")}</div>
+                <div className="login-error-detail">
+                  {startErr || flow?.error || L("登录进程异常退出", "Sign-in process exited unexpectedly")}
+                </div>
               </div>
-            </div>
+              <div className="login-fallback-cmd">
+                <span className="login-fallback-label">{L("终端登录命令", "Terminal command")}</span>
+                <div className="login-fallback-row">
+                  <code className="login-fallback-code">{fallbackCmd}</code>
+                  <button
+                    type="button"
+                    className="login-inline-btn"
+                    onClick={() => void handleCopy("cmd", fallbackCmd)}
+                  >
+                    {copiedKey === "cmd" ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copiedKey === "cmd" ? L("已复制", "Copied") : L("复制命令", "Copy")}</span>
+                  </button>
+                </div>
+              </div>
+            </>
           ) : (
             <>
               <div className="login-status-row">
                 <Loader2 size={15} className="is-spinning" />
                 <span>
                   {flow?.authUrl
-                    ? flow.method === "device"
+                    ? flow.browserLaunched
                       ? L(
-                          "请在浏览器打开下方链接并核对设备码，完成后会自动生效",
-                          "Open the link below in your browser and confirm the device code. This will update automatically.",
+                          "已在系统浏览器打开登录页，如未弹出可点击下方按钮或复制链接，完成后会自动更新",
+                          "Opened sign-in in your browser. If it did not appear, open or copy the link below — this updates automatically.",
                         )
-                      : L(
-                          "请在浏览器完成授权，成功后此处会自动更新",
-                          "Complete authorization in your browser. This dialog will update automatically.",
+                      : flow.method === "device"
+                        ? L(
+                            "请在浏览器打开下方链接并核对设备码，完成后会自动生效",
+                            "Open the link below in your browser and confirm the device code. This will update automatically.",
+                          )
+                        : L(
+                            "请在浏览器完成授权，成功后此处会自动更新",
+                            "Complete authorization in your browser. This dialog will update automatically.",
+                          )
+                    : flow?.browserLaunched
+                      ? L(
+                          `已在系统浏览器打开 ${label} 登录页，请在浏览器完成授权，成功后此处会自动更新`,
+                          `Opened ${label} sign-in in your browser. Complete authorization there — this dialog will update automatically.`,
                         )
-                    : L(`正在向 ${label} 请求登录链接...`, `Requesting sign-in link from ${label}…`)}
+                      : outputStalled || hasInteractiveMenuCue(flow?.output)
+                        ? L(
+                            `已收到 ${label} 输出但未识别到登录链接，请查看下方日志确认状态`,
+                            `Received output from ${label} without a sign-in link. Check the output below.`,
+                          )
+                        : L(`正在向 ${label} 请求登录链接...`, `Requesting sign-in link from ${label}…`)}
                 </span>
               </div>
 
@@ -410,7 +472,10 @@ export function HarnessLoginModal({
               <button
                 type="button"
                 className="login-log-toggle"
-                onClick={() => setShowOutput((v) => !v)}
+                onClick={() => {
+                  userToggledOutputRef.current = true;
+                  setShowOutput((v) => !v);
+                }}
               >
                 {showOutput ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 <span>{L("查看 CLI 输出", "View CLI output")}</span>

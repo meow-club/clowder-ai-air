@@ -510,3 +510,91 @@ func TestListCachesLiveSyncSkipsUnchangedVaultWritesAndBestCodexAuthIsTargeted(t
 		t.Fatalf("expected ListFresh to immediately discover active cache-b@example.com, got %+v", fresh.Accounts)
 	}
 }
+
+func TestDevinWindowsLiveSwapIsolatedLogin(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	credPath := filepath.Join(tmp, "devin", "credentials.toml")
+	m := NewManager(filepath.Join(tmp, "accounts.json"))
+	m.devinCredPathFn = func() string { return credPath }
+	m.devinLiveSwapForTest = true
+
+	// 1. Existing Account A -> login writes Account B -> Import preserves A on disk and imports B.
+	origA := "email = \"alice@devin.ai\"\ntoken = \"tok-a\"\n"
+	if err := writeFileAtomic(credPath, []byte(origA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, _, _, err := m.PrepareIsolatedLoginDir(AdapterDevin)
+	if err != nil {
+		t.Fatalf("PrepareIsolatedLoginDir failed: %v", err)
+	}
+	defer os.RemoveAll(dir)
+
+	newB := "email = \"bob@devin.ai\"\ntoken = \"tok-b\"\n"
+	if err := writeFileAtomic(credPath, []byte(newB), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := m.ImportFromIsolatedDir(ctx, AdapterDevin, dir, "Bob")
+	if err != nil {
+		t.Fatalf("ImportFromIsolatedDir failed: %v", err)
+	}
+	if imported.Email != "bob@devin.ai" {
+		t.Fatalf("expected imported bob@devin.ai, got %+v", imported)
+	}
+	m.CleanupIsolatedLoginDir(AdapterDevin, dir)
+	gotAfterImport, err := os.ReadFile(credPath)
+	if err != nil || string(gotAfterImport) != origA {
+		t.Fatalf("expected live credentials restored to A, got err=%v content=%q", err, string(gotAfterImport))
+	}
+
+	// 2. Existing Account A -> login cancelled/failed -> Cleanup restores A.
+	dir2, _, _, err := m.PrepareIsolatedLoginDir(AdapterDevin)
+	if err != nil {
+		t.Fatalf("PrepareIsolatedLoginDir #2 failed: %v", err)
+	}
+	defer os.RemoveAll(dir2)
+	if err := writeFileAtomic(credPath, []byte("email = \"partial@devin.ai\"\ntoken = \"partial\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.CleanupIsolatedLoginDir(AdapterDevin, dir2)
+	gotAfterCancel, err := os.ReadFile(credPath)
+	if err != nil || string(gotAfterCancel) != origA {
+		t.Fatalf("expected cancelled flow to restore A, got err=%v content=%q", err, string(gotAfterCancel))
+	}
+
+	// 3. No original file -> cancelled flow deletes leftover file; succeeded flow keeps it.
+	if err := os.Remove(credPath); err != nil {
+		t.Fatal(err)
+	}
+	dir3, _, _, err := m.PrepareIsolatedLoginDir(AdapterDevin)
+	if err != nil {
+		t.Fatalf("PrepareIsolatedLoginDir #3 failed: %v", err)
+	}
+	defer os.RemoveAll(dir3)
+	if err := writeFileAtomic(credPath, []byte("email = \"temp@devin.ai\"\ntoken = \"tmp\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.CleanupIsolatedLoginDir(AdapterDevin, dir3)
+	if _, err := os.Stat(credPath); !os.IsNotExist(err) {
+		t.Fatalf("expected cancelled flow on absent live file to remove leftover file, stat err=%v", err)
+	}
+
+	dir4, _, _, err := m.PrepareIsolatedLoginDir(AdapterDevin)
+	if err != nil {
+		t.Fatalf("PrepareIsolatedLoginDir #4 failed: %v", err)
+	}
+	defer os.RemoveAll(dir4)
+	firstCred := "email = \"first@devin.ai\"\ntoken = \"first\"\n"
+	if err := writeFileAtomic(credPath, []byte(firstCred), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	importedFirst, err := m.ImportFromIsolatedDir(ctx, AdapterDevin, dir4, "First")
+	if err != nil || importedFirst.Email != "first@devin.ai" {
+		t.Fatalf("expected first import to succeed, got err=%v view=%+v", err, importedFirst)
+	}
+	m.CleanupIsolatedLoginDir(AdapterDevin, dir4)
+	gotFirst, err := os.ReadFile(credPath)
+	if err != nil || string(gotFirst) != firstCred {
+		t.Fatalf("expected first login file kept on disk, got err=%v content=%q", err, string(gotFirst))
+	}
+}

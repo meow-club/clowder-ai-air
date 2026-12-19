@@ -888,18 +888,111 @@ func (devinDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
 	return writeFileAtomic(p, []byte(stored.CredentialsTOML), 0o600)
 }
 
-func (devinDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+const (
+	devinLiveSwapMarker = ".live-swap"
+	devinLiveBackupFile = ".live-backup.toml"
+)
+
+func cleanupDevinLiveSwap(m *Manager, dir string) {
+	if m == nil || strings.TrimSpace(dir) == "" {
+		return
+	}
+	markerPath := filepath.Join(dir, devinLiveSwapMarker)
+	stateBytes, err := os.ReadFile(markerPath)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_ = os.Remove(markerPath)
+	}()
+	if m.devinCredPathFn == nil {
+		return
+	}
+	credPath := m.devinCredPathFn()
+	if credPath == "" {
+		return
+	}
+	switch strings.TrimSpace(string(stateBytes)) {
+	case "existed":
+		if backup, err := os.ReadFile(filepath.Join(dir, devinLiveBackupFile)); err == nil {
+			_ = writeFileAtomic(credPath, backup, 0o600)
+		}
+	case "absent":
+		_ = os.Remove(credPath)
+	}
+}
+
+func (devinDriver) PrepareIsolatedLogin(m *Manager) (string, map[string]string, []string, error) {
 	dir, err := os.MkdirTemp("", "clowder-devin-login-*")
 	if err != nil {
 		return "", nil, nil, err
 	}
+	// Windows Devin CLI resolves credentials.toml via SHGetKnownFolderPath(FOLDERID_RoamingAppData),
+	// ignoring APPDATA/XDG_DATA_HOME. Back up the live file so adding an account never overwrites it.
+	if m != nil && m.usesDevinLiveSwap() && m.devinCredPathFn != nil {
+		if credPath := m.devinCredPathFn(); credPath != "" {
+			raw, readErr := os.ReadFile(credPath)
+			switch {
+			case readErr == nil:
+				if err := writeFileAtomic(filepath.Join(dir, devinLiveBackupFile), raw, 0o600); err != nil {
+					_ = os.RemoveAll(dir)
+					return "", nil, nil, err
+				}
+				if err := writeFileAtomic(filepath.Join(dir, devinLiveSwapMarker), []byte("existed"), 0o600); err != nil {
+					_ = os.RemoveAll(dir)
+					return "", nil, nil, err
+				}
+			case os.IsNotExist(readErr):
+				if err := writeFileAtomic(filepath.Join(dir, devinLiveSwapMarker), []byte("absent"), 0o600); err != nil {
+					_ = os.RemoveAll(dir)
+					return "", nil, nil, err
+				}
+			default:
+				_ = os.RemoveAll(dir)
+				return "", nil, nil, fmt.Errorf("备份现有 Devin 凭证失败: %w", readErr)
+			}
+		}
+	}
 	return dir, map[string]string{"XDG_DATA_HOME": dir, "APPDATA": dir}, nil, nil
 }
 
-func (devinDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+func (devinDriver) ImportFromIsolatedDir(_ context.Context, m *Manager, dir, alias string) (Account, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "devin", "credentials.toml"))
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		return Account{}, errors.New("未检测到 Devin 登录凭证")
+		markerPath := filepath.Join(dir, devinLiveSwapMarker)
+		stateBytes, markerErr := os.ReadFile(markerPath)
+		if markerErr != nil || m == nil || m.devinCredPathFn == nil {
+			return Account{}, errors.New("未检测到 Devin 登录凭证")
+		}
+		credPath := m.devinCredPathFn()
+		if credPath == "" {
+			cleanupDevinLiveSwap(m, dir)
+			return Account{}, errors.New("未检测到 Devin 登录凭证")
+		}
+		raw, err = os.ReadFile(credPath)
+		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+			cleanupDevinLiveSwap(m, dir)
+			return Account{}, errors.New("未检测到 Devin 登录凭证")
+		}
+		acc, ok := wrapDevinCredentialsTOML(raw, "", "")
+		if !ok {
+			cleanupDevinLiveSwap(m, dir)
+			return Account{}, errors.New("无法解析 Devin 凭证")
+		}
+		// Restore the previously active live file BEFORE returning to saveImportedAccount
+		// (so syncLiveLocked still sees the original active account).
+		if strings.TrimSpace(string(stateBytes)) == "existed" {
+			if backup, bErr := os.ReadFile(filepath.Join(dir, devinLiveBackupFile)); bErr == nil {
+				if wErr := writeFileAtomic(credPath, backup, 0o600); wErr != nil {
+					_ = os.Remove(markerPath)
+					return Account{}, fmt.Errorf("恢复原 Devin 凭证失败: %w", wErr)
+				}
+			}
+		}
+		_ = os.Remove(markerPath)
+		acc.Alias = strings.TrimSpace(alias)
+		acc.Source = "oauth"
+		return acc, nil
 	}
 	acc, ok := wrapDevinCredentialsTOML(raw, "", "")
 	if !ok {
@@ -911,7 +1004,7 @@ func (devinDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, ali
 }
 
 func (devinDriver) AddToken(_ context.Context, _ *Manager, _, _ string) (Account, error) {
-	return Account{}, errors.New("Devin 请使用浏览器登录或手动令牌流程添加账号")
+	return Account{}, errors.New("Devin 请使用浏览器登录添加账号")
 }
 
 func (devinDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {

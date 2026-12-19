@@ -1,6 +1,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -24,6 +25,12 @@ import {
 } from "../lib/api";
 import { resetQuotaProbes, startQuotaProbes } from "../lib/accountQuotaProbe";
 import { tr, useI18n } from "../lib/i18n";
+import {
+  hasInteractiveMenuCue,
+  LOGIN_OUTPUT_STALL_MS,
+  shouldAutoExpandLoginOutput,
+  terminalLoginCommandForAdapter,
+} from "../lib/loginFlowView";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
@@ -31,6 +38,7 @@ import { AddAPIProviderForm, APIProviderWorkspace } from "./APIProviderWorkspace
 import { ProviderGlyph } from "./ProviderGlyph";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import "./AccountsSettingsTab.css";
+import "./HarnessLoginModal.css";
 
 interface AccountsSettingsTabProps {
   agents: Agent[];
@@ -281,10 +289,14 @@ export function AccountsSettingsTab({
   const [addFlow, setAddFlow] = useState<LoginFlowSnapshot | null>(null);
   const [addErr, setAddErr] = useState("");
   const [addBusy, setAddBusy] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<"" | "url" | "code">("");
+  const [copiedKey, setCopiedKey] = useState<"" | "url" | "code" | "cmd">("");
   const [callbackInput, setCallbackInput] = useState("");
+  const [lastAddOutput, setLastAddOutput] = useState("");
+  const [showAddOutput, setShowAddOutput] = useState(false);
+  const [addOutputStalled, setAddOutputStalled] = useState(false);
 
   const activeFlowIdRef = useRef("");
+  const userToggledAddOutputRef = useRef(false);
 
   const applySnap = useCallback((next: AccountsSnapshot) => {
     setCached(VIEW_CACHE_KEYS.accounts, next);
@@ -680,6 +692,10 @@ export function AccountsSettingsTab({
     setAddErr("");
     setAddToken("");
     setCallbackInput("");
+    setLastAddOutput("");
+    setShowAddOutput(false);
+    setAddOutputStalled(false);
+    userToggledAddOutputRef.current = false;
     setAddMethod(cap?.loginMethods?.[0]?.id ?? "");
     if (preferredMode) {
       if (preferredMode === "oauth" && !cap?.canOAuthAdd) {
@@ -721,6 +737,10 @@ export function AccountsSettingsTab({
     setAddOpen(false);
     setAddFlow(null);
     setAddKeyTargetProvider(null);
+    setLastAddOutput("");
+    setShowAddOutput(false);
+    setAddOutputStalled(false);
+    userToggledAddOutputRef.current = false;
   }, [cancelAddFlow]);
 
   useEffect(() => {
@@ -741,6 +761,10 @@ export function AccountsSettingsTab({
     setAddErr("");
     setAddBusy(true);
     setCallbackInput("");
+    setLastAddOutput("");
+    setShowAddOutput(false);
+    setAddOutputStalled(false);
+    userToggledAddOutputRef.current = false;
     try {
       const m = methodOverride ?? addMethod;
       const flow = await api.startAddAccount(addAdapter, addAlias.trim(), m);
@@ -771,6 +795,10 @@ export function AccountsSettingsTab({
         });
       } else {
         activeFlowIdRef.current = "";
+        setLastAddOutput(addFlow.output?.trim() || "");
+        if (addFlow.output?.trim() && !userToggledAddOutputRef.current) {
+          setShowAddOutput(true);
+        }
         setAddErr(
           addFlow.error ||
             L("授权登录未完成，请重新尝试", "Authorization did not complete. Please try again."),
@@ -830,7 +858,36 @@ export function AccountsSettingsTab({
     }
   };
 
-  const handleCopy = async (text: string, key: "url" | "code") => {
+  const needsAddStallWatch = Boolean(
+    addOpen &&
+      addFlow &&
+      (addFlow.status === "starting" || addFlow.status === "waiting") &&
+      addFlow.output?.trim() &&
+      !addFlow.authUrl &&
+      !addFlow.userCode &&
+      !addFlow.browserLaunched,
+  );
+
+  useEffect(() => {
+    if (!needsAddStallWatch) {
+      setAddOutputStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setAddOutputStalled(true), LOGIN_OUTPUT_STALL_MS);
+    return () => window.clearTimeout(timer);
+  }, [needsAddStallWatch, addFlow?.flowId]);
+
+  useEffect(() => {
+    if (
+      addFlow &&
+      !userToggledAddOutputRef.current &&
+      shouldAutoExpandLoginOutput(addFlow, addOutputStalled)
+    ) {
+      setShowAddOutput(true);
+    }
+  }, [addFlow, addOutputStalled]);
+
+  const handleCopy = async (text: string, key: "url" | "code" | "cmd") => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
@@ -1663,15 +1720,25 @@ export function AccountsSettingsTab({
 
                   {!addFlow ? (
                     <div className="acct-flow-desc">
-                      {L(
-                        <>
-                          在临时隔离目录启动官方 <code>{addCap.label}</code> 登录流程，可复制链接到其他 Chrome Profile 或无痕窗口授权，
-                          <strong>不会影响你当前正在使用的账号</strong>。
-                        </>,
-                        <>
-                          Starts the official <code>{addCap.label}</code> sign-in flow in an isolated directory. Copy the link to another browser profile or incognito window — <strong>your current active account is untouched</strong>.
-                        </>,
-                      )}
+                      {addCap.id === "devin"
+                        ? L(
+                            <>
+                              将启动官方 <code>{addCap.label}</code> 浏览器授权流程，完成后自动入库并
+                              <strong>保留你当前正在使用的账号</strong>。
+                            </>,
+                            <>
+                              Starts the official <code>{addCap.label}</code> browser sign-in flow. The new account is saved automatically while <strong>your current active account stays intact</strong>.
+                            </>,
+                          )
+                        : L(
+                            <>
+                              在临时隔离目录启动官方 <code>{addCap.label}</code> 登录流程，可复制链接到其他 Chrome Profile 或无痕窗口授权，
+                              <strong>不会影响你当前正在使用的账号</strong>。
+                            </>,
+                            <>
+                              Starts the official <code>{addCap.label}</code> sign-in flow in an isolated directory. Copy the link to another browser profile or incognito window — <strong>your current active account is untouched</strong>.
+                            </>,
+                          )}
                     </div>
                   ) : (
                     <div className="acct-flow-live">
@@ -1682,8 +1749,23 @@ export function AccountsSettingsTab({
                         )}
                         <span>
                           {addFlow.authUrl
-                            ? L("请在目标浏览器窗口完成官方授权，授权后自动保存", "Complete sign-in in your browser; saved automatically once authorized")
-                            : L("正在启动官方 CLI 获取授权链接...", "Starting official CLI to get authorization link...")}
+                            ? addFlow.browserLaunched
+                              ? L(
+                                  "已在系统浏览器打开授权页，如未弹出可打开或复制下方链接，完成后自动保存",
+                                  "Opened sign-in in your browser. If it did not appear, open or copy the link below — saved automatically.",
+                                )
+                              : L("请在目标浏览器窗口完成官方授权，授权后自动保存", "Complete sign-in in your browser; saved automatically once authorized")
+                            : addFlow.browserLaunched
+                              ? L(
+                                  `已在系统浏览器打开 ${addCap.label} 登录页，请在浏览器完成授权，完成后自动保存`,
+                                  `Opened ${addCap.label} sign-in in your browser. Complete authorization there — saved automatically.`,
+                                )
+                              : addOutputStalled || hasInteractiveMenuCue(addFlow.output)
+                                ? L(
+                                    `已收到 ${addCap.label} 输出但未识别到授权链接，请查看下方日志确认状态`,
+                                    `Received output from ${addCap.label} without a sign-in link. Check the output below.`,
+                                  )
+                                : L("正在启动官方 CLI 获取授权链接...", "Starting official CLI to get authorization link...")}
                         </span>
                       </div>
 
@@ -1807,6 +1889,40 @@ export function AccountsSettingsTab({
               )}
 
               {addErr && <div className="acct-submodal-err">{addErr}</div>}
+              {addMode === "oauth" && addErr && !addFlow && (
+                <div className="login-fallback-cmd">
+                  <span className="login-fallback-label">{L("终端登录命令", "Terminal command")}</span>
+                  <div className="login-fallback-row">
+                    <code className="login-fallback-code">{terminalLoginCommandForAdapter(addAdapter)}</code>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleCopy(terminalLoginCommandForAdapter(addAdapter), "cmd")}
+                    >
+                      {copiedKey === "cmd" ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedKey === "cmd" ? L("已复制", "Copied") : L("复制命令", "Copy")}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+              {addMode === "oauth" && Boolean((addFlow?.output || lastAddOutput).trim()) && (
+                <div className="login-log-wrap">
+                  <button
+                    type="button"
+                    className="login-log-toggle"
+                    onClick={() => {
+                      userToggledAddOutputRef.current = true;
+                      setShowAddOutput((v) => !v);
+                    }}
+                  >
+                    {showAddOutput ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <span>{L("查看 CLI 输出", "View CLI output")}</span>
+                  </button>
+                  {showAddOutput && (
+                    <pre className="login-log-pre">{(addFlow?.output || lastAddOutput).trim()}</pre>
+                  )}
+                </div>
+              )}
                 </>
               )}
             </div>

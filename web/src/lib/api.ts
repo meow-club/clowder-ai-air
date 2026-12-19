@@ -710,6 +710,7 @@ export interface LoginFlowSnapshot {
   methods?: AuthMethodSpec[];
   status: "starting" | "waiting" | "succeeded" | "failed" | "cancelled";
   authUrl?: string;
+  browserLaunched?: boolean;
   userCode?: string;
   acceptsInput?: boolean;
   account?: string;

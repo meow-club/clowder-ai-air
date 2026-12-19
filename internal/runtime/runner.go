@@ -480,6 +480,15 @@ type managedProcess struct {
 	cleanup    func()
 }
 
+type stderrCallbackWriter func(chunk string)
+
+func (fn stderrCallbackWriter) Write(p []byte) (int, error) {
+	if len(p) > 0 && fn != nil {
+		fn(string(p))
+	}
+	return len(p), nil
+}
+
 func startManagedProcess(
 	ctx context.Context,
 	binary string,
@@ -487,6 +496,18 @@ func startManagedProcess(
 	cwd string,
 	env []string,
 	cleanup func(),
+) (*managedProcess, error) {
+	return startManagedProcessWithStderr(ctx, binary, args, cwd, env, cleanup, nil)
+}
+
+func startManagedProcessWithStderr(
+	ctx context.Context,
+	binary string,
+	args []string,
+	cwd string,
+	env []string,
+	cleanup func(),
+	onStderr func(chunk string),
 ) (*managedProcess, error) {
 	if resolved, ok := ResolveCLIBinary(binary); ok {
 		binary = resolved
@@ -520,7 +541,11 @@ func startManagedProcess(
 		return nil, err
 	}
 	stderrTail := &tailBuffer{capBytes: stderrTailCap}
-	cmd.Stderr = stderrTail
+	if onStderr != nil {
+		cmd.Stderr = io.MultiWriter(stderrTail, stderrCallbackWriter(onStderr))
+	} else {
+		cmd.Stderr = stderrTail
+	}
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()

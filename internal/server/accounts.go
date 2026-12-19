@@ -258,10 +258,13 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 			return imported.Alias, nil
 		},
 		Cleanup: func() {
+			mgr.CleanupIsolatedLoginDir(adp, dir)
 			_ = os.RemoveAll(dir)
 		},
 	})
 	if err != nil {
+		mgr.CleanupIsolatedLoginDir(adp, dir)
+		_ = os.RemoveAll(dir)
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

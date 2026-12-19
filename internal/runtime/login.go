@@ -26,18 +26,22 @@ const (
 	AuthStateLoggedOut = "logged_out"
 	AuthStateUnknown   = "unknown"
 
-	loginFlowTimeout       = 5 * time.Minute
-	loginFlowRetention     = 15 * time.Minute
-	loginOutputMaxBytes    = 8 * 1024
-	authStatusCheckTimout  = 3 * time.Second
-	devinAuthCheckTimeout  = 12 * time.Second
+	loginFlowTimeout          = 5 * time.Minute
+	loginFlowRetention        = 15 * time.Minute
+	loginOutputMaxBytes       = 8 * 1024
+	authStatusCheckTimout     = 3 * time.Second
+	postLoginAuthCheckTimeout = 12 * time.Second
+	devinAuthCheckTimeout     = 12 * time.Second
+	acpLoginInitTimeout       = 15 * time.Second
+	acpBrowserLaunchedDelay   = 300 * time.Millisecond
 )
 
 // AuthMethodSpec describes one supported CLI sign-in flow (e.g. browser OAuth or device code).
 type AuthMethodSpec struct {
-	ID    string   `json:"id"`    // "oauth" | "device"
-	Label string   `json:"label"` // "浏览器登录" | "设备码登录"
-	Args  []string `json:"-"`     // CLI arguments appended after binary
+	ID            string   `json:"id"`    // "oauth" | "device"
+	Label         string   `json:"label"` // "浏览器登录" | "设备码登录"
+	Args          []string `json:"-"`     // CLI arguments appended after binary
+	ACPAuthMethod string   `json:"-"`     // when non-empty, authenticate over ACP initialize -> authenticate(methodId)
 }
 
 // AuthStatus captures the detected local sign-in state for a CLI harness.
@@ -56,21 +60,22 @@ type AuthSpec struct {
 
 // LoginFlowSnapshot is the serializable state of a CLI sign-in process.
 type LoginFlowSnapshot struct {
-	FlowID       string           `json:"flowId"`
-	Adapter      string           `json:"adapter"`
-	Label        string           `json:"label"`
-	Method       string           `json:"method"`
-	MethodLabel  string           `json:"methodLabel"`
-	Methods      []AuthMethodSpec `json:"methods,omitempty"`
-	Status       string           `json:"status"` // "starting" | "waiting" | "succeeded" | "failed" | "cancelled"
-	AuthURL      string           `json:"authUrl,omitempty"`
-	UserCode     string           `json:"userCode,omitempty"`
-	AcceptsInput bool             `json:"acceptsInput,omitempty"`
-	Account      string           `json:"account,omitempty"`
-	Output       string           `json:"output,omitempty"`
-	Error        string           `json:"error,omitempty"`
-	StartedAt    time.Time        `json:"startedAt"`
-	FinishedAt   *time.Time       `json:"finishedAt,omitempty"`
+	FlowID          string           `json:"flowId"`
+	Adapter         string           `json:"adapter"`
+	Label           string           `json:"label"`
+	Method          string           `json:"method"`
+	MethodLabel     string           `json:"methodLabel"`
+	Methods         []AuthMethodSpec `json:"methods,omitempty"`
+	Status          string           `json:"status"` // "starting" | "waiting" | "succeeded" | "failed" | "cancelled"
+	AuthURL         string           `json:"authUrl,omitempty"`
+	BrowserLaunched bool             `json:"browserLaunched,omitempty"`
+	UserCode        string           `json:"userCode,omitempty"`
+	AcceptsInput    bool             `json:"acceptsInput,omitempty"`
+	Account         string           `json:"account,omitempty"`
+	Output          string           `json:"output,omitempty"`
+	Error           string           `json:"error,omitempty"`
+	StartedAt       time.Time        `json:"startedAt"`
+	FinishedAt      *time.Time       `json:"finishedAt,omitempty"`
 }
 
 // LoginStartOptions customizes a CLI sign-in flow (e.g. isolated CODEX_HOME/CLAUDE_CONFIG_DIR
@@ -83,15 +88,16 @@ type LoginStartOptions struct {
 }
 
 type loginFlow struct {
-	mu         sync.Mutex
-	snap       LoginFlowSnapshot
-	cancel     context.CancelFunc
-	stdin      io.WriteCloser
-	done       chan struct{}
-	shimDir    string
-	onFinished func(succeeded bool) (string, error)
-	cleanup    func()
-	rawAccum   strings.Builder
+	mu              sync.Mutex
+	snap            LoginFlowSnapshot
+	cancel          context.CancelFunc
+	stdin           io.WriteCloser
+	done            chan struct{}
+	shimDir         string
+	shimIntercepted bool
+	onFinished      func(succeeded bool) (string, error)
+	cleanup         func()
+	rawAccum        strings.Builder
 }
 
 // LoginManager orchestrates interactive CLI sign-in flows (OAuth / device code)
@@ -171,12 +177,46 @@ func (m *LoginManager) StartWithOptions(adapterID, methodID string, opts LoginSt
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), loginFlowTimeout)
+	env := buildLoginEnvWithOptions(shimDir, shimPath, opts.ExtraEnv, opts.StripEnv)
+	homeDir, _ := os.UserHomeDir()
+
+	if strings.TrimSpace(chosen.ACPAuthMethod) != "" {
+		flowID := newLoginFlowID()
+		now := time.Now().UTC()
+		f := &loginFlow{
+			snap: LoginFlowSnapshot{
+				FlowID:      flowID,
+				Adapter:     spec.ID,
+				Label:       spec.Label,
+				Method:      chosen.ID,
+				MethodLabel: chosen.Label,
+				Methods:     append([]AuthMethodSpec{}, spec.Auth.Methods...),
+				Status:      "starting",
+				StartedAt:   now,
+			},
+			cancel:     cancel,
+			stdin:      nil, // Keep nil so SendInput refuses raw text and never corrupts JSON-RPC frames.
+			done:       make(chan struct{}),
+			shimDir:    shimDir,
+			onFinished: opts.OnFinished,
+			cleanup:    opts.Cleanup,
+		}
+
+		m.mu.Lock()
+		m.flows[flowID] = f
+		m.activeByAdp[adapterID] = flowID
+		m.mu.Unlock()
+
+		go m.watchACPFlow(ctx, f, spec, binPath, homeDir, chosen, env)
+		return f.snapshot(), nil
+	}
+
 	cmd := exec.CommandContext(ctx, binPath, chosen.Args...)
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cmd.Dir = home
+	if homeDir != "" {
+		cmd.Dir = homeDir
 	}
 	configureProcessGroup(cmd)
-	cmd.Env = buildLoginEnvWithOptions(shimDir, shimPath, opts.ExtraEnv, opts.StripEnv)
+	cmd.Env = env
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -369,7 +409,6 @@ func (m *LoginManager) watchFlow(
 
 	wg.Wait()
 	waitErr := cmd.Wait()
-	now := time.Now().UTC()
 
 	f.mu.Lock()
 	if f.stdin != nil {
@@ -387,35 +426,7 @@ func (m *LoginManager) watchFlow(
 	}
 
 	if waitErr == nil {
-		var account string
-		if f.onFinished != nil {
-			lbl, finErr := f.onFinished(true)
-			if finErr != nil {
-				f.mu.Lock()
-				f.snap.Status = "failed"
-				f.snap.Error = finErr.Error()
-				f.snap.FinishedAt = &now
-				f.mu.Unlock()
-				return
-			}
-			account = lbl
-		} else if spec.Auth != nil && spec.Auth.CheckAuth != nil {
-			checkCtx, cancel := context.WithTimeout(context.Background(), authStatusCheckTimout)
-			st := spec.Auth.CheckAuth(checkCtx, binPath)
-			cancel()
-			account = st.Account
-		}
-		f.mu.Lock()
-		f.snap.Status = "succeeded"
-		if account != "" {
-			f.snap.Account = account
-		}
-		f.snap.FinishedAt = &now
-		f.mu.Unlock()
-
-		if m.onSucceeded != nil {
-			m.onSucceeded(spec.ID)
-		}
+		m.completeFlowSuccess(f, spec, binPath)
 		return
 	}
 	if f.onFinished != nil {
@@ -428,7 +439,216 @@ func (m *LoginManager) watchFlow(
 	} else if parsed := extractLoginErrorMessage(f.snapshot().Output); parsed != "" {
 		errMsg = parsed
 	}
+	m.completeFlowFailure(f, errMsg)
+}
 
+type acpAuthMethod struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func (m *LoginManager) watchACPFlow(
+	ctx context.Context,
+	f *loginFlow,
+	spec AdapterSpec,
+	binPath string,
+	homeDir string,
+	chosen AuthMethodSpec,
+	env []string,
+) {
+	defer func() {
+		close(f.done)
+		if f.shimDir != "" {
+			_ = os.RemoveAll(f.shimDir)
+		}
+		if f.cleanup != nil {
+			f.cleanup()
+		}
+		m.mu.Lock()
+		if m.activeByAdp[spec.ID] == f.snap.FlowID {
+			delete(m.activeByAdp, spec.ID)
+		}
+		m.mu.Unlock()
+	}()
+
+	dialAndInit := func(args []string) (*jsonrpcConn, []acpAuthMethod, error) {
+		conn, err := startJSONRPCConn(ctx, binPath, args, homeDir, env, nil, jsonrpcHandlers{
+			OnStderr: f.ingestACPChunk,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		initCtx, initCancel := context.WithTimeout(ctx, acpLoginInitTimeout)
+		rawInit, err := conn.Call(initCtx, "initialize", map[string]any{
+			"protocolVersion":    1,
+			"clientCapabilities": map[string]any{},
+			"clientInfo": map[string]any{
+				"name":    "clowder",
+				"version": "2.0",
+			},
+		})
+		initCancel()
+		if err != nil {
+			closeJSONRPCProbe(conn, nil)
+			return nil, nil, err
+		}
+		var initResp struct {
+			AuthMethods []acpAuthMethod `json:"authMethods"`
+		}
+		_ = json.Unmarshal(rawInit, &initResp)
+		return conn, initResp.AuthMethods, nil
+	}
+
+	conn, authMethods, err := dialAndInit(chosen.Args)
+	if err != nil && ctx.Err() == nil && len(chosen.Args) > 1 && chosen.Args[0] == "acp" {
+		conn, authMethods, err = dialAndInit([]string{"acp"})
+	}
+	if err != nil {
+		if f.isCancelled() {
+			if f.onFinished != nil {
+				_, _ = f.onFinished(false)
+			}
+			return
+		}
+		if f.onFinished != nil {
+			_, _ = f.onFinished(false)
+		}
+		m.completeFlowFailure(f, formatACPLoginError(ctx, err))
+		return
+	}
+
+	if len(authMethods) > 0 {
+		supported := false
+		for _, am := range authMethods {
+			if am.ID == chosen.ACPAuthMethod {
+				supported = true
+				break
+			}
+		}
+		if !supported {
+			closeJSONRPCProbe(conn, nil)
+			if f.onFinished != nil {
+				_, _ = f.onFinished(false)
+			}
+			m.completeFlowFailure(
+				f,
+				fmt.Sprintf("当前 %s CLI 未提供浏览器登录接口（authMethods 不含 %s），请升级 CLI 或在终端运行 %s auth login", spec.Label, chosen.ACPAuthMethod, spec.Binary),
+			)
+			return
+		}
+	}
+
+	authCh, cleanupCall, err := conn.StartCall("authenticate", map[string]any{
+		"methodId": chosen.ACPAuthMethod,
+	})
+	if err != nil {
+		closeJSONRPCProbe(conn, nil)
+		if f.isCancelled() {
+			if f.onFinished != nil {
+				_, _ = f.onFinished(false)
+			}
+			return
+		}
+		if f.onFinished != nil {
+			_, _ = f.onFinished(false)
+		}
+		m.completeFlowFailure(f, formatACPLoginError(ctx, err))
+		return
+	}
+	defer cleanupCall()
+
+	launchedTimer := time.NewTimer(acpBrowserLaunchedDelay)
+	defer launchedTimer.Stop()
+
+	var authErr error
+	doneWait := false
+	for !doneWait {
+		select {
+		case res := <-authCh:
+			if res.Err != "" {
+				authErr = errors.New(res.Err)
+			}
+			doneWait = true
+		case <-ctx.Done():
+			authErr = ctx.Err()
+			doneWait = true
+		case <-launchedTimer.C:
+			f.mu.Lock()
+			if (f.snap.Status == "starting" || f.snap.Status == "waiting") && !f.shimIntercepted {
+				f.snap.BrowserLaunched = true
+				f.snap.Status = "waiting"
+			}
+			f.mu.Unlock()
+		}
+	}
+
+	closeJSONRPCProbe(conn, nil)
+
+	if f.isCancelled() {
+		if f.onFinished != nil {
+			_, _ = f.onFinished(false)
+		}
+		return
+	}
+
+	if authErr == nil {
+		m.completeFlowSuccess(f, spec, binPath)
+		return
+	}
+	if f.onFinished != nil {
+		_, _ = f.onFinished(false)
+	}
+	m.completeFlowFailure(f, formatACPLoginError(ctx, authErr))
+}
+
+func (f *loginFlow) isCancelled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.snap.Status == "cancelled"
+}
+
+func (m *LoginManager) completeFlowSuccess(f *loginFlow, spec AdapterSpec, binPath string) {
+	now := time.Now().UTC()
+	var account string
+	if f.onFinished != nil {
+		lbl, finErr := f.onFinished(true)
+		if finErr != nil {
+			f.mu.Lock()
+			if f.snap.Status != "cancelled" {
+				f.snap.Status = "failed"
+				f.snap.Error = finErr.Error()
+				f.snap.FinishedAt = &now
+			}
+			f.mu.Unlock()
+			return
+		}
+		account = lbl
+	} else if spec.Auth != nil && spec.Auth.CheckAuth != nil {
+		checkCtx, cancel := context.WithTimeout(context.Background(), postLoginAuthCheckTimeout)
+		st := spec.Auth.CheckAuth(checkCtx, binPath)
+		cancel()
+		account = st.Account
+	}
+	var shouldNotify bool
+	f.mu.Lock()
+	if f.snap.Status != "cancelled" {
+		f.snap.Status = "succeeded"
+		if account != "" {
+			f.snap.Account = account
+		}
+		f.snap.FinishedAt = &now
+		shouldNotify = true
+	}
+	f.mu.Unlock()
+
+	if shouldNotify && m.onSucceeded != nil {
+		m.onSucceeded(spec.ID)
+	}
+}
+
+func (m *LoginManager) completeFlowFailure(f *loginFlow, errMsg string) {
+	now := time.Now().UTC()
 	f.mu.Lock()
 	if f.snap.Status != "cancelled" {
 		f.snap.Status = "failed"
@@ -436,6 +656,60 @@ func (m *LoginManager) watchFlow(
 		f.snap.FinishedAt = &now
 	}
 	f.mu.Unlock()
+}
+
+func formatACPLoginError(ctx context.Context, err error) string {
+	if err == nil {
+		return ""
+	}
+	raw := err.Error()
+	lower := strings.ToLower(raw)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(lower, "timed out") {
+		return "登录超时（超过 5 分钟），请重试"
+	}
+	if strings.Contains(lower, "could not open browser") {
+		return fmt.Sprintf("无法自动打开系统浏览器，请使用下方终端命令完成登录（%s）", raw)
+	}
+	if strings.Contains(lower, "token exchange") {
+		return fmt.Sprintf("授权码换取令牌失败，请重试或检查网络代理（%s）", raw)
+	}
+	return raw
+}
+
+func (f *loginFlow) ingestACPChunk(chunk string) {
+	cleaned := cleanTerminalChunk(chunk)
+	if cleaned == "" {
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.rawAccum.WriteString(cleaned)
+	full := f.rawAccum.String()
+	if len(full) > loginOutputMaxBytes {
+		full = full[len(full)-loginOutputMaxBytes:]
+	}
+	f.snap.Output = strings.TrimSpace(full)
+
+	shimURL, fallbackURL := parseAuthURL(full)
+	if shimURL != "" {
+		f.shimIntercepted = true
+		f.snap.BrowserLaunched = false
+		if f.snap.AuthURL == "" || len(shimURL) > len(f.snap.AuthURL) {
+			f.snap.AuthURL = shimURL
+		}
+		if f.snap.Status == "starting" {
+			f.snap.Status = "waiting"
+		}
+		return
+	}
+	if !f.shimIntercepted && fallbackURL != "" && (f.snap.AuthURL == "" || len(fallbackURL) > len(f.snap.AuthURL)) {
+		f.snap.AuthURL = fallbackURL
+		if f.snap.Status == "starting" {
+			f.snap.Status = "waiting"
+		}
+	}
 }
 
 func (f *loginFlow) ingestChunk(chunk string) {
@@ -704,9 +978,9 @@ func cleanTerminalChunk(s string) string {
 	return s
 }
 
-// parseLoginOutput extracts the sign-in URL, optional device code, and whether the CLI
-// accepts manual callback URL / code pasted into stdin.
-func parseLoginOutput(raw string) (authURL, userCode string, acceptsInput bool) {
+// parseAuthURL separates explicit browser-shim URLs (`[clowder-auth-url] ...`) from
+// fallback URLs detected in terminal output lines.
+func parseAuthURL(raw string) (shimURL, fallbackURL string) {
 	lines := strings.Split(raw, "\n")
 
 	// Prefer explicit URL captured by our browser shim if present.
@@ -715,47 +989,60 @@ func parseLoginOutput(raw string) (authURL, userCode string, acceptsInput bool) 
 		if strings.HasPrefix(t, "[clowder-auth-url] ") {
 			u := strings.TrimRight(strings.TrimSpace(strings.TrimPrefix(t, "[clowder-auth-url] ")), ".,;:")
 			if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-				authURL = u
+				shimURL = u
 			}
 		}
 	}
+	if shimURL != "" {
+		return shimURL, ""
+	}
 
-	if authURL == "" {
-		for i := 0; i < len(lines); i++ {
-			ln := lines[i]
-			if failedURLLineRe.MatchString(ln) {
-				continue
+	for i := 0; i < len(lines); i++ {
+		ln := lines[i]
+		if failedURLLineRe.MatchString(ln) {
+			continue
+		}
+		m := httpURLRe.FindString(ln)
+		if m == "" {
+			continue
+		}
+		// Stitch wrapped URL continuation lines (pure non-space URL characters on next line).
+		full := m
+		for j := i + 1; j < len(lines); j++ {
+			next := strings.TrimSpace(lines[j])
+			if next == "" || strings.ContainsAny(next, " \t") {
+				break
 			}
-			m := httpURLRe.FindString(ln)
-			if m == "" {
-				continue
+			if strings.HasPrefix(next, "http://") || strings.HasPrefix(next, "https://") || strings.HasPrefix(next, "[") {
+				break
 			}
-			// Stitch wrapped URL continuation lines (pure non-space URL characters on next line).
-			full := m
-			for j := i + 1; j < len(lines); j++ {
-				next := strings.TrimSpace(lines[j])
-				if next == "" || strings.ContainsAny(next, " \t") {
-					break
-				}
-				if strings.HasPrefix(next, "http://") || strings.HasPrefix(next, "https://") || strings.HasPrefix(next, "[") {
-					break
-				}
-				if strings.HasSuffix(next, ":") || failedURLLineRe.MatchString(next) {
-					break
-				}
-				if isURLContinuation(next) {
-					full += next
-					i = j
-				} else {
-					break
-				}
+			if strings.HasSuffix(next, ":") || failedURLLineRe.MatchString(next) {
+				break
 			}
-			full = strings.TrimRight(full, ".,;:")
-			if isLikelyAuthURL(full) {
-				authURL = full
+			if isURLContinuation(next) {
+				full += next
+				i = j
+			} else {
 				break
 			}
 		}
+		full = strings.TrimRight(full, ".,;:")
+		if isLikelyAuthURL(full) {
+			return "", full
+		}
+	}
+	return "", ""
+}
+
+// parseLoginOutput extracts the sign-in URL, optional device code, and whether the CLI
+// accepts manual callback URL / code pasted into stdin.
+func parseLoginOutput(raw string) (authURL, userCode string, acceptsInput bool) {
+	lines := strings.Split(raw, "\n")
+	shimURL, fallbackURL := parseAuthURL(raw)
+	if shimURL != "" {
+		authURL = shimURL
+	} else {
+		authURL = fallbackURL
 	}
 
 	if authURL != "" {

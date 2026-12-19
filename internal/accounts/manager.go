@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -76,6 +77,7 @@ type Manager struct {
 	piAgentDirFn         func() string
 	magpieLoginsPathFn   func() string
 	allowKeychain        bool
+	devinLiveSwapForTest bool
 	keyringReadFn        func(ctx context.Context, service, account string) ([]byte, bool)
 	keyringWriteFn       func(ctx context.Context, service, account string, raw []byte) error
 	runCmdFn             func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
@@ -1098,6 +1100,21 @@ func (m *Manager) PrepareIsolatedLoginDir(adapter string) (dir string, extraEnv 
 		return "", nil, nil, fmt.Errorf("暂不支持为 %s 添加多账号", adapter)
 	}
 	return drv.PrepareIsolatedLogin(m)
+}
+
+func (m *Manager) usesDevinLiveSwap() bool {
+	return runtime.GOOS == "windows" || (m != nil && m.devinLiveSwapForTest)
+}
+
+// CleanupIsolatedLoginDir restores any backed-up live credential snapshot if an
+// isolated login flow finishes without importing (e.g. cancelled or failed).
+func (m *Manager) CleanupIsolatedLoginDir(adapter, dir string) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(adapter), AdapterDevin) {
+		cleanupDevinLiveSwap(m, dir)
+	}
 }
 
 // ImportFromIsolatedDir reads newly authorized credentials from a temp login directory into the vault.
