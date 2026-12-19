@@ -148,7 +148,9 @@ type streamBuffer struct {
 	thinkSeq       int
 	needSegSep     bool
 	rev            int64
-	dirty          bool
+	contentRev     int64
+	thinkingRev    int64
+	toolsRev       int64
 	flushCh        chan struct{}
 }
 
@@ -257,7 +259,7 @@ func (sb *streamBuffer) closeThinking(now time.Time) {
 	}
 	if dur := now.Sub(sb.thinkStart).Milliseconds(); dur > 0 {
 		sb.toolEvents[sb.activeThinkIdx].DurationMS = dur
-		sb.dirty = true
+		sb.toolsRev++
 	}
 	sb.activeThinkIdx = -1
 }
@@ -276,7 +278,7 @@ func (sb *streamBuffer) clearWhitespaceOnlyContent() {
 		sb.content.Reset()
 		sb.utf16Len = 0
 		sb.needSegSep = false
-		sb.dirty = true
+		sb.contentRev++
 	}
 	sb.mu.Unlock()
 }
@@ -291,12 +293,12 @@ func (sb *streamBuffer) appendTextDelta(text string, maxTailRunes int) (sepRev, 
 				sb.utf16Len += 2
 				sb.rev++
 				sepRev = sb.rev
-				sb.dirty = true
+				sb.contentRev++
 			}
 		}
 		sb.content.WriteString(text)
 		sb.utf16Len += utf16CodeUnitLen(text)
-		sb.dirty = true
+		sb.contentRev++
 	}
 	sb.rev++
 	rev = sb.rev
@@ -335,7 +337,8 @@ func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID strin
 			}
 			stepID = sb.toolEvents[sb.activeThinkIdx].ID
 		}
-		sb.dirty = true
+		sb.thinkingRev++
+		sb.toolsRev++
 	}
 	sb.rev++
 	rev = sb.rev
@@ -366,7 +369,7 @@ func (sb *streamBuffer) appendToolEvent(ev store.ToolEvent) (int64, store.ToolEv
 	}
 	sb.rev++
 	rev := sb.rev
-	sb.dirty = true
+	sb.toolsRev++
 	sb.mu.Unlock()
 	return rev, ev
 }
@@ -427,7 +430,7 @@ func (sb *streamBuffer) updateToolProgress(toolID, chunk string, replace bool) (
 	}
 	sb.toolEvents[targetIdx].Output = next
 	sb.rev++
-	sb.dirty = true
+	sb.toolsRev++
 	return sb.rev, next, true
 }
 
@@ -451,18 +454,23 @@ func (sb *streamBuffer) snapshot() (content, thinking string, toolEvents []store
 	return content, thinking, toolEvents, rev
 }
 
-func (sb *streamBuffer) takeDirtySnapshot() (content, thinking string, toolEvents []store.ToolEvent, ok bool) {
+// flushSnapshot captures the current progress and column revisions atomically.
+// It only copies the tool events slice when that column changed since the last
+// successful flush, so text-only deltas skip the expensive clone/encode path.
+func (sb *streamBuffer) flushSnapshot(prevContentRev, prevThinkingRev, prevToolsRev int64) (content, thinking string, toolEvents []store.ToolEvent, contentRev, thinkingRev, toolsRev int64) {
 	sb.mu.Lock()
-	if !sb.dirty {
-		sb.mu.Unlock()
-		return "", "", nil, false
+	contentRev, thinkingRev, toolsRev = sb.contentRev, sb.thinkingRev, sb.toolsRev
+	if contentRev != prevContentRev {
+		content = sb.content.String()
 	}
-	content = sb.content.String()
-	thinking = sb.thinking.String()
-	toolEvents = cloneToolEvents(sb.toolEvents)
-	sb.dirty = false
+	if thinkingRev != prevThinkingRev {
+		thinking = sb.thinking.String()
+	}
+	if toolsRev != prevToolsRev {
+		toolEvents = cloneToolEvents(sb.toolEvents)
+	}
 	sb.mu.Unlock()
-	return content, thinking, toolEvents, true
+	return content, thinking, toolEvents, contentRev, thinkingRev, toolsRev
 }
 
 func (e *Engine) registerStream(topicID, messageID string) *streamBuffer {
@@ -551,29 +559,31 @@ func (e *Engine) FlushActiveStreams() {
 // agent execution so pre-interjection output stays anchored in place while post-interjection
 // output continues in a new message appended after the interjection.
 type runSegment struct {
-	mu                 sync.Mutex
-	eng                *Engine
-	slot               *agentSlot
-	topicID            string
-	agentID            string
-	channel            store.MessageChannel
-	hopDepth           int
-	replyToAgentID     string
-	replyToTopicID     string
-	replyToTopicTitle  string
-	routingNote        string
-	msg                store.Message
-	initialSeq         int64
-	sb                 *streamBuffer
-	hasProgress        bool
-	didSplit           bool
-	closed             bool
-	pendingSteerSeq    uint64
-	pendingSteerMsgID  string
-	allMsgIDs          []string
-	toolUseIDs         map[string]bool
-	lastFlushedContent string
-	flushCh            chan struct{}
+	mu                     sync.Mutex
+	eng                    *Engine
+	slot                   *agentSlot
+	topicID                string
+	agentID                string
+	channel                store.MessageChannel
+	hopDepth               int
+	replyToAgentID         string
+	replyToTopicID         string
+	replyToTopicTitle      string
+	routingNote            string
+	msg                    store.Message
+	initialSeq             int64
+	sb                     *streamBuffer
+	hasProgress            bool
+	didSplit               bool
+	closed                 bool
+	pendingSteerSeq        uint64
+	pendingSteerMsgID      string
+	allMsgIDs              []string
+	toolUseIDs             map[string]bool
+	lastFlushedContentRev  int64
+	lastFlushedThinkingRev int64
+	lastFlushedToolsRev    int64
+	flushCh                chan struct{}
 }
 
 func newRunSegment(eng *Engine, slot *agentSlot, task queuedTask, msg store.Message, channel store.MessageChannel, sb *streamBuffer) *runSegment {
@@ -658,7 +668,9 @@ func (seg *runSegment) rotateLocked(triggerMsgID string) {
 	seg.sb = newSB
 	seg.hasProgress = false
 	seg.didSplit = true
-	seg.lastFlushedContent = ""
+	seg.lastFlushedContentRev = 0
+	seg.lastFlushedThinkingRev = 0
+	seg.lastFlushedToolsRev = 0
 	seg.allMsgIDs = append(seg.allMsgIDs, newMsg.ID)
 	seg.toolUseIDs = map[string]bool{}
 
@@ -880,13 +892,17 @@ func (seg *runSegment) flush() {
 	if seg.closed || seg.sb == nil {
 		return
 	}
-	content, thinking, tools, dirty := seg.sb.takeDirtySnapshot()
-	if !dirty {
+	content, thinking, tools, contentRev, thinkingRev, toolsRev := seg.sb.flushSnapshot(seg.lastFlushedContentRev, seg.lastFlushedThinkingRev, seg.lastFlushedToolsRev)
+	updateContent := contentRev != seg.lastFlushedContentRev
+	updateThinking := thinkingRev != seg.lastFlushedThinkingRev
+	updateTools := toolsRev != seg.lastFlushedToolsRev
+	if !updateContent && !updateThinking && !updateTools {
 		return
 	}
-	updateContent := content != seg.lastFlushedContent
-	if err := seg.eng.store.UpdateStreamingProgress(context.Background(), seg.msg.ID, content, thinking, tools, updateContent); err == nil {
-		seg.lastFlushedContent = content
+	if err := seg.eng.store.UpdateStreamingProgress(context.Background(), seg.msg.ID, content, thinking, tools, updateContent, updateThinking, updateTools); err == nil {
+		seg.lastFlushedContentRev = contentRev
+		seg.lastFlushedThinkingRev = thinkingRev
+		seg.lastFlushedToolsRev = toolsRev
 	}
 }
 
