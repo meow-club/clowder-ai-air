@@ -238,6 +238,9 @@ const (
 
 	EndlessGoalSourceAgent  = "agent"
 	EndlessGoalSourceManual = "manual"
+
+	// CompanionTopicExternalKey uniquely identifies the singleton main-cat daily companion topic.
+	CompanionTopicExternalKey = "clowder:companion:daily"
 )
 
 type TopicRelationRole string

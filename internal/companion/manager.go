@@ -24,8 +24,7 @@ import (
 )
 
 const (
-	companionTopicExternalKey = "clowder:companion:daily"
-	managedLibraryPrefix      = "companion-mem-"
+	managedLibraryPrefix = "companion-mem-"
 )
 
 var (
@@ -328,7 +327,7 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 			topic, tErr = m.store.GetTopic(ctx, topicID)
 		}
 		if topicID == "" || tErr != nil {
-			if existing, eErr := m.store.GetTopicByExternalKey(ctx, companionTopicExternalKey); eErr == nil && existing.ID != "" {
+			if existing, eErr := m.store.GetTopicByExternalKey(ctx, store.CompanionTopicExternalKey); eErr == nil && existing.ID != "" {
 				topic = existing
 				tErr = nil
 			}
@@ -349,7 +348,7 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 				Pinned:            true,
 				LeadAgentID:       leadID,
 				PreferredAgentIDs: pref,
-				ExternalKey:       companionTopicExternalKey,
+				ExternalKey:       store.CompanionTopicExternalKey,
 			}, nil)
 			if cErr != nil {
 				return Snapshot{}, cErr
@@ -922,7 +921,26 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 			b.WriteString("\n")
 		}
 		b.WriteString("# 主猫日常陪伴与挂念管理\n")
-		b.WriteString("- 当前话题是你与用户的常驻「日常对话」（不绑定代码仓库）。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
+		b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
+		b.WriteString("- **具体项目任务主动开对应项目新会话**：一旦用户提出涉及具体代码仓库改动、修 Bug / Issue、多步研发、科研实验或重型交付的任务，**不要把改代码、跑测试、长程排障堆在日常对话里**——默认主动在目标项目下开一个独立新会话去执行，再在日常对话里简短告知用户新会话已开好（标清标题与去向即可）；只有纯聊天、几句能答完的轻量问答或跨项目信息整理才留在日常里直接处理。\n")
+		b.WriteString("  - 跨项目开新会话并派活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> [--to <成员ID>] --prompt \"清晰完整的任务背景与要求\"`（从日常开出的项目会话会自动保持干净，不给日常对话打标签）\n")
+		b.WriteString("  - 查看本机全部已注册项目：`\"$CLOWDER_BIN\" project list`\n")
+		if m.store != nil {
+			if projects, pErr := m.store.ListProjects(context.Background()); pErr == nil && len(projects) > 0 {
+				const maxListedProjects = 20
+				b.WriteString("- 当前本机已注册项目（分诊时可直接填 `--project`）：\n")
+				limit := len(projects)
+				if limit > maxListedProjects {
+					limit = maxListedProjects
+				}
+				for _, p := range projects[:limit] {
+					fmt.Fprintf(&b, "  - `%s`（`%s`）\n", p.Name, p.Path)
+				}
+				if len(projects) > maxListedProjects {
+					fmt.Fprintf(&b, "  - ……共 %d 个项目，完整清单运行 `\"$CLOWDER_BIN\" project list`\n", len(projects))
+				}
+			}
+		}
 		var pending []OpenLoop
 		for _, lp := range loops {
 			if lp.Status != "done" {

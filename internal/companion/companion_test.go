@@ -181,13 +181,32 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 		t.Fatalf("expected codex prompt NOT to leak main-only body memory")
 	}
 
-	// Antigravity in daily topic sees both + loops guidance.
+	// Antigravity in daily topic sees both + loops guidance + triage prompt + registered projects.
+	projDir := t.TempDir()
+	if _, err := mgr.store.EnsureProject(ctx, "clowder-ai-air", projDir); err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
 	if _, err := mgr.CreateLoop(ctx, CreateLoopInput{Title: "头疼回访", WhenLabel: "明天上午"}); err != nil {
 		t.Fatalf("CreateLoop: %v", err)
 	}
 	mainDailyPrompt := mgr.BuildPromptContext("antigravity", snap.Config.TopicID)
-	if !strings.Contains(mainDailyPrompt, pContent) || !strings.Contains(mainDailyPrompt, bContent) || !strings.Contains(mainDailyPrompt, "头疼回访") {
-		t.Fatalf("expected main daily prompt to include persona, body, and loop; got:\n%s", mainDailyPrompt)
+	for _, want := range []string{
+		pContent,
+		bContent,
+		"头疼回访",
+		"任务分诊入口",
+		"topic spawn",
+		"--project",
+		"project list",
+		"clowder-ai-air",
+		projDir,
+	} {
+		if !strings.Contains(mainDailyPrompt, want) {
+			t.Fatalf("expected main daily prompt to include %q; got:\n%s", want, mainDailyPrompt)
+		}
+	}
+	if strings.Contains(codexPrompt, "主猫日常陪伴与挂念管理") {
+		t.Fatalf("non-daily prompt must not include daily companion triage guidance")
 	}
 
 	// Lock persona -> agent write must fail with ErrMemoryLocked, manual edit still allowed.

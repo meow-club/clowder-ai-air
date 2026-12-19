@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -27,7 +30,8 @@ type TopicLineageContext struct {
 	Relations        []store.TopicRelation
 }
 
-// SpawnSubtopicRequest describes creating a child/related topic from an existing source topic.
+// SpawnSubtopicRequest describes creating a child/related topic from an existing source topic,
+// or opening a clean cross-project / standalone topic (e.g. triaged from the daily companion topic).
 type SpawnSubtopicRequest struct {
 	SourceTopicID     string            `json:"sourceTopicId"`
 	SourceMessageID   string            `json:"sourceMessageId,omitempty"`
@@ -37,6 +41,7 @@ type SpawnSubtopicRequest struct {
 	Prompt            string            `json:"prompt,omitempty"`
 	LeadAgentID       *string           `json:"leadAgentId,omitempty"`
 	ProjectIDs        []string          `json:"projectIds,omitempty"`
+	Standalone        bool              `json:"standalone,omitempty"`
 	PreferredAgentIDs []string          `json:"preferredAgentIds,omitempty"`
 	AgentEfforts      map[string]string `json:"agentEfforts,omitempty"`
 	FromAgent         bool              `json:"fromAgent,omitempty"`
@@ -125,6 +130,10 @@ func (e *Engine) ListSubtopicRelations(ctx context.Context, topicID string) ([]s
 // SpawnSubtopic creates a subtopic inheriting workspace/lead/effort context from sourceTopic,
 // auto-extends the multi-level tag hierarchy when tags are omitted, enforces agent spawn guardrails,
 // broadcasts SSE updates, and optionally triggers an initial prompt on target agent(s).
+//
+// When spawned from the daily companion topic, across different projects, or with Standalone=true,
+// it avoids auto-tagging the source topic or inventing parent/child tags so the new topic appears
+// cleanly under its target project group.
 func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (SpawnSubtopicResult, error) {
 	srcID := strings.TrimSpace(req.SourceTopicID)
 	if srcID == "" {
@@ -140,22 +149,41 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		title = "新子话题"
 	}
 
+	isDaily := strings.TrimSpace(src.ExternalKey) == store.CompanionTopicExternalKey
+
+	// Resolve explicit project references (accepting ID, name, or directory path) before
+	// mutating quota/tags so invalid project names fail fast and cleanly.
+	var explicitPIDs []string
+	if len(req.ProjectIDs) > 0 {
+		var pErr error
+		explicitPIDs, pErr = e.resolveSpawnProjectIDs(ctx, req.ProjectIDs)
+		if pErr != nil {
+			return SpawnSubtopicResult{}, pErr
+		}
+	}
+	isCrossProject := len(explicitPIDs) > 0 && !sameProjectIDSet(explicitPIDs, src.Projects)
+	detached := req.Standalone || isDaily
+
 	nextDepth := 0
 	if req.FromAgent {
-		if src.SpawnDepth >= MaxAgentSpawnDepth {
+		if !detached && src.SpawnDepth >= MaxAgentSpawnDepth {
 			return SpawnSubtopicResult{}, fmt.Errorf("已达猫自主派生嵌套深度上限（%d 层），请勿继续递归拆分", MaxAgentSpawnDepth)
 		}
 		if _, qErr := e.consumeSpawnQuota(src.ID); qErr != nil {
 			return SpawnSubtopicResult{}, qErr
 		}
-		nextDepth = src.SpawnDepth + 1
+		if !detached {
+			nextDepth = src.SpawnDepth + 1
+		}
 	}
 
-	// Determine tags: explicit tags win; otherwise extend source topic's primary tag
-	// (and auto-tag an untagged source topic with its own short title so both form a clean tree).
+	// Determine tags: explicit tags win; for same-project non-daily subtopics without explicit
+	// tags, extend source topic's primary tag (and auto-tag an untagged source topic so both form
+	// a clean tree). Daily/cross-project/standalone spawns never pollute the source topic's tags.
 	var updatedSource *store.Topic
 	tags := store.NormalizeTagPaths(req.Tags)
-	if len(tags) == 0 {
+	skipAutoTag := detached || isCrossProject
+	if len(tags) == 0 && !skipAutoTag {
 		var baseTag string
 		if len(src.Tags) > 0 {
 			baseTag = src.Tags[0]
@@ -175,28 +203,39 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		}
 	}
 
-	// Inherit projects, lead, preferred agents, and efforts unless explicitly specified.
-	pids := req.ProjectIDs
-	if len(pids) == 0 && len(src.Projects) > 0 {
+	// Inherit projects, lead, preferred agents, and efforts unless explicitly specified or detached.
+	pids := explicitPIDs
+	if len(pids) == 0 && !req.Standalone && len(src.Projects) > 0 {
 		pids = make([]string, 0, len(src.Projects))
 		for _, p := range src.Projects {
 			pids = append(pids, p.ID)
 		}
 	}
-	leadID := src.LeadAgentID
+	leadID := ""
 	if req.LeadAgentID != nil {
 		leadID = strings.TrimSpace(*req.LeadAgentID)
+	} else if !detached {
+		leadID = src.LeadAgentID
 	}
-	prefIDs := req.PreferredAgentIDs
-	if prefIDs == nil {
+	var prefIDs []string
+	if req.PreferredAgentIDs != nil {
+		prefIDs = append([]string(nil), req.PreferredAgentIDs...)
+	} else if !detached {
 		prefIDs = append([]string(nil), src.PreferredAgentIDs...)
 	}
 	efforts := req.AgentEfforts
-	if efforts == nil && len(src.AgentEfforts) > 0 {
+	if efforts == nil && !detached && len(src.AgentEfforts) > 0 {
 		efforts = make(map[string]string, len(src.AgentEfforts))
 		for k, v := range src.AgentEfforts {
 			efforts[k] = v
 		}
+	}
+
+	sourceTopicID := src.ID
+	sourceMessageID := strings.TrimSpace(req.SourceMessageID)
+	if req.Standalone {
+		sourceTopicID = ""
+		sourceMessageID = ""
 	}
 
 	titleSource := store.TitleSourceManual
@@ -209,8 +248,8 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		Status:            store.TopicIdle,
 		LeadAgentID:       leadID,
 		Tags:              tags,
-		SourceTopicID:     src.ID,
-		SourceMessageID:   strings.TrimSpace(req.SourceMessageID),
+		SourceTopicID:     sourceTopicID,
+		SourceMessageID:   sourceMessageID,
 		SpawnDepth:        nextDepth,
 		PreferredAgentIDs: prefIDs,
 		AgentEfforts:      efforts,
@@ -235,10 +274,16 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		if len(resolvedTargets) > 0 {
 			senderName := "你"
 			if req.FromAgent && strings.TrimSpace(req.FromAgentID) != "" {
+				suffix := "（派生任务）"
+				if isDaily {
+					suffix = "（日常转派）"
+				} else if req.Standalone || isCrossProject {
+					suffix = "（转派任务）"
+				}
 				if a, aErr := e.store.GetAgent(ctx, strings.TrimSpace(req.FromAgentID)); aErr == nil && a.DisplayName != "" {
-					senderName = a.DisplayName + "（派生任务）"
+					senderName = a.DisplayName + suffix
 				} else {
-					senderName = strings.TrimSpace(req.FromAgentID) + "（派生任务）"
+					senderName = strings.TrimSpace(req.FromAgentID) + suffix
 				}
 			}
 			msg, mErr := e.store.CreateMessage(ctx, store.Message{
@@ -254,7 +299,14 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 			e.broker.Publish(created.ID, SSEEvent{Type: "message_created", Data: msg})
 			routingNote := "子话题初始化"
 			if req.FromAgent {
-				routingNote = "由父话题自主派生"
+				switch {
+				case isDaily:
+					routingNote = "由日常对话转派"
+				case req.Standalone || isCrossProject:
+					routingNote = "跨项目转派新会话"
+				default:
+					routingNote = "由父话题自主派生"
+				}
 			}
 			mode := ModeExecute
 			if len(resolvedTargets) > 1 {
@@ -269,6 +321,133 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		}
 	}
 	return res, nil
+}
+
+func (e *Engine) resolveSpawnProjectIDs(ctx context.Context, rawRefs []string) ([]string, error) {
+	cleaned := make([]string, 0, len(rawRefs))
+	for _, r := range rawRefs {
+		r = strings.TrimSpace(r)
+		if r != "" {
+			cleaned = append(cleaned, r)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	projects, err := e.store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]string, 0, len(cleaned))
+	seen := make(map[string]struct{}, len(cleaned))
+	add := func(id string) {
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+
+	for _, ref := range cleaned {
+		if matched, ok := matchProjectByID(projects, ref); ok {
+			add(matched.ID)
+			continue
+		}
+		if matched, ambig, ok := matchProjectByName(projects, ref); ok {
+			add(matched.ID)
+			continue
+		} else if ambig {
+			return nil, fmt.Errorf("项目名 %q 存在多个同名项目，请改用项目 ID 或完整目录路径（可运行 `clowder project list` 查看）", ref)
+		}
+		expanded := expandSpawnProjectPath(ref)
+		if matched, ok := matchProjectByPath(projects, expanded); ok {
+			add(matched.ID)
+			continue
+		}
+		if matched, ambig, ok := matchProjectByBaseName(projects, ref); ok {
+			add(matched.ID)
+			continue
+		} else if ambig {
+			return nil, fmt.Errorf("目录名 %q 匹配到多个项目，请改用项目 ID 或完整目录路径（可运行 `clowder project list` 查看）", ref)
+		}
+		return nil, fmt.Errorf("未找到已注册项目 %q（可运行 `clowder project list` 查看已注册项目）", ref)
+	}
+	return out, nil
+}
+
+func matchProjectByID(projects []store.Project, ref string) (store.Project, bool) {
+	for _, p := range projects {
+		if p.ID == ref {
+			return p, true
+		}
+	}
+	return store.Project{}, false
+}
+
+func matchProjectByName(projects []store.Project, ref string) (store.Project, bool, bool) {
+	var hits []store.Project
+	for _, p := range projects {
+		if strings.EqualFold(strings.TrimSpace(p.Name), ref) {
+			hits = append(hits, p)
+		}
+	}
+	if len(hits) == 1 {
+		return hits[0], false, true
+	}
+	return store.Project{}, len(hits) > 1, false
+}
+
+func matchProjectByPath(projects []store.Project, refPath string) (store.Project, bool) {
+	for _, p := range projects {
+		if procutil.SamePath(p.Path, refPath) {
+			return p, true
+		}
+	}
+	return store.Project{}, false
+}
+
+func matchProjectByBaseName(projects []store.Project, ref string) (store.Project, bool, bool) {
+	var hits []store.Project
+	for _, p := range projects {
+		if strings.EqualFold(filepath.Base(strings.TrimSpace(p.Path)), ref) {
+			hits = append(hits, p)
+		}
+	}
+	if len(hits) == 1 {
+		return hits[0], false, true
+	}
+	return store.Project{}, len(hits) > 1, false
+}
+
+func expandSpawnProjectPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "~\\") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			rest := strings.TrimPrefix(strings.TrimPrefix(s[1:], "/"), "\\")
+			if rest == "" {
+				return home
+			}
+			return filepath.Join(home, rest)
+		}
+	}
+	return s
+}
+
+func sameProjectIDSet(a []string, b []store.Project) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]struct{}, len(b))
+	for _, p := range b {
+		set[p.ID] = struct{}{}
+	}
+	for _, id := range a {
+		if _, ok := set[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) resolveSpawnTargets(ctx context.Context, rawTargets []string, tp store.Topic, fallbackAgentID string) ([]string, error) {

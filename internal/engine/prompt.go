@@ -91,9 +91,9 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "- 本机 CLI：猫咖已将当前二进制目录并入 `PATH` 并注入上下文环境变量（`CLOWDER_BIN`、`CLOWDER_API_URL`、`CLOWDER_TOPIC_ID`、`CLOWDER_AGENT_ID`、`CLOWDER_DATA_PATH`）；在终端中可直接运行 `clowder ...`（或 `%s ...`）%s，完整用法随时可查 `clowder help` / `clowder <子命令> --help`。\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` 能力速览：\n")
 		if topic.EndlessMode {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`project`（已注册项目）、`topic`（命名/目标/派生与跨项目开新话题）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		} else {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`project`（已注册项目）、`topic`（命名/目标/派生与跨项目开新话题）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		}
 		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
@@ -328,8 +328,8 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		b.WriteString("- 已通过 `clowder work publish` 交付的 Word、PPT、Excel、PDF、HTML 等成品会自动显示作品卡。正文只需简述结果，禁止再用 `::clowder-visual` 或 ```` ```html preview ```` 重复预览同一作品。\n")
 		fmt.Fprintf(&b, "- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `%s work list [--topic]` 查看已有作品及其 `slug`。\n", cliCmd)
 		b.WriteString("\n# 子话题与多级标签（自主拆解并行支线）\n")
-		b.WriteString("- 当复杂任务适合拆出独立子话题并行推进（避免当前对话上下文过载）时，可调用本机 CLI 自主派生（自动继承当前项目、统筹与多级标签体系）：\n")
-		fmt.Fprintf(&b, "  - 派生子话题：`%s topic spawn \"简短标题\" [--tag \"父/子路径\"] [--to <成员ID>] [--prompt \"明确任务目标\"]`\n", cliCmd)
+		b.WriteString("- 当复杂任务适合拆出独立子话题并行推进（避免当前对话上下文过载）或需要到其他项目新开独立会话时，可调用本机 CLI 自主派生（同项目默认继承项目、统筹与多级标签；指定 `--project` 跨项目或 `--standalone` 时不污染源话题标签）：\n")
+		fmt.Fprintf(&b, "  - 派生子话题 / 跨项目开新会话：`%s topic spawn \"简短标题\" [--project <项目名或路径>] [--standalone] [--tag \"父/子路径\"] [--to <成员ID>] [--prompt \"明确任务目标\"]`\n", cliCmd)
 		fmt.Fprintf(&b, "  - 查看关联话题：`%s topic relations`；增删标签：`%s topic tag add \"路径\"` / `%s topic tag rm \"路径\"`\n", cliCmd, cliCmd, cliCmd)
 		b.WriteString("\n# 猫咖自重启与热接管（修改猫咖自身源码后生效）\n")
 		fmt.Fprintf(&b, "- 需重启当前猫咖进程而不中断正在进行的会话时（新实例无缝接管端口，旧实例后台排空当前回合），执行：`%s reload`；若需直接从源码构建并热重启，执行：`%s reload --build [--source-dir <仓库路径>]`。\n", cliCmd, cliCmd)

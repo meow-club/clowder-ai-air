@@ -155,3 +155,179 @@ func TestSpawnSubtopicInheritanceAutoTagAndGuardrails(t *testing.T) {
 		t.Fatalf("source topic should be restored")
 	}
 }
+
+func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
+	ctx := context.Background()
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "received"})
+	})
+	defer eng.Wait()
+
+	projADir := t.TempDir()
+	projBDir := t.TempDir()
+	dupDir1 := t.TempDir()
+	dupDir2 := t.TempDir()
+
+	projA, err := st.EnsureProject(ctx, "clowder-ai-air", projADir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := st.EnsureProject(ctx, "heinote", projBDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup1, err := st.EnsureProject(ctx, "same-name", dupDir1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureProject(ctx, "same-name", dupDir2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a realistic main-cat daily companion topic (untagged, no projects, lead=claude, preferred=[claude]).
+	daily, err := st.CreateTopic(ctx, store.Topic{
+		Title:             "斑斑 · 日常",
+		TitleSource:       store.TitleSourceManual,
+		Status:            store.TopicIdle,
+		LeadAgentID:       "claude",
+		PreferredAgentIDs: []string{"claude"},
+		ExternalKey:       store.CompanionTopicExternalKey,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create daily topic: %v", err)
+	}
+
+	// 1. Spawn from daily topic to project by name (case-insensitive) for a teammate:
+	// must NOT auto-tag daily topic or invent parent/child tag, must NOT force daily lead/preferred.
+	res1, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: daily.ID,
+		Title:         "修复 Issue #39",
+		ProjectIDs:    []string{"CLOWDER-AI-AIR"},
+		Targets:       []string{"codex"},
+		Prompt:        "请排查自动更新提示问题",
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	})
+	if err != nil {
+		t.Fatalf("daily cross-project spawn failed: %v", err)
+	}
+	if res1.SourceTopic != nil {
+		t.Fatalf("daily topic must not be auto-tagged, got sourceTopic=%+v", res1.SourceTopic)
+	}
+	dailyAfter, _ := st.GetTopic(ctx, daily.ID)
+	if len(dailyAfter.Tags) != 0 {
+		t.Fatalf("daily topic tags polluted: %#v", dailyAfter.Tags)
+	}
+	if len(res1.Topic.Tags) != 0 {
+		t.Fatalf("expected no auto-generated tags on daily-spawned project topic, got %#v", res1.Topic.Tags)
+	}
+	if len(res1.Topic.Projects) != 1 || res1.Topic.Projects[0].ID != projA.ID {
+		t.Fatalf("expected project %s attached, got %#v", projA.ID, res1.Topic.Projects)
+	}
+	if res1.Topic.LeadAgentID != "" || len(res1.Topic.PreferredAgentIDs) != 0 || res1.Topic.SpawnDepth != 0 {
+		t.Fatalf("daily-spawned topic should not inherit daily lead/preferred/depth: %+v", res1.Topic)
+	}
+	if res1.Topic.SourceTopicID != daily.ID {
+		t.Fatalf("expected lightweight provenance to daily topic, got %q", res1.Topic.SourceTopicID)
+	}
+	if len(res1.WokeTargets) != 1 || res1.WokeTargets[0] != "codex" {
+		t.Fatalf("expected codex woken, got %#v", res1.WokeTargets)
+	}
+	msgs1, _ := st.ListMessages(ctx, res1.Topic.ID, 0)
+	if len(msgs1) == 0 || !strings.Contains(msgs1[0].SenderName, "日常转派") {
+		t.Fatalf("expected daily transfer sender label, got %+v", msgs1)
+	}
+
+	// 2. Spawn from daily topic without explicit --to falls back to calling agent (FromAgentID),
+	// and matches project by directory path.
+	res2, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: daily.ID,
+		Title:         "小黑笔记搜索优化",
+		ProjectIDs:    []string{projBDir},
+		Prompt:        "检查 FTS5 查询延迟",
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	})
+	if err != nil {
+		t.Fatalf("daily spawn by path failed: %v", err)
+	}
+	if len(res2.Topic.Projects) != 1 || res2.Topic.Projects[0].ID != projB.ID {
+		t.Fatalf("expected project %s attached by path, got %#v", projB.ID, res2.Topic.Projects)
+	}
+	if len(res2.WokeTargets) != 1 || res2.WokeTargets[0] != "claude" {
+		t.Fatalf("expected fallback wake of calling agent claude, got %#v", res2.WokeTargets)
+	}
+
+	// 3. Cross-project spawn from a regular untagged project topic must NOT auto-tag source or child.
+	srcProjTopic, err := st.CreateTopic(ctx, store.Topic{
+		Title:       "猫咖日常迭代",
+		LeadAgentID: "claude",
+	}, []string{projA.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res3, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: srcProjTopic.ID,
+		Title:         "同步小黑笔记规范",
+		ProjectIDs:    []string{projB.ID},
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	})
+	if err != nil {
+		t.Fatalf("cross-project spawn failed: %v", err)
+	}
+	if res3.SourceTopic != nil {
+		t.Fatalf("cross-project spawn must not auto-tag source topic, got %+v", res3.SourceTopic)
+	}
+	srcProjAfter, _ := st.GetTopic(ctx, srcProjTopic.ID)
+	if len(srcProjAfter.Tags) != 0 || len(res3.Topic.Tags) != 0 {
+		t.Fatalf("expected clean tags on cross-project spawn, src=%#v child=%#v", srcProjAfter.Tags, res3.Topic.Tags)
+	}
+	if len(res3.Topic.Projects) != 1 || res3.Topic.Projects[0].ID != projB.ID {
+		t.Fatalf("expected project B attached, got %#v", res3.Topic.Projects)
+	}
+
+	// 4. Standalone spawn strips provenance, tags, lead, and inherited projects unless specified.
+	explicitLead := "codex"
+	res4, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: srcProjTopic.ID,
+		Title:         "完全独立任务",
+		ProjectIDs:    []string{dup1.ID},
+		LeadAgentID:   &explicitLead,
+		Standalone:    true,
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	})
+	if err != nil {
+		t.Fatalf("standalone spawn failed: %v", err)
+	}
+	if res4.Topic.SourceTopicID != "" || res4.Topic.SourceMessageID != "" || res4.Topic.SpawnDepth != 0 {
+		t.Fatalf("standalone topic must have empty provenance and depth 0: %+v", res4.Topic)
+	}
+	if res4.Topic.LeadAgentID != "codex" {
+		t.Fatalf("expected explicit lead codex, got %q", res4.Topic.LeadAgentID)
+	}
+	if len(res4.Topic.Projects) != 1 || res4.Topic.Projects[0].ID != dup1.ID {
+		t.Fatalf("expected project %s by ID, got %#v", dup1.ID, res4.Topic.Projects)
+	}
+
+	// 5. Invalid and ambiguous project references fail fast without polluting source topic.
+	if _, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: daily.ID,
+		Title:         "不存在的项目",
+		ProjectIDs:    []string{"no-such-project"},
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	}); err == nil {
+		t.Fatalf("expected unknown project reference to fail")
+	}
+	if _, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: daily.ID,
+		Title:         "重名项目",
+		ProjectIDs:    []string{"same-name"},
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	}); err == nil || !strings.Contains(err.Error(), "多个同名项目") {
+		t.Fatalf("expected ambiguous project name error, got %v", err)
+	}
+}

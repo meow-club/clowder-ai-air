@@ -165,5 +165,88 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 		t.Fatalf("endless goal must remain read-only for agents, got %q", gotGoalAfter.EndlessGoal)
 	}
 
+	// 6. Project list CLI (plain & JSON) + cross-project spawn from daily companion topic
+	proj2Dir := t.TempDir()
+	proj2, err := st.EnsureProject(ctx, "heinote", proj2Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projOut bytes.Buffer
+	if err := runProjectCLI([]string{"list"}, "", &projOut); err != nil {
+		t.Fatalf("project list failed: %v", err)
+	}
+	if !strings.Contains(projOut.String(), "clowder-ai") || !strings.Contains(projOut.String(), "heinote") {
+		t.Fatalf("expected registered projects in output, got: %s", projOut.String())
+	}
+	projOut.Reset()
+	if err := runProjectCLI([]string{"list", "--json"}, "", &projOut); err != nil {
+		t.Fatalf("project list --json failed: %v", err)
+	}
+	var projJSON struct {
+		Projects []store.Project `json:"projects"`
+	}
+	if err := json.Unmarshal(projOut.Bytes(), &projJSON); err != nil || len(projJSON.Projects) != 2 {
+		t.Fatalf("expected 2 projects in json, got %+v err=%v", projJSON, err)
+	}
+
+	daily, err := st.CreateTopic(ctx, store.Topic{
+		Title:             "斑斑 · 日常",
+		TitleSource:       store.TitleSourceManual,
+		LeadAgentID:       "claude",
+		PreferredAgentIDs: []string{"claude"},
+		ExternalKey:       store.CompanionTopicExternalKey,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLOWDER_TOPIC_ID", daily.ID)
+
+	var dailySpawnOut bytes.Buffer
+	if err := runTopicCLI([]string{
+		"spawn", "修复小黑笔记同步",
+		"--project", "heinote",
+		"--to", "codex",
+		"--prompt", "定位离线冲突问题",
+		"--json",
+	}, "", nil, &dailySpawnOut); err != nil {
+		t.Fatalf("daily cross-project spawn failed: %v", err)
+	}
+	var dailySpawned engine.SpawnSubtopicResult
+	if err := json.Unmarshal(dailySpawnOut.Bytes(), &dailySpawned); err != nil {
+		t.Fatalf("decode daily spawn json: %v", err)
+	}
+	if dailySpawned.SourceTopic != nil {
+		t.Fatalf("daily topic should not be auto-tagged")
+	}
+	if len(dailySpawned.Topic.Tags) != 0 {
+		t.Fatalf("expected empty tags on daily-spawned project topic, got %#v", dailySpawned.Topic.Tags)
+	}
+	if len(dailySpawned.Topic.Projects) != 1 || dailySpawned.Topic.Projects[0].ID != proj2.ID {
+		t.Fatalf("expected heinote project attached, got %#v", dailySpawned.Topic.Projects)
+	}
+	if len(dailySpawned.WokeTargets) != 1 || dailySpawned.WokeTargets[0] != "codex" {
+		t.Fatalf("expected codex woken, got %#v", dailySpawned.WokeTargets)
+	}
+
+	// Standalone spawn by directory path with explicit --lead
+	var standOut bytes.Buffer
+	if err := runTopicCLI([]string{
+		"spawn", "完全独立排查",
+		"--project", proj2Dir,
+		"--standalone",
+		"--lead", "claude",
+	}, "", nil, &standOut); err != nil {
+		t.Fatalf("standalone spawn failed: %v", err)
+	}
+	if !strings.Contains(standOut.String(), "已创建新话题") || !strings.Contains(standOut.String(), "项目：heinote") {
+		t.Fatalf("unexpected standalone output: %s", standOut.String())
+	}
+
+	// Unknown project returns a clear error
+	var badOut bytes.Buffer
+	if err := runTopicCLI([]string{"spawn", "坏项目测试", "--project", "does-not-exist"}, "", nil, &badOut); err == nil {
+		t.Fatalf("expected unknown project error")
+	}
+
 	eng.Wait()
 }

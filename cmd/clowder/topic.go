@@ -42,7 +42,7 @@ func runTopicCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer
 
 func printTopicUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  clowder topic spawn <title> [--tag <path>] [--to <agentIds>] [--prompt <text>] [--source-topic <id>] [--json]")
+	fmt.Fprintln(w, "  clowder topic spawn <title> [--project <id|name|path>] [--standalone] [--tag <path>] [--to <agentIds>] [--lead <agentId>] [--prompt <text>] [--source-topic <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic relations [--topic <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic tag <list|add|rm|set> [paths...] [--topic <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic title <title> [--topic <id>] [--from <agentId>] [--json]")
@@ -68,21 +68,28 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	apiFlag := fs.String("api", "", "Clowder API base URL")
 	sourceTopic := fs.String("source-topic", os.Getenv("CLOWDER_TOPIC_ID"), "Source topic ID")
 	sourceMsg := fs.String("source-message", os.Getenv("CLOWDER_MESSAGE_ID"), "Optional source message ID")
+	var projects multiStringFlag
+	fs.Var(&projects, "project", "Target project ID, name, or directory path (repeatable or comma-separated)")
+	standalone := fs.Bool("standalone", false, "Create an independent topic without inheriting source tags, lineage, or lead")
 	var tags multiStringFlag
 	fs.Var(&tags, "tag", "Multi-level tag path (repeatable or comma-separated)")
 	var targets multiStringFlag
-	fs.Var(&targets, "to", "Agent ID(s) to wake in the spawned subtopic")
-	prompt := fs.String("prompt", "", "Initial prompt to send into the spawned subtopic")
+	fs.Var(&targets, "to", "Agent ID(s) to wake in the spawned topic")
+	leadFlag := fs.String("lead", "", "Optional lead agent ID for the new topic")
+	prompt := fs.String("prompt", "", "Initial prompt to send into the spawned topic")
 	asJSON := fs.Bool("json", false, "Output JSON")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
 		"-api": true, "--api": true,
 		"-source-topic": true, "--source-topic": true,
 		"-source-message": true, "--source-message": true,
+		"-project": true, "--project": true,
 		"-tag": true, "--tag": true,
 		"-to": true, "--to": true,
+		"-lead": true, "--lead": true,
 		"-prompt": true, "--prompt": true,
 	}, map[string]bool{
+		"-standalone": true, "--standalone": true,
 		"-json": true, "--json": true,
 		"-h": true, "--help": true,
 	})
@@ -91,7 +98,7 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if title == "" {
-		return fmt.Errorf("missing subtopic title (usage: clowder topic spawn \"标题\" [--tag \"父/子\"] [--to <id>] [--prompt \"...\"])")
+		return fmt.Errorf("missing topic title (usage: clowder topic spawn \"标题\" [--project <项目>] [--standalone] [--tag \"父/子\"] [--to <id>] [--prompt \"...\"])")
 	}
 	srcID := strings.TrimSpace(*sourceTopic)
 	if srcID == "" {
@@ -107,11 +114,16 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 		SourceTopicID:   srcID,
 		SourceMessageID: strings.TrimSpace(*sourceMsg),
 		Title:           title,
+		ProjectIDs:      []string(projects),
+		Standalone:      *standalone,
 		Tags:            []string(tags),
 		Targets:         []string(targets),
 		Prompt:          strings.TrimSpace(*prompt),
 		FromAgent:       agentID != "",
 		FromAgentID:     agentID,
+	}
+	if lead := strings.TrimSpace(*leadFlag); lead != "" {
+		payload.LeadAgentID = &lead
 	}
 	raw, _ := json.Marshal(payload)
 	endpoint := apiURL + "/api/v1/topics/" + url.PathEscape(srcID) + "/spawn"
@@ -123,7 +135,7 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("spawn subtopic failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("spawn topic failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if *asJSON {
 		_, err = fmt.Fprintln(out, strings.TrimSpace(string(body)))
@@ -133,7 +145,18 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	if err := json.Unmarshal(body, &res); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "已创建子话题：「%s」 (id: %s)\n", res.Topic.Title, res.Topic.ID)
+	if *standalone || len(projects) > 0 {
+		fmt.Fprintf(out, "已创建新话题：「%s」 (id: %s)\n", res.Topic.Title, res.Topic.ID)
+	} else {
+		fmt.Fprintf(out, "已创建子话题：「%s」 (id: %s)\n", res.Topic.Title, res.Topic.ID)
+	}
+	if len(res.Topic.Projects) > 0 {
+		names := make([]string, 0, len(res.Topic.Projects))
+		for _, p := range res.Topic.Projects {
+			names = append(names, p.Name)
+		}
+		fmt.Fprintf(out, "项目：%s\n", strings.Join(names, ", "))
+	}
 	if len(res.Topic.Tags) > 0 {
 		fmt.Fprintf(out, "标签：%s\n", strings.Join(res.Topic.Tags, ", "))
 	}
