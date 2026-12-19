@@ -19,6 +19,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -44,6 +45,7 @@ type backendTarget struct {
 }
 
 func main() {
+	procutil.RestoreHostHomeEnv()
 	initPlatformOverlayScrollbars()
 	netproxy.InstallDefaultTransport()
 	fs := flag.NewFlagSet("clowder-desktop", flag.ContinueOnError)

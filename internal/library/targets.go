@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
@@ -275,10 +276,10 @@ func TargetIDForRuntimeSpec(specID string) string {
 // CLI Tools) and desktop-only apps probe real installed app bundles/executables rather than
 // stale config directories. When usePATH is false (isolated unit tests), host binary/app
 // probing is disabled and presence is inferred solely from synthetic directories in homeDir.
-// If homeDir is empty, os.UserHomeDir() is used.
+// If homeDir is empty, procutil.HostHomeDir() is used (preferring CLOWDER_HOST_HOME).
 func DetectTargets(homeDir string, usePATH bool) []*Target {
 	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
+		homeDir = procutil.HostHomeDir()
 	}
 	hasBin := func(names ...string) bool {
 		if !usePATH {

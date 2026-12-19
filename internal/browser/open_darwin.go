@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type darwinBrowserSpec struct {
@@ -45,7 +47,7 @@ func darwinSpecByID(id string) (darwinBrowserSpec, bool) {
 func detectBrowsersOS() []BrowserInfo {
 	defaultBundle := detectDefaultBundleIDDarwin()
 	runningApps := detectRunningAppsDarwin()
-	home, _ := os.UserHomeDir()
+	home := procutil.HostHomeDir()
 	searchRoots := []string{"/Applications"}
 	if home != "" {
 		searchRoots = append(searchRoots, filepath.Join(home, "Applications"))

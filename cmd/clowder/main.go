@@ -20,6 +20,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // resolveDefaultCLIDBPath prefers CLOWDER_DATA_PATH injected by a running
@@ -36,6 +37,11 @@ func main() {
 	if maybeRunBrowserInterceptShim(os.Args, os.Stderr) {
 		return
 	}
+	// When invoked from an account-isolated agent process (where HOME points to
+	// an account profile dir and CLOWDER_HOST_HOME records the real host home),
+	// restore HOME up front so every host command and spawned child process
+	// operates on the real host instead of polluting the isolated profile.
+	procutil.RestoreHostHomeEnv()
 	netproxy.InstallDefaultTransport()
 	defaultDB := resolveDefaultCLIDBPath()
 	var err error

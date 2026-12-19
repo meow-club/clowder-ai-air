@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/opener"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // BrowserInfo describes a Chromium-based browser installed on the host that can
@@ -56,7 +57,8 @@ func Remove(dir string) error {
 		return errors.New("refusing to remove invalid extension directory")
 	}
 	home, _ := os.UserHomeDir()
-	if home != "" && clean == filepath.Clean(home) {
+	hostHome := procutil.HostHomeDir()
+	if (home != "" && procutil.SamePath(clean, home)) || (hostHome != "" && procutil.SamePath(clean, hostHome)) {
 		return errors.New("refusing to remove home directory")
 	}
 	if _, err := os.Stat(clean); os.IsNotExist(err) {

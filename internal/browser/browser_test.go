@@ -279,3 +279,16 @@ func TestRelayMCPAndThreeLayerAutoReap(t *testing.T) {
 		t.Fatalf("expected idle reaper to close 1 tab, got %d", closed)
 	}
 }
+
+func TestDefaultDirPrefersClowderHostHome(t *testing.T) {
+	isoHome := filepath.Join(t.TempDir(), "isolated")
+	hostHome := filepath.Join(t.TempDir(), "host")
+	t.Setenv("HOME", isoHome)
+	t.Setenv("USERPROFILE", isoHome)
+	t.Setenv("CLOWDER_HOST_HOME", hostHome)
+
+	want := filepath.Join(hostHome, ExtensionFolder)
+	if got := DefaultDir(); got != want {
+		t.Fatalf("DefaultDir(): got %q, want %q", got, want)
+	}
+}

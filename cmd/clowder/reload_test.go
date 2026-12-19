@@ -37,10 +37,13 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 	buildBin(binNew, "v2.0.0-new")
 
 	dbPath := filepath.Join(tmpDir, "clowder.db")
+	fakeHome := filepath.Join(tmpDir, "home")
+	_ = os.MkdirAll(fakeHome, 0o755)
+	isolatedEnv := append(os.Environ(), "HOME="+fakeHome, "CLOWDER_HOST_HOME=")
 
 	// Start old server on an ephemeral loopback port.
 	oldCmd := exec.Command(binOld, "serve", "--addr", "127.0.0.1:0", "--data", dbPath)
-	oldCmd.Env = append(os.Environ(), "CLOWDER_MOCK_DELAY_MS=1800")
+	oldCmd.Env = append(append([]string(nil), isolatedEnv...), "CLOWDER_MOCK_DELAY_MS=1800")
 	var oldLog bytes.Buffer
 	oldCmd.Stdout = &oldLog
 	oldCmd.Stderr = &oldLog
@@ -122,6 +125,7 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 
 	// Trigger `clowder reload` using the NEW binary!
 	reloadCmd := exec.Command(binNew, "reload", "--data", dbPath, "--no-desktop", "--timeout", "20s")
+	reloadCmd.Env = isolatedEnv
 	reloadOut, err := reloadCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("clowder reload failed: %v\noutput:\n%s\nold log:\n%s", err, string(reloadOut), oldLog.String())
@@ -215,9 +219,12 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 	buildBin(binV3, "v3.0.0")
 
 	dbPath := filepath.Join(tmpDir, "clowder.db")
+	fakeHome := filepath.Join(tmpDir, "home")
+	_ = os.MkdirAll(fakeHome, 0o755)
+	isolatedEnv := append(os.Environ(), "HOME="+fakeHome, "CLOWDER_HOST_HOME=")
 
 	v1Cmd := exec.Command(binV1, "serve", "--addr", "127.0.0.1:0", "--data", dbPath)
-	v1Cmd.Env = append(os.Environ(), "CLOWDER_MOCK_DELAY_MS=4000")
+	v1Cmd.Env = append(append([]string(nil), isolatedEnv...), "CLOWDER_MOCK_DELAY_MS=4000")
 	var v1Log bytes.Buffer
 	v1Cmd.Stdout = &v1Log
 	v1Cmd.Stderr = &v1Log
@@ -286,7 +293,9 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 
 	// Reload 1: v1 -> v2 while v1's turn is actively running.
-	out1, err := exec.Command(binV2, "reload", "--data", dbPath, "--no-desktop", "--timeout", "20s").CombinedOutput()
+	cmd1 := exec.Command(binV2, "reload", "--data", dbPath, "--no-desktop", "--timeout", "20s")
+	cmd1.Env = isolatedEnv
+	out1, err := cmd1.CombinedOutput()
 	if err != nil {
 		t.Fatalf("reload v1->v2 failed: %v\n%s\nv1 log:\n%s", err, string(out1), v1Log.String())
 	}
@@ -295,7 +304,9 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 	}
 
 	// Reload 2: v2 -> v3 immediately while v1 is STILL draining and v2 has 0 local turns!
-	out2, err := exec.Command(binV3, "reload", "--data", dbPath, "--no-desktop", "--timeout", "20s").CombinedOutput()
+	cmd2 := exec.Command(binV3, "reload", "--data", dbPath, "--no-desktop", "--timeout", "20s")
+	cmd2.Env = isolatedEnv
+	out2, err := cmd2.CombinedOutput()
 	if err != nil {
 		t.Fatalf("reload v2->v3 failed: %v\n%s\nv1 log:\n%s", err, string(out2), v1Log.String())
 	}

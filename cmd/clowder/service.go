@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -63,9 +65,9 @@ func runServiceCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func serviceConfigPath() (manager, path string, err error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", "", err
+	home := procutil.HostHomeDir()
+	if home == "" {
+		return "", "", fmt.Errorf("failed to resolve user home directory")
 	}
 	switch runtime.GOOS {
 	case "darwin":
@@ -170,7 +172,7 @@ func splitSimpleArgs(raw string) []string {
 func effectiveServicePATH() string {
 	cur := strings.TrimSpace(os.Getenv("PATH"))
 	defaults := []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home := procutil.HostHomeDir(); home != "" {
 		defaults = append([]string{filepath.Join(home, ".local", "bin")}, defaults...)
 	}
 	if cur == "" {

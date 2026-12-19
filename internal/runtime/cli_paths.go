@@ -5,16 +5,14 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // ResolveHostHomeDir returns the real host user home directory, preferring
 // CLOWDER_HOST_HOME when an isolated agent runtime (e.g. Antigravity) overrides HOME.
 func ResolveHostHomeDir() string {
-	if v := strings.TrimSpace(os.Getenv("CLOWDER_HOST_HOME")); v != "" {
-		return v
-	}
-	home, _ := os.UserHomeDir()
-	return home
+	return procutil.HostHomeDir()
 }
 
 // ClaudeConfigDir resolves the active Claude Code configuration directory

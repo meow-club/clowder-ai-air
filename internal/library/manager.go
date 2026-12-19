@@ -37,15 +37,14 @@ type Options struct {
 // DefaultDirForDB returns the library directory sibling to the Clowder SQLite DB file.
 func DefaultDirForDB(dbPath string) string {
 	if strings.TrimSpace(dbPath) == "" {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, ".clowder-l", "library")
+		return filepath.Join(procutil.HostHomeDir(), ".clowder-l", "library")
 	}
 	return filepath.Join(filepath.Dir(filepath.Clean(dbPath)), "library")
 }
 
 // NewManager creates a Library Manager rooted at dir.
 func NewManager(dir string, opts ...Options) *Manager {
-	home, _ := os.UserHomeDir()
+	home := procutil.HostHomeDir()
 	var opt Options
 	if len(opts) > 0 {
 		opt = opts[0]

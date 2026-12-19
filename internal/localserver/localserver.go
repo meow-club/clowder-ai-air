@@ -100,11 +100,7 @@ func DefaultDBPath() string {
 	if v := strings.TrimSpace(os.Getenv("CLOWDER_DATA_PATH")); v != "" {
 		return v
 	}
-	home := strings.TrimSpace(os.Getenv("CLOWDER_HOST_HOME"))
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	return filepath.Join(home, ".clowder-l", "clowder.db")
+	return filepath.Join(procutil.HostHomeDir(), ".clowder-l", "clowder.db")
 }
 
 // NormalizeLoopbackURL normalizes a listen address such as ":3030" or "0.0.0.0:3030"
