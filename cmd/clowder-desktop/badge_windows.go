@@ -33,7 +33,7 @@ func (w *windowsDockBadge) SetLabel(label string) error {
 		if err != nil {
 			return err
 		}
-		desc, _ = syscall.UTF16PtrFromString(fmt.Sprintf("%s 条待读", label))
+		desc, _ = syscall.UTF16PtrFromString(dt(fmt.Sprintf("%s 条待读", label), fmt.Sprintf("%s unread", label)))
 	}
 
 	return application.InvokeSyncWithError(func() error {

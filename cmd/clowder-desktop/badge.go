@@ -44,6 +44,12 @@ func formatTrayTooltip(count int) string {
 	if count <= 0 {
 		return "Clowder AI"
 	}
+	if currentDesktopLocale() == "en" {
+		if count == 1 {
+			return "Clowder AI · 1 unread"
+		}
+		return fmt.Sprintf("Clowder AI · %d unread", count)
+	}
 	return fmt.Sprintf("Clowder AI · %d 条待读", count)
 }
 
@@ -98,6 +104,23 @@ func (c *wailsBadgeController) SetCount(count int) error {
 func (c *wailsBadgeController) Reapply() {
 	c.mu.Lock()
 	if c.closed || !c.hasState || c.count <= 0 {
+		c.mu.Unlock()
+		return
+	}
+	count := c.count
+	platform := c.platform
+	tray := c.tray
+	goos := c.goos
+	c.mu.Unlock()
+
+	_ = applyBadgeState(count, goos, platform, tray)
+}
+
+// RefreshLocale refreshes the tray tooltip (and Windows taskbar overlay description)
+// after the active desktop locale changes.
+func (c *wailsBadgeController) RefreshLocale() {
+	c.mu.Lock()
+	if c.closed || !c.hasState {
 		c.mu.Unlock()
 		return
 	}

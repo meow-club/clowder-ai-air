@@ -66,7 +66,7 @@ func TestFormatQuickBrowserTitle(t *testing.T) {
 	if got := formatQuickBrowserTitle("", "https://example.com/a"); got != "example.com · Clowder AI" {
 		t.Fatalf("empty title fallback got %q", got)
 	}
-	if got := formatQuickBrowserTitle("", ""); got != quickBrowserDefaultTitle {
+	if got := formatQuickBrowserTitle("", ""); got != quickBrowserDefaultWindowTitle() {
 		t.Fatalf("empty both fallback got %q", got)
 	}
 }

@@ -186,9 +186,15 @@ func runEmitCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer)
 }
 
 func printEmitUsage(w io.Writer) {
-	fmt.Fprintln(w, "用法:")
-	fmt.Fprintln(w, "  clowder emit [--source ci] [--key <topicKey> | --topic <topicId>] [--project <dir>]")
-	fmt.Fprintln(w, "               [--title <标题>] [--type <事件类型>] [--url <链接>]")
-	fmt.Fprintln(w, "               [--targets codex,claude] [--mode wake|record|notify] [--dedup <key>]")
-	fmt.Fprintln(w, "               [--token <ingressToken>] [--api <url>] [--json] <正文 | ->")
+	fmt.Fprint(w, cliT(`用法:
+  clowder emit [--source ci] [--key <topicKey> | --topic <topicId>] [--project <dir>]
+               [--title <标题>] [--type <事件类型>] [--url <链接>]
+               [--targets codex,claude] [--mode wake|record|notify] [--dedup <key>]
+               [--token <ingressToken>] [--api <url>] [--json] <正文 | ->
+`, `Usage:
+  clowder emit [--source ci] [--key <topicKey> | --topic <topicId>] [--project <dir>]
+               [--title <title>] [--type <eventType>] [--url <url>]
+               [--targets codex,claude] [--mode wake|record|notify] [--dedup <key>]
+               [--token <ingressToken>] [--api <url>] [--json] <body | ->
+`))
 }

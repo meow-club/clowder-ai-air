@@ -142,7 +142,7 @@ func runCLIToolsCommand(args []string, out io.Writer) error {
 			return nil
 		}
 		if len(rest) == 0 {
-			return errors.New("用法: clowder cli update <id|--all>")
+			return errors.New(cliT("用法: clowder cli update <id|--all>", "Usage: clowder cli update <id|--all>"))
 		}
 		targetID := strings.ToLower(strings.TrimSpace(rest[0]))
 		mgr.CheckAll(ctx, false)
@@ -169,12 +169,19 @@ func runCLIToolsCommand(args []string, out io.Writer) error {
 }
 
 func printCLIToolsHelp(out io.Writer) {
-	fmt.Fprint(out, `clowder cli — 检测本机内置 Agent CLI 版本并一键安装/升级
+	fmt.Fprint(out, cliT(`clowder cli — 检测本机内置 Agent CLI 版本并一键安装/升级
 
 用法:
   clowder cli [status] [--json]           检测全部内置 CLI 当前版本、安装来源与最新版本
   clowder cli install <id> [--json]       自动下载并安装指定 CLI（如 claude / codex / gemini）
   clowder cli update <id> [--json]        按原安装方式升级指定 CLI（如 claude / codex / deepseek）
   clowder cli update --all [--json]       升级全部有新版本的 CLI（不同包管理器并行、同类排队）
-`)
+`, `clowder cli — Check versions and install or upgrade built-in Agent CLIs
+
+Usage:
+  clowder cli [status] [--json]           Check installed version, source, and latest release for all CLIs
+  clowder cli install <id> [--json]       Download and install a CLI (e.g. claude / codex / gemini)
+  clowder cli update <id> [--json]        Upgrade a CLI via its original package manager
+  clowder cli update --all [--json]       Upgrade all outdated CLIs (parallel across package managers)
+`))
 }

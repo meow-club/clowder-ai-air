@@ -19,7 +19,6 @@ import (
 
 const (
 	quickBrowserWindowName       = "quick-browser"
-	quickBrowserDefaultTitle     = "随手看网页 · Clowder AI"
 	quickBrowserDefaultW         = 580
 	quickBrowserMinAutoW         = 480
 	quickBrowserMaxAutoW         = 680
@@ -31,6 +30,10 @@ const (
 	quickBrowserMacMultiTabRailH = 70
 	quickBrowserMaxURLLen        = 4096
 )
+
+func quickBrowserDefaultWindowTitle() string {
+	return dt("随手看网页 · Clowder AI", "Quick Browser · Clowder AI")
+}
 
 var quickBrowserDetachedSeq atomic.Uint64
 
@@ -604,7 +607,7 @@ func formatQuickBrowserTitle(pageTitle, pageURL string) string {
 	if host != "" {
 		return host + " · Clowder AI"
 	}
-	return quickBrowserDefaultTitle
+	return quickBrowserDefaultWindowTitle()
 }
 
 // Open opens rawURL in the reusable preview window. When rawURL is empty, it
@@ -1695,23 +1698,37 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
 	if norm.Dark {
 		darkAttr = ` data-theme="dark"`
 	}
+	langAttr := string(currentDesktopLocale())
+	railTitle := dt("随手看网页", "Quick Browser")
+	closeLabel := dt("收起窗口", "Hide window")
+	docTitle := quickBrowserDefaultWindowTitle()
+	startDesc := dt(
+		"输入任意网址在右侧并排预览，收起后会自动保留登录态与位置。",
+		"Enter any URL to preview side-by-side. Login state and position are preserved when hidden.",
+	)
+	urlPlaceholder := dt("github.com/... 或 localhost:3000", "github.com/... or localhost:3000")
+	goLabel := dt("前往", "Go")
+	hintText := dt(
+		fmt.Sprintf("按 %sL 随时编辑网址 · 按 %sW 收起", mod, mod),
+		fmt.Sprintf("Press %sL to edit URL · Press %sW to hide", mod, mod),
+	)
 	railHTML := ""
 	wrapOffset := 0
 	if includeRail {
 		wrapOffset = railH
 		railHTML = fmt.Sprintf(`<header class="rail" id="rail">
-  <span class="rail-title">随手看网页</span>
-  <button type="button" class="rail-btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
+  <span class="rail-title">%s</span>
+  <button type="button" class="rail-btn" id="close" title="%s (%sW)" aria-label="%s">
     <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
   </button>
-</header>`, mod)
+</header>`, railTitle, closeLabel, mod, closeLabel)
 	}
 	return fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN"%s>
+<html lang="%s"%s>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>随手看网页 · Clowder AI</title>
+<title>%s</title>
 <style>
   :root {
     --shell: %s;
@@ -1840,13 +1857,13 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
 %s
 <div class="wrap">
   <div class="panel">
-    <h1>随手看网页</h1>
-    <p>输入任意网址在右侧并排预览，收起后会自动保留登录态与位置。</p>
+    <h1>%s</h1>
+    <p>%s</p>
     <form id="f">
-      <input id="u" type="text" placeholder="github.com/... 或 localhost:3000" autocomplete="off" spellcheck="false" autofocus />
-      <button type="submit">前往</button>
+      <input id="u" type="text" placeholder="%s" autocomplete="off" spellcheck="false" autofocus />
+      <button type="submit">%s</button>
     </form>
-    <div class="hint">按 %sL 随时编辑网址 · 按 %sW 收起</div>
+    <div class="hint">%s</div>
   </div>
 </div>
 <script>
@@ -1903,7 +1920,7 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
 })();
 </script>
 </body>
-</html>`, darkAttr, norm.BackgroundColor, railH, wrapOffset, railHTML, mod, mod, string(tokenJSON), isMac)
+</html>`, langAttr, darkAttr, docTitle, norm.BackgroundColor, railH, wrapOffset, railHTML, railTitle, startDesc, urlPlaceholder, goLabel, hintText, string(tokenJSON), isMac)
 }
 
 // buildQuickBrowserChromeBarHTML builds the standalone top toolbar (and
@@ -1922,8 +1939,23 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
 		darkAttr = ` data-theme="dark"`
 	}
 	initURLJSON, _ := json.Marshal(strings.TrimSpace(initialURL))
+	langAttr := string(currentDesktopLocale())
+	newTabLbl := dt("新建标签页", "New tab")
+	backLbl := dt("后退", "Back")
+	fwdLbl := dt("前进", "Forward")
+	reloadLbl := dt("刷新", "Reload")
+	editURLLbl := dt("点击编辑网址", "Click to edit URL")
+	urlInputPH := dt("输入网址回车前往…", "Enter URL and press Enter…")
+	copyLbl := dt("复制当前链接", "Copy current link")
+	chatLbl := dt("发回猫咖输入框", "Send to Clowder composer")
+	detachLbl := dt("拆成独立窗口", "Detach to standalone window")
+	extLbl := dt("在默认浏览器中打开", "Open in default browser")
+	closeLbl := dt("收起窗口", "Hide window")
+	defaultDispJSON, _ := json.Marshal(dt("随手看网页", "Quick Browser"))
+	newTabTitleJSON, _ := json.Marshal(dt("新标签页", "New Tab"))
+	closeTabTitleJSON, _ := json.Marshal(dt("关闭标签页", "Close tab"))
 	return fmt.Sprintf(`<!doctype html>
-<html lang="zh-CN"%s>
+<html lang="%s"%s>
 <head>
 <meta charset="utf-8" />
 <style>
@@ -2165,46 +2197,46 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
 <div class="chrome" id="chrome">
   <div class="tab-strip" id="tabStrip">
     <div class="tabs-scroll" id="tabsScroll"></div>
-    <button type="button" class="tab-add" id="newTabStrip" title="新建标签页 (%sT)" aria-label="新建标签页">
+    <button type="button" class="tab-add" id="newTabStrip" title="%s (%sT)" aria-label="%s">
       <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
     </button>
   </div>
   <header class="rail" id="rail">
     <div class="group">
-      <button type="button" class="btn" id="back" title="后退 (%s[)" aria-label="后退" disabled>
+      <button type="button" class="btn" id="back" title="%s (%s[)" aria-label="%s" disabled>
         <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
       </button>
-      <button type="button" class="btn" id="fwd" title="前进 (%s])" aria-label="前进" disabled>
+      <button type="button" class="btn" id="fwd" title="%s (%s])" aria-label="%s" disabled>
         <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </button>
-      <button type="button" class="btn" id="reload" title="刷新 (%sR)" aria-label="刷新">
+      <button type="button" class="btn" id="reload" title="%s (%sR)" aria-label="%s">
         <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
       </button>
     </div>
     <div class="center">
-      <button type="button" class="url-btn" id="urlBtn" title="点击编辑网址 (%sL)"></button>
+      <button type="button" class="url-btn" id="urlBtn" title="%s (%sL)"></button>
       <form class="url-form" id="urlForm">
-        <input type="text" class="url-input" id="urlInput" placeholder="输入网址回车前往…" autocomplete="off" spellcheck="false" />
+        <input type="text" class="url-input" id="urlInput" placeholder="%s" autocomplete="off" spellcheck="false" />
       </form>
     </div>
     <div class="group">
-      <button type="button" class="btn" id="newTabInline" title="新建标签页 (%sT)" aria-label="新建标签页">
+      <button type="button" class="btn" id="newTabInline" title="%s (%sT)" aria-label="%s">
         <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
       </button>
-      <button type="button" class="btn" id="copy" title="复制当前链接" aria-label="复制当前链接">
+      <button type="button" class="btn" id="copy" title="%s" aria-label="%s">
         <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
       </button>
-      <button type="button" class="btn" id="chat" title="发回猫咖输入框" aria-label="发回猫咖输入框">
+      <button type="button" class="btn" id="chat" title="%s" aria-label="%s">
         <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
       </button>
-      <button type="button" class="btn" id="detach" title="拆成独立窗口" aria-label="拆成独立窗口">
+      <button type="button" class="btn" id="detach" title="%s" aria-label="%s">
         <svg viewBox="0 0 24 24"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7 20h12a2 2 0 0 0 2-2V9"/></svg>
       </button>
-      <button type="button" class="btn" id="ext" title="在默认浏览器中打开 (%sO)" aria-label="在默认浏览器中打开">
+      <button type="button" class="btn" id="ext" title="%s (%sO)" aria-label="%s">
         <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
       </button>
       <span class="sep"></span>
-      <button type="button" class="btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
+      <button type="button" class="btn" id="close" title="%s (%sW)" aria-label="%s">
         <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
       </button>
     </div>
@@ -2225,7 +2257,7 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
   }
 
   function formatDisplay(raw) {
-    if (!raw) return "随手看网页";
+    if (!raw) return %s;
     try {
       const u = new URL(raw);
       const path = (u.pathname && u.pathname !== "/") ? u.pathname : "";
@@ -2239,7 +2271,7 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
     const t = (tab && tab.title ? String(tab.title) : "").trim();
     if (t) return t;
     const u = (tab && tab.url ? String(tab.url) : "").trim();
-    if (!u) return "新标签页";
+    if (!u) return %s;
     try {
       return new URL(u).host || u;
     } catch (_) {
@@ -2354,7 +2386,7 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
 
       const x = document.createElement("span");
       x.className = "tab-x";
-      x.title = "关闭标签页";
+      x.title = %s;
       x.innerHTML = CLOSE_XS;
       x.addEventListener("click", function(ev) {
         ev.stopPropagation();
@@ -2394,7 +2426,24 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
 })();
 </script>
 </body>
-</html>`, darkAttr, norm.BackgroundColor, railH, railH, mod, mod, mod, mod, mod, mod, mod, mod, string(initURLJSON))
+</html>`,
+		langAttr, darkAttr, norm.BackgroundColor, railH, railH,
+		newTabLbl, mod, newTabLbl,
+		backLbl, mod, backLbl,
+		fwdLbl, mod, fwdLbl,
+		reloadLbl, mod, reloadLbl,
+		editURLLbl, mod, urlInputPH,
+		newTabLbl, mod, newTabLbl,
+		copyLbl, copyLbl,
+		chatLbl, chatLbl,
+		detachLbl, detachLbl,
+		extLbl, mod, extLbl,
+		closeLbl, mod, closeLbl,
+		string(initURLJSON),
+		string(defaultDispJSON),
+		string(newTabTitleJSON),
+		string(closeTabTitleJSON),
+	)
 }
 
 // buildQuickBrowserPageHelperJS is injected into each inner webpage WKWebView
@@ -2785,9 +2834,9 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
 
   const leftGroup = document.createElement("div");
   leftGroup.className = "group";
-  const btnBack = makeBtn(ICONS.back, "后退 (" + MOD + "[)", function() { window.history.back(); });
-  const btnFwd = makeBtn(ICONS.fwd, "前进 (" + MOD + "])", function() { window.history.forward(); });
-  const btnReload = makeBtn(ICONS.reload, "刷新 (" + MOD + "R)", function() { window.location.reload(); });
+  const btnBack = makeBtn(ICONS.back, ` + fmt.Sprintf("%q", dt("后退", "Back")) + ` + " (" + MOD + "[)", function() { window.history.back(); });
+  const btnFwd = makeBtn(ICONS.fwd, ` + fmt.Sprintf("%q", dt("前进", "Forward")) + ` + " (" + MOD + "])", function() { window.history.forward(); });
+  const btnReload = makeBtn(ICONS.reload, ` + fmt.Sprintf("%q", dt("刷新", "Reload")) + ` + " (" + MOD + "R)", function() { window.location.reload(); });
   leftGroup.appendChild(btnBack);
   leftGroup.appendChild(btnFwd);
   leftGroup.appendChild(btnReload);
@@ -2798,7 +2847,7 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
   const urlBtn = document.createElement("button");
   urlBtn.type = "button";
   urlBtn.className = "url-btn";
-  urlBtn.title = "点击编辑网址 (" + MOD + "L)";
+  urlBtn.title = ` + fmt.Sprintf("%q", dt("点击编辑网址", "Click to edit URL")) + ` + " (" + MOD + "L)";
 
   const urlForm = document.createElement("form");
   urlForm.className = "url-form";
@@ -2815,26 +2864,26 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
   const rightGroup = document.createElement("div");
   rightGroup.className = "group";
 
-  const btnCopy = makeBtn(ICONS.copy, "复制当前链接", function() {
+  const btnCopy = makeBtn(ICONS.copy, ` + fmt.Sprintf("%q", dt("复制当前链接", "Copy current link")) + `, function() {
     const href = window.location.href;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(href).then(function() { flashCheck(btnCopy, ICONS.copy); }).catch(function(){});
     }
   });
 
-  const btnChat = makeBtn(ICONS.chat, "发回猫咖输入框", function() {
+  const btnChat = makeBtn(ICONS.chat, ` + fmt.Sprintf("%q", dt("发回猫咖输入框", "Send to Clowder composer")) + `, function() {
     post({ action: "send-to-chat", url: window.location.href, title: document.title || "" });
     flashCheck(btnChat, ICONS.chat);
   });
 
-  const btnExt = makeBtn(ICONS.ext, "在默认浏览器中打开 (" + MOD + "O)", function() {
+  const btnExt = makeBtn(ICONS.ext, ` + fmt.Sprintf("%q", dt("在默认浏览器中打开", "Open in default browser")) + ` + " (" + MOD + "O)", function() {
     post({ action: "open-external", url: window.location.href });
   });
 
   const sep = document.createElement("span");
   sep.className = "sep";
 
-  const btnClose = makeBtn(ICONS.close, "收起窗口 (" + MOD + "W)", function() {
+  const btnClose = makeBtn(ICONS.close, ` + fmt.Sprintf("%q", dt("收起窗口", "Hide window")) + ` + " (" + MOD + "W)", function() {
     post({ action: "close" });
   });
 

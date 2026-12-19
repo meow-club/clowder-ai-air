@@ -33,7 +33,10 @@ func resolveBrowserAPIURL(explicit, defaultDB string) string {
 
 func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "用法:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]")
+		fmt.Fprintln(out, cliT(
+			"用法:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]",
+			"Usage:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]",
+		))
 		return nil
 	}
 	switch args[0] {
@@ -69,7 +72,7 @@ func runSearchCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if query == "" {
-		fmt.Fprintln(out, "用法: clowder search [-n 5] [--json] <查询关键词>")
+		fmt.Fprintln(out, cliT("用法: clowder search [-n 5] [--json] <查询关键词>", "Usage: clowder search [-n 5] [--json] <query>"))
 		return nil
 	}
 	base := resolveBrowserAPIURL(*apiURL, *dataPath)
@@ -98,12 +101,17 @@ func runSearchCLI(args []string, defaultDB string, out io.Writer) error {
 
 func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintf(out, `用法:
+		fmt.Fprint(out, cliT(`用法:
   clowder browser install   [--dir ~/Clowder Browser Extension] [--open]  释放扩展文件夹（可自动弹出 Chrome）
   clowder browser uninstall [--keep-folder] [--open]                      一键卸载 MCP、清空标签并删除扩展目录
   clowder browser status    [--json]                                      查看扩展连接与托管标签数
   clowder browser clean                                                   一键关闭全部 Agent 托管标签页
-`)
+`, `Usage:
+  clowder browser install   [--dir ~/Clowder Browser Extension] [--open]  Extract extension folder (optionally open Chrome)
+  clowder browser uninstall [--keep-folder] [--open]                      Uninstall MCP, close tabs, and delete extension folder
+  clowder browser status    [--json]                                      Show extension connection and managed tab count
+  clowder browser clean                                                   Close all agent-managed browser tabs
+`))
 		return nil
 	}
 

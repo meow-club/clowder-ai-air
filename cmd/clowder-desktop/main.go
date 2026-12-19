@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/server"
@@ -141,6 +142,14 @@ func main() {
 		log.Fatalf("clowder desktop startup failed: %v", err)
 	}
 	applog.Info("desktop", "backend.ready", "url", backend.URL, "attached", backend.Attached)
+	// Sync desktop shell locale from the active backend before creating tray & window UI.
+	{
+		locCtx, locCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		if loc, ok := fetchBackendLocale(locCtx, backend.URL); ok {
+			setDesktopLocale(loc)
+		}
+		locCancel()
+	}
 	backendCtrl := newDesktopBackendController(backend, *addr, *dataPath, version, handoverHooks, &quitting)
 	watchdogStop := make(chan struct{})
 	var stopWatchdogOnce sync.Once
@@ -234,7 +243,7 @@ func main() {
 	}
 	newApp := application.New(application.Options{
 		Name:        "Clowder AI",
-		Description: "本地多 Agent 协作工作台",
+		Description: dt("本地多 Agent 协作工作台", "Local Multi-Agent Collaboration Workbench"),
 		Icon:        appIcon,
 		Services: []application.Service{
 			application.NewService(safeNotifier),
@@ -336,10 +345,12 @@ func main() {
 	})
 
 	trayMenu := app.NewMenu()
-	trayMenu.Add("打开 Clowder AI").OnClick(func(_ *application.Context) {
+	openWinItem := trayMenu.Add(dt("打开 Clowder AI", "Open Clowder AI"))
+	openWinItem.OnClick(func(_ *application.Context) {
 		showMainWindow()
 	})
-	trayMenu.Add("在浏览器中打开").OnClick(func(_ *application.Context) {
+	openBrowserItem := trayMenu.Add(dt("在浏览器中打开", "Open in Browser"))
+	openBrowserItem.OnClick(func(_ *application.Context) {
 		curURL, _, _ := backendCtrl.Current()
 		if curURL != "" {
 			if err := openAppURL(app, curURL); err != nil {
@@ -349,9 +360,10 @@ func main() {
 	})
 	trayMenu.AddSeparator()
 
+	var autostartItem *application.MenuItem
 	autostartEnabled, autostartErr := app.Autostart.IsEnabled()
 	if autostartErr == nil {
-		autostartItem := trayMenu.AddCheckbox("开机自启", autostartEnabled)
+		autostartItem = trayMenu.AddCheckbox(dt("开机自启", "Launch at Login"), autostartEnabled)
 		autostartItem.OnClick(func(_ *application.Context) {
 			if autostartItem.Checked() {
 				if err := app.Autostart.Enable(); err != nil {
@@ -369,15 +381,21 @@ func main() {
 
 	formatModeLabel := func(urlStr string, attached bool) string {
 		if attached {
-			return fmt.Sprintf("版本 %s · 后台服务 (%s)", version, urlStr)
+			return dt(
+				fmt.Sprintf("版本 %s · 后台服务 (%s)", version, urlStr),
+				fmt.Sprintf("Version %s · External Server (%s)", version, urlStr),
+			)
 		}
-		return fmt.Sprintf("版本 %s · 内置服务 (%s)", version, urlStr)
+		return dt(
+			fmt.Sprintf("版本 %s · 内置服务 (%s)", version, urlStr),
+			fmt.Sprintf("Version %s · Embedded Server (%s)", version, urlStr),
+		)
 	}
 	infoItem := trayMenu.Add(formatModeLabel(backend.URL, backend.Attached))
 	infoItem.SetEnabled(false)
 
 	var deskUpdater *desktopUpdater
-	updateItem := trayMenu.Add("检查更新…")
+	updateItem := trayMenu.Add(dt("检查更新…", "Check for Updates…"))
 	updateItem.OnClick(func(_ *application.Context) {
 		if deskUpdater != nil {
 			deskUpdater.OnMenuClick()
@@ -390,6 +408,35 @@ func main() {
 		deskUpdater.SetCallbacks(bridge.EmitUpdateStatus, bridge.EmitOpenUpdateModal)
 	}
 	deskUpdater.StartBackgroundLoop()
+
+	trayMenu.AddSeparator()
+	quitItem := trayMenu.Add(dt("退出 Clowder AI", "Quit Clowder AI"))
+	quitItem.OnClick(func(_ *application.Context) {
+		quitting.Store(true)
+		app.Quit()
+	})
+	tray.SetMenu(trayMenu)
+
+	refreshDesktopLocaleUI := func(_ i18n.Locale) {
+		curURL, attached, _ := backendCtrl.Current()
+		application.InvokeAsync(func() {
+			openWinItem.SetLabel(dt("打开 Clowder AI", "Open Clowder AI"))
+			openBrowserItem.SetLabel(dt("在浏览器中打开", "Open in Browser"))
+			if autostartItem != nil {
+				autostartItem.SetLabel(dt("开机自启", "Launch at Login"))
+			}
+			infoItem.SetLabel(formatModeLabel(curURL, attached))
+			if deskUpdater != nil {
+				deskUpdater.RefreshLocale()
+			}
+			quitItem.SetLabel(dt("退出 Clowder AI", "Quit Clowder AI"))
+			if badgeCtrl != nil {
+				badgeCtrl.RefreshLocale()
+			}
+		})
+	}
+	localeWatcher := newDesktopLocaleWatcher(refreshDesktopLocaleUI)
+	localeWatcher.Start(backend.URL, watchdogStop)
 
 	backendCtrl.SetOnBackendChanged(func(prevURL string, next *backendTarget) {
 		if next == nil {
@@ -404,6 +451,7 @@ func main() {
 		if deskUpdater != nil {
 			deskUpdater.SetBackend(next.URL, next.Instance)
 		}
+		localeWatcher.SetBackendURL(next.URL)
 		nextWindowURL := next.URL
 		if br != nil {
 			nextWindowURL = br.WindowURL(next.URL)
@@ -417,13 +465,6 @@ func main() {
 		})
 	})
 	backendCtrl.StartAttachedWatchdog(watchdogStop)
-
-	trayMenu.AddSeparator()
-	trayMenu.Add("退出 Clowder AI").OnClick(func(_ *application.Context) {
-		quitting.Store(true)
-		app.Quit()
-	})
-	tray.SetMenu(trayMenu)
 
 	if err := app.Run(); err != nil {
 		if runtime.GOOS == "windows" && handleDesktopError(err, true, quitting.Load(), uiReady.Load(), currentBackendURL, cleanupDesktop) {

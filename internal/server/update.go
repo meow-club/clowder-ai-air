@@ -15,6 +15,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
@@ -384,15 +385,28 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	isGoRun := exeErr != nil || exePath == "" || strings.Contains(exePath, string(filepath.Separator)+"go-build")
 	forceSelfUpdate := strings.TrimSpace(os.Getenv("CLOWDER_FORCE_SELF_UPDATE")) == "1"
 
+	loc := s.store.GetResolvedLocale(r.Context())
 	canSelfUpdate := false
 	unsupportedReason := ""
 	switch {
 	case !forceSelfUpdate && !updater.IsReleaseSemver(curVer):
-		unsupportedReason = "当前为源码或非发布版本，请在仓库执行 `clowder update --from-source` 或前往发布页下载。"
+		unsupportedReason = i18n.Pick(
+			loc,
+			"当前为源码或非发布版本，请在仓库执行 `clowder update --from-source` 或前往发布页下载。",
+			"Running a source or dev build. Run `clowder update --from-source` in the repo or download a release binary.",
+		)
 	case isGoRun:
-		unsupportedReason = "当前通过 `go run` 临时构建运行，无法原地替换二进制，请执行 `clowder update --from-source`。"
+		unsupportedReason = i18n.Pick(
+			loc,
+			"当前通过 `go run` 临时构建运行，无法原地替换二进制，请执行 `clowder update --from-source`。",
+			"Running via temporary `go run` build; cannot replace binary in place. Run `clowder update --from-source`.",
+		)
 	case !hasAsset:
-		unsupportedReason = fmt.Sprintf("Release %s 未包含当前平台的安装包（%s）或 checksums.txt。", rel.TagName, assetName)
+		unsupportedReason = i18n.Pick(
+			loc,
+			fmt.Sprintf("Release %s 未包含当前平台的安装包（%s）或 checksums.txt。", rel.TagName, assetName),
+			fmt.Sprintf("Release %s does not contain an asset for this platform (%s) or checksums.txt.", rel.TagName, assetName),
+		)
 	default:
 		canSelfUpdate = true
 	}
@@ -429,16 +443,17 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, snap)
 		return
 	}
+	loc := s.store.GetResolvedLocale(r.Context())
 	if !mgr.status.Available || mgr.status.LatestVersion == "" {
 		snap := copyUpdateStatus(mgr.status)
 		mgr.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "当前没有待安装的新版本", "status": snap})
+		writeJSON(w, http.StatusConflict, map[string]any{"error": i18n.Pick(loc, "当前没有待安装的新版本", "No pending update to install"), "status": snap})
 		return
 	}
 	if !mgr.status.CanSelfUpdate {
 		reason := mgr.status.UnsupportedReason
 		if reason == "" {
-			reason = "当前运行方式不支持自动更新"
+			reason = i18n.Pick(loc, "当前运行方式不支持自动更新", "Auto-update is not supported for this runtime")
 		}
 		snap := copyUpdateStatus(mgr.status)
 		mgr.mu.Unlock()
@@ -449,7 +464,7 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 	if exeErr != nil || exePath == "" {
 		snap := copyUpdateStatus(mgr.status)
 		mgr.mu.Unlock()
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "无法定位当前可执行文件路径", "status": snap})
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": i18n.Pick(loc, "无法定位当前可执行文件路径", "Unable to locate current executable path"), "status": snap})
 		return
 	}
 	curVer := mgr.status.CurrentVersion
@@ -530,9 +545,14 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		if hoErr == nil {
 			return
 		}
+		loc := s.store.GetResolvedLocale(context.Background())
 		mgr.mu.Lock()
 		mgr.status.State = updater.UpdateStateWaitingIdle
-		mgr.status.Error = fmt.Sprintf("新版本 %s 已安装完成，但热交接未完成（%v），请重启服务生效。", tag, hoErr)
+		mgr.status.Error = i18n.Pick(
+			loc,
+			fmt.Sprintf("新版本 %s 已安装完成，但热交接未完成（%v），请重启服务生效。", tag, hoErr),
+			fmt.Sprintf("Version %s installed, but hot handover failed (%v). Please restart the server to apply.", tag, hoErr),
+		)
 		snapFail := copyUpdateStatus(mgr.status)
 		mgr.mu.Unlock()
 		s.publishUpdateState(snapFail)

@@ -81,6 +81,7 @@ func (s *Server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res := s.quotas.GetQuotas(r.Context(), force, strings.TrimSpace(q.Get("provider")), days)
+	res = usage.LocalizeQuotasResponse(res, s.store.GetResolvedLocale(r.Context()))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -93,6 +94,7 @@ func (s *Server) handleRefreshUsageQuotas(w http.ResponseWriter, r *http.Request
 		}
 	}
 	res := s.quotas.GetQuotas(r.Context(), true, strings.TrimSpace(q.Get("provider")), days)
+	res = usage.LocalizeQuotasResponse(res, s.store.GetResolvedLocale(r.Context()))
 	writeJSON(w, http.StatusOK, res)
 }
 

@@ -49,7 +49,7 @@ func runPluginCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func printPluginHelp(out io.Writer) {
-	fmt.Fprint(out, `管理猫咖外部 CLI 插件（支持 Git 单插件仓/合集仓、压缩包 URL 与本地目录）
+	fmt.Fprint(out, cliT(`管理猫咖外部 CLI 插件（支持 Git 单插件仓/合集仓、压缩包 URL 与本地目录）
 
 用法:
   clowder plugin list     [--json] [--data ...]
@@ -61,7 +61,19 @@ func printPluginHelp(out io.Writer) {
   clowder plugin disable  <id>                         禁用插件
   clowder plugin remove   <id>                         卸载插件
   clowder plugin reload                                通知运行中的服务从磁盘重载插件
-`)
+`, `Manage external Clowder CLI plugins (Git repos, collections, archive URLs, or local dirs)
+
+Usage:
+  clowder plugin list     [--json] [--data ...]
+  clowder plugin discover [--refresh] [--direct] [--query keyword] [--json] Discover community plugins via GitHub topic:clowder-plugin
+  clowder plugin install  <git-url|owner/repo|archive-url|local-dir> [--path <subdir>] [--ref <branch/tag>] [--only id1,id2] [--json]
+  clowder plugin check    [--json]                     Check installed plugins for remote updates
+  clowder plugin update   [id | --all] [--json]        Update a specific plugin or all remote plugins
+  clowder plugin enable   <id>                         Enable a plugin
+  clowder plugin disable  <id>                         Disable a plugin
+  clowder plugin remove   <id>                         Uninstall a plugin
+  clowder plugin reload                                Tell running server to reload plugins from disk
+`))
 }
 
 func runningPluginServerBase(dataPath string) string {

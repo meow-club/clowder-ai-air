@@ -108,7 +108,7 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 
 	case "switch", "use":
 		if len(rest) < 2 {
-			return errors.New("用法: clowder accounts switch <cli> <备注|邮箱|ID>")
+			return errors.New(cliT("用法: clowder accounts switch <cli> <备注|邮箱|ID>", "Usage: clowder accounts switch <cli> <label|email|id>"))
 		}
 		view, err := mgr.SwitchByAdapter(ctx, rest[0], strings.Join(rest[1:], " "))
 		if err != nil {
@@ -133,7 +133,7 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 
 	case "auto-switch":
 		if len(rest) < 2 {
-			return errors.New("用法: clowder accounts auto-switch <cli> <on|off>")
+			return errors.New(cliT("用法: clowder accounts auto-switch <cli> <on|off>", "Usage: clowder accounts auto-switch <cli> <on|off>"))
 		}
 		on := strings.EqualFold(rest[1], "on") || strings.EqualFold(rest[1], "true") || rest[1] == "1"
 		auto, err := mgr.SetAutoSwitch(rest[0], on)
@@ -157,12 +157,19 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func printAccountsHelp(out io.Writer) {
-	fmt.Fprint(out, `clowder accounts — 管理全量内置 CLI 的多账号保险库
+	fmt.Fprint(out, cliT(`clowder accounts — 管理全量内置 CLI 的多账号保险库
 
 用法:
   clowder accounts [list] [--json]               列出全部已记住账号与当前活跃状态
   clowder accounts switch <cli> <备注|邮箱|ID>   单持有者原子切换账号
   clowder accounts import-magpie                 从本机 Magpie logins.json 导入账号
   clowder accounts auto-switch <cli> on|off      开关「额度耗尽自动切下一个」
-`)
+`, `clowder accounts — Manage multi-account vault for all built-in CLIs
+
+Usage:
+  clowder accounts [list] [--json]               List all saved accounts and active status
+  clowder accounts switch <cli> <label|email|id> Atomically switch the active account
+  clowder accounts import-magpie                 Import accounts from local Magpie logins.json
+  clowder accounts auto-switch <cli> on|off      Toggle auto-switch on quota exhaustion
+`))
 }

@@ -908,7 +908,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	e.broker.Publish(in.TopicID, SSEEvent{Type: "message_created", Data: userMsg})
 
 	if len(routing.TargetAgentIDs) == 0 {
-		e.updateTopicStatus(in.TopicID, store.TopicIdle, "暂无可用成员")
+		e.updateTopicStatus(in.TopicID, store.TopicIdle, i18n.Pick(e.resolvedLocale(ctx), "暂无可用成员", "No available members"))
 		return PostResult{Message: userMsg, Routing: routing}, nil
 	}
 
@@ -1304,9 +1304,18 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 		}
 	}
 
-	note := fmt.Sprintf("@了你：%s", truncateHeadTail(reason, 48))
+	loc := e.resolvedLocale(ctx)
+	note := i18n.Pick(
+		loc,
+		fmt.Sprintf("@了你：%s", truncateHeadTail(reason, 48)),
+		fmt.Sprintf("Mentioned you: %s", truncateHeadTail(reason, 48)),
+	)
 	if fromLabel != "" {
-		note = fmt.Sprintf("%s @了你：%s", fromLabel, truncateHeadTail(reason, 48))
+		note = i18n.Pick(
+			loc,
+			fmt.Sprintf("%s @了你：%s", fromLabel, truncateHeadTail(reason, 48)),
+			fmt.Sprintf("%s mentioned you: %s", fromLabel, truncateHeadTail(reason, 48)),
+		)
 	}
 
 	// Attach reason to the sender's currently running turn so the finished message also carries `pingReason`.
@@ -1518,7 +1527,7 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 
 	// Special handling for legacy "stop here" decision cards.
 	if option == "先停在这里" {
-		e.updateTopicStatus(topicID, store.TopicIdle, "已暂停自动接力")
+		e.updateTopicStatus(topicID, store.TopicIdle, i18n.Pick(e.resolvedLocale(ctx), "已暂停自动接力", "Auto-handoff paused"))
 		return msg, nil
 	}
 
@@ -1711,6 +1720,7 @@ func (e *Engine) cancelTopic(topicID, agentID string, keepQueue bool) {
 		tp.EndlessMode = false
 		tp.EndlessRounds = 0
 	}
+	loc := e.resolvedLocale(ctx)
 	if len(remainingIDs) > 0 {
 		names := make([]string, 0, len(remainingIDs))
 		for _, id := range remainingIDs {
@@ -1721,11 +1731,15 @@ func (e *Engine) cancelTopic(topicID, agentID string, keepQueue bool) {
 			}
 		}
 		tp.Status = store.TopicWorking
-		tp.StatusNote = fmt.Sprintf("%s 干活中", strings.Join(names, "、"))
+		tp.StatusNote = i18n.Pick(
+			loc,
+			fmt.Sprintf("%s 干活中", strings.Join(names, "、")),
+			fmt.Sprintf("%s working", strings.Join(names, ", ")),
+		)
 	} else {
 		tp.NeedsReplyNote = ""
 		tp.Status = store.TopicIdle
-		tp.StatusNote = "已手动停止"
+		tp.StatusNote = i18n.Pick(loc, "已手动停止", "Stopped manually")
 	}
 	if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 		e.publishTopicUpdated(updated)
@@ -1871,7 +1885,16 @@ func (e *Engine) dispatchTargetsWithOptions(
 	}
 
 	effortOverride = strings.TrimSpace(effortOverride)
-	e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(targets, "、")))
+	loc := e.resolvedLocale(context.Background())
+	e.updateTopicStatus(
+		topicID,
+		store.TopicWorking,
+		i18n.Pick(
+			loc,
+			fmt.Sprintf("%s 干活中", strings.Join(targets, "、")),
+			fmt.Sprintf("%s working", strings.Join(targets, ", ")),
+		),
+	)
 
 	if mode == ModeExecute && len(targets) > 1 {
 		e.wg.Add(1)

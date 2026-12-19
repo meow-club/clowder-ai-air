@@ -10,8 +10,10 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 // SetAccountsManager attaches the multi-account vault manager and wires cross-module
@@ -96,6 +98,34 @@ func (s *Server) requireAccounts(w http.ResponseWriter) *accounts.Manager {
 	return s.accounts
 }
 
+func localizeAccountView(v accounts.AccountView, loc i18n.Locale) accounts.AccountView {
+	if loc != i18n.LocaleEn || v.Quota == nil || len(v.Quota.Windows) == 0 {
+		return v
+	}
+	qCopy := *v.Quota
+	wins := make([]accounts.QuotaWindow, len(qCopy.Windows))
+	for i, w := range qCopy.Windows {
+		w.Name = usage.LocalizeQuotaText(w.Name, loc)
+		w.Display = usage.LocalizeQuotaText(w.Display, loc)
+		wins[i] = w
+	}
+	qCopy.Windows = wins
+	v.Quota = &qCopy
+	return v
+}
+
+func localizeAccountsSnapshot(snap accounts.ListSnapshot, loc i18n.Locale) accounts.ListSnapshot {
+	if loc != i18n.LocaleEn || len(snap.Accounts) == 0 {
+		return snap
+	}
+	accs := make([]accounts.AccountView, len(snap.Accounts))
+	for i, a := range snap.Accounts {
+		accs[i] = localizeAccountView(a, loc)
+	}
+	snap.Accounts = accs
+	return snap
+}
+
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	mgr := s.requireAccounts(w)
 	if mgr == nil {
@@ -108,6 +138,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	} else {
 		snap = mgr.List(r.Context())
 	}
+	snap = localizeAccountsSnapshot(snap, s.store.GetResolvedLocale(r.Context()))
 	writeJSON(w, http.StatusOK, snap)
 }
 
@@ -346,9 +377,10 @@ func (s *Server) handleRefreshAccountQuota(w http.ResponseWriter, r *http.Reques
 		s.ClearAdapterAuthFailures(view.Adapter)
 	}
 	s.publishAgentsChanged(r.Context(), nil)
+	loc := s.store.GetResolvedLocale(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"account":  view,
-		"snapshot": mgr.List(r.Context()),
+		"account":  localizeAccountView(view, loc),
+		"snapshot": localizeAccountsSnapshot(mgr.List(r.Context()), loc),
 	})
 }
 
@@ -357,7 +389,7 @@ func (s *Server) handleRefreshAllAccountsQuota(w http.ResponseWriter, r *http.Re
 	if mgr == nil {
 		return
 	}
-	snap := mgr.ProbeAll(r.Context())
+	snap := localizeAccountsSnapshot(mgr.ProbeAll(r.Context()), s.store.GetResolvedLocale(r.Context()))
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, snap)
 }

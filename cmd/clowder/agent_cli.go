@@ -36,10 +36,15 @@ func runAgentCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func printAgentUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  clowder agent profile list [--json]")
-	fmt.Fprintln(w, "  clowder agent profile set <id|名称> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]")
-	fmt.Fprintln(w, "  clowder agent profile clear <id|名称> [--json]")
+	fmt.Fprint(w, cliT(`用法:
+  clowder agent profile list [--json]
+  clowder agent profile set <id|名称> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
+  clowder agent profile clear <id|名称> [--json]
+`, `Usage:
+  clowder agent profile list [--json]
+  clowder agent profile set <id|name> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
+  clowder agent profile clear <id|name> [--json]
+`))
 }
 
 func runAgentProfileCLI(args []string, defaultDB string, out io.Writer) error {

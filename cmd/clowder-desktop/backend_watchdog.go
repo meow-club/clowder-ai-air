@@ -126,7 +126,7 @@ func (c *desktopBackendController) RecoverNow() desktopBackendRecoveryResult {
 			Status:   "failed",
 			URL:      curURL,
 			Attached: false,
-			Error:    "内置服务暂不可达",
+			Error:    dt("内置服务暂不可达", "Embedded server is temporarily unreachable"),
 		}
 	}
 
@@ -144,7 +144,7 @@ func (c *desktopBackendController) RecoverNow() desktopBackendRecoveryResult {
 			Status:   "failed",
 			URL:      curURL,
 			Attached: attached,
-			Error:    "后台服务正在热切换中，请稍候重试",
+			Error:    dt("后台服务正在热切换中，请稍候重试", "Background server is hot-reloading; please retry shortly"),
 		}
 	}
 

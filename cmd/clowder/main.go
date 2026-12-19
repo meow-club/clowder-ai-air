@@ -141,7 +141,7 @@ func maybeRunBrowserInterceptShim(args []string, stderr io.Writer) bool {
 }
 
 func printMainHelp(out io.Writer) {
-	fmt.Fprintf(out, `%s
+	fmt.Fprintf(out, cliT(`%s
 
 用法:
   clowder [serve] [--addr 127.0.0.1:3030] [--data ~/.clowder-l/clowder.db]
@@ -158,7 +158,24 @@ func printMainHelp(out io.Writer) {
 
 内部/协作子命令:
   clowder library / accounts / usage / cli / plugin / browser / search / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
-`, formatVersionString())
+`, `%s
+
+Usage:
+  clowder [serve] [--addr 127.0.0.1:3030] [--data ~/.clowder-l/clowder.db]
+  clowder relay   [--addr 127.0.0.1:8787] [--token ...]     Start stateless E2EE relay & mobile PWA server
+  clowder start   [--addr ...] [--data ...] [--autostart]   Start server in background
+  clowder stop    [--data ...] [--force]                    Stop background server
+  clowder restart [--addr ...] [--data ...] [--force] [--cold] Restart server (zero-downtime handover by default)
+  clowder reload  [--data ...] [--build] [--source-dir ...]    Hot-reload Clowder without interrupting active sessions
+  clowder status  [--data ...]                              Show running status and version
+  clowder logs    [--data ...] [-n 80] [-f] [--level warn|err] [--grep term] View server logs
+  clowder service <install|uninstall|status>                Manage launch-at-login service (launchd / systemd)
+  clowder update  [--check] [--version vX.Y.Z] [--from-source] [--force] [--no-restart]
+  clowder version                                           Show current version
+
+Collaboration & Tooling Subcommands:
+  clowder library / accounts / usage / cli / plugin / browser / search / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
+`), formatVersionString())
 }
 
 func runServer(args []string, defaultDB string) error {
@@ -289,9 +306,9 @@ func runPingCLI(args []string) error {
 	}
 	_ = json.Unmarshal(body, &res)
 	if res.Reason != "" {
-		fmt.Printf("已 @ 人类并将本话题标为「等你回复」：%s\n", res.Reason)
+		fmt.Printf(cliT("已 @ 人类并将本话题标为「等你回复」：%s\n", "Pinged human and marked topic as waiting for reply: %s\n"), res.Reason)
 	} else {
-		fmt.Println("已 @ 人类并将本话题标为「等你回复」")
+		fmt.Println(cliT("已 @ 人类并将本话题标为「等你回复」", "Pinged human and marked topic as waiting for reply"))
 	}
 	return nil
 }

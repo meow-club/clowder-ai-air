@@ -14,6 +14,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 )
 
 const (
@@ -561,8 +562,9 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	loc := s.store.GetResolvedLocale(r.Context())
 	if target == nil {
-		writeErr(w, http.StatusNotFound, errors.New("未知 CLI "+id))
+		writeErr(w, http.StatusNotFound, errors.New(i18n.Pick(loc, "未知 CLI "+id, "Unknown CLI "+id)))
 		return
 	}
 	if target.Installed {
@@ -572,10 +574,14 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 	if target.Install != nil && !target.Install.CanInstall {
 		msg := target.Install.Note
 		if target.Install.MissingPrereq != "" {
-			msg = "需要先安装 " + target.Install.MissingPrereq
+			msg = i18n.Pick(loc, "需要先安装 "+target.Install.MissingPrereq, "Requires "+target.Install.MissingPrereq+" first")
 		}
 		if strings.TrimSpace(msg) == "" {
-			msg = target.Label + " 暂不支持自动安装，请按官方页面手动安装"
+			msg = i18n.Pick(
+				loc,
+				target.Label+" 暂不支持自动安装，请按官方页面手动安装",
+				target.Label+" does not support auto-install yet. Please install it manually from the official site.",
+			)
 		}
 		writeErr(w, http.StatusBadRequest, errors.New(msg))
 		return
@@ -599,7 +605,8 @@ func (s *Server) handleCancelCLIUpdate(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ensureCLIUpdateMgr()
 	snap, known := mgr.Cancel(r.Context(), id)
 	if !known {
-		writeErr(w, http.StatusNotFound, errors.New("未知 CLI "+id))
+		loc := s.store.GetResolvedLocale(r.Context())
+		writeErr(w, http.StatusNotFound, errors.New(i18n.Pick(loc, "未知 CLI "+id, "Unknown CLI "+id)))
 		return
 	}
 	writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))
