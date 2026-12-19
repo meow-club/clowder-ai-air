@@ -509,21 +509,8 @@
   flex-wrap: wrap;
 }
 
-.usage-search-input {
-  height: 30px;
+.usage-search {
   width: 210px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--hairline-strong);
-  background: var(--paper);
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 0.85714rem;
-  outline: none;
-}
-
-.usage-search-input:focus {
-  border-color: var(--blue);
 }
 
 .usage-day-chip {

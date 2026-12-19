@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, FolderOpen, HardDrive, RefreshCw, Search, X } from "lucide-react";
+import { ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
+import { SearchField } from "./SearchField";
 import { SelectField } from "./SelectField";
 import "./StorageSettingsTab.css";
 
@@ -226,26 +227,15 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
           </div>
         </div>
         <div className="storage-filter-bar">
-          <div className="storage-search">
-            <Search size={14} className="storage-search-ic" aria-hidden="true" />
-            <input
-              type="text"
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder={L("搜索名称或路径", "Search name or path")}
-              aria-label={L("搜索名称或路径", "Search name or path")}
-            />
-            {query && (
-              <button
-                type="button"
-                className="storage-search-clear"
-                aria-label={L("清空搜索", "Clear search")}
-                onClick={() => setQuery("")}
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
+          <SearchField
+            variant="card"
+            size="md"
+            fullWidth
+            className="storage-search"
+            value={query}
+            onChange={setQuery}
+            placeholder={L("搜索名称或路径", "Search name or path")}
+          />
           <SelectField
             variant="filter"
             defaultValue=""

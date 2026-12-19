@@ -248,7 +248,7 @@ export function SearchModal({
           {query && (
             <button
               type="button"
-              className="sb-search-clear"
+              className="search-clear-btn"
               title={L("清空", "Clear")}
               onClick={() => {
                 setQuery("");

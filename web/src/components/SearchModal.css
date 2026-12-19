@@ -44,6 +44,22 @@
   color: var(--ink-3);
 }
 
+.search-clear-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.search-clear-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
 .search-esc {
   flex-shrink: 0;
   font-family: var(--font-code);

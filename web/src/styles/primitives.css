@@ -62,22 +62,6 @@
   color: var(--ink-strong);
 }
 
-.sb-search-clear {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink-3);
-  flex-shrink: 0;
-}
-
-.sb-search-clear:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
 .status-tag {
   display: inline-flex;
   align-items: center;

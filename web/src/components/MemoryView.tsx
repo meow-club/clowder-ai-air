@@ -1,8 +1,9 @@
 import { useI18n } from "../lib/i18n";
+import { SearchField } from "./SearchField";
 import { SelectField } from "./SelectField";
 import {
   AlertTriangle, Brain, Folder, Pencil, Plus, RefreshCw,
-  RotateCcw, Search, SlidersHorizontal, Sparkles, Trash2, X,
+  RotateCcw, SlidersHorizontal, Sparkles, Trash2, X,
 } from "lucide-react";
 import {
   useCallback, useEffect, useMemo, useRef, useState, type FormEvent,
@@ -261,13 +262,15 @@ export function MemoryView({ memorySettingsTick = 0, onMemorySettingsConsumed, a
         </div>
         {view === "items" ? (
           <div className="mem-toolbar-right">
-            <div className="data-search-box mem-search">
-              <Search size={13} />
-              <input value={query} onChange={(e) => setQuery(e.target.value)}
-                placeholder={L("搜索记忆…", "Search memories…")} aria-label={L("搜索长尾记忆", "Search long-tail memories")} />
-              {query && <button type="button" className="data-search-clear" aria-label={L("清空搜索", "Clear search")}
-                onClick={() => setQuery("")}><X size={11} /></button>}
-            </div>
+            <SearchField
+              variant="subtle"
+              size="sm"
+              className="mem-search"
+              value={query}
+              onChange={setQuery}
+              placeholder={L("搜索记忆…", "Search memories…")}
+              ariaLabel={L("搜索长尾记忆", "Search long-tail memories")}
+            />
             <SelectField variant="filter" defaultValue="" ariaLabel={L("按范围筛选", "Filter by scope")}
             value={scopeFilter} onChange={setScopeFilter} options={[{ value: "", label: L("全部范围", "All scopes") }, ...MEMORY_SCOPES]} />
             <button type="button" className="btn btn-sm primary" aria-expanded={creating}

@@ -10,7 +10,6 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
-  Search,
   Star,
   Terminal,
   Trash2,
@@ -35,6 +34,7 @@ import {
 } from "../lib/pluginFilter";
 import { syncActivePlugins } from "../lib/activePlugins";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
+import { SearchField } from "./SearchField";
 import { SelectField, type SelectOption } from "./SelectField";
 import { availablePluginIds, checkNotice, updateNotice } from "../lib/pluginUpdates";
 import "./PluginsSettingsTab.css";
@@ -976,26 +976,14 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         ) : (
           <>
             <div className="plg-discover-controls">
-              <div className="plg-search-wrap">
-                <Search size={13} className="plg-search-ic" />
-                <input
-                  type="text"
-                  className="plg-search-input"
-                  value={discoverQuery}
-                  onChange={(e) => setDiscoverQuery(e.target.value)}
-                  placeholder={L("搜索插件名称、ID、描述或 GitHub 仓库…", "Search plugins by name, ID, description, or GitHub repo…")}
-                />
-                {discoverQuery && (
-                  <button
-                    type="button"
-                    className="plg-search-clear"
-                    aria-label={L("清空搜索", "Clear search")}
-                    onClick={() => setDiscoverQuery("")}
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
+              <SearchField
+                variant="card"
+                size="md"
+                fullWidth
+                value={discoverQuery}
+                onChange={setDiscoverQuery}
+                placeholder={L("搜索插件名称、ID、描述或 GitHub 仓库…", "Search plugins by name, ID, description, or GitHub repo…")}
+              />
 
               <div className="plg-filter-bar" aria-label={L("发现页筛选", "Filter discovered plugins")}>
                 <div className="plg-kind-strip" role="group" aria-label={L("按类型筛选", "Filter by kind")}>

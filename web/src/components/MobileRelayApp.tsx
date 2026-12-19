@@ -19,7 +19,6 @@ import {
   Plus,
   QrCode,
   RefreshCw,
-  Search,
   Server,
   Trash2,
   X,
@@ -35,6 +34,7 @@ import {
   type CSSProperties,
 } from "react";
 import { classifyApprovalState } from "../lib/approvalCard";
+import { SearchField } from "./SearchField";
 import {
   api,
   isAgentReady,
@@ -1983,26 +1983,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             </button>
           </div>
 
-          <div className="m-bs-search">
-            <Search size={14} />
-            <input
-              type="text"
-              enterKeyHint="search"
-              placeholder={L("搜索话题或项目…", "Search topics or projects…")}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setSearchQuery("")}
-                aria-label={L("清除搜索", "Clear search")}
-              >
-                <X size={13} />
-              </button>
-            )}
-          </div>
+          <SearchField
+            variant="card"
+            size="lg"
+            fullWidth
+            enterKeyHint="search"
+            placeholder={L("搜索话题或项目…", "Search topics or projects…")}
+            value={searchQuery}
+            onChange={setSearchQuery}
+          />
 
           <div className="m-filter-pills">
             {(

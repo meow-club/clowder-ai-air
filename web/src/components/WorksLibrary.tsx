@@ -1,8 +1,9 @@
-import { Layers, LayoutGrid, List, Search, X } from "lucide-react";
+import { Layers, LayoutGrid, List } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type Agent, type Work, type WorkKind, type WorkVersion } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { SearchField } from "./SearchField";
 import { SelectField } from "./SelectField";
 import { WorkCard } from "./WorkCard";
 import {
@@ -125,25 +126,15 @@ export function WorksLibrary({
         </div>
 
         <div className="works-topbar-right">
-          <div className="works-search">
-            <Search size={13} />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={L("搜标题、话题、项目…", "Search title, topic, project…")}
-              aria-label={L("搜索作品", "Search works")}
-            />
-            {query && (
-              <button
-                type="button"
-                className="sb-search-clear"
-                onClick={() => setQuery("")}
-                title={L("清空搜索", "Clear search")}
-              >
-                <X size={12} />
-              </button>
-            )}
-          </div>
+          <SearchField
+            variant="subtle"
+            size="sm"
+            className="works-search"
+            value={query}
+            onChange={setQuery}
+            placeholder={L("搜标题、话题、项目…", "Search title, topic, project…")}
+            ariaLabel={L("搜索作品", "Search works")}
+          />
 
           <div className="works-seg" role="tablist" aria-label={L("切换画廊或清单视图", "Switch grid or list view")}>
             <button

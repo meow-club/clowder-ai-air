@@ -99,15 +99,7 @@
 }
 
 .works-search {
-  height: 30px;
   width: 210px;
-  padding: 0 9px;
-  border-radius: 7px;
-  background: var(--subtle);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink-3);
 }
 
 @media (max-width: 480px) {
@@ -126,25 +118,6 @@
     flex: 1;
     min-width: 0;
   }
-}
-
-.works-search:focus-within {
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
-}
-
-.works-search input {
-  width: 100%;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-size: 0.89286rem;
-  color: var(--ink-strong);
-}
-
-.works-search input::placeholder {
-  color: var(--ink-3);
 }
 
 .works-seg {

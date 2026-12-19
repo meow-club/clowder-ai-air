@@ -59,67 +59,7 @@
   flex-wrap: wrap;
 }
 .storage-search {
-  flex: 1;
   min-width: 10rem;
-  max-width: 100%;
-  height: 32px;
-  padding: 0 8px 0 10px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: var(--card);
-  box-shadow: var(--card-shadow);
-  color: var(--ink-3);
-  transition: background 100ms ease, border-color 100ms ease, box-shadow 100ms ease;
-}
-.storage-search:hover {
-  border-color: var(--hairline-strong);
-}
-.storage-search:focus-within {
-  background: var(--elevated);
-  border-color: var(--blue);
-  box-shadow: 0 0 0 2px var(--blue-tint);
-}
-.storage-search-ic {
-  flex-shrink: 0;
-  color: var(--ink-3);
-  pointer-events: none;
-  transition: color 100ms ease;
-}
-.storage-search:focus-within .storage-search-ic {
-  color: var(--ink-2);
-}
-.storage-search input {
-  flex: 1;
-  min-width: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--ink-strong);
-  font-size: 0.89286rem;
-}
-.storage-search input::placeholder {
-  color: var(--ink-3);
-}
-.storage-search-clear {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink-3);
-  flex-shrink: 0;
-  transition: background 100ms ease, color 100ms ease;
-}
-.storage-search-clear:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
 }
 .storage-filter-select.sf-trigger.is-filter {
   height: 32px;

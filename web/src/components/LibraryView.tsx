@@ -55,6 +55,7 @@ import {
   WebSearchConfigModal,
 } from "./WebSearchConfigModal";
 import { NumberField } from "./NumberField";
+import { SearchField } from "./SearchField";
 import { SelectField, type SelectOption } from "./SelectField";
 import "./LibraryView.css";
 import "./LibraryModals.css";
@@ -1622,24 +1623,14 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
 
                   <div className="lib-toolbar">
                     <div className="lib-toolbar-left">
-                      <div className="lib-search-box">
-                        <Search size={13} />
-                        <input
-                          value={skillQuery}
-                          onChange={(e) => setSkillQuery(e.target.value)}
-                          placeholder={L("筛选技能...", "Filter skills...")}
-                        />
-                        {skillQuery && (
-                          <button
-                            type="button"
-                            className="lib-search-clear"
-                            onClick={() => setSkillQuery("")}
-                            aria-label={L("清空筛选", "Clear filter")}
-                          >
-                            <X size={12} />
-                          </button>
-                        )}
-                      </div>
+                      <SearchField
+                        variant="card"
+                        size="sm"
+                        className="lib-search"
+                        value={skillQuery}
+                        onChange={setSkillQuery}
+                        placeholder={L("筛选技能...", "Filter skills...")}
+                      />
                       <SelectField
                         variant="filter"
                         defaultValue="all"

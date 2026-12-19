@@ -765,29 +765,6 @@
   justify-content: center;
 }
 
-.m-bs-search {
-  height: 36px;
-  padding: 0 10px;
-  border-radius: 10px;
-  background: var(--card);
-  box-shadow: var(--card-shadow);
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink-3);
-  flex-shrink: 0;
-}
-
-.m-bs-search input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-size: 0.96429rem;
-  color: var(--ink-strong);
-}
-
 .m-seg {
   display: inline-flex;
   background: var(--subtle);
@@ -1030,7 +1007,6 @@
 }
 
 @media (pointer: coarse) {
-  .m-bs-search input,
   .m-paste-pair input,
   .m-form-input,
   .m-goal-input {

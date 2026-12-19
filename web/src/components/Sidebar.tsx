@@ -11,13 +11,13 @@ import {
   Infinity as InfinityIcon,
   Pin,
   Plus,
-  Search,
   SlidersHorizontal,
   X,
 } from "lucide-react";
 import { Fragment, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { STATUS_META, type Agent, type CompanionSnapshot, type Topic } from "../lib/api";
 import { WorkingIndicator } from "./WorkingIndicator";
+import { SearchField } from "./SearchField";
 import { isImeComposing } from "../lib/ime";
 import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
@@ -1441,31 +1441,22 @@ export function Sidebar({
     >
       {!hideTopSearchBar && (
         <div className="sb-search-strip">
-          <div className="sb-search-box">
-            <Search size={13} className="sb-search-icon" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (isImeComposing(e)) return;
-                if (e.key === "Enter" && query.trim()) {
-                  e.preventDefault();
-                  onOpenSearch(query.trim());
-                }
-              }}
-              placeholder={L("查找话题...", "Search topics...")}
-              aria-label={L("查找话题", "Search topics")}
-            />
-            {query ? (
-              <button
-                type="button"
-                className="sb-search-clear"
-                title={L("清空搜索", "Clear search")}
-                onClick={() => setQuery("")}
-              >
-                <X size={12} />
-              </button>
-            ) : (
+          <SearchField
+            variant="subtle"
+            size="md"
+            fullWidth
+            value={query}
+            onChange={setQuery}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
+              if (e.key === "Enter" && query.trim()) {
+                e.preventDefault();
+                onOpenSearch(query.trim());
+              }
+            }}
+            placeholder={L("查找话题...", "Search topics...")}
+            ariaLabel={L("查找话题", "Search topics")}
+            trailing={
               <button
                 type="button"
                 className="sb-search-kbd"
@@ -1477,8 +1468,8 @@ export function Sidebar({
               >
                 {isMacPlatform ? "⌘K" : "Ctrl+K"}
               </button>
-            )}
-          </div>
+            }
+          />
           {onToggleMute && (
             <button
               type="button"

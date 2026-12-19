@@ -41,6 +41,7 @@ import { ProviderGlyph } from "./ProviderGlyph";
 import { QuotaTrendChart } from "./QuotaTrendChart";
 import { mergeQuotasPreservingHistory } from "../lib/quotaTrend";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
+import { SearchField } from "./SearchField";
 import { SelectField } from "./SelectField";
 import "./UsagePage.css";
 import "./UsageQuotas.css";
@@ -1851,12 +1852,13 @@ function RequestsTab({
 
         <div className="usage-spacer" />
 
-        <input
-          type="search"
-          className="usage-search-input"
+        <SearchField
+          variant="card"
+          size="sm"
+          className="usage-search"
           placeholder={L("搜索话题、模型、成员…", "Search topics, models, members…")}
           value={filterQ}
-          onChange={(e) => onChangeQ(e.target.value)}
+          onChange={onChangeQ}
         />
 
         <a className="usage-pill-btn" href={csvUrl} download style={{ textDecoration: "none" }}>
@@ -2919,12 +2921,13 @@ function TopicsTab({
                 </button>
               ))}
             </div>
-            <input
-              type="search"
-              className="usage-search-input"
+            <SearchField
+              variant="card"
+              size="sm"
+              className="usage-search"
               placeholder={L("筛选话题或项目…", "Filter topics or projects…")}
               value={query}
-              onChange={(e) => onChangeQuery(e.target.value)}
+              onChange={onChangeQuery}
             />
           </div>
         </div>

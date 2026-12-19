@@ -9,7 +9,6 @@ import {
   PanelLeft,
   HardDrive,
   RefreshCw,
-  Search,
   Table2,
   X,
 } from "lucide-react";
@@ -45,6 +44,7 @@ import {
 } from "./dataViewUtils";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import { MemoryView } from "./MemoryView";
+import { SearchField } from "./SearchField";
 import "./DataView.css";
 
 const PAGE_SIZE = 50;
@@ -902,25 +902,15 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
             </div>
 
             <div className="data-rail-search">
-              <div className="data-search-box">
-                <Search size={13} />
-                <input
-                  value={tableFilter}
-                  onChange={(e) => setTableFilter(e.target.value)}
-                  placeholder={L("筛选表名...", "Filter tables…")}
-                  aria-label={L("筛选表名", "Filter tables")}
-                />
-                {tableFilter && (
-                  <button
-                    type="button"
-                    className="data-search-clear"
-                    title={L("清空", "Clear")}
-                    onClick={() => setTableFilter("")}
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
+              <SearchField
+                variant="subtle"
+                size="sm"
+                fullWidth
+                value={tableFilter}
+                onChange={setTableFilter}
+                placeholder={L("筛选表名...", "Filter tables…")}
+                ariaLabel={L("筛选表名", "Filter tables")}
+              />
             </div>
 
             <div className="data-rail-list">
@@ -1080,29 +1070,19 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
             <div className="data-topbar-right">
               {mode === "data" && (
                 <>
-                  <div className="data-search-box">
-                    <Search size={13} />
-                    <input
-                      value={searchInput}
-                      onChange={(e) => setSearchInput(e.target.value)}
-                      placeholder={L("搜本表内容...", "Search rows…")}
-                      aria-label={L("搜本表内容", "Search rows")}
-                    />
-                    {searchInput && (
-                      <button
-                        type="button"
-                        className="data-search-clear"
-                        title={L("清空搜索", "Clear search")}
-                        onClick={() => {
-                          setSearchInput("");
-                          setDebouncedQuery("");
-                          setOffset(0);
-                        }}
-                      >
-                        <X size={11} />
-                      </button>
-                    )}
-                  </div>
+                  <SearchField
+                    variant="subtle"
+                    size="sm"
+                    className="data-row-search"
+                    value={searchInput}
+                    onChange={setSearchInput}
+                    onClear={() => {
+                      setDebouncedQuery("");
+                      setOffset(0);
+                    }}
+                    placeholder={L("搜本表内容...", "Search rows…")}
+                    ariaLabel={L("搜本表内容", "Search rows")}
+                  />
 
                   <div className="data-mode-seg" role="group" aria-label={L("行高显示", "Row density")}>
                     <button

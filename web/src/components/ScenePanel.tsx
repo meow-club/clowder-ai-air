@@ -20,7 +20,6 @@ import {
   Pin,
   Plus,
   RefreshCw,
-  Search,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -47,6 +46,7 @@ import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
+import { SearchField } from "./SearchField";
 import { formatRelativeWorkTime, getWorkKindLabel } from "./WorkPreviewSurface";
 import { type BrowsingWorktree } from "./WorktreePopover";
 import "./ScenePanel.css";
@@ -1361,34 +1361,15 @@ export function ScenePanel({
 
       {/* Row 3: Search Input */}
       <div className="scene-search-wrap">
-        <div className="scene-search-box">
-          <Search size={14} className="scene-search-ico" strokeWidth={1.8} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={searchPlaceholder}
-            aria-label={searchPlaceholder}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if (e.key === "Escape" && searchQuery) {
-                e.preventDefault();
-                setSearchQuery("");
-              }
-            }}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              className="sb-search-clear"
-              title={L("清空搜索", "Clear search")}
-              aria-label={L("清空搜索", "Clear search")}
-              onClick={() => setSearchQuery("")}
-            >
-              <X size={12} />
-            </button>
-          )}
-        </div>
+        <SearchField
+          variant="subtle"
+          size="md"
+          fullWidth
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder={searchPlaceholder}
+          ariaLabel={searchPlaceholder}
+        />
       </div>
 
       {/* Row 4: Tree / Search Results / Changes List / Topic Works */}
