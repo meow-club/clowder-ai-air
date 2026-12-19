@@ -46,6 +46,7 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 
 	var (
 		targetBin         string
+		backupBin         string
 		desktopInst       *updater.DesktopInstall
 		desktopWasRunning bool
 		desktopUpdated    bool
@@ -72,11 +73,12 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 			GOOS:        runtime.GOOS,
 			GOARCH:      runtime.GOARCH,
 		}
-		_, updatedBin, deskUp, buildErr := updateFromSource(opts, exe, desktopInst, out)
+		_, updatedBin, bkpBin, deskUp, buildErr := updateFromSource(opts, exe, desktopInst, out)
 		if buildErr != nil {
 			return buildErr
 		}
 		targetBin = updatedBin
+		backupBin = bkpBin
 		desktopUpdated = deskUp
 	}
 
@@ -107,6 +109,15 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 
 	printHandoverSummary(out, res)
+	if backupBin != "" {
+		if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
+			fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
+			if rerr := rollbackUpdatedBinary(targetBin, backupBin, addr, absData, true, out); rerr != nil {
+				return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
+			}
+			return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
+		}
+	}
 
 	// If the server is external (not embedded inside desktop) and desktop was updated while running,
 	// relaunching the thin desktop UI shell interrupts zero agents.

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,10 +115,11 @@ func executeUpdate(opts updateOptions, out io.Writer) error {
 	}
 
 	var newVer string
+	var backupBin string
 	var desktopUpdated bool
 	var err error
 	if opts.FromSource {
-		newVer, targetBin, desktopUpdated, err = updateFromSource(opts, targetBin, desktopInst, out)
+		newVer, targetBin, backupBin, desktopUpdated, err = updateFromSource(opts, targetBin, desktopInst, out)
 	} else {
 		newVer, desktopUpdated, err = updateFromGitHubRelease(opts, targetBin, desktopInst, out)
 	}
@@ -133,7 +135,7 @@ func executeUpdate(opts updateOptions, out io.Writer) error {
 		fmt.Fprintf(out, "已更新到 %s（已跳过自动重启；可稍后执行 clowder restart 生效）\n", newVer)
 		return nil
 	}
-	return maybeRestartAfterUpdate(targetBin, opts.DataPath, opts.ExplicitData, newVer, opts.Force, desktopInst, desktopUpdated && desktopWasRunning, out)
+	return maybeRestartAfterUpdate(targetBin, opts.DataPath, opts.ExplicitData, newVer, opts.Force, desktopInst, desktopUpdated && desktopWasRunning, backupBin, out)
 }
 
 func resolveCLIUpdateChannel(explicit, dataPath string) (updater.ReleaseChannel, error) {
@@ -202,22 +204,22 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 	})
 }
 
-func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater.DesktopInstall, out io.Writer) (string, string, bool, error) {
+func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater.DesktopInstall, out io.Writer) (string, string, string, bool, error) {
 	repoRoot, err := findSourceRepoRoot(opts.SourceDir)
 	if err != nil {
-		return "", targetBin, false, err
+		return "", targetBin, "", false, err
 	}
 	if opts.Check {
 		gitVer := detectGitVersion(repoRoot)
 		fmt.Fprintf(out, "源码仓库：%s\n源码版本：%s（当前二进制：%s）\n", repoRoot, gitVer, version)
-		return "", targetBin, false, nil
+		return "", targetBin, "", false, nil
 	}
 
 	// If invoked via `go run` (temporary build dir), install to <repo>/bin/clowder(.exe) instead.
 	if strings.Contains(targetBin, string(filepath.Separator)+"go-build") {
 		targetBin = filepath.Join(repoRoot, "bin", binaryFilename(opts.GOOS))
 		if err := os.MkdirAll(filepath.Dir(targetBin), 0o755); err != nil {
-			return "", targetBin, false, err
+			return "", targetBin, "", false, err
 		}
 	}
 
@@ -225,21 +227,21 @@ func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater
 	webDir := filepath.Join(repoRoot, "web")
 	if err := runBuildStep(webDir, out, "pnpm", "install", "--frozen-lockfile"); err != nil {
 		if err2 := runBuildStep(webDir, out, "pnpm", "install"); err2 != nil {
-			return "", targetBin, false, fmt.Errorf("前端依赖安装失败: %w", err2)
+			return "", targetBin, "", false, fmt.Errorf("前端依赖安装失败: %w", err2)
 		}
 	}
 	if err := runBuildStep(webDir, out, "pnpm", "build"); err != nil {
-		return "", targetBin, false, fmt.Errorf("前端构建失败: %w", err)
+		return "", targetBin, "", false, fmt.Errorf("前端构建失败: %w", err)
 	}
 
 	webDistDst := filepath.Join(repoRoot, "internal", "server", "webdist")
 	if err := syncEmbeddedWebDist(filepath.Join(webDir, "dist"), webDistDst); err != nil {
-		return "", targetBin, false, fmt.Errorf("同步内嵌前端产物失败: %w", err)
+		return "", targetBin, "", false, fmt.Errorf("同步内嵌前端产物失败: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "clowder-src-build-*")
 	if err != nil {
-		return "", targetBin, false, err
+		return "", targetBin, "", false, err
 	}
 	defer os.RemoveAll(tmpDir)
 
@@ -250,13 +252,18 @@ func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater
 
 	newBinPath := filepath.Join(tmpDir, binaryFilename(opts.GOOS))
 	if err := runBuildStep(repoRoot, out, "go", "build", "-ldflags", ldflags, "-o", newBinPath, "./cmd/clowder"); err != nil {
-		return "", targetBin, false, fmt.Errorf("Go 二进制编译失败（运行中服务未受影响）: %w", err)
+		return "", targetBin, "", false, fmt.Errorf("Go 二进制编译失败（运行中服务未受影响）: %w", err)
 	}
 	if err := smokeTestBinary(newBinPath); err != nil {
-		return "", targetBin, false, fmt.Errorf("新二进制自检失败: %w", err)
+		return "", targetBin, "", false, fmt.Errorf("新二进制自检失败: %w", err)
+	}
+	backupBin, berr := backupBinaryForRollback(targetBin)
+	if berr != nil {
+		fmt.Fprintf(out, "警告：备份旧版二进制失败（将继续更新）: %v\n", berr)
+		backupBin = ""
 	}
 	if err := updater.ReplaceFileAtomic(targetBin, newBinPath); err != nil {
-		return "", targetBin, false, fmt.Errorf("替换可执行文件 %s 失败: %w", targetBin, err)
+		return "", targetBin, "", false, fmt.Errorf("替换可执行文件 %s 失败: %w", targetBin, err)
 	}
 	fmt.Fprintf(out, "已从源码更新二进制至 %s（%s）\n", newVer, targetBin)
 
@@ -271,14 +278,127 @@ func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater
 			BuildDate:  nowUTC,
 			Out:        out,
 		}); err != nil {
-			return "", targetBin, false, fmt.Errorf("同步更新桌面版失败（CLI 已更新）: %w", err)
+			return "", targetBin, backupBin, false, fmt.Errorf("同步更新桌面版失败（CLI 已更新）: %w", err)
 		}
 		desktopUpdated = true
 	}
-	return newVer, targetBin, desktopUpdated, nil
+	return newVer, targetBin, backupBin, desktopUpdated, nil
 }
 
-func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, newVer string, force bool, desktopInst *updater.DesktopInstall, restartDesktop bool, out io.Writer) error {
+var postUpdateProbeTimeout = 6 * time.Second
+
+func backupBinaryForRollback(targetBin string) (string, error) {
+	if !fileExists(targetBin) {
+		return "", nil
+	}
+	backupPath := targetBin + ".prev"
+	if err := updater.ReplaceFileAtomic(backupPath, targetBin); err != nil {
+		return "", err
+	}
+	return backupPath, nil
+}
+
+func probeUpdatedServerHealth(addr string, timeout time.Duration) error {
+	base := normalizeLoopbackURL(addr)
+	if base == "" {
+		return errors.New("server address is empty")
+	}
+	if timeout <= 0 {
+		timeout = 6 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+
+	// 1. Poll /api/v1/health until the restarted server responds 200.
+	var healthErr error
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			if healthErr != nil {
+				return fmt.Errorf("/api/v1/health 超时未就绪: %w", healthErr)
+			}
+			return errors.New("/api/v1/health 超时未就绪")
+		}
+		reqTimeout := 2 * time.Second
+		if rem < reqTimeout {
+			reqTimeout = rem
+		}
+		healthErr = checkEndpoint200(base+"/api/v1/health", reqTimeout)
+		if healthErr == nil {
+			break
+		}
+		sleep := 100 * time.Millisecond
+		if rem := time.Until(deadline); rem < sleep {
+			sleep = rem
+		}
+		if sleep > 0 {
+			time.Sleep(sleep)
+		}
+	}
+
+	// 2. Verify critical core routes do not deadlock or 5xx under the new binary.
+	for _, ep := range []string{"/api/v1/agents", "/api/v1/accounts"} {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return fmt.Errorf("%s 健康探活超时", ep)
+		}
+		reqTimeout := 3 * time.Second
+		if rem < reqTimeout {
+			reqTimeout = rem
+		}
+		if err := checkEndpoint200(base+ep, reqTimeout); err != nil {
+			return fmt.Errorf("%s 探活失败: %w", ep, err)
+		}
+	}
+	return nil
+}
+
+func checkEndpoint200(url string, timeout time.Duration) error {
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func rollbackUpdatedBinary(targetBin, backupBin, addr, absData string, useHandover bool, out io.Writer) error {
+	if backupBin == "" || !fileExists(backupBin) {
+		return errors.New("未找到可回滚的备份二进制 (.prev)")
+	}
+	if err := updater.ReplaceFileAtomic(targetBin, backupBin); err != nil {
+		return fmt.Errorf("恢复备份二进制 %s 失败: %w", backupBin, err)
+	}
+	if useHandover && handoff.Supported() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		_, hoErr := localserver.RequestHandover(ctx, addr, server.HandoverRequest{
+			ExePath: targetBin,
+			Reason:  "clowder update rollback",
+		})
+		cancel()
+		if hoErr == nil {
+			fmt.Fprintf(out, "已回滚到上一版本（%s）并完成热恢复。\n", backupBin)
+			return nil
+		}
+	}
+	if absData != "" {
+		cmd := exec.Command(targetBin, "restart", "--data", absData, "--force")
+		procutil.HideWindow(cmd)
+		cmd.Stdout = out
+		cmd.Stderr = out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("二进制已回滚至 %s，但重启服务失败: %w", backupBin, err)
+		}
+		fmt.Fprintf(out, "已回滚到上一版本（%s）并重启服务。\n", backupBin)
+	}
+	return nil
+}
+
+func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, newVer string, force bool, desktopInst *updater.DesktopInstall, restartDesktop bool, backupBin string, out io.Writer) error {
 	absData, err := filepath.Abs(dataPath)
 	if err != nil {
 		return err
@@ -314,6 +434,16 @@ func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, new
 		cancel()
 		if hoErr == nil {
 			printHandoverSummary(out, res)
+			if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
+				if backupBin != "" {
+					fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
+					if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, true, out); rerr != nil {
+						return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
+					}
+					return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
+				}
+				return fmt.Errorf("新版本健康检查失败: %w", perr)
+			}
 			// If the server is external (not embedded inside desktop) and desktop was updated while running,
 			// relaunching the thin desktop shell interrupts zero agents.
 			if !res.DesktopEmbedded && restartDesktop && desktopInst != nil {
@@ -345,7 +475,24 @@ func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, new
 		cmd.Stdout = out
 		cmd.Stderr = out
 		if err := cmd.Run(); err != nil {
+			if backupBin != "" {
+				fmt.Fprintf(out, "警告：新版本重启失败（%v），正在自动回滚至上一版本...\n", err)
+				if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, false, out); rerr != nil {
+					return fmt.Errorf("二进制已更新但重启服务失败（%v），且自动回滚失败: %w", err, rerr)
+				}
+				return fmt.Errorf("新版本重启失败，已自动回滚到上一版本: %w", err)
+			}
 			return fmt.Errorf("二进制已更新，但重启服务失败: %w", err)
+		}
+		if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
+			if backupBin != "" {
+				fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
+				if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, false, out); rerr != nil {
+					return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
+				}
+				return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
+			}
+			return fmt.Errorf("新版本健康检查失败: %w", perr)
 		}
 	}
 

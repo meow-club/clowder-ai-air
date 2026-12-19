@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -145,28 +146,26 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 	}
 
 	profileDir := m.accountProfileDir(adp, acc.ID)
-	m.acquireProfileTurnLocked(profileDir)
-	extraEnv, stripEnv, syncBack, err := drv.PrepareRuntime(ctx, m, acc, profileDir)
-	if err != nil {
-		m.releaseProfileTurnLocked(profileDir)
-		m.mu.Unlock()
-		m.notifySwitchAdapters(changedAdapters)
-		return PreparedRuntime{}, fmt.Errorf("准备账号「%s」运行环境失败: %w", acc.DisplayAlias(), err)
-	}
 	_ = wasHostActive
 	m.mu.Unlock()
 	m.notifySwitchAdapters(changedAdapters)
 
-	var releaseOnce bool
+	pmu := m.profileLock(profileDir)
+	pmu.Lock()
+	m.acquireProfileTurn(profileDir)
+	extraEnv, stripEnv, syncBack, err := drv.PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		m.releaseProfileTurn(profileDir)
+		pmu.Unlock()
+		return PreparedRuntime{}, fmt.Errorf("准备账号「%s」运行环境失败: %w", acc.DisplayAlias(), err)
+	}
+	pmu.Unlock()
+
+	var releaseOnce sync.Once
 	cleanup := func() {
-		defer func() {
-			m.mu.Lock()
-			if !releaseOnce {
-				releaseOnce = true
-				m.releaseProfileTurnLocked(profileDir)
-			}
-			m.mu.Unlock()
-		}()
+		defer releaseOnce.Do(func() {
+			m.releaseProfileTurn(profileDir)
+		})
 		if syncBack == nil {
 			return
 		}
@@ -231,29 +230,25 @@ func (m *Manager) PrepareDefaultCodexRuntime(ctx context.Context, preferredAccou
 
 	profileDir := m.accountProfileDir(AdapterCodex, "default")
 
-	m.mu.Lock()
-	m.acquireProfileTurnLocked(profileDir)
+	pmu := m.profileLock(profileDir)
+	pmu.Lock()
+	m.acquireProfileTurn(profileDir)
 	hostHome := m.codexHomeFn()
 	hostAuth, hasHostAuth := m.readCodexLiveRaw(ctx, hostHome)
-	authPath, err := prepareCodexProfileDir(hostHome, profileDir, hostAuth, m.isProfileTurnConcurrentLocked(profileDir))
+	authPath, err := prepareCodexProfileDir(hostHome, profileDir, hostAuth, m.isProfileTurnConcurrent(profileDir))
 	if err != nil {
-		m.releaseProfileTurnLocked(profileDir)
-		m.mu.Unlock()
+		m.releaseProfileTurn(profileDir)
+		pmu.Unlock()
 		return PreparedRuntime{}, fmt.Errorf("准备 Codex 默认隔离环境失败: %w", err)
 	}
-	m.mu.Unlock()
+	pmu.Unlock()
 
 	origAuth := cloneRaw(hostAuth)
-	var releaseOnce bool
+	var releaseOnce sync.Once
 	cleanup := func() {
-		defer func() {
-			m.mu.Lock()
-			if !releaseOnce {
-				releaseOnce = true
-				m.releaseProfileTurnLocked(profileDir)
-			}
-			m.mu.Unlock()
-		}()
+		defer releaseOnce.Do(func() {
+			m.releaseProfileTurn(profileDir)
+		})
 		latest, ok := readFileTrimmed(authPath)
 		if !ok || rawEqual(latest, origAuth) || !json.Valid(latest) {
 			return
@@ -273,18 +268,43 @@ func (m *Manager) PrepareDefaultCodexRuntime(ctx context.Context, preferredAccou
 	}, nil
 }
 
-func (m *Manager) acquireProfileTurnLocked(profileDir string) {
+func (m *Manager) profileLock(profileDir string) *sync.Mutex {
+	if m == nil || profileDir == "" {
+		return &sync.Mutex{}
+	}
+	k := procutil.PathKey(profileDir)
+	m.profileMu.Lock()
+	defer m.profileMu.Unlock()
+	if m.profileLocks == nil {
+		m.profileLocks = map[string]*sync.Mutex{}
+	}
+	mu := m.profileLocks[k]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.profileLocks[k] = mu
+	}
+	return mu
+}
+
+func (m *Manager) acquireProfileTurn(profileDir string) {
 	if m == nil || profileDir == "" {
 		return
 	}
+	m.profileMu.Lock()
+	defer m.profileMu.Unlock()
 	if m.profileActiveCount == nil {
 		m.profileActiveCount = map[string]int{}
 	}
 	m.profileActiveCount[procutil.PathKey(profileDir)]++
 }
 
-func (m *Manager) releaseProfileTurnLocked(profileDir string) {
-	if m == nil || profileDir == "" || m.profileActiveCount == nil {
+func (m *Manager) releaseProfileTurn(profileDir string) {
+	if m == nil || profileDir == "" {
+		return
+	}
+	m.profileMu.Lock()
+	defer m.profileMu.Unlock()
+	if m.profileActiveCount == nil {
 		return
 	}
 	k := procutil.PathKey(profileDir)
@@ -295,18 +315,23 @@ func (m *Manager) releaseProfileTurnLocked(profileDir string) {
 	}
 }
 
-func (m *Manager) isProfileTurnConcurrentLocked(profileDir string) bool {
-	if m == nil || profileDir == "" || m.profileActiveCount == nil {
+func (m *Manager) isProfileTurnConcurrent(profileDir string) bool {
+	if m == nil || profileDir == "" {
+		return false
+	}
+	m.profileMu.Lock()
+	defer m.profileMu.Unlock()
+	if m.profileActiveCount == nil {
 		return false
 	}
 	return m.profileActiveCount[procutil.PathKey(profileDir)] > 1
 }
 
-// writeProfileAuthLocked writes auth bytes to path unless another concurrent turn is
+// writeProfileAuth writes auth bytes to path unless another concurrent turn is
 // already active inside profileDir and a non-empty credential file already exists on disk
 // (protecting freshly rotated single-use OAuth refresh tokens from being clobbered).
-func writeProfileAuthLocked(m *Manager, profileDir, path string, data []byte) error {
-	if m != nil && m.isProfileTurnConcurrentLocked(profileDir) {
+func writeProfileAuth(m *Manager, profileDir, path string, data []byte) error {
+	if m != nil && m.isProfileTurnConcurrent(profileDir) {
 		if existing, ok := readFileTrimmed(path); ok && len(existing) > 0 {
 			return nil
 		}
@@ -566,10 +591,10 @@ func (claudeDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, p
 
 	// Write account's .credentials.json inside profileDir (and sync macOS Keychain for custom CLAUDE_CONFIG_DIR).
 	credPath := filepath.Join(profileDir, ".credentials.json")
-	if err := writeProfileAuthLocked(m, profileDir, credPath, append(rawAuth, '\n')); err != nil {
+	if err := writeProfileAuth(m, profileDir, credPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
-	if runtime.GOOS == "darwin" && m.allowKeychain && !m.isProfileTurnConcurrentLocked(profileDir) {
+	if runtime.GOOS == "darwin" && m.allowKeychain && !m.isProfileTurnConcurrent(profileDir) {
 		_ = m.writeClaudeKeychainRaw(context.Background(), profileDir, true, rawAuth)
 	}
 
@@ -722,7 +747,7 @@ func (codexDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pr
 	if len(rawAuth) == 0 {
 		return nil, nil, nil, errors.New("缺少 Codex 凭证")
 	}
-	authPath, err := prepareCodexProfileDir(m.codexHomeFn(), profileDir, rawAuth, m.isProfileTurnConcurrentLocked(profileDir))
+	authPath, err := prepareCodexProfileDir(m.codexHomeFn(), profileDir, rawAuth, m.isProfileTurnConcurrent(profileDir))
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -799,10 +824,10 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 	// (even for unified-session payloads). Remove any stale unified file so syncBack reads the
 	// active legacy file rather than an outdated unified file.
 	tokPath := filepath.Join(cliDir, agyLegacyTokenFileName)
-	if err := writeProfileAuthLocked(m, profileDir, tokPath, append(rawAuth, '\n')); err != nil {
+	if err := writeProfileAuth(m, profileDir, tokPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
-	if !m.isProfileTurnConcurrentLocked(profileDir) {
+	if !m.isProfileTurnConcurrent(profileDir) {
 		_ = os.Remove(filepath.Join(cliDir, agyUnifiedTokenFileName))
 	}
 
@@ -840,7 +865,7 @@ func (grokDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pro
 	symlinkHostItems(m.grokHomeFn(), profileDir, "AGENTS.md", "GROK.md", "config.toml", "config.json", "settings.json", "mcp.json", "skills")
 
 	authPath := filepath.Join(profileDir, "auth.json")
-	if err := writeProfileAuthLocked(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
+	if err := writeProfileAuth(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -873,7 +898,7 @@ func (devinDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pr
 		return nil, nil, nil, err
 	}
 	credPath := filepath.Join(devinDir, "credentials.toml")
-	if err := writeProfileAuthLocked(m, profileDir, credPath, []byte(stored.CredentialsTOML)); err != nil {
+	if err := writeProfileAuth(m, profileDir, credPath, []byte(stored.CredentialsTOML)); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -916,7 +941,7 @@ func (kimiDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pro
 		fname = "credentials.json"
 	}
 	credPath := filepath.Join(profileDir, fname)
-	if err := writeProfileAuthLocked(m, profileDir, credPath, append([]byte(stored.Raw), '\n')); err != nil {
+	if err := writeProfileAuth(m, profileDir, credPath, append([]byte(stored.Raw), '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -959,7 +984,7 @@ func (geminiDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, p
 	symlinkHostItems(m.geminiHomeFn(), geminiDir, "settings.json", "GEMINI.md", "skills", "extensions", "mcp.json")
 
 	credPath := filepath.Join(geminiDir, "oauth_creds.json")
-	if err := writeProfileAuthLocked(m, profileDir, credPath, append(rawAuth, '\n')); err != nil {
+	if err := writeProfileAuth(m, profileDir, credPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 	if acc.Email != "" {
@@ -1005,7 +1030,7 @@ func (deepseekDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account,
 	symlinkHostItems(m.dshHomeFn(), profileDir, "profiles", "settings.yaml", ".env", "config.yaml", "skills", "prompts", "AGENTS.md")
 
 	credPath := filepath.Join(profileDir, ".credentials.yaml")
-	if err := writeProfileAuthLocked(m, profileDir, credPath, []byte(stored.YAML)); err != nil {
+	if err := writeProfileAuth(m, profileDir, credPath, []byte(stored.YAML)); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -1042,7 +1067,7 @@ func (opencodeDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account,
 		return nil, nil, nil, err
 	}
 	authPath := filepath.Join(ocDir, "auth.json")
-	if err := writeProfileAuthLocked(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
+	if err := writeProfileAuth(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -1073,7 +1098,7 @@ func (piDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profi
 	symlinkHostItems(m.piAgentDirFn(), profileDir, "settings.json", "models.json", "mcp.json", "extensions", "skills", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "prompts")
 
 	authPath := filepath.Join(profileDir, "auth.json")
-	if err := writeProfileAuthLocked(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
+	if err := writeProfileAuth(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 
