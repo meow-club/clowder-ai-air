@@ -740,7 +740,7 @@ func buildTurnPromptWithLimitAndLocale(
 		if seenIDs != nil && seenIDs[m.ID] {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil {
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil && !isTerminalAgentMessage(m) {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -961,7 +961,10 @@ func formatHistoryHeaderEn(
 			}
 		}
 	}
-	if m.Action != nil && (m.Action.Action == "handoff" || m.Action.Action == "parallel") && len(m.Action.Targets) > 0 {
+	if status := formatHistoryStatusLabel(m, i18n.LocaleEn); status != "" {
+		parts = append(parts, status)
+	}
+	if m.Status == store.StatusComplete && m.Action != nil && (m.Action.Action == "handoff" || m.Action.Action == "parallel") && len(m.Action.Targets) > 0 {
 		targetNames := make([]string, 0, len(m.Action.Targets))
 		for _, id := range m.Action.Targets {
 			if n, ok := agentNames[id]; ok && n != "" {

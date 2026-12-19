@@ -558,7 +558,7 @@ func buildTurnPromptWithLimit(
 		if seenIDs != nil && seenIDs[m.ID] {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil {
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil && !isTerminalAgentMessage(m) {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -779,7 +779,10 @@ func formatHistoryHeader(
 			}
 		}
 	}
-	if m.Action != nil && (m.Action.Action == "handoff" || m.Action.Action == "parallel") && len(m.Action.Targets) > 0 {
+	if status := formatHistoryStatusLabel(m, i18n.LocaleZhCN); status != "" {
+		parts = append(parts, status)
+	}
+	if m.Status == store.StatusComplete && m.Action != nil && (m.Action.Action == "handoff" || m.Action.Action == "parallel") && len(m.Action.Targets) > 0 {
 		targetNames := make([]string, 0, len(m.Action.Targets))
 		for _, id := range m.Action.Targets {
 			if n, ok := agentNames[id]; ok && n != "" {
@@ -797,6 +800,106 @@ func formatHistoryHeader(
 		}
 	}
 	return "[" + strings.Join(parts, " · ") + "]"
+}
+
+func isTerminalAgentMessage(m store.Message) bool {
+	return m.SenderType == store.SenderAgent && (m.Status == store.StatusInterrupted || m.Status == store.StatusError)
+}
+
+func interruptedReasonKey(errText string) string {
+	raw := strings.TrimSpace(errText)
+	if raw == "" {
+		return ""
+	}
+	if raw == strings.TrimSpace(plannedRestartCancelMessage(i18n.LocaleZhCN)) || raw == strings.TrimSpace(plannedRestartCancelMessage(i18n.LocaleEn)) {
+		return "planned_restart"
+	}
+	if strings.HasPrefix(raw, "热重启排空超时（") && strings.HasSuffix(raw, "），已中断执行") {
+		return "drain_timeout"
+	}
+	return ""
+}
+
+func historyErrorKindLabel(kind RuntimeErrorKind, loc i18n.Locale) string {
+	if i18n.IsEnglish(loc) {
+		switch kind {
+		case ErrorKindSessionExpired:
+			return "session expired"
+		case ErrorKindTransient:
+			return "transient upstream error"
+		case ErrorKindRateLimit:
+			return "rate limit"
+		case ErrorKindQuotaExhausted:
+			return "quota exhausted"
+		case ErrorKindAuth:
+			return "authentication"
+		case ErrorKindInvalidModel:
+			return "model configuration or context limit"
+		case ErrorKindPermission:
+			return "CLI unavailable or permission denied"
+		}
+		return ""
+	}
+	switch kind {
+	case ErrorKindSessionExpired:
+		return "会话已过期"
+	case ErrorKindTransient:
+		return "上游临时波动"
+	case ErrorKindRateLimit:
+		return "上游限流"
+	case ErrorKindQuotaExhausted:
+		return "配额或额度已用尽"
+	case ErrorKindAuth:
+		return "登录或鉴权失效"
+	case ErrorKindInvalidModel:
+		return "模型配置或上下文受限"
+	case ErrorKindPermission:
+		return "CLI 不可用或权限受限"
+	}
+	return ""
+}
+
+func formatHistoryStatusLabel(m store.Message, loc i18n.Locale) string {
+	if !isTerminalAgentMessage(m) {
+		return ""
+	}
+	if m.Status == store.StatusError {
+		kind := ClassifyRuntimeError(nil, m.ErrorText).Kind
+		if detail := historyErrorKindLabel(kind, loc); detail != "" {
+			return i18n.Pick(loc, "失败（"+detail+"）", "Failed ("+detail+")")
+		}
+		return i18n.Pick(loc, "失败", "Failed")
+	}
+	reason := ""
+	switch interruptedReasonKey(m.ErrorText) {
+	case "planned_restart":
+		reason = i18n.Pick(loc, "计划重启", "planned restart")
+	case "drain_timeout":
+		reason = i18n.Pick(loc, "排空超时", "drain timeout")
+	}
+	partial := strings.TrimSpace(m.Content) != ""
+	if i18n.IsEnglish(loc) {
+		switch {
+		case reason != "" && partial:
+			return "Interrupted (" + reason + "), partial reply, do not reassign solely for this reason"
+		case reason != "":
+			return "Interrupted (" + reason + "), do not reassign solely for this reason"
+		case partial:
+			return "Interrupted, partial reply, do not reassign solely for this reason"
+		default:
+			return "Interrupted, do not reassign solely for this reason"
+		}
+	}
+	switch {
+	case reason != "" && partial:
+		return "已中断（" + reason + "），以下为未完成内容，勿仅因中断重派"
+	case reason != "":
+		return "已中断（" + reason + "），勿仅因中断重派"
+	case partial:
+		return "已中断，以下为未完成内容，勿仅因中断重派"
+	default:
+		return "已中断，勿仅因中断重派"
+	}
 }
 
 func formatHistoryEntry(
