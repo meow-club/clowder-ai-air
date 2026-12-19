@@ -67,7 +67,7 @@ export function NavRail({
   onOpenSettings,
 }: NavRailProps) {
   const pluginSlots = usePluginSlots("sidebar_nav");
-  const { isEn, t } = useI18n();
+  const { L, isEn, t } = useI18n();
 
   const chatTitle = isEn
     ? !chatActive && chatUnreadCount > 0
@@ -117,13 +117,13 @@ export function NavRail({
       : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）";
 
   return (
-    <nav className="nav-rail" aria-label="主功能导航">
+    <nav className="nav-rail" aria-label={L("主功能导航", "Main navigation")}>
       <div className="nav-rail-top">
         <button
           type="button"
           className={`nav-rail-btn${chatActive ? " is-selected" : ""}`}
           title={chatTitle}
-          aria-label="对话与话题"
+          aria-label={L("对话与话题", "Chat & Topics")}
           aria-current={chatActive ? "page" : undefined}
           onClick={onOpenChat}
         >

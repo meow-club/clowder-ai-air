@@ -1,4 +1,5 @@
 import type { Topic, TopicRelation } from "./api";
+import { formatLocaleTag } from "./i18n.ts";
 import {
   compareActivityTimestampsDesc,
   compareTopicsBySort,
@@ -483,7 +484,7 @@ export function collectAllTagPaths(topics: Topic[]): string[] {
       }
     }
   }
-  return Array.from(set).sort((a, b) => a.localeCompare(b, "zh-CN"));
+  return Array.from(set).sort((a, b) => a.localeCompare(b, formatLocaleTag()));
 }
 
 /**

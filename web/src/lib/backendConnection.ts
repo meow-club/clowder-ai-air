@@ -5,6 +5,7 @@ import {
   subscribeGlobalEvents,
 } from "./api.ts";
 import { isDesktopApp, recoverDesktopBackend } from "./desktopBridge.ts";
+import { tr } from "./i18n.ts";
 
 export type BackendConnStatus = "connected" | "reconnecting" | "disconnected";
 
@@ -139,7 +140,7 @@ function markDisconnected(reason: string): void {
     status: "disconnected",
     checking: false,
     handoverInProgress: false,
-    lastError: reason || "与本地服务失去连接",
+    lastError: reason || tr("与本地服务失去连接", "Lost connection to local service"),
   });
   startDisconnectedPoll();
 
@@ -190,7 +191,7 @@ export function startBackendConnectionMonitor(): () => void {
         handoverTimer = setTimeout(() => {
           handoverTimer = null;
           if (state.status !== "connected") {
-            markDisconnected("服务热切换超时，正在等待重连");
+            markDisconnected(tr("服务热切换超时，正在等待重连", "Service hot-reload timed out; waiting to reconnect"));
           }
         }, HANDOVER_GRACE_MS);
       },
@@ -202,7 +203,7 @@ export function startBackendConnectionMonitor(): () => void {
           if (state.status === "connected" && !state.handoverInProgress) {
             void probeHealthSilent().then((ok) => {
               if (!ok && state.status === "connected" && !state.handoverInProgress) {
-                markDisconnected("与本地服务失去连接");
+                markDisconnected(tr("与本地服务失去连接", "Lost connection to local service"));
               }
             });
           }
@@ -212,7 +213,7 @@ export function startBackendConnectionMonitor(): () => void {
 
     unsubApiErr = subscribeApiNetworkErrors((err) => {
       if (state.handoverInProgress) return;
-      markDisconnected(err.message || "无法连接到本地服务");
+      markDisconnected(err.message || tr("无法连接到本地服务", "Cannot connect to local service"));
     });
   }
 
@@ -247,7 +248,10 @@ export function retryBackendConnection(): Promise<boolean> {
       reconnectGlobalEvents();
       return true;
     } catch (err) {
-      const msg = err instanceof Error && err.message ? err.message : "仍无法连接到本地服务";
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : tr("仍无法连接到本地服务", "Still unable to connect to local service");
       markDisconnected(msg);
       return false;
     }

@@ -304,7 +304,7 @@ export function ChatPane({
     return () => window.removeEventListener("mousedown", onDown);
   }, [mainCatPopOpen]);
   const { uiStyle } = useUIStyle();
-  const { resolvedLocale } = useI18n();
+  const { resolvedLocale, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -1133,10 +1133,10 @@ export function ChatPane({
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 16);
-      const title = snippet ? snippet : `${topic.title.slice(0, 10)} · 子话题`;
+      const title = snippet ? snippet : `${topic.title.slice(0, 10)} · ${L("子话题", "Subtopic")}`;
       void onSpawnSubtopic({ title, sourceMessageId: msg.id });
     },
-    [onSpawnSubtopic, topic.title],
+    [onSpawnSubtopic, topic.title, L],
   );
 
   const primaryProject = topic.projects[0] ?? null;
@@ -1190,7 +1190,12 @@ export function ChatPane({
         }
         const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer);
         if (skippedDirs > 0) {
-          setDropNotice("浏览器无法读取拖入的文件夹路径，请复制文件夹后粘贴，或使用桌面端直接拖入");
+          setDropNotice(
+            L(
+              "浏览器无法读取拖入的文件夹路径，请复制文件夹后粘贴，或使用桌面端直接拖入",
+              "Browser cannot read dropped folder paths — copy and paste the folder path, or drag it in the desktop app",
+            ),
+          );
         }
         if (files.length > 0) {
           composerRef.current?.addFiles(files);
@@ -1207,12 +1212,12 @@ export function ChatPane({
               <button
                 type="button"
                 className="comp-maincat-btn"
-                title="点击切换日常主猫"
+                title={L("点击切换日常主猫", "Switch daily Main Cat")}
                 onClick={() => setMainCatPopOpen((v) => !v)}
               >
                 <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
                 <span className="comp-maincat-title">
-                  {companionMainAgent.displayName} · 日常
+                  {companionMainAgent.displayName} · {L("日常", "Daily")}
                 </span>
                 <ChevronDown size={13} />
               </button>
@@ -1224,15 +1229,15 @@ export function ChatPane({
                 )}
                 <span>
                   {companionSnapshot?.organizing
-                    ? "正在整理…"
+                    ? L("正在整理…", "Organizing…")
                     : companionSnapshot?.config.lastOrganizedAt
-                      ? `已整理`
-                      : "自动整理已开启"}
+                      ? L("已整理", "Organized")
+                      : L("自动整理已开启", "Auto-organize on")}
                 </span>
               </span>
               {mainCatPopOpen && onSwitchCompanionMainCat && (
-                <div className="comp-maincat-pop" role="menu" aria-label="选择日常主猫">
-                  <div className="comp-maincat-pop-title">选择日常主猫</div>
+                <div className="comp-maincat-pop" role="menu" aria-label={L("选择日常主猫", "Choose Main Cat")}>
+                  <div className="comp-maincat-pop-title">{L("选择日常主猫", "Choose Main Cat")}</div>
                   {agents.map((ag) => {
                     const active = ag.id === companionMainAgent.id;
                     return (
@@ -1248,7 +1253,7 @@ export function ChatPane({
                         <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
                         <span>{ag.displayName}</span>
                         <span className="comp-maincat-pop-role">
-                          {active ? "当前主猫" : ag.adapter}
+                          {active ? L("当前主猫", "Active") : ag.adapter}
                         </span>
                       </button>
                     );
@@ -1264,8 +1269,11 @@ export function ChatPane({
                 className={`crumb-repo-btn${repoMenuMode !== "closed" ? " is-open" : ""}`}
                 title={
                   primaryProject
-                    ? `主目录：${primaryProject.path}（点击查看或附挂参考目录）`
-                    : "当前未关联目录（点击挂载工作目录）"
+                    ? L(
+                        `主目录：${primaryProject.path}（点击查看或附挂参考目录）`,
+                        `Primary folder: ${primaryProject.path} (click to view or attach reference folders)`,
+                      )
+                    : L("当前未关联目录（点击挂载工作目录）", "No folder attached (click to attach)")
                 }
                 onClick={() => {
                   setRepoMenuMode((m) => (m === "closed" ? "summary" : "closed"));
@@ -1284,14 +1292,14 @@ export function ChatPane({
                     )}
                   </>
                 ) : (
-                  <span className="crumb-extra">纯讨论</span>
+                  <span className="crumb-extra">{L("纯讨论", "Discussion")}</span>
                 )}
               </button>
 
               {repoMenuMode === "summary" && (
                 <div className="crumb-popover">
                   <div className="crumb-pop-head">
-                    <span>工作目录 ({topic.projects.length})</span>
+                    <span>{L(`工作目录 (${topic.projects.length})`, `Folders (${topic.projects.length})`)}</span>
                     <button
                       type="button"
                       className="crumb-pop-link"
@@ -1300,13 +1308,13 @@ export function ChatPane({
                         onOpenFilesPanel(false);
                       }}
                     >
-                      打开文件树
+                      {L("打开文件树", "Open files")}
                     </button>
                   </div>
 
                   {topic.projects.length === 0 ? (
                     <div className="crumb-pop-empty">
-                      当前为纯讨论话题，尚未关联本地目录
+                      {L("当前为纯讨论话题，尚未关联本地目录", "Discussion-only topic — no local folder attached yet")}
                     </div>
                   ) : (
                     topic.projects.map((repo, idx) => {
@@ -1336,28 +1344,28 @@ export function ChatPane({
                           {isPrimary ? (
                             <span
                               className="repo-role-badge is-primary"
-                              title="主工作目录（Agent 默认在此目录运行）"
+                              title={L("主工作目录（Agent 默认在此目录运行）", "Primary working directory (default cwd for agents)")}
                             >
-                              主目录
+                              {L("主目录", "Primary")}
                             </span>
                           ) : (
                             <button
                               type="button"
                               className="repo-role-badge is-ref is-clickable"
-                              title="点击设为主目录"
+                              title={L("点击设为主目录", "Set as primary folder")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void onSetPrimaryProject(repo.id);
                               }}
                             >
-                              参考
+                              {L("参考", "Ref")}
                             </button>
                           )}
                           {!isPrimary && (
                             <button
                               type="button"
                               className="crumb-pop-rm"
-                              title="卸载此参考目录"
+                              title={L("卸载此参考目录", "Detach reference folder")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void onRemoveProject(repo.id);
@@ -1378,7 +1386,11 @@ export function ChatPane({
                     onClick={() => setRepoMenuMode("picker")}
                   >
                     <FolderPlus size={14} />
-                    <span>{topic.projects.length === 0 ? "挂载工作目录…" : "附挂参考目录…"}</span>
+                    <span>
+                      {topic.projects.length === 0
+                        ? L("挂载工作目录…", "Attach folder…")
+                        : L("附挂参考目录…", "Attach reference folder…")}
+                    </span>
                   </button>
                 </div>
               )}
@@ -1406,7 +1418,7 @@ export function ChatPane({
                 <button
                   type="button"
                   className="crumb-parent-btn"
-                  title={`回到上级话题「${parentRelation.topic.title}」`}
+                  title={L(`回到上级话题「${parentRelation.topic.title}」`, `Back to parent topic "${parentRelation.topic.title}"`)}
                   onClick={() => onSelectTopic(parentRelation.topic.id)}
                 >
                   {parentRelation.topic.title}
@@ -1420,7 +1432,7 @@ export function ChatPane({
                 ref={titleInputRef}
                 className="title-input is-editing"
                 value={titleDraft}
-                aria-label="话题标题"
+                aria-label={L("话题标题", "Topic title")}
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onBlur={commitTitle}
                 onKeyDown={(e) => {
@@ -1439,7 +1451,7 @@ export function ChatPane({
               <button
                 type="button"
                 className="title-btn"
-                title="点击重命名话题"
+                title={L("点击重命名话题", "Click to rename topic")}
                 onClick={() => {
                   setTitleDraft(topic.title);
                   setEditingTitle(true);
@@ -1457,8 +1469,8 @@ export function ChatPane({
             <button
               type="button"
               className={`icon-btn${sceneOpen ? " is-active" : ""}`}
-              title={sceneOpen ? "收起右侧记忆与挂念" : "展开右侧记忆与挂念"}
-              aria-label={sceneOpen ? "收起右侧记忆与挂念" : "展开右侧记忆与挂念"}
+              title={sceneOpen ? L("收起右侧记忆与挂念", "Hide memory & follow-ups") : L("展开右侧记忆与挂念", "Show memory & follow-ups")}
+              aria-label={sceneOpen ? L("收起右侧记忆与挂念", "Hide memory & follow-ups") : L("展开右侧记忆与挂念", "Show memory & follow-ups")}
               onClick={onToggleScene}
             >
               <PanelRight size={15} strokeWidth={1.7} />
@@ -1493,7 +1505,10 @@ export function ChatPane({
               type="button"
               className="status-tag is-dismissible"
               style={{ background: st.tint, color: st.ink }}
-              title={`${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`}
+              title={L(
+                `${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`,
+                `${topic.needsReplyNote || topic.statusNote || st.label} (click to mark acknowledged)`,
+              )}
               onClick={() => void onDismissStatus()}
             >
               <span className="dot" style={{ background: st.color }} />
@@ -1505,8 +1520,8 @@ export function ChatPane({
             <button
               type="button"
               className={`chat-pin-btn${topic.pinned ? " is-pinned" : ""}`}
-              title={topic.pinned ? "取消置顶此话题" : "置顶此话题"}
-              aria-label={topic.pinned ? "取消置顶此话题" : "置顶此话题"}
+              title={topic.pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
+              aria-label={topic.pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
               aria-pressed={Boolean(topic.pinned)}
               disabled={pinBusy}
               onClick={async () => {
@@ -1560,13 +1575,13 @@ export function ChatPane({
               className={`icon-btn${openWorkbenchTabCount > 0 ? " has-wb-badge" : ""}`}
               title={
                 openWorkbenchTabCount > 0
-                  ? `展开工作台（${openWorkbenchTabCount} 个已打开标签）`
-                  : "展开右侧工作台"
+                  ? L(`展开工作台（${openWorkbenchTabCount} 个已打开标签）`, `Open workbench (${openWorkbenchTabCount} open tabs)`)
+                  : L("展开右侧工作台", "Open right workbench")
               }
               aria-label={
                 openWorkbenchTabCount > 0
-                  ? `展开工作台（${openWorkbenchTabCount} 个已打开标签）`
-                  : "展开右侧工作台"
+                  ? L(`展开工作台（${openWorkbenchTabCount} 个已打开标签）`, `Open workbench (${openWorkbenchTabCount} open tabs)`)
+                  : L("展开右侧工作台", "Open right workbench")
               }
               onClick={onToggleScene}
             >
@@ -1585,25 +1600,25 @@ export function ChatPane({
         <div className="archived-banner" role="status">
           <div className="archived-banner-text">
             <Archive size={13} className="archived-banner-icon" />
-            <span>此话题已归档，仅隐藏于侧边栏；发送消息会自动恢复</span>
+            <span>{L("此话题已归档，仅隐藏于侧边栏；发送消息会自动恢复", "This topic is archived and hidden from the sidebar; sending a message restores it automatically")}</span>
           </div>
           <div className="archived-banner-actions">
             {confirmDelete ? (
               <>
-                <span className="archived-delete-warn">彻底删除后无法恢复？</span>
+                <span className="archived-delete-warn">{L("彻底删除后无法恢复？", "Delete permanently?")}</span>
                 <button
                   type="button"
                   className="archived-banner-btn is-danger"
                   onClick={() => void onDeleteTopicPermanently?.()}
                 >
-                  确认删除
+                  {L("确认删除", "Delete")}
                 </button>
                 <button
                   type="button"
                   className="archived-banner-btn"
                   onClick={() => setConfirmDelete(false)}
                 >
-                  取消
+                  {L("取消", "Cancel")}
                 </button>
               </>
             ) : (
@@ -1614,7 +1629,7 @@ export function ChatPane({
                   onClick={() => void onUnarchiveTopic?.()}
                 >
                   <ArchiveRestore size={12.5} />
-                  <span>恢复到列表</span>
+                  <span>{L("恢复到列表", "Restore")}</span>
                 </button>
                 <button
                   type="button"
@@ -1622,7 +1637,7 @@ export function ChatPane({
                   onClick={() => setConfirmDelete(true)}
                 >
                   <Trash2 size={12} />
-                  <span>彻底删除</span>
+                  <span>{L("彻底删除", "Delete permanently")}</span>
                 </button>
               </>
             )}
@@ -1645,7 +1660,7 @@ export function ChatPane({
               <div className="empty-state">
               <h2>{styleCopy.emptyTopicTitle}</h2>
               <p>
-                直接描述需求，或用{" "}
+                {L("直接描述需求，或用", "Describe what you need, or use")}{" "}
                 {agents
                   .filter((a) => isAgentReady(a))
                   .slice(0, 3)
@@ -1667,7 +1682,10 @@ export function ChatPane({
                 className="timeline-history-btn"
                 onClick={handleLoadEarlier}
               >
-                还有 {hiddenCount} 条更早记录 · 点击或向上滚动加载
+                {L(
+                  `还有 ${hiddenCount} 条更早记录 · 点击或向上滚动加载`,
+                  `${hiddenCount} earlier messages · click or scroll up to load`,
+                )}
               </button>
             </div>
           )}
@@ -1757,13 +1775,13 @@ export function ChatPane({
         <button
           type="button"
           className={`jump-bottom-btn${hasUnreadBelow ? " has-new" : ""}`}
-          title="回到底部"
-          aria-label={hasUnreadBelow ? "有新消息，点击回到底部" : "回到底部"}
+          title={L("回到底部", "Jump to bottom")}
+          aria-label={hasUnreadBelow ? L("有新消息，点击回到底部", "New messages — jump to bottom") : L("回到底部", "Jump to bottom")}
           onClick={handleJumpToBottom}
         >
           {hasUnreadBelow && <span className="jump-bottom-dot" aria-hidden="true" />}
           <ArrowDown size={14} strokeWidth={2} />
-          {hasUnreadBelow && <span>新消息</span>}
+          {hasUnreadBelow && <span>{L("新消息", "New")}</span>}
         </button>
       )}
       </div>
@@ -1803,8 +1821,8 @@ export function ChatPane({
             <Upload size={22} />
             <span>
               {dragMode === "ref" || supportsDesktopFileDrop()
-                ? "松手插入引用到输入框"
-                : "松手添加图片或文件到消息"}
+                ? L("松手插入引用到输入框", "Drop to insert reference into composer")
+                : L("松手添加图片或文件到消息", "Drop to attach images or files")}
             </span>
           </div>
         </div>

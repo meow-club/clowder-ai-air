@@ -1,6 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../lib/i18n";
 import {
   clampNumber,
   computePopoverPosition,
@@ -81,6 +82,7 @@ function PresetNumberField({
   ariaLabel,
   title,
 }: PresetNumberFieldProps) {
+  const { L } = useI18n();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const [customDraft, setCustomDraft] = useState("");
@@ -245,7 +247,7 @@ function PresetNumberField({
             ref={popRef}
             className="nf-pop"
             role="dialog"
-            aria-label={popTitle || ariaLabel || "数值选择"}
+            aria-label={popTitle || ariaLabel || L("数值选择", "Choose value")}
             style={{ top: pos.top, left: pos.left }}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
@@ -284,7 +286,7 @@ function PresetNumberField({
                 max={slider.max}
                 step={slider.step ?? step}
                 value={sliderVal}
-                aria-label={popTitle || ariaLabel || "滑杆调节"}
+                aria-label={popTitle || ariaLabel || L("滑杆调节", "Adjust slider")}
                 onChange={(e) => {
                   const next = Number(e.target.value);
                   sliderDirtyRef.current = true;
@@ -299,15 +301,15 @@ function PresetNumberField({
             )}
 
             <div className="nf-custom-row">
-              <span className="nf-custom-label">自定义</span>
+              <span className="nf-custom-label">{L("自定义", "Custom")}</span>
               <div className="nf-custom-box">
                 <input
                   type="text"
                   inputMode="numeric"
                   className="nf-custom-input"
                   value={customDraft}
-                  placeholder={customPlaceholder ?? (isSentinel ? "输入数值" : String(value))}
-                  aria-label={ariaLabel ? `${ariaLabel}自定义` : "自定义数值"}
+                  placeholder={customPlaceholder ?? (isSentinel ? L("输入数值", "Enter value") : String(value))}
+                  aria-label={ariaLabel ? L(`${ariaLabel}自定义`, `Custom ${ariaLabel}`) : L("自定义数值", "Custom value")}
                   onChange={(e) => {
                     customDirtyRef.current = true;
                     customDraftRef.current = e.target.value;

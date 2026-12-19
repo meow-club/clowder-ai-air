@@ -4,6 +4,7 @@ import { STATUS_META, type Topic, type TopicRelation } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { collectAllTagPaths, normalizeTagPath } from "../lib/topicTags";
 import { WorkingIndicator } from "./WorkingIndicator";
+import { tr, useI18n } from "../lib/i18n";
 import "./TopicTagPopover.css";
 
 interface TopicTagPopoverProps {
@@ -15,11 +16,16 @@ interface TopicTagPopoverProps {
   onSpawnSubtopic: (opts?: { title?: string; sourceMessageId?: string }) => Promise<void>;
 }
 
-const ROLE_LABEL: Record<TopicRelation["role"], string> = {
-  parent: "上级",
-  child: "下级",
-  sibling: "同级",
-};
+function roleLabel(role: TopicRelation["role"]): string {
+  switch (role) {
+    case "parent":
+      return tr("上级", "Parent");
+    case "child":
+      return tr("下级", "Subtopic");
+    case "sibling":
+      return tr("同级", "Sibling");
+  }
+}
 
 export function TopicTagPopover({
   topic,
@@ -29,6 +35,7 @@ export function TopicTagPopover({
   onSelectTopic,
   onSpawnSubtopic,
 }: TopicTagPopoverProps) {
+  const { L } = useI18n();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -99,15 +106,18 @@ export function TopicTagPopover({
 
   const triggerText =
     relations.length > 0
-      ? `关联 · ${relations.length}`
+      ? L(`关联 · ${relations.length}`, `Linked · ${relations.length}`)
       : tags.length > 0
         ? tags[0].split("/").pop() || tags[0]
         : "";
 
   const triggerTitle =
     tags.length > 0
-      ? `标签归属：${tags.map((t) => `#${t}`).join("、")}（点击管理归属或跳转关联话题）`
-      : "设置多级归属标签 / 创建子话题";
+      ? L(
+          `标签归属：${tags.map((t) => `#${t}`).join("、")}（点击管理归属或跳转关联话题）`,
+          `Tags: ${tags.map((t) => `#${t}`).join(", ")} (click to manage tags or jump to linked topics)`,
+        )
+      : L("设置多级归属标签 / 创建子话题", "Add nested tags or create a subtopic");
 
   return (
     <div className="topic-tag-pop-wrap" ref={wrapRef}>
@@ -124,10 +134,10 @@ export function TopicTagPopover({
       </button>
 
       {open && (
-        <div className="topic-tag-popover" role="dialog" aria-label="话题归属与关联">
+        <div className="topic-tag-popover" role="dialog" aria-label={L("话题归属与关联", "Topic tags and links")}>
           <div className="topic-tag-sec">
             <div className="topic-tag-sec-head">
-              <span>归属路径（支持多级 / 与多挂）</span>
+              <span>{L("归属路径（支持多级 / 与多挂）", "Tag paths (nested with /, multiple allowed)")}</span>
             </div>
             {tags.length > 0 && (
               <div className="topic-tag-chips">
@@ -137,8 +147,8 @@ export function TopicTagPopover({
                     <button
                       type="button"
                       className="topic-tag-chip-x"
-                      title={`移除 ${tg}`}
-                      aria-label={`移除 ${tg}`}
+                      title={L(`移除 ${tg}`, `Remove ${tg}`)}
+                      aria-label={L(`移除 ${tg}`, `Remove ${tg}`)}
                       disabled={busy}
                       onClick={() => void handleRemoveTag(tg)}
                     >
@@ -153,7 +163,7 @@ export function TopicTagPopover({
               className="topic-tag-input"
               value={draft}
               disabled={busy}
-              placeholder="输入路径如 账号重构/后端 回车…"
+              placeholder={L("输入路径如 账号重构/后端 回车…", "Type a path like auth/backend and press Enter…")}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
@@ -185,7 +195,7 @@ export function TopicTagPopover({
               <div className="topic-tag-divider" />
               <div className="topic-tag-sec">
                 <div className="topic-tag-sec-head">
-                  <span>关联话题（猫已自动感知）</span>
+                  <span>{L("关联话题（猫已自动感知）", "Linked topics (auto-shared with agents)")}</span>
                   <span>{relations.length}</span>
                 </div>
                 <div className="topic-tag-rel-list">
@@ -209,7 +219,7 @@ export function TopicTagPopover({
                           <span className="dot" style={{ background: st.color }} />
                         )}
                         <span className="topic-tag-rel-title">{rel.topic.title}</span>
-                        <span className="topic-tag-rel-role">{ROLE_LABEL[rel.role]}</span>
+                        <span className="topic-tag-rel-role">{roleLabel(rel.role)}</span>
                       </button>
                     );
                   })}
@@ -229,7 +239,7 @@ export function TopicTagPopover({
             }}
           >
             <Plus size={13} />
-            <span>在此下新建子话题</span>
+            <span>{L("在此下新建子话题", "New subtopic")}</span>
           </button>
         </div>
       )}

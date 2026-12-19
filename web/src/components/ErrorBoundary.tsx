@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { reportClientError } from "../lib/clientError";
+import { tr } from "../lib/i18n";
 import "./ErrorBoundary.css";
 
 interface ErrorBoundaryProps {
@@ -74,31 +75,34 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return this.props.children;
     }
 
-    const summary = error.message || error.name || "未知渲染异常";
+    const summary = error.message || error.name || tr("未知渲染异常", "Unknown rendering error");
     const diagnosticText = this.buildDiagnosticText();
 
     return (
       <div className="crash-shell" role="alert">
         <div className="crash-card">
-          <h1 className="crash-title">界面遇到了一点意外</h1>
+          <h1 className="crash-title">{tr("界面遇到了一点意外", "Something went wrong")}</h1>
           <p className="crash-desc">
-            后台服务与正在进行的任务不受影响，错误栈已自动写入本地服务日志（server.log）。
+            {tr(
+              "后台服务与正在进行的任务不受影响，错误栈已自动写入本地服务日志（server.log）。",
+              "Background services and running tasks are unaffected. The stack trace has been written to the local server log (server.log).",
+            )}
           </p>
           <div className="crash-summary">{summary}</div>
           <div className="crash-actions">
             <button type="button" className="btn primary" onClick={this.handleReload}>
-              重新加载
+              {tr("重新加载", "Reload")}
             </button>
             <button type="button" className="btn" onClick={this.handleRetry}>
-              尝试恢复
+              {tr("尝试恢复", "Try to recover")}
             </button>
             <button type="button" className="btn" onClick={this.handleCopy}>
-              {copied ? "已复制错误栈" : "复制错误详情"}
+              {copied ? tr("已复制错误栈", "Copied stack trace") : tr("复制错误详情", "Copy error details")}
             </button>
           </div>
           {(error.stack || componentStack) && (
             <details className="crash-details">
-              <summary className="crash-details-toggle">查看错误栈</summary>
+              <summary className="crash-details-toggle">{tr("查看错误栈", "View stack trace")}</summary>
               <pre className="crash-pre">{diagnosticText}</pre>
             </details>
           )}

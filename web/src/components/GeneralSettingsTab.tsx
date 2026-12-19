@@ -16,7 +16,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   checkForAppUpdate,
   getAppUpdateState,
@@ -43,13 +43,6 @@ import {
 import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { NumberField } from "./NumberField";
-
-const AUTO_ARCHIVE_DAY_PRESETS = [
-  { value: 14, label: "14 天", sub: "双周" },
-  { value: 60, label: "60 天", sub: "两月" },
-  { value: 240, label: "240 天", sub: "长留" },
-  { value: 365, label: "365 天", sub: "一年" },
-];
 import {
   getDesktopBridgeInfo,
   getDesktopPlatform,
@@ -93,38 +86,6 @@ interface GeneralSettingsTabProps {
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
 }
 
-const EVENT_ROWS: {
-  kind: NotificationKind;
-  title: string;
-  shortHint: string;
-  desc: string;
-}[] = [
-  {
-    kind: "ping",
-    title: "@我 / 等你回复",
-    shortHint: "ping 或外部事件",
-    desc: "成员调用 clowder ping 主动 @ 你，或外部事件进入「待我回复」",
-  },
-  {
-    kind: "error",
-    title: "运行出错 / 需要重登",
-    shortHint: "中断或凭证过期",
-    desc: "成员异常中断、自动重试耗尽或本机 CLI 登录凭证过期",
-  },
-  {
-    kind: "done",
-    title: "后台任务完成",
-    shortHint: "整轮收工",
-    desc: "话题内整轮所有成员回复收工（手动停止不触发）",
-  },
-  {
-    kind: "work",
-    title: "新作品交稿",
-    shortHint: "新版本发布",
-    desc: "成员发布新版本交互原型、图表或文档作品",
-  },
-];
-
 export function GeneralSettingsTab({
   themePref,
   uiStyle,
@@ -141,7 +102,64 @@ export function GeneralSettingsTab({
   onDismissUIStyleError,
   onChangeNotificationPrefs,
 }: GeneralSettingsTabProps) {
-  const { t } = useI18n();
+  const { t, L } = useI18n();
+  const autoArchiveDayPresets = useMemo(
+    () => [
+      { value: 14, label: t("general.archive.preset.14.label"), sub: t("general.archive.preset.14.sub") },
+      { value: 60, label: t("general.archive.preset.60.label"), sub: t("general.archive.preset.60.sub") },
+      { value: 240, label: t("general.archive.preset.240.label"), sub: t("general.archive.preset.240.sub") },
+      { value: 365, label: t("general.archive.preset.365.label"), sub: t("general.archive.preset.365.sub") },
+    ],
+    [t],
+  );
+  const eventRows = useMemo<
+    {
+      kind: NotificationKind;
+      title: string;
+      shortHint: string;
+      desc: string;
+    }[]
+  >(
+    () => [
+      {
+        kind: "ping",
+        title: L("@我 / 等你回复", "Mentions / Needs reply"),
+        shortHint: L("ping 或外部事件", "Ping or external event"),
+        desc: L(
+          "成员调用 clowder ping 主动 @ 你，或外部事件进入「待我回复」",
+          "When a member pings you via `clowder ping` or an external event awaits your reply",
+        ),
+      },
+      {
+        kind: "error",
+        title: L("运行出错 / 需要重登", "Errors / Re-auth needed"),
+        shortHint: L("中断或凭证过期", "Interrupted or expired"),
+        desc: L(
+          "成员异常中断、自动重试耗尽或本机 CLI 登录凭证过期",
+          "When an agent errors out, exhausts retries, or needs CLI re-authentication",
+        ),
+      },
+      {
+        kind: "done",
+        title: L("后台任务完成", "Background turn finished"),
+        shortHint: L("整轮收工", "All replies complete"),
+        desc: L(
+          "话题内整轮所有成员回复收工（手动停止不触发）",
+          "When all agents finish a turn in a topic (skipped on manual stop)",
+        ),
+      },
+      {
+        kind: "work",
+        title: L("新作品交稿", "New work published"),
+        shortHint: L("新版本发布", "New version saved"),
+        desc: L(
+          "成员发布新版本交互原型、图表或文档作品",
+          "When an agent publishes a new interactive prototype, chart, or document",
+        ),
+      },
+    ],
+    [L],
+  );
   const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() =>
     getDesktopPermissionState(),
   );
@@ -179,7 +197,7 @@ export function GeneralSettingsTab({
     try {
       await setAutoCheck(enabled);
     } catch {
-      setAutoCheckError("保存失败，请重试");
+      setAutoCheckError(L("保存失败，请重试", "Failed to save. Please try again."));
     } finally {
       setSavingAutoCheck(false);
     }
@@ -193,7 +211,7 @@ export function GeneralSettingsTab({
     try {
       await setUpdateChannel(channel);
     } catch {
-      setChannelError("保存失败，请重试");
+      setChannelError(L("保存失败，请重试", "Failed to save. Please try again."));
     } finally {
       setSavingChannel(false);
     }
@@ -276,7 +294,11 @@ export function GeneralSettingsTab({
       setAutoArchive(saved);
     } catch (err) {
       setAutoArchive(prev);
-      setAutoArchiveFeedback(err instanceof Error ? err.message : "保存自动归档配置失败");
+      setAutoArchiveFeedback(
+        err instanceof Error
+          ? err.message
+          : L("保存自动归档配置失败", "Failed to save auto-archive settings"),
+      );
     } finally {
       setAutoArchiveSaving(false);
     }
@@ -294,11 +316,18 @@ export function GeneralSettingsTab({
       });
       setAutoArchiveFeedback(
         res.archivedCount > 0
-          ? `已归档 ${res.archivedCount} 个闲置话题（可在搜索「已归档」查看）`
-          : "当前没有符合条件的闲置话题",
+          ? L(
+              `已归档 ${res.archivedCount} 个闲置话题（可在搜索「已归档」查看）`,
+              `Archived ${res.archivedCount} idle topic(s) (view under Archived in Search)`,
+            )
+          : L("当前没有符合条件的闲置话题", "No idle topics qualify right now"),
       );
     } catch (err) {
-      setAutoArchiveFeedback(err instanceof Error ? err.message : "执行自动归档失败");
+      setAutoArchiveFeedback(
+        err instanceof Error
+          ? err.message
+          : L("执行自动归档失败", "Failed to run auto-archive"),
+      );
     } finally {
       setAutoArchiveRunning(false);
     }
@@ -321,17 +350,29 @@ export function GeneralSettingsTab({
     if (res === "granted") {
       onChangeNotificationPrefs({ ...notificationPrefs, desktopEnabled: true, muted: false });
       await sendPreviewDesktopNotification({
-        title: "Clowder AI 桌面通知已开启",
-        body: "当成员 @你、运行出错或后台任务完成时，会在这里提醒你。",
+        title: L("Clowder AI 桌面通知已开启", "Clowder desktop notifications enabled"),
+        body: L(
+          "当成员 @你、运行出错或后台任务完成时，会在这里提醒你。",
+          "You'll be notified here when a member pings you, hits an error, or finishes a turn.",
+        ),
         autoCloseMs: 4500,
       });
     } else if (res === "denied") {
       setTestNoticeMsg(
         desktopApp
           ? canOpenDesktopSettings
-            ? "系统通知权限未开启，请点右侧「打开系统设置」重新允许"
-            : "系统通知权限已关闭，请在系统设置中允许 Clowder AI 发送通知"
-          : "浏览器已拦截通知权限，请点地址栏左侧图标重新允许",
+            ? L(
+                "系统通知权限未开启，请点右侧「打开系统设置」重新允许",
+                "System notification permission is off. Click Open System Settings to allow.",
+              )
+            : L(
+                "系统通知权限已关闭，请在系统设置中允许 Clowder AI 发送通知",
+                "System notifications are off. Allow Clowder in your OS notification settings.",
+              )
+          : L(
+              "浏览器已拦截通知权限，请点地址栏左侧图标重新允许",
+              "Browser blocked notifications. Click the icon in the address bar to allow.",
+            ),
       );
     }
   };
@@ -340,9 +381,19 @@ export function GeneralSettingsTab({
     setTestNoticeMsg("");
     const ok = await openDesktopNotificationSettings();
     if (ok) {
-      setTestNoticeMsg("已打开系统通知设置，允许 Clowder AI 后返回窗口即自动生效");
+      setTestNoticeMsg(
+        L(
+          "已打开系统通知设置，允许 Clowder AI 后返回窗口即自动生效",
+          "Opened system notification settings. Allow Clowder and return here to take effect.",
+        ),
+      );
     } else {
-      setTestNoticeMsg("无法自动打开系统设置，请手动前往「系统设置 → 通知 → Clowder AI」开启");
+      setTestNoticeMsg(
+        L(
+          "无法自动打开系统设置，请手动前往「系统设置 → 通知 → Clowder AI」开启",
+          "Could not open system settings automatically. Enable Clowder under System Settings → Notifications.",
+        ),
+      );
     }
   };
 
@@ -350,8 +401,11 @@ export function GeneralSettingsTab({
     setTestNoticeMsg("");
     if (desktopPerm !== "granted") return;
     const ok = await sendPreviewDesktopNotification({
-      title: "测试通知 · Clowder AI",
-      body: "Claude @了你：这是一条桌面通知预览，点击可回到猫咖窗口",
+      title: L("测试通知 · Clowder AI", "Test notification · Clowder"),
+      body: L(
+        "Claude @了你：这是一条桌面通知预览，点击可回到猫咖窗口",
+        "Claude pinged you: this is a desktop notification preview. Click to return to Clowder.",
+      ),
     });
     if (ok) {
       if (notificationPrefs.soundEnabled) {
@@ -374,8 +428,14 @@ export function GeneralSettingsTab({
       setTestSent(false);
       setTestNoticeMsg(
         desktopApp
-          ? "发送失败，请检查系统通知设置是否允许 Clowder AI 提醒"
-          : "发送失败，请检查系统通知中心是否开启了浏览器提醒",
+          ? L(
+              "发送失败，请检查系统通知设置是否允许 Clowder AI 提醒",
+              "Failed to send. Check that system notifications are allowed for Clowder.",
+            )
+          : L(
+              "发送失败，请检查系统通知中心是否开启了浏览器提醒",
+              "Failed to send. Check that your OS allows notifications from this browser.",
+            ),
       );
     }
   };
@@ -407,24 +467,45 @@ export function GeneralSettingsTab({
     switch (desktopPerm) {
       case "granted":
         return notificationPrefs.desktopEnabled
-          ? "已授权，后台触发提醒时弹出系统通知，点击直达对应话题"
+          ? L(
+              "已授权，后台触发提醒时弹出系统通知，点击直达对应话题",
+              "Allowed — sends desktop notifications in the background and jumps to the topic on click",
+            )
           : desktopApp
-            ? "已获系统通知授权，当前已关闭桌面弹窗"
-            : "已获浏览器授权，当前已关闭桌面弹窗";
+            ? L("已获系统通知授权，当前已关闭桌面弹窗", "System permission granted; popups are currently off")
+            : L("已获浏览器授权，当前已关闭桌面弹窗", "Browser permission granted; popups are currently off");
       case "default":
         return desktopApp
-          ? "首次开启时将请求系统通知权限，未授权前仅播放提示音"
-          : "首次开启时请求浏览器权限，未授权前仅播放提示音与标题角标";
+          ? L(
+              "首次开启时将请求系统通知权限，未授权前仅播放提示音",
+              "Will ask for system permission when enabled; only alert sounds play until granted",
+            )
+          : L(
+              "首次开启时请求浏览器权限，未授权前仅播放提示音与标题角标",
+              "Will ask for browser permission when enabled; sounds and tab badge still work",
+            );
       case "denied":
         return desktopApp
-          ? "系统已关闭 Clowder AI 通知权限，请在系统设置中重新允许"
-          : "已被浏览器拦截，请在地址栏左侧站点设置中重新允许通知";
+          ? L(
+              "系统已关闭 Clowder AI 通知权限，请在系统设置中重新允许",
+              "Notifications are disabled for Clowder in system settings",
+            )
+          : L(
+              "已被浏览器拦截，请在地址栏左侧站点设置中重新允许通知",
+              "Blocked by browser — re-enable in site settings from the address bar",
+            );
       case "insecure":
-        return "当前为非 HTTPS / 非 localhost 访问，浏览器禁用桌面通知（提示音与标题角标仍可用）";
+        return L(
+          "当前为非 HTTPS / 非 localhost 访问，浏览器禁用桌面通知（提示音与标题角标仍可用）",
+          "Disabled on non-HTTPS / non-localhost origins (sounds and tab badge still work)",
+        );
       default:
         return desktopApp
-          ? "当前运行方式不支持系统通知，请通过已安装的桌面应用打开"
-          : "当前浏览器不支持桌面通知 API";
+          ? L(
+              "当前运行方式不支持系统通知，请通过已安装的桌面应用打开",
+              "System notifications require the installed desktop app",
+            )
+          : L("当前浏览器不支持桌面通知 API", "This browser does not support desktop notifications");
     }
   })();
 
@@ -432,16 +513,20 @@ export function GeneralSettingsTab({
     switch (desktopPerm) {
       case "granted":
         return notificationPrefs.desktopEnabled
-          ? "已授权 · 点击通知直达话题"
-          : "已获授权 · 当前已关闭弹窗";
+          ? L("已授权 · 点击通知直达话题", "Allowed · click to jump to topic")
+          : L("已获授权 · 当前已关闭弹窗", "Allowed · popups off");
       case "default":
-        return "首次开启时请求权限";
+        return L("首次开启时请求权限", "Prompts on first enable");
       case "denied":
-        return desktopApp ? "系统已关闭通知权限" : "浏览器已拦截通知";
+        return desktopApp
+          ? L("系统已关闭通知权限", "Blocked in system settings")
+          : L("浏览器已拦截通知", "Blocked by browser");
       case "insecure":
-        return "非 HTTPS / localhost 已禁用";
+        return L("非 HTTPS / localhost 已禁用", "Requires HTTPS or localhost");
       default:
-        return desktopApp ? "仅桌面应用可用" : "当前浏览器不支持";
+        return desktopApp
+          ? L("仅桌面应用可用", "Desktop app only")
+          : L("当前浏览器不支持", "Not supported");
     }
   })();
 
@@ -671,24 +756,24 @@ export function GeneralSettingsTab({
         <div className="general-inset-row">
           <div
             className="general-row-copy"
-            title="选择左侧栏「新话题」按钮的摆放位置，仅当前设备生效"
+            title={L("选择左侧栏「新话题」按钮的摆放位置，仅当前设备生效", "Choose where the New Topic button sits in the sidebar (this device only)")}
           >
             <div className="general-row-inline">
-              <span className="general-row-title">「新话题」按钮位置</span>
+              <span className="general-row-title">{L("「新话题」按钮位置", "“New Topic” button position")}</span>
               <span className="general-row-hint">
-                左上角对齐主流工具，左下角贴近输入框
+                {L("左上角对齐主流工具，左下角贴近输入框", "Top-left like standard apps, or bottom-left near the composer")}
               </span>
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label="新话题按钮位置">
+            <div className="theme-seg" role="group" aria-label={L("新话题按钮位置", "New Topic button position")}>
               <button
                 type="button"
                 className={`theme-seg-btn${newTopicButtonPosition === "top" ? " is-active" : ""}`}
                 aria-pressed={newTopicButtonPosition === "top"}
                 onClick={() => onChangeNewTopicButtonPosition("top")}
               >
-                <span>左上角</span>
+                <span>{L("左上角", "Top-left")}</span>
               </button>
               <button
                 type="button"
@@ -696,7 +781,7 @@ export function GeneralSettingsTab({
                 aria-pressed={newTopicButtonPosition === "bottom"}
                 onClick={() => onChangeNewTopicButtonPosition("bottom")}
               >
-                <span>左下角</span>
+                <span>{L("左下角", "Bottom-left")}</span>
               </button>
             </div>
           </div>
@@ -704,14 +789,14 @@ export function GeneralSettingsTab({
       </div>
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>通知与提示音</span>
-        <span className="general-sec-meta">仅当前设备生效</span>
+        <span>{L("通知与提示音", "Notifications & Sound")}</span>
+        <span className="general-sec-meta">{L("仅当前设备生效", "This device only")}</span>
       </div>
 
       {notificationPrefs.muted && (
         <div className="notify-muted-banner">
           <BellOff size={14} />
-          <span>当前处于临时静音，所有桌面通知与提示音已暂停</span>
+          <span>{L("当前处于临时静音，所有桌面通知与提示音已暂停", "Temporarily muted — all desktop notifications and sounds are paused")}</span>
           <button
             type="button"
             className="btn btn-sm"
@@ -719,7 +804,7 @@ export function GeneralSettingsTab({
               onChangeNotificationPrefs({ ...notificationPrefs, muted: false })
             }
           >
-            恢复提醒
+            {L("恢复提醒", "Unmute")}
           </button>
         </div>
       )}
@@ -729,7 +814,9 @@ export function GeneralSettingsTab({
           <div className="general-row-copy" title={desktopSubtext}>
             <div className="general-row-inline">
               <span className="general-row-title">
-                {desktopApp ? "系统桌面通知" : "浏览器桌面通知"}
+                {desktopApp
+                  ? L("系统桌面通知", "Desktop notifications")
+                  : L("浏览器桌面通知", "Browser notifications")}
               </span>
               <span className="general-row-hint">{desktopCompactSubtext}</span>
             </div>
@@ -753,7 +840,7 @@ export function GeneralSettingsTab({
                     ) : (
                       <Bell size={12} className="notify-test-bell" />
                     )}
-                    <span>{testSent ? "已发出" : "测试"}</span>
+                    <span>{testSent ? L("已发出", "Sent") : L("测试", "Test")}</span>
                   </button>
                 )}
                 <div className="theme-seg">
@@ -767,7 +854,7 @@ export function GeneralSettingsTab({
                       })
                     }
                   >
-                    <span>开启</span>
+                    <span>{L("开启", "On")}</span>
                   </button>
                   <button
                     type="button"
@@ -779,7 +866,7 @@ export function GeneralSettingsTab({
                       })
                     }
                   >
-                    <span>关闭</span>
+                    <span>{L("关闭", "Off")}</span>
                   </button>
                 </div>
               </>
@@ -790,7 +877,7 @@ export function GeneralSettingsTab({
                 onClick={() => void handleEnableDesktop()}
               >
                 <Bell size={12} />
-                <span>授权并开启</span>
+                <span>{L("授权并开启", "Allow & enable")}</span>
               </button>
             ) : desktopPerm === "denied" && desktopApp && canOpenDesktopSettings ? (
               <button
@@ -799,15 +886,15 @@ export function GeneralSettingsTab({
                 onClick={() => void handleOpenDesktopSettings()}
               >
                 <Settings size={12} />
-                <span>打开系统设置</span>
+                <span>{L("打开系统设置", "Open System Settings")}</span>
               </button>
             ) : (
               <span className="notify-perm-tag">
                 {desktopPerm === "denied"
                   ? desktopApp
-                    ? "系统已关闭"
-                    : "已拦截"
-                  : "不可用"}
+                    ? L("系统已关闭", "Disabled in OS")
+                    : L("已拦截", "Blocked")
+                  : L("不可用", "Unavailable")}
               </span>
             )}
           </div>
@@ -818,20 +905,25 @@ export function GeneralSettingsTab({
         <div className="general-inset-row">
           <div
             className="general-row-copy"
-            title="内置轻柔合成音色，自动区分 @你、报错、完工与交稿"
+            title={L(
+              "内置轻柔合成音色，自动区分 @你、报错、完工与交稿",
+              "Subtle built-in tones distinguish mentions, errors, completions, and new works",
+            )}
           >
             <div className="general-row-inline">
-              <span className="general-row-title">提示音</span>
-              <span className="general-row-hint">区分 @你 / 报错 / 完工 / 交稿</span>
+              <span className="general-row-title">{L("提示音", "Alert sound")}</span>
+              <span className="general-row-hint">
+                {L("区分 @你 / 报错 / 完工 / 交稿", "Distinct tones per event type")}
+              </span>
             </div>
           </div>
           <div className="theme-seg">
             {(
               [
-                { id: "off", label: "关闭" },
-                { id: "low", label: "轻" },
-                { id: "medium", label: "中" },
-                { id: "high", label: "响" },
+                { id: "off", label: L("关闭", "Off") },
+                { id: "low", label: L("轻", "Low") },
+                { id: "medium", label: L("中", "Med") },
+                { id: "high", label: L("响", "High") },
               ] as const
             ).map((opt) => {
               const active =
@@ -858,14 +950,17 @@ export function GeneralSettingsTab({
         <div className="general-inset-row">
           <div
             className="general-row-copy"
-            title="默认正盯着当前话题时不打扰，切到别的话题或别的窗口时提醒"
+            title={L(
+              "默认正盯着当前话题时不打扰，切到别的话题或别的窗口时提醒",
+              "By default stays quiet while you're viewing the active topic, and alerts when you switch away",
+            )}
           >
             <div className="general-row-inline">
-              <span className="general-row-title">提醒时机</span>
+              <span className="general-row-title">{L("提醒时机", "When to notify")}</span>
               <span className="general-row-hint">
                 {notificationPrefs.scope === "unfocused"
-                  ? "切出当前话题时触发"
-                  : "当前与后台均提醒"}
+                  ? L("切出当前话题时触发", "Only when away from the topic")
+                  : L("当前与后台均提醒", "Always, including active topic")}
               </span>
             </div>
           </div>
@@ -877,7 +972,7 @@ export function GeneralSettingsTab({
                 onChangeNotificationPrefs({ ...notificationPrefs, scope: "unfocused" })
               }
             >
-              <span>未聚焦时</span>
+              <span>{L("未聚焦时", "When unfocused")}</span>
             </button>
             <button
               type="button"
@@ -886,18 +981,18 @@ export function GeneralSettingsTab({
                 onChangeNotificationPrefs({ ...notificationPrefs, scope: "always" })
               }
             >
-              <span>始终响铃</span>
+              <span>{L("始终响铃", "Always")}</span>
             </button>
           </div>
         </div>
       </div>
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>提醒场景</span>
+        <span>{L("提醒场景", "Events")}</span>
       </div>
 
       <div className="inset-group">
-        {EVENT_ROWS.map((row, idx) => (
+        {eventRows.map((row, idx) => (
           <div key={row.kind}>
             {idx > 0 && <div className="inset-div" />}
             <div className="general-event-row">
@@ -913,7 +1008,7 @@ export function GeneralSettingsTab({
               <button
                 type="button"
                 className="icon-btn notify-preview-btn"
-                title={`试听「${row.title}」提示音`}
+                title={L(`试听「${row.title}」提示音`, `Preview "${row.title}" sound`)}
                 onClick={() => playAlertSound(row.kind, notificationPrefs.soundVolume)}
               >
                 <Volume2 size={14} />
@@ -924,24 +1019,30 @@ export function GeneralSettingsTab({
       </div>
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>话题与归档</span>
-        <span className="general-sec-meta">全局生效</span>
+        <span>{L("话题与归档", "Topics & Auto-Archive")}</span>
+        <span className="general-sec-meta">{L("全局生效", "Applies globally")}</span>
       </div>
 
       <div className="inset-group">
         <div className="general-inset-row">
           <div
             className="general-row-copy"
-            title="超过设定天数无新消息的话题自动移入已归档（保留消息、附件与检索，发消息可自动恢复）；自动跳过置顶、运行中、待回复与定时复用话题"
+            title={L(
+              "超过设定天数无新消息的话题自动移入已归档（保留消息、附件与检索，发消息可自动恢复）；自动跳过置顶、运行中、待回复与定时复用话题",
+              "Topics with no new messages beyond this window fold into Archived (history, attachments, and search stay intact; new messages wake them). Skips pinned, working, needs-reply, and scheduled topics.",
+            )}
           >
             <div className="general-row-inline">
-              <span className="general-row-title">闲置自动归档</span>
+              <span className="general-row-title">{L("闲置自动归档", "Auto-Archive")}</span>
               <span className="general-row-hint">
                 {!autoArchiveLoaded
-                  ? "读取配置中…"
+                  ? L("读取配置中…", "Loading settings…")
                   : autoArchive.enabled
-                    ? `超过 ${autoArchive.days} 天无新消息自动收纳`
-                    : "已关闭 · 仅手动归档"}
+                    ? L(
+                        `超过 ${autoArchive.days} 天无新消息自动收纳`,
+                        `Archive after ${autoArchive.days} idle days`,
+                      )
+                    : L("已关闭 · 仅手动归档", "Off · manual archive only")}
               </span>
             </div>
             {autoArchiveFeedback && (
@@ -954,14 +1055,17 @@ export function GeneralSettingsTab({
                 type="button"
                 className="btn btn-sm"
                 disabled={autoArchiveRunning || autoArchiveSaving}
-                title={`立即归档 ${autoArchive.eligibleCount} 个已超过 ${autoArchive.days} 天未活跃的话题`}
+                title={L(
+                  `立即归档 ${autoArchive.eligibleCount} 个已超过 ${autoArchive.days} 天未活跃的话题`,
+                  `Archive ${autoArchive.eligibleCount} topic(s) idle for over ${autoArchive.days} days now`,
+                )}
                 onClick={() => void handleRunAutoArchiveNow()}
               >
                 <Archive size={12} />
                 <span>
                   {autoArchiveRunning
-                    ? "归档中…"
-                    : `立即归档 (${autoArchive.eligibleCount})`}
+                    ? L("归档中…", "Archiving…")
+                    : L(`立即归档 (${autoArchive.eligibleCount})`, `Archive now (${autoArchive.eligibleCount})`)}
                 </span>
               </button>
             )}
@@ -979,7 +1083,7 @@ export function GeneralSettingsTab({
                   }
                 }}
               >
-                <span>开启</span>
+                <span>{L("开启", "On")}</span>
               </button>
               <button
                 type="button"
@@ -994,7 +1098,7 @@ export function GeneralSettingsTab({
                   }
                 }}
               >
-                <span>关闭</span>
+                <span>{L("关闭", "Off")}</span>
               </button>
             </div>
           </div>
@@ -1006,14 +1110,23 @@ export function GeneralSettingsTab({
             <div className="general-inset-row">
               <div
                 className="general-row-copy"
-                title="按话题最后消息时间计算，保留消息、附件与全文搜索；置顶、运行中、待回复与定时复用话题始终豁免"
+                title={L(
+                  "按话题最后消息时间计算，保留消息、附件与全文搜索；置顶、运行中、待回复与定时复用话题始终豁免",
+                  "Measured from last message time; history, attachments, and search stay intact. Pinned, working, needs-reply, and scheduled topics are exempt.",
+                )}
               >
                 <div className="general-row-inline">
-                  <span className="general-row-title">静置天数</span>
+                  <span className="general-row-title">{L("静置天数", "Idle window")}</span>
                   <span className="general-row-hint">
                     {autoArchive.eligibleCount > 0
-                      ? `当前 ${autoArchive.eligibleCount} 个话题已超期`
-                      : "跳过置顶、待回复与定时复用话题"}
+                      ? L(
+                          `当前 ${autoArchive.eligibleCount} 个话题已超期`,
+                          `${autoArchive.eligibleCount} topic(s) ready to archive`,
+                        )
+                      : L(
+                          "跳过置顶、待回复与定时复用话题",
+                          "Excludes pinned, needs-reply, and scheduled topics",
+                        )}
                   </span>
                 </div>
               </div>
@@ -1031,7 +1144,7 @@ export function GeneralSettingsTab({
                         }
                       }}
                     >
-                      <span>{d}天</span>
+                      <span>{L(`${d}天`, `${d}d`)}</span>
                     </button>
                   ))}
                 </div>
@@ -1040,16 +1153,16 @@ export function GeneralSettingsTab({
                   min={1}
                   max={3650}
                   step={15}
-                  unit="天"
+                  unit={t("general.archive.daysUnit")}
                   variant="inset"
                   size="sm"
-                  popTitle="自定义归档天数"
-                  rangeHint="1 – 3650 天"
-                  presets={AUTO_ARCHIVE_DAY_PRESETS}
+                  popTitle={L("自定义归档天数", "Custom archive window")}
+                  rangeHint={L("1 – 3650 天", "1 – 3650 days")}
+                  presets={autoArchiveDayPresets}
                   slider={{ min: 7, max: 365, step: 1 }}
                   disabled={!autoArchiveLoaded || autoArchiveSaving}
-                  ariaLabel="自定义静置天数"
-                  title="自定义静置天数（1 - 3650 天）"
+                  ariaLabel={L("自定义静置天数", "Custom idle days")}
+                  title={L("自定义静置天数（1 - 3650 天）", "Custom idle days (1–3650)")}
                   onChange={(days) => setAutoArchive((prev) => ({ ...prev, days }))}
                   onCommit={(days) => {
                     void saveAutoArchiveConfig({ enabled: autoArchive.enabled, days });
@@ -1062,25 +1175,25 @@ export function GeneralSettingsTab({
       </div>
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>关于与更新</span>
+        <span>{L("关于与更新", "About & Updates")}</span>
       </div>
 
       <div className="inset-group">
         <div className="general-inset-row">
           <div className="general-row-copy">
             <div className="general-row-inline">
-              <span className="general-row-title">自动检查更新</span>
+              <span className="general-row-title">{L("自动检查更新", "Auto-check updates")}</span>
               <span className="general-row-hint" aria-live="polite">
                 {autoCheckError || (updateState.autoCheck === null
-                  ? "暂未读取到设置"
+                  ? L("暂未读取到设置", "Not loaded yet")
                   : updateState.autoCheck
-                    ? "定期检查 GitHub 新版本，安装前需确认"
-                    : "仅手动检查时访问 GitHub")}
+                    ? L("定期检查 GitHub 新版本，安装前需确认", "Checks GitHub periodically; always confirms before installing")
+                    : L("仅手动检查时访问 GitHub", "Only contacts GitHub when you check manually"))}
               </span>
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label="自动检查更新">
+            <div className="theme-seg" role="group" aria-label={L("自动检查更新", "Auto-check updates")}>
               {[true, false].map((enabled) => (
                 <button
                   key={String(enabled)}
@@ -1090,7 +1203,7 @@ export function GeneralSettingsTab({
                   disabled={savingAutoCheck}
                   onClick={() => void saveAutoCheck(enabled)}
                 >
-                  <span>{enabled ? "开启" : "关闭"}</span>
+                  <span>{enabled ? L("开启", "On") : L("关闭", "Off")}</span>
                 </button>
               ))}
             </div>
@@ -1100,24 +1213,24 @@ export function GeneralSettingsTab({
         <div className="general-inset-row">
           <div className="general-row-copy">
             <div className="general-row-inline">
-              <span className="general-row-title">更新频道</span>
+              <span className="general-row-title">{L("更新频道", "Release channel")}</span>
               <span className="general-row-hint" aria-live="polite">
                 {channelError || (updateState.channel === null
-                  ? "暂未读取到设置"
+                  ? L("暂未读取到设置", "Not loaded yet")
                   : updateState.channel === "beta"
-                    ? "接收团队日常协作的 Beta 预发布版与正式版"
+                    ? L("接收团队日常协作的 Beta 预发布版与正式版", "Receive beta pre-releases and stable releases")
                     : isPrereleaseVersion(updateState.status.currentVersion)
-                      ? "当前为 Beta 版，将在下个正式版发布时自动切回"
-                      : "仅接收经过验证的正式版（推荐）")}
+                      ? L("当前为 Beta 版，将在下个正式版发布时自动切回", "Running beta — will switch back on the next stable release")
+                      : L("仅接收经过验证的正式版（推荐）", "Verified stable releases only (recommended)"))}
               </span>
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label="更新频道">
+            <div className="theme-seg" role="group" aria-label={L("更新频道", "Release channel")}>
               {(
                 [
-                  ["stable", "正式版"],
-                  ["beta", "Beta 版"],
+                  ["stable", L("正式版", "Stable")],
+                  ["beta", L("Beta 版", "Beta")],
                 ] as const
               ).map(([ch, label]) => (
                 <button
@@ -1140,18 +1253,21 @@ export function GeneralSettingsTab({
             className="general-row-copy"
             title={
               updateState.status.available
-                ? `发现${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? " Beta " : ""}新版本 ${updateState.status.latestVersion}，可查看更新内容并一键升级`
+                ? L(
+                    `发现${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? " Beta " : ""}新版本 ${updateState.status.latestVersion}，可查看更新内容并一键升级`,
+                    `${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? "Beta " : ""}Update ${updateState.status.latestVersion} available — view release notes and upgrade`,
+                  )
                 : updateState.status.state === "up_to_date"
-                  ? "当前已是最新版本"
+                  ? L("当前已是最新版本", "Up to date")
                   : updateState.status.error
-                    ? `检查失败：${updateState.status.error}`
+                    ? L(`检查失败：${updateState.status.error}`, `Check failed: ${updateState.status.error}`)
                     : desktopApp
                       ? (updateState.status.supportsHotHandover ?? getDesktopPlatform() !== "windows")
-                        ? "桌面客户端支持应用内下载校验并无中断热切换重启"
-                        : "桌面客户端支持应用内下载校验并自动重启更新"
+                        ? L("桌面客户端支持应用内下载校验并无中断热切换重启", "Desktop app supports in-app download, verification, and seamless restart")
+                        : L("桌面客户端支持应用内下载校验并自动重启更新", "Desktop app supports in-app download, verification, and auto-restart")
                       : (updateState.status.supportsHotHandover ?? true)
-                        ? "Web 服务支持检查更新与无中断热交接升级"
-                        : "Web 服务支持检查更新与自动升级"
+                        ? L("Web 服务支持检查更新与无中断热交接升级", "Web service supports seamless zero-downtime handover upgrades")
+                        : L("Web 服务支持检查更新与自动升级", "Web service supports automatic in-place upgrades")
             }
           >
             <div className="general-row-inline">
@@ -1168,15 +1284,18 @@ export function GeneralSettingsTab({
               )}
               <span className="general-row-hint">
                 {updateState.status.available
-                  ? `发现${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? " Beta " : ""}新版本 ${updateState.status.latestVersion}`
+                  ? L(
+                      `发现${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? " Beta " : ""}新版本 ${updateState.status.latestVersion}`,
+                      `${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? "Beta " : ""}${updateState.status.latestVersion} available`,
+                    )
                   : updateState.status.state === "up_to_date"
-                    ? "已是最新版本"
+                    ? L("已是最新版本", "Up to date")
                     : updateState.status.error
-                      ? `检查失败：${updateState.status.error}`
+                      ? L(`检查失败：${updateState.status.error}`, `Check failed: ${updateState.status.error}`)
                       : (updateState.status.supportsHotHandover ??
                           !(desktopApp && getDesktopPlatform() === "windows"))
-                        ? "支持无中断热更新"
-                        : "支持应用内自动更新"}
+                        ? L("支持无中断热更新", "Seamless updates supported")
+                        : L("支持应用内自动更新", "In-app updates supported")}
               </span>
             </div>
           </div>
@@ -1186,7 +1305,7 @@ export function GeneralSettingsTab({
               className="btn btn-sm"
               onClick={() => openChangelogModal()}
             >
-              <span>更新日志</span>
+              <span>{L("更新日志", "Changelog")}</span>
             </button>
             {updateState.autoCheck && updateState.status.available ? (
               <button
@@ -1195,7 +1314,7 @@ export function GeneralSettingsTab({
                 onClick={() => openUpdateModal()}
               >
                 <RefreshCw size={12} />
-                <span>查看更新</span>
+                <span>{L("查看更新", "View update")}</span>
               </button>
             ) : (
               <button
@@ -1208,7 +1327,7 @@ export function GeneralSettingsTab({
                   size={12}
                   className={updateState.checking ? "is-spinning" : undefined}
                 />
-                <span>{updateState.checking ? "检查中…" : "检查更新"}</span>
+                <span>{updateState.checking ? t("general.update.checking") : t("general.update.checkNow")}</span>
               </button>
             )}
           </div>

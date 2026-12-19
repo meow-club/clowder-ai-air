@@ -1,4 +1,5 @@
 import { useEffect, useState, type ImgHTMLAttributes } from "react";
+import { useI18n } from "../lib/i18n";
 import { isRelayTunneledMediaPath } from "../lib/mobileSheet";
 import { relayClient } from "../lib/relayClient";
 
@@ -50,11 +51,13 @@ interface RelayImageProps extends Omit<ImgHTMLAttributes<HTMLImageElement>, "src
 }
 
 export function RelayImage({ src, alt = "", className = "", ...rest }: RelayImageProps) {
+  const { L } = useI18n();
   const { resolvedUrl, loading, failed } = useRelayMediaUrl(src);
   if (failed) {
+    const fallbackLabel = alt || L("图片加载失败", "Failed to load image");
     return (
-      <span className={`m-img-fallback ${className}`.trim()} role="img" aria-label={alt || "图片加载失败"}>
-        {alt || "图片加载失败"}
+      <span className={`m-img-fallback ${className}`.trim()} role="img" aria-label={fallbackLabel}>
+        {fallbackLabel}
       </span>
     );
   }

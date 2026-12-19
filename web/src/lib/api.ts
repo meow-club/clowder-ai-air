@@ -10,6 +10,7 @@ export type {
   UpdateStatus,
 } from "./desktopBridge";
 import { relayClient } from "./relayClient.ts";
+import { tr } from "./i18n.ts";
 import type {
   FeedbackStatus,
   FeedbackSubmitRequest,
@@ -1101,20 +1102,36 @@ export function isBackendReachabilityError(err: unknown): boolean {
 export function formatUIStyleSaveError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.code === "timeout") {
-      return "切换超时，未收到本地服务响应，已保留当前风格";
+      return tr(
+        "切换超时，未收到本地服务响应，已保留当前风格",
+        "Switch timed out — no response from local service; kept current style",
+      );
     }
     if (err.code === "network_error") {
-      return "无法连接到本地服务，切换未保存，已保留当前风格";
+      return tr(
+        "无法连接到本地服务，切换未保存，已保留当前风格",
+        "Cannot connect to local service — switch not saved; kept current style",
+      );
     }
-    return `切换未保存（${err.message}），已保留当前风格`;
+    return tr(
+      `切换未保存（${err.message}），已保留当前风格`,
+      `Switch not saved (${err.message}); kept current style`,
+    );
   }
   if (isBackendReachabilityError(err)) {
-    return "无法连接到本地服务，切换未保存，已保留当前风格";
+    return tr(
+      "无法连接到本地服务，切换未保存，已保留当前风格",
+      "Cannot connect to local service — switch not saved; kept current style",
+    );
   }
   if (err instanceof Error && err.message.trim()) {
-    return `切换未保存（${err.message.trim()}），已保留当前风格`;
+    const msg = err.message.trim();
+    return tr(
+      `切换未保存（${msg}），已保留当前风格`,
+      `Switch not saved (${msg}); kept current style`,
+    );
   }
-  return "切换未保存，已保留当前风格";
+  return tr("切换未保存，已保留当前风格", "Switch not saved; kept current style");
 }
 
 async function req<T>(path: string, init?: ReqOptions): Promise<T> {
@@ -1168,14 +1185,25 @@ async function req<T>(path: string, init?: ReqOptions): Promise<T> {
     }
   } catch (err) {
     if (timedOut) {
-      const apiErr = new ApiError(0, "请求超时，未收到本地服务响应", "timeout");
+      const apiErr = new ApiError(
+        0,
+        tr("请求超时，未收到本地服务响应", "Request timed out — no response from local service"),
+        "timeout",
+      );
       notifyApiNetworkError(apiErr);
       throw apiErr;
     }
     if (callerSignal?.aborted) {
       throw err;
     }
-    const apiErr = new ApiError(0, "无法连接到本地服务，请确认服务正在运行", "network_error");
+    const apiErr = new ApiError(
+      0,
+      tr(
+        "无法连接到本地服务，请确认服务正在运行",
+        "Cannot connect to local service — please make sure it is running",
+      ),
+      "network_error",
+    );
     notifyApiNetworkError(apiErr);
     throw apiErr;
   } finally {
@@ -1405,7 +1433,9 @@ export const api = {
       return {
         ok: false,
         workingTopics: (parsed.workingTopics as CLIWorkingTopicRef[]) ?? [],
-        error: String(parsed.error || "当前有话题正在使用该 CLI"),
+        error: String(
+          parsed.error || tr("当前有话题正在使用该 CLI", "Active topics are currently using this CLI"),
+        ),
       };
     }
     if (!res.ok) {
@@ -3650,25 +3680,33 @@ export const STATUS_META: Record<
   { label: string; color: string; tint: string; ink: string }
 > = {
   needs_reply: {
-    label: "等你回复",
+    get label() {
+      return tr("等你回复", "Needs reply");
+    },
     color: "var(--amber)",
     tint: "var(--amber-tint)",
     ink: "#8a5708",
   },
   error: {
-    label: "出错了",
+    get label() {
+      return tr("出错了", "Error");
+    },
     color: "var(--danger)",
     tint: "var(--danger-tint)",
     ink: "#b32626",
   },
   working: {
-    label: "活跃",
+    get label() {
+      return tr("活跃", "Working");
+    },
     color: "var(--blue)",
     tint: "var(--blue-tint)",
     ink: "var(--blue)",
   },
   idle: {
-    label: "空闲",
+    get label() {
+      return tr("空闲", "Idle");
+    },
     color: "var(--dot-idle)",
     tint: "transparent",
     ink: "var(--ink-3)",

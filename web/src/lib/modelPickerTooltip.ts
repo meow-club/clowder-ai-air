@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export interface DefaultModelTooltipInput {
   defaultModel?: string;
   defaultModelLabel?: string;
@@ -10,11 +12,14 @@ export function buildDefaultModelTooltip(input: DefaultModelTooltipInput): strin
   const label = input.defaultModelLabel?.trim();
   const description = input.defaultDescription?.trim();
   const hint = id || label;
+  const cliDefault = tr("CLI 默认", "CLI default");
   if (!hint) {
     const harness = input.harnessLabel?.trim();
-    return harness ? `CLI 默认\n跟随 ${harness} 当前默认模型` : "CLI 默认";
+    return harness
+      ? tr(`${cliDefault}\n跟随 ${harness} 当前默认模型`, `${cliDefault}\nFollows ${harness}'s current default model`)
+      : cliDefault;
   }
 
-  const main = label && label !== hint ? `CLI 默认 · ${label}` : "CLI 默认";
+  const main = label && label !== hint ? `${cliDefault} · ${label}` : cliDefault;
   return `${main}\n${hint}${description ? ` · ${description}` : ""}`;
 }

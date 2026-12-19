@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export type NativePermissionState = "granted" | "denied" | "default" | "unsupported";
 
 export interface DesktopBridgeInfo {
@@ -390,14 +392,14 @@ export async function checkDesktopUpdate(automatic = false): Promise<UpdateStatu
 export async function applyDesktopUpdate(): Promise<{ ok: boolean; status?: UpdateStatus; error?: string }> {
   const res = await bridgeFetch("/update/apply", { method: "POST" });
   if (!res) {
-    return { ok: false, error: "无法连接桌面端更新服务" };
+    return { ok: false, error: tr("无法连接桌面端更新服务", "Cannot connect to desktop update service") };
   }
   const data = (await res.json().catch(() => null)) as (UpdateStatus & { error?: string; status?: UpdateStatus }) | null;
   if (!res.ok) {
     return {
       ok: false,
       status: data?.status,
-      error: data?.error || `请求失败（HTTP ${res.status}）`,
+      error: data?.error || tr(`请求失败（HTTP ${res.status}）`, `Request failed (HTTP ${res.status})`),
     };
   }
   return { ok: true, status: data ?? undefined };
@@ -406,14 +408,14 @@ export async function applyDesktopUpdate(): Promise<{ ok: boolean; status?: Upda
 export async function restartDesktopUpdate(): Promise<{ ok: boolean; status?: UpdateStatus; error?: string }> {
   const res = await bridgeFetch("/update/restart", { method: "POST" });
   if (!res) {
-    return { ok: false, error: "无法连接桌面端重启服务" };
+    return { ok: false, error: tr("无法连接桌面端重启服务", "Cannot connect to desktop restart service") };
   }
   const data = (await res.json().catch(() => null)) as (UpdateStatus & { error?: string; status?: UpdateStatus }) | null;
   if (!res.ok) {
     return {
       ok: false,
       status: data?.status,
-      error: data?.error || `请求失败（HTTP ${res.status}）`,
+      error: data?.error || tr(`请求失败（HTTP ${res.status}）`, `Request failed (HTTP ${res.status})`),
     };
   }
   return { ok: true, status: data ?? undefined };

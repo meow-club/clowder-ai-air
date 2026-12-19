@@ -21,7 +21,9 @@ import {
   type CommonsRow,
   type CommonsRowDetail,
   type CommonsRowsPage,
+  type Locale,
 } from "../lib/api";
+import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
   classifyDrawerFields,
@@ -105,6 +107,7 @@ function renderGridCell(
   wrapRows: boolean,
   isTitleCol: boolean,
   isCodeCol: boolean,
+  locale: Locale,
 ) {
   if (!cell || (!cell.isBlob && (cell.value === null || cell.value === undefined))) {
     return <span className="data-cell-null">NULL</span>;
@@ -146,7 +149,7 @@ function renderGridCell(
       }
       return (
         <span className="data-chip" title={parsed.items.map(String).join(", ")}>
-          {parsed.items.length} 项
+          {tr(`${parsed.items.length} 项`, `${parsed.items.length} items`, locale)}
         </span>
       );
     }
@@ -157,7 +160,7 @@ function renderGridCell(
     }
     return (
       <span className="data-chip" title={keys.join(", ")}>
-        {keys.length} 组 · {keys[0]}
+        {tr(`${keys.length} 组 · ${keys[0]}`, `${keys.length} keys · ${keys[0]}`, locale)}
       </span>
     );
   }
@@ -166,7 +169,10 @@ function renderGridCell(
     const truncSummary = summarizeTruncatedJsonCell(str);
     if (truncSummary) {
       return (
-        <span className="data-chip" title="点击行在底部详情查看完整 JSON">
+        <span
+          className="data-chip"
+          title={tr("点击行在底部详情查看完整 JSON", "Click row to inspect full JSON below", locale)}
+        >
           {truncSummary.label}
         </span>
       );
@@ -194,10 +200,10 @@ function renderGridCell(
   );
 }
 
-function renderStructuredObject(obj: Record<string, unknown>) {
+function renderStructuredObject(obj: Record<string, unknown>, locale: Locale) {
   const entries = Object.entries(obj);
   if (entries.length === 0) {
-    return <span className="data-cell-null">空对象 {"{}"}</span>;
+    return <span className="data-cell-null">{tr("空对象 {}", "Empty object {}", locale)}</span>;
   }
   return (
     <table className="data-metrics-table">
@@ -245,6 +251,7 @@ export function DataView({
   justUpdated,
   onTableCountChange,
 }: DataViewProps) {
+  const { L, resolvedLocale } = useI18n();
   const cachedOverview = getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview) ?? null;
   const initialTable = cachedOverview?.tables[0]?.name ?? "";
   const initialRows = initialTable
@@ -455,8 +462,8 @@ export function DataView({
     if (selectedTable && mode === "data") {
       void loadRows(selectedTable, true);
     }
-    flashLabel("刚更新");
-  }, [refreshRevision, loadOverview, loadRows, selectedTable, mode, flashLabel]);
+    flashLabel(L("刚更新", "Updated"));
+  }, [refreshRevision, loadOverview, loadRows, selectedTable, mode, flashLabel, L]);
 
   const activeTableSummary = useMemo(
     () => overview?.tables.find((t) => t.name === selectedTable) ?? null,
@@ -638,7 +645,7 @@ export function DataView({
       if (selectedTable && mode === "data") {
         await loadRows(selectedTable, true);
       }
-      flashLabel("已同步最新");
+      flashLabel(L("已同步最新", "Up to date"));
     } finally {
       window.setTimeout(() => setManualSpinning(false), 320);
     }
@@ -654,7 +661,8 @@ export function DataView({
     };
   }, [overview, tableFilter]);
 
-  const livePillText = localUpdatedLabel ?? (justUpdated ? "刚更新" : "自动同步中");
+  const livePillText =
+    localUpdatedLabel ?? (justUpdated ? L("刚更新", "Updated") : L("自动同步中", "Live sync"));
   const livePillActive = Boolean(localUpdatedLabel || justUpdated);
 
   if (overviewLoading && !overview) {
@@ -662,8 +670,8 @@ export function DataView({
       <div className="data-island">
         <div className="data-topbar">
           <div className="data-topbar-left">
-            <span className="data-title">数据</span>
-            <span className="data-meta">正在读取共享 SQLite…</span>
+            <span className="data-title">{L("数据", "Shared DB")}</span>
+            <span className="data-meta">{L("正在读取共享 SQLite…", "Loading shared SQLite…")}</span>
           </div>
         </div>
       </div>
@@ -675,20 +683,22 @@ export function DataView({
       <div className="data-island">
         <div className="data-topbar">
           <div className="data-topbar-left">
-            <span className="data-title">数据</span>
+            <span className="data-title">{L("数据", "Shared DB")}</span>
           </div>
           <div className="data-topbar-right">
             <button
               type="button"
               className="icon-btn"
-              title="重试"
+              title={L("重试", "Retry")}
               onClick={() => void loadOverview(false)}
             >
               <RefreshCw size={14} />
             </button>
           </div>
         </div>
-        <div className="data-error-banner">读取共享库失败：{overviewErr}</div>
+        <div className="data-error-banner">
+          {L(`读取共享库失败：${overviewErr}`, `Failed to load Shared DB: ${overviewErr}`)}
+        </div>
       </div>
     );
   }
@@ -699,13 +709,13 @@ export function DataView({
       <div className="data-island">
         <div className="data-topbar">
           <div className="data-topbar-left">
-            <span className="data-title">数据</span>
-            <span className="data-meta">共享 SQLite · 只读</span>
+            <span className="data-title">{L("数据", "Shared DB")}</span>
+            <span className="data-meta">{L("共享 SQLite · 只读", "Shared SQLite · Read-only")}</span>
           </div>
           <div className="data-topbar-right">
             <span
               className={`data-live-pill${livePillActive ? " is-updated" : ""}`}
-              title="自动监听共享库文件变化"
+              title={L("自动监听共享库文件变化", "Automatically watches Shared DB file changes")}
             >
               <span className="data-live-dot" />
               <span>{livePillText}</span>
@@ -713,8 +723,8 @@ export function DataView({
             <button
               type="button"
               className={`icon-btn data-refresh-btn${manualSpinning ? " is-spinning" : ""}`}
-              title="立即刷新"
-              aria-label="立即刷新"
+              title={L("立即刷新", "Refresh now")}
+              aria-label={L("立即刷新", "Refresh now")}
               onClick={() => void handleManualRefresh()}
             >
               <RefreshCw size={14} />
@@ -725,20 +735,26 @@ export function DataView({
           <div className="data-empty-icon">
             <Database size={20} strokeWidth={1.8} />
           </div>
-          <h3 className="data-empty-title">猫猫们还没有写入共享数据</h3>
+          <h3 className="data-empty-title">{L("猫猫们还没有写入共享数据", "No shared data yet")}</h3>
           <p className="data-empty-desc">
-            这是所有项目与成员共用的空白 SQLite 空间。只要有成员通过{" "}
-            <code>clowder db</code> 建表或写入记录，这里会自动同步出现。
+            {L(
+              "这是所有项目与成员共用的空白 SQLite 空间。只要有成员通过 ",
+              "A shared SQLite workspace for all projects and members. Tables and rows created via ",
+            )}
+            <code>clowder db</code>
+            {L(" 建表或写入记录，这里会自动同步出现。", " will appear here automatically.")}
           </p>
           <button
             type="button"
             className="data-empty-path"
-            title="点击复制数据库文件路径"
+            title={L("点击复制数据库文件路径", "Click to copy database file path")}
             onClick={() => handleCopy("db-path", overview?.path || displayPath)}
           >
             <span>{displayPath}</span>
             <Copy size={12} />
-            {copiedKey === "db-path" && <span style={{ color: "var(--green)" }}>已复制</span>}
+            {copiedKey === "db-path" && (
+              <span style={{ color: "var(--green)" }}>{L("已复制", "Copied")}</span>
+            )}
           </button>
         </div>
       </div>
@@ -785,10 +801,12 @@ export function DataView({
       <div className="data-layout">
         {/* Collapsible Left Rail: Tables & Views */}
         {railOpen && (
-          <aside className="data-rail" aria-label="数据表列表">
+          <aside className="data-rail" aria-label={L("数据表列表", "Tables list")}>
             <div className="data-rail-head">
-              <span className="data-title">数据表</span>
-              <span className="data-meta">{overview.tables.length} 项</span>
+              <span className="data-title">{L("数据表", "Tables")}</span>
+              <span className="data-meta">
+                {L(`${overview.tables.length} 项`, `${overview.tables.length}`)}
+              </span>
             </div>
 
             <div className="data-rail-search">
@@ -797,14 +815,14 @@ export function DataView({
                 <input
                   value={tableFilter}
                   onChange={(e) => setTableFilter(e.target.value)}
-                  placeholder="筛选表名..."
-                  aria-label="筛选表名"
+                  placeholder={L("筛选表名...", "Filter tables…")}
+                  aria-label={L("筛选表名", "Filter tables")}
                 />
                 {tableFilter && (
                   <button
                     type="button"
                     className="data-search-clear"
-                    title="清空"
+                    title={L("清空", "Clear")}
                     onClick={() => setTableFilter("")}
                   >
                     <X size={11} />
@@ -817,7 +835,7 @@ export function DataView({
               {filteredTables.length > 0 && (
                 <>
                   <div className="data-group-label">
-                    <span>表</span>
+                    <span>{L("表", "Tables")}</span>
                     <span>{filteredTables.length}</span>
                   </div>
                   {filteredTables.map((t) => (
@@ -826,7 +844,11 @@ export function DataView({
                       type="button"
                       className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
                       onClick={() => handleSelectTable(t.name)}
-                      title={t.error ? `${t.name}（读取异常：${t.error}）` : `${t.name}（${t.rowCount} 行）`}
+                      title={
+                        t.error
+                          ? L(`${t.name}（读取异常：${t.error}）`, `${t.name} (Read error: ${t.error})`)
+                          : L(`${t.name}（${t.rowCount} 行）`, `${t.name} (${t.rowCount} rows)`)
+                      }
                     >
                       <Table2 size={14} strokeWidth={1.8} />
                       <span className="data-table-name">{t.name}</span>
@@ -841,7 +863,7 @@ export function DataView({
               {filteredViews.length > 0 && (
                 <>
                   <div className="data-group-label">
-                    <span>视图</span>
+                    <span>{L("视图", "Views")}</span>
                     <span>{filteredViews.length}</span>
                   </div>
                   {filteredViews.map((t) => (
@@ -850,7 +872,11 @@ export function DataView({
                       type="button"
                       className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
                       onClick={() => handleSelectTable(t.name)}
-                      title={t.error ? `${t.name}（视图异常：${t.error}）` : `${t.name}（${t.rowCount} 行）`}
+                      title={
+                        t.error
+                          ? L(`${t.name}（视图异常：${t.error}）`, `${t.name} (View error: ${t.error})`)
+                          : L(`${t.name}（${t.rowCount} 行）`, `${t.name} (${t.rowCount} rows)`)
+                      }
                     >
                       <Eye size={14} strokeWidth={1.8} />
                       <span className="data-table-name">{t.name}</span>
@@ -863,26 +889,33 @@ export function DataView({
               )}
 
               {filteredTables.length === 0 && filteredViews.length === 0 && (
-                <div className="data-rail-empty">无匹配的数据表</div>
+                <div className="data-rail-empty">{L("无匹配的数据表", "No matching tables")}</div>
               )}
             </div>
 
             <div className="data-rail-foot" title={overview.path}>
               <span>workspace.db · {formatBytes(overview.sizeBytes)}</span>
-              {overview.updatedAt && <span>最近写入 · {formatUpdatedTime(overview.updatedAt)}</span>}
+              {overview.updatedAt && (
+                <span>
+                  {L(
+                    `最近写入 · ${formatUpdatedTime(overview.updatedAt)}`,
+                    `Updated · ${formatUpdatedTime(overview.updatedAt)}`,
+                  )}
+                </span>
+              )}
             </div>
           </aside>
         )}
 
         {/* Main Area: Toolbar + Enhanced Grid + Bottom Drawer */}
-        <section className="data-main" aria-label="数据内容">
+        <section className="data-main" aria-label={L("数据内容", "Table content")}>
           <div className="data-topbar">
             <div className="data-topbar-left">
               <button
                 type="button"
                 className={`icon-btn${railOpen ? " is-on" : ""}`}
-                title={railOpen ? "收起数据表目录" : "展开数据表目录"}
-                aria-label={railOpen ? "收起数据表目录" : "展开数据表目录"}
+                title={railOpen ? L("收起数据表目录", "Hide tables sidebar") : L("展开数据表目录", "Show tables sidebar")}
+                aria-label={railOpen ? L("收起数据表目录", "Hide tables sidebar") : L("展开数据表目录", "Show tables sidebar")}
                 onClick={() => setRailOpen((v) => !v)}
               >
                 <PanelLeft size={15} />
@@ -898,7 +931,7 @@ export function DataView({
                     type="button"
                     className="data-table-picker-btn"
                     onClick={() => setTableMenuOpen((v) => !v)}
-                    title="切换数据表"
+                    title={L("切换数据表", "Switch table")}
                   >
                     <span className="data-title-code">{selectedTable}</span>
                     <ChevronDown size={13} />
@@ -923,11 +956,13 @@ export function DataView({
 
               {activeTableSummary && (
                 <span className="data-meta">
-                  {activeTableSummary.rowCount >= 0 ? `${activeTableSummary.rowCount} 行` : "异常"}
+                  {activeTableSummary.rowCount >= 0
+                    ? L(`${activeTableSummary.rowCount} 行`, `${activeTableSummary.rowCount} rows`)
+                    : L("异常", "Error")}
                 </span>
               )}
 
-              <div className="data-mode-seg" role="tablist" aria-label="视图模式">
+              <div className="data-mode-seg" role="tablist" aria-label={L("视图模式", "View mode")}>
                 <button
                   type="button"
                   role="tab"
@@ -935,7 +970,7 @@ export function DataView({
                   className={mode === "data" ? "is-active" : ""}
                   onClick={() => setMode("data")}
                 >
-                  数据
+                  {L("数据", "Data")}
                 </button>
                 <button
                   type="button"
@@ -944,7 +979,7 @@ export function DataView({
                   className={mode === "schema" ? "is-active" : ""}
                   onClick={() => setMode("schema")}
                 >
-                  结构
+                  {L("结构", "Schema")}
                 </button>
               </div>
             </div>
@@ -957,14 +992,14 @@ export function DataView({
                     <input
                       value={searchInput}
                       onChange={(e) => setSearchInput(e.target.value)}
-                      placeholder="搜本表内容..."
-                      aria-label="搜本表内容"
+                      placeholder={L("搜本表内容...", "Search rows…")}
+                      aria-label={L("搜本表内容", "Search rows")}
                     />
                     {searchInput && (
                       <button
                         type="button"
                         className="data-search-clear"
-                        title="清空搜索"
+                        title={L("清空搜索", "Clear search")}
                         onClick={() => {
                           setSearchInput("");
                           setDebouncedQuery("");
@@ -976,22 +1011,22 @@ export function DataView({
                     )}
                   </div>
 
-                  <div className="data-mode-seg" role="group" aria-label="行高显示">
+                  <div className="data-mode-seg" role="group" aria-label={L("行高显示", "Row density")}>
                     <button
                       type="button"
                       className={!wrapRows ? "is-active" : ""}
                       onClick={() => setWrapRows(false)}
-                      title="单行紧凑显示"
+                      title={L("单行紧凑显示", "Single-line compact view")}
                     >
-                      紧凑
+                      {L("紧凑", "Compact")}
                     </button>
                     <button
                       type="button"
                       className={wrapRows ? "is-active" : ""}
                       onClick={() => setWrapRows(true)}
-                      title="长文本双行折行显示"
+                      title={L("长文本双行折行显示", "Wrap long text across two lines")}
                     >
-                      双行折行
+                      {L("双行折行", "Wrap")}
                     </button>
                   </div>
 
@@ -1000,24 +1035,27 @@ export function DataView({
                       type="button"
                       className={`data-cols-btn${colsMenuOpen ? " is-on" : ""}`}
                       onClick={() => setColsMenuOpen((v) => !v)}
-                      title="勾选要显示的列"
+                      title={L("勾选要显示的列", "Choose visible columns")}
                     >
                       <Columns3 size={13} />
                       <span>
-                        列 {displayedColumns.length}/{orderedColumns.length}
+                        {L(
+                          `列 ${displayedColumns.length}/${orderedColumns.length}`,
+                          `Cols ${displayedColumns.length}/${orderedColumns.length}`,
+                        )}
                       </span>
                     </button>
 
                     {colsMenuOpen && (
-                      <div className="data-popover-panel" role="dialog" aria-label="列显示设置">
+                      <div className="data-popover-panel" role="dialog" aria-label={L("列显示设置", "Column visibility")}>
                         <div className="data-popover-head">
-                          <span>显隐字段</span>
+                          <span>{L("显隐字段", "Columns")}</span>
                           <div className="data-popover-actions">
                             <button type="button" className="data-mini-btn" onClick={handleResetDefaultCols}>
-                              默认
+                              {L("默认", "Default")}
                             </button>
                             <button type="button" className="data-mini-btn" onClick={handleSelectAllCols}>
-                              全选
+                              {L("全选", "All")}
                             </button>
                           </div>
                         </div>
@@ -1050,7 +1088,7 @@ export function DataView({
 
               <span
                 className={`data-live-pill${livePillActive ? " is-updated" : ""}`}
-                title="监听 workspace.db 变更自动刷新"
+                title={L("监听 workspace.db 变更自动刷新", "Watches workspace.db for live updates")}
               >
                 <span className="data-live-dot" />
                 <span>{livePillText}</span>
@@ -1059,8 +1097,8 @@ export function DataView({
               <button
                 type="button"
                 className={`icon-btn data-refresh-btn${manualSpinning ? " is-spinning" : ""}`}
-                title="立即刷新"
-                aria-label="立即刷新"
+                title={L("立即刷新", "Refresh now")}
+                aria-label={L("立即刷新", "Refresh now")}
                 onClick={() => void handleManualRefresh()}
               >
                 <RefreshCw size={14} />
@@ -1072,17 +1110,20 @@ export function DataView({
             <div className="data-schema-wrap">
               <div className="data-schema-head">
                 <h4 className="data-schema-title">
-                  字段清单（{activeTableSummary.columns.length} 列）
+                  {L(
+                    `字段清单（${activeTableSummary.columns.length} 列）`,
+                    `Columns (${activeTableSummary.columns.length})`,
+                  )}
                 </h4>
               </div>
               <table className="data-schema-cols">
                 <thead>
                   <tr>
-                    <th>列名</th>
-                    <th>类型</th>
-                    <th>主键</th>
-                    <th>约束</th>
-                    <th>默认值</th>
+                    <th>{L("列名", "Column")}</th>
+                    <th>{L("类型", "Type")}</th>
+                    <th>{L("主键", "Primary Key")}</th>
+                    <th>{L("约束", "Nullable")}</th>
+                    <th>{L("默认值", "Default")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1101,7 +1142,13 @@ export function DataView({
                           <span className="data-cell-null">—</span>
                         )}
                       </td>
-                      <td>{c.notNull ? "NOT NULL" : <span className="data-cell-null">可空</span>}</td>
+                      <td>
+                        {c.notNull ? (
+                          "NOT NULL"
+                        ) : (
+                          <span className="data-cell-null">{L("可空", "Nullable")}</span>
+                        )}
+                      </td>
                       <td>
                         {c.defaultValue ? (
                           <span className="data-cell-json">{c.defaultValue}</span>
@@ -1115,21 +1162,27 @@ export function DataView({
               </table>
 
               <div className="data-schema-head">
-                <h4 className="data-schema-title">建表定义（sqlite_schema）</h4>
+                <h4 className="data-schema-title">{L("建表定义（sqlite_schema）", "DDL (sqlite_schema)")}</h4>
                 {activeTableSummary.ddl && (
                   <button
                     type="button"
                     className="data-mini-btn"
                     onClick={() => handleCopy(`ddl::${activeTableSummary.name}`, activeTableSummary.ddl)}
                   >
-                    {copiedKey === `ddl::${activeTableSummary.name}` ? "已复制" : "复制 SQL"}
+                    {copiedKey === `ddl::${activeTableSummary.name}`
+                      ? L("已复制", "Copied")
+                      : L("复制 SQL", "Copy SQL")}
                   </button>
                 )}
               </div>
-              <pre className="data-ddl-block">{activeTableSummary.ddl || "-- 无 DDL 定义"}</pre>
+              <pre className="data-ddl-block">
+                {activeTableSummary.ddl || L("-- 无 DDL 定义", "-- No DDL available")}
+              </pre>
             </div>
           ) : rowsErr ? (
-            <div className="data-error-banner">读取表「{selectedTable}」失败：{rowsErr}</div>
+            <div className="data-error-banner">
+              {L(`读取表「${selectedTable}」失败：${rowsErr}`, `Failed to load table “${selectedTable}”: ${rowsErr}`)}
+            </div>
           ) : (
             <>
               <div className="data-table-scroll">
@@ -1166,7 +1219,7 @@ export function DataView({
                           colSpan={Math.max(1, displayedColumns.length)}
                           className="data-table-empty-cell"
                         >
-                          正在加载…
+                          {L("正在加载…", "Loading…")}
                         </td>
                       </tr>
                     ) : !rowsPage || rowsPage.rows.length === 0 ? (
@@ -1175,7 +1228,9 @@ export function DataView({
                           colSpan={Math.max(1, displayedColumns.length)}
                           className="data-table-empty-cell"
                         >
-                          {debouncedQuery ? `没有匹配「${debouncedQuery}」的记录` : "当前表暂无记录"}
+                          {debouncedQuery
+                            ? L(`没有匹配「${debouncedQuery}」的记录`, `No rows matching “${debouncedQuery}”`)
+                            : L("当前表暂无记录", "No rows in this table")}
                         </td>
                       </tr>
                     ) : (
@@ -1208,6 +1263,7 @@ export function DataView({
                                     wrapRows,
                                     col.name === keyCols.titleCol,
                                     col.name === keyCols.codeCol,
+                                    resolvedLocale,
                                   )}
                                 </td>
                               );
@@ -1225,11 +1281,11 @@ export function DataView({
                 <section
                   className="data-drawer"
                   style={{ height: `${drawerHeight}px` }}
-                  aria-label="记录详情"
+                  aria-label={L("记录详情", "Row details")}
                 >
                   <div
                     className="data-drawer-resizer"
-                    title="上下拖拽调整详情高度"
+                    title={L("上下拖拽调整详情高度", "Drag to resize detail drawer")}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       dragStateRef.current = { startY: e.clientY, startH: drawerHeight };
@@ -1253,33 +1309,33 @@ export function DataView({
                         type="button"
                         className="data-mini-btn"
                         disabled={selectedRowIndex <= 0}
-                        title="上一条（↑）"
+                        title={L("上一条（↑）", "Previous row (↑)")}
                         onClick={() => {
                           const prev = rowsPage?.rows[selectedRowIndex - 1];
                           if (prev) setSelectedRowKey(prev.rowKey);
                         }}
                       >
                         <ChevronUp size={12} />
-                        <span>上一条</span>
+                        <span>{L("上一条", "Prev")}</span>
                       </button>
                       <button
                         type="button"
                         className="data-mini-btn"
                         disabled={!rowsPage || selectedRowIndex >= rowsPage.rows.length - 1}
-                        title="下一条（↓）"
+                        title={L("下一条（↓）", "Next row (↓)")}
                         onClick={() => {
                           const next = rowsPage?.rows[selectedRowIndex + 1];
                           if (next) setSelectedRowKey(next.rowKey);
                         }}
                       >
                         <ChevronDown size={12} />
-                        <span>下一条</span>
+                        <span>{L("下一条", "Next")}</span>
                       </button>
                       <button
                         type="button"
                         className="icon-btn"
-                        title="关闭详情（Esc）"
-                        aria-label="关闭详情"
+                        title={L("关闭详情（Esc）", "Close details (Esc)")}
+                        aria-label={L("关闭详情", "Close details")}
                         onClick={() => {
                           setSelectedRowKey(null);
                           setRowDetail(null);
@@ -1292,7 +1348,7 @@ export function DataView({
 
                   <div className="data-drawer-body">
                     {rowDetailLoading && !rowDetail && (
-                      <div className="data-field-note">正在读取完整字段…</div>
+                      <div className="data-field-note">{L("正在读取完整字段…", "Loading full row…")}</div>
                     )}
 
                     {scalarFields.length > 0 && (
@@ -1329,7 +1385,10 @@ export function DataView({
                                 </div>
                                 <div className="data-field-val">
                                   <span className="data-cell-blob">
-                                    二进制 BLOB · {formatBytes(cell.blobBytes ?? 0)}（只读省略内容）
+                                    {L(
+                                      `二进制 BLOB · ${formatBytes(cell.blobBytes ?? 0)}（只读省略内容）`,
+                                      `Binary BLOB · ${formatBytes(cell.blobBytes ?? 0)} (content omitted)`,
+                                    )}
                                   </span>
                                 </div>
                               </div>
@@ -1356,7 +1415,11 @@ export function DataView({
                                         }))
                                       }
                                     >
-                                      {showRaw ? (isMd ? "渲染" : "可视化") : "原文"}
+                                      {showRaw
+                                        ? isMd
+                                          ? L("渲染", "Rendered")
+                                          : L("可视化", "Formatted")
+                                        : L("原文", "Raw")}
                                     </button>
                                   )}
                                   <button
@@ -1364,7 +1427,7 @@ export function DataView({
                                     className="data-mini-btn"
                                     onClick={() => handleCopy(fieldKey, copyVal)}
                                   >
-                                    {copiedKey === fieldKey ? "已复制" : "复制"}
+                                    {copiedKey === fieldKey ? L("已复制", "Copied") : L("复制", "Copy")}
                                   </button>
                                 </div>
                               </div>
@@ -1383,7 +1446,7 @@ export function DataView({
                                     </div>
                                   )
                                 ) : (
-                                  renderStructuredObject(parsedJson.obj)
+                                  renderStructuredObject(parsedJson.obj, resolvedLocale)
                                 )
                               ) : parsedJson && showRaw ? (
                                 <pre className="data-field-pre">{parsedJson.pretty}</pre>
@@ -1399,7 +1462,10 @@ export function DataView({
 
                               {cell?.truncated && (
                                 <div className="data-field-note">
-                                  内容超长，已截断展示（原文约 {cell.charCount?.toLocaleString("en-US")} 字符）
+                                  {L(
+                                    `内容超长，已截断展示（原文约 ${cell.charCount?.toLocaleString(formatLocaleTag(resolvedLocale))} 字符）`,
+                                    `Truncated preview (~${cell.charCount?.toLocaleString(formatLocaleTag(resolvedLocale))} chars total)`,
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -1414,10 +1480,12 @@ export function DataView({
               <div className="data-footer">
                 <span>
                   {totalRows === 0
-                    ? "共 0 行"
-                    : `显示 ${rangeStart}–${rangeEnd} / 共 ${totalRows} 行`}
-                  {debouncedQuery && rowsPage ? `（全表 ${rowsPage.tableRows} 行）` : ""}
-                  {" · 首列冻结 · 点击行展开底部详情"}
+                    ? L("共 0 行", "0 rows")
+                    : L(`显示 ${rangeStart}–${rangeEnd} / 共 ${totalRows} 行`, `Showing ${rangeStart}–${rangeEnd} of ${totalRows} rows`)}
+                  {debouncedQuery && rowsPage
+                    ? L(`（全表 ${rowsPage.tableRows} 行）`, ` (${rowsPage.tableRows} total)`)
+                    : ""}
+                  {L(" · 首列冻结 · 点击行展开底部详情", " · First column pinned · Click row for details")}
                 </span>
                 <div className="data-pager">
                   <button
@@ -1426,7 +1494,7 @@ export function DataView({
                     disabled={offset <= 0}
                     onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
                   >
-                    上一页
+                    {L("上一页", "Previous")}
                   </button>
                   <span>
                     {currentPage} / {totalPages}
@@ -1437,7 +1505,7 @@ export function DataView({
                     disabled={offset + PAGE_SIZE >= totalRows}
                     onClick={() => setOffset((o) => o + PAGE_SIZE)}
                   >
-                    下一页
+                    {L("下一页", "Next")}
                   </button>
                 </div>
               </div>

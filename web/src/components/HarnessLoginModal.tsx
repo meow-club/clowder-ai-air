@@ -17,6 +17,7 @@ import {
   type DetectedHarness,
   type LoginFlowSnapshot,
 } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./HarnessLoginModal.css";
 
@@ -41,6 +42,7 @@ export function HarnessLoginModal({
   onLoginSucceeded,
   onRetryAgent,
 }: HarnessLoginModalProps) {
+  const { L } = useI18n();
   const [harness, setHarness] = useState<DetectedHarness | null>(null);
   const [loadingHarness, setLoadingHarness] = useState(true);
   const [selectedMethod, setSelectedMethod] = useState<string>("");
@@ -217,7 +219,7 @@ export function HarnessLoginModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`登录 ${label}`}
+      aria-label={L(`登录 ${label}`, `Sign in to ${label}`)}
       onClick={() => void handleClose()}
     >
       <div className="login-modal-card" onClick={(e) => e.stopPropagation()}>
@@ -227,16 +229,16 @@ export function HarnessLoginModal({
               <HarnessGlyph adapter={request.adapter} size={18} />
             </span>
             <div>
-              <div className="login-modal-title">登录 {label}</div>
+              <div className="login-modal-title">{L(`登录 ${label}`, `Sign in to ${label}`)}</div>
               <div className="login-modal-sub">
-                {request.reason || `完成本机 ${label} CLI 授权后即可继续使用`}
+                {request.reason || L(`完成本机 ${label} CLI 授权后即可继续使用`, `Authorize your local ${label} CLI to continue`)}
               </div>
             </div>
           </div>
           <button
             type="button"
             className="icon-btn"
-            title="关闭"
+            title={L("关闭", "Close")}
             onClick={() => void handleClose()}
           >
             <X size={16} />
@@ -245,7 +247,7 @@ export function HarnessLoginModal({
 
         {/* Method switcher when CLI supports both browser OAuth and device code */}
         {methods.length > 1 && !isSucceeded && (
-          <div className="login-method-tabs" role="tablist" aria-label="登录方式">
+          <div className="login-method-tabs" role="tablist" aria-label={L("登录方式", "Sign-in method")}>
             {methods.map((m) => (
               <button
                 key={m.id}
@@ -270,35 +272,42 @@ export function HarnessLoginModal({
           {loadingHarness ? (
             <div className="login-status-row">
               <Loader2 size={15} className="is-spinning" />
-              <span>正在检查本机 {label} CLI...</span>
+              <span>{L(`正在检查本机 ${label} CLI...`, `Checking local ${label} CLI…`)}</span>
             </div>
           ) : harness && !harness.installed ? (
             <div className="login-manual-box">
               <Terminal size={15} />
-              <span>未在本机检测到 `{harness.binary}`，请先安装后再登录。</span>
+              <span>
+                {L(
+                  `未在本机检测到 \`${harness.binary}\`，请先安装后再登录。`,
+                  `\`${harness.binary}\` was not found on this machine. Install it first before signing in.`,
+                )}
+              </span>
             </div>
           ) : harness && !harness.canLogin ? (
             <div className="login-manual-box">
               <Terminal size={15} />
-              <span>{harness.loginManualHint || `请在终端完成 ${label} 登录。`}</span>
+              <span>
+                {harness.loginManualHint || L(`请在终端完成 ${label} 登录。`, `Please sign in to ${label} in your terminal.`)}
+              </span>
             </div>
           ) : isSucceeded ? (
             <div className="login-success-box">
               <CheckCircle2 size={20} className="login-success-icon" />
               <div className="login-success-text">
-                <div className="login-success-title">{label} 登录成功</div>
+                <div className="login-success-title">{L(`${label} 登录成功`, `Signed in to ${label}`)}</div>
                 <div className="login-success-sub">
                   {flow?.account
-                    ? `当前账号：${flow.account}`
-                    : "登录态与可用模型列表已同步刷新。"}
+                    ? L(`当前账号：${flow.account}`, `Account: ${flow.account}`)
+                    : L("登录态与可用模型列表已同步刷新。", "Session and available models have been refreshed.")}
                 </div>
               </div>
             </div>
           ) : isFailed ? (
             <div className="login-error-box">
-              <div className="login-error-title">登录未完成</div>
+              <div className="login-error-title">{L("登录未完成", "Sign-in incomplete")}</div>
               <div className="login-error-detail">
-                {startErr || flow?.error || "登录进程异常退出"}
+                {startErr || flow?.error || L("登录进程异常退出", "Sign-in process exited unexpectedly")}
               </div>
             </div>
           ) : (
@@ -308,15 +317,21 @@ export function HarnessLoginModal({
                 <span>
                   {flow?.authUrl
                     ? flow.method === "device"
-                      ? "请在浏览器打开下方链接并核对设备码，完成后会自动生效"
-                      : "请在浏览器完成授权，成功后此处会自动更新"
-                    : `正在向 ${label} 请求登录链接...`}
+                      ? L(
+                          "请在浏览器打开下方链接并核对设备码，完成后会自动生效",
+                          "Open the link below in your browser and confirm the device code. This will update automatically.",
+                        )
+                      : L(
+                          "请在浏览器完成授权，成功后此处会自动更新",
+                          "Complete authorization in your browser. This dialog will update automatically.",
+                        )
+                    : L(`正在向 ${label} 请求登录链接...`, `Requesting sign-in link from ${label}…`)}
                 </span>
               </div>
 
               {flow?.userCode && (
                 <div className="login-code-card">
-                  <div className="login-code-label">设备验证码</div>
+                  <div className="login-code-label">{L("设备验证码", "Device code")}</div>
                   <div className="login-code-row">
                     <code className="login-code-value">{flow.userCode}</code>
                     <button
@@ -325,7 +340,7 @@ export function HarnessLoginModal({
                       onClick={() => void handleCopy("code", flow.userCode!)}
                     >
                       {copiedKey === "code" ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedKey === "code" ? "已复制" : "复制"}</span>
+                      <span>{copiedKey === "code" ? L("已复制", "Copied") : L("复制", "Copy")}</span>
                     </button>
                   </div>
                 </div>
@@ -341,7 +356,7 @@ export function HarnessLoginModal({
                       className="btn-primary login-open-btn"
                     >
                       <ExternalLink size={14} />
-                      <span>在浏览器打开登录页</span>
+                      <span>{L("在浏览器打开登录页", "Open sign-in page")}</span>
                     </a>
                     <button
                       type="button"
@@ -349,7 +364,7 @@ export function HarnessLoginModal({
                       onClick={() => void handleCopy("url", flow.authUrl!)}
                     >
                       {copiedKey === "url" ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedKey === "url" ? "已复制链接" : "复制链接"}</span>
+                      <span>{copiedKey === "url" ? L("已复制链接", "Link copied") : L("复制链接", "Copy link")}</span>
                     </button>
                   </div>
                   <div className="login-url-preview" title={flow.authUrl}>
@@ -361,7 +376,10 @@ export function HarnessLoginModal({
               {flow?.acceptsInput && isRunning && (
                 <form className="login-callback-form" onSubmit={(e) => void handleSubmitCallback(e)}>
                   <label className="login-callback-label">
-                    远程浏览器无法回调本机？将跳转后的完整回调地址粘贴到这里：
+                    {L(
+                      "远程浏览器无法回调本机？将跳转后的完整回调地址粘贴到这里：",
+                      "Can't reach localhost from a remote browser? Paste the full redirect callback URL here:",
+                    )}
                   </label>
                   <div className="login-callback-row">
                     <input
@@ -376,7 +394,7 @@ export function HarnessLoginModal({
                       className="btn-ghost"
                       disabled={!callbackInput.trim() || sendingInput}
                     >
-                      {sendingInput ? "提交中..." : "提交"}
+                      {sendingInput ? L("提交中...", "Submitting…") : L("提交", "Submit")}
                     </button>
                   </div>
                   {inputErr && <div className="login-input-err">{inputErr}</div>}
@@ -393,7 +411,7 @@ export function HarnessLoginModal({
                 onClick={() => setShowOutput((v) => !v)}
               >
                 {showOutput ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <span>查看 CLI 输出</span>
+                <span>{L("查看 CLI 输出", "View CLI output")}</span>
               </button>
               {showOutput && <pre className="login-log-pre">{flow.output}</pre>}
             </div>
@@ -404,7 +422,7 @@ export function HarnessLoginModal({
           {isSucceeded ? (
             <>
               <button type="button" className="btn-ghost" onClick={onClose}>
-                关闭
+                {L("关闭", "Close")}
               </button>
               {request.topicId && request.agentId && onRetryAgent && (
                 <button
@@ -416,8 +434,8 @@ export function HarnessLoginModal({
                   <RotateCcw size={13} />
                   <span>
                     {retrying
-                      ? "正在重试..."
-                      : `重新让 ${request.agentName || label} 回复`}
+                      ? L("正在重试...", "Retrying…")
+                      : L(`重新让 ${request.agentName || label} 回复`, `Retry ${request.agentName || label}`)}
                   </span>
                 </button>
               )}
@@ -429,7 +447,7 @@ export function HarnessLoginModal({
                 className="btn-ghost"
                 onClick={() => void handleClose()}
               >
-                取消
+                {L("取消", "Cancel")}
               </button>
               <button
                 type="button"
@@ -437,7 +455,7 @@ export function HarnessLoginModal({
                 onClick={() => void launchFlow(request.adapter, selectedMethod)}
               >
                 <RefreshCw size={13} />
-                <span>重新尝试</span>
+                <span>{L("重新尝试", "Try again")}</span>
               </button>
             </>
           ) : (
@@ -446,7 +464,7 @@ export function HarnessLoginModal({
               className="btn-ghost"
               onClick={() => void handleClose()}
             >
-              {isRunning ? "取消登录" : "关闭"}
+              {isRunning ? L("取消登录", "Cancel sign-in") : L("关闭", "Close")}
             </button>
           )}
         </div>

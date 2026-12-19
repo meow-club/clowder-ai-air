@@ -12,6 +12,7 @@ import piIcon from "../assets/agent-icons/pi.svg";
 import workbuddyIcon from "../assets/agent-icons/workbuddy-color.svg";
 import zcodeIcon from "../assets/agent-icons/zcode.png";
 import type { LibraryTargetInfo } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./LibraryAgentIcons.css";
 
@@ -182,6 +183,7 @@ export function AgentHandChips({
   allMeansUnpicked?: boolean;
   isAllUnpicked?: boolean;
 }) {
+  const { L } = useI18n();
   const safeTargets = targets ?? [];
   const safeSelected = selected ?? [];
   const groups = groupTwinTargets(safeTargets);
@@ -241,19 +243,22 @@ export function AgentHandChips({
           disabled={disabled}
           data-all="1"
           className={`lib-ag is-all${allOn ? " is-on" : ""}`}
-          title={allOn ? "取消全部 Agent" : "分配给全部 Agent"}
+          title={allOn ? L("取消全部 Agent", "Deselect all agents") : L("分配给全部 Agent", "Assign to all agents")}
           onClick={handleToggleAll}
         >
-          全部
+          {L("全部", "All")}
         </button>
       )}
       {groups.map((g) => {
         const on = isGroupOn(g);
         const tip = g.overrideExists
-          ? `${g.label} · 检测到覆盖文件 ${g.overridePath ?? ""}`
+          ? L(
+              `${g.label} · 检测到覆盖文件 ${g.overridePath ?? ""}`,
+              `${g.label} · Override file detected ${g.overridePath ?? ""}`,
+            )
           : on
-            ? `${g.label}（已启用 · 点击取消）`
-            : `${g.label}（点击启用）`;
+            ? L(`${g.label}（已启用 · 点击取消）`, `${g.label} (Enabled · Click to disable)`)
+            : L(`${g.label}（点击启用）`, `${g.label} (Click to enable)`);
         return (
           <button
             key={g.key}

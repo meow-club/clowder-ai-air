@@ -33,6 +33,7 @@ import {
   parentDirOfPath,
   parseLocalFileRef,
 } from "../lib/fileRef";
+import { useI18n } from "../lib/i18n";
 import type { DocumentTab, WorkbenchTab } from "../lib/workbenchTabs";
 import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -184,6 +185,7 @@ function FileTabContent({
   onQuoteFile,
   onOpenWork,
 }: FileTabContentProps) {
+  const { L } = useI18n();
   const fileActions = useFileActions();
   const [data, setData] = useState<TopicFilePreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -300,9 +302,9 @@ function FileTabContent({
   const quoteLabel =
     isCodeView && selStart > 0
       ? selEnd > selStart
-        ? `引用 L${selStart}-${selEnd}`
-        : `引用 L${selStart}`
-      : "引用";
+        ? L(`引用 L${selStart}-${selEnd}`, `Quote L${selStart}-${selEnd}`)
+        : L(`引用 L${selStart}`, `Quote L${selStart}`)
+      : L("引用", "Quote");
 
   const handleCopyPath = () => {
     void navigator.clipboard?.writeText(displayRef);
@@ -356,15 +358,22 @@ function FileTabContent({
           {data && (
             <span className="center-viewer-info">
               {data.isDir
-                ? `${data.entries?.length ?? 0} 项`
-                : `${formatBytes(data.size)}${data.totalLines ? ` · ${data.totalLines} 行` : ""}`}
+                ? (() => {
+                    const count = data.entries?.length ?? 0;
+                    return L(`${count} 项`, count === 1 ? "1 item" : `${count} items`);
+                  })()
+                : `${formatBytes(data.size)}${
+                    data.totalLines
+                      ? L(` · ${data.totalLines} 行`, ` · ${data.totalLines} lines`)
+                      : ""
+                  }`}
             </span>
           )}
         </div>
 
         <div className="center-viewer-actions">
           {(isMd || isHtmlPreviewable) && (
-            <div className="center-viewer-seg" role="tablist" aria-label="视图模式">
+            <div className="center-viewer-seg" role="tablist" aria-label={L("视图模式", "View mode")}>
               <button
                 type="button"
                 role="tab"
@@ -372,7 +381,7 @@ function FileTabContent({
                 className={`center-viewer-seg-btn${richMode === "render" ? " is-active" : ""}`}
                 onClick={() => setRichMode("render")}
               >
-                {isHtmlPreviewable ? "预览" : "阅读"}
+                {isHtmlPreviewable ? L("预览", "Preview") : L("阅读", "Read")}
               </button>
               <button
                 type="button"
@@ -381,7 +390,7 @@ function FileTabContent({
                 className={`center-viewer-seg-btn${richMode === "source" ? " is-active" : ""}`}
                 onClick={() => setRichMode("source")}
               >
-                源码
+                {L("源码", "Source")}
               </button>
             </div>
           )}
@@ -391,8 +400,8 @@ function FileTabContent({
               type="button"
               className={`center-viewer-icon-btn${softWrap ? " is-active" : ""}`}
               onClick={onToggleWrap}
-              title={softWrap ? "关闭自动换行" : "开启自动换行"}
-              aria-label={softWrap ? "关闭自动换行" : "开启自动换行"}
+              title={softWrap ? L("关闭自动换行", "Disable word wrap") : L("开启自动换行", "Enable word wrap")}
+              aria-label={softWrap ? L("关闭自动换行", "Disable word wrap") : L("开启自动换行", "Enable word wrap")}
               aria-pressed={softWrap}
             >
               <WrapText size={13.5} />
@@ -404,8 +413,8 @@ function FileTabContent({
               type="button"
               className="center-viewer-icon-btn"
               onClick={() => fileActions.revealInFileTree(actionPath)}
-              title="在文件树中定位"
-              aria-label="在文件树中定位"
+              title={L("在文件树中定位", "Reveal in file tree")}
+              aria-label={L("在文件树中定位", "Reveal in file tree")}
             >
               <FolderSearch size={13.5} />
             </button>
@@ -426,8 +435,8 @@ function FileTabContent({
                 type="button"
                 className="center-viewer-icon-btn"
                 onClick={() => void fileActions.openInDefaultApp(actionPath)}
-                title="用默认应用打开"
-                aria-label="用默认应用打开"
+                title={L("用默认应用打开", "Open in default app")}
+                aria-label={L("用默认应用打开", "Open in default app")}
               >
                 <ExternalLink size={13.5} />
               </button>
@@ -439,10 +448,10 @@ function FileTabContent({
               href={downloadHref}
               download={data?.name || tab.title}
               className="center-viewer-btn"
-              title="下载文件"
+              title={L("下载文件", "Download file")}
             >
               <Download size={12.5} />
-              <span>下载</span>
+              <span>{L("下载", "Download")}</span>
             </a>
           )}
 
@@ -450,7 +459,7 @@ function FileTabContent({
             type="button"
             className={`center-viewer-btn${isCodeView && selStart > 0 ? " is-accent" : ""}`}
             onClick={() => onQuoteFile(`\`${displayRef}\``)}
-            title="引用到对话输入框"
+            title={L("引用到对话输入框", "Quote in composer")}
           >
             <MessageSquareQuote size={12.5} />
             <span>{quoteLabel}</span>
@@ -460,31 +469,34 @@ function FileTabContent({
             type="button"
             className={`center-viewer-btn${copied ? " is-copied" : ""}`}
             onClick={handleCopyPath}
-            title="复制路径"
+            title={L("复制路径", "Copy path")}
           >
             {copied ? <Check size={12.5} /> : <Copy size={12.5} />}
-            <span>{copied ? "已复制" : "复制"}</span>
+            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
           </button>
         </div>
       </div>
 
       <div className={`center-viewer-body${showRenderedMd ? " is-doc" : ""}`}>
         {loading ? (
-          <div className="md-file-modal-state">正在读取文件…</div>
+          <div className="md-file-modal-state">{L("正在读取文件…", "Loading file…")}</div>
         ) : errorInfo ? (
           <div className="center-viewer-fallback">
             <div className="center-viewer-fallback-title">
               {errorInfo.code === "permission_denied"
-                ? "无权读取该文件"
+                ? L("无权读取该文件", "Permission denied")
                 : errorInfo.code === "not_found"
-                  ? "找不到该文件"
-                  : "无法预览文件"}
+                  ? L("找不到该文件", "File not found")
+                  : L("无法预览文件", "Unable to preview file")}
             </div>
             <div className="center-viewer-fallback-sub">
               {errorInfo.code === "permission_denied"
-                ? "当前系统账号没有此文件或目录的读取权限；你可以尝试在文件管理器中查看。"
+                ? L(
+                    "当前系统账号没有此文件或目录的读取权限；你可以尝试在文件管理器中查看。",
+                    "Your system account does not have permission to read this file or folder. Try opening it in your file manager.",
+                  )
                 : errorInfo.code === "not_found"
-                  ? "文件可能已被移动、重命名或清理。"
+                  ? L("文件可能已被移动、重命名或清理。", "This file may have been moved, renamed, or removed.")
                   : errorInfo.message}
             </div>
             <div className="center-viewer-fallback-path">{errorInfo.path || parsedTabRef.displayPath}</div>
@@ -504,7 +516,7 @@ function FileTabContent({
                   onClick={() => void fileActions.openInDefaultApp(actionPath)}
                 >
                   <ExternalLink size={13.5} />
-                  <span>用默认应用打开</span>
+                  <span>{L("用默认应用打开", "Open in default app")}</span>
                 </button>
               </div>
             )}
@@ -516,7 +528,7 @@ function FileTabContent({
             <img
               src={data.rawUrl}
               alt={data.name}
-              title="点击放大查看（右键更多操作）"
+              title={L("点击放大查看（右键更多操作）", "Click to zoom (right-click for more)")}
               className="center-viewer-img"
               onClick={() => setLightboxOpen(true)}
               onContextMenu={(e) => {
@@ -549,10 +561,15 @@ function FileTabContent({
             <div className="center-viewer-dir-head">
               <Folder size={15} className="center-viewer-dir-ico" />
               <span>{data.relPath || data.name}</span>
-              <span className="center-viewer-info">{data.entries?.length ?? 0} 项</span>
+              <span className="center-viewer-info">
+                {(() => {
+                  const count = data.entries?.length ?? 0;
+                  return L(`${count} 项`, count === 1 ? "1 item" : `${count} items`);
+                })()}
+              </span>
             </div>
             {(data.entries ?? []).length === 0 ? (
-              <div className="md-file-modal-state">空目录</div>
+              <div className="md-file-modal-state">{L("空目录", "Empty folder")}</div>
             ) : (
               <div className="center-viewer-dir-list">
                 {(data.entries ?? []).map((entry) => (
@@ -580,7 +597,12 @@ function FileTabContent({
               </div>
             )}
             {data.truncated && (
-              <div className="md-file-truncated">目录项较多，仅展示前 {data.entries?.length ?? 0} 项</div>
+              <div className="md-file-truncated">
+                {L(
+                  `目录项较多，仅展示前 ${data.entries?.length ?? 0} 项`,
+                  `Showing first ${data.entries?.length ?? 0} items`,
+                )}
+              </div>
             )}
           </div>
         ) : showRenderedHtml && data?.sandboxUrl ? (
@@ -597,7 +619,10 @@ function FileTabContent({
             <FileTypeIcon name={data.name || tab.title} size={28} />
             <div className="center-viewer-fallback-title">{data.name}</div>
             <div className="center-viewer-fallback-sub">
-              {formatBytes(data.size)} · 此文件不支持直接文本预览
+              {L(
+                `${formatBytes(data.size)} · 此文件不支持直接文本预览`,
+                `${formatBytes(data.size)} · Text preview unavailable`,
+              )}
             </div>
             <div className="center-viewer-fallback-actions">
               {fileActions && (
@@ -608,7 +633,7 @@ function FileTabContent({
                     onClick={() => void fileActions.openInDefaultApp(actionPath)}
                   >
                     <ExternalLink size={13.5} />
-                    <span>用默认应用打开</span>
+                    <span>{L("用默认应用打开", "Open in default app")}</span>
                   </button>
                   <button
                     type="button"
@@ -627,7 +652,7 @@ function FileTabContent({
                   className="center-viewer-action-pill"
                 >
                   <Download size={13.5} />
-                  <span>下载文件</span>
+                  <span>{L("下载文件", "Download")}</span>
                 </a>
               )}
             </div>
@@ -643,7 +668,10 @@ function FileTabContent({
             />
             {data?.truncated && (
               <div className="md-file-truncated">
-                已截取第 {data.startLine}–{data.endLine} 行（共 {data.totalLines} 行）
+                {L(
+                  `已截取第 ${data.startLine}–${data.endLine} 行（共 ${data.totalLines} 行）`,
+                  `Showing lines ${data.startLine}–${data.endLine} of ${data.totalLines}`,
+                )}
               </div>
             )}
           </div>
@@ -662,7 +690,7 @@ function FileTabContent({
                   <button
                     type="button"
                     className="md-file-ln is-selectable"
-                    title="点击选中行（Shift 连选多行）"
+                    title={L("点击选中行（Shift 连选多行）", "Click to select line (Shift+click for range)")}
                     onClick={(e) => handleLineClick(lineNo, e.shiftKey)}
                   >
                     {lineNo}
@@ -676,7 +704,10 @@ function FileTabContent({
             })}
             {data?.truncated && (
               <div className="md-file-truncated">
-                已截取第 {data.startLine}–{data.endLine} 行（共 {data.totalLines} 行）
+                {L(
+                  `已截取第 ${data.startLine}–${data.endLine} 行（共 ${data.totalLines} 行）`,
+                  `Showing lines ${data.startLine}–${data.endLine} of ${data.totalLines}`,
+                )}
               </div>
             )}
           </div>
@@ -712,6 +743,7 @@ function DiffTabContent({
   onOpenFile,
   onQuoteFile,
 }: DiffTabContentProps) {
+  const { L } = useI18n();
   const fileActions = useFileActions();
   const [data, setData] = useState<GitDiffResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -788,13 +820,13 @@ function DiffTabContent({
 
         <div className="center-viewer-actions">
           {data && !data.isBinary && parsed.length > 0 && (
-            <div className="center-viewer-seg" role="group" aria-label="差异视图">
+            <div className="center-viewer-seg" role="group" aria-label={L("差异视图", "Diff view")}>
               <button
                 type="button"
                 aria-pressed={diffView === "unified"}
                 className={`center-viewer-seg-btn${diffView === "unified" ? " is-active" : ""}`}
                 onClick={() => setDiffView("unified")}
-                title="统一差异视图"
+                title={L("统一差异视图", "Unified diff view")}
               >
                 Unified
               </button>
@@ -803,7 +835,7 @@ function DiffTabContent({
                 aria-pressed={diffView === "side-by-side"}
                 className={`center-viewer-seg-btn${diffView === "side-by-side" ? " is-active" : ""}`}
                 onClick={() => setDiffView("side-by-side")}
-                title="左右并排对比"
+                title={L("左右并排对比", "Side-by-side comparison")}
               >
                 Side-by-Side
               </button>
@@ -814,8 +846,8 @@ function DiffTabContent({
             type="button"
             className={`center-viewer-icon-btn${softWrap ? " is-active" : ""}`}
             onClick={onToggleWrap}
-            title={softWrap ? "关闭自动换行" : "开启自动换行"}
-            aria-label={softWrap ? "关闭自动换行" : "开启自动换行"}
+            title={softWrap ? L("关闭自动换行", "Disable word wrap") : L("开启自动换行", "Enable word wrap")}
+            aria-label={softWrap ? L("关闭自动换行", "Disable word wrap") : L("开启自动换行", "Enable word wrap")}
             aria-pressed={softWrap}
           >
             <WrapText size={13.5} />
@@ -827,8 +859,8 @@ function DiffTabContent({
                 type="button"
                 className="center-viewer-icon-btn"
                 onClick={() => fileActions.revealInFileTree(data.fullPath)}
-                title="在文件树中定位"
-                aria-label="在文件树中定位"
+                title={L("在文件树中定位", "Reveal in file tree")}
+                aria-label={L("在文件树中定位", "Reveal in file tree")}
               >
                 <FolderSearch size={13.5} />
               </button>
@@ -845,8 +877,8 @@ function DiffTabContent({
                 type="button"
                 className="center-viewer-icon-btn"
                 onClick={() => void fileActions.openInDefaultApp(data.fullPath)}
-                title="用默认应用打开"
-                aria-label="用默认应用打开"
+                title={L("用默认应用打开", "Open in default app")}
+                aria-label={L("用默认应用打开", "Open in default app")}
               >
                 <ExternalLink size={13.5} />
               </button>
@@ -858,10 +890,10 @@ function DiffTabContent({
               type="button"
               className="center-viewer-btn"
               onClick={() => onOpenFile(data.fullPath)}
-              title="查看完整文件"
+              title={L("查看完整文件", "View full file")}
             >
               <FileText size={12.5} />
-              <span>完整文件</span>
+              <span>{L("完整文件", "Full file")}</span>
             </button>
           )}
 
@@ -869,33 +901,37 @@ function DiffTabContent({
             type="button"
             className="center-viewer-btn"
             onClick={() => onQuoteFile(`\`${tab.repoName}/${tab.relPath}\``)}
-            title="引用路径到对话输入框"
+            title={L("引用路径到对话输入框", "Quote path in composer")}
           >
             <MessageSquareQuote size={12.5} />
-            <span>引用</span>
+            <span>{L("引用", "Quote")}</span>
           </button>
 
           <button
             type="button"
             className={`center-viewer-btn${copied ? " is-copied" : ""}`}
             onClick={handleCopyPath}
-            title="复制路径"
+            title={L("复制路径", "Copy path")}
           >
             {copied ? <Check size={12.5} /> : <Copy size={12.5} />}
-            <span>{copied ? "已复制" : "复制"}</span>
+            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
           </button>
         </div>
       </div>
 
       <div className="center-viewer-body">
         {loading ? (
-          <div className="md-file-modal-state">正在读取更改…</div>
+          <div className="md-file-modal-state">{L("正在读取更改…", "Loading changes…")}</div>
         ) : error ? (
-          <div className="md-file-modal-state is-error">无法读取 diff：{error}</div>
+          <div className="md-file-modal-state is-error">
+            {L(`无法读取 diff：${error}`, `Failed to load diff: ${error}`)}
+          </div>
         ) : data?.isBinary ? (
-          <div className="md-file-modal-state">二进制文件更改，不支持文本 diff 预览</div>
+          <div className="md-file-modal-state">
+            {L("二进制文件更改，不支持文本 diff 预览", "Binary file changed — text diff unavailable")}
+          </div>
         ) : parsed.length === 0 ? (
-          <div className="md-file-modal-state">无文本内容差异</div>
+          <div className="md-file-modal-state">{L("无文本内容差异", "No text differences")}</div>
         ) : diffView === "side-by-side" ? (
           <div className={`git-diff-sbs${softWrap ? " is-wrap" : ""}`}>
             {sideBySideRows.map((row, i) =>
@@ -922,7 +958,9 @@ function DiffTabContent({
               ),
             )}
             {data?.truncated && (
-              <div className="md-file-truncated">差异内容超过 256 KB，已截断显示</div>
+              <div className="md-file-truncated">
+                {L("差异内容超过 256 KB，已截断显示", "Diff exceeds 256 KB and was truncated")}
+              </div>
             )}
           </div>
         ) : (
@@ -935,7 +973,9 @@ function DiffTabContent({
               </div>
             ))}
             {data?.truncated && (
-              <div className="md-file-truncated">差异内容超过 256 KB，已截断显示</div>
+              <div className="md-file-truncated">
+                {L("差异内容超过 256 KB，已截断显示", "Diff exceeds 256 KB and was truncated")}
+              </div>
             )}
           </div>
         )}

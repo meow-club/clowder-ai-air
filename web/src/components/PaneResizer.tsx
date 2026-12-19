@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useI18n } from "../lib/i18n";
 import "./PaneResizer.css";
 
 interface PaneResizerProps {
@@ -33,6 +34,7 @@ export function PaneResizer({
   onCommit,
   onReset,
 }: PaneResizerProps) {
+  const { L } = useI18n();
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{
     pointerId: number;
@@ -82,7 +84,7 @@ export function PaneResizer({
       aria-valuemax={Math.max(minWidth, maxWidth)}
       aria-valuenow={Math.round(width)}
       tabIndex={0}
-      title={`${label}（双击恢复默认）`}
+      title={L(`${label}（双击恢复默认）`, `${label} (double-click to reset)`)}
       className={`pane-resizer ${variantClass}${dragging ? " is-dragging" : ""}`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;

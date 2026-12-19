@@ -1,4 +1,5 @@
 import type { Agent, AgentProfile } from "./api.ts";
+import { tr } from "./i18n.ts";
 
 export const AGENT_PROFILE_SUMMARY_MAX = 40;
 export const AGENT_PROFILE_STRENGTHS_MAX = 160;
@@ -34,16 +35,19 @@ export function formatAgentProfilePromptPreview(
     spec = `${spec} (${agent.reasoningEffort.trim()})`;
   }
   if (!summary && !strengths && !cautions) {
-    return `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` |\n（画像为空，不额外占用提示词空间）`;
+    return tr(
+      `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` |\n（画像为空，不额外占用提示词空间）`,
+      `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` |\n(Empty profile — takes no extra prompt tokens)`,
+    );
   }
   const lines = [
     `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` | ${summary ? summary.replace(/\|/g, "\\|") : "—"} |`,
   ];
   if (strengths || cautions) {
     lines.push("");
-    lines.push(`- **${agent.displayName}**（\`${agent.id}\`）：`);
-    if (strengths) lines.push(`  - 擅长：${strengths}`);
-    if (cautions) lines.push(`  - 注意：${cautions}`);
+    lines.push(tr(`- **${agent.displayName}**（\`${agent.id}\`）：`, `- **${agent.displayName}** (\`${agent.id}\`):`));
+    if (strengths) lines.push(tr(`  - 擅长：${strengths}`, `  - Strengths: ${strengths}`));
+    if (cautions) lines.push(tr(`  - 注意：${cautions}`, `  - Watch-outs: ${cautions}`));
   }
   return lines.join("\n");
 }

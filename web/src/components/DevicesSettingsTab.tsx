@@ -16,9 +16,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   subscribeGlobalEvents,
+  type Locale,
   type RelayActivePairing,
   type RelayStatusView,
 } from "../lib/api";
+import { formatLocaleTag, useI18n } from "../lib/i18n";
 import "./DevicesSettingsTab.css";
 
 interface DevicesSettingsTabProps {
@@ -30,12 +32,12 @@ type RelayMode = "official" | "custom";
 
 const FALLBACK_OFFICIAL_RELAY_URL = "https://clowder.shrc.babelgo.cn";
 
-function formatTimeShort(iso?: string): string {
+function formatTimeShort(iso?: string, locale?: Locale): string {
   if (!iso) return "";
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleString("zh-CN", {
+    return d.toLocaleString(formatLocaleTag(locale), {
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
@@ -53,6 +55,7 @@ function formatRelayHost(url: string): string {
 }
 
 export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
+  const { L, resolvedLocale } = useI18n();
   const [status, setStatus] = useState<RelayStatusView | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -117,11 +120,16 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
       },
       onRelayClientPaired: (client) => {
         setPairing(null);
-        setNotice(`已配对新设备：${client.name || "手机浏览器"}`);
+        setNotice(
+          L(
+            `已配对新设备：${client.name || "手机浏览器"}`,
+            `Paired new device: ${client.name || "Mobile browser"}`,
+          ),
+        );
         void load(false);
       },
     });
-  }, [load]);
+  }, [L, load]);
 
   useEffect(() => {
     return () => {
@@ -180,7 +188,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
 
   const saveSubpageConfig = async (opts?: { clearToken?: boolean }): Promise<boolean> => {
     if (relayMode === "custom" && !customRelayUrl.trim()) {
-      setError("请填写自定义中继服务器地址");
+      setError(L("请填写自定义中继服务器地址", "Please enter a custom relay server URL"));
       return false;
     }
     setSaving(true);
@@ -336,7 +344,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     try {
       const st = await api.revokeRelayClient(clientId);
       setStatus(st);
-      setNotice("已吊销该设备的访问权限");
+      setNotice(L("已吊销该设备的访问权限", "Revoked device access"));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -359,21 +367,28 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     }
   };
 
-  const deployCmd = `clowder relay --addr 127.0.0.1:8787 --token "你的入网口令"`;
+  const deployCmd = L(
+    `clowder relay --addr 127.0.0.1:8787 --token "你的入网口令"`,
+    `clowder relay --addr 127.0.0.1:8787 --token "your-access-token"`,
+  );
   const clients = status?.clients ?? [];
   const defaultRelayUrl = status?.defaultRelayUrl || FALLBACK_OFFICIAL_RELAY_URL;
   const effectiveUrl = (status?.relayUrl || defaultRelayUrl).trim();
   const usingCustom = Boolean(status?.usingCustom);
   const hostRelayLabel = usingCustom
-    ? `自定义 · ${formatRelayHost(effectiveUrl)}`
-    : "官方中继";
+    ? L(`自定义 · ${formatRelayHost(effectiveUrl)}`, `Custom · ${formatRelayHost(effectiveUrl)}`)
+    : L("官方中继", "Official relay");
 
   const connPill = status && (
     <span
       className={`devices-conn-pill${status.connected ? " is-online" : status.enabled ? " is-warn" : ""}`}
     >
       <span className="devices-conn-dot" />
-      {status.connected ? "已连接" : status.enabled ? "重连中" : "未启用"}
+      {status.connected
+        ? L("已连接", "Connected")
+        : status.enabled
+          ? L("重连中", "Reconnecting")
+          : L("未启用", "Disabled")}
     </span>
   );
 
@@ -390,10 +405,10 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
               onClick={handleBackToOverview}
             >
               <ChevronLeft size={15} />
-              <span>远程设备</span>
+              <span>{L("远程设备", "Remote Devices")}</span>
             </button>
             <span className="devices-crumb-sep">/</span>
-            <h3 className="devices-head-title">中继设置</h3>
+            <h3 className="devices-head-title">{L("中继设置", "Relay Settings")}</h3>
           </div>
           <div className="devices-head-right">
             {canSubmitSub && (
@@ -402,20 +417,20 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                 className="btn primary btn-sm"
                 onClick={() => void saveSubpageConfig()}
               >
-                {saving ? "保存中…" : "保存"}
+                {saving ? L("保存中…", "Saving…") : L("保存", "Save")}
               </button>
             )}
             {!canSubmitSub && savedFlash && (
               <span className="devices-saved-pill">
                 <Check size={12} />
-                <span>已保存</span>
+                <span>{L("已保存", "Saved")}</span>
               </span>
             )}
             <button
               type="button"
               className="icon-btn"
               onClick={onClose}
-              aria-label="关闭设置"
+              aria-label={L("关闭设置", "Close settings")}
             >
               <X size={16} />
             </button>
@@ -427,16 +442,16 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
             {error && <div className="devices-alert is-err">{error}</div>}
 
             <div className="devices-sec-head">
-              <span>中继服务器</span>
-              <span className="devices-sec-meta">本机主动出站，无需公网 IP</span>
+              <span>{L("中继服务器", "Relay Server")}</span>
+              <span className="devices-sec-meta">{L("本机主动出站，无需公网 IP", "Outbound from this host — no public IP needed")}</span>
             </div>
 
             <div className="inset-group">
               <div className="devices-inset-row">
                 <div className="devices-row-copy">
-                  <span className="devices-row-title">中继模式</span>
+                  <span className="devices-row-title">{L("中继模式", "Relay mode")}</span>
                 </div>
-                <div className="devices-seg" role="radiogroup" aria-label="中继模式">
+                <div className="devices-seg" role="radiogroup" aria-label={L("中继模式", "Relay mode")}>
                   <button
                     type="button"
                     role="radio"
@@ -447,7 +462,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                       setRelayMode("official");
                     }}
                   >
-                    官方中继
+                    {L("官方中继", "Official")}
                   </button>
                   <button
                     type="button"
@@ -459,7 +474,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                       setRelayMode("custom");
                     }}
                   >
-                    自定义
+                    {L("自定义", "Custom")}
                   </button>
                 </div>
               </div>
@@ -469,8 +484,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
               {relayMode === "official" ? (
                 <div className="devices-inset-row">
                   <div className="devices-row-copy">
-                    <span className="devices-row-title">官方地址</span>
-                    <span className="devices-row-hint">开箱即用，零配置</span>
+                    <span className="devices-row-title">{L("官方地址", "Official host")}</span>
+                    <span className="devices-row-hint">{L("开箱即用，零配置", "Ready out of the box")}</span>
                   </div>
                   <span className="devices-readonly-val" title={defaultRelayUrl}>
                     {formatRelayHost(defaultRelayUrl)}
@@ -480,7 +495,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                 <>
                   <div className="devices-inset-row">
                     <div className="devices-row-copy">
-                      <span className="devices-row-title">中继地址</span>
+                      <span className="devices-row-title">{L("中继地址", "Relay URL")}</span>
                     </div>
                     <input
                       ref={relayInputRef}
@@ -502,9 +517,11 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
 
                   <div className="devices-inset-row">
                     <div className="devices-row-copy">
-                      <span className="devices-row-title">入网口令</span>
+                      <span className="devices-row-title">{L("入网口令", "Access token")}</span>
                       <span className="devices-row-hint">
-                        {status?.usingCustom && status?.hasToken ? "已设" : "选填"}
+                        {status?.usingCustom && status?.hasToken
+                          ? L("已设", "Set")
+                          : L("选填", "Optional")}
                       </span>
                     </div>
                     <div className="devices-ctrl-inline">
@@ -513,8 +530,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                         className="devices-seamless-input"
                         placeholder={
                           status?.usingCustom && status?.hasToken
-                            ? "••••••••（留空不变）"
-                            : "与服务端 --token 一致"
+                            ? L("••••••••（留空不变）", "•••••••• (leave blank to keep)")
+                            : L("与服务端 --token 一致", "Matches server --token")
                         }
                         value={tokenInput}
                         onChange={(e) => setTokenInput(e.target.value)}
@@ -532,7 +549,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                           disabled={saving}
                           onClick={() => void saveSubpageConfig({ clearToken: true })}
                         >
-                          清除
+                          {L("清除", "Clear")}
                         </button>
                       )}
                     </div>
@@ -542,23 +559,23 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
             </div>
 
             <div className="devices-sec-head">
-              <span>本机身份</span>
+              <span>{L("本机身份", "Host Identity")}</span>
               <span className="devices-e2ee-badge">
                 <Lock size={11} />
-                <span>端到端加密（中继零明文）</span>
+                <span>{L("端到端加密（中继零明文）", "End-to-end encrypted (zero-knowledge relay)")}</span>
               </span>
             </div>
 
             <div className="inset-group">
               <div className="devices-inset-row">
                 <div className="devices-row-copy">
-                  <span className="devices-row-title">本机显示名称</span>
-                  <span className="devices-row-hint">手机端设备轨显示</span>
+                  <span className="devices-row-title">{L("本机显示名称", "Host display name")}</span>
+                  <span className="devices-row-hint">{L("手机端设备轨显示", "Shown in the mobile device switcher")}</span>
                 </div>
                 <input
                   type="text"
                   className="devices-seamless-input"
-                  placeholder="例如 Mac Mini"
+                  placeholder={L("例如 Mac Mini", "e.g., Mac Mini")}
                   value={deviceName}
                   onChange={(e) => setDeviceName(e.target.value)}
                   onKeyDown={(e) => {
@@ -574,19 +591,19 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
 
               <div className="devices-inset-row">
                 <div className="devices-row-copy">
-                  <span className="devices-row-title">公钥指纹</span>
+                  <span className="devices-row-title">{L("公钥指纹", "Public key fingerprint")}</span>
                   <span className="devices-row-hint">ECDSA P-256</span>
                 </div>
                 <button
                   type="button"
                   className="devices-fp-chip"
                   disabled={!status?.fingerprint}
-                  title="点击复制完整设备公钥指纹"
+                  title={L("点击复制完整设备公钥指纹", "Click to copy full device public key fingerprint")}
                   onClick={() => void handleCopyText(status?.fingerprint || "", "fp")}
                 >
                   {copiedKey === "fp" ? <Check size={12} /> : <Copy size={12} />}
                   <span>
-                    {copiedKey === "fp" ? "已复制" : status?.fingerprint || "—"}
+                    {copiedKey === "fp" ? L("已复制", "Copied") : status?.fingerprint || "—"}
                   </span>
                 </button>
               </div>
@@ -595,8 +612,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
             {relayMode === "custom" && (
               <>
                 <div className="devices-sec-head">
-                  <span>自建中继部署命令</span>
-                  <span className="devices-sec-meta">Linux 单二进制 + HTTPS 反代</span>
+                  <span>{L("自建中继部署命令", "Self-hosted Relay Command")}</span>
+                  <span className="devices-sec-meta">{L("Linux 单二进制 + HTTPS 反代", "Single Linux binary + HTTPS reverse proxy")}</span>
                 </div>
 
                 <div className="inset-group devices-deploy-card">
@@ -608,11 +625,14 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                       onClick={() => void handleCopyText(deployCmd, "cmd")}
                     >
                       {copiedKey === "cmd" ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedKey === "cmd" ? "已复制" : "复制"}</span>
+                      <span>{copiedKey === "cmd" ? L("已复制", "Copied") : L("复制", "Copy")}</span>
                     </button>
                   </div>
                   <div className="devices-deploy-note">
-                    在公网服务器运行同版本二进制，再由 Nginx / Caddy 反代 HTTPS（含 WebSocket Upgrade）即可。
+                    {L(
+                      "在公网服务器运行同版本二进制，再由 Nginx / Caddy 反代 HTTPS（含 WebSocket Upgrade）即可。",
+                      "Run the same binary on a public server behind Nginx or Caddy with HTTPS and WebSocket Upgrade enabled.",
+                    )}
                   </div>
                 </div>
               </>
@@ -627,14 +647,14 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     <>
       <div className="settings-head">
         <div className="devices-head-left">
-          <h3 className="devices-head-title">远程设备</h3>
+          <h3 className="devices-head-title">{L("远程设备", "Remote Devices")}</h3>
           {connPill}
         </div>
         <div className="devices-head-right">
           {savedFlash && (
             <span className="devices-saved-pill">
               <Check size={12} />
-              <span>已保存</span>
+              <span>{L("已保存", "Saved")}</span>
             </span>
           )}
           {(clients.length > 0 || pairing) && (
@@ -651,14 +671,20 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
               }}
             >
               <QrCode size={13} />
-              <span>{pairing ? "收起二维码" : pairingBusy ? "生成中…" : "配对手机"}</span>
+              <span>
+                {pairing
+                  ? L("收起二维码", "Hide QR")
+                  : pairingBusy
+                    ? L("生成中…", "Generating…")
+                    : L("配对手机", "Pair phone")}
+              </span>
             </button>
           )}
           <button
             type="button"
             className="icon-btn"
             onClick={onClose}
-            aria-label="关闭设置"
+            aria-label={L("关闭设置", "Close settings")}
           >
             <X size={16} />
           </button>
@@ -672,14 +698,14 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
           {status?.enabled && !status.connected && status.lastError && (
             <div className="devices-alert is-warn">
               <span className="devices-alert-text">
-                中继连接异常：{status.lastError}
+                {L(`中继连接异常：${status.lastError}`, `Relay connection error: ${status.lastError}`)}
               </span>
               <button
                 type="button"
                 className="devices-alert-action"
                 onClick={openRelaySubpage}
               >
-                中继设置
+                {L("中继设置", "Relay settings")}
               </button>
             </div>
           )}
@@ -694,10 +720,10 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                   type="text"
                   className="devices-host-name"
                   value={deviceName}
-                  placeholder="本机名称"
+                  placeholder={L("本机名称", "Host name")}
                   disabled={loading}
-                  aria-label="本机显示名称"
-                  title="点击直接修改本机在手机端显示的名称"
+                  aria-label={L("本机显示名称", "Host display name")}
+                  title={L("点击直接修改本机在手机端显示的名称", "Click to edit how this host appears on your phone")}
                   onChange={(e) => setDeviceName(e.target.value)}
                   onBlur={() => void handleCommitInlineName()}
                   onKeyDown={(e) => {
@@ -720,10 +746,12 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                       <button
                         type="button"
                         className="devices-host-fp"
-                        title="点击复制本机 ECDSA P-256 公钥指纹"
+                        title={L("点击复制本机 ECDSA P-256 公钥指纹", "Click to copy host ECDSA P-256 fingerprint")}
                         onClick={() => void handleCopyText(status.fingerprint, "fp")}
                       >
-                        {copiedKey === "fp" ? "已复制指纹" : `指纹 ${status.fingerprint}`}
+                        {copiedKey === "fp"
+                          ? L("已复制指纹", "Fingerprint copied")
+                          : L(`指纹 ${status.fingerprint}`, `Fingerprint ${status.fingerprint}`)}
                       </button>
                     </>
                   )}
@@ -737,14 +765,14 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                 className="devices-config-btn"
                 onClick={openRelaySubpage}
               >
-                <span>中继设置</span>
+                <span>{L("中继设置", "Relay settings")}</span>
                 <ChevronRight size={14} />
               </button>
               <button
                 type="button"
                 role="switch"
                 aria-checked={enabled}
-                aria-label="启用远程互联"
+                aria-label={L("启用远程互联", "Enable remote access")}
                 className={`devices-switch${enabled ? " is-on" : ""}`}
                 disabled={saving || loading}
                 onClick={() => void handleToggleEnabled()}
@@ -757,22 +785,26 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
           {pairing && (
             <div className="devices-pair-card">
               <div className="devices-qr-box">
-                {qrDataUrl && <img src={qrDataUrl} alt="手机配对二维码" />}
+                {qrDataUrl && <img src={qrDataUrl} alt={L("手机配对二维码", "Phone pairing QR code")} />}
               </div>
               <div className="devices-pair-info">
                 <div className="devices-pair-title">
-                  <span>手机扫码配对</span>
+                  <span>{L("手机扫码配对", "Scan with your phone")}</span>
                   <span
                     className={`devices-pair-timer${remainingSec === 0 ? " is-expired" : ""}`}
                   >
                     {remainingSec > 0
                       ? `${String(Math.floor(remainingSec / 60)).padStart(2, "0")}:${String(remainingSec % 60).padStart(2, "0")}`
-                      : "已过期"}
+                      : L("已过期", "Expired")}
                   </span>
                 </div>
                 <p className="devices-pair-desc">
-                  配对密钥仅留在链接 <code>#pair=</code> 锚点内，中继服务器全程不可见。
-                  {remainingSec > 0 ? "扫码后自动生效。" : "请点刷新重新生成。"}
+                  {L("配对密钥仅留在链接", "The pairing key stays inside the")}{" "}
+                  <code>#pair=</code>{" "}
+                  {L("锚点内，中继服务器全程不可见。", "URL fragment and is never sent to the relay.")}{" "}
+                  {remainingSec > 0
+                    ? L("扫码后自动生效。", "Connects automatically once scanned.")
+                    : L("请点刷新重新生成。", "Click Refresh to generate a new code.")}
                 </p>
                 <div className="devices-pair-btns">
                   <button
@@ -781,7 +813,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                     onClick={() => void handleCopyText(pairing.url, "url")}
                   >
                     {copiedKey === "url" ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedKey === "url" ? "已复制链接" : "复制链接"}</span>
+                    <span>{copiedKey === "url" ? L("已复制链接", "Link copied") : L("复制链接", "Copy link")}</span>
                   </button>
                   <button
                     type="button"
@@ -793,14 +825,14 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                       size={12}
                       className={pairingBusy ? "is-spinning" : undefined}
                     />
-                    <span>刷新</span>
+                    <span>{L("刷新", "Refresh")}</span>
                   </button>
                   <button
                     type="button"
                     className="btn ghost btn-sm"
                     onClick={() => setPairing(null)}
                   >
-                    收起
+                    {L("收起", "Hide")}
                   </button>
                 </div>
               </div>
@@ -808,19 +840,21 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
           )}
 
           {loading ? (
-            <div className="devices-loading">正在读取远程设备状态…</div>
+            <div className="devices-loading">{L("正在读取远程设备状态…", "Loading remote device status…")}</div>
           ) : clients.length > 0 ? (
             <>
               <div className="devices-sec-head">
-                <span>已配对手机</span>
-                <span className="devices-sec-meta">{clients.length} 台</span>
+                <span>{L("已配对手机", "Paired Phones")}</span>
+                <span className="devices-sec-meta">
+                  {L(`${clients.length} 台`, `${clients.length}`)}
+                </span>
               </div>
               <div className="inset-group">
                 {clients.map((c, idx) => {
                   const isEditing = editingClientId === c.clientId;
                   const isBusy =
                     renamingClientId === c.clientId || revokingId === c.clientId;
-                  const displayName = c.name || "手机浏览器";
+                  const displayName = c.name || L("手机浏览器", "Mobile browser");
                   return (
                     <div key={c.clientId}>
                       {idx > 0 && <div className="inset-div" />}
@@ -837,11 +871,11 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                               type="text"
                               className="devices-client-name"
                               value={isEditing ? editingClientName : displayName}
-                              placeholder="手机名称"
+                              placeholder={L("手机名称", "Phone name")}
                               maxLength={60}
                               disabled={isBusy}
-                              aria-label={`设备 ${displayName} 的名称`}
-                              title="点击直接修改设备名称"
+                              aria-label={L(`设备 ${displayName} 的名称`, `Name for ${displayName}`)}
+                              title={L("点击直接修改设备名称", "Click to rename device")}
                               onFocus={() => {
                                 cancelClientRenameRef.current = false;
                                 setEditingClientId(c.clientId);
@@ -866,7 +900,10 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                             <span className="devices-client-meta">
                               {c.clientId.toUpperCase()}
                               {c.lastSeenAt
-                                ? ` · 最近连接 ${formatTimeShort(c.lastSeenAt)}`
+                                ? L(
+                                    ` · 最近连接 ${formatTimeShort(c.lastSeenAt, resolvedLocale)}`,
+                                    ` · Last seen ${formatTimeShort(c.lastSeenAt, resolvedLocale)}`,
+                                  )
                                 : ""}
                             </span>
                           </div>
@@ -875,8 +912,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                           <button
                             type="button"
                             className="icon-btn devices-rename-btn"
-                            title="重命名设备"
-                            aria-label={`重命名 ${displayName}`}
+                            title={L("重命名设备", "Rename device")}
+                            aria-label={L(`重命名 ${displayName}`, `Rename ${displayName}`)}
                             disabled={isBusy}
                             onClick={() => {
                               const input = clientInputRefs.current[c.clientId];
@@ -891,8 +928,8 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                           <button
                             type="button"
                             className="icon-btn devices-revoke-btn"
-                            title="吊销此设备权限"
-                            aria-label={`吊销 ${displayName} 权限`}
+                            title={L("吊销此设备权限", "Revoke device access")}
+                            aria-label={L(`吊销 ${displayName} 权限`, `Revoke access for ${displayName}`)}
                             disabled={isBusy}
                             onClick={() => void handleRevoke(c.clientId)}
                           >
@@ -911,9 +948,12 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                 <span className="devices-empty-ico">
                   <Smartphone size={18} />
                 </span>
-                <div className="devices-empty-title">用手机远程接管本机猫咖</div>
+                <div className="devices-empty-title">{L("用手机远程接管本机猫咖", "Control Clowder remotely from your phone")}</div>
                 <div className="devices-empty-desc">
-                  点击下方生成一次性配对二维码，手机扫码即可经官方中继端到端加密直连这台电脑，无需额外配置。
+                  {L(
+                    "点击下方生成一次性配对二维码，手机扫码即可经官方中继端到端加密直连这台电脑，无需额外配置。",
+                    "Generate a one-time pairing QR code below to connect your phone directly over an end-to-end encrypted relay with zero setup.",
+                  )}
                 </div>
                 <div className="devices-empty-actions">
                   <button
@@ -923,7 +963,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                     onClick={() => void handleStartPair()}
                   >
                     <QrCode size={14} />
-                    <span>{pairingBusy ? "生成中…" : "生成配对二维码"}</span>
+                    <span>{pairingBusy ? L("生成中…", "Generating…") : L("生成配对二维码", "Generate pairing QR")}</span>
                   </button>
                 </div>
               </div>
@@ -934,14 +974,14 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
         <div className="devices-foot">
           <span className="devices-e2ee-foot">
             <Lock size={12} />
-            <span>端到端加密 · 中继服务器零明文</span>
+            <span>{L("端到端加密 · 中继服务器零明文", "End-to-end encrypted · Zero-knowledge relay")}</span>
           </span>
           <button
             type="button"
             className="devices-foot-link"
             onClick={openRelaySubpage}
           >
-            <span>自定义中继与指纹</span>
+            <span>{L("自定义中继与指纹", "Custom relay & fingerprint")}</span>
             <ChevronRight size={13} />
           </button>
         </div>

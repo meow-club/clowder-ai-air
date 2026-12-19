@@ -1,5 +1,6 @@
 import { Check, Code2, Copy, Download, Eye, Maximize2 } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useI18n } from "../../lib/i18n";
 import { ZoomableLightbox } from "./MediaLightbox";
 import { prepareSvgForCanvas } from "./svgNormalize";
 
@@ -44,6 +45,7 @@ function getResolvedTheme(): "dark" | "light" {
 }
 
 export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false }: MermaidBlockProps) {
+  const { L } = useI18n();
   const reactId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [svg, setSvg] = useState<string>("");
@@ -169,7 +171,12 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
     <div className="md-rich-block">
       <div className="md-block-head">
         <span className="md-block-lang">
-          Mermaid{streaming ? " · 生成中…" : error ? " · 源码回退" : ""}
+          Mermaid
+          {streaming
+            ? L(" · 生成中…", " · Generating…")
+            : error
+              ? L(" · 源码回退", " · Source fallback")
+              : ""}
         </span>
         <div className="md-block-actions">
           {!streaming && svg && !error && (
@@ -178,16 +185,16 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
                 type="button"
                 className={`md-head-btn${mode === "preview" ? " is-active" : ""}`}
                 onClick={() => setMode((m) => (m === "preview" ? "source" : "preview"))}
-                title={mode === "preview" ? "查看源码" : "查看图表"}
+                title={mode === "preview" ? L("查看源码", "View source") : L("查看图表", "View diagram")}
               >
                 {mode === "preview" ? <Code2 size={12} /> : <Eye size={12} />}
-                <span>{mode === "preview" ? "源码" : "图表"}</span>
+                <span>{mode === "preview" ? L("源码", "Source") : L("图表", "Diagram")}</span>
               </button>
               <button
                 type="button"
                 className="md-head-btn"
                 onClick={() => setZoomOpen(true)}
-                title="全屏放大"
+                title={L("全屏放大", "Fullscreen")}
               >
                 <Maximize2 size={12} />
               </button>
@@ -195,7 +202,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
                 type="button"
                 className="md-head-btn"
                 onClick={handleDownloadSvg}
-                title="导出 SVG"
+                title={L("导出 SVG", "Export SVG")}
               >
                 <Download size={12} />
               </button>
@@ -205,10 +212,10 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
             type="button"
             className={`md-head-btn${copied ? " is-copied" : ""}`}
             onClick={handleCopy}
-            title={copied ? "已复制" : "复制源码"}
+            title={copied ? L("已复制", "Copied") : L("复制源码", "Copy source")}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? "已复制" : "复制"}</span>
+            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
           </button>
         </div>
       </div>
@@ -217,7 +224,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
         <div
           className="md-mermaid-canvas"
           onClick={handleCanvasClick}
-          title="点击放大查看"
+          title={L("点击放大查看", "Click to zoom")}
         >
           <div
             className="md-svg-frame"
@@ -240,12 +247,14 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
       )}
 
       {error && !streaming && mode === "preview" && (
-        <div className="md-block-warn">图表语法暂无法解析，已显示源码</div>
+        <div className="md-block-warn">
+          {L("图表语法暂无法解析，已显示源码", "Unable to parse diagram syntax — showing source instead")}
+        </div>
       )}
 
       {zoomOpen && zoomSvg && (
         <ZoomableLightbox
-          title="Mermaid 图表"
+          title={L("Mermaid 图表", "Mermaid Diagram")}
           naturalWidth={zoomSvg.width}
           naturalHeight={zoomSvg.height}
           onClose={() => setZoomOpen(false)}
@@ -254,10 +263,10 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
               type="button"
               className="md-head-btn"
               onClick={handleDownloadSvg}
-              title="导出 SVG"
+              title={L("导出 SVG", "Export SVG")}
             >
               <Download size={13} />
-              <span>导出</span>
+              <span>{L("导出", "Export")}</span>
             </button>
           }
         >

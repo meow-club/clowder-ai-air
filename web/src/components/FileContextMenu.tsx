@@ -22,7 +22,8 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { topicFileRawUrl, type Project } from "../lib/api";
+import { topicFileRawUrl, type Locale, type Project } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { copyImageUrlToClipboard } from "../lib/messageCopy";
 import {
   formatLinkHeaderLabel,
@@ -96,13 +97,17 @@ interface FileActionProviderProps {
   children: React.ReactNode;
 }
 
-function formatActionError(err: unknown, fallback: string): string {
+function formatActionError(err: unknown, fallback: string, locale?: Locale): string {
   const msg = err instanceof Error ? err.message : String(err ?? "");
   if (!msg) return fallback;
-  if (/not found/i.test(msg)) return "找不到该文件（可能已被移动或删除）";
-  if (/only available on localhost/i.test(msg)) return "仅限本机访问时打开本地文件管理器";
+  if (/not found/i.test(msg)) {
+    return tr("找不到该文件（可能已被移动或删除）", "File not found (it may have been moved or deleted)", locale);
+  }
+  if (/only available on localhost/i.test(msg)) {
+    return tr("仅限本机访问时打开本地文件管理器", "Local file manager can only be opened on localhost", locale);
+  }
   if (/executable files cannot be launched/i.test(msg)) {
-    return "出于安全限制，可执行文件请通过文件管理器查看";
+    return tr("出于安全限制，可执行文件请通过文件管理器查看", "For security, open executable files via your file manager", locale);
   }
   return msg;
 }
@@ -116,6 +121,7 @@ export function FileActionProvider({
   onRevealInFileTree,
   children,
 }: FileActionProviderProps) {
+  const { L, isEn, resolvedLocale } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -126,7 +132,17 @@ export function FileActionProvider({
     () => (hostOSProp ? normalizeHostOS(hostOSProp) : detectFallbackHostOS()),
     [hostOSProp],
   );
-  const revealLabel = useMemo(() => getRevealActionLabel(hostOS), [hostOS]);
+  const revealLabel = useMemo(
+    () =>
+      isEn
+        ? hostOS === "darwin"
+          ? "Reveal in Finder"
+          : hostOS === "windows"
+            ? "Show in File Explorer"
+            : "Show in File Manager"
+        : getRevealActionLabel(hostOS),
+    [hostOS, isEn],
+  );
 
   const showToast = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
@@ -230,26 +246,28 @@ export function FileActionProvider({
 
   const revealInFileManager = useCallback(
     async (fileRef: string) => {
+      const fallback = tr(`无法${revealLabel}`, `Unable to ${revealLabel.toLowerCase()}`, resolvedLocale);
       try {
         const ok = await openTarget({ kind: "file", topicId, fileRef }, "reveal");
-        if (!ok) showToast(`无法${revealLabel}`, true);
+        if (!ok) showToast(fallback, true);
       } catch (err) {
-        showToast(formatActionError(err, `无法${revealLabel}`), true);
+        showToast(formatActionError(err, fallback, resolvedLocale), true);
       }
     },
-    [topicId, revealLabel, showToast],
+    [topicId, revealLabel, resolvedLocale, showToast],
   );
 
   const openInDefaultApp = useCallback(
     async (fileRef: string) => {
+      const fallback = tr("无法用默认应用打开", "Unable to open in default app", resolvedLocale);
       try {
         const ok = await openTarget({ kind: "file", topicId, fileRef }, "external");
-        if (!ok) showToast("无法用默认应用打开", true);
+        if (!ok) showToast(fallback, true);
       } catch (err) {
-        showToast(formatActionError(err, "无法用默认应用打开"), true);
+        showToast(formatActionError(err, fallback, resolvedLocale), true);
       }
     },
-    [topicId, showToast],
+    [topicId, resolvedLocale, showToast],
   );
 
   const copyPath = useCallback(
@@ -262,12 +280,16 @@ export function FileActionProvider({
           : matched?.absPath || parsed.path;
       try {
         await navigator.clipboard?.writeText(text);
-        showToast(mode === "relative" ? "已复制相对路径" : "已复制路径");
+        showToast(
+          mode === "relative"
+            ? tr("已复制相对路径", "Relative path copied", resolvedLocale)
+            : tr("已复制路径", "Path copied", resolvedLocale),
+        );
       } catch {
-        showToast("复制失败", true);
+        showToast(tr("复制失败", "Copy failed", resolvedLocale), true);
       }
     },
-    [projects, showToast],
+    [projects, resolvedLocale, showToast],
   );
 
   const quoteFile = useCallback(
@@ -372,7 +394,7 @@ export function FileActionProvider({
                 }}
               >
                 <Eye size={14} className="file-ctx-ico" />
-                <span>放大预览</span>
+                <span>{L("放大预览", "Zoom preview")}</span>
               </button>
             )}
 
@@ -387,7 +409,7 @@ export function FileActionProvider({
                 }}
               >
                 <Globe size={14} className="file-ctx-ico" />
-                <span>在猫咖预览窗中打开</span>
+                <span>{L("在猫咖预览窗中打开", "Open in quick preview")}</span>
               </button>
             )}
 
@@ -408,10 +430,10 @@ export function FileActionProvider({
                 )}
                 <span>
                   {target.imageSrc
-                    ? "在浏览器中打开图片"
+                    ? L("在浏览器中打开图片", "Open image in browser")
                     : isWeb
-                      ? "在默认浏览器中打开"
-                      : "在外部应用中打开"}
+                      ? L("在默认浏览器中打开", "Open in default browser")
+                      : L("在外部应用中打开", "Open in external app")}
                 </span>
               </button>
             )}
@@ -430,13 +452,16 @@ export function FileActionProvider({
                   closeMenu();
                   void copyImageUrlToClipboard(imgSrc)
                     .then((ok) => {
-                      showToast(ok ? "已复制图片" : "复制图片失败", !ok);
+                      showToast(
+                        ok ? L("已复制图片", "Image copied") : L("复制图片失败", "Failed to copy image"),
+                        !ok,
+                      );
                     })
-                    .catch(() => showToast("复制图片失败", true));
+                    .catch(() => showToast(L("复制图片失败", "Failed to copy image"), true));
                 }}
               >
                 <ImageIcon size={14} className="file-ctx-ico" />
-                <span>复制图片</span>
+                <span>{L("复制图片", "Copy image")}</span>
               </button>
             )}
 
@@ -448,12 +473,18 @@ export function FileActionProvider({
                 closeMenu();
                 void navigator.clipboard
                   ?.writeText(target.url)
-                  .then(() => showToast(target.imageSrc ? "已复制图片链接" : "已复制链接"))
-                  .catch(() => showToast("复制失败", true));
+                  .then(() =>
+                    showToast(
+                      target.imageSrc
+                        ? L("已复制图片链接", "Image link copied")
+                        : L("已复制链接", "Link copied"),
+                    ),
+                  )
+                  .catch(() => showToast(L("复制失败", "Copy failed"), true));
               }}
             >
               <Link2 size={14} className="file-ctx-ico" />
-              <span>{target.imageSrc ? "复制图片链接" : "复制链接"}</span>
+              <span>{target.imageSrc ? L("复制图片链接", "Copy image link") : L("复制链接", "Copy link")}</span>
             </button>
 
             {showCopyText && (
@@ -465,12 +496,12 @@ export function FileActionProvider({
                   closeMenu();
                   void navigator.clipboard
                     ?.writeText(trimmedLabel)
-                    .then(() => showToast("已复制链接文字"))
-                    .catch(() => showToast("复制失败", true));
+                    .then(() => showToast(L("已复制链接文字", "Link text copied")))
+                    .catch(() => showToast(L("复制失败", "Copy failed"), true));
                 }}
               >
                 <Copy size={14} className="file-ctx-ico" />
-                <span>复制链接文字</span>
+                <span>{L("复制链接文字", "Copy link text")}</span>
               </button>
             )}
 
@@ -485,7 +516,7 @@ export function FileActionProvider({
                 onClick={() => closeMenu()}
               >
                 <Download size={14} className="file-ctx-ico" />
-                <span>下载图片</span>
+                <span>{L("下载图片", "Download image")}</span>
               </a>
             )}
           </div>
@@ -537,7 +568,7 @@ export function FileActionProvider({
               }}
             >
               <Eye size={14} className="file-ctx-ico" />
-              <span>放大预览</span>
+              <span>{L("放大预览", "Zoom preview")}</span>
             </button>
           )}
 
@@ -552,7 +583,7 @@ export function FileActionProvider({
               }}
             >
               <FileCode2 size={14} className="file-ctx-ico" />
-              <span>{isDir ? "打开目录视图" : "在标签页中打开"}</span>
+              <span>{isDir ? L("打开目录视图", "Open folder view") : L("在标签页中打开", "Open in tab")}</span>
             </button>
           )}
 
@@ -567,7 +598,7 @@ export function FileActionProvider({
               }}
             >
               <FolderSearch size={14} className="file-ctx-ico" />
-              <span>在文件树中定位</span>
+              <span>{L("在文件树中定位", "Reveal in file tree")}</span>
             </button>
           )}
 
@@ -594,7 +625,7 @@ export function FileActionProvider({
             }}
           >
             <ExternalLink size={14} className="file-ctx-ico" />
-            <span>用默认应用打开</span>
+            <span>{L("用默认应用打开", "Open in default app")}</span>
           </button>
         </div>
 
@@ -611,7 +642,7 @@ export function FileActionProvider({
             }}
           >
             <MessageSquareQuote size={14} className="file-ctx-ico" />
-            <span>引用到输入框</span>
+            <span>{L("引用到输入框", "Quote in composer")}</span>
           </button>
 
           {isImage && effectiveImageSrc && typeof ClipboardItem !== "undefined" && (
@@ -624,13 +655,16 @@ export function FileActionProvider({
                 closeMenu();
                 void copyImageUrlToClipboard(imgSrc)
                   .then((ok) => {
-                    showToast(ok ? "已复制图片" : "复制图片失败", !ok);
+                    showToast(
+                      ok ? L("已复制图片", "Image copied") : L("复制图片失败", "Failed to copy image"),
+                      !ok,
+                    );
                   })
-                  .catch(() => showToast("复制图片失败", true));
+                  .catch(() => showToast(L("复制图片失败", "Failed to copy image"), true));
               }}
             >
               <ImageIcon size={14} className="file-ctx-ico" />
-              <span>复制图片</span>
+              <span>{L("复制图片", "Copy image")}</span>
             </button>
           )}
 
@@ -644,7 +678,7 @@ export function FileActionProvider({
             }}
           >
             <Copy size={14} className="file-ctx-ico" />
-            <span>复制路径</span>
+            <span>{L("复制路径", "Copy path")}</span>
           </button>
 
           {showCopyRelative && (
@@ -658,7 +692,7 @@ export function FileActionProvider({
               }}
             >
               <Copy size={14} className="file-ctx-ico" />
-              <span>复制相对路径</span>
+              <span>{L("复制相对路径", "Copy relative path")}</span>
             </button>
           )}
 
@@ -671,7 +705,7 @@ export function FileActionProvider({
               onClick={() => closeMenu()}
             >
               <Download size={14} className="file-ctx-ico" />
-              <span>{isImage ? "下载图片" : "下载文件"}</span>
+              <span>{isImage ? L("下载图片", "Download image") : L("下载文件", "Download")}</span>
             </a>
           )}
         </div>
@@ -683,6 +717,7 @@ export function FileActionProvider({
     projects,
     topicId,
     revealLabel,
+    L,
     closeMenu,
     onOpenFileTab,
     openExternalURL,

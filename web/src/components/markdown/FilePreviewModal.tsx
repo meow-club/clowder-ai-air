@@ -24,6 +24,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { openExternalLink } from "../../lib/externalLink";
+import { useI18n } from "../../lib/i18n";
 import { buildSafeDownloadHref } from "../../lib/mobileSheet";
 import type { LightboxImageItem } from "../../lib/topicImages";
 import { useFileActions } from "../FileContextMenu";
@@ -60,6 +61,7 @@ export function ImageLightbox({
   onOpenFile,
   onClose,
 }: ImageLightboxProps) {
+  const { L } = useI18n();
   const galleryItems = useMemo<LightboxImageItem[]>(() => {
     if (items && items.length > 0) return items;
     return [{ src, alt, fileRef }];
@@ -460,7 +462,7 @@ export function ImageLightbox({
   };
 
   const activeFileRef = activeItem.fileRef;
-  const displayTitle = activeItem.alt || "图片预览";
+  const displayTitle = activeItem.alt || L("图片预览", "Image preview");
   const downloadHref = buildSafeDownloadHref(effectiveSrc);
   const isAtFit = manualScale === null || Math.abs(effectiveScale - fitScale) < 0.015;
   const pct = Math.round(effectiveScale * 100);
@@ -501,8 +503,8 @@ export function ImageLightbox({
             className="img-lb-btn img-lb-hide-mobile"
             onClick={handleZoomOut}
             disabled={effectiveScale <= MIN_ZOOM + 0.001}
-            title="缩小 (-)"
-            aria-label="缩小"
+            title={L("缩小 (-)", "Zoom out (-)")}
+            aria-label={L("缩小", "Zoom out")}
           >
             <Minus size={14} />
           </button>
@@ -510,8 +512,8 @@ export function ImageLightbox({
             type="button"
             className="img-lb-btn img-lb-pct img-lb-hide-mobile"
             onClick={handleToggleFitOrActual}
-            title="切换 100% 原始尺寸 / 适应窗口"
-            aria-label={`当前缩放 ${pct}%`}
+            title={L("切换 100% 原始尺寸 / 适应窗口", "Toggle 100% actual size / fit window")}
+            aria-label={L(`当前缩放 ${pct}%`, `Current zoom ${pct}%`)}
           >
             {pct}%
           </button>
@@ -520,8 +522,8 @@ export function ImageLightbox({
             className="img-lb-btn img-lb-hide-mobile"
             onClick={handleZoomIn}
             disabled={effectiveScale >= MAX_ZOOM - 0.001}
-            title="放大 (+)"
-            aria-label="放大"
+            title={L("放大 (+)", "Zoom in (+)")}
+            aria-label={L("放大", "Zoom in")}
           >
             <Plus size={14} />
           </button>
@@ -529,8 +531,8 @@ export function ImageLightbox({
             type="button"
             className={`img-lb-btn img-lb-hide-mobile${isAtFit ? " is-active" : ""}`}
             onClick={handleFit}
-            title="适应窗口 (0)"
-            aria-label="适应窗口"
+            title={L("适应窗口 (0)", "Fit to window (0)")}
+            aria-label={L("适应窗口", "Fit to window")}
           >
             <Maximize2 size={13} />
           </button>
@@ -542,8 +544,8 @@ export function ImageLightbox({
               type="button"
               className={`img-lb-btn${copied ? " is-copied" : ""}`}
               onClick={() => void handleCopyImage()}
-              title={copied ? "已复制图片" : "复制图片"}
-              aria-label={copied ? "已复制图片" : "复制图片"}
+              title={copied ? L("已复制图片", "Image copied") : L("复制图片", "Copy image")}
+              aria-label={copied ? L("已复制图片", "Image copied") : L("复制图片", "Copy image")}
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
             </button>
@@ -552,8 +554,8 @@ export function ImageLightbox({
             href={downloadHref}
             download={activeItem.alt || "image"}
             className="img-lb-btn"
-            title="下载图片"
-            aria-label="下载图片"
+            title={L("下载图片", "Download image")}
+            aria-label={L("下载图片", "Download image")}
           >
             <Download size={14} />
           </a>
@@ -572,8 +574,8 @@ export function ImageLightbox({
                 type="button"
                 className="img-lb-btn img-lb-hide-mobile"
                 onClick={() => void fileActions.openInDefaultApp(activeFileRef)}
-                title="用默认应用打开"
-                aria-label="用默认应用打开"
+                title={L("用默认应用打开", "Open in default app")}
+                aria-label={L("用默认应用打开", "Open in default app")}
               >
                 <ExternalLink size={14} />
               </button>
@@ -587,8 +589,8 @@ export function ImageLightbox({
                 onClose();
                 onOpenFile(activeFileRef);
               }}
-              title="在标签页中打开"
-              aria-label="在标签页中打开"
+              title={L("在标签页中打开", "Open in tab")}
+              aria-label={L("在标签页中打开", "Open in tab")}
             >
               <FileCode2 size={14} />
             </button>
@@ -598,8 +600,8 @@ export function ImageLightbox({
               type="button"
               className="img-lb-btn img-lb-hide-mobile"
               onClick={() => void openExternalLink(activeItem.src)}
-              title="在浏览器中打开原图"
-              aria-label="在浏览器中打开原图"
+              title={L("在浏览器中打开原图", "Open original in browser")}
+              aria-label={L("在浏览器中打开原图", "Open original in browser")}
             >
               <ExternalLink size={14} />
             </button>
@@ -611,8 +613,8 @@ export function ImageLightbox({
             type="button"
             className="img-lb-btn"
             onClick={onClose}
-            title="关闭 (Esc)"
-            aria-label="关闭图片预览"
+            title={L("关闭 (Esc)", "Close (Esc)")}
+            aria-label={L("关闭图片预览", "Close image preview")}
           >
             <X size={15} />
           </button>
@@ -634,8 +636,8 @@ export function ImageLightbox({
               e.stopPropagation();
               handlePrev();
             }}
-            title="上一张 (←)"
-            aria-label="上一张图片"
+            title={L("上一张 (←)", "Previous (←)")}
+            aria-label={L("上一张图片", "Previous image")}
           >
             <ChevronLeft size={20} />
           </button>
@@ -698,8 +700,8 @@ export function ImageLightbox({
               e.stopPropagation();
               handleNext();
             }}
-            title="下一张 (→)"
-            aria-label="下一张图片"
+            title={L("下一张 (→)", "Next (→)")}
+            aria-label={L("下一张图片", "Next image")}
           >
             <ChevronRight size={20} />
           </button>
@@ -713,7 +715,7 @@ export function ImageLightbox({
             ref={stripRef}
             className="img-lb-strip"
             role="tablist"
-            aria-label="图片缩略图列表"
+            aria-label={L("图片缩略图列表", "Image thumbnails")}
             onClick={(e) => e.stopPropagation()}
             onWheel={(e) => {
               const el = stripRef.current;
@@ -724,7 +726,7 @@ export function ImageLightbox({
           >
             {galleryItems.map((item, idx) => {
               const isActive = idx === safeIndex;
-              const label = item.alt || `图片 ${idx + 1}`;
+              const label = item.alt || L(`图片 ${idx + 1}`, `Image ${idx + 1}`);
               return (
                 <button
                   key={`${item.src}-${idx}`}
@@ -734,7 +736,10 @@ export function ImageLightbox({
                   data-active={isActive ? "true" : undefined}
                   className={`img-lb-thumb${isActive ? " is-active" : ""}`}
                   title={label}
-                  aria-label={`切换到 ${label} (${idx + 1}/${galleryItems.length})`}
+                  aria-label={L(
+                    `切换到 ${label} (${idx + 1}/${galleryItems.length})`,
+                    `Switch to ${label} (${idx + 1}/${galleryItems.length})`,
+                  )}
                   onClick={() => setActiveIndex(idx)}
                 >
                   <RelayImage src={item.src} alt={label} loading="lazy" />

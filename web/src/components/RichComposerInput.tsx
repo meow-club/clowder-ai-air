@@ -34,6 +34,7 @@ import {
   type HighlightSegment,
 } from "../lib/composerHighlight";
 import { isImeComposing } from "../lib/ime";
+import { tr, useI18n } from "../lib/i18n";
 import {
   domChipsMatch,
   findAdjacentChipRangeForDelete,
@@ -148,7 +149,10 @@ function renderPillInner(seg: HighlightSegment) {
 
 function pillTitle(seg: HighlightSegment): string {
   if (seg.kind === "mention" && seg.agent) {
-    return `@${seg.agent.name}（Backspace 整颗删除）`;
+    return tr(
+      `@${seg.agent.name}（Backspace 整颗删除）`,
+      `@${seg.agent.name} (Backspace to remove)`,
+    );
   }
   if (seg.kind === "file" && seg.fileRef) {
     return seg.fileRef.raw;
@@ -156,13 +160,25 @@ function pillTitle(seg: HighlightSegment): string {
   if (seg.kind === "work" && seg.workRef) {
     const ver = seg.workRef.version ? ` v${seg.workRef.version}` : "";
     return seg.work
-      ? `作品「${seg.work.title}」(${seg.workRef.slug}${ver})（Backspace 整颗删除）`
-      : `作品 ${seg.workRef.slug}${ver}（Backspace 整颗删除）`;
+      ? tr(
+          `作品「${seg.work.title}」(${seg.workRef.slug}${ver})（Backspace 整颗删除）`,
+          `Work "${seg.work.title}" (${seg.workRef.slug}${ver}) (Backspace to remove)`,
+        )
+      : tr(
+          `作品 ${seg.workRef.slug}${ver}（Backspace 整颗删除）`,
+          `Work ${seg.workRef.slug}${ver} (Backspace to remove)`,
+        );
   }
   if (seg.kind === "topic" && seg.topicRef) {
     return seg.topicLabel
-      ? `话题「${seg.topicLabel}」(${seg.topicRef.raw})（Backspace 整颗删除）`
-      : `${seg.topicRef.raw}（Backspace 整颗删除）`;
+      ? tr(
+          `话题「${seg.topicLabel}」(${seg.topicRef.raw})（Backspace 整颗删除）`,
+          `Topic "${seg.topicLabel}" (${seg.topicRef.raw}) (Backspace to remove)`,
+        )
+      : tr(
+          `${seg.topicRef.raw}（Backspace 整颗删除）`,
+          `${seg.topicRef.raw} (Backspace to remove)`,
+        );
   }
   return seg.text;
 }
@@ -206,6 +222,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
     },
     ref,
   ) {
+    const { resolvedLocale } = useI18n();
     const editorRef = useRef<HTMLDivElement>(null);
     const [pillHosts, setPillHosts] = useState<PillHost[]>([]);
     const [caretTick, setCaretTick] = useState(0);
@@ -370,7 +387,8 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
               host.seg.work?.latestVersion === nextSeg.work?.latestVersion &&
               host.seg.topicLabel === nextSeg.topicLabel &&
               host.seg.agent?.displayName === nextSeg.agent?.displayName &&
-              host.seg.agent?.avatar === nextSeg.agent?.avatar
+              host.seg.agent?.avatar === nextSeg.agent?.avatar &&
+              host.el.title === pillTitle(nextSeg)
             ) {
               return host;
             }
@@ -456,7 +474,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
         };
         onSelectionChange(lastSelectionRef.current);
       }
-    }, [value, agents, presets, works, topicTitles, caretTick, onSelectionChange]);
+    }, [value, agents, presets, works, topicTitles, caretTick, onSelectionChange, resolvedLocale]);
 
     const handleInput = () => {
       const root = editorRef.current;

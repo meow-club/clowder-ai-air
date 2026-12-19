@@ -8,18 +8,17 @@ import {
   type APIProviderView,
   type AccountsSnapshot,
   type Agent,
+  type Locale,
 } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { SelectField, type SelectOption } from "./SelectField";
 
-const API_PROTOCOL_OPTIONS: SelectOption<string>[] = [
-  { value: "openai-completions", label: "OpenAI 兼容" },
-  { value: "anthropic-messages", label: "Anthropic 兼容" },
-];
-
-function formatProtocolLabel(protocol: string): string {
-  return protocol === "anthropic-messages" ? "Anthropic 兼容" : "OpenAI 兼容";
+function formatProtocolLabel(protocol: string, locale?: Locale): string {
+  return protocol === "anthropic-messages"
+    ? tr("Anthropic 兼容", "Anthropic-compatible", locale)
+    : tr("OpenAI 兼容", "OpenAI-compatible", locale);
 }
 
 function keyDotClass(k: APIProviderKeyView): string {
@@ -57,6 +56,7 @@ export function APIProviderWorkspace({
   onProviderDeleted,
   onAccountsChanged,
 }: APIProviderWorkspaceProps) {
+  const { L, resolvedLocale } = useI18n();
   const [expandedKeyId, setExpandedKeyId] = useState("");
   const [aliasDraft, setAliasDraft] = useState("");
   const [rotateKeyDraft, setRotateKeyDraft] = useState("");
@@ -116,8 +116,8 @@ export function APIProviderWorkspace({
       onSnapshot(res.snapshot);
       onNotice(
         nextOn
-          ? `已将「${provider.name}」同步写入 ${target.label}`
-          : `已从 ${target.label} 取消同步「${provider.name}」`,
+          ? L(`已将「${provider.name}」同步写入 ${target.label}`, `Synced "${provider.name}" to ${target.label}`)
+          : L(`已从 ${target.label} 取消同步「${provider.name}」`, `Removed "${provider.name}" sync from ${target.label}`),
       );
       onAccountsChanged?.();
     } catch (e) {
@@ -134,7 +134,12 @@ export function APIProviderWorkspace({
     try {
       const res = await api.updateAPIProviderKey(provider.id, k.id, { active: true });
       onSnapshot(res.snapshot);
-      onNotice(`「${provider.name}」已切换默认 Key 为「${k.alias}」`);
+      onNotice(
+        L(
+          `「${provider.name}」已切换默认 Key 为「${k.alias}」`,
+          `Set "${k.alias}" as the default key for "${provider.name}"`,
+        ),
+      );
       onAccountsChanged?.();
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -154,8 +159,8 @@ export function APIProviderWorkspace({
       if (updated?.probe?.error) {
         onError(updated.probe.error);
       } else {
-        const summary = updated?.probe?.balance || updated?.probe?.status || "连通正常";
-        onNotice(`「${k.alias}」检测完成 · ${summary}`);
+        const summary = updated?.probe?.balance || updated?.probe?.status || L("连通正常", "Connected");
+        onNotice(L(`「${k.alias}」检测完成 · ${summary}`, `"${k.alias}" verified · ${summary}`));
       }
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -173,7 +178,7 @@ export function APIProviderWorkspace({
     try {
       const res = await api.updateAPIProviderKey(provider.id, k.id, { alias: next });
       onSnapshot(res.snapshot);
-      onNotice(`备注已更新为「${next}」`);
+      onNotice(L(`备注已更新为「${next}」`, `Label updated to "${next}"`));
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
       setAliasDraft(k.alias);
@@ -187,7 +192,7 @@ export function APIProviderWorkspace({
       const res = await api.updateAPIProviderKey(provider.id, k.id, { apiKey: next });
       onSnapshot(res.snapshot);
       setRotateKeyDraft("");
-      onNotice(`已更新「${k.alias}」的密钥并重新同步`);
+      onNotice(L(`已更新「${k.alias}」的密钥并重新同步`, `Updated key for "${k.alias}" and re-synced`));
       onAccountsChanged?.();
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -209,7 +214,7 @@ export function APIProviderWorkspace({
         models: nextModels,
       });
       onSnapshot(res.snapshot);
-      onNotice(`已更新「${provider.name}」端点配置并同步`);
+      onNotice(L(`已更新「${provider.name}」端点配置并同步`, `Updated endpoint settings for "${provider.name}" and synced`));
       onAccountsChanged?.();
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -222,7 +227,7 @@ export function APIProviderWorkspace({
       onSnapshot(res.snapshot);
       setConfirmRemoveKeyId("");
       setExpandedKeyId("");
-      onNotice(`已移除密钥「${k.alias}」`);
+      onNotice(L(`已移除密钥「${k.alias}」`, `Removed key "${k.alias}"`));
       onAccountsChanged?.();
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -235,7 +240,12 @@ export function APIProviderWorkspace({
       const res = await api.deleteAPIProvider(provider.id);
       setConfirmRemoveProvider(false);
       onProviderDeleted(res.snapshot);
-      onNotice(`已移除服务商「${provider.name}」并清理同步条目`);
+      onNotice(
+        L(
+          `已移除服务商「${provider.name}」并清理同步条目`,
+          `Removed provider "${provider.name}" and cleaned up synced entries`,
+        ),
+      );
       onAccountsChanged?.();
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -254,7 +264,7 @@ export function APIProviderWorkspace({
             <div className="acct-plat-txt">
               <div className="acct-plat-title">{provider.name}</div>
               <div className="acct-plat-sub acct-mono-sub" title={provider.baseUrl}>
-                {provider.baseUrl || formatProtocolLabel(provider.protocol)}
+                {provider.baseUrl || formatProtocolLabel(provider.protocol, resolvedLocale)}
               </div>
             </div>
           </div>
@@ -264,7 +274,7 @@ export function APIProviderWorkspace({
             onClick={() => onOpenAddKey(provider)}
           >
             <Plus size={12} />
-            <span>添加 Key</span>
+            <span>{L("添加 Key", "Add Key")}</span>
           </button>
         </div>
 
@@ -272,9 +282,12 @@ export function APIProviderWorkspace({
           <div className="acct-plat-policy-left acct-sync-bar">
             <span
               className="acct-plat-policy-lbl"
-              title="勾选后，猫咖将默认 Key 增量写入对应 CLI 原生配置，不覆盖本机 OAuth 或其他服务商"
+              title={L(
+                "勾选后，猫咖将默认 Key 增量写入对应 CLI 原生配置，不覆盖本机 OAuth 或其他服务商",
+                "Clowder incrementally writes the default key into each checked CLI's native config without overwriting existing OAuth or other providers.",
+              )}
             >
-              同步至 CLI
+              {L("同步至 CLI", "Sync to CLIs")}
             </span>
             <div className="acct-sync-chips">
               {targets.map((t) => {
@@ -288,7 +301,10 @@ export function APIProviderWorkspace({
                     className={`acct-sync-chip${on ? " is-on" : ""}${!t.installed ? " is-uninstalled" : ""}`}
                     title={
                       t.configHint
-                        ? `${t.label}（${t.configHint}）${t.installed ? "" : " · 未检测到 CLI"}`
+                        ? L(
+                            `${t.label}（${t.configHint}）${t.installed ? "" : " · 未检测到 CLI"}`,
+                            `${t.label} (${t.configHint})${t.installed ? "" : " · CLI not detected"}`,
+                          )
                         : t.label
                     }
                     onClick={() => void handleToggleTarget(t)}
@@ -321,15 +337,20 @@ export function APIProviderWorkspace({
 
         {provider.keys.length === 0 ? (
           <div className="acct-empty">
-            <div className="acct-empty-title">暂无密钥</div>
-            <div className="acct-empty-desc">添加一把 API Key 后即可自动同步到上方勾选的 CLI。</div>
+            <div className="acct-empty-title">{L("暂无密钥", "No keys yet")}</div>
+            <div className="acct-empty-desc">
+              {L(
+                "添加一把 API Key 后即可自动同步到上方勾选的 CLI。",
+                "Add an API key to sync it automatically to the checked CLIs above.",
+              )}
+            </div>
             <button
               type="button"
               className="btn primary"
               onClick={() => onOpenAddKey(provider)}
             >
               <Plus size={13} />
-              <span>添加 Key</span>
+              <span>{L("添加 Key", "Add Key")}</span>
             </button>
           </div>
         ) : (
@@ -351,10 +372,10 @@ export function APIProviderWorkspace({
                             {k.alias}
                           </span>
                           <span className="acct-chip is-neutral">
-                            {formatProtocolLabel(provider.protocol)}
+                            {formatProtocolLabel(provider.protocol, resolvedLocale)}
                           </span>
-                          {k.active && <span className="acct-chip is-blue">默认</span>}
-                          {k.probe?.invalid && <span className="acct-chip is-danger">无效</span>}
+                          {k.active && <span className="acct-chip is-blue">{L("默认", "Default")}</span>}
+                          {k.probe?.invalid && <span className="acct-chip is-danger">{L("无效", "Invalid")}</span>}
                         </div>
                         <div className="acct-card-email acct-mono-sub">{k.maskedKey}</div>
                       </div>
@@ -364,14 +385,17 @@ export function APIProviderWorkspace({
                       {boundAgents.length > 0 && (
                         <span
                           className="acct-bound-group"
-                          title={`独立绑定成员：${boundAgents.map((a) => a.displayName || a.name).join("、")}`}
+                          title={L(
+                            `独立绑定成员：${boundAgents.map((a) => a.displayName || a.name).join("、")}`,
+                            `Pinned to members: ${boundAgents.map((a) => a.displayName || a.name).join(", ")}`,
+                          )}
                         >
                           <span className="acct-ava-stack">
                             {boundAgents.map((ag) => (
                               <span
                                 key={ag.id}
                                 className="acct-ava-item"
-                                title={`独立绑定：${ag.displayName || ag.name}`}
+                                title={L(`独立绑定：${ag.displayName || ag.name}`, `Pinned to: ${ag.displayName || ag.name}`)}
                               >
                                 <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
                               </span>
@@ -386,13 +410,13 @@ export function APIProviderWorkspace({
                           disabled={busyActiveKeyId !== ""}
                           onClick={() => void handleSetActiveKey(k)}
                         >
-                          {busyActiveKeyId === k.id ? "切换中..." : "设为默认"}
+                          {busyActiveKeyId === k.id ? L("切换中...", "Switching…") : L("设为默认", "Set default")}
                         </button>
                       )}
                       <button
                         type="button"
                         className="icon-btn acct-card-icon-btn"
-                        title="测通并刷新余额"
+                        title={L("测通并刷新余额", "Test connection & refresh balance")}
                         disabled={isProbing}
                         onClick={() => void handleProbeKey(k)}
                       >
@@ -401,7 +425,7 @@ export function APIProviderWorkspace({
                       <button
                         type="button"
                         className={`icon-btn acct-card-icon-btn${expanded ? " is-active" : ""}`}
-                        title="编辑备注、密钥、端点与移除"
+                        title={L("编辑备注、密钥、端点与移除", "Edit label, key, endpoint, or remove")}
                         aria-expanded={expanded}
                         onClick={() => {
                           setExpandedKeyId((prev) => (prev === k.id ? "" : k.id));
@@ -416,11 +440,11 @@ export function APIProviderWorkspace({
                   {k.probe?.error ? (
                     <div className="acct-quota-hint is-err">{k.probe.error}</div>
                   ) : isProbing ? (
-                    <div className="acct-quota-hint">正在检测连通性与余额...</div>
+                    <div className="acct-quota-hint">{L("正在检测连通性与余额...", "Checking connection and balance…")}</div>
                   ) : probeDisplay ? (
                     <div className="acct-q-head">
                       <span className="acct-q-name">
-                        {k.probe?.balance ? "账户余额" : "连通状态"}
+                        {k.probe?.balance ? L("账户余额", "Balance") : L("连通状态", "Status")}
                       </span>
                       <span className="acct-q-pct">{probeDisplay}</span>
                     </div>
@@ -435,7 +459,7 @@ export function APIProviderWorkspace({
                       ))}
                       {provider.models.length > 5 && (
                         <span className="acct-model-tag">
-                          +{provider.models.length - 5} 个模型
+                          {L(`+${provider.models.length - 5} 个模型`, `+${provider.models.length - 5} more`)}
                         </span>
                       )}
                     </div>
@@ -445,11 +469,11 @@ export function APIProviderWorkspace({
                 {expanded && (
                   <div className="acct-card-expand">
                     <div className="acct-exp-row">
-                      <span className="acct-exp-label">密钥备注</span>
+                      <span className="acct-exp-label">{L("密钥备注", "Key label")}</span>
                       <input
                         className="acct-alias-input"
                         value={aliasDraft}
-                        placeholder="如：日常主 Key"
+                        placeholder={L("如：日常主 Key", "e.g., Primary key")}
                         onChange={(e) => setAliasDraft(e.target.value)}
                         onBlur={() => void handleCommitAlias(k)}
                         onKeyDown={(e) => {
@@ -458,13 +482,13 @@ export function APIProviderWorkspace({
                       />
                     </div>
                     <div className="acct-exp-row">
-                      <span className="acct-exp-label">替换 API Key</span>
+                      <span className="acct-exp-label">{L("替换 API Key", "Replace API Key")}</span>
                       <div className="acct-inline-edit">
                         <input
                           type="password"
                           className="acct-alias-input"
                           value={rotateKeyDraft}
-                          placeholder="留空不修改，填入新 Key 回车保存"
+                          placeholder={L("留空不修改，填入新 Key 回车保存", "Leave blank to keep current, or enter a new key")}
                           onChange={(e) => setRotateKeyDraft(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === "Enter") void handleRotateKey(k);
@@ -476,7 +500,7 @@ export function APIProviderWorkspace({
                             className="btn primary xs"
                             onClick={() => void handleRotateKey(k)}
                           >
-                            保存
+                            {L("保存", "Save")}
                           </button>
                         )}
                       </div>
@@ -495,11 +519,11 @@ export function APIProviderWorkspace({
                       />
                     </div>
                     <div className="acct-exp-row">
-                      <span className="acct-exp-label">可用模型</span>
+                      <span className="acct-exp-label">{L("可用模型", "Models")}</span>
                       <input
                         className="acct-alias-input acct-mono-input"
                         value={modelsDraft}
-                        placeholder="model-a, model-b（逗号分隔）"
+                        placeholder={L("model-a, model-b（逗号分隔）", "model-a, model-b (comma-separated)")}
                         onChange={(e) => setModelsDraft(e.target.value)}
                         onBlur={() => void handleCommitProviderMeta()}
                         onKeyDown={(e) => {
@@ -509,24 +533,27 @@ export function APIProviderWorkspace({
                     </div>
                     <div className="acct-exp-foot">
                       <span className="acct-exp-note">
-                        仅管理猫咖写入的条目，不覆盖本机手写 OAuth
+                        {L(
+                          "仅管理猫咖写入的条目，不覆盖本机手写 OAuth",
+                          "Manages only Clowder-synced entries; never overwrites local OAuth credentials.",
+                        )}
                       </span>
                       {confirmRemoveKeyId === k.id ? (
                         <div className="acct-remove-confirm">
-                          <span>确认移除此 Key？</span>
+                          <span>{L("确认移除此 Key？", "Remove this key?")}</span>
                           <button
                             type="button"
                             className="btn danger xs"
                             onClick={() => void handleDeleteKey(k)}
                           >
-                            移除
+                            {L("移除", "Remove")}
                           </button>
                           <button
                             type="button"
                             className="btn ghost xs"
                             onClick={() => setConfirmRemoveKeyId("")}
                           >
-                            取消
+                            {L("取消", "Cancel")}
                           </button>
                         </div>
                       ) : (
@@ -536,7 +563,7 @@ export function APIProviderWorkspace({
                           onClick={() => setConfirmRemoveKeyId(k.id)}
                         >
                           <Trash2 size={12} />
-                          <span>移除此 Key</span>
+                          <span>{L("移除此 Key", "Remove key")}</span>
                         </button>
                       )}
                     </div>
@@ -550,20 +577,25 @@ export function APIProviderWorkspace({
         <div className="acct-prov-footer">
           {confirmRemoveProvider ? (
             <div className="acct-remove-confirm">
-              <span>确认移除整个「{provider.name}」并取消各 CLI 同步？</span>
+              <span>
+                {L(
+                  `确认移除整个「${provider.name}」并取消各 CLI 同步？`,
+                  `Remove "${provider.name}" and unsync from all CLIs?`,
+                )}
+              </span>
               <button
                 type="button"
                 className="btn danger xs"
                 onClick={() => void handleDeleteProvider()}
               >
-                确认移除
+                {L("确认移除", "Confirm remove")}
               </button>
               <button
                 type="button"
                 className="btn ghost xs"
                 onClick={() => setConfirmRemoveProvider(false)}
               >
-                取消
+                {L("取消", "Cancel")}
               </button>
             </div>
           ) : (
@@ -573,7 +605,7 @@ export function APIProviderWorkspace({
               onClick={() => setConfirmRemoveProvider(true)}
             >
               <Trash2 size={12} />
-              <span>移除此服务商</span>
+              <span>{L("移除此服务商", "Remove provider")}</span>
             </button>
           )}
         </div>
@@ -602,6 +634,14 @@ export function AddAPIProviderForm({
   onError,
   onSaved,
 }: AddAPIProviderFormProps) {
+  const { L } = useI18n();
+  const apiProtocolOptions = useMemo<SelectOption<string>[]>(
+    () => [
+      { value: "openai-completions", label: L("OpenAI 兼容", "OpenAI-compatible") },
+      { value: "anthropic-messages", label: L("Anthropic 兼容", "Anthropic-compatible") },
+    ],
+    [L],
+  );
   const firstPreset = presets[0];
   const [presetId, setPresetId] = useState(firstPreset?.id || "deepseek");
   const [name, setName] = useState(firstPreset?.name || "");
@@ -639,7 +679,7 @@ export function AddAPIProviderForm({
 
   const handleSubmit = async () => {
     if (!apiKey.trim()) {
-      onError("请填写 API Key");
+      onError(L("请填写 API Key", "Please enter an API key"));
       return;
     }
     onBusyChange(true);
@@ -651,15 +691,19 @@ export function AddAPIProviderForm({
           apiKey: apiKey.trim(),
           active: makeActive,
         });
-        onSaved(res.provider, res.snapshot, `已为「${existingProvider.name}」添加密钥`);
+        onSaved(
+          res.provider,
+          res.snapshot,
+          L(`已为「${existingProvider.name}」添加密钥`, `Added key to "${existingProvider.name}"`),
+        );
       } else {
         if (presetId === "custom" && !name.trim()) {
-          onError("请填写自定义端点名称");
+          onError(L("请填写自定义端点名称", "Please enter a provider name"));
           onBusyChange(false);
           return;
         }
         if (presetId === "custom" && !baseUrl.trim()) {
-          onError("请填写自定义端点的 Base URL");
+          onError(L("请填写自定义端点的 Base URL", "Please enter a Base URL"));
           onBusyChange(false);
           return;
         }
@@ -677,7 +721,11 @@ export function AddAPIProviderForm({
           keyAlias: keyAlias.trim(),
           apiKey: apiKey.trim(),
         });
-        onSaved(res.provider, res.snapshot, `已添加服务商「${res.provider.name}」并同步`);
+        onSaved(
+          res.provider,
+          res.snapshot,
+          L(`已添加服务商「${res.provider.name}」并同步`, `Added provider "${res.provider.name}" and synced`),
+        );
       }
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -697,7 +745,7 @@ export function AddAPIProviderForm({
     >
       {!existingProvider && (
         <div>
-          <div className="acct-field-label">选择服务商或自定义兼容端点</div>
+          <div className="acct-field-label">{L("选择服务商或自定义兼容端点", "Choose a provider or custom endpoint")}</div>
           <div className="acct-cli-grid">
             {presets.map((p) => (
               <button
@@ -718,26 +766,26 @@ export function AddAPIProviderForm({
         <div className="acct-two-col">
           <div>
             <label className="acct-field-label" htmlFor="prov-name-input">
-              服务商名称
+              {L("服务商名称", "Provider name")}
             </label>
             <input
               id="prov-name-input"
               className="acct-text-input"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="如：自建中转站、硅基流动"
+              placeholder={L("如：自建中转站、硅基流动", "e.g., Custom gateway, SiliconFlow")}
             />
           </div>
           <div>
             <label className="acct-field-label" htmlFor="prov-proto-select">
-              协议类型
+              {L("协议类型", "Protocol")}
             </label>
             <SelectField
               id="prov-proto-select"
               variant="field"
-              ariaLabel="协议类型"
+              ariaLabel={L("协议类型", "Protocol")}
               value={protocol}
-              options={API_PROTOCOL_OPTIONS}
+              options={apiProtocolOptions}
               onChange={setProtocol}
             />
           </div>
@@ -760,21 +808,21 @@ export function AddAPIProviderForm({
         </div>
         <div>
           <label className="acct-field-label" htmlFor="prov-key-alias">
-            密钥备注（可选）
+            {L("密钥备注（可选）", "Key label (optional)")}
           </label>
           <input
             id="prov-key-alias"
             className="acct-text-input"
             value={keyAlias}
             onChange={(e) => setKeyAlias(e.target.value)}
-            placeholder={existingProvider ? "如：备用 Key" : "如：日常主 Key"}
+            placeholder={existingProvider ? L("如：备用 Key", "e.g., Backup key") : L("如：日常主 Key", "e.g., Primary key")}
           />
         </div>
       </div>
 
       {existingProvider && (
         <div className="acct-exp-row">
-          <span className="acct-exp-label">设为当前默认 Key 并立即同步</span>
+          <span className="acct-exp-label">{L("设为当前默认 Key 并立即同步", "Set as default key and sync immediately")}</span>
           <button
             type="button"
             role="switch"
@@ -789,7 +837,7 @@ export function AddAPIProviderForm({
         <>
           <div>
             <label className="acct-field-label" htmlFor="prov-baseurl-input">
-              Base URL（官方默认已填，自定义中转站可改）
+              {L("Base URL（官方默认已填，自定义中转站可改）", "Base URL (prefilled with official endpoint; customize if needed)")}
             </label>
             <input
               id="prov-baseurl-input"
@@ -803,7 +851,7 @@ export function AddAPIProviderForm({
           {presetId === "custom" && (
             <div>
               <label className="acct-field-label" htmlFor="prov-models-input">
-                模型 ID（可选，逗号分隔）
+                {L("模型 ID（可选，逗号分隔）", "Model IDs (optional, comma-separated)")}
               </label>
               <input
                 id="prov-models-input"
@@ -817,7 +865,7 @@ export function AddAPIProviderForm({
 
           {targets.length > 0 && (
             <div>
-              <div className="acct-field-label">同步写入以下 CLI</div>
+              <div className="acct-field-label">{L("同步写入以下 CLI", "Sync to CLIs")}</div>
               <div className="acct-sync-chips">
                 {targets.map((t) => {
                   const on = Boolean(selectedTargets[t.id]);

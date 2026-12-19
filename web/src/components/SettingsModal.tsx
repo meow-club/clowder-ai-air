@@ -171,7 +171,7 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const { presets } = useUIStyle();
-  const { t } = useI18n();
+  const { t, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const [switchingStyle, setSwitchingStyle] = useState(false);
   const [uiStyleError, setUIStyleError] = useState<{
@@ -311,12 +311,13 @@ export function SettingsModal({
           activeAgentIdRef.current === agentId &&
           !queuedSaveRef.current.has(agentId)
         ) {
-          setMemberNotice("已自动保存");
+          const savedNotice = L("已自动保存", "Auto-saved");
+          setMemberNotice(savedNotice);
           clearMemberNoticeTimer();
           noticeTimerRef.current = window.setTimeout(() => {
             noticeTimerRef.current = null;
             if (mountedRef.current) {
-              setMemberNotice((cur) => (cur === "已自动保存" ? "" : cur));
+              setMemberNotice((cur) => (cur === savedNotice ? "" : cur));
             }
           }, MEMBER_SAVED_NOTICE_MS);
         }
@@ -746,15 +747,23 @@ export function SettingsModal({
         }
         setScanFeedback(
           skippedCount > 0
-            ? `已预置 ${res.created.length} 位成员（跳过 ${skippedCount} 个未登录/缺凭证 CLI）`
-            : `已预置 ${res.created.length} 位成员`,
+            ? L(
+                `已预置 ${res.created.length} 位成员（跳过 ${skippedCount} 个未登录/缺凭证 CLI）`,
+                `Added ${res.created.length} members (skipped ${skippedCount} unauthenticated CLI(s))`,
+              )
+            : L(`已预置 ${res.created.length} 位成员`, `Added ${res.created.length} members`),
         );
       } else if (res.installedAdapters.length === 0) {
-        setScanFeedback("暂未检测到已安装的本机 AI CLI");
+        setScanFeedback(L("暂未检测到已安装的本机 AI CLI", "No installed local AI CLIs detected"));
       } else if (skippedCount > 0) {
-        setScanFeedback(`跳过 ${skippedCount} 个未登录或缺少 API Key 的 CLI，请先在「账号」页配置`);
+        setScanFeedback(
+          L(
+            `跳过 ${skippedCount} 个未登录或缺少 API Key 的 CLI，请先在「账号」页配置`,
+            `Skipped ${skippedCount} CLI(s) missing login or API Key. Configure them in Accounts first.`,
+          ),
+        );
       } else {
-        setScanFeedback("本机已就绪 CLI 均已在团队中");
+        setScanFeedback(L("本机已就绪 CLI 均已在团队中", "All ready local CLIs are already in your team"));
       }
       void loadHarnesses(true);
     } catch (e) {
@@ -834,12 +843,13 @@ export function SettingsModal({
       draftRef.current = { draft: nextDraft, aliasesText };
       setDraft(nextDraft);
       await onAgentsChangedRef.current();
-      setMemberNotice("已恢复风格默认名");
+      const resetNotice = L("已恢复风格默认名", "Restored default style name");
+      setMemberNotice(resetNotice);
       clearMemberNoticeTimer();
       noticeTimerRef.current = window.setTimeout(() => {
         noticeTimerRef.current = null;
         if (mountedRef.current) {
-          setMemberNotice((cur) => (cur === "已恢复风格默认名" ? "" : cur));
+          setMemberNotice((cur) => (cur === resetNotice ? "" : cur));
         }
       }, MEMBER_SAVED_NOTICE_MS);
     } catch (e) {
@@ -1052,14 +1062,17 @@ export function SettingsModal({
                     displayedAgents.map((a, idx) => {
                       const display = resolveAgentRuntimeDisplay(a, harnesses);
                       const spec = resolveFormattedAgentRuntime(a, harnesses);
-                      const modelText = display.modelShortLabel || "默认模型";
+                      const modelText = display.modelShortLabel || L("默认模型", "Default model");
                       const effortText = display.effortLabel;
                       const tooltipParts = [
                         a.displayName,
                         a.runtimeUnavailable
-                          ? `未就绪：${a.runtimeUnavailableReason || "未登录或缺少凭证"}`
+                          ? L(
+                              `未就绪：${a.runtimeUnavailableReason || "未登录或缺少凭证"}`,
+                              `Not ready: ${a.runtimeUnavailableReason || "Not signed in or missing credentials"}`,
+                            )
                           : spec.fullText,
-                        displayedAgents.length > 1 ? "按住上下拖动调序" : "",
+                        displayedAgents.length > 1 ? L("按住上下拖动调序", "Drag up/down to reorder") : "",
                       ].filter(Boolean);
                       const isDragging = dragState?.id === a.id;
                       let translateY = 0;
@@ -1136,7 +1149,7 @@ export function SettingsModal({
                               )}
                             </div>
                             {a.runtimeUnavailable ? (
-                              <span className="member-row-unready">未就绪</span>
+                              <span className="member-row-unready">{L("未就绪", "Not ready")}</span>
                             ) : modelText ? (
                               <span className="member-row-model">{modelText}</span>
                             ) : null}
@@ -1150,7 +1163,7 @@ export function SettingsModal({
                 {agents.length > 0 && unaddedInstalledHarnesses.length > 0 && (
                   <div className="member-discovered-box">
                     <div className="member-discovered-head">
-                      <span>发现本机新 CLI</span>
+                      <span>{L("发现本机新 CLI", "New local CLIs found")}</span>
                       <button
                         type="button"
                         className="member-discovered-all"
@@ -1159,7 +1172,7 @@ export function SettingsModal({
                           void handleSyncDetected(unaddedInstalledHarnesses.map((h) => h.id))
                         }
                       >
-                        {syncingDetected ? "加入中…" : "全部加入"}
+                        {syncingDetected ? L("加入中…", "Adding…") : L("全部加入", "Add all")}
                       </button>
                     </div>
                     <div className="member-discovered-list">
@@ -1168,7 +1181,7 @@ export function SettingsModal({
                           key={h.id}
                           type="button"
                           className="member-discovered-item"
-                          title={`一键预置 ${h.label}`}
+                          title={L(`一键预置 ${h.label}`, `Add ${h.label}`)}
                           disabled={syncingDetected}
                           onClick={() => void handleSyncDetected([h.id])}
                         >
@@ -1194,7 +1207,7 @@ export function SettingsModal({
 
                   {openPop === "add" && (
                     <div className="custom-pop member-add-pop">
-                      <div className="custom-pop-sec">已就绪的本机 CLI</div>
+                      <div className="custom-pop-sec">{L("已就绪的本机 CLI", "Ready local CLIs")}</div>
                       {readyInstalledHarnesses.length > 0 ? (
                         readyInstalledHarnesses.map((h) => (
                           <button
@@ -1212,28 +1225,31 @@ export function SettingsModal({
                       ) : (
                         <div className="custom-pop-empty">
                           {scanning
-                            ? "正在扫描本机 CLI..."
+                            ? L("正在扫描本机 CLI...", "Scanning local CLIs...")
                             : unauthInstalledHarnesses.length > 0
-                              ? "已装 CLI 均未完成登录或 API 配置"
-                              : "未检测到已装 CLI"}
+                              ? L("已装 CLI 均未完成登录或 API 配置", "Installed CLIs are not signed in or configured")
+                              : L("未检测到已装 CLI", "No installed CLIs detected")}
                         </div>
                       )}
 
                       {unauthInstalledHarnesses.length > 0 && (
                         <>
                           <div className="custom-pop-div" />
-                          <div className="custom-pop-sec">已安装 · 需配置凭证</div>
+                          <div className="custom-pop-sec">{L("已安装 · 需配置凭证", "Installed · Needs credentials")}</div>
                           {unauthInstalledHarnesses.map((h) => (
                             <button
                               key={h.id}
                               type="button"
                               className="custom-pop-item"
-                              title={`${h.label}（${h.authDetail || "未登录"}）· 点击添加后可前往账号页配置`}
+                              title={L(
+                                `${h.label}（${h.authDetail || "未登录"}）· 点击添加后可前往账号页配置`,
+                                `${h.label} (${h.authDetail || "Not signed in"}) · Add then configure in Accounts`,
+                              )}
                               onClick={() => void handleAddFromHarness(h)}
                             >
                               <HarnessGlyph adapter={h.id} size={15} />
                               <span style={{ flex: 1, opacity: 0.72 }}>{h.label}</span>
-                              <span className="member-ver">{h.authDetail || "未登录"}</span>
+                              <span className="member-ver">{h.authDetail || L("未登录", "Not signed in")}</span>
                             </button>
                           ))}
                         </>
@@ -1242,12 +1258,12 @@ export function SettingsModal({
                       {missingHarnesses.length > 0 && (
                         <>
                           <div className="custom-pop-div" />
-                          <div className="custom-pop-sec">未检测到</div>
+                          <div className="custom-pop-sec">{L("未检测到", "Not detected")}</div>
                           {missingHarnesses.map((h) => (
                             <div key={h.id} className="custom-pop-item is-disabled">
                               <HarnessGlyph adapter={h.id} size={15} />
                               <span style={{ flex: 1 }}>{h.label}</span>
-                              <span className="member-ver">未安装</span>
+                              <span className="member-ver">{L("未安装", "Not installed")}</span>
                             </div>
                           ))}
                         </>
@@ -1260,7 +1276,7 @@ export function SettingsModal({
                         onClick={() => void loadHarnesses(true)}
                       >
                         <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
-                        <span>重新扫描本机 CLI</span>
+                        <span>{L("重新扫描本机 CLI", "Rescan local CLIs")}</span>
                       </button>
                     </div>
                   )}
@@ -1279,8 +1295,8 @@ export function SettingsModal({
                     {selectedAgent?.runtimeUnavailable && (
                       <div className="member-unready-banner" role="status">
                         <span className="member-unready-text">
-                          已从默认成员中隐藏：
-                          {selectedAgent.runtimeUnavailableReason || "未登录或缺少有效凭证"}
+                          {L("已从默认成员中隐藏：", "Hidden from default members: ")}
+                          {selectedAgent.runtimeUnavailableReason || L("未登录或缺少有效凭证", "Not signed in or missing valid credentials")}
                         </span>
                         <button
                           type="button"
@@ -1291,7 +1307,7 @@ export function SettingsModal({
                             setTab("accounts");
                           }}
                         >
-                          去配置
+                          {L("去配置", "Configure")}
                         </button>
                       </div>
                     )}
@@ -1316,7 +1332,7 @@ export function SettingsModal({
                         <button
                           type="button"
                           className="member-avatar-edit"
-                          title="点击选择猫咪头像、上传图片或还原默认"
+                          title={L("点击选择猫咪头像、上传图片或还原默认", "Pick a cat avatar, upload an image, or reset to default")}
                           onClick={() => {
                             setOpenPop(openPop === "avatar" ? "none" : "avatar");
                           }}
@@ -1332,7 +1348,7 @@ export function SettingsModal({
                             className="custom-pop member-avatar-pop"
                             style={{ width: 236, top: "calc(100% + 6px)", left: 0 }}
                           >
-                            <div className="custom-pop-sec">内置猫咪头像</div>
+                            <div className="custom-pop-sec">{L("内置猫咪头像", "Built-in cat avatars")}</div>
                             <div className="member-cat-grid">
                               {presets.map((p) => {
                                 const active =
@@ -1345,7 +1361,7 @@ export function SettingsModal({
                                     key={p.adapter}
                                     type="button"
                                     className={`member-cat-pick${active ? " is-active" : ""}`}
-                                    title={`${p.nickname} · ${p.breed}（${p.minimalName}）`}
+                                    title={`${p.nickname} · ${p.breed} (${p.minimalName})`}
                                     onClick={() => {
                                       const nextAvatar =
                                         uiStyle === "catcafe" && draft.adapter === p.adapter
@@ -1374,7 +1390,7 @@ export function SettingsModal({
                               }}
                             >
                               <ImagePlus size={14} />
-                              <span>上传自定义图片…</span>
+                              <span>{L("上传自定义图片…", "Upload custom image…")}</span>
                             </button>
                             {draft.avatar.trim() !== "" && (
                               <button
@@ -1386,7 +1402,7 @@ export function SettingsModal({
                                 }}
                               >
                                 <RotateCcw size={13} />
-                                <span>恢复风格默认头像</span>
+                                <span>{L("恢复风格默认头像", "Restore default style avatar")}</span>
                               </button>
                             )}
                             {uiStyle === "catcafe" && draft.avatar !== AVATAR_GLYPH_SENTINEL && (
@@ -1403,7 +1419,7 @@ export function SettingsModal({
                                 }}
                               >
                                 <HarnessGlyph adapter={draft.adapter} size={14} />
-                                <span>固定使用官方图标</span>
+                                <span>{L("固定使用官方图标", "Always use official icon")}</span>
                               </button>
                             )}
                           </div>
@@ -1458,8 +1474,8 @@ export function SettingsModal({
                               e.currentTarget.blur();
                             }
                           }}
-                          placeholder="未命名成员"
-                          aria-label="成员名称"
+                          placeholder={L("未命名成员", "Unnamed member")}
+                          aria-label={L("成员名称", "Member name")}
                         />
                         <div className="member-hero-b-handle-row">
                           <div className="member-hero-b-handle">@{draft.name || "member"}</div>
@@ -1467,11 +1483,11 @@ export function SettingsModal({
                             <button
                               type="button"
                               className="member-reset-name-btn"
-                              title="恢复跟随当前风格默认名称（猫咖/简约自动切换）"
+                              title={L("恢复跟随当前风格默认名称（猫咖/简约自动切换）", "Restore default style name (switches automatically with style)")}
                               onClick={() => void handleResetDefaultName()}
                             >
                               <RotateCcw size={11} />
-                              <span>恢复默认名</span>
+                              <span>{L("恢复默认名", "Reset name")}</span>
                             </button>
                           )}
                         </div>
@@ -1479,7 +1495,7 @@ export function SettingsModal({
                     </div>
 
                     {/* Member Detail Tabs (Plan C: sticky across member switches) */}
-                    <div className="member-detail-tabs" role="tablist" aria-label="成员详情页签">
+                    <div className="member-detail-tabs" role="tablist" aria-label={L("成员详情页签", "Member detail tabs")}>
                       <button
                         type="button"
                         role="tab"
@@ -1490,7 +1506,7 @@ export function SettingsModal({
                           setMemberDetailTab("config");
                         }}
                       >
-                        <span>运行配置</span>
+                        <span>{L("运行配置", "Runtime")}</span>
                       </button>
                       <button
                         type="button"
@@ -1543,7 +1559,7 @@ export function SettingsModal({
                           >
                             {installedHarnesses.length > 0 && (
                               <>
-                                <div className="custom-pop-sec">本机已安装</div>
+                                <div className="custom-pop-sec">{L("本机已安装", "Installed locally")}</div>
                                 {installedHarnesses.map((h) => (
                                   <button
                                     key={h.id}
@@ -1578,12 +1594,12 @@ export function SettingsModal({
                             {missingHarnesses.length > 0 && (
                               <>
                                 <div className="custom-pop-div" />
-                                <div className="custom-pop-sec">未检测到</div>
+                                <div className="custom-pop-sec">{L("未检测到", "Not detected")}</div>
                                 {missingHarnesses.map((h) => (
                                   <div key={h.id} className="custom-pop-item is-disabled">
                                     <HarnessGlyph adapter={h.id} size={14} />
                                     <span style={{ flex: 1 }}>{h.label}</span>
-                                    <span className="member-ver">未安装</span>
+                                    <span className="member-ver">{L("未安装", "Not installed")}</span>
                                   </div>
                                 ))}
                               </>
@@ -1608,13 +1624,13 @@ export function SettingsModal({
                                 p.keys.map((k) => ({
                                   id: k.bindingId,
                                   label:
-                                    k.alias && k.alias !== "默认 Key"
+                                    k.alias && !/^(?:默认\s*Key|Default\s*Key)$/i.test(k.alias)
                                       ? `${p.name} · ${k.alias}`
                                       : p.name,
                                   sub: [
                                     k.maskedKey,
                                     k.probe?.balance || k.probe?.status || "",
-                                    k.active ? "默认" : "",
+                                    k.active ? L("默认", "Default") : "",
                                   ]
                                     .filter(Boolean)
                                     .join(" · "),
@@ -1639,12 +1655,12 @@ export function SettingsModal({
                           const activeHostAcc = adapterAccounts.find((a) => a.active) ?? null;
                           const hostLabel = isBYOK
                             ? syncedProviderCount > 0
-                              ? `已同步 ${syncedProviderCount} 个服务商`
+                              ? L(`已同步 ${syncedProviderCount} 个服务商`, `${syncedProviderCount} providers synced`)
                               : activeHostAcc?.alias ||
-                                (currentHarness.authStatus === "logged_in" ? "本机配置" : "")
+                                (currentHarness.authStatus === "logged_in" ? L("本机配置", "Local config") : "")
                             : activeHostAcc?.alias ||
                               (currentHarness.authStatus === "logged_in"
-                                ? currentHarness.authAccount || "已登录"
+                                ? currentHarness.authAccount || L("已登录", "Signed in")
                                 : "");
                           const isBound = Boolean(trimmedAccId);
                           const dotTone = boundProvKey
@@ -1665,14 +1681,14 @@ export function SettingsModal({
                             : boundAcc
                               ? boundAcc.alias
                               : isBound
-                                ? "绑定凭据已失效"
+                                ? L("绑定凭据已失效", "Bound credential expired")
                                 : hostLabel
                                   ? isBYOK
                                     ? hostLabel
-                                    : `跟随当前 · ${hostLabel}`
+                                    : L(`跟随当前 · ${hostLabel}`, `Follow active · ${hostLabel}`)
                                   : isBYOK
-                                    ? "未配密钥"
-                                    : "未登录";
+                                    ? L("未配密钥", "No key")
+                                    : L("未登录", "Not signed in");
 
                           return (
                             <>
@@ -1681,18 +1697,21 @@ export function SettingsModal({
                                 style={{ position: "relative" }}
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <span className="inset-label">{isBYOK ? "密钥" : "账号"}</span>
+                                <span className="inset-label">{isBYOK ? L("密钥", "API Key") : L("账号", "Account")}</span>
                                 <button
                                   type="button"
                                   className={`inset-ghost-btn inset-value-btn${openPop === "account" ? " is-open" : ""}`}
                                   title={
                                     boundProvKey
-                                      ? `独立绑定 API 密钥：${boundProvKey.label}`
+                                      ? L(`独立绑定 API 密钥：${boundProvKey.label}`, `Bound API key: ${boundProvKey.label}`)
                                       : boundAcc
-                                        ? `独立绑定账号：${boundAcc.alias}${boundAcc.email && boundAcc.email !== boundAcc.alias ? ` (${boundAcc.email})` : ""}`
+                                        ? L(
+                                            `独立绑定账号：${boundAcc.alias}${boundAcc.email && boundAcc.email !== boundAcc.alias ? ` (${boundAcc.email})` : ""}`,
+                                            `Bound account: ${boundAcc.alias}${boundAcc.email && boundAcc.email !== boundAcc.alias ? ` (${boundAcc.email})` : ""}`,
+                                          )
                                         : hostLabel
-                                          ? `跟随当前 ${currentHarness.label} 配置：${hostLabel}`
-                                          : `${currentHarness.label} 尚未配置凭据`
+                                          ? L(`跟随当前 ${currentHarness.label} 配置：${hostLabel}`, `Follow active ${currentHarness.label} config: ${hostLabel}`)
+                                          : L(`${currentHarness.label} 尚未配置凭据`, `${currentHarness.label} has no credentials configured`)
                                   }
                                   onClick={() =>
                                     setOpenPop(openPop === "account" ? "none" : "account")
@@ -1701,7 +1720,7 @@ export function SettingsModal({
                                   <span className={`member-acct-dot ${dotTone}`} />
                                   <span className="inset-value-txt">{triggerLabel}</span>
                                   {(boundAcc || boundProvKey) && (
-                                    <span className="member-acct-tag">独立</span>
+                                    <span className="member-acct-tag">{L("独立", "Dedicated")}</span>
                                   )}
                                   <ChevronDown size={13} className="custom-select-caret" />
                                 </button>
@@ -1728,14 +1747,16 @@ export function SettingsModal({
                                       />
                                       <span className="member-acct-opt-txt">
                                         <span className="member-acct-opt-name">
-                                          {isBYOK ? "跟随已同步服务商" : "跟随本机当前账号"}
+                                          {isBYOK
+                                            ? L("跟随已同步服务商", "Follow synced providers")
+                                            : L("跟随本机当前账号", "Follow active local account")}
                                         </span>
                                         <span className="member-acct-opt-sub">
                                           {hostLabel
-                                            ? `当前：${hostLabel}`
+                                            ? L(`当前：${hostLabel}`, `Current: ${hostLabel}`)
                                             : isBYOK
-                                              ? "尚未同步 API 服务商"
-                                              : "当前未登录"}
+                                              ? L("尚未同步 API 服务商", "No API providers synced yet")
+                                              : L("当前未登录", "Not signed in")}
                                         </span>
                                       </span>
                                       {!isBound && <Check size={13} color="var(--blue)" />}
@@ -1744,8 +1765,8 @@ export function SettingsModal({
                                     <div className="custom-pop-div" />
                                     <div className="custom-pop-sec">
                                       {isBYOK
-                                        ? "独立绑定 API 密钥（并发隔离）"
-                                        : "独立绑定账号（可并发隔离）"}
+                                        ? L("独立绑定 API 密钥（并发隔离）", "Dedicated API key (isolated concurrency)")
+                                        : L("独立绑定账号（可并发隔离）", "Dedicated account (isolated concurrency)")}
                                     </div>
 
                                     {isBYOK ? (
@@ -1789,7 +1810,7 @@ export function SettingsModal({
                                         })
                                       ) : (
                                         <div className="member-acct-empty">
-                                          暂无已保存的 API 服务商密钥
+                                          {L("暂无已保存的 API 服务商密钥", "No saved API provider keys")}
                                         </div>
                                       )
                                     ) : adapterAccounts.length > 0 ? (
@@ -1801,13 +1822,13 @@ export function SettingsModal({
                                             ? "is-blue"
                                             : "is-ok";
                                         const subText = acc.lapsed
-                                          ? "凭据已失效，请先重登"
+                                          ? L("凭据已失效，请先重登", "Credentials expired; sign in again")
                                           : [
                                               acc.email && acc.email !== acc.alias
                                                 ? acc.email
                                                 : "",
                                               acc.plan || "",
-                                              acc.active ? "本机当前" : "",
+                                              acc.active ? L("本机当前", "Active local") : "",
                                             ]
                                               .filter(Boolean)
                                               .join(" · ");
@@ -1843,7 +1864,7 @@ export function SettingsModal({
                                       })
                                     ) : (
                                       <div className="member-acct-empty">
-                                        暂无已保存的 {currentHarness.label} 账号
+                                        {L(`暂无已保存的 ${currentHarness.label} 账号`, `No saved ${currentHarness.label} accounts`)}
                                       </div>
                                     )}
 
@@ -1858,13 +1879,16 @@ export function SettingsModal({
                                             setOpenPop("none");
                                             onRequestHarnessLogin({
                                               adapter: currentHarness.id,
-                                              reason: `${currentHarness.label} 当前未登录，完成授权后即可使用`,
+                                              reason: L(
+                                                `${currentHarness.label} 当前未登录，完成授权后即可使用`,
+                                                `${currentHarness.label} is not signed in. Authorize to start using it.`,
+                                              ),
                                             });
                                           }}
                                         >
                                           <LogIn size={13} />
                                           <span style={{ flex: 1 }}>
-                                            立即登录 {currentHarness.label}
+                                            {L(`立即登录 ${currentHarness.label}`, `Sign in to ${currentHarness.label}`)}
                                           </span>
                                         </button>
                                       )}
@@ -1877,7 +1901,7 @@ export function SettingsModal({
                                     >
                                       <Plus size={13} />
                                       <span style={{ flex: 1 }}>
-                                        添加 / 管理 {currentHarness.label} 账号
+                                        {L(`添加 / 管理 ${currentHarness.label} 账号`, `Add / manage ${currentHarness.label} accounts`)}
                                       </span>
                                       <ChevronRight size={13} style={{ color: "var(--ink-3)" }} />
                                     </button>
@@ -1895,7 +1919,7 @@ export function SettingsModal({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <span className="inset-label">
-                          {availableEffortLevels.length > 0 ? "模型与强度" : "模型"}
+                          {availableEffortLevels.length > 0 ? L("模型与强度", "Model & effort") : L("模型", "Model")}
                         </span>
                         <button
                           ref={modelTriggerRef}
@@ -1905,8 +1929,8 @@ export function SettingsModal({
                             draft.model
                               ? `${getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)} (${draft.model})`
                               : defaultModelHint
-                                ? `CLI 默认 (${defaultModelHint})`
-                                : "CLI 默认"
+                                ? L(`CLI 默认 (${defaultModelHint})`, `CLI default (${defaultModelHint})`)
+                                : L("CLI 默认", "CLI default")
                           }
                           onClick={() => setOpenPop(openPop === "model" ? "none" : "model")}
                         >
@@ -1920,8 +1944,8 @@ export function SettingsModal({
                                   ),
                                 )
                               : defaultModelHint
-                                ? `CLI 默认 · ${shortenModelLabel(defaultModelHint)}`
-                                : "CLI 默认"}
+                                ? L(`CLI 默认 · ${shortenModelLabel(defaultModelHint)}`, `CLI default · ${shortenModelLabel(defaultModelHint)}`)
+                                : L("CLI 默认", "CLI default")}
                           </span>
                           {availableEffortLevels.length > 0 && (
                             <span
@@ -1936,8 +1960,8 @@ export function SettingsModal({
                               {draft.reasoningEffort
                                 ? formatEffortShort(draft.reasoningEffort)
                                 : defaultEffortHint
-                                  ? `默认·${formatEffortShort(defaultEffortHint)}`
-                                  : "默认"}
+                                  ? L(`默认·${formatEffortShort(defaultEffortHint)}`, `Default · ${formatEffortShort(defaultEffortHint)}`)
+                                  : L("默认", "Default")}
                             </span>
                           )}
                           <ChevronDown size={13} className="custom-select-caret" />
@@ -1988,12 +2012,12 @@ export function SettingsModal({
                     <details className="member-adv">
                       <summary>
                         <ChevronRight size={12} />
-                        <span>高级选项（@标识 · 别名）</span>
+                        <span>{L("高级选项（@标识 · 别名）", "Advanced (@handle · aliases)")}</span>
                       </summary>
                       <div className="member-adv-body">
                         <div className="settings-grid-2">
                           <div className="field">
-                            <label>主 @ 标识</label>
+                            <label>{L("主 @ 标识", "Primary @ handle")}</label>
                             <input
                               value={draft.name}
                               onCompositionStart={() => {
@@ -2016,7 +2040,7 @@ export function SettingsModal({
                             />
                           </div>
                           <div className="field">
-                            <label>@ 别名（逗号分隔）</label>
+                            <label>{L("@ 别名（逗号分隔）", "@ aliases (comma-separated)")}</label>
                             <input
                               value={aliasesText}
                               onCompositionStart={() => {
@@ -2028,7 +2052,7 @@ export function SettingsModal({
                               }}
                               onChange={(e) => updateMemberDraft(draft, e.target.value)}
                               onBlur={() => flushPendingMemberSave()}
-                              placeholder="留空即可；可填额外外号"
+                              placeholder={L("留空即可；可填额外外号", "Optional extra nicknames")}
                             />
                           </div>
                         </div>
@@ -2052,7 +2076,7 @@ export function SettingsModal({
                               )
                             }
                           />
-                          <span>启用此成员</span>
+                          <span>{L("启用此成员", "Enable this member")}</span>
                         </label>
                       </div>
                     </details>
@@ -2064,14 +2088,14 @@ export function SettingsModal({
                     <button
                       type="button"
                       className="icon-btn"
-                      title="移除此成员"
+                      title={L("移除此成员", "Remove member")}
                       onClick={() => void handleDeleteMember()}
                     >
                       <Trash2 size={14} />
                     </button>
                     <div className="member-autosave-meta" aria-live="polite">
                       {savingMember ? (
-                        <span className="member-autosave-saving">保存中...</span>
+                        <span className="member-autosave-saving">{L("保存中...", "Saving...")}</span>
                       ) : memberNotice ? (
                         <span className="member-autosave-saved">
                           <Check size={12} />
@@ -2098,10 +2122,16 @@ export function SettingsModal({
                           ))}
                         </div>
                         <div className="member-empty-title">
-                          检测到 {unaddedInstalledHarnesses.length} 个本机 CLI
+                          {L(
+                            `检测到 ${unaddedInstalledHarnesses.length} 个本机 CLI`,
+                            `Detected ${unaddedInstalledHarnesses.length} local CLI(s)`,
+                          )}
                         </div>
                         <div className="member-empty-desc">
-                          可直接预置为团队成员，模型与配置默认跟随各 CLI 自身设置。
+                          {L(
+                            "可直接预置为团队成员，模型与配置默认跟随各 CLI 自身设置。",
+                            "Add them as team members right away. Models and defaults follow each CLI's own settings.",
+                          )}
                         </div>
                         <div className="member-empty-actions">
                           <button
@@ -2111,7 +2141,7 @@ export function SettingsModal({
                             onClick={() => void handleSyncDetected()}
                           >
                             <Plus size={14} />
-                            <span>{syncingDetected ? "预置中..." : "一键预置全部成员"}</span>
+                            <span>{syncingDetected ? L("预置中...", "Adding...") : L("一键预置全部成员", "Add all members")}</span>
                           </button>
                           <button
                             type="button"
@@ -2120,15 +2150,18 @@ export function SettingsModal({
                             onClick={() => void loadHarnesses(true)}
                           >
                             <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
-                            <span>重新扫描</span>
+                            <span>{L("重新扫描", "Rescan")}</span>
                           </button>
                         </div>
                       </>
                     ) : (
                       <>
-                        <div className="member-empty-title">尚未检测到本机 AI CLI</div>
+                        <div className="member-empty-title">{L("尚未检测到本机 AI CLI", "No local AI CLIs detected")}</div>
                         <div className="member-empty-desc">
-                          安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点下方按钮即可自动扫描并预置团队成员。
+                          {L(
+                            "安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点下方按钮即可自动扫描并预置团队成员。",
+                            "Install Claude Code, Codex, DeepSeek (dsh), or another supported CLI, then click below to scan and add members.",
+                          )}
                         </div>
                         <div className="member-empty-actions">
                           <button
@@ -2142,7 +2175,7 @@ export function SettingsModal({
                               className={scanning || syncingDetected ? "is-spinning" : ""}
                             />
                             <span>
-                              {scanning || syncingDetected ? "正在扫描..." : "扫描本机 CLI"}
+                              {scanning || syncingDetected ? L("正在扫描...", "Scanning...") : L("扫描本机 CLI", "Scan local CLIs")}
                             </span>
                           </button>
                         </div>

@@ -1,5 +1,6 @@
 import { tokenizeComposerHighlights } from "./composerHighlight.ts";
 import type { Agent, CatCafePreset } from "./api.ts";
+import { tr } from "./i18n.ts";
 
 export type FeedbackType = "bug" | "feature" | "ux";
 
@@ -65,8 +66,18 @@ export const FEEDBACK_DRAFT_STORAGE_KEY = "clowder-feedback-draft-v1";
 
 export const FEEDBACK_TYPE_OPTIONS: { value: FeedbackType; label: string }[] = [
   { value: "bug", label: "Bug" },
-  { value: "feature", label: "功能建议" },
-  { value: "ux", label: "体验问题" },
+  {
+    value: "feature",
+    get label() {
+      return tr("功能建议", "Feature request");
+    },
+  },
+  {
+    value: "ux",
+    get label() {
+      return tr("体验问题", "UX issue");
+    },
+  },
 ];
 
 const EMPTY_FEEDBACK_DRAFT: FeedbackDraft = {
@@ -109,7 +120,7 @@ export function feedbackOSLabel(os?: string): string {
     case "linux":
       return "Linux";
     case "":
-      return "未知";
+      return tr("未知", "Unknown");
     default:
       return (os || "").trim();
   }
@@ -163,7 +174,7 @@ function redactFeedbackSecrets(raw: string): string {
  */
 function redactFeedbackText(raw: string): string {
   const secrets = redactFeedbackSecrets(raw);
-  return secrets.replace(RE_LOCAL_PATH, "$1[本地路径]");
+  return secrets.replace(RE_LOCAL_PATH, tr("$1[本地路径]", "$1[local path]"));
 }
 
 function redactedTitle(raw: string): string {
@@ -201,10 +212,12 @@ function environmentLines(input: FeedbackInput, heading: string): string[] {
   if (!input.includeVersion && !input.includeOS) return [];
   const lines = ["", heading];
   if (input.includeVersion) {
-    lines.push(`- 猫咖版本：${feedbackVersionLabel(input.version)}`);
+    const ver = feedbackVersionLabel(input.version);
+    lines.push(tr(`- 猫咖版本：${ver}`, `- Clowder version: ${ver}`));
   }
   if (input.includeOS) {
-    lines.push(`- 操作系统：${feedbackOSLabel(input.os)}`);
+    const os = feedbackOSLabel(input.os);
+    lines.push(tr(`- 操作系统：${os}`, `- Operating system: ${os}`));
   }
   return lines;
 }
@@ -217,15 +230,15 @@ export function buildFeedbackIssue(input: FeedbackInput): {
   const title = redactedTitle(input.title);
   const description = redactFeedbackText((input.description || "").trim());
   const lines = [
-    "### 标题",
+    tr("### 标题", "### Title"),
     title,
     "",
-    "### 问题类型",
+    tr("### 问题类型", "### Type"),
     feedbackTypeLabel(input.type),
     "",
-    "### 问题描述",
+    tr("### 问题描述", "### Description"),
     description,
-    ...environmentLines(input, "### 环境"),
+    ...environmentLines(input, tr("### 环境", "### Environment")),
   ];
   const markdown = `${lines.join("\n")}\n`;
   const base = FEEDBACK_ISSUE_NEW_URL;
@@ -259,7 +272,9 @@ export function buildAnalysisTopicTitle(
 ): string {
   const safe = neutralizeMentions(localSingleLine(title), agents, presets);
   const cut = Array.from(safe).slice(0, 40).join("");
-  return cut ? `反馈分析：${cut}` : "问题反馈分析";
+  return cut
+    ? tr(`反馈分析：${cut}`, `Feedback analysis: ${cut}`)
+    : tr("问题反馈分析", "Feedback analysis");
 }
 
 export function buildAnalysisInstruction(input: FeedbackInput & {
@@ -279,21 +294,34 @@ export function buildAnalysisInstruction(input: FeedbackInput & {
     input.presets,
   );
   const lines = [
-    "请先帮我分析这条猫咖问题反馈的根因，整理成结构化的复现步骤、实际/预期、根因假设、验证证据与修复建议。",
-    "只做本地分析与整理，不要自行创建或提交 GitHub Issue，也不要调用 gh；等我审阅采用后，再回到「设置 → 意见反馈」手动提交。",
+    tr(
+      "请先帮我分析这条猫咖问题反馈的根因，整理成结构化的复现步骤、实际/预期、根因假设、验证证据与修复建议。",
+      "Please analyze the root cause of this Clowder feedback and organize it into structured reproduction steps, actual vs. expected behavior, root-cause hypotheses, verification evidence, and fix suggestions.",
+    ),
+    tr(
+      "只做本地分析与整理，不要自行创建或提交 GitHub Issue，也不要调用 gh；等我审阅采用后，再回到「设置 → 意见反馈」手动提交。",
+      "Perform local analysis only — do not create or submit a GitHub Issue or invoke gh. I will review and submit manually from Settings → Feedback.",
+    ),
     "",
-    "### 反馈类型",
+    tr("### 反馈类型", "### Feedback Type"),
     feedbackTypeLabel(input.type),
     "",
-    "### 标题",
+    tr("### 标题", "### Title"),
     title,
     "",
-    "### 问题描述",
+    tr("### 问题描述", "### Description"),
     description,
-    ...environmentLines(input, "### 勾选的环境"),
+    ...environmentLines(input, tr("### 勾选的环境", "### Selected Environment")),
   ];
   if (logs) {
-    lines.push("", "### 最近错误/警告日志摘要（已脱敏，仅用于本地分析）", logs);
+    lines.push(
+      "",
+      tr(
+        "### 最近错误/警告日志摘要（已脱敏，仅用于本地分析）",
+        "### Recent Error/Warning Log Summary (redacted, for local analysis only)",
+      ),
+      logs,
+    );
   }
   return `${lines.join("\n")}\n`;
 }
@@ -328,8 +356,8 @@ export function appendAdoptedAnalysis(description: string, rawReply: string): st
 }
 
 export function validateFeedbackInput(input: { title: string; description: string }): string {
-  if (!(input.title || "").trim()) return "请填写问题标题";
-  if (!(input.description || "").trim()) return "请填写问题描述";
+  if (!(input.title || "").trim()) return tr("请填写问题标题", "Please enter a title");
+  if (!(input.description || "").trim()) return tr("请填写问题描述", "Please enter a description");
   return "";
 }
 

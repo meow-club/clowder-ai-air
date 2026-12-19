@@ -60,6 +60,7 @@ import {
   type LocalFileMediaKind,
 } from "../../lib/fileRef";
 import { resolveMarkdownImageSrc, type LightboxImageItem } from "../../lib/topicImages";
+import { useI18n } from "../../lib/i18n";
 import { useUIStyle } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { useFileActions, type FileActionsContextValue } from "../FileContextMenu";
@@ -128,13 +129,28 @@ const sanitizeSchema = {
 
 type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
 
-const ALERT_META: Record<AlertKind, { label: string; Icon: typeof Info }> = {
-  note: { label: "说明", Icon: Info },
-  tip: { label: "提示", Icon: Lightbulb },
-  important: { label: "重要", Icon: AlertCircle },
-  warning: { label: "注意", Icon: AlertTriangle },
-  caution: { label: "警告", Icon: Flame },
+const ALERT_ICONS: Record<AlertKind, typeof Info> = {
+  note: Info,
+  tip: Lightbulb,
+  important: AlertCircle,
+  warning: AlertTriangle,
+  caution: Flame,
 };
+
+function getAlertLabel(kind: AlertKind, L: <T = string>(zh: T, en: T) => T): string {
+  switch (kind) {
+    case "note":
+      return L("说明", "Note");
+    case "tip":
+      return L("提示", "Tip");
+    case "important":
+      return L("重要", "Important");
+    case "warning":
+      return L("注意", "Warning");
+    case "caution":
+      return L("警告", "Caution");
+  }
+}
 
 const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(?:\n|$)/i;
 
@@ -214,11 +230,15 @@ function renderTopicRefChip(
   const resolved = ctx.topicTitles.get(topicId)?.trim();
   const cleanFallback =
     fallbackLabel && !parseTopicDeepLink(fallbackLabel) ? fallbackLabel.trim() : "";
-  const label = resolved || cleanFallback || formatTopicChipFallbackLabel(topicId);
+  const cleanId = topicId.trim();
+  const defaultFallback = ctx.isEn
+    ? `Topic ${cleanId.length > 10 ? cleanId.slice(0, 8) : cleanId || "?"}`
+    : formatTopicChipFallbackLabel(topicId);
+  const label = resolved || cleanFallback || defaultFallback;
   const deepLink = buildTopicDeepLink(topicId);
   const titleText = ctx.onSelectTopic
-    ? `打开话题「${label}」(${deepLink})`
-    : `话题「${label}」(${deepLink})`;
+    ? ctx.L(`打开话题「${label}」(${deepLink})`, `Open topic “${label}” (${deepLink})`)
+    : ctx.L(`话题「${label}」(${deepLink})`, `Topic “${label}” (${deepLink})`);
 
   if (ctx.onSelectTopic) {
     return (
@@ -291,18 +311,34 @@ function decorateMentions(node: ReactNode, ctx: MarkdownRenderContext): ReactNod
         );
       } else if (m.kind === "group") {
         const key = rawToken.slice(1).toLowerCase();
+        const zhLabel = GROUP_DISPLAY_LABELS[key];
+        const groupLabel = zhLabel
+          ? ctx.isEn
+            ? zhLabel === GROUP_DISPLAY_LABELS.all
+              ? "Everyone"
+              : "This topic"
+            : zhLabel
+          : rawToken;
         parts.push(
           <span key={`g-${idx}-${m.start}`} className="md-mention-chip is-group" title={rawToken}>
             <Users size={11.5} className="md-mention-ico" />
-            <span>{GROUP_DISPLAY_LABELS[key] ?? rawToken}</span>
+            <span>{groupLabel}</span>
           </span>,
         );
       } else {
         const key = rawToken.slice(1).toLowerCase();
+        const modeLabel =
+          key === "ideate"
+            ? ctx.L("并行发散", "Brainstorm")
+            : key === "execute"
+              ? ctx.L("串行执行", "Execute")
+              : key === "critique"
+                ? ctx.L("尖锐审校", "Critique")
+                : (MODE_DISPLAY_LABELS[key] ?? rawToken.slice(1));
         parts.push(
           <span key={`t-${idx}-${m.start}`} className="md-mode-chip" title={rawToken}>
             <Hash size={11} className="md-mention-ico" />
-            <span>{MODE_DISPLAY_LABELS[key] ?? rawToken.slice(1)}</span>
+            <span>{modeLabel}</span>
           </span>,
         );
       }
@@ -317,6 +353,8 @@ interface MarkdownRenderContext {
   topicId?: string;
   basePath?: string;
   streaming: boolean;
+  isEn: boolean;
+  L: <T = string>(zh: T, en: T) => T;
   mentionAliasTable: readonly MentionAliasEntry[];
   worksBySlug: Map<string, Work>;
   topicTitles: ReadonlyMap<string, string>;
@@ -383,8 +421,14 @@ function createMarkdownComponents(
           const ver = workRef.version ?? matchedWork?.latestVersion;
           const verText = ver !== undefined && ver > 0 ? `v${ver}` : "";
           const tip = matchedWork
-            ? `点击打开作品「${matchedWork.title}」${verText ? ` (${verText})` : ""}`
-            : `点击打开作品 ${workRef.slug}${verText ? ` (${verText})` : ""}`;
+            ? ctx.L(
+                `点击打开作品「${matchedWork.title}」${verText ? ` (${verText})` : ""}`,
+                `Open work “${matchedWork.title}”${verText ? ` (${verText})` : ""}`,
+              )
+            : ctx.L(
+                `点击打开作品 ${workRef.slug}${verText ? ` (${verText})` : ""}`,
+                `Open work ${workRef.slug}${verText ? ` (${verText})` : ""}`,
+              );
           if (ctx.onOpenWork) {
             return (
               <button
@@ -421,7 +465,10 @@ function createMarkdownComponents(
             <button
               type="button"
               className="md-file-ref"
-              title={`点击打开 ${parsed.displayPath}（右键更多操作）`}
+              title={ctx.L(
+                `点击打开 ${parsed.displayPath}（右键更多操作）`,
+                `Open ${parsed.displayPath} (right-click for more)`,
+              )}
               onClick={() => ctx.onOpenFile?.(resolvedRaw)}
               onContextMenu={(e) => {
                 ctx.fileActions?.openContextMenu(e, {
@@ -458,7 +505,8 @@ function createMarkdownComponents(
     blockquote({ children }) {
       const alert = extractGitHubAlert(children);
       if (alert) {
-        const { label, Icon } = ALERT_META[alert.kind];
+        const Icon = ALERT_ICONS[alert.kind];
+        const label = getAlertLabel(alert.kind, ctxRef.current.L);
         return (
           <div className={`md-alert is-${alert.kind}`}>
             <div className="md-alert-title">
@@ -497,7 +545,13 @@ function createMarkdownComponents(
             <button
               type="button"
               className="md-file-ref is-link"
-              title={title || `点击打开 ${parsed.displayPath}（右键更多操作）`}
+              title={
+                title ||
+                ctx.L(
+                  `点击打开 ${parsed.displayPath}（右键更多操作）`,
+                  `Open ${parsed.displayPath} (right-click for more)`,
+                )
+              }
               onClick={() => ctx.onOpenFile?.(fileRef)}
               onContextMenu={(e) => {
                 ctx.fileActions?.openContextMenu(e, {
@@ -526,7 +580,10 @@ function createMarkdownComponents(
         <InsideLinkContext.Provider value={true}>
           <a
             href={href}
-            title={title || (href ? `${href}（右键更多操作）` : undefined)}
+            title={
+              title ||
+              (href ? ctx.L(`${href}（右键更多操作）`, `${href} (right-click for more)`) : undefined)
+            }
             target="_blank"
             rel="noopener noreferrer"
             onContextMenu={(e) => {
@@ -566,7 +623,9 @@ function createMarkdownComponents(
           alt={alt ?? ""}
           title={
             title ||
-            (resolved.localFileRef || isRemoteImg ? "点击放大预览（右键更多操作）" : undefined)
+            (resolved.localFileRef || isRemoteImg
+              ? ctx.L("点击放大预览（右键更多操作）", "Click to zoom (right-click for more)")
+              : undefined)
           }
           loading="lazy"
           className="md-img"
@@ -608,6 +667,7 @@ function MarkdownContentInner({
   onSendPrompt,
   onOpenLightbox,
 }: MarkdownContentProps) {
+  const { L, isEn, resolvedLocale } = useI18n();
   const [lightboxImg, setLightboxImg] = useState<LightboxImageItem | null>(null);
   const fileActions = useFileActions();
   const topicLinkCtx = useTopicLinkContext();
@@ -644,6 +704,8 @@ function MarkdownContentInner({
     topicId,
     basePath,
     streaming,
+    isEn,
+    L,
     mentionAliasTable,
     worksBySlug,
     topicTitles: topicLinkCtx.topicTitles,
@@ -660,6 +722,8 @@ function MarkdownContentInner({
     topicId,
     basePath,
     streaming,
+    isEn,
+    L,
     mentionAliasTable,
     worksBySlug,
     topicTitles: topicLinkCtx.topicTitles,
@@ -678,7 +742,7 @@ function MarkdownContentInner({
       closed: createMarkdownComponents(ctxRef, false),
       unclosed: createMarkdownComponents(ctxRef, true),
     }),
-    [],
+    [resolvedLocale],
   );
 
   if (preprocessed.segments.length === 0) return null;

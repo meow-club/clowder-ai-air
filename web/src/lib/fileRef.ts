@@ -1,4 +1,5 @@
 import type { Project } from "./api";
+import { tr } from "./i18n.ts";
 import { parseTopicDeepLink } from "./topicLink.ts";
 
 const SAFE_STANDARD_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp|tel):/i;
@@ -527,19 +528,19 @@ export function getFileManagerName(os?: string): string {
     case "darwin":
       return "Finder";
     case "windows":
-      return "文件资源管理器";
+      return tr("文件资源管理器", "File Explorer");
     default:
-      return "文件管理器";
+      return tr("文件管理器", "File Manager");
   }
 }
 
 export function getRevealActionLabel(os?: string): string {
   switch (normalizeHostOS(os)) {
     case "darwin":
-      return "在 Finder 中显示";
+      return tr("在 Finder 中显示", "Reveal in Finder");
     case "windows":
-      return "在文件资源管理器中显示";
+      return tr("在文件资源管理器中显示", "Show in File Explorer");
     default:
-      return "在文件管理器中显示";
+      return tr("在文件管理器中显示", "Show in File Manager");
   }
 }

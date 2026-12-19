@@ -9,6 +9,7 @@ import {
   type ResolvedMessageRuntimeMeta,
 } from "../lib/topicEffort";
 import { AVATAR_GLYPH_SENTINEL, findCatCafePreset, useUIStyle } from "../lib/uiStyle";
+import { tr } from "../lib/i18n";
 
 export interface HarnessInfo {
   id: string;
@@ -372,15 +373,17 @@ export async function resizeImageToAvatarDataURL(file: File, maxSize = 160): Pro
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () =>
-      typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("读取图片失败"));
-    reader.onerror = () => reject(new Error("读取图片失败"));
+      typeof reader.result === "string"
+        ? resolve(reader.result)
+        : reject(new Error(tr("读取图片失败", "Failed to read image")));
+    reader.onerror = () => reject(new Error(tr("读取图片失败", "Failed to read image")));
     reader.readAsDataURL(file);
   });
 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error("无法解析该图片格式"));
+    el.onerror = () => reject(new Error(tr("无法解析该图片格式", "Unsupported image format")));
     el.src = dataUrl;
   });
 

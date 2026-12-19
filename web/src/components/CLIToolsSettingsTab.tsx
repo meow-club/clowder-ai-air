@@ -22,6 +22,7 @@ import {
   upgradeAllCLIsNow,
   upgradeOneCLI,
 } from "../lib/cliUpdate";
+import { useI18n } from "../lib/i18n";
 import { openExternalLink } from "../lib/openRouter";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import "./CLIToolsSettingsTab.css";
@@ -37,6 +38,7 @@ export function CLIToolsSettingsTab({
   onClose,
   onUpgraded,
 }: CLIToolsSettingsTabProps) {
+  const { L } = useI18n();
   const view = useSyncExternalStore(
     subscribeCLIUpdateState,
     getCLIUpdateState,
@@ -160,7 +162,7 @@ export function CLIToolsSettingsTab({
       return (
         <button type="button" className="cli-btn-soft" disabled>
           <RefreshCw size={12} className="cli-spin" />
-          <span>校验中</span>
+          <span>{L("校验中", "Verifying")}</span>
         </button>
       );
     }
@@ -173,7 +175,7 @@ export function CLIToolsSettingsTab({
         onClick={() => void handleCancelOne(c.id)}
       >
         {isCancelling ? <RefreshCw size={12} className="cli-spin" /> : <X size={12} />}
-        <span>{isCancelling ? "取消中…" : "取消"}</span>
+        <span>{isCancelling ? L("取消中…", "Canceling…") : L("取消", "Cancel")}</span>
       </button>
     );
   };
@@ -194,20 +196,28 @@ export function CLIToolsSettingsTab({
   return (
     <div className="cli-tab-wrap">
       <div className="settings-head">
-        <span>CLI 工具</span>
+        <span>{L("CLI 工具", "CLI Tools")}</span>
         <div className="cli-head-right">
           <button
             type="button"
             className="cli-autocheck-pill"
             disabled={savingAuto}
-            title="开启后后台每 15 分钟静默检测本机 CLI 新版本，仅提醒不自动升级"
+            title={L(
+              "开启后后台每 15 分钟静默检测本机 CLI 新版本，仅提醒不自动升级",
+              "Silently checks local CLIs for updates every 15 minutes (notifies only, never auto-upgrades)",
+            )}
             onClick={() => void handleToggleAutoCheck()}
           >
             <span
               className={`cli-autocheck-dot${snapshot.autoCheck ? " is-on" : ""}`}
               aria-hidden="true"
             />
-            <span>自动检测：{snapshot.autoCheck ? "开" : "关"}</span>
+            <span>
+              {L(
+                `自动检测：${snapshot.autoCheck ? "开" : "关"}`,
+                `Auto-check: ${snapshot.autoCheck ? "On" : "Off"}`,
+              )}
+            </span>
           </button>
           <button
             type="button"
@@ -216,13 +226,13 @@ export function CLIToolsSettingsTab({
             onClick={() => void checkCLIUpdatesNow(true)}
           >
             <RefreshCw size={12} className={snapshot.checking ? "cli-spin" : undefined} />
-            <span>{snapshot.checking ? "检测中…" : "重新检测"}</span>
+            <span>{snapshot.checking ? L("检测中…", "Checking…") : L("重新检测", "Check again")}</span>
           </button>
           <button
             type="button"
             className="icon-btn"
-            title="关闭"
-            aria-label="关闭设置"
+            title={L("关闭", "Close")}
+            aria-label={L("关闭设置", "Close settings")}
             onClick={onClose}
           >
             <X size={16} />
@@ -247,8 +257,14 @@ export function CLIToolsSettingsTab({
                 <RefreshCw size={13} className="cli-spin" />
                 <span>
                   {busyCLIs.length > 1
-                    ? `正在并行升级 ${busyCLIs.map((c) => c.label).join("、")}（已完成 ${batch.done}/${Math.max(1, batch.total)}）`
-                    : `正在升级 ${busyCLIs[0]?.label || batch.currentLabel || "CLI"}（${Math.min(batch.done + 1, Math.max(1, batch.total))}/${Math.max(1, batch.total)}）`}
+                    ? L(
+                        `正在并行升级 ${busyCLIs.map((c) => c.label).join("、")}（已完成 ${batch.done}/${Math.max(1, batch.total)}）`,
+                        `Upgrading ${busyCLIs.map((c) => c.label).join(", ")} (${batch.done}/${Math.max(1, batch.total)} done)`,
+                      )
+                    : L(
+                        `正在升级 ${busyCLIs[0]?.label || batch.currentLabel || "CLI"}（${Math.min(batch.done + 1, Math.max(1, batch.total))}/${Math.max(1, batch.total)}）`,
+                        `Upgrading ${busyCLIs[0]?.label || batch.currentLabel || "CLI"} (${Math.min(batch.done + 1, Math.max(1, batch.total))}/${Math.max(1, batch.total)})`,
+                      )}
                 </span>
               </div>
               <div className="cli-progress-track">
@@ -289,13 +305,13 @@ export function CLIToolsSettingsTab({
               <span>
                 {[
                   batch.changed && batch.changed.length > 0
-                    ? `已升级 ${batch.changed.join("、")}`
+                    ? L(`已升级 ${batch.changed.join("、")}`, `Upgraded ${batch.changed.join(", ")}`)
                     : "",
                   batch.skipped && batch.skipped.length > 0
-                    ? `跳过 ${batch.skipped.join("、")}`
+                    ? L(`跳过 ${batch.skipped.join("、")}`, `Skipped ${batch.skipped.join(", ")}`)
                     : "",
                   batch.failed && batch.failed.length > 0
-                    ? `${batch.failed.length} 个失败`
+                    ? L(`${batch.failed.length} 个失败`, `${batch.failed.length} failed`)
                     : "",
                 ]
                   .filter(Boolean)
@@ -310,7 +326,7 @@ export function CLIToolsSettingsTab({
                 onClick={() => void upgradeAllCLIsNow(false)}
               >
                 <ArrowUp size={12} />
-                <span>升级剩余 ({updatable.length})</span>
+                <span>{L(`升级剩余 (${updatable.length})`, `Upgrade remaining (${updatable.length})`)}</span>
               </button>
             )}
           </div>
@@ -320,7 +336,12 @@ export function CLIToolsSettingsTab({
           <div className="cli-summary-bar" role="status">
             <div className="cli-summary-line is-blue">
               <ArrowUp size={13} />
-              <span>{updatable.map((u) => u.label).join("、")} 有新版本</span>
+              <span>
+                {L(
+                  `${updatable.map((u) => u.label).join("、")} 有新版本`,
+                  `Updates available for ${updatable.map((u) => u.label).join(", ")}`,
+                )}
+              </span>
             </div>
             <button
               type="button"
@@ -329,18 +350,18 @@ export function CLIToolsSettingsTab({
               onClick={() => void upgradeAllCLIsNow(false)}
             >
               <ArrowUp size={12} />
-              <span>全部升级 ({updatable.length})</span>
+              <span>{L(`全部升级 (${updatable.length})`, `Upgrade all (${updatable.length})`)}</span>
             </button>
           </div>
         )}
 
         {!loaded && clis.length === 0 ? (
-          <div className="cli-empty-note">正在读取本机 CLI 版本信息…</div>
+          <div className="cli-empty-note">{L("正在读取本机 CLI 版本信息…", "Loading local CLI versions…")}</div>
         ) : (
           <>
             <div className="cli-sec-head">
-              <span>已安装（{installed.length}）</span>
-              <span className="cli-sec-hint">点击条目查看路径与升级命令</span>
+              <span>{L(`已安装（${installed.length}）`, `Installed (${installed.length})`)}</span>
+              <span className="cli-sec-hint">{L("点击条目查看路径与升级命令", "Click a row to view path and upgrade command")}</span>
             </div>
 
             {installed.length > 0 ? (
@@ -390,7 +411,10 @@ export function CLIToolsSettingsTab({
                                     className="cli-ava-item"
                                     title={
                                       isWorking
-                                        ? `${ag.displayName || ag.name}（${c.workingTopics?.length} 个话题干活中）`
+                                        ? L(
+                                            `${ag.displayName || ag.name}（${c.workingTopics?.length} 个话题干活中）`,
+                                            `${ag.displayName || ag.name} (${c.workingTopics?.length} active topic(s))`,
+                                          )
                                         : ag.displayName || ag.name
                                     }
                                   >
@@ -405,7 +429,7 @@ export function CLIToolsSettingsTab({
                           </div>
 
                           <div className="cli-ver-line">
-                            <span>{c.version || "未知版本"}</span>
+                            <span>{c.version || L("未知版本", "Unknown version")}</span>
                             {c.updateAvailable && c.latest && (
                               <>
                                 <span className="cli-ver-arrow">→</span>
@@ -432,33 +456,43 @@ export function CLIToolsSettingsTab({
                                   ? "cli-btn-soft"
                                   : "btn primary btn-sm"
                               }
-                              title={c.command ? `执行 ${c.command}` : `升级 ${c.label}`}
+                              title={
+                                c.command
+                                  ? L(`执行 ${c.command}`, `Run ${c.command}`)
+                                  : L(`升级 ${c.label}`, `Upgrade ${c.label}`)
+                              }
                               onClick={() => void handleUpgradeOne(c, false)}
                             >
                               <ArrowUp size={12} />
-                              <span>升级</span>
+                              <span>{L("升级", "Upgrade")}</span>
                             </button>
                           ) : c.latest ? (
                             <span className="cli-status-ok">
                               <Check size={12} />
-                              <span>已最新</span>
+                              <span>{L("已最新", "Up to date")}</span>
                             </span>
                           ) : c.command ? (
                             <button
                               type="button"
                               className="btn btn-sm"
-                              title={`无法提前获取最新版本号，点击将直接运行 ${c.command} 检查并升级`}
+                              title={L(
+                                `无法提前获取最新版本号，点击将直接运行 ${c.command} 检查并升级`,
+                                `Latest version cannot be queried ahead of time. Click to run \`${c.command}\` directly.`,
+                              )}
                               onClick={() => void handleUpgradeOne(c, false)}
                             >
                               <RefreshCw size={11} />
-                              <span>检查并升级</span>
+                              <span>{L("检查并升级", "Check & upgrade")}</span>
                             </button>
                           ) : (
                             <span
                               className="cli-status-muted"
-                              title="未识别安装来源或无公开升级入口，请按原安装方式手动更新"
+                              title={L(
+                                "未识别安装来源或无公开升级入口，请按原安装方式手动更新",
+                                "Install source not recognized or no public upgrade command. Update manually.",
+                              )}
                             >
-                              需手动更新
+                              {L("需手动更新", "Manual update")}
                             </span>
                           )}
                         </div>
@@ -469,8 +503,10 @@ export function CLIToolsSettingsTab({
                           <span className="cli-warn-text">
                             <AlertTriangle size={12} />
                             <span>
-                              {warnConfirm.topics.map((t) => `「${t.title}」`).join("、")} 正在使用{" "}
-                              {c.label}，建议空闲后再升级
+                              {L(
+                                `${warnConfirm.topics.map((t) => `「${t.title}」`).join("、")} 正在使用 ${c.label}，建议空闲后再升级`,
+                                `${warnConfirm.topics.map((t) => `“${t.title}”`).join(", ")} currently using ${c.label}. Recommended to upgrade when idle.`,
+                              )}
                             </span>
                           </span>
                           <span className="cli-warn-actions">
@@ -479,14 +515,14 @@ export function CLIToolsSettingsTab({
                               className="btn btn-sm"
                               onClick={() => setWarnConfirm(null)}
                             >
-                              稍后
+                              {L("稍后", "Later")}
                             </button>
                             <button
                               type="button"
                               className="btn primary btn-sm"
                               onClick={() => void handleUpgradeOne(c, true)}
                             >
-                              仍要升级
+                              {L("仍要升级", "Upgrade anyway")}
                             </button>
                           </span>
                         </div>
@@ -507,7 +543,7 @@ export function CLIToolsSettingsTab({
                                   onClick={() => handleCopy(c.id, c.command || "")}
                                 >
                                   <Copy size={11} />
-                                  <span>{copiedId === c.id ? "已复制" : "复制命令"}</span>
+                                  <span>{copiedId === c.id ? L("已复制", "Copied") : L("复制命令", "Copy command")}</span>
                                 </button>
                               )}
                               <button
@@ -515,7 +551,7 @@ export function CLIToolsSettingsTab({
                                 className="btn primary btn-sm"
                                 onClick={() => void handleUpgradeOne(c, false)}
                               >
-                                重试
+                                {L("重试", "Retry")}
                               </button>
                             </span>
                           </div>
@@ -529,19 +565,19 @@ export function CLIToolsSettingsTab({
                         <div className="cli-detail">
                           {pathDisplay && (
                             <div className="cli-detail-row">
-                              <span className="cli-detail-lbl">路径</span>
+                              <span className="cli-detail-lbl">{L("路径", "Path")}</span>
                               <span className="cli-detail-val" title={pathDisplay}>
                                 {pathDisplay}
                               </span>
                             </div>
                           )}
                           <div className="cli-detail-row">
-                            <span className="cli-detail-lbl">命令</span>
+                            <span className="cli-detail-lbl">{L("命令", "Command")}</span>
                             <span
                               className="cli-detail-val"
-                              title={c.command || "未识别安装来源，请按原方式手动更新"}
+                              title={c.command || L("未识别安装来源，请按原方式手动更新", "Install source unrecognized — update manually")}
                             >
-                              {c.command || "未识别安装来源，请按原方式手动更新"}
+                              {c.command || L("未识别安装来源，请按原方式手动更新", "Install source unrecognized — update manually")}
                             </span>
                             {c.command && (
                               <button
@@ -550,7 +586,7 @@ export function CLIToolsSettingsTab({
                                 onClick={() => handleCopy(c.id, c.command || "")}
                               >
                                 <Copy size={11} />
-                                <span>{copiedId === c.id ? "已复制" : "复制"}</span>
+                                <span>{copiedId === c.id ? L("已复制", "Copied") : L("复制", "Copy")}</span>
                               </button>
                             )}
                           </div>
@@ -561,7 +597,7 @@ export function CLIToolsSettingsTab({
                 })}
               </div>
             ) : (
-              <div className="cli-empty-note">未检测到本机已安装的内置 CLI</div>
+              <div className="cli-empty-note">{L("未检测到本机已安装的内置 CLI", "No built-in CLIs detected on this machine")}</div>
             )}
 
             {missing.length > 0 && (
@@ -576,7 +612,7 @@ export function CLIToolsSettingsTab({
                     size={12}
                     className={`cli-missing-chev${isMissingExpanded ? " is-open" : ""}`}
                   />
-                  <span>未安装（{missing.length}）</span>
+                  <span>{L(`未安装（${missing.length}）`, `Not installed (${missing.length})`)}</span>
                 </button>
 
                 {isMissingExpanded && (
@@ -612,7 +648,10 @@ export function CLIToolsSettingsTab({
                               {isInstalling ? (
                                 <div className="cli-install-progress">
                                   <span className="cli-ver-step">
-                                    {c.step || (c.state === "verifying" ? "校验安装结果…" : "正在安装…")}
+                                    {c.step ||
+                                      (c.state === "verifying"
+                                        ? L("校验安装结果…", "Verifying installation…")
+                                        : L("正在安装…", "Installing…"))}
                                   </span>
                                   <div className="cli-progress-track">
                                     <div
@@ -648,10 +687,13 @@ export function CLIToolsSettingsTab({
                                       className="btn ghost btn-sm cli-copy-icon-btn"
                                       title={
                                         copiedId === c.id
-                                          ? "已复制安装命令"
-                                          : `复制${terminalLabel ? ` ${terminalLabel} ` : ""}安装命令`
+                                          ? L("已复制安装命令", "Install command copied")
+                                          : L(
+                                              `复制${terminalLabel ? ` ${terminalLabel} ` : ""}安装命令`,
+                                              `Copy${terminalLabel ? ` ${terminalLabel}` : ""} install command`,
+                                            )
                                       }
-                                      aria-label={`复制 ${c.label} 安装命令`}
+                                      aria-label={L(`复制 ${c.label} 安装命令`, `Copy ${c.label} install command`)}
                                       onClick={() => handleCopy(c.id, copyCmd)}
                                     >
                                       {copiedId === c.id ? (
@@ -669,7 +711,7 @@ export function CLIToolsSettingsTab({
                                     }
                                   >
                                     <Download size={12} />
-                                    <span>下载安装</span>
+                                    <span>{L("下载安装", "Install")}</span>
                                   </button>
                                 </>
                               ) : inst?.missingPrereq ? (
@@ -680,10 +722,13 @@ export function CLIToolsSettingsTab({
                                       className="btn ghost btn-sm cli-copy-icon-btn"
                                       title={
                                         copiedId === c.id
-                                          ? "已复制安装命令"
-                                          : `复制${terminalLabel ? ` ${terminalLabel} ` : ""}命令`
+                                          ? L("已复制安装命令", "Install command copied")
+                                          : L(
+                                              `复制${terminalLabel ? ` ${terminalLabel} ` : ""}命令`,
+                                              `Copy${terminalLabel ? ` ${terminalLabel}` : ""} command`,
+                                            )
                                       }
-                                      aria-label={`复制 ${c.label} 命令`}
+                                      aria-label={L(`复制 ${c.label} 命令`, `Copy ${c.label} command`)}
                                       onClick={() => handleCopy(c.id, copyCmd)}
                                     >
                                       {copiedId === c.id ? (
@@ -697,15 +742,18 @@ export function CLIToolsSettingsTab({
                                     <button
                                       type="button"
                                       className="btn btn-sm"
-                                      title={`需先安装 ${inst.missingPrereq}，点击打开官方下载页`}
+                                      title={L(
+                                        `需先安装 ${inst.missingPrereq}，点击打开官方下载页`,
+                                        `Requires ${inst.missingPrereq}. Click to open official download page.`,
+                                      )}
                                       onClick={() => void openExternalLink(inst.prereqUrl!)}
                                     >
                                       <ExternalLink size={11} />
-                                      <span>安装 {inst.missingPrereq}</span>
+                                      <span>{L(`安装 ${inst.missingPrereq}`, `Install ${inst.missingPrereq}`)}</span>
                                     </button>
                                   ) : (
                                     <span className="cli-status-muted">
-                                      缺少 {inst.missingPrereq}
+                                      {L(`缺少 ${inst.missingPrereq}`, `Missing ${inst.missingPrereq}`)}
                                     </span>
                                   )}
                                 </>
@@ -715,7 +763,10 @@ export function CLIToolsSettingsTab({
                                     <button
                                       type="button"
                                       className="btn btn-sm"
-                                      title={`复制${terminalLabel ? ` ${terminalLabel} ` : ""}命令`}
+                                      title={L(
+                                        `复制${terminalLabel ? ` ${terminalLabel} ` : ""}命令`,
+                                        `Copy${terminalLabel ? ` ${terminalLabel}` : ""} command`,
+                                      )}
                                       onClick={() => handleCopy(c.id, copyCmd)}
                                     >
                                       {copiedId === c.id ? (
@@ -723,21 +774,21 @@ export function CLIToolsSettingsTab({
                                       ) : (
                                         <Copy size={11} />
                                       )}
-                                      <span>{copiedId === c.id ? "已复制" : "复制命令"}</span>
+                                      <span>{copiedId === c.id ? L("已复制", "Copied") : L("复制命令", "Copy command")}</span>
                                     </button>
                                   )}
                                   {inst?.url ? (
                                     <button
                                       type="button"
                                       className="btn btn-sm"
-                                      title={`打开 ${c.label} 官方下载页`}
+                                      title={L(`打开 ${c.label} 官方下载页`, `Open ${c.label} download page`)}
                                       onClick={() => void openExternalLink(inst.url!)}
                                     >
                                       <ExternalLink size={11} />
-                                      <span>{inst.urlLabel || "官方下载页"}</span>
+                                      <span>{inst.urlLabel || L("官方下载页", "Download page")}</span>
                                     </button>
                                   ) : !copyCmd ? (
-                                    <span className="cli-status-muted">需手动安装</span>
+                                    <span className="cli-status-muted">{L("需手动安装", "Manual install")}</span>
                                   ) : null}
                                 </>
                               )}
@@ -745,11 +796,13 @@ export function CLIToolsSettingsTab({
                           </div>
 
                           {isConfirming && inst?.canInstall && (
-                            <div className="cli-confirm-strip" role="region" aria-label="确认安装来源">
+                            <div className="cli-confirm-strip" role="region" aria-label={L("确认安装来源", "Confirm install source")}>
                               <div className="cli-confirm-copy">
                                 <span className="cli-confirm-title">
-                                  通过 {inst.methodLabel || "官方方式"} 安装 {c.label}
-                                  {inst.source ? `（来源：${inst.source}）` : ""}
+                                  {L(
+                                    `通过 ${inst.methodLabel || "官方方式"} 安装 ${c.label}${inst.source ? `（来源：${inst.source}）` : ""}`,
+                                    `Install ${c.label} via ${inst.methodLabel || "official installer"}${inst.source ? ` (source: ${inst.source})` : ""}`,
+                                  )}
                                 </span>
                                 {copyCmd && (
                                   <span className="cli-confirm-cmd" title={copyCmd}>
@@ -764,14 +817,14 @@ export function CLIToolsSettingsTab({
                                   className="btn btn-sm"
                                   onClick={() => setInstallConfirmId(null)}
                                 >
-                                  取消
+                                  {L("取消", "Cancel")}
                                 </button>
                                 <button
                                   type="button"
                                   className="btn primary btn-sm"
                                   onClick={() => void handleInstallOne(c.id)}
                                 >
-                                  确认安装
+                                  {L("确认安装", "Confirm install")}
                                 </button>
                               </span>
                             </div>
@@ -792,7 +845,7 @@ export function CLIToolsSettingsTab({
                                       onClick={() => handleCopy(c.id, copyCmd)}
                                     >
                                       <Copy size={11} />
-                                      <span>{copiedId === c.id ? "已复制" : "复制命令"}</span>
+                                      <span>{copiedId === c.id ? L("已复制", "Copied") : L("复制命令", "Copy command")}</span>
                                     </button>
                                   )}
                                   {inst?.canInstall ? (
@@ -801,7 +854,7 @@ export function CLIToolsSettingsTab({
                                       className="btn primary btn-sm"
                                       onClick={() => void handleInstallOne(c.id)}
                                     >
-                                      重试
+                                      {L("重试", "Retry")}
                                     </button>
                                   ) : inst?.url ? (
                                     <button
@@ -810,7 +863,7 @@ export function CLIToolsSettingsTab({
                                       onClick={() => void openExternalLink(inst.url!)}
                                     >
                                       <ExternalLink size={11} />
-                                      <span>{inst.urlLabel || "官方下载页"}</span>
+                                      <span>{inst.urlLabel || L("官方下载页", "Download page")}</span>
                                     </button>
                                   ) : null}
                                 </span>

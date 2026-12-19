@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, CheckSquare, ShieldCheck, X } from "lucide-react";
 import type { Agent, Approval } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { useI18n } from "../lib/i18n";
 import "./InlineApprovalCard.css";
 
 interface Props {
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
+  const { L } = useI18n();
   const agent = useMemo(
     () => (approval.agentId ? agents.find((a) => a.id === approval.agentId) : undefined),
     [agents, approval.agentId],
@@ -38,7 +40,9 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
   }, [defaultOptId, approval.id]);
 
   const isPending = approval.status === "pending";
-  const label = approval.actionLabel || (approval.kind === "decision" ? "方案拍板" : "系统审批");
+  const label =
+    approval.actionLabel ||
+    (approval.kind === "decision" ? L("方案拍板", "Decision") : L("系统审批", "Approval"));
 
   async function runResolve(body: {
     decision: "approve" | "reject" | "choose";
@@ -63,25 +67,26 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
       if (approval.execStatus === "failed") {
         return (
           <span className="inline-apr-chip is-failed">
-            <X size={11} /> 已批准 · 执行失败
+            <X size={11} /> {L("已批准 · 执行失败", "Approved · Failed")}
           </span>
         );
       }
       return (
         <span className="inline-apr-chip is-approved">
-          <Check size={11} /> {approval.kind === "decision" ? "已拍板" : "已批准"}
+          <Check size={11} />{" "}
+          {approval.kind === "decision" ? L("已拍板", "Decided") : L("已批准", "Approved")}
         </span>
       );
     }
     if (approval.status === "rejected") {
       return (
         <span className="inline-apr-chip is-rejected">
-          <X size={11} /> 已拒绝
+          <X size={11} /> {L("已拒绝", "Rejected")}
         </span>
       );
     }
     if (approval.status === "canceled") {
-      return <span className="inline-apr-chip is-rejected">已撤回</span>;
+      return <span className="inline-apr-chip is-rejected">{L("已撤回", "Canceled")}</span>;
     }
     if (approval.kind === "decision") {
       return (
@@ -169,7 +174,10 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                     });
                   }
                 }}
-                placeholder={`可选附言（随拍板结果一起发给${agent?.displayName || approval.agentName || "成员"}）`}
+                placeholder={L(
+                  `可选附言（随拍板结果一起发给${agent?.displayName || approval.agentName || "成员"}）`,
+                  `Optional note for ${agent?.displayName || approval.agentName || "member"}`,
+                )}
                 disabled={submitting}
               />
             )}
@@ -187,7 +195,7 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
               }}
             >
               <Check size={13} />
-              <span>{submitting ? "提交中…" : "确认拍板"}</span>
+              <span>{submitting ? L("提交中…", "Submitting…") : L("确认拍板", "Confirm decision")}</span>
             </button>
           </div>
         ) : (
@@ -207,7 +215,10 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                       setRejectOpen(false);
                     }
                   }}
-                  placeholder={`写一句拒绝理由（可选，会回传给${agent?.displayName || approval.agentName || "成员"}）`}
+                  placeholder={L(
+                    `写一句拒绝理由（可选，会回传给${agent?.displayName || approval.agentName || "成员"}）`,
+                    `Optional reason for rejecting (sent to ${agent?.displayName || approval.agentName || "member"})`,
+                  )}
                   disabled={submitting}
                 />
                 <button
@@ -216,7 +227,7 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                   disabled={submitting}
                   onClick={() => void runResolve({ decision: "reject", reason: rejectReason })}
                 >
-                  确认拒绝
+                  {L("确认拒绝", "Reject")}
                 </button>
                 <button
                   type="button"
@@ -224,12 +235,14 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                   disabled={submitting}
                   onClick={() => setRejectOpen(false)}
                 >
-                  取消
+                  {L("取消", "Cancel")}
                 </button>
               </div>
             )}
             <div className="inline-apr-foot">
-              <span className="inline-apr-gate-hint">服务端门禁 · 批准前不产生副作用</span>
+              <span className="inline-apr-gate-hint">
+                {L("服务端门禁 · 批准前不产生副作用", "Server-gated · No side effects until approved")}
+              </span>
               <div className="inline-apr-btns">
                 {!rejectOpen && (
                   <button
@@ -238,7 +251,7 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                     disabled={submitting}
                     onClick={() => setRejectOpen(true)}
                   >
-                    拒绝
+                    {L("拒绝", "Reject")}
                   </button>
                 )}
                 <button
@@ -248,7 +261,7 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                   onClick={() => void runResolve({ decision: "approve" })}
                 >
                   <Check size={13} />
-                  <span>{submitting ? "执行中…" : "批准并执行"}</span>
+                  <span>{submitting ? L("执行中…", "Running…") : L("批准并执行", "Approve & run")}</span>
                 </button>
               </div>
             </div>
@@ -259,21 +272,25 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
           <div className="inline-apr-settled-main">
             {approval.status === "approved"
               ? approval.chosenOption
-                ? `已拍板：${approval.chosenOption}`
-                : "已批准"
+                ? L(`已拍板：${approval.chosenOption}`, `Decided: ${approval.chosenOption}`)
+                : L("已批准", "Approved")
               : approval.status === "rejected"
-                ? "已拒绝"
-                : "已撤回"}
+                ? L("已拒绝", "Rejected")
+                : L("已撤回", "Canceled")}
           </div>
           {approval.execStatus === "succeeded" && approval.execSummary && (
             <div className="inline-apr-settled-sub">{approval.execSummary}</div>
           )}
           {approval.execStatus === "failed" && approval.execError && (
-            <div className="inline-apr-settled-err">执行失败：{approval.execError}</div>
+            <div className="inline-apr-settled-err">
+              {L(`执行失败：${approval.execError}`, `Execution failed: ${approval.execError}`)}
+            </div>
           )}
           {approval.decisionReason && (
             <div className="inline-apr-settled-sub">
-              {approval.kind === "decision" ? "附言" : "理由"}：{approval.decisionReason}
+              {approval.kind === "decision"
+                ? L(`附言：${approval.decisionReason}`, `Note: ${approval.decisionReason}`)
+                : L(`理由：${approval.decisionReason}`, `Reason: ${approval.decisionReason}`)}
             </div>
           )}
         </div>

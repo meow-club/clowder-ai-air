@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export const TOPIC_LINK_PREFIX = "clowder://topic/";
 
 const TOPIC_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -37,7 +39,9 @@ export function buildTopicMarkdownLink(topicId: string, title: string): string {
 
 export function formatTopicChipFallbackLabel(topicId: string): string {
   const clean = cleanTopicId(topicId);
-  return clean.length > 10 ? `话题 ${clean.slice(0, 8)}` : `话题 ${clean || "?"}`;
+  return clean.length > 10
+    ? tr(`话题 ${clean.slice(0, 8)}`, `Topic ${clean.slice(0, 8)}`)
+    : tr(`话题 ${clean || "?"}`, `Topic ${clean || "?"}`);
 }
 
 /**

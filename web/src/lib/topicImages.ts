@@ -1,5 +1,6 @@
 import { topicFileRawUrl, type Message } from "./api.ts";
 import { parseLocalFileRef, resolveRelativeFileRef } from "./fileRef.ts";
+import { tr } from "./i18n.ts";
 
 export interface LightboxImageItem {
   src: string;
@@ -139,7 +140,7 @@ export function collectTopicImages(messages: readonly Message[], topicId?: strin
         if (!ev.images || ev.images.length === 0) continue;
         for (const img of ev.images) {
           if (!img.url) continue;
-          const label = img.name?.trim() || (img.path ? basenameOf(img.path) : "图片");
+          const label = img.name?.trim() || (img.path ? basenameOf(img.path) : tr("图片", "Image"));
           pushUnique({
             src: img.url,
             alt: label,

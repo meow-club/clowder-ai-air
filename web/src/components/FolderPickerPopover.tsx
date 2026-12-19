@@ -10,6 +10,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type DirListing, type Project } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { useI18n } from "../lib/i18n";
 import "./FolderPickerPopover.css";
 
 export function shortenHomePath(p: string): string {
@@ -51,6 +52,7 @@ export function FolderPickerPopover({
   onSelectNone,
   onClose,
 }: FolderPickerPopoverProps) {
+  const { L } = useI18n();
   const [query, setQuery] = useState("");
   const [picking, setPicking] = useState(false);
   const [errMsg, setErrMsg] = useState("");
@@ -239,7 +241,7 @@ export function FolderPickerPopover({
           </span>
         </span>
         {isDisabled ? (
-          <span className="fp-item-state">已挂</span>
+          <span className="fp-item-state">{L("已挂", "Attached")}</span>
         ) : isSelected ? (
           <Check size={14} color="var(--blue)" strokeWidth={2.2} style={{ flexShrink: 0 }} />
         ) : null}
@@ -278,7 +280,7 @@ export function FolderPickerPopover({
             <button
               type="button"
               className="fp-browse-back"
-              title="返回上一级"
+              title={L("返回上一级", "Up one level")}
               onClick={() => {
                 if (dirListing?.parent) {
                   void openFallbackBrowser(dirListing.parent);
@@ -288,7 +290,7 @@ export function FolderPickerPopover({
               }}
             >
               <ChevronLeft size={14} />
-              <span>{dirListing ? shortenHomePath(dirListing.path) : "加载中…"}</span>
+              <span>{dirListing ? shortenHomePath(dirListing.path) : L("加载中…", "Loading…")}</span>
             </button>
             <button
               type="button"
@@ -300,15 +302,15 @@ export function FolderPickerPopover({
                 onClose();
               }}
             >
-              选择此目录
+              {L("选择此目录", "Select folder")}
             </button>
           </div>
           {errMsg && <div className="fp-err">{errMsg}</div>}
           <div className="fp-menu-list">
             {loadingDir ? (
-              <div className="fp-empty">正在读取目录…</div>
+              <div className="fp-empty">{L("正在读取目录…", "Loading folders…")}</div>
             ) : !dirListing || dirListing.dirs.length === 0 ? (
-              <div className="fp-empty">此目录下没有子文件夹</div>
+              <div className="fp-empty">{L("此目录下没有子文件夹", "No subfolders here")}</div>
             ) : (
               dirListing.dirs.map((d) => (
                 <button
@@ -339,8 +341,8 @@ export function FolderPickerPopover({
                 setKbIndex(val.trim() ? 0 : -1);
               }}
               onKeyDown={handleSearchKeyDown}
-              placeholder="搜索目录名或路径…"
-              aria-label="筛选项目"
+              placeholder={L("搜索目录名或路径…", "Filter by folder name or path…")}
+              aria-label={L("筛选项目", "Filter projects")}
             />
             <span className="fp-kbd-hint" aria-hidden="true">
               ↑↓ ↵
@@ -365,8 +367,8 @@ export function FolderPickerPopover({
                     className={noneSelected ? "fp-ico-accent" : "fp-ico"}
                   />
                   <span className="fp-item-text">
-                    <span className="fp-item-name">纯对话（不关联目录）</span>
-                    <span className="fp-item-sub">自由问答</span>
+                    <span className="fp-item-name">{L("纯对话（不关联目录）", "Chat only (no folder)")}</span>
+                    <span className="fp-item-sub">{L("自由问答", "General Q&A")}</span>
                   </span>
                   {noneSelected && (
                     <Check
@@ -384,18 +386,18 @@ export function FolderPickerPopover({
             {filteredProjects.length === 0 ? (
               <div className="fp-empty">
                 {projects.length === 0
-                  ? "暂无已挂载项目，点下方选择本地目录"
-                  : "没有匹配的目录，可从下方添加本地目录"}
+                  ? L("暂无已挂载项目，点下方选择本地目录", "No projects yet — pick a local folder below")
+                  : L("没有匹配的目录，可从下方添加本地目录", "No matching folders — add a local folder below")}
               </div>
             ) : hasRecentSplit ? (
               <>
                 <div className="fp-sec-label">
-                  <span>最近常用</span>
+                  <span>{L("最近常用", "Recent")}</span>
                   <span>{recentProjects.length}</span>
                 </div>
                 {recentProjects.map(renderProjectRow)}
                 <div className="fp-sec-label is-spaced">
-                  <span>全部已挂目录</span>
+                  <span>{L("全部已挂目录", "All projects")}</span>
                   <span>{otherProjects.length}</span>
                 </div>
                 {otherProjects.map(renderProjectRow)}
@@ -415,10 +417,10 @@ export function FolderPickerPopover({
               <FolderOpen size={13} />
               <span>
                 {picking
-                  ? "正在打开目录选择器…"
+                  ? L("正在打开目录选择器…", "Opening folder picker…")
                   : showNoneRow
-                    ? "添加其他本地目录…"
-                    : "选择本地目录…"}
+                    ? L("添加其他本地目录…", "Add another local folder…")
+                    : L("选择本地目录…", "Choose local folder…")}
               </span>
             </button>
           </div>

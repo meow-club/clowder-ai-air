@@ -1,6 +1,7 @@
 import { FileText, Film, Globe, Music } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { RelayImage, useRelayMediaUrl } from "./RelayImage";
 import { formatRelativeWorkTime, formatWorkSize } from "./WorkPreviewSurface";
@@ -56,6 +57,7 @@ function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
 
 /** Thumbnail renderer shared by the Works Library and Recent Works section. */
 export function WorkCardThumbnail({ work }: { work: Work }) {
+  const { L } = useI18n();
   const latest = work.latest;
   const rawUrl = latest ? workVersionRawUrl(work.id, latest.version) : "";
 
@@ -82,7 +84,7 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
         ) : (
           <div className="work-doc-thumb-excerpt" style={{ color: "var(--ink-3)" }}>
             {isPdf
-              ? `PDF 文档 · ${formatWorkSize(latest?.sizeBytes ?? 0)}`
+              ? L(`PDF 文档 · ${formatWorkSize(latest?.sizeBytes ?? 0)}`, `PDF · ${formatWorkSize(latest?.sizeBytes ?? 0)}`)
               : formatWorkSize(latest?.sizeBytes ?? 0)}
           </div>
         )}
@@ -97,7 +99,7 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
         <>
           <Film size={22} />
           <span style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
-            {latest?.fileName || "视频作品"}
+            {latest?.fileName || L("视频作品", "Video")}
           </span>
         </>
       ) : (
@@ -137,6 +139,7 @@ interface WorkCardProps {
 
 /** Borderless surface preview card for a published work. */
 export function WorkCard({ work, agent, onClick }: WorkCardProps) {
+  const { resolvedLocale } = useI18n();
   return (
     <button type="button" className="work-card" onClick={onClick}>
       <div className="work-card-thumb">
@@ -154,7 +157,9 @@ export function WorkCard({ work, agent, onClick }: WorkCardProps) {
               {work.topicTitle || work.projectName || work.slug}
             </span>
           </div>
-          <span style={{ flexShrink: 0 }}>{formatRelativeWorkTime(work.updatedAt)}</span>
+          <span style={{ flexShrink: 0 }}>
+            {formatRelativeWorkTime(work.updatedAt, resolvedLocale)}
+          </span>
         </div>
       </div>
     </button>

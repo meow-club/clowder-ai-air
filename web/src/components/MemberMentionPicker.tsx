@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CatCafePreset, DetectedHarness, RoutingDecision } from "../lib/api";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
+import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import "./MemberMentionPicker.css";
 
@@ -109,6 +110,7 @@ export function MemberMentionPicker({
   placement = "up",
   routingPreview = null,
 }: MemberMentionPickerProps) {
+  const { L } = useI18n();
   const { presets } = useUIStyle();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -210,10 +212,13 @@ export function MemberMentionPicker({
     summary.kind !== "empty"
       ? summary.tooltip
       : mentionedAll
-        ? "已呼叫：全体成员（点击调整）"
+        ? L("已呼叫：全体成员（点击调整）", "Mentioning: All members (click to change)")
         : selectedAgents.length > 0
-          ? `已呼叫：${selectedAgents.map((a) => a.displayName).join("、")}（点击调整）`
-          : "选择要呼叫的成员";
+          ? L(
+              `已呼叫：${selectedAgents.map((a) => a.displayName).join("、")}（点击调整）`,
+              `Mentioning: ${selectedAgents.map((a) => a.displayName).join(", ")} (click to change)`,
+            )
+          : L("选择要呼叫的成员", "Mention members");
 
   const triggerClass = [
     "mention-picker-trigger",
@@ -226,9 +231,9 @@ export function MemberMentionPicker({
     .join(" ");
 
   const targetNameLabel = (targets: Agent[], isAll: boolean) => {
-    if (isAll) return "全员";
+    if (isAll) return L("全员", "All");
     if (targets.length === 1) return targets[0].displayName;
-    return `${targets.length} 位`;
+    return L(`${targets.length} 位`, `${targets.length}`);
   };
 
   return (
@@ -268,7 +273,7 @@ export function MemberMentionPicker({
         ) : summary.kind === "steer" ? (
           <>
             <span className="mention-steer-dot" aria-hidden="true" />
-            <span className="mention-picker-prefix is-steer">插话</span>
+            <span className="mention-picker-prefix is-steer">{L("插话", "Steer")}</span>
             <span className="mention-avatar-stack">
               {stackAgents.map((a) => (
                 <span key={a.id} className="mention-stack-item">
@@ -285,7 +290,7 @@ export function MemberMentionPicker({
           </>
         ) : summary.kind === "fallback" ? (
           <>
-            <span className="mention-picker-prefix">发给</span>
+            <span className="mention-picker-prefix">{L("发给", "To")}</span>
             <span className="mention-avatar-stack">
               {stackAgents.map((a) => (
                 <span key={a.id} className="mention-stack-item">
@@ -306,7 +311,7 @@ export function MemberMentionPicker({
         ) : (
           <>
             <AtSign size={13.5} className="mention-picker-ico" />
-            <span>呼叫成员</span>
+            <span>{L("呼叫成员", "Mention")}</span>
             <span className="mention-avatar-stack" aria-hidden="true">
               {agents.slice(0, 3).map((a) => (
                 <span key={a.id} className="mention-stack-item">
@@ -322,20 +327,20 @@ export function MemberMentionPicker({
         <div
           className={`member-pop${placement === "down" ? " is-down" : " is-up"}`}
           role="menu"
-          aria-label="选择要呼叫的成员"
+          aria-label={L("选择要呼叫的成员", "Select members to mention")}
         >
           <div className="member-pop-head">
-            <span>选择要呼叫的成员</span>
+            <span>{L("选择要呼叫的成员", "Mention members")}</span>
             {hasExplicitDraft || summary.kind === "explicit" ? (
               <button
                 type="button"
                 className="member-pop-clear"
                 onClick={clearAll}
               >
-                清空
+                {L("清空", "Clear")}
               </button>
             ) : (
-              <span>可多选</span>
+              <span>{L("可多选", "Multi-select")}</span>
             )}
           </div>
 
@@ -361,7 +366,7 @@ export function MemberMentionPicker({
                         <span className="member-pop-name">{a.displayName}</span>
                         {!sel && isImplicitHit && (
                           <span className="member-pop-default">
-                            {summary.kind === "steer" ? "实时插话" : "当前默认"}
+                            {summary.kind === "steer" ? L("实时插话", "Steer") : L("当前默认", "Default")}
                           </span>
                         )}
                       </span>
@@ -371,7 +376,7 @@ export function MemberMentionPicker({
                           {spec.modelShortLabel ? "×" : "·"}
                         </span>
                         <span className="member-pop-model">
-                          {spec.modelShortLabel || "默认模型"}
+                          {spec.modelShortLabel || L("默认模型", "Default model")}
                         </span>
                       </span>
                     </span>
@@ -405,8 +410,8 @@ export function MemberMentionPicker({
               <span className="member-pop-all-ico">
                 <Users size={13.5} />
               </span>
-              <span className="member-pop-name">全体成员</span>
-              <span className="member-pop-sub">@all 并行</span>
+              <span className="member-pop-name">{L("全体成员", "All members")}</span>
+              <span className="member-pop-sub">{L("@all 并行", "@all parallel")}</span>
             </span>
             {mentionedAll && <Check size={13} className="member-pop-check" />}
           </button>

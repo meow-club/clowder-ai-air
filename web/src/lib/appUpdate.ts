@@ -10,6 +10,7 @@ import {
   restartDesktopUpdate,
   subscribeDesktopUpdateEvents,
 } from "./desktopBridge.ts";
+import { tr } from "./i18n.ts";
 
 export interface AppUpdateViewState {
   autoCheck: boolean | null;
@@ -318,7 +319,10 @@ function startReloadWatch(targetVersion: string): void {
       reloadPollingTimer = window.setTimeout(() => void tick(), RELOAD_POLL_MS);
     } else {
       setState({
-        actionError: "更新包已安装，如页面未自动刷新，请手动刷新页面或重启客户端。",
+        actionError: tr(
+          "更新包已安装，如页面未自动刷新，请手动刷新页面或重启客户端。",
+          "Update installed. If the page does not reload automatically, please refresh or restart the app.",
+        ),
       });
     }
   };
@@ -374,7 +378,9 @@ export async function applyAppUpdate(): Promise<void> {
     if (state.status.state === "waiting_idle") {
       const res = await restartDesktopUpdate();
       if (!res.ok) {
-        setState({ actionError: res.error || "重启失败，请手动重启客户端" });
+        setState({
+          actionError: res.error || tr("重启失败，请手动重启客户端", "Restart failed — please restart the app manually"),
+        });
         return;
       }
       if (res.status) applyIncomingStatus(res.status);
@@ -383,7 +389,7 @@ export async function applyAppUpdate(): Promise<void> {
     const res = await applyDesktopUpdate();
     if (!res.ok) {
       if (res.status) applyIncomingStatus(res.status);
-      setState({ actionError: res.error || "启动更新失败" });
+      setState({ actionError: res.error || tr("启动更新失败", "Failed to start update") });
       return;
     }
     if (res.status) applyIncomingStatus(res.status);

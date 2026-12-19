@@ -1,4 +1,5 @@
 import type { DiscoveredPlugin, PluginInfo } from "./api";
+import { tr } from "./i18n.ts";
 
 export type PluginOriginFilter = "all" | "official" | "community" | "local";
 
@@ -8,12 +9,20 @@ export interface PluginKindChip {
   count: number;
 }
 
-const KNOWN_KIND_LABELS: Record<string, string> = {
-  "cli-harness": "CLI 接入",
-  "event-bridge": "事件渠道",
-  "usage-probe": "用量探针",
-  tool: "工具",
-};
+function knownKindLabel(kind: string): string | undefined {
+  switch (kind) {
+    case "cli-harness":
+      return tr("CLI 接入", "CLI Harness");
+    case "event-bridge":
+      return tr("事件渠道", "Event Bridge");
+    case "usage-probe":
+      return tr("用量探针", "Usage Probe");
+    case "tool":
+      return tr("工具", "Tool");
+    default:
+      return undefined;
+  }
+}
 
 const KNOWN_KIND_ORDER = ["cli-harness", "event-bridge", "usage-probe", "tool"];
 const OFFICIAL_REPO_SUBSTR = "meow-club/clowder-ai-air-plugin";
@@ -25,7 +34,7 @@ export function normalizePluginKind(raw?: string): string {
 
 export function formatPluginKindLabel(kind: string): string {
   const norm = normalizePluginKind(kind);
-  return KNOWN_KIND_LABELS[norm] ?? norm;
+  return knownKindLabel(norm) ?? norm;
 }
 
 export function installedPluginOrigin(p: PluginInfo): Exclude<PluginOriginFilter, "all"> {
@@ -68,7 +77,7 @@ export function buildKindChips<T extends { kind?: string }>(items: T[]): PluginK
     .sort();
   orderedKinds.push(...extraKinds);
 
-  const chips: PluginKindChip[] = [{ kind: "", label: "全部", count: items.length }];
+  const chips: PluginKindChip[] = [{ kind: "", label: tr("全部", "All"), count: items.length }];
   for (const k of orderedKinds) {
     const c = counts.get(k) ?? 0;
     if (c === 0 && items.length > 0 && k !== "cli-harness") continue;

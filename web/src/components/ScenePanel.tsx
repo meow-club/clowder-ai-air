@@ -37,6 +37,7 @@ import {
   matchProjectRelativePath,
   parentDirOfPath,
 } from "../lib/fileRef";
+import { useI18n } from "../lib/i18n";
 import { isTabPinned, type WorkbenchTab } from "../lib/workbenchTabs";
 import { isImeComposing } from "../lib/ime";
 import { formatWorkToken } from "../lib/works";
@@ -45,18 +46,12 @@ import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
-import { WORK_KIND_LABELS, formatRelativeWorkTime } from "./WorkPreviewSurface";
+import { formatRelativeWorkTime, getWorkKindLabel } from "./WorkPreviewSurface";
 import { type BrowsingWorktree } from "./WorktreePopover";
 import "./ScenePanel.css";
 
 type PanelTab = "files" | "works" | "changes";
 type SortMode = "name" | "modified" | "type";
-
-const SORT_LABELS: Record<SortMode, string> = {
-  name: "名称",
-  modified: "修改时间",
-  type: "类型",
-};
 
 function readInitialShowHidden(): boolean {
   try {
@@ -184,7 +179,13 @@ export function ScenePanel({
   width,
   resizer,
 }: ScenePanelProps) {
+  const { L, resolvedLocale } = useI18n();
   const fileActions = useFileActions();
+  const sortLabels: Record<SortMode, string> = {
+    name: L("名称", "Name"),
+    modified: L("修改时间", "Modified"),
+    type: L("类型", "Type"),
+  };
   const openTabIds = useMemo(() => new Set(workbenchTabs.map((t) => t.id)), [workbenchTabs]);
   const openFilePaths = useMemo(() => {
     const paths = new Set<string>();
@@ -756,7 +757,11 @@ export function ScenePanel({
   );
   const changeCount = changeRepos.reduce((sum, repo) => sum + repo.files.length, 0);
   const searchPlaceholder =
-    activeTab === "files" ? "搜索文件" : activeTab === "changes" ? "搜索更改" : "搜索本话题作品";
+    activeTab === "files"
+      ? L("搜索文件", "Search files")
+      : activeTab === "changes"
+        ? L("搜索更改", "Search changes")
+        : L("搜索本话题作品", "Search topic works");
 
   const renderInlineCreateRow = (depth: number) => {
     if (!creating) return null;
@@ -774,7 +779,7 @@ export function ScenePanel({
             className="tree-create-input"
             value={createName}
             disabled={createBusy}
-            placeholder={creating.isDir ? "输入文件夹名…" : "输入文件名…"}
+            placeholder={creating.isDir ? L("输入文件夹名…", "Folder name…") : L("输入文件名…", "File name…")}
             onChange={(e) => {
               setCreateName(e.target.value);
               if (createError) setCreateError("");
@@ -817,7 +822,7 @@ export function ScenePanel({
         <>
           {isCreatingHere && renderInlineCreateRow(depth)}
           <div className="tree-meta" style={{ paddingLeft: indent + 6 }}>
-            读取中…
+            {L("读取中…", "Loading…")}
           </div>
         </>
       );
@@ -825,7 +830,7 @@ export function ScenePanel({
     if (treeErrors[dirPath]) {
       return (
         <div className="tree-meta" style={{ paddingLeft: indent + 6, color: "var(--danger)" }}>
-          无法读取目录
+          {L("无法读取目录", "Unable to read folder")}
         </div>
       );
     }
@@ -839,7 +844,7 @@ export function ScenePanel({
     if (visibleEntries.length === 0 && !isCreatingHere) {
       return (
         <div className="tree-meta" style={{ paddingLeft: indent + 6 }}>
-          空目录
+          {L("空目录", "Empty folder")}
         </div>
       );
     }
@@ -879,7 +884,10 @@ export function ScenePanel({
                       quoteRef: dirRef,
                     });
                   }}
-                  title={`${entry.path}（可拖入对话引用，右键更多操作）`}
+                  title={L(
+                    `${entry.path}（可拖入对话引用，右键更多操作）`,
+                    `${entry.path} (drag to quote, right-click for more)`,
+                  )}
                 >
                   {isOpen ? (
                     <ChevronDown size={14} className="tree-chev" />
@@ -890,7 +898,7 @@ export function ScenePanel({
                   <button
                     type="button"
                     className="tree-quote-btn"
-                    title="引用目录路径到输入框"
+                    title={L("引用目录路径到输入框", "Quote folder path in composer")}
                     onClick={(e) => {
                       e.stopPropagation();
                       onQuoteFile(dirRef);
@@ -917,7 +925,10 @@ export function ScenePanel({
                 e.dataTransfer.setData("text/plain", fileRef);
                 e.dataTransfer.effectAllowed = "copy";
               }}
-              title={`${entry.path}（点击预览，拖入对话或右键更多操作）`}
+              title={L(
+                `${entry.path}（点击预览，拖入对话或右键更多操作）`,
+                `${entry.path} (click to preview, drag to quote, right-click for more)`,
+              )}
               onClick={() => {
                 setSelectedPath(entry.path);
                 setSelectedIsDir(false);
@@ -939,7 +950,7 @@ export function ScenePanel({
               <button
                 type="button"
                 className="tree-quote-btn"
-                title="引用文件路径到输入框"
+                title={L("引用文件路径到输入框", "Quote file path in composer")}
                 onClick={(e) => {
                   e.stopPropagation();
                   onQuoteFile(fileRef);
@@ -971,7 +982,7 @@ export function ScenePanel({
               className="wb-tabs"
               ref={tabStripRef}
               role="tablist"
-              aria-label="已打开的工作台标签"
+              aria-label={L("已打开的工作台标签", "Open workbench tabs")}
               onWheel={(event) => {
                 if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
                   event.currentTarget.scrollLeft += event.deltaY;
@@ -984,12 +995,18 @@ export function ScenePanel({
                 const pinned = isTabPinned(tab);
                 const fullTooltip =
                   tab.kind === "diff"
-                    ? `${tab.repoName}/${tab.relPath}（Git 更改）`
+                    ? L(
+                        `${tab.repoName}/${tab.relPath}（Git 更改）`,
+                        `${tab.repoName}/${tab.relPath} (Git changes)`,
+                      )
                     : tab.kind === "file"
                       ? tab.fileRef
                       : tab.kind === "work"
-                        ? `作品 · ${tab.title}${tab.version ? ` v${tab.version}` : ""}`
-                        : `交互视图 · ${tab.title}`;
+                        ? L(
+                            `作品 · ${tab.title}${tab.version ? ` v${tab.version}` : ""}`,
+                            `Work · ${tab.title}${tab.version ? ` v${tab.version}` : ""}`,
+                          )
+                        : L(`交互视图 · ${tab.title}`, `Interactive view · ${tab.title}`);
                 return (
                   <div
                     key={tab.id}
@@ -1033,8 +1050,12 @@ export function ScenePanel({
                     <button
                       type="button"
                       className={`wb-tab-btn${pinned ? " is-pinned" : ""}`}
-                      title={pinned ? "取消固定" : "固定标签"}
-                      aria-label={`${pinned ? "取消固定" : "固定"} ${tab.title}`}
+                      title={pinned ? L("取消固定", "Unpin") : L("固定标签", "Pin tab")}
+                      aria-label={
+                        pinned
+                          ? L(`取消固定 ${tab.title}`, `Unpin ${tab.title}`)
+                          : L(`固定 ${tab.title}`, `Pin ${tab.title}`)
+                      }
                       aria-pressed={pinned}
                       onAuxClick={(e) => e.stopPropagation()}
                       onClick={(e) => {
@@ -1048,8 +1069,8 @@ export function ScenePanel({
                       <button
                         type="button"
                         className="wb-tab-btn"
-                        title="关闭标签"
-                        aria-label={`关闭 ${tab.title}`}
+                        title={L("关闭标签", "Close tab")}
+                        aria-label={L(`关闭 ${tab.title}`, `Close ${tab.title}`)}
                         onAuxClick={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1064,14 +1085,14 @@ export function ScenePanel({
               })}
             </div>
             <span className="scene-head-sep" aria-hidden="true" />
-            <div className="scene-nav-compact" ref={sceneTabsRef} role="tablist" aria-label="工作台面板">
+            <div className="scene-nav-compact" ref={sceneTabsRef} role="tablist" aria-label={L("工作台面板", "Workbench panels")}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === "files"}
                 className={`scene-nav-btn${activeTab === "files" ? " is-active" : ""}`}
-                title="文件"
-                aria-label="文件"
+                title={L("文件", "Files")}
+                aria-label={L("文件", "Files")}
                 onClick={() => setActiveTab("files")}
               >
                 <Files size={14} strokeWidth={1.8} />
@@ -1081,8 +1102,8 @@ export function ScenePanel({
                 role="tab"
                 aria-selected={activeTab === "works"}
                 className={`scene-nav-btn${activeTab === "works" ? " is-active" : ""}`}
-                title={topicWorks.length > 0 ? `作品（${topicWorks.length}）` : "作品"}
-                aria-label={topicWorks.length > 0 ? `作品（${topicWorks.length}）` : "作品"}
+                title={topicWorks.length > 0 ? L(`作品（${topicWorks.length}）`, `Works (${topicWorks.length})`) : L("作品", "Works")}
+                aria-label={topicWorks.length > 0 ? L(`作品（${topicWorks.length}）`, `Works (${topicWorks.length})`) : L("作品", "Works")}
                 onClick={() => setActiveTab("works")}
               >
                 <Layers size={14} strokeWidth={1.8} />
@@ -1095,8 +1116,8 @@ export function ScenePanel({
                 role="tab"
                 aria-selected={activeTab === "changes"}
                 className={`scene-nav-btn${activeTab === "changes" ? " is-active" : ""}`}
-                title={changeCount > 0 ? `更改（${changeCount}）` : "更改"}
-                aria-label={changeCount > 0 ? `更改（${changeCount}）` : "更改"}
+                title={changeCount > 0 ? L(`更改（${changeCount}）`, `Changes (${changeCount})`) : L("更改", "Changes")}
+                aria-label={changeCount > 0 ? L(`更改（${changeCount}）`, `Changes (${changeCount})`) : L("更改", "Changes")}
                 onClick={() => {
                   setActiveTab("changes");
                   if (activeTab !== "changes") void loadChanges();
@@ -1109,8 +1130,8 @@ export function ScenePanel({
                 <button
                   type="button"
                   className={`scene-head-plus${refPickerOpen ? " is-active" : ""}`}
-                  title={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
-                  aria-label={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
+                  title={topic.projects.length === 0 ? L("挂载工作目录", "Attach workspace folder") : L("附挂参考目录", "Attach reference folder")}
+                  aria-label={topic.projects.length === 0 ? L("挂载工作目录", "Attach workspace folder") : L("附挂参考目录", "Attach reference folder")}
                   onClick={() => onRefPickerOpenChange(!refPickerOpen)}
                 >
                   <Plus size={15} strokeWidth={1.8} />
@@ -1119,7 +1140,7 @@ export function ScenePanel({
             </div>
           </>
         ) : (
-          <div className="scene-tabs" ref={sceneTabsRef} role="tablist" aria-label="右侧面板">
+          <div className="scene-tabs" ref={sceneTabsRef} role="tablist" aria-label={L("右侧面板", "Right panel")}>
             <button
               type="button"
               role="tab"
@@ -1128,7 +1149,7 @@ export function ScenePanel({
               onClick={() => setActiveTab("files")}
             >
               <Files size={14} strokeWidth={1.8} />
-              <span>文件</span>
+              <span>{L("文件", "Files")}</span>
             </button>
             <button
               type="button"
@@ -1138,7 +1159,7 @@ export function ScenePanel({
               onClick={() => setActiveTab("works")}
             >
               <Layers size={14} strokeWidth={1.8} />
-              <span>作品</span>
+              <span>{L("作品", "Works")}</span>
               {topicWorks.length > 0 && (
                 <span className="scene-tab-count">{topicWorks.length}</span>
               )}
@@ -1154,14 +1175,14 @@ export function ScenePanel({
               }}
             >
               <FileDiff size={14} strokeWidth={1.8} />
-              <span>更改</span>
+              <span>{L("更改", "Changes")}</span>
               {changeCount > 0 && <span className="scene-tab-count">{changeCount}</span>}
             </button>
             <button
               type="button"
               className={`scene-head-plus${refPickerOpen ? " is-active" : ""}`}
-              title={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
-              aria-label={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
+              title={topic.projects.length === 0 ? L("挂载工作目录", "Attach workspace folder") : L("附挂参考目录", "Attach reference folder")}
+              aria-label={topic.projects.length === 0 ? L("挂载工作目录", "Attach workspace folder") : L("附挂参考目录", "Attach reference folder")}
               onClick={() => onRefPickerOpenChange(!refPickerOpen)}
             >
               <Plus size={15} strokeWidth={1.8} />
@@ -1174,8 +1195,8 @@ export function ScenePanel({
             <button
               type="button"
               className={`icon-btn${expanded ? " is-active" : ""}`}
-              title={expanded ? "还原分栏视图（Esc）" : "展开占满工作区"}
-              aria-label={expanded ? "还原分栏视图" : "展开占满工作区"}
+              title={expanded ? L("还原分栏视图（Esc）", "Restore split view (Esc)") : L("展开占满工作区", "Expand panel")}
+              aria-label={expanded ? L("还原分栏视图", "Restore split view") : L("展开占满工作区", "Expand panel")}
               aria-pressed={expanded}
               onClick={onToggleExpanded}
             >
@@ -1190,8 +1211,8 @@ export function ScenePanel({
           <button
             type="button"
             className="icon-btn"
-            title="收起工作台"
-            aria-label="收起工作台"
+            title={L("收起工作台", "Collapse panel")}
+            aria-label={L("收起工作台", "Collapse panel")}
             onClick={onClose}
           >
             <PanelRight size={15} strokeWidth={1.7} />
@@ -1226,7 +1247,7 @@ export function ScenePanel({
               aria-haspopup="menu"
               aria-expanded={sortMenuOpen}
             >
-              <span>{SORT_LABELS[sortMode]}</span>
+              <span>{sortLabels[sortMode]}</span>
               <ChevronDown size={13} strokeWidth={1.8} />
             </button>
             {sortMenuOpen && (
@@ -1243,7 +1264,7 @@ export function ScenePanel({
                       setSortMenuOpen(false);
                     }}
                   >
-                    <span>{SORT_LABELS[mode]}</span>
+                    <span>{sortLabels[mode]}</span>
                     {sortMode === mode && <Check size={13} strokeWidth={2.2} />}
                   </button>
                 ))}
@@ -1255,8 +1276,8 @@ export function ScenePanel({
             <button
               type="button"
               className="scene-act-btn"
-              title="新建文件"
-              aria-label="新建文件"
+              title={L("新建文件", "New file")}
+              aria-label={L("新建文件", "New file")}
               disabled={topic.projects.length === 0}
               onClick={() => startInlineCreate(false)}
             >
@@ -1265,8 +1286,8 @@ export function ScenePanel({
             <button
               type="button"
               className="scene-act-btn"
-              title="新建文件夹"
-              aria-label="新建文件夹"
+              title={L("新建文件夹", "New folder")}
+              aria-label={L("新建文件夹", "New folder")}
               disabled={topic.projects.length === 0}
               onClick={() => startInlineCreate(true)}
             >
@@ -1275,8 +1296,8 @@ export function ScenePanel({
             <button
               type="button"
               className={`scene-act-btn${showHidden ? " is-active" : ""}`}
-              title={showHidden ? "隐藏点文件与忽略目录" : "显示隐藏文件"}
-              aria-label={showHidden ? "隐藏点文件与忽略目录" : "显示隐藏文件"}
+              title={showHidden ? L("隐藏点文件与忽略目录", "Hide dotfiles and ignored folders") : L("显示隐藏文件", "Show hidden files")}
+              aria-label={showHidden ? L("隐藏点文件与忽略目录", "Hide dotfiles and ignored folders") : L("显示隐藏文件", "Show hidden files")}
               aria-pressed={showHidden}
               onClick={() => setShowHidden((v) => !v)}
             >
@@ -1289,8 +1310,8 @@ export function ScenePanel({
             <button
               type="button"
               className={`scene-act-btn${refreshing ? " is-spinning" : ""}`}
-              title="刷新文件树"
-              aria-label="刷新文件树"
+              title={L("刷新文件树", "Refresh file tree")}
+              aria-label={L("刷新文件树", "Refresh file tree")}
               onClick={() => void handleRefresh()}
             >
               <RefreshCw size={14} strokeWidth={1.7} />
@@ -1299,13 +1320,13 @@ export function ScenePanel({
         </div>
       ) : activeTab === "changes" ? (
         <div className="scene-subbar">
-          <span className="scene-subbar-title">工作区更改</span>
+          <span className="scene-subbar-title">{L("工作区更改", "Workspace changes")}</span>
           <div className="scene-actions">
             <button
               type="button"
               className={`scene-act-btn${refreshing || gitLoading ? " is-spinning" : ""}`}
-              title="刷新更改"
-              aria-label="刷新更改"
+              title={L("刷新更改", "Refresh changes")}
+              aria-label={L("刷新更改", "Refresh changes")}
               onClick={() => void handleRefresh()}
             >
               <RefreshCw size={14} strokeWidth={1.7} />
@@ -1325,7 +1346,7 @@ export function ScenePanel({
             className="scene-wt-banner-reset"
             onClick={() => onResetBrowseWorktree?.()}
           >
-            回主仓
+            {L("回主仓", "Main repo")}
           </button>
         </div>
       )}
@@ -1352,8 +1373,8 @@ export function ScenePanel({
             <button
               type="button"
               className="sb-search-clear"
-              title="清空搜索"
-              aria-label="清空搜索"
+              title={L("清空搜索", "Clear search")}
+              aria-label={L("清空搜索", "Clear search")}
               onClick={() => setSearchQuery("")}
             >
               <X size={12} />
@@ -1379,8 +1400,8 @@ export function ScenePanel({
               return (
                 <div className="scene-empty-note">
                   {topicWorks.length === 0
-                    ? "本话题暂无已发布作品"
-                    : "未找到匹配作品"}
+                    ? L("本话题暂无已发布作品", "No works published in this topic")
+                    : L("未找到匹配作品", "No matching works")}
                 </div>
               );
             }
@@ -1408,17 +1429,17 @@ export function ScenePanel({
                         e.dataTransfer.setData("text/plain", workRefToken);
                         e.dataTransfer.effectAllowed = "copy";
                       }}
-                      title={`打开作品「${w.title}」（可拖入对话引用）`}
+                      title={L(`打开作品「${w.title}」（可拖入对话引用）`, `Open “${w.title}” (drag to quote)`)}
                     >
                       <span className={`work-kind-badge work-kind-${w.kind}`}>
-                        {WORK_KIND_LABELS[w.kind] ?? w.kind}
+                        {getWorkKindLabel(w.kind, resolvedLocale)}
                       </span>
                       <span className="scene-work-main">
                         <span className="scene-work-title">{w.title}</span>
                         <span className="scene-work-sub">
-                          <span>{w.agentName || "成员"}</span>
+                          <span>{w.agentName || L("成员", "Member")}</span>
                           <span>·</span>
-                          <span>{formatRelativeWorkTime(w.updatedAt)}</span>
+                          <span>{formatRelativeWorkTime(w.updatedAt, resolvedLocale)}</span>
                         </span>
                       </span>
                       <span className="work-ver-pill">v{w.latestVersion}</span>
@@ -1426,8 +1447,8 @@ export function ScenePanel({
                         <button
                           type="button"
                           className="tree-quote-btn"
-                          title="引用作品到输入框"
-                          aria-label={`引用作品「${w.title}」`}
+                          title={L("引用作品到输入框", "Quote work in composer")}
+                          aria-label={L(`引用作品「${w.title}」`, `Quote “${w.title}”`)}
                           onClick={(e) => {
                             e.stopPropagation();
                             onQuoteFile(workRefToken);
@@ -1446,17 +1467,17 @@ export function ScenePanel({
           (() => {
             const q = searchQuery.trim().toLowerCase();
             if (gitLoading && !gitLoaded) {
-              return <div className="scene-empty-note">正在读取更改…</div>;
+              return <div className="scene-empty-note">{L("正在读取更改…", "Loading changes…")}</div>;
             }
             if (gitError) {
               return (
                 <div className="scene-empty-note" title={gitError}>
-                  无法读取 Git 更改
+                  {L("无法读取 Git 更改", "Unable to read Git changes")}
                 </div>
               );
             }
             if (changeRepos.length === 0) {
-              return <div className="scene-empty-note">当前工作区没有未提交更改</div>;
+              return <div className="scene-empty-note">{L("当前工作区没有未提交更改", "No uncommitted changes")}</div>;
             }
             const filteredRepos = changeRepos
               .map((repo) => ({
@@ -1471,7 +1492,7 @@ export function ScenePanel({
               }))
               .filter(({ repo, files }) => files.length > 0 || Boolean(repo.error));
             if (filteredRepos.length === 0) {
-              return <div className="scene-empty-note">未找到匹配更改</div>;
+              return <div className="scene-empty-note">{L("未找到匹配更改", "No matching changes")}</div>;
             }
             const showRepoName = filteredRepos.length > 1;
             return (
@@ -1502,7 +1523,10 @@ export function ScenePanel({
                           tabIndex={0}
                           draggable
                           className={`tree-row scene-change-row${isSelected ? " is-selected" : ""}`}
-                          title={`${file.path}（可拖入对话引用，右键更多操作）`}
+                          title={L(
+                            `${file.path}（可拖入对话引用，右键更多操作）`,
+                            `${file.path} (drag to quote, right-click for more)`,
+                          )}
                           onClick={() => onOpenDiff(tab)}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") {
@@ -1544,8 +1568,8 @@ export function ScenePanel({
                           <button
                             type="button"
                             className="tree-quote-btn"
-                            title="引用文件路径到输入框"
-                            aria-label={`引用 ${fileName} 路径`}
+                            title={L("引用文件路径到输入框", "Quote file path in composer")}
+                            aria-label={L(`引用 ${fileName} 路径`, `Quote ${fileName}`)}
                             onClick={(e) => {
                               e.stopPropagation();
                               onQuoteFile(fileRef);
@@ -1564,9 +1588,9 @@ export function ScenePanel({
         ) : searchQuery.trim() ? (
           <div className="scene-search-results">
             {searchLoading ? (
-              <div className="scene-empty-note">正在搜索…</div>
+              <div className="scene-empty-note">{L("正在搜索…", "Searching…")}</div>
             ) : searchResults.length === 0 ? (
-              <div className="scene-empty-note">未找到匹配文件</div>
+              <div className="scene-empty-note">{L("未找到匹配文件", "No matching files")}</div>
             ) : (
               <>
                 {searchResults.map((hit) => {
@@ -1617,7 +1641,7 @@ export function ScenePanel({
                       <button
                         type="button"
                         className="tree-quote-btn"
-                        title="引用路径到输入框"
+                        title={L("引用路径到输入框", "Quote path in composer")}
                         onClick={(e) => {
                           e.stopPropagation();
                           onQuoteFile(
@@ -1632,7 +1656,10 @@ export function ScenePanel({
                 })}
                 {searchTruncated && (
                   <div className="tree-meta" style={{ paddingLeft: 10 }}>
-                    结果较多，仅展示前 {searchResults.length} 项
+                    {L(
+                      `结果较多，仅展示前 ${searchResults.length} 项`,
+                      `Showing first ${searchResults.length} results`,
+                    )}
                   </div>
                 )}
               </>
@@ -1640,14 +1667,19 @@ export function ScenePanel({
           </div>
         ) : effectiveProjects.length === 0 ? (
           <div className="scene-empty">
-            <p>当前为纯讨论话题，尚未关联本地文件夹。</p>
+            <p>
+              {L(
+                "当前为纯讨论话题，尚未关联本地文件夹。",
+                "This is a chat-only topic with no folder attached yet.",
+              )}
+            </p>
             <button
               type="button"
               className="scene-empty-btn"
               onClick={() => onRefPickerOpenChange(true)}
             >
               <FolderPlus size={14} />
-              <span>挂载工作目录</span>
+              <span>{L("挂载工作目录", "Attach workspace folder")}</span>
             </button>
           </div>
         ) : singleRepo ? (
@@ -1697,21 +1729,21 @@ export function ScenePanel({
                   {isPrimary ? (
                     <span
                       className="repo-role-badge is-primary"
-                      title="主工作目录（Agent 默认在此目录运行）"
+                      title={L("主工作目录（Agent 默认在此目录运行）", "Primary workspace (default working directory for agents)")}
                     >
-                      主目录
+                      {L("主目录", "Primary")}
                     </span>
                   ) : (
                     <button
                       type="button"
                       className="repo-role-badge is-ref is-clickable"
-                      title="点击设为主目录"
+                      title={L("点击设为主目录", "Set as primary workspace")}
                       onClick={(e) => {
                         e.stopPropagation();
                         void onSetPrimaryProject(repo.id);
                       }}
                     >
-                      参考
+                      {L("参考", "Ref")}
                     </button>
                   )}
                   <span style={{ flex: 1 }} />
@@ -1719,7 +1751,7 @@ export function ScenePanel({
                     <button
                       type="button"
                       className="repo-remove-btn"
-                      title="卸载此参考目录"
+                      title={L("卸载此参考目录", "Detach reference folder")}
                       onClick={(e) => {
                         e.stopPropagation();
                         void onRemoveProject(repo.id);

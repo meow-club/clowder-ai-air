@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import type { ActiveAgentState, Agent, Approval, Attachment, Message, Work } from "../lib/api";
+import { formatLocaleTag, useI18n } from "../lib/i18n";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import { formatUserMessageCopyText, writeTextToClipboard } from "../lib/messageCopy";
@@ -62,7 +63,7 @@ function formatMsgTime(iso?: string): string {
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    return d.toLocaleTimeString(formatLocaleTag(), { hour: "2-digit", minute: "2-digit", hour12: false });
   } catch {
     return "";
   }
@@ -128,6 +129,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   onOpenLightbox,
   onToast,
 }: MobileMessageItemProps) {
+  const { L } = useI18n();
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [preview, setPreview] = useState<{ id: string; version?: number; title: string } | null>(null);
@@ -144,7 +146,11 @@ export const MobileMessageItem = memo(function MobileMessageItem({
     const matched =
       worksById?.get(id) ??
       (worksList ? worksList.find((w) => w.slug === id) : undefined);
-    setPreview({ id: matched?.id ?? id, version, title: matched?.title || ref?.title || "作品" });
+    setPreview({
+      id: matched?.id ?? id,
+      version,
+      title: matched?.title || ref?.title || L("作品", "Work"),
+    });
   };
   const workPreview = preview && (
     <LightboxShell title={preview.title} onClose={() => setPreview(null)}>
@@ -169,10 +175,10 @@ export const MobileMessageItem = memo(function MobileMessageItem({
     const ok = await writeTextToClipboard(text);
     if (ok) {
       setCopied(true);
-      onToast("已复制");
+      onToast(L("已复制", "Copied"));
       window.setTimeout(() => setCopied(false), 1400);
     } else {
-      onToast("复制失败");
+      onToast(L("复制失败", "Copy failed"));
     }
   };
 
@@ -223,7 +229,9 @@ export const MobileMessageItem = memo(function MobileMessageItem({
                   <FileText size={12.5} />
                   <span className="m-user-att-chip-name">{a.name}</span>
                   <span className="m-user-att-chip-meta">
-                    {a.lines && a.lines > 0 ? `${a.lines} 行` : formatAttSize(a.size)}
+                    {a.lines && a.lines > 0
+                      ? L(`${a.lines} 行`, `${a.lines} ${a.lines === 1 ? "line" : "lines"}`)
+                      : formatAttSize(a.size)}
                   </span>
                 </button>
               ))}
@@ -252,8 +260,8 @@ export const MobileMessageItem = memo(function MobileMessageItem({
             <button
               type="button"
               className="m-msg-foot-btn"
-              title="重新编辑"
-              aria-label="重新编辑"
+              title={L("重新编辑", "Edit again")}
+              aria-label={L("重新编辑", "Edit again")}
               onClick={() => onFillComposer(msg.content)}
             >
               <CornerUpLeft size={12} />
@@ -263,8 +271,8 @@ export const MobileMessageItem = memo(function MobileMessageItem({
             <button
               type="button"
               className={`m-msg-foot-btn${copied ? " is-copied" : ""}`}
-              title="复制"
-              aria-label="复制"
+              title={L("复制", "Copy")}
+              aria-label={L("复制", "Copy")}
               onClick={() => void handleCopyText(copyPayload)}
             >
               {copied ? <Check size={12} /> : <Copy size={12} />}
@@ -277,7 +285,11 @@ export const MobileMessageItem = memo(function MobileMessageItem({
 
   // --- External Event Message ---
   if (msg.senderType === "event") {
-    const srcLabel = msg.eventMeta?.sourceName || msg.eventMeta?.sourceId || msg.senderName || "外部事件";
+    const srcLabel =
+      msg.eventMeta?.sourceName ||
+      msg.eventMeta?.sourceId ||
+      msg.senderName ||
+      L("外部事件", "External Event");
     const evType = msg.eventMeta?.eventType;
     const evUrl = msg.eventMeta?.url;
     return (
@@ -290,7 +302,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
           {evType && <span className="m-msg-event-type">{evType}</span>}
           {evUrl && (
             <a href={evUrl} target="_blank" rel="noreferrer" className="m-msg-event-link">
-              <span>链接</span>
+              <span>{L("链接", "Link")}</span>
               <ExternalLink size={10.5} />
             </a>
           )}
@@ -319,13 +331,16 @@ export const MobileMessageItem = memo(function MobileMessageItem({
 
   // --- Schedule Trigger Message ---
   if (msg.senderType === "schedule") {
-    const schedName = msg.scheduleMeta?.scheduleName || msg.senderName || "定时任务";
+    const schedName = msg.scheduleMeta?.scheduleName || msg.senderName || L("定时任务", "Schedule");
+    const checkLineCount = msg.scheduleMeta?.checkOutput
+      ? msg.scheduleMeta.checkOutput.split("\n").length
+      : 0;
     return (
       <article className="m-msg-event" id={`msg-${msg.id}`}>
         <div className="m-msg-event-head">
           <span className="m-msg-event-badge">
             <Clock size={11.5} />
-            <span>定时 · {schedName}</span>
+            <span>{L(`定时 · ${schedName}`, `Schedule · ${schedName}`)}</span>
           </span>
           {msg.scheduleMeta?.cronExpr && (
             <span className="m-msg-event-type">{msg.scheduleMeta.cronExpr}</span>
@@ -351,7 +366,10 @@ export const MobileMessageItem = memo(function MobileMessageItem({
         {msg.scheduleMeta?.checkOutput && (
           <details className="m-msg-sched-check">
             <summary>
-              前置检查输出（{msg.scheduleMeta.checkOutput.split("\n").length} 行）
+              {L(
+                `前置检查输出（${checkLineCount} 行）`,
+                `Pre-check output (${checkLineCount} ${checkLineCount === 1 ? "line" : "lines"})`,
+              )}
             </summary>
             <pre className="m-msg-sched-check-pre">{msg.scheduleMeta.checkOutput}</pre>
           </details>
@@ -393,7 +411,9 @@ export const MobileMessageItem = memo(function MobileMessageItem({
         {msg.decision && (
           <div className={`m-decision-box${msg.decision.resolved ? " is-done" : ""}`}>
             <div className="m-decision-q">
-              {msg.decision.resolved ? `已拍板：${msg.decision.resolved}` : msg.decision.question}
+              {msg.decision.resolved
+                ? L(`已拍板：${msg.decision.resolved}`, `Decided: ${msg.decision.resolved}`)
+                : msg.decision.question}
             </div>
             {!msg.decision.resolved && (
               <div className="m-decision-opts">
@@ -449,13 +469,17 @@ export const MobileMessageItem = memo(function MobileMessageItem({
           {agent ? (
             <AgentAvatar agent={agent} size={AVATAR_SIZE.compact} showHarnessCorner />
           ) : (
-            <span className="m-sys-av">猫</span>
+            <span className="m-sys-av">{L("猫", "C")}</span>
           )}
           <span className="m-msg-agent-name">
-            {agent?.displayName || msg.senderName || "系统"}
+            {agent?.displayName || msg.senderName || L("系统", "System")}
           </span>
           {isLead && (
-            <span className="m-msg-lead-ico" title="本话题统筹" aria-label="本话题统筹">
+            <span
+              className="m-msg-lead-ico"
+              title={L("本话题统筹", "Topic lead")}
+              aria-label={L("本话题统筹", "Topic lead")}
+            >
               <Compass size={11.5} />
             </span>
           )}
@@ -485,13 +509,13 @@ export const MobileMessageItem = memo(function MobileMessageItem({
             !hasLiveTrailingSteps &&
             silentHint && <span className="m-msg-agent-time">{silentHint}</span>}
           {msg.status === "interrupted" && (
-            <span className="m-msg-interrupted">已中断</span>
+            <span className="m-msg-interrupted">{L("已中断", "Interrupted")}</span>
           )}
           {hasMetaInfo && (
             <button
               type="button"
               className={`m-msg-head-btn${infoOpen ? " is-active" : ""}`}
-              aria-label="查看模型与用量"
+              aria-label={L("查看模型与用量", "View model & usage")}
               aria-expanded={infoOpen}
               onClick={() => setInfoOpen((v) => !v)}
             >
@@ -502,7 +526,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
             <button
               type="button"
               className={`m-msg-head-btn${copied ? " is-copied" : ""}`}
-              aria-label={copied ? "已复制" : "复制回复"}
+              aria-label={copied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
               onClick={() => void handleCopyText(msg.content)}
             >
               {copied ? <Check size={12.5} /> : <Copy size={12.5} />}
@@ -516,12 +540,18 @@ export const MobileMessageItem = memo(function MobileMessageItem({
           {modelLine && <span>{modelLine}</span>}
           {msgRuntime.isRerouted && (
             <span>
-              服务端改模：请求 {msgRuntime.requestedModelLabel} → 实际 {msgRuntime.actualModelLabel}
+              {L(
+                `服务端改模：请求 ${msgRuntime.requestedModelLabel} → 实际 ${msgRuntime.actualModelLabel}`,
+                `Server rerouted: requested ${msgRuntime.requestedModelLabel} → actual ${msgRuntime.actualModelLabel}`,
+              )}
             </span>
           )}
           {hasUsage && (
             <span>
-              输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens
+              {L(
+                `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} tokens`,
+                `In ${inTok.toLocaleString()} · Out ${outTok.toLocaleString()} tokens`,
+              )}
             </span>
           )}
         </div>
@@ -532,7 +562,11 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       {isWaitingFirstToken && (
         <div className="m-msg-thinking">
           <WorkingIndicator size={12} />
-          <span>{silentHint ? `正在思考… · ${silentHint}` : "正在思考…"}</span>
+          <span>
+            {silentHint
+              ? L(`正在思考… · ${silentHint}`, `Thinking… · ${silentHint}`)
+              : L("正在思考…", "Thinking…")}
+          </span>
         </div>
       )}
 
@@ -559,14 +593,20 @@ export const MobileMessageItem = memo(function MobileMessageItem({
           );
         }
         if (block.kind === "steer") {
-          const steerLabel = block.senderName ? `${block.senderName} 插话` : "中途插话";
+          const steerLabel = block.senderName
+            ? L(`${block.senderName} 插话`, `${block.senderName} steered`)
+            : L("中途插话", "Mid-turn steer");
           return (
             <div key={block.id} className="m-steer-break">
               <span className="m-steer-rule" aria-hidden="true" />
               <span className="m-steer-chip">
                 <CornerDownRight size={11} />
                 <span>{steerLabel}</span>
-                {block.preview && <span className="m-steer-preview">「{block.preview}」</span>}
+                {block.preview && (
+                  <span className="m-steer-preview">
+                    {L(`「${block.preview}」`, `“${block.preview}”`)}
+                  </span>
+                )}
               </span>
               <span className="m-steer-rule" aria-hidden="true" />
             </div>
@@ -615,7 +655,9 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       {msg.decision && (
         <div className={`m-decision-box${msg.decision.resolved ? " is-done" : ""}`}>
           <div className="m-decision-q">
-            {msg.decision.resolved ? `已拍板：${msg.decision.resolved}` : msg.decision.question}
+            {msg.decision.resolved
+              ? L(`已拍板：${msg.decision.resolved}`, `Decided: ${msg.decision.resolved}`)
+              : msg.decision.question}
           </div>
           {!msg.decision.resolved && (
             <div className="m-decision-opts">
@@ -658,6 +700,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
   onFillComposer,
   onSelectTopic,
 }: MobileDmGroupRowProps) {
+  const { L } = useI18n();
   const pairNames: string[] = [];
   const seenIds = new Set<string>();
   const peerTopicLabels: string[] = [];
@@ -680,9 +723,18 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
   const foldTitle =
     peerTopicLabels.length > 0
       ? peerTopicLabels.length === 1
-        ? `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`
-        : `跨话题私聊了 ${messages.length} 条`
-      : `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`;
+        ? L(
+            `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
+            `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
+          )
+        : L(
+            `跨话题私聊了 ${messages.length} 条`,
+            `${messages.length} cross-topic DMs`,
+          )
+      : L(
+          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
+          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} ${messages.length === 1 ? "DM" : "DMs"}`,
+        );
 
   return (
     <details className="m-dm-fold">
@@ -690,7 +742,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
         <ChevronRight size={13} className="m-dm-chev" />
         <MessageSquare size={12} className="m-dm-ico" />
         <span className="m-dm-title">{foldTitle}</span>
-        {streaming && <span className="m-dm-live">沟通中…</span>}
+        {streaming && <span className="m-dm-live">{L("沟通中…", "Chatting…")}</span>}
         {preview && <span className="m-dm-preview">· {preview}</span>}
       </summary>
       <div className="m-dm-list">
@@ -699,7 +751,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
             (dm.agentId ? agentById.get(dm.agentId)?.displayName : undefined) ??
             dm.senderName ??
             dm.agentId ??
-            "成员";
+            L("成员", "Member");
           const toName = dm.recipientAgentId
             ? agentById.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
             : "";

@@ -22,6 +22,7 @@ import {
   type ClientIdentity,
   type PairedHost,
 } from "./relayCrypto.ts";
+import { tr } from "./i18n.ts";
 
 export interface RelayHostState extends PairedHost {
   online: boolean;
@@ -184,16 +185,16 @@ export function guessPhoneNameFromUA(ua: string, highEntropyModel?: string): str
         if (candidate) return candidate;
       }
     }
-    return "Android 手机";
+    return tr("Android 手机", "Android phone");
   }
   if (modelHint) return modelHint;
-  return "远程浏览器";
+  return tr("远程浏览器", "Remote browser");
 }
 
 export async function resolvePhoneName(nav?: PhoneNameNavigatorLike): Promise<string> {
   const source =
     nav ?? (typeof navigator !== "undefined" ? (navigator as PhoneNameNavigatorLike) : undefined);
-  if (!source) return "手机浏览器";
+  if (!source) return tr("手机浏览器", "Mobile browser");
   const ua = source.userAgent || "";
   let modelHint = "";
   if (typeof source.userAgentData?.getHighEntropyValues === "function") {
@@ -432,7 +433,7 @@ class RelayClientManager {
   async pairFromPayload(rawInput: string): Promise<RelayHostState> {
     const parsed = parsePairingInput(rawInput);
     if (!parsed) {
-      throw new Error("无效的配对链接或二维码内容");
+      throw new Error(tr("无效的配对链接或二维码内容", "Invalid pairing link or QR code"));
     }
     if (!this.identity) {
       this.identity = await loadOrCreateClientIdentity();
@@ -595,7 +596,7 @@ class RelayClientManager {
         };
         const onErr = () => {
           cleanup();
-          reject(new Error("无法连接到中继服务器"));
+          reject(new Error(tr("无法连接到中继服务器", "Cannot connect to relay server")));
         };
         const cleanup = () => {
           existing.removeEventListener("open", onOpen);
@@ -648,7 +649,7 @@ class RelayClientManager {
         this.emit();
         if (!settled) {
           settled = true;
-          reject(new Error("中继连接已断开"));
+          reject(new Error(tr("中继连接已断开", "Relay connection closed")));
         }
         // Schedule reconnect if hosts still use this relay
         this.scheduleSocketReconnect(relayUrl, token);
@@ -657,7 +658,7 @@ class RelayClientManager {
       ws.addEventListener("error", () => {
         if (!settled) {
           settled = true;
-          reject(new Error("无法连接到中继服务器"));
+          reject(new Error(tr("无法连接到中继服务器", "Cannot connect to relay server")));
         }
       });
     });
@@ -734,7 +735,7 @@ class RelayClientManager {
     return new Promise<LiveSession>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.handshakes.delete(sessionId);
-        reject(new Error("与目标电脑握手超时"));
+        reject(new Error(tr("与目标电脑握手超时", "Handshake with host timed out")));
       }, 12000);
 
       this.handshakes.set(sessionId, {
@@ -787,7 +788,7 @@ class RelayClientManager {
 
   async ensureSession(deviceId?: string): Promise<LiveSession> {
     const targetId = deviceId || this.activeHostId;
-    if (!targetId) throw new Error("尚未配对任何电脑");
+    if (!targetId) throw new Error(tr("尚未配对任何电脑", "No computer paired yet"));
     const existing = this.sessions.get(targetId);
     if (existing) return existing;
 
@@ -795,7 +796,7 @@ class RelayClientManager {
     if (inFlight) return inFlight;
 
     const host = this.hosts.get(targetId);
-    if (!host) throw new Error("未找到目标电脑");
+    if (!host) throw new Error(tr("未找到目标电脑", "Target computer not found"));
 
     const promise = (async () => {
       try {
@@ -868,7 +869,12 @@ class RelayClientManager {
         );
         const ok = await verifyRawECDSA(hs.daemonSignPub, t2, b64uDecode(resp.sig));
         if (!ok) {
-          throw new Error("设备公钥签名校验失败（疑似中间人攻击，已中止连接）");
+          throw new Error(
+            tr(
+              "设备公钥签名校验失败（疑似中间人攻击，已中止连接）",
+              "Host public key signature verification failed (possible MITM attack — connection aborted)",
+            ),
+          );
         }
         const cipher = await BrowserSessionCipher.derive(
           hs.sessionId,
@@ -897,10 +903,10 @@ class RelayClientManager {
         clearTimeout(hs.timer);
         const msg =
           env.error === "device_offline"
-            ? "目标电脑当前离线"
+            ? tr("目标电脑当前离线", "Target computer is currently offline")
             : env.error === "client not paired"
-              ? "配对已失效，请重新扫码配对"
-              : env.error || "连接失败";
+              ? tr("配对已失效，请重新扫码配对", "Pairing expired — please scan QR code again")
+              : env.error || tr("连接失败", "Connection failed");
         hs.reject(new Error(msg));
       }
       return;
@@ -942,7 +948,7 @@ class RelayClientManager {
           try {
             bytes = await gunzipBytes(bytes);
           } catch {
-            pending.reject(new Error("响应解压失败"));
+            pending.reject(new Error(tr("响应解压失败", "Failed to decompress response")));
             return;
           }
         }
@@ -973,7 +979,7 @@ class RelayClientManager {
 
   private async sendEncrypted(sess: LiveSession, frame: TunnelFrame): Promise<void> {
     const host = this.hosts.get(sess.deviceId);
-    if (!host) throw new Error("目标设备不存在");
+    if (!host) throw new Error(tr("目标设备不存在", "Target device does not exist"));
     const ws = await this.openOrGetSocket(host.relayUrl, host.token);
     const { seq, ctB64 } = await sess.cipher.sealJson(frame);
     ws.send(
@@ -1035,7 +1041,7 @@ class RelayClientManager {
     return new Promise<TunneledResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         sess.pendingHttp.delete(reqId);
-        reject(new Error("远程请求超时"));
+        reject(new Error(tr("远程请求超时", "Remote request timed out")));
       }, timeoutMs);
 
       sess.pendingHttp.set(reqId, { resolve, reject, timer });

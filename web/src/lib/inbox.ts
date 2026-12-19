@@ -1,4 +1,5 @@
 import type { Approval, Topic } from "./api";
+import { tr } from "./i18n.ts";
 
 export interface InboxPendingEntry {
   key: string;
@@ -33,11 +34,13 @@ export function buildInboxPendingEntries(
       key: `apr:${a.id}`,
       kind: a.kind === "decision" ? "decision" : "action",
       topicId: a.topicId,
-      topicTitle: a.topicTitle || "未命名话题",
+      topicTitle: a.topicTitle || tr("未命名话题", "Untitled topic"),
       focusMessageId: a.cardMessageId || a.sourceMessageId || undefined,
       agentId: a.agentId || undefined,
       title: a.title,
-      badgeLabel: a.actionLabel || (a.kind === "decision" ? "方案拍板" : "系统审批"),
+      badgeLabel:
+        a.actionLabel ||
+        (a.kind === "decision" ? tr("方案拍板", "Decision") : tr("系统审批", "Approval")),
       timestamp: a.createdAt,
       approval: a,
     });
@@ -50,10 +53,11 @@ export function buildInboxPendingEntries(
         key: `err:${tp.id}`,
         kind: "error",
         topicId: tp.id,
-        topicTitle: tp.title || "未命名话题",
+        topicTitle: tp.title || tr("未命名话题", "Untitled topic"),
         agentId: tp.leadAgentId || undefined,
-        title: tp.statusNote || tp.needsReplyNote || "话题运行异常，需要处理",
-        badgeLabel: "出错",
+        title:
+          tp.statusNote || tp.needsReplyNote || tr("话题运行异常，需要处理", "Topic error needs attention"),
+        badgeLabel: tr("出错", "Error"),
         timestamp: tp.updatedAt,
         topic: tp,
       });
@@ -62,10 +66,10 @@ export function buildInboxPendingEntries(
         key: `ping:${tp.id}`,
         kind: "ping",
         topicId: tp.id,
-        topicTitle: tp.title || "未命名话题",
+        topicTitle: tp.title || tr("未命名话题", "Untitled topic"),
         agentId: tp.leadAgentId || undefined,
-        title: tp.needsReplyNote || tp.statusNote || "需要你回复",
-        badgeLabel: "@ 我",
+        title: tp.needsReplyNote || tp.statusNote || tr("需要你回复", "Needs your reply"),
+        badgeLabel: tr("@ 我", "@ Me"),
         timestamp: tp.updatedAt,
         topic: tp,
       });

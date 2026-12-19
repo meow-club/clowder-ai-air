@@ -1,9 +1,12 @@
 import type { Attachment } from "./api";
+import { tr } from "./i18n.ts";
 
 export type UserPrimaryCopyMode = "none" | "text" | "single-image" | "composite";
 
 function formatAttachmentMeta(att: Attachment): string {
-  if (att.lines && att.lines > 0) return `${att.lines} 行`;
+  if (att.lines && att.lines > 0) {
+    return tr(`${att.lines} 行`, `${att.lines} ${att.lines === 1 ? "line" : "lines"}`);
+  }
   if (att.size < 1024) return `${att.size} B`;
   if (att.size < 1024 * 1024) return `${(att.size / 1024).toFixed(1)} KB`;
   return `${(att.size / (1024 * 1024)).toFixed(1)} MB`;
@@ -42,7 +45,7 @@ export function formatUserMessageCopyText(
   }
 
   const lines = atts.map((att) => {
-    const kind = att.isImage ? "图片" : "文件";
+    const kind = att.isImage ? tr("图片", "Image") : tr("文件", "File");
     const meta = att.isImage ? "" : ` (${formatAttachmentMeta(att)})`;
     const path = att.path?.trim();
     if (path) {

@@ -2,6 +2,8 @@
 // Uses ECDSA P-256 (long-term identity, non-extractable in IndexedDB),
 // ephemeral ECDH P-256 + HKDF-SHA256 -> directional AES-256-GCM with monotonic replay protection.
 
+import { tr } from "./i18n.ts";
+
 const DIR_CLIENT_TO_DAEMON = 0x01;
 const DIR_DAEMON_TO_CLIENT = 0x02;
 
@@ -332,7 +334,10 @@ export function parsePairingInput(raw: string): PairingPayload | null {
       relay: parsed.relay.replace(/\/+$/, ""),
       token: typeof parsed.token === "string" ? parsed.token : undefined,
       deviceId: parsed.deviceId,
-      deviceName: typeof parsed.deviceName === "string" && parsed.deviceName ? parsed.deviceName : "我的电脑",
+      deviceName:
+        typeof parsed.deviceName === "string" && parsed.deviceName
+          ? parsed.deviceName
+          : tr("我的电脑", "My Computer"),
       signPub: parsed.signPub,
       pairSecret: parsed.pairSecret,
     };

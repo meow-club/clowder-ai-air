@@ -1,16 +1,17 @@
 import type { Agent, DetectedHarness, ModelOption, Usage } from "./api";
+import { tr } from "./i18n.ts";
 
 export const EFFORT_SHORT: Record<string, string> = {
-  off: "关闭",
-  none: "关闭",
-  minimal: "最低",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "极高",
-  max: "最大",
+  get off() { return tr("关闭", "Off"); },
+  get none() { return tr("关闭", "Off"); },
+  get minimal() { return tr("最低", "Min"); },
+  get low() { return tr("低", "Low"); },
+  get medium() { return tr("中", "Med"); },
+  get high() { return tr("高", "High"); },
+  get xhigh() { return tr("极高", "XHigh"); },
+  get max() { return tr("最大", "Max"); },
   ultra: "Ultra",
-  persistent: "持续",
+  get persistent() { return tr("持续", "Persistent"); },
 };
 
 /**
@@ -234,21 +235,22 @@ export function formatAgentRuntimeParts(
   display: AgentRuntimeDisplay,
 ): FormattedAgentRuntime {
   const label = harnessLabel.trim();
+  const defaultModelText = tr("默认模型", "Default model");
   const modelPart = display.modelLabel
     ? label
       ? `${label} × ${display.modelLabel}`
       : display.modelLabel
     : label
-      ? `${label} · 默认模型`
-      : "默认模型";
+      ? `${label} · ${defaultModelText}`
+      : defaultModelText;
   const shortModel = display.modelShortLabel || display.modelLabel;
   const shortModelPart = shortModel
     ? label
       ? `${label} × ${shortModel}`
       : shortModel
     : label
-      ? `${label} · 默认模型`
-      : "默认模型";
+      ? `${label} · ${defaultModelText}`
+      : defaultModelText;
   const effortPart = display.effortLabel;
   const fullText = effortPart ? `${modelPart} · ${effortPart}` : modelPart;
   return {
@@ -444,13 +446,16 @@ export function resolveMessageRuntimeMeta(params: {
         ? `${cleanHarness} × ${modelLabelForLine}`
         : modelLabelForLine
       : cleanHarness
-        ? `${cleanHarness} · 默认模型`
+        ? `${cleanHarness} · ${tr("默认模型", "Default model")}`
         : "";
     line = effortBadge ? (modelPart ? `${modelPart} · ${effortBadge}` : effortBadge) : modelPart;
   }
 
   const modelTitle = isRerouted
-    ? `服务端已改模：请求 ${requestedModelLabel} → 实际 ${modelBadge}`
+    ? tr(
+        `服务端已改模：请求 ${requestedModelLabel} → 实际 ${modelBadge}`,
+        `Server rerouted model: requested ${requestedModelLabel} → actual ${modelBadge}`,
+      )
     : line || modelBadge;
 
   return {

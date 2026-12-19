@@ -10,6 +10,7 @@ import {
   type AgentEffortMeta,
 } from "../lib/topicEffort";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { useI18n } from "../lib/i18n";
 import "./TopicEffortPicker.css";
 
 interface TopicEffortPickerProps {
@@ -29,6 +30,7 @@ export function TopicEffortPicker({
   routingPreview = null,
   onFocusInput,
 }: TopicEffortPickerProps) {
+  const { L } = useI18n();
   const [open, setOpen] = useState(false);
   const [activeTabId, setActiveTabId] = useState("");
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -114,7 +116,7 @@ export function TopicEffortPicker({
   ).length;
   const hiddenOverrideCount = popoverAgents.length - targetAgents.length;
 
-  let triggerText = "强度";
+  let triggerText = L("强度", "Effort");
   let showInfinityOnTrigger = false;
   if (targetAgents.length <= 1) {
     if (primaryOverride) {
@@ -124,20 +126,26 @@ export function TopicEffortPicker({
       triggerText = formatEffortShort(primaryGlobal);
       showInfinityOnTrigger = primaryGlobal === "persistent";
     } else if (primaryEffective) {
-      triggerText = `默认·${formatEffortShort(primaryEffective)}`;
+      triggerText = L(`默认·${formatEffortShort(primaryEffective)}`, `Default · ${formatEffortShort(primaryEffective)}`);
     } else {
-      triggerText = "默认";
+      triggerText = L("默认", "Default");
     }
   } else if (overriddenTargetCount > 0) {
-    triggerText = `已调 ${overriddenTargetCount} 位`;
+    triggerText = L(`已调 ${overriddenTargetCount} 位`, `${overriddenTargetCount} custom`);
   }
 
   const triggerTitle =
     targetAgents.length <= 1
       ? primaryOverride
-        ? `${primary.displayName} 本话题思考强度：${formatEffortShort(primaryOverride)}（点击调整或恢复默认）`
-        : `${primary.displayName} 本话题思考强度：跟随默认（点击临时调整）`
-      : `调整本话题成员思考强度（不改全局设置）`;
+        ? L(
+            `${primary.displayName} 本话题思考强度：${formatEffortShort(primaryOverride)}（点击调整或恢复默认）`,
+            `${primary.displayName} topic effort: ${formatEffortShort(primaryOverride)} (click to change or reset)`,
+          )
+        : L(
+            `${primary.displayName} 本话题思考强度：跟随默认（点击临时调整）`,
+            `${primary.displayName} topic effort: default (click to override for this topic)`,
+          )
+      : L("调整本话题成员思考强度（不改全局设置）", "Override reasoning effort for this topic (does not change global settings)");
 
   const activeMeta = metaById.get(activeAgent.id) ?? { efforts: [], defaultEffort: "" };
   const activeOverride = (agentEfforts[activeAgent.id] ?? "").trim();
@@ -146,8 +154,8 @@ export function TopicEffortPicker({
   const activeBaseLabel = activeGlobal
     ? formatEffortShort(activeGlobal)
     : activeBase
-      ? `CLI默认·${formatEffortShort(activeBase)}`
-      : "CLI默认";
+      ? L(`CLI默认·${formatEffortShort(activeBase)}`, `CLI · ${formatEffortShort(activeBase)}`)
+      : L("CLI默认", "CLI default");
   const activeSelected = activeOverride || activeGlobal;
 
   const updateAgentEffort = (agent: Agent, nextEffort: string) => {
@@ -186,10 +194,10 @@ export function TopicEffortPicker({
         <div
           className="topic-effort-pop"
           role="dialog"
-          aria-label="本话题思考强度"
+          aria-label={L("本话题思考强度", "Topic reasoning effort")}
         >
           {popoverAgents.length > 1 && (
-            <div className="topic-effort-tabs" role="tablist" aria-label="切换成员">
+            <div className="topic-effort-tabs" role="tablist" aria-label={L("切换成员", "Switch member")}>
               {popoverAgents.map((a) => {
                 const ov = (agentEfforts[a.id] ?? "").trim();
                 const base = ov || (a.reasoningEffort ?? "").trim() || (metaById.get(a.id)?.defaultEffort ?? "");
@@ -222,7 +230,9 @@ export function TopicEffortPicker({
           <div className="topic-effort-head">
             <span className="topic-effort-head-who">
               <AgentAvatar agent={activeAgent} size={AVATAR_SIZE.inline} />
-              <span className="topic-effort-head-name">{activeAgent.displayName} · 本话题强度</span>
+              <span className="topic-effort-head-name">
+                {L(`${activeAgent.displayName} · 本话题强度`, `${activeAgent.displayName} · Topic effort`)}
+              </span>
             </span>
             {activeOverride ? (
               <button
@@ -230,14 +240,20 @@ export function TopicEffortPicker({
                 className="topic-effort-reset is-active"
                 onClick={() => updateAgentEffort(activeAgent, "")}
               >
-                恢复默认 ({activeBaseLabel})
+                {L(`恢复默认 (${activeBaseLabel})`, `Reset (${activeBaseLabel})`)}
               </button>
             ) : (
-              <span className="topic-effort-reset">已用默认 ({activeBaseLabel})</span>
+              <span className="topic-effort-reset">
+                {L(`已用默认 (${activeBaseLabel})`, `Default (${activeBaseLabel})`)}
+              </span>
             )}
           </div>
 
-          <div className="topic-effort-track" role="radiogroup" aria-label={`${activeAgent.displayName} 思考强度`}>
+          <div
+            className="topic-effort-track"
+            role="radiogroup"
+            aria-label={L(`${activeAgent.displayName} 思考强度`, `${activeAgent.displayName} reasoning effort`)}
+          >
             {activeMeta.efforts.map((lv) => {
               const isSelected = activeSelected === lv;
               const isPersistent = lv === "persistent";
