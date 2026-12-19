@@ -2843,3 +2843,60 @@ func TestHumanInterjectionInterruptsDuringStartupAndPreservesEndless(t *testing.
 		t.Fatalf("expected replacement prompt to retain unseen u1 and carry u2, got %q", prompts[1])
 	}
 }
+
+func TestFastNoticeOncePerSession(t *testing.T) {
+	observed := "priority"
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if req.CodexServiceTier != "priority" {
+			t.Error(req.CodexServiceTier)
+		}
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "thread", ServiceTier: &observed})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	})
+	ctx := t.Context()
+	a, err := st.GetAgent(ctx, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.CodexServiceTier = "priority"
+	if _, err := st.UpdateAgent(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "fast"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex hello"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	initial, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range initial {
+		if m.SenderType == store.SenderSystem {
+			t.Fatal("unexpected notice for active Fast")
+		}
+	}
+	observed = "default"
+	for range 2 {
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex hello"}); err != nil {
+			t.Fatal(err)
+		}
+		eng.Wait()
+	}
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := 0
+	for _, m := range msgs {
+		if m.SenderType == store.SenderSystem {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("system notices: %d", notices)
+	}
+}

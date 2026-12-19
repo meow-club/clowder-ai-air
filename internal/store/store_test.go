@@ -1610,3 +1610,39 @@ func TestMessageUpdatedAtAndIncrementalPublicScan(t *testing.T) {
 		t.Fatalf("expected [m2, m3], got %+v", latestTopicMsgs)
 	}
 }
+
+func TestAgentTierMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer s.Close()
+		if _, err := s.CreateAgent(t.Context(), Agent{ID: "old", Name: "old", Adapter: "codex"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec("ALTER TABLE agents DROP COLUMN codex_service_tier"); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, err := s.GetAgent(t.Context(), "old")
+	if err != nil || a.CodexServiceTier != "" {
+		t.Fatal(a, err)
+	}
+	for _, tier := range []string{"priority", "default", ""} {
+		a.CodexServiceTier = tier
+		if _, err := s.UpdateAgent(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetAgent(t.Context(), a.ID)
+		if err != nil || got.CodexServiceTier != tier {
+			t.Fatal(got, err)
+		}
+	}
+}

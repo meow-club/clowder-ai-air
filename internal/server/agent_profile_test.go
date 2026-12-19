@@ -241,3 +241,36 @@ func TestAgentProfileHTTPUpdateRecordedInOrganizeSummary(t *testing.T) {
 		t.Fatalf("expected clear operation not to be counted as profile update, got %+v", res3.UpdatedProfileIDs)
 	}
 }
+
+func TestAgentServiceTierHTTP(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "tier.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	srv := New(st, engine.New(st, reg), reg)
+	defer srv.Close()
+	h := srv.Handler()
+	send := func(method, path, body string, status int, want string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/agents"+path, strings.NewReader(body)))
+		if w.Code != status {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if status < 400 {
+			var a store.Agent
+			if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil || a.CodexServiceTier != want {
+				t.Fatal(w.Body, err)
+			}
+		}
+	}
+	send("POST", "", `{"name":"test","adapter":"codex","codexServiceTier":"fast"}`, 400, "")
+	send("POST", "", `{"id":"speed","name":"test","adapter":"codex","codexServiceTier":"priority"}`, 201, "priority")
+	send("PATCH", "/speed", `{"available":true}`, 200, "priority")
+	send("PATCH", "/speed", `{"codexServiceTier":"fast"}`, 400, "")
+	send("PATCH", "/speed", `{"codexServiceTier":""}`, 200, "")
+	send("PATCH", "/speed", `{"codexServiceTier":"default"}`, 200, "default")
+	send("PATCH", "/speed", `{"adapter":"claude"}`, 200, "")
+}

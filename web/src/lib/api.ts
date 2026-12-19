@@ -74,6 +74,7 @@ export interface Agent {
   accountId?: string;
   model: string;
   reasoningEffort: string;
+  codexServiceTier?: "" | "default" | "priority";
   aliases: string[];
   profile?: AgentProfile;
   available: boolean;
@@ -697,6 +698,7 @@ export interface RoutingDecision {
 }
 
 export interface ModelOption {
+  serviceTiers?: string[];
   resolvedModel?: string;
   id: string;
   label?: string;
