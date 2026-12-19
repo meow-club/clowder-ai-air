@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,7 +92,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 
 	eventsCh := make(chan Event, 64)
 	handle := &codexAppServerHandle{events: eventsCh}
-	parser := &codexAppServerParser{streamedItems: map[string]bool{}}
+	parser := &codexAppServerParser{isResume: req.SessionID != "", streamedItems: map[string]bool{}}
 
 	var (
 		sawError    atomic.Bool
@@ -335,23 +336,38 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	if tier, ok := threadParams["serviceTier"]; ok {
 		turnParams["serviceTier"] = tier
 	}
-	turnRaw, err := conn.Call(initCtx, "turn/start", turnParams)
+	turnCh, cleanupTurn, err := conn.startCall("turn/start", turnParams, func(resp *rpcResponse) {
+		// Bind the turn before the reader dispatches any subsequent usage notification.
+		var turnResp struct {
+			Turn struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(resp.Result, &turnResp) == nil && turnResp.Turn.ID != "" {
+			handle.stateMu.Lock()
+			if !sawTurnDone.Load() {
+				handle.activeTurnID = turnResp.Turn.ID
+			}
+			handle.stateMu.Unlock()
+			parser.SetRootTurn(turnResp.Turn.ID)
+		}
+	})
+	if err == nil {
+		select {
+		case resp := <-turnCh:
+			if resp.closed {
+				err = ErrSteerClosed
+			} else if resp.Err != "" {
+				err = errors.New(resp.Err)
+			}
+		case <-initCtx.Done():
+			cleanupTurn()
+			err = initCtx.Err()
+		}
+	}
 	if err != nil {
 		abortConn()
 		return nil, fmt.Errorf("codex turn start: %w", err)
-	}
-	var turnResp struct {
-		Turn struct {
-			ID string `json:"id"`
-		} `json:"turn"`
-	}
-	if json.Unmarshal(turnRaw, &turnResp) == nil && turnResp.Turn.ID != "" {
-		handle.stateMu.Lock()
-		if !sawTurnDone.Load() {
-			handle.activeTurnID = turnResp.Turn.ID
-		}
-		handle.stateMu.Unlock()
-		parser.SetRootTurn(turnResp.Turn.ID)
 	}
 
 	// Coordinate graceful turn/interrupt before killing the full process tree on cancel.
@@ -427,7 +443,22 @@ func isCodexPrimaryRuntimeDir(dir string) bool {
 	return strings.HasPrefix(strings.ToLower(filepath.Base(dir)), "openai.codexprimaryruntime.")
 }
 
+type codexTokenCounts struct {
+	InputTokens           int `json:"inputTokens"`
+	CachedInputTokens     int `json:"cachedInputTokens"`
+	CacheWriteInputTokens int `json:"cacheWriteInputTokens"`
+	OutputTokens          int `json:"outputTokens"`
+	ReasoningOutputTokens int `json:"reasoningOutputTokens"`
+}
+
+func (c codexTokenCounts) nonzero() bool { return c != (codexTokenCounts{}) }
+
 type codexAppServerParser struct {
+	isResume bool
+	// Only the notification reader mutates these per-run counters.
+	hasBaseline bool
+	prevTotal   codexTokenCounts
+	turnUsage   Event
 	// Only the scope is shared between the handshake and the notification reader.
 	mu           sync.RWMutex
 	rootThreadID string
@@ -943,13 +974,6 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 		}
 
 	case "thread/tokenUsage/updated":
-		type codexTokenCounts struct {
-			InputTokens           int `json:"inputTokens"`
-			CachedInputTokens     int `json:"cachedInputTokens"`
-			CacheWriteInputTokens int `json:"cacheWriteInputTokens"`
-			OutputTokens          int `json:"outputTokens"`
-			ReasoningOutputTokens int `json:"reasoningOutputTokens"`
-		}
 		var v struct {
 			TokenUsage struct {
 				Last  codexTokenCounts `json:"last"`
@@ -957,27 +981,53 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 			} `json:"tokenUsage"`
 		}
 		if json.Unmarshal(params, &v) == nil {
-			u := v.TokenUsage.Last
-			if u.InputTokens == 0 && u.CachedInputTokens == 0 && u.OutputTokens == 0 {
-				u = v.TokenUsage.Total
-			}
-			if u.InputTokens > 0 || u.CachedInputTokens > 0 || u.OutputTokens > 0 {
-				// Codex inputTokens includes cachedInputTokens (OpenAI Responses semantics);
-				// split into uncached input + cache_read so we never double-count cache hits.
-				uncachedIn := u.InputTokens - u.CachedInputTokens
-				if uncachedIn < 0 {
-					uncachedIn = 0
+			last, total := v.TokenUsage.Last, v.TokenUsage.Total
+			if p.isResume && rootTurnID == "" {
+				if total.nonzero() {
+					p.prevTotal, p.hasBaseline = total, true
 				}
-				emit(Event{
-					Kind:             EventUsage,
-					Model:            p.reroutedModel,
-					InputTokens:      uncachedIn,
-					OutputTokens:     u.OutputTokens,
-					CacheReadTokens:  u.CachedInputTokens,
-					CacheWriteTokens: u.CacheWriteInputTokens,
-					ReasoningTokens:  u.ReasoningOutputTokens,
-				})
+				return false
 			}
+			step := last
+			if total.nonzero() {
+				if p.hasBaseline {
+					d := codexTokenCounts{
+						InputTokens:           total.InputTokens - p.prevTotal.InputTokens,
+						CachedInputTokens:     total.CachedInputTokens - p.prevTotal.CachedInputTokens,
+						CacheWriteInputTokens: total.CacheWriteInputTokens - p.prevTotal.CacheWriteInputTokens,
+						OutputTokens:          total.OutputTokens - p.prevTotal.OutputTokens,
+						ReasoningOutputTokens: total.ReasoningOutputTokens - p.prevTotal.ReasoningOutputTokens,
+					}
+					if min(d.InputTokens, d.CachedInputTokens, d.CacheWriteInputTokens, d.OutputTokens, d.ReasoningOutputTokens) < 0 {
+						// Counter reset: only last is attributable to this turn.
+						if !last.nonzero() {
+							return false
+						}
+					} else {
+						step = d
+					}
+				} else if !last.nonzero() && !p.isResume {
+					step = total
+				}
+				p.prevTotal, p.hasBaseline = total, true
+			} else if p.hasBaseline {
+				p.prevTotal.InputTokens += last.InputTokens
+				p.prevTotal.CachedInputTokens += last.CachedInputTokens
+				p.prevTotal.CacheWriteInputTokens += last.CacheWriteInputTokens
+				p.prevTotal.OutputTokens += last.OutputTokens
+				p.prevTotal.ReasoningOutputTokens += last.ReasoningOutputTokens
+			}
+			if !step.nonzero() {
+				return false
+			}
+			u := &p.turnUsage
+			u.Kind, u.Model = EventUsage, p.reroutedModel
+			u.InputTokens += max(0, step.InputTokens-step.CachedInputTokens)
+			u.CacheReadTokens += step.CachedInputTokens
+			u.CacheWriteTokens += step.CacheWriteInputTokens
+			u.OutputTokens += step.OutputTokens
+			u.ReasoningTokens += step.ReasoningOutputTokens
+			emit(*u)
 		}
 
 	case "error":

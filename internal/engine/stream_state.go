@@ -621,6 +621,7 @@ func (seg *runSegment) rotateLocked(triggerMsgID string) {
 	oldMsg.Thinking = thinking
 	oldMsg.ToolEvents = tools
 
+	oldMsg.Usage = runtimeMetaUsage(oldMsg.Usage)
 	sealed, err := seg.eng.store.SealMessageSegment(context.Background(), oldMsg)
 	if err != nil {
 		return
