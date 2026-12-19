@@ -366,15 +366,15 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 	if strings.Contains(leadPrompt, "专长/备注") || strings.Contains(leadPrompt, "个性与风格") || strings.Contains(leadPrompt, "| 说明 |") {
 		t.Fatalf("did not expect role/persona columns or lines in system prompt, got:\n%s", leadPrompt)
 	}
-	if !strings.Contains(leadPrompt, "统筹（综合执笔人）") || !strings.Contains(leadPrompt, "唯一一份清晰方案") {
-		t.Fatalf("expected lead synthesis rules in lead prompt, got:\n%s", leadPrompt)
+	if !strings.Contains(leadPrompt, "统筹（主动协调与闭环责任人）") || !strings.Contains(leadPrompt, "主动拆解并用") {
+		t.Fatalf("expected lead active coordination rules in lead prompt, got:\n%s", leadPrompt)
 	}
 	if !strings.Contains(leadPrompt, "peer send") {
 		t.Fatalf("expected peer DM hint when peerEnabled=true, got:\n%s", leadPrompt)
 	}
 
 	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, false, nil)
-	if !strings.Contains(peerPrompt, "统筹**是 **林深（`claude`）") || !strings.Contains(peerPrompt, "提出明确异议") {
+	if !strings.Contains(peerPrompt, "统筹**是 **林深（`claude`）") || !strings.Contains(peerPrompt, "明确提出异议") {
 		t.Fatalf("expected peer collaboration & objection rules in peer prompt, got:\n%s", peerPrompt)
 	}
 	if strings.Contains(peerPrompt, "peer send") {

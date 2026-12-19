@@ -398,15 +398,18 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 			} else {
 				startedIDs = append(startedIDs, act.AgentID)
 			}
+			effortOv, returnTo := handoffMetaFromTrigger(entry.SourceType, msg, act.AgentID)
 			if err := e.enqueue(queuedTask{
-				topicID:     topicID,
-				agentID:     act.AgentID,
-				trigger:     msg,
-				critique:    entry.Critique,
-				handoffGoal: entry.HandoffGoal,
-				routingNote: entry.RoutingNote,
-				hopDepth:    entry.HopDepth,
-				prioritize:  true,
+				topicID:         topicID,
+				agentID:         act.AgentID,
+				trigger:         msg,
+				critique:        entry.Critique,
+				handoffGoal:     entry.HandoffGoal,
+				effortOverride:  effortOv,
+				returnToAgentID: returnTo,
+				routingNote:     entry.RoutingNote,
+				hopDepth:        entry.HopDepth,
+				prioritize:      true,
 			}); err == nil {
 				consumedIDs = append(consumedIDs, act.AgentID)
 			}
@@ -431,15 +434,18 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 				if mErr != nil {
 					return DispatchQueueResult{}, mErr
 				}
+				effortOv, returnTo := handoffMetaFromTrigger(entry.SourceType, msg, act.AgentID)
 				if err := e.enqueue(queuedTask{
-					topicID:     topicID,
-					agentID:     act.AgentID,
-					trigger:     msg,
-					critique:    entry.Critique,
-					handoffGoal: entry.HandoffGoal,
-					routingNote: entry.RoutingNote,
-					hopDepth:    entry.HopDepth,
-					prioritize:  true,
+					topicID:         topicID,
+					agentID:         act.AgentID,
+					trigger:         msg,
+					critique:        entry.Critique,
+					handoffGoal:     entry.HandoffGoal,
+					effortOverride:  effortOv,
+					returnToAgentID: returnTo,
+					routingNote:     entry.RoutingNote,
+					hopDepth:        entry.HopDepth,
+					prioritize:      true,
 				}); err == nil {
 					startedIDs = append(startedIDs, act.AgentID)
 					consumedIDs = append(consumedIDs, act.AgentID)
@@ -457,15 +463,18 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 			} else {
 				startedIDs = append(startedIDs, act.AgentID)
 			}
+			effortOv, returnTo := handoffMetaFromTrigger(entry.SourceType, msg, act.AgentID)
 			if err := e.enqueue(queuedTask{
-				topicID:     topicID,
-				agentID:     act.AgentID,
-				trigger:     msg,
-				critique:    entry.Critique,
-				handoffGoal: entry.HandoffGoal,
-				routingNote: entry.RoutingNote,
-				hopDepth:    entry.HopDepth,
-				prioritize:  true,
+				topicID:         topicID,
+				agentID:         act.AgentID,
+				trigger:         msg,
+				critique:        entry.Critique,
+				handoffGoal:     entry.HandoffGoal,
+				effortOverride:  effortOv,
+				returnToAgentID: returnTo,
+				routingNote:     entry.RoutingNote,
+				hopDepth:        entry.HopDepth,
+				prioritize:      true,
 			}); err == nil {
 				consumedIDs = append(consumedIDs, act.AgentID)
 			}
@@ -607,14 +616,17 @@ func (e *Engine) tryDrainTopic(topicID string) {
 		}
 		e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(ready, "、")))
 		for _, agentID := range ready {
+			effortOv, returnTo := handoffMetaFromTrigger(item.SourceType, triggerMsg, agentID)
 			_ = e.enqueue(queuedTask{
-				topicID:     topicID,
-				agentID:     agentID,
-				trigger:     triggerMsg,
-				critique:    item.Critique,
-				handoffGoal: item.HandoffGoal,
-				routingNote: item.RoutingNote,
-				hopDepth:    item.HopDepth,
+				topicID:         topicID,
+				agentID:         agentID,
+				trigger:         triggerMsg,
+				critique:        item.Critique,
+				handoffGoal:     item.HandoffGoal,
+				effortOverride:  effortOv,
+				returnToAgentID: returnTo,
+				routingNote:     item.RoutingNote,
+				hopDepth:        item.HopDepth,
 			})
 		}
 	}
@@ -622,6 +634,19 @@ func (e *Engine) tryDrainTopic(topicID string) {
 	if changed {
 		e.publishQueueUpdated(topicID)
 	}
+}
+
+func handoffMetaFromTrigger(sourceType store.QueueSourceType, trigger store.Message, targetAgentID string) (effortOverride, returnTo string) {
+	if sourceType != store.QueueSourceHandoff || trigger.Action == nil {
+		return "", ""
+	}
+	effortOverride = strings.TrimSpace(trigger.Action.Effort)
+	if trigger.Action.Action == "handoff" && len(trigger.Action.Targets) == 1 && trigger.Action.Targets[0] == targetAgentID {
+		if tn := strings.TrimSpace(trigger.Action.ThenNotify); tn != "" && !strings.EqualFold(tn, "human") && tn != targetAgentID {
+			returnTo = tn
+		}
+	}
+	return effortOverride, returnTo
 }
 
 func buildSteerArgs(senderLabel, content string, attachments []store.Attachment) (string, []runtime.Attachment, *steerContext) {

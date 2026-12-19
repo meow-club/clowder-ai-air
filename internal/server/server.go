@@ -1811,6 +1811,7 @@ func (s *Server) handleQueueHandoff(w http.ResponseWriter, r *http.Request) {
 		Target      string   `json:"target"`
 		Targets     []string `json:"targets"`
 		Goal        string   `json:"goal"`
+		Effort      string   `json:"effort"`
 		ThenNotify  string   `json:"thenNotify"`
 		Title       string   `json:"title"`
 		Parallel    bool     `json:"parallel"`
@@ -1828,6 +1829,7 @@ func (s *Server) handleQueueHandoff(w http.ResponseWriter, r *http.Request) {
 		FromAgentID: body.FromAgentID,
 		Targets:     targets,
 		Goal:        body.Goal,
+		Effort:      body.Effort,
 		ThenNotify:  body.ThenNotify,
 		Title:       body.Title,
 		Parallel:    body.Parallel,

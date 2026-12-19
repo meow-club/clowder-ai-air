@@ -32,10 +32,10 @@ Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯
 所有 Agent CLI（`claude` / `codex` / `antigravity` / `pi` / `devin` / `deepseek` / `grok` / `gemini` / `mock` 等）统一藏在 `Runner.Run(ctx, req) (RunHandle, error)` 背后（`RunHandle` 仅暴露 `Events()` 与 `Steer(ctx, text)`），Prompt 经 stdin / JSON-RPC 传递，取消按进程组 `SIGTERM → 3s → SIGKILL` 清理。凡 CLI 原生提供 ACP 接口时优先走 `ACPRunner`（如 `agy acp`、`grok agent --no-leader stdio`、`devin acp`、`dsh --profile acp`）；Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）、Pi 通过 RPC、Devin 通过 ACP `midTurnPrompts` 原生支持运行中插话；不支持运行中注入的适配器返回 `ErrSteerUnsupported`，其中人类发言直接触发「优雅打断当前回合（如 ACP `session/cancel`）并立刻转入新消息顶替」，同伴私聊 `dm` 仍走静默排队不打断主线。
 - **影响与约束**：CLI 参数格式、双向 stream-json 与 JSON-RPC / ACP 细节不得泄漏至 `internal/engine`、`internal/server` 或前端。
 
-### 005：话题级可选「统筹」经上下文注入泛化，不硬编撮合按钮或固定工作流
-允许人类在具体话题随时点选或取消该话题的统筹成员（`lead_agent_id`，界面以成员头像直选与罗盘图标标示，不堆文字标签）；系统自动将该角色与协作软规则注入所有 Agent 的 L0 上下文（同伴平时平等讨论，出综合方案时汇交统筹收口成唯一方案、可对统筹方案提异议，真分歧通过 `clowder ping` 主动 `@` 人类定夺）。
-- **曾考虑的方案**：在前端新增「联合方案」「主猫撮合」按钮并硬编码「盲写 → 合稿 → 异议复核」三阶段状态机，或在全局成员设置页固定全局默认统筹。因僵化、缺乏泛化能力且统筹归属应随具体话题决定而否决。
-- **影响与约束**：保持平等多主体对话底色，严禁将统筹写死为唯一消息入口或硬编码多阶段审批流程。
+### 005：话题级可选「统筹」主动协调机制（上下文注入 + 轻量 `handoff` 回交与单轮档位覆盖）
+允许人类在具体话题随时点选或取消该话题的统筹成员（`lead_agent_id`，界面以成员头像直选与罗盘图标标示，不堆文字标签）；系统自动将该角色定位为**主动协调与闭环责任人**并注入所有 Agent 的 L0 上下文：简单问答或单步小事不强行拆活；面对端到端复杂任务或明确协调委派时，统筹对照 `# 同伴成员`（含生效思考档位与 ADR 019 成员画像）主动分工并用 `clowder handoff` 派单把关，支持单棒 `--then <成员ID>`（同伴干净完成后自动交回统筹验收，若同伴触发 `ping`/审批/再交接则尊重其动作不抢控）与 `--effort <档位>`（单轮临时思考强度覆盖，不污染全局/话题配置），同时明确保留同伴平等讨论与异议权，真分歧通过 `ask` / `ping` 交人类定夺。
+- **曾考虑的方案**：在前端新增「联合方案」「主猫撮合」按钮、硬编码多阶段研发 DAG/审批流（如 SE→UX→RD→CR 强卡口），或在全局成员设置页固定全局默认统筹。因僵化、缺乏跨领域泛化能力且统筹归属应随具体话题决定而否决；具体团队 SOP 留给资源库指令集或项目 `AGENTS.md`。
+- **影响与约束**：保持平等多主体对话底色，严禁将统筹写死为唯一消息入口或硬编码多阶段审批流程；`handoff --then` 严禁打断被派发成员主动向人类发起的 `ping` 或审批提案。
 
 ### 006：同表 `dm` 私聊通道 + 双向 `Steer` 统一同/跨话题感知私聊与人类中途插话
 不另建独立私聊表或第二套跨话题消息总线，仅在 `messages` 表增加 `channel`（`public` / `dm`）、`recipient_agent_id` 与跨话题元字段（`peer_topic_id` / `peer_topic_title` / `peer_direction`）；单二进制内置 `clowder peer list`、`clowder peer peek <topicId>` 与 `clowder peer send <to> [--topic <targetTopicId>] "<msg>"` 子命令（通过 `runtime` 注入的本地环境变量调本地 REST API），零差异打通所有 CLI。同实例话题互通实时态势感知（同项目有其他话题正在干活时自动在回合提示词顶部附轻量并发提醒，列表默认优先同项目与干活中），跨话题私聊允许同名分身互聊并在收发两边话题折叠区双边留痕。目标成员运行中时优先走 `Steer` 实时注入（零阻塞死锁），不支持时降级为静默 `dm` 排队回合，空闲时唤醒静默 `dm` 回合且不污染公屏与未读；人类在成员干活中途发消息默认复用同一套 `Steer` 通道实时插话。

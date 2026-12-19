@@ -250,7 +250,7 @@ func TestSchedulerConditionalTriggerAndOutputInjection(t *testing.T) {
 
 	// E. Tick with due conditional schedule (exit 1) advances nextRunAt without creating messages.
 	now := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
-	sched.nowFn = func() time.Time { return now }
+	sched.setNowFn(func() time.Time { return now })
 	due := now.Add(-10 * time.Second)
 	tickSkip, err := st.CreateSchedule(ctx, store.Schedule{
 		Name:            "tick-cond-skip",

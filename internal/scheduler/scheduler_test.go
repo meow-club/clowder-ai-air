@@ -42,7 +42,7 @@ func TestSchedulerMissedRunSkippedAndDueRunFires(t *testing.T) {
 	ctx := context.Background()
 
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-	sched.nowFn = func() time.Time { return now }
+	sched.setNowFn(func() time.Time { return now })
 
 	// 1. Stale schedule due 3 hours ago (> 2m grace) -> MUST skip & advance nextRunAt
 	staleDue := now.Add(-3 * time.Hour)

@@ -231,3 +231,55 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 		t.Errorf("expected empty-profile teammate omitted from detailed reference:\n%s", withProf)
 	}
 }
+
+func TestBuildSystemPromptLeadCoordinatorAndTeammateEffort(t *testing.T) {
+	lead := store.Agent{
+		ID:              "antigravity",
+		Name:            "斑斑",
+		DisplayName:     "斑斑",
+		Adapter:         "antigravity",
+		Model:           "gemini-4-neon",
+		ReasoningEffort: "high",
+		Available:       true,
+	}
+	peer := store.Agent{
+		ID:              "codex",
+		Name:            "砚砚",
+		DisplayName:     "砚砚",
+		Adapter:         "codex",
+		Model:           "gpt-6.3-astra",
+		ReasoningEffort: "medium",
+		Available:       true,
+	}
+	topic := store.Topic{
+		ID:           "topic-lead",
+		Title:        "统筹主动协调测试",
+		LeadAgentID:  "antigravity",
+		AgentEfforts: map[string]string{"codex": "low"},
+	}
+
+	leadPrompt := buildSystemPromptForOS(lead, topic, []store.Agent{lead, peer}, true, nil, "", TopicLineageContext{}, "darwin")
+	for _, want := range []string{
+		"- 执行环境：antigravity × gemini-4-neon (high)",
+		"| `codex` | 砚砚 | `codex × gpt-6.3-astra (low)` |",
+		"主动协调与闭环责任人",
+		"区分轻重，不瞎拆活",
+		"--then antigravity",
+		"--effort <档位>",
+	} {
+		if !strings.Contains(leadPrompt, want) {
+			t.Errorf("lead prompt missing %q:\n%s", want, leadPrompt)
+		}
+	}
+
+	peerPrompt := buildSystemPromptForOS(peer, topic, []store.Agent{lead, peer}, true, nil, "", TopicLineageContext{}, "darwin")
+	for _, want := range []string{
+		"- 执行环境：codex × gpt-6.3-astra (low)",
+		"| `antigravity` | 斑斑（统筹） | `antigravity × gemini-4-neon (high)` |",
+		"保留独立判断与异议权",
+	} {
+		if !strings.Contains(peerPrompt, want) {
+			t.Errorf("peer prompt missing %q:\n%s", want, peerPrompt)
+		}
+	}
+}

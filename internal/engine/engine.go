@@ -94,6 +94,7 @@ type QueueHandoffInput struct {
 	FromAgentID string   `json:"fromAgentId"`
 	Targets     []string `json:"targets"`
 	Goal        string   `json:"goal"`
+	Effort      string   `json:"effort,omitempty"`
 	ThenNotify  string   `json:"thenNotify,omitempty"`
 	Title       string   `json:"title,omitempty"`
 	Parallel    bool     `json:"parallel,omitempty"`
@@ -115,6 +116,8 @@ type queuedTask struct {
 	trigger           store.Message
 	critique          bool
 	handoffGoal       string
+	effortOverride    string
+	returnToAgentID   string
 	routingNote       string
 	hopDepth          int
 	replyChannel      store.MessageChannel
@@ -376,7 +379,10 @@ func (e *Engine) notifyTurnSuccess(agent store.Agent) {
 	}
 }
 
-func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort string) (string, string) {
+func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort, turnOverride string) (string, string) {
+	if ov := strings.TrimSpace(turnOverride); ov != "" {
+		return ov, ov
+	}
 	if ov := strings.TrimSpace(tp.AgentEfforts[agent.ID]); ov != "" {
 		return ov, ov
 	}
@@ -1309,14 +1315,24 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		} else {
 			return QueueHandoffResult{}, fmt.Errorf("unknown thenNotify target %q", in.ThenNotify)
 		}
-	} else {
-		thenNotify = ""
+	} else if thenNotify != "" {
+		if strings.EqualFold(thenNotify, "human") {
+			thenNotify = ""
+		} else if id := resolveSingleAgent(thenNotify, agents); id != "" {
+			if id == targets[0] {
+				return QueueHandoffResult{}, errors.New("单棒交接的 --then 不能指向目标成员自己")
+			}
+			thenNotify = id
+		} else {
+			return QueueHandoffResult{}, fmt.Errorf("unknown thenNotify target %q", in.ThenNotify)
+		}
 	}
 
 	act := store.ActionIntent{
 		Action:     actionKind,
 		Targets:    targets,
 		Goal:       strings.TrimSpace(in.Goal),
+		Effort:     strings.TrimSpace(in.Effort),
 		ThenNotify: thenNotify,
 		Title:      strings.TrimSpace(in.Title),
 	}
@@ -1757,10 +1773,27 @@ func (e *Engine) dispatchTargetsWithPriority(
 	thenNotify string,
 	prioritizeIDs map[string]bool,
 ) error {
+	return e.dispatchTargetsWithOptions(topicID, targets, mode, trigger, critique, handoffGoal, "", routingNote, hopDepth, thenNotify, prioritizeIDs)
+}
+
+func (e *Engine) dispatchTargetsWithOptions(
+	topicID string,
+	targets []string,
+	mode RoutingMode,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	effortOverride string,
+	routingNote string,
+	hopDepth int,
+	thenNotify string,
+	prioritizeIDs map[string]bool,
+) error {
 	if len(targets) == 0 {
 		return nil
 	}
 
+	effortOverride = strings.TrimSpace(effortOverride)
 	e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(targets, "、")))
 
 	if mode == ModeExecute && len(targets) > 1 {
@@ -1770,15 +1803,16 @@ func (e *Engine) dispatchTargetsWithPriority(
 			for _, agentID := range targets {
 				done := make(chan store.MessageStatus, 1)
 				if err := e.enqueue(queuedTask{
-					topicID:     topicID,
-					agentID:     agentID,
-					trigger:     trigger,
-					critique:    critique,
-					handoffGoal: handoffGoal,
-					routingNote: routingNote,
-					hopDepth:    hopDepth,
-					prioritize:  prioritizeIDs[agentID],
-					done:        done,
+					topicID:        topicID,
+					agentID:        agentID,
+					trigger:        trigger,
+					critique:       critique,
+					handoffGoal:    handoffGoal,
+					effortOverride: effortOverride,
+					routingNote:    routingNote,
+					hopDepth:       hopDepth,
+					prioritize:     prioritizeIDs[agentID],
+					done:           done,
 				}); err != nil {
 					e.publishSystemNotice(topicID, fmt.Sprintf("@%s 队列已满，未入队", agentID))
 					continue
@@ -1798,15 +1832,16 @@ func (e *Engine) dispatchTargetsWithPriority(
 		for _, agentID := range targets {
 			done := make(chan store.MessageStatus, 1)
 			if err := e.enqueue(queuedTask{
-				topicID:     topicID,
-				agentID:     agentID,
-				trigger:     trigger,
-				critique:    critique,
-				handoffGoal: handoffGoal,
-				routingNote: routingNote,
-				hopDepth:    hopDepth,
-				prioritize:  prioritizeIDs[agentID],
-				done:        done,
+				topicID:        topicID,
+				agentID:        agentID,
+				trigger:        trigger,
+				critique:       critique,
+				handoffGoal:    handoffGoal,
+				effortOverride: effortOverride,
+				routingNote:    routingNote,
+				hopDepth:       hopDepth,
+				prioritize:     prioritizeIDs[agentID],
+				done:           done,
 			}); err != nil {
 				done <- store.StatusError
 			}
@@ -1859,16 +1894,22 @@ func (e *Engine) dispatchTargetsWithPriority(
 		return nil
 	}
 
+	singleReturnTo := ""
+	if len(targets) == 1 && thenNotify != "" && !strings.EqualFold(thenNotify, "human") && thenNotify != targets[0] {
+		singleReturnTo = thenNotify
+	}
 	for _, agentID := range targets {
 		if err := e.enqueue(queuedTask{
-			topicID:     topicID,
-			agentID:     agentID,
-			trigger:     trigger,
-			critique:    critique,
-			handoffGoal: handoffGoal,
-			routingNote: routingNote,
-			hopDepth:    hopDepth,
-			prioritize:  prioritizeIDs[agentID],
+			topicID:         topicID,
+			agentID:         agentID,
+			trigger:         trigger,
+			critique:        critique,
+			handoffGoal:     handoffGoal,
+			effortOverride:  effortOverride,
+			returnToAgentID: singleReturnTo,
+			routingNote:     routingNote,
+			hopDepth:        hopDepth,
+			prioritize:      prioritizeIDs[agentID],
 		}); err != nil {
 			return err
 		}
@@ -2461,7 +2502,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		toolUses := map[string]toolUseRecord{}
 		runReqSessID := requestedSessID
 		var runEffort string
-		runEffort, recordedLastEffort = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort)
+		runEffort, recordedLastEffort = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort, task.effortOverride)
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
 			AgentID:         agent.ID,
@@ -2837,6 +2878,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	e.mu.Lock()
 	turnPingReason := slot.pingReason
+	turnProposedApproval := slot.proposedApproval
 	act := slot.pendingAction
 	slot.pendingAction = nil
 	cancelReason := slot.cancelReason
@@ -2892,7 +2934,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 						prevMsg.Action = act
 						_ = e.store.UpdateMessage(context.Background(), prevMsg)
 						e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: prevMsg})
-						e.handlePostCompletion(task.topicID, agent, prevMsg, allAgents)
+						e.handlePostCompletionWithReturn(task.topicID, agent, prevMsg, allAgents, task.returnToAgentID, turnProposedApproval)
 						return
 					}
 				}
@@ -3151,8 +3193,8 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
 	}
 
-	// Post-completion trigger chain: explicit action -> quiet idle.
-	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
+	// Post-completion trigger chain: explicit action -> optional single-handoff return -> quiet idle.
+	e.handlePostCompletionWithReturn(task.topicID, agent, msg, allAgents, task.returnToAgentID, turnProposedApproval)
 	return
 }
 
@@ -3303,10 +3345,72 @@ func sanitizeTopicTitle(raw string) string {
 }
 
 func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent) {
+	e.handlePostCompletionWithReturn(topicID, speaker, reply, agents, "", false)
+}
+
+func (e *Engine) resolveSingleHandoffReturnTarget(topicID, speakerID string, reply store.Message, explicit string, agents []store.Agent) string {
+	candidate := strings.TrimSpace(explicit)
+	if candidate == "" && strings.TrimSpace(reply.TriggerMessageID) != "" {
+		if parent, err := e.store.GetMessage(context.Background(), reply.TriggerMessageID); err == nil && parent.Action != nil {
+			if parent.Action.Action == "handoff" && len(parent.Action.Targets) == 1 && parent.Action.Targets[0] == speakerID {
+				candidate = strings.TrimSpace(parent.Action.ThenNotify)
+			}
+		}
+	}
+	if candidate == "" || strings.EqualFold(candidate, "human") || candidate == speakerID {
+		return ""
+	}
+	for _, a := range agents {
+		if a.ID == candidate && a.IsCallable() {
+			return a.ID
+		}
+	}
+	return ""
+}
+
+func (e *Engine) maybeReturnSingleHandoff(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent, explicitReturn string, suppressReturn bool) bool {
+	if suppressReturn || strings.TrimSpace(reply.PingReason) != "" {
+		return false
+	}
+	returnTo := e.resolveSingleHandoffReturnTarget(topicID, speaker.ID, reply, explicitReturn, agents)
+	if returnTo == "" {
+		return false
+	}
+	if e.isDraining() {
+		if onDel := e.getOnDelegate(); onDel != nil {
+			onDel(topicID, speaker.ID, reply.ID)
+			return true
+		}
+	}
+	returnGoal := fmt.Sprintf("验收 %s 的产出，决定下一步推进或向人类统一汇报", speaker.DisplayName)
+	applog.Info("engine", "handoff.return", "topic", applog.ShortID(topicID), "from", speaker.ID, "to", returnTo, "hop", reply.HopDepth+1)
+	qs, qErr := e.store.GetTopicQueueState(context.Background(), topicID)
+	if e.isAgentActive(topicID, returnTo) || (qErr == nil && qs.Paused) {
+		_, _ = e.enqueuePersistentEntry(context.Background(), store.QueueEntry{
+			TopicID:         topicID,
+			SourceType:      store.QueueSourceHandoff,
+			SourceMessageID: reply.ID,
+			SenderName:      speaker.DisplayName,
+			Content:         returnGoal,
+			PendingTargets:  []string{returnTo},
+			Mode:            string(ModeExecute),
+			HandoffGoal:     returnGoal,
+			HopDepth:        reply.HopDepth + 1,
+		})
+		return true
+	}
+	_ = e.dispatchTargets(topicID, []string{returnTo}, ModeExecute, reply, false, returnGoal, "", reply.HopDepth+1, "")
+	return true
+}
+
+func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent, returnToAgentID string, suppressReturn bool) {
 	// Explicit actions.
 	if reply.Action != nil {
 		switch reply.Action.Action {
 		case "done":
+			if e.maybeReturnSingleHandoff(topicID, speaker, reply, agents, returnToAgentID, suppressReturn) {
+				return
+			}
 			if e.continueEndlessIfActive(topicID, speaker.ID, &reply) {
 				return
 			}
@@ -3344,7 +3448,7 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 				})
 				return
 			}
-			_ = e.dispatchTargets(topicID, reply.Action.Targets[:1], ModeExecute, reply, false, reply.Action.Goal, "", reply.HopDepth+1, "")
+			_ = e.dispatchTargetsWithOptions(topicID, reply.Action.Targets[:1], ModeExecute, reply, false, reply.Action.Goal, reply.Action.Effort, "", reply.HopDepth+1, reply.Action.ThenNotify, nil)
 			return
 		case "parallel":
 			if len(reply.Action.Targets) == 0 {
@@ -3362,9 +3466,14 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 				then = "human"
 			}
 			applog.Info("engine", "handoff", "topic", applog.ShortID(topicID), "from", speaker.ID, "to", strings.Join(reply.Action.Targets, ","), "mode", "parallel", "hop", reply.HopDepth+1)
-			_ = e.dispatchTargets(topicID, reply.Action.Targets, ModeIdeate, reply, false, reply.Action.Goal, "", reply.HopDepth+1, then)
+			_ = e.dispatchTargetsWithOptions(topicID, reply.Action.Targets, ModeIdeate, reply, false, reply.Action.Goal, reply.Action.Effort, "", reply.HopDepth+1, then, nil)
 			return
 		}
+	}
+
+	// Single-target handoff with --then auto-returns control to coordinator/caller on clean finish.
+	if e.maybeReturnSingleHandoff(topicID, speaker, reply, agents, returnToAgentID, suppressReturn) {
+		return
 	}
 
 	// Default rule: endless mode hands baton back to coordinator; otherwise quiet idle.

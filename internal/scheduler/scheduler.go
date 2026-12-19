@@ -106,13 +106,29 @@ func (s *Scheduler) Stop() {
 	s.wg.Wait()
 }
 
+func (s *Scheduler) now() time.Time {
+	s.mu.Lock()
+	fn := s.nowFn
+	s.mu.Unlock()
+	if fn == nil {
+		return time.Now()
+	}
+	return fn()
+}
+
+func (s *Scheduler) setNowFn(fn func() time.Time) {
+	s.mu.Lock()
+	s.nowFn = fn
+	s.mu.Unlock()
+}
+
 func (s *Scheduler) publishChanged() {
 	if s.engine == nil {
 		return
 	}
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 		Type: "schedules_changed",
-		Data: map[string]any{"updatedAt": s.nowFn().UTC().Format(time.RFC3339Nano)},
+		Data: map[string]any{"updatedAt": s.now().UTC().Format(time.RFC3339Nano)},
 	})
 }
 
@@ -188,7 +204,7 @@ func (s *Scheduler) tick(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	now := s.nowFn().UTC()
+	now := s.now().UTC()
 	changed := s.reconcileRunningList(ctx, list)
 
 	for _, sc := range list {
@@ -257,7 +273,7 @@ func (s *Scheduler) RunNowWithOptions(ctx context.Context, id string, skipCheck 
 	if err != nil {
 		return RunOutcome{}, err
 	}
-	return s.fireSchedule(ctx, sc, true, skipCheck, s.nowFn().UTC())
+	return s.fireSchedule(ctx, sc, true, skipCheck, s.now().UTC())
 }
 
 func (s *Scheduler) beginCheck(id string) bool {

@@ -415,6 +415,7 @@ type ActionIntent struct {
 	Action     string   `json:"action"` // handoff | parallel | done
 	Targets    []string `json:"targets,omitempty"`
 	Goal       string   `json:"goal,omitempty"`
+	Effort     string   `json:"effort,omitempty"`     // optional single-turn reasoning effort override
 	ThenNotify string   `json:"thenNotify,omitempty"` // agentId or "human"
 	Title      string   `json:"title,omitempty"`
 }

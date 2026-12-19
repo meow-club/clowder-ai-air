@@ -23,13 +23,16 @@ export function hasAgentProfileContent(profile?: AgentProfile | null): boolean {
 }
 
 export function formatAgentProfilePromptPreview(
-  agent: Pick<Agent, "id" | "displayName" | "adapter" | "model">,
+  agent: Pick<Agent, "id" | "displayName" | "adapter" | "model" | "reasoningEffort">,
   profile: AgentProfile,
 ): string {
   const summary = profile.summary.trim();
   const strengths = profile.strengths.trim().replace(/\n+/g, " ");
   const cautions = profile.cautions.trim().replace(/\n+/g, " ");
-  const spec = agent.model ? `${agent.adapter} × ${agent.model}` : agent.adapter;
+  let spec = agent.model ? `${agent.adapter} × ${agent.model}` : agent.adapter;
+  if (agent.reasoningEffort?.trim()) {
+    spec = `${spec} (${agent.reasoningEffort.trim()})`;
+  }
   if (!summary && !strengths && !cautions) {
     return `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` |\n（画像为空，不额外占用提示词空间）`;
   }

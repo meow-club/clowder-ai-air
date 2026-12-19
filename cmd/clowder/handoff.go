@@ -21,7 +21,8 @@ func runHandoffCLI(args []string, defaultDB string, stdin io.Reader, out io.Writ
 	apiFlag := fs.String("api", "", "Clowder API base URL")
 	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
 	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Sender agent ID")
-	thenNotify := fs.String("then", "", "After parallel targets finish, notify <agentId|human>")
+	effort := fs.String("effort", "", "Optional single-turn reasoning effort override (e.g. low, medium, high)")
+	thenNotify := fs.String("then", "", "After target(s) finish, notify/return to <agentId|human>")
 	title := fs.String("title", "", "Optional topic title update")
 	parallel := fs.Bool("parallel", false, "Dispatch target(s) in parallel mode")
 
@@ -29,6 +30,7 @@ func runHandoffCLI(args []string, defaultDB string, stdin io.Reader, out io.Writ
 		"-api": true, "--api": true,
 		"-topic": true, "--topic": true,
 		"-from": true, "--from": true,
+		"-effort": true, "--effort": true,
 		"-then": true, "--then": true,
 		"-title": true, "--title": true,
 	}, map[string]bool{
@@ -41,7 +43,7 @@ func runHandoffCLI(args []string, defaultDB string, stdin io.Reader, out io.Writ
 
 	rest := fs.Args()
 	if len(rest) < 1 {
-		return fmt.Errorf("usage: clowder handoff <target[,target2]> [goal] [--then <agentId|human>] [--title <title>]")
+		return fmt.Errorf("usage: clowder handoff <target[,target2]> [goal] [--effort <level>] [--then <agentId|human>] [--title <title>] [--parallel]")
 	}
 
 	rawTargets := strings.Split(strings.TrimSpace(rest[0]), ",")
@@ -81,6 +83,7 @@ func runHandoffCLI(args []string, defaultDB string, stdin io.Reader, out io.Writ
 		"fromAgentId": sender,
 		"targets":     targets,
 		"goal":        goal,
+		"effort":      strings.TrimSpace(*effort),
 		"thenNotify":  strings.TrimSpace(*thenNotify),
 		"title":       strings.TrimSpace(*title),
 		"parallel":    *parallel,
@@ -120,6 +123,12 @@ func runHandoffCLI(args []string, defaultDB string, stdin io.Reader, out io.Writ
 		fmt.Fprintf(out, "已登记并行交接给 %s（本轮回复结束后自动派发）", strings.Join(labels, "、"))
 	} else {
 		fmt.Fprintf(out, "已登记交接给 %s（本轮回复结束后自动唤醒）", strings.Join(labels, "、"))
+	}
+	if res.Action.Effort != "" {
+		fmt.Fprintf(out, " [档位: %s]", res.Action.Effort)
+	}
+	if res.Action.ThenNotify != "" && res.Action.ThenNotify != "human" {
+		fmt.Fprintf(out, " [完成后交回 @%s]", res.Action.ThenNotify)
 	}
 	if res.Action.Goal != "" {
 		fmt.Fprintf(out, "：%s", res.Action.Goal)

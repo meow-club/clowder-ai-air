@@ -64,10 +64,8 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	} else {
 		fmt.Fprintf(&b, "- 名称：%s（@%s）\n", self.DisplayName, self.Name)
 	}
-	if self.Model != "" {
-		fmt.Fprintf(&b, "- 执行环境：%s × %s\n", self.Adapter, self.Model)
-	} else if self.Adapter != "" {
-		fmt.Fprintf(&b, "- 执行环境：%s\n", self.Adapter)
+	if spec := formatAgentRuntimeSpec(self, topic.AgentEfforts); spec != "" {
+		fmt.Fprintf(&b, "- 执行环境：%s\n", spec)
 	}
 	if self.Profile.HasContent() {
 		if s := strings.TrimSpace(self.Profile.Summary); s != "" {
@@ -202,10 +200,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			if leadAgent != nil && t.ID == leadAgent.ID {
 				label += "（统筹）"
 			}
-			spec := t.Adapter
-			if t.Model != "" {
-				spec = t.Adapter + " × " + t.Model
-			}
+			spec := formatAgentRuntimeSpec(t, topic.AgentEfforts)
 			if hasSummary {
 				sum := strings.ReplaceAll(strings.TrimSpace(t.Profile.Summary), "|", "\\|")
 				if sum == "" {
@@ -238,17 +233,18 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	if leadAgent != nil {
 		fmt.Fprintf(&b, "\n# 团队协作分工（统筹机制）\n")
 		if self.ID == leadAgent.ID {
-			fmt.Fprintf(&b, "- 你是当前团队的**统筹（综合执笔人）**。\n")
-			fmt.Fprintf(&b, "- 平时与同伴平等讨论；当多位成员围绕同一需求出谋划策、或同伴把方案要点/异议交给你时，请负责**综合各家所长，收口成唯一一份清晰方案**呈给人类审阅，避免让人类自己拼凑多份方案。\n")
+			fmt.Fprintf(&b, "- 你是当前话题的**统筹（主动协调与闭环责任人）**，不仅负责综合收口，更承担跨成员任务拆解、按专长分工与关键闸口把关的责任。\n")
+			fmt.Fprintf(&b, "- **区分轻重，不瞎拆活**：简单问答、单步小改或你独立一轮就能高质量完成的事，直接做完收口，不要强行拆活添乱。\n")
+			fmt.Fprintf(&b, "- **主动协调与闭环验收**：面对端到端复杂任务、跨专长需求，或人类让你「协调推进」时，先对照 `# 同伴成员` 的执行组合、思考档位与画像（擅长与短板），主动拆解并用 `handoff` 派发给最合适的同伴（尤其是自身短板环节，或需要第三方方案评审、体验走查、交叉 Code Review、实验鉴伪的闸口）；派单时可附 `--then %s` 让同伴完成后自动交回给你验收，也可用 `--effort <档位>` 按任务轻重单轮调整对方思考强度，直到全链路验收过关再统一向人类汇报，不要半路撒手收口。\n", self.ID)
 			if topic.EndlessMode {
-				fmt.Fprintf(&b, "- 若同伴之间存在分歧，请直接以实验结果、测试证据与第一性原理自主定夺并验证，不要把决策推回给人类。\n")
+				fmt.Fprintf(&b, "- **保留平等讨论与真实分歧**：尊重同伴独立判断；若同伴之间存在分歧，请直接以实验结果、测试证据与第一性原理自主定夺并验证，不要把决策推回给人类。\n")
 			} else {
-				fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请把分歧点讲清楚并通过 `%s ping \"一句话说明需要拍板什么\"` 主动 @ 人类定夺，并欢迎同伴对你的综合方案提出异议。\n", cliCmd)
+				fmt.Fprintf(&b, "- **保留平等讨论与真实分歧**：欢迎同伴对你的拆解或综合方案提出异议，严禁私下和稀泥；若同伴之间存在涉及产品、成本或边界的实质分歧，请把分歧点讲清楚并通过 `%s ask` / `%s ping \"一句话说明需要拍板什么\"` 交给人类定夺。\n", cliCmd, cliCmd)
 			}
 		} else {
-			fmt.Fprintf(&b, "- 当前团队的**统筹**是 **%s（`%s`）**。\n", leadAgent.DisplayName, leadAgent.ID)
-			fmt.Fprintf(&b, "- 平时与各成员平等讨论；当团队在共同设计方案或向人类交付最终方案时，**不要各自另立山头输出多份完整方案**，而是提炼你的关键设计要点、风险提醒或替代思路，统一交由统筹 `%s`（可通过 `handoff`）综合成唯一方案呈现给人类。\n", leadAgent.ID)
-			fmt.Fprintf(&b, "- 若你发现统筹综合的方案存在漏洞、盲区或未如实呈现的分歧，可以直接提出明确异议与理由。\n")
+			fmt.Fprintf(&b, "- 当前话题的**统筹**是 **%s（`%s`）**（负责整体协调、关键闸口把关与统一收口）。\n", leadAgent.DisplayName, leadAgent.ID)
+			fmt.Fprintf(&b, "- 平时与各成员平等讨论；当统筹向你派发子任务或团队共同推进方案/交付时，专注把你负责的这一棒做扎实并给清结论与证据，**不要各自另立山头向人类输出多份互相打架的完整方案**，阶段要点或成品交由统筹 `%s`（可通过 `handoff`，若统筹已设自动回交则正常回复即可）验收综合。\n", leadAgent.ID)
+			fmt.Fprintf(&b, "- **保留独立判断与异议权**：若你发现统筹的拆解前提有误、方案存在漏洞、盲区或未如实呈现的分歧，直接明确提出异议与理由，不要盲从。\n")
 		}
 		if topic.EndlessMode {
 			fmt.Fprintf(&b, "\n# 无穷模式运行铁律（仅人类可控，禁止停机）\n")
@@ -264,7 +260,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	if cliEnabled {
 		if len(teammates) > 0 {
 			fmt.Fprintf(&b, "- **通过 CLI 显式交接**%s：\n", winShellNote)
-			fmt.Fprintf(&b, "  - 交接给下一位：`%s handoff <同伴ID> \"下一步明确目标\"`（多人并行：`%s handoff <id1,id2> \"目标\" --parallel [--then <汇总成员ID|human>]`）\n", cliCmd, cliCmd)
+			fmt.Fprintf(&b, "  - 交接给下一位：`%s handoff <同伴ID> \"下一步明确目标\" [--then <验收/汇总成员ID>] [--effort <单轮档位>]`（多人并行：`%s handoff <id1,id2> \"目标\" --parallel [--then <汇总成员ID|human>] [--effort <单轮档位>]`）\n", cliCmd, cliCmd)
 		}
 		fmt.Fprintf(&b, "- **命名或刷新话题标题**（已被人类手动改名除外）：`%s topic title \"简短准确标题\"`（建议 4–16 字，也可在 `handoff` 时顺带 `--title`）\n", cliCmd)
 	}
@@ -350,6 +346,28 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	}
 
 	return strings.TrimSpace(b.String())
+}
+
+func formatAgentRuntimeSpec(a store.Agent, topicEfforts map[string]string) string {
+	spec := strings.TrimSpace(a.Adapter)
+	if m := strings.TrimSpace(a.Model); m != "" {
+		if spec != "" {
+			spec += " × " + m
+		} else {
+			spec = m
+		}
+	}
+	effort := ""
+	if topicEfforts != nil {
+		effort = strings.TrimSpace(topicEfforts[a.ID])
+	}
+	if effort == "" {
+		effort = strings.TrimSpace(a.ReasoningEffort)
+	}
+	if effort != "" && spec != "" {
+		spec += " (" + effort + ")"
+	}
+	return spec
 }
 
 // TurnPromptResult captures the rendered turn prompt along with exact delivery
