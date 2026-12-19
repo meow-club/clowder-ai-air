@@ -24,7 +24,7 @@ const HASH_TAIL_RE = /^[A-Za-z0-9_./-]+/;
  * Returns true if the given offset falls inside an unclosed inline code span
  * or fenced code block in `text.slice(0, offset)`.
  */
-function isInsideCodeSpan(text: string, offset: number): boolean {
+export function isInsideCodeSpan(text: string, offset: number): boolean {
   let i = 0;
   let inFence = false;
   let fenceLen = 0;
@@ -102,7 +102,7 @@ export function detectCompletionTrigger(
       if (!boundary.valid) {
         return null;
       }
-      if (isInsideCodeSpan(text, idx)) {
+      if (/https?:\/\/\S*$/i.test(text.slice(0, idx)) || isInsideCodeSpan(text, idx)) {
         return null;
       }
       const query = text.slice(idx + 1, caret);

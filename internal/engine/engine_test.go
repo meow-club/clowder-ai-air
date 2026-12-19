@@ -1505,6 +1505,17 @@ func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
 	}
 }
 
+func TestRoutingIgnoresMixedCaseURLMentions(t *testing.T) {
+	agents := []store.Agent{
+		{ID: "claude", Name: "Claude", Adapter: "mock", Available: true},
+		{ID: "codex", Name: "Codex", Adapter: "mock", Available: true},
+	}
+	got := ResolveExplicitOrFallback("HTTPS://a.test/@claude?q=@all#ideate @codex", store.Topic{}, agents, nil, true)
+	if !got.Explicit || got.Mode != ModeExecute || len(got.TargetAgentIDs) != 1 || got.TargetAgentIDs[0] != "codex" {
+		t.Fatalf("expected only the standalone mention, got %+v", got)
+	}
+}
+
 func TestFallbackRoutingLeadFirstAndSingleTarget(t *testing.T) {
 	agents := []store.Agent{
 		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "mock", Available: true},

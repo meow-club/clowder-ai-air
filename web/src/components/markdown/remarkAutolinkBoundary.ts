@@ -457,7 +457,7 @@ function isAutolinkLiteralNode(node: MdastNode): boolean {
   return ns !== undefined && ne !== undefined && ns === cs && ne === ce;
 }
 
-function trimAutolinkTrailingPunctuation(raw: string): [string, string] {
+export function trimAutolinkTrailingPunctuation(raw: string): [string, string] {
   let end = raw.length;
   while (end > 0) {
     const code = raw.charCodeAt(end - 1);

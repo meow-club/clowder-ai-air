@@ -1,3 +1,4 @@
+import { stripNonMentionSegments } from "../lib/composerHighlight";
 import {
   ArrowUp,
   AtSign,
@@ -84,14 +85,6 @@ function makeLocalId(): string {
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function stripNonMentionSegments(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`[^`]+`/g, " ")
-    .replace(/https?:\/\/\S+/g, " ")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
 }
 
 function mentionRegex(token: string, global = false): RegExp {

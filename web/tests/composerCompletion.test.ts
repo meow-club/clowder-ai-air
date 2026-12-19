@@ -7,6 +7,14 @@ import {
 } from "../src/lib/composerCompletion.ts";
 import { isImeComposing } from "../src/lib/ime.ts";
 
+test("completion ignores URL paths, queries and fragments", () => {
+  for (const text of ["HTTPS://a.test/@cla", "hTtP://a.test/?q=@all", "https://a/中文#ide"]) {
+    assert.equal(detectCompletionTrigger(text, text.length), null);
+    const next = text + " @cla";
+    assert.equal(detectCompletionTrigger(next, next.length)?.query, "cla");
+  }
+});
+
 test("detectCompletionTrigger: basic @ mention at end and middle of text", () => {
   const end = detectCompletionTrigger("@cla", 4);
   assert.deepEqual(end, {

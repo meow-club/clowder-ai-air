@@ -126,6 +126,21 @@
   border-bottom-color: var(--blue-hover);
 }
 
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:is([href^="http://" i], [href^="https://" i]) {
+  color: var(--blue-hover);
+  overflow-wrap: anywhere;
+  border-bottom-color: color-mix(in srgb, currentColor 55%, transparent);
+}
+
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:is([href^="http://" i], [href^="https://" i]):hover {
+  border-bottom-color: currentColor;
+}
+
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:is([href^="http://" i], [href^="https://" i]):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
 /* Lists & GFM task lists */
 .md-root ul,
 .md-root ol {
