@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { STATUS_META, type Agent, type CompanionSnapshot, type Topic } from "../lib/api";
+import { WorkingIndicator } from "./WorkingIndicator";
 import { isImeComposing } from "../lib/ime";
 import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
@@ -786,9 +787,7 @@ export function Sidebar({
         }}
       >
         <div className="topic-row-top">
-          {isWorking && (
-            <span className="dot is-breathing" style={{ background: st.color }} />
-          )}
+          {isWorking && <WorkingIndicator size={13} />}
           {!isWorking && isUrgentStatus && (
             <span className="dot" style={{ background: st.color }} />
           )}
@@ -964,7 +963,7 @@ export function Sidebar({
                     {row.collapsed && row.descendantUrgent ? (
                       <span className="dot" style={{ background: "var(--amber)" }} />
                     ) : row.collapsed && row.descendantWorking ? (
-                      <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+                      <WorkingIndicator size={11} />
                     ) : null}
                     <span>{row.descendantCount}</span>
                   </span>
@@ -1042,9 +1041,7 @@ export function Sidebar({
                       <ChevronRight size={11} />
                     </button>
                   )}
-                  {isWorking && (
-                    <span className="dot is-breathing" style={{ background: st.color }} />
-                  )}
+                  {isWorking && <WorkingIndicator size={13} />}
                   {!isWorking && isUrgentStatus && (
                     <span className="dot" style={{ background: st.color }} />
                   )}
@@ -1065,9 +1062,9 @@ export function Sidebar({
                     />
                   )}
                   {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
-                    <span
-                      className="dot is-breathing sb-tree-agg-dot"
-                      style={{ background: "var(--blue)" }}
+                    <WorkingIndicator
+                      size={11}
+                      className="sb-tree-agg-dot"
                       title="包含干活中子话题"
                     />
                   )}
@@ -1307,7 +1304,7 @@ export function Sidebar({
                   {companionMainAgent.displayName} · 日常
                 </span>
                 {companionTopic?.status === "working" && (
-                  <span className="sb-companion-working" aria-hidden="true" />
+                  <WorkingIndicator size={11} />
                 )}
               </span>
               <span className="sb-companion-sub">{companionSubText}</span>
@@ -1532,7 +1529,7 @@ export function Sidebar({
                           {group.collapsed && group.hasUrgent ? (
                             <span className="dot" style={{ background: "var(--amber)" }} />
                           ) : group.collapsed && group.hasWorking ? (
-                            <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+                            <WorkingIndicator size={11} />
                           ) : null}
                           <span>{group.count}</span>
                         </span>

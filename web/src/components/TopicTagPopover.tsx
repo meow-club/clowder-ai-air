@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { STATUS_META, type Topic, type TopicRelation } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { collectAllTagPaths, normalizeTagPath } from "../lib/topicTags";
+import { WorkingIndicator } from "./WorkingIndicator";
 import "./TopicTagPopover.css";
 
 interface TopicTagPopoverProps {
@@ -202,10 +203,11 @@ export function TopicTagPopover({
                           onSelectTopic(rel.topic.id);
                         }}
                       >
-                        <span
-                          className={`dot${isWorking ? " is-breathing" : ""}`}
-                          style={{ background: st.color }}
-                        />
+                        {isWorking ? (
+                          <WorkingIndicator size={12} />
+                        ) : (
+                          <span className="dot" style={{ background: st.color }} />
+                        )}
                         <span className="topic-tag-rel-title">{rel.topic.title}</span>
                         <span className="topic-tag-rel-role">{ROLE_LABEL[rel.role]}</span>
                       </button>

@@ -26,6 +26,7 @@ import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { RelayImage } from "./RelayImage";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { WorkingIndicator } from "./WorkingIndicator";
 import "./MobileMessageItem.css";
 
 export type MobileTimelineItem =
@@ -493,7 +494,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
 
       {isWaitingFirstToken && (
         <div className="m-msg-thinking">
-          <span className="m-dot is-working" />
+          <WorkingIndicator size={12} />
           <span>正在思考…</span>
         </div>
       )}

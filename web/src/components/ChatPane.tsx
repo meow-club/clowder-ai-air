@@ -1,4 +1,5 @@
 import type { OpenWork } from "./MessageWorkCard";
+import { WorkingIndicator } from "./WorkingIndicator";
 import {
   Archive,
   ArchiveRestore,
@@ -1207,10 +1208,11 @@ export function ChatPane({
                 <ChevronDown size={13} />
               </button>
               <span className="comp-topbar-status">
-                <span
-                  className={`comp-topbar-dot${companionSnapshot?.organizing ? " is-busy" : ""}`}
-                  aria-hidden="true"
-                />
+                {companionSnapshot?.organizing ? (
+                  <WorkingIndicator size={11} />
+                ) : (
+                  <span className="comp-topbar-dot" aria-hidden="true" />
+                )}
                 <span>
                   {companionSnapshot?.organizing
                     ? "正在整理…"

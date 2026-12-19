@@ -16,6 +16,7 @@ import { formatStepDuration } from "../lib/messageTimeline";
 import { useFileActions } from "./FileContextMenu";
 import { RelayImage } from "./RelayImage";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { WorkingIndicator } from "./WorkingIndicator";
 import "../styles/process-steps.css";
 
 export type ToolCategory = "shell" | "read" | "edit" | "search" | "web" | "other";
@@ -805,7 +806,7 @@ function ProcessStepRow({
 
           {item.kind === "tool" && item.status === "running" && (
             <span className="ps-status-run">
-              <span className="ps-pulse" aria-hidden="true" />
+              <WorkingIndicator size={11} />
               执行中
             </span>
           )}
@@ -1030,7 +1031,7 @@ export const ProcessSteps = memo(function ProcessSteps({
         onClick={() => setGroupOpen((v) => !v)}
       >
         <ChevronRight size={13} className={`ps-chev${groupOpen ? " is-open" : ""}`} />
-        {summary.live && <span className="ps-pulse" aria-hidden="true" />}
+        {summary.live && <WorkingIndicator size={11} />}
         <span className="ps-summary-text">{summary.text}</span>
         {summary.meta && <span className="ps-summary-meta">{summary.meta}</span>}
       </button>

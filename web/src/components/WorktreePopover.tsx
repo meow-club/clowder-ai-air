@@ -16,6 +16,7 @@ import type {
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { shortenHomePath } from "./FolderPickerPopover";
+import { WorkingIndicator } from "./WorkingIndicator";
 import "./WorktreePopover.css";
 
 export interface BrowsingWorktree {
@@ -150,7 +151,7 @@ export function WorktreePopover({
             aria-label={`${workingNamesLabel} 正在处理`}
             onClick={onJumpStreaming}
           >
-            <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+            <WorkingIndicator size={12} />
             <span className="working-avatar-stack">
               {visibleWorkingAgents.map((a) => (
                 <span key={a.id} className="working-avatar-item">
@@ -170,7 +171,7 @@ export function WorktreePopover({
           title={`${workingNamesLabel} 正在处理`}
           aria-label={`${workingNamesLabel} 正在处理`}
         >
-          <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+          <WorkingIndicator size={12} />
           <span className="working-avatar-stack">
             {visibleWorkingAgents.map((a) => (
               <span key={a.id} className="working-avatar-item">
@@ -190,7 +191,7 @@ export function WorktreePopover({
         title="正在分派成员"
         aria-label="正在分派成员"
       >
-        <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+        <WorkingIndicator size={12} />
         <span className="working-routing-dots" aria-hidden="true">
           <i />
           <i />
@@ -413,7 +414,7 @@ export function WorktreePopover({
             </span>
           ) : wt.activity ? (
             <>
-              <span className="dot is-breathing" style={{ background: "var(--blue)", width: 6, height: 6 }} />
+              <WorkingIndicator size={11} />
               <span className="wt-sub-main">{wt.activity}</span>
               {isCurrent ? (
                 <span className="wt-sub-where is-here">当前话题</span>
@@ -479,7 +480,7 @@ export function WorktreePopover({
       >
         {isTopicWorking ? (
           <>
-            <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+            <WorkingIndicator size={12} />
             {visibleWorkingAgents.length > 0 ? (
               <span className="working-avatar-stack">
                 {visibleWorkingAgents.map((a) => (

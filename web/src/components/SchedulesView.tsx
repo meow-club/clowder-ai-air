@@ -24,6 +24,7 @@ import {
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
 import { SelectField } from "./SelectField";
+import { WorkingIndicator } from "./WorkingIndicator";
 import { getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import "./SchedulesView.css";
 
@@ -671,7 +672,11 @@ export function SchedulesView({
                   onClick={() => handleSelect(s)}
                 >
                   <div className="sched-rail-top">
-                    <span className={statusDotClass(s)} />
+                    {s.lastStatus === "running" ? (
+                      <WorkingIndicator size={12} />
+                    ) : (
+                      <span className={statusDotClass(s)} />
+                    )}
                     <span className="sched-rail-name">{s.name}</span>
                   </div>
                   <div className="sched-rail-meta">
@@ -723,13 +728,17 @@ export function SchedulesView({
               <div className="sched-detail-head">
                 <div className="sched-title-col">
                   <div className="sched-name-wrap">
-                    <span
-                      className={
-                        selectedSchedule
-                          ? statusDotClass(selectedSchedule)
-                          : "sched-dot is-enabled"
-                      }
-                    />
+                    {selectedSchedule?.lastStatus === "running" ? (
+                      <WorkingIndicator size={12} />
+                    ) : (
+                      <span
+                        className={
+                          selectedSchedule
+                            ? statusDotClass(selectedSchedule)
+                            : "sched-dot is-enabled"
+                        }
+                      />
+                    )}
                     <input
                       className="sched-name-input"
                       value={draft.name}
@@ -1265,9 +1274,13 @@ export function SchedulesView({
                   ) : (
                     runs.map((r) => (
                       <div key={r.messageId} className="sched-run-row">
-                        <span
-                          className={`sched-dot${r.status === "running" ? " is-running" : r.status === "error" ? " is-error" : " is-enabled"}`}
-                        />
+                        {r.status === "running" ? (
+                          <WorkingIndicator size={11} />
+                        ) : (
+                          <span
+                            className={`sched-dot${r.status === "error" ? " is-error" : " is-enabled"}`}
+                          />
+                        )}
                         <span className="sched-run-time">{formatDateTime(r.triggeredAt)}</span>
                         {r.manual && <span className="sched-chip">手动</span>}
                         <span className="sched-run-summary" title={r.summary}>
