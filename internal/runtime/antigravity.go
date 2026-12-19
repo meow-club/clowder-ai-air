@@ -19,6 +19,27 @@ import (
 // `--gemini-dir <dir> --app-data-dir antigravity-cli` without overriding HOME.
 const AntigravityGeminiDirEnv = "CLOWDER_AGY_GEMINI_DIR"
 
+const (
+	AgyDisableAutoUpdateEnv   = "AGY_CLI_DISABLE_AUTO_UPDATE"
+	AgyDisableAutoUpdateValue = "true" // agy ignores "1" and still starts --bg-updater.
+)
+
+// WithAgyAutoUpdateDisabled prevents agy's detached updater from opening a terminal.
+func WithAgyAutoUpdateDisabled(env []string) []string {
+	if env == nil {
+		env = os.Environ()
+	}
+	return applyExtraEnv(env, map[string]string{AgyDisableAutoUpdateEnv: AgyDisableAutoUpdateValue})
+}
+
+func WithAgyAutoUpdateDisabledIfAgy(binary string, env []string) []string {
+	switch strings.ToLower(filepath.Base(strings.ReplaceAll(binary, "\\", "/"))) {
+	case "agy", "agy.exe", "agy.cmd", "agy.bat":
+		return WithAgyAutoUpdateDisabled(env)
+	}
+	return env
+}
+
 var antigravityParentEnvStrip = []string{
 	"ANTIGRAVITY_AGENT",
 	"ANTIGRAVITY_TRAJECTORY_ID",
@@ -62,16 +83,14 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 		bin = "agy"
 	}
 	origReq := req
-	if _, ok := req.Env[AntigravityGeminiDirEnv]; ok {
-		cleanEnv := make(map[string]string, len(req.Env))
-		for k, v := range req.Env {
-			if k == AntigravityGeminiDirEnv {
-				continue
-			}
+	cleanEnv := make(map[string]string, len(req.Env)+1)
+	for k, v := range req.Env {
+		if k != AntigravityGeminiDirEnv && !strings.EqualFold(k, AgyDisableAutoUpdateEnv) {
 			cleanEnv[k] = v
 		}
-		req.Env = cleanEnv
 	}
+	cleanEnv[AgyDisableAutoUpdateEnv] = AgyDisableAutoUpdateValue
+	req.Env = cleanEnv
 	acp := &ACPRunner{
 		AllowConcurrentPromptSteer: true,
 		Binary:                     bin,

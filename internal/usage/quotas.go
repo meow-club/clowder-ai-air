@@ -1327,7 +1327,7 @@ func (qs *QuotaService) probeAgy(ctx context.Context, now time.Time) (QuotaCard,
 
 	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	stdout, stderr, runErr := qs.runCmdFn(reqCtx, "", nil, bin, "usage", "--json")
+	stdout, stderr, runErr := qs.runCmdFn(reqCtx, "", clowderruntime.WithAgyAutoUpdateDisabled(nil), bin, "usage", "--json")
 
 	card := QuotaCard{
 		Provider: "agy",

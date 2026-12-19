@@ -429,6 +429,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	}
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
+	env = clowderruntime.WithAgyAutoUpdateDisabled(env)
 	stdout, stderr, runErr := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
 	var payload struct {
 		Command *struct {

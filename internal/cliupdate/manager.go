@@ -626,7 +626,11 @@ func (m *Manager) readInstalledVersion(ctx context.Context, sp Spec, bin, realPa
 	return m.versions.get(ctx, realPath, stamp, versionTTL, 5*time.Minute, func() (string, error) {
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		out, _, err := m.probeVersionFn(pctx, bin, os.Environ())
+		env := os.Environ()
+		if sp.ID == "antigravity" {
+			env = runtime.WithAgyAutoUpdateDisabled(env)
+		}
+		out, _, err := m.probeVersionFn(pctx, bin, env)
 		v := ParseVersion(out)
 		if v == "" {
 			if err != nil {
