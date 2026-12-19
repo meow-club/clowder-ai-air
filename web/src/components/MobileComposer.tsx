@@ -106,7 +106,13 @@ function agentTokens(agent: Agent, presets: CatCafePreset[]): string[] {
   if (!agent.customName) {
     const preset = findCatCafePreset(presets, agent.adapter);
     if (preset) {
-      raw.push(preset.nickname, preset.minimalName, preset.adapter);
+      raw.push(
+        preset.nickname,
+        preset.nicknameZh ?? "",
+        preset.nicknameEn ?? "",
+        preset.minimalName,
+        preset.adapter,
+      );
     }
   }
   const seen = new Set<string>();
@@ -291,8 +297,14 @@ export function MobileComposer({
   }, [activeAgents, agents]);
 
   const draftRouting = useMemo<RoutingDecision>(
-    () => computeDraftRoutingPreview(draft.text, readyAgents, leadAgentId || fallbackAgentId),
-    [draft.text, readyAgents, leadAgentId, fallbackAgentId],
+    () =>
+      computeDraftRoutingPreview(
+        draft.text,
+        readyAgents,
+        leadAgentId || fallbackAgentId,
+        presets,
+      ),
+    [draft.text, readyAgents, leadAgentId, fallbackAgentId, presets],
   );
 
   const routingSummary = useMemo(
@@ -396,7 +408,15 @@ export function MobileComposer({
         const extraAliases: string[] = [];
         if (!a.customName) {
           const preset = findCatCafePreset(presets, a.adapter);
-          if (preset) extraAliases.push(preset.nickname, preset.minimalName, preset.adapter);
+          if (preset) {
+            extraAliases.push(
+              preset.nickname,
+              ...(preset.nicknameZh ? [preset.nicknameZh] : []),
+              ...(preset.nicknameEn ? [preset.nicknameEn] : []),
+              preset.minimalName,
+              preset.adapter,
+            );
+          }
         }
         const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts[a.id]);
         return {

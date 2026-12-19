@@ -117,6 +117,8 @@ import {
   type CompanionSnapshot,
   type DeliveryMode,
   type DetectedHarness,
+  type Locale,
+  type LocalePref,
   type Message,
   type Project,
   type ProjectWorktrees,
@@ -126,6 +128,7 @@ import {
   type TopicQueueSnapshot,
   type TreeListing,
   type UIStyle,
+  type UIStyleSnapshot,
   type Work,
   type WorkVersion,
 } from "./lib/api";
@@ -150,9 +153,19 @@ import {
   DEFAULT_CAT_CAFE_PRESETS,
   UIStyleContext,
   getStyleCopy,
+  localizeCatCafePresets,
   readCachedUIStyle,
   writeCachedUIStyle,
 } from "./lib/uiStyle";
+import {
+  I18nContext,
+  createTranslator,
+  normalizeLocalePref,
+  normalizeResolvedLocale,
+  readCachedLocale,
+  syncDocumentLang,
+  writeCachedLocale,
+} from "./lib/i18n";
 import {
   deleteTopicScrollSnapshot,
   persistTopicSelection,
@@ -202,8 +215,13 @@ export function App() {
   );
   const [hostOS, setHostOS] = useState<string>("");
   const [revealTreeTarget, setRevealTreeTarget] = useState<{ path: string; seq: number } | null>(null);
+  const initialLocaleCache = useMemo(() => readCachedLocale("local"), []);
   const [uiStyle, setUIStyle] = useState<UIStyle>(readCachedUIStyle);
-  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(DEFAULT_CAT_CAFE_PRESETS);
+  const [localePref, setLocalePref] = useState<LocalePref>(initialLocaleCache.locale);
+  const [resolvedLocale, setResolvedLocale] = useState<Locale>(initialLocaleCache.resolvedLocale);
+  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
+    localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, initialLocaleCache.resolvedLocale),
+  );
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(loadNotificationPrefs);
   const notificationPrefsRef = useRef<NotificationPrefs>(notificationPrefs);
   notificationPrefsRef.current = notificationPrefs;
@@ -513,21 +531,21 @@ export function App() {
     document.documentElement.dataset.uiStyle = uiStyle;
   }, [uiStyle]);
 
-  const refreshUIStyle = useCallback(async () => {
-    try {
-      const snap = await api.getUIStyle();
-      setUIStyle(snap.style);
-      if (snap.presets?.length) {
-        setCatPresets(snap.presets);
-      }
-    } catch {
-      // keep cached fallback
-    }
-  }, []);
+  useEffect(() => {
+    writeCachedLocale(localePref, resolvedLocale, "local");
+    syncDocumentLang(resolvedLocale);
+  }, [localePref, resolvedLocale]);
 
-  const handleChangeUIStyle = useCallback(async (next: UIStyle) => {
-    const snap = await api.setUIStyle(next);
-    setUIStyle(snap.style);
+  const applyUIStyleSnapshot = useCallback((snap: UIStyleSnapshot) => {
+    if (snap.style) {
+      setUIStyle(snap.style);
+    }
+    if (snap.locale !== undefined) {
+      setLocalePref(normalizeLocalePref(snap.locale));
+    }
+    if (snap.resolvedLocale !== undefined) {
+      setResolvedLocale(normalizeResolvedLocale(snap.resolvedLocale));
+    }
     if (snap.presets?.length) {
       setCatPresets(snap.presets);
     }
@@ -536,9 +554,44 @@ export function App() {
     }
   }, []);
 
+  const refreshUIStyle = useCallback(async () => {
+    try {
+      const snap = await api.getUIStyle();
+      applyUIStyleSnapshot(snap);
+    } catch {
+      // keep cached fallback
+    }
+  }, [applyUIStyleSnapshot]);
+
+  const handleChangeUIStyle = useCallback(
+    async (next: UIStyle) => {
+      const snap = await api.setUIStyle(next);
+      applyUIStyleSnapshot(snap);
+    },
+    [applyUIStyleSnapshot],
+  );
+
+  const handleChangeLocale = useCallback(
+    async (next: LocalePref) => {
+      const snap = await api.setLocale(next);
+      applyUIStyleSnapshot(snap);
+    },
+    [applyUIStyleSnapshot],
+  );
+
   const uiStyleCtxValue = useMemo(
     () => ({ uiStyle, presets: catPresets }),
     [uiStyle, catPresets],
+  );
+
+  const i18nCtxValue = useMemo(
+    () => ({
+      locale: localePref,
+      resolvedLocale,
+      isEn: resolvedLocale === "en",
+      t: createTranslator(resolvedLocale),
+    }),
+    [localePref, resolvedLocale],
   );
 
   const refreshAgents = useCallback(async (nextAgents?: Agent[]) => {
@@ -757,7 +810,11 @@ export function App() {
         if (t.status === "error") hasError = true;
       }
     }
-    updateBrowserAttentionBadge(urgentCount, hasError, getStyleCopy(uiStyle).brandTitle);
+    updateBrowserAttentionBadge(
+      urgentCount,
+      hasError,
+      getStyleCopy(uiStyle, resolvedLocale).brandTitle,
+    );
   }, [topics, uiStyle]);
 
   const refreshTopics = useCallback(async () => {
@@ -1044,12 +1101,13 @@ export function App() {
         sawDisconnectBeforeFirstReady = false;
         syncAfterReconnect();
       },
-      onUIStyleChanged: ({ style, agents: nextAgents }) => {
-        setUIStyle(style);
-        if (nextAgents) {
-          setAgents(nextAgents);
-        } else {
+      onUIStyleChanged: (snap) => {
+        applyUIStyleSnapshot(snap);
+        if (!snap.agents) {
           void refreshAgents();
+        }
+        if (!snap.presets?.length) {
+          void refreshUIStyle();
         }
       },
       onCompanionUpdated: (snap) => {
@@ -2741,6 +2799,8 @@ export function App() {
           projects={projects}
           themePref={themePref}
           uiStyle={uiStyle}
+          localePref={localePref}
+          resolvedLocale={resolvedLocale}
           newTopicButtonPosition={newTopicButtonPosition}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
@@ -2748,6 +2808,7 @@ export function App() {
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onChangeUIStyle={handleChangeUIStyle}
+          onChangeLocale={handleChangeLocale}
           onChangeNewTopicButtonPosition={handleChangeNewTopicButtonPosition}
           onChangeNotificationPrefs={setNotificationPrefs}
           onAgentsChanged={refreshAgents}
@@ -2795,32 +2856,34 @@ export function App() {
   );
 
   return (
-    <UIStyleContext.Provider value={uiStyleCtxValue}>
-      <TopicLinkProvider value={topicLinkCtxValue}>
-        {customDesktopTitlebar ? (
-          <div className="desktop-frame">
-            <DesktopTitlebar
-              platform={desktopPlatform}
-              notificationsMuted={notificationPrefs.muted}
-              onToggleMute={() =>
-                setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
-              }
-              onOpenSearch={() => {
-                setSearchInitialQuery("");
-                setSearchOpen(true);
-              }}
-              onOpenQuickBrowser={
-                supportsDesktopQuickBrowser() ? () => void openQuickBrowserLink() : undefined
-              }
-            />
-            {shellContent}
-          </div>
-        ) : (
-          shellContent
-        )}
-        <GlobalTooltip />
-        <ExternalLinkToast />
-      </TopicLinkProvider>
-    </UIStyleContext.Provider>
+    <I18nContext.Provider value={i18nCtxValue}>
+      <UIStyleContext.Provider value={uiStyleCtxValue}>
+        <TopicLinkProvider value={topicLinkCtxValue}>
+          {customDesktopTitlebar ? (
+            <div className="desktop-frame">
+              <DesktopTitlebar
+                platform={desktopPlatform}
+                notificationsMuted={notificationPrefs.muted}
+                onToggleMute={() =>
+                  setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
+                }
+                onOpenSearch={() => {
+                  setSearchInitialQuery("");
+                  setSearchOpen(true);
+                }}
+                onOpenQuickBrowser={
+                  supportsDesktopQuickBrowser() ? () => void openQuickBrowserLink() : undefined
+                }
+              />
+              {shellContent}
+            </div>
+          ) : (
+            shellContent
+          )}
+          <GlobalTooltip />
+          <ExternalLinkToast />
+        </TopicLinkProvider>
+      </UIStyleContext.Provider>
+    </I18nContext.Provider>
   );
 }

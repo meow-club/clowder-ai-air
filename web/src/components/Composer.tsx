@@ -66,6 +66,7 @@ import {
 } from "../lib/composerCompletion";
 import { isImeComposing } from "../lib/ime";
 import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { useTopicLinkContext } from "./TopicLinkContext";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
@@ -225,10 +226,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 ) {
   const [draft, onDraftChange] = useTopicDraft(draftKey);
   const { uiStyle, presets } = useUIStyle();
+  const { resolvedLocale } = useI18n();
   const topicLinkCtx = useTopicLinkContext();
   const effectiveTopicTitles = topicTitles ?? topicLinkCtx.topicTitles;
   const effectiveEnsureTopicTitles = onEnsureTopicTitles ?? topicLinkCtx.onEnsureTopicTitles;
-  const styleCopy = getStyleCopy(uiStyle);
+  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -400,9 +402,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const draftRoutingPreview = useMemo(
     () =>
       variant === "draft"
-        ? computeDraftRoutingPreview(draft.text, availAgents, leadAgentId)
+        ? computeDraftRoutingPreview(draft.text, availAgents, leadAgentId, presets)
         : null,
-    [variant, draft.text, availAgents, leadAgentId],
+    [variant, draft.text, availAgents, leadAgentId, presets],
   );
   const effectiveRoutingPreview =
     variant === "draft" ? draftRoutingPreview : remoteRoutingPreview;
@@ -807,7 +809,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         if (!a.customName) {
           const preset = findCatCafePreset(presets, a.adapter);
           if (preset) {
-            extraAliases.push(preset.nickname, preset.minimalName, preset.adapter);
+            extraAliases.push(
+              preset.nickname,
+              ...(preset.nicknameZh ? [preset.nicknameZh] : []),
+              ...(preset.nicknameEn ? [preset.nicknameEn] : []),
+              preset.minimalName,
+              preset.adapter,
+            );
           }
         }
         const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);

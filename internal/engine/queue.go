@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -289,8 +290,8 @@ func (e *Engine) materializeQueueMessage(ctx context.Context, entry store.QueueE
 				tp.Status = store.TopicIdle
 				tp.StatusNote = ""
 			}
-			if tp.Title == "" || tp.Title == "新话题" {
-				tp.Title = deriveTitle(entry.Content, entry.Attachments)
+			if tp.TitleSource != store.TitleSourceManual && isPlaceholderTitle(tp.Title) {
+				tp.Title = deriveTitleForLocale(entry.Content, entry.Attachments, e.resolvedLocale(ctx))
 				tp.TitleSource = store.TitleSourceAuto
 			}
 			if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
@@ -367,8 +368,9 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 	if senderLabel == "" {
 		senderLabel = "用户"
 	}
+	loc := e.resolvedLocale(ctx)
 	refTopics := e.resolveReferencedTopicHints(ctx, topicID, entry.Content)
-	steerPayload, rtAttachments, steerMeta := buildSteerArgs(senderLabel, entry.Content, entry.Attachments, refTopics...)
+	steerPayload, rtAttachments, steerMeta := buildSteerArgsForLocale(senderLabel, entry.Content, entry.Attachments, loc, refTopics...)
 
 	var steeredIDs, interruptedIDs, startedIDs, skippedIDs, consumedIDs []string
 	for _, act := range actionTargets {
@@ -651,15 +653,23 @@ func handoffMetaFromTrigger(sourceType store.QueueSourceType, trigger store.Mess
 }
 
 func buildSteerArgs(senderLabel, content string, attachments []store.Attachment, referencedTopics ...ReferencedTopicHint) (string, []runtime.Attachment, *steerContext) {
+	return buildSteerArgsForLocale(senderLabel, content, attachments, i18n.LocaleZhCN, referencedTopics...)
+}
+
+func buildSteerArgsForLocale(senderLabel, content string, attachments []store.Attachment, loc i18n.Locale, referencedTopics ...ReferencedTopicHint) (string, []runtime.Attachment, *steerContext) {
 	var steerBuilder strings.Builder
-	fmt.Fprintf(&steerBuilder, "[人类中途补充 · 来自 %s]", senderLabel)
+	if i18n.IsEnglish(loc) {
+		fmt.Fprintf(&steerBuilder, "[Mid-turn update · from %s]", senderLabel)
+	} else {
+		fmt.Fprintf(&steerBuilder, "[人类中途补充 · 来自 %s]", senderLabel)
+	}
 	if content != "" {
 		fmt.Fprintf(&steerBuilder, "\n%s", content)
 	}
-	if attBlock := formatAttachmentBlock(attachments); attBlock != "" {
+	if attBlock := formatAttachmentBlockForLocale(attachments, loc); attBlock != "" {
 		fmt.Fprintf(&steerBuilder, "\n\n%s", attBlock)
 	}
-	if refBlock := formatReferencedTopicsBlock(referencedTopics); refBlock != "" {
+	if refBlock := formatReferencedTopicsBlockForLocale(referencedTopics, loc); refBlock != "" {
 		fmt.Fprintf(&steerBuilder, "\n\n%s", refBlock)
 	}
 	rtAttachments := toRuntimeAttachments(attachments)

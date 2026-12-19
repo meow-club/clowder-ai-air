@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -30,11 +31,12 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 		s.cliUpdateMu.Unlock()
 
 		if s.engine != nil {
+			loc := s.store.GetResolvedLocale(context.Background())
 			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 				Type: "plugins_updated",
 				Data: map[string]any{
 					"plugins": pm.List(),
-					"presets": store.AllCatCafePresets(),
+					"presets": store.AllCatCafePresetsForLocale(loc),
 				},
 			})
 		}

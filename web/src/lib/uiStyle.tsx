@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { CatCafePreset, UIStyle } from "./api";
+import type { CatCafePreset, Locale, UIStyle } from "./api";
 
 export const AVATAR_GLYPH_SENTINEL = "glyph:";
 export const UI_STYLE_STORAGE_KEY = "clowder-ui-style";
@@ -9,7 +9,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "claude",
     nickname: "宪宪",
+    nicknameEn: "Clover",
     breed: "布偶猫",
+    breedEn: "Ragdoll",
     minimalName: "Claude",
     avatar: "/avatars/cats/claude.jpg",
     accentColor: "#9B7EBD",
@@ -17,7 +19,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "codex",
     nickname: "砚砚",
+    nicknameEn: "Inky",
     breed: "缅因猫",
+    breedEn: "Maine Coon",
     minimalName: "Codex",
     avatar: "/avatars/cats/codex.jpg",
     accentColor: "#5B8C5A",
@@ -25,7 +29,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "antigravity",
     nickname: "斑斑",
+    nicknameEn: "Spots",
     breed: "孟加拉猫",
+    breedEn: "Bengal",
     minimalName: "Antigravity",
     avatar: "/avatars/cats/antigravity.jpg",
     accentColor: "#D4853A",
@@ -33,7 +39,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "pi",
     nickname: "派派",
+    nicknameEn: "Pip",
     breed: "橘白短毛猫",
+    breedEn: "Ginger & White",
     minimalName: "Pi",
     avatar: "/avatars/cats/pi.jpg",
     accentColor: "#10B981",
@@ -41,7 +49,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "kimi",
     nickname: "墨墨",
+    nicknameEn: "Smudge",
     breed: "梵花猫",
+    breedEn: "Turkish Van",
     minimalName: "Kimi",
     avatar: "/avatars/cats/kimi.jpg",
     accentColor: "#6B6F9E",
@@ -49,7 +59,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "opencode",
     nickname: "金哥",
+    nicknameEn: "Goldie",
     breed: "金渐层",
+    breedEn: "Golden Shaded",
     minimalName: "OpenCode",
     avatar: "/avatars/cats/opencode.jpg",
     accentColor: "#C8A951",
@@ -57,7 +69,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "deepseek",
     nickname: "鲸鲸",
+    nicknameEn: "Finn",
     breed: "深海小鲸猫",
+    breedEn: "Deep-Sea Cat",
     minimalName: "DeepSeek",
     avatar: "/avatars/cats/deepseek.jpg",
     accentColor: "#3B7EA1",
@@ -65,7 +79,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "grok",
     nickname: "黑豆",
+    nicknameEn: "Bean",
     breed: "孟买黑猫",
+    breedEn: "Bombay",
     minimalName: "Grok",
     avatar: "/avatars/cats/grok.jpg",
     accentColor: "#57534E",
@@ -73,7 +89,9 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "devin",
     nickname: "丁丁",
+    nicknameEn: "Domino",
     breed: "奶牛美短猫",
+    breedEn: "Tuxedo Shorthair",
     minimalName: "Devin",
     avatar: "/avatars/cats/devin.jpg",
     accentColor: "#21C19A",
@@ -81,12 +99,30 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
   {
     adapter: "gemini",
     nickname: "烁烁",
+    nicknameEn: "Lumi",
     breed: "暹罗猫",
+    breedEn: "Siamese",
     minimalName: "Gemini",
     avatar: "/avatars/cats/gemini.jpg",
     accentColor: "#5B9BD5",
   },
 ];
+
+export function localizeCatCafePresets(
+  presets: readonly CatCafePreset[],
+  locale: Locale,
+): CatCafePreset[] {
+  return presets.map((p) => {
+    const zh = p.nicknameZh?.trim() || p.nickname;
+    const en = p.nicknameEn?.trim() || zh;
+    return {
+      ...p,
+      nicknameZh: zh,
+      nickname: locale === "en" ? en : zh,
+      breed: locale === "en" && p.breedEn?.trim() ? p.breedEn : p.breed,
+    };
+  });
+}
 
 export function readCachedUIStyle(): UIStyle {
   if (typeof window === "undefined") return "catcafe";
@@ -146,7 +182,43 @@ export interface StyleCopy {
   composerDefaultPlaceholder: string;
 }
 
-export function getStyleCopy(style: UIStyle): StyleCopy {
+export function getStyleCopy(style: UIStyle, locale: Locale = "zh-CN"): StyleCopy {
+  if (locale === "en") {
+    if (style === "catcafe") {
+      return {
+        brandTitle: "Clowder",
+        draftHeading: "What shall we chat with the cats about?",
+        membersNavLabel: "Cafe Cats",
+        membersTitle: "Cafe Cats",
+        memberProfileTabLabel: "Cat Profile",
+        addMemberLabel: "Adopt a Cat",
+        emptyMembersLabel: "No cats in the cafe yet",
+        emptyTopicsLabel: "No topics yet — click New Topic to pull up a chair",
+        emptyTopicTitle: "Call a cat to start chatting",
+        emptyTopicHintSuffix: "to call a cat, or reference files anytime from the Files panel on the right.",
+        composerDraftPlaceholder: "Describe what you want to do, paste images/files, or @ a cat to start…",
+        composerWorkingPlaceholder: "Cats are working — type or paste screenshots to steer live (@name to target)…",
+        composerProjectPlaceholder: "Message, paste images/files, @ to call a cat, # to reference repo files…",
+        composerDefaultPlaceholder: "Message, paste images/files, or @ a cat (Enter to send, Shift+Enter for newline)…",
+      };
+    }
+    return {
+      brandTitle: "Clowder AI",
+      draftHeading: "What are we working on?",
+      membersNavLabel: "Members",
+      membersTitle: "Team Members",
+      memberProfileTabLabel: "Member Profile",
+      addMemberLabel: "Add Member",
+      emptyMembersLabel: "No team members yet",
+      emptyTopicsLabel: "No topics yet — click New Topic to start",
+      emptyTopicTitle: "Start this topic",
+      emptyTopicHintSuffix: "to mention a member, or reference files anytime from the Files panel on the right.",
+      composerDraftPlaceholder: "Describe the task, paste images/files, or @ a member to start a topic…",
+      composerWorkingPlaceholder: "Agents are working — type or paste screenshots to steer live (@name to target)…",
+      composerProjectPlaceholder: "Message, paste images/files, @ to mention a member, # to reference repo files…",
+      composerDefaultPlaceholder: "Message, paste images/files, or @ a member (Enter to send, Shift+Enter for newline)…",
+    };
+  }
   if (style === "catcafe") {
     return {
       brandTitle: "猫咖 · Clowder",

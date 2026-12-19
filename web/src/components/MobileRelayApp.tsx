@@ -45,12 +45,15 @@ import {
   type DeliveryMode,
   type DetectedHarness,
   type InboxSnapshot,
+  type Locale,
+  type LocalePref,
   type Message,
   type Project,
   type Topic,
   type TopicFilePreview,
   type TopicQueueSnapshot,
   type UIStyle,
+  type UIStyleSnapshot,
   type Work,
 } from "../lib/api";
 import { touchActiveAgentEvent } from "../lib/agentSilence";
@@ -64,9 +67,20 @@ import { applyTopicStreamEvent } from "../lib/topicStream";
 import {
   DEFAULT_CAT_CAFE_PRESETS,
   UIStyleContext,
+  localizeCatCafePresets,
   readCachedUIStyle,
   writeCachedUIStyle,
 } from "../lib/uiStyle";
+import {
+  I18nContext,
+  createTranslator,
+  detectBrowserLocale,
+  normalizeLocalePref,
+  normalizeResolvedLocale,
+  readCachedLocale,
+  syncDocumentLang,
+  writeCachedLocale,
+} from "../lib/i18n";
 import {
   AVATAR_SIZE,
   AgentAvatar,
@@ -191,7 +205,11 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   );
 
   const [uiStyle, setUiStyle] = useState<UIStyle>(() => readCachedUIStyle());
-  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(DEFAULT_CAT_CAFE_PRESETS);
+  const [localePref, setLocalePref] = useState<LocalePref>("auto");
+  const [resolvedLocale, setResolvedLocale] = useState<Locale>(() => detectBrowserLocale());
+  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
+    localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, detectBrowserLocale()),
+  );
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readThemeChoice());
 
   const [sheet, setSheet] = useState<MobileSheet>(() =>
@@ -376,8 +394,66 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const activeHostSessionReady = Boolean(activeHost?.sessionReady);
 
   // Load active host data (agents, harnesses for model/effort badges, projects, topics, inbox)
-  const loadActiveHostData = useCallback(async () => {
+  const applyHostStyleSnapshot = useCallback(
+    (styleSnap: UIStyleSnapshot, hostId: string) => {
+      if (styleSnap.style) setUiStyle(styleSnap.style);
+      const nextPref = normalizeLocalePref(styleSnap.locale);
+      const nextResolved = normalizeResolvedLocale(styleSnap.resolvedLocale, detectBrowserLocale());
+      setLocalePref(nextPref);
+      setResolvedLocale(nextResolved);
+      if (hostId) {
+        writeCachedLocale(nextPref, nextResolved, hostId);
+      }
+      if (styleSnap.presets?.length) {
+        setCatPresets(styleSnap.presets);
+      }
+      if (styleSnap.agents) {
+        setAgents(styleSnap.agents);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    syncDocumentLang(resolvedLocale);
+  }, [resolvedLocale]);
+
+  const activeHostIdRef = useRef(activeHostId);
+  activeHostIdRef.current = activeHostId;
+  const hostLoadSeqRef = useRef(0);
+
+  useEffect(() => {
+    hostLoadSeqRef.current += 1;
     if (!activeHostId) {
+      const browserLoc = detectBrowserLocale();
+      setLocalePref("auto");
+      setResolvedLocale(browserLoc);
+      setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, browserLoc));
+      return;
+    }
+    const cached = readCachedLocale(activeHostId);
+    setLocalePref(cached.locale);
+    setResolvedLocale(cached.resolvedLocale);
+    setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, cached.resolvedLocale));
+  }, [activeHostId]);
+
+  const i18nCtxValue = useMemo(
+    () => ({
+      locale: localePref,
+      resolvedLocale,
+      isEn: resolvedLocale === "en",
+      t: createTranslator(resolvedLocale),
+    }),
+    [localePref, resolvedLocale],
+  );
+
+  const loadActiveHostData = useCallback(async () => {
+    const reqHostId = activeHostId;
+    const reqSeq = ++hostLoadSeqRef.current;
+    const isStale = () =>
+      reqSeq !== hostLoadSeqRef.current || activeHostIdRef.current !== reqHostId;
+
+    if (!reqHostId) {
       setAgents([]);
       setHarnesses([]);
       setProjects([]);
@@ -391,7 +467,8 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     }
     setHostLoadError("");
     try {
-      await relayClient.ensureSession(activeHostId);
+      await relayClient.ensureSession(reqHostId);
+      if (isStale()) return;
       const [styleSnap, agList, harnessRes, projList, tpList, inboxSnap] = await Promise.all([
         api.getUIStyle().catch(() => null),
         api.listAgents(),
@@ -400,11 +477,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         api.listTopics(),
         api.getInbox().catch(() => null),
       ]);
+      if (isStale()) return;
       if (styleSnap) {
-        setUiStyle(styleSnap.style);
-        if (styleSnap.presets?.length) setCatPresets(styleSnap.presets);
+        applyHostStyleSnapshot(styleSnap, reqHostId);
       }
-      setAgents(agList);
+      if (!styleSnap?.agents) {
+        setAgents(agList);
+      }
       if (harnessRes && harnessRes.length > 0) {
         syncDetectedHarnesses(harnessRes);
         setHarnesses(harnessRes);
@@ -415,13 +494,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         setHandledApprovals(inboxSnap.handledApprovals ?? []);
         const entries = buildInboxPendingEntries(inboxSnap.pendingApprovals ?? [], tpList);
         const displayName =
-          relayClient.getSnapshot().hosts.find((h) => h.deviceId === activeHostId)?.deviceName ??
+          relayClient.getSnapshot().hosts.find((h) => h.deviceId === reqHostId)?.deviceName ??
           activeHostName;
         setPendingByHost((prev) => ({
           ...prev,
-          [activeHostId]: entries.map((e) => ({
+          [reqHostId]: entries.map((e) => ({
             ...e,
-            hostId: activeHostId,
+            hostId: reqHostId,
             hostName: displayName,
           })),
         }));
@@ -432,9 +511,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       });
       reconnectGlobalEvents();
     } catch (e) {
+      if (isStale()) return;
       setHostLoadError(e instanceof Error ? e.message : String(e));
     }
-  }, [activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown]);
+  }, [activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown, applyHostStyleSnapshot]);
 
   useEffect(() => {
     if (!activeHostId) return;
@@ -444,9 +524,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
   // Global SSE subscription on active host
   useEffect(() => {
-    if (!activeHost?.sessionReady) return;
+    const subscribedHostId = activeHost?.deviceId ?? "";
+    if (!subscribedHostId || !activeHost?.sessionReady) return;
+    const isCurrentHost = () => activeHostIdRef.current === subscribedHostId;
     return subscribeGlobalEvents({
       onTopicUpdated: (updated) => {
+        if (!isCurrentHost()) return;
         setTopics((prev) => {
           const idx = prev.findIndex((t) => t.id === updated.id);
           if (idx < 0) return [updated, ...prev];
@@ -456,16 +539,20 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         });
       },
       onTopicDeleted: ({ topicId }) => {
+        if (!isCurrentHost()) return;
         setTopics((prev) => prev.filter((t) => t.id !== topicId));
       },
       onApprovalUpdated: () => {
+        if (!isCurrentHost()) return;
         void refreshAllHostsInbox();
       },
       onAgentsChanged: ({ agents: next }) => {
+        if (!isCurrentHost()) return;
         if (next) setAgents(next);
         void api
           .listHarnesses(false)
           .then((res) => {
+            if (!isCurrentHost()) return;
             if (res && res.length > 0) {
               syncDetectedHarnesses(res);
               setHarnesses(res);
@@ -473,11 +560,18 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           })
           .catch(() => {});
       },
-      onUIStyleChanged: ({ style }) => {
-        setUiStyle(style);
+      onUIStyleChanged: (styleSnap) => {
+        if (!isCurrentHost()) return;
+        applyHostStyleSnapshot(styleSnap, subscribedHostId);
+      },
+      onPluginsUpdated: ({ presets }) => {
+        if (!isCurrentHost()) return;
+        if (presets && presets.length > 0) {
+          setCatPresets(presets);
+        }
       },
     });
-  }, [activeHost?.deviceId, activeHost?.sessionReady, refreshAllHostsInbox]);
+  }, [activeHost?.deviceId, activeHost?.sessionReady, applyHostStyleSnapshot, refreshAllHostsInbox]);
 
   const saveTopicCache = useCallback(
     (cacheKey: string, view: CachedTopicView) => {
@@ -1403,8 +1497,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   }, [filePreviewData?.content]);
 
   return (
-    <UIStyleContext.Provider value={styleCtxVal}>
-      <div className="m-shell" style={viewportStyle}>
+    <I18nContext.Provider value={i18nCtxValue}>
+      <UIStyleContext.Provider value={styleCtxVal}>
+        <div className="m-shell" style={viewportStyle}>
         {/* ================= Quiet Borderless Paper Header ================= */}
         <header className="m-header">
           {activeHost ? (
@@ -2571,5 +2666,6 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         {toastMsg && <div className="m-toast">{toastMsg}</div>}
       </div>
     </UIStyleContext.Provider>
+    </I18nContext.Provider>
   );
 }

@@ -40,15 +40,16 @@ type aliasEntry struct {
 	aliasLower string
 	runeLen    int
 	agentID    string
-	explicit   bool
+	priority   int // 3 = explicit custom/alias, 2 = active default name, 1 = cross-style/locale implicit fallback
 	callable   bool
 }
 
 func buildAliasTable(agents []store.Agent) []aliasEntry {
 	var list []aliasEntry
 	seen := map[string]bool{}
-	explicitClaimed := map[string]bool{}
-	addEntry := func(raw, agentID string, explicit, callable bool) {
+	tier3Claimed := map[string]bool{}
+	tier2Claimed := map[string]bool{}
+	addEntry := func(raw, agentID string, priority int, callable bool) {
 		c := strings.TrimSpace(strings.TrimPrefix(raw, "@"))
 		if c == "" {
 			return
@@ -63,39 +64,66 @@ func buildAliasTable(agents []store.Agent) []aliasEntry {
 			aliasLower: low,
 			runeLen:    utf8.RuneCountInString(low),
 			agentID:    agentID,
-			explicit:   explicit,
+			priority:   priority,
 			callable:   callable,
 		})
 	}
+	// Tier 3 (highest): user-customized Name/DisplayName, explicit Aliases, and non-callable exact IDs.
 	for _, a := range agents {
-		candidates := append([]string{a.Name, a.DisplayName}, a.Aliases...)
-		if !a.IsCallable() {
-			candidates = append([]string{a.ID}, candidates...)
+		var explicitCandidates []string
+		if a.CustomName {
+			explicitCandidates = append(explicitCandidates, a.Name, a.DisplayName)
 		}
-		for _, c := range candidates {
+		explicitCandidates = append(explicitCandidates, a.Aliases...)
+		if !a.IsCallable() {
+			explicitCandidates = append([]string{a.ID}, explicitCandidates...)
+		}
+		for _, c := range explicitCandidates {
 			trimmed := strings.TrimSpace(strings.TrimPrefix(c, "@"))
 			if trimmed == "" {
 				continue
 			}
-			explicitClaimed[strings.ToLower(trimmed)] = true
-			addEntry(trimmed, a.ID, true, a.IsCallable())
+			tier3Claimed[strings.ToLower(trimmed)] = true
+			addEntry(trimmed, a.ID, 3, a.IsCallable())
 		}
 	}
+	// Tier 2: active default Name/DisplayName for non-customized agents (yields to Tier 3 custom names).
 	for _, a := range agents {
-		for _, implicit := range store.ImplicitMentionAliases(a) {
-			low := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(implicit, "@")))
-			if low == "" || explicitClaimed[low] {
+		if a.CustomName {
+			continue
+		}
+		for _, c := range []string{a.Name, a.DisplayName} {
+			trimmed := strings.TrimSpace(strings.TrimPrefix(c, "@"))
+			if trimmed == "" {
 				continue
 			}
-			addEntry(implicit, a.ID, false, a.IsCallable())
+			low := strings.ToLower(trimmed)
+			if tier3Claimed[low] {
+				continue
+			}
+			tier2Claimed[low] = true
+			addEntry(trimmed, a.ID, 2, a.IsCallable())
+		}
+	}
+	// Tier 1: cross-style / cross-locale implicit preset aliases (yields to Tier 3 and Tier 2).
+	for _, a := range agents {
+		if a.CustomName {
+			continue
+		}
+		for _, implicit := range store.ImplicitMentionAliases(a) {
+			low := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(implicit, "@")))
+			if low == "" || tier3Claimed[low] || tier2Claimed[low] {
+				continue
+			}
+			addEntry(implicit, a.ID, 1, a.IsCallable())
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].runeLen != list[j].runeLen {
 			return list[i].runeLen > list[j].runeLen
 		}
-		if list[i].explicit != list[j].explicit {
-			return list[i].explicit
+		if list[i].priority != list[j].priority {
+			return list[i].priority > list[j].priority
 		}
 		if list[i].callable != list[j].callable {
 			return list[i].callable

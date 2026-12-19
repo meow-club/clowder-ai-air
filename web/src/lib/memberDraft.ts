@@ -1,8 +1,9 @@
 import type { Agent } from "./api";
 
 export interface MemberSavePayload {
-  name: string;
-  displayName: string;
+  name?: string;
+  displayName?: string;
+  customName?: boolean;
   avatar: string;
   color: string;
   adapter: Agent["adapter"];
@@ -27,6 +28,7 @@ export function parseMemberAliases(aliasesText: string): string[] {
 export function buildMemberUpdatePayload(
   draft: Agent,
   aliasesText: string,
+  saved?: Agent,
 ): { ok: true; payload: MemberSavePayload } | { ok: false; error: string } {
   const displayName = draft.displayName.trim();
   const rawName = draft.name.trim();
@@ -34,27 +36,52 @@ export function buildMemberUpdatePayload(
     return { ok: false, error: "请填写成员名称" };
   }
   const name = rawName || deriveMentionHandle(displayName);
+  const resolvedDisplay = displayName || name;
+
+  const basePayload: MemberSavePayload = {
+    avatar: draft.avatar,
+    color: draft.color,
+    adapter: draft.adapter,
+    accountId: (draft.accountId ?? "").trim(),
+    model: draft.model,
+    reasoningEffort: draft.reasoningEffort ?? "",
+    aliases: parseMemberAliases(aliasesText),
+    available: draft.available,
+  };
+
+  if (saved) {
+    const nameEdited =
+      resolvedDisplay !== saved.displayName || name !== saved.name;
+    if (!saved.customName && !nameEdited) {
+      // Omit name/displayName when user did not touch name on a default-following member
+      // so cross-tab locale/style switches never accidentally lock a stale default name.
+      return { ok: true, payload: basePayload };
+    }
+    return {
+      ok: true,
+      payload: {
+        ...basePayload,
+        name,
+        displayName: resolvedDisplay,
+        customName: saved.customName || nameEdited,
+      },
+    };
+  }
+
   return {
     ok: true,
     payload: {
+      ...basePayload,
       name,
-      displayName: displayName || name,
-      avatar: draft.avatar,
-      color: draft.color,
-      adapter: draft.adapter,
-      accountId: (draft.accountId ?? "").trim(),
-      model: draft.model,
-      reasoningEffort: draft.reasoningEffort ?? "",
-      aliases: parseMemberAliases(aliasesText),
-      available: draft.available,
+      displayName: resolvedDisplay,
     },
   };
 }
 
 export function hasMemberChanges(payload: MemberSavePayload, saved: Agent): boolean {
   if (
-    payload.displayName !== saved.displayName ||
-    payload.name !== saved.name ||
+    (payload.displayName !== undefined && payload.displayName !== saved.displayName) ||
+    (payload.name !== undefined && payload.name !== saved.name) ||
     payload.avatar !== saved.avatar ||
     payload.color !== saved.color ||
     payload.adapter !== saved.adapter ||

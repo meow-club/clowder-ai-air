@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
@@ -18,16 +19,22 @@ const (
 )
 
 const (
-	settingUIStyle                  = "ui_style"
-	settingAgentCustomNameMigrated  = "schema_agent_custom_name_migrated"
-	AvatarGlyphSentinel             = "glyph:"
+	settingUIStyle                 = "ui_style"
+	settingLocale                  = "locale"
+	settingAgentCustomNameMigrated = "schema_agent_custom_name_migrated"
+	AvatarGlyphSentinel            = "glyph:"
 )
 
 // CatCafePreset defines the built-in cat-cafe identity for one runtime.BuiltinSpecs() CLI.
+// Nickname and Breed hold the active-locale display values; NicknameEn and BreedEn expose
+// the English preset values explicitly.
 type CatCafePreset struct {
 	Adapter     string `json:"adapter"`
 	Nickname    string `json:"nickname"`
+	NicknameZh  string `json:"nicknameZh,omitempty"`
+	NicknameEn  string `json:"nicknameEn,omitempty"`
 	Breed       string `json:"breed"`
+	BreedEn     string `json:"breedEn,omitempty"`
 	MinimalName string `json:"minimalName"`
 	Avatar      string `json:"avatar"`
 	AccentColor string `json:"accentColor"`
@@ -35,71 +42,93 @@ type CatCafePreset struct {
 
 type catCafePresetMeta struct {
 	Nickname    string
+	NicknameEn  string
 	Breed       string
+	BreedEn     string
 	Avatar      string
 	AccentColor string
 }
 
 // catCafePresetRegistry maps every built-in CLI in runtime.BuiltinSpecs() to its Cat Cafe identity.
-// Exhaustiveness against runtime.BuiltinSpecs() is enforced by TestAllBuiltinHarnessesThemeParity.
+// Exhaustiveness and bilingual uniqueness are enforced by TestAllBuiltinHarnessesThemeParity.
 var catCafePresetRegistry = map[string]catCafePresetMeta{
 	"claude": {
 		Nickname:    "宪宪",
+		NicknameEn:  "Clover",
 		Breed:       "布偶猫",
+		BreedEn:     "Ragdoll",
 		Avatar:      "/avatars/cats/claude.jpg",
 		AccentColor: "#9B7EBD",
 	},
 	"codex": {
 		Nickname:    "砚砚",
+		NicknameEn:  "Inky",
 		Breed:       "缅因猫",
+		BreedEn:     "Maine Coon",
 		Avatar:      "/avatars/cats/codex.jpg",
 		AccentColor: "#5B8C5A",
 	},
 	"antigravity": {
 		Nickname:    "斑斑",
+		NicknameEn:  "Spots",
 		Breed:       "孟加拉猫",
+		BreedEn:     "Bengal",
 		Avatar:      "/avatars/cats/antigravity.jpg",
 		AccentColor: "#D4853A",
 	},
 	"pi": {
 		Nickname:    "派派",
+		NicknameEn:  "Pip",
 		Breed:       "橘白短毛猫",
+		BreedEn:     "Ginger & White",
 		Avatar:      "/avatars/cats/pi.jpg",
 		AccentColor: "#10B981",
 	},
 	"kimi": {
 		Nickname:    "墨墨",
+		NicknameEn:  "Smudge",
 		Breed:       "梵花猫",
+		BreedEn:     "Turkish Van",
 		Avatar:      "/avatars/cats/kimi.jpg",
 		AccentColor: "#6B6F9E",
 	},
 	"opencode": {
 		Nickname:    "金哥",
+		NicknameEn:  "Goldie",
 		Breed:       "金渐层",
+		BreedEn:     "Golden Shaded",
 		Avatar:      "/avatars/cats/opencode.jpg",
 		AccentColor: "#C8A951",
 	},
 	"deepseek": {
 		Nickname:    "鲸鲸",
+		NicknameEn:  "Finn",
 		Breed:       "深海小鲸猫",
+		BreedEn:     "Deep-Sea Cat",
 		Avatar:      "/avatars/cats/deepseek.jpg",
 		AccentColor: "#3B7EA1",
 	},
 	"grok": {
 		Nickname:    "黑豆",
+		NicknameEn:  "Bean",
 		Breed:       "孟买黑猫",
+		BreedEn:     "Bombay",
 		Avatar:      "/avatars/cats/grok.jpg",
 		AccentColor: "#57534E",
 	},
 	"devin": {
 		Nickname:    "丁丁",
+		NicknameEn:  "Domino",
 		Breed:       "奶牛美短猫",
+		BreedEn:     "Tuxedo Shorthair",
 		Avatar:      "/avatars/cats/devin.jpg",
 		AccentColor: "#21C19A",
 	},
 	"gemini": {
 		Nickname:    "烁烁",
+		NicknameEn:  "Lumi",
 		Breed:       "暹罗猫",
+		BreedEn:     "Siamese",
 		Avatar:      "/avatars/cats/gemini.jpg",
 		AccentColor: "#5B9BD5",
 	},
@@ -168,8 +197,25 @@ func MinimalAdapterName(adapter string) string {
 	return ""
 }
 
-// BuiltinCatCafePresets returns all built-in Cat Cafe presets in canonical runtime.BuiltinSpecs() order.
+func resolvePresetForLocale(p CatCafePreset, loc i18n.Locale) CatCafePreset {
+	if i18n.IsEnglish(loc) {
+		if strings.TrimSpace(p.NicknameEn) != "" {
+			p.Nickname = p.NicknameEn
+		}
+		if strings.TrimSpace(p.BreedEn) != "" {
+			p.Breed = p.BreedEn
+		}
+	}
+	return p
+}
+
+// BuiltinCatCafePresets returns all built-in Cat Cafe presets in canonical runtime.BuiltinSpecs() order (zh-CN display).
 func BuiltinCatCafePresets() []CatCafePreset {
+	return BuiltinCatCafePresetsForLocale(i18n.LocaleZhCN)
+}
+
+// BuiltinCatCafePresetsForLocale returns all built-in Cat Cafe presets localized for loc.
+func BuiltinCatCafePresetsForLocale(loc i18n.Locale) []CatCafePreset {
 	specs := runtime.BuiltinSpecs()
 	out := make([]CatCafePreset, 0, len(specs))
 	for _, sp := range specs {
@@ -181,21 +227,30 @@ func BuiltinCatCafePresets() []CatCafePreset {
 		if parts := strings.Fields(sp.Label); len(parts) > 0 {
 			minName = parts[0]
 		}
-		out = append(out, CatCafePreset{
+		preset := CatCafePreset{
 			Adapter:     sp.ID,
 			Nickname:    meta.Nickname,
+			NicknameZh:  meta.Nickname,
+			NicknameEn:  meta.NicknameEn,
 			Breed:       meta.Breed,
+			BreedEn:     meta.BreedEn,
 			MinimalName: minName,
 			Avatar:      meta.Avatar,
 			AccentColor: meta.AccentColor,
-		})
+		}
+		out = append(out, resolvePresetForLocale(preset, loc))
 	}
 	return out
 }
 
-// AllCatCafePresets returns all built-in presets followed by registered plugin presets.
+// AllCatCafePresets returns all built-in presets followed by registered plugin presets (zh-CN display).
 func AllCatCafePresets() []CatCafePreset {
-	builtins := BuiltinCatCafePresets()
+	return AllCatCafePresetsForLocale(i18n.LocaleZhCN)
+}
+
+// AllCatCafePresetsForLocale returns all built-in and plugin presets localized for loc.
+func AllCatCafePresetsForLocale(loc i18n.Locale) []CatCafePreset {
+	builtins := BuiltinCatCafePresetsForLocale(loc)
 	pluginPresetsMu.RLock()
 	extra := make([]CatCafePreset, len(pluginPresets))
 	copy(extra, pluginPresets)
@@ -216,27 +271,36 @@ func AllCatCafePresets() []CatCafePreset {
 		if p.Nickname == "" {
 			p.Nickname = p.MinimalName
 		}
-		out = append(out, p)
+		out = append(out, resolvePresetForLocale(p, loc))
 	}
 	return out
 }
 
-// CatCafePresetFor looks up the Cat Cafe preset for an adapter ID across built-in and plugin registries.
+// CatCafePresetFor looks up the Cat Cafe preset for an adapter ID across built-in and plugin registries (zh-CN display).
 func CatCafePresetFor(adapter string) (CatCafePreset, bool) {
+	return CatCafePresetForLocale(adapter, i18n.LocaleZhCN)
+}
+
+// CatCafePresetForLocale looks up the localized Cat Cafe preset for an adapter ID.
+func CatCafePresetForLocale(adapter string, loc i18n.Locale) (CatCafePreset, bool) {
 	id := strings.ToLower(strings.TrimSpace(adapter))
 	if meta, ok := catCafePresetRegistry[id]; ok {
 		minName := MinimalAdapterName(id)
 		if minName == "" {
 			return CatCafePreset{}, false
 		}
-		return CatCafePreset{
+		preset := CatCafePreset{
 			Adapter:     id,
 			Nickname:    meta.Nickname,
+			NicknameZh:  meta.Nickname,
+			NicknameEn:  meta.NicknameEn,
 			Breed:       meta.Breed,
+			BreedEn:     meta.BreedEn,
 			MinimalName: minName,
 			Avatar:      meta.Avatar,
 			AccentColor: meta.AccentColor,
-		}, true
+		}
+		return resolvePresetForLocale(preset, loc), true
 	}
 	pluginPresetsMu.RLock()
 	defer pluginPresetsMu.RUnlock()
@@ -252,23 +316,29 @@ func CatCafePresetFor(adapter string) (CatCafePreset, bool) {
 			if p.Nickname == "" {
 				p.Nickname = p.MinimalName
 			}
-			return p, true
+			return resolvePresetForLocale(p, loc), true
 		}
 	}
 	return CatCafePreset{}, false
 }
 
 // ResolveAgentForStyle returns a copy of a with DisplayName and Name dynamically resolved
-// for style whenever the member has not been given a custom name.
-// Avatar is kept as-is ("" means follow active style default in UI).
+// for style (zh-CN locale) whenever the member has not been given a custom name.
 func ResolveAgentForStyle(a Agent, style UIStyle) Agent {
+	return ResolveAgentForStyleAndLocale(a, style, i18n.LocaleZhCN)
+}
+
+// ResolveAgentForStyleAndLocale returns a copy of a with DisplayName and Name dynamically resolved
+// for (style, loc) whenever the member has not been given a custom name.
+// Avatar is kept as-is ("" means follow active style default in UI).
+func ResolveAgentForStyleAndLocale(a Agent, style UIStyle, loc i18n.Locale) Agent {
 	if a.CustomName {
 		return a
 	}
 	style = NormalizeUIStyle(string(style))
 	switch style {
 	case UIStyleCatCafe:
-		if preset, ok := CatCafePresetFor(a.Adapter); ok {
+		if preset, ok := CatCafePresetForLocale(a.Adapter, loc); ok {
 			a.DisplayName = preset.Nickname
 			a.Name = preset.Nickname
 		}
@@ -283,24 +353,29 @@ func ResolveAgentForStyle(a Agent, style UIStyle) Agent {
 
 // ResolveAgentsForStyle applies ResolveAgentForStyle across a slice of agents.
 func ResolveAgentsForStyle(agents []Agent, style UIStyle) []Agent {
+	return ResolveAgentsForStyleAndLocale(agents, style, i18n.LocaleZhCN)
+}
+
+// ResolveAgentsForStyleAndLocale applies ResolveAgentForStyleAndLocale across a slice of agents.
+func ResolveAgentsForStyleAndLocale(agents []Agent, style UIStyle, loc i18n.Locale) []Agent {
 	out := make([]Agent, len(agents))
 	for i, a := range agents {
-		out[i] = ResolveAgentForStyle(a, style)
+		out[i] = ResolveAgentForStyleAndLocale(a, style, loc)
 	}
 	return out
 }
 
-// ImplicitMentionAliases returns cross-style @mention handles for a non-customized built-in agent
-// so both "@宪宪" and "@Claude" (and "@claude") continue to route seamlessly in either style.
-func ImplicitMentionAliases(a Agent) []string {
-	if a.CustomName {
-		return nil
-	}
-	preset, ok := CatCafePresetFor(a.Adapter)
+// DefaultResolvedNamesForAdapter returns all built-in / plugin default display names
+// for an adapter across styles and locales (zh cat name, en cat name, minimal name, adapter ID).
+func DefaultResolvedNamesForAdapter(adapter string) []string {
+	presetZh, ok := CatCafePresetForLocale(adapter, i18n.LocaleZhCN)
 	if !ok {
+		if minName := MinimalAdapterName(adapter); minName != "" {
+			return []string{minName, strings.ToLower(strings.TrimSpace(adapter))}
+		}
 		return nil
 	}
-	raw := []string{preset.Nickname, preset.MinimalName, preset.Adapter}
+	raw := []string{presetZh.Nickname, presetZh.NicknameEn, presetZh.MinimalName, presetZh.Adapter}
 	seen := map[string]bool{}
 	out := make([]string, 0, len(raw))
 	for _, item := range raw {
@@ -316,6 +391,16 @@ func ImplicitMentionAliases(a Agent) []string {
 		out = append(out, item)
 	}
 	return out
+}
+
+// ImplicitMentionAliases returns cross-style and cross-locale @mention handles for a non-customized
+// built-in/plugin agent so "@宪宪", "@Clover", "@Claude", and "@claude" all route seamlessly.
+// Returns nil when a.CustomName is true (preserving the no-preset-alias convention for renamed agents).
+func ImplicitMentionAliases(a Agent) []string {
+	if a.CustomName {
+		return nil
+	}
+	return DefaultResolvedNamesForAdapter(a.Adapter)
 }
 
 // GetUIStyle reads the persisted instance UI style (defaulting to catcafe).
@@ -336,7 +421,34 @@ func (s *Store) SetUIStyle(ctx context.Context, style UIStyle) error {
 	return s.SetSetting(ctx, settingUIStyle, string(parsed))
 }
 
-// ListResolvedAgents lists all agents resolved for the current instance UI style.
+// GetLocalePref reads the persisted instance locale preference (defaulting to auto).
+func (s *Store) GetLocalePref(ctx context.Context) (i18n.LocalePref, error) {
+	val, err := s.GetSetting(ctx, settingLocale)
+	if err != nil {
+		return i18n.PrefAuto, err
+	}
+	return i18n.NormalizeLocalePref(val), nil
+}
+
+// SetLocalePref validates and persists the instance locale preference.
+func (s *Store) SetLocalePref(ctx context.Context, pref i18n.LocalePref) error {
+	parsed, ok := i18n.ParseLocalePref(string(pref))
+	if !ok {
+		return fmt.Errorf("invalid locale %q", pref)
+	}
+	return s.SetSetting(ctx, settingLocale, string(parsed))
+}
+
+// GetResolvedLocale reads the persisted locale preference and resolves "auto" via the host locale.
+func (s *Store) GetResolvedLocale(ctx context.Context) i18n.Locale {
+	pref, err := s.GetLocalePref(ctx)
+	if err != nil {
+		return i18n.HostLocale()
+	}
+	return i18n.ResolveLocale(pref)
+}
+
+// ListResolvedAgents lists all agents resolved for the current instance UI style and locale.
 func (s *Store) ListResolvedAgents(ctx context.Context) ([]Agent, error) {
 	agents, err := s.ListAgents(ctx)
 	if err != nil {
@@ -346,10 +458,11 @@ func (s *Store) ListResolvedAgents(ctx context.Context) ([]Agent, error) {
 	if err != nil {
 		return agents, nil
 	}
-	return ResolveAgentsForStyle(agents, style), nil
+	loc := s.GetResolvedLocale(ctx)
+	return ResolveAgentsForStyleAndLocale(agents, style, loc), nil
 }
 
-// GetResolvedAgent fetches a single agent resolved for the current instance UI style.
+// GetResolvedAgent fetches a single agent resolved for the current instance UI style and locale.
 func (s *Store) GetResolvedAgent(ctx context.Context, id string) (Agent, error) {
 	a, err := s.GetAgent(ctx, id)
 	if err != nil {
@@ -359,5 +472,6 @@ func (s *Store) GetResolvedAgent(ctx context.Context, id string) (Agent, error) 
 	if err != nil {
 		return a, nil
 	}
-	return ResolveAgentForStyle(a, style), nil
+	loc := s.GetResolvedLocale(ctx)
+	return ResolveAgentForStyleAndLocale(a, style, loc), nil
 }

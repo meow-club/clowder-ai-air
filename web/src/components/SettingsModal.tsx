@@ -29,9 +29,12 @@ import {
   type AccountsSnapshot,
   type Agent,
   type DetectedHarness,
+  type Locale,
+  type LocalePref,
   type Project,
   type UIStyle,
 } from "../lib/api";
+import { useI18n, type StaticMessageKey } from "../lib/i18n";
 import {
   AVATAR_GLYPH_SENTINEL,
   findCatCafePreset,
@@ -105,6 +108,8 @@ interface SettingsModalProps {
   projects?: Project[];
   themePref: ThemePref;
   uiStyle: UIStyle;
+  localePref: LocalePref;
+  resolvedLocale: Locale;
   newTopicButtonPosition: NewTopicButtonPosition;
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
@@ -112,6 +117,7 @@ interface SettingsModalProps {
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
+  onChangeLocale: (locale: LocalePref) => Promise<void> | void;
   onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
@@ -126,15 +132,15 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-const TAB_TITLES: Record<SettingsTab, string> = {
-  general: "通用",
-  members: "团队成员",
-  accounts: "账号",
-  cli: "CLI 工具",
-  plugins: "插件",
-  events: "外部事件收件口",
-  devices: "远程设备",
-  feedback: "意见反馈",
+const TAB_TITLE_KEYS: Record<SettingsTab, StaticMessageKey> = {
+  general: "settings.tab.general",
+  members: "settings.tab.members",
+  accounts: "settings.tab.accounts",
+  cli: "settings.tab.cli",
+  plugins: "settings.tab.plugins",
+  events: "settings.tab.events",
+  devices: "settings.tab.devices",
+  feedback: "settings.tab.feedback",
 };
 
 const MEMBER_AUTOSAVE_DEBOUNCE_MS = 450;
@@ -145,6 +151,8 @@ export function SettingsModal({
   projects = [],
   themePref,
   uiStyle,
+  localePref,
+  resolvedLocale,
   newTopicButtonPosition,
   notificationPrefs,
   initialTab = "general",
@@ -152,6 +160,7 @@ export function SettingsModal({
   harnessesRefreshTick = 0,
   onChangeTheme,
   onChangeUIStyle,
+  onChangeLocale,
   onChangeNewTopicButtonPosition,
   onChangeNotificationPrefs,
   onAgentsChanged,
@@ -162,17 +171,22 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const { presets } = useUIStyle();
-  const styleCopy = getStyleCopy(uiStyle);
+  const { t } = useI18n();
+  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const [switchingStyle, setSwitchingStyle] = useState(false);
   const [uiStyleError, setUIStyleError] = useState<{
     message: string;
-    retryStyle: UIStyle;
+    retryStyle?: UIStyle;
+    retryLocale?: LocalePref;
   } | null>(null);
   useEffect(() => {
-    if (uiStyleError && uiStyle === uiStyleError.retryStyle) {
+    if (uiStyleError?.retryStyle && uiStyle === uiStyleError.retryStyle) {
       setUIStyleError(null);
     }
-  }, [uiStyle, uiStyleError]);
+    if (uiStyleError?.retryLocale && localePref === uiStyleError.retryLocale) {
+      setUIStyleError(null);
+    }
+  }, [uiStyle, localePref, uiStyleError]);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState,
@@ -254,7 +268,8 @@ export function SettingsModal({
       const agentId = targetDraft.id;
       if (deletedAgentIdsRef.current.has(agentId)) return;
 
-      const parsed = buildMemberUpdatePayload(targetDraft, targetAliasesText);
+      const saved = savedAgentByIdRef.current.get(agentId);
+      const parsed = buildMemberUpdatePayload(targetDraft, targetAliasesText, saved);
       if (!parsed.ok) {
         if (mountedRef.current && activeAgentIdRef.current === agentId) {
           clearMemberNoticeTimer();
@@ -264,7 +279,6 @@ export function SettingsModal({
         return;
       }
 
-      const saved = savedAgentByIdRef.current.get(agentId);
       if (saved && !hasMemberChanges(parsed.payload, saved)) {
         if (mountedRef.current && activeAgentIdRef.current === agentId) {
           setMemberErr("");
@@ -333,8 +347,8 @@ export function SettingsModal({
       void persistMember(latest.draft, latest.aliasesText);
       return;
     }
-    const parsed = buildMemberUpdatePayload(latest.draft, latest.aliasesText);
     const saved = savedAgentByIdRef.current.get(latest.draft.id);
+    const parsed = buildMemberUpdatePayload(latest.draft, latest.aliasesText, saved);
     if (parsed.ok && (!saved || hasMemberChanges(parsed.payload, saved))) {
       void persistMember(latest.draft, latest.aliasesText);
     }
@@ -779,6 +793,33 @@ export function SettingsModal({
     }
   };
 
+  const handleSelectLocale = async (next: LocalePref) => {
+    if (switchingStyle) return;
+    if (next === localePref) {
+      setUIStyleError(null);
+      return;
+    }
+    flushPendingMemberSave();
+    clearMemberSaveTimer();
+    setUIStyleError(null);
+    setSwitchingStyle(true);
+    try {
+      await onChangeLocale(next);
+      activeAgentIdRef.current = "";
+      syncedAgentSigRef.current = "";
+      draftRef.current = { draft: null, aliasesText: "" };
+    } catch (e) {
+      if (mountedRef.current) {
+        setUIStyleError({
+          message: formatUIStyleSaveError(e),
+          retryLocale: next,
+        });
+      }
+    } finally {
+      if (mountedRef.current) setSwitchingStyle(false);
+    }
+  };
+
   const handleResetDefaultName = async () => {
     if (!draft) return;
     setMemberErr("");
@@ -885,17 +926,17 @@ export function SettingsModal({
           if (openPop !== "none") setOpenPop("none");
         }}
         role="dialog"
-        aria-label="设置"
+        aria-label={t("settings.title")}
       >
-        <nav className="settings-nav" aria-label="设置分类">
-          <div className="settings-nav-title">设置</div>
+        <nav className="settings-nav" aria-label={t("settings.title")}>
+          <div className="settings-nav-title">{t("settings.title")}</div>
           <button
             type="button"
             className={`settings-nav-item${tab === "general" ? " is-active" : ""}`}
             onClick={() => handleSelectTab("general")}
           >
             <Settings size={15} />
-            <span>通用</span>
+            <span>{t("settings.tab.general")}</span>
           </button>
           <button
             type="button"
@@ -911,7 +952,7 @@ export function SettingsModal({
             onClick={() => handleSelectTab("accounts")}
           >
             <KeyRound size={15} />
-            <span>账号</span>
+            <span>{t("settings.tab.accounts")}</span>
           </button>
           <button
             type="button"
@@ -919,9 +960,9 @@ export function SettingsModal({
             onClick={() => handleSelectTab("cli")}
           >
             <Terminal size={15} />
-            <span>CLI 工具</span>
+            <span>{t("settings.tab.cli")}</span>
             {cliUpdatableCount > 0 && (
-              <span className="settings-nav-badge" aria-label={`${cliUpdatableCount} 个可升级`}>
+              <span className="settings-nav-badge" aria-label={`${cliUpdatableCount}`}>
                 {cliUpdatableCount}
               </span>
             )}
@@ -932,7 +973,7 @@ export function SettingsModal({
             onClick={() => handleSelectTab("plugins")}
           >
             <Puzzle size={15} />
-            <span>插件</span>
+            <span>{t("settings.tab.plugins")}</span>
           </button>
           <button
             type="button"
@@ -940,7 +981,7 @@ export function SettingsModal({
             onClick={() => handleSelectTab("events")}
           >
             <Webhook size={15} />
-            <span>外部事件</span>
+            <span>{t("settings.tab.events")}</span>
           </button>
           <button
             type="button"
@@ -948,7 +989,7 @@ export function SettingsModal({
             onClick={() => handleSelectTab("devices")}
           >
             <Smartphone size={15} />
-            <span>远程设备</span>
+            <span>{t("settings.tab.devices")}</span>
           </button>
           <button
             type="button"
@@ -956,7 +997,7 @@ export function SettingsModal({
             onClick={() => handleSelectTab("feedback")}
           >
             <Send size={15} />
-            <span>意见反馈</span>
+            <span>{t("settings.tab.feedback")}</span>
           </button>
         </nav>
 
@@ -994,8 +1035,8 @@ export function SettingsModal({
           ) : (
             <>
               <div className="settings-head">
-                <span>{tab === "members" ? styleCopy.membersTitle : TAB_TITLES[tab]}</span>
-                <button type="button" className="icon-btn" title="关闭" onClick={handleCloseModal}>
+                <span>{tab === "members" ? styleCopy.membersTitle : t(TAB_TITLE_KEYS[tab])}</span>
+                <button type="button" className="icon-btn" title={t("common.close")} onClick={handleCloseModal}>
                   <X size={16} />
                 </button>
               </div>
@@ -2125,12 +2166,15 @@ export function SettingsModal({
             <GeneralSettingsTab
               themePref={themePref}
               uiStyle={uiStyle}
+              localePref={localePref}
+              resolvedLocale={resolvedLocale}
               newTopicButtonPosition={newTopicButtonPosition}
               switchingStyle={switchingStyle}
               uiStyleError={uiStyleError}
               notificationPrefs={notificationPrefs}
               onChangeTheme={onChangeTheme}
               onSelectUIStyle={handleSelectUIStyle}
+              onSelectLocale={handleSelectLocale}
               onChangeNewTopicButtonPosition={onChangeNewTopicButtonPosition}
               onDismissUIStyleError={() => setUIStyleError(null)}
               onChangeNotificationPrefs={onChangeNotificationPrefs}

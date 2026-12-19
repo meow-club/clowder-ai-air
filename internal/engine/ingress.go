@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -109,34 +110,97 @@ func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
 	if len(rawTargets) == 0 {
 		return nil
 	}
-	avail := make([]store.Agent, 0, len(agents))
-	for _, a := range agents {
-		if a.IsCallable() {
-			avail = append(avail, a)
-		}
-	}
 	seen := map[string]bool{}
 	var out []string
+	addIfCallable := func(a store.Agent) {
+		if !a.IsCallable() || seen[a.ID] {
+			return
+		}
+		seen[a.ID] = true
+		out = append(out, a.ID)
+	}
 	for _, raw := range rawTargets {
 		tok := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "@")))
 		if tok == "" {
 			continue
 		}
-		for _, a := range avail {
-			matched := strings.ToLower(a.ID) == tok ||
-				strings.ToLower(a.Name) == tok ||
-				strings.ToLower(a.DisplayName) == tok
-			if !matched {
-				for _, al := range a.Aliases {
-					if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(al, "@"))) == tok {
+		// Priority 1: exact agent ID match (if matched to an offline agent, do not fall through to another agent).
+		idMatched := false
+		for _, a := range agents {
+			if strings.ToLower(strings.TrimSpace(a.ID)) == tok {
+				idMatched = true
+				addIfCallable(a)
+				break
+			}
+		}
+		if idMatched {
+			continue
+		}
+		// Priority 2: explicit custom name or explicit alias (prefer callable over offline if duplicates exist).
+		explicitMatched := false
+		for _, passCallable := range []bool{true, false} {
+			for _, a := range agents {
+				if a.IsCallable() != passCallable {
+					continue
+				}
+				matched := false
+				if a.CustomName {
+					if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
+						strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
 						matched = true
-						break
 					}
 				}
+				if !matched {
+					for _, al := range a.Aliases {
+						if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(al, "@"))) == tok {
+							matched = true
+							break
+						}
+					}
+				}
+				if matched {
+					explicitMatched = true
+					addIfCallable(a)
+					break
+				}
 			}
-			if matched && !seen[a.ID] {
-				seen[a.ID] = true
-				out = append(out, a.ID)
+			if explicitMatched {
+				break
+			}
+		}
+		if explicitMatched {
+			continue
+		}
+		// Priority 3: active default Name/DisplayName for non-custom agents.
+		activeDefaultMatched := false
+		for _, a := range agents {
+			if a.CustomName || !a.IsCallable() {
+				continue
+			}
+			if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
+				strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
+				activeDefaultMatched = true
+				addIfCallable(a)
+				break
+			}
+		}
+		if activeDefaultMatched {
+			continue
+		}
+		// Priority 4: cross-style / cross-locale implicit preset aliases for non-custom agents.
+		for _, a := range agents {
+			if a.CustomName || !a.IsCallable() {
+				continue
+			}
+			matched := false
+			for _, c := range store.ImplicitMentionAliases(a) {
+				if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c, "@"))) == tok {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				addIfCallable(a)
 				break
 			}
 		}
@@ -365,7 +429,8 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		agentNames[a.ID] = a.DisplayName
 	}
 
-	steerPayload := formatExternalEventPrompt(eventMsg)
+	evLoc := e.resolvedLocale(ctx)
+	steerPayload := formatExternalEventPromptForLocale(eventMsg, evLoc)
 	steerMeta := &steerContext{
 		senderName: eventMsg.SenderName,
 		preview:    summarizeSteerPreview(eventMsg.Content, nil),
@@ -396,7 +461,11 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 				names = append(names, id)
 			}
 		}
-		eventMsg.RoutingNote = fmt.Sprintf("已实时注入给 %s", strings.Join(names, "、"))
+		if i18n.IsEnglish(evLoc) {
+			eventMsg.RoutingNote = fmt.Sprintf("Steered live to %s", strings.Join(names, ", "))
+		} else {
+			eventMsg.RoutingNote = fmt.Sprintf("已实时注入给 %s", strings.Join(names, "、"))
+		}
 		_ = e.store.UpdateMessage(context.Background(), eventMsg)
 		e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
 	} else if routingNote != "" {
