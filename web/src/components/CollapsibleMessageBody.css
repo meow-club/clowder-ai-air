@@ -1,0 +1,24 @@
+.reply-fold { min-width: 0; }
+.reply-natural { display: flow-root; }
+
+.reply-clipped {
+  overflow: clip;
+  mask-image: linear-gradient(to bottom, black calc(100% - 44px), transparent);
+}
+
+.reply-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.reply-toggle:hover { background: var(--hover); }
+.reply-toggle:focus-visible { outline: 2px solid var(--blue); }
