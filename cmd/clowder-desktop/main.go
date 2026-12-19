@@ -353,6 +353,9 @@ func main() {
 	newWin.OnWindowEvent(events.Common.WindowRestore, func(*application.WindowEvent) {
 		newBadgeCtrl.Reapply()
 	})
+	newWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		newBadgeCtrl.Reapply()
+	})
 
 	trayMenu := app.NewMenu()
 	openWinItem := trayMenu.Add(dt("打开 Clowder AI", "Open Clowder AI"))

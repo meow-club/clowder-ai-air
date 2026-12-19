@@ -498,3 +498,105 @@ func TestStreamFlushPersistsCloseThinkingDuration(t *testing.T) {
 		t.Fatalf("expected closeThinking to mark tools dirty and persist duration, got %+v", got.ToolEvents)
 	}
 }
+
+func TestLiveUsageAcrossRetriesAndSegments(t *testing.T) {
+	for _, mode := range []string{"retry", "steer"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			first := make(chan struct{})
+			eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steer <-chan string, emit func(runtime.Event)) {
+				emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "session", Model: "test-model"})
+				select {
+				case <-first:
+					emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "after"})
+					emit(runtime.Event{Kind: runtime.EventUsage, InputTokens: 20, OutputTokens: 2})
+					return
+				default:
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "before"})
+				emit(runtime.Event{Kind: runtime.EventUsage, InputTokens: 5})
+				emit(runtime.Event{Kind: runtime.EventUsage, InputTokens: 10, OutputTokens: 1, CacheReadTokens: 4, CacheWriteTokens: 2, ReasoningTokens: 1})
+				close(first)
+				if mode == "retry" {
+					emit(runtime.Event{Kind: runtime.EventError, Err: "transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found."})
+					return
+				}
+				select {
+				case <-steer:
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Second):
+					return
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "after"})
+				emit(runtime.Event{Kind: runtime.EventUsage, InputTokens: 30, OutputTokens: 3, CacheReadTokens: 4, CacheWriteTokens: 2, ReasoningTokens: 1})
+			})
+			eng.SetTransientRetryDelays([]time.Duration{time.Millisecond})
+			tp, err := st.CreateTopic(ctx, store.Topic{Title: "live usage"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub, unsubscribe := eng.Broker().Subscribe(tp.ID)
+			defer unsubscribe()
+			post := func(text string) {
+				if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude " + text}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var live []int
+			sealed := false
+			collect := func(ev SSEEvent) {
+				switch ev.Type {
+				case "message_usage_updated":
+					u := ev.Data.(map[string]any)["usage"].(*store.Usage)
+					if u.InputTokens > 0 {
+						live = append(live, u.InputTokens)
+					}
+				case "message_done":
+					if m, ok := ev.Data.(store.Message); ok && m.Content == "before" {
+						sealed = true
+						if u := m.Usage; u == nil || u.Model != "test-model" || u.InputTokens+u.OutputTokens+u.CacheReadTokens+u.CacheWriteTokens+u.ReasoningTokens != 0 {
+							t.Fatalf("sealed usage: %+v", u)
+						}
+					}
+				}
+			}
+			post("start")
+			if mode == "steer" {
+				// Wait for the engine to publish the first segment's usage before steering.
+				deadline := time.After(5 * time.Second)
+				for len(live) == 0 || live[len(live)-1] != 10 {
+					select {
+					case ev := <-sub:
+						collect(ev)
+					case <-deadline:
+						t.Fatalf("waiting for first segment usage, live=%v", live)
+					}
+				}
+				post("continue")
+			}
+			eng.Wait()
+			for len(sub) > 0 {
+				collect(<-sub)
+			}
+			if len(live) != 3 || live[0] != 5 || live[1] != 10 || live[2] != 30 || (mode == "steer" && !sealed) {
+				t.Fatalf("live=%v sealed=%v", live, sealed)
+			}
+			msgs, err := st.ListMessages(ctx, tp.ID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, m := range msgs {
+				if i < len(msgs)-1 {
+					if m.Usage != nil && m.Usage.InputTokens != 0 {
+						t.Fatalf("earlier usage: %+v", m.Usage)
+					}
+					continue
+				}
+				if u := m.Usage; u == nil || u.InputTokens != 30 || u.OutputTokens != 3 || u.CacheReadTokens != 4 || u.CacheWriteTokens != 2 || u.ReasoningTokens != 1 {
+					t.Fatalf("final usage: %+v", u)
+				}
+			}
+		})
+	}
+}

@@ -2620,7 +2620,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		observedEffort         string
 		effectiveEffort        string
 		effortSource           string
-		lastPublishedUsageKey  string
+		lastPublishedUsage     store.Usage
 		turnStart              = time.Now()
 		firstContentAt         time.Time
 		toolUseCount           int
@@ -2656,7 +2656,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 	}
 
-	publishLiveUsage := func() {
+	publishLiveUsage := func(liveAttempt *store.Usage) {
 		liveModel := strings.TrimSpace(observedModel)
 		if liveModel == "" {
 			liveModel = requestedModel
@@ -2674,22 +2674,31 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			liveEffortSource = "default"
 		}
 		adapter := strings.TrimSpace(agent.Adapter)
-		if liveModel == "" && liveRequested == "" && liveEffort == "" && adapter == "" {
-			return
-		}
-		key := strings.Join([]string{adapter, executedAccount, liveModel, liveRequested, liveEffort, liveEffortSource}, "\x00")
-		if key == lastPublishedUsageKey {
-			return
-		}
-		lastPublishedUsageKey = key
-		seg.setUsage(&store.Usage{
+		live := store.Usage{
 			Adapter:         adapter,
 			Account:         executedAccount,
 			Model:           liveModel,
 			RequestedModel:  liveRequested,
 			ReasoningEffort: liveEffort,
 			EffortSource:    liveEffortSource,
-		})
+		}
+		live.InputTokens = accUsage.InputTokens
+		live.OutputTokens = accUsage.OutputTokens
+		live.CacheReadTokens = accUsage.CacheReadTokens
+		live.CacheWriteTokens = accUsage.CacheWriteTokens
+		live.ReasoningTokens = accUsage.ReasoningTokens
+		if liveAttempt != nil {
+			live.InputTokens += liveAttempt.InputTokens
+			live.OutputTokens += liveAttempt.OutputTokens
+			live.CacheReadTokens += liveAttempt.CacheReadTokens
+			live.CacheWriteTokens += liveAttempt.CacheWriteTokens
+			live.ReasoningTokens += liveAttempt.ReasoningTokens
+		}
+		if live == lastPublishedUsage {
+			return
+		}
+		lastPublishedUsage = live
+		seg.setUsage(&live)
 	}
 
 	recordRecoveryStep := func(stepID, toolName, input, rawDetail string, delay time.Duration) bool {
@@ -2783,7 +2792,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		runReqSessID := requestedSessID
 		var runEffort string
 		runEffort, recordedLastEffort, effectiveEffort, effortSource = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort, task.effortOverride)
-		publishLiveUsage()
+		publishLiveUsage(attemptUsage)
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
 			AgentID:          agent.ID,
@@ -2930,7 +2939,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				if eff := strings.TrimSpace(ev.ReasoningEffort); eff != "" && (effectiveEffort == "" || effortSource == "default") {
 					observedEffort = eff
 				}
-				publishLiveUsage()
+				publishLiveUsage(attemptUsage)
 				e.mu.Lock()
 				slot.lastEventAt = now
 				startedAt := slot.startedAt
@@ -2963,7 +2972,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				e.mu.Lock()
 				slot.lastEventAt = now
 				e.mu.Unlock()
-				publishLiveUsage()
+				publishLiveUsage(attemptUsage)
 			case runtime.EventTextDelta:
 				now := time.Now().UTC()
 				closeActiveCLIRetry(now, true, "已恢复响应")
@@ -3253,7 +3262,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				e.mu.Lock()
 				slot.lastEventAt = now
 				e.mu.Unlock()
-				publishLiveUsage()
+				publishLiveUsage(attemptUsage)
 			case runtime.EventError:
 				errText = ev.Err
 			}
