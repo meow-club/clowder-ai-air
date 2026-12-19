@@ -96,3 +96,20 @@ test("centered reading edges follow the pointer and respect available space", ()
   assert.equal(clampPaneWidth(760, CHAT_WIDTH_SPEC, 600), 600);
   assert.equal(readSavedPaneWidth(CHAT_WIDTH_SPEC, null), 720);
 });
+
+import { showReadingHandles } from "../src/lib/paneWidth.ts";
+import { readFileSync } from "node:fs";
+
+test("reading handles hide behind overlays and with little drag room", () => {
+  assert.equal(showReadingHandles(960, true), false);
+  assert.equal(showReadingHandles(504, false), false);
+  assert.equal(showReadingHandles(960, false), true);
+});
+
+test("both draft containers share the reading preference", () => {
+  const css = readFileSync(new URL("../src/components/NewTopicDraft.css", import.meta.url), "utf8");
+  for (const selector of [".draft-stage-inner", ".draft-dock-inner"]) {
+    const rule = css.split(selector)[1].split("}")[0];
+    assert.match(rule, /max-width: var\(--reading-pref, 720px\)/);
+  }
+});

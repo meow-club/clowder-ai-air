@@ -1,20 +1,23 @@
 import { useEffect, useState, type RefObject } from "react";
-import { CHAT_WIDTH_SPEC as spec, writeSavedPaneWidth } from "../lib/paneWidth";
+import { CHAT_WIDTH_SPEC as spec, showReadingHandles, writeSavedPaneWidth } from "../lib/paneWidth";
 import { PaneResizer } from "./PaneResizer";
 import "./ReadingHandles.css";
 
 interface Props {
   timeline: RefObject<HTMLDivElement | null>;
+  hidden: boolean;
   preference: number;
   onCommit: (width: number) => void;
   onScrollIntent: () => void;
 }
 
-export function ReadingHandles({ timeline, preference, onCommit, onScrollIntent }: Props) {
+export function ReadingHandles({ timeline, hidden, preference, onCommit, onScrollIntent }: Props) {
   const [max, setMax] = useState(0);
   useEffect(() => {
-    const el = timeline.current!;
-    const col = el.closest<HTMLElement>(".chat-col")!;
+    const el = timeline.current;
+    if (!el) return;
+    const col = el.closest<HTMLElement>(".chat-col");
+    if (!col) return;
     const observer = new ResizeObserver(([entry]) => {
       const available = Math.min(spec.maxWidth, Math.floor(entry.contentRect.width));
       col.style.setProperty("--reading-limit", available + "px");
@@ -28,7 +31,7 @@ export function ReadingHandles({ timeline, preference, onCommit, onScrollIntent 
     };
   }, [timeline]);
 
-  if (max <= spec.minWidth) return null;
+  if (!showReadingHandles(max, hidden)) return null;
   const preview = (width: number) =>
     timeline.current?.closest<HTMLElement>(".chat-col")?.style.setProperty("--reading-preview", width + "px");
   const commit = (width: number) => {
@@ -37,8 +40,9 @@ export function ReadingHandles({ timeline, preference, onCommit, onScrollIntent 
   };
   return (
     <div className="reading-handles" onWheel={(event) => {
-      if (event.ctrlKey) return;
-      const el = timeline.current!;
+      if (event.ctrlKey || !event.deltaY) return;
+      const el = timeline.current;
+      if (!el) return;
       onScrollIntent();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
       el.scrollBy(0, event.deltaY * unit);
@@ -48,7 +52,7 @@ export function ReadingHandles({ timeline, preference, onCommit, onScrollIntent 
           key={side}
           side={side}
           variant="reading"
-          label={side === "left" ? "?????????" : "?????????"}
+          label={side === "left" ? "调整会话阅读宽度（左侧）" : "调整会话阅读宽度（右侧）"}
           width={Math.min(preference, max)}
           minWidth={spec.minWidth}
           maxWidth={max}

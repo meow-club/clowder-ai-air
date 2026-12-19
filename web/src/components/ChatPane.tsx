@@ -1600,7 +1600,7 @@ export function ChatPane({
       )}
 
       <div className="timeline-stage">
-        <ReadingHandles timeline={timelineRef} preference={readingWidth} onCommit={onReadingWidth} onScrollIntent={handleUserScrollIntent} />
+        <ReadingHandles hidden={chatRightInset > 0} timeline={timelineRef} preference={readingWidth} onCommit={onReadingWidth} onScrollIntent={handleUserScrollIntent} />
         <div
           className="timeline"
           ref={timelineRef}
