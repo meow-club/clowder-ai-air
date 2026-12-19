@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"time"
 )
 
 var errKeyringUnsupported = errors.New("os keyring not supported on this platform")
@@ -37,6 +38,17 @@ func (m *Manager) writeKeyring(ctx context.Context, service, account string, raw
 		return m.keyringWriteFn(ctx, service, account, raw)
 	}
 	return m.writeKeyringPlatform(ctx, service, account, raw)
+}
+
+// runDarwinSecurity invokes macOS `security` strictly gated by m.allowKeychain so
+// no driver (Codex, Claude, Antigravity, or future CLIs) can bypass the test guard.
+func (m *Manager) runDarwinSecurity(ctx context.Context, timeout time.Duration, args ...string) ([]byte, []byte, error) {
+	if runtime.GOOS != "darwin" || !m.allowKeychain {
+		return nil, nil, errKeyringUnsupported
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return m.runCmdFn(tctx, "", nil, "security", args...)
 }
 
 // isolatedHomeEnv returns an environment override map that isolates user home directories

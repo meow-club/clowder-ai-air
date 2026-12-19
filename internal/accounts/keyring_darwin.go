@@ -15,9 +15,7 @@ func (m *Manager) readKeyringPlatform(ctx context.Context, service, account stri
 		args = append(args, "-a", account)
 	}
 	args = append(args, "-w")
-	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	stdout, _, err := m.runCmdFn(tctx, "", nil, "security", args...)
+	stdout, _, err := m.runDarwinSecurity(ctx, 4*time.Second, args...)
 	if err != nil {
 		return nil, false
 	}
@@ -30,9 +28,7 @@ func (m *Manager) readKeyringPlatform(ctx context.Context, service, account stri
 
 func (m *Manager) writeKeyringPlatform(ctx context.Context, service, account string, raw []byte) error {
 	payload := bytes.TrimSpace(raw)
-	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	_, _, err := m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", service, "-a", account, "-w", string(payload))
+	_, _, err := m.runDarwinSecurity(ctx, 4*time.Second, "add-generic-password", "-U", "-s", service, "-a", account, "-w", string(payload))
 	if err != nil {
 		return fmt.Errorf("security add-generic-password %s/%s: %w", service, account, err)
 	}

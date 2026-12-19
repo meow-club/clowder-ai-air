@@ -818,6 +818,16 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 			cliDir,
 			"settings.json", "mcp_config.json", "skills", "rules",
 		)
+		if runtime.GOOS == "darwin" {
+			// Symlink ONLY Library/Keychains (never the whole ~/Library) so host tools like
+			// gh, git-credential-osxkeychain, and security keep working under isolated HOME,
+			// while agy itself stays strictly file-backed via AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1.
+			symlinkHostItemsNoDirCopy(
+				filepath.Join(realHome, "Library"),
+				filepath.Join(profileDir, "Library"),
+				"Keychains",
+			)
+		}
 	}
 
 	// Under AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, agy CLI always reads antigravity-oauth-token

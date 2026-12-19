@@ -167,9 +167,7 @@ func (m *Manager) readCodexLiveRaw(ctx context.Context, home string) ([]byte, bo
 		if acct == "" {
 			return nil, false
 		}
-		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "Codex Auth", "-a", acct, "-w")
+		stdout, _, err := m.runDarwinSecurity(ctx, 4*time.Second, "find-generic-password", "-s", "Codex Auth", "-a", acct, "-w")
 		if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
 			return bytes.TrimSpace(stdout), true
 		}
@@ -210,9 +208,7 @@ func (m *Manager) writeCodexLiveRaw(ctx context.Context, home string, raw []byte
 	if m.allowKeychain && codexConfigUsesKeychain(home) {
 		acct := codexKeychainAccount(home)
 		if acct != "" {
-			tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
-			_, _, _ = m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", "Codex Auth", "-a", acct, "-w", string(bytes.TrimSpace(raw)))
+			_, _, _ = m.runDarwinSecurity(ctx, 4*time.Second, "add-generic-password", "-U", "-s", "Codex Auth", "-a", acct, "-w", string(bytes.TrimSpace(raw)))
 		}
 	}
 	return nil

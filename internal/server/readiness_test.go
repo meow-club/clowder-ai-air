@@ -16,6 +16,7 @@ import (
 )
 
 func TestEvaluateAgentsReadinessAndRoutingIsolation(t *testing.T) {
+	isolateAccountsTestEnv(t)
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "readiness.db"))
 	if err != nil {

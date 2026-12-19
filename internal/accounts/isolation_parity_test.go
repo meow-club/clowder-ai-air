@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
@@ -648,6 +649,36 @@ func TestAntigravityPrepareRuntimePreservesHostDevCacheEnv(t *testing.T) {
 	}
 	if env["pnpm_config_store_dir"] != filepath.Join(wantPnpm, "store") {
 		t.Fatalf("expected pnpm_config_store_dir=%q, got %q", filepath.Join(wantPnpm, "store"), env["pnpm_config_store_dir"])
+	}
+
+	// Verify macOS isolated HOME symlinks ONLY Library/Keychains (never the whole ~/Library).
+	if runtime.GOOS == "darwin" {
+		hostKeychains := filepath.Join(fakeHome, "Library", "Keychains")
+		hostCaches := filepath.Join(fakeHome, "Library", "Caches")
+		if err := os.MkdirAll(hostKeychains, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(hostCaches, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir); err != nil {
+			t.Fatalf("PrepareRuntime (darwin keychains): %v", err)
+		}
+		libInfo, err := os.Lstat(filepath.Join(profileDir, "Library"))
+		if err != nil || libInfo.Mode()&os.ModeSymlink != 0 || !libInfo.IsDir() {
+			t.Fatalf("expected isolated Library to be a real directory (not symlink), err=%v mode=%v", err, libInfo)
+		}
+		kcPath := filepath.Join(profileDir, "Library", "Keychains")
+		kcInfo, err := os.Lstat(kcPath)
+		if err != nil || kcInfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected Library/Keychains to be symlinked, err=%v", err)
+		}
+		if target, err := os.Readlink(kcPath); err != nil || !procutil.SamePath(target, hostKeychains) {
+			t.Fatalf("expected Library/Keychains symlink -> %q, got %q (err=%v)", hostKeychains, target, err)
+		}
+		if _, err := os.Lstat(filepath.Join(profileDir, "Library", "Caches")); !os.IsNotExist(err) {
+			t.Fatalf("expected Library/Caches NOT to be symlinked into isolated HOME, err=%v", err)
+		}
 	}
 
 	// Verify explicit host overrides are respected (not overwritten).

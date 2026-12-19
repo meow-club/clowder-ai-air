@@ -20,7 +20,23 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+func isolateAccountsTestEnv(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, k := range []string{
+		"CLOWDER_HOST_HOME",
+		"CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "KIMI_CODE_HOME", "KIMI_SHARE_DIR",
+		"GEMINI_CLI_HOME", "DSH_HOME", "PI_CODING_AGENT_DIR", "XDG_DATA_HOME", "APPDATA",
+	} {
+		t.Setenv(k, "")
+	}
+	return home
+}
+
 func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
+	tmp := isolateAccountsTestEnv(t)
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +48,6 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 	srv := New(st, eng, reg)
 	defer srv.Close()
 
-	tmp := t.TempDir()
 	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
 	srv.SetAccountsManager(mgr)
 
@@ -118,6 +133,7 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 }
 
 func TestAgentIndependentAccountBindingEndToEnd(t *testing.T) {
+	tmp := isolateAccountsTestEnv(t)
 	ctx := context.Background()
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -130,7 +146,6 @@ func TestAgentIndependentAccountBindingEndToEnd(t *testing.T) {
 	srv := New(st, eng, reg)
 	defer srv.Close()
 
-	tmp := t.TempDir()
 	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
 	srv.SetAccountsManager(mgr)
 

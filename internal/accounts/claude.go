@@ -101,9 +101,7 @@ func (m *Manager) readClaudeKeychainRaw(ctx context.Context, claudeDir string, c
 		return nil, false
 	}
 	for _, svc := range claudeKeychainServices(claudeDir, customDir) {
-		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", svc, "-w")
-		cancel()
+		stdout, _, err := m.runDarwinSecurity(ctx, 4*time.Second, "find-generic-password", "-s", svc, "-w")
 		if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
 			return bytes.TrimSpace(stdout), true
 		}
@@ -123,9 +121,7 @@ func (m *Manager) writeClaudeKeychainRaw(ctx context.Context, claudeDir string, 
 	if len(services) == 0 {
 		return errors.New("empty claude keychain service")
 	}
-	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	_, _, err := m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", services[0], "-a", userName, "-w", string(bytes.TrimSpace(authRaw)))
-	cancel()
+	_, _, err := m.runDarwinSecurity(ctx, 4*time.Second, "add-generic-password", "-U", "-s", services[0], "-a", userName, "-w", string(bytes.TrimSpace(authRaw)))
 	return err
 }
 
@@ -134,9 +130,7 @@ func (m *Manager) deleteClaudeKeychainEntries(ctx context.Context, claudeDir str
 		return
 	}
 	for _, svc := range claudeKeychainServices(claudeDir, true) {
-		tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_, _, _ = m.runCmdFn(tctx, "", nil, "security", "delete-generic-password", "-s", svc)
-		cancel()
+		_, _, _ = m.runDarwinSecurity(ctx, 3*time.Second, "delete-generic-password", "-s", svc)
 	}
 }
 
