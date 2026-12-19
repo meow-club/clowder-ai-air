@@ -808,11 +808,11 @@ export function GeneralSettingsTab({
                 {replyFoldMode === "expanded"
                   ? L(
                       "所有长回复默认完整显示，可在底部手动收起",
-                      "Always expand long replies; collapse manually from footer",
+                      "Always expand; collapse from footer",
                     )
                   : L(
                       "新回复首次保持展开，历史长回复默认收起",
-                      "Expand newly finished replies once; fold older long replies",
+                      "Expand new replies once; fold older ones",
                     )}
               </span>
             </div>

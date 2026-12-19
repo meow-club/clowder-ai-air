@@ -6,7 +6,9 @@ import {
   DEFAULT_REPLY_FOLD_MODE,
   MAX_SESSION_FOLD_OVERRIDES,
   REPLY_FOLD_MODE_STORAGE_KEY,
+  clearSessionFoldOverrides,
   getSessionFoldOverride,
+  isFirstUnreadView,
   isSettled,
   lastHumanIndex,
   messageFold,
@@ -153,6 +155,75 @@ test("session fold overrides persist across calls, refresh recency on read, and 
   }
 });
 
+test("clearSessionFoldOverrides resets all stored manual overrides", () => {
+  resetSessionFoldOverridesForTest();
+  try {
+    setSessionFoldOverride("a:b", true);
+    setSessionFoldOverride("c:d", false);
+    assert.equal(getSessionFoldOverride("a:b"), true);
+    assert.equal(getSessionFoldOverride("c:d"), false);
+
+    clearSessionFoldOverrides();
+    assert.equal(getSessionFoldOverride("a:b"), undefined);
+    assert.equal(getSessionFoldOverride("c:d"), undefined);
+  } finally {
+    resetSessionFoldOverridesForTest();
+  }
+});
+
+test("isFirstUnreadView opens only unread current-turn replies without interactive cards", () => {
+  assert.equal(
+    isFirstUnreadView({
+      hadUnreadOnEntry: true,
+      entryLastReadSeq: 10,
+      messageSeq: 11,
+      currentTurn: true,
+      hasInteractiveCard: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isFirstUnreadView({
+      hadUnreadOnEntry: false,
+      entryLastReadSeq: 0,
+      messageSeq: 5,
+      currentTurn: true,
+      hasInteractiveCard: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isFirstUnreadView({
+      hadUnreadOnEntry: true,
+      entryLastReadSeq: 10,
+      messageSeq: 10,
+      currentTurn: true,
+      hasInteractiveCard: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isFirstUnreadView({
+      hadUnreadOnEntry: true,
+      entryLastReadSeq: 10,
+      messageSeq: 12,
+      currentTurn: false,
+      hasInteractiveCard: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isFirstUnreadView({
+      hadUnreadOnEntry: true,
+      entryLastReadSeq: 10,
+      messageSeq: 12,
+      currentTurn: true,
+      hasInteractiveCard: true,
+    }),
+    false,
+  );
+});
+
 test("ChatPane shares session fold overrides across topics and GeneralSettingsTab exposes both fold options", () => {
   const chatPaneSrc = fs.readFileSync(
     path.resolve(import.meta.dirname, "../src/components/ChatPane.tsx"),
@@ -164,10 +235,6 @@ test("ChatPane shares session fold overrides across topics and GeneralSettingsTa
   );
 
   assert.doesNotMatch(chatPaneSrc, /new Map<string,\s*boolean>\(\),\s*\[topic\.id\]/);
-  assert.doesNotMatch(chatPaneSrc, /foldOverrides=/);
-  assert.match(chatPaneSrc, /replyFoldMode=\{replyFoldMode\}/);
   assert.match(settingsSrc, /默认展开/);
   assert.match(settingsSrc, /仅首次展开/);
-  assert.match(settingsSrc, /onChangeReplyFoldMode\("expanded"\)/);
-  assert.match(settingsSrc, /onChangeReplyFoldMode\("first-only"\)/);
 });

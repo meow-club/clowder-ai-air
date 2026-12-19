@@ -17,6 +17,7 @@ interface Props {
   settled: boolean;
   streaming: boolean;
   currentTurn: boolean;
+  firstView?: boolean;
   searchHit: boolean;
   onToggle: () => void;
   footerSlot?: ReactNode;
@@ -29,6 +30,7 @@ export function CollapsibleMessageBody({
   settled,
   streaming,
   currentTurn,
+  firstView = false,
   searchHit,
   onToggle,
   footerSlot,
@@ -39,16 +41,24 @@ export function CollapsibleMessageBody({
   const content = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
   const [override, setOverride] = useState(() => getSessionFoldOverride(blockKey));
-  const [keepOpen, setKeepOpen] = useState(streaming);
+  const [keepOpen, setKeepOpen] = useState(streaming || firstView);
 
+  const prevSyncRef = useRef({ blockKey, foldMode });
   useLayoutEffect(() => {
+    if (
+      prevSyncRef.current.blockKey === blockKey &&
+      prevSyncRef.current.foldMode === foldMode
+    ) {
+      return;
+    }
+    prevSyncRef.current = { blockKey, foldMode };
     setOverride(getSessionFoldOverride(blockKey));
-  }, [blockKey]);
+  }, [blockKey, foldMode]);
 
   useLayoutEffect(() => {
-    if (streaming) setKeepOpen(true);
+    if (streaming || firstView) setKeepOpen(true);
     else if (!currentTurn) setKeepOpen(false);
-  }, [currentTurn, streaming]);
+  }, [currentTurn, firstView, streaming]);
 
   useLayoutEffect(() => {
     if (searchHit) {

@@ -266,6 +266,7 @@ interface TimelineMessageRowProps {
   replyFoldMode?: ReplyFoldMode;
   searchHit: boolean;
   currentTurn: boolean;
+  firstUnreadView?: boolean;
   onToggleBody: () => void;
   message: Message;
   workRefs?: WorkCardRef[];
@@ -311,6 +312,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   replyFoldMode = DEFAULT_REPLY_FOLD_MODE,
   searchHit,
   currentTurn,
+  firstUnreadView = false,
   onToggleBody,
   message: m,
   workRefs = [],
@@ -1120,6 +1122,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               settled={isSettled(m.status)}
               streaming={m.status === "streaming"}
               currentTurn={currentTurn}
+              firstView={firstUnreadView}
               searchHit={searchHit}
               onToggle={onToggleBody}
               footerSlot={isTrailingBlock && trailingTextHostsFooter ? footerActions : undefined}

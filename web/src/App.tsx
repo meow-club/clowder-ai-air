@@ -59,6 +59,7 @@ import {
   type NewTopicButtonPosition,
 } from "./lib/newTopicPrefs";
 import {
+  clearSessionFoldOverrides,
   readReplyFoldMode,
   writeReplyFoldMode,
   type ReplyFoldMode,
@@ -2163,10 +2164,15 @@ export function App() {
     writeNewTopicButtonPosition(next);
   }, []);
 
-  const handleChangeReplyFoldMode = useCallback((next: ReplyFoldMode) => {
-    setReplyFoldMode(next);
-    writeReplyFoldMode(next);
-  }, []);
+  const handleChangeReplyFoldMode = useCallback(
+    (next: ReplyFoldMode) => {
+      if (next === replyFoldMode) return;
+      clearSessionFoldOverrides();
+      setReplyFoldMode(next);
+      writeReplyFoldMode(next);
+    },
+    [replyFoldMode],
+  );
 
   const chatViewActive =
     !worksOpen &&

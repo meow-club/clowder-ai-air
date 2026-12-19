@@ -63,8 +63,23 @@ export function setSessionFoldOverride(key: string, expanded: boolean): void {
   }
 }
 
-export function resetSessionFoldOverridesForTest(): void {
+export function clearSessionFoldOverrides(): void {
   sessionFoldOverrides.clear();
+}
+
+export function resetSessionFoldOverridesForTest(): void {
+  clearSessionFoldOverrides();
+}
+
+export function isFirstUnreadView(opts: {
+  hadUnreadOnEntry: boolean;
+  entryLastReadSeq: number;
+  messageSeq: number;
+  currentTurn: boolean;
+  hasInteractiveCard: boolean;
+}): boolean {
+  if (!opts.hadUnreadOnEntry || !opts.currentTurn || opts.hasInteractiveCard) return false;
+  return opts.messageSeq > opts.entryLastReadSeq;
 }
 
 export function isSettled(status: "streaming" | "complete" | "error" | "interrupted") {
