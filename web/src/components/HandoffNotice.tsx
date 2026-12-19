@@ -50,9 +50,9 @@ export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props
         <span className="handoff-more" title={targets.map(name).join(L("、", ", "))}>+{targets.length - 3}</span>
       )}
       {effort && (
-        <kbd className="runtime-effort-kbd is-compact" data-effort-tier={resolveEffortTier(effort) ?? undefined}>
+        <span className="runtime-effort-kbd is-compact" data-effort-tier={resolveEffortTier(effort) ?? undefined}>
           {formatEffortShort(effort)}
-        </kbd>
+        </span>
       )}
       {back && <span className="handoff-return">{L("完成后回流", "Return to")}{member(back)}</span>}
     </>

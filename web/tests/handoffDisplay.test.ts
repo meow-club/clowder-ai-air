@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildHandoffPreview, formatTooltipExcerpt, hasHandoffGoal, resolveVisibleThenNotify } from "../src/lib/handoffDisplay.ts";
+import { queuePreview, buildHandoffPreview, formatTooltipExcerpt, hasHandoffGoal, resolveVisibleThenNotify } from "../src/lib/handoffDisplay.ts";
 
 test("empty goals are static and even short instructions can expand", () => {
   for (const goal of [undefined, "", " \n "]) assert.equal(hasHandoffGoal(goal), false);
@@ -23,4 +23,17 @@ test("tooltip includes ellipsis within budget and preserves Unicode", () => {
 test("only member return routes are visible", () => {
   for (const id of [undefined, " ", "human", " HUMAN "]) assert.equal(resolveVisibleThenNotify(id), undefined);
   assert.equal(resolveVisibleThenNotify(" antigravity "), "antigravity");
+});
+
+test("queue summary keeps short user text and attachment labels, cleans handoffs and multiline messages", () => {
+  const preview = (content: string, sourceType: "handoff" | "user") =>
+    queuePreview({ content, sourceType }, "(Attachment)");
+  assert.deepEqual(preview("**review**", "user"), { text: "**review**", title: "**review**" });
+  assert.equal(preview("", "user").text, "(Attachment)");
+  assert.equal(preview("**review**", "handoff").text, "review");
+  for (const source of ["user", "handoff"] as const) {
+    const result = preview("## **Review**\n- `a.ts` " + "x".repeat(200), source);
+    assert.equal(result.text, "Review a.ts " + "x".repeat(200));
+    assert.equal(result.title, result.text.slice(0, 159) + "…");
+  }
 });
