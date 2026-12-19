@@ -556,6 +556,7 @@ type AgentSession struct {
 	AgentID      string    `json:"agentId"`
 	CLISessionID string    `json:"cliSessionId"`
 	LastSeenSeq  int64     `json:"lastSeenSeq"`
+	LastContextHash string `json:"lastContextHash,omitempty"`
 	LastEffort   string    `json:"lastEffort,omitempty"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }

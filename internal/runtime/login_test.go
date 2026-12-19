@@ -17,6 +17,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if mode := os.Getenv("GO_PARITY_HELPER"); mode != "" {
+		runParityHelper(mode)
+		os.Exit(0)
+	}
 	if os.Getenv("GO_WANT_ACP_LOGIN_HELPER") == "1" {
 		runACPLoginHelper()
 		os.Exit(0)

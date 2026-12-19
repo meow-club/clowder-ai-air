@@ -57,7 +57,7 @@ func TestAntigravityACPRunnerAndHelpers(t *testing.T) {
 	// - `_meta.antigravity.systemPrompt.append` delivered on session/new (and NOT duplicated into prompt)
 	// - legacy combined model "gemini-4-hydrogen-low" normalized to "gemini-4-hydrogen" + thought_level="low"
 	// - thinking/text/tool_call/usage updates streamed
-	// - handle.Steer returns ErrSteerUnsupported
+	// - concurrent steering covered by TestACPParity
 	binDir := t.TempDir()
 	fakeAgy := filepath.Join(binDir, "agy")
 	logFile := filepath.Join(binDir, "rpc.log")
@@ -100,9 +100,6 @@ done
 	})
 	if err != nil {
 		t.Fatalf("agy acp run failed: %v", err)
-	}
-	if err := handle.Steer(ctx, "turn2"); !errors.Is(err, ErrSteerUnsupported) {
-		t.Fatalf("expected ErrSteerUnsupported from agy acp handle.Steer, got %v", err)
 	}
 
 	var sid, model, think, text, tool, toolOut string
@@ -237,41 +234,7 @@ done
 	}
 }
 
-func TestKimiParserAndConfigProbe(t *testing.T) {
-	p := &kimiStreamParser{}
-	var events []Event
-	emit := func(ev Event) { events = append(events, ev) }
-
-	lines := []string{
-		`To resume this session: kimi -r kimi-sess-42`,
-		`{"role":"assistant","content":[{"type":"thinking","text":"analyze"},{"type":"text","text":"answer"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":"{\"path\":\"x\"}"}}],"usage":{"input_tokens":80,"cached_input_tokens":20,"output_tokens":30}}`,
-		`{"role":"tool","tool_call_id":"c1","name":"read","content":"file body"}`,
-	}
-	for _, ln := range lines {
-		p.HandleLine([]byte(ln), emit)
-	}
-	var sid, think, text, tool, toolOut string
-	var inTok, cacheReadTok, outTok int
-	for _, ev := range events {
-		switch ev.Kind {
-		case EventSessionInit:
-			sid = ev.SessionID
-		case EventThinkingDelta:
-			think += ev.Text
-		case EventTextDelta:
-			text += ev.Text
-		case EventToolUse:
-			tool = ev.ToolName
-		case EventToolResult:
-			toolOut = ev.ToolOutput
-		case EventUsage:
-			inTok, cacheReadTok, outTok = ev.InputTokens, ev.CacheReadTokens, ev.OutputTokens
-		}
-	}
-	if sid != "kimi-sess-42" || think != "analyze" || text != "answer" || tool != "read" || toolOut != "file body" || inTok != 80 || cacheReadTok != 20 || outTok != 30 {
-		t.Fatalf("unexpected kimi parse: sid=%q think=%q text=%q tool=%q out=%q usage=%d+%d/%d", sid, think, text, tool, toolOut, inTok, cacheReadTok, outTok)
-	}
-
+func TestKimiConfigProbe(t *testing.T) {
 	toml := `
 default_model = "kimi-k2-thinking"
 [models.kimi-k2-thinking]
@@ -285,54 +248,7 @@ provider = "moonshot"
 	}
 }
 
-func TestOpenCodeParserConfigAndSkipVersionProbe(t *testing.T) {
-	p := &opencodeStreamParser{}
-	var events []Event
-	emit := func(ev Event) { events = append(events, ev) }
-
-	lines := []string{
-		`{"type":"step_start","sessionID":"oc-1","part":{"type":"step-start","modelID":"anthropic/claude-sonnet-4-6"}}`,
-		`{"type":"reasoning","sessionID":"oc-1","part":{"type":"reasoning","text":"hmm"}}`,
-		`{"type":"tool_use","sessionID":"oc-1","part":{"type":"tool","tool":"grep","callID":"call-1","state":{"status":"completed","input":{"q":"foo"},"output":"found"}}}`,
-		`{"type":"step_finish","sessionID":"oc-1","part":{"type":"step-finish","reason":"tool-calls","cost":0.01,"tokens":{"input":40,"output":15,"reasoning":5,"cache":{"read":100,"write":20}}}}`,
-		`{"type":"text","sessionID":"oc-1","part":{"type":"text","text":"done!"}}`,
-		`{"type":"step_finish","sessionID":"oc-1","part":{"type":"step-finish","reason":"stop","cost":0.02,"tokens":{"input":100,"output":40,"reasoning":10,"cache":{"read":500,"write":50}}}}`,
-	}
-	for _, ln := range lines {
-		p.HandleLine([]byte(ln), emit)
-	}
-
-	var sidCount int
-	var sid, gotModel, think, text, tool, out string
-	var inTok, cacheReadTok, cacheWriteTok, outTok, reasonTok int
-	var cost float64
-	for _, ev := range events {
-		switch ev.Kind {
-		case EventSessionInit:
-			sidCount++
-			sid = ev.SessionID
-			if ev.Model != "" {
-				gotModel = ev.Model
-			}
-		case EventThinkingDelta:
-			think += ev.Text
-		case EventTextDelta:
-			text += ev.Text
-		case EventToolUse:
-			tool = ev.ToolName
-		case EventToolResult:
-			out = ev.ToolOutput
-		case EventUsage:
-			inTok, cacheReadTok, cacheWriteTok, outTok, reasonTok, cost = ev.InputTokens, ev.CacheReadTokens, ev.CacheWriteTokens, ev.OutputTokens, ev.ReasoningTokens, ev.CostUSD
-			if ev.Model != "" {
-				gotModel = ev.Model
-			}
-		}
-	}
-	if sidCount != 1 || sid != "oc-1" || gotModel != "anthropic/claude-sonnet-4-6" || think != "hmm" || text != "done!" || tool != "grep" || out != "found" || inTok != 140 || cacheReadTok != 600 || cacheWriteTok != 70 || outTok != 55 || reasonTok != 15 || cost < 0.029 || cost > 0.031 {
-		t.Fatalf("unexpected opencode events: sidCount=%d sid=%q model=%q think=%q text=%q tool=%q out=%q usage=%d+%d+%d/%d(r=%d)/%.3f", sidCount, sid, gotModel, think, text, tool, out, inTok, cacheReadTok, cacheWriteTok, outTok, reasonTok, cost)
-	}
-
+func TestOpenCodeConfigAndSkipVersionProbe(t *testing.T) {
 	cfg := []byte(`{"model":"anthropic/claude-sonnet-4-6","provider":{"openrouter":{"name":"OpenRouter","models":{"deepseek/r1":{"name":"DeepSeek R1"}}}}}`)
 	res, ok := parseOpenCodeConfigJSON(cfg)
 	if !ok || res.DefaultModel != "anthropic/claude-sonnet-4-6" || len(res.Options) != 2 || res.Options[1].ID != "openrouter/deepseek/r1" {
@@ -807,5 +723,3 @@ done
 		t.Fatalf("expected single auth error event, got count=%d msg=%q", errCount, errMsg)
 	}
 }
-
-

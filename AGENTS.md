@@ -30,6 +30,8 @@ Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯
 - **影响与约束**：不再解析或剥离任何正文里的控制代码块（Markdown 正文所见即所得）；不再设单轮自动接力硬步数上限（允许连续自主接力直至收口或人类中断）；任意 Agent 异常必须立刻停止并标为 `出错了` / 冒泡到「待我回复」，严禁静默假死或无上限自动重试。
 
 ### 004：CLI 协议全封闭在 `internal/runtime`，优先 ACP 并支持运行中 `Steer` / 打断顶替
+
+OpenCode 与 Kimi 使用共享 ACPRunner。实测 AGY 1.6.1 跨进程 session/resume 保留首轮 L0，仅 session/new 发送 systemPrompt.append。内置适配器须通过 TestAllBuiltinHarnessesRuntimeParity。
 所有 Agent CLI（`claude` / `codex` / `antigravity` / `pi` / `devin` / `deepseek` / `grok` / `gemini` / `mock` 等）统一藏在 `Runner.Run(ctx, req) (RunHandle, error)` 背后（`RunHandle` 仅暴露 `Events()` 与 `Steer(ctx, text)`），Prompt 经 stdin / JSON-RPC 传递，取消按进程组 `SIGTERM → 3s → SIGKILL` 清理。凡 CLI 原生提供 ACP 接口时优先走 `ACPRunner`（如 `agy acp`、`grok agent --no-leader stdio`、`devin acp`、`dsh --profile acp`）；Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）、Pi 通过 RPC、Devin 通过 ACP `midTurnPrompts`、DeepSeek（DSH）通过 `--patch` 桥接原生 `Agent.steer()`（握手失败回退普通 ACP）支持运行中插话；不支持运行中注入的适配器返回 `ErrSteerUnsupported`，其中人类发言直接触发「优雅打断当前回合（如 ACP `session/cancel`）并立刻转入新消息顶替」，同伴私聊 `dm` 仍走静默排队不打断主线。
 - **影响与约束**：CLI 参数格式、双向 stream-json 与 JSON-RPC / ACP 细节不得泄漏至 `internal/engine`、`internal/server` 或前端。
 

@@ -14,6 +14,11 @@ import (
 	"time"
 )
 
+type pendingRPC struct {
+	ch chan rpcResponse
+	// Called on the reader before the next notification, preserving wire order.
+	observe func(*rpcResponse)
+}
 type rpcResponse struct {
 	Result json.RawMessage
 	Err    string
@@ -36,7 +41,7 @@ type jsonrpcConn struct {
 	closed  bool
 
 	pendingMu     sync.Mutex
-	pending       map[int64]chan rpcResponse
+	pending       map[int64]pendingRPC
 	pendingClosed bool
 	nextID        atomic.Int64
 
@@ -60,7 +65,7 @@ func startJSONRPCConn(
 	c := &jsonrpcConn{
 		proc:       proc,
 		stdin:      proc.stdin,
-		pending:    map[int64]chan rpcResponse{},
+		pending:    map[int64]pendingRPC{},
 		readerDone: make(chan struct{}),
 	}
 
@@ -107,7 +112,10 @@ func startJSONRPCConn(
 						if env.Error != nil {
 							res.Err = formatJSONRPCError(env.Error.Code, env.Error.Message, env.Error.Data)
 						}
-						ch <- res
+						if ch.observe != nil {
+							ch.observe(&res)
+						}
+						ch.ch <- res
 					}
 				}
 				continue
@@ -170,7 +178,7 @@ func (c *jsonrpcConn) Close() {
 	c.pendingClosed = true
 	for id, ch := range c.pending {
 		select {
-		case ch <- rpcResponse{Err: ErrSteerClosed.Error()}:
+		case ch.ch <- rpcResponse{Err: ErrSteerClosed.Error()}:
 		default:
 		}
 		delete(c.pending, id)
@@ -182,6 +190,9 @@ func (c *jsonrpcConn) Close() {
 // channel that delivers the response once received and a cancel function to
 // remove the pending entry if the caller gives up early.
 func (c *jsonrpcConn) StartCall(method string, params any) (<-chan rpcResponse, func(), error) {
+	return c.startCall(method, params, nil)
+}
+func (c *jsonrpcConn) startCall(method string, params any, observe func(*rpcResponse)) (<-chan rpcResponse, func(), error) {
 	id := c.nextID.Add(1)
 	ch := make(chan rpcResponse, 1)
 
@@ -190,7 +201,7 @@ func (c *jsonrpcConn) StartCall(method string, params any) (<-chan rpcResponse, 
 		c.pendingMu.Unlock()
 		return nil, nil, ErrSteerClosed
 	}
-	c.pending[id] = ch
+	c.pending[id] = pendingRPC{ch, observe}
 	c.pendingMu.Unlock()
 
 	req := map[string]any{

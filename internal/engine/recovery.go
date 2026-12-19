@@ -335,7 +335,7 @@ func isSessionResumeError(errText string) bool {
 	if raw == "" {
 		return false
 	}
-	if sessionEntityNotFoundRe.MatchString(raw) {
+	if strings.Contains(strings.ToLower(raw), "failed to read session") || sessionEntityNotFoundRe.MatchString(raw) {
 		return true
 	}
 	lower := strings.ToLower(raw)

@@ -1,0 +1,230 @@
+package runtime
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAllBuiltinHarnessesRuntimeParity(t *testing.T) {
+	for _, s := range BuiltinSpecs() {
+		if s.NewRunner == nil {
+			t.Fatal(s.ID)
+		}
+		t.Run(s.ID, func(t *testing.T) {
+			r := s.NewRunner()
+			bin, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			reflect.ValueOf(r).Elem().FieldByName("Binary").SetString(bin)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "args")
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			req := RunRequest{Cwd: dir, Prompt: "PRIVATE_TEXT", SystemPrompt: "PRIVATE_SYS", Env: map[string]string{"GO_PARITY_HELPER": "argv", "PARITY_FILE": path}}
+			if s.ID == "pi" {
+				req.SessionID = "resume"
+			}
+			h, _ := r.Run(ctx, req)
+			if h != nil {
+				for range h.Events() {
+				}
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil || strings.Contains(string(raw), "PRIVATE_") {
+				t.Fatalf("argv: %s %v", raw, err)
+			}
+			if s.ID == "pi" && !strings.Contains(string(raw), "--append-system-prompt") {
+				t.Fatal("missing resumed system prompt file")
+			}
+		})
+		mode := SystemPromptUserPrepend
+		steer := false
+		switch s.NewRunner().(type) {
+		case *CodexRunner, *PiRunner:
+			mode = SystemPromptNativeMutable
+			steer = true
+		case *ClaudeRunner, *AntigravityRunner:
+			mode = SystemPromptNativeSnapshot
+			steer = true
+		case *DeepSeekRunner, *DevinRunner, *OpenCodeRunner:
+			steer = true
+		case *GeminiRunner, *KimiRunner, *GrokRunner:
+		default:
+			t.Fatal(s.ID)
+		}
+		if s.SystemPromptMode != mode || s.SupportsSteer != steer {
+			t.Error(s.ID)
+		}
+	}
+}
+func runParityHelper(mode string) {
+	if mode == "argv" {
+		os.WriteFile(os.Getenv("PARITY_FILE"), []byte(strings.Join(os.Args, " ")), 0600)
+		if strings.Contains(strings.Join(os.Args, " "), "--session-id resume") {
+			scan := bufio.NewScanner(os.Stdin)
+			for scan.Scan() {
+				var q struct{ ID, Type string }
+				json.Unmarshal(scan.Bytes(), &q)
+				fmt.Printf(`{"id":%q,"type":"response","command":%q,"success":true,"data":{"sessionId":"resume"}}`+"\n", q.ID, q.Type)
+				if q.Type == "prompt" {
+					fmt.Println(`{"type":"agent_end"}`)
+					break
+				}
+			}
+		}
+		return
+	}
+	if strings.Contains(strings.Join(os.Args, " "), "PRIVATE_") {
+		os.Exit(8)
+	}
+	if mode == "old" {
+		fmt.Fprintln(os.Stderr, "unknown command acp")
+		os.Exit(1)
+	}
+	scan := bufio.NewScanner(os.Stdin)
+	var first int
+	for scan.Scan() {
+		var q struct {
+			ID     int
+			Method string
+			Params json.RawMessage
+		}
+		if json.Unmarshal(scan.Bytes(), &q) != nil {
+			os.Exit(2)
+		}
+		reply := func(id int, result string) { fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":%s}`+"\n", id, result) }
+		switch q.Method {
+		case "initialize":
+			meta := ""
+			if mode == "opencode" {
+				meta = `,"_meta":{"steering":{"supported":true}}`
+			}
+			reply(q.ID, `{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"session_capabilities":{"resume":{},"additionalDirectories":{}},"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}`+meta+"}")
+		case "session/resume", "session/load", "session/new":
+			var p struct{ AdditionalDirectories []string }
+			json.Unmarshal(q.Params, &p)
+			if len(p.AdditionalDirectories) != 1 || strings.Contains(string(q.Params), "PRIVATE_SYS") {
+				os.Exit(3)
+			}
+			if q.Method == "session/resume" && mode == "agy" {
+				fmt.Printf(`{"jsonrpc":"2.0","id":%d,"error":{"code":-32002,"message":"Failed to read session; load it with session/load"}}`+"\n", q.ID)
+				continue
+			}
+			reply(q.ID, `{"sessionId":"test"}`)
+		case "session/prompt":
+			if mode == "kimi" {
+				reply(q.ID, `{"stopReason":"end_turn"}`)
+				continue
+			}
+			if first == 0 {
+				first = q.ID
+				continue
+			}
+			reply(first, `{"stopReason":"cancelled","usage":{"inputTokens":19926,"outputTokens":140}}`)
+			reply(q.ID, `{"stopReason":"end_turn","usage":{"inputTokens":2470,"outputTokens":41,"cachedReadTokens":17709}}`)
+		case "_session/steering":
+			if !strings.Contains(string(q.Params), "idleBehavior") {
+				os.Exit(4)
+			}
+
+			if strings.Contains(string(q.Params), "idle-test") {
+				reply(q.ID, `{"outcome":"promptRequired","reason":"noRunningTurn"}`)
+				continue
+			}
+
+			reply(q.ID, `{"outcome":"injected"}`)
+			reply(first, `{"stopReason":"end_turn"}`)
+		}
+	}
+}
+func TestACPParity(t *testing.T) {
+	bin, _ := os.Executable()
+	for mode, r := range map[string]Runner{"agy": &AntigravityRunner{Binary: bin}, "opencode": &OpenCodeRunner{Binary: bin}, "kimi": &KimiRunner{Binary: bin}, "old": &KimiRunner{Binary: bin}} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			h, err := r.Run(ctx, RunRequest{Cwd: dir, AdditionalDirs: []string{dir, dir}, Env: map[string]string{"GO_PARITY_HELPER": mode}, SessionID: "test", Prompt: "PRIVATE_TEXT", SystemPrompt: "PRIVATE_SYS"})
+			if mode == "old" {
+				if err == nil || !strings.Contains(err.Error(), "unknown command acp") {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "opencode" {
+				if err = h.Steer(ctx, "idle-test"); !errors.Is(err, ErrSteerClosed) {
+					t.Fatal(err)
+				}
+			}
+			if mode != "kimi" {
+				if err = h.Steer(ctx, "next"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var last Event
+			for e := range h.Events() {
+				if e.Kind == EventUsage {
+					last = e
+				}
+				if e.Kind == EventError {
+					t.Fatalf("%+v", e)
+				}
+			}
+			if ctx.Err() != nil {
+				t.Fatal(ctx.Err())
+			}
+			if mode == "agy" && (last.InputTokens != 22396 || last.OutputTokens != 181 || last.CacheReadTokens != 17709) {
+				t.Fatalf("%+v", last)
+			}
+		})
+	}
+}
+func TestACPBlocks(t *testing.T) {
+	dir := t.TempDir()
+	var atts []Attachment
+	for i, n := range []int{3 << 20, 3 << 20, 1, 3<<20 + 1} {
+		path := filepath.Join(dir, fmt.Sprint(i))
+		if err := os.WriteFile(path, make([]byte, n), 0600); err != nil {
+			t.Fatal(err)
+		}
+		atts = append(atts, Attachment{Path: path, MimeType: "image/png", IsImage: true})
+	}
+	b := acpBlocks("hello", "", false, atts, true)
+	if len(b) != 3 || !strings.Contains(b[0]["text"].(string), atts[2].Path) || !strings.Contains(b[0]["text"].(string), atts[3].Path) {
+		t.Fatal("mixed fallback")
+	}
+	if len(acpBlocks("hello", "", false, atts, false)) != 1 {
+		t.Fatal("text bridge")
+	}
+}
+
+func TestACPUsageAndExecutorError(t *testing.T) {
+	var frames []Event
+	h := acpRunHandle{ctx: context.Background(), segmented: true, parser: &acpEventParser{}, emit: func(e Event) { frames = append(frames, e) }}
+	h.parser.appendAssistantText("agent executor error: upstream failed")
+	first := rpcResponse{Result: json.RawMessage(`{"stopReason":"end_turn"}`)}
+	h.observeResult(&first)
+	if first.Err == "" {
+		t.Fatal("lost first segment error")
+	}
+	for _, v := range []int{8755, 11490, 13913} {
+		h.parser.HandleUpdate(json.RawMessage(fmt.Sprintf(`{"sessionId":"s","update":{"sessionUpdate":"usage_update","_meta":{"antigravity":{"turnUsage":{"inputTokens":%d}}}}}`, v)), "s", h.update)
+	}
+	h.observeResult(&rpcResponse{Result: json.RawMessage(`{"stopReason":"end_turn","usage":{"inputTokens":13913,"outputTokens":437}}`)})
+	if len(frames) != 4 || frames[3].InputTokens != 13913 || frames[3].OutputTokens != 437 {
+		t.Fatal(frames)
+	}
+}

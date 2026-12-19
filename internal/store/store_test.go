@@ -1381,6 +1381,7 @@ func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
 		CLISessionID: "thr-1",
 		LastSeenSeq:  1,
 		LastEffort:   "persistent",
+		LastContextHash: "v1:self=abc",
 	}); err != nil {
 		t.Fatalf("upsert session: %v", err)
 	}
@@ -1398,7 +1399,7 @@ func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
 		t.Fatalf("clear session LastEffort: %v", err)
 	}
 	sess2, err := s.GetAgentSession(ctx, tp.ID, "codex")
-	if err != nil || sess2.LastEffort != "" || sess2.LastSeenSeq != 2 {
+	if err != nil || sess2.LastEffort != "" || sess2.LastSeenSeq != 2 || sess2.LastContextHash != "v1:self=abc" {
 		t.Fatalf("expected cleared LastEffort and seq=2, got %+v err=%v", sess2, err)
 	}
 }

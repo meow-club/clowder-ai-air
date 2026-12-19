@@ -19,13 +19,14 @@ import (
 // Grok (`grok agent --no-leader stdio`), DeepSeek DSH (`dsh --profile acp`),
 // and Devin (`devin acp`).
 type ACPRunner struct {
-	ProbeBridgeSteer bool
-	onStartupFailure func(error) (RunHandle, error)
-	Binary           string
-	Args             []string
-	BuildArgs        func(RunRequest) []string
-	ResolveLaunch    func() (binary string, args []string, extraEnv map[string]string, err error)
-	EnvStrip         []string
+	ProbeBridgeSteer                              bool
+	AllowConcurrentPromptSteer, PreferSessionLoad bool
+	onStartupFailure                              func(error) (RunHandle, error)
+	Binary                                        string
+	Args                                          []string
+	BuildArgs                                     func(RunRequest) []string
+	ResolveLaunch                                 func() (binary string, args []string, extraEnv map[string]string, err error)
+	EnvStrip                                      []string
 	// Mode optionally selects an ACP session mode (e.g. "bypass") when advertised.
 	Mode string
 	// ConfigOptions optionally applies extra ACP session config options by ID
@@ -141,15 +142,17 @@ type acpSessionMeta struct {
 }
 
 type acpRunHandle struct {
-	bridge        bool
-	delivery      atomic.Uint64
-	ctx           context.Context
-	events        <-chan Event
-	conn          *jsonrpcConn
-	sessionID     string
-	resolvedModel string
-	emit          func(Event)
-	parser        *acpEventParser
+	mode                              acpSteerMode
+	images, segmented                 bool
+	completedUsage, activePromptUsage Event
+	delivery                          atomic.Uint64
+	ctx                               context.Context
+	events                            <-chan Event
+	conn                              *jsonrpcConn
+	sessionID                         string
+	resolvedModel                     string
+	emit                              func(Event)
+	parser                            *acpEventParser
 
 	mu       sync.Mutex
 	closed   bool
@@ -161,26 +164,42 @@ type acpRunHandle struct {
 func (h *acpRunHandle) Events() <-chan Event { return h.events }
 
 func (h *acpRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if ctx.Err() != nil || h.ctx.Err() != nil {
+		return ErrSteerClosed
 	}
-	promptText := composePromptWithSystemAndImages(text, "", false, attachments)
-
+	blocks := acpBlocks(text, "", false, attachments, h.images && h.mode != acpSteerDSHBridge)
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || h.ctx.Err() != nil || ctx.Err() != nil {
 		h.mu.Unlock()
 		return ErrSteerClosed
 	}
-	if h.bridge {
+	params := map[string]any{"sessionId": h.sessionID, "prompt": blocks}
+	switch h.mode {
+	case acpSteerDSHBridge:
 		h.mu.Unlock()
-		return h.steerBridge(ctx, promptText)
+		return h.steerBridge(ctx, blocks[0]["text"].(string))
+	case acpSteerMethodSteering:
+		h.mu.Unlock()
+		params["_meta"] = map[string]any{"steering": map[string]string{"idleBehavior": "promptRequired"}}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		raw, err := h.conn.Call(ctx, "_session/steering", params)
+		if err != nil {
+			return err
+		}
+		var reply struct{ Outcome string }
+		if err = json.Unmarshal(raw, &reply); err != nil {
+			return err
+		}
+		if reply.Outcome == "promptRequired" {
+			return ErrSteerClosed
+		}
+		if reply.Outcome != "injected" {
+			return fmt.Errorf("unexpected steering outcome %q", reply.Outcome)
+		}
+		return nil
 	}
-	ch, cleanup, err := h.conn.StartCall("session/prompt", map[string]any{
-		"sessionId": h.sessionID,
-		"prompt": []map[string]any{
-			{"type": "text", "text": promptText},
-		},
-	})
+	ch, cleanup, err := h.conn.startCall("session/prompt", params, h.observeResult)
 	if err != nil {
 		h.mu.Unlock()
 		return err
@@ -192,14 +211,9 @@ func (h *acpRunHandle) Steer(ctx context.Context, text string, attachments ...At
 	return nil
 }
 
-func (h *acpRunHandle) startInitialPrompt(fullPrompt string) {
+func (h *acpRunHandle) startInitialPrompt(fullPrompt []map[string]any) {
 	h.mu.Lock()
-	ch, cleanup, err := h.conn.StartCall("session/prompt", map[string]any{
-		"sessionId": h.sessionID,
-		"prompt": []map[string]any{
-			{"type": "text", "text": fullPrompt},
-		},
-	})
+	ch, cleanup, err := h.conn.startCall("session/prompt", map[string]any{"sessionId": h.sessionID, "prompt": fullPrompt}, h.observeResult)
 	if err != nil {
 		h.firstErr = err
 		h.closed = true
@@ -219,30 +233,17 @@ func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
 		callErr = fmt.Errorf("%s", res.Err)
 	}
 
-	if callErr == nil && len(res.Result) > 0 {
-		emitACPPromptResultUsage(res.Result, h.resolvedModel, h.emit)
-		stopReason := acpStopReason(res.Result)
-		if h.parser != nil {
-			if execErr := extractACPExecutorError(h.parser.takeTurnAssistantText()); execErr != "" {
-				callErr = errors.New(execErr)
-			}
-		}
-		if callErr == nil && h.ctx.Err() == nil {
-			callErr = acpAbnormalStopError(stopReason)
-		}
-	}
-
 	h.mu.Lock()
 	if callErr != nil && h.firstErr == nil {
 		h.firstErr = callErr
 	}
 	h.inFlight--
-	if h.inFlight == 0 && !h.closed {
+	if h.inFlight == 0 {
 		h.closed = true
 		close(h.allDone)
 	}
 	h.mu.Unlock()
-	_ = cleanup
+	cleanup()
 }
 
 func (r *ACPRunner) resolveCmd(req RunRequest) (string, []string, map[string]string, error) {
@@ -303,6 +304,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		activeSessionID           string
 		sessionMu                 sync.RWMutex
 		readyForUpdates           atomic.Bool
+		handle                    *acpRunHandle
 		sawError                  atomic.Bool
 		sawTokenUsage             atomic.Bool
 		sawPromptDone             atomic.Bool
@@ -407,7 +409,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			sessionMu.RLock()
 			wantSID := activeSessionID
 			sessionMu.RUnlock()
-			parser.HandleUpdate(params, wantSID, emit)
+			parser.HandleUpdate(params, wantSID, handle.update)
 			return false
 		},
 		OnExit: func(waitErr error) {
@@ -446,23 +448,16 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	initCancel()
 	if err != nil {
 		abortConn()
-		return fallback(fmt.Errorf("acp initialize: %w", err))
+		return fallback(acpStartupError("initialize", err, conn.StderrTail()))
 	}
 
-	var initResp struct {
-		AgentCapabilities struct {
-			LoadSession         bool `json:"loadSession"`
-			SessionCapabilities struct {
-				Resume any `json:"resume"`
-			} `json:"sessionCapabilities"`
-			Meta map[string]any `json:"_meta"`
-		} `json:"agentCapabilities"`
-	}
+	var initResp acpInit
 	_ = json.Unmarshal(initRaw, &initResp)
-	supportsMidTurn := acpSupportsMidTurnPrompts(initResp.AgentCapabilities.Meta)
+	mode := r.steerMode(initResp)
+	dirs := initResp.dirs(req.AdditionalDirs)
 	supportsAgySysPrompt := acpSupportsAntigravitySystemPromptAppend(initResp.AgentCapabilities.Meta)
 	var sessionMetaParam map[string]any
-	if supportsAgySysPrompt && strings.TrimSpace(req.SystemPrompt) != "" {
+	if req.SessionID == "" && supportsAgySysPrompt && strings.TrimSpace(req.SystemPrompt) != "" {
 		sessionMetaParam = map[string]any{
 			"antigravity": map[string]any{
 				"systemPrompt": map[string]any{
@@ -477,7 +472,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	sessCtx, sessCancel := context.WithTimeout(ctx, initTimeout)
 	if req.SessionID != "" {
 		method := "session/load"
-		if !initResp.AgentCapabilities.LoadSession && initResp.AgentCapabilities.SessionCapabilities.Resume != nil {
+		if !r.PreferSessionLoad && !r.ProbeBridgeSteer && initResp.has("resume") {
 			method = "session/resume"
 		}
 		loadParams := map[string]any{
@@ -485,10 +480,13 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			"cwd":        cwd,
 			"mcpServers": []any{},
 		}
-		if sessionMetaParam != nil {
-			loadParams["_meta"] = sessionMetaParam
+		if len(dirs) > 0 {
+			loadParams["additionalDirectories"] = dirs
 		}
 		raw, loadErr := conn.Call(sessCtx, method, loadParams)
+		if method == "session/resume" && initResp.AgentCapabilities.LoadSession && sessCtx.Err() == nil && retryLoad(loadErr) {
+			raw, loadErr = conn.Call(sessCtx, "session/load", loadParams)
+		}
 		sessCancel()
 		if loadErr != nil {
 			abortConn()
@@ -498,7 +496,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			if acpIsAuthError(loadErr) {
 				return nil, loadErr
 			}
-			return nil, fmt.Errorf("%w: %v", ErrSessionExpired, loadErr)
+			return nil, fmt.Errorf("%w: %w", ErrSessionExpired, loadErr)
 		}
 		_ = json.Unmarshal(raw, &meta)
 		if meta.SessionID == "" {
@@ -512,11 +510,14 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		if sessionMetaParam != nil {
 			newParams["_meta"] = sessionMetaParam
 		}
+		if len(dirs) > 0 {
+			newParams["additionalDirectories"] = dirs
+		}
 		raw, newErr := conn.Call(sessCtx, "session/new", newParams)
 		sessCancel()
 		if newErr != nil {
 			abortConn()
-			return nil, fmt.Errorf("acp session/new: %w", newErr)
+			return nil, acpStartupError("session/new", newErr, conn.StderrTail())
 		}
 		_ = json.Unmarshal(raw, &meta)
 	}
@@ -573,15 +574,15 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 	// Emit session_init before streaming prompt output.
 	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
-	readyForUpdates.Store(true)
 
 	includeSystem := req.SessionID == "" && sessionMetaParam == nil
-	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, includeSystem, req.Attachments)
+	images := initResp.AgentCapabilities.PromptCapabilities.Image
+	fullPrompt := acpBlocks(req.Prompt, req.SystemPrompt, includeSystem, req.Attachments, images)
 
 	// 4. Execute session/prompt in background; cancel cleanly on ctx.Done().
 	// When the server advertises mid-turn prompts (e.g. Devin ACP), expose Steer().
-	handle := &acpRunHandle{
-		bridge:        r.ProbeBridgeSteer,
+	handle = &acpRunHandle{
+		mode: mode, images: images, segmented: r.AllowConcurrentPromptSteer && supportsAgySysPrompt,
 		ctx:           ctx,
 		events:        eventsCh,
 		conn:          conn,
@@ -591,6 +592,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		parser:        parser,
 		allDone:       make(chan struct{}),
 	}
+	readyForUpdates.Store(true)
 	handle.startInitialPrompt(fullPrompt)
 
 	emitTurnUsage := func() {
@@ -672,6 +674,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			emitFinal(Event{Kind: EventDone})
 
 		case <-ctx.Done():
+			handle.mu.Lock()
+			handle.closed = true
+			handle.mu.Unlock()
 			// Snapshot the full descendant tree BEFORE sending session/cancel so
 			// Store/MSIX children (e.g. Relay's WindowsApps\pwsh.EXE -> PING.EXE)
 			// remain tracked even if the agent kills intermediate shells mid-grace.
@@ -699,7 +704,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		}
 	}()
 
-	if supportsMidTurn || r.ProbeBridgeSteer {
+	if mode != acpSteerNone {
 		return handle, nil
 	}
 	return staticRunHandle{events: eventsCh}, nil

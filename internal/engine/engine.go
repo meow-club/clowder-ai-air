@@ -2288,8 +2288,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	turnLocale := e.resolvedLocale(ctx)
 	lineage := e.buildTopicLineage(ctx, tp)
 	sysPrompt := BuildSystemPromptWithLineageAndLocale(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage, turnLocale)
+	var compCtx string
 	if companionPromptFn != nil {
-		if compCtx := strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
+		if compCtx = strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
 			sysPrompt += "\n\n" + compCtx
 		}
 	}
@@ -2298,6 +2299,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
 	}
 
+	snapshot := BuildDynamicContextSnapshot(agent, tp, allAgents, compCtx, fallbackInstr)
+	sessLastContextHash := sess.LastContextHash
+	spec, _ := runtime.FindSpec(agent.Adapter)
 	preparePrompt := func(cliSessID string) (TurnPromptResult, int64) {
 		allMsgs, _ := e.store.ListMessages(ctx, task.topicID, 0)
 		var seenIDs map[string]bool
@@ -2362,6 +2366,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			} else {
 				res.Prompt = idAnchor
 			}
+		}
+		if cliSessID == "" {
+			sessLastContextHash = ""
+		} else {
+			res.Prompt = snapshot.forTurn(sessLastContextHash, turnLocale, spec.SystemPromptMode) + res.Prompt
 		}
 		return res, seenAtStart
 	}
@@ -3441,6 +3450,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					CLISessionID: newSessID,
 					LastSeenSeq:  seenAtStart,
 					LastEffort:   recordedLastEffort,
+					LastContextHash: snapshot.hash,
 				})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "message_deleted", Data: map[string]any{"messageId": msg.ID}})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
@@ -3625,6 +3635,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			CLISessionID: newSessID,
 			LastSeenSeq:  watermark,
 			LastEffort:   recordedLastEffort,
+			LastContextHash: snapshot.hash,
 		})
 	} else if hasModelProgress && newSessID != "" && !finalCls.SessionExpired {
 		// Preserve valid CLI session binding when a turn fails or is interrupted AFTER
@@ -3642,6 +3653,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			CLISessionID: newSessID,
 			LastSeenSeq:  preserveWatermark,
 			LastEffort:   recordedLastEffort,
+			LastContextHash: snapshot.hash,
 		})
 	} else if msg.Status == store.StatusError && !hasModelProgress && !finalCls.SessionExpired && initialRequestedSessID != "" && persistedSessID != initialRequestedSessID {
 		// Restore the previously known good CLI session ID if a zero-progress failed attempt
