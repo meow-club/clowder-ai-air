@@ -10,6 +10,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MobileRelayApp } from "./components/MobileRelayApp";
 import "./styles/markdown.css";
 import "./styles/works.css";
+import "./styles/staticStatus.css";
 import { installGlobalErrorHandlers } from "./lib/clientError";
 import { readCachedLocale, syncDocumentLang } from "./lib/i18n";
 import { relayClient } from "./lib/relayClient";
