@@ -14,6 +14,7 @@ import {
   Info,
   LogIn,
   MessageSquare,
+  Users,
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -157,23 +158,37 @@ export const TimelineDmGroupRow = memo(
     const lastDM = messages[messages.length - 1];
     const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
     const hasCrossTopic = peerTopicLabels.length > 0;
-    const foldTitle = hasCrossTopic
+    const isFriendGroup = messages.some(
+      (dm) => dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message",
+    );
+    const foldTitle = isFriendGroup
       ? peerTopicLabels.length === 1
         ? L(
-            `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-            `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
+            `猫猫好友串门 · ${peerTopicLabels[0]} · ${messages.length} 条`,
+            `Cat Friend · ${peerTopicLabels[0]} · ${messages.length}`,
           )
-        : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
-      : L(
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
-        );
+        : L(`猫猫好友串门 · ${messages.length} 条`, `Cat Friends · ${messages.length}`)
+      : hasCrossTopic
+        ? peerTopicLabels.length === 1
+          ? L(
+              `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
+              `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
+            )
+          : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
+        : L(
+            `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
+            `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
+          );
 
     return (
       <details className="dm-fold" data-scroll-anchor={groupId}>
         <summary>
           <ChevronRight size={13} className="dm-chevron" />
-          <MessageSquare size={12.5} className="dm-icon" />
+          {isFriendGroup ? (
+            <Users size={12.5} className="dm-icon" />
+          ) : (
+            <MessageSquare size={12.5} className="dm-icon" />
+          )}
           <span className="dm-title">{foldTitle}</span>
           {streaming && <span className="dm-live">{L("沟通中…", "Chatting…")}</span>}
           {preview && <span className="dm-preview">· {preview}</span>}
@@ -189,9 +204,10 @@ export const TimelineDmGroupRow = memo(
               ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
               : "";
             const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
+            const isFriendDM = dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message";
             const peerChip =
               dm.peerTopicId && peerLabel ? (
-                onSelectTopic ? (
+                onSelectTopic && !isFriendDM ? (
                   <button
                     type="button"
                     className="dm-peer-topic"
@@ -637,8 +653,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   }
 
   if (m.senderType === "event") {
+    const isFriendMsg = m.eventMeta?.eventType === "friend_message";
     const srcLabel = m.eventMeta?.sourceName || m.eventMeta?.sourceId || m.senderName || L("外部事件", "External Event");
-    const evType = m.eventMeta?.eventType;
+    const evType = isFriendMsg ? L("外部好友猫", "Cat Friend") : m.eventMeta?.eventType;
     const evUrl = m.eventMeta?.url;
     return (
       <article
@@ -648,7 +665,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
       >
         <div className="msg-event-head">
           <span className="msg-event-badge">
-            <Webhook size={12} />
+            {isFriendMsg ? <Users size={12} /> : <Webhook size={12} />}
             <span>{srcLabel}</span>
           </span>
           {evType && <span className="msg-event-type">{evType}</span>}

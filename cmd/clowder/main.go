@@ -74,6 +74,8 @@ func main() {
 		err = runSessionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "peer":
 		err = runPeerCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "friend", "friends":
+		err = runFriendCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "topic":
 		err = runTopicCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "project", "projects":

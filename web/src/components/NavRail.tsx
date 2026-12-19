@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Puzzle,
   Settings,
+  Users,
 } from "lucide-react";
 import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -28,6 +29,9 @@ interface NavRailProps {
   schedulesActive: boolean;
   schedulesCount?: number;
   schedulesRunning?: boolean;
+  friendsActive?: boolean;
+  friendsCount?: number;
+  friendsOnlineCount?: number;
   activePluginKey?: string | null;
   settingsOpen?: boolean;
   cliUpdatableCount?: number;
@@ -37,6 +41,7 @@ interface NavRailProps {
   onOpenUsage: () => void;
   onOpenData: () => void;
   onOpenSchedules: () => void;
+  onOpenFriends?: () => void;
   onOpenPluginSlot?: (slot: ActivePluginSlot) => void;
   onOpenSettings: () => void;
 }
@@ -55,6 +60,9 @@ export function NavRail({
   schedulesActive,
   schedulesCount = 0,
   schedulesRunning = false,
+  friendsActive = false,
+  friendsCount = 0,
+  friendsOnlineCount = 0,
   activePluginKey = null,
   settingsOpen = false,
   cliUpdatableCount = 0,
@@ -64,6 +72,7 @@ export function NavRail({
   onOpenUsage,
   onOpenData,
   onOpenSchedules,
+  onOpenFriends,
   onOpenPluginSlot,
   onOpenSettings,
 }: NavRailProps) {
@@ -110,6 +119,17 @@ export function NavRail({
       : schedulesCount > 0
         ? `定时任务 · ${schedulesCount}`
         : "定时任务（自动唤醒话题与执行记录）";
+  const friendsTitle = isEn
+    ? friendsOnlineCount > 0
+      ? `Cat Friends · ${friendsOnlineCount}/${friendsCount} online`
+      : friendsCount > 0
+        ? `Cat Friends · ${friendsCount}`
+        : "Cat Friends"
+    : friendsOnlineCount > 0
+      ? `猫猫好友 · ${friendsOnlineCount}/${friendsCount} 在线`
+      : friendsCount > 0
+        ? `猫猫好友 · ${friendsCount}`
+        : "猫猫好友（跨机互联与联系人清单）";
   const settingsTitle = isEn
     ? cliUpdatableCount > 0
       ? `Settings (${cliUpdatableCount} CLI updates available)`
@@ -201,6 +221,22 @@ export function NavRail({
             <WorkingIndicator size={10} className="nav-rail-working" />
           )}
         </button>
+
+        {onOpenFriends && (
+          <button
+            type="button"
+            className={`nav-rail-btn${friendsActive ? " is-selected" : ""}`}
+            title={friendsTitle}
+            aria-label={t("nav.friends")}
+            aria-current={friendsActive ? "page" : undefined}
+            onClick={onOpenFriends}
+          >
+            <Users size={16} strokeWidth={1.85} />
+            {friendsOnlineCount > 0 && (
+              <span className="nav-rail-dot is-green" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         {pluginSlots.map((slot) => {
           const active = activePluginKey === slot.key;

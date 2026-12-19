@@ -236,6 +236,7 @@ type Engine struct {
 	agentReadinessFn       func(ctx context.Context, agents []store.Agent) []store.Agent
 	fallbackInstructionsFn func(adapter string) string
 	companionPromptFn      func(agentID, topicID string) string
+	friendsPromptFn        func(loc i18n.Locale) string
 	onAuthFailure          func(agent store.Agent, reason string)
 	onTurnSuccess          func(agent store.Agent)
 	wg                   sync.WaitGroup
@@ -2280,6 +2281,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	e.mu.Lock()
 	fallbackInstrFn := e.fallbackInstructionsFn
 	companionPromptFn := e.companionPromptFn
+	friendsPromptFn := e.friendsPromptFn
 	e.mu.Unlock()
 	var fallbackInstr string
 	if fallbackInstrFn != nil {
@@ -2291,6 +2293,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if companionPromptFn != nil {
 		if compCtx := strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
 			sysPrompt += "\n\n" + compCtx
+		}
+	}
+	if apiURL != "" && friendsPromptFn != nil {
+		if frCtx := strings.TrimSpace(friendsPromptFn(turnLocale)); frCtx != "" {
+			sysPrompt += "\n\n" + frCtx
 		}
 	}
 	var concurrentPeers []ConcurrentPeerHint

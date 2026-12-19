@@ -28,6 +28,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
@@ -54,6 +55,7 @@ type Server struct {
 	browser       *browser.Relay
 	webSearch     *websearch.Service
 	relay         *relay.Manager
+	friends       *friends.Manager
 	browserURL    string
 	browserBin    string
 	quotas        *usage.QuotaService
@@ -261,6 +263,9 @@ func (s *Server) StartScheduler() {
 	if s.relay != nil {
 		s.relay.Start()
 	}
+	if s.friends != nil {
+		s.friends.Start()
+	}
 }
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
@@ -291,6 +296,9 @@ func (s *Server) SetDraining() {
 	if s.browser != nil {
 		s.browser.Close()
 	}
+	if s.friends != nil {
+		s.friends.Close()
+	}
 	if s.relay != nil {
 		s.relay.Close()
 	}
@@ -320,6 +328,9 @@ func (s *Server) Close() error {
 	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()
+	}
+	if s.friends != nil {
+		s.friends.Close()
 	}
 	if s.relay != nil {
 		s.relay.Close()
@@ -431,6 +442,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/relay/pair", s.handleCreateRelayPairing)
 	s.mux.HandleFunc("PATCH /api/v1/relay/clients/{id}", s.handleRenameRelayClient)
 	s.mux.HandleFunc("DELETE /api/v1/relay/clients/{id}", s.handleRevokeRelayClient)
+
+	// Cat Friends (Cross-machine LAN Direct + Blind Relay Collaboration)
+	s.mux.HandleFunc("GET /api/v1/friends", s.handleGetFriends)
+	s.mux.HandleFunc("PATCH /api/v1/friends/profile", s.handlePatchFriendsProfile)
+	s.mux.HandleFunc("POST /api/v1/friends/invite", s.handleCreateFriendInvite)
+	s.mux.HandleFunc("POST /api/v1/friends/add", s.handleAddFriend)
+	s.mux.HandleFunc("POST /api/v1/friends/send", s.handleSendFriendMessage)
+	s.mux.HandleFunc("PATCH /api/v1/friends/{id}", s.handleUpdateFriend)
+	s.mux.HandleFunc("DELETE /api/v1/friends/{id}", s.handleRemoveFriend)
+	s.mux.HandleFunc("POST /api/v1/friends/{id}/probe", s.handleProbeFriend)
+	s.mux.HandleFunc("POST /api/v1/friends/{id}/topic", s.handleEnsureFriendTopic)
 
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)

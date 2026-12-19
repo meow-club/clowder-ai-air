@@ -30,6 +30,24 @@ func IsRemoteTunnel(ctx context.Context) bool {
 	return v
 }
 
+var (
+	// ErrRelayDisconnected indicates the local daemon is not currently connected to the relay.
+	ErrRelayDisconnected = errors.New("relay not connected")
+	// ErrPeerOffline indicates the target peer daemon is not currently online on the relay.
+	ErrPeerOffline = errors.New("peer device offline")
+)
+
+type peerReply struct {
+	payload json.RawMessage
+	errText string
+}
+
+// PeerRecvHandler handles an incoming opaque E2EE packet forwarded from another daemon.
+type PeerRecvHandler func(ctx context.Context, fromDeviceID string, payload json.RawMessage) (json.RawMessage, error)
+
+// PeerStatusHandler observes real-time online/offline updates for watched peer device IDs.
+type PeerStatusHandler func(deviceID string, online bool, deviceName string)
+
 // Manager runs inside the local Clowder daemon, maintaining the outbound E2EE tunnel
 // to the official (or custom self-hosted) relay and handling pairing & remote dispatch.
 type Manager struct {
@@ -37,18 +55,23 @@ type Manager struct {
 	localHandler http.Handler
 	version      string
 
-	mu         sync.RWMutex
-	running    bool
-	connected  bool
-	lastError  string
-	loopCancel context.CancelFunc
-	loopDone   chan struct{}
-	connCancel context.CancelFunc
-	writeMu    sync.Mutex
-	activeConn *websocket.Conn
-	sessions   map[string]*daemonSession
-	onPairedFn func(client PairedClient)
-	onStatusFn func(StatusView)
+	mu              sync.RWMutex
+	running         bool
+	connected       bool
+	lastError       string
+	demandPeerRelay bool
+	loopCancel      context.CancelFunc
+	loopDone        chan struct{}
+	connCancel      context.CancelFunc
+	writeMu         sync.Mutex
+	activeConn      *websocket.Conn
+	sessions        map[string]*daemonSession
+	peerWaiters     map[string]chan peerReply
+	watchedPeers    []string
+	onPairedFn      func(client PairedClient)
+	onStatusFn      func(StatusView)
+	onPeerRecvFn    PeerRecvHandler
+	onPeerStatusFn  PeerStatusHandler
 }
 
 type daemonSession struct {
@@ -82,6 +105,7 @@ func NewManager(configPath string, localHandler http.Handler, version string) (*
 		localHandler: localHandler,
 		version:      version,
 		sessions:     make(map[string]*daemonSession),
+		peerWaiters:  make(map[string]chan peerReply),
 	}, nil
 }
 
@@ -99,10 +123,135 @@ func (m *Manager) SetPairedObserver(fn func(PairedClient)) {
 	m.mu.Unlock()
 }
 
-// Start begins maintaining the outbound relay connection if enabled in relay.json.
+// Identity returns the persistent ECDSA P-256 device identity keypair.
+func (m *Manager) Identity() *IdentityKey {
+	_, id := m.store.snapshot()
+	return id
+}
+
+// EffectiveRelayURL returns the active relay base URL (custom or built-in official relay).
+func (m *Manager) EffectiveRelayURL() string {
+	cfg, _ := m.store.snapshot()
+	return EffectiveRelayURL(cfg.RelayURL)
+}
+
+// SetPeerHandlers registers callbacks for daemon-to-daemon E2EE peer messages and online status updates.
+func (m *Manager) SetPeerHandlers(onRecv PeerRecvHandler, onStatus PeerStatusHandler) {
+	m.mu.Lock()
+	m.onPeerRecvFn = onRecv
+	m.onPeerStatusFn = onStatus
+	m.mu.Unlock()
+}
+
+// SetDemandPeerRelay requests that the outbound relay connection stay active for peer-to-peer
+// blind relay even when phone remote access (cfg.Enabled) is turned off.
+func (m *Manager) SetDemandPeerRelay(active bool) {
+	m.mu.Lock()
+	prev := m.demandPeerRelay
+	m.demandPeerRelay = active
+	m.mu.Unlock()
+
+	if prev == active {
+		return
+	}
+	cfg, _ := m.store.snapshot()
+	shouldRun := (cfg.Enabled || active) && EffectiveRelayURL(cfg.RelayURL) != ""
+	if shouldRun {
+		m.ensureLoopRunning()
+	} else {
+		m.stopLoop()
+	}
+}
+
+// WatchPeers updates the set of peer device IDs whose online state should be tracked via the relay.
+func (m *Manager) WatchPeers(deviceIDs []string) {
+	clean := make([]string, 0, len(deviceIDs))
+	seen := make(map[string]struct{}, len(deviceIDs))
+	for _, id := range deviceIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	m.mu.Lock()
+	m.watchedPeers = clean
+	conn := m.activeConn
+	m.mu.Unlock()
+
+	if conn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+			Op:        "peer_watch",
+			DeviceIDs: clean,
+		})
+		cancel()
+	}
+}
+
+// SendPeer synchronously sends an opaque E2EE packet to another online daemon through the blind relay
+// and waits for its signed acknowledgement payload or an immediate offline error.
+func (m *Manager) SendPeer(ctx context.Context, targetDeviceID string, payload json.RawMessage) (json.RawMessage, error) {
+	targetDeviceID = strings.TrimSpace(targetDeviceID)
+	if targetDeviceID == "" {
+		return nil, errors.New("empty target device id")
+	}
+	randBytes, err := RandomBytes(12)
+	if err != nil {
+		return nil, err
+	}
+	reqID := "pr_" + B64U(randBytes)
+	ch := make(chan peerReply, 1)
+
+	m.mu.Lock()
+	conn := m.activeConn
+	if conn == nil {
+		m.mu.Unlock()
+		return nil, ErrRelayDisconnected
+	}
+	m.peerWaiters[reqID] = ch
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.peerWaiters, reqID)
+		m.mu.Unlock()
+	}()
+
+	if err := writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+		Op:        "peer_send",
+		DeviceID:  targetDeviceID,
+		SessionID: reqID,
+		Payload:   payload,
+	}); err != nil {
+		return nil, err
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case rep := <-ch:
+		if rep.errText != "" {
+			if rep.errText == "device_offline" {
+				return nil, ErrPeerOffline
+			}
+			return nil, errors.New(rep.errText)
+		}
+		return rep.payload, nil
+	}
+}
+
+// Start begins maintaining the outbound relay connection if enabled in relay.json or demanded by friends.
 func (m *Manager) Start() {
 	cfg, _ := m.store.snapshot()
-	if cfg.Enabled && EffectiveRelayURL(cfg.RelayURL) != "" {
+	m.mu.RLock()
+	demand := m.demandPeerRelay
+	m.mu.RUnlock()
+	if (cfg.Enabled || demand) && EffectiveRelayURL(cfg.RelayURL) != "" {
 		m.ensureLoopRunning()
 	}
 }
@@ -157,7 +306,10 @@ func (m *Manager) UpdateConfig(enabled *bool, relayURL *string, token *string, d
 		return StatusView{}, err
 	}
 	m.stopLoop()
-	if cfg.Enabled && EffectiveRelayURL(cfg.RelayURL) != "" {
+	m.mu.RLock()
+	demand := m.demandPeerRelay
+	m.mu.RUnlock()
+	if (cfg.Enabled || demand) && EffectiveRelayURL(cfg.RelayURL) != "" {
 		m.ensureLoopRunning()
 	} else {
 		m.mu.Lock()
@@ -282,7 +434,10 @@ func (m *Manager) connectLoop(ctx context.Context) {
 		}
 		cfg, id := m.store.snapshot()
 		effURL := EffectiveRelayURL(cfg.RelayURL)
-		if !cfg.Enabled || effURL == "" {
+		m.mu.RLock()
+		demand := m.demandPeerRelay
+		m.mu.RUnlock()
+		if (!cfg.Enabled && !demand) || effURL == "" {
 			return
 		}
 		wasConnected, err := m.runSingleConn(ctx, cfg, effURL, id)
@@ -378,9 +533,17 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 	m.connCancel = cancel
 	m.connected = true
 	m.lastError = ""
+	watched := append([]string(nil), m.watchedPeers...)
 	m.mu.Unlock()
 	m.notifyStatus()
 	log.Printf("relay: connected to %s as %s (%s)", effURL, cfg.DeviceName, devID)
+
+	if len(watched) > 0 {
+		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+			Op:        "peer_watch",
+			DeviceIDs: watched,
+		})
+	}
 
 	startPingLoop(ctx, conn, cancel)
 
@@ -393,9 +556,24 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 		m.connected = false
 		sessions := m.sessions
 		m.sessions = make(map[string]*daemonSession)
+		waiters := m.peerWaiters
+		m.peerWaiters = make(map[string]chan peerReply)
+		onStatus := m.onPeerStatusFn
+		watchedCopy := append([]string(nil), m.watchedPeers...)
 		m.mu.Unlock()
 		for _, s := range sessions {
 			s.closeAllSSE()
+		}
+		for _, ch := range waiters {
+			select {
+			case ch <- peerReply{errText: ErrRelayDisconnected.Error()}:
+			default:
+			}
+		}
+		if onStatus != nil {
+			for _, pid := range watchedCopy {
+				onStatus(pid, false, "")
+			}
 		}
 		m.notifyStatus()
 	}()
@@ -407,13 +585,83 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 		}
 		switch env.Op {
 		case "hs_init":
+			if !cfg.Enabled {
+				m.sendSessionError(ctx, conn, env.SessionID, "remote access disabled")
+				continue
+			}
 			m.handleHandshakeInit(ctx, conn, cfg, id, env)
 		case "frame":
 			m.handleEncryptedFrame(ctx, conn, env)
 		case "session_close":
 			m.closeSession(env.SessionID)
+		case "peer_status":
+			m.mu.RLock()
+			fn := m.onPeerStatusFn
+			m.mu.RUnlock()
+			if fn != nil && env.DeviceID != "" && env.Online != nil {
+				fn(env.DeviceID, *env.Online, env.DeviceName)
+			}
+		case "peer_ack":
+			m.resolvePeerWaiter(env.SessionID, peerReply{payload: env.Payload})
+		case "peer_err":
+			errTxt := strings.TrimSpace(env.Error)
+			if errTxt == "" {
+				errTxt = "peer error"
+			}
+			m.resolvePeerWaiter(env.SessionID, peerReply{errText: errTxt})
+		case "peer_recv":
+			go m.handlePeerRecv(ctx, conn, env)
 		}
 	}
+}
+
+func (m *Manager) resolvePeerWaiter(reqID string, rep peerReply) {
+	if reqID == "" {
+		return
+	}
+	m.mu.Lock()
+	ch := m.peerWaiters[reqID]
+	delete(m.peerWaiters, reqID)
+	m.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- rep:
+		default:
+		}
+	}
+}
+
+func (m *Manager) handlePeerRecv(ctx context.Context, conn *websocket.Conn, env Envelope) {
+	m.mu.RLock()
+	fn := m.onPeerRecvFn
+	m.mu.RUnlock()
+	if fn == nil {
+		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+			Op:        "peer_err",
+			DeviceID:  env.FromDeviceID,
+			SessionID: env.SessionID,
+			Error:     "friends_unavailable",
+		})
+		return
+	}
+	hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	ackPayload, err := fn(hctx, env.FromDeviceID, env.Payload)
+	if err != nil {
+		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+			Op:        "peer_err",
+			DeviceID:  env.FromDeviceID,
+			SessionID: env.SessionID,
+			Error:     err.Error(),
+		})
+		return
+	}
+	_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+		Op:        "peer_ack",
+		DeviceID:  env.FromDeviceID,
+		SessionID: env.SessionID,
+		Payload:   ackPayload,
+	})
 }
 
 func (m *Manager) closeSession(sessionID string) {

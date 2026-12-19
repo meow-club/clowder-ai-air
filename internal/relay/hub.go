@@ -45,6 +45,8 @@ type hubDaemon struct {
 	deviceName string
 	conn       *websocket.Conn
 	writeMu    sync.Mutex
+	watchMu    sync.Mutex
+	watched    map[string]struct{}
 	cancel     context.CancelFunc
 }
 
@@ -196,7 +198,7 @@ func (h *Hub) handleDaemonWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nonceB64 := B64U(nonceBytes)
-	d := &hubDaemon{conn: conn, cancel: cancel}
+	d := &hubDaemon{conn: conn, watched: make(map[string]struct{}), cancel: cancel}
 	if err := writeEnvelope(ctx, conn, &d.writeMu, Envelope{Op: "challenge", Nonce: nonceB64}); err != nil {
 		return
 	}
@@ -279,6 +281,83 @@ func (h *Hub) handleDaemonWS(w http.ResponseWriter, r *http.Request) {
 				h.mu.Unlock()
 			}
 			_ = writeEnvelope(ctx, sess.client.conn, &sess.client.writeMu, env)
+
+		case "peer_watch":
+			d.watchMu.Lock()
+			d.watched = make(map[string]struct{}, len(env.DeviceIDs))
+			for _, id := range env.DeviceIDs {
+				id = strings.TrimSpace(id)
+				if id != "" && id != d.deviceID {
+					d.watched[id] = struct{}{}
+				}
+			}
+			d.watchMu.Unlock()
+
+			for _, id := range env.DeviceIDs {
+				id = strings.TrimSpace(id)
+				if id == "" || id == d.deviceID {
+					continue
+				}
+				h.mu.RLock()
+				target := h.daemons[id]
+				h.mu.RUnlock()
+				on := target != nil
+				name := ""
+				if target != nil {
+					name = target.deviceName
+				}
+				_ = writeEnvelope(ctx, conn, &d.writeMu, Envelope{
+					Op:         "peer_status",
+					DeviceID:   id,
+					DeviceName: name,
+					Online:     &on,
+				})
+			}
+
+		case "peer_send":
+			targetID := strings.TrimSpace(env.DeviceID)
+			if targetID == "" || env.SessionID == "" {
+				continue
+			}
+			h.mu.RLock()
+			target := h.daemons[targetID]
+			h.mu.RUnlock()
+			if target == nil {
+				_ = writeEnvelope(ctx, conn, &d.writeMu, Envelope{
+					Op:        "peer_err",
+					DeviceID:  targetID,
+					SessionID: env.SessionID,
+					Error:     "device_offline",
+				})
+				continue
+			}
+			_ = writeEnvelope(ctx, target.conn, &target.writeMu, Envelope{
+				Op:           "peer_recv",
+				DeviceID:     targetID,
+				FromDeviceID: d.deviceID,
+				SessionID:    env.SessionID,
+				Payload:      env.Payload,
+			})
+
+		case "peer_ack", "peer_err":
+			targetID := strings.TrimSpace(env.DeviceID)
+			if targetID == "" || env.SessionID == "" {
+				continue
+			}
+			h.mu.RLock()
+			target := h.daemons[targetID]
+			h.mu.RUnlock()
+			if target == nil {
+				continue
+			}
+			_ = writeEnvelope(ctx, target.conn, &target.writeMu, Envelope{
+				Op:           env.Op,
+				DeviceID:     targetID,
+				FromDeviceID: d.deviceID,
+				SessionID:    env.SessionID,
+				Payload:      env.Payload,
+				Error:        env.Error,
+			})
 		}
 	}
 }
@@ -320,6 +399,12 @@ func (h *Hub) broadcastDeviceStatus(deviceID string, online bool, deviceName str
 	for c := range h.clients {
 		clients = append(clients, c)
 	}
+	daemons := make([]*hubDaemon, 0, len(h.daemons))
+	for _, dm := range h.daemons {
+		if dm.deviceID != deviceID {
+			daemons = append(daemons, dm)
+		}
+	}
 	h.mu.RUnlock()
 
 	on := online
@@ -335,6 +420,21 @@ func (h *Hub) broadcastDeviceStatus(deviceID string, online bool, deviceName str
 		c.mu.Unlock()
 		if watching {
 			_ = writeEnvelope(context.Background(), c.conn, &c.writeMu, env)
+		}
+	}
+
+	peerEnv := Envelope{
+		Op:         "peer_status",
+		DeviceID:   deviceID,
+		DeviceName: deviceName,
+		Online:     &on,
+	}
+	for _, dm := range daemons {
+		dm.watchMu.Lock()
+		_, watching := dm.watched[deviceID]
+		dm.watchMu.Unlock()
+		if watching {
+			_ = writeEnvelope(context.Background(), dm.conn, &dm.writeMu, peerEnv)
 		}
 	}
 }
