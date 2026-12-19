@@ -61,15 +61,15 @@ type AdapterCapability struct {
 	AccountKind         string                          `json:"accountKind"` // "account" | "byok"
 	AcceptsAPIProviders bool                            `json:"acceptsApiProviders"`
 	CanOAuthAdd         bool                            `json:"canOAuthAdd"`
-	LoginMethods       []clowderruntime.AuthMethodSpec `json:"loginMethods,omitempty"`
-	CanTokenAdd        bool                            `json:"canTokenAdd"`
-	TokenLabel         string                          `json:"tokenLabel,omitempty"`
-	TokenPlaceholder   string                          `json:"tokenPlaceholder,omitempty"`
-	TokenHint          string                          `json:"tokenHint,omitempty"`
-	SupportsQuota      bool                            `json:"supportsQuota"`
-	SupportsAutoSwitch bool                            `json:"supportsAutoSwitch"`
-	ManualAddHint      string                          `json:"manualAddHint,omitempty"`
-	UnsupportedReason  string                          `json:"unsupportedReason,omitempty"`
+	LoginMethods        []clowderruntime.AuthMethodSpec `json:"loginMethods,omitempty"`
+	CanTokenAdd         bool                            `json:"canTokenAdd"`
+	TokenLabel          string                          `json:"tokenLabel,omitempty"`
+	TokenPlaceholder    string                          `json:"tokenPlaceholder,omitempty"`
+	TokenHint           string                          `json:"tokenHint,omitempty"`
+	SupportsQuota       bool                            `json:"supportsQuota"`
+	SupportsAutoSwitch  bool                            `json:"supportsAutoSwitch"`
+	ManualAddHint       string                          `json:"manualAddHint,omitempty"`
+	UnsupportedReason   string                          `json:"unsupportedReason,omitempty"`
 }
 
 // Account is the persisted vault record inside <dataDir>/accounts.json (0600).
@@ -135,17 +135,17 @@ type APIProviderKeyProbe struct {
 // APIProvider represents a shared upstream API provider (e.g. DeepSeek, ZAI, OpenRouter, custom gateway)
 // stored in accounts.json and selectively synced into BYOK CLIs (Pi, DeepSeek DSH, OpenCode).
 type APIProvider struct {
-	ID           string           `json:"id"`
-	Preset       string           `json:"preset"`                  // deepseek | zai | openrouter | anthropic | openai | kimi | gemini | custom
-	Name         string           `json:"name"`
-	Protocol     string           `json:"protocol"`                // openai-completions | anthropic-messages
-	BaseURL      string           `json:"baseUrl"`
-	NativeKey    string           `json:"nativeKey,omitempty"`     // optional host auth.json key name (e.g. "zai-coding-cn")
-	Models       []string         `json:"models,omitempty"`
-	Targets      map[string]bool  `json:"targets,omitempty"`       // adapterID -> synced
-	Keys         []APIProviderKey `json:"keys"`
-	CreatedAt    time.Time        `json:"createdAt"`
-	UpdatedAt    time.Time        `json:"updatedAt"`
+	ID        string           `json:"id"`
+	Preset    string           `json:"preset"` // deepseek | zai | openrouter | anthropic | openai | kimi | gemini | custom
+	Name      string           `json:"name"`
+	Protocol  string           `json:"protocol"` // openai-completions | anthropic-messages
+	BaseURL   string           `json:"baseUrl"`
+	NativeKey string           `json:"nativeKey,omitempty"` // optional host auth.json key name (e.g. "zai-coding-cn")
+	Models    []string         `json:"models,omitempty"`
+	Targets   map[string]bool  `json:"targets,omitempty"` // adapterID -> synced
+	Keys      []APIProviderKey `json:"keys"`
+	CreatedAt time.Time        `json:"createdAt"`
+	UpdatedAt time.Time        `json:"updatedAt"`
 }
 
 // APIProviderKeyView is the secret-free public view of an APIProviderKey.
@@ -187,9 +187,9 @@ type APIProviderPreset struct {
 
 // APIProviderTarget describes a built-in CLI harness that can receive synced API providers.
 type APIProviderTarget struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Installed bool   `json:"installed"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Installed  bool   `json:"installed"`
 	ConfigHint string `json:"configHint,omitempty"`
 }
 
@@ -233,6 +233,7 @@ type VaultFile struct {
 	Version         int                 `json:"version"`
 	AutoSwitch      map[string]bool     `json:"autoSwitch,omitempty"`
 	Accounts        []Account           `json:"accounts"`
+	DismissedLive   map[string]string   `json:"dismissedLive,omitempty"` // host-discovered account ID -> adapter explicitly removed from vault
 	ProvidersSeeded bool                `json:"providersSeeded,omitempty"`
 	Providers       []APIProvider       `json:"providers,omitempty"`
 	ProviderApplied map[string][]string `json:"providerApplied,omitempty"` // targetAdapter -> owned native keys/slugs
@@ -246,6 +247,7 @@ type ListSnapshot struct {
 	ProviderPresets   []APIProviderPreset `json:"providerPresets"`
 	ProviderTargets   []APIProviderTarget `json:"providerTargets"`
 	AutoSwitch        map[string]bool     `json:"autoSwitch"`
+	DismissedLive     map[string]int      `json:"dismissedLive,omitempty"`
 	MagpieAvailable   bool                `json:"magpieAvailable"`
 	MagpieImportCount int                 `json:"magpieImportCount"`
 }

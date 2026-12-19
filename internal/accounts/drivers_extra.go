@@ -198,23 +198,67 @@ func parseAgyTokenJSON(raw []byte) (email string, ok bool) {
 	return email, true
 }
 
-func (antigravityDriver) ReadLive(ctx context.Context, m *Manager) ([]Account, string) {
-	var raw []byte
+const (
+	agyKeyringService = "gemini"
+	agyUnifiedAccount = "antigravity-unified"
+	agyLegacyAccount  = "antigravity"
+)
+
+func agyTokenHasUnifiedFlag(raw []byte) bool {
+	var doc struct {
+		Unified bool `json:"unified"`
+	}
+	return json.Unmarshal(bytes.TrimSpace(raw), &doc) == nil && doc.Unified
+}
+
+func agyUnifiedSessionMarkerExists(m *Manager) bool {
 	if p := m.agyTokenPathFn(); p != "" {
-		if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
-			raw = decodeGoKeyringValue(string(b))
+		// Default path: ~/.gemini/antigravity-cli/antigravity-oauth-token -> ~/.gemini/antigravity-unified-session
+		geminiDir := filepath.Dir(filepath.Dir(p))
+		_, err := os.Stat(filepath.Join(geminiDir, "antigravity-unified-session"))
+		return err == nil
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		_, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-unified-session"))
+		return err == nil
+	}
+	return false
+}
+
+func (antigravityDriver) ReadLive(ctx context.Context, m *Manager) ([]Account, string) {
+	// Follow Antigravity's official ChainedAuth priority:
+	// 1) OS Keyring unified entry (gemini / antigravity-unified)
+	// 2) OS Keyring legacy entry  (gemini / antigravity)
+	// 3) Plaintext fallback file  (~/.gemini/antigravity-cli/antigravity-oauth-token)
+	var raw []byte
+	var email string
+	tryCandidate := func(candidate []byte) bool {
+		decoded := decodeGoKeyringValue(string(candidate))
+		if em, ok := parseAgyTokenJSON(decoded); ok {
+			raw = decoded
+			email = em
+			return true
+		}
+		return false
+	}
+
+	found := false
+	if b, ok := m.readKeyring(ctx, agyKeyringService, agyUnifiedAccount); ok {
+		found = tryCandidate(b)
+	}
+	if !found {
+		if b, ok := m.readKeyring(ctx, agyKeyringService, agyLegacyAccount); ok {
+			found = tryCandidate(b)
 		}
 	}
-	if len(raw) == 0 && runtime.GOOS == "darwin" && m.allowKeychain {
-		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w")
-		cancel()
-		if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
-			raw = decodeGoKeyringValue(string(stdout))
+	if !found {
+		if p := m.agyTokenPathFn(); p != "" {
+			if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
+				found = tryCandidate(b)
+			}
 		}
 	}
-	email, ok := parseAgyTokenJSON(raw)
-	if !ok {
+	if !found {
 		return nil, ""
 	}
 	accID := stableAccountID(AdapterAntigravity, email)
@@ -237,23 +281,34 @@ func (antigravityDriver) WriteLive(ctx context.Context, m *Manager, acc Account)
 	if len(raw) == 0 {
 		return errors.New("缺少 Antigravity 凭证")
 	}
-	if p := m.agyTokenPathFn(); p != "" {
-		if _, err := os.Stat(p); err == nil || runtime.GOOS != "darwin" || !m.allowKeychain {
-			if err := writeFileAtomic(p, append(raw, '\n'), 0o600); err != nil {
-				return err
-			}
+
+	keyringWritten := false
+	if m.allowKeychain {
+		accountName := agyLegacyAccount
+		if agyTokenHasUnifiedFlag(raw) || agyUnifiedSessionMarkerExists(m) {
+			accountName = agyUnifiedAccount
+		} else if _, hasUnified := m.readKeyring(ctx, agyKeyringService, agyUnifiedAccount); hasUnified {
+			accountName = agyUnifiedAccount
 		}
-	}
-	if runtime.GOOS == "darwin" && m.allowKeychain {
-		encoded := "go-keyring-base64:" + base64.StdEncoding.EncodeToString(raw)
-		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		_, _, err := m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", "gemini", "-a", "antigravity", "-w", encoded)
-		cancel()
-		if err != nil {
+		payload := raw
+		if runtime.GOOS == "darwin" {
+			payload = []byte("go-keyring-base64:" + base64.StdEncoding.EncodeToString(raw))
+		}
+		if err := m.writeKeyring(ctx, agyKeyringService, accountName, payload); err == nil {
+			keyringWritten = true
+		} else if !errors.Is(err, errKeyringUnsupported) {
 			if p := m.agyTokenPathFn(); p != "" {
 				return writeFileAtomic(p, append(raw, '\n'), 0o600)
 			}
-			return fmt.Errorf("写入 Antigravity Keychain 失败: %w", err)
+			return fmt.Errorf("写入 Antigravity 系统凭据失败: %w", err)
+		}
+	}
+
+	if p := m.agyTokenPathFn(); p != "" {
+		if _, err := os.Stat(p); err == nil || !keyringWritten {
+			if err := writeFileAtomic(p, append(raw, '\n'), 0o600); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -264,11 +319,10 @@ func (antigravityDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]st
 	if err != nil {
 		return "", nil, nil, err
 	}
-	// Run agy login with isolated HOME + AGY_NO_KEYRING=1 so it writes the token file cleanly without touching Keychain.
-	return dir, map[string]string{
-		"HOME":           dir,
+	// Run agy login with isolated HOME/USERPROFILE + AGY_NO_KEYRING=1 so it writes the token file cleanly without touching Keyring.
+	return dir, isolatedHomeEnv(dir, map[string]string{
 		"AGY_NO_KEYRING": "1",
-	}, []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}, nil
+	}), []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}, nil
 }
 
 func (antigravityDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
@@ -345,7 +399,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 		if err := writeFileAtomic(tokFile, acc.Auth, 0o600); err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
-		env = envWithOverrides(map[string]string{"HOME": tmpDir, "AGY_NO_KEYRING": "1"})
+		env = envWithOverrides(isolatedHomeEnv(tmpDir, map[string]string{"AGY_NO_KEYRING": "1"}))
 	}
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -1336,12 +1390,12 @@ func (deepseekDriver) Capability(spec clowderruntime.AdapterSpec, installed bool
 		AccountKind:         AccountKindBYOK,
 		AcceptsAPIProviders: true,
 		CanOAuthAdd:         false,
-		CanTokenAdd:        true,
-		TokenLabel:         "API Key",
-		TokenPlaceholder:   "sk-...",
-		TokenHint:          "粘贴 DeepSeek API Key（sk-...），可保存多把 Key 并查询各自实时余额与一键切换。",
-		SupportsQuota:      true,
-		SupportsAutoSwitch: false,
+		CanTokenAdd:         true,
+		TokenLabel:          "API Key",
+		TokenPlaceholder:    "sk-...",
+		TokenHint:           "粘贴 DeepSeek API Key（sk-...），可保存多把 Key 并查询各自实时余额与一键切换。",
+		SupportsQuota:       true,
+		SupportsAutoSwitch:  false,
 	}
 }
 
@@ -1543,13 +1597,13 @@ func (opencodeDriver) Capability(spec clowderruntime.AdapterSpec, installed bool
 		AccountKind:         AccountKindBYOK,
 		AcceptsAPIProviders: true,
 		CanOAuthAdd:         len(methods) > 0,
-		LoginMethods:       methods,
-		CanTokenAdd:        true,
-		TokenLabel:         "auth.json",
-		TokenPlaceholder:   `{"anthropic":{"type":"api","key":"..."}}`,
-		TokenHint:          "粘贴 OpenCode auth.json 凭据配置集，或使用上方官方登录新增独立凭据集。",
-		SupportsQuota:      false,
-		SupportsAutoSwitch: false,
+		LoginMethods:        methods,
+		CanTokenAdd:         true,
+		TokenLabel:          "auth.json",
+		TokenPlaceholder:    `{"anthropic":{"type":"api","key":"..."}}`,
+		TokenHint:           "粘贴 OpenCode auth.json 凭据配置集，或使用上方官方登录新增独立凭据集。",
+		SupportsQuota:       false,
+		SupportsAutoSwitch:  false,
 	}
 }
 
@@ -1691,13 +1745,13 @@ func (piDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) Adap
 		AccountKind:         AccountKindBYOK,
 		AcceptsAPIProviders: true,
 		CanOAuthAdd:         false,
-		CanTokenAdd:        true,
-		TokenLabel:         "auth.json",
-		TokenPlaceholder:   `{"zhipu":{"key":"..."},"openai":{"apiKey":"..."}}`,
-		TokenHint:          "在终端运行 pi 并执行 /login google-ai-ultra 登录后刷新账号，或粘贴一套 Pi auth.json 凭据配置集保存多套配置。",
-		SupportsQuota:      true,
-		SupportsAutoSwitch: false,
-		ManualAddHint:      "在终端运行 pi，执行 /login google-ai-ultra 登录后刷新账号，或粘贴 auth.json。",
+		CanTokenAdd:         true,
+		TokenLabel:          "auth.json",
+		TokenPlaceholder:    `{"zhipu":{"key":"..."},"openai":{"apiKey":"..."}}`,
+		TokenHint:           "在终端运行 pi 并执行 /login google-ai-ultra 登录后刷新账号，或粘贴一套 Pi auth.json 凭据配置集保存多套配置。",
+		SupportsQuota:       true,
+		SupportsAutoSwitch:  false,
+		ManualAddHint:       "在终端运行 pi，执行 /login google-ai-ultra 登录后刷新账号，或粘贴 auth.json。",
 	}
 }
 

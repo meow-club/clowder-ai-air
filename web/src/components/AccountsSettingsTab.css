@@ -298,8 +298,11 @@
 
 .acct-empty-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  max-width: 100%;
   margin-top: 6px;
 }
 
@@ -527,6 +530,8 @@
 .acct-exp-note {
   font-size: 11px;
   color: var(--ink-3);
+  min-width: 0;
+  flex: 1;
 }
 
 .acct-alias-input {
@@ -614,6 +619,8 @@
 .acct-remove-confirm {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 6px;
   font-size: 12px;
   color: var(--danger);
@@ -628,9 +635,27 @@
   background: var(--danger-tint);
 }
 
-.btn.danger {
+.acct-remove-confirm .btn.danger {
   background: var(--danger);
   color: #fff;
+}
+
+.acct-remove-confirm .btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 85%, #000);
+  color: #fff;
+}
+
+.acct-dismissed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px dashed var(--line-strong);
+  background: var(--bg-soft);
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
 .btn.xs {

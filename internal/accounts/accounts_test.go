@@ -428,6 +428,10 @@ func TestListCachesLiveSyncSkipsUnchangedVaultWritesAndBestCodexAuthIsTargeted(t
 		cmdCalls.Add(1)
 		return nil, nil, os.ErrNotExist
 	}
+	m.keyringReadFn = func(_ context.Context, _, _ string) ([]byte, bool) {
+		cmdCalls.Add(1)
+		return nil, false
+	}
 
 	authA := makeCodexAuthJSON("cache-a@example.com", "pro", "acct-ca", "tok-ca", "ref-ca")
 	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), authA, 0o600); err != nil {
