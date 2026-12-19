@@ -14,7 +14,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { STATUS_META, type Agent, type CompanionSnapshot, type Topic } from "../lib/api";
 import { WorkingIndicator } from "./WorkingIndicator";
 import { isImeComposing } from "../lib/ime";
@@ -76,6 +76,7 @@ interface SidebarProps {
   newTopicActive?: boolean;
   inboxActive?: boolean;
   inboxPendingCount?: number;
+  inboxButtonRef?: RefObject<HTMLButtonElement | null>;
   companion?: CompanionSnapshot | null;
   companionTopic?: Topic | null;
   onOpenCompanion?: () => void;
@@ -122,6 +123,7 @@ export function Sidebar({
   newTopicActive = false,
   inboxActive = false,
   inboxPendingCount = 0,
+  inboxButtonRef,
   companion = null,
   companionTopic = null,
   onOpenCompanion,
@@ -345,6 +347,20 @@ export function Sidebar({
       return next;
     });
   }, [activeTopicId, useProjectGroups, topics]);
+
+  // Keep the selected topic row visible inside the sidebar scroll viewport when switching topics.
+  useEffect(() => {
+    if (!isTopicSelectionAllowed || !activeTopicId) return;
+    const raf = window.requestAnimationFrame(() => {
+      const container = listRef.current;
+      if (!container) return;
+      const selected = container.querySelector<HTMLElement>(".topic-row.is-selected");
+      if (selected && typeof selected.scrollIntoView === "function") {
+        selected.scrollIntoView({ block: "nearest", behavior: "auto" });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeTopicId, isTopicSelectionAllowed, useProjectGroups]);
 
   const onReorderTopicsRef = useRef(onReorderTopics);
   onReorderTopicsRef.current = onReorderTopics;
@@ -787,10 +803,6 @@ export function Sidebar({
         }}
       >
         <div className="topic-row-top">
-          {isWorking && <WorkingIndicator size={13} />}
-          {!isWorking && isUrgentStatus && (
-            <span className="dot" style={{ background: st.color }} />
-          )}
           <span className="topic-row-title">{t.title}</span>
           {extraProjectCount > 0 && (
             <span
@@ -828,6 +840,17 @@ export function Sidebar({
             <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
               {t.unreadCount > 99 ? "99+" : t.unreadCount}
             </span>
+          )}
+          {isWorking && (
+            <WorkingIndicator size={13} className="topic-row-status-trail" title="干活中" />
+          )}
+          {!isWorking && isUrgentStatus && (
+            <span
+              className="dot topic-row-status-trail"
+              style={{ background: st.color }}
+              title={st.label}
+              aria-label={st.label}
+            />
           )}
           <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
             {!t.archived && onSpawnSubtopic && (
@@ -924,10 +947,12 @@ export function Sidebar({
             }
 
             if (row.kind === "group") {
+              const hasActiveCollapsed =
+                row.collapsed && isTopicSelectionAllowed && row.descendantActive;
               return (
                 <div
                   key={`${groupId}:${row.key}`}
-                  className="sb-tag-group-row"
+                  className={`sb-tag-group-row${hasActiveCollapsed ? " has-active-collapsed" : ""}`}
                   style={{ paddingLeft: `${padLeft}px` }}
                   onClick={() => {
                     if (suppressClickRef.current) {
@@ -960,10 +985,13 @@ export function Sidebar({
                     {row.groupName}
                   </span>
                   <span className="sb-tag-group-meta">
+                    {hasActiveCollapsed && (
+                      <span className="sb-collapsed-active-dot" title="当前会话在此分组内" />
+                    )}
                     {row.collapsed && row.descendantUrgent ? (
                       <span className="dot" style={{ background: "var(--amber)" }} />
                     ) : row.collapsed && row.descendantWorking ? (
-                      <WorkingIndicator size={11} />
+                      <WorkingIndicator size={11} title="包含干活中话题" />
                     ) : null}
                     <span>{row.descendantCount}</span>
                   </span>
@@ -1005,10 +1033,13 @@ export function Sidebar({
             const extraProjectCount =
               showMultiProjectHint && t.projects.length > 1 ? t.projects.length - 1 : 0;
 
+            const hasActiveCollapsed =
+              row.collapsed && isTopicSelectionAllowed && row.descendantActive && !isSelected;
+
             return (
               <div
                 key={`${groupId}:${row.key}`}
-                className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
+                className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
                 style={{ paddingLeft: `${padLeft}px` }}
                 onClick={() => {
                   if (suppressClickRef.current) {
@@ -1041,10 +1072,6 @@ export function Sidebar({
                       <ChevronRight size={11} />
                     </button>
                   )}
-                  {isWorking && <WorkingIndicator size={13} />}
-                  {!isWorking && isUrgentStatus && (
-                    <span className="dot" style={{ background: st.color }} />
-                  )}
                   <span className="topic-row-title">{t.title}</span>
                   {extraProjectCount > 0 && (
                     <span
@@ -1054,9 +1081,15 @@ export function Sidebar({
                       +{extraProjectCount}
                     </span>
                   )}
+                  {hasActiveCollapsed && (
+                    <span
+                      className="sb-collapsed-active-dot topic-row-status-trail"
+                      title="当前会话在此子话题内"
+                    />
+                  )}
                   {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
                     <span
-                      className="dot sb-tree-agg-dot"
+                      className="dot sb-tree-agg-dot topic-row-status-trail"
                       style={{ background: "var(--amber)" }}
                       title="包含待回复子话题"
                     />
@@ -1064,7 +1097,7 @@ export function Sidebar({
                   {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
                     <WorkingIndicator
                       size={11}
-                      className="sb-tree-agg-dot"
+                      className="sb-tree-agg-dot topic-row-status-trail"
                       title="包含干活中子话题"
                     />
                   )}
@@ -1096,6 +1129,17 @@ export function Sidebar({
                     <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
                       {t.unreadCount > 99 ? "99+" : t.unreadCount}
                     </span>
+                  )}
+                  {isWorking && (
+            <WorkingIndicator size={13} className="topic-row-status-trail" title="干活中" />
+          )}
+                  {!isWorking && isUrgentStatus && (
+                    <span
+                      className="dot topic-row-status-trail"
+                      style={{ background: st.color }}
+                      title={st.label}
+                      aria-label={st.label}
+                    />
                   )}
                   <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
                     {!t.archived && onSpawnSubtopic && (
@@ -1312,9 +1356,12 @@ export function Sidebar({
           </button>
         )}
         <button
+          ref={inboxButtonRef}
           type="button"
           className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
           onClick={onToggleInbox}
+          aria-expanded={inboxActive}
+          aria-haspopup="dialog"
           title="收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
         >
           <Inbox size={15} strokeWidth={1.8} />
@@ -1465,6 +1512,9 @@ export function Sidebar({
                     dropSlot === dragCur.groupEnd + 1 &&
                     projDragIdx === dragCur.groupEnd;
 
+                  const projHasActiveCollapsed =
+                    group.collapsed && isTopicSelectionAllowed && group.hasActiveTopic;
+
                   return (
                     <div
                       key={group.id}
@@ -1472,7 +1522,7 @@ export function Sidebar({
                       className={`sb-proj-group${isProjDragging ? " is-dragging" : ""}${showProjDropBefore ? " is-drop-before" : ""}${showProjDropAfter ? " is-drop-after" : ""}`}
                     >
                       <div
-                        className="sb-proj-group-row"
+                        className={`sb-proj-group-row${projHasActiveCollapsed ? " has-active-collapsed" : ""}`}
                         onPointerDown={
                           projDraggable
                             ? (e) =>
@@ -1526,10 +1576,13 @@ export function Sidebar({
                           {group.name}
                         </span>
                         <span className="sb-proj-group-meta">
+                          {projHasActiveCollapsed && (
+                            <span className="sb-collapsed-active-dot" title="当前会话在此项目内" />
+                          )}
                           {group.collapsed && group.hasUrgent ? (
                             <span className="dot" style={{ background: "var(--amber)" }} />
                           ) : group.collapsed && group.hasWorking ? (
-                            <WorkingIndicator size={11} />
+                            <WorkingIndicator size={11} title="包含干活中话题" />
                           ) : null}
                           <span>{group.count}</span>
                         </span>

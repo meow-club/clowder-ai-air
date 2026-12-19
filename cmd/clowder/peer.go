@@ -166,11 +166,15 @@ func runPeerListCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "- [%s] %s 「%s」%s\n", strings.Join(tags, "]["), t.TopicID, title, projStr)
 		if len(t.ActiveAgents) > 0 {
+			now := time.Now().UTC()
 			var parts []string
 			for _, a := range t.ActiveAgents {
 				label := fmt.Sprintf("%s (%s)", a.DisplayName, a.AgentID)
 				if a.Activity != "" {
 					label += ": " + a.Activity
+				}
+				if silent := engine.FormatSilentDuration(now, a.StartedAt, a.LastEventAt, engine.AgentSilentThreshold); silent != "" {
+					label += " · " + silent
 				}
 				parts = append(parts, label)
 			}
@@ -270,10 +274,14 @@ func runPeerPeekCLI(args []string, defaultDB string, out io.Writer) error {
 
 	if len(peek.ActiveAgents) > 0 {
 		fmt.Fprintln(out, "\n[当前正在干活]")
+		now := time.Now().UTC()
 		for _, a := range peek.ActiveAgents {
 			fmt.Fprintf(out, "- %s (%s)", a.DisplayName, a.AgentID)
 			if a.Activity != "" {
 				fmt.Fprintf(out, "：%s", a.Activity)
+			}
+			if silent := engine.FormatSilentDuration(now, a.StartedAt, a.LastEventAt, engine.AgentSilentThreshold); silent != "" {
+				fmt.Fprintf(out, " · %s", silent)
 			}
 			fmt.Fprintln(out)
 			if len(a.RecentTools) > 0 {

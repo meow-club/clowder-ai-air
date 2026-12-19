@@ -254,8 +254,9 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}
 
 	var threadResp struct {
-		Model  string `json:"model"`
-		Thread struct {
+		Model           string `json:"model"`
+		ReasoningEffort string `json:"reasoningEffort"`
+		Thread          struct {
 			ID    string `json:"id"`
 			Model string `json:"model"`
 		} `json:"thread"`
@@ -273,12 +274,18 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	if resolvedModel == "" {
 		resolvedModel = strings.TrimSpace(threadResp.Thread.Model)
 	}
+	resolvedEffort := strings.TrimSpace(threadResp.ReasoningEffort)
 
 	handle.stateMu.Lock()
 	handle.threadID = threadResp.Thread.ID
 	handle.stateMu.Unlock()
 
-	emit(Event{Kind: EventSessionInit, SessionID: threadResp.Thread.ID, Model: resolvedModel})
+	emit(Event{
+		Kind:            EventSessionInit,
+		SessionID:       threadResp.Thread.ID,
+		Model:           resolvedModel,
+		ReasoningEffort: resolvedEffort,
+	})
 
 	turnParams := map[string]any{
 		"threadId":       threadResp.Thread.ID,
@@ -385,6 +392,9 @@ type codexAppServerParser struct {
 	emittedAgentMsg bool
 	streamedItems   map[string]bool
 	emittedToolIDs  map[string]bool
+	reroutedModel   string
+	lastModel       string
+	lastEffort      string
 }
 
 // HandleNotification maps one Codex app-server v2 notification into normalized Events.
@@ -406,6 +416,53 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 		}
 		if json.Unmarshal(params, &v) == nil && v.Thread.ID != "" {
 			emit(Event{Kind: EventSessionInit, SessionID: v.Thread.ID})
+		}
+
+	case "model/rerouted":
+		var v struct {
+			FromModel string `json:"fromModel"`
+			ToModel   string `json:"toModel"`
+		}
+		if json.Unmarshal(params, &v) == nil {
+			toModel := strings.TrimSpace(v.ToModel)
+			fromModel := strings.TrimSpace(v.FromModel)
+			if toModel != "" {
+				p.reroutedModel = toModel
+				p.lastModel = toModel
+				emit(Event{
+					Kind:      EventModelUpdate,
+					Model:     toModel,
+					FromModel: fromModel,
+				})
+			}
+		}
+
+	case "thread/settings/updated":
+		var v struct {
+			ThreadSettings struct {
+				Model  string `json:"model"`
+				Effort string `json:"effort"`
+			} `json:"threadSettings"`
+		}
+		if json.Unmarshal(params, &v) == nil {
+			nextModel := strings.TrimSpace(v.ThreadSettings.Model)
+			nextEffort := strings.TrimSpace(v.ThreadSettings.Effort)
+			var emitModel, emitEffort string
+			if p.reroutedModel == "" && nextModel != "" && nextModel != p.lastModel {
+				p.lastModel = nextModel
+				emitModel = nextModel
+			}
+			if nextEffort != "" && nextEffort != p.lastEffort {
+				p.lastEffort = nextEffort
+				emitEffort = nextEffort
+			}
+			if emitModel != "" || emitEffort != "" {
+				emit(Event{
+					Kind:            EventModelUpdate,
+					Model:           emitModel,
+					ReasoningEffort: emitEffort,
+				})
+			}
 		}
 
 	case "item/agentMessage/delta":
@@ -485,6 +542,54 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 					ToolInput: compactJSONOrEmpty(v.Item.Arguments),
 				})
 			}
+		}
+
+	case "item/commandExecution/outputDelta", "item/command_execution/output_delta":
+		var v struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		if json.Unmarshal(params, &v) == nil && (v.Delta != "" || v.ItemID != "") {
+			emit(Event{
+				Kind:              EventToolProgress,
+				ToolUseID:         v.ItemID,
+				ToolName:          "shell",
+				ToolOutput:        v.Delta,
+				ToolOutputReplace: false,
+			})
+		}
+
+	case "item/fileChange/outputDelta", "item/file_change/output_delta":
+		var v struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		if json.Unmarshal(params, &v) == nil && (v.Delta != "" || v.ItemID != "") {
+			emit(Event{
+				Kind:              EventToolProgress,
+				ToolUseID:         v.ItemID,
+				ToolName:          "file_change",
+				ToolOutput:        v.Delta,
+				ToolOutputReplace: false,
+			})
+		}
+
+	case "item/mcpToolCall/progress", "item/mcp_tool_call/progress":
+		var v struct {
+			ItemID  string `json:"itemId"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(params, &v) == nil && (v.Message != "" || v.ItemID != "") {
+			out := strings.TrimSpace(v.Message)
+			if out != "" {
+				out += "\n"
+			}
+			emit(Event{
+				Kind:              EventToolProgress,
+				ToolUseID:         v.ItemID,
+				ToolOutput:        out,
+				ToolOutputReplace: false,
+			})
 		}
 
 	case "item/completed":
@@ -660,6 +765,7 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 				}
 				emit(Event{
 					Kind:             EventUsage,
+					Model:            p.reroutedModel,
 					InputTokens:      uncachedIn,
 					OutputTokens:     u.OutputTokens,
 					CacheReadTokens:  u.CachedInputTokens,
@@ -682,6 +788,11 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 				msg = v.Error.Message
 			}
 			if strings.HasPrefix(msg, "Reconnecting...") {
+				emit(Event{
+					Kind:       EventRetry,
+					RetryPhase: "start",
+					Text:       msg,
+				})
 				return false
 			}
 			if msg == "" {

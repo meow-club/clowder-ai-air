@@ -140,6 +140,15 @@
   }
 }
 
+@keyframes clowderSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dot.is-breathing,
   .working-ring-svg,
@@ -164,6 +173,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 @keyframes scene-spin {
@@ -530,6 +542,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.runtime-model-kbd.is-rerouted {
+  background: var(--amber-tint);
+  color: var(--amber);
 }
 
 .runtime-effort-kbd {

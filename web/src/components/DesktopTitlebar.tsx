@@ -1,5 +1,5 @@
 import {
-  AlertCircle, ArrowUp, Bell, BellOff, CheckCircle2, FileText, LoaderCircle, RefreshCw, Search,
+  AlertCircle, ArrowUp, Bell, BellOff, CheckCircle2, FileText, Globe, LoaderCircle, RefreshCw, Search,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import {
@@ -23,6 +23,7 @@ interface DesktopTitlebarProps {
   notificationsMuted: boolean;
   onToggleMute: () => void;
   onOpenSearch: () => void;
+  onOpenQuickBrowser?: () => void;
 }
 
 const INTERACTIVE_SELECTOR = "button, a, input, textarea, select, [data-no-drag='true']";
@@ -36,6 +37,7 @@ export function DesktopTitlebar({
   notificationsMuted,
   onToggleMute,
   onOpenSearch,
+  onOpenQuickBrowser,
 }: DesktopTitlebarProps) {
   const isMac = platform === "darwin";
   const isWindows = platform === "windows";
@@ -87,6 +89,7 @@ export function DesktopTitlebar({
   };
 
   const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
+  const quickBrowserShortcutLabel = isMac ? "⌘⇧B" : "Ctrl+Shift+B";
 
   const handleUpdate = () => {
     const cur = projectTitlebarUpdate(getAppUpdateState());
@@ -165,6 +168,19 @@ export function DesktopTitlebar({
               </button>
             )}
           </div>
+        )}
+
+        {onOpenQuickBrowser && (
+          <button
+            type="button"
+            className="dt-tool-btn"
+            data-no-drag="true"
+            title={`随手看网页（${quickBrowserShortcutLabel}）`}
+            aria-label={`随手看网页（${quickBrowserShortcutLabel}）`}
+            onClick={onOpenQuickBrowser}
+          >
+            <Globe size={14} />
+          </button>
         )}
 
         <button

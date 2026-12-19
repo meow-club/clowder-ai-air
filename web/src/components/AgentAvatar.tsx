@@ -1,9 +1,12 @@
 import { useId } from "react";
-import type { Agent, DetectedHarness } from "../lib/api";
+import type { Agent, DetectedHarness, Usage } from "../lib/api";
 import {
   formatAgentRuntimeParts,
   resolveAgentRuntimeDisplay,
+  resolveMessageRuntimeMeta,
   type FormattedAgentRuntime,
+  type MessageRuntimeFallback,
+  type ResolvedMessageRuntimeMeta,
 } from "../lib/topicEffort";
 import { AVATAR_GLYPH_SENTINEL, findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 
@@ -138,6 +141,24 @@ export function resolveFormattedAgentRuntime(
   const h = getHarnessInfo(agent.adapter);
   const display = resolveAgentRuntimeDisplay(agent, effectiveHarnesses, topicEffortOverride);
   return formatAgentRuntimeParts(h.label, display);
+}
+
+export function resolveMessageRuntime(
+  usage?: Usage,
+  agent?: Pick<Agent, "adapter" | "model" | "reasoningEffort">,
+  harnesses?: readonly DetectedHarness[],
+  fallback?: MessageRuntimeFallback | null,
+): ResolvedMessageRuntimeMeta {
+  const adapter = (usage?.adapter ?? agent?.adapter ?? "").trim();
+  const effectiveHarnesses = adapter ? getEffectiveHarnesses(adapter, harnesses) : (harnesses ?? []);
+  const h = adapter ? getHarnessInfo(adapter) : null;
+  return resolveMessageRuntimeMeta({
+    usage,
+    agent,
+    harnesses: effectiveHarnesses,
+    harnessLabel: h?.label ?? "",
+    fallback,
+  });
 }
 
 export function formatHarnessModel(

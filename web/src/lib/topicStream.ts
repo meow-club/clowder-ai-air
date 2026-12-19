@@ -1,4 +1,4 @@
-import type { Message, ToolEvent, WorkCardRef } from "./api.ts";
+import type { Message, ToolEvent, Usage, WorkCardRef } from "./api.ts";
 
 export type TopicStreamEvent =
   | { type: "message_created"; message: Message }
@@ -24,8 +24,23 @@ export type TopicStreamEvent =
       };
     }
   | {
+      type: "tool_progress";
+      data: {
+        messageId: string;
+        agentId: string;
+        toolUseId: string;
+        output: string;
+        rev?: number;
+        timestamp?: string;
+      };
+    }
+  | {
       type: "message_works_updated";
       data: { messageId: string; workRefs: WorkCardRef[] };
+    }
+  | {
+      type: "message_usage_updated";
+      data: { messageId: string; usage: Usage };
     }
   | { type: "message_done"; message: Message }
   | { type: "message_deleted"; messageId: string };
@@ -129,6 +144,54 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
       });
       return changed ? next : items;
     }
+    case "tool_progress": {
+      const d = ev.data;
+      let changed = false;
+      const next = items.map((m) => {
+        if (m.id !== d.messageId) return m;
+        if (m.status !== "streaming") return m;
+        if (typeof d.rev === "number" && d.rev <= (m.streamRev ?? 0)) return m;
+        const existing = m.toolEvents ?? [];
+        let targetIdx = -1;
+        if (d.toolUseId) {
+          for (let i = existing.length - 1; i >= 0; i -= 1) {
+            const te = existing[i];
+            if (te.id !== d.toolUseId) continue;
+            if (te.type === "tool_result") return m;
+            if (te.type === "tool_use") {
+              targetIdx = i;
+              break;
+            }
+          }
+        } else {
+          const completed = new Set<string>();
+          for (let i = existing.length - 1; i >= 0; i -= 1) {
+            const te = existing[i];
+            if (te.type === "tool_result") {
+              if (te.id) completed.add(te.id);
+              else break;
+              continue;
+            }
+            if (te.type === "tool_use") {
+              if (te.id && completed.has(te.id)) continue;
+              targetIdx = i;
+              break;
+            }
+          }
+        }
+        if (targetIdx < 0) return m;
+        changed = true;
+        const nextEvents = existing.map((te, idx) =>
+          idx === targetIdx ? { ...te, output: d.output } : te,
+        );
+        return {
+          ...m,
+          toolEvents: nextEvents,
+          streamRev: typeof d.rev === "number" ? d.rev : m.streamRev,
+        };
+      });
+      return changed ? next : items;
+    }
     case "message_works_updated": {
       const { messageId, workRefs } = ev.data;
       let changed = false;
@@ -137,6 +200,16 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
         if (workRefs.length < (m.workRefs?.length ?? 0)) return m;
         changed = true;
         return { ...m, workRefs };
+      });
+      return changed ? next : items;
+    }
+    case "message_usage_updated": {
+      const { messageId, usage } = ev.data;
+      let changed = false;
+      const next = items.map((m) => {
+        if (m.id !== messageId) return m;
+        changed = true;
+        return { ...m, usage: { ...(m.usage ?? {}), ...usage } };
       });
       return changed ? next : items;
     }

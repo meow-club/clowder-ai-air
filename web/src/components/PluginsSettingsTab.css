@@ -361,7 +361,6 @@
 
 .plg-row.is-static {
   cursor: default;
-  user-select: text;
 }
 
 .plg-row.is-static:hover {
@@ -652,6 +651,9 @@
   gap: 5px;
   font-size: 11.5px;
   color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .plg-foot-note {

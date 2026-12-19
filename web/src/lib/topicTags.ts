@@ -62,6 +62,7 @@ export interface SidebarTagRow {
   descendantCount: number;
   descendantWorking: boolean;
   descendantUrgent: boolean;
+  descendantActive: boolean;
   descendantUnread: number;
 }
 
@@ -230,6 +231,7 @@ export function buildSidebarTreeRows(
         descendantCount: 0,
         descendantWorking: false,
         descendantUrgent: false,
+        descendantActive: false,
         descendantUnread: 0,
       },
     ],
@@ -286,6 +288,7 @@ export function buildSidebarTreeRows(
   const computeAgg = (node: TagTreeNode, excludeTopicId?: string) => {
     let working = false;
     let urgent = false;
+    let active = false;
     let unread = 0;
     let count = 0;
     for (const id of node.allTopicIds) {
@@ -295,11 +298,12 @@ export function buildSidebarTreeRows(
       count++;
       if (tp.status === "working") working = true;
       if (tp.status === "needs_reply" || tp.status === "error") urgent = true;
+      if (activeTopicId && tp.id === activeTopicId) active = true;
       if (!tp.archived && tp.id !== activeTopicId) {
         unread += tp.unreadCount ?? 0;
       }
     }
-    return { count, working, urgent, unread };
+    return { count, working, urgent, active, unread };
   };
 
   const walkNode = (child: TagTreeNode, depth: number, targetRows: SidebarTagRow[]) => {
@@ -327,6 +331,7 @@ export function buildSidebarTreeRows(
         descendantCount: agg.count,
         descendantWorking: agg.working,
         descendantUrgent: agg.urgent,
+        descendantActive: agg.active,
         descendantUnread: agg.unread,
       });
       if (hasSubTags && !isCol) {
@@ -350,6 +355,7 @@ export function buildSidebarTreeRows(
         descendantCount: agg.count,
         descendantWorking: agg.working,
         descendantUrgent: agg.urgent,
+        descendantActive: agg.active,
         descendantUnread: agg.unread,
       });
       if (!isCol) {
@@ -368,6 +374,7 @@ export function buildSidebarTreeRows(
             descendantCount: 0,
             descendantWorking: false,
             descendantUrgent: false,
+            descendantActive: false,
             descendantUnread: 0,
           });
         }

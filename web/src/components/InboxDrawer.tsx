@@ -1,7 +1,13 @@
-import { useMemo, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertCircle, Bell, Check, CheckSquare, ShieldCheck, X } from "lucide-react";
 import type { Agent, Approval, Topic } from "../lib/api";
-import { buildInboxPendingEntries, type InboxPendingEntry } from "../lib/inbox";
+import {
+  buildInboxPendingEntries,
+  computeInboxPopoverPosition,
+  type InboxPendingEntry,
+  type InboxPopoverPosition,
+} from "../lib/inbox";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./InboxDrawer.css";
 
@@ -32,6 +38,7 @@ interface Props {
   agents: Agent[];
   activeTopicId: string | null;
   activeApprovalKey: string | null;
+  anchorRef?: RefObject<HTMLElement | null>;
   onSelectEntry: (entry: {
     key: string;
     topicId: string;
@@ -48,12 +55,57 @@ export function InboxDrawer({
   agents,
   activeTopicId,
   activeApprovalKey,
+  anchorRef,
   onSelectEntry,
   onDismissTopicAttention,
   onClose,
 }: Props) {
   const [tab, setTab] = useState<"pending" | "handled">("pending");
   const [filter, setFilter] = useState<InboxFilterKind>("all");
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<InboxPopoverPosition>(() =>
+    computeInboxPopoverPosition(anchorRef?.current?.getBoundingClientRect() ?? null, {
+      width: typeof window !== "undefined" ? window.innerWidth : 1280,
+      height: typeof window !== "undefined" ? window.innerHeight : 800,
+    }),
+  );
+
+  useLayoutEffect(() => {
+    const updatePosition = () => {
+      const rect = anchorRef?.current?.getBoundingClientRect() ?? null;
+      setPos(
+        computeInboxPopoverPosition(rect, {
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }),
+      );
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => window.removeEventListener("resize", updatePosition);
+  }, [anchorRef]);
+
+  useEffect(() => {
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (anchorRef?.current?.contains(target)) return;
+      onClose();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [anchorRef, onClose]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
@@ -92,8 +144,19 @@ export function InboxDrawer({
     return handledApprovals.filter((a) => a.kind === filter);
   }, [handledApprovals, filter]);
 
-  return (
-    <aside className="inbox-drawer" aria-label="收件箱">
+  const popover = (
+    <div
+      ref={popoverRef}
+      className="inbox-drawer"
+      role="dialog"
+      aria-label="收件箱"
+      style={{
+        top: `${pos.top}px`,
+        left: `${pos.left}px`,
+        width: `${pos.width}px`,
+        maxHeight: `${pos.maxHeight}px`,
+      }}
+    >
       <div className="inbox-drawer-head">
         <div className="inbox-drawer-title-row">
           <h2 className="inbox-drawer-title">收件箱</h2>
@@ -177,7 +240,7 @@ export function InboxDrawer({
             <div className="inbox-empty">
               <div className="inbox-empty-title">暂无待办</div>
               <div className="inbox-empty-sub">
-                所有审批提案、拍板选择与主动 @ 都会汇总在这里，点击即可在右侧原话题处理。
+                所有审批提案、拍板选择与主动 @ 都会汇总在这里，点击即可跳转到原话题处理。
               </div>
             </div>
           ) : (
@@ -307,6 +370,8 @@ export function InboxDrawer({
           })
         )}
       </div>
-    </aside>
+    </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(popover, document.body) : popover;
 }

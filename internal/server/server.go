@@ -774,20 +774,15 @@ func (s *Server) handleListHarnesses(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"harnesses": detected})
 }
 
-func (s *Server) lookupDefaultEffort(ctx context.Context, adapter, model string) string {
+func (s *Server) lookupDefaultEffort(_ context.Context, adapter, model string) string {
 	adapter = strings.TrimSpace(adapter)
 	model = strings.TrimSpace(model)
-	if adapter == "" {
+	if adapter == "" || strings.EqualFold(adapter, "mock") {
 		return ""
 	}
 	s.harnessesMu.Lock()
 	cached := s.harnessesCache
 	s.harnessesMu.Unlock()
-	if len(cached) == 0 {
-		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		cached, _ = s.getHarnesses(probeCtx, false)
-		cancel()
-	}
 	for _, h := range cached {
 		if !strings.EqualFold(h.ID, adapter) {
 			continue
@@ -1397,8 +1392,9 @@ func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"topic":        tp,
-		"activeAgents": s.engine.ActiveAgents(tp.ID),
+		"topic":             tp,
+		"activeAgents":      s.engine.ActiveAgents(tp.ID),
+		"activeAgentStates": s.engine.ActiveAgentStates(tp.ID),
 	})
 }
 
@@ -1702,9 +1698,10 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
 	resp := map[string]any{
-		"messages":     msgs,
-		"activeAgents": s.engine.ActiveAgents(topicID),
-		"queue":        queueSnap,
+		"messages":          msgs,
+		"activeAgents":      s.engine.ActiveAgents(topicID),
+		"activeAgentStates": s.engine.ActiveAgentStates(topicID),
+		"queue":             queueSnap,
 	}
 	if limit > 0 || beforeSeq > 0 || compact {
 		resp["hasMore"] = hasMore
