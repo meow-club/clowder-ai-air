@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   Check,
   ChevronRight,
   Clock,
@@ -459,47 +460,52 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   const inTok = msg.usage?.inputTokens ?? 0;
   const outTok = msg.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(msg.usage && (inTok || outTok));
-  const hasMetaInfo = Boolean(modelLine || msgRuntime.isRerouted || hasUsage);
+  const hasMetaInfo = Boolean(msgRuntime.modelDetails.length || hasUsage);
   const agentWorkRefs = collectMessageWorkRefs(msg);
 
   return (
     <article className="m-msg-agent" id={`msg-${msg.id}`}>
       <div className="m-msg-agent-head">
         <div className="m-msg-agent-who">
-          {agent ? (
-            <AgentAvatar agent={agent} size={AVATAR_SIZE.compact} showHarnessCorner />
-          ) : (
-            <span className="m-sys-av">{L("猫", "C")}</span>
-          )}
-          <span className="m-msg-agent-name">
-            {agent?.displayName || msg.senderName || L("系统", "System")}
+          <span className="msg-author-group">
+            {agent ? (
+              <AgentAvatar agent={agent} size={AVATAR_SIZE.compact} showHarnessCorner />
+            ) : (
+              <span className="m-sys-av">{L("猫", "C")}</span>
+            )}
+            <span className="m-msg-agent-name">
+              {agent?.displayName || msg.senderName || L("系统", "System")}
+            </span>
+            {isLead && (
+              <span
+                className="m-msg-lead-ico"
+                title={L("本话题统筹", "Topic lead")}
+                aria-label={L("本话题统筹", "Topic lead")}
+              >
+                <Compass size={11.5} />
+              </span>
+            )}
           </span>
-          {isLead && (
-            <span
-              className="m-msg-lead-ico"
-              title={L("本话题统筹", "Topic lead")}
-              aria-label={L("本话题统筹", "Topic lead")}
-            >
-              <Compass size={11.5} />
-            </span>
-          )}
-          {modelBadge && (
-            <span
-              className={`runtime-model-kbd m-msg-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
-              title={msgRuntime.modelTitle || modelBadge}
-            >
-              {modelBadge}
-            </span>
-          )}
-          {effortBadge && (
-            <span
-              className={`runtime-effort-kbd is-compact${effortOverridden ? " is-overridden" : ""}`}
-              data-effort-tier={effortTier ?? undefined}
-              title={modelLine || effortBadge}
-            >
-              {effortBadge}
-            </span>
-          )}
+          <span className="msg-runtime-group">
+            {modelBadge && (
+              <span
+                className={`runtime-model-kbd m-msg-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
+                title={msgRuntime.modelTitle || modelBadge}
+              >
+                {msgRuntime.isRerouted && <ArrowLeftRight size={11} aria-hidden="true" />}
+                <span>{modelBadge}</span>
+              </span>
+            )}
+            {effortBadge && (
+              <span
+                className={`runtime-effort-kbd is-compact${effortOverridden ? " is-overridden" : ""}`}
+                data-effort-tier={effortTier ?? undefined}
+                title={modelLine || effortBadge}
+              >
+                {effortBadge}
+              </span>
+            )}
+          </span>
         </div>
 
         <div className="m-msg-agent-acts">
@@ -537,15 +543,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
 
       {infoOpen && hasMetaInfo && (
         <div className="m-msg-info-strip">
-          {modelLine && <span>{modelLine}</span>}
-          {msgRuntime.isRerouted && (
-            <span>
-              {L(
-                `服务端改模：请求 ${msgRuntime.requestedModelLabel} → 实际 ${msgRuntime.actualModelLabel}`,
-                `Server rerouted: requested ${msgRuntime.requestedModelLabel} → actual ${msgRuntime.actualModelLabel}`,
-              )}
-            </span>
-          )}
+          {msgRuntime.modelDetails.map((detail) => <span key={detail}>{detail}</span>)}
           {hasUsage && (
             <span>
               {L(

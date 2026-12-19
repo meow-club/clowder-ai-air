@@ -91,7 +91,7 @@ func newAntigravityTurnModelObserver(req RunRequest) func(sessionID string, init
 			baselineIdx = -1
 			inited = true
 		}
-		_, model := readAntigravityLatestResponseModel(dbPath, baselineIdx)
+		_, model := readAntigravityLatestResponseModel(dbPath, baselineIdx, req.Model)
 		return model
 	}
 }
@@ -189,7 +189,7 @@ func readAntigravityGenMetaMaxIdx(dbPath string) int64 {
 	return maxIdx
 }
 
-func readAntigravityLatestResponseModel(dbPath string, afterIdx int64) (int64, string) {
+func readAntigravityLatestResponseModel(dbPath string, afterIdx int64, requestedModel string) (int64, string) {
 	info, err := os.Stat(dbPath)
 	if err != nil || info.IsDir() || info.Size() == 0 {
 		return -1, ""
@@ -203,7 +203,7 @@ func readAntigravityLatestResponseModel(dbPath string, afterIdx int64) (int64, s
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
-	rows, err := db.QueryContext(ctx, `SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx DESC LIMIT 8`, afterIdx)
+	rows, err := db.QueryContext(ctx, `SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx DESC`, afterIdx)
 	if err != nil {
 		return -1, ""
 	}
@@ -217,18 +217,40 @@ func readAntigravityLatestResponseModel(dbPath string, afterIdx int64) (int64, s
 		if err := rows.Scan(&idx, &blob); err != nil || len(blob) == 0 {
 			continue
 		}
-		if model := extractAntigravityResponseModel(blob); model != "" {
-			return idx, model
+		meta := extractAntigravityResponseModel(blob)
+		if meta.ResponseModel != "" && !isAntigravityOrchestratorWorker(meta, requestedModel) {
+			return idx, meta.ResponseModel
 		}
 	}
 	return -1, ""
 }
 
+type antigravityGenMetaModel struct {
+	ResponseModel string
+	DisplayName   string
+}
+
+func isAntigravityOrchestratorModel(model string) bool {
+	return strings.Contains(strings.ToLower(model), "orchestrator")
+}
+
+// Execution steps belong to the planner. Keep scanning for its actual variant.
+func isAntigravityOrchestratorWorker(meta antigravityGenMetaModel, requestedModel string) bool {
+	// The worker's display name is static, even for a rerouted standalone request.
+	requestedModel = strings.TrimSpace(requestedModel)
+	if requestedModel != "" && !isAntigravityOrchestratorModel(requestedModel) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(meta.DisplayName), "(orchestrator)") ||
+		(requestedModel != "" && strings.EqualFold(meta.ResponseModel, "gemini-flash-worker-agy"))
+}
+
 // extractAntigravityResponseModel parses the protobuf wire format of an Antigravity
 // `gen_metadata.data` blob and extracts `ChatModelMetadata.response_model` (field 1 -> 19),
 // falling back to `response_model_full` (field 1 -> 22) when field 19 is absent.
-func extractAntigravityResponseModel(blob []byte) string {
-	var primary, full string
+func extractAntigravityResponseModel(blob []byte) antigravityGenMetaModel {
+	var meta antigravityGenMetaModel
+	var full string
 	walkProtoFields(blob, func(fieldNum uint64, wireType uint8, payload []byte) bool {
 		if fieldNum != 1 || wireType != 2 {
 			return true
@@ -240,8 +262,10 @@ func extractAntigravityResponseModel(blob []byte) string {
 			switch subField {
 			case 19:
 				if s := sanitizeAntigravityModelString(subPayload); s != "" {
-					primary = s
+					meta.ResponseModel = s
 				}
+			case 21:
+				meta.DisplayName = strings.TrimSpace(string(subPayload))
 			case 22:
 				if s := sanitizeAntigravityModelString(subPayload); s != "" {
 					full = s
@@ -249,12 +273,12 @@ func extractAntigravityResponseModel(blob []byte) string {
 			}
 			return true
 		})
-		return primary == ""
+		return meta.ResponseModel == ""
 	})
-	if primary != "" {
-		return primary
+	if meta.ResponseModel == "" {
+		meta.ResponseModel = full
 	}
-	return full
+	return meta
 }
 
 func sanitizeAntigravityModelString(b []byte) string {
