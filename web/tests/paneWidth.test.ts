@@ -86,3 +86,13 @@ test("readSavedPaneWidth and writeSavedPaneWidth persist and handle corrupt or f
   assert.equal(readSavedPaneWidth(SIDEBAR_WIDTH_SPEC, broken), SIDEBAR_WIDTH_SPEC.defaultWidth);
   assert.equal(writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, 310, broken), 310);
 });
+
+import { CHAT_WIDTH_SPEC, paneDragWidth } from "../src/lib/paneWidth.ts";
+
+test("centered reading edges follow the pointer and respect available space", () => {
+  assert.equal(paneDragWidth(720, 20, "left", true), 680);
+  assert.equal(paneDragWidth(720, 20, "right", true), 760);
+  assert.equal(paneDragWidth(720, 20, "right", false), 700);
+  assert.equal(clampPaneWidth(760, CHAT_WIDTH_SPEC, 600), 600);
+  assert.equal(readSavedPaneWidth(CHAT_WIDTH_SPEC, null), 720);
+});
