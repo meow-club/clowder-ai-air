@@ -1330,18 +1330,6 @@ export function Sidebar({
       )}
 
       <div className="sb-nav">
-        <button
-          type="button"
-          className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
-          onClick={onToggleInbox}
-          title="收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
-        >
-          <Inbox size={15} strokeWidth={1.8} />
-          <span>收件箱</span>
-          <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
-            {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
-          </span>
-        </button>
         {onOpenCompanion && companionMainAgent && (
           <button
             type="button"
@@ -1371,6 +1359,18 @@ export function Sidebar({
             </span>
           </button>
         )}
+        <button
+          type="button"
+          className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
+          onClick={onToggleInbox}
+          title="收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
+        >
+          <Inbox size={15} strokeWidth={1.8} />
+          <span>收件箱</span>
+          <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
+            {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+          </span>
+        </button>
         <button
           type="button"
           className={`sb-nav-item${worksActive ? " is-selected" : ""}`}
