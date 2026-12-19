@@ -6,9 +6,11 @@ import {
   canDragProjectGroups,
   canDragUnitInZone,
   collectReorderedTopicIdsForZone,
+  computeSidebarViewMenuPosition,
   getPrimaryProjectId,
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
+  SIDEBAR_VIEW_MENU_WIDTH,
 } from "../src/lib/sidebarView.ts";
 import { applyManualTopicOrder, compareTopicsBySort } from "../src/lib/topicFilter.ts";
 import { buildSidebarTreeRows } from "../src/lib/topicTags.ts";
@@ -279,4 +281,111 @@ test("buildSidebarProjectGroups tracks hasActiveTopic for collapsed project indi
     activeTopicId: null,
   });
   assert.equal(withoutActive.every((g) => !g.hasActiveTopic), true);
+});
+
+test("computeSidebarViewMenuPosition right-aligns beneath the trigger on wide sidebars", () => {
+  // Wide sidebar (360px, left=56): trigger button sits near right edge at 382..404.
+  const pos = computeSidebarViewMenuPosition(
+    { left: 382, right: 404, top: 200, bottom: 222 },
+    {
+      menuWidth: SIDEBAR_VIEW_MENU_WIDTH,
+      menuHeight: 168,
+      sidebarLeft: 56,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+    },
+  );
+  assert.equal(pos.left + SIDEBAR_VIEW_MENU_WIDTH, 404);
+  assert.equal(pos.left, 160);
+  assert.equal(pos.top, 228);
+  assert.equal(pos.flipSubLeft, false);
+  assert.equal(pos.subBelow, false);
+});
+
+test("computeSidebarViewMenuPosition keeps NavRail clear on narrow sidebars while staying beneath trigger", () => {
+  // Default 232px sidebar (left=56): trigger button sits at 254..276.
+  const defaultPos = computeSidebarViewMenuPosition(
+    { left: 254, right: 276, top: 200, bottom: 222 },
+    {
+      menuWidth: SIDEBAR_VIEW_MENU_WIDTH,
+      menuHeight: 168,
+      sidebarLeft: 56,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+    },
+  );
+  assert.equal(defaultPos.left, 56);
+  assert.ok(defaultPos.left <= 254 && defaultPos.left + SIDEBAR_VIEW_MENU_WIDTH >= 276);
+
+  // Min 188px sidebar (left=56): trigger button sits at 210..232.
+  const narrowPos = computeSidebarViewMenuPosition(
+    { left: 210, right: 232, top: 200, bottom: 222 },
+    {
+      menuWidth: SIDEBAR_VIEW_MENU_WIDTH,
+      menuHeight: 168,
+      sidebarLeft: 56,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+    },
+  );
+  assert.equal(narrowPos.left, 56);
+  assert.ok(narrowPos.left <= 210 && narrowPos.left + SIDEBAR_VIEW_MENU_WIDTH >= 232);
+});
+
+test("computeSidebarViewMenuPosition clamps vertical bounds and flips submenu only when left side has room", () => {
+  // Expanding the filter drawer near the bottom clamps top upward within viewport.
+  const bottomClamped = computeSidebarViewMenuPosition(
+    { left: 382, right: 404, top: 560, bottom: 582 },
+    {
+      menuWidth: SIDEBAR_VIEW_MENU_WIDTH,
+      menuHeight: 420,
+      sidebarLeft: 56,
+      viewportWidth: 1440,
+      viewportHeight: 700,
+    },
+  );
+  assert.equal(bottomClamped.top, 700 - 420 - 12);
+
+  // Scrolled-off trigger above viewport top clamps to top margin.
+  const topClamped = computeSidebarViewMenuPosition(
+    { left: 382, right: 404, top: -40, bottom: -18 },
+    {
+      menuWidth: SIDEBAR_VIEW_MENU_WIDTH,
+      menuHeight: 168,
+      sidebarLeft: 56,
+      viewportWidth: 1440,
+      viewportHeight: 700,
+    },
+  );
+  assert.equal(topClamped.top, 12);
+
+  // Narrow mobile viewport (375px): stays flush with trigger and does NOT flip submenu off left edge.
+  const mobilePos = computeSidebarViewMenuPosition(
+    { left: 246, right: 268, top: 180, bottom: 202 },
+    {
+      menuWidth: SIDEBAR_VIEW_MENU_WIDTH,
+      menuHeight: 168,
+      sidebarLeft: 0,
+      viewportWidth: 375,
+      viewportHeight: 700,
+    },
+  );
+  assert.equal(mobilePos.left, 24);
+  assert.equal(mobilePos.flipSubLeft, false);
+  assert.equal(mobilePos.subBelow, true);
+
+  // When trigger is near right edge of a wider window, submenu flips left cleanly.
+  const rightEdgePos = computeSidebarViewMenuPosition(
+    { left: 600, right: 622, top: 180, bottom: 202 },
+    {
+      menuWidth: SIDEBAR_VIEW_MENU_WIDTH,
+      menuHeight: 168,
+      sidebarLeft: 56,
+      viewportWidth: 700,
+      viewportHeight: 700,
+    },
+  );
+  assert.equal(rightEdgePos.left, 378);
+  assert.equal(rightEdgePos.flipSubLeft, true);
+  assert.equal(rightEdgePos.subBelow, false);
 });
