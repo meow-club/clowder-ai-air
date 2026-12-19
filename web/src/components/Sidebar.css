@@ -40,7 +40,7 @@
   border-radius: 999px;
   background: var(--blue);
   color: #fff;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -119,7 +119,7 @@
 }
 
 .sb-companion-name {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-strong);
   overflow: hidden;
@@ -128,7 +128,7 @@
 }
 
 .sb-companion-sub {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -136,7 +136,7 @@
 }
 
 .topic-row-pending {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   color: var(--amber);
   font-variant-numeric: tabular-nums;
@@ -194,7 +194,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
 }
 
@@ -208,7 +208,7 @@
   padding: 0 5px;
   border-radius: 4px;
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 18px;
   color: var(--ink-3);
   background: rgba(55, 53, 47, 0.055);
@@ -260,7 +260,7 @@
 
 .sb-empty {
   padding: 12px 10px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   display: flex;
   flex-direction: column;
@@ -272,7 +272,7 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   color: var(--blue);
   background: var(--blue-tint);
@@ -295,7 +295,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 600;
   color: var(--ink-3);
 }
@@ -308,7 +308,7 @@
 }
 
 .sb-sort-hint {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 400;
   color: var(--ink-3);
   background: var(--subtle);
@@ -369,7 +369,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink);
   max-width: 100%;
 }
@@ -414,7 +414,7 @@
   height: 22px;
   padding: 0 5px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
 }
 
@@ -500,7 +500,7 @@ body.is-dragging-topic * {
   border: 1px solid var(--blue);
   background: var(--paper);
   color: var(--ink-strong);
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   outline: none;
 }
@@ -514,7 +514,7 @@ body.is-dragging-topic * {
 
 .topic-row-title {
   flex: 1;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 400;
   color: var(--ink);
   overflow: hidden;
@@ -542,7 +542,7 @@ body.is-dragging-topic * {
   border-radius: 999px;
   background: var(--blue-tint);
   color: var(--blue);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -621,7 +621,7 @@ body.is-dragging-topic * {
 
 .topic-row-sub {
   padding-left: 14px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -665,7 +665,7 @@ body.is-dragging-topic * {
   background: var(--paper);
   box-shadow: var(--shadow-island);
   color: var(--ink-strong);
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -700,7 +700,7 @@ body.is-dragging-topic * {
   border-radius: var(--r-md);
   background: var(--elevated);
   box-shadow: var(--shadow-pop);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
 }
 
@@ -715,7 +715,7 @@ body.is-dragging-topic * {
   flex-shrink: 0;
   padding: 2px 7px;
   border-radius: var(--r-sm);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--blue);
   background: transparent;
@@ -841,7 +841,7 @@ body.is-dragging-topic * {
 .sb-proj-group-name {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -852,7 +852,7 @@ body.is-dragging-topic * {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -891,7 +891,7 @@ body.is-dragging-topic * {
 }
 
 .topic-row-multi-proj {
-  font-size: 10px;
+  font-size: 0.71429rem;
   line-height: 15px;
   height: 15px;
   padding: 0 4px;
@@ -941,7 +941,7 @@ body.is-dragging-topic * {
 .sb-tag-group-name {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -952,7 +952,7 @@ body.is-dragging-topic * {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;

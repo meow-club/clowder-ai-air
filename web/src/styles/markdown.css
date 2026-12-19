@@ -7,7 +7,7 @@
   white-space: normal;
   word-break: break-word;
   color: var(--ink);
-  font-size: 14.5px;
+  font-size: var(--font-size-content);
   line-height: 1.68;
   min-width: 0;
   user-select: text;
@@ -191,7 +191,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.86em;
   font-weight: 600;
   margin-bottom: 4px;
   color: var(--ink-strong);
@@ -205,7 +205,7 @@
 .md-alert.is-caution .md-alert-title { color: var(--danger); }
 
 .md-alert-body {
-  font-size: 13.5px;
+  font-size: 0.93em;
   color: var(--ink);
 }
 
@@ -302,7 +302,7 @@
   width: max-content;
   min-width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: 0.93em;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
   word-break: normal;
@@ -599,7 +599,7 @@ button.md-loop-ref:hover {
 
 .md-block-lang {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -607,7 +607,7 @@ button.md-loop-ref:hover {
 }
 
 .md-bridge-pill {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--green);
   background: var(--green-tint);
@@ -630,7 +630,7 @@ button.md-loop-ref:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-2);
   text-decoration: none;
   border-bottom: none;
@@ -682,7 +682,7 @@ button.md-loop-ref:hover {
   padding: 11px 13px;
   overflow-x: auto;
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: var(--font-size-code);
   line-height: 1.56;
   color: var(--ink-strong);
   background: transparent;
@@ -709,7 +709,7 @@ button.md-loop-ref:hover {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   background: transparent;
 }
@@ -724,7 +724,7 @@ button.md-loop-ref:hover {
   padding: 6px 0;
   overflow-x: auto;
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: var(--font-size-code);
   line-height: 1.54;
 }
 
@@ -791,7 +791,7 @@ button.md-loop-ref:hover {
 .md-block-warn {
   padding: 6px 12px;
   border-top: 1px solid var(--hairline);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--amber);
 }
 
@@ -810,7 +810,7 @@ button.md-loop-ref:hover {
 
 .md-visual-state {
   padding: 18px 14px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
 }
 
@@ -826,7 +826,7 @@ button.md-loop-ref:hover {
   padding: 6px 10px;
   border-bottom: 1px solid var(--hairline);
   background: var(--amber-tint);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-strong);
 }
 
@@ -867,7 +867,7 @@ button.md-loop-ref:hover {
   padding: 7px 11px;
   border-bottom: 1px solid var(--hairline);
   background: var(--blue-tint);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-strong);
 }
 
@@ -891,7 +891,7 @@ button.md-loop-ref:hover {
   border-radius: 5px;
   background: var(--blue);
   color: #fff;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -955,7 +955,7 @@ button.md-loop-ref:hover {
 
 .md-file-modal-path {
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-strong);
   overflow: hidden;
@@ -967,7 +967,7 @@ button.md-loop-ref:hover {
 }
 
 .md-file-modal-meta {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   white-space: nowrap;
   flex-shrink: 0;
@@ -983,7 +983,7 @@ button.md-loop-ref:hover {
 .md-file-modal-state {
   padding: 28px 18px;
   text-align: center;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-3);
 }
 
@@ -1007,7 +1007,7 @@ button.md-loop-ref:hover {
 .md-file-lines {
   padding: 10px 0 28px;
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: var(--font-size-code);
   line-height: 1.62;
 }
 
@@ -1066,7 +1066,7 @@ button.md-loop-ref:hover {
 
 .md-file-truncated {
   padding: 10px 16px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   border-top: 1px solid var(--hairline);
 }

@@ -39,7 +39,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -71,7 +71,7 @@
 }
 
 .ingress-loading {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   padding: 12px 2px;
 }
@@ -101,20 +101,20 @@
 }
 
 .ingress-empty-title {
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .ingress-empty-desc {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   max-width: 360px;
   line-height: 1.55;
 }
 
 .ingress-empty-foot {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   margin-top: 6px;
 }
@@ -122,7 +122,7 @@
 .ingress-empty-foot code,
 .ingress-list-foot code {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-2);
 }
 
@@ -178,7 +178,7 @@
 
 .ingress-row-name {
   font-weight: 500;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   color: var(--ink-strong);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -186,7 +186,7 @@
 }
 
 .ingress-mode-pill {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 5px;
@@ -210,7 +210,7 @@
 }
 
 .ingress-micro-tag {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   padding: 1px 5px;
   border-radius: 4px;
@@ -222,7 +222,7 @@
 
 .ingress-row-meta {
   display: block;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: hidden;
   white-space: nowrap;
@@ -235,7 +235,7 @@
 
 .ingress-row-meta code {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-2);
 }
 
@@ -253,7 +253,7 @@
 }
 
 .ingress-list-foot {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   display: flex;
   align-items: center;
@@ -292,7 +292,7 @@
 }
 
 .ingress-cli-title {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -301,7 +301,7 @@
 
 .ingress-cli-inline {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -318,7 +318,7 @@
   border-radius: 7px;
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.55;
   color: var(--ink-strong);
   white-space: pre-wrap;
@@ -326,7 +326,7 @@
 }
 
 .ingress-cli-note {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   margin-top: 5px;
 }
@@ -345,7 +345,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-strong);
 }
 
@@ -355,7 +355,7 @@
   border-radius: 6px;
   background: var(--paper);
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-strong);
   word-break: break-all;
   user-select: text;
@@ -370,7 +370,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   background: var(--green-tint);
   color: var(--green);
@@ -388,7 +388,7 @@
   outline: none;
   background: transparent;
   text-align: right;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   min-width: 0;
   flex: 1;
@@ -403,12 +403,12 @@
 
 .ingress-inset-input.is-mono {
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
 }
 
 .ingress-path-val {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   user-select: text;
   -webkit-user-select: text;
@@ -418,7 +418,7 @@
 .ingress-token-prefix {
   margin-left: 7px;
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   user-select: text;
   -webkit-user-select: text;
@@ -426,7 +426,7 @@
 }
 
 .ingress-hint {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-weight: 400;
 }
@@ -527,7 +527,7 @@
 }
 
 .ingress-clear-link {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--danger);
   padding: 2px 6px;
   border-radius: 5px;
@@ -543,7 +543,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--danger);
 }
 
@@ -557,6 +557,6 @@
 }
 
 .ingress-saved-msg {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--green);
 }

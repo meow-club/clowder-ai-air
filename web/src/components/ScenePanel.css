@@ -51,7 +51,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -165,7 +165,7 @@
 }
 
 .scene-nav-badge {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1;
   color: var(--ink-3);
@@ -247,7 +247,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -272,7 +272,7 @@
   border-radius: 999px;
   background: var(--hover);
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   display: inline-flex;
@@ -314,7 +314,7 @@
 }
 
 .scene-subbar-title {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-2);
 }
@@ -330,7 +330,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   transition: background 120ms ease, color 120ms ease;
 }
@@ -364,7 +364,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
   text-align: left;
 }
@@ -451,7 +451,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
 }
 
@@ -492,7 +492,7 @@
   gap: 12px;
   text-align: center;
   color: var(--ink-3);
-  font-size: 13px;
+  font-size: 0.92857rem;
 }
 
 .scene-empty p {
@@ -506,7 +506,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--blue);
   background: var(--blue-tint);
@@ -519,7 +519,7 @@
 .scene-empty-note {
   padding: 28px 14px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
 }
 
@@ -550,7 +550,7 @@
 }
 
 .repo-name {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-strong);
   overflow: hidden;
@@ -622,7 +622,7 @@
   flex: 1;
   min-width: 0;
   font-family: var(--font-body);
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -649,7 +649,7 @@
 .tree-hit-sub {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -677,7 +677,7 @@
 }
 
 .tree-meta {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   padding: 4px 6px;
 }
@@ -706,12 +706,12 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
 }
 
 .tree-create-err {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--danger);
   padding: 2px 6px;
 }
@@ -731,7 +731,7 @@
   padding: 6px 10px;
   background: var(--blue-tint);
   color: var(--blue);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -763,7 +763,7 @@
 }
 
 .scene-wt-banner-reset {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--blue);
   padding: 1px 6px;
@@ -784,7 +784,7 @@
 .scene-change-row .git-status-badge {
   min-width: 20px;
   text-align: center;
-  font-size: 10.5px;
+  font-size: 0.75rem;
 }
 
 .scene-change-row .git-diff-stat {
@@ -793,7 +793,7 @@
 
 .scene-change-repo {
   padding: 6px 6px 2px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-2);
   overflow: hidden;

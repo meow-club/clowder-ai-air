@@ -21,7 +21,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 500;
   color: var(--ink);
   width: 100%;
@@ -79,14 +79,14 @@
 }
 
 .works-topbar-title {
-  font-size: 14.5px;
+  font-size: 1.03571rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
 }
 
 .works-topbar-count {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -121,7 +121,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
 }
 
@@ -142,7 +142,7 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   display: inline-flex;
   align-items: center;
@@ -185,7 +185,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;
@@ -205,7 +205,7 @@
 }
 
 .works-pill-cnt {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -286,7 +286,7 @@
 }
 
 .work-doc-thumb-head {
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-strong);
   display: flex;
@@ -302,7 +302,7 @@
 }
 
 .work-doc-thumb-excerpt {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.55;
   color: var(--ink-2);
   display: -webkit-box;
@@ -359,7 +359,7 @@
 .work-card-title {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -372,7 +372,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
@@ -397,7 +397,7 @@
   height: 20px;
   padding: 0 6px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
@@ -435,7 +435,7 @@
   padding: 0 5px;
   border-radius: 4px;
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   background: var(--selected);
   color: var(--ink-2);
@@ -467,7 +467,7 @@
 .works-list-title {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -477,7 +477,7 @@
 
 .works-list-topic {
   width: 180px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;
@@ -487,7 +487,7 @@
 .works-list-time {
   width: 72px;
   text-align: right;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -518,21 +518,21 @@
 
 .works-empty h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 1.07143rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .works-empty p {
   margin: 0;
-  font-size: 13px;
+  font-size: 0.92857rem;
   line-height: 1.6;
   color: var(--ink-2);
 }
 
 .works-empty code {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--subtle);
@@ -577,7 +577,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   flex-shrink: 0;
 }
@@ -599,7 +599,7 @@
   height: 28px;
   padding: 0 6px;
   border-radius: 6px;
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 600;
   color: var(--ink-strong);
   border: none;
@@ -656,7 +656,7 @@
 }
 
 .work-fullscreen-title {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 600;
   color: var(--ink-strong);
   overflow: hidden;
@@ -669,7 +669,7 @@
   height: 28px;
   padding: 0 8px;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   color: var(--ink-2);
   background: var(--subtle);
@@ -722,7 +722,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
   text-align: left;
 }
@@ -747,7 +747,7 @@
 
 .work-fit-menu-sub {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
@@ -783,7 +783,7 @@
   border-bottom: 1px solid var(--hairline);
   background: var(--scene-bg);
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
@@ -826,7 +826,7 @@
 
 .work-download-path {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-strong);
   overflow-wrap: anywhere;
   word-break: break-all;
@@ -839,7 +839,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink);
   display: inline-flex;
@@ -879,7 +879,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   flex-shrink: 0;
   flex-wrap: wrap;
@@ -900,7 +900,7 @@
 
 .work-meta-mono {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
@@ -977,7 +977,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -995,7 +995,7 @@
   height: 24px;
   padding: 0 9px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   background: var(--subtle);
   color: var(--ink-strong);
@@ -1047,7 +1047,7 @@
   border-radius: 10px;
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: var(--font-size-code);
   line-height: 1.65;
   overflow-x: auto;
   white-space: pre;
@@ -1144,7 +1144,7 @@
 }
 
 .scene-work-title {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -1153,7 +1153,7 @@
 }
 
 .scene-work-sub {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   display: flex;
   align-items: center;

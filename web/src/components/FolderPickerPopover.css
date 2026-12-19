@@ -35,7 +35,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
 }
 
@@ -45,7 +45,7 @@
 
 .fp-kbd-hint {
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--ink-3);
   background: var(--subtle);
   padding: 1px 5px;
@@ -66,7 +66,7 @@
 
 .fp-sec-label {
   padding: 5px 9px 3px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--ink-3);
   display: flex;
@@ -137,7 +137,7 @@
 }
 
 .fp-item-name {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -148,7 +148,7 @@
   flex: 1;
   min-width: 0;
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   text-align: right;
   overflow: clip;
@@ -157,7 +157,7 @@
 }
 
 .fp-item-state {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
@@ -178,7 +178,7 @@
   align-items: center;
   justify-content: flex-start;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--blue);
 }
@@ -210,7 +210,7 @@
   padding: 0 7px;
   border-radius: 6px;
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   color: var(--ink-strong);
   min-width: 0;
@@ -236,13 +236,13 @@
 .fp-empty {
   padding: 16px 10px;
   text-align: center;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
 .fp-err {
   padding: 6px 10px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--danger);
   background: var(--danger-tint);
 }

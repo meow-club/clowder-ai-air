@@ -41,14 +41,14 @@
 }
 
 .login-modal-title {
-  font-size: 15px;
+  font-size: 1.07143rem;
   font-weight: 600;
   color: var(--ink-strong);
   line-height: 1.3;
 }
 
 .login-modal-sub {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   margin-top: 2px;
 }
@@ -62,7 +62,7 @@
 .login-method-tab {
   padding: 4px 11px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-2);
   background: transparent;
@@ -91,7 +91,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-2);
 }
 
@@ -106,7 +106,7 @@
 }
 
 .login-code-label {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
@@ -119,7 +119,7 @@
 
 .login-code-value {
   font-family: var(--font-code);
-  font-size: 20px;
+  font-size: 1.42857rem;
   font-weight: 600;
   letter-spacing: 0.12em;
   color: var(--ink-strong);
@@ -134,7 +134,7 @@
   gap: 4px;
   padding: 4px 9px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   background: var(--paper);
   box-shadow: 0 0 0 1px var(--hairline-strong);
@@ -173,7 +173,7 @@
 
 .login-url-preview {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -195,7 +195,7 @@
 }
 
 .login-callback-label {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
@@ -215,7 +215,7 @@
   background: var(--paper);
   color: var(--ink-strong);
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .login-callback-input:focus {
@@ -224,7 +224,7 @@
 }
 
 .login-input-err {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--danger);
   user-select: text;
   -webkit-user-select: text;
@@ -246,13 +246,13 @@
 }
 
 .login-success-title {
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .login-success-sub {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   margin-top: 2px;
 }
@@ -265,12 +265,12 @@
 }
 
 .login-error-title {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 600;
 }
 
 .login-error-detail {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   margin-top: 4px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -317,7 +317,7 @@
   padding: 12px 14px;
   border-radius: 9px;
   background: var(--subtle);
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   line-height: 1.5;
 }
@@ -333,7 +333,7 @@
   align-items: center;
   gap: 4px;
   align-self: flex-start;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   padding: 2px 4px;
   border-radius: 5px;
@@ -351,7 +351,7 @@
   background: var(--subtle);
   color: var(--ink-2);
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.45;
   max-height: 150px;
   overflow: auto;

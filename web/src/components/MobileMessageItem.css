@@ -13,7 +13,7 @@
   background: var(--subtle);
   border-radius: 15px 15px 4px 15px;
   padding: 9px 13px;
-  font-size: 14.5px;
+  font-size: var(--font-size-content);
   line-height: 1.54;
   color: var(--ink-strong);
   word-break: break-word;
@@ -76,7 +76,7 @@
   background: var(--card);
   box-shadow: var(--card-shadow);
   color: var(--ink-strong);
-  font-size: 12px;
+  font-size: 0.85714rem;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -94,7 +94,7 @@
 }
 
 .m-user-att-chip-meta {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
@@ -107,7 +107,7 @@
 }
 
 .m-msg-user-time {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
 }
 
@@ -159,7 +159,7 @@
   border-radius: 6px;
   background: var(--subtle);
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -168,7 +168,7 @@
 }
 
 .m-msg-agent-name {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-strong);
   max-width: 100%;
@@ -196,13 +196,13 @@
 }
 
 .m-msg-agent-time {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   margin-right: 2px;
 }
 
 .m-msg-interrupted {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--amber);
   font-weight: 500;
   margin-right: 2px;
@@ -232,7 +232,7 @@
   padding: 6px 10px;
   border-radius: 8px;
   background: var(--subtle);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-2);
   display: flex;
   flex-direction: column;
@@ -243,13 +243,13 @@
 }
 
 .m-msg-route-note {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
 .m-msg-sched-check {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
@@ -266,7 +266,7 @@
   border: 1px solid var(--hairline);
   background: var(--paper);
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.5;
   color: var(--ink);
   white-space: pre-wrap;
@@ -280,14 +280,14 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   padding: 3px 0;
 }
 
 .m-msg-body {
   min-width: 0;
-  font-size: 14.5px;
+  font-size: var(--font-size-content);
   line-height: 1.64;
   user-select: text;
   -webkit-user-select: text;
@@ -311,7 +311,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   max-width: 80%;
   overflow: hidden;
@@ -345,13 +345,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .m-msg-event-type {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-family: var(--font-code);
   color: var(--ink-3);
   background: var(--paper);
@@ -363,7 +363,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--blue);
 }
 
@@ -375,7 +375,7 @@
 
 .m-msg-system {
   align-self: center;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   background: var(--subtle);
   padding: 4px 11px;
@@ -402,7 +402,7 @@
 }
 
 .m-decision-q {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
@@ -417,7 +417,7 @@
   border-radius: 10px;
   background: var(--subtle);
   padding: 7px 10px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
 }
 
@@ -456,7 +456,7 @@
 
 .m-dm-live {
   color: var(--blue);
-  font-size: 11px;
+  font-size: 0.78571rem;
   flex-shrink: 0;
 }
 
@@ -494,14 +494,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-strong);
   flex-wrap: wrap;
 }
 
 .m-dm-peer-btn {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--blue);
   background: var(--blue-tint);
@@ -510,7 +510,7 @@
 }
 
 .m-dm-item-body {
-  font-size: 13px;
+  font-size: max(12px, var(--font-size-content) - 2px);
   color: var(--ink);
 }
 
@@ -530,5 +530,5 @@
   border-radius: 8px;
   background: var(--subtle);
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
 }

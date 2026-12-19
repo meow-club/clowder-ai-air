@@ -32,7 +32,7 @@
 }
 
 .lib-topbar-title {
-  font-size: 14.5px;
+  font-size: 1.03571rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -51,7 +51,7 @@
   height: 26px;
   padding: 0 10px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;
@@ -72,7 +72,7 @@
 }
 
 .lib-tab-count {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -88,7 +88,7 @@
   height: 28px;
   padding: 0 11px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink);
   background: var(--paper);
@@ -174,7 +174,7 @@
 
 .lib-intro {
   margin: 0 2px 4px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   line-height: 1.55;
   color: var(--ink-2);
 }
@@ -182,7 +182,7 @@
 .lib-banner {
   padding: 9px 12px;
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -234,14 +234,14 @@
 }
 
 .lib-group-label {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
 }
 
 .lib-group-note {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   min-width: 0;
   overflow: hidden;
@@ -251,7 +251,7 @@
 
 .lib-group-right {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   display: inline-flex;
   align-items: center;
@@ -280,14 +280,14 @@
 }
 
 .lib-cardhead-title {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .lib-cardhead-note {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -341,7 +341,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
@@ -453,7 +453,7 @@
 }
 
 .lib-name {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 500;
   color: var(--ink-strong);
   max-width: 100%;
@@ -472,12 +472,12 @@
 
 .lib-name.is-mono-name {
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
 }
 
 .lib-name-btn {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 500;
   color: var(--ink-strong);
   text-align: left;
@@ -492,7 +492,7 @@
 }
 
 .lib-sub {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;
@@ -502,7 +502,7 @@
 
 .lib-sub.is-mono {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
 }
 
 .lib-sub.is-clamp2 {
@@ -514,7 +514,7 @@
 
 .lib-mono {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
 }
 
 .lib-tags {
@@ -531,7 +531,7 @@
   height: 20px;
   padding: 0 7px;
   border-radius: 6px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-2);
   background: var(--subtle);
   white-space: nowrap;
@@ -665,18 +665,18 @@
 }
 
 .lib-lab {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
 .lib-aside {
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.5;
   color: var(--ink-3);
 }
 
 .lib-warn-box {
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.5;
   color: var(--ink);
   background: var(--amber-tint);
@@ -702,13 +702,13 @@
 }
 
 .lib-setadd-presets-label {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
 .lib-action-link.is-preset {
   margin-left: 0;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -720,7 +720,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-2);
   transition: background 110ms ease, color 110ms ease;
@@ -752,7 +752,7 @@
   border-radius: 7px;
   border: 1px solid var(--hairline-strong);
   background: var(--paper);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
@@ -765,7 +765,7 @@
 
 .lib-input.is-mono-input {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .lib-textarea {
@@ -776,7 +776,7 @@
   border: 1px solid var(--hairline-strong);
   background: var(--paper);
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   line-height: 1.6;
   color: var(--ink-strong);
   resize: vertical;
@@ -818,7 +818,7 @@
 }
 
 .lib-savebar-note {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
   display: inline-flex;
   align-items: center;
@@ -878,7 +878,7 @@
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
 }
 
@@ -910,7 +910,7 @@
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
 }
 
@@ -934,7 +934,7 @@
   border-radius: 6px;
   background: var(--paper);
   box-shadow: inset 0 0 0 1px var(--hairline);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink);
   display: inline-flex;
   align-items: center;
@@ -957,11 +957,11 @@
   border-radius: 12px;
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--ink-3);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
 }
 
 .lib-empty b {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
@@ -974,7 +974,7 @@
 
 .lib-none {
   padding: 16px 14px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
 }
 
@@ -982,7 +982,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
   cursor: pointer;
 }
@@ -994,7 +994,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
 }
 
