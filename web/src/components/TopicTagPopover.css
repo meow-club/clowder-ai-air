@@ -225,15 +225,37 @@
   border-radius: var(--r-sm);
   font-size: 13px;
   color: var(--ink-2);
+  min-width: 0;
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 1;
+  flex: 0 3 auto;
   transition: background 120ms ease, color 120ms ease;
 }
 
 .crumb-parent-btn:hover {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+@container chat-topbar (max-width: 720px) {
+  .crumb-parent-btn {
+    max-width: 96px;
+  }
+
+  .topic-tag-trigger-txt {
+    max-width: 56px;
+  }
+}
+
+@container chat-topbar (max-width: 560px) {
+  .crumb-parent-btn,
+  .crumb-parent-btn + .crumb-sep {
+    display: none;
+  }
+
+  .topic-tag-trigger-txt {
+    display: none;
+  }
 }

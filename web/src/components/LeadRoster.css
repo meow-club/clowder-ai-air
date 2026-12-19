@@ -555,3 +555,33 @@
   background: var(--selected);
   color: var(--ink-strong);
 }
+
+@container chat-topbar (max-width: 720px) {
+  .lead-pill-name {
+    max-width: 72px;
+  }
+}
+
+@container chat-topbar (max-width: 560px) {
+  .lead-pill {
+    gap: 4px;
+  }
+
+  .lead-pill-name {
+    display: none;
+  }
+
+  .lead-avatar-stack:not(:hover):not(:focus-within) .lead-av-btn:not(:first-child) {
+    margin-left: -6px;
+  }
+}
+
+@container chat-topbar (max-width: 440px) {
+  .lead-pill + .lead-avatar-stack {
+    display: none;
+  }
+
+  .lead-avatar-stack:not(:hover):not(:focus-within) .lead-av-btn:not(:first-child) {
+    margin-left: -8px;
+  }
+}

@@ -597,3 +597,26 @@ test("CSS guard: mobile selection rings use inset shadows and scrollable strips 
     }
   }
 });
+
+test("chat topbar breadcrumb shrinks cleanly without overlapping right controls on narrow panes", () => {
+  const layoutCss = fs.readFileSync(path.join(SRC_DIR, "styles/layout.css"), "utf8");
+  const chatPaneCss = fs.readFileSync(path.join(SRC_DIR, "components/ChatPane.css"), "utf8");
+
+  const topbarMatch = layoutCss.match(/\.chat-topbar\s*\{([\s\S]*?)\}/);
+  assert.ok(topbarMatch, "layout.css must define .chat-topbar");
+  assert.match(topbarMatch[1], /container-type\s*:\s*inline-size/, ".chat-topbar must declare container-type: inline-size");
+  assert.match(topbarMatch[1], /container-name\s*:\s*chat-topbar/, ".chat-topbar must declare container-name: chat-topbar");
+
+  const repoWrapMatch = chatPaneCss.match(/\.crumb-repo-wrap\s*\{([\s\S]*?)\}/);
+  assert.ok(repoWrapMatch, "ChatPane.css must define .crumb-repo-wrap");
+  assert.doesNotMatch(
+    repoWrapMatch[1],
+    /flex-shrink\s*:\s*0/,
+    ".crumb-repo-wrap must shrink on narrow panes instead of overflowing into .chat-topbar-right",
+  );
+  assert.match(repoWrapMatch[1], /min-width\s*:\s*0/, ".crumb-repo-wrap must declare min-width: 0");
+
+  const repoBtnMatch = chatPaneCss.match(/\.crumb-repo-btn\s*\{([\s\S]*?)\}/);
+  assert.ok(repoBtnMatch, "ChatPane.css must define .crumb-repo-btn");
+  assert.match(repoBtnMatch[1], /max-width\s*:\s*100%/, ".crumb-repo-btn must stay bounded by .crumb-repo-wrap");
+});

@@ -45,6 +45,8 @@
 }
 
 .chat-topbar {
+  position: relative;
+  z-index: 20;
   height: 46px;
   padding: 0 18px;
   border-bottom: 1px solid var(--hairline);
@@ -53,6 +55,8 @@
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
+  container-type: inline-size;
+  container-name: chat-topbar;
 }
 
 .chat-topbar.is-scene-closed {
@@ -76,7 +80,7 @@
   color: var(--ink-strong);
   padding: 3px 6px;
   border-radius: var(--r-sm);
-  min-width: 110px;
+  min-width: 48px;
   max-width: 280px;
 }
 
@@ -86,13 +90,14 @@
 }
 
 .title-input.is-editing {
-  flex: 1;
-  min-width: 100px;
+  flex: 1 1 0;
+  min-width: 48px;
   max-width: 360px;
   background: var(--subtle);
 }
 
 .title-btn {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
   padding: 3px 6px;
@@ -116,6 +121,43 @@
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  min-width: 0;
+}
+
+@container chat-topbar (max-width: 720px) {
+  .chat-topbar-left {
+    gap: 6px;
+  }
+
+  .chat-topbar-right {
+    gap: 6px;
+  }
+
+  .chat-topbar .crumb-repo-wrap {
+    max-width: 140px;
+  }
+}
+
+@container chat-topbar (max-width: 560px) {
+  .chat-topbar .crumb-repo-wrap {
+    flex-shrink: 0;
+    max-width: none;
+  }
+
+  .chat-topbar .crumb-repo-name,
+  .chat-topbar .crumb-extra {
+    display: none;
+  }
+}
+
+@container chat-topbar (max-width: 440px) {
+  .chat-topbar-right {
+    gap: 4px;
+  }
+
+  .chat-topbar .topbar-divider {
+    display: none;
+  }
 }
 
 .empty-state {

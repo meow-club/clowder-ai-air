@@ -165,6 +165,25 @@
   margin-left: 0;
 }
 
+@container chat-topbar (max-width: 720px) {
+  .live-wt-pill {
+    max-width: none;
+    padding: 0 7px;
+    gap: 5px;
+  }
+
+  .live-wt-branch,
+  .live-wt-branch + .live-wt-sep {
+    display: none;
+  }
+}
+
+@container chat-topbar (max-width: 440px) {
+  .wt-pill-peers {
+    display: none;
+  }
+}
+
 .wt-popover {
   position: absolute;
   top: calc(100% + 8px);
