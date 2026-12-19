@@ -131,6 +131,11 @@
   font-size: 0.92857rem;
 }
 
+.settings-modal .nf-unit,
+.settings-modal .inset-effort-tag {
+  font-size: 0.85714rem;
+}
+
 .settings-content .field input,
 .settings-content .field textarea,
 .settings-content .field select {
@@ -1065,28 +1070,14 @@ body.is-reordering-members * {
   flex-shrink: 0;
 }
 
-@media (max-width: 520px) {
-  .settings-modal .settings-nav {
-    width: 104px;
-    padding: 10px 4px;
-    gap: 2px;
-  }
-
-  .settings-modal .settings-nav-title {
-    padding: 2px 4px 8px;
-  }
-
-  .settings-modal .settings-nav-item {
-    min-height: 34px;
-    padding: 0 6px;
-    gap: 5px;
-    font-size: 0.85714rem;
-  }
-}
-
 @media (max-width: 800px) {
+  .settings-modal .settings-nav {
+    width: 148px;
+    padding-inline: 8px;
+  }
+
   .settings-modal:has(.member-split) .settings-nav {
-    width: 112px;
+    width: 120px;
     padding-inline: 4px;
   }
 
@@ -1106,26 +1097,49 @@ body.is-reordering-members * {
 }
 
 @media (max-width: 680px) {
-  .settings-modal:has(.member-split) {
+  .settings-modal {
     flex-direction: column;
     max-height: 96dvh;
   }
 
-  .settings-modal:has(.member-split) .settings-nav {
+  .settings-modal .settings-nav {
     width: 100%;
     flex-direction: row;
     overflow-x: auto;
     overflow-y: hidden;
-    padding: 4px;
+    padding: 6px 8px;
+    gap: 4px;
     border-right: 0;
+    border-bottom: 1px solid var(--hairline);
   }
 
-  .settings-modal:has(.member-split) .settings-nav-title {
+  .settings-modal .settings-nav-title {
     display: none;
   }
 
-  .settings-modal:has(.member-split) .settings-nav-item {
+  .settings-modal .settings-nav-item {
     flex-shrink: 0;
+    min-height: 34px;
+    padding: 0 10px;
+    gap: 6px;
+    font-size: 0.92857rem;
+    white-space: nowrap;
+  }
+
+  .settings-head {
+    height: auto;
+    min-height: 48px;
+    padding: 8px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .settings-body {
+    padding: 14px 12px 18px 14px;
+  }
+
+  .settings-grid-2 {
+    grid-template-columns: 1fr;
   }
 
   .member-split {

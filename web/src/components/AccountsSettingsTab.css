@@ -1171,3 +1171,18 @@
   grid-template-columns: 1fr 150px;
   gap: 8px;
 }
+
+@media (max-width: 800px) {
+  .acct-rail { width: 164px; }
+  .acct-plat-head { padding: 12px 14px; }
+  .acct-body { padding: 12px 10px 16px 14px; }
+}
+@media (max-width: 680px) {
+  .acct-split { flex-direction: column; }
+  .acct-rail { width: 100%; height: auto; max-height: 128px; flex-direction: row; border-right: 0; border-bottom: 1px solid var(--hairline); }
+  .acct-rail-scroll { min-width: 0; padding: 6px 8px; }
+  .acct-rail .settings-rail-foot { border-top: 0; }
+  .acct-plat-head { padding: 10px 12px; }
+  .acct-plat-top, .acct-plat-policy, .acct-head-actions { flex-wrap: wrap; }
+  .acct-body { padding: 10px 10px 14px 12px; }
+}

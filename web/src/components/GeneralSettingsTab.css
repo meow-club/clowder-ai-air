@@ -649,7 +649,7 @@
   color: var(--ink-strong);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 680px) {
   .general-look-grid {
     grid-template-columns: 1fr;
   }
@@ -712,7 +712,7 @@
   align-items: center;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 680px) {
   /* Anchor the popover outside the preview while keeping the value centered. */
   .font-row .nf-trigger {
     align-self: stretch;
