@@ -105,12 +105,19 @@ func TestAntigravityProbeQuotaPopulatesPlanActiveAndInactive(t *testing.T) {
 		if len(args) >= 2 && args[0] == "usage" && args[1] == "--json" {
 			// Simulate `agy usage --json` refreshing the access token in either the isolated HOME or host keyring.
 			var isoHome string
+			var forceFile string
 			for _, kv := range env {
 				if strings.HasPrefix(kv, "HOME=") {
 					isoHome = strings.TrimPrefix(kv, "HOME=")
 				}
+				if strings.HasPrefix(kv, agyForceFileTokenStorageEnv+"=") {
+					forceFile = strings.TrimPrefix(kv, agyForceFileTokenStorageEnv+"=")
+				}
 			}
 			if isoHome != "" {
+				if forceFile != "1" {
+					t.Errorf("expected %s=1 for isolated inactive probe, got %q", agyForceFileTokenStorageEnv, forceFile)
+				}
 				tokPath := filepath.Join(isoHome, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 				_ = writeFileAtomic(tokPath, []byte(`{"id_token_email":"inactive@example.com","token":{"access_token":"inactive-refreshed-tok"}}`), 0o600)
 			} else {

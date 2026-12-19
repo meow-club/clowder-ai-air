@@ -598,23 +598,21 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Accou
 		)
 	}
 
-	tokPath := filepath.Join(cliDir, "antigravity-oauth-token")
+	tokPath := filepath.Join(cliDir, agyLegacyTokenFileName)
 	if err := writeFileAtomic(tokPath, append(rawAuth, '\n'), 0o600); err != nil {
 		return nil, nil, nil, err
 	}
 
 	origAuth := cloneRaw(rawAuth)
 	syncBack := func(_ context.Context) (json.RawMessage, json.RawMessage, bool) {
-		latest, ok := readFileTrimmed(tokPath)
+		latest, ok := readAgyTokenFileInDir(cliDir)
 		if !ok || rawEqual(latest, origAuth) {
 			return nil, nil, false
 		}
 		return latest, nil, true
 	}
 
-	return isolatedHomeEnv(profileDir, map[string]string{
-			"AGY_NO_KEYRING": "1",
-		}),
+	return agyIsolatedHomeEnv(profileDir),
 		[]string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 		syncBack,
 		nil

@@ -252,11 +252,77 @@ func TestRemoveActiveAccountWithBackupSwitchesHostFirst(t *testing.T) {
 }
 
 func TestIsolatedHomeEnvSetsUserProfileOnWindows(t *testing.T) {
-	env := isolatedHomeEnv("/tmp/iso", map[string]string{"AGY_NO_KEYRING": "1"})
-	if env["HOME"] != "/tmp/iso" || env["AGY_NO_KEYRING"] != "1" {
+	env := agyIsolatedHomeEnv("/tmp/iso")
+	if env["HOME"] != "/tmp/iso" || env[agyForceFileTokenStorageEnv] != "1" {
 		t.Fatalf("unexpected env: %+v", env)
+	}
+	if _, hasLegacyDeadVar := env["AGY_NO_KEYRING"]; hasLegacyDeadVar {
+		t.Fatalf("unexpected dead AGY_NO_KEYRING env var: %+v", env)
 	}
 	if runtime.GOOS == "windows" && env["USERPROFILE"] != "/tmp/iso" {
 		t.Fatalf("expected USERPROFILE set on windows, got %+v", env)
+	}
+}
+
+func TestAntigravityIsolatedLoginAndRuntimeForceFileTokenStorage(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	m := NewManager(filepath.Join(tmp, "accounts.json"))
+
+	// 1. PrepareIsolatedLogin must set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 so agy login
+	// does not attempt to touch OS Keychain under the temp HOME (which fails on macOS with
+	// errSecNoSuchKeychain).
+	dir, extraEnv, _, err := m.PrepareIsolatedLoginDir(AdapterAntigravity)
+	if err != nil {
+		t.Fatalf("PrepareIsolatedLoginDir: %v", err)
+	}
+	defer os.RemoveAll(dir)
+	if extraEnv["HOME"] != dir {
+		t.Fatalf("expected HOME=%q, got %+v", dir, extraEnv)
+	}
+	if extraEnv[agyForceFileTokenStorageEnv] != "1" {
+		t.Fatalf("expected %s=1, got %+v", agyForceFileTokenStorageEnv, extraEnv)
+	}
+
+	// 2. ImportFromIsolatedDir must accept unified token file name as well as legacy name.
+	cliDir := filepath.Join(dir, ".gemini", "antigravity-cli")
+	legacyRaw := []byte(`{"token":{"access_token":"leg-a","refresh_token":"leg-r"},"auth_method":"consumer","id_token_email":"legacy-iso@gmail.com"}`)
+	if err := writeFileAtomic(filepath.Join(cliDir, agyLegacyTokenFileName), legacyRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unifiedRaw := []byte(`{"token":{"access_token":"uni-a","refresh_token":"uni-r"},"auth_method":"consumer","unified":true,"id_token_email":"unified-iso@gmail.com"}`)
+	if err := writeFileAtomic(filepath.Join(cliDir, agyUnifiedTokenFileName), unifiedRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	view, err := m.ImportFromIsolatedDir(ctx, AdapterAntigravity, dir, "Unified")
+	if err != nil {
+		t.Fatalf("ImportFromIsolatedDir unified: %v", err)
+	}
+	if view.Email != "unified-iso@gmail.com" {
+		t.Fatalf("expected unified token file preferred over legacy, got %+v", view)
+	}
+
+	// 3. PrepareRuntime must also set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 and syncBack rotated tokens.
+	profileDir := filepath.Join(tmp, "profile")
+	acc := Account{
+		ID:      view.ID,
+		Adapter: AdapterAntigravity,
+		Email:   view.Email,
+		Auth:    unifiedRaw,
+	}
+	rtEnv, _, syncBack, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		t.Fatalf("PrepareRuntime: %v", err)
+	}
+	if rtEnv[agyForceFileTokenStorageEnv] != "1" || rtEnv["HOME"] != profileDir {
+		t.Fatalf("unexpected runtime env: %+v", rtEnv)
+	}
+	rotated := []byte(`{"token":{"access_token":"uni-a-rotated","refresh_token":"uni-r"},"auth_method":"consumer","unified":true,"id_token_email":"unified-iso@gmail.com"}`)
+	if err := writeFileAtomic(filepath.Join(profileDir, ".gemini", "antigravity-cli", agyUnifiedTokenFileName), rotated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	latest, _, changed := syncBack(ctx)
+	if !changed || !strings.Contains(string(latest), "uni-a-rotated") {
+		t.Fatalf("expected syncBack to capture rotated unified token, changed=%v latest=%q", changed, string(latest))
 	}
 }

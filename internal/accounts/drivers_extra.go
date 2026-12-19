@@ -186,10 +186,36 @@ func parseAgyTokenJSON(raw []byte) (email string, ok bool) {
 }
 
 const (
-	agyKeyringService = "gemini"
-	agyUnifiedAccount = "antigravity-unified"
-	agyLegacyAccount  = "antigravity"
+	agyKeyringService           = "gemini"
+	agyUnifiedAccount           = "antigravity-unified"
+	agyLegacyAccount            = "antigravity"
+	agyForceFileTokenStorageEnv = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+	agyUnifiedTokenFileName     = "antigravity-oauth-token-unified"
+	agyLegacyTokenFileName      = "antigravity-oauth-token"
 )
+
+// agyIsolatedHomeEnv returns an isolated HOME/USERPROFILE environment that forces agy CLI
+// to use file-based token storage inside dir instead of touching the host OS keyring.
+func agyIsolatedHomeEnv(dir string) map[string]string {
+	return isolatedHomeEnv(dir, map[string]string{
+		agyForceFileTokenStorageEnv: "1",
+	})
+}
+
+// readAgyTokenFileInDir reads an Antigravity OAuth token file from cliDir, preferring
+// the unified file name when present and falling back to the legacy file name.
+func readAgyTokenFileInDir(cliDir string) ([]byte, bool) {
+	if strings.TrimSpace(cliDir) == "" {
+		return nil, false
+	}
+	for _, name := range []string{agyUnifiedTokenFileName, agyLegacyTokenFileName} {
+		p := filepath.Join(cliDir, name)
+		if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			return bytes.TrimSpace(b), true
+		}
+	}
+	return nil, false
+}
 
 func agyTokenHasUnifiedFlag(raw []byte) bool {
 	var doc struct {
@@ -236,9 +262,12 @@ func (antigravityDriver) readLiveRaw(ctx context.Context, m *Manager) ([]byte, s
 		}
 	}
 	if p := m.agyTokenPathFn(); p != "" {
-		if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
-			if raw, em, hit := tryCandidate(b); hit {
-				return raw, em, true
+		candidates := []string{filepath.Join(filepath.Dir(p), agyUnifiedTokenFileName), p}
+		for _, cand := range candidates {
+			if b, err := os.ReadFile(cand); err == nil && len(bytes.TrimSpace(b)) > 0 {
+				if raw, em, hit := tryCandidate(b); hit {
+					return raw, em, true
+				}
 			}
 		}
 	}
@@ -321,16 +350,15 @@ func (antigravityDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]st
 	if err != nil {
 		return "", nil, nil, err
 	}
-	// Run agy login with isolated HOME/USERPROFILE + AGY_NO_KEYRING=1 so it writes the token file cleanly without touching Keyring.
-	return dir, isolatedHomeEnv(dir, map[string]string{
-		"AGY_NO_KEYRING": "1",
-	}), []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}, nil
+	// Run agy login with isolated HOME/USERPROFILE + AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+	// so agy writes the OAuth token file cleanly inside dir instead of hitting OS Keychain.
+	return dir, agyIsolatedHomeEnv(dir), []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}, nil
 }
 
 func (antigravityDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
-	p := filepath.Join(dir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	raw, err := os.ReadFile(p)
-	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+	cliDir := filepath.Join(dir, ".gemini", "antigravity-cli")
+	raw, ok := readAgyTokenFileInDir(cliDir)
+	if !ok {
 		return Account{}, errors.New("未检测到 Antigravity 登录凭证，请确认授权已完成")
 	}
 	decoded := decodeGoKeyringValue(string(raw))
@@ -391,18 +419,18 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	var tmpDir string
 	var tokFile string
 	if !isActive {
-		// Isolate non-active Antigravity probe into a temporary HOME with AGY_NO_KEYRING=1.
+		// Isolate non-active Antigravity probe into a temporary HOME with file-based token storage.
 		var err error
 		tmpDir, err = os.MkdirTemp("", "clowder-agy-probe-*")
 		if err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
 		defer os.RemoveAll(tmpDir)
-		tokFile = filepath.Join(tmpDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+		tokFile = filepath.Join(tmpDir, ".gemini", "antigravity-cli", agyLegacyTokenFileName)
 		if err := writeFileAtomic(tokFile, acc.Auth, 0o600); err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
-		env = envWithOverrides(isolatedHomeEnv(tmpDir, map[string]string{"AGY_NO_KEYRING": "1"}))
+		env = envWithOverrides(agyIsolatedHomeEnv(tmpDir))
 	}
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -468,7 +496,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	if isActive {
 		authRaw = m.ActiveAntigravityAuthRaw(ctx)
 	} else if tokFile != "" {
-		if refreshed, err := os.ReadFile(tokFile); err == nil && len(bytes.TrimSpace(refreshed)) > 0 {
+		if refreshed, ok := readAgyTokenFileInDir(filepath.Dir(tokFile)); ok {
 			authRaw = refreshed
 		}
 	}
