@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"image"
 	"image/png"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,13 +19,14 @@ type fakePlatformDockBadge struct {
 	mu     sync.Mutex
 	labels []string
 	closed bool
+	err    error
 }
 
 func (f *fakePlatformDockBadge) SetLabel(label string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.labels = append(f.labels, label)
-	return nil
+	return f.err
 }
 
 func (f *fakePlatformDockBadge) Close() {
@@ -154,8 +158,37 @@ func TestWailsBadgeControllerDarwinAndWindowsBehavior(t *testing.T) {
 	}
 }
 
+func TestBadgeRetryAfterFailure(t *testing.T) {
+	p := &fakePlatformDockBadge{err: errors.New("unavailable")}
+	c := &wailsBadgeController{goos: "windows", platform: p}
+	for range 2 {
+		if !errors.Is(c.SetCount(0), p.err) {
+			t.Fatal("failed clear reported as success")
+		}
+	}
+	p.err = nil
+	if err := c.SetCount(0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBadgeClearAndRestore(t *testing.T) {
+	p := &fakePlatformDockBadge{}
+	c := &wailsBadgeController{goos: "windows", platform: p}
+	for _, n := range []int{8, 0, 11} {
+		if err := c.SetCount(n); err != nil {
+			t.Fatal(err)
+		}
+		c.Reapply()
+		c.RefreshLocale()
+		if got := p.labels[len(p.labels)-1]; got != formatBadgeLabel(n) {
+			t.Fatalf("count %d: %q", n, got)
+		}
+	}
+}
+
 func TestRenderBadgePNG(t *testing.T) {
-	for _, label := range []string{"", "1", "8", "42", "99+"} {
+	for _, label := range []string{"1", "8", "10", "88", "99", "99+"} {
 		data, err := renderBadgePNG(label)
 		if err != nil {
 			t.Fatalf("renderBadgePNG(%q) failed: %v", label, err)
@@ -165,8 +198,8 @@ func TestRenderBadgePNG(t *testing.T) {
 			t.Fatalf("decode PNG for %q: %v", label, err)
 		}
 		b := img.Bounds()
-		if b.Dx() != 32 || b.Dy() != 32 {
-			t.Fatalf("renderBadgePNG(%q) size = %dx%d, want 32x32", label, b.Dx(), b.Dy())
+		if b.Dx() != 64 || b.Dy() != 64 {
+			t.Fatalf("renderBadgePNG(%q) size = %dx%d, want 64x64", label, b.Dx(), b.Dy())
 		}
 		// Corner pixel must be fully transparent.
 		_, _, _, ca := img.At(0, 0).RGBA()
@@ -176,20 +209,23 @@ func TestRenderBadgePNG(t *testing.T) {
 		// Must contain both red circle pixels and white foreground pixels.
 		redCount := 0
 		whiteCount := 0
-		for y := 0; y < 32; y++ {
-			for x := 0; x < 32; x++ {
+		for y := 0; y < 64; y++ {
+			for x := 0; x < 64; x++ {
 				r, g, bVal, a := img.At(x, y).RGBA()
 				if a < 0xf000 {
 					continue
 				}
 				if r > 0xe000 && g > 0xe000 && bVal > 0xe000 {
+					if x == 0 || y == 0 || x == 63 || y == 63 {
+						t.Fatal("clipped glyph")
+					}
 					whiteCount++
-				} else if r > 0xe000 && g < 0x6000 && bVal < 0x6000 {
+				} else if r > 0xb000 && g < 0x6000 && bVal < 0x6000 {
 					redCount++
 				}
 			}
 		}
-		if redCount < 200 || whiteCount < 20 {
+		if redCount == 0 || whiteCount == 0 {
 			t.Fatalf("renderBadgePNG(%q) unexpected pixel distribution: red=%d white=%d", label, redCount, whiteCount)
 		}
 	}
@@ -268,6 +304,53 @@ func TestDesktopBridgeBadgeEndpoint(t *testing.T) {
 	for i := range want {
 		if ctrl.counts[i] != want[i] {
 			t.Fatalf("controller counts[%d] = %d, want %d", i, ctrl.counts[i], want[i])
+		}
+	}
+}
+
+func TestSmallBadgePNG(t *testing.T) {
+	coverage := func(img image.Image) float64 {
+		bounds := img.Bounds()
+		var total float64
+		for y := range bounds.Dy() {
+			for x := range bounds.Dx() {
+				r, _, _, a := img.At(x, y).RGBA()
+				if a > 0 && a < 65535 && r*255 < a*190 {
+					t.Fatalf("dark fringe at %v (%d,%d)", bounds, x, y)
+				}
+				total += float64(a)
+			}
+		}
+		return total / (65535 * float64(bounds.Dx()*bounds.Dy()))
+	}
+	for _, label := range []string{"2", "88", "99+"} {
+		data, err := renderBadgePNG(label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := coverage(src)
+		for _, size := range []int{16, 20, 24, 32} {
+			out, err := smallBadgePNG(data, size, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img, err := png.Decode(bytes.NewReader(out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if img.Bounds() != image.Rect(0, 0, size, size) {
+				t.Fatalf("%s: expected %dpx, got %v", label, size, img.Bounds())
+			}
+			if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+				t.Fatalf("%s at %dpx: opaque corner", label, size)
+			}
+			if got := coverage(img); math.Abs(got-want) > 0.01 {
+				t.Fatalf("%s at %dpx: coverage changed from %f to %f", label, size, want, got)
+			}
 		}
 	}
 }

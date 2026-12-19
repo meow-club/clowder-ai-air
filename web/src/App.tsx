@@ -758,12 +758,21 @@ export function App() {
     [pendingApprovals, topics, activeViewedTopicId],
   );
 
+  const desktopBadgeCount = notificationPrefs.desktopBadgeEnabled ? unreadBadgeCount : 0;
+  const [badgeFailed, setBadgeFailed] = useState(false);
+  const [badgeRetry, setBadgeRetry] = useState(0);
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    let current = true;
+    void setDesktopBadgeCount(desktopBadgeCount).then((ok) => {
+      if (current) setBadgeFailed(!ok);
+    });
+    return () => { current = false; };
+  }, [desktopBadgeCount, badgeRetry]);
+
   useEffect(() => {
     document.title = formatDocumentTitleWithBadge(unreadBadgeCount);
-    if (isDesktopApp()) {
-      void setDesktopBadgeCount(unreadBadgeCount);
-      return;
-    }
+    if (isDesktopApp()) return;
     const nav = navigator as Navigator & {
       setAppBadge?: (count?: number) => Promise<void>;
       clearAppBadge?: () => Promise<void>;
@@ -3148,6 +3157,7 @@ export function App() {
           resolvedLocale={resolvedLocale}
           newTopicButtonPosition={newTopicButtonPosition}
           replyFoldMode={replyFoldMode}
+          onRetryBadge={badgeFailed ? () => setBadgeRetry((value) => value + 1) : undefined}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
           initialProvider={settingsInitialTab === "accounts" ? settingsProvider : undefined}

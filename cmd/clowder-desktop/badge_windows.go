@@ -270,6 +270,9 @@ func (w *windowsDockBadge) applyState(taskbar **w32.ITaskbarList3, req badgeUpda
 		return
 	}
 	pngBytes, err := renderBadgePNG(req.label)
+	if err == nil {
+		pngBytes, err = smallBadgePNG(pngBytes, w32.GetSystemMetrics(w32.SM_CXSMICON), w32.GetSystemMetrics(w32.SM_CYSMICON))
+	}
 	if err != nil {
 		log.Printf("desktop: windows badge: render PNG %q failed: %v", req.label, err)
 		return
