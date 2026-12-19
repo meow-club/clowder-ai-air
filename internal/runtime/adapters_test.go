@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -721,5 +722,125 @@ done
 	}
 	if errCount != 1 || !strings.Contains(errMsg, "Not signed in") {
 		t.Fatalf("expected single auth error event, got count=%d msg=%q", errCount, errMsg)
+	}
+}
+
+func runPiRecoveryHelper(mode string) {
+	scan := bufio.NewScanner(os.Stdin)
+	prompted := false
+	for scan.Scan() {
+		var q struct{ ID, Type string }
+		if json.Unmarshal(scan.Bytes(), &q) != nil {
+			return
+		}
+		reply := func(data string) {
+			fmt.Printf(`{"type":"response","id":%q,"command":%q,"success":true,"data":%s}`+"\n", q.ID, q.Type, data)
+		}
+		switch q.Type {
+		case "get_state":
+			if !prompted && mode == "cold" {
+				continue
+			}
+			if !prompted && (mode == "fast" || mode == "cancel") {
+				fmt.Printf(`{"type":"response","id":%q,"command":"get_state","success":false,"error":"not ready"}`+"\n", q.ID)
+				continue
+			}
+			reply(`{"sessionId":"pi-test","model":{"provider":"google-ai-ultra","id":"gemini-4-neon"}}`)
+			if prompted && mode == "fast" {
+				fmt.Println(`{"type":"agent_end"}`)
+				return
+			}
+		case "prompt":
+			prompted = true
+			reply("{}")
+			switch mode {
+			case "cold":
+				for range 100 {
+					fmt.Println(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"x"}}`)
+				}
+			case "fast", "cancel":
+			default:
+				fmt.Println(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"ECONNRESET"}}`)
+				if mode == "eof" {
+					return
+				}
+				if mode == "legacy" {
+					fmt.Println(`{"type":"agent_end"}`)
+					continue
+				}
+				fmt.Println(`{"type":"agent_end","willRetry":true}`)
+				fmt.Println(`{"type":"auto_retry_start","attempt":1,"maxAttempts":1,"delayMs":10,"errorMessage":"ECONNRESET"}`)
+				if mode == "success" {
+					fmt.Println(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"ok"}]}}`)
+				} else {
+					fmt.Println(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Google stream ended before interaction.completed"}}`)
+				}
+				fmt.Println(`{"type":"agent_end","willRetry":false}`)
+			}
+		case "steer":
+			reply("{}")
+			fmt.Println(`{"type":"agent_settled"}`)
+		case "abort":
+			reply("{}")
+			return
+		}
+	}
+}
+
+func TestPiRunnerRecovery(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mode, wantErr string }{
+		{"success", ""}, {"exhausted", "Google stream ended before interaction.completed"}, {"legacy", "ECONNRESET"}, {"eof", "ECONNRESET"}, {"cold", ""}, {"fast", ""}, {"cancel", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			runner := PiRunner{Binary: bin, SessionDir: t.TempDir()}
+			h, err := runner.Run(ctx, RunRequest{Prompt: "test", Env: map[string]string{"GO_PARITY_HELPER": "pi-recovery-" + tc.mode}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.mode == "cancel" {
+				cancel()
+			}
+			var text string
+			var errs []string
+			var session, done bool
+			for ev := range h.Events() {
+				switch ev.Kind {
+				case EventSessionInit:
+					session = ev.SessionID == "pi-test" && ev.Model == "gemini-4-neon"
+					if tc.mode == "cold" {
+						if err := h.Steer(ctx, "finish"); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case EventTextDelta:
+					text += ev.Text
+				case EventError:
+					errs = append(errs, ev.Err)
+				case EventDone:
+					done = true
+				}
+			}
+			if !done || ctx.Err() == context.DeadlineExceeded {
+				t.Fatalf("turn did not finish: %v", errs)
+			}
+			if tc.mode == "cancel" {
+				return
+			}
+			if tc.wantErr == "" && len(errs) != 0 || tc.wantErr != "" && (len(errs) != 1 || errs[0] != tc.wantErr) {
+				t.Fatalf("errors %q, want %q", errs, tc.wantErr)
+			}
+			if tc.mode == "success" && text != "ok" {
+				t.Fatalf("retry output %q", text)
+			}
+			if tc.mode == "cold" && (!session || len(text) != 100) {
+				t.Fatalf("session=%v, text length=%d", session, len(text))
+			}
+		})
 	}
 }

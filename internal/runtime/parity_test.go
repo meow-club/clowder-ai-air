@@ -68,6 +68,10 @@ func TestAllBuiltinHarnessesRuntimeParity(t *testing.T) {
 	}
 }
 func runParityHelper(mode string) {
+	if strings.HasPrefix(mode, "pi-recovery-") {
+		runPiRecoveryHelper(strings.TrimPrefix(mode, "pi-recovery-"))
+		return
+	}
 	if mode == "argv" {
 		os.WriteFile(os.Getenv("PARITY_FILE"), []byte(strings.Join(os.Args, " ")), 0600)
 		if strings.Contains(strings.Join(os.Args, " "), "--session-id resume") {
