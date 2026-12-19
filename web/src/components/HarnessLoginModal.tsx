@@ -156,11 +156,13 @@ export function HarnessLoginModal({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         void handleClose();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   });
 
   const handleClose = async () => {
@@ -353,14 +355,14 @@ export function HarnessLoginModal({
                       href={flow.authUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="btn-primary login-open-btn"
+                      className="btn primary login-open-btn"
                     >
                       <ExternalLink size={14} />
                       <span>{L("在浏览器打开登录页", "Open sign-in page")}</span>
                     </a>
                     <button
                       type="button"
-                      className="btn-ghost login-copy-btn"
+                      className="btn ghost login-copy-btn"
                       onClick={() => void handleCopy("url", flow.authUrl!)}
                     >
                       {copiedKey === "url" ? <Check size={13} /> : <Copy size={13} />}
@@ -391,7 +393,7 @@ export function HarnessLoginModal({
                     />
                     <button
                       type="submit"
-                      className="btn-ghost"
+                      className="btn ghost"
                       disabled={!callbackInput.trim() || sendingInput}
                     >
                       {sendingInput ? L("提交中...", "Submitting…") : L("提交", "Submit")}
@@ -421,13 +423,13 @@ export function HarnessLoginModal({
         <div className="login-modal-foot">
           {isSucceeded ? (
             <>
-              <button type="button" className="btn-ghost" onClick={onClose}>
+              <button type="button" className="btn ghost" onClick={onClose}>
                 {L("关闭", "Close")}
               </button>
               {request.topicId && request.agentId && onRetryAgent && (
                 <button
                   type="button"
-                  className="btn-primary"
+                  className="btn primary"
                   disabled={retrying}
                   onClick={() => void handleRetry()}
                 >
@@ -444,14 +446,14 @@ export function HarnessLoginModal({
             <>
               <button
                 type="button"
-                className="btn-ghost"
+                className="btn ghost"
                 onClick={() => void handleClose()}
               >
                 {L("取消", "Cancel")}
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn primary"
                 onClick={() => void launchFlow(request.adapter, selectedMethod)}
               >
                 <RefreshCw size={13} />
@@ -461,7 +463,7 @@ export function HarnessLoginModal({
           ) : (
             <button
               type="button"
-              className="btn-ghost"
+              className="btn ghost"
               onClick={() => void handleClose()}
             >
               {isRunning ? L("取消登录", "Cancel sign-in") : L("关闭", "Close")}

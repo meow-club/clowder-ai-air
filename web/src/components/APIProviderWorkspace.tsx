@@ -63,18 +63,23 @@ export function APIProviderWorkspace({
   const [baseUrlDraft, setBaseUrlDraft] = useState(provider.baseUrl);
   const [modelsDraft, setModelsDraft] = useState((provider.models ?? []).join(", "));
   const [busySyncTarget, setBusySyncTarget] = useState("");
-  const [busyProbeKeyId, setBusyProbeKeyId] = useState("");
+  const [busyProbeKeyIds, setBusyProbeKeyIds] = useState<Set<string>>(() => new Set());
   const [busyActiveKeyId, setBusyActiveKeyId] = useState("");
   const [confirmRemoveKeyId, setConfirmRemoveKeyId] = useState("");
   const [confirmRemoveProvider, setConfirmRemoveProvider] = useState(false);
+
+  const modelsCsv = (provider.models ?? []).join(", ");
 
   useEffect(() => {
     setExpandedKeyId("");
     setConfirmRemoveKeyId("");
     setConfirmRemoveProvider(false);
+  }, [provider.id]);
+
+  useEffect(() => {
     setBaseUrlDraft(provider.baseUrl);
-    setModelsDraft((provider.models ?? []).join(", "));
-  }, [provider.id, provider.baseUrl, provider.models]);
+    setModelsDraft(modelsCsv);
+  }, [provider.id, provider.baseUrl, modelsCsv]);
 
   const expandedKey = useMemo(
     () => provider.keys.find((k) => k.id === expandedKeyId) ?? null,
@@ -149,8 +154,12 @@ export function APIProviderWorkspace({
   };
 
   const handleProbeKey = async (k: APIProviderKeyView) => {
-    if (busyProbeKeyId) return;
-    setBusyProbeKeyId(k.id);
+    if (busyProbeKeyIds.has(k.id)) return;
+    setBusyProbeKeyIds((prev) => {
+      const next = new Set(prev);
+      next.add(k.id);
+      return next;
+    });
     onClearNotice();
     try {
       const res = await api.probeAPIProviderKey(provider.id, k.id);
@@ -165,7 +174,12 @@ export function APIProviderWorkspace({
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusyProbeKeyId("");
+      setBusyProbeKeyIds((prev) => {
+        if (!prev.has(k.id)) return prev;
+        const next = new Set(prev);
+        next.delete(k.id);
+        return next;
+      });
     }
   };
 
@@ -270,7 +284,7 @@ export function APIProviderWorkspace({
           </div>
           <button
             type="button"
-            className="btn sm"
+            className="btn btn-sm"
             onClick={() => onOpenAddKey(provider)}
           >
             <Plus size={12} />
@@ -358,7 +372,7 @@ export function APIProviderWorkspace({
             const expanded = expandedKeyId === k.id;
             const boundAgents = boundAgentsByBindingId.get(k.bindingId) ?? [];
             const probeDisplay = k.probe?.balance || k.probe?.status || "";
-            const isProbing = busyProbeKeyId === k.id;
+            const isProbing = busyProbeKeyIds.has(k.id);
 
             return (
               <div key={k.id} className="acct-card">

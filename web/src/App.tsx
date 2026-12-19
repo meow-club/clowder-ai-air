@@ -2392,6 +2392,7 @@ export function App() {
           />
         ) : usageOpen ? (
           <UsagePage
+            agents={agents}
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);
               setSceneExpanded(false);

@@ -425,13 +425,6 @@
   min-width: 0;
 }
 
-.usage-row-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 99px;
-  flex-shrink: 0;
-}
-
 .usage-row-text {
   display: flex;
   flex-direction: column;
@@ -928,6 +921,7 @@
 
 .usage-mini-bar-top {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   font-size: 12px;
@@ -939,6 +933,25 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.usage-mini-bar-name.is-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.usage-mini-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-member-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .usage-mini-bar-val {

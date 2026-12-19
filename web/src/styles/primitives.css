@@ -646,6 +646,10 @@
   font-weight: 400;
 }
 
+.custom-pop > * {
+  flex-shrink: 0;
+}
+
 .custom-pop-sec {
   padding: 4px 8px 3px;
   font-size: 11px;

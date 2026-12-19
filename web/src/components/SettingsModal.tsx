@@ -557,6 +557,7 @@ export function SettingsModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === "Escape") {
         if (openPop !== "none") {
           setOpenPop("none");
@@ -646,7 +647,7 @@ export function SettingsModal({
   useEffect(() => {
     const nextId = selectedAgent?.id ?? "";
     const nextSig = selectedAgent
-      ? `${selectedAgent.id}|${selectedAgent.displayName}|${selectedAgent.name}|${selectedAgent.customName ? 1 : 0}|${selectedAgent.avatar}|${uiStyle}`
+      ? `${selectedAgent.id}|${selectedAgent.displayName}|${selectedAgent.name}|${selectedAgent.customName ? 1 : 0}|${selectedAgent.avatar}|${selectedAgent.accountId ?? ""}|${uiStyle}`
       : "";
     const switchedAgent = nextId !== activeAgentIdRef.current;
     const idleRemoteSync =
@@ -1762,110 +1763,121 @@ export function SettingsModal({
                                       {!isBound && <Check size={13} color="var(--blue)" />}
                                     </button>
 
-                                    <div className="custom-pop-div" />
-                                    <div className="custom-pop-sec">
-                                      {isBYOK
-                                        ? L("独立绑定 API 密钥（并发隔离）", "Dedicated API key (isolated concurrency)")
-                                        : L("独立绑定账号（可并发隔离）", "Dedicated account (isolated concurrency)")}
-                                    </div>
-
-                                    {isBYOK ? (
-                                      providerKeyOptions.length > 0 ? (
-                                        providerKeyOptions.map((opt) => {
-                                          const isSel = draft.accountId === opt.id;
-                                          const optDot = opt.invalid
-                                            ? "is-danger"
-                                            : opt.active
-                                              ? "is-blue"
-                                              : "is-ok";
-                                          return (
-                                            <button
-                                              key={opt.id}
-                                              type="button"
-                                              className={`custom-pop-item member-acct-opt${opt.invalid ? " is-disabled" : ""}`}
-                                              disabled={opt.invalid}
-                                              onClick={() => {
-                                                updateMemberDraft(
-                                                  { ...draft, accountId: opt.id },
-                                                  aliasesText,
-                                                  true,
-                                                );
-                                                setOpenPop("none");
-                                              }}
-                                            >
-                                              <span className={`member-acct-dot ${optDot}`} />
-                                              <span className="member-acct-opt-txt">
-                                                <span className="member-acct-opt-name">
-                                                  {opt.label}
-                                                </span>
-                                                {opt.sub && (
-                                                  <span className="member-acct-opt-sub">
-                                                    {opt.sub}
-                                                  </span>
-                                                )}
-                                              </span>
-                                              {isSel && <Check size={13} color="var(--blue)" />}
-                                            </button>
-                                          );
-                                        })
-                                      ) : (
-                                        <div className="member-acct-empty">
-                                          {L("暂无已保存的 API 服务商密钥", "No saved API provider keys")}
+                                    {isBYOK && (
+                                      <>
+                                        <div className="custom-pop-div" />
+                                        <div className="custom-pop-sec">
+                                          {L("独立绑定 API 密钥（并发隔离）", "Dedicated API key (isolated concurrency)")}
                                         </div>
-                                      )
-                                    ) : adapterAccounts.length > 0 ? (
-                                      adapterAccounts.map((acc) => {
-                                        const isSel = draft.accountId === acc.id;
-                                        const accDot = acc.lapsed
-                                          ? "is-danger"
-                                          : acc.active
-                                            ? "is-blue"
-                                            : "is-ok";
-                                        const subText = acc.lapsed
-                                          ? L("凭据已失效，请先重登", "Credentials expired; sign in again")
-                                          : [
-                                              acc.email && acc.email !== acc.alias
-                                                ? acc.email
-                                                : "",
-                                              acc.plan || "",
-                                              acc.active ? L("本机当前", "Active local") : "",
-                                            ]
-                                              .filter(Boolean)
-                                              .join(" · ");
-                                        return (
-                                          <button
-                                            key={acc.id}
-                                            type="button"
-                                            className={`custom-pop-item member-acct-opt${acc.lapsed ? " is-disabled" : ""}`}
-                                            disabled={Boolean(acc.lapsed)}
-                                            onClick={() => {
-                                              updateMemberDraft(
-                                                { ...draft, accountId: acc.id },
-                                                aliasesText,
-                                                true,
-                                              );
-                                              setOpenPop("none");
-                                            }}
-                                          >
-                                            <span className={`member-acct-dot ${accDot}`} />
-                                            <span className="member-acct-opt-txt">
-                                              <span className="member-acct-opt-name">
-                                                {acc.alias}
-                                              </span>
-                                              {subText && (
-                                                <span className="member-acct-opt-sub">
-                                                  {subText}
+                                        {providerKeyOptions.length > 0 ? (
+                                          providerKeyOptions.map((opt) => {
+                                            const isSel = draft.accountId === opt.id;
+                                            const optDot = opt.invalid
+                                              ? "is-danger"
+                                              : opt.active
+                                                ? "is-blue"
+                                                : "is-ok";
+                                            return (
+                                              <button
+                                                key={opt.id}
+                                                type="button"
+                                                className={`custom-pop-item member-acct-opt${opt.invalid ? " is-disabled" : ""}`}
+                                                disabled={opt.invalid}
+                                                onClick={() => {
+                                                  updateMemberDraft(
+                                                    { ...draft, accountId: opt.id },
+                                                    aliasesText,
+                                                    true,
+                                                  );
+                                                  setOpenPop("none");
+                                                }}
+                                              >
+                                                <span className={`member-acct-dot ${optDot}`} />
+                                                <span className="member-acct-opt-txt">
+                                                  <span className="member-acct-opt-name">
+                                                    {opt.label}
+                                                  </span>
+                                                  {opt.sub && (
+                                                    <span className="member-acct-opt-sub">
+                                                      {opt.sub}
+                                                    </span>
+                                                  )}
                                                 </span>
-                                              )}
-                                            </span>
-                                            {isSel && <Check size={13} color="var(--blue)" />}
-                                          </button>
-                                        );
-                                      })
-                                    ) : (
-                                      <div className="member-acct-empty">
-                                        {L(`暂无已保存的 ${currentHarness.label} 账号`, `No saved ${currentHarness.label} accounts`)}
-                                      </div>
+                                                {isSel && <Check size={13} color="var(--blue)" />}
+                                              </button>
+                                            );
+                                          })
+                                        ) : (
+                                          <div className="member-acct-empty">
+                                            {L("暂无已保存的 API 服务商密钥", "No saved API provider keys")}
+                                          </div>
+                                        )}
+                                      </>
+                                    )}
+
+                                    {(!isBYOK || adapterAccounts.length > 0) && (
+                                      <>
+                                        <div className="custom-pop-div" />
+                                        <div className="custom-pop-sec">
+                                          {isBYOK
+                                            ? L("独立绑定原生账号（可并发隔离）", "Dedicated native account (isolated concurrency)")
+                                            : L("独立绑定账号（可并发隔离）", "Dedicated account (isolated concurrency)")}
+                                        </div>
+                                        {adapterAccounts.length > 0 ? (
+                                          adapterAccounts.map((acc) => {
+                                            const isSel = draft.accountId === acc.id;
+                                            const accDot = acc.lapsed
+                                              ? "is-danger"
+                                              : acc.active
+                                                ? "is-blue"
+                                                : "is-ok";
+                                            const subText = acc.lapsed
+                                              ? L("凭据已失效，请先重登", "Credentials expired; sign in again")
+                                              : [
+                                                  acc.email && acc.email !== acc.alias
+                                                    ? acc.email
+                                                    : "",
+                                                  acc.plan || "",
+                                                  acc.active ? L("本机当前", "Active local") : "",
+                                                ]
+                                                  .filter(Boolean)
+                                                  .join(" · ");
+                                            return (
+                                              <button
+                                                key={acc.id}
+                                                type="button"
+                                                className={`custom-pop-item member-acct-opt${acc.lapsed ? " is-disabled" : ""}`}
+                                                disabled={Boolean(acc.lapsed)}
+                                                onClick={() => {
+                                                  updateMemberDraft(
+                                                    { ...draft, accountId: acc.id },
+                                                    aliasesText,
+                                                    true,
+                                                  );
+                                                  setOpenPop("none");
+                                                }}
+                                              >
+                                                <span className={`member-acct-dot ${accDot}`} />
+                                                <span className="member-acct-opt-txt">
+                                                  <span className="member-acct-opt-name">
+                                                    {acc.alias}
+                                                  </span>
+                                                  {subText && (
+                                                    <span className="member-acct-opt-sub">
+                                                      {subText}
+                                                    </span>
+                                                  )}
+                                                </span>
+                                                {isSel && <Check size={13} color="var(--blue)" />}
+                                              </button>
+                                            );
+                                          })
+                                        ) : (
+                                          <div className="member-acct-empty">
+                                            {L(`暂无已保存的 ${currentHarness.label} 账号`, `No saved ${currentHarness.label} accounts`)}
+                                          </div>
+                                        )}
+                                      </>
                                     )}
 
                                     <div className="custom-pop-div" />

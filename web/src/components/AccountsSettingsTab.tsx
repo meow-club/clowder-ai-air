@@ -193,7 +193,8 @@ export function AccountsSettingsTab({
   const [expandedAccId, setExpandedAccId] = useState<string>("");
   const [aliasDraft, setAliasDraft] = useState("");
   const [busySwitchId, setBusySwitchId] = useState<string>("");
-  const [busyRefreshId, setBusyRefreshId] = useState<string>("");
+  const [autoProbeBusyId, setAutoProbeBusyId] = useState<string>("");
+  const [busyRefreshIds, setBusyRefreshIds] = useState<Set<string>>(() => new Set());
   const [busyRefreshAll, setBusyRefreshAll] = useState(false);
   const [busyRemoveId, setBusyRemoveId] = useState<string>("");
   const [busyRediscover, setBusyRediscover] = useState(false);
@@ -345,7 +346,7 @@ export function AccountsSettingsTab({
   // Revalidate the queue on list changes, but let in-flight probes finish while mounted.
   useEffect(() => {
     if (!currentCap?.supportsQuota || platformAccounts.length === 0) return;
-    return startQuotaProbes(platformAccounts, mountedRef, applySnap, setBusyRefreshId);
+    return startQuotaProbes(platformAccounts, mountedRef, applySnap, setAutoProbeBusyId);
   }, [currentCap?.supportsQuota, platformAccounts, applySnap]);
 
   const followingAgents = useMemo(() => {
@@ -454,8 +455,12 @@ export function AccountsSettingsTab({
   };
 
   const handleRefreshOne = async (id: string) => {
-    if (busyRefreshId) return;
-    setBusyRefreshId(id);
+    if (busyRefreshIds.has(id)) return;
+    setBusyRefreshIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     setErrMsg("");
     try {
       const res = await api.refreshAccountQuota(id);
@@ -468,7 +473,12 @@ export function AccountsSettingsTab({
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusyRefreshId("");
+      setBusyRefreshIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -610,12 +620,25 @@ export function AccountsSettingsTab({
     setAddOpen(true);
   };
 
-  const closeAddModal = () => {
+  const closeAddModal = useCallback(() => {
     void cancelAddFlow();
     setAddOpen(false);
     setAddFlow(null);
     setAddKeyTargetProvider(null);
-  };
+  }, [cancelAddFlow]);
+
+  useEffect(() => {
+    if (!addOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeAddModal();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [addOpen, closeAddModal]);
 
   const startIsolatedLogin = async (methodOverride?: string) => {
     await cancelAddFlow();
@@ -652,7 +675,11 @@ export function AccountsSettingsTab({
         });
       } else {
         activeFlowIdRef.current = "";
-        if (addFlow.error) setAddErr(addFlow.error);
+        setAddErr(
+          addFlow.error ||
+            L("授权登录未完成，请重新尝试", "Authorization did not complete. Please try again."),
+        );
+        setAddFlow(null);
       }
       return;
     }
@@ -785,7 +812,7 @@ export function AccountsSettingsTab({
         <div className="acct-head-actions">
           <button
             type="button"
-            className="btn ghost sm"
+            className="btn ghost btn-sm"
             disabled={addBusy}
             onClick={() => void handleImportMagpie()}
             title={L("从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号", "Import all supported CLI accounts from ~/.config/magpie/logins.json")}
@@ -798,7 +825,7 @@ export function AccountsSettingsTab({
           </button>
           <button
             type="button"
-            className="btn ghost sm"
+            className="btn ghost btn-sm"
             disabled={busyRefreshAll || (accounts.length === 0 && providers.length === 0)}
             onClick={() => void handleRefreshAll()}
             title={L("并发刷新所有账号额度与 API 服务商余额", "Refresh all account quotas and API provider balances")}
@@ -931,7 +958,7 @@ export function AccountsSettingsTab({
                   </div>
                   <button
                     type="button"
-                    className="btn sm"
+                    className="btn btn-sm"
                     onClick={() => openAddModal(currentCap.id, undefined, "", "account")}
                   >
                     <Plus size={12} />
@@ -1199,12 +1226,12 @@ export function AccountsSettingsTab({
                                   type="button"
                                   className="icon-btn acct-card-icon-btn"
                                   title={L("刷新此号状态", "Refresh account status")}
-                                  disabled={busyRefreshId === acc.id}
+                                  disabled={autoProbeBusyId === acc.id || busyRefreshIds.has(acc.id)}
                                   onClick={() => void handleRefreshOne(acc.id)}
                                 >
                                   <RefreshCw
                                     size={12}
-                                    className={busyRefreshId === acc.id ? "is-spinning" : ""}
+                                    className={autoProbeBusyId === acc.id || busyRefreshIds.has(acc.id) ? "is-spinning" : ""}
                                   />
                                 </button>
                               )}
@@ -1290,7 +1317,7 @@ export function AccountsSettingsTab({
                                 })()
                               ) : acc.quota?.error ? (
                                 <div className="acct-quota-hint is-err">{acc.quota.error}</div>
-                              ) : busyRefreshId === acc.id ? (
+                              ) : autoProbeBusyId === acc.id || busyRefreshIds.has(acc.id) ? (
                                 <div className="acct-quota-hint">{L("正在查询最新状态...", "Checking latest status...")}</div>
                               ) : (
                                 <div className="acct-quota-hint">{sourceText}</div>
@@ -1597,7 +1624,7 @@ export function AccountsSettingsTab({
                           <span className="acct-user-code">{addFlow.userCode}</span>
                           <button
                             type="button"
-                            className="btn sm"
+                            className="btn btn-sm"
                             onClick={() => void handleCopy(addFlow.userCode!, "code")}
                           >
                             {copiedKey === "code" ? <Check size={12} /> : <Copy size={12} />}
@@ -1611,7 +1638,7 @@ export function AccountsSettingsTab({
                           <div className="acct-auth-url">{addFlow.authUrl}</div>
                           <div className="acct-url-actions">
                             <a
-                              className="btn primary sm"
+                              className="btn primary btn-sm"
                               href={addFlow.authUrl}
                               target="_blank"
                               rel="noreferrer"
@@ -1621,7 +1648,7 @@ export function AccountsSettingsTab({
                             </a>
                             <button
                               type="button"
-                              className="btn sm"
+                              className="btn btn-sm"
                               onClick={() => void handleCopy(addFlow.authUrl!, "url")}
                             >
                               {copiedKey === "url" ? <Check size={12} /> : <Copy size={12} />}
@@ -1648,7 +1675,7 @@ export function AccountsSettingsTab({
                           />
                           <button
                             type="button"
-                            className="btn sm"
+                            className="btn btn-sm"
                             onClick={() => void handleSendCallback()}
                           >
                             {L("提交", "Submit")}
@@ -1742,7 +1769,11 @@ export function AccountsSettingsTab({
                       disabled={addBusy}
                       onClick={() => void startIsolatedLogin()}
                     >
-                      {addBusy ? L("启动中...", "Starting...") : L("生成授权链接", "Generate sign-in link")}
+                      {addBusy
+                        ? L("启动中...", "Starting...")
+                        : addErr
+                          ? L("重新尝试", "Try again")
+                          : L("生成授权链接", "Generate sign-in link")}
                     </button>
                   )}
                   {addMode === "token" && (

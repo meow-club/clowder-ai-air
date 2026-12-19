@@ -15,6 +15,7 @@ import {
   api,
   subscribeGlobalEvents,
   usageRequestsCsvUrl,
+  type Agent,
   type Locale,
   type UsageBucket,
   type UsageHeatmapDay,
@@ -32,7 +33,7 @@ import { tr, useI18n } from "../lib/i18n";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { TOOLTIP_ANCHOR_GAP_PX, TOOLTIP_VIEWPORT_PAD_PX } from "../lib/tooltip";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
-import { HarnessGlyph } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
@@ -168,6 +169,7 @@ function QuotaProviderIcon({ provider, size = 18 }: { provider: string; size?: n
 }
 
 interface UsagePageProps {
+  agents?: Agent[];
   onJumpToTopic: (topicId: string, msgId?: string) => void;
 }
 
@@ -202,8 +204,15 @@ function heatmapCacheKey(params: {
   return `${VIEW_CACHE_KEYS.usageHeatmapPrefix}${params.tz ?? ""}|${params.agentId ?? ""}|${params.model ?? ""}|${params.projectId ?? ""}|${params.status ?? ""}`;
 }
 
-export function UsagePage({ onJumpToTopic }: UsagePageProps) {
+export function UsagePage({ agents: knownAgents = [], onJumpToTopic }: UsagePageProps) {
   const { L } = useI18n();
+  const agentById = useMemo(() => {
+    const m = new Map<string, Agent>();
+    for (const a of knownAgents) {
+      m.set(a.id, a);
+    }
+    return m;
+  }, [knownAgents]);
   const [tab, setTab] = useState<UsageTab>("overview");
   const [period, setPeriod] = useState<PeriodPreset>("30d");
   const [customFrom, setCustomFrom] = useState(() => {
@@ -626,6 +635,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
         <div className="usage-container">
           {tab === "overview" && (
             <OverviewTab
+              agentById={agentById}
               summary={summary}
               loading={summaryLoading}
               quotas={quotas}
@@ -666,6 +676,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
 
           {tab === "requests" && (
             <RequestsTab
+              agentById={agentById}
               ledger={ledger}
               loading={ledgerLoading}
               heatmap={heatmap}
@@ -728,6 +739,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
 
           {tab === "topics" && (
             <TopicsTab
+              agentById={agentById}
               summary={summary}
               loading={summaryLoading}
               currency={currency}
@@ -756,6 +768,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
 /* ==================== TAB 1: OVERVIEW ==================== */
 
 interface OverviewTabProps {
+  agentById: Map<string, Agent>;
   summary: UsageSummaryResponse | null;
   loading: boolean;
   quotas: UsageQuotasResponse | null;
@@ -782,6 +795,7 @@ interface OverviewTabProps {
 }
 
 function OverviewTab({
+  agentById,
   summary,
   loading,
   quotas,
@@ -897,8 +911,8 @@ function OverviewTab({
             {cards.length === 0 && quotasLoading ? (
               <div className="usage-quota-card" style={{ color: "var(--ink-3)", fontSize: 12.5 }}>
                 {L(
-                  "正在读取本机 CLI 订阅额度（Codex / Antigravity / Claude）…",
-                  "Loading local CLI quotas (Codex / Antigravity / Claude)…",
+                  "正在读取本机各 CLI 订阅额度…",
+                  "Loading local CLI subscription quotas…",
                 )}
               </div>
             ) : (
@@ -1072,9 +1086,17 @@ function OverviewTab({
                       title={L("点击查看该成员的调用明细", "View request details for this member")}
                     >
                       <div className="usage-row-who">
-                        <span
-                          className="usage-row-dot"
-                          style={{ background: ag.color || "var(--blue)" }}
+                        <AgentAvatar
+                          agent={
+                            agentById.get(ag.agentId) ?? {
+                              name: ag.name,
+                              displayName: ag.name,
+                              adapter: ag.adapter ?? "",
+                              color: ag.color ?? "",
+                              avatar: "",
+                            }
+                          }
+                          size={AVATAR_SIZE.control}
                         />
                         <div className="usage-row-text">
                           <span className="usage-row-name">{ag.name}</span>
@@ -1606,6 +1628,7 @@ function OverviewBarChart({
 /* ==================== TAB 2: REQUESTS (LEDGER + HEATMAP + SPEEDS) ==================== */
 
 interface RequestsTabProps {
+  agentById: Map<string, Agent>;
   ledger: UsageLedgerResponse | null;
   loading: boolean;
   heatmap: UsageHeatmapResponse | null;
@@ -1640,6 +1663,7 @@ interface RequestsTabProps {
 }
 
 function RequestsTab({
+  agentById,
   ledger,
   loading,
   heatmap,
@@ -1892,6 +1916,7 @@ function RequestsTab({
                     <LedgerTableRow
                       key={r.messageId}
                       row={r}
+                      agent={agentById.get(r.agentId)}
                       isOpen={isOpen}
                       currency={currency}
                       usdToCny={usdToCny}
@@ -1940,6 +1965,7 @@ function RequestsTab({
 
 function LedgerTableRow({
   row,
+  agent,
   isOpen,
   currency,
   usdToCny,
@@ -1947,6 +1973,7 @@ function LedgerTableRow({
   onJump,
 }: {
   row: UsageLedgerRow;
+  agent?: Agent;
   isOpen: boolean;
   currency: "USD" | "CNY";
   usdToCny: number;
@@ -1972,7 +1999,23 @@ function LedgerTableRow({
             {row.topicTitle}
           </button>
         </td>
-        <td style={{ whiteSpace: "nowrap" }}>{row.agentName}</td>
+        <td style={{ whiteSpace: "nowrap" }}>
+          <span className="usage-member-cell">
+            <AgentAvatar
+              agent={
+                agent ?? {
+                  name: row.agentName,
+                  displayName: row.agentName,
+                  adapter: row.adapter ?? "",
+                  color: "",
+                  avatar: "",
+                }
+              }
+              size={AVATAR_SIZE.compact}
+            />
+            <span>{row.agentName}</span>
+          </span>
+        </td>
         <td style={{ whiteSpace: "nowrap", color: "var(--ink-2)" }}>
           {row.model || L("未记录模型", "Unknown model")}
         </td>
@@ -2516,6 +2559,7 @@ function SplitTrendSection({
 /* ==================== TAB 3: TOPICS (SESSIONS INSIGHTS) ==================== */
 
 function TopicsTab({
+  agentById,
   summary,
   loading,
   currency,
@@ -2526,6 +2570,7 @@ function TopicsTab({
   onChangeSort,
   onJumpToTopic,
 }: {
+  agentById: Map<string, Agent>;
   summary: UsageSummaryResponse | null;
   loading: boolean;
   currency: "USD" | "CNY";
@@ -2707,7 +2752,21 @@ function TopicsTab({
                 return (
                   <div key={a.agentId} className="usage-mini-bar-row">
                     <div className="usage-mini-bar-top">
-                      <span className="usage-mini-bar-name">{a.name}</span>
+                      <span className="usage-mini-bar-name is-member">
+                        <AgentAvatar
+                          agent={
+                            agentById.get(a.agentId) ?? {
+                              name: a.name,
+                              displayName: a.name,
+                              adapter: a.adapter ?? "",
+                              color: a.color ?? "",
+                              avatar: "",
+                            }
+                          }
+                          size={AVATAR_SIZE.compact}
+                        />
+                        <span className="usage-mini-bar-label">{a.name}</span>
+                      </span>
                       <span className="usage-mini-bar-val">
                         {L(`${a.totals.calls} 次`, `${a.totals.calls} calls`)} · {fmtNum(a.totals.totalTokens)}
                       </span>

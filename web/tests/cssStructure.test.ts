@@ -772,3 +772,30 @@ test("CSS guard: prevent unintended text-select and I-beam cursor leakage on UI 
     "UI text-selection / cursor guard violations detected:\n" + violations.join("\n"),
   );
 });
+
+test("settings/accounts flex scroll panes keep flex-shrink: 0, valid button classes, and transparent Codex SVG", () => {
+  const shrinkChecks: Array<[string, RegExp, string]> = [
+    ["components/AccountsSettingsTab.css", /\.acct-rail-scroll\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\b/, ".acct-rail-scroll > *"],
+    ["components/AccountsSettingsTab.css", /\.acct-body\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\b/, ".acct-body > *"],
+    ["components/AccountsSettingsTab.css", /\.acct-submodal-body\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\b/, ".acct-submodal-body > *"],
+    ["components/SettingsModal.css", /\.member-split-scroll\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\b/, ".member-split-scroll > *"],
+    ["components/SettingsModal.css", /\.member-detail-scroll\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\b/, ".member-detail-scroll > *"],
+    ["components/SettingsModal.css", /\.member-discovered-list\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\b/, ".member-discovered-list > *"],
+    ["styles/primitives.css", /\.custom-pop\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\b/, ".custom-pop > *"],
+  ];
+  for (const [rel, re, label] of shrinkChecks) {
+    const css = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    assert.match(css, re, `${rel} must protect ${label} with flex-shrink: 0`);
+  }
+
+  const loginTsx = fs.readFileSync(path.join(SRC_DIR, "components/HarnessLoginModal.tsx"), "utf8");
+  assert.doesNotMatch(loginTsx, /className="[^"]*\bbtn-(?:primary|ghost)\b/, "HarnessLoginModal must use 'btn primary' / 'btn ghost'");
+
+  for (const rel of ["components/AccountsSettingsTab.tsx", "components/APIProviderWorkspace.tsx"]) {
+    const tsx = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    assert.doesNotMatch(tsx, /className="[^"]*\bbtn(?:\s+(?:primary|ghost))?\s+sm\b/, `${rel} must use 'btn-sm' instead of 'sm'`);
+  }
+
+  const codexSvg = fs.readFileSync(path.join(SRC_DIR, "assets/agent-icons/codex-color.svg"), "utf8");
+  assert.doesNotMatch(codexSvg, /fill="#fff"/i, "codex-color.svg must not embed an opaque white background box");
+});

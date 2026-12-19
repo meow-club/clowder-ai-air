@@ -337,7 +337,7 @@
   border-top: 1px solid var(--hairline);
 }
 
-.login-modal-foot .btn-primary {
+.login-modal-foot .btn.primary {
   display: inline-flex;
   align-items: center;
   gap: 6px;
