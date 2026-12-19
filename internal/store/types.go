@@ -61,14 +61,14 @@ type Schedule struct {
 
 // ScheduleRunSummary represents one past trigger of a schedule derived directly from messages/topics.
 type ScheduleRunSummary struct {
-	MessageID  string     `json:"messageId"`
-	TopicID    string     `json:"topicId"`
-	TopicTitle string     `json:"topicTitle"`
-	TopicState TopicStatus `json:"topicStatus"`
-	Manual     bool       `json:"manual,omitempty"`
-	Status     string     `json:"status"` // running | ok | error
-	Summary    string     `json:"summary"`
-	TriggeredAt time.Time `json:"triggeredAt"`
+	MessageID   string      `json:"messageId"`
+	TopicID     string      `json:"topicId"`
+	TopicTitle  string      `json:"topicTitle"`
+	TopicState  TopicStatus `json:"topicStatus"`
+	Manual      bool        `json:"manual,omitempty"`
+	Status      string      `json:"status"` // running | ok | error
+	Summary     string      `json:"summary"`
+	TriggeredAt time.Time   `json:"triggeredAt"`
 }
 
 type EventMode string
@@ -268,16 +268,16 @@ type TopicRelation struct {
 }
 
 type Topic struct {
-	ID                string      `json:"id"`
-	Title             string      `json:"title"`
-	TitleSource       string      `json:"titleSource,omitempty"`
-	ExternalKey       string      `json:"externalKey,omitempty"`
-	ScheduleID        string      `json:"scheduleId,omitempty"`
-	Status            TopicStatus `json:"status"`
-	StatusNote        string      `json:"statusNote"`
-	NeedsReplyNote    string      `json:"needsReplyNote,omitempty"`
-	LastReadSeq       int64       `json:"lastReadSeq"`
-	UnreadCount       int         `json:"unreadCount"`
+	ID                  string            `json:"id"`
+	Title               string            `json:"title"`
+	TitleSource         string            `json:"titleSource,omitempty"`
+	ExternalKey         string            `json:"externalKey,omitempty"`
+	ScheduleID          string            `json:"scheduleId,omitempty"`
+	Status              TopicStatus       `json:"status"`
+	StatusNote          string            `json:"statusNote"`
+	NeedsReplyNote      string            `json:"needsReplyNote,omitempty"`
+	LastReadSeq         int64             `json:"lastReadSeq"`
+	UnreadCount         int               `json:"unreadCount"`
 	LeadAgentID         string            `json:"leadAgentId"`
 	EndlessMode         bool              `json:"endlessMode"`
 	EndlessRounds       int               `json:"endlessRounds"`
@@ -291,17 +291,17 @@ type Topic struct {
 	PreferredAgentIDs   []string          `json:"preferredAgentIds"`
 	AgentEfforts        map[string]string `json:"agentEfforts"`
 	ParticipantAgentIDs []string          `json:"participantAgentIds"`
-	Pinned              bool        `json:"pinned"`
-	SortOrder           int64       `json:"sortOrder"`
-	Archived            bool        `json:"archived"`
-	ArchivedAt        *time.Time  `json:"archivedAt,omitempty"`
-	DMCountUsed       int         `json:"dmCountUsed"`
-	QueuePaused       bool        `json:"queuePaused,omitempty"`
-	QueuePauseReason  string      `json:"queuePauseReason,omitempty"`
-	QueueRevision     int64       `json:"queueRevision,omitempty"`
-	CreatedAt         time.Time   `json:"createdAt"`
-	UpdatedAt         time.Time   `json:"updatedAt"`
-	LastActivityAt    time.Time   `json:"lastActivityAt"`
+	Pinned              bool              `json:"pinned"`
+	SortOrder           int64             `json:"sortOrder"`
+	Archived            bool              `json:"archived"`
+	ArchivedAt          *time.Time        `json:"archivedAt,omitempty"`
+	DMCountUsed         int               `json:"dmCountUsed"`
+	QueuePaused         bool              `json:"queuePaused,omitempty"`
+	QueuePauseReason    string            `json:"queuePauseReason,omitempty"`
+	QueueRevision       int64             `json:"queueRevision,omitempty"`
+	CreatedAt           time.Time         `json:"createdAt"`
+	UpdatedAt           time.Time         `json:"updatedAt"`
+	LastActivityAt      time.Time         `json:"lastActivityAt"`
 }
 
 type QueueSourceType string
@@ -395,22 +395,22 @@ type Usage struct {
 // UsageCallRow is one persisted agent turn joined with topic/agent/project metadata
 // for usage aggregation, ledger filtering, and heatmap computation.
 type UsageCallRow struct {
-	MessageID    string        `json:"messageId"`
-	TopicID      string        `json:"topicId"`
-	TopicTitle   string        `json:"topicTitle"`
+	MessageID    string         `json:"messageId"`
+	TopicID      string         `json:"topicId"`
+	TopicTitle   string         `json:"topicTitle"`
 	Channel      MessageChannel `json:"channel"`
-	AgentID      string        `json:"agentId"`
-	AgentName    string        `json:"agentName"`
-	AgentAvatar  string        `json:"agentAvatar"`
-	AgentColor   string        `json:"agentColor"`
-	AgentAdapter string        `json:"agentAdapter"`
-	AgentModel   string        `json:"agentModel"`
-	ProjectID    string        `json:"projectId"`
-	ProjectName  string        `json:"projectName"`
-	Status       MessageStatus `json:"status"`
-	ErrorText    string        `json:"errorText"`
-	Usage        *Usage        `json:"usage"`
-	CreatedAt    time.Time     `json:"createdAt"`
+	AgentID      string         `json:"agentId"`
+	AgentName    string         `json:"agentName"`
+	AgentAvatar  string         `json:"agentAvatar"`
+	AgentColor   string         `json:"agentColor"`
+	AgentAdapter string         `json:"agentAdapter"`
+	AgentModel   string         `json:"agentModel"`
+	ProjectID    string         `json:"projectId"`
+	ProjectName  string         `json:"projectName"`
+	Status       MessageStatus  `json:"status"`
+	ErrorText    string         `json:"errorText"`
+	Usage        *Usage         `json:"usage"`
+	CreatedAt    time.Time      `json:"createdAt"`
 }
 
 // QuotaSnapshot records one point-in-time reading of a local subscription quota window.
@@ -552,12 +552,13 @@ type Message struct {
 }
 
 type AgentSession struct {
-	TopicID      string    `json:"topicId"`
-	AgentID      string    `json:"agentId"`
-	CLISessionID string    `json:"cliSessionId"`
-	LastSeenSeq  int64     `json:"lastSeenSeq"`
-	LastEffort   string    `json:"lastEffort,omitempty"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	TopicID         string    `json:"topicId"`
+	AgentID         string    `json:"agentId"`
+	CLISessionID    string    `json:"cliSessionId"`
+	LastSeenSeq     int64     `json:"lastSeenSeq"`
+	LastContextHash string    `json:"lastContextHash,omitempty"`
+	LastEffort      string    `json:"lastEffort,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // --- Structured Approvals & Inbox ---

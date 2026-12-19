@@ -96,7 +96,7 @@ func (h *claudeRunHandle) closeStdin() {
 	h.mu.Unlock()
 }
 
-func isClaudeInlineImageMIME(mimeType string) bool {
+func isSupportedInlineImageMIME(mimeType string) bool {
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 		return true
@@ -108,7 +108,7 @@ func isClaudeInlineImageMIME(mimeType string) bool {
 func marshalClaudeUserFrame(text string, attachments []Attachment) ([]byte, error) {
 	var blocks []map[string]any
 	for _, att := range attachments {
-		if !att.IsImage || att.Path == "" || !isClaudeInlineImageMIME(att.MimeType) {
+		if !att.IsImage || att.Path == "" || !isSupportedInlineImageMIME(att.MimeType) {
 			continue
 		}
 		info, err := os.Stat(att.Path)

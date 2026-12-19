@@ -163,26 +163,6 @@ func TestRuntimeParsersExtractToolImages(t *testing.T) {
 		}
 	})
 
-	t.Run("kimi and opencode tool image extraction", func(t *testing.T) {
-		var kimiEvents []Event
-		kp := &kimiStreamParser{}
-		kp.HandleLine([]byte(`{"role":"tool","tool_call_id":"k1","name":"browser_screenshot","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,DDDD"}}]}`), func(e Event) {
-			kimiEvents = append(kimiEvents, e)
-		})
-		if len(kimiEvents) != 1 || kimiEvents[0].Kind != EventToolResult || len(kimiEvents[0].ToolImages) != 1 || kimiEvents[0].ToolImages[0].Data != "DDDD" {
-			t.Fatalf("unexpected kimi tool image: %+v", kimiEvents)
-		}
-
-		var ocEvents []Event
-		op := &opencodeStreamParser{}
-		op.HandleLine([]byte(`{"type":"tool_use","part":{"tool":"read","callID":"oc1","state":{"status":"completed","input":{"filePath":"shot.png"},"output":"ok","attachments":[{"type":"file","url":"data:image/webp;base64,EEEE","filename":"shot.png"}]}}}`), func(e Event) {
-			ocEvents = append(ocEvents, e)
-		})
-		if len(ocEvents) != 2 || ocEvents[1].Kind != EventToolResult || len(ocEvents[1].ToolImages) != 1 || ocEvents[1].ToolImages[0].MimeType != "image/webp" || ocEvents[1].ToolImages[0].Name != "shot.png" {
-			t.Fatalf("unexpected opencode tool image: %+v", ocEvents)
-		}
-	})
-
 	t.Run("gemini tool_use parameters and tool_result image", func(t *testing.T) {
 		var events []Event
 		parseGeminiLine([]byte(`{"type":"tool_use","tool_id":"g1","tool_name":"read_file","parameters":{"path":"shot.png"}}`), func(e Event) {

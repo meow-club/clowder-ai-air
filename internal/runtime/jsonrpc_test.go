@@ -33,7 +33,7 @@ func TestJSONRPCConnStartCallConcurrentCloseNoRace(t *testing.T) {
 	for i := 0; i < 64; i++ {
 		c := &jsonrpcConn{
 			stdin:   &discardWriteCloser{},
-			pending: map[int64]chan rpcResponse{},
+			pending: map[int64]pendingRPC{},
 		}
 
 		start := make(chan struct{})

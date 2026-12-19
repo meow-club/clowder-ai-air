@@ -2334,6 +2334,12 @@ func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
 }
 
 func TestAntigravityQueuesUserAndDMWithoutPrematureSeen(t *testing.T) {
+	testAntigravityBusyDM(t, "1.4.0")
+}
+func TestAntigravitySteersBusyDM(t *testing.T) {
+	testAntigravityBusyDM(t, "1.6.1")
+}
+func testAntigravityBusyDM(t *testing.T, version string) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("requires POSIX sh fake agy binary")
 	}
@@ -2347,7 +2353,7 @@ while IFS= read -r line; do
   id=$(printf '%%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"%s"},"agentCapabilities":{"loadSession":true,"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%%s,"result":{"sessionId":"conv-agy-1"}}\n' "$id"
@@ -2370,7 +2376,7 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, startedFile, startedFile, gateFile)
+`, version, startedFile, startedFile, gateFile)
 	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2394,6 +2400,7 @@ done
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("antigravity", &runtime.AntigravityRunner{Binary: fakeAgy})
 	eng := New(st, reg)
+	t.Cleanup(func() { _ = os.WriteFile(gateFile, nil, 0600); eng.Wait() })
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", "/tmp/test-clowder.db")
 
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "斑斑私聊排队与人类插话打断"}, nil)
@@ -2416,7 +2423,7 @@ done
 		t.Fatalf("timed out waiting for fake agy turn 1 to start")
 	}
 
-	// 1. Peer DM must still queue without interrupting turn 1 or marking seen prematurely.
+	// Both versions receive the DM while the initial prompt is blocked.
 	dmRes, err := eng.SendPeerDM(ctx, PeerDMInput{
 		TopicID:     tp.ID,
 		FromAgentID: "codex",
@@ -2425,6 +2432,25 @@ done
 	})
 	if err != nil {
 		t.Fatalf("send peer dm: %v", err)
+	}
+	if version == "1.6.1" {
+		if dmRes.Delivered != "steered" {
+			t.Fatalf("DM delivery: %s", dmRes.Delivered)
+		}
+		if err := os.WriteFile(gateFile, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		eng.Wait()
+		msgs, err := st.ListMessages(ctx, tp.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range msgs {
+			if m.AgentID == "antigravity" && strings.Contains(m.Content, "first-turn") && m.Status == store.StatusComplete {
+				return
+			}
+		}
+		t.Fatalf("first turn did not complete: %+v", msgs)
 	}
 	if dmRes.Delivered != "queued" {
 		t.Fatalf("expected antigravity DM to queue instead of steering, got %q", dmRes.Delivered)

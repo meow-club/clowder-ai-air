@@ -147,7 +147,7 @@ func (h *piRunHandle) Steer(ctx context.Context, text string, attachments ...Att
 func buildPiInlineImages(attachments []Attachment) []map[string]any {
 	var imgs []map[string]any
 	for _, att := range attachments {
-		if !att.IsImage || att.Path == "" || !isClaudeInlineImageMIME(att.MimeType) {
+		if !att.IsImage || att.Path == "" || !isSupportedInlineImageMIME(att.MimeType) {
 			continue
 		}
 		info, err := os.Stat(att.Path)
@@ -208,7 +208,7 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	_ = os.MkdirAll(sessionDir, 0o755)
 
 	var tmpPath string
-	if strings.TrimSpace(req.SystemPrompt) != "" && req.SessionID == "" {
+	if strings.TrimSpace(req.SystemPrompt) != "" {
 		f, err := os.CreateTemp("", "clowder-pi-sys-*.md")
 		if err != nil {
 			return nil, fmt.Errorf("create pi system prompt file: %w", err)

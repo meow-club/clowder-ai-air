@@ -107,8 +107,8 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 		t.Fatalf("expected claude detected with v2.9.1 and steer, got %+v", claude)
 	}
 	agy := byID["antigravity"]
-	if !agy.Installed || agy.Label != "Antigravity" || agy.Binary != "agy" || agy.Version != "v1.2.3" || agy.SupportsSteer {
-		t.Fatalf("expected antigravity detected via agy binary with v1.2.3 and SupportsSteer=false, got %+v", agy)
+	if !agy.Installed || agy.Label != "Antigravity" || agy.Binary != "agy" || agy.Version != "v1.2.3" || !agy.SupportsSteer {
+		t.Fatalf("expected antigravity detected via agy binary with v1.2.3 and SupportsSteer=true, got %+v", agy)
 	}
 	for _, h := range got {
 		if h.ID == "claude" || h.ID == "antigravity" {

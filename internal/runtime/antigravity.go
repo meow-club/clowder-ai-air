@@ -54,11 +54,12 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 		bin = "agy"
 	}
 	acp := &ACPRunner{
-		Binary:           bin,
-		BuildArgs:        buildAntigravityArgs,
-		EnvStrip:         antigravityParentEnvStrip,
-		ObserveTurnModel: newAntigravityTurnModelObserver(req),
-		NewToolObserver:  newAntigravitySubagentObserver(req),
+		AllowConcurrentPromptSteer: true,
+		Binary:                     bin,
+		BuildArgs:                  buildAntigravityArgs,
+		EnvStrip:                   antigravityParentEnvStrip,
+		ObserveTurnModel:           newAntigravityTurnModelObserver(req),
+		NewToolObserver:            newAntigravitySubagentObserver(req),
 	}
 	return acp.Run(ctx, req)
 }
