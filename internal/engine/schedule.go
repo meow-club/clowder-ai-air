@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -34,9 +35,10 @@ func expandSchedulePath(raw string) string {
 // replaced inline; otherwise checkOutput is attached in ScheduleMeta.CheckOutput
 // so agents receive it automatically without cluttering the topic bubble.
 func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manual bool, triggerAt time.Time, checkOutput string) (store.Topic, store.Message, error) {
+	loc := e.resolvedLocale(ctx)
 	name := strings.TrimSpace(sched.Name)
 	if name == "" {
-		name = "定时任务"
+		name = i18n.Pick(loc, "定时任务", "Scheduled Task")
 	}
 	prompt := strings.TrimSpace(sched.Prompt)
 	if prompt == "" {
@@ -172,12 +174,13 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 		agentNames[a.ID] = a.DisplayName
 	}
 
-	steerPayload := fmt.Sprintf("[定时任务 · %s]\n%s", name, prompt)
+	schedPrefix := i18n.Pick(loc, "定时任务", "Scheduled Task")
+	steerPayload := fmt.Sprintf("[%s · %s]\n%s", schedPrefix, name, prompt)
 	if attachedCheckOut != "" {
-		steerPayload += "\n\n[前置检查输出]\n" + attachedCheckOut
+		steerPayload += fmt.Sprintf("\n\n[%s]\n%s", i18n.Pick(loc, "前置检查输出", "Pre-check Output"), attachedCheckOut)
 	}
 	steerMeta := &steerContext{
-		senderName: "定时任务 · " + name,
+		senderName: schedPrefix + " · " + name,
 		preview:    summarizeSteerPreview(prompt, nil),
 	}
 	var steeredIDs, queuedIDs []string

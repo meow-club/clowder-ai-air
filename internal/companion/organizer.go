@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -250,7 +251,8 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 	}
 
 	allAgents, _ := m.store.ListResolvedAgents(ctx)
-	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), cfg, mems, loops, allAgents, deltaMsgs)
+	loc := m.resolvedLocale(ctx)
+	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, cfg, mems, loops, allAgents, deltaMsgs)
 
 	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)
 	defer cancel()
@@ -310,7 +312,10 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 	return res, nil
 }
 
-func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage) (string, string) {
+func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage) (string, string) {
+	if i18n.IsEnglish(loc) {
+		return buildOrganizerPromptsEn(now, cfg, mems, loops, agents, deltaMsgs)
+	}
 	var sys strings.Builder
 	sys.WriteString("你是猫咖（Clowder）的日常主猫，当前正在执行一次静默后台「记忆整理与主动性判断」。\n")
 	sys.WriteString("你的目标不是写流水账摘要，而是穿透用户的跨话题对话，更新精炼的活记忆、维护挂念清单与各成员的猫猫画像，并在真正值得时克制地主动说一句自然短消息。\n\n")
@@ -332,6 +337,7 @@ func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []Ope
 
 	usr.WriteString("## 一、当前全部记忆槽位\n")
 	for _, mem := range mems {
+		title, prompt := LocalizedMemoryDisplay(mem, loc)
 		lockNote := "可自动更新"
 		if !mem.AutoUpdate {
 			lockNote = "锁定·只读"
@@ -341,7 +347,7 @@ func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []Ope
 			content = "（当前为空）"
 		}
 		fmt.Fprintf(&usr, "- `%s` **%s**（上限 %d 字 · %s）\n  - 整理要求：%s\n  - 现有内容：%s\n",
-			mem.ID, mem.Title, mem.MaxChars, lockNote, mem.Prompt, content)
+			mem.ID, title, mem.MaxChars, lockNote, prompt, content)
 	}
 
 	if len(agents) > 0 {
@@ -414,5 +420,114 @@ func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []Ope
 	}
 
 	usr.WriteString("\n请按上述纪律执行整理：直接调用所需 `clowder companion ...` 命令，完成后简短输出一行总结即可。")
+	return sys.String(), usr.String()
+}
+
+func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage) (string, string) {
+	var sys strings.Builder
+	sys.WriteString("You are the Main Cat of Clowder, running a silent background pass for living memory organization and proactive check-in judgment.\n")
+	sys.WriteString("Your goal is not to write chronological logs, but to distill cross-topic conversations into concise living memories, maintain follow-ups and member profiles, and only speak proactively when genuinely worthwhile.\n\n")
+	sys.WriteString("# Rules\n")
+	sys.WriteString("1. **Never fabricate**: Leave memories and member profiles untouched or empty when there is no concrete conversational evidence. Never pad with generic fluff or guess strengths from model names.\n")
+	sys.WriteString("2. **Respect locks**: Never modify memories or member profiles marked `[Locked · Read-only]`.\n")
+	sys.WriteString("3. **Rewrite in place**: Keep each memory and profile crisp, current-state only, and within its character limit; include both real strengths and real cautions/pitfalls.\n")
+	sys.WriteString("4. **Delta-triggered, full history searchable**: When you spot an intriguing pattern, feel free to call `clowder session search \"keyword\"` and `clowder session read <ref>` to verify against older topics.\n")
+	sys.WriteString("5. **Stay quiet by default**: Most runs should only silently update memories/profiles/follow-ups. Call `clowder companion say` **only** when a follow-up is due, you catch a clear recurring pattern, or you have a genuinely sharp cross-project insight—keep it short and natural (1–3 sentences), never preachy or performative.\n")
+	sys.WriteString("6. **Language**: Write new/updated memories, member profiles, follow-ups, and any proactive message in English by default (unless preserving quoted user terms).\n\n")
+	sys.WriteString("# Available CLI Commands\n")
+	sys.WriteString("- Update memory: `\"$CLOWDER_BIN\" companion memory set <id> --content \"concise text\" [--sources \"Topic1,Topic2\"]`\n")
+	sys.WriteString("- Update member profile (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile set <agentId> [--summary \"short role\"] [--strengths \"key strengths\"] [--cautions \"pitfalls/cautions\"] [--sources \"Topic1,Topic2\"]`\n")
+	sys.WriteString("- Add follow-up: `\"$CLOWDER_BIN\" companion loop add \"Short title\" --when \"this afternoon|tomorrow morning|in 3 days|this weekend\" [--due \"<RFC3339>\"] [--desc \"specific context\"] [--memory <memoryId>]`\n")
+	sys.WriteString("- Complete / snooze follow-up: `\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --when \"day after tomorrow\" [--due \"<RFC3339>\"]`\n")
+	sys.WriteString("- Speak proactively (only when truly worthwhile): `\"$CLOWDER_BIN\" companion say \"short natural message\" [--cue \"brief source cue\"]`\n")
+
+	var usr strings.Builder
+	fmt.Fprintf(&usr, "Current local time: %s\n\n", now.In(time.Local).Format("2006-01-02 15:04 (Mon)"))
+
+	usr.WriteString("## 1. Current Living Memory Slots\n")
+	for _, mem := range mems {
+		title, prompt := LocalizedMemoryDisplay(mem, i18n.LocaleEn)
+		lockNote := "Auto-update"
+		if !mem.AutoUpdate {
+			lockNote = "Locked · Read-only"
+		}
+		content := strings.TrimSpace(mem.Content)
+		if content == "" {
+			content = "(empty)"
+		}
+		fmt.Fprintf(&usr, "- `%s` **%s** (limit %d chars · %s)\n  - Extraction focus: %s\n  - Current content: %s\n",
+			mem.ID, title, mem.MaxChars, lockNote, prompt, content)
+	}
+
+	if len(agents) > 0 {
+		usr.WriteString("\n## 2. Current Member Profiles (Team Reference)\n")
+		for _, ag := range agents {
+			lockNote := "Auto-update"
+			if !ag.Profile.AutoUpdate {
+				lockNote = "Locked · Read-only"
+			}
+			spec := ag.Adapter
+			if ag.Model != "" {
+				spec += " × " + ag.Model
+			}
+			fmt.Fprintf(&usr, "- `%s` **%s** (`%s` · %s)\n", ag.ID, ag.DisplayName, spec, lockNote)
+			if !ag.Profile.HasContent() {
+				usr.WriteString("  - Current profile: (empty)\n")
+				continue
+			}
+			if ag.Profile.Summary != "" {
+				fmt.Fprintf(&usr, "  - Role summary: %s\n", ag.Profile.Summary)
+			}
+			if ag.Profile.Strengths != "" {
+				fmt.Fprintf(&usr, "  - Strengths: %s\n", strings.ReplaceAll(ag.Profile.Strengths, "\n", " "))
+			}
+			if ag.Profile.Cautions != "" {
+				fmt.Fprintf(&usr, "  - Cautions: %s\n", strings.ReplaceAll(ag.Profile.Cautions, "\n", " "))
+			}
+		}
+	}
+
+	usr.WriteString("\n## 3. Pending Follow-ups\n")
+	pendingCnt := 0
+	for _, lp := range loops {
+		if lp.Status == "done" {
+			continue
+		}
+		pendingCnt++
+		dueNote := lp.WhenLabel
+		if lp.DueAt != "" {
+			if due, err := time.Parse(time.RFC3339, lp.DueAt); err == nil {
+				if !due.After(now) {
+					dueNote += " · due"
+				}
+			}
+		}
+		fmt.Fprintf(&usr, "- `%s` [%s] **%s**: %s\n", lp.ID, dueNote, lp.Title, lp.Desc)
+	}
+	if pendingCnt == 0 {
+		usr.WriteString("- (no pending follow-ups)\n")
+	}
+
+	usr.WriteString("\n## 4. Recent Cross-Topic Delta Messages\n")
+	if len(deltaMsgs) == 0 {
+		usr.WriteString("(Triggered by due follow-up; no new cross-topic messages)\n")
+	} else {
+		for _, dm := range deltaMsgs {
+			role := "User"
+			if dm.SenderType == store.SenderAgent {
+				role = dm.SenderName
+				if role == "" {
+					role = dm.AgentID
+				}
+			}
+			snip := strings.ReplaceAll(strings.TrimSpace(dm.Content), "\n", " ")
+			snip = truncateRunes(snip, maxMsgSnippetRunes)
+			fmt.Fprintf(&usr, "- [%s] \"%s\" %s: %s\n",
+				dm.CreatedAt.In(time.Local).Format("01-02 15:04"),
+				dm.TopicTitle, role, snip)
+		}
+	}
+
+	usr.WriteString("\nExecute the pass following the rules above by calling the needed `clowder companion ...` commands, then output a brief one-line summary.")
 	return sys.String(), usr.String()
 }

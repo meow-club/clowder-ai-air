@@ -43,7 +43,13 @@ function agentTokens(agent: Agent, presets: CatCafePreset[]): string[] {
   if (!agent.customName) {
     const preset = findCatCafePreset(presets, agent.adapter);
     if (preset) {
-      raw.push(preset.nickname, preset.minimalName, preset.adapter);
+      raw.push(
+        preset.nickname,
+        preset.nicknameZh ?? "",
+        preset.nicknameEn ?? "",
+        preset.minimalName,
+        preset.adapter,
+      );
     }
   }
   const seen = new Set<string>();

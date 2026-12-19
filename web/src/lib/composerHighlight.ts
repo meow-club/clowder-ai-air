@@ -114,11 +114,12 @@ export function buildMentionAliasTable(
 ): MentionAliasEntry[] {
   const { includeUnavailable = false } = options;
   const scoped = includeUnavailable ? agents : agents.filter((a) => isAgentReady(a));
-  const list: MentionAliasEntry[] = [];
+  const list: (MentionAliasEntry & { priority: number })[] = [];
   const seen = new Set<string>();
-  const explicitClaimed = new Set<string>();
+  const tier3Claimed = new Set<string>();
+  const tier2Claimed = new Set<string>();
 
-  const addEntry = (raw: string, agent: Agent) => {
+  const addEntry = (raw: string, agent: Agent, priority: number) => {
     const clean = raw.trim().replace(/^@+/, "");
     if (!clean) return;
     const low = clean.toLowerCase();
@@ -129,30 +130,56 @@ export function buildMentionAliasTable(
       aliasLower: low,
       codePointLen: Array.from(low).length,
       agent,
+      priority,
     });
   };
 
+  // Tier 3 (highest): user-customized Name/DisplayName and explicit Aliases.
   for (const a of scoped) {
-    for (const raw of [a.name, a.displayName, ...(a.aliases ?? [])]) {
+    const explicitCandidates = [
+      ...(a.customName ? [a.name, a.displayName] : []),
+      ...(a.aliases ?? []),
+    ];
+    for (const raw of explicitCandidates) {
       const clean = raw.trim().replace(/^@+/, "");
       if (!clean) continue;
-      explicitClaimed.add(clean.toLowerCase());
-      addEntry(clean, a);
+      tier3Claimed.add(clean.toLowerCase());
+      addEntry(clean, a, 3);
     }
   }
 
+  // Tier 2: active default Name/DisplayName for non-customized agents (yields to Tier 3).
+  for (const a of scoped) {
+    if (a.customName) continue;
+    for (const raw of [a.name, a.displayName]) {
+      const clean = raw.trim().replace(/^@+/, "");
+      if (!clean) continue;
+      const low = clean.toLowerCase();
+      if (tier3Claimed.has(low)) continue;
+      tier2Claimed.add(low);
+      addEntry(clean, a, 2);
+    }
+  }
+
+  // Tier 1: cross-style / cross-locale implicit preset aliases (yields to Tier 3 and Tier 2).
   if (presets.length > 0) {
     const presetMap = new Map(presets.map((p) => [p.adapter.trim().toLowerCase(), p]));
     for (const a of scoped) {
       if (a.customName) continue;
       const preset = presetMap.get(a.adapter.trim().toLowerCase());
       if (!preset) continue;
-      for (const raw of [preset.nickname, preset.minimalName, preset.adapter]) {
+      for (const raw of [
+        preset.nickname,
+        preset.nicknameZh ?? "",
+        preset.nicknameEn ?? "",
+        preset.minimalName,
+        preset.adapter,
+      ]) {
         const clean = raw.trim().replace(/^@+/, "");
         if (!clean) continue;
         const low = clean.toLowerCase();
-        if (explicitClaimed.has(low)) continue;
-        addEntry(clean, a);
+        if (tier3Claimed.has(low) || tier2Claimed.has(low)) continue;
+        addEntry(clean, a, 1);
       }
     }
   }
@@ -161,10 +188,17 @@ export function buildMentionAliasTable(
     if (b.codePointLen !== a.codePointLen) {
       return b.codePointLen - a.codePointLen;
     }
+    if (b.priority !== a.priority) {
+      return b.priority - a.priority;
+    }
     return a.aliasLower.localeCompare(b.aliasLower);
   });
 
-  return list;
+  return list.map(({ aliasLower, codePointLen, agent }) => ({
+    aliasLower,
+    codePointLen,
+    agent,
+  }));
 }
 
 function maskRange(chars: string[], start: number, end: number): void {

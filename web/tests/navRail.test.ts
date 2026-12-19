@@ -7,16 +7,16 @@ const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
 test("NavRail owns workspace destinations, plugin slots, and bottom Settings entry", () => {
   const railTsx = fs.readFileSync(path.join(SRC_DIR, "components/NavRail.tsx"), "utf8");
-  for (const label of [
-    'aria-label="对话与话题"',
-    'aria-label="作品"',
-    'aria-label="资源库"',
-    'aria-label="用量"',
-    'aria-label="数据"',
-    'aria-label="定时任务"',
-    'aria-label="设置"',
+  for (const snippet of [
+    'onClick={onOpenChat}',
+    'aria-label={t("nav.works")}',
+    'aria-label={t("nav.library")}',
+    'aria-label={t("nav.usage")}',
+    'aria-label={t("nav.data")}',
+    'aria-label={t("nav.schedules")}',
+    'aria-label={t("nav.settings")}',
   ]) {
-    assert.ok(railTsx.includes(label), `NavRail.tsx must render ${label}`);
+    assert.ok(railTsx.includes(snippet), `NavRail.tsx must render ${snippet}`);
   }
   assert.match(railTsx, /usePluginSlots\("sidebar_nav"\)/);
   assert.match(railTsx, /className="nav-rail-bottom"/);

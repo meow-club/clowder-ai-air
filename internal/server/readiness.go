@@ -205,7 +205,8 @@ func (s *Server) listResolvedAgents(ctx context.Context) ([]store.Agent, error) 
 }
 
 func (s *Server) resolveAgentWithReadiness(ctx context.Context, a store.Agent, style store.UIStyle) store.Agent {
-	resolved := store.ResolveAgentForStyle(a, style)
+	loc := s.store.GetResolvedLocale(ctx)
+	resolved := store.ResolveAgentForStyleAndLocale(a, style, loc)
 	if evaluated := s.EvaluateAgentsReadiness(ctx, []store.Agent{resolved}); len(evaluated) == 1 {
 		return evaluated[0]
 	}

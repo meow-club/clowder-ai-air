@@ -109,34 +109,82 @@ func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
 	if len(rawTargets) == 0 {
 		return nil
 	}
-	avail := make([]store.Agent, 0, len(agents))
-	for _, a := range agents {
-		if a.IsCallable() {
-			avail = append(avail, a)
-		}
-	}
 	seen := map[string]bool{}
 	var out []string
+	addIfCallable := func(a store.Agent) {
+		if !a.IsCallable() || seen[a.ID] {
+			return
+		}
+		seen[a.ID] = true
+		out = append(out, a.ID)
+	}
 	for _, raw := range rawTargets {
 		tok := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "@")))
 		if tok == "" {
 			continue
 		}
-		for _, a := range avail {
-			matched := strings.ToLower(a.ID) == tok ||
-				strings.ToLower(a.Name) == tok ||
-				strings.ToLower(a.DisplayName) == tok
-			if !matched {
-				for _, al := range a.Aliases {
-					if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(al, "@"))) == tok {
+		// Priority 1: exact agent ID match (if matched to an offline agent, do not fall through to another agent).
+		idMatched := false
+		for _, a := range agents {
+			if strings.ToLower(strings.TrimSpace(a.ID)) == tok {
+				idMatched = true
+				addIfCallable(a)
+				break
+			}
+		}
+		if idMatched {
+			continue
+		}
+		// Priority 2: explicit custom name or explicit alias (prefer callable over offline if duplicates exist).
+		explicitMatched := false
+		for _, passCallable := range []bool{true, false} {
+			for _, a := range agents {
+				if a.IsCallable() != passCallable {
+					continue
+				}
+				matched := false
+				if a.CustomName {
+					if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
+						strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
 						matched = true
-						break
 					}
 				}
+				if !matched {
+					for _, al := range a.Aliases {
+						if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(al, "@"))) == tok {
+							matched = true
+							break
+						}
+					}
+				}
+				if matched {
+					explicitMatched = true
+					addIfCallable(a)
+					break
+				}
 			}
-			if matched && !seen[a.ID] {
-				seen[a.ID] = true
-				out = append(out, a.ID)
+			if explicitMatched {
+				break
+			}
+		}
+		if explicitMatched {
+			continue
+		}
+		// Priority 3: implicit default names (current resolved name + cross-style/cross-locale aliases) for non-custom agents.
+		for _, a := range agents {
+			if a.CustomName || !a.IsCallable() {
+				continue
+			}
+			candidates := append([]string{a.Name, a.DisplayName}, store.ImplicitMentionAliases(a)...)
+			matched := false
+			for _, c := range candidates {
+				if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c, "@"))) == tok {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				addIfCallable(a)
 				break
 			}
 		}

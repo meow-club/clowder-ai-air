@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
@@ -33,6 +34,14 @@ func BuildSystemPromptWithFallbackInstructions(self store.Agent, topic store.Top
 // BuildSystemPromptWithLineage includes multi-level tag relations and optional spawn message
 // provenance in the L0 prompt without copying full parent history.
 func BuildSystemPromptWithLineage(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string, lineage TopicLineageContext) string {
+	return BuildSystemPromptWithLineageAndLocale(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, lineage, i18n.LocaleZhCN)
+}
+
+// BuildSystemPromptWithLineageAndLocale renders the L0 system prompt in the requested locale.
+func BuildSystemPromptWithLineageAndLocale(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string, lineage TopicLineageContext, loc i18n.Locale) string {
+	if i18n.IsEnglish(loc) {
+		return buildSystemPromptForOSEn(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, lineage, goruntime.GOOS)
+	}
 	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, lineage, goruntime.GOOS)
 }
 
@@ -401,6 +410,35 @@ func BuildTurnPrompt(
 		handoffGoal,
 		concurrentPeers...,
 	).Prompt
+}
+
+// BuildTurnPromptDetailedForLocale renders the turn prompt in the specified locale.
+func BuildTurnPromptDetailedForLocale(
+	self store.Agent,
+	agentNames map[string]string,
+	allMessages []store.Message,
+	seenIDs map[string]bool,
+	hasSession bool,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	loc i18n.Locale,
+	concurrentPeers ...ConcurrentPeerHint,
+) TurnPromptResult {
+	return buildTurnPromptWithLimitAndLocale(
+		self,
+		agentNames,
+		allMessages,
+		seenIDs,
+		hasSession,
+		trigger,
+		critique,
+		handoffGoal,
+		maxHistoryRunes,
+		maxPerMsgRunes,
+		loc,
+		concurrentPeers...,
+	)
 }
 
 // BuildTurnPromptDetailed formats a turn prompt using exact per-message seen IDs instead of a
@@ -812,6 +850,15 @@ func formatTopicTitleHint(topic store.Topic, trigger store.Message) string {
 	return fmt.Sprintf("[话题标题] 当前标题为「%s」（仅当讨论重心已明显切换时，调用 `%s topic title \"新标题\"` 刷新；否则无需调用）。", title, cliCmd)
 }
 
+func isPlaceholderTitle(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "新话题" || trimmed == "未命名话题" {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	return low == "new topic" || low == "untitled topic"
+}
+
 func isPlaceholderOrAutoTitle(topic store.Topic) bool {
 	if topic.TitleSource == store.TitleSourceAuto {
 		return true
@@ -820,7 +867,7 @@ func isPlaceholderOrAutoTitle(topic store.Topic) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(topic.Title)
-	return trimmed == "" || trimmed == "新话题" || strings.HasSuffix(trimmed, "…")
+	return isPlaceholderTitle(trimmed) || strings.HasSuffix(trimmed, "…")
 }
 
 func formatBytesShort(n int64) string {

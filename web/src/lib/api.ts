@@ -8,11 +8,16 @@ import type {
 } from "./feedback.ts";
 
 export type UIStyle = "catcafe" | "minimal";
+export type LocalePref = "auto" | "zh-CN" | "en";
+export type Locale = "zh-CN" | "en";
 
 export interface CatCafePreset {
   adapter: string;
   nickname: string;
+  nicknameZh?: string;
+  nicknameEn?: string;
   breed: string;
+  breedEn?: string;
   minimalName: string;
   avatar: string;
   accentColor: string;
@@ -20,7 +25,10 @@ export interface CatCafePreset {
 
 export interface UIStyleSnapshot {
   style: UIStyle;
+  locale?: LocalePref;
+  resolvedLocale?: Locale;
   presets: CatCafePreset[];
+  agents?: Agent[];
 }
 
 export interface AgentProfile {
@@ -1440,13 +1448,19 @@ export const api = {
   reloadPlugins: () =>
     req<{ plugins: PluginInfo[] }>("/api/v1/plugins/reload", { method: "POST" }),
 
-  // UI Style
+  // UI Style & Locale
   getUIStyle: (opts?: { timeoutMs?: number }) =>
     req<UIStyleSnapshot>("/api/v1/ui-style", { timeoutMs: opts?.timeoutMs ?? 8_000 }),
   setUIStyle: (style: UIStyle, opts?: { timeoutMs?: number }) =>
     req<UIStyleSnapshot & { agents: Agent[] }>("/api/v1/ui-style", {
       method: "PUT",
       body: JSON.stringify({ style }),
+      timeoutMs: opts?.timeoutMs ?? 10_000,
+    }),
+  setLocale: (locale: LocalePref, opts?: { timeoutMs?: number }) =>
+    req<UIStyleSnapshot & { agents: Agent[] }>("/api/v1/ui-style", {
+      method: "PUT",
+      body: JSON.stringify({ locale }),
       timeoutMs: opts?.timeoutMs ?? 10_000,
     }),
 
@@ -3346,7 +3360,7 @@ export interface GlobalSSEHandlers {
   onCompanionUpdated?: (snap: CompanionSnapshot) => void;
   onApprovalUpdated?: (a: Approval) => void;
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
-  onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
+  onUIStyleChanged?: (d: UIStyleSnapshot) => void;
   onAutoCheck?: (enabled: boolean) => void;
   onUpdateChannel?: (channel: UpdateChannel) => void;
   onUpdateState?: (st: UpdateStatus) => void;
@@ -3446,10 +3460,7 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
       dispatchGlobal((s, d) => s.onAgentsChanged?.(d), val as { agents?: Agent[] });
       break;
     case "ui_style_changed":
-      dispatchGlobal(
-        (s, d) => s.onUIStyleChanged?.(d),
-        val as { style: UIStyle; agents?: Agent[] },
-      );
+      dispatchGlobal((s, d) => s.onUIStyleChanged?.(d), val as UIStyleSnapshot);
       break;
     case "update_auto_check":
       dispatchGlobal((s, d) => s.onAutoCheck?.(d), (val as { enabled: boolean }).enabled);

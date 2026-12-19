@@ -40,6 +40,7 @@ import {
   type TopicGroupBy,
 } from "../lib/sidebarView";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { useI18n } from "../lib/i18n";
 import {
   collectFilterProjects,
   compareTopicsBySort,
@@ -167,7 +168,8 @@ export function Sidebar({
   width,
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
-  const styleCopy = getStyleCopy(uiStyle);
+  const { resolvedLocale, isEn, t } = useI18n();
+  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -1448,11 +1450,11 @@ export function Sidebar({
           <button
             type="button"
             className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
-            title="新建话题"
+            title={t("nav.newTopic")}
             onClick={onNewTopic}
           >
             <Plus size={15} strokeWidth={2} />
-            <span>新话题</span>
+            <span>{t("nav.newTopic")}</span>
           </button>
         </div>
       )}
@@ -1463,7 +1465,11 @@ export function Sidebar({
             type="button"
             className={`sb-companion-item${companionActive ? " is-selected" : ""}`}
             onClick={onOpenCompanion}
-            title={`${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`}
+            title={
+              isEn
+                ? `${companionMainAgent.displayName} · Daily (Main Cat living memory & follow-ups)`
+                : `${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`
+            }
           >
             <span className="sb-companion-ava-wrap">
               <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
@@ -1477,7 +1483,7 @@ export function Sidebar({
             <span className="sb-companion-body">
               <span className="sb-companion-top">
                 <span className="sb-companion-name">
-                  {companionMainAgent.displayName} · 日常
+                  {companionMainAgent.displayName} · {isEn ? "Daily" : "日常"}
                 </span>
                 {companionTopic?.status === "working" && (
                   <WorkingIndicator size={11} />
@@ -1494,10 +1500,14 @@ export function Sidebar({
           onClick={onToggleInbox}
           aria-expanded={inboxActive}
           aria-haspopup="dialog"
-          title="收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
+          title={
+            isEn
+              ? "Inbox (approvals · decisions · @mentions · errors)"
+              : "收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
+          }
         >
           <Inbox size={15} strokeWidth={1.8} />
-          <span>收件箱</span>
+          <span>{t("nav.inbox")}</span>
           <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
             {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
           </span>
@@ -1799,11 +1809,11 @@ export function Sidebar({
           <button
             type="button"
             className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
-            title="新建话题"
+            title={t("nav.newTopic")}
             onClick={onNewTopic}
           >
             <Plus size={15} strokeWidth={2} />
-            <span>新话题</span>
+            <span>{t("nav.newTopic")}</span>
           </button>
         </div>
       )}

@@ -319,10 +319,12 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		fs.SetOutput(out)
 		apiFlag := fs.String("api", "", "Clowder API base URL")
 		when := fs.String("when", "后天上午", "New timing label")
+		due := fs.String("due", "", "Optional RFC3339 due timestamp")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		reordered := reorderFlagsFirst(rest, map[string]bool{
 			"-api": true, "--api": true,
 			"-when": true, "--when": true,
+			"-due": true, "--due": true,
 		}, map[string]bool{"-json": true, "--json": true})
 		if err := fs.Parse(reordered); err != nil {
 			return err
@@ -332,8 +334,12 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		id := strings.TrimSpace(fs.Arg(0))
 		base := resolvePeerAPIURL(*apiFlag, defaultDB)
+		patch := map[string]any{"whenLabel": *when}
+		if strings.TrimSpace(*due) != "" {
+			patch["dueAt"] = strings.TrimSpace(*due)
+		}
 		var lp companion.OpenLoop
-		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), map[string]any{"whenLabel": *when}, nil, &lp); err != nil {
+		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), patch, nil, &lp); err != nil {
 			return err
 		}
 		if *asJSON {

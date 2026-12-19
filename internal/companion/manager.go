@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -263,15 +264,25 @@ func pickDefaultMainAgent(agents []store.Agent) (store.Agent, bool) {
 	return agents[0], true
 }
 
-func dailyTopicTitle(a store.Agent) string {
+func (m *Manager) resolvedLocale(ctx context.Context) i18n.Locale {
+	if m.store == nil {
+		return i18n.HostLocale()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return m.store.GetResolvedLocale(ctx)
+}
+
+func dailyTopicTitleForLocale(a store.Agent, loc i18n.Locale) string {
 	name := strings.TrimSpace(a.DisplayName)
 	if name == "" {
 		name = strings.TrimSpace(a.Name)
 	}
 	if name == "" {
-		name = "主猫"
+		name = i18n.Pick(loc, "主猫", "Main Cat")
 	}
-	return name + " · 日常"
+	return name + i18n.Pick(loc, " · 日常", " · Daily")
 }
 
 // EnsureReady ensures MainAgentID is valid and the dedicated daily companion topic exists in store.
@@ -279,11 +290,12 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 	var agents []store.Agent
 	if m.store != nil {
 		var err error
-		agents, err = m.store.ListAgents(ctx)
+		agents, err = m.store.ListResolvedAgents(ctx)
 		if err != nil {
 			return Snapshot{}, err
 		}
 	}
+	loc := m.resolvedLocale(ctx)
 
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
@@ -333,11 +345,11 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 			}
 		}
 		if tErr != nil || topic.ID == "" {
-			title := "主猫 · 日常"
+			title := i18n.Pick(loc, "主猫 · 日常", "Main Cat · Daily")
 			leadID := ""
 			var pref []string
 			if foundMain {
-				title = dailyTopicTitle(mainAgent)
+				title = dailyTopicTitleForLocale(mainAgent, loc)
 				leadID = mainAgent.ID
 				pref = []string{mainAgent.ID}
 			}
@@ -356,13 +368,12 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 			topic = created
 			changed = true
 		} else if foundMain {
-			wantTitle := dailyTopicTitle(mainAgent)
-			needUpdate := topic.LeadAgentID != mainAgent.ID || topic.Title != wantTitle || topic.ArchivedAt != nil
+			// Keep lead binding and unarchived state synced, but NEVER overwrite existing daily topic title
+			// on routine EnsureReady calls (e.g. after switching UI style or locale).
+			needUpdate := topic.LeadAgentID != mainAgent.ID || topic.ArchivedAt != nil
 			if needUpdate {
 				topic.LeadAgentID = mainAgent.ID
 				topic.PreferredAgentIDs = []string{mainAgent.ID}
-				topic.Title = wantTitle
-				topic.TitleSource = "user"
 				topic.ArchivedAt = nil
 				if updated, uErr := m.store.UpdateTopic(ctx, topic); uErr == nil {
 					topic = updated
@@ -403,12 +414,14 @@ func (m *Manager) Snapshot(ctx context.Context) (Snapshot, error) {
 	if err := m.loadLocked(); err != nil {
 		return Snapshot{}, err
 	}
+	loc := m.resolvedLocale(ctx)
 	cfg := m.cfg
 	cfg.RecentlyUpdatedIDs = append([]string{}, m.cfg.RecentlyUpdatedIDs...)
 	mems := make([]Memory, len(m.memories))
 	for i, item := range m.memories {
 		item.VisibleAgents = append([]string{}, item.VisibleAgents...)
 		item.Sources = append([]string{}, item.Sources...)
+		item.Title, item.Prompt = LocalizedMemoryDisplay(item, loc)
 		mems[i] = item
 	}
 	sort.SliceStable(mems, func(i, j int) bool {
@@ -440,7 +453,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, in UpdateConfigInput) (Snaps
 			return Snapshot{}, errors.New("mainAgentId cannot be empty")
 		}
 		if m.store != nil {
-			a, err := m.store.GetAgent(ctx, targetID)
+			a, err := m.store.GetResolvedAgent(ctx, targetID)
 			if err != nil {
 				return Snapshot{}, fmt.Errorf("agent %q not found: %w", targetID, err)
 			}
@@ -509,7 +522,7 @@ func (m *Manager) UpdateConfig(ctx context.Context, in UpdateConfigInput) (Snaps
 		if tp, gErr := m.store.GetTopic(ctx, topicID); gErr == nil {
 			tp.LeadAgentID = newMainAgent.ID
 			tp.PreferredAgentIDs = []string{newMainAgent.ID}
-			tp.Title = dailyTopicTitle(newMainAgent)
+			tp.Title = dailyTopicTitleForLocale(newMainAgent, m.resolvedLocale(ctx))
 			tp.TitleSource = "user"
 			if updated, uErr := m.store.UpdateTopic(ctx, tp); uErr == nil && m.engine != nil {
 				m.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_updated", Data: updated})
@@ -907,12 +920,25 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 		}
 	}
 
+	loc := m.resolvedLocale(context.Background())
+	en := i18n.IsEnglish(loc)
+
 	var b strings.Builder
 	if len(visible) > 0 {
-		b.WriteString("# 关于用户（活记忆）\n")
-		b.WriteString("以下内容由日常主猫从跨话题对话中持续提炼并经用户可控维护，供你理解用户目标、风格与边界（请自然运用，不要机械复述）：\n")
+		if en {
+			b.WriteString("# About the User (Living Memory)\n")
+			b.WriteString("Maintained continuously by the Main Cat from cross-topic conversations and user edits. Use naturally without reciting mechanically:\n")
+		} else {
+			b.WriteString("# 关于用户（活记忆）\n")
+			b.WriteString("以下内容由日常主猫从跨话题对话中持续提炼并经用户可控维护，供你理解用户目标、风格与边界（请自然运用，不要机械复述）：\n")
+		}
 		for _, mem := range visible {
-			fmt.Fprintf(&b, "- **%s**：%s\n", mem.Title, strings.TrimSpace(mem.Content))
+			title, _ := LocalizedMemoryDisplay(mem, loc)
+			if en {
+				fmt.Fprintf(&b, "- **%s**: %s\n", title, strings.TrimSpace(mem.Content))
+			} else {
+				fmt.Fprintf(&b, "- **%s**：%s\n", title, strings.TrimSpace(mem.Content))
+			}
 		}
 	}
 
@@ -920,48 +946,93 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
-		b.WriteString("# 主猫日常陪伴与挂念管理\n")
-		b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
-		b.WriteString("- **具体项目任务主动开对应项目新会话**：一旦用户提出涉及具体代码仓库改动、修 Bug / Issue、多步研发、科研实验或重型交付的任务，**不要把改代码、跑测试、长程排障堆在日常对话里**——默认主动在目标项目下开一个独立新会话去执行，再在日常对话里简短告知用户新会话已开好（标清标题与去向即可）；只有纯聊天、几句能答完的轻量问答或跨项目信息整理才留在日常里直接处理。\n")
-		b.WriteString("  - 跨项目开新会话并派活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> [--to <成员ID>] --prompt \"清晰完整的任务背景与要求\"`（从日常开出的项目会话会自动保持干净，不给日常对话打标签）\n")
-		b.WriteString("  - 查看本机全部已注册项目：`\"$CLOWDER_BIN\" project list`\n")
-		if m.store != nil {
-			if projects, pErr := m.store.ListProjects(context.Background()); pErr == nil && len(projects) > 0 {
-				const maxListedProjects = 20
-				b.WriteString("- 当前本机已注册项目（分诊时可直接填 `--project`）：\n")
-				limit := len(projects)
-				if limit > maxListedProjects {
-					limit = maxListedProjects
-				}
-				for _, p := range projects[:limit] {
-					fmt.Fprintf(&b, "  - `%s`（`%s`）\n", p.Name, p.Path)
-				}
-				if len(projects) > maxListedProjects {
-					fmt.Fprintf(&b, "  - ……共 %d 个项目，完整清单运行 `\"$CLOWDER_BIN\" project list`\n", len(projects))
-				}
-			}
-		}
-		var pending []OpenLoop
-		for _, lp := range loops {
-			if lp.Status != "done" {
-				pending = append(pending, lp)
-			}
-		}
-		if len(pending) > 0 {
-			b.WriteString("- 当前待跟进挂念：\n")
-			for _, lp := range pending {
-				if lp.Desc != "" {
-					fmt.Fprintf(&b, "  - `%s` [%s] %s：%s\n", lp.ID, lp.WhenLabel, lp.Title, lp.Desc)
-				} else {
-					fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, lp.WhenLabel, lp.Title)
+		if en {
+			b.WriteString("# Main Cat Daily Companion & Follow-ups\n")
+			b.WriteString("- **Daily topic role**: This is your persistent daily conversation with the user (unbound to any code repo) for casual chat, follow-ups, quick Q&A, light organization, and task triage. Speak naturally like a thoughtful friend—no stiff corporate memos.\n")
+			b.WriteString("- **Spawn a project topic for concrete repo work**: When the user asks for code edits, bug/issue fixes, multi-step engineering, research experiments, or heavy deliverables in a repo, **do not pile coding, test runs, or long debugging into this daily chat**—proactively spawn a dedicated topic under the target project and briefly tell the user the new topic title and where it lives. Keep only casual chat, short Q&A, or cross-project notes here.\n")
+			b.WriteString("  - Spawn a project topic: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> [--to <agentId>] --prompt \"Clear full task background and requirements\"` (topics spawned from daily chat stay clean and do not tag the daily chat)\n")
+			b.WriteString("  - List registered projects: `\"$CLOWDER_BIN\" project list`\n")
+			if m.store != nil {
+				if projects, pErr := m.store.ListProjects(context.Background()); pErr == nil && len(projects) > 0 {
+					const maxListedProjects = 20
+					b.WriteString("- Registered local projects (pass directly to `--project`):\n")
+					limit := len(projects)
+					if limit > maxListedProjects {
+						limit = maxListedProjects
+					}
+					for _, p := range projects[:limit] {
+						fmt.Fprintf(&b, "  - `%s` (`%s`)\n", p.Name, p.Path)
+					}
+					if len(projects) > maxListedProjects {
+						fmt.Fprintf(&b, "  - ... %d projects total; run `\"$CLOWDER_BIN\" project list` for all\n", len(projects))
+					}
 				}
 			}
+			var pending []OpenLoop
+			for _, lp := range loops {
+				if lp.Status != "done" {
+					pending = append(pending, lp)
+				}
+			}
+			if len(pending) > 0 {
+				b.WriteString("- Pending follow-ups:\n")
+				for _, lp := range pending {
+					if lp.Desc != "" {
+						fmt.Fprintf(&b, "  - `%s` [%s] %s: %s\n", lp.ID, lp.WhenLabel, lp.Title, lp.Desc)
+					} else {
+						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, lp.WhenLabel, lp.Title)
+					}
+				}
+			}
+			b.WriteString("- When you notice a worthwhile new cue, user correction, or something to follow up on later, maintain it via local CLI:\n")
+			b.WriteString("  - List all memory slots: `\"$CLOWDER_BIN\" companion list`\n")
+			b.WriteString("  - Update a memory slot (stay within char limit; never fabricate): `\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"Topic1,Topic2\"]`\n")
+			b.WriteString("  - View/update member profiles (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--sources \"Topic1\"]`\n")
+			b.WriteString("  - Add/complete a follow-up: `\"$CLOWDER_BIN\" companion loop add \"Title\" --when \"tomorrow morning\" [--due \"<RFC3339>\"] [--desc \"Details\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
+		} else {
+			b.WriteString("# 主猫日常陪伴与挂念管理\n")
+			b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
+			b.WriteString("- **具体项目任务主动开对应项目新会话**：一旦用户提出涉及具体代码仓库改动、修 Bug / Issue、多步研发、科研实验或重型交付的任务，**不要把改代码、跑测试、长程排障堆在日常对话里**——默认主动在目标项目下开一个独立新会话去执行，再在日常对话里简短告知用户新会话已开好（标清标题与去向即可）；只有纯聊天、几句能答完的轻量问答或跨项目信息整理才留在日常里直接处理。\n")
+			b.WriteString("  - 跨项目开新会话并派活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> [--to <成员ID>] --prompt \"清晰完整的任务背景与要求\"`（从日常开出的项目会话会自动保持干净，不给日常对话打标签）\n")
+			b.WriteString("  - 查看本机全部已注册项目：`\"$CLOWDER_BIN\" project list`\n")
+			if m.store != nil {
+				if projects, pErr := m.store.ListProjects(context.Background()); pErr == nil && len(projects) > 0 {
+					const maxListedProjects = 20
+					b.WriteString("- 当前本机已注册项目（分诊时可直接填 `--project`）：\n")
+					limit := len(projects)
+					if limit > maxListedProjects {
+						limit = maxListedProjects
+					}
+					for _, p := range projects[:limit] {
+						fmt.Fprintf(&b, "  - `%s`（`%s`）\n", p.Name, p.Path)
+					}
+					if len(projects) > maxListedProjects {
+						fmt.Fprintf(&b, "  - ……共 %d 个项目，完整清单运行 `\"$CLOWDER_BIN\" project list`\n", len(projects))
+					}
+				}
+			}
+			var pending []OpenLoop
+			for _, lp := range loops {
+				if lp.Status != "done" {
+					pending = append(pending, lp)
+				}
+			}
+			if len(pending) > 0 {
+				b.WriteString("- 当前待跟进挂念：\n")
+				for _, lp := range pending {
+					if lp.Desc != "" {
+						fmt.Fprintf(&b, "  - `%s` [%s] %s：%s\n", lp.ID, lp.WhenLabel, lp.Title, lp.Desc)
+					} else {
+						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, lp.WhenLabel, lp.Title)
+					}
+				}
+			}
+			b.WriteString("- 聊天中若捕获到值得记住的新线索、用户的纠偏或需要改日回访的挂念，可直接调用本机 CLI 顺手维护：\n")
+			b.WriteString("  - 查看全部记忆项：`\"$CLOWDER_BIN\" companion list`\n")
+			b.WriteString("  - 更新某条记忆（遵守字数上限，无依据勿编造）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"话题1,话题2\"]`\n")
+			b.WriteString("  - 查看/更新猫猫画像（仅限未锁定且有实证的成员）：`\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--sources \"话题1\"]`\n")
+			b.WriteString("  - 新增/闭环挂念：`\"$CLOWDER_BIN\" companion loop add \"标题\" --when \"明天上午\" [--desc \"说明\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
 		}
-		b.WriteString("- 聊天中若捕获到值得记住的新线索、用户的纠偏或需要改日回访的挂念，可直接调用本机 CLI 顺手维护：\n")
-		b.WriteString("  - 查看全部记忆项：`\"$CLOWDER_BIN\" companion list`\n")
-		b.WriteString("  - 更新某条记忆（遵守字数上限，无依据勿编造）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"话题1,话题2\"]`\n")
-		b.WriteString("  - 查看/更新猫猫画像（仅限未锁定且有实证的成员）：`\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--sources \"话题1\"]`\n")
-		b.WriteString("  - 新增/闭环挂念：`\"$CLOWDER_BIN\" companion loop add \"标题\" --when \"明天上午\" [--desc \"说明\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
 	}
 
 	return strings.TrimSpace(b.String())
@@ -1092,26 +1163,27 @@ func inferDueAt(now time.Time, label string) time.Time {
 	loc := now.Location()
 	y, mo, d := now.Date()
 	l := strings.TrimSpace(label)
+	low := strings.ToLower(l)
 	switch {
-	case strings.Contains(l, "今天下午"):
+	case strings.Contains(l, "今天下午") || strings.Contains(low, "this afternoon") || strings.Contains(low, "afternoon"):
 		t := time.Date(y, mo, d, 15, 0, 0, 0, loc)
 		if !t.After(now) {
 			return now.Add(2 * time.Hour)
 		}
 		return t
-	case strings.Contains(l, "今晚") || strings.Contains(l, "今天晚上"):
+	case strings.Contains(l, "今晚") || strings.Contains(l, "今天晚上") || strings.Contains(low, "tonight") || strings.Contains(low, "this evening"):
 		t := time.Date(y, mo, d, 20, 0, 0, 0, loc)
 		if !t.After(now) {
 			return now.Add(2 * time.Hour)
 		}
 		return t
-	case strings.Contains(l, "明天") || strings.Contains(l, "明早"):
-		return time.Date(y, mo, d+1, 9, 30, 0, 0, loc)
-	case strings.Contains(l, "后天"):
+	case strings.Contains(l, "后天") || strings.Contains(low, "day after tomorrow") || strings.Contains(low, "in 2 days") || strings.Contains(low, "2 days"):
 		return time.Date(y, mo, d+2, 9, 30, 0, 0, loc)
-	case strings.Contains(l, "3 天") || strings.Contains(l, "三天"):
+	case strings.Contains(l, "明天") || strings.Contains(l, "明早") || strings.Contains(low, "tomorrow"):
+		return time.Date(y, mo, d+1, 9, 30, 0, 0, loc)
+	case strings.Contains(l, "3 天") || strings.Contains(l, "三天") || strings.Contains(low, "3 days") || strings.Contains(low, "three days"):
 		return time.Date(y, mo, d+3, 10, 0, 0, 0, loc)
-	case strings.Contains(l, "周末") || strings.Contains(l, "周六"):
+	case strings.Contains(l, "周末") || strings.Contains(l, "周六") || strings.Contains(low, "weekend") || strings.Contains(low, "saturday"):
 		wd := int(now.Weekday())
 		delta := (6 - wd + 7) % 7
 		if delta == 0 {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -283,6 +284,16 @@ func (e *Engine) SetCompanionPromptResolver(fn func(agentID, topicID string) str
 	e.mu.Unlock()
 }
 
+func (e *Engine) resolvedLocale(ctx context.Context) i18n.Locale {
+	if e.store == nil {
+		return i18n.HostLocale()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.store.GetResolvedLocale(ctx)
+}
+
 // BuildCLISubprocessEnv constructs the standard CLOWDER_* environment variables for
 // invoking local CLI subcommands on behalf of (topicID, agentID).
 func (e *Engine) BuildCLISubprocessEnv(topicID, agentID string) map[string]string {
@@ -299,6 +310,7 @@ func (e *Engine) BuildCLISubprocessEnv(topicID, agentID string) map[string]strin
 		"CLOWDER_AGENT_ID":  agentID,
 		"CLOWDER_BIN":       binPath,
 		"CLOWDER_DATA_PATH": dataPath,
+		"CLOWDER_LOCALE":    string(e.resolvedLocale(context.Background())),
 	}
 }
 
@@ -882,8 +894,9 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if tp.EndlessMode && tp.EndlessRounds == 0 && strings.TrimSpace(tp.LeadAgentID) != "" {
 		tp.EndlessRounds = 1
 	}
-	if len(history) == 0 && (tp.Title == "" || tp.Title == "新话题") {
-		tp.Title = deriveTitle(content, in.Attachments)
+	loc := e.resolvedLocale(ctx)
+	if len(history) == 0 && tp.TitleSource != store.TitleSourceManual && isPlaceholderTitle(tp.Title) {
+		tp.Title = deriveTitleForLocale(content, in.Attachments, loc)
 		tp.TitleSource = store.TitleSourceAuto
 	}
 	if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
@@ -909,10 +922,10 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	}
 	senderLabel := strings.TrimSpace(in.SenderName)
 	if senderLabel == "" {
-		senderLabel = "用户"
+		senderLabel = i18n.Pick(loc, "用户", "User")
 	}
 	refTopics := e.resolveReferencedTopicHints(ctx, in.TopicID, content)
-	steerPayload, rtAttachments, steerMeta := buildSteerArgs(senderLabel, content, in.Attachments, refTopics...)
+	steerPayload, rtAttachments, steerMeta := buildSteerArgsForLocale(senderLabel, content, in.Attachments, loc, refTopics...)
 
 	var steeredIDs []string
 	var interruptedIDs []string
@@ -1165,17 +1178,32 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	}
 	e.broker.Publish(toTopic.ID, SSEEvent{Type: "message_created", Data: dmMsg})
 
+	dmLoc := e.resolvedLocale(ctx)
 	var steerText string
 	if isCrossTopic {
-		steerText = fmt.Sprintf(
-			"[跨话题私聊 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s\n\n（如需回复且不刷屏两边主对话，请运行：\"$CLOWDER_BIN\" peer send %s --topic %s \"你的回复\"）",
-			fromTopic.Title, fromTopic.ID, fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID, fromTopic.ID,
-		)
+		if i18n.IsEnglish(dmLoc) {
+			steerText = fmt.Sprintf(
+				"[Cross-topic DM · from %s (@%s) in topic \"%s\" (%s)]\n%s\n\n(To reply without cluttering either main chat, run: \"$CLOWDER_BIN\" peer send %s --topic %s \"your reply\")",
+				fromAgent.DisplayName, fromAgent.ID, fromTopic.Title, fromTopic.ID, content, fromAgent.ID, fromTopic.ID,
+			)
+		} else {
+			steerText = fmt.Sprintf(
+				"[跨话题私聊 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s\n\n（如需回复且不刷屏两边主对话，请运行：\"$CLOWDER_BIN\" peer send %s --topic %s \"你的回复\"）",
+				fromTopic.Title, fromTopic.ID, fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID, fromTopic.ID,
+			)
+		}
 	} else {
-		steerText = fmt.Sprintf(
-			"[同伴私聊 · 来自 %s (@%s)]\n%s\n\n（如需简短回复且不刷屏主对话，请运行：\"$CLOWDER_BIN\" peer send %s \"你的回复\"）",
-			fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID,
-		)
+		if i18n.IsEnglish(dmLoc) {
+			steerText = fmt.Sprintf(
+				"[Peer DM · from %s (@%s)]\n%s\n\n(To reply briefly without cluttering main chat, run: \"$CLOWDER_BIN\" peer send %s \"your reply\")",
+				fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID,
+			)
+		} else {
+			steerText = fmt.Sprintf(
+				"[同伴私聊 · 来自 %s (@%s)]\n%s\n\n（如需简短回复且不刷屏主对话，请运行：\"$CLOWDER_BIN\" peer send %s \"你的回复\"）",
+				fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID,
+			)
+		}
 	}
 
 	replyToTopicID := ""
@@ -2184,8 +2212,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if fallbackInstrFn != nil {
 		fallbackInstr = fallbackInstrFn(agent.Adapter)
 	}
+	turnLocale := e.resolvedLocale(ctx)
 	lineage := e.buildTopicLineage(ctx, tp)
-	sysPrompt := BuildSystemPromptWithLineage(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage)
+	sysPrompt := BuildSystemPromptWithLineageAndLocale(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage, turnLocale)
 	if companionPromptFn != nil {
 		if compCtx := strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
 			sysPrompt += "\n\n" + compCtx
@@ -2208,7 +2237,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				seenAtStart = m.Seq
 			}
 		}
-		res := BuildTurnPromptDetailed(
+		res := BuildTurnPromptDetailedForLocale(
 			agent,
 			agentNames,
 			allMsgs,
@@ -2217,13 +2246,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			task.trigger,
 			task.critique,
 			task.handoffGoal,
+			turnLocale,
 			concurrentPeers...,
 		)
 		latestTP := tp
 		if fresh, gErr := e.store.GetTopic(ctx, task.topicID); gErr == nil {
 			latestTP = fresh
 		}
-		if goalPrefix := formatEndlessGoalPrefix(latestTP, agent, task.trigger); goalPrefix != "" {
+		if goalPrefix := formatEndlessGoalPrefixForLocale(latestTP, agent, task.trigger, turnLocale); goalPrefix != "" {
 			if strings.TrimSpace(res.Prompt) != "" {
 				res.Prompt = goalPrefix + "\n\n" + res.Prompt
 			} else {
@@ -2235,19 +2265,23 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				res.Prompt += "\n\n" + refBlock
 			}
 		}
-		if hint := formatTopicTitleHint(latestTP, task.trigger); hint != "" {
+		if hint := formatTopicTitleHintForLocale(latestTP, task.trigger, turnLocale); hint != "" {
 			res.Prompt += "\n\n" + hint
 		}
 		if task.endlessRound > 0 {
-			var eb strings.Builder
-			fmt.Fprintf(&eb, "[无穷模式 · 第 %d 轮自动续推] 你上一轮已完成阶段输出，但当前处于人类授权的无穷死磕模式，系统不会停止。请不要向人类提问或等待指示，直接核验当前真实进展并推进下一步最高价值的工作。", task.endlessRound)
-			if task.endlessFreshSession {
-				eb.WriteString("\n[系统自动换气] 为防止超长会话窗口衰减，本轮已自动开启全新 CLI 会话，请基于上方历史记录与磁盘/共享库状态无缝接续。")
-				if strings.TrimSpace(latestTP.EndlessGoal) != "" {
-					eb.WriteString("\n[周期偏航自检] 请先对照最上方「本话题唯一目标」与红线，审视最近阶段是否滑向局部工程或偏离主线；若已偏航请直接止损切回主线。")
-				}
+			res.Prompt += "\n\n" + formatEndlessContinuationHint(
+				task.endlessRound,
+				task.endlessFreshSession,
+				strings.TrimSpace(latestTP.EndlessGoal) != "",
+				turnLocale,
+			)
+		}
+		if langHint := formatTurnLanguageDirective(turnLocale, task.trigger.Channel == store.ChannelDM); langHint != "" {
+			if strings.TrimSpace(res.Prompt) != "" {
+				res.Prompt += "\n\n" + langHint
+			} else {
+				res.Prompt = langHint
 			}
-			res.Prompt += "\n\n" + eb.String()
 		}
 		return res, seenAtStart
 	}
@@ -2318,6 +2352,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			"CLOWDER_AGENT_ID":   agent.ID,
 			"CLOWDER_BIN":        binPath,
 			"CLOWDER_DATA_PATH":  dataPath,
+			"CLOWDER_LOCALE":     string(turnLocale),
 		}
 	}
 	if visualDir, vErr := TopicVisualDir(dataPath, task.topicID); vErr == nil && visualDir != "" {
@@ -3518,18 +3553,34 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					if backErr == nil {
 						e.broker.Publish(replyTopicID, SSEEvent{Type: "message_created", Data: backMsg})
 						if e.isAgentActive(replyTopicID, task.replyToAgentID) {
-							replySteer := fmt.Sprintf(
-								"[跨话题私聊回复 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s",
-								tp.Title, task.topicID, agent.DisplayName, agent.ID, replyBody,
-							)
+							var replySteer string
+							if i18n.IsEnglish(turnLocale) {
+								replySteer = fmt.Sprintf(
+									"[Cross-topic DM Reply · from %s (@%s) in topic \"%s\" (%s)]\n%s",
+									agent.DisplayName, agent.ID, tp.Title, task.topicID, replyBody,
+								)
+							} else {
+								replySteer = fmt.Sprintf(
+									"[跨话题私聊回复 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s",
+									tp.Title, task.topicID, agent.DisplayName, agent.ID, replyBody,
+								)
+							}
 							_, _ = e.trySteerActive(replyTopicID, task.replyToAgentID, replySteer, backMsg.ID, nil)
 						}
 					}
 				} else if e.isAgentActive(task.topicID, task.replyToAgentID) {
-					replySteer := fmt.Sprintf(
-						"[同伴私聊回复 · 来自 %s (@%s)]\n%s",
-						agent.DisplayName, agent.ID, replyBody,
-					)
+					var replySteer string
+					if i18n.IsEnglish(turnLocale) {
+						replySteer = fmt.Sprintf(
+							"[Peer DM Reply · from %s (@%s)]\n%s",
+							agent.DisplayName, agent.ID, replyBody,
+						)
+					} else {
+						replySteer = fmt.Sprintf(
+							"[同伴私聊回复 · 来自 %s (@%s)]\n%s",
+							agent.DisplayName, agent.ID, replyBody,
+						)
+					}
 					_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.ID, nil)
 				}
 			}
@@ -3683,7 +3734,7 @@ func sanitizeTopicTitle(raw string) string {
 			line = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, pair[0]), pair[1]))
 		}
 	}
-	if line == "" || line == "新话题" || line == "未命名话题" {
+	if isPlaceholderTitle(line) {
 		return ""
 	}
 	runes := []rune(line)
@@ -3990,6 +4041,10 @@ func formatCLIRetrySummary(ev runtime.Event) string {
 }
 
 func deriveTitle(content string, attachments []store.Attachment) string {
+	return deriveTitleForLocale(content, attachments, i18n.LocaleZhCN)
+}
+
+func deriveTitleForLocale(content string, attachments []store.Attachment, loc i18n.Locale) string {
 	line := strings.TrimSpace(strings.Split(content, "\n")[0])
 	runes := []rune(line)
 	if len(runes) > 28 {
@@ -4000,9 +4055,9 @@ func deriveTitle(content string, attachments []store.Attachment) string {
 	}
 	if len(attachments) > 0 {
 		first := attachments[0]
-		prefix := "文件"
+		prefix := i18n.Pick(loc, "文件", "File")
 		if first.IsImage {
-			prefix = "图片"
+			prefix = i18n.Pick(loc, "图片", "Image")
 		}
 		base := strings.TrimSpace(first.Name)
 		if base == "" {
@@ -4010,7 +4065,11 @@ func deriveTitle(content string, attachments []store.Attachment) string {
 		}
 		title := prefix + " · " + base
 		if len(attachments) > 1 {
-			title = fmt.Sprintf("%s 等 %d 个", title, len(attachments))
+			if i18n.IsEnglish(loc) {
+				title = fmt.Sprintf("%s +%d", title, len(attachments)-1)
+			} else {
+				title = fmt.Sprintf("%s 等 %d 个", title, len(attachments))
+			}
 		}
 		tr := []rune(title)
 		if len(tr) > 28 {
@@ -4018,5 +4077,5 @@ func deriveTitle(content string, attachments []store.Attachment) string {
 		}
 		return title
 	}
-	return "新话题"
+	return i18n.Pick(loc, "新话题", "New Topic")
 }

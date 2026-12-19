@@ -31,7 +31,15 @@ import {
   retryBackendConnection,
   subscribeBackendConnection,
 } from "../lib/backendConnection";
-import { api, type TopicAutoArchiveStatus, type UIStyle, type UpdateChannel } from "../lib/api";
+import {
+  api,
+  type Locale,
+  type LocalePref,
+  type TopicAutoArchiveStatus,
+  type UIStyle,
+  type UpdateChannel,
+} from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { NumberField } from "./NumberField";
 
@@ -66,12 +74,19 @@ import "./GeneralSettingsTab.css";
 interface GeneralSettingsTabProps {
   themePref: ThemePref;
   uiStyle: UIStyle;
+  localePref: LocalePref;
+  resolvedLocale: Locale;
   newTopicButtonPosition: NewTopicButtonPosition;
   switchingStyle: boolean;
-  uiStyleError: { message: string; retryStyle: UIStyle } | null;
+  uiStyleError: {
+    message: string;
+    retryStyle?: UIStyle;
+    retryLocale?: LocalePref;
+  } | null;
   notificationPrefs: NotificationPrefs;
   onChangeTheme: (pref: ThemePref) => void;
   onSelectUIStyle: (style: UIStyle) => Promise<void> | void;
+  onSelectLocale: (locale: LocalePref) => Promise<void> | void;
   onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
   onDismissUIStyleError: () => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
@@ -112,16 +127,20 @@ const EVENT_ROWS: {
 export function GeneralSettingsTab({
   themePref,
   uiStyle,
+  localePref,
+  resolvedLocale,
   newTopicButtonPosition,
   switchingStyle,
   uiStyleError,
   notificationPrefs,
   onChangeTheme,
   onSelectUIStyle,
+  onSelectLocale,
   onChangeNewTopicButtonPosition,
   onDismissUIStyleError,
   onChangeNotificationPrefs,
 }: GeneralSettingsTabProps) {
+  const { t } = useI18n();
   const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() =>
     getDesktopPermissionState(),
   );
@@ -428,7 +447,7 @@ export function GeneralSettingsTab({
   return (
     <div className="settings-body settings-body-general">
       <div className="general-sec-head">
-        <span>外观与风格</span>
+        <span>{t("general.appearance.title")}</span>
         {backendConn.status !== "connected" && (
           <span
             className={`general-conn-chip${backendConn.status === "disconnected" ? " is-offline" : ""}`}
@@ -437,7 +456,9 @@ export function GeneralSettingsTab({
           >
             <WifiOff size={11} aria-hidden="true" />
             <span>
-              {backendConn.status === "reconnecting" ? "正在重连本地服务…" : "本地服务已断开"}
+              {backendConn.status === "reconnecting"
+                ? t("general.appearance.connReconnecting")
+                : t("general.appearance.connLost")}
             </span>
             {backendConn.status === "disconnected" && (
               <button
@@ -446,7 +467,7 @@ export function GeneralSettingsTab({
                 disabled={backendConn.checking}
                 onClick={() => void retryBackendConnection()}
               >
-                重连
+                {t("general.appearance.connRetry")}
               </button>
             )}
           </span>
@@ -458,7 +479,7 @@ export function GeneralSettingsTab({
           className={`general-style-card${uiStyle === "catcafe" ? " is-active" : ""}`}
           aria-pressed={uiStyle === "catcafe"}
           disabled={switchingStyle}
-          title="猫咖预置猫咪昵称、手绘猫头像与微暖纸面（不覆盖手动改过的成员）"
+          title={t("general.style.catcafe.title")}
           onClick={() => void onSelectUIStyle("catcafe")}
         >
           <div className="general-thumb general-thumb-cat" aria-hidden="true">
@@ -479,8 +500,8 @@ export function GeneralSettingsTab({
           </div>
           <div className="general-style-foot">
             <div className="general-style-copy">
-              <span className="general-style-name">猫咖</span>
-              <span className="general-style-sub">手绘猫头像 · 微暖纸面</span>
+              <span className="general-style-name">{t("general.style.catcafe.name")}</span>
+              <span className="general-style-sub">{t("general.style.catcafe.sub")}</span>
             </div>
             <span className="general-check-mark" aria-hidden="true">
               <Check size={10} strokeWidth={3} />
@@ -493,7 +514,7 @@ export function GeneralSettingsTab({
           className={`general-style-card${uiStyle === "minimal" ? " is-active" : ""}`}
           aria-pressed={uiStyle === "minimal"}
           disabled={switchingStyle}
-          title="简约模式回归中性纸面，默认成员以 CLI 原名与官方图标呈现"
+          title={t("general.style.minimal.title")}
           onClick={() => void onSelectUIStyle("minimal")}
         >
           <div className="general-thumb general-thumb-min" aria-hidden="true">
@@ -514,8 +535,8 @@ export function GeneralSettingsTab({
           </div>
           <div className="general-style-foot">
             <div className="general-style-copy">
-              <span className="general-style-name">简约</span>
-              <span className="general-style-sub">CLI 原名 · 中性白纸</span>
+              <span className="general-style-name">{t("general.style.minimal.name")}</span>
+              <span className="general-style-sub">{t("general.style.minimal.sub")}</span>
             </div>
             <span className="general-check-mark" aria-hidden="true">
               <Check size={10} strokeWidth={3} />
@@ -523,8 +544,8 @@ export function GeneralSettingsTab({
           </div>
         </button>
 
-        <div className="general-theme-col" role="group" aria-label="明暗外观">
-          <div className="general-theme-label">明暗</div>
+        <div className="general-theme-col" role="group" aria-label={t("general.theme.groupLabel")}>
+          <div className="general-theme-label">{t("general.theme.label")}</div>
           <div className="general-theme-opts">
             <button
               type="button"
@@ -533,7 +554,7 @@ export function GeneralSettingsTab({
               onClick={() => onChangeTheme("light")}
             >
               <Sun size={13} />
-              <span>浅色纸面</span>
+              <span>{t("general.theme.light")}</span>
             </button>
             <button
               type="button"
@@ -542,7 +563,7 @@ export function GeneralSettingsTab({
               onClick={() => onChangeTheme("dark")}
             >
               <Moon size={13} />
-              <span>深色模式</span>
+              <span>{t("general.theme.dark")}</span>
             </button>
             <button
               type="button"
@@ -551,7 +572,7 @@ export function GeneralSettingsTab({
               onClick={() => onChangeTheme("system")}
             >
               <Monitor size={13} />
-              <span>跟随系统</span>
+              <span>{t("general.theme.system")}</span>
             </button>
           </div>
         </div>
@@ -562,22 +583,30 @@ export function GeneralSettingsTab({
           <AlertCircle size={13} aria-hidden="true" className="general-style-feedback-icon" />
           <span className="general-style-feedback-text">
             {uiStyleError.message}
-            {reconnectedSinceErr ? "（连接已恢复，可点击重试）" : ""}
+            {reconnectedSinceErr ? t("general.style.reconnectedHint") : ""}
           </span>
           <div className="general-style-feedback-actions">
-            <button
-              type="button"
-              className="general-style-feedback-btn"
-              disabled={switchingStyle}
-              onClick={() => void onSelectUIStyle(uiStyleError.retryStyle)}
-            >
-              <RefreshCw size={11} className={switchingStyle ? "is-spinning" : undefined} />
-              <span>{switchingStyle ? "切换中…" : "重试"}</span>
-            </button>
+            {(uiStyleError.retryStyle || uiStyleError.retryLocale) && (
+              <button
+                type="button"
+                className="general-style-feedback-btn"
+                disabled={switchingStyle}
+                onClick={() => {
+                  if (uiStyleError.retryLocale) {
+                    void onSelectLocale(uiStyleError.retryLocale);
+                  } else if (uiStyleError.retryStyle) {
+                    void onSelectUIStyle(uiStyleError.retryStyle);
+                  }
+                }}
+              >
+                <RefreshCw size={11} className={switchingStyle ? "is-spinning" : undefined} />
+                <span>{switchingStyle ? t("general.style.switching") : t("general.style.retry")}</span>
+              </button>
+            )}
             <button
               type="button"
               className="general-style-feedback-close"
-              aria-label="关闭错误提示"
+              aria-label={t("general.style.dismissError")}
               onClick={onDismissUIStyleError}
             >
               <X size={12} />
@@ -587,6 +616,57 @@ export function GeneralSettingsTab({
       )}
 
       <div className="inset-group">
+        <div className="general-inset-row">
+          <div className="general-row-copy">
+            <div className="general-row-inline">
+              <span className="general-row-title">{t("general.language.title")}</span>
+              <span className="general-row-hint">
+                {localePref === "auto"
+                  ? t("general.language.hintAuto", {
+                      resolved:
+                        resolvedLocale === "en"
+                          ? t("general.language.resolved.en")
+                          : t("general.language.resolved.zh-CN"),
+                    })
+                  : t("general.language.hintManual")}
+              </span>
+            </div>
+          </div>
+          <div className="general-row-ctrl">
+            <div className="theme-seg" role="group" aria-label={t("general.language.title")}>
+              <button
+                type="button"
+                className={`theme-seg-btn${localePref === "auto" ? " is-active" : ""}`}
+                aria-pressed={localePref === "auto"}
+                disabled={switchingStyle}
+                onClick={() => void onSelectLocale("auto")}
+              >
+                <span>{t("general.language.auto")}</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${localePref === "zh-CN" ? " is-active" : ""}`}
+                aria-pressed={localePref === "zh-CN"}
+                disabled={switchingStyle}
+                onClick={() => void onSelectLocale("zh-CN")}
+              >
+                <span>{t("general.language.zhCN")}</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${localePref === "en" ? " is-active" : ""}`}
+                aria-pressed={localePref === "en"}
+                disabled={switchingStyle}
+                onClick={() => void onSelectLocale("en")}
+              >
+                <span>{t("general.language.en")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="inset-div" />
+
         <div className="general-inset-row">
           <div
             className="general-row-copy"

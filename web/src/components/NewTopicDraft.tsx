@@ -17,6 +17,7 @@ import {
   writeLastNewTopicProjectId,
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { useI18n } from "../lib/i18n";
 import { pickRecentWorks } from "../lib/works";
 import {
   subscribeDesktopFilesDropped,
@@ -83,7 +84,8 @@ export function NewTopicDraft({
   onCreateAndSend,
 }: NewTopicDraftProps) {
   const { uiStyle } = useUIStyle();
-  const styleCopy = getStyleCopy(uiStyle);
+  const { resolvedLocale } = useI18n();
+  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const userPickedProjectRef = useRef(Boolean(presetProject && presetProject.tick > 0));
   const userPickedLeadRef = useRef(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>

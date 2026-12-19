@@ -10,11 +10,15 @@ import (
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func TestUIStyleAPIAndAgentIdentityLifecycle(t *testing.T) {
+	restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+	defer restoreHost()
+
 	st, err := store.Open(filepath.Join(t.TempDir(), "uistyle-api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -173,5 +177,76 @@ func TestUIStyleAPIAndAgentIdentityLifecycle(t *testing.T) {
 	}
 	if ids := engine.ParseUserMentions("@Claude 和 @codex 一起看", ags, nil); len(ids) != 2 || ids[0] != "claude" || ids[1] != "codex" {
 		t.Fatalf("expected @Claude and @codex to still work in catcafe mode, got %v", ids)
+	}
+
+	// 8. Locale partial updates & SSE snapshot verification.
+	putRaw := func(payload map[string]any) (int, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/ui-style", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return r.StatusCode, out
+	}
+
+	// Empty body -> 400.
+	if code, _ := putRaw(map[string]any{}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty PUT body, got %d", code)
+	}
+	// Invalid locale -> 400.
+	if code, _ := putRaw(map[string]any{"locale": "fr"}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid locale, got %d", code)
+	}
+	// Switch locale only -> preserves catcafe style, returns English presets & Clover/Inky.
+	subCh, unsub := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer unsub()
+
+	code, snap := putRaw(map[string]any{"locale": "en"})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 switching locale to en, got %d", code)
+	}
+	if snap["style"] != "catcafe" || snap["locale"] != "en" || snap["resolvedLocale"] != "en" {
+		t.Fatalf("unexpected snapshot after locale=en: %+v", snap)
+	}
+	ags = listAgents()
+	if ags[0].DisplayName != "Clover" || ags[1].DisplayName != "Inky" {
+		t.Fatalf("expected Clover & Inky in catcafe en mode, got %+v", ags)
+	}
+	// Verify SSE broadcast carries complete snapshot including presets and resolvedLocale.
+	select {
+	case ev := <-subCh:
+		if ev.Type != "ui_style_changed" {
+			t.Fatalf("expected ui_style_changed event, got %q", ev.Type)
+		}
+		data, _ := ev.Data.(map[string]any)
+		if data["locale"] != i18n.PrefEn || data["resolvedLocale"] != i18n.LocaleEn || data["presets"] == nil || data["agents"] == nil {
+			t.Fatalf("incomplete ui_style_changed SSE payload: %+v", data)
+		}
+	default:
+		t.Fatal("expected ui_style_changed SSE event to be broadcast")
+	}
+
+	// Cross-tab stale save: submitting old zh default name "宪宪" while locale is en must NOT lock customName.
+	staleUpdated := patchAgent("claude", map[string]any{
+		"name":        "宪宪",
+		"displayName": "宪宪",
+		"adapter":     "claude",
+		"model":       "claude-opus-4-6",
+		"available":   true,
+	})
+	if staleUpdated.CustomName || staleUpdated.DisplayName != "Clover" {
+		t.Fatalf("stale zh default name save in en mode should not lock customName: %+v", staleUpdated)
+	}
+
+	// Style-only update preserves locale=en.
+	code, snap = putRaw(map[string]any{"style": "minimal"})
+	if code != http.StatusOK || snap["style"] != "minimal" || snap["locale"] != "en" || snap["resolvedLocale"] != "en" {
+		t.Fatalf("style-only update must preserve locale=en: code=%d snap=%+v", code, snap)
 	}
 }

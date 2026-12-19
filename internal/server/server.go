@@ -28,6 +28,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
@@ -880,54 +881,93 @@ func (s *Server) handleRetryAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// --- UI Style ---
+// --- UI Style & Locale ---
+
+func (s *Server) buildUIStyleSnapshot(ctx context.Context) (map[string]any, error) {
+	style, err := s.store.GetUIStyle(ctx)
+	if err != nil {
+		return nil, err
+	}
+	localePref, err := s.store.GetLocalePref(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resolvedLocale := i18n.ResolveLocale(localePref)
+	agents, err := s.listResolvedAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"style":          style,
+		"locale":         localePref,
+		"resolvedLocale": resolvedLocale,
+		"presets":        store.AllCatCafePresetsForLocale(resolvedLocale),
+		"agents":         agents,
+	}, nil
+}
 
 func (s *Server) handleGetUIStyle(w http.ResponseWriter, r *http.Request) {
-	style, err := s.store.GetUIStyle(r.Context())
+	snap, err := s.buildUIStyleSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"style":   style,
-		"presets": store.AllCatCafePresets(),
-	})
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Style string `json:"style"`
+		Style  *string `json:"style"`
+		Locale *string `json:"locale"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	parsed, ok := store.ParseUIStyle(body.Style)
-	if !ok {
-		writeErr(w, http.StatusBadRequest, errors.New("style must be catcafe or minimal"))
+	if body.Style == nil && body.Locale == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("at least one of style or locale is required"))
 		return
 	}
-	if err := s.store.SetUIStyle(r.Context(), parsed); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+	var parsedStyle store.UIStyle
+	if body.Style != nil {
+		parsed, ok := store.ParseUIStyle(*body.Style)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, errors.New("style must be catcafe or minimal"))
+			return
+		}
+		parsedStyle = parsed
 	}
-	agents, err := s.listResolvedAgents(r.Context())
+	var parsedLocale i18n.LocalePref
+	if body.Locale != nil {
+		parsed, ok := i18n.ParseLocalePref(*body.Locale)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, errors.New("locale must be auto, zh-CN, or en"))
+			return
+		}
+		parsedLocale = parsed
+	}
+	if body.Style != nil {
+		if err := s.store.SetUIStyle(r.Context(), parsedStyle); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	if body.Locale != nil {
+		if err := s.store.SetLocalePref(r.Context(), parsedLocale); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	snap, err := s.buildUIStyleSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 		Type: "ui_style_changed",
-		Data: map[string]any{
-			"style":  parsed,
-			"agents": agents,
-		},
+		Data: snap,
 	})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"style":   parsed,
-		"presets": store.AllCatCafePresets(),
-		"agents":  agents,
-	})
+	writeJSON(w, http.StatusOK, snap)
 }
 
 // --- Agents ---
@@ -1141,7 +1181,8 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	style, _ := s.store.GetUIStyle(r.Context())
-	resolvedExisting := store.ResolveAgentForStyle(existing, style)
+	loc := s.store.GetResolvedLocale(r.Context())
+	resolvedExisting := store.ResolveAgentForStyleAndLocale(existing, style, loc)
 	if req.ResetDefaultName {
 		patch.CustomName = false
 		if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
@@ -1150,8 +1191,12 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if !existing.CustomName {
 		// Keep default-following semantics when the user only changed model/avatar/adapter
-		// and left the resolved name untouched.
-		if patch.DisplayName == resolvedExisting.DisplayName && patch.Name == resolvedExisting.Name {
+		// and either omitted name fields or submitted any default resolved name for this adapter
+		// (e.g. stale tab before cross-tab locale switch).
+		unchangedResolved := patch.DisplayName == resolvedExisting.DisplayName && patch.Name == resolvedExisting.Name
+		bothDefault := store.IsDefaultNameForAdapter(existing.Adapter, patch.DisplayName) &&
+			store.IsDefaultNameForAdapter(existing.Adapter, patch.Name)
+		if unchangedResolved || bothDefault {
 			patch.CustomName = false
 			if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
 				patch.Name = minName

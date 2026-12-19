@@ -61,6 +61,7 @@ import {
 import { sortTimelineMessages } from "../lib/topicStream";
 import { computeTopicRelations } from "../lib/topicTags";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { useI18n } from "../lib/i18n";
 import { collectTimelineWorkRefs } from "../lib/works";
 import {
   flushTopicScrollSnapshots,
@@ -303,7 +304,8 @@ export function ChatPane({
     return () => window.removeEventListener("mousedown", onDown);
   }, [mainCatPopOpen]);
   const { uiStyle } = useUIStyle();
-  const styleCopy = getStyleCopy(uiStyle);
+  const { resolvedLocale } = useI18n();
+  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);

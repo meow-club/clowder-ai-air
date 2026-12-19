@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
 import { WorkingIndicator } from "./WorkingIndicator";
+import { useI18n } from "../lib/i18n";
 import "./NavRail.css";
 
 interface NavRailProps {
@@ -66,27 +67,52 @@ export function NavRail({
   onOpenSettings,
 }: NavRailProps) {
   const pluginSlots = usePluginSlots("sidebar_nav");
+  const { isEn, t } = useI18n();
 
-  const chatTitle =
-    !chatActive && chatUnreadCount > 0
+  const chatTitle = isEn
+    ? !chatActive && chatUnreadCount > 0
+      ? `Chat & Topics (${chatUnreadCount} unread)`
+      : "Chat & Topics"
+    : !chatActive && chatUnreadCount > 0
       ? `对话与话题（${chatUnreadCount} 条未读）`
       : "对话与话题";
-  const worksTitle = worksCount > 0 ? `作品 · ${worksCount}` : "全局作品库";
-  const libraryTitle =
-    libraryCount > 0
+  const worksTitle = isEn
+    ? worksCount > 0
+      ? `Works · ${worksCount}`
+      : "Works Gallery"
+    : worksCount > 0
+      ? `作品 · ${worksCount}`
+      : "全局作品库";
+  const libraryTitle = isEn
+    ? libraryCount > 0
+      ? `Library · ${libraryCount} (Instructions · Skills · MCP)`
+      : "Library (Instructions · Skills · MCP)"
+    : libraryCount > 0
       ? `资源库 · ${libraryCount}（指令集 · Skills · MCP）`
       : "资源库（指令集 · Skills · MCP）";
-  const dataTitle =
-    dataCount > 0
+  const dataTitle = isEn
+    ? dataCount > 0
+      ? `Shared DB · ${dataCount} tables${dataLivePulse ? " (updated)" : ""}`
+      : "Shared SQLite Workspace (Read-only)"
+    : dataCount > 0
       ? `共享数据 · ${dataCount} 张表${dataLivePulse ? "（刚有写入）" : ""}`
       : "猫猫共享 SQLite 数据（只读）";
-  const schedulesTitle = schedulesRunning
-    ? `定时任务 · ${schedulesCount || 1} 运行中`
-    : schedulesCount > 0
-      ? `定时任务 · ${schedulesCount}`
-      : "定时任务（自动唤醒话题与执行记录）";
-  const settingsTitle =
-    cliUpdatableCount > 0
+  const schedulesTitle = isEn
+    ? schedulesRunning
+      ? `Schedules · ${schedulesCount || 1} running`
+      : schedulesCount > 0
+        ? `Schedules · ${schedulesCount}`
+        : "Schedules"
+    : schedulesRunning
+      ? `定时任务 · ${schedulesCount || 1} 运行中`
+      : schedulesCount > 0
+        ? `定时任务 · ${schedulesCount}`
+        : "定时任务（自动唤醒话题与执行记录）";
+  const settingsTitle = isEn
+    ? cliUpdatableCount > 0
+      ? `Settings (${cliUpdatableCount} CLI updates available)`
+      : "Settings"
+    : cliUpdatableCount > 0
       ? `设置（${cliUpdatableCount} 个 CLI 有新版本）`
       : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）";
 
@@ -115,7 +141,7 @@ export function NavRail({
           type="button"
           className={`nav-rail-btn${worksActive ? " is-selected" : ""}`}
           title={worksTitle}
-          aria-label="作品"
+          aria-label={t("nav.works")}
           aria-current={worksActive ? "page" : undefined}
           onClick={onOpenWorks}
         >
@@ -126,7 +152,7 @@ export function NavRail({
           type="button"
           className={`nav-rail-btn${libraryActive ? " is-selected" : ""}`}
           title={libraryTitle}
-          aria-label="资源库"
+          aria-label={t("nav.library")}
           aria-current={libraryActive ? "page" : undefined}
           onClick={onOpenLibrary}
         >
@@ -136,8 +162,8 @@ export function NavRail({
         <button
           type="button"
           className={`nav-rail-btn${usageActive ? " is-selected" : ""}`}
-          title="用量、花费与本机订阅额度"
-          aria-label="用量"
+          title={isEn ? "Usage, cost & local quotas" : "用量、花费与本机订阅额度"}
+          aria-label={t("nav.usage")}
           aria-current={usageActive ? "page" : undefined}
           onClick={onOpenUsage}
         >
@@ -148,7 +174,7 @@ export function NavRail({
           type="button"
           className={`nav-rail-btn${dataActive ? " is-selected" : ""}`}
           title={dataTitle}
-          aria-label="数据"
+          aria-label={t("nav.data")}
           aria-current={dataActive ? "page" : undefined}
           onClick={onOpenData}
         >
@@ -162,7 +188,7 @@ export function NavRail({
           type="button"
           className={`nav-rail-btn${schedulesActive ? " is-selected" : ""}`}
           title={schedulesTitle}
-          aria-label="定时任务"
+          aria-label={t("nav.schedules")}
           aria-current={schedulesActive ? "page" : undefined}
           onClick={onOpenSchedules}
         >
@@ -195,7 +221,7 @@ export function NavRail({
           type="button"
           className={`nav-rail-btn${settingsOpen ? " is-selected" : ""}`}
           title={settingsTitle}
-          aria-label="设置"
+          aria-label={t("nav.settings")}
           onClick={onOpenSettings}
         >
           <Settings size={16} strokeWidth={1.85} />
