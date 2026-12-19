@@ -1123,18 +1123,22 @@ export function AccountsSettingsTab({
                                   <span className="acct-card-name" title={acc.alias}>
                                     {acc.alias}
                                   </span>
-                                  {acc.plan && (
-                                    <span className="acct-chip is-neutral">{acc.plan}</span>
-                                  )}
                                   {acc.active ? (
                                     <span className="acct-chip is-blue">{L("当前", "Active")}</span>
                                   ) : acc.lapsed ? (
                                     <span className="acct-chip is-danger">{L("需重登", "Sign in")}</span>
                                   ) : null}
                                 </div>
-                                {showSubEmail && (
-                                  <div className="acct-card-email" title={emailSub}>
-                                    {emailSub}
+                                {(acc.plan || showSubEmail) && (
+                                  <div className="acct-card-meta-line">
+                                    {acc.plan && (
+                                      <span className="acct-chip is-neutral">{acc.plan}</span>
+                                    )}
+                                    {showSubEmail && (
+                                      <span className="acct-card-email" title={emailSub}>
+                                        {emailSub}
+                                      </span>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -1227,43 +1231,60 @@ export function AccountsSettingsTab({
                                   const hasAnyPace = acc.quota.windows.some(
                                     (win) => !(win.display && win.usedPercent === 0) && computeQuotaPace(win, false) !== null,
                                   );
+                                  const grouped: { group: string; windows: typeof acc.quota.windows }[] = [];
+                                  for (const win of acc.quota.windows) {
+                                    const g = win.group ?? "";
+                                    const last = grouped[grouped.length - 1];
+                                    if (last && last.group === g) {
+                                      last.windows.push(win);
+                                    } else {
+                                      grouped.push({ group: g, windows: [win] });
+                                    }
+                                  }
                                   return (
                                     <div className="acct-quota-list">
-                                      {acc.quota.windows.map((w) => {
-                                        if (w.display && w.usedPercent === 0) {
-                                          return (
-                                            <div key={w.name} className="acct-q-head">
-                                              <span className="acct-q-name">{w.name}</span>
-                                              <span className="acct-q-pct">{w.display}</span>
-                                            </div>
-                                          );
-                                        }
-                                        const pace = computeQuotaPace(w, false);
-                                        return (
-                                          <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
-                                            <div className="acct-q-head">
-                                              <span className="acct-q-name">{w.name}</span>
-                                              <span className="acct-q-right">
-                                                {w.resetsAt && (
-                                                  <span className="acct-q-reset">
-                                                    {fmtResetShort(w.resetsAt)}
+                                      {grouped.map((sec) => (
+                                        <div key={sec.group || "__root__"} className="acct-q-group">
+                                          {sec.group && (
+                                            <div className="acct-q-group-label">{sec.group}</div>
+                                          )}
+                                          {sec.windows.map((w) => {
+                                            if (w.display && w.usedPercent === 0) {
+                                              return (
+                                                <div key={`${sec.group}-${w.name}`} className="acct-q-head">
+                                                  <span className="acct-q-name">{w.name}</span>
+                                                  <span className="acct-q-pct">{w.display}</span>
+                                                </div>
+                                              );
+                                            }
+                                            const pace = computeQuotaPace(w, false);
+                                            return (
+                                              <div key={`${sec.group}-${w.name}`} className="acct-q-win" title={pace?.tooltip}>
+                                                <div className="acct-q-head">
+                                                  <span className="acct-q-name">{w.name}</span>
+                                                  <span className="acct-q-right">
+                                                    {w.resetsAt && (
+                                                      <span className="acct-q-reset">
+                                                        {fmtResetShort(w.resetsAt)}
+                                                      </span>
+                                                    )}
+                                                    <span className="acct-q-pct">
+                                                      {L(`已用 ${Math.round(w.usedPercent * 10) / 10}%`, `${Math.round(w.usedPercent * 10) / 10}% used`)}
+                                                    </span>
                                                   </span>
-                                                )}
-                                                <span className="acct-q-pct">
-                                                  {L(`已用 ${Math.round(w.usedPercent * 10) / 10}%`, `${Math.round(w.usedPercent * 10) / 10}% used`)}
-                                                </span>
-                                              </span>
-                                            </div>
-                                            <QuotaBar
-                                              fillPct={w.usedPercent}
-                                              tone={barTone(w.usedPercent)}
-                                              pace={pace}
-                                              reservePaceSlot={hasAnyPace}
-                                              haloColor="var(--subtle)"
-                                            />
-                                          </div>
-                                        );
-                                      })}
+                                                </div>
+                                                <QuotaBar
+                                                  fillPct={w.usedPercent}
+                                                  tone={barTone(w.usedPercent)}
+                                                  pace={pace}
+                                                  reservePaceSlot={hasAnyPace}
+                                                  haloColor="var(--subtle)"
+                                                />
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      ))}
                                     </div>
                                   );
                                 })()

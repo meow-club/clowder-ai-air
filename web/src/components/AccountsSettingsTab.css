@@ -45,6 +45,10 @@
   gap: 2px;
 }
 
+.acct-rail-scroll > * {
+  flex-shrink: 0;
+}
+
 .acct-rail-sec {
   font-size: 11px;
   font-weight: 600;
@@ -259,8 +263,12 @@
   gap: 10px;
 }
 
+.acct-body > * {
+  flex-shrink: 0;
+}
+
 .acct-empty {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -359,17 +367,21 @@
 
 .acct-card-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }
 
 .acct-card-who {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
   flex: 1;
+}
+
+.acct-card-who > .acct-dot {
+  margin-top: 6px;
 }
 
 .acct-card-name-wrap {
@@ -382,6 +394,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  min-height: 20px;
 }
 
 .acct-card-name {
@@ -391,6 +404,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.acct-card-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+  min-width: 0;
 }
 
 .acct-card-email {
@@ -399,7 +422,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-top: 1px;
+  min-width: 0;
 }
 
 .acct-card-actions {
@@ -449,7 +472,20 @@
 .acct-quota-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
+}
+
+.acct-q-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.acct-q-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  margin-top: 1px;
 }
 
 .acct-q-win {

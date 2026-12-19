@@ -35,6 +35,7 @@ const (
 // QuotaWindow represents one rate-limit or balance window for a single account.
 type QuotaWindow struct {
 	Name        string     `json:"name"`
+	Group       string     `json:"group,omitempty"`
 	UsedPercent float64    `json:"usedPercent"` // 0..100
 	SpanSeconds int64      `json:"spanSeconds,omitempty"`
 	ResetsAt    *time.Time `json:"resetsAt,omitempty"`

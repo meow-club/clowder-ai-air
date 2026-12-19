@@ -35,94 +35,15 @@
   min-width: 0;
 }
 
-.usage-quota-badge-dot {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+.usage-quota-brand-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--subtle);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
   flex-shrink: 0;
-}
-
-.usage-quota-badge-dot.is-codex {
-  background: rgba(15, 123, 108, 0.11);
-  color: var(--green);
-}
-
-.usage-quota-badge-dot.is-agy {
-  background: rgba(35, 131, 226, 0.11);
-  color: var(--blue);
-}
-
-.usage-quota-badge-dot.is-claude {
-  background: rgba(196, 127, 23, 0.12);
-  color: var(--amber);
-}
-
-.usage-quota-badge-dot.is-google-ai-ultra {
-  background: rgba(49, 134, 255, 0.12);
-  color: #1a73e8;
-}
-
-.usage-quota-badge-dot.is-zai {
-  background: rgba(99, 102, 241, 0.12);
-  color: #4f46e5;
-}
-
-.usage-quota-badge-dot.is-kimi {
-  background: rgba(107, 111, 158, 0.14);
-  color: #565a8a;
-}
-
-.usage-quota-badge-dot.is-deepseek {
-  background: rgba(77, 107, 254, 0.12);
-  color: #3b5bdb;
-}
-
-.usage-quota-badge-dot.is-devin {
-  background: rgba(33, 193, 154, 0.13);
-  color: #0e9f7e;
-}
-
-.usage-quota-badge-dot.is-grok {
-  background: rgba(23, 23, 21, 0.09);
-  color: var(--ink-strong);
-}
-
-.usage-quota-badge-dot.is-gemini {
-  background: rgba(49, 134, 255, 0.12);
-  color: #1a73e8;
-}
-
-:root[data-theme="dark"] .usage-quota-badge-dot.is-zai {
-  color: #a5b4fc;
-}
-
-:root[data-theme="dark"] .usage-quota-badge-dot.is-kimi {
-  color: #b4b8e6;
-}
-
-:root[data-theme="dark"] .usage-quota-badge-dot.is-deepseek {
-  color: #93b4ff;
-}
-
-:root[data-theme="dark"] .usage-quota-badge-dot.is-devin {
-  color: #5eead4;
-}
-
-:root[data-theme="dark"] .usage-quota-badge-dot.is-grok {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-:root[data-theme="dark"] .usage-quota-badge-dot.is-google-ai-ultra {
-  color: #8ab4f8;
-}
-
-:root[data-theme="dark"] .usage-quota-badge-dot.is-gemini {
-  color: #8ab4f8;
 }
 
 .usage-quota-meta {
@@ -136,6 +57,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .usage-quota-name {
@@ -154,7 +77,25 @@
   border-radius: 5px;
   background: var(--subtle);
   color: var(--ink-2);
-  text-transform: capitalize;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.usage-quota-active-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--blue-tint);
+  color: var(--blue);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.usage-quota-pending {
+  font-size: 12px;
+  color: var(--ink-3);
+  padding: 4px 0;
 }
 
 .usage-quota-acct {

@@ -215,6 +215,7 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
 				_, _ = mgr.ProbeQuota(ctx, imported.ID)
+				s.publishEnrichedUsageQuotas(context.Background())
 			}()
 			return imported.Alias, nil
 		},
@@ -356,6 +357,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.ClearAgentAccountID(r.Context(), id)
 	s.publishAgentsChanged(r.Context(), nil)
+	s.publishEnrichedUsageQuotas(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"snapshot": mgr.List(r.Context()),
@@ -377,6 +379,7 @@ func (s *Server) handleRefreshAccountQuota(w http.ResponseWriter, r *http.Reques
 		s.ClearAdapterAuthFailures(view.Adapter)
 	}
 	s.publishAgentsChanged(r.Context(), nil)
+	s.publishEnrichedUsageQuotas(r.Context())
 	loc := s.store.GetResolvedLocale(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account":  localizeAccountView(view, loc),
@@ -391,6 +394,7 @@ func (s *Server) handleRefreshAllAccountsQuota(w http.ResponseWriter, r *http.Re
 	}
 	snap := localizeAccountsSnapshot(mgr.ProbeAll(r.Context()), s.store.GetResolvedLocale(r.Context()))
 	s.publishAgentsChanged(r.Context(), nil)
+	s.publishEnrichedUsageQuotas(r.Context())
 	writeJSON(w, http.StatusOK, snap)
 }
 

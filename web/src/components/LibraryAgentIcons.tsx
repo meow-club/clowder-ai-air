@@ -29,6 +29,7 @@ const AGENT_BRAND_ICONS: Record<string, BrandSpec> = {
   gemini: { src: geminiIcon },
   devin: { src: devinIcon, mono: true },
   dsh: { src: deepseekIcon },
+  deepseek: { src: deepseekIcon },
   pi: { src: piIcon, mono: true },
   grok: { src: grokIcon, mono: true },
   zcode: { src: zcodeIcon },

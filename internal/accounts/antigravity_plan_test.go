@@ -99,7 +99,7 @@ func TestAntigravityProbeQuotaPopulatesPlanActiveAndInactive(t *testing.T) {
 	}
 
 	resetISO := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
-	usageJSON := fmt.Sprintf(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.9,"reset_time":%q}]}]}}}`, resetISO)
+	usageJSON := fmt.Sprintf(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.4,"reset_time":%q},{"window":"5h","remaining_fraction":0.9,"reset_time":%q}]}]}}}`, resetISO, resetISO)
 
 	m.runCmdFn = func(_ context.Context, _ string, env []string, _ string, args ...string) ([]byte, []byte, error) {
 		if len(args) >= 2 && args[0] == "usage" && args[1] == "--json" {
@@ -139,8 +139,11 @@ func TestAntigravityProbeQuotaPopulatesPlanActiveAndInactive(t *testing.T) {
 		Auth:    json.RawMessage(`{"id_token_email":"active@example.com","token":{"access_token":"active-stale-tok"}}`),
 	}
 	qActive, _ := d.ProbeQuota(ctx, m, activeAcc, true, now)
-	if qActive.Error != "" || qActive.Plan != "Google AI Ultra" || len(qActive.Windows) != 1 {
+	if qActive.Error != "" || qActive.Plan != "Google AI Ultra" || len(qActive.Windows) != 2 {
 		t.Fatalf("unexpected active quota: %+v", qActive)
+	}
+	if qActive.Windows[0].Group != "Gemini Models" || qActive.Windows[0].Name != "5 小时" || qActive.Windows[1].Name != "7 天" {
+		t.Fatalf("expected grouped windows with 5h ordered before 7d, got: %+v", qActive.Windows)
 	}
 
 	// 2. Inactive account gets Google AI Pro using the refreshed isolated token file.
@@ -151,7 +154,7 @@ func TestAntigravityProbeQuotaPopulatesPlanActiveAndInactive(t *testing.T) {
 		Auth:    json.RawMessage(`{"id_token_email":"inactive@example.com","token":{"access_token":"inactive-stale-tok"}}`),
 	}
 	qInactive, _ := d.ProbeQuota(ctx, m, inactiveAcc, false, now)
-	if qInactive.Error != "" || qInactive.Plan != "Google AI Pro" || len(qInactive.Windows) != 1 {
+	if qInactive.Error != "" || qInactive.Plan != "Google AI Pro" || len(qInactive.Windows) != 2 {
 		t.Fatalf("unexpected inactive quota: %+v", qInactive)
 	}
 
@@ -162,7 +165,7 @@ func TestAntigravityProbeQuotaPopulatesPlanActiveAndInactive(t *testing.T) {
 	}
 	activeAcc.Plan = "Google AI Ultra"
 	qFallback, _ := d.ProbeQuota(ctx, m, activeAcc, true, now)
-	if qFallback.Error != "" || qFallback.Plan != "Google AI Ultra" || len(qFallback.Windows) != 1 {
+	if qFallback.Error != "" || qFallback.Plan != "Google AI Ultra" || len(qFallback.Windows) != 2 {
 		t.Fatalf("expected existing plan preserved on loadCodeAssist error, got: %+v", qFallback)
 	}
 }

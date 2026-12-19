@@ -68,6 +68,9 @@ type Server struct {
 	commonsPathOverride string
 	commonsWatcher      *commonsWatcher
 
+	secondaryQuotaMu       sync.Mutex
+	secondaryQuotaInFlight map[string]bool
+
 	pickDirFn            func(ctx context.Context) (string, error)
 	pickFilesFn          func(ctx context.Context) ([]string, error)
 	readClipboardPathsFn func(ctx context.Context) ([]string, error)
@@ -167,9 +170,10 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	if eng != nil {
 		s.registerBuiltinApprovalHandlers()
 		s.quotas.SetOnUpdated(func(resp usage.QuotasResponse) {
+			enriched := s.enrichAndLocalizeQuotas(context.Background(), resp, false)
 			eng.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 				Type: "usage_quotas_updated",
-				Data: resp,
+				Data: enriched,
 			})
 		})
 	}

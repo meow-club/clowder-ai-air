@@ -205,6 +205,7 @@ export interface Usage {
 
 export interface AccountQuotaWindow {
   name: string;
+  group?: string;
   usedPercent: number;
   spanSeconds?: number;
   resetsAt?: string;
@@ -2536,17 +2537,19 @@ export const api = {
     }
     return req<UsageHeatmapResponse>(`/api/v1/usage/heatmap?${qs.toString()}`);
   },
-  getUsageQuotas: (opts?: { refresh?: boolean; provider?: string; days?: number }) => {
+  getUsageQuotas: (opts?: { refresh?: boolean; provider?: string; accountId?: string; days?: number }) => {
     const qs = new URLSearchParams();
     if (opts?.refresh) qs.set("refresh", "1");
     if (opts?.provider) qs.set("provider", opts.provider);
+    if (opts?.accountId) qs.set("accountId", opts.accountId);
     if (opts?.days !== undefined) qs.set("days", String(opts.days));
     const tail = qs.toString() ? `?${qs.toString()}` : "";
     return req<UsageQuotasResponse>(`/api/v1/usage/quotas${tail}`);
   },
-  refreshUsageQuotas: (opts?: { provider?: string; days?: number }) => {
+  refreshUsageQuotas: (opts?: { provider?: string; accountId?: string; days?: number }) => {
     const qs = new URLSearchParams();
     if (opts?.provider) qs.set("provider", opts.provider);
+    if (opts?.accountId) qs.set("accountId", opts.accountId);
     if (opts?.days !== undefined) qs.set("days", String(opts.days));
     const tail = qs.toString() ? `?${qs.toString()}` : "";
     return req<UsageQuotasResponse>(`/api/v1/usage/quotas/refresh${tail}`, { method: "POST" });
@@ -3172,7 +3175,10 @@ export interface UsageQuotaWindow {
 export interface UsageQuotaCard {
   provider: string;
   name: string;
+  accountId?: string;
   account?: string;
+  alias?: string;
+  active?: boolean;
   plan?: string;
   balance?: string;
   until?: string;

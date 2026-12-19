@@ -1,0 +1,127 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/accounts"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
+)
+
+func writeMultiAcctTestFile(t *testing.T, p, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", p, err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", p, err)
+	}
+}
+
+func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("CODEX_HOME", filepath.Join(tmp, ".codex"))
+	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
+	// Import two Antigravity accounts via isolated dirs: first becomes live/active-like, second stays secondary.
+	agyIso1 := t.TempDir()
+	agyIso2 := t.TempDir()
+	writeMultiAcctTestFile(t, filepath.Join(agyIso1, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		`{"id_token_email":"first@gmail.com","token":{"access_token":"a1","refresh_token":"r1"}}`)
+	writeMultiAcctTestFile(t, filepath.Join(agyIso2, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		`{"id_token_email":"second@gmail.com","token":{"access_token":"a2","refresh_token":"r2"}}`)
+
+	v1, err := mgr.ImportFromIsolatedDir(ctx, accounts.AdapterAntigravity, agyIso1, "主号")
+	if err != nil {
+		t.Fatalf("import agy1: %v", err)
+	}
+	v2, err := mgr.ImportFromIsolatedDir(ctx, accounts.AdapterAntigravity, agyIso2, "备号")
+	if err != nil {
+		t.Fatalf("import agy2: %v", err)
+	}
+
+	// Import two Codex accounts as well (proving multi-account works beyond Antigravity).
+	codexIso1 := t.TempDir()
+	codexIso2 := t.TempDir()
+	writeMultiAcctTestFile(t, filepath.Join(codexIso1, "auth.json"),
+		`{"tokens":{"access_token":"c1","id_token":"","account_id":"acct-1"},"email":"codex1@example.com"}`)
+	writeMultiAcctTestFile(t, filepath.Join(codexIso2, "auth.json"),
+		`{"tokens":{"access_token":"c2","id_token":"","account_id":"acct-2"},"email":"codex2@example.com"}`)
+	c1, err := mgr.ImportFromIsolatedDir(ctx, accounts.AdapterCodex, codexIso1, "")
+	if err != nil {
+		t.Fatalf("import codex1: %v", err)
+	}
+	c2, err := mgr.ImportFromIsolatedDir(ctx, accounts.AdapterCodex, codexIso2, "")
+	if err != nil {
+		t.Fatalf("import codex2: %v", err)
+	}
+
+	s := New(st, nil, nil)
+	defer s.Close()
+	s.SetAccountsManager(mgr)
+
+	now := time.Now().UTC()
+	base := usage.QuotasResponse{
+		Cards: []usage.QuotaCard{
+			{
+				Provider: "codex",
+				Name:     "Codex · ChatGPT",
+				Account:  "acct-1",
+				Plan:     "Pro",
+				Windows:  []usage.QuotaWindow{{Name: "7 天", UsedPercent: 25}},
+				ReadAt:   &now,
+			},
+			{
+				Provider: "agy",
+				Name:     "Antigravity",
+				Account:  "first@gmail.com",
+				Windows:  []usage.QuotaWindow{{Name: "5 小时", Group: "Gemini Models", UsedPercent: 10}},
+				ReadAt:   &now,
+			},
+		},
+		FetchedAt: now,
+	}
+
+	enriched := s.enrichQuotasWithAccounts(ctx, base, false)
+	if len(enriched.Cards) != 4 {
+		t.Fatalf("expected 4 quota cards (2 codex + 2 agy), got %d: %+v", len(enriched.Cards), enriched.Cards)
+	}
+	if enriched.Cards[0].Provider != "codex" || enriched.Cards[0].AccountID != c1.ID {
+		t.Fatalf("card[0] mismatch: %+v", enriched.Cards[0])
+	}
+	if enriched.Cards[1].Provider != "codex" || enriched.Cards[1].AccountID != c2.ID {
+		t.Fatalf("card[1] should be secondary codex right beside primary, got: %+v", enriched.Cards[1])
+	}
+	if enriched.Cards[2].Provider != "agy" || enriched.Cards[2].AccountID != v1.ID || enriched.Cards[2].Alias != "主号" {
+		t.Fatalf("card[2] mismatch: %+v", enriched.Cards[2])
+	}
+	if enriched.Cards[3].Provider != "agy" || enriched.Cards[3].AccountID != v2.ID || enriched.Cards[3].Alias != "备号" {
+		t.Fatalf("card[3] should be secondary agy right beside primary, got: %+v", enriched.Cards[3])
+	}
+
+	// Verify HTTP endpoint GET /api/v1/usage/quotas returns valid JSON with accountId.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage/quotas?days=0", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/usage/quotas status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got usage.QuotasResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+}

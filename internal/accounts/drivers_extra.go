@@ -478,11 +478,12 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 					winLabel = strings.TrimSpace(b.Name)
 				}
 			}
-			name := winLabel
-			if g.Name != "" && name != "" {
-				name = g.Name + " · " + name
+			w := QuotaWindow{
+				Name:        winLabel,
+				Group:       strings.TrimSpace(g.Name),
+				UsedPercent: used,
+				SpanSeconds: span,
 			}
-			w := QuotaWindow{Name: name, UsedPercent: used, SpanSeconds: span}
 			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(b.ResetTime)); err == nil {
 				utc := t.UTC()
 				w.ResetsAt = &utc
@@ -490,6 +491,13 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 			q.Windows = append(q.Windows, w)
 		}
 	}
+	// Order shorter windows (5h) before longer windows (7d) within each group, matching internal/usage.
+	sort.SliceStable(q.Windows, func(i, j int) bool {
+		if q.Windows[i].Group != q.Windows[j].Group {
+			return false
+		}
+		return q.Windows[i].SpanSeconds < q.Windows[j].SpanSeconds
+	})
 	// Resolve live subscription plan via loadCodeAssist after `agy usage` finishes
 	// (re-reading the active store or isolated file so any refreshed access token is used).
 	var authRaw []byte

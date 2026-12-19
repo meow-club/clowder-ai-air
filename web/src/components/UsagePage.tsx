@@ -32,7 +32,9 @@ import { tr, useI18n } from "../lib/i18n";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { TOOLTIP_ANCHOR_GAP_PX, TOOLTIP_VIEWPORT_PAD_PX } from "../lib/tooltip";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
+import { HarnessGlyph } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
+import { ProviderGlyph } from "./ProviderGlyph";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import { SelectField } from "./SelectField";
 import "./UsagePage.css";
@@ -137,30 +139,31 @@ function fmtTimeShort(iso: string): string {
   return `${mo}/${da} ${hh}:${mm}`;
 }
 
-function providerGlyph(prov: string): string {
-  switch (prov) {
-    case "codex":
-      return "O";
+function QuotaProviderIcon({ provider, size = 18 }: { provider: string; size?: number }) {
+  const key = (provider || "").trim().toLowerCase();
+  switch (key) {
     case "agy":
-      return "A";
+    case "antigravity":
+      return <HarnessGlyph adapter="antigravity" size={size} />;
+    case "codex":
     case "claude":
-      return "C";
-    case "google-ai-ultra":
-      return "U";
-    case "zai":
-      return "Z";
-    case "kimi":
-      return "K";
-    case "deepseek":
-      return "D";
     case "devin":
-      return "V";
     case "grok":
-      return "G";
+    case "kimi":
+    case "deepseek":
     case "gemini":
-      return "Ge";
+    case "pi":
+    case "opencode":
+      return <HarnessGlyph adapter={key} size={size} />;
+    case "google-ai-ultra":
+      return <HarnessGlyph adapter="gemini" size={size} />;
+    case "zai":
+    case "anthropic":
+    case "openai":
+    case "openrouter":
+      return <ProviderGlyph preset={key} size={size} />;
     default:
-      return prov.slice(0, 1).toUpperCase();
+      return <HarnessGlyph adapter={key} size={size} />;
   }
 }
 
@@ -300,11 +303,13 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
     }
   }, [rangeParams]);
 
-  const loadQuotas = useCallback(async (refresh = false, provider = "") => {
+  const loadQuotas = useCallback(async (refresh = false, provider = "", accountId = "") => {
     const cleanProv = provider.trim();
+    const cleanAccId = accountId.trim();
+    const refreshKey = cleanAccId || cleanProv;
     if (refresh) {
-      if (cleanProv) {
-        setRefreshingProviders((prev) => ({ ...prev, [cleanProv]: true }));
+      if (refreshKey) {
+        setRefreshingProviders((prev) => ({ ...prev, [refreshKey]: true }));
       } else {
         setRefreshingAllQuotas(true);
       }
@@ -315,7 +320,12 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
       const res = refresh
         ? await fetchCached(
             VIEW_CACHE_KEYS.usageQuotas,
-            () => api.refreshUsageQuotas({ provider: cleanProv || undefined, days: 0 }),
+            () =>
+              api.refreshUsageQuotas({
+                provider: cleanProv || undefined,
+                accountId: cleanAccId || undefined,
+                days: 0,
+              }),
             { force: true },
           )
         : await fetchCached(VIEW_CACHE_KEYS.usageQuotas, () => api.getUsageQuotas({ days: 0 }));
@@ -323,11 +333,11 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
       setNowMs(Date.now());
     } finally {
       if (refresh) {
-        if (cleanProv) {
+        if (refreshKey) {
           setRefreshingProviders((prev) => {
-            if (!prev[cleanProv]) return prev;
+            if (!prev[refreshKey]) return prev;
             const next = { ...prev };
-            delete next[cleanProv];
+            delete next[refreshKey];
             return next;
           });
         } else {
@@ -627,7 +637,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
               onToggleQuotaMode={() => setQuotaShowRemaining((v) => !v)}
               maskAccounts={maskAccounts}
               onToggleMask={() => setMaskAccounts((v) => !v)}
-              onRefreshQuota={(prov) => void loadQuotas(true, prov)}
+              onRefreshQuota={(prov, accId) => void loadQuotas(true, prov, accId)}
               currency={currency}
               usdToCny={usdToCny}
               sortBy={sortBy}
@@ -757,7 +767,7 @@ interface OverviewTabProps {
   onToggleQuotaMode: () => void;
   maskAccounts: boolean;
   onToggleMask: () => void;
-  onRefreshQuota: (provider: string) => void;
+  onRefreshQuota: (provider: string, accountId?: string) => void;
   currency: "USD" | "CNY";
   usdToCny: number;
   sortBy: SortKey;
@@ -827,6 +837,13 @@ function OverviewTab({
   );
 
   const cards = quotas?.cards ?? [];
+  const providerCardCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of cards) {
+      counts.set(c.provider, (counts.get(c.provider) ?? 0) + 1);
+    }
+    return counts;
+  }, [cards]);
 
   return (
     <>
@@ -885,17 +902,27 @@ function OverviewTab({
                 )}
               </div>
             ) : (
-              cards.map((card) => (
-                <QuotaCardView
-                  key={`${card.provider}-${card.account ?? ""}`}
-                  card={card}
-                  nowMs={nowMs}
-                  showRemaining={quotaShowRemaining}
-                  maskAccountName={maskAccounts}
-                  refreshing={refreshingAllQuotas || Boolean(refreshingProviders[card.provider])}
-                  onRefresh={() => onRefreshQuota(card.provider)}
-                />
-              ))
+              cards.map((card) => {
+                const refreshKey = card.accountId || card.provider;
+                const multiForProvider = (providerCardCounts.get(card.provider) ?? 0) > 1;
+                return (
+                  <QuotaCardView
+                    key={card.accountId || `${card.provider}-${card.account ?? ""}`}
+                    card={card}
+                    nowMs={nowMs}
+                    showRemaining={quotaShowRemaining}
+                    maskAccountName={maskAccounts}
+                    showActiveBadge={multiForProvider && card.active === true}
+                    bgRefreshing={Boolean(quotas?.refreshing)}
+                    refreshing={
+                      refreshingAllQuotas ||
+                      Boolean(refreshingProviders[refreshKey]) ||
+                      Boolean(refreshingProviders[card.provider])
+                    }
+                    onRefresh={() => onRefreshQuota(card.provider, card.accountId)}
+                  />
+                );
+              })
             )}
           </div>
         </section>
@@ -1288,6 +1315,8 @@ function QuotaCardView({
   nowMs,
   showRemaining,
   maskAccountName,
+  showActiveBadge,
+  bgRefreshing,
   refreshing,
   onRefresh,
 }: {
@@ -1295,6 +1324,8 @@ function QuotaCardView({
   nowMs: number;
   showRemaining: boolean;
   maskAccountName: boolean;
+  showActiveBadge: boolean;
+  bgRefreshing: boolean;
   refreshing: boolean;
   onRefresh: () => void;
 }) {
@@ -1319,21 +1350,31 @@ function QuotaCardView({
     [card.windows, showRemaining, nowMs],
   );
 
+  const accountDisplay = useMemo(() => {
+    const acct = card.account ? (maskAccountName ? maskAccount(card.account) : card.account) : "";
+    const alias = card.alias ? (maskAccountName ? maskAccount(card.alias) : card.alias) : "";
+    if (alias && acct && alias !== acct) return `${alias} · ${acct}`;
+    return alias || acct;
+  }, [card.account, card.alias, maskAccountName]);
+
   return (
     <div className="usage-quota-card">
       <div className="usage-quota-top">
         <div className="usage-quota-brand">
-          <span className={`usage-quota-badge-dot is-${card.provider}`}>
-            {providerGlyph(card.provider)}
+          <span className="usage-quota-brand-icon">
+            <QuotaProviderIcon provider={card.provider} size={18} />
           </span>
           <div className="usage-quota-meta">
             <div className="usage-quota-name-row">
               <span className="usage-quota-name">{card.name}</span>
               {card.plan && <span className="usage-quota-plan">{card.plan}</span>}
+              {showActiveBadge && (
+                <span className="usage-quota-active-pill">{L("当前", "Active")}</span>
+              )}
             </div>
-            {card.account && (
-              <span className="usage-quota-acct">
-                {maskAccountName ? maskAccount(card.account) : card.account}
+            {accountDisplay && (
+              <span className="usage-quota-acct" title={maskAccountName ? undefined : accountDisplay}>
+                {accountDisplay}
               </span>
             )}
           </div>
@@ -1344,7 +1385,7 @@ function QuotaCardView({
             type="button"
             className="icon-btn"
             style={{ width: 26, height: 26 }}
-            title={L("立即刷新该订阅额度", "Refresh this quota")}
+            title={L("立即刷新该账号额度", "Refresh this account quota")}
             onClick={onRefresh}
             disabled={refreshing}
           >
@@ -1354,6 +1395,14 @@ function QuotaCardView({
       </div>
 
       {card.error && <div className="usage-quota-err">{card.error}</div>}
+
+      {grouped.length === 0 && !card.error && !card.balance && (
+        <div className="usage-quota-pending">
+          {refreshing || bgRefreshing
+            ? L("正在拉取该账号额度…", "Loading quota for this account…")
+            : L("暂无缓存额度，点击右上角刷新", "No cached quota yet — click refresh")}
+        </div>
+      )}
 
       {grouped.length > 0 && (
         <div className="usage-quota-windows">

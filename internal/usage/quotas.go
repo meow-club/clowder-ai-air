@@ -48,16 +48,19 @@ type QuotaWindow struct {
 
 // QuotaCard represents one local subscription provider's current quota status.
 type QuotaCard struct {
-	Provider string        `json:"provider"` // codex | agy | claude | devin | zai | kimi | deepseek | grok | gemini
-	Name     string        `json:"name"`
-	Account  string        `json:"account,omitempty"`
-	Plan     string        `json:"plan,omitempty"`
-	Balance  string        `json:"balance,omitempty"`
-	Until    *time.Time    `json:"until,omitempty"`
-	Windows  []QuotaWindow `json:"windows"`
-	ReadAt   *time.Time    `json:"readAt,omitempty"`
-	Error    string        `json:"error,omitempty"`
-	Held     bool          `json:"held,omitempty"`
+	Provider  string        `json:"provider"` // codex | agy | claude | devin | zai | kimi | deepseek | grok | gemini
+	Name      string        `json:"name"`
+	AccountID string        `json:"accountId,omitempty"`
+	Account   string        `json:"account,omitempty"`
+	Alias     string        `json:"alias,omitempty"`
+	Active    *bool         `json:"active,omitempty"`
+	Plan      string        `json:"plan,omitempty"`
+	Balance   string        `json:"balance,omitempty"`
+	Until     *time.Time    `json:"until,omitempty"`
+	Windows   []QuotaWindow `json:"windows"`
+	ReadAt    *time.Time    `json:"readAt,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	Held      bool          `json:"held,omitempty"`
 }
 
 type QuotasResponse struct {
