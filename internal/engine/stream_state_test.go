@@ -299,20 +299,9 @@ func TestLiveUsageAcrossRetriesAndSegments(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			post("start")
-			if mode == "steer" {
-				select {
-				case <-first:
-				case <-time.After(5 * time.Second):
-					t.Fatal("no first segment")
-				}
-				post("continue")
-			}
-			eng.Wait()
 			var live []int
 			sealed := false
-			for len(sub) > 0 {
-				ev := <-sub
+			collect := func(ev SSEEvent) {
 				switch ev.Type {
 				case "message_usage_updated":
 					u := ev.Data.(map[string]any)["usage"].(*store.Usage)
@@ -327,6 +316,24 @@ func TestLiveUsageAcrossRetriesAndSegments(t *testing.T) {
 						}
 					}
 				}
+			}
+			post("start")
+			if mode == "steer" {
+				// Wait for the engine to publish the first segment's usage before steering.
+				deadline := time.After(5 * time.Second)
+				for len(live) == 0 || live[len(live)-1] != 10 {
+					select {
+					case ev := <-sub:
+						collect(ev)
+					case <-deadline:
+						t.Fatalf("waiting for first segment usage, live=%v", live)
+					}
+				}
+				post("continue")
+			}
+			eng.Wait()
+			for len(sub) > 0 {
+				collect(<-sub)
 			}
 			if len(live) != 3 || live[0] != 5 || live[1] != 10 || live[2] != 30 || (mode == "steer" && !sealed) {
 				t.Fatalf("live=%v sealed=%v", live, sealed)
