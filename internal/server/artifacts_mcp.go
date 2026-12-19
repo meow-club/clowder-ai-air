@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
@@ -42,7 +43,7 @@ func artifactTools() []map[string]any {
 	version := map[string]string{"id": "string", "version": "integer"}
 	return []map[string]any{
 		tool("publish_artifact", artifactInstructions+" Supply exactly one absolute file_path or inline html (up to 2 MiB, optional name).", map[string]string{"file_path": "string", "html": "string", "name": "string", "slug": "string", "title": "string", "note": "string"}),
-		tool("list_artifacts", "Find works by query, kind or current topic. Default 20, maximum 50.", map[string]string{"q": "string", "kind": "string", "current_topic": "boolean", "limit": "integer"}),
+		tool("list_artifacts", "Find works by query, kind (html, image, doc, media) or current topic. Default 20, maximum 50.", map[string]string{"q": "string", "kind": "string", "current_topic": "boolean", "limit": "integer"}),
 		tool("read_artifact", "Read by ID or slug, default latest version. Text up to 200 KiB, metadata only for binary files.", version, "id"),
 		tool("open_artifact", "Open by ID or slug in the default browser only when the user explicitly asks to view it.", version, "id"),
 		tool("delete_artifact", "Delete all versions by ID or slug only when the user explicitly requests deletion.", map[string]string{"id": "string"}, "id"),
@@ -86,9 +87,9 @@ func (s *Server) handleArtifactsMCP(w http.ResponseWriter, r *http.Request) {
 		resp["error"] = map[string]any{"code": code, "message": msg}
 		writeJSON(w, 200, resp)
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 6<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mcpstdio.MaxRequestBytes))
 	if err != nil {
-		writeErr(w, 413, err)
+		fail(-32600, err.Error())
 		return
 	}
 	if json.Unmarshal(body, &req) != nil {
@@ -228,7 +229,7 @@ func (s *Server) callArtifact(r *http.Request, name string, a artifactArgs) (any
 	out["versions"] = work.Versions
 	out["fileName"] = ver.FileName
 	out["mimeType"] = ver.MimeType
-	if strings.HasPrefix(ver.MimeType, "text/") || ver.MimeType == "application/json" {
+	if strings.HasPrefix(ver.MimeType, "text/") || workMediaType(ver.MimeType) == "application/json" {
 		f, err := os.Open(path)
 		if err != nil {
 			return nil, err
@@ -265,13 +266,6 @@ func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) 
 		}
 		in.FileName = strings.TrimSuffix(name, filepath.Ext(name)) + ".html"
 		in.File = strings.NewReader(*a.HTML)
-		if strings.TrimSpace(a.Slug) == "" {
-			seed := store.NormalizeWorkSlug(a.Title, "artifact")
-			if len(seed) > 60 {
-				seed = strings.ToValidUTF8(seed[:60], "")
-			}
-			in.Slug = seed + "-" + uuid.NewString()[:8]
-		}
 	} else {
 		if !filepath.IsAbs(a.FilePath) {
 			return nil, errors.New("file_path must be absolute")
@@ -293,6 +287,13 @@ func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) 
 		}
 		defer f.Close()
 		in.File, in.FileName, in.SourcePath = f, filepath.Base(path), path
+	}
+	if strings.TrimSpace(a.Slug) == "" {
+		seed := store.NormalizeWorkSlug(a.Title, "artifact")
+		if len(seed) > 60 {
+			seed = strings.ToValidUTF8(seed[:60], "")
+		}
+		in.Slug = seed + "-" + uuid.NewString()[:8]
 	}
 	result, _, err := s.publishWork(r.Context(), in)
 	if err != nil {

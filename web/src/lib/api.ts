@@ -3091,6 +3091,7 @@ export interface MemoryDreamRun { id: string; createdAt: string; summary: string
 export interface MemoryDreamsResponse { runs: MemoryDreamRun[]; }
 
 export interface LibraryTargetInfo {
+  appliedMcp?: string[];
   id: string;
   name: string;
   iconUrl?: string;

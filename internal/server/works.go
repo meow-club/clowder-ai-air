@@ -38,6 +38,11 @@ var workAudioVideoMIMEs = map[string]string{
 	".mov":  "video/quicktime",
 }
 
+func workMediaType(value string) string {
+	typ, _, _ := mime.ParseMediaType(value)
+	return typ
+}
+
 func classifyWorkFile(fileName string, head []byte) (store.WorkKind, string, int64) {
 	ext := strings.ToLower(filepath.Ext(fileName))
 	if ext == ".html" || ext == ".htm" {
@@ -69,6 +74,9 @@ func classifyWorkFile(fileName string, head []byte) (store.WorkKind, string, int
 	}
 
 	detected := http.DetectContentType(head)
+	if workMediaType(detected) == "text/html" {
+		return store.WorkKindHTML, detected, maxWorkHTMLBytes
+	}
 	if strings.HasPrefix(detected, "image/") {
 		return store.WorkKindImage, detected, maxWorkFileBytes
 	}
@@ -77,6 +85,9 @@ func classifyWorkFile(fileName string, head []byte) (store.WorkKind, string, int
 	}
 	if ext != "" {
 		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			if workMediaType(byExt) == "text/html" {
+				return store.WorkKindHTML, byExt, maxWorkHTMLBytes
+			}
 			return store.WorkKindDoc, byExt, maxWorkFileBytes
 		}
 	}
@@ -573,7 +584,7 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ver.FileName}))
 	} else {
 		ext := strings.ToLower(filepath.Ext(ver.FileName))
-		if work.Kind == store.WorkKindHTML || ext == ".html" || ext == ".htm" {
+		if work.Kind == store.WorkKindHTML || workMediaType(ver.MimeType) == "text/html" || ext == ".html" || ext == ".htm" {
 			w.Header().Set("Content-Security-Policy", visualHTMLCSP)
 		} else if ext == ".svg" || ver.MimeType == "image/svg+xml" {
 			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")

@@ -110,6 +110,24 @@
   color: var(--ink-3);
 }
 
+@media (max-width: 480px) {
+  .works-topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .works-topbar-right {
+    width: 100%;
+  }
+
+  .works-search {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
 .works-search:focus-within {
   background: var(--paper);
   box-shadow: 0 0 0 1px var(--hairline-strong);

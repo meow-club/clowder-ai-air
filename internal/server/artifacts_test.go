@@ -107,6 +107,42 @@ func TestArtifactsMCP(t *testing.T) {
 	for _, a := range []obj{{}, {"html": "a", "file_path": db}, {"file_path": home}, {"file_path": "relative"}, {"html": strings.Repeat("x", maxWorkHTMLBytes+1)}} {
 		call("publish_artifact", a, true)
 	}
+	// JSON escaping expands this nearly 2 MiB page beyond 6 MiB on the wire.
+	page := strings.Repeat("<p>x</p>", (maxWorkHTMLBytes-1)/8)
+	call("publish_artifact", obj{"html": page}, false)
+	large := do("POST", obj{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": obj{"name": "publish_artifact", "arguments": obj{"html": strings.Repeat("<", maxWorkHTMLBytes)}}})
+	var rejected struct {
+		JSONRPC string
+		Error   *struct{ Code int }
+	}
+	if err := json.Unmarshal(large.Body.Bytes(), &rejected); err != nil || rejected.JSONRPC != "2.0" || rejected.Error == nil {
+		t.Fatal("expected JSON-RPC error", err)
+	}
+	publishFile := func(name, content string, fail bool) obj {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return call("publish_artifact", obj{"file_path": path}, fail)
+	}
+	snapshot := publishFile("preview", "<!doctype html><p>preview</p>", false)
+	raw := httptest.NewRecorder()
+	h.ServeHTTP(raw, httptest.NewRequest("GET", snapshot["url"].(string), nil))
+	if raw.Code != 200 || snapshot["kind"] != "html" {
+		t.Fatal(raw.Code, snapshot)
+	}
+	assertWorksHTMLCSP(t, raw.Header().Get("Content-Security-Policy"))
+	publishFile("preview", "<!doctype html>"+strings.Repeat("x", maxWorkHTMLBytes), true)
+	doc := publishFile("report.json", "[42]", false)
+	if call("read_artifact", obj{"id": doc["id"]}, false)["text"] != "[42]" {
+		t.Fatal("missing JSON text")
+	}
+	one := publishFile("index.html", "one", false)
+	two := publishFile("index.html", "two", false)
+	if one["id"] == two["id"] {
+		t.Fatal("implicit file slug collision")
+	}
 	first := call("publish_artifact", obj{"html": "first", "title": "样例", "name": "test.txt"}, false)
 	if first["topicId"] != nil || first["messageId"] != nil {
 		t.Fatal(first)

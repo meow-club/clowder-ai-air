@@ -581,12 +581,16 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
   const artifacts = data?.mcp.find((m) => m.name === "clowder-artifacts");
   const hasCLI = mcpTargets.some((t) => t.installed);
   const magpieActive = data?.mcp.some((m) => m.name === "magpie-artifacts" && !m.disabled);
-  const syncIssue = data?.problems?.find((p) => p.kind === "mcp" && artifacts?.agents?.includes(p.scope));
+  const assigned = mcpTargets.filter((t) => t.installed && artifacts?.agents?.includes(t.id));
+  const syncIssue = data?.problems?.find((p) => p.kind === "mcp" && assigned.some((t) => t.id === p.scope || t.mcpPath === p.item))
+    ?? (assigned.some((t) => !t.appliedMcp?.includes("clowder-artifacts"))
+      ? { error: L("部分 CLI 尚未同步", "Some CLIs have not synced yet") } : undefined);
   const artifactStatus = artifacts?.disabled ? L("已暂停", "Paused")
     : syncIssue ? L("部分同步失败", "Sync incomplete")
     : artifacts && !artifacts.agents?.length ? L("未分配", "Unassigned")
-    : artifacts && hasCLI ? L("外部已同步", "Synced externally") : "";
-  const artifactDot = <span className={`lib-browser-dot${artifacts?.disabled || !hasCLI || (artifacts && !artifacts.agents?.length) ? "" : syncIssue ? " is-warn" : " is-on"}`} />;
+    : assigned.length ? L("外部已同步", "Synced externally")
+    : artifacts ? L("已分配的 CLI 不可用", "Assigned CLIs unavailable") : "";
+  const artifactDot = <span className={`lib-browser-dot${artifacts?.disabled || !hasCLI || (artifacts && !assigned.length) ? "" : syncIssue ? " is-warn" : " is-on"}`} />;
   const toggleArtifacts = (enabled: boolean) => runMutation(() => api.setArtifactsMCP(enabled),
     enabled ? L("已添加 Clowder Artifacts", "Added Clowder Artifacts")
       : L("已卸载外部 MCP，作品全部保留", "External MCP removed. All works kept."));
@@ -2412,7 +2416,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                             </div>
                             <div className="lib-browser-acts">
                               <button type="button" className="lib-btn" onClick={onOpenWorks}>{L("管理", "Manage")}</button>
-                              {!hasCLI && <button type="button" className="lib-btn" onClick={onOpenCLITools}>{L("前往 CLI 工具", "Go to CLI tools")}</button>}
+                              {(!hasCLI || (artifacts && artifacts.agents?.length > 0 && !assigned.length)) && <button type="button" className="lib-btn" onClick={onOpenCLITools}>{L("前往 CLI 工具", "Go to CLI tools")}</button>}
                               {artifacts ? <button type="button" className="lib-btn is-ghost is-danger" disabled={busy}
                                 onClick={() => void toggleArtifacts(false)}>{L("卸载", "Uninstall")}</button>
                                 : hasCLI && <button type="button" className="lib-btn is-primary" disabled={busy}
