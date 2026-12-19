@@ -124,6 +124,7 @@ interface ChatPaneProps {
   onDismissStatus: () => Promise<void>;
   onUnarchiveTopic?: () => Promise<void>;
   onDeleteTopicPermanently?: () => Promise<void>;
+  searchTarget?: string | null;
   focusMessageId?: string | null;
   onFocusMessageHandled?: () => void;
   onSelectTopic?: (topicId: string) => void;
@@ -253,6 +254,7 @@ export function ChatPane({
   onDismissStatus,
   onUnarchiveTopic,
   onDeleteTopicPermanently,
+  searchTarget,
   focusMessageId,
   onFocusMessageHandled,
   onSelectTopic,
@@ -647,6 +649,11 @@ export function ChatPane({
     [handleFillComposer],
   );
 
+  const foldOverrides = useMemo(() => new Map<string, boolean>(), [topic.id]);
+  const releaseBottomPin = useCallback(() => {
+    isPinnedBottomRef.current = false;
+    pendingAnchorRef.current = null;
+  }, []);
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const lastOrderedMessage = orderedMessages[orderedMessages.length - 1];
   const { items: timelineItems, redirects } = useMemo(() => groupTimelineItems(orderedMessages), [orderedMessages]);
@@ -1673,6 +1680,10 @@ export function ChatPane({
             return (
               <TimelineMessageRow
                 key={m.id}
+                foldOverrides={foldOverrides}
+                searchHit={searchTarget === m.id && focusMessageId === m.id}
+                latest={absIdx === timelineItems.length - 1}
+                onToggleBody={releaseBottomPin}
                 message={m}
                 topicId={topic.id}
                 agents={agents}

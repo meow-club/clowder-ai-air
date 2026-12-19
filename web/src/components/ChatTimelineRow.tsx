@@ -39,6 +39,7 @@ import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
+import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export type TimelineItem =
@@ -249,6 +250,10 @@ export const TimelineDmGroupRow = memo(
 );
 
 interface TimelineMessageRowProps {
+  foldOverrides: Map<string, boolean>;
+  searchHit: boolean;
+  latest: boolean;
+  onToggleBody: () => void;
   message: Message;
   workRefs?: WorkCardRef[];
   topicId: string;
@@ -289,6 +294,10 @@ interface TimelineMessageRowProps {
 }
 
 export const TimelineMessageRow = memo(function TimelineMessageRow({
+  foldOverrides,
+  searchHit,
+  latest,
+  onToggleBody,
   message: m,
   workRefs = [],
   topicId,
@@ -989,7 +998,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             );
           }
           const showCaret = m.status === "streaming" && isTrailingBlock;
-          return (
+          const body = (
             <div key={block.id} className={`msg-body${showCaret ? " is-streaming" : ""}`}>
               <MarkdownContent
                 content={block.text}
@@ -1004,6 +1013,21 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 onOpenLightbox={onOpenLightbox}
               />
             </div>
+          );
+          if (m.senderType !== "agent") return body;
+          return (
+            <CollapsibleMessageBody
+              key={block.id}
+              blockKey={m.id + ":" + block.id}
+              overrides={foldOverrides}
+              complete={m.status === "complete"}
+              streaming={m.status === "streaming"}
+              latest={latest}
+              searchHit={searchHit}
+              onToggle={onToggleBody}
+            >
+              {body}
+            </CollapsibleMessageBody>
           );
         })}
 

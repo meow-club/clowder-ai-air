@@ -382,6 +382,7 @@ export function App() {
     };
   }, []);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTarget, setSearchTarget] = useState<string | null>(null);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [worktreeRepos, setWorktreeRepos] = useState<ProjectWorktrees[]>([]);
@@ -2268,7 +2269,11 @@ export function App() {
                 await handleDeleteTopicPermanently(activeTopic.id);
               }}
               focusMessageId={focusMessageId}
-              onFocusMessageHandled={() => setFocusMessageId(null)}
+              searchTarget={searchTarget}
+              onFocusMessageHandled={() => {
+                setSearchTarget(null);
+                setFocusMessageId(null);
+              }}
               onSelectTopic={openTopicById}
               works={works}
               onOpenWork={openWorkView}
@@ -2579,6 +2584,7 @@ export function App() {
           onJump={(topicId, msgId) => {
             openTopicById(topicId);
             setSceneExpanded(false);
+            setSearchTarget(msgId ?? null);
             setFocusMessageId(msgId ?? null);
           }}
           onClose={() => setSearchOpen(false)}
