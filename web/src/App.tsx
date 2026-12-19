@@ -392,6 +392,7 @@ export function App() {
     removeTopicWorkbench(topicId);
   }, []);
 
+  const [settingsProvider, setSettingsProvider] = useState<import("./lib/api").ProviderFocus>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
   const [settingsPluginId, setSettingsPluginId] = useState<string>();
@@ -2634,6 +2635,11 @@ export function App() {
           />
         ) : usageOpen ? (
           <UsagePage
+            onOpenAccountSettings={(target) => {
+              setSettingsProvider(target);
+              setSettingsInitialTab("accounts");
+              setSettingsOpen(true);
+            }}
             agents={agents}
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);
@@ -3144,6 +3150,7 @@ export function App() {
           replyFoldMode={replyFoldMode}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
+          initialProvider={settingsInitialTab === "accounts" ? settingsProvider : undefined}
           initialPluginId={settingsInitialTab === "plugins" ? settingsPluginId : undefined}
           initialFocusMemberAdd={settingsFocusMemberAdd}
           harnessesRefreshTick={harnessesRefreshTick}
@@ -3161,7 +3168,7 @@ export function App() {
           onOpenCompanionSettings={handleOpenCompanionSettings}
           onFeedbackOpenTopic={handleFeedbackOpenTopic}
           onFeedbackCreateAnalysisTopic={handleFeedbackCreateAnalysisTopic}
-          onClose={() => { setSettingsOpen(false); setSettingsFocusMemberAdd(false); }}
+          onClose={() => { setSettingsOpen(false); setSettingsProvider(undefined); setSettingsFocusMemberAdd(false); }}
         />
       )}
 

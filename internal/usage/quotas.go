@@ -72,6 +72,7 @@ type QuotasResponse struct {
 }
 
 const (
+	DefaultQuotaHistoryDays    = 30
 	settingsKeyQuotaCache      = "usage_quotas_cache_v1"
 	defaultQuotaTTL            = 5 * time.Minute
 	defaultQuotaBgInitDelay    = 3 * time.Second
@@ -141,6 +142,8 @@ type QuotaService struct {
 	claudeHomeFn         func() string
 	agyTokenPathFn       func() string
 	agyAuthProvider      func(context.Context) []byte
+	apiProviderKey       func(string) (string, string)
+	openCodeAuthPathFn   func() string
 	piAgentDirFn         func() string
 	kimiHomeFn           func() string
 	dshHomeFn            func() string
@@ -179,6 +182,7 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		codexHomeFn:          defaultCodexHome,
 		claudeHomeFn:         defaultClaudeHome,
 		agyTokenPathFn:       defaultAgyTokenPath,
+		openCodeAuthPathFn:   defaultOpenCodeAuthPath,
 		piAgentDirFn:         defaultPiAgentDir,
 		kimiHomeFn:           defaultKimiHome,
 		dshHomeFn:            defaultDSHHome,
@@ -445,9 +449,10 @@ func (qs *QuotaService) emitUpdated(now time.Time) {
 		qs.mu.Unlock()
 		return
 	}
-	resp := qs.buildCachedResponseLocked(now, 0)
+	resp := qs.buildCachedResponseLocked(now, DefaultQuotaHistoryDays)
 	resp.Refreshing = false
 	qs.mu.Unlock()
+	qs.attachHistoryIfNeeded(qs.lifeCtx, resp.Cards, resp.Days, now)
 	fn(resp)
 }
 
@@ -778,7 +783,7 @@ func (qs *QuotaService) attachHistoryIfNeeded(ctx context.Context, cards []Quota
 	if historyDays > 0 && qs.store != nil && len(cards) > 0 {
 		since := now.AddDate(0, 0, -historyDays)
 		if snaps, err := qs.store.ListQuotaSnapshots(ctx, since); err == nil && len(snaps) > 0 {
-			attachHistory(cards, snaps)
+			attachHistory(cards, snaps, now)
 		}
 	}
 }
@@ -962,15 +967,23 @@ func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, 
 	return adjustElapsedWindows(card, now), true, changed
 }
 
-func attachHistory(cards []QuotaCard, snaps []store.QuotaSnapshot) {
+func attachHistory(cards []QuotaCard, snaps []store.QuotaSnapshot, now time.Time) {
 	type hKey struct {
 		provider string
 		account  string
 		window   string
 	}
 	grouped := map[hKey][]QuotaPoint{}
+	named := map[hKey]bool{}
+	counts := map[string]int{}
+	for _, c := range cards {
+		counts[c.Provider]++
+	}
 	for _, s := range snaps {
 		k := hKey{provider: s.Provider, account: s.Account, window: s.WindowName}
+		if s.Account != "" {
+			named[hKey{provider: s.Provider, window: s.WindowName}] = true
+		}
 		grouped[k] = append(grouped[k], QuotaPoint{At: s.RecordedAt, UsedPercent: s.UsedPercent})
 	}
 	for ci := range cards {
@@ -982,27 +995,66 @@ func attachHistory(cards []QuotaCard, snaps []store.QuotaSnapshot) {
 				winKey = w.Group + " · " + w.Name
 			}
 			pts := grouped[hKey{provider: c.Provider, account: c.Account, window: winKey}]
-			if len(pts) > 120 {
-				// Downsample evenly while keeping first and last points.
-				pts = downsamplePoints(pts, 120)
+			if len(pts) == 0 && len(w.History) == 0 && counts[c.Provider] == 1 {
+				anonymous := hKey{provider: c.Provider, window: winKey}
+				if !named[anonymous] {
+					pts = grouped[anonymous]
+				}
 			}
-			w.History = pts
+			if len(pts) > 0 {
+				w.History = sampleQuotaHistory(pts, now)
+			}
 		}
 	}
 }
 
-func downsamplePoints(pts []QuotaPoint, maxPts int) []QuotaPoint {
-	if len(pts) <= maxPts || maxPts < 2 {
-		return pts
+func sampleQuotaHistory(pts []QuotaPoint, now time.Time) []QuotaPoint {
+	const budget = 96
+	cut := func(age time.Duration) int {
+		start := now.Add(-age)
+		return sort.Search(len(pts), func(i int) bool { return !pts[i].At.Before(start) })
 	}
-	out := make([]QuotaPoint, 0, maxPts)
-	step := float64(len(pts)-1) / float64(maxPts-1)
-	for i := 0; i < maxPts; i++ {
-		idx := int(math.Round(float64(i) * step))
-		if idx >= len(pts) {
-			idx = len(pts) - 1
+	day := cut(24 * time.Hour)
+	recent := pts[day:]
+	if len(recent) > budget {
+		// Reserve full five-minute resolution for the shortest active window.
+		short := max(cut(5*time.Hour), len(pts)-budget+2)
+		recent = append(sampleQuotaSegment(pts[day:short], budget-(len(pts)-short)), pts[short:]...)
+	}
+	return append(sampleQuotaSegment(pts[:day:day], budget), recent...)
+}
+
+// Keep endpoints and reset pairs first. If resets alone exceed the budget,
+// prefer the newest complete pairs. Fill remaining slots uniformly.
+func sampleQuotaSegment(pts []QuotaPoint, budget int) []QuotaPoint {
+	if len(pts) <= budget {
+		return pts[:len(pts):len(pts)]
+	}
+	keep := make([]bool, len(pts))
+	keep[0], keep[len(pts)-1] = true, true
+	left := budget - 2
+	for i := len(pts) - 1; i > 0 && left >= 2; i-- {
+		if pts[i-1].UsedPercent-pts[i].UsedPercent >= 10 {
+			for _, idx := range []int{i - 1, i} {
+				if !keep[idx] {
+					keep[idx] = true
+					left--
+				}
+			}
 		}
-		out = append(out, pts[idx])
+	}
+	available := len(pts) - budget + left
+	out := make([]QuotaPoint, 0, budget)
+	acc := available / 2
+	for i, p := range pts {
+		if !keep[i] {
+			acc += left
+			if acc < available {
+				continue
+			}
+			acc -= available
+		}
+		out = append(out, p)
 	}
 	return out
 }

@@ -129,12 +129,13 @@ type APIProviderKey struct {
 
 // APIProviderKeyProbe holds the latest cached balance or connectivity check for a provider key.
 type APIProviderKeyProbe struct {
-	Status    string     `json:"status,omitempty"`  // e.g. "连通 · 120ms"
-	Balance   string     `json:"balance,omitempty"` // e.g. "¥42.80" / "$18.50"
-	Error     string     `json:"error,omitempty"`
-	Invalid   bool       `json:"invalid,omitempty"` // true on 401/403
-	LatencyMs int64      `json:"latencyMs,omitempty"`
-	ReadAt    *time.Time `json:"readAt,omitempty"`
+	Windows   []QuotaWindow `json:"windows,omitempty"`
+	Status    string        `json:"status,omitempty"`  // e.g. "连通 · 120ms"
+	Balance   string        `json:"balance,omitempty"` // e.g. "¥42.80" / "$18.50"
+	Error     string        `json:"error,omitempty"`
+	Invalid   bool          `json:"invalid,omitempty"` // true on 401/403
+	LatencyMs int64         `json:"latencyMs,omitempty"`
+	ReadAt    *time.Time    `json:"readAt,omitempty"`
 }
 
 // APIProvider represents a shared upstream API provider (e.g. DeepSeek, ZAI, OpenRouter, custom gateway)
@@ -192,10 +193,13 @@ type APIProviderPreset struct {
 
 // APIProviderTarget describes a built-in CLI harness that can receive synced API providers.
 type APIProviderTarget struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	Installed  bool   `json:"installed"`
-	ConfigHint string `json:"configHint,omitempty"`
+	Unavailable        bool   `json:"unavailable,omitempty"`
+	UnavailableReason  string `json:"unavailableReason,omitempty"`
+	UnavailableCommand string `json:"unavailableCommand,omitempty"`
+	ID                 string `json:"id"`
+	Label              string `json:"label"`
+	Installed          bool   `json:"installed"`
+	ConfigHint         string `json:"configHint,omitempty"`
 }
 
 // CreateAPIProviderRequest creates a new shared API provider with its initial API key.

@@ -43,6 +43,8 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)
 	}
 	if s.quotas != nil {
+		s.quotas.SetAPIProviderKeyProvider(mgr.ActiveAPIProviderKey)
+		mgr.OnProviderChange(s.refreshProviderQuota)
 		s.quotas.SetAntigravityAuthProvider(mgr.ActiveAntigravityAuthRaw)
 	}
 	if s.engine != nil {
@@ -609,9 +611,21 @@ func (s *Server) handleProbeAPIProviderKey(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	for _, k := range view.Keys {
+		if k.ID == keyID && k.Probe != nil && k.Probe.Error == "" {
+			s.refreshProviderQuota(view.Preset)
+		}
+	}
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"provider": view,
 		"snapshot": mgr.List(r.Context()),
 	})
+}
+
+func (s *Server) refreshProviderQuota(preset string) {
+	if preset == "opencode-go" && s.quotas != nil {
+		s.quotas.InvalidateProvider(preset)
+		s.quotas.TriggerBackgroundRefresh(preset, true)
+	}
 }

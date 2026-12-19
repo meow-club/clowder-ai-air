@@ -45,6 +45,7 @@ import "./HarnessLoginModal.css";
 
 interface AccountsSettingsTabProps {
   agents: Agent[];
+  initialProvider?: import("../lib/api").ProviderFocus;
   initialAdapter?: string;
   onOpenCLITools: (id: string) => void;
   onClose: () => void;
@@ -254,6 +255,7 @@ function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
 
 export function AccountsSettingsTab({
   agents,
+  initialProvider,
   initialAdapter,
   onOpenCLITools,
   onClose,
@@ -316,6 +318,8 @@ export function AccountsSettingsTab({
     setErrMsg("");
   }, []);
 
+  const pendingProvider = useRef(initialProvider);
+  const [addPreset, setAddPreset] = useState<string>();
   const loadAccounts = useCallback(
     async (preferAdapter?: string, forceRefresh = false) => {
       try {
@@ -325,7 +329,20 @@ export function AccountsSettingsTab({
           { force: forceRefresh },
         );
         setSnap(data);
-        setSelection((prev) => resolveRailSelection(data, prev, preferAdapter));
+        const focus = pendingProvider.current;
+        pendingProvider.current = undefined;
+        const provider = focus && (data.providers?.find((p) => p.id === focus.id)
+          ?? data.providers?.find((p) => p.preset === focus.preset));
+        if (provider) {
+          setSelection({ kind: "provider", id: provider.id });
+        } else {
+          setSelection((prev) => resolveRailSelection(data, prev, preferAdapter));
+          if (focus) {
+            setAddPreset(focus.preset);
+            setAddEntityKind("provider");
+            setAddOpen(true);
+          }
+        }
       } catch (e) {
         setErrMsg(e instanceof Error ? e.message : String(e));
       } finally {
@@ -665,7 +682,7 @@ export function AccountsSettingsTab({
           setSelection({ kind: "adapter", id: res.snapshot.accounts[0].adapter });
         }
         onAccountsChanged?.();
-        setAddOpen(false);
+        closeAddModal();
       } else {
         const msg = L("本机 Magpie 账号均已存在，无需重复导入", "All local Magpie accounts are already imported");
         if (addOpen) setAddErr(msg);
@@ -745,6 +762,7 @@ export function AccountsSettingsTab({
   };
 
   const closeAddModal = useCallback(() => {
+    setAddPreset(undefined);
     void cancelAddFlow();
     setAddOpen(false);
     setAddFlow(null);
@@ -828,8 +846,7 @@ export function AccountsSettingsTab({
             ),
           );
           onAccountsChanged?.();
-          setAddOpen(false);
-          setAddFlow(null);
+          closeAddModal();
         });
       } else {
         activeFlowIdRef.current = "";
@@ -888,7 +905,7 @@ export function AccountsSettingsTab({
         ),
       );
       onAccountsChanged?.();
-      setAddOpen(false);
+      closeAddModal();
     } catch (e) {
       setAddErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1100,6 +1117,7 @@ export function AccountsSettingsTab({
             <div className="acct-empty">{L("正在读取本机账号...", "Loading local accounts...")}</div>
           ) : currentProvider ? (
             <APIProviderWorkspace
+              onOpenCLITools={onOpenCLITools}
               provider={currentProvider}
               targets={providerTargets}
               agents={agents}
@@ -1649,6 +1667,8 @@ export function AccountsSettingsTab({
                 <>
                   {addErr && <div className="acct-submodal-err">{addErr}</div>}
                   <AddAPIProviderForm
+                    onOpenCLITools={(id) => { closeAddModal(); onOpenCLITools(id); }}
+                    initialPreset={addPreset}
                     presets={providerPresets}
                     targets={providerTargets}
                     existingProvider={addKeyTargetProvider}

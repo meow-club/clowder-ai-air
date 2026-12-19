@@ -19,11 +19,12 @@ import (
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
-func defaultPiAgentDir() string    { return clowderruntime.PiAgentDir() }
-func defaultKimiHome() string      { return clowderruntime.KimiHomeDir() }
-func defaultDSHHome() string       { return clowderruntime.DSHHomeDir() }
-func defaultDevinCredPath() string { return clowderruntime.DevinCredPath() }
-func defaultGrokHome() string      { return clowderruntime.GrokHomeDir() }
+func defaultOpenCodeAuthPath() string { return clowderruntime.OpenCodeAuthPath() }
+func defaultPiAgentDir() string       { return clowderruntime.PiAgentDir() }
+func defaultKimiHome() string         { return clowderruntime.KimiHomeDir() }
+func defaultDSHHome() string          { return clowderruntime.DSHHomeDir() }
+func defaultDevinCredPath() string    { return clowderruntime.DevinCredPath() }
+func defaultGrokHome() string         { return clowderruntime.GrokHomeDir() }
 
 var agyStatusEmailRe = regexp.MustCompile(`(?i)signed in as\s+([^\s(]+)`)
 

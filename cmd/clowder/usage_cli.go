@@ -86,7 +86,7 @@ func runUsageQuotasCLI(args []string, defaultDB string, out io.Writer) error {
 	if base == "" {
 		return errors.New(cliT("猫咖服务未运行，请先运行 `clowder start` 启动后再查询用量", "Clowder server is not running; start it with `clowder start` first"))
 	}
-	q := url.Values{}
+	q := url.Values{"days": {"0"}}
 	if p := strings.TrimSpace(*provider); p != "" {
 		q.Set("provider", p)
 	}

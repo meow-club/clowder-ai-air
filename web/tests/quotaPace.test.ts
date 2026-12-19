@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { computeQuotaPace, inferWindowSpanMs } from "../src/lib/quotaPace.ts";
+import { computeQuotaPace, inferWindowSpanMs, quotaNotStarted } from "../src/lib/quotaPace.ts";
 
 const NOW = Date.parse("2026-12-16T08:00:00Z");
 
@@ -109,7 +109,7 @@ test("computeQuotaPace returns null for display-only, expired, unknown-span, or 
 
   // Small 10s clock skew at start of cycle clamps cleanly to 0% elapsed
   const skewed = computeQuotaPace(
-    { name: "5 小时", usedPercent: 0, spanSeconds: 18_000, resetsAt: new Date(NOW + 18_010_000).toISOString() },
+    { name: "5 小时", usedPercent: 0.1, spanSeconds: 18_000, resetsAt: new Date(NOW + 18_010_000).toISOString() },
     false,
     NOW,
   );
@@ -133,4 +133,15 @@ test("QuotaBar wraps track in a non-shrinking horizontal flex row so height neve
   assert.ok(trackMatch, "QuotaBar.css must define .quota-bar-track");
   assert.match(trackMatch[1], /height:\s*6px\b/);
   assert.match(trackMatch[1], /min-width:\s*0\b/);
+});
+
+test("zero usage is idle only near the start of a quota window", () => {
+  const now = Date.UTC(2026, 11, 20);
+  const win = { usedPercent: 0, spanSeconds: 18000, resetsAt: new Date(now + 17880000).toISOString() };
+  assert.equal(quotaNotStarted(win, now), true);
+  assert.equal(computeQuotaPace(win, true, now), null);
+  assert.equal(quotaNotStarted(win, now + 1), false);
+  assert.equal(quotaNotStarted({ ...win, usedPercent: 1 }, now), false);
+  assert.equal(quotaNotStarted({ usedPercent: 0, display: "$0" }), false);
+  assert.equal(quotaNotStarted({ usedPercent: 0 }), true);
 });

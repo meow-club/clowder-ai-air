@@ -234,6 +234,7 @@ export interface AdapterAccountCapability {
 }
 
 export interface APIProviderKeyProbe {
+  windows?: AccountQuotaWindow[];
   status?: string;
   balance?: string;
   error?: string;
@@ -276,7 +277,16 @@ export interface APIProviderPreset {
   supportsQuota: boolean;
 }
 
+export interface ProviderFocus {
+  kind: "provider";
+  id?: string;
+  preset?: string;
+}
+
 export interface APIProviderTarget {
+  unavailable?: boolean;
+  unavailableReason?: string;
+  unavailableCommand?: string;
   id: string;
   label: string;
   installed: boolean;

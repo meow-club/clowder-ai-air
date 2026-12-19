@@ -69,12 +69,20 @@ function clampPct(v: number): number {
   return Math.min(100, Math.max(0, v));
 }
 
+const START_TOLERANCE_MS = 2 * 60_000;
+
+export function quotaNotStarted(win: QuotaPaceWindowInput, nowMs = Date.now()): boolean {
+  if (win.display || win.usedPercent !== 0) return false;
+  const span = inferWindowSpanMs(win);
+  return !win.resetsAt || (span > 0 && Date.parse(win.resetsAt) - nowMs >= span - START_TOLERANCE_MS);
+}
+
 export function computeQuotaPace(
   win: QuotaPaceWindowInput,
   showRemaining: boolean,
   nowMs = Date.now(),
 ): QuotaPaceResult | null {
-  if (win.display || !win.resetsAt) return null;
+  if (win.display || !win.resetsAt || quotaNotStarted(win, nowMs)) return null;
   const endMs = Date.parse(win.resetsAt);
   if (Number.isNaN(endMs) || nowMs >= endMs) return null;
 

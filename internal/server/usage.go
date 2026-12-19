@@ -81,6 +81,8 @@ func normalizeUsageProviderQuery(raw string) string {
 		return ""
 	case accounts.AdapterAntigravity, "agy":
 		return "agy"
+	case "opencode-go", "opencode_go", "opencodego":
+		return "opencode-go"
 	case "dsh", accounts.AdapterDeepSeek:
 		return "deepseek"
 	case accounts.AdapterPi, "google_ai_ultra", "google-ai-ultra":
@@ -121,7 +123,7 @@ func (s *Server) recordVaultAccountSnapshot(ctx context.Context, view accounts.A
 func (s *Server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	force := q.Get("refresh") == "1" || q.Get("refresh") == "true"
-	days := 7
+	days := usage.DefaultQuotaHistoryDays
 	if raw := strings.TrimSpace(q.Get("days")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
 			days = n
@@ -140,7 +142,7 @@ func (s *Server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRefreshUsageQuotas(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	days := 7
+	days := usage.DefaultQuotaHistoryDays
 	if raw := strings.TrimSpace(q.Get("days")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
 			days = n
@@ -213,6 +215,8 @@ func usageProviderDisplayName(provider, fallback string) string {
 		return "Grok"
 	case "kimi":
 		return "Kimi Code"
+	case "opencode-go":
+		return "OpenCode Go"
 	case "deepseek":
 		return "DeepSeek"
 	case "gemini":
@@ -427,7 +431,7 @@ func (s *Server) publishEnrichedUsageQuotas(ctx context.Context) {
 	if s.engine == nil || s.quotas == nil {
 		return
 	}
-	res := s.quotas.GetQuotas(ctx, false, "", 0)
+	res := s.quotas.GetQuotas(ctx, false, "", usage.DefaultQuotaHistoryDays)
 	res = s.enrichAndLocalizeQuotas(ctx, res, false)
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 		Type: "usage_quotas_updated",
