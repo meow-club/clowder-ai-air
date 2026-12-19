@@ -182,10 +182,13 @@ func TestQuickBrowserOverlayAndStartPageTemplates(t *testing.T) {
 	if !strings.Contains(js, `target !== "_blank"`) {
 		t.Fatal("overlay must patch target=_blank navigation")
 	}
+	if !strings.Contains(js, `::-webkit-scrollbar`) {
+		t.Fatal("overlay must inject Clowder quiet scrollbar styles")
+	}
 
 	html := buildQuickBrowserStartPageHTML("tok_456", true, desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"})
-	if !strings.Contains(html, `"tok_456"`) || !strings.Contains(html, `action: "navigate"`) || !strings.Contains(html, `#f5f1ea`) {
-		t.Fatal("start page must embed nonce, navigate action, and Clowder shell color")
+	if !strings.Contains(html, `"tok_456"`) || !strings.Contains(html, `action: "navigate"`) || !strings.Contains(html, `#f5f1ea`) || !strings.Contains(html, `::-webkit-scrollbar`) {
+		t.Fatal("start page must embed nonce, navigate action, Clowder shell color, and quiet scrollbar styles")
 	}
 
 	syncJS := buildQuickBrowserThemeSyncJS(desktopWindowAppearance{Dark: true, BackgroundColor: "#1c1b19"})

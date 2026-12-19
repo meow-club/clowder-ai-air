@@ -1216,6 +1216,20 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
     --shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
   }
   * { box-sizing: border-box; }
+  ::-webkit-scrollbar, *::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner, *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button, *::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  ::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb {
+    background-color: rgba(74, 56, 38, 0.16);
+    background-clip: content-box;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    min-height: 32px;
+    min-width: 32px;
+  }
+  ::-webkit-scrollbar-thumb:hover, *::-webkit-scrollbar-thumb:hover { background-color: rgba(74, 56, 38, 0.30); border-width: 1px; }
+  :root[data-theme="dark"] ::-webkit-scrollbar-thumb, :root[data-theme="dark"]::-webkit-scrollbar-thumb { background-color: rgba(255, 244, 232, 0.16); }
+  :root[data-theme="dark"] ::-webkit-scrollbar-thumb:hover, :root[data-theme="dark"]::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 244, 232, 0.30); }
   html, body {
     margin: 0;
     height: 100%%;
@@ -1440,11 +1454,21 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
     };
   }
 
-  // Reserve exact top rail height so the page starts cleanly below Clowder's unified titlebar.
+  // Reserve exact top rail height and apply Clowder's unified quiet pill scrollbars
+  // to both the document viewport and inner scrollable containers.
   if (!document.getElementById("__clowder_qb_page_style")) {
     const pageStyle = document.createElement("style");
     pageStyle.id = "__clowder_qb_page_style";
-    pageStyle.textContent = "html{padding-top:" + RAIL_H + "px !important;scroll-padding-top:" + RAIL_H + "px !important;}";
+    pageStyle.textContent =
+      "html{padding-top:" + RAIL_H + "px !important;scroll-padding-top:" + RAIL_H + "px !important;}" +
+      ":root,html,body,*{scrollbar-width:auto !important;scrollbar-color:auto !important;}" +
+      "::-webkit-scrollbar,*::-webkit-scrollbar{width:8px !important;height:8px !important;}" +
+      "::-webkit-scrollbar-track,::-webkit-scrollbar-corner,*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent !important;}" +
+      "::-webkit-scrollbar-button,*::-webkit-scrollbar-button{display:none !important;width:0 !important;height:0 !important;}" +
+      "::-webkit-scrollbar-thumb,*::-webkit-scrollbar-thumb{background-color:var(--clowder-qb-sb,rgba(74,56,38,0.16)) !important;background-clip:content-box !important;border:2px solid transparent !important;border-radius:999px !important;min-height:32px !important;min-width:32px !important;}" +
+      "::-webkit-scrollbar-thumb:hover,*::-webkit-scrollbar-thumb:hover{background-color:var(--clowder-qb-sb-hover,rgba(74,56,38,0.30)) !important;border-width:1px !important;}" +
+      "::-webkit-scrollbar-thumb:active,*::-webkit-scrollbar-thumb:active{background-color:var(--clowder-qb-sb-active,rgba(74,56,38,0.42)) !important;border-width:1px !important;}" +
+      "@media(prefers-color-scheme:dark){:root{--clowder-qb-sb:rgba(255,244,232,0.18);--clowder-qb-sb-hover:rgba(255,244,232,0.32);--clowder-qb-sb-active:rgba(255,244,232,0.44);}}";
     (document.head || document.documentElement).appendChild(pageStyle);
   }
 
@@ -1738,8 +1762,17 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
   window.addEventListener("__clowder_qb_theme", function(e) {
     const d = e && e.detail ? e.detail : null;
     if (!d) return;
-    if (d.dark) rail.classList.add("is-dark");
-    else rail.classList.remove("is-dark");
+    if (d.dark) {
+      rail.classList.add("is-dark");
+      document.documentElement.style.setProperty("--clowder-qb-sb", "rgba(255, 244, 232, 0.18)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-hover", "rgba(255, 244, 232, 0.32)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-active", "rgba(255, 244, 232, 0.44)");
+    } else {
+      rail.classList.remove("is-dark");
+      document.documentElement.style.setProperty("--clowder-qb-sb", "rgba(74, 56, 38, 0.16)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-hover", "rgba(74, 56, 38, 0.30)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-active", "rgba(74, 56, 38, 0.42)");
+    }
     if (d.shell) rail.style.setProperty("--qb-shell", d.shell);
   });
 

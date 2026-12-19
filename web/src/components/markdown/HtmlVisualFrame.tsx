@@ -185,34 +185,41 @@ body {
   line-height: 1.55;
   overflow-x: auto;
 }
+::-webkit-scrollbar,
 *::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner,
 *::-webkit-scrollbar-track,
 *::-webkit-scrollbar-corner {
   background: transparent;
 }
+::-webkit-scrollbar-button,
 *::-webkit-scrollbar-button {
   display: none;
   width: 0;
   height: 0;
 }
+::-webkit-scrollbar-thumb,
 *::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
   background-clip: content-box;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   border-radius: 999px;
   min-height: 32px;
   min-width: 32px;
 }
+::-webkit-scrollbar-thumb:hover,
 *::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
-  border-width: 2px;
+  border-width: 1px;
 }
+::-webkit-scrollbar-thumb:active,
 *::-webkit-scrollbar-thumb:active {
   background-color: var(--scrollbar-thumb-active);
-  border-width: 2px;
+  border-width: 1px;
 }
 @supports not selector(::-webkit-scrollbar) {
   * {
