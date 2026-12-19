@@ -316,17 +316,78 @@ func writeProfileAuthLocked(m *Manager, profileDir, path string, data []byte) er
 
 // --- Shared filesystem helpers for preserving host config/skills/MCP inside isolated profiles ---
 
+func resolveCanonicalPath(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(real)
+	}
+	var tail []string
+	cur := p
+	for {
+		parent := filepath.Dir(cur)
+		base := filepath.Base(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, base)
+		if real, err := filepath.EvalSymlinks(parent); err == nil {
+			out := real
+			for i := len(tail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, tail[i])
+			}
+			return filepath.Clean(out)
+		}
+		cur = parent
+	}
+	return p
+}
+
+func pathsOverlap(a, b string) bool {
+	ra := resolveCanonicalPath(a)
+	rb := resolveCanonicalPath(b)
+	if ra == "" || rb == "" {
+		return false
+	}
+	return procutil.SamePath(ra, rb) || procutil.HasPathPrefix(ra, rb) || procutil.HasPathPrefix(rb, ra)
+}
+
 func ensureSymlinkIfMissing(src, dst string) {
 	_ = linkOrCopyIfMissing(src, dst, os.Symlink)
 }
 
+func ensureSymlinkNoDirCopy(src, dst string) {
+	_ = linkOrCopyIfMissingWithMode(src, dst, os.Symlink, false)
+}
+
 func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string) error) error {
+	return linkOrCopyIfMissingWithMode(src, dst, symlinkFn, true)
+}
+
+func linkOrCopyIfMissingWithMode(src, dst string, symlinkFn func(oldname, newname string) error, allowDirCopy bool) error {
 	if src == "" || dst == "" {
 		return nil
 	}
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
+	}
+	if info.IsDir() && pathsOverlap(src, dst) {
+		if _, err := os.Lstat(dst); err == nil {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return err
+		}
+		if symlinkFn != nil {
+			_ = symlinkFn(src, dst)
+		}
+		return nil
 	}
 	if dstInfo, err := os.Lstat(dst); err == nil {
 		// Existing symlinks always reflect live host updates.
@@ -335,6 +396,9 @@ func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string
 		}
 		// Copy-fallback targets (e.g. Windows without Developer Mode): refresh when host changed.
 		if info.IsDir() {
+			if !allowDirCopy {
+				return nil
+			}
 			if dstInfo.IsDir() {
 				return copyDirFallback(src, dst)
 			}
@@ -356,6 +420,9 @@ func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string
 	// Fall back to recursive copy when symlinks are unavailable (e.g. Windows
 	// without Developer Mode or administrator privileges).
 	if info.IsDir() {
+		if !allowDirCopy {
+			return nil
+		}
 		return copyDirFallback(src, dst)
 	}
 	return copyFileFallback(src, dst, info.Mode().Perm())
@@ -383,6 +450,9 @@ func copyFileFallback(src, dst string, perm fs.FileMode) error {
 }
 
 func copyDirFallback(src, dst string) error {
+	if pathsOverlap(src, dst) {
+		return nil
+	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
@@ -404,10 +474,16 @@ func copyDirFallback(src, dst string) error {
 			if err != nil || resolved.IsDir() {
 				return nil
 			}
+			if tInfo, err := os.Stat(target); err == nil && !tInfo.IsDir() && tInfo.Size() == resolved.Size() && !resolved.ModTime().After(tInfo.ModTime()) {
+				return nil
+			}
 			return copyFileFallback(p, target, resolved.Mode().Perm())
 		}
 		info, err := d.Info()
 		if err != nil {
+			return nil
+		}
+		if tInfo, err := os.Stat(target); err == nil && !tInfo.IsDir() && tInfo.Size() == info.Size() && !info.ModTime().After(tInfo.ModTime()) {
 			return nil
 		}
 		return copyFileFallback(p, target, info.Mode().Perm())
@@ -420,6 +496,15 @@ func symlinkHostItems(hostDir, profileDir string, names ...string) {
 	}
 	for _, name := range names {
 		ensureSymlinkIfMissing(filepath.Join(hostDir, name), filepath.Join(profileDir, name))
+	}
+}
+
+func symlinkHostItemsNoDirCopy(hostDir, profileDir string, names ...string) {
+	if hostDir == "" || profileDir == "" || procutil.SamePath(hostDir, profileDir) {
+		return
+	}
+	for _, name := range names {
+		ensureSymlinkNoDirCopy(filepath.Join(hostDir, name), filepath.Join(profileDir, name))
 	}
 }
 
@@ -694,10 +779,10 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 	}
 
 	// Preserve essential host dotfiles & shared .gemini config so git/ssh/go/clowder/skills
-	// continue to work under isolated HOME.
+	// continue to work under isolated HOME. Never copy large $HOME directories recursively.
 	realHome, _ := os.UserHomeDir()
 	if realHome != "" {
-		symlinkHostItems(realHome, profileDir,
+		symlinkHostItemsNoDirCopy(realHome, profileDir,
 			".gitconfig", ".ssh", ".npmrc", ".config", ".local", ".clowder-l",
 			".zshrc", ".bash_profile", ".profile", ".cargo", "go", ".npm", ".pnpm-store",
 			".aws", ".kube", ".docker", ".gnupg", ".rustup", ".nvm", ".pyenv", ".netrc",
@@ -710,16 +795,15 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 		)
 	}
 
-	primaryName, staleName := agyLegacyTokenFileName, agyUnifiedTokenFileName
-	if agyTokenHasUnifiedFlag(rawAuth) {
-		primaryName, staleName = agyUnifiedTokenFileName, agyLegacyTokenFileName
-	}
-	tokPath := filepath.Join(cliDir, primaryName)
+	// Under AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, agy CLI always reads antigravity-oauth-token
+	// (even for unified-session payloads). Remove any stale unified file so syncBack reads the
+	// active legacy file rather than an outdated unified file.
+	tokPath := filepath.Join(cliDir, agyLegacyTokenFileName)
 	if err := writeProfileAuthLocked(m, profileDir, tokPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 	if !m.isProfileTurnConcurrentLocked(profileDir) {
-		_ = os.Remove(filepath.Join(cliDir, staleName))
+		_ = os.Remove(filepath.Join(cliDir, agyUnifiedTokenFileName))
 	}
 
 	origAuth := cloneRaw(rawAuth)

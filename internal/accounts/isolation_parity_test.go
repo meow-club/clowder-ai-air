@@ -355,3 +355,114 @@ func TestLinkOrCopyFallbackRefreshesUpdatedFile(t *testing.T) {
 		t.Fatalf("expected copy-fallback file refreshed to v2-updated-rules, got %q", string(got))
 	}
 }
+
+func TestLinkOrCopyPreventsSelfRecursiveDirectoryCopy(t *testing.T) {
+	root := t.TempDir()
+	srcDir := filepath.Join(root, ".clowder-l")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "marker.txt"), []byte("host-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	failSymlink := func(_, _ string) error { return errors.New("no symlink") }
+
+	// Case A: dst is nested inside src and does not exist yet while symlink fails.
+	dstMissing := filepath.Join(srcDir, "account-profiles", "antigravity", "acc-1", ".clowder-l")
+	if err := linkOrCopyIfMissing(srcDir, dstMissing, failSymlink); err != nil {
+		t.Fatalf("linkOrCopyIfMissing(missing nested): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstMissing, "marker.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected no recursive copy into missing nested dst, err=%v", err)
+	}
+
+	// Case B: dst is nested inside src and ALREADY exists as a real directory.
+	if err := os.MkdirAll(dstMissing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkOrCopyIfMissing(srcDir, dstMissing, failSymlink); err != nil {
+		t.Fatalf("linkOrCopyIfMissing(existing nested dir): %v", err)
+	}
+	if err := copyDirFallback(srcDir, dstMissing); err != nil {
+		t.Fatalf("copyDirFallback(existing nested dir): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstMissing, "marker.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected copyDirFallback to refuse self-overlapping src/dst, err=%v", err)
+	}
+
+	// Case C: non-overlapping directory with allowDirCopy=false must never copy on fallback or existing dir.
+	largeDir := filepath.Join(root, "go")
+	if err := os.MkdirAll(largeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(largeDir, "pkg.bin"), []byte("big"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dstLarge := filepath.Join(root, "profile", "go")
+	if err := os.MkdirAll(dstLarge, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkOrCopyIfMissingWithMode(largeDir, dstLarge, failSymlink, false); err != nil {
+		t.Fatalf("linkOrCopyIfMissingWithMode(noDirCopy): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstLarge, "pkg.bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected allowDirCopy=false not to copy directory contents, err=%v", err)
+	}
+}
+
+func TestAntigravityPrepareRuntimeSkipsRecursiveHomeDirAndWritesLegacyTokenFile(t *testing.T) {
+	ctx := context.Background()
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", fakeHome)
+	}
+
+	clowderDir := filepath.Join(fakeHome, ".clowder-l")
+	profileDir := filepath.Join(clowderDir, "account-profiles", "antigravity", "antigravity-test")
+	preexistingNested := filepath.Join(profileDir, ".clowder-l")
+	cliDir := filepath.Join(profileDir, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(preexistingNested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cliDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clowderDir, "host-secret.txt"), []byte("do-not-copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate stale unified token file left behind by prior versions.
+	if err := os.WriteFile(filepath.Join(cliDir, agyUnifiedTokenFileName), []byte(`{"stale":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(filepath.Join(clowderDir, "accounts.json"))
+	m.allowKeychain = false
+	unifiedRaw := []byte(`{"token":{"access_token":"uni-a","refresh_token":"uni-r"},"auth_method":"consumer","unified":true,"id_token_email":"uni@example.com"}`)
+	acc := Account{
+		ID:      "antigravity-test",
+		Adapter: AdapterAntigravity,
+		Email:   "uni@example.com",
+		Auth:    unifiedRaw,
+	}
+
+	_, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		t.Fatalf("PrepareRuntime: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(preexistingNested, "host-secret.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected preexisting profile .clowder-l directory not to copy host .clowder-l, err=%v", err)
+	}
+	gotLegacy, err := os.ReadFile(filepath.Join(cliDir, agyLegacyTokenFileName))
+	if err != nil {
+		t.Fatalf("expected legacy token file %s written: %v", agyLegacyTokenFileName, err)
+	}
+	if !strings.Contains(string(gotLegacy), "uni-a") {
+		t.Fatalf("expected unified payload written to %s, got %q", agyLegacyTokenFileName, string(gotLegacy))
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedTokenFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected stale %s removed, err=%v", agyUnifiedTokenFileName, err)
+	}
+}

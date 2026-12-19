@@ -376,7 +376,25 @@ func (s *Server) triggerSecondaryQuotaProbe(ids []string) {
 		return
 	}
 
+	s.lifeMu.Lock()
+	if s.lifeClosed {
+		s.lifeMu.Unlock()
+		s.secondaryQuotaMu.Lock()
+		for _, id := range toProbe {
+			delete(s.secondaryQuotaInFlight, id)
+		}
+		s.secondaryQuotaMu.Unlock()
+		return
+	}
+	parent := s.lifeCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	s.bgWG.Add(1)
+	s.lifeMu.Unlock()
+
 	go func() {
+		defer s.bgWG.Done()
 		defer func() {
 			s.secondaryQuotaMu.Lock()
 			for _, id := range toProbe {
@@ -384,7 +402,7 @@ func (s *Server) triggerSecondaryQuotaProbe(ids []string) {
 			}
 			s.secondaryQuotaMu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(s.lifeCtx, 25*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 		defer cancel()
 		var wg sync.WaitGroup
 		for _, id := range toProbe {
@@ -398,7 +416,10 @@ func (s *Server) triggerSecondaryQuotaProbe(ids []string) {
 			}()
 		}
 		wg.Wait()
-		s.publishEnrichedUsageQuotas(context.Background())
+		if ctx.Err() != nil {
+			return
+		}
+		s.publishEnrichedUsageQuotas(ctx)
 	}()
 }
 
