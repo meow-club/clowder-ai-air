@@ -28,6 +28,7 @@ import { createPortal } from "react-dom";
 import { openExternalLink } from "../../lib/openRouter";
 import { buildSafeDownloadHref } from "../../lib/mobileSheet";
 import type { LightboxImageItem } from "../../lib/topicImages";
+import { SaveWorkButton } from "../SaveWork";
 import { useFileActions } from "../FileContextMenu";
 import { RelayImage, useRelayMediaUrl } from "../RelayImage";
 import { computeFitScale } from "./svgNormalize";
@@ -50,6 +51,7 @@ export interface ImageLightboxProps {
   /** Starting index within `items` (auto-matched by `src` when omitted). */
   initialIndex?: number;
   onOpenFile?: (fileRef: string) => void;
+  hideSaveWork?: boolean;
   onClose: () => void;
 }
 
@@ -59,6 +61,7 @@ export function ImageLightbox({
   fileRef,
   items,
   initialIndex,
+  hideSaveWork,
   onOpenFile,
   onClose,
 }: ImageLightboxProps) {
@@ -572,6 +575,7 @@ export function ImageLightbox({
           >
             <Download size={14} />
           </a>
+          {!hideSaveWork && <SaveWorkButton className="img-lb-btn" source={{ src: activeItem.src, name: activeItem.alt || "图片" }} />}
           {activeFileRef && fileActions && (
             <>
               <button

@@ -1,3 +1,4 @@
+import { SaveWorkButton } from "../SaveWork";
 import {
   AlertTriangle,
   Check,
@@ -515,6 +516,9 @@ export function HtmlVisualFrame({
           >
             <Maximize2 size={12} />
           </button>
+          {!streaming && !loading && !error && loadedHtml.trim() && (
+            <SaveWorkButton iconSize={12} className="md-head-btn" source={{ html: loadedHtml, title, name: file || title || "交互预览" }} />
+          )}
           {file && topicId && (
             <a
               className="md-head-btn"
@@ -627,6 +631,9 @@ export function HtmlVisualFrame({
                   {showSource ? <Eye size={12} /> : <Code2 size={12} />}
                   <span>{showSource ? "预览" : "源码"}</span>
                 </button>
+              )}
+              {!streaming && !loading && !error && loadedHtml.trim() && (
+                <SaveWorkButton label iconSize={12} className="md-head-btn" source={{ html: loadedHtml, title, name: file || title || "交互预览" }} />
               )}
               {file && topicId && (
                 <a

@@ -1,3 +1,4 @@
+import { SaveWorkProvider } from "./components/SaveWork";
 import { ExternalLinkToast } from "./components/ExternalLinkToast";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -2314,6 +2315,7 @@ export function App() {
             onWorkDeleted={removeWork}
           />
         ) : resolvingTopic ? null : !showDraftCanvas && activeTopic ? (
+          <SaveWorkProvider topicId={activeTopic.id} open={openWorkLibrary}>
           <FileActionProvider
             topicId={activeTopic.id}
             projects={activeTopic.projects}
@@ -2684,6 +2686,7 @@ export function App() {
               )
             )}
           </FileActionProvider>
+          </SaveWorkProvider>
         ) : (
           <NewTopicDraft
             projects={projects}
