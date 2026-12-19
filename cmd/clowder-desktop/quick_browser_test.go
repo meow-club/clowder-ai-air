@@ -197,13 +197,13 @@ func TestQuickBrowserOverlayAndStartPageTemplates(t *testing.T) {
 	}
 
 	chromeHTML := buildQuickBrowserChromeBarHTML(true, desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"}, "https://github.com/meow-club/clowder-ai-air/pulls")
-	if !strings.Contains(chromeHTML, `clowderQBChrome`) || !strings.Contains(chromeHTML, `#f5f1ea`) || !strings.Contains(chromeHTML, `__qbSetState`) {
-		t.Fatal("native chrome bar HTML missing bridge handler, shell color, or state updater")
+	if !strings.Contains(chromeHTML, `clowderQBChrome`) || !strings.Contains(chromeHTML, `#f5f1ea`) || !strings.Contains(chromeHTML, `__qbSetTabs`) || !strings.Contains(chromeHTML, `action: "detach"`) {
+		t.Fatal("native chrome bar HTML missing bridge handler, shell color, multi-tab renderer, or detach action")
 	}
 
 	helperJS := buildQuickBrowserPageHelperJS("tok_789")
-	if !strings.Contains(helperJS, `::-webkit-scrollbar`) || strings.Contains(helperJS, `padding-top:`) {
-		t.Fatal("page helper JS must style scrollbars without injecting padding-top or topbar DOM")
+	if !strings.Contains(helperJS, `scrollbar-width:thin`) || !strings.Contains(helperJS, `action: "new-tab"`) || strings.Contains(helperJS, `padding-top:`) {
+		t.Fatal("page helper JS must use thin transparent scrollbars, open new tabs on _blank/Cmd+click, and omit padding-top")
 	}
 
 	syncJS := buildQuickBrowserThemeSyncJS(desktopWindowAppearance{Dark: true, BackgroundColor: "#1c1b19"})

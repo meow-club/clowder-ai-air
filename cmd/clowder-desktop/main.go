@@ -43,6 +43,7 @@ type backendTarget struct {
 }
 
 func main() {
+	initPlatformOverlayScrollbars()
 	netproxy.InstallDefaultTransport()
 	fs := flag.NewFlagSet("clowder-desktop", flag.ContinueOnError)
 	addr := fs.String("addr", localserver.DefaultListenAddr, "HTTP listen address")

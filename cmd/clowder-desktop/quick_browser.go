@@ -18,29 +18,38 @@ import (
 )
 
 const (
-	quickBrowserWindowName   = "quick-browser"
-	quickBrowserDefaultTitle = "随手看网页 · Clowder AI"
-	quickBrowserDefaultW     = 580
-	quickBrowserMinAutoW     = 480
-	quickBrowserMaxAutoW     = 680
-	quickBrowserDefaultH     = 860
-	quickBrowserMinW         = 420
-	quickBrowserMinH         = 360
-	quickBrowserDockGap      = 8
-	quickBrowserMacRailH     = 38
-	quickBrowserMaxURLLen    = 4096
+	quickBrowserWindowName       = "quick-browser"
+	quickBrowserDefaultTitle     = "随手看网页 · Clowder AI"
+	quickBrowserDefaultW         = 580
+	quickBrowserMinAutoW         = 480
+	quickBrowserMaxAutoW         = 680
+	quickBrowserDefaultH         = 860
+	quickBrowserMinW             = 420
+	quickBrowserMinH             = 360
+	quickBrowserDockGap          = 8
+	quickBrowserMacRailH         = 38
+	quickBrowserMacMultiTabRailH = 70
+	quickBrowserMaxURLLen        = 4096
 )
+
+var quickBrowserDetachedSeq atomic.Uint64
 
 type quickBrowserChromeAction struct {
 	Action string
+	TabID  int
 	URL    string
 	Title  string
 }
 
 type quickBrowserChromeHost interface {
-	Attach(win *application.WebviewWindow, appear desktopWindowAppearance, initialURL string, onAction func(quickBrowserChromeAction)) bool
-	SyncFromPage() (pageURL, pageTitle string, canBack, canFwd bool)
-	UpdateState(pageURL, pageTitle string, canBack, canFwd bool)
+	Attach(win *application.WebviewWindow, appear desktopWindowAppearance, initialURL, pageHelperJS, startPageHTML string, onAction func(quickBrowserChromeAction)) bool
+	OpenTab(rawURL string, forceNew bool) int
+	SelectTab(tabID int)
+	SelectTabByIndex(index int)
+	CycleTab(delta int)
+	CloseTab(tabID int) int
+	NavigateActive(rawURL string)
+	SyncFromPage() (pageURL, pageTitle string, canBack, canFwd bool, tabCount int)
 	SetAppearance(appear desktopWindowAppearance)
 	FocusAddressBar()
 	GoBack()
@@ -85,6 +94,9 @@ type quickBrowserController struct {
 	openExternal func(string) error
 	onSendToChat func(url, title string)
 
+	windowName   string
+	detached     bool
+	onClosed     func()
 	nonce        string
 	overlayJS    string
 	pageHelperJS string
@@ -92,6 +104,7 @@ type quickBrowserController struct {
 	mu                sync.Mutex
 	win               *application.WebviewWindow
 	chromeHost        quickBrowserChromeHost
+	detachedCtrls     map[*quickBrowserController]struct{}
 	appearance        desktopWindowAppearance
 	closing           bool
 	visible           bool
@@ -121,12 +134,14 @@ func newQuickBrowserController(
 		nonce = "clowder-qb-fallback"
 	}
 	ctrl := &quickBrowserController{
-		app:          app,
-		mainWin:      mainWin,
-		quitting:     quitting,
-		openExternal: openExternal,
-		onSendToChat: onSendToChat,
-		nonce:        nonce,
+		app:           app,
+		mainWin:       mainWin,
+		quitting:      quitting,
+		openExternal:  openExternal,
+		onSendToChat:  onSendToChat,
+		windowName:    quickBrowserWindowName,
+		detachedCtrls: make(map[*quickBrowserController]struct{}),
+		nonce:         nonce,
 		appearance: desktopWindowAppearance{
 			Dark:            false,
 			BackgroundColor: "#f5f1ea",
@@ -622,19 +637,18 @@ func (c *quickBrowserController) Open(rawURL string) error {
 
 	c.invokeUI(func() {
 		if existing != nil {
-			if target != "" {
-				existing.SetTitle(formatQuickBrowserTitle("", target))
-				existing.SetURL(target)
-				c.mu.Lock()
-				ch := c.chromeHost
-				c.mu.Unlock()
-				if ch != nil {
-					ch.UpdateState(target, "", false, false)
-				}
-			}
 			c.mu.Lock()
+			ch := c.chromeHost
 			alreadyVisible := c.visible
 			c.mu.Unlock()
+			if target != "" {
+				existing.SetTitle(formatQuickBrowserTitle("", target))
+				if ch != nil {
+					ch.OpenTab(target, false)
+				} else {
+					existing.SetURL(target)
+				}
+			}
 			c.dockAndShow(existing, alreadyVisible)
 			return
 		}
@@ -675,7 +689,16 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 
 	keyBindings := map[string]func(window application.Window){
 		"CmdOrCtrl+W": func(_ application.Window) {
-			c.Hide()
+			c.closeActiveTabOrWindow()
+		},
+		"CmdOrCtrl+T": func(_ application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.OpenTab("", true)
+				ch.FocusAddressBar()
+			}
 		},
 		"CmdOrCtrl+R": func(w application.Window) {
 			c.mu.Lock()
@@ -728,22 +751,59 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 		"CmdOrCtrl+O": func(_ application.Window) {
 			c.openCurrentInExternalBrowser()
 		},
+		"Ctrl+Tab": func(_ application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.CycleTab(1)
+				c.syncNativeChromeFromPage()
+			}
+		},
+		"Ctrl+Shift+Tab": func(_ application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.CycleTab(-1)
+				c.syncNativeChromeFromPage()
+			}
+		},
+	}
+	for i := 1; i <= 9; i++ {
+		idx := i - 1
+		if i == 9 {
+			idx = -1
+		}
+		keyBindings[fmt.Sprintf("CmdOrCtrl+%d", i)] = func(_ application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.SelectTabByIndex(idx)
+				c.syncNativeChromeFromPage()
+			}
+		}
 	}
 
 	injectedJS := c.overlayJS
 	if hasPlatformChrome {
 		injectedJS = c.pageHelperJS
 	}
+	startHTMLNoRail := buildQuickBrowserStartPageHTML(c.nonce, runtime.GOOS == "darwin", appear, false)
 	opts := buildQuickBrowserWindowOptionsForOS(runtime.GOOS, initialURL, appear, c.nonce, injectedJS, keyBindings)
+	if c.windowName != "" {
+		opts.Name = c.windowName
+	}
 	if initialURL == "" && hasPlatformChrome {
-		opts.HTML = buildQuickBrowserStartPageHTML(c.nonce, runtime.GOOS == "darwin", appear, false)
+		opts.HTML = startHTMLNoRail
 	}
 
 	win := c.app.Window.NewWithOptions(opts)
 
 	attachedChrome := false
 	if chromeHost != nil {
-		attachedChrome = chromeHost.Attach(win, appear, initialURL, c.handleChromeAction)
+		attachedChrome = chromeHost.Attach(win, appear, initialURL, c.pageHelperJS, startHTMLNoRail, c.handleChromeAction)
 		if !attachedChrome {
 			chromeHost = nil
 		}
@@ -778,15 +838,19 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 		c.onBrowserGeometryChanged(win, false)
 	})
 
-	// Closing hides the preview window so reopening is instant and preserves
-	// browsing context, while smoothly restoring the main window if we shifted/shrunk it.
+	// Docked companion window hides on close (instant reopen + restores main window);
+	// detached independent browser windows close and tear down cleanly.
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		c.mu.Lock()
-		forceClose := c.closing || (c.quitting != nil && c.quitting.Load())
+		forceClose := c.detached || c.closing || (c.quitting != nil && c.quitting.Load())
 		c.mu.Unlock()
 		if !forceClose {
 			e.Cancel()
 			c.hideAndRestoreMain(win)
+			return
+		}
+		if c.detached {
+			c.cleanupDetachedResources()
 		}
 	})
 
@@ -803,7 +867,118 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	c.chromeHost = chromeHost
 	c.mu.Unlock()
 
+	if c.detached {
+		c.showDetachedWindow(win)
+		return
+	}
 	c.dockAndShow(win, false)
+}
+
+func (c *quickBrowserController) showDetachedWindow(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	c.mu.Lock()
+	c.visible = true
+	c.docked = false
+	c.didAdjustMain = false
+	c.mu.Unlock()
+
+	isFS := c.mainWin != nil && c.mainWin.IsFullscreen()
+	win.SetAlwaysOnTop(isFS)
+	if isFS {
+		fsRect := computeQuickBrowserFullscreenLayout(screenBoundsForWindow(c.mainWin), 660, quickBrowserMinW)
+		fsRect.X -= 28
+		fsRect.Y += 20
+		applyWindowRect(win, fsRect)
+	} else {
+		win.SetSize(820, 760)
+		win.Center()
+	}
+	win.Show()
+	win.Focus()
+}
+
+func (c *quickBrowserController) cleanupDetachedResources() {
+	c.mu.Lock()
+	ch := c.chromeHost
+	onClosed := c.onClosed
+	c.chromeHost = nil
+	c.win = nil
+	c.visible = false
+	c.closing = true
+	c.onClosed = nil
+	c.mu.Unlock()
+	if ch != nil {
+		ch.Close()
+	}
+	if onClosed != nil {
+		onClosed()
+	}
+}
+
+func (c *quickBrowserController) closeActiveTabOrWindow() {
+	c.mu.Lock()
+	ch := c.chromeHost
+	c.mu.Unlock()
+	if ch != nil {
+		_, _, _, _, tabCount := ch.SyncFromPage()
+		if tabCount > 1 {
+			// Close only the currently active tab by reading active ID via 0 sentinel:
+			// chromeHost.CloseTab(-1) isn't used; pass active tab via JS or read state.
+			if remaining := ch.CloseTab(0); remaining > 0 {
+				c.syncNativeChromeFromPage()
+				return
+			}
+		}
+	}
+	if c.detached {
+		c.Close()
+		return
+	}
+	c.Hide()
+}
+
+func (c *quickBrowserController) spawnDetachedWindow(rawURL string) {
+	if c == nil || c.app == nil {
+		return
+	}
+	seq := quickBrowserDetachedSeq.Add(1)
+	nonce, err := generateBridgeToken()
+	if err != nil {
+		nonce = fmt.Sprintf("clowder-qb-detached-%d", seq)
+	}
+	c.mu.Lock()
+	appear := c.appearance
+	c.mu.Unlock()
+
+	child := &quickBrowserController{
+		app:           c.app,
+		mainWin:       c.mainWin,
+		quitting:      c.quitting,
+		openExternal:  c.openExternal,
+		onSendToChat:  c.onSendToChat,
+		windowName:    fmt.Sprintf("%s-detached-%d", quickBrowserWindowName, seq),
+		detached:      true,
+		detachedCtrls: make(map[*quickBrowserController]struct{}),
+		nonce:         nonce,
+		appearance:    appear,
+		overlayJS:     buildQuickBrowserOverlayJS(nonce, runtime.GOOS == "darwin"),
+		pageHelperJS:  buildQuickBrowserPageHelperJS(nonce),
+	}
+	child.onClosed = func() {
+		c.mu.Lock()
+		delete(c.detachedCtrls, child)
+		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	if c.detachedCtrls == nil {
+		c.detachedCtrls = make(map[*quickBrowserController]struct{})
+	}
+	c.detachedCtrls[child] = struct{}{}
+	c.mu.Unlock()
+
+	_ = child.Open(rawURL)
 }
 
 func (c *quickBrowserController) syncNativeChromeFromPage() {
@@ -814,7 +989,7 @@ func (c *quickBrowserController) syncNativeChromeFromPage() {
 	if ch == nil {
 		return
 	}
-	pageURL, pageTitle, _, _ := ch.SyncFromPage()
+	pageURL, pageTitle, _, _, _ := ch.SyncFromPage()
 	if pageURL != "" {
 		if safe, err := opener.ValidateURL(pageURL); err == nil {
 			c.mu.Lock()
@@ -834,6 +1009,25 @@ func (c *quickBrowserController) syncNativeChromeFromPage() {
 
 func (c *quickBrowserController) handleChromeAction(act quickBrowserChromeAction) {
 	switch act.Action {
+	case "tab-state":
+		pageURL := strings.TrimSpace(act.URL)
+		pageTitle := strings.TrimSpace(act.Title)
+		if pageURL != "" {
+			if safe, err := opener.ValidateURL(pageURL); err == nil {
+				c.mu.Lock()
+				c.currentURL = safe
+				c.currentTitle = pageTitle
+				c.hasLoadedURL = true
+				w := c.win
+				c.mu.Unlock()
+				if w != nil {
+					title := formatQuickBrowserTitle(pageTitle, safe)
+					c.invokeUI(func() {
+						w.SetTitle(title)
+					})
+				}
+			}
+		}
 	case "navigate":
 		target, err := normalizeQuickBrowserURL(act.URL)
 		if err != nil {
@@ -847,14 +1041,85 @@ func (c *quickBrowserController) handleChromeAction(act quickBrowserChromeAction
 		ch := c.chromeHost
 		c.mu.Unlock()
 		if ch != nil {
-			ch.UpdateState(target, "", false, false)
+			ch.NavigateActive(target)
+		} else if w != nil {
+			c.invokeUI(func() {
+				w.SetURL(target)
+			})
 		}
 		if w != nil {
 			title := formatQuickBrowserTitle("", target)
 			c.invokeUI(func() {
 				w.SetTitle(title)
-				w.SetURL(target)
 			})
+		}
+	case "new-tab":
+		target := ""
+		if trimmed := strings.TrimSpace(act.URL); trimmed != "" {
+			normalized, err := normalizeQuickBrowserURL(trimmed)
+			if err != nil {
+				return
+			}
+			target = normalized
+		}
+		c.mu.Lock()
+		ch := c.chromeHost
+		c.mu.Unlock()
+		if ch != nil {
+			ch.OpenTab(target, target == "")
+			if target == "" {
+				ch.FocusAddressBar()
+			}
+			c.syncNativeChromeFromPage()
+		}
+	case "select-tab":
+		c.mu.Lock()
+		ch := c.chromeHost
+		c.mu.Unlock()
+		if ch != nil {
+			ch.SelectTab(act.TabID)
+			c.syncNativeChromeFromPage()
+		}
+	case "close-tab":
+		c.mu.Lock()
+		ch := c.chromeHost
+		c.mu.Unlock()
+		if ch != nil {
+			if remaining := ch.CloseTab(act.TabID); remaining > 0 {
+				c.syncNativeChromeFromPage()
+				return
+			}
+		}
+		if c.detached {
+			c.Close()
+			return
+		}
+		c.Hide()
+	case "detach":
+		raw := strings.TrimSpace(act.URL)
+		if raw == "" {
+			c.mu.Lock()
+			raw = c.currentURL
+			c.mu.Unlock()
+		}
+		target := ""
+		if raw != "" {
+			if safe, err := opener.ValidateURL(raw); err == nil {
+				target = safe
+			}
+		}
+		c.spawnDetachedWindow(target)
+		c.mu.Lock()
+		ch := c.chromeHost
+		c.mu.Unlock()
+		if ch != nil {
+			if remaining := ch.CloseTab(act.TabID); remaining > 0 {
+				c.syncNativeChromeFromPage()
+				return
+			}
+		}
+		if !c.detached {
+			c.Hide()
 		}
 	case "open-external":
 		raw := strings.TrimSpace(act.URL)
@@ -884,6 +1149,10 @@ func (c *quickBrowserController) handleChromeAction(act quickBrowserChromeAction
 			})
 		}
 	case "close":
+		if c.detached {
+			c.Close()
+			return
+		}
 		c.Hide()
 	}
 }
@@ -1166,7 +1435,14 @@ func (c *quickBrowserController) SetAppearance(req desktopWindowAppearance) {
 	c.appearance = normalized
 	w := c.win
 	ch := c.chromeHost
+	children := make([]*quickBrowserController, 0, len(c.detachedCtrls))
+	for child := range c.detachedCtrls {
+		children = append(children, child)
+	}
 	c.mu.Unlock()
+	for _, child := range children {
+		child.SetAppearance(normalized)
+	}
 	if ch != nil {
 		ch.SetAppearance(normalized)
 	}
@@ -1215,9 +1491,17 @@ func (c *quickBrowserController) Close() {
 	c.closing = true
 	w := c.win
 	ch := c.chromeHost
+	children := make([]*quickBrowserController, 0, len(c.detachedCtrls))
+	for child := range c.detachedCtrls {
+		children = append(children, child)
+	}
+	c.detachedCtrls = nil
 	c.win = nil
 	c.chromeHost = nil
 	c.mu.Unlock()
+	for _, child := range children {
+		child.Close()
+	}
 	if ch != nil {
 		ch.Close()
 	}
@@ -1251,9 +1535,27 @@ func (c *quickBrowserController) openCurrentInExternalBrowser() {
 }
 
 // HandleRawMessage processes authenticated messages posted from the preview
-// window's Closed Shadow DOM control capsule or start page.
+// window's Closed Shadow DOM control capsule, page helper, or start page.
 func (c *quickBrowserController) HandleRawMessage(win application.Window, message string, origin *application.OriginInfo) bool {
-	if c == nil || win == nil || win.Name() != quickBrowserWindowName {
+	if c == nil || win == nil {
+		return false
+	}
+	expectedName := c.windowName
+	if expectedName == "" {
+		expectedName = quickBrowserWindowName
+	}
+	if win.Name() != expectedName {
+		c.mu.Lock()
+		children := make([]*quickBrowserController, 0, len(c.detachedCtrls))
+		for child := range c.detachedCtrls {
+			children = append(children, child)
+		}
+		c.mu.Unlock()
+		for _, child := range children {
+			if child.HandleRawMessage(win, message, origin) {
+				return true
+			}
+		}
 		return false
 	}
 	if origin != nil && !origin.IsMainFrame {
@@ -1310,11 +1612,33 @@ func (c *quickBrowserController) HandleRawMessage(win application.Window, messag
 		c.currentTitle = ""
 		c.hasLoadedURL = true
 		w := c.win
+		ch := c.chromeHost
 		c.mu.Unlock()
-		if w != nil {
+		if ch != nil {
+			ch.NavigateActive(target)
+		} else if w != nil {
 			title := formatQuickBrowserTitle("", target)
 			c.invokeUI(func() {
 				w.SetTitle(title)
+				w.SetURL(target)
+			})
+		}
+		return true
+
+	case "new-tab":
+		target, err := normalizeQuickBrowserURL(msg.URL)
+		if err != nil {
+			return true
+		}
+		c.mu.Lock()
+		ch := c.chromeHost
+		w := c.win
+		c.mu.Unlock()
+		if ch != nil {
+			ch.OpenTab(target, false)
+			c.syncNativeChromeFromPage()
+		} else if w != nil {
+			c.invokeUI(func() {
 				w.SetURL(target)
 			})
 		}
@@ -1582,10 +1906,9 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
 </html>`, darkAttr, norm.BackgroundColor, railH, wrapOffset, railHTML, mod, mod, string(tokenJSON), isMac)
 }
 
-// buildQuickBrowserChromeBarHTML builds the standalone top toolbar loaded into
-// the independent native chrome WKWebView (macOS), physically separated above
-// the webpage WKWebView so scrollbars stay strictly inside the webpage box and
-// the topbar never flickers on navigation.
+// buildQuickBrowserChromeBarHTML builds the standalone top toolbar (and
+// collapsible multi-tab strip) loaded into the independent native chrome
+// WKWebView on macOS, physically separated above the webpage WKWebView(s).
 func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, initialURL string) string {
 	norm := normalizeQuickBrowserAppearance(appear)
 	railH := 36
@@ -1608,10 +1931,13 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
     --qb-shell: %s;
     --qb-ink: #5a5147;
     --qb-ink-strong: #2d2823;
+    --qb-ink-muted: #8a7f73;
     --qb-pill-bg: rgba(74, 56, 38, 0.058);
     --qb-pill-hover: rgba(74, 56, 38, 0.095);
     --qb-btn-hover: rgba(74, 56, 38, 0.075);
     --qb-btn-active: rgba(74, 56, 38, 0.12);
+    --qb-tab-active: #ffffff;
+    --qb-tab-shadow: 0 1px 2px rgba(45, 40, 35, 0.07), 0 0 0 1px rgba(55, 53, 47, 0.08);
     --qb-hairline: rgba(55, 53, 47, 0.09);
     --qb-input-bg: #ffffff;
     --qb-input-ring: rgba(55, 53, 47, 0.24);
@@ -1620,10 +1946,13 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
   :root[data-theme="dark"] {
     --qb-ink: #c4bdb4;
     --qb-ink-strong: #f2ede6;
+    --qb-ink-muted: #928a80;
     --qb-pill-bg: rgba(255, 244, 232, 0.065);
     --qb-pill-hover: rgba(255, 244, 232, 0.11);
     --qb-btn-hover: rgba(255, 244, 232, 0.09);
     --qb-btn-active: rgba(255, 244, 232, 0.15);
+    --qb-tab-active: #2a2723;
+    --qb-tab-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.09);
     --qb-hairline: rgba(255, 255, 255, 0.085);
     --qb-input-bg: #262421;
     --qb-input-ring: rgba(255, 244, 232, 0.26);
@@ -1634,7 +1963,7 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
     margin: 0;
     padding: 0;
     width: 100%%;
-    height: %dpx;
+    height: 100%%;
     overflow: hidden;
     background: var(--qb-shell);
     color: var(--qb-ink);
@@ -1642,8 +1971,113 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
     -webkit-font-smoothing: antialiased;
     user-select: none;
   }
+  .chrome {
+    display: flex;
+    flex-direction: column;
+    width: 100%%;
+    height: 100%%;
+  }
+  .tab-strip {
+    display: none;
+    align-items: center;
+    height: 32px;
+    padding: 4px 10px 0;
+    gap: 4px;
+    border-bottom: 1px solid var(--qb-hairline);
+    min-width: 0;
+  }
+  .chrome.has-tabs .tab-strip {
+    display: flex;
+  }
+  .chrome.has-tabs #newTabInline {
+    display: none;
+  }
+  .tabs-scroll {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    padding-bottom: 4px;
+  }
+  .tabs-scroll::-webkit-scrollbar { display: none; }
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 6px 0 9px;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--qb-ink-muted);
+    font-size: 11.5px;
+    max-width: 184px;
+    min-width: 68px;
+    flex: 0 1 auto;
+    cursor: pointer;
+    transition: background 110ms ease, color 110ms ease;
+    font-family: inherit;
+  }
+  .tab:hover {
+    background: var(--qb-btn-hover);
+    color: var(--qb-ink-strong);
+  }
+  .tab.active {
+    background: var(--qb-tab-active);
+    color: var(--qb-ink-strong);
+    font-weight: 500;
+    box-shadow: var(--qb-tab-shadow);
+  }
+  .tab-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 auto;
+    text-align: left;
+    min-width: 0;
+  }
+  .tab-x {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    opacity: 0;
+    transition: opacity 100ms ease, background 100ms ease;
+  }
+  .tab.active .tab-x,
+  .tab:hover .tab-x {
+    opacity: 0.72;
+  }
+  .tab-x:hover {
+    opacity: 1 !important;
+    background: var(--qb-btn-active);
+  }
+  .tab-x svg { width: 10px; height: 10px; }
+  .tab-add {
+    width: 24px;
+    height: 24px;
+    margin-bottom: 4px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--qb-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: 0 0 auto;
+  }
+  .tab-add:hover { background: var(--qb-btn-hover); color: var(--qb-ink-strong); }
   .rail {
     height: %dpx;
+    flex: 0 0 %dpx;
     padding: 0 10px;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1728,45 +2162,61 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
 </style>
 </head>
 <body>
-<header class="rail" id="rail">
-  <div class="group">
-    <button type="button" class="btn" id="back" title="后退 (%s[)" aria-label="后退" disabled>
-      <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
-    </button>
-    <button type="button" class="btn" id="fwd" title="前进 (%s])" aria-label="前进" disabled>
-      <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
-    </button>
-    <button type="button" class="btn" id="reload" title="刷新 (%sR)" aria-label="刷新">
-      <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+<div class="chrome" id="chrome">
+  <div class="tab-strip" id="tabStrip">
+    <div class="tabs-scroll" id="tabsScroll"></div>
+    <button type="button" class="tab-add" id="newTabStrip" title="新建标签页 (%sT)" aria-label="新建标签页">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
     </button>
   </div>
-  <div class="center">
-    <button type="button" class="url-btn" id="urlBtn" title="点击编辑网址 (%sL)"></button>
-    <form class="url-form" id="urlForm">
-      <input type="text" class="url-input" id="urlInput" placeholder="输入网址回车前往…" autocomplete="off" spellcheck="false" />
-    </form>
-  </div>
-  <div class="group">
-    <button type="button" class="btn" id="copy" title="复制当前链接" aria-label="复制当前链接">
-      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-    </button>
-    <button type="button" class="btn" id="chat" title="发回猫咖输入框" aria-label="发回猫咖输入框">
-      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-    </button>
-    <button type="button" class="btn" id="ext" title="在默认浏览器中打开 (%sO)" aria-label="在默认浏览器中打开">
-      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
-    </button>
-    <span class="sep"></span>
-    <button type="button" class="btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
-      <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-    </button>
-  </div>
-</header>
+  <header class="rail" id="rail">
+    <div class="group">
+      <button type="button" class="btn" id="back" title="后退 (%s[)" aria-label="后退" disabled>
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <button type="button" class="btn" id="fwd" title="前进 (%s])" aria-label="前进" disabled>
+        <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
+      <button type="button" class="btn" id="reload" title="刷新 (%sR)" aria-label="刷新">
+        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+    </div>
+    <div class="center">
+      <button type="button" class="url-btn" id="urlBtn" title="点击编辑网址 (%sL)"></button>
+      <form class="url-form" id="urlForm">
+        <input type="text" class="url-input" id="urlInput" placeholder="输入网址回车前往…" autocomplete="off" spellcheck="false" />
+      </form>
+    </div>
+    <div class="group">
+      <button type="button" class="btn" id="newTabInline" title="新建标签页 (%sT)" aria-label="新建标签页">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+      </button>
+      <button type="button" class="btn" id="copy" title="复制当前链接" aria-label="复制当前链接">
+        <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      </button>
+      <button type="button" class="btn" id="chat" title="发回猫咖输入框" aria-label="发回猫咖输入框">
+        <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button type="button" class="btn" id="detach" title="拆成独立窗口" aria-label="拆成独立窗口">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M7 20h12a2 2 0 0 0 2-2V9"/></svg>
+      </button>
+      <button type="button" class="btn" id="ext" title="在默认浏览器中打开 (%sO)" aria-label="在默认浏览器中打开">
+        <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
+      </button>
+      <span class="sep"></span>
+      <button type="button" class="btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
+        <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+      </button>
+    </div>
+  </header>
+</div>
 <script>
 (function(){
   const CHECK = '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>';
+  const CLOSE_XS = '<svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>';
   let currentURL = %s;
   let currentTitle = "";
+  let activeTabId = 1;
 
   function send(payload) {
     try {
@@ -1785,6 +2235,18 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
     }
   }
 
+  function formatTabTitle(tab) {
+    const t = (tab && tab.title ? String(tab.title) : "").trim();
+    if (t) return t;
+    const u = (tab && tab.url ? String(tab.url) : "").trim();
+    if (!u) return "新标签页";
+    try {
+      return new URL(u).host || u;
+    } catch (_) {
+      return u;
+    }
+  }
+
   function flash(btn) {
     if (!btn.__orig) btn.__orig = btn.innerHTML;
     btn.classList.add("ok");
@@ -1796,6 +2258,9 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
     }, 1200);
   }
 
+  const chromeEl = document.getElementById("chrome");
+  const tabStrip = document.getElementById("tabStrip");
+  const tabsScroll = document.getElementById("tabsScroll");
   const rail = document.getElementById("rail");
   const btnBack = document.getElementById("back");
   const btnFwd = document.getElementById("fwd");
@@ -1803,30 +2268,40 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
   const urlBtn = document.getElementById("urlBtn");
   const urlForm = document.getElementById("urlForm");
   const urlInput = document.getElementById("urlInput");
+  const btnNewInline = document.getElementById("newTabInline");
+  const btnNewStrip = document.getElementById("newTabStrip");
   const btnCopy = document.getElementById("copy");
   const btnChat = document.getElementById("chat");
+  const btnDetach = document.getElementById("detach");
   const btnExt = document.getElementById("ext");
   const btnClose = document.getElementById("close");
 
   urlBtn.textContent = formatDisplay(currentURL);
 
-  rail.addEventListener("mousedown", function(e) {
-    if (e.button !== 0 || e.detail !== 1) return;
-    if (e.target && e.target.closest && e.target.closest("button,input,form,a")) return;
-    send({ action: "drag" });
-  });
-  rail.addEventListener("dblclick", function(e) {
-    if (e.button !== 0) return;
-    if (e.target && e.target.closest && e.target.closest("button,input,form,a")) return;
-    send({ action: "dblclick" });
-  });
+  function bindDrag(el) {
+    el.addEventListener("mousedown", function(e) {
+      if (e.button !== 0 || e.detail !== 1) return;
+      if (e.target && e.target.closest && e.target.closest("button,input,form,a,.tab")) return;
+      send({ action: "drag" });
+    });
+    el.addEventListener("dblclick", function(e) {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest("button,input,form,a,.tab")) return;
+      send({ action: "dblclick" });
+    });
+  }
+  bindDrag(rail);
+  bindDrag(tabStrip);
 
   btnBack.addEventListener("click", function() { send({ action: "back" }); });
   btnFwd.addEventListener("click", function() { send({ action: "forward" }); });
   btnReload.addEventListener("click", function() { send({ action: "reload" }); });
+  btnNewInline.addEventListener("click", function() { send({ action: "new-tab" }); });
+  btnNewStrip.addEventListener("click", function() { send({ action: "new-tab" }); });
   btnCopy.addEventListener("click", function() { send({ action: "copy" }); flash(btnCopy); });
-  btnChat.addEventListener("click", function() { send({ action: "send-to-chat", url: currentURL, title: currentTitle }); flash(btnChat); });
-  btnExt.addEventListener("click", function() { send({ action: "open-external", url: currentURL }); });
+  btnChat.addEventListener("click", function() { send({ action: "send-to-chat", tabId: activeTabId, url: currentURL, title: currentTitle }); flash(btnChat); });
+  btnDetach.addEventListener("click", function() { send({ action: "detach", tabId: activeTabId, url: currentURL, title: currentTitle }); });
+  btnExt.addEventListener("click", function() { send({ action: "open-external", tabId: activeTabId, url: currentURL }); });
   btnClose.addEventListener("click", function() { send({ action: "close" }); });
 
   function startEdit() {
@@ -1853,22 +2328,63 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
     const val = (urlInput.value || "").trim();
     stopEdit();
     if (!val) return;
-    send({ action: "navigate", url: val });
+    send({ action: "navigate", tabId: activeTabId, url: val });
   });
 
-  window.__qbFocusUrl = startEdit;
-  window.__qbSetState = function(st) {
-    if (!st) return;
-    if (typeof st.url === "string" && st.url) {
-      currentURL = st.url;
+  function renderTabs(data) {
+    const tabs = Array.isArray(data.tabs) ? data.tabs : [];
+    activeTabId = typeof data.activeTabId === "number" ? data.activeTabId : (tabs[0] ? tabs[0].id : 1);
+    if (tabs.length >= 2) chromeEl.classList.add("has-tabs");
+    else chromeEl.classList.remove("has-tabs");
+
+    tabsScroll.textContent = "";
+    let activeTab = null;
+    for (let i = 0; i < tabs.length; i++) {
+      const t = tabs[i];
+      const isAct = t.id === activeTabId;
+      if (isAct) activeTab = t;
+      const el = document.createElement("div");
+      el.className = "tab" + (isAct ? " active" : "");
+      el.title = (t.title ? t.title + "\n" : "") + (t.url || "");
+
+      const lbl = document.createElement("span");
+      lbl.className = "tab-label";
+      lbl.textContent = formatTabTitle(t);
+      el.appendChild(lbl);
+
+      const x = document.createElement("span");
+      x.className = "tab-x";
+      x.title = "关闭标签页";
+      x.innerHTML = CLOSE_XS;
+      x.addEventListener("click", function(ev) {
+        ev.stopPropagation();
+        send({ action: "close-tab", tabId: t.id });
+      });
+      el.appendChild(x);
+
+      el.addEventListener("click", function() {
+        if (!isAct) send({ action: "select-tab", tabId: t.id });
+      });
+      el.addEventListener("auxclick", function(ev) {
+        if (ev.button === 1) {
+          ev.preventDefault();
+          send({ action: "close-tab", tabId: t.id });
+        }
+      });
+      tabsScroll.appendChild(el);
+    }
+
+    if (activeTab) {
+      currentURL = activeTab.url || "";
+      currentTitle = activeTab.title || "";
       urlBtn.textContent = formatDisplay(currentURL);
+      btnBack.disabled = !activeTab.canGoBack;
+      btnFwd.disabled = !activeTab.canGoFwd;
     }
-    if (typeof st.title === "string") {
-      currentTitle = st.title;
-    }
-    if (typeof st.canGoBack === "boolean") btnBack.disabled = !st.canGoBack;
-    if (typeof st.canGoFwd === "boolean") btnFwd.disabled = !st.canGoFwd;
-  };
+  }
+
+  window.__qbFocusUrl = startEdit;
+  window.__qbSetTabs = renderTabs;
   window.__qbSetTheme = function(t) {
     if (!t) return;
     if (t.shell) document.documentElement.style.setProperty("--qb-shell", t.shell);
@@ -1878,13 +2394,13 @@ func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, 
 })();
 </script>
 </body>
-</html>`, darkAttr, norm.BackgroundColor, railH, railH, mod, mod, mod, mod, mod, mod, string(initURLJSON))
+</html>`, darkAttr, norm.BackgroundColor, railH, railH, mod, mod, mod, mod, mod, mod, mod, mod, string(initURLJSON))
 }
 
-// buildQuickBrowserPageHelperJS is injected into the inner webpage WKWebView
+// buildQuickBrowserPageHelperJS is injected into each inner webpage WKWebView
 // when the native split topbar is active: zero injected topbar DOM and zero
-// padding-top hacks — only target="_blank" forwarding, quiet scrollbars, and
-// SPA navigation state sync.
+// padding-top hacks — only new-tab forwarding (target="_blank" / Cmd+click),
+// quiet thin scrollbars, and SPA navigation state sync.
 func buildQuickBrowserPageHelperJS(nonce string) string {
 	tokenJSON, _ := json.Marshal(nonce)
 	return `(function(){
@@ -1905,23 +2421,25 @@ func buildQuickBrowserPageHelperJS(nonce string) string {
     } catch (_) {}
   }
 
-  // Forward target="_blank" and window.open clicks cleanly within the preview webview.
+  // Open target="_blank", Cmd/Ctrl+click, and window.open links in a new tab
+  // inside the Quick Browser window instead of silently dropping them.
   document.addEventListener("click", function(e) {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (e.defaultPrevented || e.button !== 0 || e.shiftKey || e.altKey) return;
     const el = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!el || el.hasAttribute("download")) return;
     const target = (el.getAttribute("target") || "").trim().toLowerCase();
-    if (target !== "_blank") return;
+    const wantNewTab = target === "_blank" || e.metaKey || e.ctrlKey;
+    if (!wantNewTab) return;
     const href = el.href;
     if (!href || !/^https?:\/\//i.test(href)) return;
     e.preventDefault();
-    window.location.href = href;
+    post({ action: "new-tab", url: href });
   }, true);
 
   const origOpen = window.open;
   window.open = function(url, target, features) {
     if (typeof url === "string" && /^https?:\/\//i.test(url.trim())) {
-      window.location.href = url.trim();
+      post({ action: "new-tab", url: url.trim() });
       return window;
     }
     return origOpen ? origOpen.call(window, url, target, features) : null;
@@ -1931,14 +2449,14 @@ func buildQuickBrowserPageHelperJS(nonce string) string {
     const pageStyle = document.createElement("style");
     pageStyle.id = "__clowder_qb_page_style";
     pageStyle.textContent =
-      ":root,html,body,*{scrollbar-width:auto !important;scrollbar-color:auto !important;}" +
-      "::-webkit-scrollbar,*::-webkit-scrollbar{width:8px !important;height:8px !important;}" +
-      "::-webkit-scrollbar-track,::-webkit-scrollbar-corner,*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent !important;}" +
-      "::-webkit-scrollbar-button,*::-webkit-scrollbar-button{display:none !important;width:0 !important;height:0 !important;}" +
-      "::-webkit-scrollbar-thumb,*::-webkit-scrollbar-thumb{background-color:var(--clowder-qb-sb,rgba(74,56,38,0.16)) !important;background-clip:content-box !important;border:2px solid transparent !important;border-radius:999px !important;min-height:32px !important;min-width:32px !important;}" +
-      "::-webkit-scrollbar-thumb:hover,*::-webkit-scrollbar-thumb:hover{background-color:var(--clowder-qb-sb-hover,rgba(74,56,38,0.30)) !important;border-width:1px !important;}" +
-      "::-webkit-scrollbar-thumb:active,*::-webkit-scrollbar-thumb:active{background-color:var(--clowder-qb-sb-active,rgba(74,56,38,0.42)) !important;border-width:1px !important;}" +
-      "@media(prefers-color-scheme:dark){:root{--clowder-qb-sb:rgba(255,244,232,0.18);--clowder-qb-sb-hover:rgba(255,244,232,0.32);--clowder-qb-sb-active:rgba(255,244,232,0.44);}}";
+      "html,body{scrollbar-width:thin !important;scrollbar-color:var(--clowder-qb-sb,rgba(74,56,38,0.22)) transparent !important;}" +
+      "*::-webkit-scrollbar{width:8px !important;height:8px !important;}" +
+      "*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent !important;}" +
+      "*::-webkit-scrollbar-button{display:none !important;width:0 !important;height:0 !important;}" +
+      "*::-webkit-scrollbar-thumb{background-color:var(--clowder-qb-sb,rgba(74,56,38,0.18)) !important;background-clip:content-box !important;border:2px solid transparent !important;border-radius:999px !important;min-height:32px !important;min-width:32px !important;}" +
+      "*::-webkit-scrollbar-thumb:hover{background-color:var(--clowder-qb-sb-hover,rgba(74,56,38,0.32)) !important;border-width:1px !important;}" +
+      "*::-webkit-scrollbar-thumb:active{background-color:var(--clowder-qb-sb-active,rgba(74,56,38,0.44)) !important;border-width:1px !important;}" +
+      "@media(prefers-color-scheme:dark){:root{--clowder-qb-sb:rgba(255,244,232,0.22);--clowder-qb-sb-hover:rgba(255,244,232,0.36);--clowder-qb-sb-active:rgba(255,244,232,0.48);}}";
     (document.head || document.documentElement).appendChild(pageStyle);
   }
 

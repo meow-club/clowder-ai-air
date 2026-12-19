@@ -7,9 +7,17 @@ package main
 #include <stdint.h>
 #include <stdlib.h>
 
-void *clowderQBChromeAttach(void *nsWindowPtr, double railHeight, const char *chromeHTML, uintptr_t handleID);
+void clowderEnableOverlayScrollbars(void);
+void *clowderQBChromeAttach(void *nsWindowPtr, double singleRailH, double multiRailH, const char *chromeHTML, const char *pageHelperJS, const char *startPageHTML, const char *initialURL, uintptr_t handleID);
+int clowderQBChromeOpenURL(void *hostPtr, const char *urlC, int forceNewTab);
+void clowderQBChromeSelectTab(void *hostPtr, int tabID);
+void clowderQBChromeSelectTabByIndex(void *hostPtr, int index);
+void clowderQBChromeCycleTab(void *hostPtr, int delta);
+int clowderQBChromeCloseTab(void *hostPtr, int tabID);
+void clowderQBChromeNavigateActive(void *hostPtr, const char *urlC);
 void clowderQBChromeEval(void *hostPtr, const char *js);
-void clowderQBChromeReadPageState(void *hostPtr, char **outURL, char **outTitle, int *outBack, int *outFwd);
+void clowderQBChromeSetThemeAllTabs(void *hostPtr, const char *chromeThemeJS, const char *pageThemeJS);
+void clowderQBChromeReadActiveState(void *hostPtr, char **outURL, char **outTitle, int *outBack, int *outFwd, int *outTabCount);
 void clowderQBChromeNavAction(void *hostPtr, int kind);
 void clowderQBChromeFocusBar(void *hostPtr);
 void clowderQBChromeClose(void *hostPtr);
@@ -25,6 +33,10 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
+func initPlatformOverlayScrollbars() {
+	C.clowderEnableOverlayScrollbars()
+}
+
 var (
 	darwinQBChromeSeq atomic.Uintptr
 	darwinQBChromeMu  sync.RWMutex
@@ -32,7 +44,7 @@ var (
 )
 
 //export clowderQBChromeCallback
-func clowderQBChromeCallback(handleID C.uintptr_t, actionC *C.char, urlC *C.char, titleC *C.char) {
+func clowderQBChromeCallback(handleID C.uintptr_t, actionC *C.char, tabID C.int, urlC *C.char, titleC *C.char) {
 	darwinQBChromeMu.RLock()
 	fn := darwinQBChromeCBs[uintptr(handleID)]
 	darwinQBChromeMu.RUnlock()
@@ -41,6 +53,7 @@ func clowderQBChromeCallback(handleID C.uintptr_t, actionC *C.char, urlC *C.char
 	}
 	act := quickBrowserChromeAction{
 		Action: C.GoString(actionC),
+		TabID:  int(tabID),
 		URL:    C.GoString(urlC),
 		Title:  C.GoString(titleC),
 	}
@@ -61,6 +74,8 @@ func (d *darwinQuickBrowserChromeHost) Attach(
 	win *application.WebviewWindow,
 	appear desktopWindowAppearance,
 	initialURL string,
+	pageHelperJS string,
+	startPageHTML string,
 	onAction func(quickBrowserChromeAction),
 ) bool {
 	if win == nil {
@@ -77,9 +92,24 @@ func (d *darwinQuickBrowserChromeHost) Attach(
 
 	html := buildQuickBrowserChromeBarHTML(true, appear, initialURL)
 	cHTML := C.CString(html)
+	cHelper := C.CString(pageHelperJS)
+	cStart := C.CString(startPageHTML)
+	cInitURL := C.CString(initialURL)
 	defer C.free(unsafe.Pointer(cHTML))
+	defer C.free(unsafe.Pointer(cHelper))
+	defer C.free(unsafe.Pointer(cStart))
+	defer C.free(unsafe.Pointer(cInitURL))
 
-	ptr := C.clowderQBChromeAttach(nsWin, C.double(quickBrowserMacRailH), cHTML, C.uintptr_t(id))
+	ptr := C.clowderQBChromeAttach(
+		nsWin,
+		C.double(quickBrowserMacRailH),
+		C.double(quickBrowserMacMultiTabRailH),
+		cHTML,
+		cHelper,
+		cStart,
+		cInitURL,
+		C.uintptr_t(id),
+	)
 	if ptr == nil {
 		darwinQBChromeMu.Lock()
 		delete(darwinQBChromeCBs, id)
@@ -94,16 +124,81 @@ func (d *darwinQuickBrowserChromeHost) Attach(
 	return true
 }
 
-func (d *darwinQuickBrowserChromeHost) SyncFromPage() (pageURL, pageTitle string, canBack, canFwd bool) {
+func (d *darwinQuickBrowserChromeHost) OpenTab(rawURL string, forceNew bool) int {
 	d.mu.Lock()
 	ptr := d.hostPtr
 	d.mu.Unlock()
 	if ptr == nil {
-		return "", "", false, false
+		return 0
+	}
+	cURL := C.CString(rawURL)
+	defer C.free(unsafe.Pointer(cURL))
+	force := C.int(0)
+	if forceNew {
+		force = 1
+	}
+	return int(C.clowderQBChromeOpenURL(ptr, cURL, force))
+}
+
+func (d *darwinQuickBrowserChromeHost) SelectTab(tabID int) {
+	d.mu.Lock()
+	ptr := d.hostPtr
+	d.mu.Unlock()
+	if ptr != nil {
+		C.clowderQBChromeSelectTab(ptr, C.int(tabID))
+	}
+}
+
+func (d *darwinQuickBrowserChromeHost) SelectTabByIndex(index int) {
+	d.mu.Lock()
+	ptr := d.hostPtr
+	d.mu.Unlock()
+	if ptr != nil {
+		C.clowderQBChromeSelectTabByIndex(ptr, C.int(index))
+	}
+}
+
+func (d *darwinQuickBrowserChromeHost) CycleTab(delta int) {
+	d.mu.Lock()
+	ptr := d.hostPtr
+	d.mu.Unlock()
+	if ptr != nil {
+		C.clowderQBChromeCycleTab(ptr, C.int(delta))
+	}
+}
+
+func (d *darwinQuickBrowserChromeHost) CloseTab(tabID int) int {
+	d.mu.Lock()
+	ptr := d.hostPtr
+	d.mu.Unlock()
+	if ptr == nil {
+		return 0
+	}
+	return int(C.clowderQBChromeCloseTab(ptr, C.int(tabID)))
+}
+
+func (d *darwinQuickBrowserChromeHost) NavigateActive(rawURL string) {
+	d.mu.Lock()
+	ptr := d.hostPtr
+	d.mu.Unlock()
+	if ptr == nil {
+		return
+	}
+	cURL := C.CString(rawURL)
+	defer C.free(unsafe.Pointer(cURL))
+	C.clowderQBChromeNavigateActive(ptr, cURL)
+}
+
+func (d *darwinQuickBrowserChromeHost) SyncFromPage() (pageURL, pageTitle string, canBack, canFwd bool, tabCount int) {
+	d.mu.Lock()
+	ptr := d.hostPtr
+	d.mu.Unlock()
+	if ptr == nil {
+		return "", "", false, false, 0
 	}
 	var cURL, cTitle *C.char
-	var cBack, cFwd C.int
-	C.clowderQBChromeReadPageState(ptr, &cURL, &cTitle, &cBack, &cFwd)
+	var cBack, cFwd, cCount C.int
+	C.clowderQBChromeReadActiveState(ptr, &cURL, &cTitle, &cBack, &cFwd, &cCount)
 	if cURL != nil {
 		pageURL = C.GoString(cURL)
 		C.free(unsafe.Pointer(cURL))
@@ -112,29 +207,7 @@ func (d *darwinQuickBrowserChromeHost) SyncFromPage() (pageURL, pageTitle string
 		pageTitle = C.GoString(cTitle)
 		C.free(unsafe.Pointer(cTitle))
 	}
-	canBack = cBack != 0
-	canFwd = cFwd != 0
-	d.UpdateState(pageURL, pageTitle, canBack, canFwd)
-	return pageURL, pageTitle, canBack, canFwd
-}
-
-func (d *darwinQuickBrowserChromeHost) UpdateState(pageURL, pageTitle string, canBack, canFwd bool) {
-	d.mu.Lock()
-	ptr := d.hostPtr
-	d.mu.Unlock()
-	if ptr == nil {
-		return
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"url":       pageURL,
-		"title":     pageTitle,
-		"canGoBack": canBack,
-		"canGoFwd":  canFwd,
-	})
-	js := "window.__qbSetState && window.__qbSetState(" + string(payload) + ");"
-	cJS := C.CString(js)
-	defer C.free(unsafe.Pointer(cJS))
-	C.clowderQBChromeEval(ptr, cJS)
+	return pageURL, pageTitle, cBack != 0, cFwd != 0, int(cCount)
 }
 
 func (d *darwinQuickBrowserChromeHost) SetAppearance(appear desktopWindowAppearance) {
@@ -149,20 +222,22 @@ func (d *darwinQuickBrowserChromeHost) SetAppearance(appear desktopWindowAppeara
 		"dark":  norm.Dark,
 		"shell": norm.BackgroundColor,
 	})
-	js := "window.__qbSetTheme && window.__qbSetTheme(" + string(payload) + ");"
-	cJS := C.CString(js)
-	defer C.free(unsafe.Pointer(cJS))
-	C.clowderQBChromeEval(ptr, cJS)
+	chromeJS := "window.__qbSetTheme && window.__qbSetTheme(" + string(payload) + ");"
+	pageJS := buildQuickBrowserThemeSyncJS(norm)
+	cChrome := C.CString(chromeJS)
+	cPage := C.CString(pageJS)
+	defer C.free(unsafe.Pointer(cChrome))
+	defer C.free(unsafe.Pointer(cPage))
+	C.clowderQBChromeSetThemeAllTabs(ptr, cChrome, cPage)
 }
 
 func (d *darwinQuickBrowserChromeHost) FocusAddressBar() {
 	d.mu.Lock()
 	ptr := d.hostPtr
 	d.mu.Unlock()
-	if ptr == nil {
-		return
+	if ptr != nil {
+		C.clowderQBChromeFocusBar(ptr)
 	}
-	C.clowderQBChromeFocusBar(ptr)
 }
 
 func (d *darwinQuickBrowserChromeHost) GoBack() {
