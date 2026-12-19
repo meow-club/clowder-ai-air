@@ -705,11 +705,19 @@
   flex-shrink: 0;
 }
 
-/* Composer Right Action Controls (contextual stop/send + direct queue icon) */
+/* Composer Right Action Controls (plugin slots + contextual stop/send + direct queue icon) */
 .composer-right-tools {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-right-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--hairline-strong);
+  margin: 0 1px;
   flex-shrink: 0;
 }
 
