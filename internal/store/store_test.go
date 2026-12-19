@@ -695,7 +695,7 @@ func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
 		{ID: "think-1", Type: "thinking", ToolName: "Thinking", Output: "先查代码", Status: "ok"},
 		{ID: "t1", Type: "tool_use", ToolName: "Bash", Input: "ls", Status: "pending"},
 	}
-	if err := s.UpdateStreamingProgress(ctx, msg.ID, "", "先查代码", tools, false); err != nil {
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "", "先查代码", tools, false, true, true); err != nil {
 		t.Fatalf("update thinking/tools: %v", err)
 	}
 	got, err := s.GetMessage(ctx, msg.ID)
@@ -706,7 +706,7 @@ func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
 		t.Fatalf("unexpected progress after non-content update: %+v", got)
 	}
 
-	if err := s.UpdateStreamingProgress(ctx, msg.ID, "部分回复", "先查代码", tools, true); err != nil {
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "部分回复", "先查代码", tools, true, true, true); err != nil {
 		t.Fatalf("update with content: %v", err)
 	}
 	got, err = s.GetMessage(ctx, msg.ID)
@@ -723,7 +723,7 @@ func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
 	if _, err := s.FinalizeMessage(ctx, msg); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
-	if err := s.UpdateStreamingProgress(ctx, msg.ID, "旧快照", "旧思考", nil, true); err != nil {
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "旧快照", "旧思考", nil, true, true, true); err != nil {
 		t.Fatalf("update after finalize should not error: %v", err)
 	}
 	got, err = s.GetMessage(ctx, msg.ID)
@@ -732,6 +732,109 @@ func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
 	}
 	if got.Content != "最终回复" || got.Status != StatusComplete {
 		t.Fatalf("finalized message overwritten: %+v", got)
+	}
+}
+
+func TestOpenFileStoreUsesNormalSynchronous(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "sync.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	var syncMode int
+	if err := s.db.QueryRow(`PRAGMA synchronous`).Scan(&syncMode); err != nil {
+		t.Fatalf("query synchronous: %v", err)
+	}
+	if syncMode != 1 {
+		t.Fatalf("expected PRAGMA synchronous=1 (NORMAL), got %d", syncMode)
+	}
+	var journalMode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		t.Fatalf("query journal_mode: %v", err)
+	}
+	if journalMode != "wal" {
+		t.Fatalf("expected PRAGMA journal_mode=wal, got %q", journalMode)
+	}
+}
+
+func TestUpdateStreamingProgressSelectiveColumns(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "stream_columns.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tp, err := s.CreateTopic(ctx, Topic{Title: "流式列级更新"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	msg, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderAgent,
+		AgentID:    "claude",
+		Status:     StatusStreaming,
+	})
+	if err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+
+	tools := []ToolEvent{
+		{ID: "think-1", Type: "thinking", ToolName: "Thinking", Output: "先查代码", Status: "ok"},
+		{ID: "t1", Type: "tool_use", ToolName: "Bash", Input: "ls", Status: "pending"},
+	}
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "部分回复", "先查代码", tools, true, true, true); err != nil {
+		t.Fatalf("seed progress: %v", err)
+	}
+
+	// Text-only update must leave thinking and tool_events_json untouched.
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "部分回复，继续输出", "不应落库", nil, true, false, false); err != nil {
+		t.Fatalf("update content only: %v", err)
+	}
+	got, err := s.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message: %v", err)
+	}
+	if got.Content != "部分回复，继续输出" || got.Thinking != "先查代码" || len(got.ToolEvents) != 2 || got.ToolEvents[1].ID != "t1" {
+		t.Fatalf("content-only update mutated other columns: %+v", got)
+	}
+
+	// Thinking-only update must leave content and tool_events_json untouched.
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "不应覆盖正文", "继续思考", tools, false, true, false); err != nil {
+		t.Fatalf("update thinking only: %v", err)
+	}
+	got, err = s.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message after thinking: %v", err)
+	}
+	if got.Content != "部分回复，继续输出" || got.Thinking != "继续思考" || len(got.ToolEvents) != 2 {
+		t.Fatalf("thinking-only update mutated other columns: %+v", got)
+	}
+
+	// Explicit empty tool events must clear the persisted JSON column.
+	// Keep other columns verifiably stale so only updateTools writes.
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "", "", []ToolEvent{}, false, false, true); err != nil {
+		t.Fatalf("clear tools: %v", err)
+	}
+	got, err = s.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message after clear: %v", err)
+	}
+	if len(got.ToolEvents) != 0 || got.Content != "部分回复，继续输出" || got.Thinking != "继续思考" {
+		t.Fatalf("explicit empty tools update unexpected state: %+v", got)
+	}
+
+	// All flags false must be a no-op.
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "未落库正文", "未落库思考", tools, false, false, false); err != nil {
+		t.Fatalf("no-op update: %v", err)
+	}
+	got, err = s.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message after no-op: %v", err)
+	}
+	if got.Content != "部分回复，继续输出" || got.Thinking != "继续思考" || len(got.ToolEvents) != 0 {
+		t.Fatalf("no-op update mutated columns: %+v", got)
 	}
 }
 
@@ -1121,7 +1224,7 @@ func TestSealMessageSegmentAndFinalizePreservation(t *testing.T) {
 		TriggerMessageID: u1.ID,
 	})
 	origCreatedAt := seg1.CreatedAt
-	if err := s.UpdateStreamingProgress(ctx, seg1.ID, "前段产出", "", []ToolEvent{{ID: "t1", Type: "tool_use", ToolName: "Bash", Status: "pending"}}, true); err != nil {
+	if err := s.UpdateStreamingProgress(ctx, seg1.ID, "前段产出", "", []ToolEvent{{ID: "t1", Type: "tool_use", ToolName: "Bash", Status: "pending"}}, true, true, true); err != nil {
 		t.Fatalf("update streaming: %v", err)
 	}
 	u2, _ := s.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "插话", Status: StatusComplete})

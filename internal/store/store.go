@@ -35,7 +35,7 @@ func Open(dbPath string) (*Store, error) {
 
 	dsn := dbPath
 	if dbPath != ":memory:" {
-		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", dbPath)
+		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", dbPath)
 	} else {
 		dsn = "file::memory:?cache=shared&_pragma=foreign_keys(ON)"
 	}
@@ -2175,30 +2175,35 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 	return err
 }
 
-// UpdateStreamingProgress persists partial content, thinking, and tool events for an active
+// UpdateStreamingProgress persists only the changed partial columns for an active
 // streaming message so crash recovery and hot-handover reads retain mid-turn progress.
 // It is guarded by status = 'streaming' so it never overwrites a finalized message.
-func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content, thinking string, toolEvents []ToolEvent, updateContent bool) error {
+func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content, thinking string, toolEvents []ToolEvent, updateContent, updateThinking, updateTools bool) error {
 	if messageID == "" {
 		return nil
 	}
-	if toolEvents == nil {
-		toolEvents = []ToolEvent{}
-	}
-	toolsJSON := marshalJSON(toolEvents, "[]")
+	sets := make([]string, 0, 3)
+	args := make([]any, 0, 5)
 	if updateContent {
-		_, err := s.db.ExecContext(ctx, `
-			UPDATE messages SET content = ?, thinking = ?, tool_events_json = ?
-			WHERE id = ? AND status = ?`,
-			content, thinking, toolsJSON, messageID, string(StatusStreaming),
-		)
-		return err
+		sets = append(sets, "content = ?")
+		args = append(args, content)
 	}
-	_, err := s.db.ExecContext(ctx, `
-		UPDATE messages SET thinking = ?, tool_events_json = ?
-		WHERE id = ? AND status = ?`,
-		thinking, toolsJSON, messageID, string(StatusStreaming),
-	)
+	if updateThinking {
+		sets = append(sets, "thinking = ?")
+		args = append(args, thinking)
+	}
+	if updateTools {
+		if toolEvents == nil {
+			toolEvents = []ToolEvent{}
+		}
+		sets = append(sets, "tool_events_json = ?")
+		args = append(args, marshalJSON(toolEvents, "[]"))
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	args = append(args, messageID, string(StatusStreaming))
+	_, err := s.db.ExecContext(ctx, `UPDATE messages SET `+strings.Join(sets, ", ")+` WHERE id = ? AND status = ?`, args...)
 	return err
 }
 

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,5 +254,247 @@ drainSSE:
 	u := finalMsgs[1].Usage
 	if u.Model != "gpt-6-luna" || u.RequestedModel != "gpt-6.3-astra" || u.ReasoningEffort != "xhigh" || u.EffortSource != "topic" {
 		t.Fatalf("unexpected finalized usage snapshot: %+v", u)
+	}
+}
+
+type scriptedStreamTurn struct {
+	eng     *Engine
+	st      *store.Store
+	topicID string
+	events  chan runtime.Event
+	stop    chan struct{}
+}
+
+func startScriptedStreamTurn(t *testing.T, title, sessionID string) *scriptedStreamTurn {
+	t.Helper()
+	events := make(chan runtime.Event, 16)
+	started := make(chan struct{})
+	stop := make(chan struct{})
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: sessionID})
+		close(started)
+		for {
+			select {
+			case ev := <-events:
+				emit(ev)
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: title}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for mock turn to start")
+	}
+	return &scriptedStreamTurn{eng: eng, st: st, topicID: tp.ID, events: events, stop: stop}
+}
+
+func (s *scriptedStreamTurn) finish(t *testing.T) {
+	t.Helper()
+	close(s.stop)
+	s.eng.Wait()
+}
+
+func execRawSQL(t *testing.T, dbPath, stmt string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmt); err != nil {
+		t.Fatalf("exec raw sql %q: %v", stmt, err)
+	}
+}
+
+func persistedAgentMessage(t *testing.T, st *store.Store, topicID string) store.Message {
+	t.Helper()
+	msgs, err := st.ListMessages(context.Background(), topicID, 0)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].SenderType == store.SenderAgent {
+			return msgs[i]
+		}
+	}
+	t.Fatalf("no persisted agent message found")
+	return store.Message{}
+}
+
+func waitForHydratedAgentMessage(t *testing.T, eng *Engine, st *store.Store, topicID string, match func(store.Message) bool) store.Message {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, err := st.ListMessages(context.Background(), topicID, 0)
+		if err == nil && len(msgs) >= 2 {
+			eng.HydrateStreamingMessages(topicID, msgs)
+			for _, m := range msgs {
+				if m.SenderType == store.SenderAgent && match(m) {
+					return m
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for hydrated agent message")
+	return store.Message{}
+}
+
+func TestStreamFlushSkipsUnchangedColumns(t *testing.T) {
+	turn := startScriptedStreamTurn(t, "流式列增量刷新", "s-flush-columns")
+	ctx := context.Background()
+
+	turn.events <- runtime.Event{Kind: runtime.EventThinkingDelta, Text: "先查代码"}
+	turn.events <- runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t1", ToolName: "Read", ToolInput: `{"file_path":"a.go"}`}
+	turn.events <- runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "Read", ToolOutput: "ok", ToolStatus: "ok"}
+	turn.events <- runtime.Event{Kind: runtime.EventTextDelta, Text: "正在修复"}
+
+	waitForHydratedAgentMessage(t, turn.eng, turn.st, turn.topicID, func(m store.Message) bool {
+		return m.Content == "正在修复" && m.Thinking == "先查代码" && len(m.ToolEvents) == 3
+	})
+	turn.eng.FlushActiveStreams()
+	if got := persistedAgentMessage(t, turn.st, turn.topicID); got.Content != "正在修复" || len(got.ToolEvents) != 3 {
+		t.Fatalf("expected initial flush progress, got content=%q tools=%d", got.Content, len(got.ToolEvents))
+	}
+
+	// A text-only delta must flush without rewriting the unchanged tool_events_json column.
+	execRawSQL(t, turn.st.Path(), `CREATE TRIGGER block_tool_events BEFORE UPDATE OF tool_events_json ON messages BEGIN SELECT RAISE(ABORT, 'unexpected tool_events_json write'); END;`)
+	turn.events <- runtime.Event{Kind: runtime.EventTextDelta, Text: "，继续正文"}
+	waitForHydratedAgentMessage(t, turn.eng, turn.st, turn.topicID, func(m store.Message) bool {
+		return m.Content == "正在修复，继续正文"
+	})
+	turn.eng.FlushActiveStreams()
+	got := persistedAgentMessage(t, turn.st, turn.topicID)
+	if got.Content != "正在修复，继续正文" {
+		t.Fatalf("text-only flush should update content without rewriting tools, got content=%q", got.Content)
+	}
+	if len(got.ToolEvents) != 3 {
+		t.Fatalf("text-only flush changed tool events: %d", len(got.ToolEvents))
+	}
+	execRawSQL(t, turn.st.Path(), `DROP TRIGGER block_tool_events;`)
+
+	// A thinking-only delta must not rewrite the unchanged content column.
+	execRawSQL(t, turn.st.Path(), `CREATE TRIGGER block_content BEFORE UPDATE OF content ON messages BEGIN SELECT RAISE(ABORT, 'unexpected content write'); END;`)
+	turn.events <- runtime.Event{Kind: runtime.EventThinkingDelta, Text: "补充思考"}
+	waitForHydratedAgentMessage(t, turn.eng, turn.st, turn.topicID, func(m store.Message) bool {
+		return strings.Contains(m.Thinking, "补充思考")
+	})
+	turn.eng.FlushActiveStreams()
+	got = persistedAgentMessage(t, turn.st, turn.topicID)
+	if !strings.Contains(got.Thinking, "补充思考") {
+		t.Fatalf("thinking-only flush should persist thinking without rewriting content, got thinking=%q", got.Thinking)
+	}
+	if got.Content != "正在修复，继续正文" || len(got.ToolEvents) != 4 {
+		t.Fatalf("thinking-only flush unexpected state: content=%q tools=%d", got.Content, len(got.ToolEvents))
+	}
+	execRawSQL(t, turn.st.Path(), `DROP TRIGGER block_content;`)
+
+	turn.finish(t)
+	finalMsg := persistedAgentMessage(t, turn.st, turn.topicID)
+	if finalMsg.Status != store.StatusComplete || finalMsg.Content != "正在修复，继续正文" || !strings.Contains(finalMsg.Thinking, "补充思考") || len(finalMsg.ToolEvents) != 4 {
+		t.Fatalf("unexpected finalized message: status=%q content=%q thinking=%q tools=%d", finalMsg.Status, finalMsg.Content, finalMsg.Thinking, len(finalMsg.ToolEvents))
+	}
+	res, err := turn.st.Search(ctx, store.SearchOptions{Query: "继续正文"})
+	if err != nil {
+		t.Fatalf("search finalized message: %v", err)
+	}
+	found := false
+	for _, hit := range res.Messages {
+		if hit.MessageID == finalMsg.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected finalized message %s to be searchable, got %+v", finalMsg.ID, res.Messages)
+	}
+}
+
+func TestStreamFlushRetainsRevisionAfterWriteFailure(t *testing.T) {
+	turn := startScriptedStreamTurn(t, "流式写失败重试", "s-flush-retry")
+
+	turn.events <- runtime.Event{Kind: runtime.EventTextDelta, Text: "第一段"}
+	waitForHydratedAgentMessage(t, turn.eng, turn.st, turn.topicID, func(m store.Message) bool {
+		return m.Content == "第一段"
+	})
+	turn.eng.FlushActiveStreams()
+	if got := persistedAgentMessage(t, turn.st, turn.topicID); got.Content != "第一段" {
+		t.Fatalf("expected first segment persisted, got %q", got.Content)
+	}
+
+	execRawSQL(t, turn.st.Path(), `CREATE TRIGGER block_progress BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;`)
+	turn.events <- runtime.Event{Kind: runtime.EventTextDelta, Text: "第二段"}
+	waitForHydratedAgentMessage(t, turn.eng, turn.st, turn.topicID, func(m store.Message) bool {
+		return m.Content == "第一段第二段"
+	})
+	turn.eng.FlushActiveStreams()
+	if got := persistedAgentMessage(t, turn.st, turn.topicID); got.Content != "第一段" {
+		t.Fatalf("expected failed flush to keep old persisted content, got %q", got.Content)
+	}
+	execRawSQL(t, turn.st.Path(), `DROP TRIGGER block_progress;`)
+
+	// Without any new event, retrying the flush must persist the retained revision.
+	turn.eng.FlushActiveStreams()
+	if got := persistedAgentMessage(t, turn.st, turn.topicID); got.Content != "第一段第二段" {
+		t.Fatalf("expected retry flush to persist retained revision, got %q", got.Content)
+	}
+
+	turn.finish(t)
+	finalMsg := persistedAgentMessage(t, turn.st, turn.topicID)
+	if finalMsg.Status != store.StatusComplete || finalMsg.Content != "第一段第二段" {
+		t.Fatalf("unexpected final message: status=%q content=%q", finalMsg.Status, finalMsg.Content)
+	}
+}
+
+func TestStreamFlushPersistsCloseThinkingDuration(t *testing.T) {
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {})
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "思考时长落盘"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	msg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		SenderType: store.SenderAgent,
+		AgentID:    "claude",
+		Status:     store.StatusStreaming,
+	})
+	if err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+
+	sb := newStreamBuffer(tp.ID, msg.ID)
+	seg := newRunSegment(eng, nil, queuedTask{topicID: tp.ID, agentID: "claude"}, msg, store.ChannelPublic, sb)
+	start := time.Now().UTC()
+	sb.appendThinking("先查代码", start)
+	seg.flush()
+	got, err := st.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message: %v", err)
+	}
+	if len(got.ToolEvents) != 1 || got.ToolEvents[0].DurationMS != 0 {
+		t.Fatalf("expected persisted thinking event with zero duration, got %+v", got.ToolEvents)
+	}
+
+	sb.closeThinking(start.Add(150 * time.Millisecond))
+	seg.flush()
+	got, err = st.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message after closeThinking: %v", err)
+	}
+	if len(got.ToolEvents) != 1 || got.ToolEvents[0].DurationMS != 150 {
+		t.Fatalf("expected closeThinking to mark tools dirty and persist duration, got %+v", got.ToolEvents)
 	}
 }
