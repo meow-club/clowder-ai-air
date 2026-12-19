@@ -1486,7 +1486,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           >
             <Paperclip size={14} />
           </button>
-          {variant === "chat" && pluginSlots.length > 0 && (
+          {pluginSlots.length > 0 && (
             <div ref={pluginWrapRef} className="plugin-tool-wrap" style={{ display: "contents" }}>
               {pluginSlots.map((slot) => (
                 <button key={slot.key} type="button" className="composer-tool-btn plugin-tool-btn" title={slot.title} aria-label={slot.title} aria-haspopup="dialog" aria-expanded={openPluginKey === slot.key} onClick={(event) => { pluginBtnRef.current = event.currentTarget; setPluginOpen(openPluginKey === slot.key ? null : { key: slot.key, scope: `${draftKey}\0${topicId ?? ""}` }); }}><Puzzle size={14} /></button>
