@@ -28,7 +28,7 @@ const (
 	feedbackGitHubHost         = "github.com"
 	feedbackRecordsLimit       = 50
 	feedbackGHSubmitTimeout    = 60 * time.Second
-	feedbackGHStatusTimeout    = 8 * time.Second
+	feedbackGHStatusTimeout    = 5 * time.Second
 	feedbackLogTailBytes       = 64 * 1024
 	feedbackLogLineLimit       = 6
 	feedbackLogLineMaxRunes    = 400

@@ -143,6 +143,8 @@ function errText(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
 }
 
+const FEEDBACK_STATUS_TIMEOUT_MS = 6_000;
+
 export function FeedbackView({
   agents,
   onOpenTopic,
@@ -168,23 +170,27 @@ export function FeedbackView({
   const [submitFailed, setSubmitFailed] = useState(false);
   const [copiedLogin, setCopiedLogin] = useState(false);
   const busyRef = useRef(false);
+  const statusReqSeqRef = useRef(0);
 
   useEffect(() => {
     saveFeedbackDraft(draft);
   }, [draft]);
 
   const refreshStatus = useCallback(async () => {
+    const seq = ++statusReqSeqRef.current;
     setStatusLoading(true);
     setStatusError("");
     try {
-      const next = await api.getFeedbackStatus();
+      const next = await api.getFeedbackStatus({ timeoutMs: FEEDBACK_STATUS_TIMEOUT_MS });
+      if (seq !== statusReqSeqRef.current) return;
       setStatus(next);
       if (Array.isArray(next.records)) setRecords(next.records);
     } catch (e) {
+      if (seq !== statusReqSeqRef.current) return;
       setStatus(null);
       setStatusError(errText(e, "检测 gh 状态失败"));
     } finally {
-      setStatusLoading(false);
+      if (seq === statusReqSeqRef.current) setStatusLoading(false);
     }
   }, []);
 
@@ -399,7 +405,7 @@ export function FeedbackView({
   }, [fallbackResult]);
 
   const statusHint = statusLoading
-    ? "正在检测 gh 状态…"
+    ? ""
     : statusError
       ? "gh 状态检测失败，将在浏览器中预填 Issue"
       : ghReady
@@ -464,13 +470,13 @@ export function FeedbackView({
             <input type="checkbox" checked={hasVersion && draft.includeVersion}
               disabled={!hasVersion || inputLocked}
               onChange={(e) => patchDraft({ includeVersion: e.target.checked })} />
-            <span>猫咖版本 <strong>{statusLoading ? "检测中…" : hasVersion ? feedbackVersionLabel(version) : "暂不可用"}</strong></span>
+            <span>猫咖版本 <strong>{hasVersion ? feedbackVersionLabel(version) : statusLoading ? "检测中…" : "暂不可用"}</strong></span>
           </label>
           <label className="feedback-check">
             <input type="checkbox" checked={hasOS && draft.includeOS}
               disabled={!hasOS || inputLocked}
               onChange={(e) => patchDraft({ includeOS: e.target.checked })} />
-            <span>操作系统 <strong>{statusLoading ? "检测中…" : hasOS ? feedbackOSLabel(osName) : "暂不可用"}</strong></span>
+            <span>操作系统 <strong>{hasOS ? feedbackOSLabel(osName) : statusLoading ? "检测中…" : "暂不可用"}</strong></span>
           </label>
         </div>
 
@@ -510,9 +516,9 @@ export function FeedbackView({
         <div className="feedback-submit-row">
           <button type="button" className="btn primary feedback-primary-btn"
             disabled={Boolean(busy) || statusLoading}
-            aria-busy={busy === "submit" || busy === "fallback"}
+            aria-busy={busy === "submit" || busy === "fallback" || statusLoading}
             onClick={() => void (ghReady ? submitDirect() : submitBrowser())}>
-            {busy === "submit" || busy === "fallback" ? (
+            {busy === "submit" || busy === "fallback" || statusLoading ? (
               <Loader2 size={14} className="is-spinning" aria-hidden="true" />
             ) : ghReady ? (
               <Github size={14} aria-hidden="true" />
@@ -524,17 +530,19 @@ export function FeedbackView({
                 ? "正在提交到 GitHub…"
                 : busy === "fallback"
                   ? "正在打开并复制…"
-                  : ghReady
-                    ? "一键提交到 GitHub"
-                    : "打开浏览器并复制正文"}
+                  : statusLoading
+                    ? "检测中…"
+                    : ghReady
+                      ? "一键提交到 GitHub"
+                      : "打开浏览器并复制正文"}
             </span>
           </button>
-          {!statusLoading && (
-            <button type="button" className="feedback-link-btn feedback-refresh-btn" onClick={() => void refreshStatus()}>
-              <RefreshCw size={11} aria-hidden="true" />
-              <span>重新检测</span>
-            </button>
-          )}
+          <button type="button" className="feedback-link-btn feedback-refresh-btn"
+            disabled={statusLoading || Boolean(busy)}
+            onClick={() => void refreshStatus()}>
+            <RefreshCw size={11} className={statusLoading ? "is-spinning" : undefined} aria-hidden="true" />
+            <span>重新检测</span>
+          </button>
         </div>
 
         {(statusHint || statusAction) && (
