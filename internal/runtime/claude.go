@@ -295,6 +295,7 @@ type claudeStreamParser struct {
 	streamedMsgIDs     map[string]bool
 	streamedThinkIDs   map[string]bool
 	toolNames          map[string]string
+	activeParentTools  map[string]bool
 	subagentSteps      map[string][]string
 	model              string
 	defaultErrMsg      string
@@ -310,11 +311,12 @@ func newClaudeStreamParserWithDefaultErr(defaultErrMsg string) *claudeStreamPars
 		defaultErrMsg = "claude execution failed"
 	}
 	return &claudeStreamParser{
-		streamedMsgIDs:   map[string]bool{},
-		streamedThinkIDs: map[string]bool{},
-		toolNames:        map[string]string{},
-		subagentSteps:    map[string][]string{},
-		defaultErrMsg:    defaultErrMsg,
+		streamedMsgIDs:    map[string]bool{},
+		streamedThinkIDs:  map[string]bool{},
+		toolNames:         map[string]string{},
+		activeParentTools: map[string]bool{},
+		subagentSteps:     map[string][]string{},
+		defaultErrMsg:     defaultErrMsg,
 	}
 }
 
@@ -573,8 +575,14 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 					emit(Event{Kind: EventThinkingDelta, Text: blk.Thinking})
 				}
 			case "tool_use":
-				if blk.ID != "" && blk.Name != "" && p.toolNames != nil {
-					p.toolNames[blk.ID] = blk.Name
+				if blk.ID != "" {
+					if blk.Name != "" && p.toolNames != nil {
+						p.toolNames[blk.ID] = blk.Name
+					}
+					if p.activeParentTools == nil {
+						p.activeParentTools = map[string]bool{}
+					}
+					p.activeParentTools[blk.ID] = true
 				}
 				emit(Event{
 					Kind:      EventToolUse,
@@ -606,6 +614,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		for _, blk := range env.Message.Content {
 			if blk.Type != "tool_result" {
 				continue
+			}
+			if p.activeParentTools != nil {
+				delete(p.activeParentTools, blk.ToolUseID)
 			}
 			if p.subagentSteps != nil {
 				delete(p.subagentSteps, blk.ToolUseID)
@@ -695,6 +706,9 @@ func (p *claudeStreamParser) emitSubagentProgress(parentToolUseID, line string, 
 	parentToolUseID = strings.TrimSpace(parentToolUseID)
 	line = strings.TrimSpace(line)
 	if parentToolUseID == "" || line == "" {
+		return
+	}
+	if p.activeParentTools == nil || !p.activeParentTools[parentToolUseID] {
 		return
 	}
 	if p.subagentSteps == nil {

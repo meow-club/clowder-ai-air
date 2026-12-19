@@ -251,7 +251,7 @@ function ProcessStepRow({
   const [tabTouched, setTabTouched] = useState(false);
 
   const formattedInput = useMemo(
-    () => (item.kind === "tool" ? formatInputPayload(item.category, item.rawInput) : null),
+    () => (item.kind === "tool" ? formatInputPayload(item.category, item.rawInput, resolvedLocale) : null),
     [item, resolvedLocale],
   );
   const outputDiff = useMemo(
@@ -556,6 +556,7 @@ export const ProcessSteps = memo(function ProcessSteps({
               status: effectiveStatus,
             }
           : message,
+        resolvedLocale,
       ),
     [eventsOverride, includeLegacyThinking, effectiveStatus, message, resolvedLocale],
   );
@@ -577,14 +578,20 @@ export const ProcessSteps = memo(function ProcessSteps({
 
   const isStreaming = effectiveStatus === "streaming";
   const hasBodyContent = hasBodyAfter ?? message.content.trim().length > 0;
-  const summary = summarizeProcessTimeline(items, isStreaming, hasBodyContent, elapsedMs);
+  const summary = summarizeProcessTimeline(
+    items,
+    isStreaming,
+    hasBodyContent,
+    elapsedMs,
+    resolvedLocale,
+  );
   let runningTool: Extract<ProcessItem, { kind: "tool" }> | null = null;
   for (const item of items) {
     if (item.kind === "tool" && item.status === "running") {
       runningTool = item;
     }
   }
-  const collapsedLiveTail = buildLivePreviewText(items, summary.live, groupOpen);
+  const collapsedLiveTail = buildLivePreviewText(items, summary.live, groupOpen, resolvedLocale);
 
   const inTok = message.usage?.inputTokens ?? 0;
   const outTok = message.usage?.outputTokens ?? 0;

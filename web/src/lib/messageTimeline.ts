@@ -253,22 +253,32 @@ export function buildMessageTimeline(
 }
 
 function stepsBlockHasPendingTools(events: ToolEvent[]): boolean {
-  const pendingIds = new Set<string>();
-  let unmatchedUnnamedUses = 0;
+  const pending: Array<{ id: string; toolName: string }> = [];
   for (const ev of events) {
     if (ev.type === "tool_use") {
-      if (ev.id) {
-        pendingIds.add(ev.id);
-      } else {
-        unmatchedUnnamedUses++;
-      }
+      pending.push({ id: ev.id ?? "", toolName: ev.toolName ?? "" });
     } else if (ev.type === "tool_result") {
+      let matchIdx = -1;
       if (ev.id) {
-        pendingIds.delete(ev.id);
-      } else if (unmatchedUnnamedUses > 0) {
-        unmatchedUnnamedUses--;
+        for (let i = pending.length - 1; i >= 0; i--) {
+          if (pending[i].id === ev.id) {
+            matchIdx = i;
+            break;
+          }
+        }
+      }
+      if (matchIdx < 0) {
+        for (let i = pending.length - 1; i >= 0; i--) {
+          if (!ev.toolName || pending[i].toolName === ev.toolName) {
+            matchIdx = i;
+            break;
+          }
+        }
+      }
+      if (matchIdx >= 0) {
+        pending.splice(matchIdx, 1);
       }
     }
   }
-  return pendingIds.size > 0 || unmatchedUnnamedUses > 0;
+  return pending.length > 0;
 }

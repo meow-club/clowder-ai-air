@@ -123,3 +123,45 @@ test("summarizes parallel running subagents and builds multi-line live preview b
   assert.equal(doneSummary.text, "委派了 2 个子代理");
   assert.equal(doneSummary.meta, "18.0s");
 });
+
+test("aligns single running subagent preview and honors explicit locale override", () => {
+  const items = buildProcessTimeline(
+    {
+      status: "streaming",
+      toolEvents: [
+        {
+          id: "sub-1",
+          type: "tool_use",
+          toolName: "Run invoke_subagent",
+          input: JSON.stringify({ Role: "Backend Reviewer" }),
+          output: "[1] 读取 acp.go\n[2] 编辑 acp.go",
+          status: "pending",
+          timestamp: "",
+        },
+        {
+          id: "sh-1",
+          type: "tool_use",
+          toolName: "Bash",
+          input: JSON.stringify({ command: "go test" }),
+          output: "running unrelated shell",
+          status: "pending",
+          timestamp: "",
+        },
+      ],
+    },
+    "en",
+  );
+
+  const enSummary = summarizeProcessTimeline(items, true, false, undefined, "en");
+  assert.equal(enSummary.live, true);
+  assert.equal(enSummary.text, "Subagent running · Backend Reviewer");
+
+  // Preview must prioritize the single running subagent's output to match the summary.
+  const preview = buildLivePreviewText(items, enSummary.live, false, "en");
+  assert.match(preview, /编辑 acp\.go/);
+  assert.doesNotMatch(preview, /unrelated shell/);
+
+  const enInput = formatInputPayload("subagent", JSON.stringify({ Role: "Backend Reviewer", Prompt: "Check" }), "en");
+  assert.equal(enInput.label, "Subagent task");
+  assert.match(enInput.text, /Role: Backend Reviewer/);
+});

@@ -242,3 +242,47 @@ func TestReadJSONLLinesFromOffset_IncompleteTrailingLine(t *testing.T) {
 		t.Fatalf("unexpected resumed read: lines=%q off2=%d", lines2, off2)
 	}
 }
+
+func TestReadJSONLLinesFromOffset_SkipsOversizedLineOverChunkCap(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "big.jsonl")
+	bigLine := `{"huge":"` + strings.Repeat("x", maxAntigravityTranscriptChunkBytes+4096) + "\"}\n"
+	tailLine := "{\"after\":true}\n"
+	if err := os.WriteFile(p, []byte(bigLine+tailLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lines1, off1 := readJSONLLinesFromOffset(p, 0)
+	if len(lines1) != 0 || off1 != int64(len(bigLine)) {
+		t.Fatalf("expected oversized line skip to offset %d, got lines=%d off=%d", len(bigLine), len(lines1), off1)
+	}
+	lines2, off2 := readJSONLLinesFromOffset(p, off1)
+	if len(lines2) != 1 || string(lines2[0]) != `{"after":true}` || off2 != int64(len(bigLine)+len(tailLine)) {
+		t.Fatalf("expected clean read after oversized line, got lines=%q off=%d", lines2, off2)
+	}
+}
+
+func TestAntigravitySubagentTracker_TitleMutationAndFailedPendingCleanup(t *testing.T) {
+	appDir := t.TempDir()
+	var events []Event
+	emit := func(ev Event) { events = append(events, ev) }
+
+	tracker := newAntigravitySubagentTracker(appDir, "parent-edge", emit, 15*time.Millisecond)
+	defer tracker.Finish(false, emit)
+
+	// Rewritten title on completion frame must still be intercepted via pendingMeta.
+	tracker.OnToolUse("call-mut", "Run invoke_subagent", `{"Role":"Reviewer"}`)
+	if !tracker.InterceptToolResult("call-mut", "Launched subagent Reviewer", "ok", "") {
+		t.Fatal("expected InterceptToolResult to honor tracked pendingMeta even when title changed")
+	}
+
+	// Launch error must clean up pendingMeta and pass through.
+	tracker.OnToolUse("call-bad", "Run invoke_subagent", `{"Role":"Bad"}`)
+	if tracker.InterceptToolResult("call-bad", "Run invoke_subagent", "error", "boom") {
+		t.Fatal("launch error must not be intercepted")
+	}
+	tracker.mu.Lock()
+	_, leaked := tracker.pendingMeta["call-bad"]
+	tracker.mu.Unlock()
+	if leaked {
+		t.Fatal("expected failed launch to clean up pendingMeta")
+	}
+}

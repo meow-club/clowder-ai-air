@@ -1,4 +1,4 @@
-import type { Message, ToolEvent, ToolImage } from "./api.ts";
+import type { Locale, Message, ToolEvent, ToolImage } from "./api.ts";
 import { clipLivePreviewLines } from "./agentSilence.ts";
 import { tr } from "./i18n.ts";
 import { formatStepDuration } from "./messageTimeline.ts";
@@ -46,7 +46,7 @@ export function basenameOf(raw: string): string {
   return parts[parts.length - 1] ?? cleaned;
 }
 
-export function classifyTool(toolName: string): { category: ToolCategory; verb: string } {
+export function classifyTool(toolName: string, locale?: Locale): { category: ToolCategory; verb: string } {
   const norm = toolName.trim().toLowerCase().replace(/[\s-]+/g, "_");
   const withoutRun = norm.startsWith("run_") ? norm.slice(4) : norm;
   if (
@@ -138,7 +138,7 @@ export function classifyTool(toolName: string): { category: ToolCategory; verb: 
   ) {
     return { category: "web", verb: "Web" };
   }
-  return { category: "other", verb: toolName.replace(/\s+/g, " ").trim() || tr("工具", "Tool") };
+  return { category: "other", verb: toolName.replace(/\s+/g, " ").trim() || tr("工具", "Tool", locale) };
 }
 
 function tryParseJSONObject(raw: string): Record<string, unknown> | null {
@@ -155,7 +155,7 @@ function tryParseJSONObject(raw: string): Record<string, unknown> | null {
   return null;
 }
 
-export function summarizeToolTarget(toolName: string, rawInput: string): string {
+export function summarizeToolTarget(toolName: string, rawInput: string, locale?: Locale): string {
   const obj = tryParseJSONObject(rawInput);
   if (obj) {
     for (const key of ["Role", "role", "agentPath", "subagent_type"]) {
@@ -198,10 +198,10 @@ export function summarizeToolTarget(toolName: string, rawInput: string): string 
   }
   const plain = rawInput.replace(/\s+/g, " ").trim();
   if (plain) return plain;
-  return toolName || tr("工具", "Tool");
+  return toolName || tr("工具", "Tool", locale);
 }
 
-export function formatInputPayload(category: ToolCategory, rawInput: string): {
+export function formatInputPayload(category: ToolCategory, rawInput: string, locale?: Locale): {
   label: string;
   text: string;
   isCmd?: boolean;
@@ -221,11 +221,11 @@ export function formatInputPayload(category: ToolCategory, rawInput: string): {
           }
         }
       };
-      addField(tr("角色", "Role"), "Role", "role", "agentPath");
-      addField(tr("类型", "Type"), "TypeName", "subagent_type", "tool", "kind");
-      addField(tr("模型", "Model"), "Model", "model");
-      addField(tr("强度", "Effort"), "reasoningEffort");
-      addField(tr("说明", "Description"), "description");
+      addField(tr("角色", "Role", locale), "Role", "role", "agentPath");
+      addField(tr("类型", "Type", locale), "TypeName", "subagent_type", "tool", "kind");
+      addField(tr("模型", "Model", locale), "Model", "model");
+      addField(tr("强度", "Effort", locale), "reasoningEffort");
+      addField(tr("说明", "Description", locale), "description");
       const prompt =
         typeof obj.Prompt === "string"
           ? obj.Prompt.trim()
@@ -237,14 +237,14 @@ export function formatInputPayload(category: ToolCategory, rawInput: string): {
         lines.push(prompt);
       }
       if (lines.length > 0) {
-        return { label: tr("子代理任务", "Subagent task"), text: lines.join("\n") };
+        return { label: tr("子代理任务", "Subagent task", locale), text: lines.join("\n") };
       }
     }
 
     if (category === "shell") {
       const cmd = obj.command ?? obj.cmd ?? obj.CommandLine;
       if (typeof cmd === "string" && cmd.trim()) {
-        return { label: tr("命令", "Command"), text: cmd.trim(), isCmd: true };
+        return { label: tr("命令", "Command", locale), text: cmd.trim(), isCmd: true };
       }
     }
 
@@ -271,7 +271,7 @@ export function formatInputPayload(category: ToolCategory, rawInput: string): {
         for (const l of oldStr.split("\n")) diff.push({ kind: "del", text: `- ${l}` });
         for (const l of newStr.split("\n")) diff.push({ kind: "add", text: `+ ${l}` });
         return {
-          label: tr("编辑内容", "Changes"),
+          label: tr("编辑内容", "Changes", locale),
           text: rawInput,
           diff,
           diffPath: filePath || undefined,
@@ -289,7 +289,7 @@ export function formatInputPayload(category: ToolCategory, rawInput: string): {
         });
         if (diff.length > 0) {
           return {
-            label: tr("编辑内容", "Changes"),
+            label: tr("编辑内容", "Changes", locale),
             text: rawInput,
             diff,
             diffPath: filePath || undefined,
@@ -306,15 +306,15 @@ export function formatInputPayload(category: ToolCategory, rawInput: string): {
         }
       }
       if (lines.length > 0) {
-        return { label: tr("读取参数", "Read parameters"), text: lines.join("\n") };
+        return { label: tr("读取参数", "Read parameters", locale), text: lines.join("\n") };
       }
     }
 
-    return { label: tr("输入参数", "Input"), text: JSON.stringify(obj, null, 2) };
+    return { label: tr("输入参数", "Input", locale), text: JSON.stringify(obj, null, 2) };
   }
 
   return {
-    label: category === "shell" ? tr("命令", "Command") : tr("输入", "Input"),
+    label: category === "shell" ? tr("命令", "Command", locale) : tr("输入", "Input", locale),
     text: rawInput.trim(),
     isCmd: category === "shell",
   };
@@ -351,7 +351,10 @@ export function tryParseUnifiedDiff(rawOutput: string): DiffLine[] | null {
  * while staying backward-compatible with legacy messages that only stored flat `thinking`
  * + un-paired `toolEvents`.
  */
-export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEvents" | "status">): ProcessItem[] {
+export function buildProcessTimeline(
+  message: Pick<Message, "thinking" | "toolEvents" | "status">,
+  locale?: Locale,
+): ProcessItem[] {
   const events: ToolEvent[] = message.toolEvents ?? [];
   const isStreaming = message.status === "streaming";
   const items: ProcessItem[] = [];
@@ -375,7 +378,7 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
     }
 
     if (ev.type === "tool_use") {
-      const { category, verb } = classifyTool(ev.toolName);
+      const { category, verb } = classifyTool(ev.toolName, locale);
       const id = ev.id || `tool-${i}`;
       const idx = items.length;
       items.push({
@@ -384,7 +387,7 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
         toolName: ev.toolName,
         category,
         verb,
-        target: summarizeToolTarget(ev.toolName, ev.input ?? ""),
+        target: summarizeToolTarget(ev.toolName, ev.input ?? "", locale),
         rawInput: ev.input ?? "",
         rawOutput: ev.output ?? "",
         status: isStreaming ? "running" : ev.status === "error" ? "error" : "ok",
@@ -427,22 +430,22 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
           if (ev.exitCode !== undefined) target.exitCode = ev.exitCode;
           if (ev.durationMs !== undefined && ev.durationMs > 0) target.durationMs = ev.durationMs;
           if (!target.toolName && ev.toolName) {
-            const cls = classifyTool(ev.toolName);
+            const cls = classifyTool(ev.toolName, locale);
             target.toolName = ev.toolName;
             target.category = cls.category;
             target.verb = cls.verb;
           }
         }
       } else {
-        const fallbackTool = tr("工具", "Tool");
-        const { category, verb } = classifyTool(ev.toolName || fallbackTool);
+        const fallbackTool = tr("工具", "Tool", locale);
+        const { category, verb } = classifyTool(ev.toolName || fallbackTool, locale);
         items.push({
           id: ev.id || `result-${i}`,
           kind: "tool",
           toolName: ev.toolName || fallbackTool,
           category,
           verb,
-          target: ev.toolName || tr("工具返回", "Tool result"),
+          target: ev.toolName || tr("工具返回", "Tool result", locale),
           rawInput: "",
           rawOutput: ev.output ?? "",
           images: ev.images && ev.images.length > 0 ? [...ev.images] : undefined,
@@ -480,6 +483,7 @@ export function summarizeProcessTimeline(
   isStreaming: boolean,
   hasBodyContent: boolean,
   elapsedMs?: number,
+  locale?: Locale,
 ): { text: string; meta: string; live: boolean } {
   const counts: Record<ToolCategory, number> = {
     shell: 0,
@@ -517,6 +521,7 @@ export function summarizeProcessTimeline(
       tr(
         `委派了 ${counts.subagent} 个子代理`,
         `Delegated ${counts.subagent} ${counts.subagent === 1 ? "subagent" : "subagents"}`,
+        locale,
       ),
     );
   }
@@ -525,6 +530,7 @@ export function summarizeProcessTimeline(
       tr(
         `运行了 ${counts.shell} 个命令`,
         `Ran ${counts.shell} ${counts.shell === 1 ? "command" : "commands"}`,
+        locale,
       ),
     );
   }
@@ -533,6 +539,7 @@ export function summarizeProcessTimeline(
       tr(
         `读取了 ${counts.read} 个文件`,
         `Read ${counts.read} ${counts.read === 1 ? "file" : "files"}`,
+        locale,
       ),
     );
   }
@@ -541,6 +548,7 @@ export function summarizeProcessTimeline(
       tr(
         `编辑了 ${counts.edit} 个文件`,
         `Edited ${counts.edit} ${counts.edit === 1 ? "file" : "files"}`,
+        locale,
       ),
     );
   }
@@ -549,6 +557,7 @@ export function summarizeProcessTimeline(
       tr(
         `搜索了 ${counts.search} 次`,
         `${counts.search} ${counts.search === 1 ? "search" : "searches"}`,
+        locale,
       ),
     );
   }
@@ -557,6 +566,7 @@ export function summarizeProcessTimeline(
       tr(
         `检索了 ${counts.web} 次网页`,
         `${counts.web} web ${counts.web === 1 ? "lookup" : "lookups"}`,
+        locale,
       ),
     );
   }
@@ -565,6 +575,7 @@ export function summarizeProcessTimeline(
       tr(
         `调用了 ${counts.other} 次工具`,
         `Called ${counts.other} ${counts.other === 1 ? "tool" : "tools"}`,
+        locale,
       ),
     );
   }
@@ -574,6 +585,7 @@ export function summarizeProcessTimeline(
       ? tr(
           `${phrases.slice(0, -1).join("、")} 并 ${phrases[phrases.length - 1]}`,
           `${phrases.slice(0, -1).join(", ")} and ${phrases[phrases.length - 1]}`,
+          locale,
         )
       : phrases[0] ?? "";
 
@@ -588,10 +600,12 @@ export function summarizeProcessTimeline(
           ? tr(
               `${runningSubagents.length} 个子代理执行中（已完成 ${doneSubagents}/${counts.subagent}）`,
               `${runningSubagents.length} subagents running (${doneSubagents}/${counts.subagent} done)`,
+              locale,
             )
           : tr(
               `${runningSubagents.length} 个子代理执行中`,
               `${runningSubagents.length} subagents running`,
+              locale,
             );
       return { text, meta, live: true };
     }
@@ -602,8 +616,9 @@ export function summarizeProcessTimeline(
         ? tr(
             `子代理执行中（已完成 ${doneSubagents}/${counts.subagent}）· ${clipped}`,
             `Subagent running (${doneSubagents}/${counts.subagent} done) · ${clipped}`,
+            locale,
           )
-        : tr(`子代理执行中 · ${clipped}`, `Subagent running · ${clipped}`);
+        : tr(`子代理执行中 · ${clipped}`, `Subagent running · ${clipped}`, locale);
     return { text, meta, live: true };
   }
 
@@ -617,6 +632,7 @@ export function summarizeProcessTimeline(
       text: tr(
         `正在${runningTool.category === "read" ? "读取" : runningTool.category === "edit" ? "编辑" : "运行"} ${clipped}…`,
         `${runningTool.category === "read" ? "Reading" : runningTool.category === "edit" ? "Editing" : "Running"} ${clipped}…`,
+        locale,
       ),
       meta: phrases.length > 0 ? phrases.join(" · ") : "",
       live: true,
@@ -624,7 +640,7 @@ export function summarizeProcessTimeline(
   }
 
   if (live && thinkingCount > 0 && phrases.length === 0) {
-    return { text: tr("思考中…", "Thinking…"), meta: "", live: true };
+    return { text: tr("思考中…", "Thinking…", locale), meta: "", live: true };
   }
 
   if (joined) {
@@ -636,7 +652,10 @@ export function summarizeProcessTimeline(
   }
 
   return {
-    text: isStreaming && !hasBodyContent ? tr("思考中…", "Thinking…") : tr("已思考", "Thought"),
+    text:
+      isStreaming && !hasBodyContent
+        ? tr("思考中…", "Thinking…", locale)
+        : tr("已思考", "Thought", locale),
     meta: formatStepDuration(displayDurationMs),
     live: isStreaming && !hasBodyContent,
   };
@@ -655,12 +674,14 @@ function lastNonEmptyProgressLine(raw: string): string {
 /**
  * Builds the compact collapsed live preview shown beneath a live steps summary.
  * When multiple subagents are active in parallel, shows one live status line per subagent;
+ * when one subagent is active, prioritizes that subagent's live output to match the summary;
  * otherwise clips the trailing live output of the active running tool.
  */
 export function buildLivePreviewText(
   items: ProcessItem[],
   isLive: boolean,
   groupOpen: boolean,
+  locale?: Locale,
 ): string {
   if (!isLive || groupOpen) return "";
 
@@ -680,7 +701,7 @@ export function buildLivePreviewText(
     const rows = runningSubagents.slice(0, maxVisible).map((sub) => {
       const label = sub.target.length > 32 ? `${sub.target.slice(0, 31)}…` : sub.target;
       const tail = lastNonEmptyProgressLine(sub.rawOutput);
-      if (!tail) return `${label} · ${tr("执行中…", "Running…")}`;
+      if (!tail) return `${label} · ${tr("执行中…", "Running…", locale)}`;
       const clippedTail = tail.length > 64 ? `${tail.slice(0, 63)}…` : tail;
       return `${label} · ${clippedTail}`;
     });
@@ -690,10 +711,15 @@ export function buildLivePreviewText(
         tr(
           `… 另有 ${extra} 个子代理执行中`,
           `… ${extra} more ${extra === 1 ? "subagent" : "subagents"} running`,
+          locale,
         ),
       );
     }
     return rows.join("\n");
+  }
+
+  if (runningSubagents.length === 1 && runningSubagents[0].rawOutput) {
+    return clipLivePreviewLines(runningSubagents[0].rawOutput);
   }
 
   if (runningTool?.rawOutput) {

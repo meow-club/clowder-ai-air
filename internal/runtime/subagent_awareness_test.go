@@ -127,4 +127,12 @@ func TestClaudeParser_SubagentParentToolUseRoutingAndIsolation(t *testing.T) {
 	if finalResult == nil || finalResult.ToolStatus != "ok" || finalResult.ToolOutput != "Done exploring" {
 		t.Fatalf("unexpected final Agent tool_result: %+v", finalResult)
 	}
+
+	// Nested/unknown parent_tool_use_id and late task_notification after tool completion must be ignored.
+	beforeCount := len(events)
+	p.HandleLine([]byte(`{"type":"assistant","parent_tool_use_id":"inner-grandchild-id","message":{"id":"m-gc","content":[{"type":"tool_use","id":"gc-1","name":"Read","input":{"file_path":"x.go"}}]}}`), emit)
+	p.HandleLine([]byte(`{"type":"system","subtype":"task_notification","tool_use_id":"agent-tu-1","status":"completed","summary":"late notice"}`), emit)
+	if len(events) != beforeCount {
+		t.Fatalf("expected nested orphan and late task_notification to be ignored, got %d extra events", len(events)-beforeCount)
+	}
 }

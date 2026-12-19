@@ -117,32 +117,43 @@ func (t *antigravitySubagentTracker) OnToolUse(toolUseID, toolName, rawInput str
 }
 
 func (t *antigravitySubagentTracker) InterceptToolResult(toolUseID, toolName, status, output string) bool {
-	if toolUseID == "" || status != "ok" || !isAntigravitySubagentTool(toolName) {
+	if toolUseID == "" {
 		return false
 	}
 
 	t.mu.Lock()
+	role, tracked := t.pendingMeta[toolUseID]
+	delete(t.pendingMeta, toolUseID)
+	if status != "ok" || (!tracked && !isAntigravitySubagentTool(toolName)) {
+		t.mu.Unlock()
+		return false
+	}
 	if t.finished {
 		t.mu.Unlock()
 		return false
 	}
-	role := t.pendingMeta[toolUseID]
-	delete(t.pendingMeta, toolUseID)
 
 	sub := &agyTrackedSubagent{
 		toolUseID: toolUseID,
 		toolName:  toolName,
 		role:      role,
 	}
-	if cid := extractSubagentConversationID(output); cid != "" && isSafeAntigravitySessionID(cid) {
+	if cid := extractSubagentConversationID(output); cid != "" && isSafeAntigravitySessionID(cid) && !t.boundChildIDs[cid] {
 		sub.childID = cid
 		t.boundChildIDs[cid] = true
 		t.knownChildIDs[cid] = true
+		t.removeUnboundChildLocked(cid)
 	} else if len(t.unboundChildren) > 0 {
-		cid := t.unboundChildren[0]
-		t.unboundChildren = t.unboundChildren[1:]
-		sub.childID = cid
-		t.boundChildIDs[cid] = true
+		for len(t.unboundChildren) > 0 {
+			cid := t.unboundChildren[0]
+			t.unboundChildren = t.unboundChildren[1:]
+			if t.boundChildIDs[cid] {
+				continue
+			}
+			sub.childID = cid
+			t.boundChildIDs[cid] = true
+			break
+		}
 	}
 	initMsg := "已派发子代理，等待启动…"
 	if sub.childID != "" {
@@ -208,8 +219,12 @@ func (t *antigravitySubagentTracker) Finish(ctxCanceled bool, emitFinal func(Eve
 
 	t.wg.Wait()
 
-	// One final synchronous poll to capture any child completions written right before parent exit.
-	t.pollOnce(emitFinal)
+	// Final synchronous drain (bounded) to capture child completions written right before parent exit.
+	for pass := 0; pass < 8; pass++ {
+		if !t.pollOnce(emitFinal) {
+			break
+		}
+	}
 
 	t.mu.Lock()
 	remaining := make([]*agyTrackedSubagent, 0, len(t.active))
@@ -238,19 +253,36 @@ func (t *antigravitySubagentTracker) Finish(ctxCanceled bool, emitFinal func(Eve
 	}
 }
 
-func (t *antigravitySubagentTracker) pollOnce(emitFn func(Event)) {
+func (t *antigravitySubagentTracker) removeUnboundChildLocked(cid string) {
+	if len(t.unboundChildren) == 0 {
+		return
+	}
+	dst := t.unboundChildren[:0]
+	for _, item := range t.unboundChildren {
+		if item != cid {
+			dst = append(dst, item)
+		}
+	}
+	t.unboundChildren = dst
+}
+
+func (t *antigravitySubagentTracker) pollOnce(emitFn func(Event)) bool {
 	var toEmit []Event
+	advanced := false
 
 	t.mu.Lock()
 	if len(t.active) == 0 {
 		t.mu.Unlock()
-		return
+		return false
 	}
 
 	// 1. Read any newly appended lines from the parent transcript to discover
 	// newly created child conversation IDs and incoming child completion messages.
 	if t.parentPath != "" {
 		lines, nextOff := readJSONLLinesFromOffset(t.parentPath, t.parentOffset)
+		if nextOff != t.parentOffset {
+			advanced = true
+		}
 		t.parentOffset = nextOff
 		for _, raw := range lines {
 			t.ingestParentTranscriptLineLocked(raw)
@@ -294,6 +326,9 @@ func (t *antigravitySubagentTracker) pollOnce(emitFn func(Event)) {
 			childPath, ok := antigravityTranscriptPath(t.appDir, sub.childID)
 			if ok {
 				lines, nextOff := readJSONLLinesFromOffset(childPath, sub.childOffset)
+				if nextOff != sub.childOffset {
+					advanced = true
+				}
 				sub.childOffset = nextOff
 				if len(lines) > 0 {
 					sub.donePolls = 0
@@ -339,6 +374,7 @@ func (t *antigravitySubagentTracker) pollOnce(emitFn func(Event)) {
 	for _, ev := range toEmit {
 		emitFn(ev)
 	}
+	return advanced
 }
 
 func (t *antigravitySubagentTracker) ingestParentTranscriptLineLocked(raw []byte) {
@@ -632,6 +668,24 @@ func readJSONLLinesFromOffset(path string, offset int64) ([][]byte, int64) {
 	buf = buf[:n]
 	lastNL := bytes.LastIndexByte(buf, '\n')
 	if lastNL < 0 {
+		// If a single line exceeds maxAntigravityTranscriptChunkBytes, scan forward until its
+		// terminating newline and skip that oversized line instead of wedging offset forever.
+		if toRead == maxAntigravityTranscriptChunkBytes && int64(n) == toRead {
+			skipOff := offset + int64(n)
+			scratch := make([]byte, 64*1024)
+			for {
+				m, rerr := f.Read(scratch)
+				if m > 0 {
+					if nl := bytes.IndexByte(scratch[:m], '\n'); nl >= 0 {
+						return nil, skipOff + int64(nl) + 1
+					}
+					skipOff += int64(m)
+				}
+				if rerr != nil {
+					return nil, offset
+				}
+			}
+		}
 		return nil, offset
 	}
 	complete := buf[:lastNL+1]

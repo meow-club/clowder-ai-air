@@ -317,4 +317,19 @@ test("keeps non-trailing steps block marked hasPendingTools while async subagent
   if (finishedBlocks[0].kind === "steps") {
     assert.equal(finishedBlocks[0].hasPendingTools, false);
   }
+
+  // Also handles unnamed tool_result fallback consistently with buildProcessTimeline.
+  const fallbackBlocks = buildMessageTimeline(
+    makeMsg({
+      status: "streaming",
+      content: prose,
+      toolEvents: [
+        { id: "sub-a", type: "tool_use", toolName: "Run invoke_subagent", input: '{"Role":"A"}', status: "pending", textOffset: 0, timestamp: "" },
+        { id: "", type: "tool_result", toolName: "Run invoke_subagent", output: "done", status: "ok", textOffset: 0, timestamp: "" },
+      ],
+    }),
+  );
+  if (fallbackBlocks[0].kind === "steps") {
+    assert.equal(fallbackBlocks[0].hasPendingTools, false);
+  }
 });
