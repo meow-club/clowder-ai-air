@@ -192,6 +192,13 @@
   color: var(--ink);
 }
 
+.lib-banner.is-stack,
+.lib-banner.is-stack .lib-mono {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .lib-banner.is-stack {
   flex-direction: column;
   align-items: flex-start;

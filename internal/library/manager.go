@@ -206,10 +206,11 @@ func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err
 	if err != nil {
 		return nil, res, err
 	}
-	var servers, skills []string
+	var servers []MCPServer
+	var skills []string
 	for _, srv := range lib.MCP {
 		if srv.AllAgents && !srv.Disabled {
-			servers = append(servers, srv.Name)
+			servers = append(servers, srv)
 		}
 	}
 	for _, sk := range lib.Skills {
@@ -220,20 +221,32 @@ func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err
 	if len(servers)+len(skills) == 0 {
 		return nil, res, nil
 	}
-	missing := func(want, have []string) bool {
-		return slices.ContainsFunc(want, func(name string) bool { return !slices.Contains(have, name) })
-	}
 	targets := m.targets()
 	for _, t := range targets {
+		if !t.Installed {
+			continue
+		}
 		ap := lib.Applied[t.ID]
-		if t.Installed && ((t.MCPPath != "" && missing(servers, ap.MCP)) || (t.SkillsDir != "" && missing(skills, ap.Skills))) {
+		missingMCP := t.MCPPath != "" && slices.ContainsFunc(servers, func(s MCPServer) bool {
+			return !slices.Contains(ap.MCP, s.Name) && validateMCPForFormat(t.MCPFormat, s) == nil
+		})
+		missingSkill := t.SkillsDir != "" && slices.ContainsFunc(skills, func(name string) bool { return !slices.Contains(ap.Skills, name) })
+		if missingMCP || missingSkill {
 			ids = append(ids, t.ID)
 		}
 	}
 	if len(ids) == 0 {
 		return nil, res, nil
 	}
+	previous := m.problems
 	res = m.syncLocked(lib, targets)
+	if res.Changed == 0 {
+		// A user-owned skill remains a visible conflict, but only notify on a new warning.
+		if len(res.Problems) == 0 || slices.Equal(previous, res.Problems) {
+			ids = nil
+		}
+		return ids, res, nil
+	}
 	return ids, res, m.saveLocked(lib)
 }
 

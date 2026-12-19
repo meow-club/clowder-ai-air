@@ -297,13 +297,15 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
     [onSummaryChange],
   );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!getCached<LibraryViewData>(VIEW_CACHE_KEYS.library)) {
       setLoading(true);
     }
     try {
-      const v = await fetchCached(VIEW_CACHE_KEYS.library, () => api.getLibrary());
+      const v = await fetchCached(VIEW_CACHE_KEYS.library, () => api.getLibrary(), { force });
+      if (getCached(VIEW_CACHE_KEYS.library) !== v) return;
       applyView(v);
+      return v;
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -316,11 +318,14 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
   }, [load]);
 
   useEffect(() => subscribeGlobalEvents({
-    onLibraryChanged: ({ problems, targets }) => {
-      void load();
-      if (!problems && targets?.length) {
-        setNotice({ kind: "ok", text: L(`已为新增 CLI 同步资源（${targets.join(", ")}）`, `Synced resources for ${targets.join(", ")}`) });
-      }
+    onLibraryChanged: async ({ problems, targets }) => {
+      const view = await load(true);
+      if (!view || problems || !targets?.length) return;
+      const names = groupTwinTargets(view.targets)
+        .filter((group) => group.ids.some((id) => targets.includes(id)))
+        .map((group) => group.primary.name);
+      const label = [...new Set(names)].join(", ");
+      if (label) setNotice({ kind: "ok", text: L(`已为新增 CLI 同步资源（${label}）`, `Synced resources for ${label}`) });
     },
   }), [load, L]);
 
@@ -403,8 +408,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
       setNotice({
         kind: "ok",
         text: L(
-          `已启用 Clowder Web Search（主源：${res.status.activeBackend || "免 Key"}）并同步给所有 Agent`,
-          `Enabled Clowder Web Search (primary: ${res.status.activeBackend || "Keyless"}) and synced to all agents`,
+          `已启用 Clowder Web Search（主源：${res.status.activeBackend || "免 Key"}）并同步配置`,
+          `Enabled Clowder Web Search (primary: ${res.status.activeBackend || "Keyless"}) and synced its configuration`,
         ),
       });
     } catch (e) {
@@ -499,7 +504,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
         setSelectedBrowserId(res.status.detectedBrowsers[0].id);
       }
       if (res.status.connected) {
-        setNotice({ kind: "ok", text: L("已启用 Clowder Browser 并同步给所有 Agent", "Enabled Clowder Browser and synced to all agents") });
+        setNotice({ kind: "ok", text: L("已启用 Clowder Browser 并同步配置", "Enabled Clowder Browser and synced its configuration") });
       } else {
         setBrowserGuideOpen(true);
       }
