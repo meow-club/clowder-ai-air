@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildQuotaTrendModel, mergeQuotasPreservingHistory } from "../src/lib/quotaTrend.ts";
+import { buildQuotaTrendModel, trendReading, mergeQuotasPreservingHistory } from "../src/lib/quotaTrend.ts";
 import type { UsageQuotaWindow } from "../src/lib/api.ts";
 
 const now = Date.UTC(2026, 11, 20);
@@ -9,16 +9,16 @@ const iso = (h: number) => new Date(now + h * hour).toISOString();
 const point = (h: number, usedPercent: number) => ({ at: iso(h), usedPercent });
 const win = { name: "5h", spanSeconds: 18000, resetsAt: iso(3), usedPercent: 60, history: [point(-1, 30)] };
 const line = (patch: Partial<UsageQuotaWindow> = {}) =>
-  buildQuotaTrendModel([{ ...win, ...patch }], "cycle", true, now).series[0];
+  buildQuotaTrendModel([{ ...win, ...patch }], "cycle", true, now, false, iso(0)).series[0];
 
 test("cycle uses the union of intervals and fixed ranges end now", () => {
-  const model = buildQuotaTrendModel([win, { ...win, name: "7d", spanSeconds: 604800, resetsAt: iso(24) }], "cycle", true, now);
+  const model = buildQuotaTrendModel([win, { ...win, name: "7d", spanSeconds: 604800, resetsAt: iso(24) }], "cycle", true, now, false, iso(0));
   assert.equal(model.xStartMs, now - 144 * hour);
   assert.equal(model.xEndMs, now + 24 * hour);
   assert.equal(model.series[0].value, 40);
   assert.equal(model.series[0].projection?.value, 0);
   for (const [range, hours] of [["24h", 24], ["7d", 168], ["30d", 720]] as const) {
-    const fixed = buildQuotaTrendModel([win], range, false, now);
+    const fixed = buildQuotaTrendModel([win], range, false, now, false, iso(0));
     assert.equal(fixed.xEndMs, now);
     assert.equal(fixed.xStartMs, now - hours * hour);
     assert.equal(fixed.series[0].value, 60);
@@ -48,10 +48,10 @@ test("long windows prefer meaningful consumption in the last day", () => {
 });
 
 test("display-only cards, top five, cold and stale histories", () => {
-  assert.equal(buildQuotaTrendModel([{ ...win, display: "$2" }], "cycle", true, now).series.length, 0);
+  assert.equal(buildQuotaTrendModel([{ ...win, display: "$2" }], "cycle", true, now, false, iso(0)).series.length, 0);
   const many = Array.from({ length: 7 }, (_, i) => ({ ...win, group: String(i), usedPercent: i }));
-  assert.deepEqual(buildQuotaTrendModel(many, "24h", false, now).series.map(s => s.value), [6, 5, 4, 3, 2]);
-  assert.ok(buildQuotaTrendModel([{ ...win, history: [] }], "cycle", true, now).cold);
+  assert.deepEqual(buildQuotaTrendModel(many, "24h", false, now, false, iso(0)).series.map(s => s.value), [6, 5, 4, 3, 2]);
+  assert.ok(buildQuotaTrendModel([{ ...win, history: [] }], "cycle", true, now, false, iso(0)).cold);
   const stale = buildQuotaTrendModel([{ ...win, history: [point(-2, 20), point(-1, 30)] }], "cycle", true, now, true);
   assert.equal(stale.series[0].state, "paused");
   assert.equal(stale.series[0].projection, undefined);
@@ -72,4 +72,22 @@ test("SSE carries history across partial updates only for matching accounts and 
   assert.deepEqual(mergeQuotasPreservingHistory(merged, next), merged);
   assert.equal(mergeQuotasPreservingHistory(prev, response("b", [bare])).cards[0].windows[0].history, undefined);
   assert.equal(win.history.length, 1);
+});
+
+test("one actual reading never becomes a forecast as the clock advances", () => {
+  const w = { ...win, usedPercent: 94, history: [point(-0.2, 94)] };
+  for (const readAt of [undefined, iso(-0.2)]) {
+    const m = buildQuotaTrendModel([w], "cycle", true, now, false, readAt);
+    assert.ok(m.cold);
+    assert.equal(m.series[0].state, "insufficient");
+    assert.equal(m.series[0].projection, undefined);
+    assert.equal(m.series[0].etaMs, undefined);
+  }
+});
+test("hover only reads inside sampled ranges and skips idle windows", () => {
+  const s = line();
+  assert.equal(trendReading(s, now - 2 * hour), undefined);
+  assert.equal(trendReading(s, now + hour), undefined);
+  assert.equal(trendReading(s, now - hour)?.value, 70);
+  assert.equal(trendReading({ ...s, state: "not_started" }, now), undefined);
 });

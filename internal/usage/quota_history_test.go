@@ -70,3 +70,15 @@ func TestQuotaHistoryEmitted(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDenseShortWindowBudget(t *testing.T) {
+	now := time.Now()
+	var pts []QuotaPoint
+	for i := 200; i >= 0; i-- {
+		pts = append(pts, QuotaPoint{At: now.Add(-time.Duration(i) * time.Minute), UsedPercent: float64(200-i) / 2})
+	}
+	got := sampleQuotaHistory(pts, now)
+	if len(got) != 96 || got[0] != pts[0] || got[95] != pts[200] {
+		t.Fatal("dense samples must retain endpoints within budget")
+	}
+}

@@ -10,7 +10,7 @@ var quotaLabelEn = map[string]string{
 	"5 小时":               "5-hour",
 	"1 天":                "1-day",
 	"周上限":                "Weekly limit",
-	"本月":                "Monthly",
+	"本月":                 "Monthly",
 	"7 天":                "7-day",
 	"月度":                 "Monthly",
 	"月度额度":               "Monthly limit",

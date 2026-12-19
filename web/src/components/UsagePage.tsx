@@ -1423,6 +1423,11 @@ function QuotaCardView({
           </div>
         </div>
         <div className="usage-quota-right">
+        {card.provider === "opencode-go" && onOpenAccountSettings && (
+          <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "provider", preset: card.provider })}>
+            {L("管理密钥", "Manage keys")}
+          </button>
+        )}
           {card.balance && <span className="usage-quota-balance">{card.balance}</span>}
           <button
             type="button"
@@ -1438,11 +1443,6 @@ function QuotaCardView({
       </div>
 
       {card.error && <div className="usage-quota-err">{card.error}
-        {card.provider === "opencode-go" && onOpenAccountSettings && (
-          <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "provider", preset: card.provider })}>
-            {L("管理密钥", "Manage keys")}
-          </button>
-        )}
       </div>}
 
       {grouped.length === 0 && !card.error && !card.balance && (

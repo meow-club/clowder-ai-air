@@ -682,7 +682,7 @@ export function AccountsSettingsTab({
           setSelection({ kind: "adapter", id: res.snapshot.accounts[0].adapter });
         }
         onAccountsChanged?.();
-        setAddOpen(false);
+        closeAddModal();
       } else {
         const msg = L("本机 Magpie 账号均已存在，无需重复导入", "All local Magpie accounts are already imported");
         if (addOpen) setAddErr(msg);
@@ -846,8 +846,7 @@ export function AccountsSettingsTab({
             ),
           );
           onAccountsChanged?.();
-          setAddOpen(false);
-          setAddFlow(null);
+          closeAddModal();
         });
       } else {
         activeFlowIdRef.current = "";
@@ -906,7 +905,7 @@ export function AccountsSettingsTab({
         ),
       );
       onAccountsChanged?.();
-      setAddOpen(false);
+      closeAddModal();
     } catch (e) {
       setAddErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1118,6 +1117,7 @@ export function AccountsSettingsTab({
             <div className="acct-empty">{L("正在读取本机账号...", "Loading local accounts...")}</div>
           ) : currentProvider ? (
             <APIProviderWorkspace
+              onOpenCLITools={onOpenCLITools}
               provider={currentProvider}
               targets={providerTargets}
               agents={agents}
@@ -1667,6 +1667,7 @@ export function AccountsSettingsTab({
                 <>
                   {addErr && <div className="acct-submodal-err">{addErr}</div>}
                   <AddAPIProviderForm
+                    onOpenCLITools={(id) => { closeAddModal(); onOpenCLITools(id); }}
                     initialPreset={addPreset}
                     presets={providerPresets}
                     targets={providerTargets}

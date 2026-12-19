@@ -108,7 +108,7 @@ func TestOpenCodeGoProxyUsesModels(t *testing.T) {
 type goProbeTransport int
 
 func (status goProbeTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: int(status), Body: io.NopCloser(strings.NewReader(`{"name":"EntitlementError","message":"oc_sk_private_key"}`))}, nil
+	return &http.Response{StatusCode: int(status), Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"EntitlementError","message":"oc_sk_private_key"}}`))}, nil
 }
 func TestOpenCodeGoProbeErrors(t *testing.T) {
 	m, _ := newIsolatedProviderManager(t)

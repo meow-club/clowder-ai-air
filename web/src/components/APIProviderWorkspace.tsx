@@ -32,7 +32,7 @@ function keyDotClass(k: APIProviderKeyView): string {
 function SyncHint({ targets, preset }: { targets: APIProviderTarget[]; preset: string }) {
   const { L } = useI18n();
   const [result, setResult] = useState("");
-  const target = targets.find((t) => t.unavailable);
+  const target = targets.find((t) => t.installed && t.unavailable);
   if (!target) return null;
   const command = preset === "opencode-go" ? target.unavailableCommand : "opencode auth login";
   return (
@@ -52,6 +52,7 @@ function SyncHint({ targets, preset }: { targets: APIProviderTarget[]; preset: s
 
 interface APIProviderWorkspaceProps {
   provider: APIProviderView;
+  onOpenCLITools: (id: string) => void;
   targets: APIProviderTarget[];
   agents: Agent[];
   notice: string;
@@ -67,6 +68,7 @@ interface APIProviderWorkspaceProps {
 
 export function APIProviderWorkspace({
   provider,
+  onOpenCLITools,
   targets,
   agents,
   notice,
@@ -328,6 +330,11 @@ export function APIProviderWorkspace({
             </span>
             <div className="acct-sync-chips">
               {targets.map((t) => {
+                if (!t.installed) return (
+                  <button key={t.id} type="button" className="acct-sync-chip is-uninstalled" onClick={() => onOpenCLITools(t.id)}>
+                    <HarnessGlyph adapter={t.id} size={13} />{L("安装 ", "Install ")}{t.label}
+                  </button>
+                );
                 const on = !t.unavailable && Boolean(provider.targets?.[t.id]);
                 const busy = busySyncTarget === t.id;
                 return (
@@ -335,7 +342,7 @@ export function APIProviderWorkspace({
                     key={t.id}
                     type="button"
                     disabled={t.unavailable || busySyncTarget !== ""}
-                    className={`acct-sync-chip${on ? " is-on" : ""}${!t.installed ? " is-uninstalled" : ""}`}
+                    className={`acct-sync-chip${on ? " is-on" : ""}`}
                     title={
                       t.configHint
                         ? L(
@@ -665,6 +672,7 @@ export function APIProviderWorkspace({
 interface AddAPIProviderFormProps {
   initialPreset?: string;
   presets: APIProviderPreset[];
+  onOpenCLITools: (id: string) => void;
   targets: APIProviderTarget[];
   /** When set, adds a new key into this existing provider instead of creating a new provider. */
   existingProvider?: APIProviderView | null;
@@ -677,6 +685,7 @@ interface AddAPIProviderFormProps {
 export function AddAPIProviderForm({
   initialPreset,
   presets,
+  onOpenCLITools,
   targets,
   existingProvider,
   busy,
@@ -918,12 +927,17 @@ export function AddAPIProviderForm({
               <div className="acct-field-label">{L("同步写入以下 CLI", "Sync to CLIs")}</div>
               <div className="acct-sync-chips">
                 {targets.map((t) => {
+                  if (!t.installed) return (
+                    <button key={t.id} type="button" className="acct-sync-chip is-uninstalled" onClick={() => onOpenCLITools(t.id)}>
+                      <HarnessGlyph adapter={t.id} size={13} />{L("安装 ", "Install ")}{t.label}
+                    </button>
+                  );
                   const on = Boolean(selectedTargets[t.id]);
                   return (
                     <button
                       key={t.id}
                       type="button"
-                      className={`acct-sync-chip${on ? " is-on" : ""}${!t.installed ? " is-uninstalled" : ""}`}
+                      className={`acct-sync-chip${on ? " is-on" : ""}`}
                       disabled={t.unavailable}
                       onClick={() => toggleTarget(t.id)}
                     >

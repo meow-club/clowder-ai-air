@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { UsageQuotaCard } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { buildQuotaTrendModel, type TrendRange } from "../lib/quotaTrend";
+import { buildQuotaTrendModel, trendReading, type TrendRange } from "../lib/quotaTrend";
 
 const colors = ["var(--blue)", "var(--green)", "var(--amber)", "var(--danger)", "var(--effort-5-ink)"];
 const ranges: TrendRange[] = ["cycle", "24h", "7d", "30d"];
@@ -25,7 +25,7 @@ export function QuotaTrendChart({ card, showRemaining, nowMs }: Props) {
   const groups = [...new Set(numeric.map(w => w.group ?? ""))];
   const current = group !== undefined && groups.includes(group) ? group : groups[0];
   const windows = numeric.filter(w => (w.group ?? "") === current);
-  const model = open && buildQuotaTrendModel(windows, range, showRemaining, nowMs, !!card.error);
+  const model = open && buildQuotaTrendModel(windows, range, showRemaining, nowMs, !!card.error, card.readAt);
   const labels = { cycle: L("本周期", "Cycle"), "24h": L("24小时", "24h"), "7d": L("7天", "7d"), "30d": L("30天", "30d") };
   const date = (ms: number) => new Date(ms).toLocaleString(L("zh-CN", "en-US"), {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -33,8 +33,7 @@ export function QuotaTrendChart({ card, showRemaining, nowMs }: Props) {
   function renderPlot({ series, cold, xStartMs, xEndMs }: ReturnType<typeof buildQuotaTrendModel>) {
     const x = (at: number) => 100 * (at - xStartMs) / (xEndMs - xStartMs);
     const target = hover && xStartMs + hover.x / 100 * (xEndMs - xStartMs);
-    const readings = series.map(s => target === undefined ? undefined : s.points.reduce<typeof s.points[number] | undefined>(
-      (best, p) => !best || Math.abs(p.at - target) < Math.abs(best.at - target) ? p : best, undefined));
+    const readings = series.map(s => target === undefined ? undefined : trendReading(s, target));
     const safe = L("按当前速度可撑至重置", "On track to last until reset");
     const messages = {
       insufficient: "", paused: "", safe, flat: safe,
@@ -55,13 +54,13 @@ export function QuotaTrendChart({ card, showRemaining, nowMs }: Props) {
             {series.map((s, i) => (
               <g key={s.key} stroke={colors[i]} strokeWidth="2" fill="none">
                 <polyline points={s.points.map(p => x(p.at) + "," + (100 - p.value)).join(" ")} />
-                {s.projection && <line strokeDasharray="4 3" x1={x(nowMs)} y1={100 - s.value}
+                {s.projection && <line strokeDasharray="4 3" x1={x(s.points[s.points.length - 1].at)} y1={100 - s.points[s.points.length - 1].value}
                   x2={x(s.projection.at)} y2={100 - s.projection.value} />}
               </g>
             ))}
             {hover && <path stroke="var(--ink-2)" strokeDasharray="2 2" d={`M${hover.x} 0V100 M0 ${hover.y}H100`} />}
           </svg>
-          {hover && <div className="usage-tooltip" style={hover.x > 50 ? { left: 0 } : { right: 0 }}>
+          {hover && readings.some(Boolean) && <div className="usage-tooltip" style={hover.x > 50 ? { left: 0 } : { right: 0 }}>
             {readings.map((p, i) => p && <div key={series[i].key}>
               <b style={{ color: colors[i] }}>{series[i].name} · {percent(p.value)}</b> {date(p.at)}
             </div>)}

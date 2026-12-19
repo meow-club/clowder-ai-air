@@ -53,8 +53,11 @@ func ProbeOpenCodeGoUsage(ctx context.Context, client *http.Client, baseURL, api
 	case http.StatusUnauthorized:
 		return card, ErrGoInvalidKey
 	case http.StatusForbidden:
-		var denied struct{ Name string }
-		if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&denied) == nil && denied.Name == "EntitlementError" {
+		var denied struct {
+			Type  string
+			Error struct{ Type string }
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&denied) == nil && denied.Type == "error" && denied.Error.Type == "EntitlementError" {
 			return card, ErrGoEntitlement
 		}
 		return card, ErrGoForbidden
@@ -118,7 +121,9 @@ func (qs *QuotaService) probeOpenCodeGo(ctx context.Context, now time.Time) (Quo
 			paths = append(paths, filepath.Join(dir, "auth.json"))
 		}
 		if p := qs.openCodeAuthPathFn(); p != "" {
-			paths = append(paths, p)
+			if _, err := os.Stat(filepath.Join(filepath.Dir(p), "opencode.db")); os.IsNotExist(err) {
+				paths = append(paths, p)
+			}
 		}
 		for _, path := range paths {
 			var doc struct {

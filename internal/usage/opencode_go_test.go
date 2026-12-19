@@ -23,8 +23,11 @@ func TestOpenCodeGoUsage(t *testing.T) {
 			t.Fatal("bad usage request")
 		}
 		body := `{"usage":{"rolling":{"status":"ok","percent":30,"resetsAt":"2026-11-21T15:00:00.000Z"},"weekly":{"status":"ok","percent":42,"resetsAt":"2026-11-24T15:00:00.000Z"},"monthly":{"status":"ok","percent":15,"resetsAt":"2026-12-01T15:00:00.000Z"}}}`
+		if status == 401 {
+			body = `{"type":"error","error":{"type":"AuthError","message":"Unauthorized"}}`
+		}
 		if status == 403 {
-			body = `{"name":"EntitlementError"}`
+			body = `{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}`
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
@@ -40,6 +43,9 @@ func TestOpenCodeGoUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	status = 403
+	if _, err := ProbeOpenCodeGoUsage(ctx, client, "", "test", now); !errors.Is(err, ErrGoEntitlement) {
+		t.Fatal(err)
+	}
 	qs := NewQuotaService(nil)
 	qs.httpClient = client
 	qs.piAgentDirFn = t.TempDir
@@ -86,7 +92,7 @@ func TestOpenCodeGoCredentialOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 		case "oc":
-			if err := os.Remove(oc); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "opencode.db"), nil, 0600); err != nil {
 				t.Fatal(err)
 			}
 		}

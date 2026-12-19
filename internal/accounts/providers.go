@@ -583,18 +583,18 @@ func (m *Manager) CreateProvider(ctx context.Context, req CreateAPIProviderReque
 		used[existing.ID] = true
 	}
 	if used[id] {
-		id = baseSlug + "-" + shortHash([]byte(name+"|"+baseURL+"|"+time.Now().String()))[:4]
+		id = baseSlug + "-" + shortHash([]byte(name + "|" + baseURL + "|" + time.Now().String()))[:4]
 	}
 
 	now := time.Now().UTC()
 	prov := APIProvider{
-		ID:        id,
-		Preset:    presetID,
-		Name:      name,
-		Protocol:  proto,
-		BaseURL:   baseURL,
-		Models:    models,
-		Targets:   targets,
+		ID:       id,
+		Preset:   presetID,
+		Name:     name,
+		Protocol: proto,
+		BaseURL:  baseURL,
+		Models:   models,
+		Targets:  targets,
 		Keys: []APIProviderKey{{
 			ID:        randomShortID("key"),
 			Alias:     keyAlias,

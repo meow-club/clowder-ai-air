@@ -36,8 +36,9 @@ interface Forecast { state: State; end?: Point }
 function predict(w: UsageQuotaWindow, active: Point[], now: number, reset: number, paused: boolean): Forecast {
   if (paused) return { state: "paused" };
   if (quotaNotStarted(w, now)) return { state: "not_started" };
+  if (active.length < 2) return { state: "insufficient" };
   if (w.usedPercent >= 99.5) return { state: "exhausted" };
-  if (active.length < 2 || now - active[0].at < FIVE_MINUTES) return { state: "insufficient" };
+  if (now - active[0].at < FIVE_MINUTES) return { state: "insufficient" };
   let first = active[0];
   const recent = active.find(p => p.at >= now - DAY);
   if (recent && now - recent.at >= FIVE_MINUTES && w.usedPercent - recent.value > 0.1) first = recent;
@@ -54,7 +55,7 @@ function predict(w: UsageQuotaWindow, active: Point[], now: number, reset: numbe
   return { state: "will_exhaust", end: { at: eta, value: 100 } };
 }
 
-export function buildQuotaTrendModel(windows: UsageQuotaWindow[], range: TrendRange, showRemaining: boolean, nowMs: number, paused = false) {
+export function buildQuotaTrendModel(windows: UsageQuotaWindow[], range: TrendRange, showRemaining: boolean, nowMs: number, paused = false, readAt?: string) {
   const numeric = windows.filter(w => !w.display && Number.isFinite(w.usedPercent));
   const selected = numeric.length > 5 ? numeric.sort((a, b) => b.usedPercent - a.usedPercent).slice(0, 5) : numeric;
   const display = (value: number) => showRemaining ? 100 - value : value;
@@ -76,13 +77,15 @@ export function buildQuotaTrendModel(windows: UsageQuotaWindow[], range: TrendRa
       const at = Date.parse(p.at);
       if (at <= nowMs + FIVE_MINUTES && Number.isFinite(p.usedPercent)) samples.set(Math.min(at, nowMs), p.usedPercent);
     }
-    if (!paused) samples.set(nowMs, w.usedPercent);
+    const sampled = Date.parse(readAt ?? "");
+    if (!paused && sampled <= nowMs + FIVE_MINUTES) samples.set(Math.min(sampled, nowMs), w.usedPercent);
     const all = Array.from(samples, ([at, value]) => ({ at, value })).sort((a, b) => a.at - b.at);
     const active = all.filter(p => p.at >= begin - FIVE_MINUTES);
     let offset = active.length - 1;
     while (offset > 0 && active[offset - 1].value - active[offset].value < 15) offset--;
     const segment = active.slice(Math.max(0, offset));
-    const forecast = predict(w, segment, nowMs, reset, paused);
+    const last = segment.at(-1);
+    const forecast = predict(last ? { ...w, usedPercent: last.value } : w, segment, last?.at ?? nowMs, reset, paused);
     if (segment.length) earliest = Math.min(earliest, segment[0].at);
     const points = range === "cycle" ? segment : all.filter(p => p.at >= nowMs - durations[range]);
     return {
@@ -94,4 +97,10 @@ export function buildQuotaTrendModel(windows: UsageQuotaWindow[], range: TrendRa
   const xStartMs = range === "cycle" ? (start < nowMs ? start : earliest) : nowMs - durations[range];
   const xEndMs = range === "cycle" ? end : nowMs;
   return { xStartMs, xEndMs, series, cold: series.every(s => s.points.length < 2) };
+}
+
+export function trendReading(series: ReturnType<typeof buildQuotaTrendModel>["series"][number], at: number) {
+  const { points, state } = series;
+  if (state === "not_started" || points.length < 2 || at < points[0].at || at > points[points.length - 1].at) return;
+  return points.reduce((a, b) => Math.abs(a.at - at) <= Math.abs(b.at - at) ? a : b);
 }

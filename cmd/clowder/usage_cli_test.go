@@ -84,7 +84,7 @@ func TestUsageCLIQuotasAndSummary(t *testing.T) {
 	if err := runUsageCLI([]string{"--api", ts.URL, "--provider", "codex", "--refresh"}, "", &out); err != nil {
 		t.Fatalf("usage quotas: %v", err)
 	}
-	if seenPath != "/api/v1/usage/quotas" || !strings.Contains(seenQuery, "provider=codex") || !strings.Contains(seenQuery, "refresh=1") {
+	if seenPath != "/api/v1/usage/quotas" || !strings.Contains(seenQuery, "days=0") || !strings.Contains(seenQuery, "provider=codex") || !strings.Contains(seenQuery, "refresh=1") {
 		t.Fatalf("unexpected request: %s?%s", seenPath, seenQuery)
 	}
 	got := out.String()
