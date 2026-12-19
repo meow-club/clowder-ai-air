@@ -5,6 +5,7 @@ import {
   checkCLIUpdatesNow,
   dismissCLIUpdateNotice,
   fetchCLIUpdatesOnce,
+  getCLIUpdateBadgeCount,
   getCLIUpdateState,
   installOneCLI,
   isVersionNewer,
@@ -395,6 +396,74 @@ test("newer check and cancel results survive parallel CLI progress events withou
     stop();
     globals.document = document;
     globals.EventSource = EventSource;
+    resetCLIUpdateForTest();
+    cleanup();
+  }
+});
+
+test("getCLIUpdateBadgeCount respects autoCheck and dismissed watermarks", async () => {
+  let autoCheck = true;
+  const dismissedVersions: Record<string, string> = {};
+  const makeSnap = () => ({
+    autoCheck,
+    checking: false,
+    updatableCount: 1,
+    dismissedVersions: { ...dismissedVersions },
+    clis: [
+      {
+        id: "claude",
+        label: "Claude Code",
+        binary: "claude",
+        installed: true,
+        version: "2.1.341",
+        latest: "2.1.348",
+        updateAvailable: true,
+        state: "idle",
+      },
+    ],
+  });
+
+  const cleanup = installMockGlobals((async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/v1/cli-updates/auto-check") && init?.method === "PUT") {
+      const parsed = JSON.parse(String(init.body || "{}")) as { enabled: boolean };
+      autoCheck = parsed.enabled;
+      return Response.json({ enabled: autoCheck });
+    }
+    if (url.includes("/api/v1/cli-updates/dismiss") && init?.method === "POST") {
+      const parsed = JSON.parse(String(init.body || "{}")) as { versions?: Record<string, string> };
+      Object.assign(dismissedVersions, parsed.versions ?? {});
+      return Response.json(makeSnap());
+    }
+    if (url.includes("/api/v1/cli-updates/check") && init?.method === "POST") {
+      return Response.json(makeSnap());
+    }
+    return Response.json(makeSnap());
+  }) as typeof fetch);
+
+  try {
+    resetCLIUpdateForTest();
+    await fetchCLIUpdatesOnce();
+    assert.equal(getCLIUpdateBadgeCount(getCLIUpdateState()), 1);
+
+    // Turning autoCheck off hides ambient badges even when snapshot still has updatableCount > 0.
+    await setCLIAutoCheck(false);
+    assert.equal(getCLIUpdateState().snapshot.updatableCount, 1);
+    assert.equal(getCLIUpdateBadgeCount(getCLIUpdateState()), 0);
+
+    // Manual recheck while autoCheck=false keeps ambient badges hidden while tab still sees clis.
+    await checkCLIUpdatesNow(true);
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.updateAvailable, true);
+    assert.equal(getCLIUpdateBadgeCount(getCLIUpdateState()), 0);
+
+    // Turning autoCheck back on restores ambient badges immediately.
+    await setCLIAutoCheck(true);
+    assert.equal(getCLIUpdateBadgeCount(getCLIUpdateState()), 1);
+
+    // Dismissing current version also clears ambient badges.
+    await dismissCLIUpdateNotice();
+    assert.equal(getCLIUpdateBadgeCount(getCLIUpdateState()), 0);
+  } finally {
     resetCLIUpdateForTest();
     cleanup();
   }

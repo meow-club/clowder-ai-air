@@ -59,7 +59,11 @@ import { FeedbackView } from "./FeedbackView";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
-import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
+import {
+  getCLIUpdateBadgeCount,
+  getCLIUpdateState,
+  subscribeCLIUpdateState,
+} from "../lib/cliUpdate";
 import {
   resolveAgentRuntimeDisplay,
   resolveEffortTier,
@@ -175,7 +179,7 @@ export function SettingsModal({
     getCLIUpdateState,
     getCLIUpdateState,
   );
-  const cliUpdatableCount = cliUpdateView.snapshot.updatableCount ?? 0;
+  const cliUpdatableCount = getCLIUpdateBadgeCount(cliUpdateView);
 
   // Local CLI Harness detection & multi-account catalog (seeded from shared SWR cache)
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>(

@@ -142,12 +142,15 @@ type Manager struct {
 	versions memo
 	latests  memo
 
-	mu        sync.Mutex
-	revision  uint64
-	items     map[string]CLIStatus
-	checking  bool
-	checkedAt string
-	batch     *BatchStatus
+	mu             sync.Mutex
+	revision       uint64
+	items          map[string]CLIStatus
+	checking       bool
+	checkingRemote bool
+	checkDone      chan struct{}
+	localScanned   bool
+	checkedAt      string
+	batch          *BatchStatus
 
 	operations map[string]*activeCLIOperation
 
@@ -403,20 +406,54 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Snapshot, bool) {
 	return m.Snapshot(ctx), true
 }
 
+// HasLocalScan reports whether at least one local CLI scan (or full remote check) has completed.
+func (m *Manager) HasLocalScan() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.localScanned || m.checkedAt != ""
+}
+
 // CheckAll concurrently inspects all built-in CLIs for installed versions, install methods,
 // and latest upstream versions. When force is true, cached registry responses are expired first.
 func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
-	m.mu.Lock()
-	if m.checking {
+	return m.checkAll(ctx, force, true)
+}
+
+// ScanLocalAll concurrently inspects local CLI installations, versions, and install methods
+// without querying upstream registries for latest versions.
+func (m *Manager) ScanLocalAll(ctx context.Context) Snapshot {
+	return m.checkAll(ctx, false, false)
+}
+
+func (m *Manager) checkAll(ctx context.Context, force bool, checkRemote bool) Snapshot {
+	var done chan struct{}
+	for {
+		m.mu.Lock()
+		if !m.checking {
+			m.checking = true
+			m.checkingRemote = checkRemote
+			done = make(chan struct{})
+			m.checkDone = done
+			m.revision++
+			m.mu.Unlock()
+			break
+		}
+		if checkRemote && !m.checkingRemote && m.checkDone != nil {
+			waitCh := m.checkDone
+			m.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return m.Snapshot(ctx)
+			}
+		}
 		snap := m.buildSnapshotLocked(nil)
 		m.mu.Unlock()
 		return snap
 	}
-	m.checking = true
-	m.revision++
-	m.mu.Unlock()
 
-	if force {
+	if force && checkRemote {
 		m.latests.expireAll()
 		m.versions.expireAll()
 	}
@@ -429,7 +466,7 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 		wg.Add(1)
 		go func(spec Spec) {
 			defer wg.Done()
-			next := m.inspectOne(ctx, spec, nowStr)
+			next := m.inspectOne(ctx, spec, nowStr, checkRemote)
 			m.mu.Lock()
 			cur := m.items[spec.ID]
 			// Never clobber an active install or upgrade in progress.
@@ -451,7 +488,17 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 
 	m.mu.Lock()
 	m.checking = false
-	m.checkedAt = nowStr
+	m.checkingRemote = false
+	if m.checkDone == done {
+		m.checkDone = nil
+	}
+	close(done)
+	if ctx.Err() == nil {
+		m.localScanned = true
+		if checkRemote {
+			m.checkedAt = nowStr
+		}
+	}
 	m.revision++
 	m.mu.Unlock()
 
@@ -462,8 +509,12 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 	return snap
 }
 
-func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLIStatus {
+func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string, checkRemote bool) CLIStatus {
 	cap := resolveInstallCap(ctx, sp, m.getInstallEnv())
+	checkedAt := ""
+	if checkRemote {
+		checkedAt = nowStr
+	}
 	st := CLIStatus{
 		ID:          sp.ID,
 		Label:       sp.Label,
@@ -473,7 +524,7 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 		InstallHint: effectiveInstallHint(sp, cap),
 		Install:     cap,
 		State:       "idle",
-		CheckedAt:   nowStr,
+		CheckedAt:   checkedAt,
 	}
 
 	bin, ok := m.resolveBinFn(sp)
@@ -516,6 +567,9 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 	st.ViaLabel = plan.ViaLabel
 	st.Command = plan.CommandString()
 
+	if !checkRemote {
+		return st
+	}
 	st.Latest = m.readLatestVersion(ctx, sp, plan)
 	st.UpdateAvailable = st.Version != "" && st.Latest != "" && Newer(st.Latest, st.Version)
 	return st
@@ -750,7 +804,7 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 		return finishCanceled(true)
 	}
 
-	after := m.inspectOne(opCtx, sp, nowStr)
+	after := m.inspectOne(opCtx, sp, nowStr, true)
 
 	// Even when a vendor installer script exits non-zero during trailing setup/PATH tweaks,
 	// treat the install as succeeded if the CLI binary is now genuinely detected.
@@ -1119,7 +1173,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	}
 
 	// Re-inspect the binary after upgrade.
-	after := m.inspectOne(opCtx, sp, nowStr)
+	after := m.inspectOne(opCtx, sp, nowStr, true)
 
 	// If npm install succeeded with exit 0 but binary fails --version (missing optional native pkg),
 	// retry once with --include=optional (same mend strategy as Magpie #2128).
@@ -1155,7 +1209,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 				if m.hydratePathFn != nil {
 					m.hydratePathFn(true)
 				}
-				after = m.inspectOne(opCtx, sp, nowStr)
+				after = m.inspectOne(opCtx, sp, nowStr, true)
 				broken = m.checkBrokenBinary(opCtx, after.Path, env)
 			}
 			if broken != "" {

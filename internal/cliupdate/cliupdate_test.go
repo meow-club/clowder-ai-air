@@ -727,3 +727,95 @@ func mustWriteFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestScanLocalAllSkipsRemoteAndAllowsConcurrentCheckAll(t *testing.T) {
+	tmp := t.TempDir()
+	pkgDir := filepath.Join(tmp, "lib", "node_modules", "@test", "claude")
+	binPath := filepath.Join(pkgDir, "bin.js")
+	mustWriteFile(t, binPath, "#!/usr/bin/env node\n")
+	mustWriteFile(t, filepath.Join(pkgDir, "package.json"), `{"version":"2.1.10"}`)
+
+	var remoteCalls atomic.Int32
+	gate := make(chan struct{})
+	probeEntered := make(chan struct{}, 1)
+	var gateOnce sync.Once
+
+	sp := Spec{
+		ID:            "claude",
+		Label:         "Claude Code",
+		Binary:        "claude",
+		NPM:           []string{"@test/claude"},
+		InstallHint:   "claude",
+		ResolveBinary: func() (string, bool) { return binPath, true },
+	}
+	mgr := NewManager(Options{Specs: []Spec{sp}})
+	mgr.latestFn = func(_ context.Context, _ Spec, _ *InstallPlan) (string, error) {
+		remoteCalls.Add(1)
+		return "2.1.20", nil
+	}
+
+	if mgr.HasLocalScan() {
+		t.Fatalf("expected HasLocalScan=false before first scan")
+	}
+
+	// 1. ScanLocalAll populates local install info without invoking remote version lookups.
+	snap := mgr.ScanLocalAll(context.Background())
+	if !mgr.HasLocalScan() {
+		t.Fatalf("expected HasLocalScan=true after ScanLocalAll")
+	}
+	if remoteCalls.Load() != 0 {
+		t.Fatalf("expected 0 remote version calls during ScanLocalAll, got %d", remoteCalls.Load())
+	}
+	if snap.CheckedAt != "" || snap.UpdatableCount != 0 {
+		t.Fatalf("expected CheckedAt='' and UpdatableCount=0 after ScanLocalAll, got %+v", snap)
+	}
+	if len(snap.CLIs) != 1 || !snap.CLIs[0].Installed || snap.CLIs[0].Version != "2.1.10" || snap.CLIs[0].Latest != "" || snap.CLIs[0].UpdateAvailable {
+		t.Fatalf("unexpected local scan CLI status: %+v", snap.CLIs)
+	}
+
+	// 2. A manual CheckAll arriving while ScanLocalAll is in flight must wait and run remote lookup.
+	mgr2 := NewManager(Options{Specs: []Spec{sp}})
+	mgr2.detectPlanFn = func(ctx context.Context, s Spec, bin, ver string) (string, *InstallPlan) {
+		gateOnce.Do(func() {
+			probeEntered <- struct{}{}
+			<-gate
+		})
+		return DetectInstallPlan(ctx, s, bin, ver)
+	}
+	mgr2.latestFn = func(_ context.Context, _ Spec, _ *InstallPlan) (string, error) {
+		remoteCalls.Add(1)
+		return "2.1.20", nil
+	}
+
+	localDone := make(chan Snapshot, 1)
+	go func() {
+		localDone <- mgr2.ScanLocalAll(context.Background())
+	}()
+
+	select {
+	case <-probeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ScanLocalAll did not start")
+	}
+
+	remoteDone := make(chan Snapshot, 1)
+	go func() {
+		remoteDone <- mgr2.CheckAll(context.Background(), true)
+	}()
+
+	close(gate)
+	<-localDone
+
+	var fullSnap Snapshot
+	select {
+	case fullSnap = <-remoteDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("concurrent CheckAll did not finish after ScanLocalAll")
+	}
+	if remoteCalls.Load() == 0 {
+		t.Fatalf("expected CheckAll to execute remote lookup after ScanLocalAll completed")
+	}
+	if fullSnap.CheckedAt == "" || fullSnap.UpdatableCount != 1 || fullSnap.CLIs[0].Latest != "2.1.20" || !fullSnap.CLIs[0].UpdateAvailable {
+		t.Fatalf("unexpected CheckAll result: %+v", fullSnap)
+	}
+}

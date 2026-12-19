@@ -17,6 +17,7 @@ import {
 } from "../lib/backendConnection";
 import {
   dismissCLIUpdateNotice,
+  getCLIUpdateBadgeCount,
   getCLIUpdateState,
   startCLIUpdateMonitor,
   subscribeCLIUpdateState,
@@ -72,8 +73,7 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
   const batchRunning = Boolean(cliSnap.batch?.running);
   const cliBusy = batchRunning || busyCLIs.length > 0;
   const noticeableCLIs = cliUpdate.noticeableCLIs;
-  const showCLIPill =
-    cliBusy || (cliSnap.autoCheck && noticeableCLIs.length > 0);
+  const showCLIPill = cliBusy || getCLIUpdateBadgeCount(cliUpdate) > 0;
   const showConnPill = backendConn.status !== "connected";
 
   if (!showConnPill && !showAppPill && !showCLIPill && !modalOpen) return null;

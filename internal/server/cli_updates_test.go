@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -504,5 +505,162 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 	}
 	if rawSetting != "" {
 		t.Fatalf("expected empty persisted setting after full prune, got %q", rawSetting)
+	}
+}
+
+func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
+	srv := newUpdateTestServer(t)
+
+	tmp := t.TempDir()
+	claudeDir := filepath.Join(tmp, "lib", "node_modules", "@test", "claude")
+	claudeBin := filepath.Join(claudeDir, "bin.js")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeBin, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "package.json"), []byte(`{"version":"2.1.341"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var remoteHits atomic.Int32
+	mockHTTP := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			remoteHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"version":"2.1.348"}`)),
+			}, nil
+		}),
+	}
+
+	newMgr := func(target *Server) *cliupdate.Manager {
+		return cliupdate.NewManager(cliupdate.Options{
+			HTTPClient: mockHTTP,
+			Specs: []cliupdate.Spec{
+				{
+					ID:            "claude",
+					Label:         "Claude Code",
+					Binary:        "claude",
+					NPM:           []string{"@test/claude"},
+					InstallHint:   "claude",
+					ResolveBinary: func() (string, bool) { return claudeBin, true },
+				},
+				{
+					ID:            "missing-cli",
+					Label:         "Missing CLI",
+					Binary:        "missing-cli",
+					InstallHint:   "missing-cli",
+					ResolveBinary: func() (string, bool) { return "", false },
+				},
+			},
+			OnChange: target.publishCLIUpdateState,
+		})
+	}
+
+	// 1. Disable auto-check and persist to store.
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodPut,
+		"/api/v1/cli-updates/auto-check",
+		strings.NewReader(`{"enabled":false}`),
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT auto-check false status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Simulate restart: fresh Server with same store. First GET must scan locally without remote HTTP calls.
+	restarted := New(srv.store, nil, nil)
+	t.Cleanup(func() { _ = restarted.Close() })
+	restarted.cliUpdateMgr = newMgr(restarted)
+
+	rec = httptest.NewRecorder()
+	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restarted GET status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !restarted.cliUpdateMgr.HasLocalScan() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !restarted.cliUpdateMgr.HasLocalScan() {
+		t.Fatal("restarted server did not complete local CLI scan")
+	}
+
+	// Follow-up GET should expose local installed/missing CLIs with 0 remote hits and 0 updatableCount.
+	rec = httptest.NewRecorder()
+	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second GET status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var snap cliUpdateSnapshotResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.AutoCheck {
+		t.Fatalf("expected autoCheck=false after restart")
+	}
+	if snap.CheckedAt != "" || snap.UpdatableCount != 0 {
+		t.Fatalf("expected CheckedAt='' and UpdatableCount=0 with autoCheck=false, got %+v", snap)
+	}
+	if remoteHits.Load() != 0 {
+		t.Fatalf("expected 0 remote registry requests with autoCheck=false, got %d", remoteHits.Load())
+	}
+	if len(snap.CLIs) != 2 || !snap.CLIs[0].Installed || snap.CLIs[0].Version != "2.1.341" || snap.CLIs[0].Latest != "" || snap.CLIs[0].UpdateAvailable || snap.CLIs[1].Installed {
+		t.Fatalf("unexpected local CLI list when autoCheck=false: %+v", snap.CLIs)
+	}
+
+	// 3. Explicit manual check (POST /api/v1/cli-updates/check?force=1) queries remote versions normally.
+	rec = httptest.NewRecorder()
+	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/check?force=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manual POST check status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	snap = cliUpdateSnapshotResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if remoteHits.Load() == 0 {
+		t.Fatalf("expected manual check to query remote registry")
+	}
+	if snap.AutoCheck || snap.UpdatableCount != 1 || snap.CLIs[0].Latest != "2.1.348" || !snap.CLIs[0].UpdateAvailable {
+		t.Fatalf("unexpected manual check snapshot: %+v", snap)
+	}
+
+	// 4. Re-enabling autoCheck on a restarted server that only scanned locally triggers a background remote check.
+	remoteHits.Store(0)
+	restarted2 := New(srv.store, nil, nil)
+	t.Cleanup(func() { _ = restarted2.Close() })
+	restarted2.cliUpdateMgr = newMgr(restarted2)
+
+	rec = httptest.NewRecorder()
+	restarted2.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+	deadline = time.Now().Add(3 * time.Second)
+	for !restarted2.cliUpdateMgr.HasLocalScan() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if remoteHits.Load() != 0 {
+		t.Fatalf("expected 0 remote hits before re-enabling autoCheck, got %d", remoteHits.Load())
+	}
+
+	rec = httptest.NewRecorder()
+	restarted2.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodPut,
+		"/api/v1/cli-updates/auto-check",
+		strings.NewReader(`{"enabled":true}`),
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT auto-check true status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for restarted2.cliUpdateMgr.Snapshot(context.Background()).CheckedAt == "" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	finalSnap := restarted2.cliUpdateMgr.Snapshot(context.Background())
+	if remoteHits.Load() == 0 || finalSnap.UpdatableCount != 1 {
+		t.Fatalf("expected re-enabling autoCheck to run remote check, remoteHits=%d snap=%+v", remoteHits.Load(), finalSnap)
 	}
 }

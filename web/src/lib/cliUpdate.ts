@@ -157,6 +157,12 @@ export function getCLIUpdateState(): CLIUpdateViewState {
   return state;
 }
 
+/** Count of CLI updates to surface in ambient navigation badges and corner reminders. */
+export function getCLIUpdateBadgeCount(view: CLIUpdateViewState): number {
+  if (!view.snapshot.autoCheck) return 0;
+  return view.noticeableCLIs.length;
+}
+
 export function subscribeCLIUpdateState(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

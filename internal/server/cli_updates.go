@@ -337,6 +337,27 @@ func (s *Server) workingTopicsByAdapter(ctx context.Context) map[string][]cliupd
 	return out
 }
 
+func (s *Server) runAsyncCLIProbe(timeout time.Duration, fn func(context.Context)) {
+	s.lifeMu.Lock()
+	if s.lifeClosed {
+		s.lifeMu.Unlock()
+		return
+	}
+	parent := s.lifeCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	s.bgWG.Add(1)
+	s.lifeMu.Unlock()
+
+	go func() {
+		defer s.bgWG.Done()
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		fn(ctx)
+	}()
+}
+
 func (s *Server) handleGetCLIUpdates(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ensureCLIUpdateMgr()
 	autoCheck, err := s.cliUpdateAutoCheckEnabled(r.Context())
@@ -346,12 +367,17 @@ func (s *Server) handleGetCLIUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	snap := mgr.Snapshot(r.Context())
 	// If never checked yet, trigger a non-blocking initial probe so cached data populates right away.
+	// When autoCheck is disabled, scan local installations only without querying upstream registries.
 	if snap.CheckedAt == "" && !snap.Checking {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-			defer cancel()
-			mgr.CheckAll(ctx, false)
-		}()
+		if autoCheck {
+			s.runAsyncCLIProbe(45*time.Second, func(ctx context.Context) {
+				mgr.CheckAll(ctx, false)
+			})
+		} else if !mgr.HasLocalScan() {
+			s.runAsyncCLIProbe(45*time.Second, func(ctx context.Context) {
+				mgr.ScanLocalAll(ctx)
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, cliUpdateSnapshotResponse{
 		Snapshot:          snap,
@@ -449,6 +475,15 @@ func (s *Server) handleSetCLIUpdateAutoCheck(w http.ResponseWriter, r *http.Requ
 			Type: "cli_update_auto_check",
 			Data: data,
 		})
+	}
+	if *body.Enabled {
+		mgr := s.ensureCLIUpdateMgr()
+		snap := mgr.Snapshot(r.Context())
+		if snap.CheckedAt == "" && !snap.Checking {
+			s.runAsyncCLIProbe(45*time.Second, func(ctx context.Context) {
+				mgr.CheckAll(ctx, false)
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }
