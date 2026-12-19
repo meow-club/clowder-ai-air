@@ -150,6 +150,9 @@ interface CompanionPanelProps {
   onFocusMemoryHandled?: () => void;
   focusLoopId?: string | null;
   onFocusLoopHandled?: () => void;
+  focusRhythm?: boolean;
+  onFocusRhythmHandled?: () => void;
+  onOrganizeNow?: () => Promise<void> | void;
   onSnapshotChange: (next: CompanionSnapshot) => void;
   onQuoteLoop: (loop: CompanionOpenLoop) => void;
 }
@@ -193,6 +196,9 @@ export function CompanionPanel({
   onFocusMemoryHandled,
   focusLoopId,
   onFocusLoopHandled,
+  focusRhythm,
+  onFocusRhythmHandled,
+  onOrganizeNow,
   onSnapshotChange,
   onQuoteLoop,
 }: CompanionPanelProps) {
@@ -277,6 +283,14 @@ export function CompanionPanel({
   }, [focusLoopId, onFocusLoopHandled]);
 
   useEffect(() => {
+    if (!focusRhythm) return;
+    setEditingId(null);
+    setVisPopMemId(null);
+    setRhythmOpen(true);
+    onFocusRhythmHandled?.();
+  }, [focusRhythm, onFocusRhythmHandled]);
+
+  useEffect(() => {
     return () => {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
@@ -312,6 +326,14 @@ export function CompanionPanel({
 
   const handleOrganizeNow = async () => {
     if (snapshot.organizing) return;
+    if (onOrganizeNow) {
+      try {
+        await onOrganizeNow();
+      } catch {
+        // App-level handler refreshes companion state on failure.
+      }
+      return;
+    }
     onSnapshotChange({ ...snapshot, organizing: true });
     try {
       await api.organizeCompanion(true);
@@ -689,7 +711,7 @@ export function CompanionPanel({
                   type="button"
                   role="switch"
                   aria-checked={editingMem.autoUpdate}
-                  className={`comp-switch${editingMem.autoUpdate ? " is-on" : ""}`}
+                  className={`toggle-switch${editingMem.autoUpdate ? " is-on" : ""}`}
                   onClick={() =>
                     void handlePatchMemory(editingMem.id, {
                       autoUpdate: !editingMem.autoUpdate,
@@ -708,7 +730,7 @@ export function CompanionPanel({
                   type="button"
                   role="switch"
                   aria-checked={editingMem.syncCli}
-                  className={`comp-switch${editingMem.syncCli ? " is-on" : ""}`}
+                  className={`toggle-switch${editingMem.syncCli ? " is-on" : ""}`}
                   onClick={() =>
                     void handlePatchMemory(editingMem.id, { syncCli: !editingMem.syncCli })
                   }
@@ -1132,7 +1154,7 @@ export function CompanionPanel({
               type="button"
               role="switch"
               aria-checked={snapshot.config.autoOrganize}
-              className={`comp-switch${snapshot.config.autoOrganize ? " is-on" : ""}`}
+              className={`toggle-switch${snapshot.config.autoOrganize ? " is-on" : ""}`}
               onClick={() =>
                 void handlePatchConfig({ autoOrganize: !snapshot.config.autoOrganize })
               }

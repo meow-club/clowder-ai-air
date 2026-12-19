@@ -6,11 +6,132 @@
   gap: 11px;
 }
 
-.agent-profile-toolbar {
+.agent-profile-sync-card {
+  padding: 10px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-profile-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agent-profile-sync-left {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-profile-sync-title {
+  font-size: 0.89286rem;
+  font-weight: 500;
+  color: var(--ink-strong);
+  line-height: 1.4;
+}
+
+.agent-profile-sync-sub {
+  font-size: 0.82143rem;
+  color: var(--ink-3);
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+.agent-profile-inline-link {
+  font-size: 0.82143rem;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border-radius: 3px;
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+
+.agent-profile-inline-link:hover {
+  color: var(--ink-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.agent-profile-notice {
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  font-size: 0.82143rem;
+  line-height: 1.45;
+}
+
+.agent-profile-notice-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-2);
+}
+
+.agent-profile-notice-text svg {
+  flex-shrink: 0;
+}
+
+.agent-profile-notice.is-busy .agent-profile-notice-text {
+  color: var(--blue);
+}
+
+.agent-profile-notice.is-warn .agent-profile-notice-text {
+  color: var(--amber);
+}
+
+.agent-profile-notice.is-error .agent-profile-notice-text {
+  color: var(--danger);
+}
+
+.agent-profile-sync-summary {
+  color: var(--ink-3);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.agent-profile-notice-action {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 0.82143rem;
+  font-weight: 500;
+  background: var(--subtle);
+  color: var(--ink-strong);
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background 120ms ease;
+}
+
+.agent-profile-notice-action:hover:not(:disabled) {
+  background: var(--selected);
+}
+
+.agent-profile-notice-action:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.agent-profile-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-height: 24px;
 }
 
@@ -42,24 +163,19 @@
   transition: background 120ms ease, color 120ms ease;
 }
 
-.agent-profile-pill:hover {
+.agent-profile-pill:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+.agent-profile-pill:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 .agent-profile-pill.is-active {
   background: var(--selected);
   color: var(--ink-strong);
-}
-
-.agent-profile-pill.is-locked {
-  background: var(--amber-tint);
-  color: var(--amber);
-}
-
-.agent-profile-pill.is-locked:hover {
-  background: color-mix(in srgb, var(--amber-tint) 140%, var(--hover));
-  color: var(--amber);
 }
 
 .agent-profile-pill.is-danger {
@@ -155,16 +271,48 @@
   color: var(--ink-3);
 }
 
+.agent-profile-empty-actions {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agent-profile-empty-btn-primary {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  background: var(--ink-strong);
+  color: var(--paper);
+  font-size: 0.85714rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: opacity 120ms ease;
+}
+
+.agent-profile-empty-btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.agent-profile-empty-btn-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .agent-profile-empty-btn {
-  align-self: flex-start;
-  margin-top: 4px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
   background: var(--subtle);
   color: var(--ink-strong);
   font-size: 0.85714rem;
   font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   transition: background 120ms ease;
 }
 
