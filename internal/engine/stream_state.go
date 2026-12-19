@@ -565,12 +565,12 @@ type runSegment struct {
 	msg                store.Message
 	initialSeq         int64
 	sb                 *streamBuffer
-	hasProgress           bool
-	didSplit              bool
-	closed                bool
-	pendingSteerSeq       uint64
-	pendingSteerMsgID     string
-	allMsgIDs             []string
+	hasProgress        bool
+	didSplit           bool
+	closed             bool
+	pendingSteerSeq    uint64
+	pendingSteerMsgID  string
+	allMsgIDs          []string
 	toolUseIDs         map[string]bool
 	lastFlushedContent string
 	flushCh            chan struct{}
