@@ -49,6 +49,7 @@ import { openQuickBrowserLink, tryQuickBrowser } from "./lib/openRouter";
 import { LibraryView } from "./components/LibraryView";
 import { NavRail } from "./components/NavRail";
 import { SchedulesView } from "./components/SchedulesView";
+import { FriendsView } from "./components/FriendsView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { PaneResizer } from "./components/PaneResizer";
 import { PluginViewFrame, usePluginSlots } from "./components/PluginViewFrame";
@@ -124,6 +125,7 @@ import {
   type Approval,
   type CatCafePreset,
   type CompanionSnapshot,
+  type FriendsSnapshot,
   type DeliveryMode,
   type DetectedHarness,
   type Locale,
@@ -252,6 +254,8 @@ export function App() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [dataOpen, setDataOpen] = useState(false);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [friendsSnapshot, setFriendsSnapshot] = useState<FriendsSnapshot | null>(null);
   const [pluginNavKey, setPluginNavKey] = useState<string | null>(null);
   const activeSidebarSlot = usePluginSlots("sidebar_nav").find((slot) => slot.key === pluginNavKey) ?? null;
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -301,6 +305,8 @@ export function App() {
   dataOpenRef.current = dataOpen;
   const schedulesOpenRef = useRef<boolean>(schedulesOpen);
   schedulesOpenRef.current = schedulesOpen;
+  const friendsOpenRef = useRef<boolean>(friendsOpen);
+  friendsOpenRef.current = friendsOpen;
   const pluginNavKeyRef = useRef<string | null>(null);
   pluginNavKeyRef.current = pluginNavKey;
   const topicsRef = useRef<Topic[]>(topics);
@@ -537,7 +543,7 @@ export function App() {
   }, [themePref, uiStyle]);
 
   useEffect(() => { if (pluginNavKey && !activeSidebarSlot) setPluginNavKey(null); }, [pluginNavKey, activeSidebarSlot]);
-  useLayoutEffect(() => { if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic)) setPluginNavKey(null); }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic]);
+  useLayoutEffect(() => { if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || friendsOpen || creatingNewTopic)) setPluginNavKey(null); }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, friendsOpen, creatingNewTopic]);
   useEffect(() => {
     if (searchOpen || settingsOpen) setInboxOpen(false);
   }, [searchOpen, settingsOpen]);
@@ -731,6 +737,7 @@ export function App() {
     !usageOpen &&
     !dataOpen &&
     !schedulesOpen &&
+    !friendsOpen &&
     !pluginNavKey,
   );
   const activeViewedTopicId = windowFocused && viewingActiveChat ? activeTopicId : null;
@@ -873,6 +880,7 @@ export function App() {
     setUsageOpen(false);
     setDataOpen(false);
     setSchedulesOpen(false);
+    setFriendsOpen(false);
     setPluginNavKey(null);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
@@ -885,6 +893,7 @@ export function App() {
     setUsageOpen(false);
     setDataOpen(false);
     setSchedulesOpen(false);
+    setFriendsOpen(false);
     setRefPickerOpen(false);
     setLibraryOpen(false);
     setWorksOpen(true);
@@ -900,6 +909,7 @@ export function App() {
     setUsageOpen(false);
     setDataOpen(false);
     setSchedulesOpen(false);
+    setFriendsOpen(false);
     setLibraryOpen(true);
   }, []);
 
@@ -911,6 +921,7 @@ export function App() {
     setLibraryOpen(false);
     setDataOpen(false);
     setSchedulesOpen(false);
+    setFriendsOpen(false);
     setUsageOpen(true);
   }, []);
 
@@ -922,6 +933,7 @@ export function App() {
     setLibraryOpen(false);
     setUsageOpen(false);
     setSchedulesOpen(false);
+    setFriendsOpen(false);
     setDataOpen(true);
   }, []);
 
@@ -933,9 +945,32 @@ export function App() {
     setLibraryOpen(false);
     setUsageOpen(false);
     setDataOpen(false);
+    setFriendsOpen(false);
     setSchedulesOpen(true);
     void refreshSchedules();
   }, [refreshSchedules]);
+
+  const refreshFriends = useCallback(async () => {
+    try {
+      const snap = await api.getFriends();
+      setFriendsSnapshot(snap);
+    } catch {
+      // keep previous friends state if unavailable
+    }
+  }, []);
+
+  const openFriendsView = useCallback(() => {
+    setInboxOpen(false);
+    setCreatingNewTopic(false);
+    setRefPickerOpen(false);
+    setWorksOpen(false);
+    setLibraryOpen(false);
+    setUsageOpen(false);
+    setDataOpen(false);
+    setSchedulesOpen(false);
+    setFriendsOpen(true);
+    void refreshFriends();
+  }, [refreshFriends]);
 
   const toggleInboxDrawer = useCallback(() => {
     setInboxOpen((prev) => {
@@ -961,6 +996,7 @@ export function App() {
         setLibraryOpen(false);
         setDataOpen(false);
         setSchedulesOpen(false);
+        setFriendsOpen(false);
         setCreatingNewTopic(true);
         setNewTopicFocusTick((t) => t + 1);
       }
@@ -1028,6 +1064,7 @@ export function App() {
       !usageOpenRef.current &&
       !dataOpenRef.current &&
       !schedulesOpenRef.current &&
+      !friendsOpenRef.current &&
       !pluginNavKeyRef.current &&
       !creatingNewTopicRef.current;
     return {
@@ -1071,7 +1108,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!activeTopicId || worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic) return;
+    if (!activeTopicId || worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || friendsOpen || creatingNewTopic) return;
     dispatcherRef.current?.clearTopicPopup(activeTopicId);
     const onFocus = () => {
       if (document.visibilityState === "visible") {
@@ -1084,7 +1121,7 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [activeTopicId, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic]);
+  }, [activeTopicId, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, friendsOpen, creatingNewTopic]);
 
   // Keep sidebar status & unread counts fresh across all background topics.
   useEffect(() => {
@@ -1127,6 +1164,9 @@ export function App() {
       },
       onCompanionUpdated: (snap) => {
         setCompanion(snap);
+      },
+      onFriendsUpdated: (snap) => {
+        setFriendsSnapshot(snap);
       },
       onAgentsChanged: ({ agents: nextAgents }) => {
         if (nextAgents) {
@@ -1847,6 +1887,7 @@ export function App() {
     !usageOpen &&
     !dataOpen &&
     !schedulesOpen &&
+    !friendsOpen &&
     !activeSidebarSlot &&
     !resolvingTopic &&
     (creatingNewTopic || !activeTopic);
@@ -2180,6 +2221,7 @@ export function App() {
     !usageOpen &&
     !dataOpen &&
     !schedulesOpen &&
+    !friendsOpen &&
     !activeSidebarSlot;
 
   const returnToChatView = useCallback(() => {
@@ -2189,8 +2231,18 @@ export function App() {
     setUsageOpen(false);
     setDataOpen(false);
     setSchedulesOpen(false);
+    setFriendsOpen(false);
     setPluginNavKey(null);
   }, []);
+
+  const friendsOnlineCount = useMemo(
+    () => (friendsSnapshot?.friends ?? []).filter((f) => f.status !== "offline").length,
+    [friendsSnapshot],
+  );
+
+  useEffect(() => {
+    void refreshFriends();
+  }, [refreshFriends]);
 
   const shellContent = (
     <div className="app-shell">
@@ -2208,6 +2260,9 @@ export function App() {
         schedulesActive={schedulesOpen}
         schedulesCount={schedulesActiveCount}
         schedulesRunning={schedulesRunning}
+        friendsActive={friendsOpen}
+        friendsCount={friendsSnapshot?.friends.length ?? 0}
+        friendsOnlineCount={friendsOnlineCount}
         activePluginKey={activeSidebarSlot?.key ?? null}
         settingsOpen={settingsOpen}
         cliUpdatableCount={cliUpdatableCount}
@@ -2217,6 +2272,7 @@ export function App() {
         onOpenUsage={openUsageView}
         onOpenData={openDataView}
         onOpenSchedules={openSchedulesView}
+        onOpenFriends={openFriendsView}
         onOpenPluginSlot={(slot) => {
           setInboxOpen(false);
           setCreatingNewTopic(false);
@@ -2226,6 +2282,7 @@ export function App() {
           setUsageOpen(false);
           setDataOpen(false);
           setSchedulesOpen(false);
+          setFriendsOpen(false);
           setPluginNavKey(slot.key);
         }}
         onOpenSettings={() => {
@@ -2287,6 +2344,7 @@ export function App() {
           setUsageOpen(false);
           setDataOpen(false);
           setSchedulesOpen(false);
+          setFriendsOpen(false);
           setCreatingNewTopic(true);
           setNewTopicFocusTick((t) => t + 1);
           setRefPickerOpen(false);
@@ -2345,6 +2403,7 @@ export function App() {
           setUsageOpen(false);
           setDataOpen(false);
           setSchedulesOpen(false);
+          setFriendsOpen(false);
           setCreatingNewTopic(true);
           setNewTopicPresetProject((prev) => ({
             projectId,
@@ -2386,6 +2445,17 @@ export function App() {
       <main className="main-island" style={{ "--reading-pref": readingWidth + "px" } as React.CSSProperties}>
         {activeSidebarSlot ? (
           <PluginViewFrame mode="sidebar_nav" pluginId={activeSidebarSlot.pluginId} entry={activeSidebarSlot.entry} title={activeSidebarSlot.title} onClose={() => setPluginNavKey(null)} />
+        ) : friendsOpen ? (
+          <FriendsView
+            agents={agents}
+            snapshot={friendsSnapshot}
+            onSnapshotChange={setFriendsSnapshot}
+            onOpenFriendTopic={async (deviceId) => {
+              const tp = await api.ensureFriendTopic(deviceId);
+              await refreshTopics();
+              openTopicById(tp.id);
+            }}
+          />
         ) : schedulesOpen ? (
           <SchedulesView
             agents={agents}

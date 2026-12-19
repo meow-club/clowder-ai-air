@@ -249,7 +249,20 @@ const (
 
 	// CompanionTopicExternalKey uniquely identifies the singleton main-cat daily companion topic.
 	CompanionTopicExternalKey = "clowder:companion:daily"
+
+	// FriendTopicExternalKeyPrefix namespaces per-friend dedicated conversation topics.
+	FriendTopicExternalKeyPrefix = "clowder:friend:"
 )
+
+// FriendTopicExternalKey returns the canonical external key for a friend's dedicated topic.
+func FriendTopicExternalKey(deviceID string) string {
+	return FriendTopicExternalKeyPrefix + strings.TrimSpace(deviceID)
+}
+
+// IsFriendTopicExternalKey reports whether externalKey belongs to a cat-friend dedicated topic.
+func IsFriendTopicExternalKey(externalKey string) bool {
+	return strings.HasPrefix(strings.TrimSpace(externalKey), FriendTopicExternalKeyPrefix)
+}
 
 type TopicRelationRole string
 

@@ -1,0 +1,235 @@
+package friends
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/relay"
+)
+
+const (
+	packetVersion        = 1
+	maxPacketClockSkew   = 5 * time.Minute
+	maxWirePacketBytes   = 256 << 10 // 256 KiB plain-text friendly cap
+	hkdfPacketInfoPrefix = "clowder-friends-v1:"
+)
+
+// Packet kinds carried over both LAN direct HTTP and the blind relay.
+const (
+	KindHandshake = "handshake"
+	KindMessage   = "message"
+	KindPing      = "ping"
+	KindReply     = "reply"
+)
+
+var (
+	ErrUnauthorizedPeer = errors.New("unknown or unauthorized friend")
+	ErrInvalidSignature = errors.New("invalid packet signature")
+	ErrPacketExpired    = errors.New("packet timestamp out of window")
+)
+
+// WirePacket is the signed & end-to-end encrypted envelope used identically across
+// LAN direct delivery and Tencent Cloud blind relay delivery.
+type WirePacket struct {
+	Version      int    `json:"v"`
+	Kind         string `json:"kind"`
+	FromDeviceID string `json:"fromDeviceId"`
+	FromSignPub  string `json:"fromSignPub"`
+	ToDeviceID   string `json:"toDeviceId"`
+	EphPub       string `json:"ephPub"` // b64u 65-byte uncompressed P-256 ephemeral public key
+	Nonce        string `json:"nonce"`  // b64u 12-byte AES-GCM nonce
+	Timestamp    int64  `json:"ts"`     // Unix seconds
+	Ct           string `json:"ct"`     // b64u AES-256-GCM ciphertext
+	Sig          string `json:"sig"`    // b64u 64-byte ECDSA P-256 signature over canonical transcript
+}
+
+// OpenedPacket holds the authenticated sender identity and decrypted payload.
+type OpenedPacket struct {
+	Kind         string
+	FromDeviceID string
+	FromSignPub  []byte
+	Plaintext    []byte
+}
+
+func buildPacketTranscript(p WirePacket) []byte {
+	return []byte(fmt.Sprintf(
+		"clowder-friends-v1|%d|%s|%s|%s|%s|%s|%s|%d|%s",
+		p.Version, p.Kind, p.FromDeviceID, p.FromSignPub, p.ToDeviceID, p.EphPub, p.Nonce, p.Timestamp, p.Ct,
+	))
+}
+
+func derivePacketKey(ephPriv *ecdh.PrivateKey, peerPubRaw []byte, fromID, toID, kind string) ([]byte, error) {
+	peerPub, err := ecdh.P256().NewPublicKey(peerPubRaw)
+	if err != nil {
+		return nil, fmt.Errorf("parse peer ecdh pub: %w", err)
+	}
+	shared, err := ephPriv.ECDH(peerPub)
+	if err != nil {
+		return nil, fmt.Errorf("ecdh shared secret: %w", err)
+	}
+	salt := sha256.Sum256([]byte(fromID + "|" + toID))
+	info := hkdfPacketInfoPrefix + kind
+	return hkdf.Key(sha256.New, shared, salt[:], info, 32)
+}
+
+func derivePacketKeyFromReceiver(receiverID *relay.IdentityKey, senderEphPubRaw []byte, fromID, toID, kind string) ([]byte, error) {
+	recECDH, err := ecdh.P256().NewPrivateKey(receiverID.PrivateBytes())
+	if err != nil {
+		return nil, fmt.Errorf("receiver ecdh key: %w", err)
+	}
+	return derivePacketKey(recECDH, senderEphPubRaw, fromID, toID, kind)
+}
+
+// SealPacket encrypts plaintext for toSignPub using ephemeral P-256 ECDH + AES-256-GCM
+// and signs the full envelope with senderID.
+func SealPacket(senderID *relay.IdentityKey, toDeviceID string, toSignPub []byte, kind string, plaintext []byte) ([]byte, error) {
+	if senderID == nil {
+		return nil, errors.New("missing sender identity")
+	}
+	toDeviceID = strings.TrimSpace(toDeviceID)
+	if toDeviceID == "" || len(toSignPub) != 65 {
+		return nil, errors.New("invalid recipient public key")
+	}
+	if relay.KeyIDFromPublicBytes(toSignPub) != toDeviceID {
+		return nil, errors.New("recipient device id mismatch")
+	}
+
+	ephPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	fromID := senderID.DeviceID()
+	key, err := derivePacketKey(ephPriv, toSignPub, fromID, toDeviceID, kind)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce, err := relay.RandomBytes(gcm.NonceSize())
+	if err != nil {
+		return nil, err
+	}
+
+	p := WirePacket{
+		Version:      packetVersion,
+		Kind:         kind,
+		FromDeviceID: fromID,
+		FromSignPub:  relay.B64U(senderID.PublicBytes()),
+		ToDeviceID:   toDeviceID,
+		EphPub:       relay.B64U(ephPriv.PublicKey().Bytes()),
+		Nonce:        relay.B64U(nonce),
+		Timestamp:    time.Now().Unix(),
+	}
+	aad := []byte(p.Kind + "|" + p.FromDeviceID + "|" + p.ToDeviceID + "|" + p.Nonce)
+	ct := gcm.Seal(nil, nonce, plaintext, aad)
+	p.Ct = relay.B64U(ct)
+
+	sig, err := senderID.Sign(buildPacketTranscript(p))
+	if err != nil {
+		return nil, err
+	}
+	p.Sig = relay.B64U(sig)
+	return json.Marshal(p)
+}
+
+// OpenPacket verifies signature, recipient binding, timestamp freshness, and optional known peer key,
+// then decrypts and returns the authenticated plaintext payload.
+func OpenPacket(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byte) (*OpenedPacket, error) {
+	if receiverID == nil {
+		return nil, errors.New("missing receiver identity")
+	}
+	if len(raw) == 0 || len(raw) > maxWirePacketBytes {
+		return nil, errors.New("invalid packet size")
+	}
+	var p WirePacket
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, fmt.Errorf("decode packet: %w", err)
+	}
+	if p.Version != packetVersion {
+		return nil, fmt.Errorf("unsupported packet version %d", p.Version)
+	}
+	if p.ToDeviceID != receiverID.DeviceID() {
+		return nil, errors.New("packet recipient mismatch")
+	}
+	now := time.Now().Unix()
+	skew := now - p.Timestamp
+	if skew < 0 {
+		skew = -skew
+	}
+	if time.Duration(skew)*time.Second > maxPacketClockSkew {
+		return nil, ErrPacketExpired
+	}
+
+	senderPubRaw, err := relay.DecodeB64U(p.FromSignPub)
+	if err != nil || len(senderPubRaw) != 65 {
+		return nil, ErrInvalidSignature
+	}
+	if relay.KeyIDFromPublicBytes(senderPubRaw) != p.FromDeviceID {
+		return nil, ErrInvalidSignature
+	}
+	if len(expectedPeerPub) > 0 && subtle.ConstantTimeCompare(senderPubRaw, expectedPeerPub) != 1 {
+		return nil, ErrUnauthorizedPeer
+	}
+
+	sigRaw, err := relay.DecodeB64U(p.Sig)
+	if err != nil || !relay.VerifyRawSignature(senderPubRaw, buildPacketTranscript(p), sigRaw) {
+		return nil, ErrInvalidSignature
+	}
+
+	ephPubRaw, err := relay.DecodeB64U(p.EphPub)
+	if err != nil {
+		return nil, errors.New("invalid ephemeral key")
+	}
+	nonce, err := relay.DecodeB64U(p.Nonce)
+	if err != nil {
+		return nil, errors.New("invalid nonce")
+	}
+	ct, err := relay.DecodeB64U(p.Ct)
+	if err != nil {
+		return nil, errors.New("invalid ciphertext")
+	}
+
+	key, err := derivePacketKeyFromReceiver(receiverID, ephPubRaw, p.FromDeviceID, p.ToDeviceID, p.Kind)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, errors.New("invalid nonce length")
+	}
+	aad := []byte(p.Kind + "|" + p.FromDeviceID + "|" + p.ToDeviceID + "|" + p.Nonce)
+	pt, err := gcm.Open(nil, nonce, ct, aad)
+	if err != nil {
+		return nil, errors.New("packet decryption failed")
+	}
+
+	return &OpenedPacket{
+		Kind:         p.Kind,
+		FromDeviceID: p.FromDeviceID,
+		FromSignPub:  senderPubRaw,
+		Plaintext:    pt,
+	}, nil
+}

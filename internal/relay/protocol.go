@@ -12,8 +12,9 @@ type Envelope struct {
 	Op string `json:"op"`
 
 	// Routing fields
-	DeviceID  string `json:"deviceId,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
+	DeviceID     string `json:"deviceId,omitempty"`
+	FromDeviceID string `json:"fromDeviceId,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"`
 
 	// Daemon registration & challenge
 	Nonce      string `json:"nonce,omitempty"`

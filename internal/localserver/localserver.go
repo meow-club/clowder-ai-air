@@ -21,6 +21,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
@@ -455,6 +456,11 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		log.Printf("warn: init relay manager: %v", rerr)
 	} else {
 		srv.SetRelayManager(relayMgr)
+		if friendsMgr, ferr := friends.NewManager(friends.DefaultConfigPathForDB(absData), relayMgr, st.ListAgents); ferr != nil {
+			log.Printf("warn: init friends manager: %v", ferr)
+		} else {
+			srv.SetFriendsManager(friendsMgr)
+		}
 	}
 	srv.SetBrowserEnv(baseURL, cliBin)
 	srv.SetVersion(ver)

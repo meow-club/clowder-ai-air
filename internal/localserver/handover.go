@@ -135,6 +135,8 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 		hooks.BeforeGive()
 		didBeforeGive = true
 	}
+	// Release the fixed LAN friends listener before successor starts so it binds the same port cleanly.
+	inst.srv.PauseFriendsLAN()
 
 	localSlots, upstreams := inst.eng.SnapshotHandover()
 	meta := handoff.Meta{
@@ -148,11 +150,13 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 	giveErr := conn.Give(tcpFile, meta)
 	_ = tcpFile.Close()
 	if giveErr != nil {
+		inst.srv.ResumeFriendsLAN()
 		rollback(didBeforeGive)
 		return server.HandoverResult{}, fmt.Errorf("transfer listener fd: %w", giveErr)
 	}
 
 	if err := conn.AwaitAck(hsTimeout); err != nil {
+		inst.srv.ResumeFriendsLAN()
 		rollback(didBeforeGive)
 		return server.HandoverResult{}, fmt.Errorf("wait for successor ready ack: %w", err)
 	}
