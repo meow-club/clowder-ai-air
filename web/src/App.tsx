@@ -865,7 +865,6 @@ export function App() {
       if (w.topicId) {
         insertDraftInlineTokens(w.topicId, [refToken]);
         openTopicById(w.topicId);
-        selectCenterTab(w.topicId, "chat");
         setFocusComposerTick((t) => t + 1);
       } else {
         insertDraftInlineTokens(NEW_TOPIC_DRAFT_KEY, [refToken]);
@@ -877,7 +876,7 @@ export function App() {
         setNewTopicFocusTick((t) => t + 1);
       }
     },
-    [openTopicById, selectCenterTab],
+    [openTopicById],
   );
 
   const showArchiveToast = useCallback((topicIds: string[], label: string) => {
