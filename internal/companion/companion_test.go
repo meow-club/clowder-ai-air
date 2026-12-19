@@ -256,6 +256,9 @@ func TestProactiveGateAndDeltaOrganize(t *testing.T) {
 	if !res2.Ran || sr.calls != 1 || !strings.Contains(seenPrompt, "我绝对不要冻结补丁刷分") {
 		t.Fatalf("expected organize to run on delta, res=%+v calls=%d", res2, sr.calls)
 	}
+	if !strings.Contains(seenPrompt, "当前猫猫画像") {
+		t.Fatalf("expected organizer prompt to include member profile section:\n%s", seenPrompt)
+	}
 
 	// 3. Running again with no new messages skips cleanly.
 	res3, err := mgr.OrganizeNow(ctx, false)

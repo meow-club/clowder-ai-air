@@ -396,6 +396,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/agents/sync-detected", s.handleSyncDetectedAgents)
 	s.mux.HandleFunc("PUT /api/v1/agents/order", s.handleReorderAgents)
 	s.mux.HandleFunc("PATCH /api/v1/agents/{id}", s.handleUpdateAgent)
+	s.mux.HandleFunc("PATCH /api/v1/agents/{id}/profile", s.handleUpdateAgentProfile)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{id}", s.handleDeleteAgent)
 
 	// Projects
@@ -1044,6 +1045,9 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	patch := req.Agent
 	patch.ID = existing.ID
+	// Member profile is updated independently via PATCH /api/v1/agents/{id}/profile so
+	// routine config saves never overwrite fresh background profile updates.
+	patch.Profile = existing.Profile
 	if patch.Name == "" {
 		patch.Name = existing.Name
 	}
@@ -1104,6 +1108,33 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	if updated.AccountID != existing.AccountID || updated.Adapter != existing.Adapter {
 		_ = s.store.ClearAllAgentSessions(r.Context(), updated.ID)
 	}
+	s.publishAgentsChanged(r.Context(), nil)
+	writeJSON(w, http.StatusOK, s.resolveAgentWithReadiness(r.Context(), updated, style))
+}
+
+func (s *Server) handleUpdateAgentProfile(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var patch store.AgentProfilePatch
+	if err := decodeJSON(r, &patch); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Clowder-Actor")), "agent") {
+		patch.ByAgent = true
+	}
+	updated, err := s.store.UpdateAgentProfile(r.Context(), id, patch)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, err)
+		case errors.Is(err, store.ErrAgentProfileLocked):
+			writeErr(w, http.StatusLocked, err)
+		default:
+			writeErr(w, http.StatusInternalServerError, err)
+		}
+		return
+	}
+	style, _ := s.store.GetUIStyle(r.Context())
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, s.resolveAgentWithReadiness(r.Context(), updated, style))
 }

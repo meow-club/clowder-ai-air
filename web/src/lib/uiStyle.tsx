@@ -134,6 +134,7 @@ export interface StyleCopy {
   draftHeading: string;
   membersNavLabel: string;
   membersTitle: string;
+  memberProfileTabLabel: string;
   addMemberLabel: string;
   emptyMembersLabel: string;
   emptyTopicsLabel: string;
@@ -152,6 +153,7 @@ export function getStyleCopy(style: UIStyle): StyleCopy {
       draftHeading: "今天想找猫猫聊什么？",
       membersNavLabel: "店里的猫",
       membersTitle: "店里的猫",
+      memberProfileTabLabel: "猫猫画像",
       addMemberLabel: "招新猫",
       emptyMembersLabel: "店里还没有猫",
       emptyTopicsLabel: "还没有话题，点「新话题」开一桌",
@@ -168,6 +170,7 @@ export function getStyleCopy(style: UIStyle): StyleCopy {
     draftHeading: "这次聊什么？",
     membersNavLabel: "团队成员",
     membersTitle: "团队成员",
+    memberProfileTabLabel: "成员画像",
     addMemberLabel: "新建成员",
     emptyMembersLabel: "暂无团队成员",
     emptyTopicsLabel: "暂无话题，点「新话题」新建",

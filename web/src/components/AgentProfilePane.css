@@ -1,0 +1,206 @@
+/* AgentProfilePane — quiet member collaboration profile editor inside SettingsModal */
+
+.agent-profile-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.agent-profile-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.agent-profile-meta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-profile-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.agent-profile-pill {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.agent-profile-pill:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.agent-profile-pill.is-active {
+  background: var(--selected);
+  color: var(--ink-strong);
+}
+
+.agent-profile-pill.is-locked {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
+.agent-profile-pill.is-locked:hover {
+  background: color-mix(in srgb, var(--amber-tint) 140%, var(--hover));
+  color: var(--amber);
+}
+
+.agent-profile-pill.is-danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.agent-profile-field {
+  padding: 9px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agent-profile-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.agent-profile-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.agent-profile-count {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.agent-profile-field:focus-within .agent-profile-count {
+  opacity: 1;
+}
+
+.agent-profile-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink-strong);
+  padding: 2px 0;
+}
+
+.agent-profile-input::placeholder {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.agent-profile-textarea {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+  resize: none;
+  overflow: hidden;
+  padding: 1px 0;
+  min-height: 24px;
+}
+
+.agent-profile-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.agent-profile-empty {
+  padding: 15px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-profile-empty-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.agent-profile-empty-desc {
+  font-size: 12px;
+  line-height: 1.58;
+  color: var(--ink-3);
+}
+
+.agent-profile-empty-btn {
+  align-self: flex-start;
+  margin-top: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--ink-strong);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 120ms ease;
+}
+
+.agent-profile-empty-btn:hover {
+  background: var(--selected);
+}
+
+.agent-profile-preview-card {
+  padding: 10px 13px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-profile-preview-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.agent-profile-preview-code {
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--subtle);
+  font-family: var(--font-code);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agent-profile-sources {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+  padding: 0 2px;
+}

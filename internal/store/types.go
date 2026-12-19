@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -160,24 +161,61 @@ const (
 	TopicError      TopicStatus = "error"       // 出错了
 )
 
+const (
+	AgentProfileSummaryMaxRunes   = 40
+	AgentProfileStrengthsMaxRunes = 160
+	AgentProfileCautionsMaxRunes  = 160
+	AgentProfileMaxSources        = 6
+)
+
+// AgentProfile stores a member's evolving collaboration profile ("猫猫画像").
+// All text fields start empty so agents never fabricate capabilities before real evidence.
+type AgentProfile struct {
+	Summary    string   `json:"summary"`
+	Strengths  string   `json:"strengths"`
+	Cautions   string   `json:"cautions"`
+	AutoUpdate bool     `json:"autoUpdate"`
+	Sources    []string `json:"sources"`
+	UpdatedAt  string   `json:"updatedAt,omitempty"`
+}
+
+// HasContent reports whether any descriptive text field in the profile is populated.
+func (p AgentProfile) HasContent() bool {
+	return strings.TrimSpace(p.Summary) != "" ||
+		strings.TrimSpace(p.Strengths) != "" ||
+		strings.TrimSpace(p.Cautions) != ""
+}
+
+// AgentProfilePatch selectively updates a member's collaboration profile.
+type AgentProfilePatch struct {
+	Summary    *string   `json:"summary,omitempty"`
+	Strengths  *string   `json:"strengths,omitempty"`
+	Cautions   *string   `json:"cautions,omitempty"`
+	AutoUpdate *bool     `json:"autoUpdate,omitempty"`
+	Sources    *[]string `json:"sources,omitempty"`
+	Clear      bool      `json:"clear,omitempty"`
+	ByAgent    bool      `json:"byAgent,omitempty"`
+}
+
 type Agent struct {
-	ID                       string    `json:"id"`
-	Name                     string    `json:"name"`
-	DisplayName              string    `json:"displayName"`
-	CustomName               bool      `json:"customName"`
-	Avatar                   string    `json:"avatar"`
-	Color                    string    `json:"color"`
-	Adapter                  string    `json:"adapter"` // claude | codex | antigravity | pi | kimi | opencode | deepseek | grok | devin | gemini | mock
-	AccountID                string    `json:"accountId"`
-	Model                    string    `json:"model"`
-	ReasoningEffort          string    `json:"reasoningEffort"`
-	Aliases                  []string  `json:"aliases"`
-	Available                bool      `json:"available"`
-	RuntimeUnavailable       bool      `json:"runtimeUnavailable,omitempty"`
-	RuntimeUnavailableReason string    `json:"runtimeUnavailableReason,omitempty"`
-	SortOrder                int       `json:"sortOrder"`
-	CreatedAt                time.Time `json:"createdAt"`
-	UpdatedAt                time.Time `json:"updatedAt"`
+	ID                       string       `json:"id"`
+	Name                     string       `json:"name"`
+	DisplayName              string       `json:"displayName"`
+	CustomName               bool         `json:"customName"`
+	Avatar                   string       `json:"avatar"`
+	Color                    string       `json:"color"`
+	Adapter                  string       `json:"adapter"` // claude | codex | antigravity | pi | kimi | opencode | deepseek | grok | devin | gemini | mock
+	AccountID                string       `json:"accountId"`
+	Model                    string       `json:"model"`
+	ReasoningEffort          string       `json:"reasoningEffort"`
+	Aliases                  []string     `json:"aliases"`
+	Profile                  AgentProfile `json:"profile"`
+	Available                bool         `json:"available"`
+	RuntimeUnavailable       bool         `json:"runtimeUnavailable,omitempty"`
+	RuntimeUnavailableReason string       `json:"runtimeUnavailableReason,omitempty"`
+	SortOrder                int          `json:"sortOrder"`
+	CreatedAt                time.Time    `json:"createdAt"`
+	UpdatedAt                time.Time    `json:"updatedAt"`
 }
 
 // IsCallable reports whether this member is both enabled by the user and ready at runtime

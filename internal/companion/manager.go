@@ -942,6 +942,7 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 		b.WriteString("- 聊天中若捕获到值得记住的新线索、用户的纠偏或需要改日回访的挂念，可直接调用本机 CLI 顺手维护：\n")
 		b.WriteString("  - 查看全部记忆项：`\"$CLOWDER_BIN\" companion list`\n")
 		b.WriteString("  - 更新某条记忆（遵守字数上限，无依据勿编造）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"话题1,话题2\"]`\n")
+		b.WriteString("  - 查看/更新猫猫画像（仅限未锁定且有实证的成员）：`\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--sources \"话题1\"]`\n")
 		b.WriteString("  - 新增/闭环挂念：`\"$CLOWDER_BIN\" companion loop add \"标题\" --when \"明天上午\" [--desc \"说明\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
 	}
 

@@ -69,6 +69,19 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	} else if self.Adapter != "" {
 		fmt.Fprintf(&b, "- 执行环境：%s\n", self.Adapter)
 	}
+	if self.Profile.HasContent() {
+		if s := strings.TrimSpace(self.Profile.Summary); s != "" {
+			fmt.Fprintf(&b, "- 你的协作画像：%s\n", s)
+		} else {
+			b.WriteString("- 你的协作画像：\n")
+		}
+		if st := strings.TrimSpace(self.Profile.Strengths); st != "" {
+			fmt.Fprintf(&b, "  - 擅长：%s\n", strings.ReplaceAll(st, "\n", " "))
+		}
+		if ca := strings.TrimSpace(self.Profile.Cautions); ca != "" {
+			fmt.Fprintf(&b, "  - 注意：%s\n", strings.ReplaceAll(ca, "\n", " "))
+		}
+	}
 	if strings.TrimSpace(topic.ID) != "" {
 		if title := strings.TrimSpace(topic.Title); title != "" {
 			fmt.Fprintf(&b, "- 当前话题：「%s」（ID: `%s`）\n", title, topic.ID)
@@ -80,9 +93,9 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "- 本机 CLI：猫咖已将当前二进制目录并入 `PATH` 并注入上下文环境变量（`CLOWDER_BIN`、`CLOWDER_API_URL`、`CLOWDER_TOPIC_ID`、`CLOWDER_AGENT_ID`、`CLOWDER_DATA_PATH`）；在终端中可直接运行 `clowder ...`（或 `%s ...`）%s，完整用法随时可查 `clowder help` / `clowder <子命令> --help`。\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` 能力速览：\n")
 		if topic.EndlessMode {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		} else {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		}
 		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
@@ -168,8 +181,22 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		}
 	}
 	if len(teammates) > 0 {
+		hasSummary := false
+		hasDetails := false
+		for _, t := range teammates {
+			if strings.TrimSpace(t.Profile.Summary) != "" {
+				hasSummary = true
+			}
+			if strings.TrimSpace(t.Profile.Strengths) != "" || strings.TrimSpace(t.Profile.Cautions) != "" {
+				hasDetails = true
+			}
+		}
 		fmt.Fprintf(&b, "\n# 同伴成员\n")
-		fmt.Fprintf(&b, "| ID | 名称 | 执行组合 |\n|---|---|---|\n")
+		if hasSummary {
+			fmt.Fprintf(&b, "| ID | 名称 | 执行组合 | 一句话分工 |\n|---|---|---|---|\n")
+		} else {
+			fmt.Fprintf(&b, "| ID | 名称 | 执行组合 |\n|---|---|---|\n")
+		}
 		for _, t := range teammates {
 			label := t.DisplayName
 			if leadAgent != nil && t.ID == leadAgent.ID {
@@ -179,7 +206,32 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			if t.Model != "" {
 				spec = t.Adapter + " × " + t.Model
 			}
-			fmt.Fprintf(&b, "| `%s` | %s | `%s` |\n", t.ID, label, spec)
+			if hasSummary {
+				sum := strings.ReplaceAll(strings.TrimSpace(t.Profile.Summary), "|", "\\|")
+				if sum == "" {
+					sum = "—"
+				}
+				fmt.Fprintf(&b, "| `%s` | %s | `%s` | %s |\n", t.ID, label, spec, sum)
+			} else {
+				fmt.Fprintf(&b, "| `%s` | %s | `%s` |\n", t.ID, label, spec)
+			}
+		}
+		if hasDetails {
+			b.WriteString("\n## 队友画像参考（交接与并行拆活时自主参考）\n")
+			for _, t := range teammates {
+				st := strings.TrimSpace(t.Profile.Strengths)
+				ca := strings.TrimSpace(t.Profile.Cautions)
+				if st == "" && ca == "" {
+					continue
+				}
+				fmt.Fprintf(&b, "- **%s**（`%s`）：\n", t.DisplayName, t.ID)
+				if st != "" {
+					fmt.Fprintf(&b, "  - 擅长：%s\n", strings.ReplaceAll(st, "\n", " "))
+				}
+				if ca != "" {
+					fmt.Fprintf(&b, "  - 注意：%s\n", strings.ReplaceAll(ca, "\n", " "))
+				}
+			}
 		}
 	}
 

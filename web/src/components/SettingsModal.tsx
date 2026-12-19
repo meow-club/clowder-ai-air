@@ -48,6 +48,11 @@ import {
 import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
+import {
+  AgentProfilePane,
+  hasAgentProfileContent,
+  type AgentProfileSaveFeedback,
+} from "./AgentProfilePane";
 import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
 import { DevicesSettingsTab } from "./DevicesSettingsTab";
 import { FeedbackView } from "./FeedbackView";
@@ -186,6 +191,7 @@ export function SettingsModal({
 
   // Plan C Master-Detail member state + popovers
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
+  const [memberDetailTab, setMemberDetailTab] = useState<"config" | "profile">("config");
   const [draft, setDraft] = useState<Agent | null>(null);
   const [aliasesText, setAliasesText] = useState("");
   const [openPop, setOpenPop] = useState<
@@ -358,6 +364,31 @@ export function SettingsModal({
     },
     [scheduleMemberSave],
   );
+
+  const handleProfileFeedback = useCallback((fb: AgentProfileSaveFeedback) => {
+    setSavingMember(fb.saving);
+    setMemberErr(fb.error);
+    if (fb.notice) {
+      setMemberNotice(fb.notice);
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      const msg = fb.notice;
+      noticeTimerRef.current = window.setTimeout(() => {
+        noticeTimerRef.current = null;
+        if (mountedRef.current) {
+          setMemberNotice((cur) => (cur === msg ? "" : cur));
+        }
+      }, 1800);
+    } else if (fb.saving || fb.error) {
+      setMemberNotice("");
+    }
+  }, []);
+
+  const handleProfileSaved = useCallback(async (updated: Agent) => {
+    savedAgentByIdRef.current.set(updated.id, updated);
+    await onAgentsChangedRef.current();
+  }, []);
 
   const handleCloseModal = useCallback(() => {
     flushPendingMemberSave();
@@ -1402,6 +1433,46 @@ export function SettingsModal({
                       </div>
                     </div>
 
+                    {/* Member Detail Tabs (Plan C: sticky across member switches) */}
+                    <div className="member-detail-tabs" role="tablist" aria-label="成员详情页签">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={memberDetailTab === "config"}
+                        className={`member-detail-tab${memberDetailTab === "config" ? " is-active" : ""}`}
+                        onClick={() => {
+                          setOpenPop("none");
+                          setMemberDetailTab("config");
+                        }}
+                      >
+                        <span>运行配置</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={memberDetailTab === "profile"}
+                        className={`member-detail-tab${memberDetailTab === "profile" ? " is-active" : ""}`}
+                        onClick={() => {
+                          flushPendingMemberSave();
+                          setOpenPop("none");
+                          setMemberDetailTab("profile");
+                        }}
+                      >
+                        <span>{styleCopy.memberProfileTabLabel}</span>
+                        {hasAgentProfileContent(selectedAgent?.profile ?? draft.profile) && (
+                          <span className="member-detail-tab-dot" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+
+                    {memberDetailTab === "profile" ? (
+                      <AgentProfilePane
+                        agent={selectedAgent ?? draft}
+                        onProfileSaved={handleProfileSaved}
+                        onFeedback={handleProfileFeedback}
+                      />
+                    ) : (
+                      <>
                     {/* Grouped macOS Card 1: Harness & Model */}
                     <div className="inset-group">
                       <div
@@ -1940,6 +2011,8 @@ export function SettingsModal({
                         </label>
                       </div>
                     </details>
+                      </>
+                    )}
                   </div>
 
                   <div className="member-detail-foot">

@@ -23,6 +23,24 @@ export interface UIStyleSnapshot {
   presets: CatCafePreset[];
 }
 
+export interface AgentProfile {
+  summary: string;
+  strengths: string;
+  cautions: string;
+  autoUpdate: boolean;
+  sources: string[];
+  updatedAt?: string;
+}
+
+export interface AgentProfilePatch {
+  summary?: string;
+  strengths?: string;
+  cautions?: string;
+  autoUpdate?: boolean;
+  sources?: string[];
+  clear?: boolean;
+}
+
 export interface Agent {
   id: string;
   name: string;
@@ -35,6 +53,7 @@ export interface Agent {
   model: string;
   reasoningEffort: string;
   aliases: string[];
+  profile?: AgentProfile;
   available: boolean;
   runtimeUnavailable?: boolean;
   runtimeUnavailableReason?: string;
@@ -1431,6 +1450,11 @@ export const api = {
     ),
   updateAgent: (id: string, a: Partial<Agent> & { resetDefaultName?: boolean }) =>
     req<Agent>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(a) }),
+  updateAgentProfile: (id: string, patch: AgentProfilePatch) =>
+    req<Agent>(`/api/v1/agents/${encodeURIComponent(id)}/profile`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
   reorderAgents: (ids: string[]) =>
     req<{ agents: Agent[] }>("/api/v1/agents/order", {
       method: "PUT",

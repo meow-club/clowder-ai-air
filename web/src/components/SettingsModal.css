@@ -901,6 +901,58 @@ body.is-reordering-members * {
   color: var(--ink-strong);
 }
 
+/* Member detail sub-tabs (Plan C: 运行配置 | 猫猫画像) */
+.member-detail-tabs {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--hairline);
+  margin-top: -2px;
+  flex-shrink: 0;
+}
+
+.member-detail-tab {
+  position: relative;
+  height: 30px;
+  padding: 0 1px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: color 120ms ease;
+}
+
+.member-detail-tab:hover {
+  color: var(--ink-strong);
+}
+
+.member-detail-tab.is-active {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.member-detail-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ink-strong);
+}
+
+.member-detail-tab-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--blue);
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
 @media (max-width: 520px) {
   .settings-modal.is-feedback .settings-nav {
     width: 104px;

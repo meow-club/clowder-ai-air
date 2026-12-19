@@ -177,3 +177,57 @@ func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
 		t.Fatalf("expected endless mode CLI overview to retain other commands:\n%s", endlessPrompt)
 	}
 }
+
+func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
+	topic := store.Topic{ID: "topic-prof", Title: "画像注入验证"}
+
+	// Empty profiles keep the 3-column table with zero noise.
+	selfEmpty := store.Agent{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity", Model: "gemini-4-neon", Available: true}
+	peerEmpty := store.Agent{ID: "codex", Name: "砚砚", DisplayName: "砚砚", Adapter: "codex", Model: "gpt-6.3-astra", Available: true}
+	plain := buildSystemPromptForOS(selfEmpty, topic, []store.Agent{selfEmpty, peerEmpty}, true, nil, "", TopicLineageContext{}, "darwin")
+	if !strings.Contains(plain, "| ID | 名称 | 执行组合 |") {
+		t.Fatalf("expected 3-column teammate table when profiles are empty:\n%s", plain)
+	}
+	if strings.Contains(plain, "一句话分工") || strings.Contains(plain, "队友画像参考") || strings.Contains(plain, "你的协作画像") {
+		t.Fatalf("expected no profile sections when profiles are empty:\n%s", plain)
+	}
+
+	// Populated profiles inject self profile, 4th column summary, and detailed teammate reference.
+	selfPop := selfEmpty
+	selfPop.Profile = store.AgentProfile{
+		Summary:    "全线主力 · UI 原型与全栈落地",
+		Strengths:  "快速产出可交互原型并端到端实现",
+		Cautions:   "注意发版不更本机",
+		AutoUpdate: true,
+	}
+	peerPop := peerEmpty
+	peerPop.Profile = store.AgentProfile{
+		Summary:    "严谨审校与实验纠偏",
+		Strengths:  "擅长找边界条件漏洞和复核实验数据",
+		Cautions:   "不要让它负责极简重构第一刀",
+		AutoUpdate: false,
+	}
+	peerSilent := store.Agent{ID: "devin", Name: "丁丁", DisplayName: "丁丁", Adapter: "devin", Available: true}
+
+	withProf := buildSystemPromptForOS(selfPop, topic, []store.Agent{selfPop, peerPop, peerSilent}, true, nil, "", TopicLineageContext{}, "darwin")
+	for _, want := range []string{
+		"- 你的协作画像：全线主力 · UI 原型与全栈落地",
+		"  - 擅长：快速产出可交互原型并端到端实现",
+		"  - 注意：注意发版不更本机",
+		"| ID | 名称 | 执行组合 | 一句话分工 |",
+		"| `codex` | 砚砚 | `codex × gpt-6.3-astra` | 严谨审校与实验纠偏 |",
+		"| `devin` | 丁丁 | `devin` | — |",
+		"## 队友画像参考（交接与并行拆活时自主参考）",
+		"- **砚砚**（`codex`）：",
+		"  - 擅长：擅长找边界条件漏洞和复核实验数据",
+		"  - 注意：不要让它负责极简重构第一刀",
+		"`agent`（猫猫画像）",
+	} {
+		if !strings.Contains(withProf, want) {
+			t.Errorf("system prompt with profiles missing %q:\n%s", want, withProf)
+		}
+	}
+	if strings.Contains(withProf, "- **丁丁**（`devin`）") {
+		t.Errorf("expected empty-profile teammate omitted from detailed reference:\n%s", withProf)
+	}
+}

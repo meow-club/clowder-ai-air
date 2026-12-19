@@ -249,7 +249,8 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 		return OrganizeResult{}, runErr
 	}
 
-	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), cfg, mems, loops, deltaMsgs)
+	allAgents, _ := m.store.ListResolvedAgents(ctx)
+	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), cfg, mems, loops, allAgents, deltaMsgs)
 
 	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)
 	defer cancel()
@@ -309,18 +310,19 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 	return res, nil
 }
 
-func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, deltaMsgs []store.RecentCrossTopicMessage) (string, string) {
+func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage) (string, string) {
 	var sys strings.Builder
 	sys.WriteString("你是猫咖（Clowder）的日常主猫，当前正在执行一次静默后台「记忆整理与主动性判断」。\n")
-	sys.WriteString("你的目标不是写流水账摘要，而是穿透用户的跨话题对话，更新精炼的活记忆、维护挂念清单，并在真正值得时克制地主动说一句自然短消息。\n\n")
+	sys.WriteString("你的目标不是写流水账摘要，而是穿透用户的跨话题对话，更新精炼的活记忆、维护挂念清单与各成员的猫猫画像，并在真正值得时克制地主动说一句自然短消息。\n\n")
 	sys.WriteString("# 硬性纪律\n")
-	sys.WriteString("1. **无依据绝不瞎编**：没有明确对话证据的记忆必须保持原样或留空，严禁凑字数写空泛客套话。\n")
-	sys.WriteString("2. **尊重锁定**：标为 `[锁定·只读]` 的记忆绝对不要修改。\n")
-	sys.WriteString("3. **终态原地重写**：每条记忆都要精炼、删旧留新，严格控制在字数上限内。\n")
-	sys.WriteString("4. **差量触发，全史可查**：如发现有趣线索（例如反复出现的借口、跨项目共同目标、过往身体不适），可以自由调用 `clowder session search \"关键词\"` 和 `clowder session read <ref>` 翻查历史旧话题交叉印证。\n")
-	sys.WriteString("5. **默认闭嘴门禁**：绝大多数整理回合只需要静默更新记忆/挂念即可结束！**仅当**存在到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
+	sys.WriteString("1. **无依据绝不瞎编**：没有明确对话证据的记忆与猫猫画像必须保持原样或留空，严禁凑字数写空泛客套话或按模型名称硬猜能力。\n")
+	sys.WriteString("2. **尊重锁定**：标为 `[锁定·只读]` 的记忆或成员画像绝对不要修改。\n")
+	sys.WriteString("3. **终态原地重写**：每条记忆和猫猫画像都要精炼、删旧留新，严格控制在字数上限内；猫猫画像既要写擅长方向，也要敢写真实短板与避坑提醒。\n")
+	sys.WriteString("4. **差量触发，全史可查**：如发现有趣线索（例如反复出现的借口、跨项目共同目标、过往身体不适或某只猫的典型强项/踩坑），可以自由调用 `clowder session search \"关键词\"` 和 `clowder session read <ref>` 翻查历史旧话题交叉印证。\n")
+	sys.WriteString("5. **默认闭嘴门禁**：绝大多数整理回合只需要静默更新记忆/画像/挂念即可结束！**仅当**存在到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
 	sys.WriteString("# 可用 CLI 命令\n")
 	sys.WriteString("- 更新记忆：`\"$CLOWDER_BIN\" companion memory set <id> --content \"精炼正文\" [--sources \"话题1,话题2\"]`\n")
+	sys.WriteString("- 更新猫猫画像（仅限有实证且未锁定成员）：`\"$CLOWDER_BIN\" agent profile set <成员ID> [--summary \"40字内分工\"] [--strengths \"160字内擅长\"] [--cautions \"160字内短板与避坑\"] [--sources \"话题1,话题2\"]`\n")
 	sys.WriteString("- 新增挂念：`\"$CLOWDER_BIN\" companion loop add \"简短标题\" --when \"今天下午|明天上午|3 天后|本周末\" [--desc \"具体关心/跟进内容\"] [--memory <记忆ID>]`\n")
 	sys.WriteString("- 闭环/推迟挂念：`\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --when \"后天上午\"`\n")
 	sys.WriteString("- 主动向用户开口（仅真值得说时）：`\"$CLOWDER_BIN\" companion say \"30~100字自然短消息\" [--cue \"简短来源标签\"]`\n")
@@ -342,7 +344,35 @@ func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []Ope
 			mem.ID, mem.Title, mem.MaxChars, lockNote, mem.Prompt, content)
 	}
 
-	usr.WriteString("\n## 二、当前待跟进挂念\n")
+	if len(agents) > 0 {
+		usr.WriteString("\n## 二、当前猫猫画像（用于团队协作参考）\n")
+		for _, ag := range agents {
+			lockNote := "可自动更新"
+			if !ag.Profile.AutoUpdate {
+				lockNote = "锁定·只读"
+			}
+			spec := ag.Adapter
+			if ag.Model != "" {
+				spec += " × " + ag.Model
+			}
+			fmt.Fprintf(&usr, "- `%s` **%s**（`%s` · %s）\n", ag.ID, ag.DisplayName, spec, lockNote)
+			if !ag.Profile.HasContent() {
+				usr.WriteString("  - 现有画像：（当前为空）\n")
+				continue
+			}
+			if ag.Profile.Summary != "" {
+				fmt.Fprintf(&usr, "  - 一句话分工：%s\n", ag.Profile.Summary)
+			}
+			if ag.Profile.Strengths != "" {
+				fmt.Fprintf(&usr, "  - 擅长方向：%s\n", strings.ReplaceAll(ag.Profile.Strengths, "\n", " "))
+			}
+			if ag.Profile.Cautions != "" {
+				fmt.Fprintf(&usr, "  - 短板与避坑：%s\n", strings.ReplaceAll(ag.Profile.Cautions, "\n", " "))
+			}
+		}
+	}
+
+	usr.WriteString("\n## 三、当前待跟进挂念\n")
 	pendingCnt := 0
 	for _, lp := range loops {
 		if lp.Status == "done" {
@@ -363,7 +393,7 @@ func buildOrganizerPrompts(now time.Time, cfg Config, mems []Memory, loops []Ope
 		usr.WriteString("- （当前无待跟进挂念）\n")
 	}
 
-	usr.WriteString("\n## 三、近期跨话题增量消息\n")
+	usr.WriteString("\n## 四、近期跨话题增量消息\n")
 	if len(deltaMsgs) == 0 {
 		usr.WriteString("（本次由到期挂念触发，无新增跨话题消息）\n")
 	} else {
