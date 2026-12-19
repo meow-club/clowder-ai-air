@@ -6,6 +6,7 @@ import {
   BellRing,
   Cat,
   Check,
+  ChevronDown,
   Monitor,
   Moon,
   RefreshCw,
@@ -16,7 +17,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   checkForAppUpdate,
   getAppUpdateState,
@@ -121,20 +122,22 @@ export function GeneralSettingsTab({
   onChangeNotificationPrefs,
 }: GeneralSettingsTabProps) {
   const { t, L } = useI18n();
+  const fonts = useSyncExternalStore(subscribeFonts, getFonts, getFonts);
+  const fontsChanged = fonts.ui !== defaultFonts.ui || fonts.content !== defaultFonts.content;
+  const [legacyMigrationOpen, setLegacyMigrationOpen] = useState(false);
   const autoArchiveDayPresets = useMemo(
     () => [
-      { value: 14, label: t("general.archive.preset.14.label"), sub: t("general.archive.preset.14.sub") },
-      { value: 60, label: t("general.archive.preset.60.label"), sub: t("general.archive.preset.60.sub") },
-      { value: 240, label: t("general.archive.preset.240.label"), sub: t("general.archive.preset.240.sub") },
-      { value: 365, label: t("general.archive.preset.365.label"), sub: t("general.archive.preset.365.sub") },
+      { value: 30, label: L("30 天", "30 days"), sub: L("1 个月", "1 month") },
+      { value: 90, label: L("90 天", "90 days"), sub: L("3 个月", "3 months") },
+      { value: 120, label: L("120 天", "120 days"), sub: L("默认", "Default") },
+      { value: 180, label: L("180 天", "180 days"), sub: L("半年", "6 months") },
     ],
-    [t],
+    [L],
   );
   const eventRows = useMemo<
     {
       kind: NotificationKind;
       title: string;
-      shortHint: string;
       desc: string;
     }[]
   >(
@@ -142,7 +145,6 @@ export function GeneralSettingsTab({
       {
         kind: "ping",
         title: L("@我 / 等你回复", "Mentions / Needs reply"),
-        shortHint: L("ping 或外部事件", "Ping or external event"),
         desc: L(
           "成员调用 clowder ping 主动 @ 你，或外部事件进入「待我回复」",
           "When a member pings you via `clowder ping` or an external event awaits your reply",
@@ -151,7 +153,6 @@ export function GeneralSettingsTab({
       {
         kind: "error",
         title: L("运行出错 / 需要重登", "Errors / Re-auth needed"),
-        shortHint: L("中断或凭证过期", "Interrupted or expired"),
         desc: L(
           "成员异常中断、自动重试耗尽或本机 CLI 登录凭证过期",
           "When an agent errors out, exhausts retries, or needs CLI re-authentication",
@@ -160,7 +161,6 @@ export function GeneralSettingsTab({
       {
         kind: "done",
         title: L("后台任务完成", "Background turn finished"),
-        shortHint: L("整轮收工", "All replies complete"),
         desc: L(
           "话题内整轮所有成员回复收工（手动停止不触发）",
           "When all agents finish a turn in a topic (skipped on manual stop)",
@@ -169,7 +169,6 @@ export function GeneralSettingsTab({
       {
         kind: "work",
         title: L("新作品交稿", "New work published"),
-        shortHint: L("新版本发布", "New version saved"),
         desc: L(
           "成员发布新版本交互原型、图表或文档作品",
           "When an agent publishes a new interactive prototype, chart, or document",
@@ -553,35 +552,71 @@ export function GeneralSettingsTab({
     }
   })();
 
+  const isNewTopicBottom = newTopicButtonPosition === "bottom";
+  const renderThumbSidebar = () => (
+    <div className={`general-thumb-sb${isNewTopicBottom ? " is-btn-bottom" : ""}`}>
+      {isNewTopicBottom ? (
+        <>
+          <div className="general-thumb-sb-lines">
+            <span className="general-thumb-dot" />
+            <span className="general-thumb-dot" />
+          </div>
+          <span className="general-thumb-dot is-on" />
+        </>
+      ) : (
+        <div className="general-thumb-sb-lines">
+          <span className="general-thumb-dot is-on" />
+          <span className="general-thumb-dot" />
+          <span className="general-thumb-dot" />
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="settings-body settings-body-general">
       <div className="general-sec-head">
-        <span>{t("general.appearance.title")}</span>
-        {backendConn.status !== "connected" && (
-          <span
-            className={`general-conn-chip${backendConn.status === "disconnected" ? " is-offline" : ""}`}
-            role="status"
-            aria-live="polite"
-          >
-            <WifiOff size={11} aria-hidden="true" />
-            <span>
-              {backendConn.status === "reconnecting"
-                ? t("general.appearance.connReconnecting")
-                : t("general.appearance.connLost")}
+        <span className="general-sec-title-wrap">
+          <span>{L("外观与显示", "Appearance & Display")}</span>
+          {backendConn.status !== "connected" && (
+            <span
+              className={`general-conn-chip${backendConn.status === "disconnected" ? " is-offline" : ""}`}
+              role="status"
+              aria-live="polite"
+            >
+              <WifiOff size={11} aria-hidden="true" />
+              <span>
+                {backendConn.status === "reconnecting"
+                  ? t("general.appearance.connReconnecting")
+                  : t("general.appearance.connLost")}
+              </span>
+              {backendConn.status === "disconnected" && (
+                <button
+                  type="button"
+                  className="general-conn-retry"
+                  disabled={backendConn.checking}
+                  onClick={() => void retryBackendConnection()}
+                >
+                  {t("general.appearance.connRetry")}
+                </button>
+              )}
             </span>
-            {backendConn.status === "disconnected" && (
-              <button
-                type="button"
-                className="general-conn-retry"
-                disabled={backendConn.checking}
-                onClick={() => void retryBackendConnection()}
-              >
-                {t("general.appearance.connRetry")}
-              </button>
-            )}
-          </span>
-        )}
+          )}
+        </span>
+        <span className="general-sec-right">
+          {fontsChanged && (
+            <button
+              type="button"
+              className="general-reset-link"
+              onClick={() => setFonts(defaultFonts)}
+            >
+              {L("恢复默认字号", "Reset font sizes")}
+            </button>
+          )}
+          <span className="general-sec-meta">{L("仅当前设备生效", "This device only")}</span>
+        </span>
       </div>
+
       <div className="general-look-grid">
         <button
           type="button"
@@ -592,11 +627,7 @@ export function GeneralSettingsTab({
           onClick={() => void onSelectUIStyle("catcafe")}
         >
           <div className="general-thumb general-thumb-cat" aria-hidden="true">
-            <div className="general-thumb-sb">
-              <span className="general-thumb-dot is-on" />
-              <span className="general-thumb-dot" />
-              <span className="general-thumb-dot" />
-            </div>
+            {renderThumbSidebar()}
             <div className="general-thumb-main">
               <div className="general-thumb-msg">
                 <span className="general-thumb-av is-cat">
@@ -627,11 +658,7 @@ export function GeneralSettingsTab({
           onClick={() => void onSelectUIStyle("minimal")}
         >
           <div className="general-thumb general-thumb-min" aria-hidden="true">
-            <div className="general-thumb-sb">
-              <span className="general-thumb-dot is-on" />
-              <span className="general-thumb-dot" />
-              <span className="general-thumb-dot" />
-            </div>
+            {renderThumbSidebar()}
             <div className="general-thumb-main">
               <div className="general-thumb-msg">
                 <span className="general-thumb-av is-min">
@@ -724,57 +751,8 @@ export function GeneralSettingsTab({
         </div>
       )}
 
-      <FontSettings />
-
       <div className="inset-group">
-        <div className="general-inset-row">
-          <div className="general-row-copy">
-            <div className="general-row-inline">
-              <span className="general-row-title">{t("general.language.title")}</span>
-              <span className="general-row-hint">
-                {localePref === "auto"
-                  ? t("general.language.hintAuto", {
-                      resolved:
-                        resolvedLocale === "en"
-                          ? t("general.language.resolved.en")
-                          : t("general.language.resolved.zh-CN"),
-                    })
-                  : t("general.language.hintManual")}
-              </span>
-            </div>
-          </div>
-          <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label={t("general.language.title")}>
-              <button
-                type="button"
-                className={`theme-seg-btn${localePref === "auto" ? " is-active" : ""}`}
-                aria-pressed={localePref === "auto"}
-                disabled={switchingStyle}
-                onClick={() => void onSelectLocale("auto")}
-              >
-                <span>{t("general.language.auto")}</span>
-              </button>
-              <button
-                type="button"
-                className={`theme-seg-btn${localePref === "zh-CN" ? " is-active" : ""}`}
-                aria-pressed={localePref === "zh-CN"}
-                disabled={switchingStyle}
-                onClick={() => void onSelectLocale("zh-CN")}
-              >
-                <span>{t("general.language.zhCN")}</span>
-              </button>
-              <button
-                type="button"
-                className={`theme-seg-btn${localePref === "en" ? " is-active" : ""}`}
-                aria-pressed={localePref === "en"}
-                disabled={switchingStyle}
-                onClick={() => void onSelectLocale("en")}
-              >
-                <span>{t("general.language.en")}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <FontSettingsGroup uiStyle={uiStyle} fonts={fonts} />
 
         <div className="inset-div" />
 
@@ -786,7 +764,9 @@ export function GeneralSettingsTab({
             <div className="general-row-inline">
               <span className="general-row-title">{L("「新话题」按钮位置", "“New Topic” button position")}</span>
               <span className="general-row-hint">
-                {L("左上角对齐主流工具，左下角贴近输入框", "Top-left like standard apps, or bottom-left near the composer")}
+                {newTopicButtonPosition === "top"
+                  ? L("左上角对齐主流工具", "Top-left like standard apps")
+                  : L("左下角贴近输入区", "Bottom-left near the composer")}
               </span>
             </div>
           </div>
@@ -811,9 +791,13 @@ export function GeneralSettingsTab({
             </div>
           </div>
         </div>
+      </div>
 
-        <div className="inset-div" />
+      <div className="general-sec-head general-sec-gap">
+        <span>{L("对话与归档", "Chat & Archiving")}</span>
+      </div>
 
+      <div className="inset-group">
         <div className="general-inset-row">
           <div
             className="general-row-copy"
@@ -827,12 +811,12 @@ export function GeneralSettingsTab({
               <span className="general-row-hint">
                 {replyFoldMode === "expanded"
                   ? L(
-                      "所有长回复默认完整显示，可在底部手动收起",
-                      "Always expand; collapse from footer",
+                      "本机 · 默认完整展开，可在底部收起",
+                      "This device · Always expand; collapse from footer",
                     )
                   : L(
-                      "新回复首次保持展开，历史长回复默认收起",
-                      "Expand new replies once; fold older ones",
+                      "本机 · 新回复首次展开，历史折叠",
+                      "This device · Expand new replies once; fold older ones",
                     )}
               </span>
             </div>
@@ -858,10 +842,119 @@ export function GeneralSettingsTab({
             </div>
           </div>
         </div>
+
+        <div className="inset-div" />
+
+        <div className="general-inset-row">
+          <div
+            className="general-row-copy"
+            title={L(
+              "全局生效：超过设定天数无新消息的话题自动移入已归档（保留消息、附件与检索，发消息可自动恢复）；自动跳过置顶、运行中、待回复与定时复用话题",
+              "Applies globally: topics with no new messages beyond this window fold into Archived (history, attachments, and search stay intact; new messages wake them). Skips pinned, working, needs-reply, and scheduled topics.",
+            )}
+          >
+            <div className="general-row-inline">
+              <span className="general-row-title">{L("闲置自动归档", "Auto-Archive")}</span>
+              <span className="general-row-hint">
+                {!autoArchiveLoaded
+                  ? L("读取配置中…", "Loading settings…")
+                  : autoArchive.enabled
+                    ? autoArchive.eligibleCount > 0
+                      ? L(
+                          `全局 · 超过 ${autoArchive.days} 天收纳（当前 ${autoArchive.eligibleCount} 个已超期）`,
+                          `Global · After ${autoArchive.days} idle days (${autoArchive.eligibleCount} ready)`,
+                        )
+                      : L(
+                          `全局 · 超过 ${autoArchive.days} 天无新消息自动收纳`,
+                          `Global · Archive after ${autoArchive.days} idle days`,
+                        )
+                    : L("全局 · 已关闭，仅手动归档", "Global · Off, manual archive only")}
+              </span>
+            </div>
+            {autoArchiveFeedback && (
+              <div className="general-row-feedback">{autoArchiveFeedback}</div>
+            )}
+          </div>
+          <div className="general-row-ctrl">
+            {autoArchiveLoaded && autoArchive.enabled && autoArchive.eligibleCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={autoArchiveRunning || autoArchiveSaving}
+                title={L(
+                  `立即归档 ${autoArchive.eligibleCount} 个已超过 ${autoArchive.days} 天未活跃的话题`,
+                  `Archive ${autoArchive.eligibleCount} topic(s) idle for over ${autoArchive.days} days now`,
+                )}
+                onClick={() => void handleRunAutoArchiveNow()}
+              >
+                <Archive size={12} />
+                <span>
+                  {autoArchiveRunning
+                    ? L("归档中…", "Archiving…")
+                    : L(`立即归档 (${autoArchive.eligibleCount})`, `Archive now (${autoArchive.eligibleCount})`)}
+                </span>
+              </button>
+            )}
+            {autoArchive.enabled && (
+              <NumberField
+                value={autoArchive.days}
+                min={1}
+                max={3650}
+                step={15}
+                unit={t("general.archive.daysUnit")}
+                variant="inset"
+                size="sm"
+                popTitle={L("静置天数", "Idle window")}
+                rangeHint={L("1 – 3650 天", "1 – 3650 days")}
+                presets={autoArchiveDayPresets}
+                slider={{ min: 7, max: 365, step: 1 }}
+                disabled={!autoArchiveLoaded || autoArchiveSaving}
+                ariaLabel={L("静置天数", "Idle days")}
+                title={L("调整自动归档静置天数（1 - 3650 天）", "Adjust auto-archive idle days (1–3650)")}
+                onChange={(days) => setAutoArchive((prev) => ({ ...prev, days }))}
+                onCommit={(days) => {
+                  void saveAutoArchiveConfig({ enabled: autoArchive.enabled, days });
+                }}
+              />
+            )}
+            <div className="theme-seg">
+              <button
+                type="button"
+                className={`theme-seg-btn${autoArchive.enabled ? " is-active" : ""}`}
+                disabled={!autoArchiveLoaded || autoArchiveSaving}
+                onClick={() => {
+                  if (!autoArchive.enabled) {
+                    void saveAutoArchiveConfig({
+                      enabled: true,
+                      days: autoArchive.days,
+                    });
+                  }
+                }}
+              >
+                <span>{L("开启", "On")}</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${!autoArchive.enabled ? " is-active" : ""}`}
+                disabled={!autoArchiveLoaded || autoArchiveSaving}
+                onClick={() => {
+                  if (autoArchive.enabled) {
+                    void saveAutoArchiveConfig({
+                      enabled: false,
+                      days: autoArchive.days,
+                    });
+                  }
+                }}
+              >
+                <span>{L("关闭", "Off")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>{L("通知与提示音", "Notifications & Sound")}</span>
+      <div className="general-sec-head general-sec-gap">
+        <span>{L("通知与提醒", "Notifications & Alerts")}</span>
         <span className="general-sec-meta">{L("仅当前设备生效", "This device only")}</span>
       </div>
 
@@ -1101,211 +1194,92 @@ export function GeneralSettingsTab({
             </button>
           </div>
         </div>
-      </div>
 
-      <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>{L("提醒场景", "Events")}</span>
-      </div>
+        <div className="inset-div" />
 
-      <div className="inset-group">
-        {eventRows.map((row, idx) => (
-          <div key={row.kind}>
-            {idx > 0 && <div className="inset-div" />}
-            <div className="general-event-row">
-              <label className="general-event-check" title={row.desc}>
-                <input
-                  type="checkbox"
-                  checked={notificationPrefs.events[row.kind]}
-                  onChange={(e) => handleToggleEvent(row.kind, e.target.checked)}
-                />
-                <span className="general-event-title">{row.title}</span>
-                <span className="general-event-hint">{row.shortHint}</span>
-              </label>
-              <button
-                type="button"
-                className="icon-btn notify-preview-btn"
-                title={L(`试听「${row.title}」提示音`, `Preview "${row.title}" sound`)}
-                onClick={() => playAlertSound(row.kind, notificationPrefs.soundVolume)}
-              >
-                <Volume2 size={14} />
-              </button>
-            </div>
+        <div className="general-events-block">
+          <div className="general-events-subhead">{L("触发提醒的场景", "Notify on events")}</div>
+          <div className="general-events-grid">
+            {eventRows.map((row) => (
+              <div key={row.kind} className="general-event-cell">
+                <label className="general-event-check" title={row.desc}>
+                  <input
+                    type="checkbox"
+                    checked={notificationPrefs.events[row.kind]}
+                    onChange={(e) => handleToggleEvent(row.kind, e.target.checked)}
+                  />
+                  <span className="general-event-title">{row.title}</span>
+                </label>
+                <button
+                  type="button"
+                  className="icon-btn notify-preview-btn"
+                  title={L(`试听「${row.title}」提示音`, `Preview "${row.title}" sound`)}
+                  onClick={() => playAlertSound(row.kind, notificationPrefs.soundVolume)}
+                >
+                  <Volume2 size={13} />
+                </button>
+              </div>
+            ))}
           </div>
-        ))}
+        </div>
       </div>
 
-      <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>{L("话题与归档", "Topics & Auto-Archive")}</span>
-        <span className="general-sec-meta">{L("全局生效", "Applies globally")}</span>
+      <div className="general-sec-head general-sec-gap">
+        <span>{L("语言与系统", "Language & System")}</span>
       </div>
 
       <div className="inset-group">
         <div className="general-inset-row">
-          <div
-            className="general-row-copy"
-            title={L(
-              "超过设定天数无新消息的话题自动移入已归档（保留消息、附件与检索，发消息可自动恢复）；自动跳过置顶、运行中、待回复与定时复用话题",
-              "Topics with no new messages beyond this window fold into Archived (history, attachments, and search stay intact; new messages wake them). Skips pinned, working, needs-reply, and scheduled topics.",
-            )}
-          >
+          <div className="general-row-copy">
             <div className="general-row-inline">
-              <span className="general-row-title">{L("闲置自动归档", "Auto-Archive")}</span>
+              <span className="general-row-title">{t("general.language.title")}</span>
               <span className="general-row-hint">
-                {!autoArchiveLoaded
-                  ? L("读取配置中…", "Loading settings…")
-                  : autoArchive.enabled
-                    ? L(
-                        `超过 ${autoArchive.days} 天无新消息自动收纳`,
-                        `Archive after ${autoArchive.days} idle days`,
-                      )
-                    : L("已关闭 · 仅手动归档", "Off · manual archive only")}
+                {localePref === "auto"
+                  ? t("general.language.hintAuto", {
+                      resolved:
+                        resolvedLocale === "en"
+                          ? t("general.language.resolved.en")
+                          : t("general.language.resolved.zh-CN"),
+                    })
+                  : t("general.language.hintManual")}
               </span>
             </div>
-            {autoArchiveFeedback && (
-              <div className="general-row-feedback">{autoArchiveFeedback}</div>
-            )}
           </div>
           <div className="general-row-ctrl">
-            {autoArchiveLoaded && autoArchive.enabled && autoArchive.eligibleCount > 0 && (
+            <div className="theme-seg" role="group" aria-label={t("general.language.title")}>
               <button
                 type="button"
-                className="btn btn-sm"
-                disabled={autoArchiveRunning || autoArchiveSaving}
-                title={L(
-                  `立即归档 ${autoArchive.eligibleCount} 个已超过 ${autoArchive.days} 天未活跃的话题`,
-                  `Archive ${autoArchive.eligibleCount} topic(s) idle for over ${autoArchive.days} days now`,
-                )}
-                onClick={() => void handleRunAutoArchiveNow()}
+                className={`theme-seg-btn${localePref === "auto" ? " is-active" : ""}`}
+                aria-pressed={localePref === "auto"}
+                disabled={switchingStyle}
+                onClick={() => void onSelectLocale("auto")}
               >
-                <Archive size={12} />
-                <span>
-                  {autoArchiveRunning
-                    ? L("归档中…", "Archiving…")
-                    : L(`立即归档 (${autoArchive.eligibleCount})`, `Archive now (${autoArchive.eligibleCount})`)}
-                </span>
-              </button>
-            )}
-            <div className="theme-seg">
-              <button
-                type="button"
-                className={`theme-seg-btn${autoArchive.enabled ? " is-active" : ""}`}
-                disabled={!autoArchiveLoaded || autoArchiveSaving}
-                onClick={() => {
-                  if (!autoArchive.enabled) {
-                    void saveAutoArchiveConfig({
-                      enabled: true,
-                      days: autoArchive.days,
-                    });
-                  }
-                }}
-              >
-                <span>{L("开启", "On")}</span>
+                <span>{t("general.language.auto")}</span>
               </button>
               <button
                 type="button"
-                className={`theme-seg-btn${!autoArchive.enabled ? " is-active" : ""}`}
-                disabled={!autoArchiveLoaded || autoArchiveSaving}
-                onClick={() => {
-                  if (autoArchive.enabled) {
-                    void saveAutoArchiveConfig({
-                      enabled: false,
-                      days: autoArchive.days,
-                    });
-                  }
-                }}
+                className={`theme-seg-btn${localePref === "zh-CN" ? " is-active" : ""}`}
+                aria-pressed={localePref === "zh-CN"}
+                disabled={switchingStyle}
+                onClick={() => void onSelectLocale("zh-CN")}
               >
-                <span>{L("关闭", "Off")}</span>
+                <span>{t("general.language.zhCN")}</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${localePref === "en" ? " is-active" : ""}`}
+                aria-pressed={localePref === "en"}
+                disabled={switchingStyle}
+                onClick={() => void onSelectLocale("en")}
+              >
+                <span>{t("general.language.en")}</span>
               </button>
             </div>
           </div>
         </div>
 
-        {autoArchive.enabled && (
-          <>
-            <div className="inset-div" />
-            <div className="general-inset-row">
-              <div
-                className="general-row-copy"
-                title={L(
-                  "按话题最后消息时间计算，保留消息、附件与全文搜索；置顶、运行中、待回复与定时复用话题始终豁免",
-                  "Measured from last message time; history, attachments, and search stay intact. Pinned, working, needs-reply, and scheduled topics are exempt.",
-                )}
-              >
-                <div className="general-row-inline">
-                  <span className="general-row-title">{L("静置天数", "Idle window")}</span>
-                  <span className="general-row-hint">
-                    {autoArchive.eligibleCount > 0
-                      ? L(
-                          `当前 ${autoArchive.eligibleCount} 个话题已超期`,
-                          `${autoArchive.eligibleCount} topic(s) ready to archive`,
-                        )
-                      : L(
-                          "跳过置顶、待回复与定时复用话题",
-                          "Excludes pinned, needs-reply, and scheduled topics",
-                        )}
-                  </span>
-                </div>
-              </div>
-              <div className="general-row-ctrl">
-                <div className="theme-seg">
-                  {[30, 90, 120, 180].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      className={`theme-seg-btn${autoArchive.days === d ? " is-active" : ""}`}
-                      disabled={!autoArchiveLoaded || autoArchiveSaving}
-                      onClick={() => {
-                        if (autoArchive.days !== d) {
-                          void saveAutoArchiveConfig({ enabled: true, days: d });
-                        }
-                      }}
-                    >
-                      <span>{L(`${d}天`, `${d}d`)}</span>
-                    </button>
-                  ))}
-                </div>
-                <NumberField
-                  value={autoArchive.days}
-                  min={1}
-                  max={3650}
-                  step={15}
-                  unit={t("general.archive.daysUnit")}
-                  variant="inset"
-                  size="sm"
-                  popTitle={L("自定义归档天数", "Custom archive window")}
-                  rangeHint={L("1 – 3650 天", "1 – 3650 days")}
-                  presets={autoArchiveDayPresets}
-                  slider={{ min: 7, max: 365, step: 1 }}
-                  disabled={!autoArchiveLoaded || autoArchiveSaving}
-                  ariaLabel={L("自定义静置天数", "Custom idle days")}
-                  title={L("自定义静置天数（1 - 3650 天）", "Custom idle days (1–3650)")}
-                  onChange={(days) => setAutoArchive((prev) => ({ ...prev, days }))}
-                  onCommit={(days) => {
-                    void saveAutoArchiveConfig({ enabled: autoArchive.enabled, days });
-                  }}
-                />
-              </div>
-            </div>
-          </>
-        )}
-      </div>
+        <div className="inset-div" />
 
-      <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>{L("从旧版 Clowder AI 搬家", "Move from Clowder AI")}</span>
-      </div>
-      <LegacyMigration
-        variant="settings"
-        agents={migrationAgents}
-        onStarted={onMigrationStarted}
-        onOpenTopic={onOpenMigrationTopic}
-        onConfigure={onConfigureMembers}
-      />
-
-      <div className="general-sec-head" style={{ marginTop: 2 }}>
-        <span>{L("关于与更新", "About & Updates")}</span>
-      </div>
-
-      <div className="inset-group">
         <div className="general-inset-row">
           <div className="general-row-copy">
             <div className="general-row-inline">
@@ -1465,63 +1439,181 @@ export function GeneralSettingsTab({
             )}
           </div>
         </div>
+
+        <div className="inset-div" />
+
+        <button
+          type="button"
+          className="general-inset-row general-migration-toggle"
+          aria-expanded={legacyMigrationOpen}
+          onClick={() => setLegacyMigrationOpen((open) => !open)}
+        >
+          <div className="general-row-copy">
+            <div className="general-row-inline">
+              <span className="general-row-title">{L("从旧版 Clowder AI 搬家", "Move from Clowder AI")}</span>
+              <span className="general-row-hint">
+                {L("扫描并导入旧版话题与记忆", "Scan and import legacy topics & memory")}
+              </span>
+            </div>
+          </div>
+          <span className="general-migration-caret" aria-hidden="true">
+            <ChevronDown
+              size={14}
+              className={legacyMigrationOpen ? "is-open" : undefined}
+            />
+          </span>
+        </button>
       </div>
+
+      {legacyMigrationOpen && (
+        <LegacyMigration
+          variant="settings"
+          agents={migrationAgents}
+          onStarted={onMigrationStarted}
+          onOpenTopic={onOpenMigrationTopic}
+          onConfigure={onConfigureMembers}
+        />
+      )}
     </div>
   );
 }
 
-function FontSettings() {
+function FontSettingsGroup({
+  uiStyle,
+  fonts,
+}: {
+  uiStyle: UIStyle;
+  fonts: typeof defaultFonts;
+}) {
   const { L } = useI18n();
-  const fonts = useSyncExternalStore(subscribeFonts, getFonts, getFonts);
-  const changed = fonts.ui !== defaultFonts.ui || fonts.content !== defaultFonts.content;
-  const labels = [L("紧凑", "Compact"), L("默认", "Default"), L("舒适", "Comfortable"), L("大", "Large")];
+  const codeSize = Math.max(11, fonts.content - 2);
+  const rows: Array<{
+    field: "ui" | "content";
+    title: string;
+    hint: string;
+    min: number;
+    max: number;
+    defaultVal: number;
+  }> = [
+    {
+      field: "ui",
+      title: L("界面字号", "Interface size"),
+      hint: L("侧栏、菜单与按钮", "Sidebar, menus & controls"),
+      min: fontMin,
+      max: fontMax.ui,
+      defaultVal: defaultFonts.ui,
+    },
+    {
+      field: "content",
+      title: L("内容字号", "Content size"),
+      hint: L("消息正文与代码块", "Message body & code"),
+      min: fontMin,
+      max: fontMax.content,
+      defaultVal: defaultFonts.content,
+    },
+  ];
+
+  const stepFont = (field: "ui" | "content", delta: number, min: number, max: number) => {
+    const next = Math.max(min, Math.min(max, fonts[field] + delta));
+    if (next !== fonts[field]) {
+      setFonts({ ...fonts, [field]: next });
+    }
+  };
+
   return (
     <>
-      <div className="general-sec-head font-settings-head">
-        <span>{L("字号", "Font size")}</span>
-        <span className="general-sec-meta">{L("仅当前设备生效", "This device only")}</span>
-        {changed && (
-          <button type="button" className="btn btn-sm" onClick={() => setFonts(defaultFonts)}>
-            {L("恢复默认", "Reset to defaults")}
-          </button>
-        )}
+      <div className="font-preview-wrap">
+        <div className="font-preview-stage">
+          <div className="font-preview-av" aria-hidden="true">
+            {uiStyle === "catcafe" ? (
+              <Cat size={12} strokeWidth={2.2} />
+            ) : (
+              <Terminal size={12} strokeWidth={2.2} />
+            )}
+          </div>
+          <div className="font-preview-body">
+            <div className="font-preview-meta">
+              <span className="font-preview-author">
+                {uiStyle === "catcafe" ? L("斑斑", "Banban") : "Antigravity"}
+              </span>
+              <span className="font-preview-badge">
+                {L(`正文 ${fonts.content}px · 代码 ${codeSize}px`, `Body ${fonts.content}px · Code ${codeSize}px`)}
+              </span>
+            </div>
+            <div className="font-preview-text">
+              {L("字号修改即时生效，行内代码 ", "Changes apply immediately, and inline code ")}
+              <code className="font-preview-code">x = 42</code>
+              {L(" 随正文自动缩放。", " scales with body text.")}
+            </div>
+          </div>
+        </div>
       </div>
-      <div className="inset-group">
-        {(["ui", "content"] as const).map((field) => {
-          const ui = field === "ui";
-          const title = ui ? L("界面字号", "Interface size") : L("内容字号", "Content size");
-          const values = ui ? [12, 14, 16, 18] : [13, 15, 17, 20];
-          const range = { min: fontMin, max: fontMax[field], step: 1 };
-          return (
-            <Fragment key={field}>
-              {!ui && <div className="inset-div" />}
-              <div className="general-inset-row font-row">
-                <div className="general-row-copy">
-                  <span className="general-row-title">{title}</span>
-                  {!ui && (
-                    <div className="font-sample">
-                      {L("成员回复", "Reply")}
-                      <code>x = 42</code>
-                    </div>
-                  )}
+
+      {rows.map((row, idx) => {
+        const value = fonts[row.field];
+        const pct = ((value - row.min) / (row.max - row.min)) * 100;
+        const ticks: number[] = [];
+        for (let v = row.min; v <= row.max; v += 1) ticks.push(v);
+        return (
+          <div key={row.field}>
+            {idx > 0 && <div className="inset-div" />}
+            <div className="general-inset-row font-slider-row">
+              <div className="general-row-copy">
+                <div className="general-row-inline">
+                  <span className="general-row-title">{row.title}</span>
+                  <span className="general-row-hint">{row.hint}</span>
                 </div>
-                <NumberField
-                  {...range}
-                  value={fonts[field]}
-                  unit="px"
-                  variant="inset"
-                  size="sm"
-                  ariaLabel={title}
-                  popTitle={title}
-                  slider={range}
-                  presets={values.map((value, i) => ({ value, label: value + " px", sub: labels[i] }))}
-                  onChange={(value: number) => setFonts({ ...fonts, [field]: value })}
-                />
               </div>
-            </Fragment>
-          );
-        })}
-      </div>
+              <div className="font-slider-ctrl">
+                <button
+                  type="button"
+                  className="font-glyph is-sm"
+                  disabled={value <= row.min}
+                  aria-label={L(`减小${row.title}`, `Decrease ${row.title}`)}
+                  title={L("减小 1px", "Decrease 1px")}
+                  onClick={() => stepFont(row.field, -1, row.min, row.max)}
+                >
+                  A
+                </button>
+                <div className="font-step-track">
+                  <div className="font-step-bg" />
+                  <div className="font-step-fill" style={{ width: `${pct}%` }} />
+                  <div className="font-step-ticks" aria-hidden="true">
+                    {ticks.map((v) => (
+                      <span
+                        key={v}
+                        className={`font-step-tick${v === row.defaultVal ? " is-default" : ""}`}
+                      />
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    className="font-step-range"
+                    min={row.min}
+                    max={row.max}
+                    step={1}
+                    value={value}
+                    aria-label={row.title}
+                    aria-valuetext={`${value} px`}
+                    onChange={(e) => setFonts({ ...fonts, [row.field]: Number(e.target.value) })}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="font-glyph is-lg"
+                  disabled={value >= row.max}
+                  aria-label={L(`增大${row.title}`, `Increase ${row.title}`)}
+                  title={L("增大 1px", "Increase 1px")}
+                  onClick={() => stepFont(row.field, 1, row.min, row.max)}
+                >
+                  A
+                </button>
+                <span className="font-val-pill">{value} px</span>
+              </div>
+            </div>
+          </div>
+        );
+      })}
     </>
   );
 }
