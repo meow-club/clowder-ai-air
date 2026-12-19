@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { openWebLink } from "../lib/openRouter";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -537,7 +538,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                           if (canOpenInViewer && a.path) {
                             onOpenFile(a.path);
                           } else if (a.url) {
-                            window.open(a.url, "_blank", "noopener,noreferrer");
+                            void openWebLink(a.url, { allowLocalPath: true });
                           }
                         }}
                       >

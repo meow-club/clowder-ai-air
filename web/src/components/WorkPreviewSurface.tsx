@@ -37,7 +37,7 @@ import {
   openExternalLink,
   openQuickBrowserLink,
   supportsDesktopQuickBrowser,
-} from "../lib/externalLink";
+} from "../lib/openRouter";
 import { isImeComposing } from "../lib/ime";
 import {
   deleteCached,
