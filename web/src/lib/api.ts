@@ -292,6 +292,7 @@ export interface AccountsSnapshot {
   providerPresets?: APIProviderPreset[];
   providerTargets?: APIProviderTarget[];
   autoSwitch: Record<string, boolean>;
+  dismissedLive?: Record<string, number>;
   magpieAvailable: boolean;
   magpieImportCount: number;
 }
@@ -1941,6 +1942,15 @@ export const api = {
     req<{ result: AccountsImportResult; snapshot: AccountsSnapshot }>(
       "/api/v1/accounts/import-magpie",
       { method: "POST" },
+    ),
+
+  rediscoverAccounts: (adapter?: string) =>
+    req<{ result: AccountsImportResult; snapshot: AccountsSnapshot }>(
+      "/api/v1/accounts/rediscover",
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: adapter || "" }),
+      },
     ),
 
   updateAccount: (id: string, patch: { alias?: string; inPool?: boolean }) =>
@@ -3605,26 +3615,26 @@ export const STATUS_META: Record<
 > = {
   needs_reply: {
     label: "等你回复",
-    color: "#c47f17",
-    tint: "rgba(196, 127, 23, 0.12)",
+    color: "var(--amber)",
+    tint: "var(--amber-tint)",
     ink: "#8a5708",
   },
   error: {
     label: "出错了",
-    color: "#d94343",
-    tint: "rgba(217, 67, 67, 0.11)",
+    color: "var(--danger)",
+    tint: "var(--danger-tint)",
     ink: "#b32626",
   },
   working: {
     label: "活跃",
-    color: "#2383e2",
-    tint: "rgba(35, 131, 226, 0.11)",
-    ink: "#155ba1",
+    color: "var(--blue)",
+    tint: "var(--blue-tint)",
+    ink: "var(--blue)",
   },
   idle: {
     label: "空闲",
-    color: "#c6c5be",
+    color: "var(--dot-idle)",
     tint: "transparent",
-    ink: "#787774",
+    ink: "var(--ink-3)",
   },
 };

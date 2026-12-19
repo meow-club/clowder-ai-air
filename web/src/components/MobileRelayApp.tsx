@@ -82,6 +82,7 @@ import {
   type AgentRuntimeBadgeMeta,
 } from "./MobileMessageItem";
 import { RelayImage } from "./RelayImage";
+import { WorkingIndicator } from "./WorkingIndicator";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { collectTopicImages, resolveLightboxGallery, type LightboxOpenRequest } from "../lib/topicImages";
 import "./MobileRelayApp.css";
@@ -1365,7 +1366,11 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             <AgentAvatar agent={topicLead} size={AVATAR_SIZE.compact} />
           ) : (
             <span className="m-bs-row-dotwrap">
-              <span className={`m-dot ${topicStatusClass(t.status)}`} />
+              {t.status === "working" ? (
+                <WorkingIndicator size={12} />
+              ) : (
+                <span className={`m-dot ${topicStatusClass(t.status)}`} />
+              )}
             </span>
           )}
           <span className="m-bs-row-main">
@@ -1382,6 +1387,8 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           </span>
           {t.unreadCount > 0 ? (
             <span className="m-topic-unread">{t.unreadCount}</span>
+          ) : t.status === "working" ? (
+            <WorkingIndicator size={12} />
           ) : (
             <span className={`m-dot ${topicStatusClass(t.status)}`} />
           )}
@@ -1416,7 +1423,11 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 )}
               </span>
               <span className="m-head-sub">
-                <span className={`m-dot ${headerDotClass}`} />
+                {headerDotClass === "is-working" ? (
+                  <WorkingIndicator size={11} />
+                ) : (
+                  <span className={`m-dot ${headerDotClass}`} />
+                )}
                 <span className="m-head-host">{activeHost.deviceName}</span>
                 {activeTopic?.projects[0] && (
                   <>
@@ -1478,7 +1489,11 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         {/* ================= Subtle Non-Destructive Connection Banner ================= */}
         {activeHost && hasLoadedContent && (hostConnecting || hostConfirmedOffline || hostLoadError) && (
           <div className={`m-conn-bar${hostConfirmedOffline || hostLoadError ? " is-warn" : ""}`}>
-            <span className={`m-dot ${hostConnecting ? "is-working" : "is-needs-reply"}`} />
+            {hostConnecting ? (
+              <WorkingIndicator size={11} />
+            ) : (
+              <span className="m-dot is-needs-reply" />
+            )}
             <span className="m-conn-bar-txt">
               {hostConnecting
                 ? "正在重连中继…"

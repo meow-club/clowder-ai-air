@@ -9,6 +9,7 @@ import {
   Settings,
 } from "lucide-react";
 import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
+import { WorkingIndicator } from "./WorkingIndicator";
 import "./NavRail.css";
 
 interface NavRailProps {
@@ -167,7 +168,7 @@ export function NavRail({
         >
           <Clock size={16} strokeWidth={1.85} />
           {schedulesRunning && (
-            <span className="nav-rail-dot is-blue is-breathing" aria-hidden="true" />
+            <WorkingIndicator size={10} className="nav-rail-working" />
           )}
         </button>
 

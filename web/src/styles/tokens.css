@@ -34,6 +34,7 @@
   --blue: #2383e2;
   --blue-hover: #0b6bcb;
   --blue-tint: rgba(35, 131, 226, 0.1);
+  --working-ring-track-opacity: 0.18;
   --green: #0f7b6c;
   --green-tint: rgba(15, 123, 108, 0.09);
   --amber: #c47f17;
@@ -105,6 +106,7 @@
   --blue: #3b93ec;
   --blue-hover: #5aa5f0;
   --blue-tint: rgba(59, 147, 236, 0.18);
+  --working-ring-track-opacity: 0.24;
   --green: #4dab9a;
   --green-tint: rgba(77, 171, 154, 0.15);
   --amber: #e6a944;

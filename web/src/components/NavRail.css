@@ -102,6 +102,18 @@
   background: var(--green);
 }
 
+.nav-rail-working {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  border-radius: 50%;
+  background: var(--shell);
+}
+
+.nav-rail-btn.is-selected .nav-rail-working {
+  background: var(--paper);
+}
+
 .nav-rail-dot.is-breathing {
   animation: nav-rail-pulse 1.6s ease-in-out infinite;
 }

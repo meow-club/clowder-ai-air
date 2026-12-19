@@ -131,20 +131,23 @@ function defaultAddModeFor(cap?: AdapterAccountCapability): AddTabMode {
   return "import";
 }
 
+function platformAdapters(adapters: AccountsSnapshot["adapters"], accounts: AccountsSnapshot["accounts"]) {
+  return adapters.filter((a) => a.supported && (a.accountKind !== "byok" ||
+    accounts.some((account) => account.adapter === a.id && account.authKind === "oauth")));
+}
+
 function resolveRailSelection(
   data: AccountsSnapshot,
   prev: RailSelection,
   preferAdapter?: string,
 ): RailSelection {
-  const accountAdapters = data.adapters.filter(
-    (a) => a.supported && a.accountKind !== "byok",
-  );
+  const accountAdapters = platformAdapters(data.adapters, data.accounts);
   const provs = data.providers ?? [];
   const withAccounts = new Set(data.accounts.map((a) => a.adapter));
 
   if (preferAdapter) {
     const matchedCap = data.adapters.find((a) => a.id === preferAdapter);
-    if (matchedCap?.accountKind === "byok") {
+    if (matchedCap?.accountKind === "byok" && !accountAdapters.includes(matchedCap)) {
       const matchedProv = provs.find((p) => p.targets?.[preferAdapter]) ?? provs[0];
       if (matchedProv) return { kind: "provider", id: matchedProv.id };
     }
@@ -190,6 +193,8 @@ export function AccountsSettingsTab({
   const [busySwitchId, setBusySwitchId] = useState<string>("");
   const [busyRefreshId, setBusyRefreshId] = useState<string>("");
   const [busyRefreshAll, setBusyRefreshAll] = useState(false);
+  const [busyRemoveId, setBusyRemoveId] = useState<string>("");
+  const [busyRediscover, setBusyRediscover] = useState(false);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string>("");
   const [notice, setNotice] = useState("");
   const [errMsg, setErrMsg] = useState("");
@@ -268,8 +273,8 @@ export function AccountsSettingsTab({
 
   // Left section 1: native-account CLIs (logged-in on top; installed-unlogged collapsed underneath).
   const nativeAdapters = useMemo(
-    () => adapters.filter((a) => a.supported && a.accountKind !== "byok"),
-    [adapters],
+    () => platformAdapters(adapters, accounts),
+    [adapters, accounts],
   );
 
   const loggedAdapters = useMemo(
@@ -475,6 +480,8 @@ export function AccountsSettingsTab({
   };
 
   const handleDelete = async (acc: AccountView) => {
+    setBusyRemoveId(acc.id);
+    setErrMsg("");
     try {
       const res = await api.deleteAccount(acc.id);
       applySnap(res.snapshot);
@@ -485,6 +492,28 @@ export function AccountsSettingsTab({
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
       setConfirmRemoveId("");
+    } finally {
+      setBusyRemoveId("");
+    }
+  };
+
+  const handleRediscoverLive = async (adapter: string) => {
+    setBusyRediscover(true);
+    setErrMsg("");
+    try {
+      const res = await api.rediscoverAccounts(adapter);
+      applySnap(res.snapshot);
+      if (res.result.imported > 0) {
+        const names = res.result.names?.join("、") || `${res.result.imported} 个账号`;
+        showNotice(`已重新导入本机账号：${names}`);
+        onAccountsChanged?.();
+      } else {
+        showNotice("未检测到可重新导入的本机登录凭据");
+      }
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyRediscover(false);
     }
   };
 
@@ -961,14 +990,35 @@ export function AccountsSettingsTab({
                   <div className="acct-empty-ico">
                     <HarnessGlyph adapter={currentCap.id} size={22} />
                   </div>
-                  <div className="acct-empty-title">{currentCap.label} 尚未登录</div>
+                  <div className="acct-empty-title">
+                    {(snap?.dismissedLive?.[currentCap.id] ?? 0) > 0
+                      ? `${currentCap.label} 暂未在猫咖启用`
+                      : `${currentCap.label} 尚未登录`}
+                  </div>
                   <div className="acct-empty-desc">
-                    添加账号后，猫咖将记住凭据，支持多号额度比对与单持有者原子切号。
+                    {(snap?.dismissedLive?.[currentCap.id] ?? 0) > 0
+                      ? "检测到本机已有登录凭据（此前已从猫咖移除），可随时一键重新导入，或添加其他账号。"
+                      : "添加账号后，猫咖将记住凭据，支持多号额度比对与单持有者原子切号。"}
                   </div>
                   <div className="acct-empty-actions">
+                    {(snap?.dismissedLive?.[currentCap.id] ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={busyRediscover}
+                        onClick={() => void handleRediscoverLive(currentCap.id)}
+                      >
+                        {busyRediscover ? (
+                          <Loader2 size={13} className="spin" />
+                        ) : (
+                          <Download size={13} />
+                        )}
+                        <span>重新导入本机账号</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="btn primary"
+                      className={(snap?.dismissedLive?.[currentCap.id] ?? 0) > 0 ? "btn" : "btn primary"}
                       onClick={() => openAddModal(currentCap.id)}
                     >
                       <Plus size={13} />
@@ -1001,6 +1051,23 @@ export function AccountsSettingsTab({
                         }}
                       >
                         <X size={12} />
+                      </button>
+                    </div>
+                  )}
+
+                  {(snap?.dismissedLive?.[currentCap.id] ?? 0) > 0 && (
+                    <div className="acct-dismissed-bar">
+                      <span>
+                        检测到 {snap?.dismissedLive?.[currentCap.id]} 个已从猫咖移除的本机登录凭据
+                      </span>
+                      <button
+                        type="button"
+                        className="btn xs"
+                        disabled={busyRediscover}
+                        onClick={() => void handleRediscoverLive(currentCap.id)}
+                      >
+                        {busyRediscover ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
+                        <span>重新导入</span>
                       </button>
                     </div>
                   )}
@@ -1149,7 +1216,7 @@ export function AccountsSettingsTab({
                                                   </span>
                                                 )}
                                                 <span className="acct-q-pct">
-                                                  已用 {Math.round(w.usedPercent)}%
+                                                  已用 {Math.round(w.usedPercent * 10) / 10}%
                                                 </span>
                                               </span>
                                             </div>
@@ -1220,7 +1287,7 @@ export function AccountsSettingsTab({
 
                             <div className="acct-exp-foot">
                               <span className="acct-exp-note">
-                                仅从猫咖保险库移除，不影响远端订阅
+                                仅从猫咖保险库移除，不影响本机登录与远端订阅
                               </span>
                               {confirmRemoveId === acc.id ? (
                                 <div className="acct-remove-confirm">
@@ -1228,13 +1295,15 @@ export function AccountsSettingsTab({
                                   <button
                                     type="button"
                                     className="btn danger xs"
+                                    disabled={busyRemoveId === acc.id}
                                     onClick={() => void handleDelete(acc)}
                                   >
-                                    移除
+                                    {busyRemoveId === acc.id ? "移除中…" : "移除"}
                                   </button>
                                   <button
                                     type="button"
                                     className="btn ghost xs"
+                                    disabled={busyRemoveId === acc.id}
                                     onClick={() => setConfirmRemoveId("")}
                                   >
                                     取消

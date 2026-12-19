@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Fragment, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { STATUS_META, type Agent, type CompanionSnapshot, type Topic } from "../lib/api";
+import { WorkingIndicator } from "./WorkingIndicator";
 import { isImeComposing } from "../lib/ime";
 import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
@@ -65,34 +66,6 @@ import "./Sidebar.css";
 const isMacPlatform =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-
-function WorkingSpinner({
-  size = "md",
-  title = "干活中",
-  className = "",
-}: {
-  size?: "md" | "sm";
-  title?: string;
-  className?: string;
-}) {
-  return (
-    <span
-      className={`working-spinner${size === "sm" ? " is-sm" : ""}${className ? ` ${className}` : ""}`}
-      title={title}
-      aria-label={title}
-    >
-      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle className="working-spinner-track" cx="8" cy="8" r="5.6" strokeWidth="1.7" />
-        <path
-          className="working-spinner-arc"
-          d="M8 2.4A5.6 5.6 0 0 1 13.6 8"
-          strokeWidth="1.7"
-          strokeLinecap="round"
-        />
-      </svg>
-    </span>
-  );
-}
 
 interface SidebarProps {
   topics: Topic[];
@@ -868,7 +841,9 @@ export function Sidebar({
               {t.unreadCount > 99 ? "99+" : t.unreadCount}
             </span>
           )}
-          {isWorking && <WorkingSpinner className="topic-row-status-trail" />}
+          {isWorking && (
+            <WorkingIndicator size={13} className="topic-row-status-trail" title="干活中" />
+          )}
           {!isWorking && isUrgentStatus && (
             <span
               className="dot topic-row-status-trail"
@@ -1016,7 +991,7 @@ export function Sidebar({
                     {row.collapsed && row.descendantUrgent ? (
                       <span className="dot" style={{ background: "var(--amber)" }} />
                     ) : row.collapsed && row.descendantWorking ? (
-                      <WorkingSpinner size="sm" title="包含干活中话题" />
+                      <WorkingIndicator size={11} title="包含干活中话题" />
                     ) : null}
                     <span>{row.descendantCount}</span>
                   </span>
@@ -1120,8 +1095,8 @@ export function Sidebar({
                     />
                   )}
                   {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
-                    <WorkingSpinner
-                      size="sm"
+                    <WorkingIndicator
+                      size={11}
                       className="sb-tree-agg-dot topic-row-status-trail"
                       title="包含干活中子话题"
                     />
@@ -1155,7 +1130,9 @@ export function Sidebar({
                       {t.unreadCount > 99 ? "99+" : t.unreadCount}
                     </span>
                   )}
-                  {isWorking && <WorkingSpinner className="topic-row-status-trail" />}
+                  {isWorking && (
+            <WorkingIndicator size={13} className="topic-row-status-trail" title="干活中" />
+          )}
                   {!isWorking && isUrgentStatus && (
                     <span
                       className="dot topic-row-status-trail"
@@ -1371,7 +1348,7 @@ export function Sidebar({
                   {companionMainAgent.displayName} · 日常
                 </span>
                 {companionTopic?.status === "working" && (
-                  <span className="sb-companion-working" aria-hidden="true" />
+                  <WorkingIndicator size={11} />
                 )}
               </span>
               <span className="sb-companion-sub">{companionSubText}</span>
@@ -1605,7 +1582,7 @@ export function Sidebar({
                           {group.collapsed && group.hasUrgent ? (
                             <span className="dot" style={{ background: "var(--amber)" }} />
                           ) : group.collapsed && group.hasWorking ? (
-                            <WorkingSpinner size="sm" title="包含干活中话题" />
+                            <WorkingIndicator size={11} title="包含干活中话题" />
                           ) : null}
                           <span>{group.count}</span>
                         </span>
