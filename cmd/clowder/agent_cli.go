@@ -38,7 +38,7 @@ func runAgentCLI(args []string, defaultDB string, out io.Writer) error {
 func printAgentUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  clowder agent profile list [--json]")
-	fmt.Fprintln(w, "  clowder agent profile set <id|名称> [--summary <text>] [--strengths <text>] [--cautions <text>] [--sources <a,b>] [--json]")
+	fmt.Fprintln(w, "  clowder agent profile set <id|名称> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]")
 	fmt.Fprintln(w, "  clowder agent profile clear <id|名称> [--json]")
 }
 
@@ -134,6 +134,12 @@ func runAgentProfileListCLI(args []string, defaultDB string, out io.Writer) erro
 		if a.Profile.Cautions != "" {
 			fmt.Fprintf(out, "  注意：%s\n", a.Profile.Cautions)
 		}
+		if a.Profile.Personality != "" {
+			fmt.Fprintf(out, "  性格：%s\n", a.Profile.Personality)
+		}
+		if a.Profile.Moments != "" {
+			fmt.Fprintf(out, "  相处：%s\n", strings.ReplaceAll(a.Profile.Moments, "\n", " / "))
+		}
 		if len(a.Profile.Sources) > 0 {
 			fmt.Fprintf(out, "  依据：%s\n", strings.Join(a.Profile.Sources, "、"))
 		}
@@ -148,6 +154,8 @@ func runAgentProfileSetCLI(args []string, defaultDB string, out io.Writer) error
 	summary := fs.String("summary", "", "One-line role summary (<=40 chars)")
 	strengths := fs.String("strengths", "", "Strengths in real collaboration (<=160 chars)")
 	cautions := fs.String("cautions", "", "Weaknesses / cautions / anti-signals (<=160 chars)")
+	personality := fs.String("personality", "", "Personality and speaking vibe (<=120 chars)")
+	moments := fs.String("moments", "", "Shared moments / running jokes with the user (<=240 chars)")
 	sourcesRaw := fs.String("sources", "", "Comma-separated source topic titles")
 	asAgent := fs.Bool("as-agent", false, "Force agent actor semantics (respects lock)")
 	asJSON := fs.Bool("json", false, "Output JSON")
@@ -157,6 +165,8 @@ func runAgentProfileSetCLI(args []string, defaultDB string, out io.Writer) error
 		"-summary": true, "--summary": true,
 		"-strengths": true, "--strengths": true,
 		"-cautions": true, "--cautions": true,
+		"-personality": true, "--personality": true,
+		"-moments": true, "--moments": true,
 		"-sources": true, "--sources": true,
 	}, map[string]bool{
 		"-as-agent": true, "--as-agent": true,
@@ -167,15 +177,15 @@ func runAgentProfileSetCLI(args []string, defaultDB string, out io.Writer) error
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("missing agent id (usage: clowder agent profile set <id|名称> --summary \"...\" --strengths \"...\" --cautions \"...\")")
+		return fmt.Errorf("missing agent id (usage: clowder agent profile set <id|名称> --summary \"...\" --strengths \"...\" --cautions \"...\" --personality \"...\" --moments \"...\")")
 	}
 
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) {
 		visited[f.Name] = true
 	})
-	if !visited["summary"] && !visited["strengths"] && !visited["cautions"] && !visited["sources"] {
-		return fmt.Errorf("at least one of --summary / --strengths / --cautions / --sources is required")
+	if !visited["summary"] && !visited["strengths"] && !visited["cautions"] && !visited["personality"] && !visited["moments"] && !visited["sources"] {
+		return fmt.Errorf("at least one of --summary / --strengths / --cautions / --personality / --moments / --sources is required")
 	}
 
 	base := resolvePeerAPIURL(*apiFlag, defaultDB)
@@ -197,6 +207,14 @@ func runAgentProfileSetCLI(args []string, defaultDB string, out io.Writer) error
 	if visited["cautions"] {
 		v := *cautions
 		patch.Cautions = &v
+	}
+	if visited["personality"] {
+		v := *personality
+		patch.Personality = &v
+	}
+	if visited["moments"] {
+		v := *moments
+		patch.Moments = &v
 	}
 	if visited["sources"] {
 		var srcs []string

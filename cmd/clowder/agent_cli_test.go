@@ -45,6 +45,8 @@ func TestAgentProfileCLI(t *testing.T) {
 		"--summary", "审校把关手",
 		"--strengths", "擅长边界检查",
 		"--cautions", "防过度细化",
+		"--personality", "严谨带点小毒舌",
+		"--moments", "管额度叫猫粮",
 		"--sources", "PR审查,测试回归",
 	}, "", &out); err != nil {
 		t.Fatalf("profile set by display name: %v", err)
@@ -57,7 +59,7 @@ func TestAgentProfileCLI(t *testing.T) {
 	if err := runAgentCLI([]string{"profile", "list", "--api", ts.URL}, "", &out); err != nil {
 		t.Fatalf("profile list: %v", err)
 	}
-	for _, want := range []string{"砚砚", "审校把关手", "擅长边界检查", "防过度细化", "PR审查、测试回归"} {
+	for _, want := range []string{"砚砚", "审校把关手", "擅长边界检查", "防过度细化", "严谨带点小毒舌", "管额度叫猫粮", "PR审查、测试回归"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("list output missing %q:\n%s", want, out.String())
 		}

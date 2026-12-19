@@ -195,22 +195,30 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 	// Populated profiles inject self profile, 4th column summary, and detailed teammate reference.
 	selfPop := selfEmpty
 	selfPop.Profile = store.AgentProfile{
-		Summary:    "全线主力 · UI 原型与全栈落地",
-		Strengths:  "快速产出可交互原型并端到端实现",
-		Cautions:   "注意发版不更本机",
-		AutoUpdate: true,
+		Summary:     "全线主力 · UI 原型与全栈落地",
+		Strengths:   "快速产出可交互原型并端到端实现",
+		Cautions:    "注意发版不更本机",
+		Personality: "嘴快靠谱、熟了会接梗吐槽",
+		Moments:     "管额度叫猫粮\n上次一刀砍掉重框架特别爽",
+		AutoUpdate:  true,
 	}
 	peerPop := peerEmpty
 	peerPop.Profile = store.AgentProfile{
-		Summary:    "严谨审校与实验纠偏",
-		Strengths:  "擅长找边界条件漏洞和复核实验数据",
-		Cautions:   "不要让它负责极简重构第一刀",
-		AutoUpdate: false,
+		Summary:     "严谨审校与实验纠偏",
+		Strengths:   "擅长找边界条件漏洞和复核实验数据",
+		Cautions:    "不要让它负责极简重构第一刀",
+		Personality: "嘴硬心软的毒舌审校猫",
+		Moments:     "私密梗不应泄漏给队友",
+		AutoUpdate:  false,
 	}
 	peerSilent := store.Agent{ID: "devin", Name: "丁丁", DisplayName: "丁丁", Adapter: "devin", Available: true}
 
 	withProf := buildSystemPromptForOS(selfPop, topic, []store.Agent{selfPop, peerPop, peerSilent}, true, nil, "", TopicLineageContext{}, "darwin")
 	for _, want := range []string{
+		"- 你的性格与口吻：嘴快靠谱、熟了会接梗吐槽",
+		"- 你和主人的相处片段与共同梗（自然承接，不要像背规则一样生硬复述）：",
+		"  - 管额度叫猫粮",
+		"  - 上次一刀砍掉重框架特别爽",
 		"- 你的协作画像：全线主力 · UI 原型与全栈落地",
 		"  - 擅长：快速产出可交互原型并端到端实现",
 		"  - 注意：注意发版不更本机",
@@ -222,10 +230,14 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 		"  - 擅长：擅长找边界条件漏洞和复核实验数据",
 		"  - 注意：不要让它负责极简重构第一刀",
 		"`agent`（猫猫画像）",
+		"`usage`（用量与订阅额度）",
 	} {
 		if !strings.Contains(withProf, want) {
 			t.Errorf("system prompt with profiles missing %q:\n%s", want, withProf)
 		}
+	}
+	if strings.Contains(withProf, "私密梗不应泄漏给队友") || strings.Contains(withProf, "嘴硬心软的毒舌审校猫") {
+		t.Errorf("expected peer personality/moments not leaked into teammate roster:\n%s", withProf)
 	}
 	if strings.Contains(withProf, "- **丁丁**（`devin`）") {
 		t.Errorf("expected empty-profile teammate omitted from detailed reference:\n%s", withProf)

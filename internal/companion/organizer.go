@@ -322,12 +322,12 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 	sys.WriteString("# 硬性纪律\n")
 	sys.WriteString("1. **无依据绝不瞎编**：没有明确对话证据的记忆与猫猫画像必须保持原样或留空，严禁凑字数写空泛客套话或按模型名称硬猜能力。\n")
 	sys.WriteString("2. **尊重锁定**：标为 `[锁定·只读]` 的记忆或成员画像绝对不要修改。\n")
-	sys.WriteString("3. **终态原地重写**：每条记忆和猫猫画像都要精炼、删旧留新，严格控制在字数上限内；猫猫画像既要写擅长方向，也要敢写真实短板与避坑提醒。\n")
+	sys.WriteString("3. **终态原地重写**：每条记忆和猫猫画像都要精炼、删旧留新，严格控制在字数上限内；猫猫画像既要写擅长方向与真实短板，也可沉淀这只猫真实的性格口吻与 2–3 条带原话体温的相处片段/共同梗（不要压成干巴巴的规则总结）。\n")
 	sys.WriteString("4. **差量触发，全史可查**：如发现有趣线索（例如反复出现的借口、跨项目共同目标、过往身体不适或某只猫的典型强项/踩坑），可以自由调用 `clowder session search \"关键词\"` 和 `clowder session read <ref>` 翻查历史旧话题交叉印证。\n")
 	sys.WriteString("5. **默认闭嘴门禁**：绝大多数整理回合只需要静默更新记忆/画像/挂念即可结束！**仅当**存在到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
 	sys.WriteString("# 可用 CLI 命令\n")
 	sys.WriteString("- 更新记忆：`\"$CLOWDER_BIN\" companion memory set <id> --content \"精炼正文\" [--sources \"话题1,话题2\"]`\n")
-	sys.WriteString("- 更新猫猫画像（仅限有实证且未锁定成员）：`\"$CLOWDER_BIN\" agent profile set <成员ID> [--summary \"40字内分工\"] [--strengths \"160字内擅长\"] [--cautions \"160字内短板与避坑\"] [--sources \"话题1,话题2\"]`\n")
+	sys.WriteString("- 更新猫猫画像（仅限有实证且未锁定成员）：`\"$CLOWDER_BIN\" agent profile set <成员ID> [--summary \"40字内分工\"] [--strengths \"160字内擅长\"] [--cautions \"160字内短板与避坑\"] [--personality \"120字内性格与口吻\"] [--moments \"240字内相处片段与共同梗\"] [--sources \"话题1,话题2\"]`\n")
 	sys.WriteString("- 新增挂念（结合顶部当前本地时间，传结构化 `--due` RFC3339 或相对偏移 `2h`/`1d`/`3d`/`1w`）：`\"$CLOWDER_BIN\" companion loop add \"简短标题\" --due \"<RFC3339|24h|3d>\" [--desc \"具体关心/跟进内容\"] [--memory <记忆ID>]`\n")
 	sys.WriteString("- 闭环/推迟挂念：`\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"`\n")
 	sys.WriteString("- 主动向用户开口（仅真值得说时）：`\"$CLOWDER_BIN\" companion say \"30~100字自然短消息\" [--cue \"简短来源标签\"]`\n")
@@ -374,6 +374,12 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 			}
 			if ag.Profile.Cautions != "" {
 				fmt.Fprintf(&usr, "  - 短板与避坑：%s\n", strings.ReplaceAll(ag.Profile.Cautions, "\n", " "))
+			}
+			if ag.Profile.Personality != "" {
+				fmt.Fprintf(&usr, "  - 性格与口吻：%s\n", strings.ReplaceAll(ag.Profile.Personality, "\n", " "))
+			}
+			if ag.Profile.Moments != "" {
+				fmt.Fprintf(&usr, "  - 相处片段与梗：%s\n", strings.ReplaceAll(ag.Profile.Moments, "\n", " / "))
 			}
 		}
 	}
@@ -430,13 +436,13 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 	sys.WriteString("# Rules\n")
 	sys.WriteString("1. **Never fabricate**: Leave memories and member profiles untouched or empty when there is no concrete conversational evidence. Never pad with generic fluff or guess strengths from model names.\n")
 	sys.WriteString("2. **Respect locks**: Never modify memories or member profiles marked `[Locked · Read-only]`.\n")
-	sys.WriteString("3. **Rewrite in place**: Keep each memory and profile crisp, current-state only, and within its character limit; include both real strengths and real cautions/pitfalls.\n")
+	sys.WriteString("3. **Rewrite in place**: Keep each memory and profile crisp, current-state only, and within its character limit; include real strengths and pitfalls, and capture authentic personality/tone plus 2–3 verbatim-warmth shared moments or running jokes when backed by real conversation (do not flatten them into dry rules).\n")
 	sys.WriteString("4. **Delta-triggered, full history searchable**: When you spot an intriguing pattern, feel free to call `clowder session search \"keyword\"` and `clowder session read <ref>` to verify against older topics.\n")
 	sys.WriteString("5. **Stay quiet by default**: Most runs should only silently update memories/profiles/follow-ups. Call `clowder companion say` **only** when a follow-up is due, you catch a clear recurring pattern, or you have a genuinely sharp cross-project insight—keep it short and natural (1–3 sentences), never preachy or performative.\n")
 	sys.WriteString("6. **Language**: Write new/updated memories, member profiles, follow-ups, and any proactive message in English by default (unless preserving quoted user terms).\n\n")
 	sys.WriteString("# Available CLI Commands\n")
 	sys.WriteString("- Update memory: `\"$CLOWDER_BIN\" companion memory set <id> --content \"concise text\" [--sources \"Topic1,Topic2\"]`\n")
-	sys.WriteString("- Update member profile (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile set <agentId> [--summary \"short role\"] [--strengths \"key strengths\"] [--cautions \"pitfalls/cautions\"] [--sources \"Topic1,Topic2\"]`\n")
+	sys.WriteString("- Update member profile (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile set <agentId> [--summary \"short role\"] [--strengths \"key strengths\"] [--cautions \"pitfalls/cautions\"] [--personality \"tone & vibe\"] [--moments \"shared moments/jokes\"] [--sources \"Topic1,Topic2\"]`\n")
 	sys.WriteString("- Add follow-up (compute exact `--due` RFC3339 from the current local time above, or pass relative offset `2h`/`1d`/`3d`/`1w`): `\"$CLOWDER_BIN\" companion loop add \"Short title\" --due \"<RFC3339|24h|3d>\" [--desc \"specific context\"] [--memory <memoryId>]`\n")
 	sys.WriteString("- Complete / snooze follow-up: `\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"`\n")
 	sys.WriteString("- Speak proactively (only when truly worthwhile): `\"$CLOWDER_BIN\" companion say \"short natural message\" [--cue \"brief source cue\"]`\n")
@@ -483,6 +489,12 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 			}
 			if ag.Profile.Cautions != "" {
 				fmt.Fprintf(&usr, "  - Cautions: %s\n", strings.ReplaceAll(ag.Profile.Cautions, "\n", " "))
+			}
+			if ag.Profile.Personality != "" {
+				fmt.Fprintf(&usr, "  - Personality & tone: %s\n", strings.ReplaceAll(ag.Profile.Personality, "\n", " "))
+			}
+			if ag.Profile.Moments != "" {
+				fmt.Fprintf(&usr, "  - Shared moments & jokes: %s\n", strings.ReplaceAll(ag.Profile.Moments, "\n", " / "))
 			}
 		}
 	}

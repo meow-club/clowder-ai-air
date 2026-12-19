@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { api, type Agent, type AgentProfile, type AgentProfilePatch } from "../lib/api";
 import {
   AGENT_PROFILE_CAUTIONS_MAX as CAUTIONS_MAX,
+  AGENT_PROFILE_MOMENTS_MAX as MOMENTS_MAX,
+  AGENT_PROFILE_PERSONALITY_MAX as PERSONALITY_MAX,
   AGENT_PROFILE_STRENGTHS_MAX as STRENGTHS_MAX,
   AGENT_PROFILE_SUMMARY_MAX as SUMMARY_MAX,
   formatAgentProfilePromptPreview,
@@ -56,6 +58,8 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
   const [summary, setSummary] = useState(initial.summary);
   const [strengths, setStrengths] = useState(initial.strengths);
   const [cautions, setCautions] = useState(initial.cautions);
+  const [personality, setPersonality] = useState(initial.personality);
+  const [moments, setMoments] = useState(initial.moments);
   const [autoUpdate, setAutoUpdate] = useState(initial.autoUpdate);
   const [sources, setSources] = useState<string[]>(initial.sources);
   const [updatedAt, setUpdatedAt] = useState(initial.updatedAt ?? "");
@@ -66,6 +70,8 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
   const summaryInputRef = useRef<HTMLInputElement | null>(null);
   const strengthsRef = useRef<HTMLTextAreaElement | null>(null);
   const cautionsRef = useRef<HTMLTextAreaElement | null>(null);
+  const personalityRef = useRef<HTMLTextAreaElement | null>(null);
+  const momentsRef = useRef<HTMLTextAreaElement | null>(null);
 
   const mountedRef = useRef(true);
   const isComposingRef = useRef(false);
@@ -77,12 +83,16 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
     summary: initial.summary,
     strengths: initial.strengths,
     cautions: initial.cautions,
+    personality: initial.personality,
+    moments: initial.moments,
   });
   const latestTextRef = useRef({
     agentId: agent.id,
     summary: initial.summary,
     strengths: initial.strengths,
     cautions: initial.cautions,
+    personality: initial.personality,
+    moments: initial.moments,
   });
 
   const onProfileSavedRef = useRef(onProfileSaved);
@@ -111,6 +121,8 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
             summary: norm.summary,
             strengths: norm.strengths,
             cautions: norm.cautions,
+            personality: norm.personality,
+            moments: norm.moments,
           };
         }
         await onProfileSavedRef.current(updated);
@@ -122,6 +134,8 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
             setSummary("");
             setStrengths("");
             setCautions("");
+            setPersonality("");
+            setMoments("");
             setEditingEmpty(false);
             setPreviewOpen(false);
             latestTextRef.current = {
@@ -129,6 +143,8 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
               summary: "",
               strengths: "",
               cautions: "",
+              personality: "",
+              moments: "",
             };
           }
           onFeedbackRef.current?.({ saving: false, notice: successNotice, error: "" });
@@ -154,7 +170,9 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
     if (
       cur.summary === saved.summary &&
       cur.strengths === saved.strengths &&
-      cur.cautions === saved.cautions
+      cur.cautions === saved.cautions &&
+      cur.personality === saved.personality &&
+      cur.moments === saved.moments
     ) {
       return;
     }
@@ -163,6 +181,8 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
       summary: cur.summary,
       strengths: cur.strengths,
       cautions: cur.cautions,
+      personality: cur.personality,
+      moments: cur.moments,
     };
     savedTextRef.current = { ...cur };
     void persistPatch(targetId, patch, "画像已保存");
@@ -191,11 +211,15 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
       summary: norm.summary,
       strengths: norm.strengths,
       cautions: norm.cautions,
+      personality: norm.personality,
+      moments: norm.moments,
     };
     latestTextRef.current = { ...savedTextRef.current };
     setSummary(norm.summary);
     setStrengths(norm.strengths);
     setCautions(norm.cautions);
+    setPersonality(norm.personality);
+    setMoments(norm.moments);
     setAutoUpdate(norm.autoUpdate);
     setSources(norm.sources);
     setUpdatedAt(norm.updatedAt ?? "");
@@ -219,14 +243,24 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
   useLayoutEffect(() => {
     resizeTextarea(strengthsRef.current);
     resizeTextarea(cautionsRef.current);
-  }, [strengths, cautions, editingEmpty, agent.id]);
+    resizeTextarea(personalityRef.current);
+    resizeTextarea(momentsRef.current);
+  }, [strengths, cautions, personality, moments, editingEmpty, agent.id]);
 
-  const scheduleTextSave = (nextSummary: string, nextStrengths: string, nextCautions: string) => {
+  const scheduleTextSave = (
+    nextSummary: string,
+    nextStrengths: string,
+    nextCautions: string,
+    nextPersonality: string,
+    nextMoments: string,
+  ) => {
     latestTextRef.current = {
       agentId: agent.id,
       summary: nextSummary,
       strengths: nextStrengths,
       cautions: nextCautions,
+      personality: nextPersonality,
+      moments: nextMoments,
     };
     cancelSaveTimer();
     if (isComposingRef.current) return;
@@ -267,6 +301,8 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
     summary,
     strengths,
     cautions,
+    personality,
+    moments,
     autoUpdate,
     sources,
     updatedAt,
@@ -343,12 +379,12 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
                 isComposingRef.current = false;
                 const val = e.currentTarget.value;
                 setSummary(val);
-                scheduleTextSave(val, strengths, cautions);
+                scheduleTextSave(val, strengths, cautions, personality, moments);
               }}
               onChange={(e) => {
                 const val = e.target.value;
                 setSummary(val);
-                scheduleTextSave(val, strengths, cautions);
+                scheduleTextSave(val, strengths, cautions, personality, moments);
               }}
               onBlur={() => flushTextChanges()}
               onKeyDown={(e) => {
@@ -385,12 +421,12 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
                 isComposingRef.current = false;
                 const val = e.currentTarget.value;
                 setStrengths(val);
-                scheduleTextSave(summary, val, cautions);
+                scheduleTextSave(summary, val, cautions, personality, moments);
               }}
               onChange={(e) => {
                 const val = e.target.value;
                 setStrengths(val);
-                scheduleTextSave(summary, val, cautions);
+                scheduleTextSave(summary, val, cautions, personality, moments);
               }}
               onBlur={() => flushTextChanges()}
             />
@@ -422,12 +458,86 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
                 isComposingRef.current = false;
                 const val = e.currentTarget.value;
                 setCautions(val);
-                scheduleTextSave(summary, strengths, val);
+                scheduleTextSave(summary, strengths, val, personality, moments);
               }}
               onChange={(e) => {
                 const val = e.target.value;
                 setCautions(val);
-                scheduleTextSave(summary, strengths, val);
+                scheduleTextSave(summary, strengths, val, personality, moments);
+              }}
+              onBlur={() => flushTextChanges()}
+            />
+          </div>
+
+          <div className="inset-div" />
+
+          <div className="agent-profile-field">
+            <div className="agent-profile-field-head">
+              <label htmlFor={`prof-per-${agent.id}`} className="agent-profile-label">
+                性格与口吻
+              </label>
+              <span className="agent-profile-count">
+                {Array.from(personality).length}/{PERSONALITY_MAX}
+              </span>
+            </div>
+            <textarea
+              ref={personalityRef}
+              id={`prof-per-${agent.id}`}
+              className="agent-profile-textarea"
+              maxLength={PERSONALITY_MAX}
+              rows={2}
+              value={personality}
+              placeholder="这只猫的性格底色、说话风格与称呼习惯（仅注入给它自己）"
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                isComposingRef.current = false;
+                const val = e.currentTarget.value;
+                setPersonality(val);
+                scheduleTextSave(summary, strengths, cautions, val, moments);
+              }}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPersonality(val);
+                scheduleTextSave(summary, strengths, cautions, val, moments);
+              }}
+              onBlur={() => flushTextChanges()}
+            />
+          </div>
+
+          <div className="inset-div" />
+
+          <div className="agent-profile-field">
+            <div className="agent-profile-field-head">
+              <label htmlFor={`prof-mom-${agent.id}`} className="agent-profile-label">
+                相处片段与共同梗
+              </label>
+              <span className="agent-profile-count">
+                {Array.from(moments).length}/{MOMENTS_MAX}
+              </span>
+            </div>
+            <textarea
+              ref={momentsRef}
+              id={`prof-mom-${agent.id}`}
+              className="agent-profile-textarea"
+              maxLength={MOMENTS_MAX}
+              rows={2}
+              value={moments}
+              placeholder="保留 2–3 条带原话体温的真实相处片段或共同梗，每行一条（仅注入给它自己）"
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                isComposingRef.current = false;
+                const val = e.currentTarget.value;
+                setMoments(val);
+                scheduleTextSave(summary, strengths, cautions, personality, val);
+              }}
+              onChange={(e) => {
+                const val = e.target.value;
+                setMoments(val);
+                scheduleTextSave(summary, strengths, cautions, personality, val);
               }}
               onBlur={() => flushTextChanges()}
             />

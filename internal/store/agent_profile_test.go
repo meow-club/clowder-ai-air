@@ -33,19 +33,29 @@ func TestAgentProfileDefaultsPatchAndLock(t *testing.T) {
 	longSummary := strings.Repeat("审", 60)
 	strengths := "擅长边界条件审计与代码审查"
 	cautions := "注意避免过度工程"
+	longPersonality := strings.Repeat("喵", 150)
+	moments := "每次抓到 bug 就开心\n叫主人铲屎官"
 	sources := []string{"PR #14 审查", "PR #14 审查", "持续学习讨论", "1", "2", "3", "4", "5"}
 	updated, err := st.UpdateAgentProfile(ctx, "codex", AgentProfilePatch{
-		Summary:   &longSummary,
-		Strengths: &strengths,
-		Cautions:  &cautions,
-		Sources:   &sources,
-		ByAgent:   true,
+		Summary:     &longSummary,
+		Strengths:   &strengths,
+		Cautions:    &cautions,
+		Personality: &longPersonality,
+		Moments:     &moments,
+		Sources:     &sources,
+		ByAgent:     true,
 	})
 	if err != nil {
 		t.Fatalf("UpdateAgentProfile(agent unlocked): %v", err)
 	}
 	if len([]rune(updated.Profile.Summary)) != AgentProfileSummaryMaxRunes {
 		t.Fatalf("expected summary truncated to %d runes, got %d", AgentProfileSummaryMaxRunes, len([]rune(updated.Profile.Summary)))
+	}
+	if len([]rune(updated.Profile.Personality)) != AgentProfilePersonalityMaxRunes {
+		t.Fatalf("expected personality truncated to %d runes, got %d", AgentProfilePersonalityMaxRunes, len([]rune(updated.Profile.Personality)))
+	}
+	if updated.Profile.Moments != moments {
+		t.Fatalf("expected moments preserved, got %q", updated.Profile.Moments)
 	}
 	if len(updated.Profile.Sources) != AgentProfileMaxSources {
 		t.Fatalf("expected sources capped & deduped to %d, got %+v", AgentProfileMaxSources, updated.Profile.Sources)
@@ -87,7 +97,7 @@ func TestAgentProfileDefaultsPatchAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("human clear locked profile: %v", err)
 	}
-	if cleared.Profile.HasContent() || cleared.Profile.AutoUpdate || len(cleared.Profile.Sources) != 0 || cleared.Profile.UpdatedAt != "" {
+	if cleared.Profile.HasContent() || cleared.Profile.AutoUpdate || len(cleared.Profile.Sources) != 0 || cleared.Profile.UpdatedAt != "" || cleared.Profile.Personality != "" || cleared.Profile.Moments != "" {
 		t.Fatalf("unexpected cleared profile state: %+v", cleared.Profile)
 	}
 }

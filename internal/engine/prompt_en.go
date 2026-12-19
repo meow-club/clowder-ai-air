@@ -36,7 +36,18 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 	if spec := formatAgentRuntimeSpec(self, topic.AgentEfforts); spec != "" {
 		fmt.Fprintf(&b, "- Runtime: %s\n", spec)
 	}
-	if self.Profile.HasContent() {
+	if p := strings.TrimSpace(self.Profile.Personality); p != "" {
+		fmt.Fprintf(&b, "- Your personality & tone: %s\n", strings.ReplaceAll(p, "\n", " "))
+	}
+	if m := strings.TrimSpace(self.Profile.Moments); m != "" {
+		b.WriteString("- Shared moments & running jokes with the user (carry naturally; never recite like rules):\n")
+		for _, line := range strings.Split(m, "\n") {
+			if t := strings.TrimSpace(line); t != "" {
+				fmt.Fprintf(&b, "  - %s\n", t)
+			}
+		}
+	}
+	if strings.TrimSpace(self.Profile.Summary) != "" || strings.TrimSpace(self.Profile.Strengths) != "" || strings.TrimSpace(self.Profile.Cautions) != "" {
 		if s := strings.TrimSpace(self.Profile.Summary); s != "" {
 			fmt.Fprintf(&b, "- Your profile: %s\n", s)
 		} else {
@@ -64,7 +75,7 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 		} else {
 			b.WriteString("  - Collaboration & memory: `handoff`, `ask` (structured decision card), `approve` (approval proposal), `ping` (@ human), `peer` (same/cross-topic status & DM), `project`, `topic` (title/goal/spawn), `schedule` (cron proposal), `companion` (Main Cat living memory & follow-ups), `agent` (member profiles), `db` (shared SQLite), `session` (cross-session search), `work` (Works publishing)\n")
 		}
-		b.WriteString("  - Host & diagnostics: `status`, `logs`, `reload` / `restart` (zero-downtime handover), `update`, `emit` (local event)\n")
+		b.WriteString("  - Host & diagnostics: `status`, `usage` (usage & subscription quotas), `logs`, `reload` / `restart` (zero-downtime handover), `update`, `emit` (local event)\n")
 		b.WriteString("  - Library & tools: `library` (instructions/Skills/MCP), `accounts` (accounts & API providers), `cli` (built-in CLI versions/updates), `plugin`, `browser`, `search` (built-in web search)\n")
 	}
 	cliDiagHint := ""
