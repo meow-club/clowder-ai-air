@@ -399,9 +399,12 @@ export async function openDesktopReleasePage(): Promise<boolean> {
   return Boolean(res && res.ok);
 }
 
-export async function openDesktopExternalURL(url: string): Promise<boolean> {
+export async function openDesktopExternalURL(url: string): Promise<{ ok: boolean; code?: string; error?: string } | null> {
   const res = await bridgeFetch("/open-url", { method: "POST", body: { url } });
-  return Boolean(res && res.ok);
+  if (!res || res.status === 401 || res.status === 404 || res.status === 503) return null;
+  if (res.ok) return { ok: true };
+  const data = await res.json().catch(() => null);
+  return { ok: false, code: data?.code, error: data?.error };
 }
 
 export async function openDesktopQuickBrowser(url?: string): Promise<boolean> {

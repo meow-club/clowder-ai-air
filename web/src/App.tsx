@@ -1,3 +1,4 @@
+import { ExternalLinkToast } from "./components/ExternalLinkToast";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   CenterTabViewer,
@@ -2707,6 +2708,7 @@ export function App() {
         shellContent
       )}
       <GlobalTooltip />
+      <ExternalLinkToast />
     </UIStyleContext.Provider>
   );
 }

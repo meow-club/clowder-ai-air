@@ -209,15 +209,9 @@ export function FileActionProvider({
     setMenu({ kind: "link", x: e.clientX, y: e.clientY, target });
   }, []);
 
-  const openExternalURL = useCallback(
-    async (url: string) => {
-      const ok = await openExternalLink(url);
-      if (!ok) {
-        showToast("无法打开链接", true);
-      }
-    },
-    [showToast],
-  );
+  const openExternalURL = useCallback(async (url: string) => {
+    await openExternalLink(url);
+  }, []);
 
   const canRevealInFileTree = useCallback(
     (fileRef: string) => Boolean(matchProjectRelativePath(fileRef, projects)),
