@@ -67,6 +67,7 @@ export function PaneResizer({
         // Ignore if capture was already lost
       }
     }
+    if (variant === "reading") el?.style.removeProperty("--marker-y");
     if (st.moved) {
       onCommit(st.latestWidth);
     }
@@ -99,6 +100,9 @@ export function PaneResizer({
         };
         setDragging(true);
       }}
+      onPointerLeave={(e) => {
+        if (reading && !dragRef.current) e.currentTarget.style.removeProperty("--marker-y");
+      }}
       onPointerMove={(e) => {
         if (reading) {
           const el = e.currentTarget;
@@ -120,8 +124,8 @@ export function PaneResizer({
       onPointerCancel={(e) => {
         finishDrag(e.currentTarget, e.pointerId);
       }}
-      onLostPointerCapture={() => {
-        finishDrag(null);
+      onLostPointerCapture={(e) => {
+        finishDrag(e.currentTarget);
       }}
       onDoubleClick={(e) => {
         e.preventDefault();
