@@ -1,19 +1,21 @@
-/* Permanent Inbox Slide-In Drawer (Option B: Push Drawer + In-Topic Live Approval) */
+/* Floating Inbox Popover — overlays workspace without shrinking the main chat column */
 
 .inbox-drawer {
-  width: 292px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--hairline);
-  background: var(--scene-bg);
+  position: fixed;
+  z-index: var(--z-popover);
+  border-radius: var(--r-lg);
+  background: var(--elevated);
+  box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
 
 .inbox-drawer-head {
   padding: 12px 13px 10px;
   border-bottom: 1px solid var(--hairline);
-  background: var(--paper);
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -124,7 +126,7 @@
 }
 
 .inbox-list {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: scroll;
   overflow-x: hidden;
@@ -307,10 +309,4 @@
 .inbox-empty-sub {
   font-size: 12px;
   line-height: 1.5;
-}
-
-@media (max-width: 900px) {
-  .inbox-drawer {
-    width: 248px;
-  }
 }

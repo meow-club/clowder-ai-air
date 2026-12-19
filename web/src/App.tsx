@@ -219,6 +219,7 @@ export function App() {
   const [pluginNavKey, setPluginNavKey] = useState<string | null>(null);
   const activeSidebarSlot = usePluginSlots("sidebar_nav").find((slot) => slot.key === pluginNavKey) ?? null;
   const [inboxOpen, setInboxOpen] = useState(false);
+  const inboxButtonRef = useRef<HTMLButtonElement | null>(null);
   const [activeInboxKey, setActiveInboxKey] = useState<string | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
   const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
@@ -496,7 +497,10 @@ export function App() {
   }, [themePref, uiStyle]);
 
   useEffect(() => { if (pluginNavKey && !activeSidebarSlot) setPluginNavKey(null); }, [pluginNavKey, activeSidebarSlot]);
-  useLayoutEffect(() => { if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic || inboxOpen)) setPluginNavKey(null); }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic, inboxOpen]);
+  useLayoutEffect(() => { if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic)) setPluginNavKey(null); }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic]);
+  useEffect(() => {
+    if (searchOpen || settingsOpen) setInboxOpen(false);
+  }, [searchOpen, settingsOpen]);
 
   useEffect(() => {
     writeCachedUIStyle(uiStyle);
@@ -782,6 +786,7 @@ export function App() {
   }, []);
 
   const openTopicById = useCallback((id: string) => {
+    setInboxOpen(false);
     setWorksOpen(false);
     setLibraryOpen(false);
     setUsageOpen(false);
@@ -794,6 +799,7 @@ export function App() {
   }, []);
 
   const openWorkLibrary = useCallback((workId?: string | null, version?: number | null) => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setUsageOpen(false);
     setDataOpen(false);
@@ -806,6 +812,7 @@ export function App() {
   }, []);
 
   const openLibraryView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -816,6 +823,7 @@ export function App() {
   }, []);
 
   const openUsageView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -826,6 +834,7 @@ export function App() {
   }, []);
 
   const openDataView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -836,6 +845,7 @@ export function App() {
   }, []);
 
   const openSchedulesView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -847,36 +857,14 @@ export function App() {
   }, [refreshSchedules]);
 
   const toggleInboxDrawer = useCallback(() => {
-    const overlayOpen = worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || Boolean(pluginNavKey);
-    if (overlayOpen) {
-      setWorksOpen(false);
-      setLibraryOpen(false);
-      setUsageOpen(false);
-      setDataOpen(false);
-      setSchedulesOpen(false);
-      setInboxOpen(true);
-      void refreshInbox();
-      return;
-    }
     setInboxOpen((prev) => {
       const next = !prev;
       if (next) {
         void refreshInbox();
-        if (!activeTopicIdRef.current || creatingNewTopicRef.current) {
-          const entries = buildInboxPendingEntries(pendingApprovals, topicsRef.current);
-          if (entries.length > 0) {
-            setCreatingNewTopic(false);
-            setActiveTopicId(entries[0].topicId);
-            setActiveInboxKey(entries[0].key);
-            if (entries[0].focusMessageId) {
-              setFocusMessageId(entries[0].focusMessageId);
-            }
-          }
-        }
       }
       return next;
     });
-  }, [worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, pluginNavKey, refreshInbox, pendingApprovals]);
+  }, [refreshInbox]);
 
   const handleQuoteWork = useCallback(
     (w: Work, ver: WorkVersion) => {
@@ -1928,6 +1916,7 @@ export function App() {
     !activeSidebarSlot;
 
   const returnToChatView = useCallback(() => {
+    setInboxOpen(false);
     setWorksOpen(false);
     setLibraryOpen(false);
     setUsageOpen(false);
@@ -1986,8 +1975,9 @@ export function App() {
         activeTopicId={activeTopicId}
         chatViewActive={chatViewActive}
         newTopicActive={showDraftCanvas}
-        inboxActive={inboxOpen && chatViewActive}
+        inboxActive={inboxOpen}
         inboxPendingCount={inboxPendingCount}
+        inboxButtonRef={inboxButtonRef}
         companion={companion}
         companionTopic={
           companion?.config.topicId
@@ -2024,6 +2014,7 @@ export function App() {
         onSelectTopic={openTopicById}
         onToggleInbox={toggleInboxDrawer}
         onNewTopic={() => {
+          setInboxOpen(false);
           setWorksOpen(false);
           setLibraryOpen(false);
           setUsageOpen(false);
@@ -2057,6 +2048,7 @@ export function App() {
           void handleNewTopicWithTag(tagPath);
         }}
         onNewTopicWithProject={(projectId) => {
+          setInboxOpen(false);
           setWorksOpen(false);
           setLibraryOpen(false);
           setUsageOpen(false);
@@ -2086,7 +2078,10 @@ export function App() {
         minWidth={SIDEBAR_WIDTH_SPEC.minWidth}
         maxWidth={sidebarMaxWidth}
         label="调整侧边栏宽度"
-        onChange={(next) => setSidebarWidthPref(next)}
+        onChange={(next) => {
+          setInboxOpen(false);
+          setSidebarWidthPref(next);
+        }}
         onCommit={(finalWidth) => {
           const saved = writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, finalWidth);
           setSidebarWidthPref(saved);
@@ -2098,29 +2093,6 @@ export function App() {
       />
 
       <main className="main-island">
-        {inboxOpen && !schedulesOpen && !dataOpen && !usageOpen && !libraryOpen && !worksOpen && !activeSidebarSlot && (
-          <InboxDrawer
-            pendingApprovals={pendingApprovals}
-            handledApprovals={handledApprovals}
-            topics={topics}
-            agents={agents}
-            activeTopicId={activeTopicId}
-            activeApprovalKey={activeInboxKey}
-            onSelectEntry={(entry) => {
-              setActiveInboxKey(entry.key);
-              openTopicById(entry.topicId);
-              setSceneExpanded(false);
-              if (entry.focusMessageId) {
-                setFocusMessageId(entry.focusMessageId);
-              }
-            }}
-            onDismissTopicAttention={async (topicId) => {
-              const updated = await api.dismissNeedsReply(topicId);
-              updateKnownTopic(updated);
-            }}
-            onClose={() => setInboxOpen(false)}
-          />
-        )}
         {activeSidebarSlot ? (
           <PluginViewFrame mode="sidebar_nav" pluginId={activeSidebarSlot.pluginId} entry={activeSidebarSlot.entry} title={activeSidebarSlot.title} onClose={() => setPluginNavKey(null)} />
         ) : schedulesOpen ? (
@@ -2575,6 +2547,31 @@ export function App() {
           />
         )}
       </main>
+
+      {inboxOpen && (
+        <InboxDrawer
+          pendingApprovals={pendingApprovals}
+          handledApprovals={handledApprovals}
+          topics={topics}
+          agents={agents}
+          activeTopicId={activeTopicId}
+          activeApprovalKey={activeInboxKey}
+          anchorRef={inboxButtonRef}
+          onSelectEntry={(entry) => {
+            setActiveInboxKey(entry.key);
+            openTopicById(entry.topicId);
+            setSceneExpanded(false);
+            if (entry.focusMessageId) {
+              setFocusMessageId(entry.focusMessageId);
+            }
+          }}
+          onDismissTopicAttention={async (topicId) => {
+            const updated = await api.dismissNeedsReply(topicId);
+            updateKnownTopic(updated);
+          }}
+          onClose={() => setInboxOpen(false)}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsModal

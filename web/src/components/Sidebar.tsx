@@ -14,7 +14,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { STATUS_META, type Agent, type CompanionSnapshot, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import {
@@ -103,6 +103,7 @@ interface SidebarProps {
   newTopicActive?: boolean;
   inboxActive?: boolean;
   inboxPendingCount?: number;
+  inboxButtonRef?: RefObject<HTMLButtonElement | null>;
   companion?: CompanionSnapshot | null;
   companionTopic?: Topic | null;
   onOpenCompanion?: () => void;
@@ -149,6 +150,7 @@ export function Sidebar({
   newTopicActive = false,
   inboxActive = false,
   inboxPendingCount = 0,
+  inboxButtonRef,
   companion = null,
   companionTopic = null,
   onOpenCompanion,
@@ -1377,9 +1379,12 @@ export function Sidebar({
           </button>
         )}
         <button
+          ref={inboxButtonRef}
           type="button"
           className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
           onClick={onToggleInbox}
+          aria-expanded={inboxActive}
+          aria-haspopup="dialog"
           title="收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
         >
           <Inbox size={15} strokeWidth={1.8} />
