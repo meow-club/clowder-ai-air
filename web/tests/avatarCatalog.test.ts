@@ -1,0 +1,98 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  FAMILY_AVATARS,
+  FAMILY_AVATAR_SUBGROUPS,
+  getInitialAvatarGroup,
+  isFamilyAvatar,
+  localizeFamilyAvatarLabel,
+  localizeFamilySubgroupTitle,
+} from "../src/lib/avatarCatalog.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const publicDir = path.resolve(__dirname, "../public");
+
+const CLOWDER_AI_CANONICAL_IDS = [
+  "opus55",
+  "opus5",
+  "opus-47",
+  "fable-5",
+  "sonnet",
+  "opus",
+  "opus-45",
+  "codex61-sol",
+  "codex6-sol",
+  "codex-sol",
+  "codex-astra",
+  "codex-luna",
+  "codex6-luna",
+  "codex-terra",
+  "gpt-pro",
+  "codex",
+  "spark",
+  "gemini38",
+  "gemini",
+  "gemini25",
+  "kimi",
+  "dsh",
+  "glm52",
+  "antigravity",
+  "antig-opus",
+  "opencode",
+];
+
+test("family avatar catalog includes every canonical clowder-ai avatar with valid PNG assets", () => {
+  const ids = new Set<string>();
+  const srcs = new Set<string>();
+
+  for (const subgroup of FAMILY_AVATAR_SUBGROUPS) {
+    assert.ok(subgroup.title.trim().length > 0, `subgroup ${subgroup.id} missing zh title`);
+    assert.ok(subgroup.titleEn.trim().length > 0, `subgroup ${subgroup.id} missing en title`);
+    assert.ok(subgroup.items.length > 0, `subgroup ${subgroup.id} should not be empty`);
+    assert.equal(localizeFamilySubgroupTitle(subgroup, "zh-CN"), subgroup.title);
+    assert.equal(localizeFamilySubgroupTitle(subgroup, "en"), subgroup.titleEn);
+
+    for (const item of subgroup.items) {
+      assert.ok(!ids.has(item.id), `duplicate family avatar id: ${item.id}`);
+      assert.ok(!srcs.has(item.src), `duplicate family avatar src: ${item.src}`);
+      ids.add(item.id);
+      srcs.add(item.src);
+
+      assert.match(item.src, /^\/avatars\/family\/[a-z0-9-]+\.png$/);
+      assert.ok(item.label.trim().length > 0, `avatar ${item.id} missing zh label`);
+      assert.ok(item.labelEn.trim().length > 0, `avatar ${item.id} missing en label`);
+      assert.equal(localizeFamilyAvatarLabel(item, "zh-CN"), item.label);
+      assert.equal(localizeFamilyAvatarLabel(item, "en"), item.labelEn);
+
+      const diskPath = path.join(publicDir, item.src.replace(/^\/+/, ""));
+      assert.ok(fs.existsSync(diskPath), `missing PNG asset on disk: ${diskPath}`);
+      const bytes = fs.readFileSync(diskPath);
+      assert.ok(bytes.length > 0, `empty PNG asset: ${diskPath}`);
+      assert.equal(bytes.subarray(1, 4).toString("ascii"), "PNG", `invalid PNG header: ${diskPath}`);
+    }
+  }
+
+  assert.equal(FAMILY_AVATARS.length, ids.size);
+  for (const canonicalId of CLOWDER_AI_CANONICAL_IDS) {
+    assert.ok(ids.has(canonicalId), `missing migrated clowder-ai avatar: ${canonicalId}`);
+  }
+});
+
+test("getInitialAvatarGroup selects family tab for family avatars and builtin otherwise", () => {
+  assert.equal(isFamilyAvatar("/avatars/family/opus55.png"), true);
+  assert.equal(isFamilyAvatar("/avatars/family/codex.png"), true);
+  assert.equal(isFamilyAvatar("/avatars/cats/claude.jpg"), false);
+  assert.equal(isFamilyAvatar(""), false);
+  assert.equal(isFamilyAvatar("glyph:"), false);
+  assert.equal(isFamilyAvatar("data:image/webp;base64,abc"), false);
+
+  assert.equal(getInitialAvatarGroup("/avatars/family/opus55.png"), "family");
+  assert.equal(getInitialAvatarGroup("/avatars/family/codex61-sol.png"), "family");
+  assert.equal(getInitialAvatarGroup("/avatars/cats/claude.jpg"), "builtin");
+  assert.equal(getInitialAvatarGroup(""), "builtin");
+  assert.equal(getInitialAvatarGroup("glyph:"), "builtin");
+  assert.equal(getInitialAvatarGroup(undefined), "builtin");
+});

@@ -26,6 +26,19 @@ test("WorkingIndicator uses fixed-arc SVG with decorative and status semantics",
   const sidebarTsx = readFileSync(path.join(SRC_DIR, "components/Sidebar.tsx"), "utf8");
   assert.match(sidebarTsx, /<WorkingIndicator\b/);
   assert.doesNotMatch(sidebarTsx, /className="dot is-breathing/);
+  assert.doesNotMatch(
+    sidebarTsx,
+    /<WorkingIndicator[^>]*size=\{13\}[^>]*topic-row-status-trail/,
+    "Sidebar topic-row WorkingIndicator must stay leading (not trailing)",
+  );
+  const leadingMatches = sidebarTsx.match(
+    /<WorkingIndicator size=\{13\}[^/]*\/>[\s\S]{0,360}?\{renderTopicTitleContent\(t\)\}/g,
+  );
+  assert.equal(
+    leadingMatches?.length,
+    2,
+    "Both flat and tree sidebar topic rows must render WorkingIndicator before the title",
+  );
 });
 
 test("working-ring CSS inherits var(--blue), rotates via transform only, and honors reduced motion", () => {

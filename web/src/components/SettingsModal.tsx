@@ -42,6 +42,14 @@ import {
   useUIStyle,
 } from "../lib/uiStyle";
 import {
+  FAMILY_AVATARS,
+  FAMILY_AVATAR_SUBGROUPS,
+  getInitialAvatarGroup,
+  localizeFamilyAvatarLabel,
+  localizeFamilySubgroupTitle,
+  type AvatarGroupId,
+} from "../lib/avatarCatalog";
+import {
   applyAgentOrder,
   buildMemberUpdatePayload,
   deriveMentionHandle,
@@ -215,6 +223,7 @@ export function SettingsModal({
   const [openPop, setOpenPop] = useState<
     "none" | "add" | "avatar" | "harness" | "account" | "model"
   >("none");
+  const [avatarGroup, setAvatarGroup] = useState<AvatarGroupId>("builtin");
   const [savingMember, setSavingMember] = useState(false);
   const [memberNotice, setMemberNotice] = useState("");
   const [memberErr, setMemberErr] = useState("");
@@ -1335,7 +1344,12 @@ export function SettingsModal({
                           className="member-avatar-edit"
                           title={L("点击选择猫咪头像、上传图片或还原默认", "Pick a cat avatar, upload an image, or reset to default")}
                           onClick={() => {
-                            setOpenPop(openPop === "avatar" ? "none" : "avatar");
+                            if (openPop === "avatar") {
+                              setOpenPop("none");
+                            } else {
+                              setAvatarGroup(getInitialAvatarGroup(draft.avatar));
+                              setOpenPop("avatar");
+                            }
                           }}
                         >
                           <AgentAvatar agent={draft} size={AVATAR_SIZE.hero} showHarnessCorner />
@@ -1347,39 +1361,117 @@ export function SettingsModal({
                         {openPop === "avatar" && (
                           <div
                             className="custom-pop member-avatar-pop"
-                            style={{ width: 236, top: "calc(100% + 6px)", left: 0 }}
+                            style={{ top: "calc(100% + 6px)", left: 0 }}
                           >
-                            <div className="custom-pop-sec">{L("内置猫咪头像", "Built-in cat avatars")}</div>
-                            <div className="member-cat-grid">
-                              {presets.map((p) => {
-                                const active =
-                                  draft.avatar === p.avatar ||
-                                  (!draft.avatar &&
-                                    uiStyle === "catcafe" &&
-                                    draft.adapter === p.adapter);
-                                return (
-                                  <button
-                                    key={p.adapter}
-                                    type="button"
-                                    className={`member-cat-pick${active ? " is-active" : ""}`}
-                                    title={`${p.nickname} · ${p.breed} (${p.minimalName})`}
-                                    onClick={() => {
-                                      const nextAvatar =
-                                        uiStyle === "catcafe" && draft.adapter === p.adapter
-                                          ? ""
-                                          : p.avatar;
-                                      updateMemberDraft(
-                                        { ...draft, avatar: nextAvatar },
-                                        aliasesText,
-                                        true,
-                                      );
-                                      setOpenPop("none");
-                                    }}
-                                  >
-                                    <img src={p.avatar} alt={p.nickname} />
-                                  </button>
-                                );
-                              })}
+                            <div
+                              className="member-avatar-tabs"
+                              role="tablist"
+                              aria-label={L("头像分组", "Avatar groups")}
+                            >
+                              <button
+                                type="button"
+                                role="tab"
+                                aria-selected={avatarGroup === "builtin"}
+                                className={`member-avatar-tab${avatarGroup === "builtin" ? " is-active" : ""}`}
+                                onClick={() => setAvatarGroup("builtin")}
+                              >
+                                <span>{L("内置猫咪", "Classic")}</span>
+                                <span className="member-avatar-tab-count">{presets.length}</span>
+                              </button>
+                              <button
+                                type="button"
+                                role="tab"
+                                aria-selected={avatarGroup === "family"}
+                                className={`member-avatar-tab${avatarGroup === "family" ? " is-active" : ""}`}
+                                onClick={() => setAvatarGroup("family")}
+                              >
+                                <span>{L("定制家族", "Family")}</span>
+                                <span className="member-avatar-tab-count">{FAMILY_AVATARS.length}</span>
+                              </button>
+                            </div>
+
+                            <div className="member-avatar-body thin-scroll" role="tabpanel">
+                              {avatarGroup === "builtin" ? (
+                                <div className="member-cat-grid">
+                                  {presets.map((p) => {
+                                    const active =
+                                      draft.avatar === p.avatar ||
+                                      (!draft.avatar &&
+                                        uiStyle === "catcafe" &&
+                                        draft.adapter === p.adapter);
+                                    return (
+                                      <button
+                                        key={p.adapter}
+                                        type="button"
+                                        className={`member-cat-pick${active ? " is-active" : ""}`}
+                                        title={`${p.nickname} · ${p.breed} (${p.minimalName})`}
+                                        aria-label={`${p.nickname} · ${p.breed}`}
+                                        aria-pressed={active}
+                                        onClick={() => {
+                                          const nextAvatar =
+                                            uiStyle === "catcafe" && draft.adapter === p.adapter
+                                              ? ""
+                                              : p.avatar;
+                                          updateMemberDraft(
+                                            { ...draft, avatar: nextAvatar },
+                                            aliasesText,
+                                            true,
+                                          );
+                                          setOpenPop("none");
+                                        }}
+                                      >
+                                        <img src={p.avatar} alt={p.nickname} />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                FAMILY_AVATAR_SUBGROUPS.map((group) => {
+                                  const groupTitle = localizeFamilySubgroupTitle(
+                                    group,
+                                    resolvedLocale,
+                                  );
+                                  return (
+                                    <div key={group.id} className="member-avatar-group">
+                                      <div className="member-avatar-subsec">{groupTitle}</div>
+                                      <div className="member-cat-grid">
+                                        {group.items.map((item) => {
+                                          const label = localizeFamilyAvatarLabel(
+                                            item,
+                                            resolvedLocale,
+                                          );
+                                          const active = draft.avatar === item.src;
+                                          return (
+                                            <button
+                                              key={item.id}
+                                              type="button"
+                                              className={`member-cat-pick${active ? " is-active" : ""}`}
+                                              title={`${label} · ${groupTitle}`}
+                                              aria-label={label}
+                                              aria-pressed={active}
+                                              onClick={() => {
+                                                updateMemberDraft(
+                                                  { ...draft, avatar: item.src },
+                                                  aliasesText,
+                                                  true,
+                                                );
+                                                setOpenPop("none");
+                                              }}
+                                            >
+                                              <img
+                                                src={item.src}
+                                                alt={label}
+                                                loading="lazy"
+                                                decoding="async"
+                                              />
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                })
+                              )}
                             </div>
                             <div className="custom-pop-div" />
                             <button
