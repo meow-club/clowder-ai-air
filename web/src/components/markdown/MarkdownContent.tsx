@@ -12,6 +12,7 @@ import {
   Info,
   Layers,
   Lightbulb,
+  MessageCircle,
   Music,
   Users,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import React, {
   isValidElement,
   memo,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -41,6 +43,12 @@ import {
   MODE_DISPLAY_LABELS,
   type MentionAliasEntry,
 } from "../../lib/composerHighlight";
+import {
+  buildTopicDeepLink,
+  extractReferencedTopicIdsFromText,
+  formatTopicChipFallbackLabel,
+  parseTopicDeepLink,
+} from "../../lib/topicLink";
 import { parseWorkTokenRef } from "../../lib/works";
 import {
   classifyFileRefMediaKind,
@@ -55,6 +63,7 @@ import { resolveMarkdownImageSrc, type LightboxImageItem } from "../../lib/topic
 import { useUIStyle } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { useFileActions, type FileActionsContextValue } from "../FileContextMenu";
+import { useTopicLinkContext } from "../TopicLinkContext";
 import type { OpenWork } from "../MessageWorkCard";
 import { RelayImage } from "../RelayImage";
 import { CodeBlock } from "./CodeBlock";
@@ -95,7 +104,7 @@ const sanitizeSchema = {
   ],
   protocols: {
     ...defaultSchema.protocols,
-    href: ["http", "https", "mailto", "file"],
+    href: ["http", "https", "mailto", "file", "clowder"],
     src: ["http", "https", "file", "data"],
   },
   attributes: {
@@ -196,12 +205,61 @@ function FileRefKindIcon({ kind }: { kind: LocalFileMediaKind }) {
   }
 }
 
-function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntry[]): ReactNode {
+function renderTopicRefChip(
+  topicId: string,
+  fallbackLabel: string | undefined,
+  ctx: MarkdownRenderContext,
+  key?: string,
+) {
+  const resolved = ctx.topicTitles.get(topicId)?.trim();
+  const cleanFallback =
+    fallbackLabel && !parseTopicDeepLink(fallbackLabel) ? fallbackLabel.trim() : "";
+  const label = resolved || cleanFallback || formatTopicChipFallbackLabel(topicId);
+  const deepLink = buildTopicDeepLink(topicId);
+  const titleText = ctx.onSelectTopic
+    ? `打开话题「${label}」(${deepLink})`
+    : `话题「${label}」(${deepLink})`;
+
+  if (ctx.onSelectTopic) {
+    return (
+      <button
+        key={key}
+        type="button"
+        className="md-topic-ref"
+        title={titleText}
+        onClick={() => ctx.onSelectTopic?.(topicId)}
+        onContextMenu={(e) => {
+          ctx.fileActions?.openLinkContextMenu(e, {
+            url: deepLink,
+            label,
+          });
+        }}
+      >
+        <MessageCircle size={12} className="md-topic-ref-icon" />
+        <span className="md-topic-ref-label">{label}</span>
+      </button>
+    );
+  }
+
+  return (
+    <span key={key} className="md-topic-ref is-static" title={titleText}>
+      <MessageCircle size={12} className="md-topic-ref-icon" />
+      <span className="md-topic-ref-label">{label}</span>
+    </span>
+  );
+}
+
+function decorateMentions(node: ReactNode, ctx: MarkdownRenderContext): ReactNode {
   return Children.map(node, (child, idx) => {
-    if (typeof child !== "string" || (!child.includes("@") && !child.includes("#"))) {
+    if (
+      typeof child !== "string" ||
+      (!child.includes("@") &&
+        !child.includes("#") &&
+        !child.toLowerCase().includes("clowder://topic/"))
+    ) {
       return child;
     }
-    const matches = findInlineTokensInText(child, aliasTable);
+    const matches = findInlineTokensInText(child, ctx.mentionAliasTable);
     if (matches.length === 0) return child;
 
     const parts: ReactNode[] = [];
@@ -211,7 +269,11 @@ function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntr
         parts.push(child.slice(lastIndex, m.start));
       }
       const rawToken = child.slice(m.start, m.end);
-      if (m.kind === "mention" && m.agent) {
+      if (m.kind === "topic" && m.topicRef) {
+        parts.push(
+          renderTopicRefChip(m.topicRef.topicId, m.topicRef.label, ctx, `tp-${idx}-${m.start}`),
+        );
+      } else if (m.kind === "mention" && m.agent) {
         parts.push(
           <span
             key={`m-${idx}-${m.start}`}
@@ -257,6 +319,8 @@ interface MarkdownRenderContext {
   streaming: boolean;
   mentionAliasTable: readonly MentionAliasEntry[];
   worksBySlug: Map<string, Work>;
+  topicTitles: ReadonlyMap<string, string>;
+  onSelectTopic?: (topicId: string) => void;
   onOpenFile?: (fileRef: string) => void;
   onOpenWork?: OpenWork;
   onFillComposer?: (text: string) => void;
@@ -380,13 +444,13 @@ function createMarkdownComponents(
     },
 
     p({ children }) {
-      return <p>{decorateMentions(children, ctxRef.current.mentionAliasTable)}</p>;
+      return <p>{decorateMentions(children, ctxRef.current)}</p>;
     },
 
     li({ children, className }) {
       return (
         <li className={className}>
-          {decorateMentions(children, ctxRef.current.mentionAliasTable)}
+          {decorateMentions(children, ctxRef.current)}
         </li>
       );
     },
@@ -415,6 +479,13 @@ function createMarkdownComponents(
     a({ href, children, title }) {
       const ctx = ctxRef.current;
       const classified = classifyMarkdownHref(href);
+      if (classified.kind === "topic") {
+        return (
+          <InsideLinkContext.Provider value={true}>
+            {renderTopicRefChip(classified.topicId, extractText(children) || title, ctx)}
+          </InsideLinkContext.Provider>
+        );
+      }
       if (classified.kind === "file" && ctx.onOpenFile && ctx.topicId) {
         const fileRef = ctx.basePath
           ? resolveRelativeFileRef(classified.fileRef, ctx.basePath)
@@ -539,6 +610,7 @@ function MarkdownContentInner({
 }: MarkdownContentProps) {
   const [lightboxImg, setLightboxImg] = useState<LightboxImageItem | null>(null);
   const fileActions = useFileActions();
+  const topicLinkCtx = useTopicLinkContext();
 
   const { presets } = useUIStyle();
   const preprocessed = useMemo(
@@ -557,12 +629,25 @@ function MarkdownContentInner({
     return map;
   }, [works]);
 
+  useEffect(() => {
+    const ensure = topicLinkCtx.onEnsureTopicTitles;
+    if (!ensure || !content) return;
+    const ids = extractReferencedTopicIdsFromText(content);
+    if (ids.length === 0) return;
+    const missing = ids.filter((id) => !topicLinkCtx.topicTitles.has(id));
+    if (missing.length > 0) {
+      ensure(missing);
+    }
+  }, [content, topicLinkCtx.topicTitles, topicLinkCtx.onEnsureTopicTitles]);
+
   const ctxRef = useRef<MarkdownRenderContext>({
     topicId,
     basePath,
     streaming,
     mentionAliasTable,
     worksBySlug,
+    topicTitles: topicLinkCtx.topicTitles,
+    onSelectTopic: topicLinkCtx.onSelectTopic,
     onOpenFile,
     onOpenWork,
     onFillComposer,
@@ -577,6 +662,8 @@ function MarkdownContentInner({
     streaming,
     mentionAliasTable,
     worksBySlug,
+    topicTitles: topicLinkCtx.topicTitles,
+    onSelectTopic: topicLinkCtx.onSelectTopic,
     onOpenFile,
     onOpenWork,
     onFillComposer,

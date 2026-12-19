@@ -450,6 +450,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/ping", s.handlePingHuman)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/handoff", s.handleQueueHandoff)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/read", s.handleMarkTopicRead)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/unread", s.handleMarkTopicUnread)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dismiss", s.handleDismissNeedsReply)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
 	// Unified Inbox & Structured Approvals
@@ -1972,6 +1973,20 @@ func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decodeJSON(r, &body)
 	updated, err := s.engine.MarkTopicRead(r.Context(), topicID, body.UpToSeq)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleMarkTopicUnread(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	updated, err := s.engine.MarkTopicUnread(r.Context(), topicID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return

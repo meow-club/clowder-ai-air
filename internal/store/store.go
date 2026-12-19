@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	status_note TEXT NOT NULL DEFAULT '',
 	needs_reply_note TEXT NOT NULL DEFAULT '',
 	last_read_seq INTEGER NOT NULL DEFAULT 0,
+	manual_unread INTEGER NOT NULL DEFAULT 0,
 	lead_agent_id TEXT NOT NULL DEFAULT '',
 	endless_mode INTEGER NOT NULL DEFAULT 0,
 	endless_rounds INTEGER NOT NULL DEFAULT 0,
@@ -382,6 +383,7 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN queue_revision INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN manual_unread INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_activity_at TEXT NOT NULL DEFAULT ''`)
@@ -1157,12 +1159,15 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 const topicSelectCols = `
 	t.id, t.title, t.title_source, t.external_key, t.schedule_id, t.status, t.status_note, t.needs_reply_note, t.last_read_seq,
-	(SELECT COUNT(*) FROM messages m
-	 WHERE m.topic_id = t.id
-	   AND (m.channel = '' OR m.channel = 'public')
-	   AND m.sender_type IN ('agent', 'event', 'schedule')
-	   AND m.status = 'complete'
-	   AND m.seq > t.last_read_seq) AS unread_count,
+	MAX(
+		(SELECT COUNT(*) FROM messages m
+		 WHERE m.topic_id = t.id
+		   AND (m.channel = '' OR m.channel = 'public')
+		   AND m.sender_type IN ('agent', 'event', 'schedule')
+		   AND m.status = 'complete'
+		   AND m.seq > t.last_read_seq),
+		CASE WHEN t.manual_unread != 0 THEN 1 ELSE 0 END
+	) AS unread_count,
 	t.lead_agent_id, t.endless_mode, t.endless_rounds, t.endless_goal, t.endless_goal_source, t.source_topic_id, t.source_message_id, t.spawn_depth, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at, t.last_activity_at`
 
 // topicActiveOrderClause keeps pinned topics anchored at the top in user-defined sort_order,
@@ -1669,8 +1674,8 @@ func (s *Store) ReorderTopics(ctx context.Context, topicIDs []string) ([]Topic, 
 	return s.ListTopics(ctx)
 }
 
-// MarkTopicRead monotonically advances last_read_seq without bumping updated_at
-// so reading a topic clears its unread badge without reordering the sidebar.
+// MarkTopicRead monotonically advances last_read_seq and clears manual_unread without bumping
+// updated_at so reading a topic clears its unread badge without reordering the sidebar.
 func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64) (Topic, error) {
 	if _, err := s.GetTopic(ctx, topicID); err != nil {
 		return Topic{}, err
@@ -1678,7 +1683,8 @@ func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64
 	if upToSeq > 0 {
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE topics
-			SET last_read_seq = CASE WHEN ? > last_read_seq THEN ? ELSE last_read_seq END
+			SET last_read_seq = CASE WHEN ? > last_read_seq THEN ? ELSE last_read_seq END,
+			    manual_unread = 0
 			WHERE id = ?`, upToSeq, upToSeq, topicID)
 		if err != nil {
 			return Topic{}, err
@@ -1689,8 +1695,46 @@ func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64
 			SET last_read_seq = MAX(
 				last_read_seq,
 				COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0)
-			)
+			),
+			    manual_unread = 0
 			WHERE id = ?`, topicID, string(StatusStreaming), topicID)
+		if err != nil {
+			return Topic{}, err
+		}
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+// MarkTopicUnread marks a topic as unread without bumping updated_at or last_activity_at.
+// If the topic has completed public agent/event/schedule messages, last_read_seq is also
+// rolled back by 1 below the latest such message so subsequent arrivals increment cleanly.
+func (s *Store) MarkTopicUnread(ctx context.Context, topicID string) (Topic, error) {
+	if _, err := s.GetTopic(ctx, topicID); err != nil {
+		return Topic{}, err
+	}
+	var latestSeq int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(seq), 0) FROM messages
+		WHERE topic_id = ?
+		  AND (channel = '' OR channel = 'public')
+		  AND sender_type IN ('agent', 'event', 'schedule')
+		  AND status = 'complete'`, topicID).Scan(&latestSeq); err != nil {
+		return Topic{}, err
+	}
+	if latestSeq > 0 {
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE topics
+			SET last_read_seq = CASE WHEN last_read_seq >= ? THEN ? ELSE last_read_seq END,
+			    manual_unread = 1
+			WHERE id = ?`, latestSeq, latestSeq-1, topicID)
+		if err != nil {
+			return Topic{}, err
+		}
+	} else {
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE topics
+			SET manual_unread = 1
+			WHERE id = ?`, topicID)
 		if err != nil {
 			return Topic{}, err
 		}
