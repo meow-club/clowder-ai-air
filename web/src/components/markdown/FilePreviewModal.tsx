@@ -1,3 +1,5 @@
+import { api } from "../../lib/api";
+import { isToolSnapshot } from "../../lib/topicImages";
 import {
   Check,
   ChevronLeft,
@@ -459,7 +461,20 @@ export function ImageLightbox({
     }
   };
 
-  const activeFileRef = activeItem.fileRef;
+  const [resolved, setResolved] = useState<{ src: string; path: string }>();
+  const { src: imageSrc, fileRef: original } = activeItem;
+  useEffect(() => {
+    if (!isToolSnapshot(imageSrc)) return;
+    let cancelled = false;
+    api.resolveToolImage(imageSrc, original).then(
+      ({ path }) => { if (!cancelled) setResolved({ src: imageSrc, path }); },
+      () => { if (!cancelled) setResolved(undefined); },
+    );
+    return () => { cancelled = true; };
+  }, [imageSrc, original]);
+  const activeFileRef = isToolSnapshot(imageSrc)
+    ? (resolved?.src === imageSrc ? resolved.path : original)
+    : original;
   const displayTitle = activeItem.alt || "图片预览";
   const downloadHref = buildSafeDownloadHref(effectiveSrc);
   const isAtFit = manualScale === null || Math.abs(effectiveScale - fitScale) < 0.015;
