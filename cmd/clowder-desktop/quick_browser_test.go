@@ -186,9 +186,24 @@ func TestQuickBrowserOverlayAndStartPageTemplates(t *testing.T) {
 		t.Fatal("overlay must inject Clowder quiet scrollbar styles")
 	}
 
-	html := buildQuickBrowserStartPageHTML("tok_456", true, desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"})
+	html := buildQuickBrowserStartPageHTML("tok_456", true, desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"}, true)
 	if !strings.Contains(html, `"tok_456"`) || !strings.Contains(html, `action: "navigate"`) || !strings.Contains(html, `#f5f1ea`) || !strings.Contains(html, `::-webkit-scrollbar`) {
 		t.Fatal("start page must embed nonce, navigate action, Clowder shell color, and quiet scrollbar styles")
+	}
+
+	noRailHTML := buildQuickBrowserStartPageHTML("tok_456", true, desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"}, false)
+	if strings.Contains(noRailHTML, `<header class="rail"`) {
+		t.Fatal("start page without embedded rail must omit duplicate header when native chrome host is active")
+	}
+
+	chromeHTML := buildQuickBrowserChromeBarHTML(true, desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"}, "https://github.com/meow-club/clowder-ai-air/pulls")
+	if !strings.Contains(chromeHTML, `clowderQBChrome`) || !strings.Contains(chromeHTML, `#f5f1ea`) || !strings.Contains(chromeHTML, `__qbSetState`) {
+		t.Fatal("native chrome bar HTML missing bridge handler, shell color, or state updater")
+	}
+
+	helperJS := buildQuickBrowserPageHelperJS("tok_789")
+	if !strings.Contains(helperJS, `::-webkit-scrollbar`) || strings.Contains(helperJS, `padding-top:`) {
+		t.Fatal("page helper JS must style scrollbars without injecting padding-top or topbar DOM")
 	}
 
 	syncJS := buildQuickBrowserThemeSyncJS(desktopWindowAppearance{Dark: true, BackgroundColor: "#1c1b19"})
