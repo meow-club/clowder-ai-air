@@ -7,6 +7,7 @@ import {
   Database,
   Eye,
   PanelLeft,
+  HardDrive,
   RefreshCw,
   Search,
   Table2,
@@ -53,6 +54,7 @@ const COLS_STORAGE_PREFIX = "clowder.data.cols.";
 const DEFAULT_DRAWER_HEIGHT = 268;
 
 interface DataViewProps {
+  onOpenStorage: () => void;
   refreshRevision: number;
   justUpdated: boolean;
   onTableCountChange?: (count: number) => void;
@@ -288,6 +290,7 @@ function commonsRowsCacheKey(
 }
 
 export function DataView({
+  onOpenStorage,
   refreshRevision,
   justUpdated,
   onTableCountChange,
@@ -304,7 +307,14 @@ export function DataView({
       onMemoryFocusConsumed?.();
     }
   }, [memoryFocusTick, onMemoryFocusConsumed]);
-  const scopeTabs = <DataScopeTabs tab={tab} onChange={setTab} />;
+  const { L } = useI18n();
+  const storageButton = (
+    <button className="icon-btn" onClick={onOpenStorage} title={L("查看存储空间", "View storage")}
+      aria-label={L("查看存储空间", "View storage")}>
+      <HardDrive size={15} />
+    </button>
+  );
+  const scopeTabs = <><DataScopeTabs tab={tab} onChange={setTab} />{storageButton}</>;
   if (tab === "memory") return <MemoryView agents={agents} projects={projects} scopeTabs={scopeTabs}
     onOpenMemberSettings={onOpenMemberSettings} />;
   return (
@@ -315,7 +325,7 @@ export function DataView({
 }
 
 function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, scopeTabs }:
-  DataViewProps & { scopeTabs: ReactNode }) {
+  Omit<DataViewProps, "onOpenStorage"> & { scopeTabs: ReactNode }) {
   const { L, resolvedLocale } = useI18n();
   const cachedOverview = getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview) ?? null;
   const initialTable = cachedOverview?.tables[0]?.name ?? "";

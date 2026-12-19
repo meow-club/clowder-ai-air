@@ -520,3 +520,14 @@ func TestBuiltInOfficialRelayDefaultAndCustomOverride(t *testing.T) {
 		t.Fatalf("explicit official url should normalize to default mode, got %+v", st)
 	}
 }
+
+func TestRemotePathGuardBlocksEntireStorageNamespace(t *testing.T) {
+	for _, p := range []string{
+		"/api/v1/storage/clean", "/api/v1/storage/snapshot", "/api/v1/storage/scan", "/api/v1/storage/reveal", "/api/v1/storage/unknown",
+		"/api/v1/storage", "/api/v1/%73torage/status", "/api/v1/storage%2fmcp",
+	} {
+		if isAllowedRemotePath(http.MethodGet, p) || isAllowedRemotePath(http.MethodPost, p) {
+			t.Errorf("remote relay must block %s", p)
+		}
+	}
+}

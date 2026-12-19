@@ -1,4 +1,5 @@
 import {
+  HardDrive,
   Camera,
   Cat,
   Check,
@@ -21,6 +22,7 @@ import {
   Webhook,
   X,
 } from "lucide-react";
+import { StorageSettingsTab } from "./StorageSettingsTab";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   api,
@@ -111,6 +113,7 @@ export type SettingsTab =
   | "plugins"
   | "events"
   | "devices"
+  | "storage"
   | "feedback";
 
 interface SettingsModalProps {
@@ -141,6 +144,8 @@ interface SettingsModalProps {
   onOrganizeCompanion?: () => Promise<void> | void;
   onEnableCompanionAutoOrganize?: () => Promise<void> | void;
   onOpenCompanionSettings?: () => void;
+  onRegisterProject: (path: string) => Promise<unknown>;
+  onOpenWorks: () => void;
   onFeedbackOpenTopic: (topicId: string) => void;
   onFeedbackCreateAnalysisTopic: (input: {
     agentId: string;
@@ -158,6 +163,7 @@ const TAB_TITLE_KEYS: Record<SettingsTab, StaticMessageKey> = {
   plugins: "settings.tab.plugins",
   events: "settings.tab.events",
   devices: "settings.tab.devices",
+  storage: "settings.tab.storage",
   feedback: "settings.tab.feedback",
 };
 
@@ -192,6 +198,8 @@ export function SettingsModal({
   onOrganizeCompanion,
   onEnableCompanionAutoOrganize,
   onOpenCompanionSettings,
+  onRegisterProject,
+  onOpenWorks,
   onFeedbackOpenTopic,
   onFeedbackCreateAnalysisTopic,
   onClose,
@@ -1038,6 +1046,11 @@ export function SettingsModal({
             <Smartphone size={15} />
             <span>{t("settings.tab.devices")}</span>
           </button>
+          <button type="button" className={"settings-nav-item" + (tab === "storage" ? " is-active" : "")}
+            onClick={() => handleSelectTab("storage")}>
+            <HardDrive size={15} />
+            <span>{t("settings.tab.storage")}</span>
+          </button>
           <button
             type="button"
             className={`settings-nav-item${tab === "feedback" ? " is-active" : ""}`}
@@ -1049,7 +1062,10 @@ export function SettingsModal({
         </nav>
 
         <section className="settings-content">
-          {tab === "devices" ? (
+          {tab === "storage" ? (
+            <StorageSettingsTab agents={agents} onRegisterProject={onRegisterProject} onClose={handleCloseModal} onWorks={onOpenWorks}
+              onPlugins={() => handleSelectTab("plugins")} onTopic={onFeedbackOpenTopic} />
+          ) : tab === "devices" ? (
             <DevicesSettingsTab onClose={handleCloseModal} />
           ) : tab === "events" ? (
             <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />

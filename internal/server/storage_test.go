@@ -1,0 +1,156 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+func TestStorageEndpoints(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Server{mux: http.NewServeMux(), store: st}
+	s.registerStorage()
+	defer s.storage.Close()
+	request := func(method, route, body, ip string) int {
+		r := httptest.NewRequest(method, "/api/v1/storage/"+route, strings.NewReader(body))
+		r.RemoteAddr = ip + ":1000"
+		w := httptest.NewRecorder()
+		s.mux.ServeHTTP(w, r)
+		return w.Code
+	}
+	const local = "127.0.0.1"
+	for _, route := range []string{"snapshot", "scan", "scan/cancel", "clean", "reveal"} {
+		method := "POST"
+		if route == "snapshot" {
+			method = "GET"
+		}
+		r := httptest.NewRequest(method, "/api/v1/storage/"+route, nil)
+		r.RemoteAddr = "127.0.0.1:0"
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r.WithContext(relay.WithRemoteTunnel(r.Context())))
+		if w.Code != 403 {
+			t.Fatal(route, w.Code)
+		}
+	}
+	if request("GET", "snapshot", "", local) != 200 || s.storage.Snapshot().Status != "idle" {
+		t.Fatal()
+	}
+	for _, route := range []string{"clean", "reveal"} {
+		if request("POST", route, "{}", "192.0.2.3") != 403 || request("POST", route, `{"path":"outside"}`, local) != 409 {
+			t.Fatal(route)
+		}
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "clowder.db")
+	if err := os.WriteFile(db, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "server.log.2")
+	if err := os.WriteFile(logPath, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.SetCommonsDataPath(db)
+
+	t.Setenv("CLOWDER_HOST_HOME", filepath.Dir(db))
+	t.Setenv("USERPROFILE", filepath.Dir(db))
+	t.Setenv("HOME", filepath.Dir(db))
+	if request("POST", "scan", "", local) != 202 {
+		t.Fatal()
+	}
+	deadline := time.Now().Add(35 * time.Second)
+	for s.storage.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	called := false
+	s.revealFileFn = func(p string) error { called = p == db; return nil }
+	body, _ := json.Marshal(map[string]string{"path": db})
+	if request("POST", "reveal", string(body), local) != 200 || !called {
+		t.Fatal(s.storage.Snapshot().Status)
+	}
+	s.revealFileFn = func(string) error { return os.ErrPermission }
+	if request("POST", "reveal", string(body), local) != 500 {
+		t.Fatal("OS error")
+	}
+	var target storage.Target
+	for _, entry := range s.storage.Snapshot().Entries {
+		if entry.Path == logPath {
+			target = storage.Target{Kind: entry.CleanKind, TargetID: entry.CleanTargetID}
+		}
+	}
+	payload, _ := json.Marshal(target)
+	if request("POST", "clean", string(payload), local) != 200 || request("POST", "clean", string(payload), local) != 409 {
+		t.Fatal("expected one-shot cleanup")
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
+	ctx := t.Context()
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "-b", "main")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "initial")
+	tree := filepath.Join(t.TempDir(), "merged")
+	mustRunGit(t, repo, "worktree", "add", "-b", "feature", tree)
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.EnsureProject(ctx, "repo", repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureProject(ctx, "duplicate", tree); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: st}
+	items, err := s.storageWorktrees(ctx)
+	if err != nil || len(items) != 2 {
+		t.Fatal(items, err)
+	}
+	var target storage.Entry
+	for _, e := range items {
+		if e.CleanKind != "" {
+			target = e
+		}
+	}
+	if target.CleanKind != "merged_worktree" {
+		t.Fatal(items)
+	}
+	draft := filepath.Join(tree, "draft")
+	if err := os.WriteFile(draft, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s.removeStorageWorktree(ctx, target) == nil {
+		t.Fatal("removed dirty worktree")
+	}
+	if err := os.Remove(draft); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.removeStorageWorktree(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tree); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -356,8 +355,7 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	tctx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
 	defer cancel()
 	fullArgs := append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)
-	cmd := exec.CommandContext(tctx, "git", fullArgs...)
-	procutil.HideWindow(cmd)
+	cmd := procutil.CommandContext(tctx, "git", fullArgs...)
 	return cmd.Output()
 }
 

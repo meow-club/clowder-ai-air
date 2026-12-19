@@ -14,6 +14,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
@@ -158,6 +159,7 @@ func (m *Manager) Reload() []PluginInfo {
 		cliUpdSpecs []cliupdate.Spec
 	)
 
+	var storageDirs []storage.PluginCLISpec
 	for _, dirID := range ids {
 		dirPath := discoveredDirs[dirID]
 		entry, hasEntry := reg.Plugins[dirID]
@@ -198,6 +200,9 @@ func (m *Manager) Reload() []PluginInfo {
 			continue
 		}
 
+		if d := lp.resolveAccountConfigDir(); d != "" {
+			storageDirs = append(storageDirs, storage.PluginCLISpec{ID: lp.ID, Label: lp.Manifest.Name, Dirs: []string{d}})
+		}
 		rtSpecs = append(rtSpecs, lp.toRuntimeSpec())
 		catPresets = append(catPresets, lp.toCatCafePreset())
 		if lt, ok := lp.toLibraryTarget(); ok {
@@ -216,8 +221,9 @@ func (m *Manager) Reload() []PluginInfo {
 	callbacks := append([]func(){}, m.onReload...)
 	m.mu.Unlock()
 
-	// Synchronize all 6 core registries in dependency order.
+	// Synchronize core registries in dependency order.
 	runtime.RegisterPluginSpecs(rtSpecs)
+	storage.RegisterPluginCLISpecs(storageDirs)
 	if m.runners != nil {
 		m.runners.SyncPluginRunners(rtSpecs)
 	}
