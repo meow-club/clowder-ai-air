@@ -128,7 +128,7 @@ func (s *Service) Tools() []map[string]any {
 		return m
 	}
 	return []map[string]any{
-		{"name": "memory_search", "description": "Search long-term memories visible to the current agent and project.", "inputSchema": schema(map[string]any{"query": str, "kind": kind, "scope": str, "project": str, "limit": map[string]any{"type": "integer"}}, "")},
+		{"name": "memory_search", "description": "Search long-term memories visible to the current agent and project. 中文关键词可用空格分隔。", "inputSchema": schema(map[string]any{"query": str, "kind": kind, "scope": str, "project": str, "limit": map[string]any{"type": "integer"}}, "")},
 		{"name": "memory_save", "description": "Save an atomic memory.", "inputSchema": schema(map[string]any{"text": str, "kind": kind, "scope": str, "project": str, "key": str}, "text")},
 		{"name": "memory_forget", "description": "Forget one visible memory by id.", "inputSchema": schema(map[string]any{"id": str}, "id")},
 		{"name": "memory_context", "description": "Return trusted identity and memory scope rules.", "inputSchema": schema(map[string]any{"project": str}, "")},
