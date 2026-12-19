@@ -245,6 +245,9 @@
   border-radius: 6px;
   max-width: min(100%, 560px);
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .center-viewer-fallback-actions {
@@ -441,6 +444,9 @@
   flex: 1;
   min-width: 0;
   white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .git-diff-lines.is-wrap .git-diff-code {

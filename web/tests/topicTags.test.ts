@@ -200,3 +200,38 @@ test("computeTopicRelations resolves parent/child/sibling across multiple mounte
   assert.equal(roleMap.t2, "parent");
   assert.equal(roleMap.t4, "parent");
 });
+
+test("buildSidebarTreeRows marks descendantActive only when a nested descendant is active", () => {
+  const root = makeTopic({ id: "t-root", title: "主线", tags: ["主线"] });
+  const child = makeTopic({ id: "t-child", title: "子线", tags: ["主线/子线"] });
+  const g1 = makeTopic({ id: "t-g1", title: "分组项1", tags: ["合集"] });
+  const g2 = makeTopic({ id: "t-g2", title: "分组项2", tags: ["合集"] });
+
+  const childActive = buildSidebarTreeRows(
+    [root, child, g1, g2],
+    { "主线": true, "合集": true },
+    "t-child",
+  );
+  const rootRow = childActive.rows.find((r) => r.topic?.id === "t-root");
+  const groupRow = childActive.rows.find((r) => r.kind === "group" && r.tagPath === "合集");
+  assert.equal(rootRow?.descendantActive, true);
+  assert.equal(groupRow?.descendantActive, false);
+
+  // When the merged parent topic itself is active, descendantActive stays false (avoid double badge).
+  const rootActive = buildSidebarTreeRows(
+    [root, child, g1, g2],
+    { "主线": true, "合集": true },
+    "t-root",
+  );
+  const rootRowSelf = rootActive.rows.find((r) => r.topic?.id === "t-root");
+  assert.equal(rootRowSelf?.descendantActive, false);
+
+  // When a topic inside a collapsed virtual/multi-sibling group is active, the group marks descendantActive.
+  const groupActive = buildSidebarTreeRows(
+    [root, child, g1, g2],
+    { "主线": true, "合集": true },
+    "t-g2",
+  );
+  const groupRowActive = groupActive.rows.find((r) => r.kind === "group" && r.tagPath === "合集");
+  assert.equal(groupRowActive?.descendantActive, true);
+});

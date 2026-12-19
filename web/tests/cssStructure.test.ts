@@ -621,3 +621,154 @@ test("chat topbar breadcrumb shrinks cleanly without overlapping right controls 
   assert.ok(repoBtnMatch, "ChatPane.css must define .crumb-repo-btn");
   assert.match(repoBtnMatch[1], /max-width\s*:\s*100%/, ".crumb-repo-btn must stay bounded by .crumb-repo-wrap");
 });
+
+const USER_SELECT_AUTO_CSS_RE = /\b(?:-webkit-)?user-select\s*:\s*auto\b/i;
+const USER_SELECT_ENABLE_CSS_RE = /(?:^|[;\s])user-select\s*:\s*(text|all)\b/i;
+const CURSOR_TEXT_CSS_RE = /\bcursor\s*:\s*text\b/i;
+const INLINE_USER_SELECT_AUTO_RE = /\b(?:WebkitUserSelect|userSelect)\s*:\s*["']auto["']/;
+const INLINE_CURSOR_TEXT_RE = /\bcursor\s*:\s*["']text["']/;
+
+// UI chrome selector tokens that must never opt into `user-select: text/all`
+// (prevents accidental I-beam cursor / blue drag-selection on topbars, badges, rows, buttons, etc.).
+const UI_CHROME_SELECTOR_RE =
+  /(?:\.|[-_])(?:topbar|titlebar|header|sidebar|nav|rail|status|badge|crumb|toolbar|popover|menu|tab|tabs|subtab|btn|button|dot|count|row)(?=$|[-_.\s:>+~[,])/i;
+
+// Explicit narrow allowlist for atomic or click-to-edit controls.
+const ALLOWED_USER_SELECT_CHROME_RULES = new Set<string>([
+  "components/Composer.css::.composer-pill",
+]);
+
+const ALLOWED_CURSOR_TEXT_RULES = new Set<string>([
+  "styles/layout.css::.title-btn",
+  "components/Composer.css::.rich-composer-editor",
+  "components/LeadRoster.css::.endless-goal-read",
+]);
+
+test("CSS guard: desktop default-deny text selection contract on root and selectable content", () => {
+  const tokensCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "styles/tokens.css"), "utf8"),
+  );
+
+  const rootMatch = tokensCss.match(/html,\s*body,\s*#root\s*\{([\s\S]*?)\}/);
+  assert.ok(rootMatch, "tokens.css must define html, body, #root");
+  assert.match(rootMatch[1], /\buser-select\s*:\s*none\b/);
+  assert.match(rootMatch[1], /-webkit-user-select\s*:\s*none\b/);
+  assert.match(rootMatch[1], /\bcursor\s*:\s*default\b/);
+
+  const buttonMatch = tokensCss.match(/(?:^|\n)button\s*\{([\s\S]*?)\}/);
+  assert.ok(buttonMatch, "tokens.css must define button base rule");
+  assert.match(buttonMatch[1], /\bcursor\s*:\s*pointer\b/);
+  assert.match(buttonMatch[1], /\buser-select\s*:\s*none\b/);
+  assert.match(buttonMatch[1], /-webkit-user-select\s*:\s*none\b/);
+
+  const editableMatch = tokensCss.match(
+    /input,\s*textarea,\s*\[contenteditable\]:not\(\[contenteditable="false"\]\),\s*pre\s*\{([\s\S]*?)\}/,
+  );
+  assert.ok(
+    editableMatch,
+    "tokens.css must globally enable text selection on input, textarea, editable, and pre elements",
+  );
+  assert.match(editableMatch[1], /\buser-select\s*:\s*text\b/);
+  assert.match(editableMatch[1], /-webkit-user-select\s*:\s*text\b/);
+  assert.match(editableMatch[1], /\bcursor\s*:\s*auto\b/);
+
+  // Guard core readable/copyable surfaces so refactors never accidentally make chat/code unselectable.
+  const requiredSelectable: Array<[string, RegExp, string]> = [
+    ["styles/markdown.css", /(?:^|\n)\.md-root\s*\{([\s\S]*?)\}/, ".md-root"],
+    ["styles/markdown.css", /(?:^|\n)\.md-file-code\s*\{([\s\S]*?)\}/, ".md-file-code"],
+    ["components/CenterTabViewer.css", /(?:^|\n)\.git-diff-code\s*\{([\s\S]*?)\}/, ".git-diff-code"],
+    ["components/ChatPane.css", /(?:^|\n)\.msg-user\s*\{([\s\S]*?)\}/, ".msg-user"],
+    ["styles/primitives.css", /(?:^|\n)\.msg-error\s*\{([\s\S]*?)\}/, ".msg-error"],
+    ["styles/process-steps.css", /(?:^|\n)\.ps-think-body\s*\{([\s\S]*?)\}/, ".ps-think-body"],
+    ["components/MobileMessageItem.css", /(?:^|\n)\.m-msg-user\s*\{([\s\S]*?)\}/, ".m-msg-user"],
+    ["components/MobileMessageItem.css", /(?:^|\n)\.m-msg-body\s*\{([\s\S]*?)\}/, ".m-msg-body"],
+  ];
+  for (const [rel, re, label] of requiredSelectable) {
+    const css = stripCssComments(fs.readFileSync(path.join(SRC_DIR, rel), "utf8"));
+    const m = css.match(re);
+    assert.ok(m, `${rel} must define ${label}`);
+    assert.match(m[1], /\buser-select\s*:\s*text\b/, `${rel} ${label} must stay selectable`);
+    assert.match(m[1], /-webkit-user-select\s*:\s*text\b/, `${rel} ${label} must set -webkit-user-select: text`);
+    assert.match(m[1], /\bcursor\s*:\s*auto\b/, `${rel} ${label} must set cursor: auto`);
+  }
+});
+
+test("CSS guard: prevent unintended text-select and I-beam cursor leakage on UI chrome", () => {
+  // Self-check regexes against synthetic violation & valid cases.
+  assert.match("user-select: auto;", USER_SELECT_AUTO_CSS_RE);
+  assert.match("-webkit-user-select: auto;", USER_SELECT_AUTO_CSS_RE);
+  assert.doesNotMatch("user-select: none;", USER_SELECT_AUTO_CSS_RE);
+  assert.match("cursor: text;", CURSOR_TEXT_CSS_RE);
+  assert.doesNotMatch("cursor: auto;", CURSOR_TEXT_CSS_RE);
+  assert.match(".comp-topbar-status", UI_CHROME_SELECTOR_RE);
+  assert.match(".plg-row.is-static", UI_CHROME_SELECTOR_RE);
+  assert.match(".tab-bar", UI_CHROME_SELECTOR_RE);
+  assert.match(".foo-btn", UI_CHROME_SELECTOR_RE);
+  assert.doesNotMatch(".md-root", UI_CHROME_SELECTOR_RE);
+  assert.doesNotMatch(".data-field-val", UI_CHROME_SELECTOR_RE);
+  assert.doesNotMatch(".data-metrics-table td", UI_CHROME_SELECTOR_RE);
+  assert.match('style={{ userSelect: "auto" }}', INLINE_USER_SELECT_AUTO_RE);
+  assert.match('style={{ cursor: "text" }}', INLINE_CURSOR_TEXT_RE);
+
+  const violations: string[] = [];
+
+  for (const file of walkFiles(SRC_DIR, [".css"])) {
+    const rel = relSrc(file);
+    const clean = stripCssComments(fs.readFileSync(file, "utf8"));
+    for (const m of clean.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+      const sel = m[1].replace(/\s+/g, " ").trim();
+      const body = m[2];
+      const key = `${rel}::${sel}`;
+
+      if (USER_SELECT_AUTO_CSS_RE.test(body)) {
+        violations.push(`${key}: disallowed user-select: auto (root is default-deny; opt in with user-select: text)`);
+      }
+
+      const enableMatch = USER_SELECT_ENABLE_CSS_RE.exec(body);
+      if (enableMatch) {
+        const mode = enableMatch[1].toLowerCase();
+        const webkitRe = new RegExp(`-webkit-user-select\\s*:\\s*${mode}\\b`, "i");
+        if (!webkitRe.test(body)) {
+          violations.push(`${key}: user-select: ${mode} must pair with -webkit-user-select: ${mode} for WKWebView`);
+        }
+        const allowedCursor =
+          mode === "all"
+            ? /\bcursor\s*:\s*(auto|text|default)\b/i
+            : /\bcursor\s*:\s*(auto|text)\b/i;
+        if (!allowedCursor.test(body)) {
+          violations.push(`${key}: user-select: ${mode} must declare cursor: auto (root sets cursor: default)`);
+        }
+        if (UI_CHROME_SELECTOR_RE.test(sel) && !ALLOWED_USER_SELECT_CHROME_RULES.has(key)) {
+          violations.push(
+            `${key}: UI chrome selector must not enable user-select: ${mode}; move selection to the inner content element`,
+          );
+        }
+      }
+
+      if (CURSOR_TEXT_CSS_RE.test(body) && !ALLOWED_CURSOR_TEXT_RULES.has(key)) {
+        violations.push(
+          `${key}: disallowed cursor: text (use user-select: text + cursor: auto on readable content, or add click-to-edit controls to allowlist)`,
+        );
+      }
+    }
+  }
+
+  for (const file of walkFiles(SRC_DIR, [".ts", ".tsx"])) {
+    const rel = relSrc(file);
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      if (INLINE_USER_SELECT_AUTO_RE.test(lines[i])) {
+        violations.push(`${rel}:${i + 1}: disallowed inline userSelect: "auto"`);
+      }
+      if (INLINE_CURSOR_TEXT_RE.test(lines[i])) {
+        violations.push(`${rel}:${i + 1}: disallowed inline cursor: "text"`);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    "UI text-selection / cursor guard violations detected:\n" + violations.join("\n"),
+  );
+});

@@ -1,0 +1,108 @@
+/* ExternalLinkToast — quiet HeiNote bottom-right corner toast for external browser launch errors */
+
+.ext-link-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: calc(var(--z-toast) + 20);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: max-content;
+  max-width: min(416px, calc(100vw - 36px));
+  padding: 10px 10px 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--elevated);
+  color: var(--ink);
+  box-shadow: var(--shadow-pop);
+  box-sizing: border-box;
+  pointer-events: auto;
+  animation: extLinkToastIn 160ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.ext-link-toast__icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.ext-link-toast__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ext-link-toast__title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-strong);
+}
+
+.ext-link-toast__detail {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ext-link-toast__close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -1px -2px 0 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.ext-link-toast__close:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.ext-link-toast__close:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+@media (max-width: 640px) {
+  .ext-link-toast {
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+@keyframes extLinkToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ext-link-toast {
+    animation: none;
+  }
+}

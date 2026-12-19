@@ -738,6 +738,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .devices-fp-chip {
@@ -779,6 +782,9 @@
   word-break: break-all;
   min-width: 0;
   flex: 1;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .devices-deploy-note {

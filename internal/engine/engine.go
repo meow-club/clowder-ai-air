@@ -172,7 +172,8 @@ type agentSlot struct {
 	cancelReason     string
 	cancelTopicNote string
 	startedAt       time.Time
-	lastActivity  string
+	lastEventAt     time.Time
+	lastActivity    string
 	recentTools   []string
 	recentPaths   []string
 	liveTail      string
@@ -379,27 +380,30 @@ func (e *Engine) notifyTurnSuccess(agent store.Agent) {
 	}
 }
 
-func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort, turnOverride string) (string, string) {
+func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort, turnOverride string) (runEffort, recordedLastEffort, effectiveEffort, effortSource string) {
 	if ov := strings.TrimSpace(turnOverride); ov != "" {
-		return ov, ov
+		return ov, ov, ov, "turn"
 	}
 	if ov := strings.TrimSpace(tp.AgentEfforts[agent.ID]); ov != "" {
-		return ov, ov
+		return ov, ov, ov, "topic"
 	}
 	if global := strings.TrimSpace(agent.ReasoningEffort); global != "" {
-		return global, global
+		return global, global, global, "agent"
 	}
-	if cliSessID != "" && strings.TrimSpace(lastEffort) != "" && strings.EqualFold(strings.TrimSpace(agent.Adapter), "codex") {
-		e.mu.Lock()
-		lookup := e.defaultEffortFn
-		e.mu.Unlock()
-		if lookup != nil {
-			if def := strings.TrimSpace(lookup(ctx, agent.Adapter, agent.Model)); def != "" {
-				return def, ""
-			}
-		}
+	e.mu.Lock()
+	lookup := e.defaultEffortFn
+	e.mu.Unlock()
+	var def string
+	if lookup != nil {
+		def = strings.TrimSpace(lookup(ctx, agent.Adapter, agent.Model))
 	}
-	return "", ""
+	if cliSessID != "" && strings.TrimSpace(lastEffort) != "" && strings.EqualFold(strings.TrimSpace(agent.Adapter), "codex") && def != "" {
+		return def, "", def, "default"
+	}
+	if def != "" {
+		return "", "", def, "default"
+	}
+	return "", "", "", ""
 }
 
 func New(st *store.Store, runners *runtime.Registry) *Engine {
@@ -529,6 +533,40 @@ func (e *Engine) ActiveAgents(topicID string) []string {
 		out = append(out, id)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// ActiveAgentState exposes pure in-memory runtime telemetry for one active agent slot.
+// Reading this snapshot never mutates LastEventAt.
+type ActiveAgentState struct {
+	AgentID     string     `json:"agentId"`
+	MessageID   string     `json:"messageId,omitempty"`
+	Activity    string     `json:"activity,omitempty"`
+	StartedAt   time.Time  `json:"startedAt"`
+	LastEventAt *time.Time `json:"lastEventAt,omitempty"`
+}
+
+// ActiveAgentStates returns a read-only snapshot of active in-memory agent slots for topicID.
+func (e *Engine) ActiveAgentStates(topicID string) map[string]ActiveAgentState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := map[string]ActiveAgentState{}
+	for k, s := range e.slots {
+		if k.topicID != topicID || !s.busy {
+			continue
+		}
+		st := ActiveAgentState{
+			AgentID:   k.agentID,
+			MessageID: s.activeMsgID,
+			Activity:  s.lastActivity,
+			StartedAt: s.startedAt,
+		}
+		if !s.lastEventAt.IsZero() {
+			ts := s.lastEventAt
+			st.LastEventAt = &ts
+		}
+		out[k.agentID] = st
+	}
 	return out
 }
 
@@ -2027,6 +2065,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.cancelReason = ""
 		s.cancelTopicNote = ""
 		s.startedAt = time.Now().UTC()
+		s.lastEventAt = time.Time{}
 		s.lastActivity = "启动中"
 		s.recentTools = nil
 		s.recentPaths = nil
@@ -2073,6 +2112,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.pingReason = ""
 		s.pendingAction = nil
 		s.proposedApproval = false
+		s.lastEventAt = time.Time{}
 		s.lastActivity = ""
 		s.recentTools = nil
 		s.recentPaths = nil
@@ -2237,9 +2277,16 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return
 	}
 
+	e.mu.Lock()
+	initStartedAt := slot.startedAt
+	e.mu.Unlock()
+	workingData := map[string]any{"agentId": agent.ID, "status": "working", "messageId": msg.ID}
+	if !initStartedAt.IsZero() {
+		workingData["startedAt"] = initStartedAt.Format(time.RFC3339Nano)
+	}
 	e.broker.Publish(task.topicID, SSEEvent{
 		Type: "agent_status",
-		Data: map[string]any{"agentId": agent.ID, "status": "working", "messageId": msg.ID},
+		Data: workingData,
 	})
 	e.broker.Publish(task.topicID, SSEEvent{Type: "message_created", Data: msg})
 
@@ -2377,7 +2424,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		newSessID              = requestedSessID
 		accUsage               store.Usage
 		hasAccUsage            bool
+		requestedModel         = strings.TrimSpace(agent.Model)
+		reroutedFromModel      string
+		modelRerouted          bool
 		observedModel          string
+		observedEffort         string
+		effectiveEffort        string
+		effortSource           string
+		lastPublishedUsageKey  string
 		turnStart              = time.Now()
 		firstContentAt         time.Time
 		toolUseCount           int
@@ -2410,6 +2464,42 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		if strings.TrimSpace(src.Model) != "" {
 			accUsage.Model = strings.TrimSpace(src.Model)
 		}
+	}
+
+	publishLiveUsage := func() {
+		liveModel := strings.TrimSpace(observedModel)
+		if liveModel == "" {
+			liveModel = requestedModel
+		}
+		liveRequested := strings.TrimSpace(reroutedFromModel)
+		if liveRequested == "" {
+			liveRequested = requestedModel
+		}
+		liveEffort := strings.TrimSpace(observedEffort)
+		if liveEffort == "" {
+			liveEffort = strings.TrimSpace(effectiveEffort)
+		}
+		liveEffortSource := effortSource
+		if liveEffort != "" && liveEffortSource == "" {
+			liveEffortSource = "default"
+		}
+		adapter := strings.TrimSpace(agent.Adapter)
+		if liveModel == "" && liveRequested == "" && liveEffort == "" && adapter == "" {
+			return
+		}
+		key := strings.Join([]string{adapter, executedAccount, liveModel, liveRequested, liveEffort, liveEffortSource}, "\x00")
+		if key == lastPublishedUsageKey {
+			return
+		}
+		lastPublishedUsageKey = key
+		seg.setUsage(&store.Usage{
+			Adapter:         adapter,
+			Account:         executedAccount,
+			Model:           liveModel,
+			RequestedModel:  liveRequested,
+			ReasoningEffort: liveEffort,
+			EffortSource:    liveEffortSource,
+		})
 	}
 
 	recordRecoveryStep := func(stepID, toolName, input, rawDetail string, delay time.Duration) bool {
@@ -2502,7 +2592,8 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		toolUses := map[string]toolUseRecord{}
 		runReqSessID := requestedSessID
 		var runEffort string
-		runEffort, recordedLastEffort = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort, task.effortOverride)
+		runEffort, recordedLastEffort, effectiveEffort, effortSource = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort, task.effortOverride)
+		publishLiveUsage()
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
 			AgentID:         agent.ID,
@@ -2571,16 +2662,103 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 		e.mu.Unlock()
 
+		progressEmitter := newToolProgressEmitter(toolProgressSSEThrottle, func(payload map[string]any) {
+			e.broker.Publish(task.topicID, SSEEvent{
+				Type: "tool_progress",
+				Data: payload,
+			})
+		})
+		lastEmptyProgressEmit := map[string]time.Time{}
+		var (
+			activeCLIRetryID    string
+			activeCLIRetryStart time.Time
+			cliRetrySeq         int
+		)
+		closeActiveCLIRetry := func(now time.Time, ok bool, detail string) {
+			if activeCLIRetryID == "" {
+				return
+			}
+			durMS := now.Sub(activeCLIRetryStart).Milliseconds()
+			if durMS < 0 {
+				durMS = 0
+			}
+			st := "ok"
+			if !ok {
+				st = "error"
+			}
+			resEv := store.ToolEvent{
+				ID:         activeCLIRetryID,
+				Type:       "tool_result",
+				ToolName:   "自动重试",
+				Output:     detail,
+				Status:     st,
+				DurationMS: durMS,
+				Timestamp:  now,
+			}
+			resMsgID, resRev, stampedRes := seg.appendToolResult(resEv)
+			e.broker.Publish(task.topicID, SSEEvent{
+				Type: "tool_event",
+				Data: map[string]any{"messageId": resMsgID, "agentId": agent.ID, "event": stampedRes, "rev": resRev},
+			})
+			activeCLIRetryID = ""
+			activeCLIRetryStart = time.Time{}
+		}
+
 		for ev := range handle.Events() {
 			switch ev.Kind {
 			case runtime.EventSessionInit:
+				now := time.Now().UTC()
 				if ev.SessionID != "" {
 					newSessID = ev.SessionID
 				}
-				if ev.Model != "" {
-					observedModel = ev.Model
+				if m := strings.TrimSpace(ev.Model); m != "" {
+					if requestedModel == "" {
+						requestedModel = m
+					}
+					if !modelRerouted {
+						observedModel = m
+					}
 				}
+				if eff := strings.TrimSpace(ev.ReasoningEffort); eff != "" && (effectiveEffort == "" || effortSource == "default") {
+					observedEffort = eff
+				}
+				publishLiveUsage()
+				e.mu.Lock()
+				slot.lastEventAt = now
+				startedAt := slot.startedAt
+				e.mu.Unlock()
+				statusData := map[string]any{
+					"agentId":     agent.ID,
+					"status":      "working",
+					"messageId":   seg.currentMsgID(),
+					"lastEventAt": now.Format(time.RFC3339Nano),
+				}
+				if !startedAt.IsZero() {
+					statusData["startedAt"] = startedAt.Format(time.RFC3339Nano)
+				}
+				e.broker.Publish(task.topicID, SSEEvent{
+					Type: "agent_status",
+					Data: statusData,
+				})
+			case runtime.EventModelUpdate:
+				now := time.Now().UTC()
+				if fm := strings.TrimSpace(ev.FromModel); fm != "" {
+					reroutedFromModel = fm
+					modelRerouted = true
+				}
+				if m := strings.TrimSpace(ev.Model); m != "" {
+					observedModel = m
+				}
+				if eff := strings.TrimSpace(ev.ReasoningEffort); eff != "" {
+					observedEffort = eff
+				}
+				e.mu.Lock()
+				slot.lastEventAt = now
+				e.mu.Unlock()
+				publishLiveUsage()
 			case runtime.EventTextDelta:
+				now := time.Now().UTC()
+				closeActiveCLIRetry(now, true, "已恢复响应")
 				if ev.Text != "" {
 					if firstContentAt.IsZero() {
 						firstContentAt = time.Now()
@@ -2594,19 +2772,21 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				if sepRev > 0 {
 					e.broker.Publish(task.topicID, SSEEvent{
 						Type: "delta",
-						Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev},
+						Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev, "timestamp": now.Format(time.RFC3339Nano)},
 					})
 				}
 				e.mu.Lock()
+				slot.lastEventAt = now
 				slot.lastActivity = "正在输出回复"
 				slot.liveTail = tail
 				e.mu.Unlock()
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "delta",
-					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "text", "text": ev.Text, "rev": rev},
+					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "text", "text": ev.Text, "rev": rev, "timestamp": now.Format(time.RFC3339Nano)},
 				})
 			case runtime.EventThinkingDelta:
 				now := time.Now().UTC()
+				closeActiveCLIRetry(now, true, "已恢复响应")
 				if ev.Text != "" {
 					if firstContentAt.IsZero() {
 						firstContentAt = time.Now()
@@ -2618,6 +2798,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				}
 				evMsgID, thinkStepID, rev := seg.appendThinking(ev.Text, now)
 				e.mu.Lock()
+				slot.lastEventAt = now
 				if slot.lastActivity == "" || slot.lastActivity == "启动中" {
 					slot.lastActivity = "正在思考"
 				}
@@ -2639,6 +2820,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				})
 			case runtime.EventToolUse:
 				now := time.Now().UTC()
+				closeActiveCLIRetry(now, true, "已恢复响应")
 				if firstContentAt.IsZero() {
 					firstContentAt = time.Now()
 				}
@@ -2664,6 +2846,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
 				toolPaths := extractPathsFromToolInput(ev.ToolName, ev.ToolInput, cwd)
 				e.mu.Lock()
+				slot.lastEventAt = now
 				slot.lastActivity = "调用 " + actSummary
 				slot.recentTools = append(slot.recentTools, actSummary)
 				if len(slot.recentTools) > maxRecentToolsPerSlot {
@@ -2677,12 +2860,50 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Type: "tool_event",
 					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
 				})
+			case runtime.EventToolProgress:
+				now := time.Now().UTC()
+				toolID := ev.ToolUseID
+				if attempt > 0 && toolID != "" {
+					toolID = fmt.Sprintf("r%d-%s", attempt, toolID)
+				}
+				e.mu.Lock()
+				slot.lastEventAt = now
+				startedAt := slot.startedAt
+				e.mu.Unlock()
+				evMsgID, rev, preview, updated := seg.updateToolProgress(toolID, ev.ToolOutput, ev.ToolOutputReplace)
+				if updated {
+					progressEmitter.Emit(toolID, map[string]any{
+						"messageId": evMsgID,
+						"agentId":   agent.ID,
+						"toolUseId": toolID,
+						"output":    preview,
+						"rev":       rev,
+						"timestamp": now.Format(time.RFC3339Nano),
+					}, now)
+				} else if last, ok := lastEmptyProgressEmit[toolID]; !ok || now.Sub(last) >= toolProgressEmptySSEThrottle {
+					lastEmptyProgressEmit[toolID] = now
+					statusData := map[string]any{
+						"agentId":     agent.ID,
+						"status":      "working",
+						"messageId":   seg.currentMsgID(),
+						"lastEventAt": now.Format(time.RFC3339Nano),
+					}
+					if !startedAt.IsZero() {
+						statusData["startedAt"] = startedAt.Format(time.RFC3339Nano)
+					}
+					e.broker.Publish(task.topicID, SSEEvent{
+						Type: "agent_status",
+						Data: statusData,
+					})
+				}
 			case runtime.EventToolResult:
 				now := time.Now().UTC()
 				toolID := ev.ToolUseID
 				if attempt > 0 && toolID != "" {
 					toolID = fmt.Sprintf("r%d-%s", attempt, toolID)
 				}
+				progressEmitter.Clear(toolID)
+				delete(lastEmptyProgressEmit, toolID)
 				var durMS int64
 				var useRec toolUseRecord
 				if toolID != "" {
@@ -2717,13 +2938,94 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Timestamp:  now,
 				}
 				evMsgID, rev, stampedTE := seg.appendToolResult(te)
+				e.mu.Lock()
+				slot.lastEventAt = now
+				e.mu.Unlock()
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "tool_event",
 					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
 				})
+			case runtime.EventRetry:
+				now := time.Now().UTC()
+				phase := strings.ToLower(strings.TrimSpace(ev.RetryPhase))
+				if phase == "end" {
+					detail := strings.TrimSpace(ev.Err)
+					if detail == "" {
+						if ev.RetrySuccess {
+							detail = "重试成功，继续执行"
+						} else {
+							detail = "自动重试未成功"
+						}
+					}
+					closeActiveCLIRetry(now, ev.RetrySuccess, detail)
+					e.mu.Lock()
+					slot.lastEventAt = now
+					if ev.RetrySuccess {
+						slot.lastActivity = "重试完成，继续执行"
+					} else {
+						slot.lastActivity = "重试失败"
+					}
+					e.mu.Unlock()
+				} else {
+					retryLabel := formatCLIRetrySummary(ev)
+					if activeCLIRetryID != "" && ev.RetryAttempt == 0 {
+						// Repeated status ticks (e.g. Codex "Reconnecting... 2/3"): update in place.
+						detail := strings.TrimSpace(ev.Text)
+						if detail == "" {
+							detail = retryLabel
+						}
+						e.mu.Lock()
+						slot.lastEventAt = now
+						slot.lastActivity = retryLabel
+						e.mu.Unlock()
+						if evMsgID, rev, preview, updated := seg.updateToolProgress(activeCLIRetryID, detail, true); updated {
+							e.broker.Publish(task.topicID, SSEEvent{
+								Type: "tool_progress",
+								Data: map[string]any{
+									"messageId": evMsgID,
+									"agentId":   agent.ID,
+									"toolUseId": activeCLIRetryID,
+									"output":    preview,
+									"rev":       rev,
+									"timestamp": now.Format(time.RFC3339Nano),
+								},
+							})
+						}
+					} else {
+						if activeCLIRetryID != "" {
+							closeActiveCLIRetry(now, false, "开始下一轮重试")
+						}
+						cliRetrySeq++
+						activeCLIRetryID = fmt.Sprintf("cli-retry-%d-%d", attempt, cliRetrySeq)
+						activeCLIRetryStart = now
+						useEv := store.ToolEvent{
+							ID:        activeCLIRetryID,
+							Type:      "tool_use",
+							ToolName:  "自动重试",
+							Input:     retryLabel,
+							Output:    clipToolProgressTail(strings.TrimSpace(ev.Err), maxToolProgressPreviewBytes, maxToolProgressPreviewLines),
+							Status:    "pending",
+							Timestamp: now,
+						}
+						evMsgID, rev, stampedTE := seg.appendToolUse(useEv)
+						e.mu.Lock()
+						slot.lastEventAt = now
+						slot.lastActivity = retryLabel
+						e.mu.Unlock()
+						e.broker.Publish(task.topicID, SSEEvent{
+							Type: "tool_event",
+							Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
+						})
+					}
+				}
 			case runtime.EventUsage:
-				if ev.Model != "" {
-					observedModel = ev.Model
+				now := time.Now().UTC()
+				usageModel := strings.TrimSpace(ev.Model)
+				if usageModel != "" && !modelRerouted {
+					observedModel = usageModel
+				}
+				if modelRerouted && strings.TrimSpace(observedModel) != "" {
+					usageModel = strings.TrimSpace(observedModel)
 				}
 				attemptUsage = &store.Usage{
 					InputTokens:      ev.InputTokens,
@@ -2732,11 +3034,23 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					CacheWriteTokens: ev.CacheWriteTokens,
 					ReasoningTokens:  ev.ReasoningTokens,
 					CostUSD:          ev.CostUSD,
-					Model:            ev.Model,
+					Model:            usageModel,
 					DurationMS:       ev.DurationMS,
 				}
+				e.mu.Lock()
+				slot.lastEventAt = now
+				e.mu.Unlock()
+				publishLiveUsage()
 			case runtime.EventError:
 				errText = ev.Err
+			}
+		}
+		progressEmitter.Stop()
+		if activeCLIRetryID != "" {
+			if errText != "" {
+				closeActiveCLIRetry(time.Now().UTC(), false, errText)
+			} else {
+				closeActiveCLIRetry(time.Now().UTC(), true, "重试结束")
 			}
 		}
 		seg.closeThinking(time.Now().UTC())
@@ -2956,6 +3270,18 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if resolvedModel == "" {
 		resolvedModel = strings.TrimSpace(agent.Model)
 	}
+	reqModel := strings.TrimSpace(reroutedFromModel)
+	if reqModel == "" {
+		reqModel = requestedModel
+	}
+	finalEffort := strings.TrimSpace(observedEffort)
+	if finalEffort == "" {
+		finalEffort = strings.TrimSpace(effectiveEffort)
+	}
+	finalEffortSource := effortSource
+	if finalEffort != "" && finalEffortSource == "" {
+		finalEffortSource = "default"
+	}
 	var usage *store.Usage
 	if hasAccUsage {
 		u := accUsage
@@ -2963,8 +3289,15 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	} else {
 		usage = &store.Usage{}
 	}
-	if usage.Model == "" {
+	if resolvedModel != "" {
 		usage.Model = resolvedModel
+	}
+	if reqModel != "" {
+		usage.RequestedModel = reqModel
+	}
+	if finalEffort != "" {
+		usage.ReasoningEffort = finalEffort
+		usage.EffortSource = finalEffortSource
 	}
 	if usage.Adapter == "" {
 		usage.Adapter = strings.TrimSpace(agent.Adapter)
@@ -3615,6 +3948,29 @@ func (e *Engine) publishSystemNotice(topicID, text string) {
 		return
 	}
 	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
+}
+
+func formatCLIRetrySummary(ev runtime.Event) string {
+	var parts []string
+	switch {
+	case ev.RetryAttempt > 0 && ev.RetryMaxAttempts > 0:
+		parts = append(parts, fmt.Sprintf("第 %d/%d 次重试", ev.RetryAttempt, ev.RetryMaxAttempts))
+	case ev.RetryAttempt > 0:
+		parts = append(parts, fmt.Sprintf("第 %d 次重试", ev.RetryAttempt))
+	case strings.TrimSpace(ev.Text) != "":
+		parts = append(parts, strings.TrimSpace(ev.Text))
+	default:
+		parts = append(parts, "自动重试中")
+	}
+	if ev.RetryDelayMS > 0 {
+		sec := float64(ev.RetryDelayMS) / 1000.0
+		if sec >= 10 {
+			parts = append(parts, fmt.Sprintf("%.0fs 后", sec))
+		} else {
+			parts = append(parts, fmt.Sprintf("%.1fs 后", sec))
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 func deriveTitle(content string, attachments []store.Attachment) string {

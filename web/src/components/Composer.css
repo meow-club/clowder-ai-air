@@ -184,6 +184,7 @@
   line-height: 1.36;
   vertical-align: baseline;
   user-select: all;
+  -webkit-user-select: all;
   cursor: default;
   transition: background 120ms ease, box-shadow 120ms ease;
 }

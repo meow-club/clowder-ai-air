@@ -151,7 +151,7 @@ func (s *Server) handleLocalOpenURL(w http.ResponseWriter, r *http.Request) {
 		fn = openExternalURLOS
 	}
 	if err := fn(safeURL); err != nil {
-		writeErr(w, http.StatusInternalServerError, fmt.Errorf("failed to open URL: %w", err))
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": opener.ErrorCode(err), "error": "failed to open URL: " + err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

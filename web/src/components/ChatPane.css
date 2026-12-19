@@ -6,6 +6,42 @@
   gap: 4px;
 }
 
+.chat-pin-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.chat-pin-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.chat-pin-btn.is-pinned {
+  color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.chat-pin-btn.is-pinned:hover {
+  color: var(--blue-hover);
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
+:root[data-theme="dark"] .chat-pin-btn.is-pinned:hover {
+  background: color-mix(in srgb, var(--blue) 26%, transparent);
+}
+
+.chat-pin-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .chat-wb-toggle-count {
   font-size: 11px;
   font-weight: 600;
@@ -326,6 +362,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .msg-user-note {
@@ -467,6 +506,9 @@ button.dm-peer-topic:hover {
   background: var(--subtle);
   padding: 4px 12px;
   border-radius: 999px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .msg-event {
@@ -798,6 +840,19 @@ button.dm-peer-topic:hover {
   animation-delay: 0.32s;
 }
 
+.msg-wait-silent {
+  margin-left: 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.msg-silent-meta {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .msg-body {
   font-size: 14.5px;
   line-height: 1.66;
@@ -867,6 +922,9 @@ button.dm-peer-topic:hover {
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-strong);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .decision-opts {
@@ -895,6 +953,9 @@ button.dm-peer-topic:hover {
   font-size: 12px;
   line-height: 1.45;
   font-weight: 500;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 :root[data-theme="dark"] .ping-note {
@@ -1050,6 +1111,9 @@ button.dm-peer-topic:hover {
   background: var(--paper);
   box-shadow: 0 0 0 1px var(--hairline);
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
 }
 
 .msg-att-chip-main {

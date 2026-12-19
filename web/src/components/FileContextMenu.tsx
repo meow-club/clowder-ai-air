@@ -26,7 +26,9 @@ import { topicFileRawUrl, type Project } from "../lib/api";
 import { copyImageUrlToClipboard } from "../lib/messageCopy";
 import {
   formatLinkHeaderLabel,
+  openQuickBrowserLink,
   parseSafeExternalURL,
+  supportsDesktopQuickBrowser,
 } from "../lib/externalLink";
 import { downloadHrefFor, openExternalLink, openTarget } from "../lib/openRouter";
 import {
@@ -207,15 +209,9 @@ export function FileActionProvider({
     setMenu({ kind: "link", x: e.clientX, y: e.clientY, target });
   }, []);
 
-  const openExternalURL = useCallback(
-    async (url: string) => {
-      const ok = await openExternalLink(url);
-      if (!ok) {
-        showToast("无法打开链接", true);
-      }
-    },
-    [showToast],
-  );
+  const openExternalURL = useCallback(async (url: string) => {
+    await openExternalLink(url);
+  }, []);
 
   const canRevealInFileTree = useCallback(
     (fileRef: string) => Boolean(matchProjectRelativePath(fileRef, projects)),
@@ -380,6 +376,21 @@ export function FileActionProvider({
               </button>
             )}
 
+            {parsed && isWeb && supportsDesktopQuickBrowser() && !target.imageSrc && (
+              <button
+                type="button"
+                role="menuitem"
+                className="file-ctx-item"
+                onClick={() => {
+                  closeMenu();
+                  void openQuickBrowserLink(parsed.url);
+                }}
+              >
+                <Globe size={14} className="file-ctx-ico" />
+                <span>在猫咖预览窗中打开</span>
+              </button>
+            )}
+
             {parsed && (
               <button
                 type="button"
@@ -390,7 +401,7 @@ export function FileActionProvider({
                   void openExternalURL(parsed.url);
                 }}
               >
-                {isWeb ? (
+                {isWeb && !supportsDesktopQuickBrowser() ? (
                   <Globe size={14} className="file-ctx-ico" />
                 ) : (
                   <ExternalLink size={14} className="file-ctx-ico" />

@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent, DetectedHarness } from "../src/lib/api.ts";
 import {
+  areSameModelId,
   computeNextAgentEfforts,
   formatAgentRuntimeParts,
   formatEffortShort,
   resolveAgentEffortMeta,
   resolveAgentRuntimeDisplay,
   resolveEffortTier,
+  resolveMessageRuntimeMeta,
   shortenModelLabel,
 } from "../src/lib/topicEffort.ts";
 
@@ -274,4 +276,102 @@ test("resolveAgentRuntimeDisplay omits default effort when selected model explic
   assert.equal(disp.effort, "");
   assert.equal(disp.effortSource, "none");
   assert.equal(formatAgentRuntimeParts("Claude Code", disp).fullText, "Claude Code × Fast");
+});
+
+test("areSameModelId ignores provider prefix and dated snapshot suffixes while catching real reroutes", () => {
+  assert.equal(areSameModelId("gpt-6.3-astra", "gpt-6.3-astra"), true);
+  assert.equal(areSameModelId("openai/gpt-6.3-astra", "gpt-6.3-astra"), true);
+  assert.equal(areSameModelId("claude-opus-4-6", "claude-opus-4-6-20260514"), true);
+  assert.equal(areSameModelId("gpt-6.3-astra", "gpt-6-luna"), false);
+  assert.equal(areSameModelId("gpt-5.5", "gpt-5.3-codex"), false);
+});
+
+test("resolveMessageRuntimeMeta shows actual rerouted model and preserves per-message snapshot", () => {
+  const harnesses: DetectedHarness[] = [
+    {
+      id: "codex",
+      label: "Codex",
+      binary: "codex",
+      installed: true,
+      models: ["gpt-6.3-astra", "gpt-6-luna"],
+      defaultModel: "gpt-6.3-astra",
+      defaultEffort: "medium",
+      defaultEffortLevels: ["low", "medium", "high", "xhigh"],
+      modelOptions: [
+        {
+          id: "gpt-6.3-astra",
+          label: "GPT-6.3 Astra",
+          effortLevels: ["low", "medium", "high", "xhigh"],
+          defaultEffort: "medium",
+        },
+        {
+          id: "gpt-6-luna",
+          label: "GPT-6 Luna",
+          effortLevels: ["low", "medium", "high"],
+          defaultEffort: "medium",
+        },
+      ],
+    },
+  ];
+  // Agent currently configured to gpt-6.3-astra / medium, but this turn was rerouted to gpt-6-luna with topic effort xhigh.
+  const agent = makeAgent({ id: "codex", adapter: "codex", model: "gpt-6.3-astra", reasoningEffort: "medium" });
+  const rerouted = resolveMessageRuntimeMeta({
+    usage: {
+      adapter: "codex",
+      model: "gpt-6-luna",
+      requestedModel: "gpt-6.3-astra",
+      reasoningEffort: "xhigh",
+      effortSource: "topic",
+    },
+    agent,
+    harnesses,
+    harnessLabel: "Codex",
+    fallback: {
+      line: "Codex × GPT-6.3 Astra · 中",
+      modelBadge: "GPT-6.3 Astra",
+      effortBadge: "中",
+      effortTier: 2,
+      effortOverridden: false,
+    },
+  });
+  assert.equal(rerouted.isRerouted, true);
+  assert.equal(rerouted.modelBadge, "GPT-6 Luna");
+  assert.equal(rerouted.requestedModelLabel, "GPT-6.3 Astra");
+  assert.equal(rerouted.effortBadge, "极高");
+  assert.equal(rerouted.effortOverridden, true);
+  assert.match(rerouted.modelTitle, /GPT-6\.3 Astra.*GPT-6 Luna/);
+  assert.equal(rerouted.line, "Codex × GPT-6 Luna · 极高");
+
+  // Same-model dated snapshot must NOT be flagged as rerouted.
+  const sameSnapshot = resolveMessageRuntimeMeta({
+    usage: {
+      adapter: "claude",
+      model: "claude-opus-4-6-20260514",
+      requestedModel: "claude-opus-4-6",
+      reasoningEffort: "high",
+      effortSource: "agent",
+    },
+    harnesses: [],
+    harnessLabel: "Claude Code",
+  });
+  assert.equal(sameSnapshot.isRerouted, false);
+  assert.equal(sameSnapshot.effortOverridden, false);
+
+  // Legacy message without usage.model falls back cleanly to live agent runtime meta.
+  const legacy = resolveMessageRuntimeMeta({
+    usage: { inputTokens: 100, outputTokens: 20 },
+    agent,
+    harnesses,
+    harnessLabel: "Codex",
+    fallback: {
+      line: "Codex × GPT-6.3 Astra · 中",
+      modelBadge: "GPT-6.3 Astra",
+      effortBadge: "中",
+      effortTier: 2,
+      effortOverridden: false,
+    },
+  });
+  assert.equal(legacy.isRerouted, false);
+  assert.equal(legacy.modelBadge, "GPT-6.3 Astra");
+  assert.equal(legacy.effortBadge, "中");
 });

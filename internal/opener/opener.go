@@ -54,7 +54,7 @@ func OpenURL(rawURL string, opts URLOptions) error {
 	if opts.BrowserID != "" && opts.BrowserID != "system" {
 		return fmt.Errorf("browser selection: %w", errors.ErrUnsupported)
 	}
-	return openOS(target)
+	return openURL(target)
 }
 
 // blockedDefaultOpenExts prevents accidental execution of scripts/binaries when
@@ -110,4 +110,25 @@ func RevealPath(absPath string) error {
 		return err
 	}
 	return revealOS(clean, dir)
+}
+
+var ErrBrowserProfileInUse = errors.New("browser profile in use")
+var ErrBrowserLaunchFailed = errors.New("browser launch failed")
+
+type LaunchError struct {
+	ExitCode uint32
+	Err      error
+}
+
+func (e *LaunchError) Error() string { return fmt.Sprintf("%v (exit code %d)", e.Err, e.ExitCode) }
+func (e *LaunchError) Unwrap() error { return e.Err }
+
+func ErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, ErrBrowserProfileInUse) {
+		return "browser_profile_in_use"
+	}
+	return "browser_launch_failed"
 }

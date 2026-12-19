@@ -166,3 +166,91 @@ func TestInterleavedTextOffsetsAndSegmentSeparators(t *testing.T) {
 		t.Fatalf("expected t2 TextOffset=%d, got use=%d result=%d", wantOff2, got.ToolEvents[2].TextOffset, got.ToolEvents[3].TextOffset)
 	}
 }
+
+func TestEngineStreamsAndPersistsReroutedModelAndEffortSnapshot(t *testing.T) {
+	reroutedCh := make(chan struct{})
+	releaseTurn := make(chan struct{})
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-codex-1", Model: "gpt-6.3-astra"})
+		emit(runtime.Event{Kind: runtime.EventModelUpdate, FromModel: "gpt-6.3-astra", Model: "gpt-6-luna"})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已由实际模型完成回复。"})
+		close(reroutedCh)
+		<-releaseTurn
+		// Even if a trailing EventUsage still reports the requested slug, rerouted actual model must win.
+		emit(runtime.Event{Kind: runtime.EventUsage, Model: "gpt-6.3-astra", InputTokens: 200, OutputTokens: 50})
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:        "服务端改模快照测试",
+		AgentEfforts: map[string]string{"codex": "xhigh"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	sub, unsub := eng.Broker().Subscribe(tp.ID)
+	defer unsub()
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 检查"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+
+	<-reroutedCh
+
+	// Verify live hydration exposes actual rerouted model and topic effort snapshot mid-stream.
+	deadline := time.Now().Add(2 * time.Second)
+	hydratedOK := false
+	for time.Now().Before(deadline) {
+		msgs, listErr := st.ListMessages(ctx, tp.ID, 0)
+		if listErr == nil && len(msgs) >= 2 {
+			eng.HydrateStreamingMessages(tp.ID, msgs)
+			u := msgs[1].Usage
+			if u != nil && u.Model == "gpt-6-luna" && u.RequestedModel == "gpt-6.3-astra" && u.ReasoningEffort == "xhigh" && u.EffortSource == "topic" {
+				hydratedOK = true
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !hydratedOK {
+		t.Fatalf("expected HydrateStreamingMessages to reflect live rerouted usage mid-stream")
+	}
+
+	close(releaseTurn)
+	eng.Wait()
+
+	// Verify SSE emitted message_usage_updated with rerouted actual model.
+	sawLiveUsageUpdate := false
+drainSSE:
+	for {
+		select {
+		case ev := <-sub:
+			if ev.Type == "message_usage_updated" {
+				if data, ok := ev.Data.(map[string]any); ok {
+					if u, ok := data["usage"].(*store.Usage); ok && u != nil && u.Model == "gpt-6-luna" && u.RequestedModel == "gpt-6.3-astra" {
+						sawLiveUsageUpdate = true
+					}
+				}
+			}
+		default:
+			break drainSSE
+		}
+	}
+	if !sawLiveUsageUpdate {
+		t.Fatalf("expected SSE message_usage_updated with rerouted model gpt-6-luna")
+	}
+
+	// Verify persisted message retains actual rerouted model and effort snapshot.
+	finalMsgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list final: %v", err)
+	}
+	if len(finalMsgs) != 2 || finalMsgs[1].Usage == nil {
+		t.Fatalf("unexpected final messages: %+v", finalMsgs)
+	}
+	u := finalMsgs[1].Usage
+	if u.Model != "gpt-6-luna" || u.RequestedModel != "gpt-6.3-astra" || u.ReasoningEffort != "xhigh" || u.EffortSource != "topic" {
+		t.Fatalf("unexpected finalized usage snapshot: %+v", u)
+	}
+}

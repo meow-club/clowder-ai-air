@@ -35,6 +35,9 @@
   font-size: 13px;
   color: var(--ink-2);
   line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .inline-apr-chip {
@@ -266,4 +269,7 @@
   font-size: 12px;
   color: var(--danger);
   line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }

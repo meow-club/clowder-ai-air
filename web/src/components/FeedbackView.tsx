@@ -298,7 +298,7 @@ export function FeedbackView({
       const { markdown, url, bodyIncluded } = buildFeedbackIssue(feedbackInput);
       // Queue clipboard first while the click still has focus, then open the URL.
       const copyPromise = writeTextToClipboard(markdown);
-      const openPromise = openExternalLink(url).catch(() => false);
+      const openPromise = openExternalLink(url, { silent: true }).catch(() => false);
       const [copyOk, openOk] = await Promise.all([copyPromise, openPromise]);
       setFallbackResult({ openOk, copyOk, bodyIncluded, url, markdown });
     } catch (e) {
@@ -394,7 +394,7 @@ export function FeedbackView({
 
   const retryFallbackOpen = useCallback(async () => {
     if (!fallbackResult) return;
-    const openOk = await openExternalLink(fallbackResult.url).catch(() => false);
+    const openOk = await openExternalLink(fallbackResult.url, { silent: true }).catch(() => false);
     setFallbackResult((prev) => (prev ? { ...prev, openOk } : prev));
   }, [fallbackResult]);
 

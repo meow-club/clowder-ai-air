@@ -79,11 +79,12 @@ func main() {
 		quitting atomic.Bool
 		uiReady  atomic.Bool
 		uiMu     sync.Mutex
-		app       *application.App
-		mainWin   *application.WebviewWindow
-		tray      *application.SystemTray
-		bridge    *desktopBridge
-		badgeCtrl *wailsBadgeController
+		app          *application.App
+		mainWin      *application.WebviewWindow
+		tray         *application.SystemTray
+		bridge       *desktopBridge
+		badgeCtrl    *wailsBadgeController
+		quickBrowser *quickBrowserController
 	)
 
 	handoverHooks := &localserver.HandoverHooks{
@@ -97,8 +98,11 @@ func main() {
 			log.Printf("desktop hot handover: successor pid=%d (%s) is serving %s; hiding predecessor UI while draining %d topic(s)",
 				res.NewPID, res.NewVersion, res.Addr, len(res.DrainingTopics))
 			uiMu.Lock()
-			a, w, t, br, bc := app, mainWin, tray, bridge, badgeCtrl
+			a, w, t, br, bc, qb := app, mainWin, tray, bridge, badgeCtrl, quickBrowser
 			uiMu.Unlock()
+			if qb != nil {
+				qb.Close()
+			}
 			if bc != nil {
 				bc.Close()
 			}
@@ -189,8 +193,11 @@ func main() {
 		stopWatchdog()
 		releaseDesktopInstance()
 		uiMu.Lock()
-		curBridge, curBadge := bridge, badgeCtrl
+		curBridge, curBadge, curQB := bridge, badgeCtrl, quickBrowser
 		uiMu.Unlock()
+		if curQB != nil {
+			curQB.Close()
+		}
 		if curBadge != nil {
 			curBadge.Close()
 		}
@@ -239,6 +246,14 @@ func main() {
 			quitting.Store(true)
 			return true
 		},
+		RawMessageHandler: func(win application.Window, message string, origin *application.OriginInfo) {
+			uiMu.Lock()
+			qb := quickBrowser
+			uiMu.Unlock()
+			if qb != nil {
+				qb.HandleRawMessage(win, message, origin)
+			}
+		},
 		OnShutdown:   cleanupDesktop,
 		ErrorHandler: onError,
 	})
@@ -259,10 +274,23 @@ func main() {
 
 	newWin := app.Window.NewWithOptions(buildMainWindowOptions(windowURL))
 	newWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { uiReady.Store(true) })
+	newQB := newQuickBrowserController(
+		newApp,
+		newWin,
+		&quitting,
+		func(rawURL string) error { return openAppURL(newApp, rawURL) },
+		func(pageURL, pageTitle string) {
+			if bridge != nil {
+				bridge.EmitQuickBrowserQuote(quickBrowserQuoteEvent{URL: pageURL, Title: pageTitle})
+			}
+		},
+	)
 	uiMu.Lock()
 	mainWin = newWin
+	quickBrowser = newQB
 	uiMu.Unlock()
 	if bridge != nil {
+		bridge.SetQuickBrowser(newQB)
 		winCtrl := newWailsWindowController(newWin, bridge.EmitWindowState)
 		bridge.SetWindowController(winCtrl)
 		newWin.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {

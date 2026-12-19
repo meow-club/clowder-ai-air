@@ -155,11 +155,30 @@ export interface ToolEvent {
   timestamp: string;
 }
 
+export interface ActiveAgentState {
+  agentId: string;
+  messageId?: string;
+  activity?: string;
+  startedAt?: string;
+  lastEventAt?: string;
+}
+
 export interface Usage {
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
   costUsd?: number;
+  model?: string;
+  requestedModel?: string;
+  reasoningEffort?: string;
+  effortSource?: "turn" | "topic" | "agent" | "default" | string;
+  adapter?: string;
   account?: string;
+  durationMs?: number;
+  ttftMs?: number;
+  toolCalls?: number;
 }
 
 export interface AccountQuotaWindow {
@@ -1477,7 +1496,11 @@ export const api = {
     return req<{ topics: Topic[] }>(`/api/v1/topics${qs}`).then((r) => r.topics);
   },
   getTopic: (id: string) =>
-    req<{ topic: Topic; activeAgents: string[] }>(`/api/v1/topics/${encodeURIComponent(id)}`),
+    req<{
+      topic: Topic;
+      activeAgents: string[];
+      activeAgentStates?: Record<string, ActiveAgentState>;
+    }>(`/api/v1/topics/${encodeURIComponent(id)}`),
   createTopic: (t: {
     title?: string;
     leadAgentId?: string;
@@ -1568,6 +1591,7 @@ export const api = {
     return req<{
       messages: Message[];
       activeAgents: string[];
+      activeAgentStates?: Record<string, ActiveAgentState>;
       queue?: TopicQueueSnapshot;
       hasMore?: boolean;
       oldestSeq?: number;
@@ -3170,12 +3194,27 @@ export interface TopicSSEHandlers {
     timestamp?: string;
   }) => void;
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent; rev?: number }) => void;
+  onToolProgress?: (d: {
+    messageId: string;
+    agentId: string;
+    toolUseId: string;
+    output: string;
+    rev?: number;
+    timestamp?: string;
+  }) => void;
   onMessageWorksUpdated?: (d: { messageId: string; workRefs: WorkCardRef[] }) => void;
+  onMessageUsageUpdated?: (d: { messageId: string; usage: Usage }) => void;
   onMessageDone?: (m: Message) => void;
   onMessageDeleted?: (d: { messageId: string }) => void;
   onTopicUpdated?: (t: Topic) => void;
   onTopicDeleted?: (d: { topicId: string }) => void;
-  onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
+  onAgentStatus?: (d: {
+    agentId: string;
+    status: "working" | "idle";
+    messageId?: string;
+    startedAt?: string;
+    lastEventAt?: string;
+  }) => void;
   onQueueUpdated?: (q: TopicQueueSnapshot) => void;
   onApprovalUpdated?: (a: Approval) => void;
   onAuthRequired?: (d: AuthRequiredEvent) => void;
@@ -3215,9 +3254,17 @@ export function subscribeTopicEvents(
       case "tool_event":
         h.onToolEvent?.(val as Parameters<NonNullable<TopicSSEHandlers["onToolEvent"]>>[0]);
         break;
+      case "tool_progress":
+        h.onToolProgress?.(val as Parameters<NonNullable<TopicSSEHandlers["onToolProgress"]>>[0]);
+        break;
       case "message_works_updated":
         h.onMessageWorksUpdated?.(
           val as Parameters<NonNullable<TopicSSEHandlers["onMessageWorksUpdated"]>>[0],
+        );
+        break;
+      case "message_usage_updated":
+        h.onMessageUsageUpdated?.(
+          val as Parameters<NonNullable<TopicSSEHandlers["onMessageUsageUpdated"]>>[0],
         );
         break;
       case "message_done":
@@ -3260,7 +3307,9 @@ export function subscribeTopicEvents(
     "message_created",
     "delta",
     "tool_event",
+    "tool_progress",
     "message_works_updated",
+    "message_usage_updated",
     "message_done",
     "message_deleted",
     "topic_updated",

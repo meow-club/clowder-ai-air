@@ -41,3 +41,5 @@ func OpenNotificationSettings() error {
 	}
 	return openOS("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
 }
+
+func openURL(target string) error { return openOS(target) }

@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   formatLinkHeaderLabel,
+  formatQuickBrowserQuote,
   openExternalLink,
+  openQuickBrowserLink,
   parseSafeExternalURL,
   shouldInterceptDesktopAnchorClick,
+  shouldRouteClickToQuickBrowser,
 } from "../src/lib/externalLink.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 
@@ -118,4 +121,97 @@ test("openExternalLink opens browser links directly with noopener and reports fa
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test("shouldRouteClickToQuickBrowser routes plain http(s) clicks and respects Cmd/Ctrl bypass", () => {
+  assert.equal(
+    shouldRouteClickToQuickBrowser("https://github.com/meow-club/clowder-ai-air/pull/35", {
+      quickBrowserSupported: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRouteClickToQuickBrowser("http://localhost:3000", {
+      quickBrowserSupported: true,
+    }),
+    true,
+  );
+  // Cmd/Ctrl+click bypasses Quick Browser and goes directly to the OS browser.
+  assert.equal(
+    shouldRouteClickToQuickBrowser("https://github.com/org/repo", {
+      metaKey: true,
+      quickBrowserSupported: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRouteClickToQuickBrowser("https://github.com/org/repo", {
+      ctrlKey: true,
+      quickBrowserSupported: true,
+    }),
+    false,
+  );
+  // Non-web schemes and non-desktop environments never route to Quick Browser.
+  assert.equal(
+    shouldRouteClickToQuickBrowser("mailto:hi@example.com", {
+      quickBrowserSupported: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRouteClickToQuickBrowser("https://github.com/org/repo", {
+      quickBrowserSupported: false,
+    }),
+    false,
+  );
+});
+
+test("openQuickBrowserLink calls desktop quick-browser bridge and falls back to external browser", async (t) => {
+  setDesktopBridgeForTest({
+    bridgeUrl: "http://127.0.0.1:4141",
+    token: "tok",
+    platform: "darwin",
+    canOpenSettings: false,
+    supportsQuickBrowser: true,
+  });
+  t.after(() => setDesktopBridgeForTest(null));
+
+  const requests: Array<{ url: string; body: unknown }> = [];
+  let qbAvailable = true;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push({ url, body: JSON.parse(String(init.body)) });
+    if (url.endsWith("/quick-browser/open") && !qbAvailable) {
+      return Response.json({ error: "unavailable" }, { status: 503 });
+    }
+    return Response.json({ ok: true });
+  });
+
+  // Empty URL reveals Quick Browser start page / last visited URL.
+  assert.equal(await openQuickBrowserLink(), true);
+  assert.equal(await openQuickBrowserLink("https://github.com/org/repo/pull/1"), true);
+  assert.deepEqual(requests, [
+    { url: "http://127.0.0.1:4141/quick-browser/open", body: { url: "" } },
+    { url: "http://127.0.0.1:4141/quick-browser/open", body: { url: "https://github.com/org/repo/pull/1" } },
+  ]);
+
+  // Unsafe URLs are rejected without hitting the bridge.
+  assert.equal(await openQuickBrowserLink("javascript:alert(1)"), false);
+  assert.equal(requests.length, 2);
+
+  // Bridge error falls back cleanly to /open-url.
+  qbAvailable = false;
+  assert.equal(await openQuickBrowserLink("https://example.com/docs"), true);
+  assert.deepEqual(requests.slice(2), [
+    { url: "http://127.0.0.1:4141/quick-browser/open", body: { url: "https://example.com/docs" } },
+    { url: "http://127.0.0.1:4141/open-url", body: { url: "https://example.com/docs" } },
+  ]);
+});
+
+test("formatQuickBrowserQuote sanitizes brackets and newlines", () => {
+  assert.equal(
+    formatQuickBrowserQuote("https://github.com/a/b/pull/1", "[WIP] Fix\nbug"),
+    "[WIP Fix bug](https://github.com/a/b/pull/1)",
+  );
+  assert.equal(formatQuickBrowserQuote("https://example.com/"), "https://example.com/");
+  assert.equal(formatQuickBrowserQuote("   "), "");
 });
