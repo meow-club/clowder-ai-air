@@ -139,11 +139,16 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 				}
 				if json.Unmarshal(params, &ts) == nil && ts.Turn.ID != "" {
 					handle.stateMu.Lock()
-					if ts.ThreadID != "" {
+					if sawTurnDone.Load() || (handle.threadID != "" && ts.ThreadID != "" && ts.ThreadID != handle.threadID) {
+						handle.stateMu.Unlock()
+						return false
+					}
+					if handle.threadID == "" && ts.ThreadID != "" {
 						handle.threadID = ts.ThreadID
 					}
 					handle.activeTurnID = ts.Turn.ID
 					handle.stateMu.Unlock()
+					parser.SetRootTurn(ts.Turn.ID)
 				}
 				return false
 			}
@@ -229,6 +234,10 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 
 	var threadRaw json.RawMessage
 	if req.SessionID != "" {
+		handle.stateMu.Lock()
+		handle.threadID = req.SessionID
+		handle.stateMu.Unlock()
+		parser.SetRootThread(req.SessionID)
 		resumeParams := map[string]any{
 			"threadId": req.SessionID,
 		}
@@ -280,6 +289,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	handle.stateMu.Lock()
 	handle.threadID = threadResp.Thread.ID
 	handle.stateMu.Unlock()
+	parser.SetRootThread(threadResp.Thread.ID)
 
 	emit(Event{
 		Kind:            EventSessionInit,
@@ -312,8 +322,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}
 	if json.Unmarshal(turnRaw, &turnResp) == nil && turnResp.Turn.ID != "" {
 		handle.stateMu.Lock()
-		handle.activeTurnID = turnResp.Turn.ID
+		if !sawTurnDone.Load() {
+			handle.activeTurnID = turnResp.Turn.ID
+		}
 		handle.stateMu.Unlock()
+		parser.SetRootTurn(turnResp.Turn.ID)
 	}
 
 	// Coordinate graceful turn/interrupt before killing the full process tree on cancel.
@@ -390,6 +403,11 @@ func isCodexPrimaryRuntimeDir(dir string) bool {
 }
 
 type codexAppServerParser struct {
+	// Only the scope is shared between the handshake and the notification reader.
+	mu           sync.RWMutex
+	rootThreadID string
+	rootTurnID   string
+
 	emittedAgentMsg bool
 	streamedItems   map[string]bool
 	emittedToolIDs  map[string]bool
@@ -398,9 +416,54 @@ type codexAppServerParser struct {
 	lastEffort      string
 }
 
+func (p *codexAppServerParser) SetRootThread(threadID string) {
+	p.mu.Lock()
+	p.rootThreadID = strings.TrimSpace(threadID)
+	p.mu.Unlock()
+}
+
+func (p *codexAppServerParser) SetRootTurn(turnID string) {
+	p.mu.Lock()
+	p.rootTurnID = strings.TrimSpace(turnID)
+	p.mu.Unlock()
+}
+
+func (p *codexAppServerParser) rootScope() (threadID, turnID string) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.rootThreadID, p.rootTurnID
+}
+
+func extractCodexNotificationScope(params json.RawMessage) (threadID, turnID string) {
+	var v struct {
+		ThreadID      string `json:"threadId"`
+		ThreadIDSnake string `json:"thread_id"`
+		TurnID        string `json:"turnId"`
+		TurnIDSnake   string `json:"turn_id"`
+		Turn          struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	if json.Unmarshal(params, &v) != nil {
+		return "", ""
+	}
+	return firstNonEmptyStr(v.ThreadID, v.ThreadIDSnake), firstNonEmptyStr(v.TurnID, v.TurnIDSnake, v.Turn.ID)
+}
+
 // HandleNotification maps one Codex app-server v2 notification into normalized Events.
 // Returns true when `turn/completed` is observed.
 func (p *codexAppServerParser) HandleNotification(method string, params json.RawMessage, emit func(Event)) bool {
+	rootThreadID, rootTurnID := p.rootScope()
+	if method != "thread/started" {
+		// Scope by the envelope, not by the child referenced inside a collaboration item.
+		tid, turnID := extractCodexNotificationScope(params)
+		if rootThreadID != "" && tid != "" && tid != rootThreadID {
+			return false
+		}
+		if rootTurnID != "" && turnID != "" && turnID != rootTurnID {
+			return false
+		}
+	}
 	if p.streamedItems == nil {
 		p.streamedItems = map[string]bool{}
 	}
@@ -412,12 +475,21 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 	case "thread/started":
 		var v struct {
 			Thread struct {
-				ID string `json:"id"`
+				ID             string `json:"id"`
+				ParentThreadID string `json:"parentThreadId"`
 			} `json:"thread"`
 		}
-		if json.Unmarshal(params, &v) == nil && v.Thread.ID != "" {
-			emit(Event{Kind: EventSessionInit, SessionID: v.Thread.ID})
+		if json.Unmarshal(params, &v) != nil || strings.TrimSpace(v.Thread.ParentThreadID) != "" {
+			return false
 		}
+		tid := strings.TrimSpace(v.Thread.ID)
+		if tid == "" || (rootThreadID != "" && tid != rootThreadID) {
+			return false
+		}
+		if rootThreadID == "" {
+			p.SetRootThread(tid)
+		}
+		emit(Event{Kind: EventSessionInit, SessionID: tid})
 
 	case "model/rerouted":
 		var v struct {
