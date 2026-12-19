@@ -15,9 +15,11 @@ interface PaneResizerProps {
   minWidth: number;
   maxWidth: number;
   label: string;
+  tooltip?: string;
   onChange: (nextWidth: number) => void;
   onCommit: (finalWidth: number) => void;
   onReset: () => void;
+  onDraggingChange?: (dragging: boolean) => void;
 }
 
 const KEYBOARD_STEP_PX = 16;
@@ -31,9 +33,11 @@ export function PaneResizer({
   minWidth,
   maxWidth,
   label,
+  tooltip,
   onChange,
   onCommit,
   onReset,
+  onDraggingChange,
 }: PaneResizerProps) {
   const { L } = useI18n();
   const [dragging, setDragging] = useState(false);
@@ -47,6 +51,10 @@ export function PaneResizer({
 
   const clamp = (value: number) =>
     Math.max(minWidth, Math.min(Math.max(minWidth, maxWidth), Math.round(value)));
+
+  useEffect(() => {
+    onDraggingChange?.(dragging);
+  }, [dragging, onDraggingChange]);
 
   useEffect(() => {
     if (!dragging) return;
@@ -69,7 +77,6 @@ export function PaneResizer({
         // Ignore if capture was already lost
       }
     }
-    if (variant === "reading") el?.style.removeProperty("--marker-y");
     if (st.moved) {
       onCommit(st.latestWidth);
     }
@@ -87,7 +94,7 @@ export function PaneResizer({
       aria-valuemax={Math.max(minWidth, maxWidth)}
       aria-valuenow={Math.round(width)}
       tabIndex={0}
-      title={L(`${label}（双击恢复默认）`, `${label} (double-click to reset)`)}
+      title={tooltip ?? L(`${label}（双击恢复默认）`, `${label} (double-click to reset)`)}
       className={`pane-resizer ${variantClass}${dragging ? " is-dragging" : ""}`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -102,14 +109,7 @@ export function PaneResizer({
         };
         setDragging(true);
       }}
-      onPointerLeave={(e) => {
-        if (reading && !dragRef.current) e.currentTarget.style.removeProperty("--marker-y");
-      }}
       onPointerMove={(e) => {
-        if (reading) {
-          const el = e.currentTarget;
-          el.style.setProperty("--marker-y", (e.clientY - el.getBoundingClientRect().top) + "px");
-        }
         const st = dragRef.current;
         if (!st || st.pointerId !== e.pointerId) return;
         const delta = e.clientX - st.startX;

@@ -2,38 +2,101 @@
   --chat-reading-width: min(var(--reading-preview, var(--reading-pref, 720px)), var(--reading-limit, 100%));
 }
 
+.composer-stage {
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* Composer-anchored reading width handles — timeline edges stay 100% undisturbed. */
 .reading-handles {
   position: absolute;
-  inset: 0;
-  margin: auto;
-  width: var(--chat-reading-width);
+  inset: 8px 24px 16px;
   pointer-events: none;
-  z-index: 2;
+  z-index: 3;
+  display: flex;
+  justify-content: center;
+}
+
+.reading-handles-track {
+  position: relative;
+  width: min(var(--chat-reading-width), 100%);
+  height: 100%;
+  pointer-events: none;
 }
 
 .pane-resizer.is-reading {
   position: absolute;
-  inset-block: 0;
-  width: 22px;
+  top: 4px;
+  bottom: 4px;
+  width: 18px;
   pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.is-reading:first-child { right: 100%; }
-.is-reading:last-child { left: 100%; }
+.is-reading:first-child {
+  right: calc(100% + 2px);
+}
+
+.is-reading:last-child {
+  left: calc(100% + 2px);
+}
 
 .is-reading::after {
   content: "";
-  position: absolute;
-  left: 9px;
-  top: clamp(0px, calc(var(--marker-y, 50%) - 15px), calc(100% - 30px));
-  width: 3px;
-  height: 30px;
-  border-radius: 3px;
-  background: transparent;
+  width: 2px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink-strong) 10%, transparent);
+  transition: background 140ms ease, height 140ms ease, width 120ms ease;
 }
 
 .is-reading:hover::after,
-.is-reading:focus-visible::after,
+.is-reading:focus-visible::after {
+  width: 2.5px;
+  height: 28px;
+  background: color-mix(in srgb, var(--ink-strong) 28%, transparent);
+}
+
 .is-reading.is-dragging::after {
-  background: var(--blue);
+  width: 3px;
+  height: 36px;
+  background: color-mix(in srgb, var(--blue) 60%, transparent);
+}
+
+/* Faint full-height timeline alignment guides shown ONLY while actively dragging. */
+.chat-col .timeline-stage::before,
+.chat-col .timeline-stage::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 8px;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink-strong) 13%, transparent);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.chat-col .timeline-stage::before {
+  left: calc(50% - var(--chat-reading-width) / 2 - 1px);
+}
+
+.chat-col .timeline-stage::after {
+  right: calc(50% - var(--chat-reading-width) / 2 - 1px);
+}
+
+.chat-col.is-reading-resizing .timeline-stage::before,
+.chat-col.is-reading-resizing .timeline-stage::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-reading::after,
+  .chat-col .timeline-stage::before,
+  .chat-col .timeline-stage::after {
+    transition: none;
+  }
 }

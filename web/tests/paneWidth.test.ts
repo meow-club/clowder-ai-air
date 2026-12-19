@@ -113,3 +113,15 @@ test("both draft containers share the reading preference", () => {
     assert.match(rule, /max-width: var\(--reading-pref, 720px\)/);
   }
 });
+
+test("reading handles stay anchored beside the composer with neutral hover and drag-only accent", () => {
+  const chatPane = readFileSync(new URL("../src/components/ChatPane.tsx", import.meta.url), "utf8");
+  assert.match(chatPane, /<div className="composer-stage">\s*<ReadingHandles/);
+  assert.doesNotMatch(chatPane, /<div className="timeline-stage">\s*<ReadingHandles/);
+
+  const css = readFileSync(new URL("../src/components/ReadingHandles.css", import.meta.url), "utf8");
+  const hoverRule = css.split(".is-reading:hover::after")[1].split("}")[0];
+  assert.doesNotMatch(hoverRule, /var\(--blue\)/);
+  const dragRule = css.split(".is-reading.is-dragging::after")[1].split("}")[0];
+  assert.match(dragRule, /var\(--blue\)/);
+});

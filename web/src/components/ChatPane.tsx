@@ -1698,7 +1698,6 @@ export function ChatPane({
       )}
 
       <div className="timeline-stage">
-        <ReadingHandles hidden={chatRightInset > 0} timeline={timelineRef} preference={readingWidth} onCommit={onReadingWidth} onScrollIntent={handleUserScrollIntent} />
         <div
           className="timeline"
           ref={timelineRef}
@@ -1869,7 +1868,14 @@ export function ChatPane({
       )}
       </div>
 
-      <Composer
+      <div className="composer-stage">
+        <ReadingHandles
+          hidden={chatRightInset > 0}
+          timeline={timelineRef}
+          preference={readingWidth}
+          onCommit={onReadingWidth}
+        />
+        <Composer
           ref={composerRef}
           variant="chat"
           draftKey={topic.id}
@@ -1900,6 +1906,7 @@ export function ChatPane({
           notice={dropNotice}
           onClearNotice={() => setDropNotice("")}
         />
+      </div>
 
       {dragMode !== "none" && (
         <div className="drop-overlay">

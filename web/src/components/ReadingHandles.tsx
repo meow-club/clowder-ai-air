@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useState, type RefObject } from "react";
 import { useI18n } from "../lib/i18n";
 import { CHAT_WIDTH_SPEC as spec, showReadingHandles, writeSavedPaneWidth } from "../lib/paneWidth";
 import { PaneResizer } from "./PaneResizer";
@@ -9,12 +9,13 @@ interface Props {
   hidden: boolean;
   preference: number;
   onCommit: (width: number) => void;
-  onScrollIntent: () => void;
 }
 
-export function ReadingHandles({ timeline, hidden, preference, onCommit, onScrollIntent }: Props) {
+export function ReadingHandles({ timeline, hidden, preference, onCommit }: Props) {
   const { L } = useI18n();
   const [max, setMax] = useState(0);
+  const [dragging, setDragging] = useState(false);
+
   useEffect(() => {
     const el = timeline.current;
     if (!el) return;
@@ -30,44 +31,70 @@ export function ReadingHandles({ timeline, hidden, preference, onCommit, onScrol
       observer.disconnect();
       col.style.removeProperty("--reading-limit");
       col.style.removeProperty("--reading-preview");
+      col.classList.remove("is-reading-resizing");
     };
   }, [timeline]);
 
-  if (!showReadingHandles(max, hidden)) return null;
+  const visible = showReadingHandles(max, hidden);
+
+  useEffect(() => {
+    if (!visible && dragging) setDragging(false);
+    const col = timeline.current?.closest<HTMLElement>(".chat-col");
+    if (!col) return;
+    col.classList.toggle("is-reading-resizing", visible && dragging);
+    return () => {
+      col.classList.remove("is-reading-resizing");
+    };
+  }, [visible, dragging, timeline]);
+
+  const handleDraggingChange = useCallback((next: boolean) => {
+    setDragging(next);
+  }, []);
+
+  if (!visible) return null;
+
+  const effectiveWidth = Math.min(preference, max);
+  const roundedWidth = Math.round(effectiveWidth);
+  const tooltip =
+    roundedWidth === spec.defaultWidth
+      ? L("拖动调整阅读宽度\n双击恢复默认", "Drag to resize reading width\nDouble-click to reset")
+      : L(
+          `拖动调整阅读宽度\n当前 ${roundedWidth}px · 双击恢复默认`,
+          `Drag to resize reading width\nCurrent ${roundedWidth}px · Double-click to reset`,
+        );
+
   const preview = (width: number) =>
     timeline.current?.closest<HTMLElement>(".chat-col")?.style.setProperty("--reading-preview", width + "px");
   const commit = (width: number) => {
     timeline.current?.closest<HTMLElement>(".chat-col")?.style.removeProperty("--reading-preview");
     onCommit(writeSavedPaneWidth(spec, width));
   };
+
   return (
-    <div className="reading-handles" onWheel={(event) => {
-      if (event.ctrlKey || !event.deltaY) return;
-      const el = timeline.current;
-      if (!el) return;
-      onScrollIntent();
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
-      el.scrollBy(0, event.deltaY * unit);
-    }}>
-      {(["left", "right"] as const).map(side => (
-        <PaneResizer
-          key={side}
-          side={side}
-          variant="reading"
-          label={
-            side === "left"
-              ? L("调整会话阅读宽度（左侧）", "Adjust reading width (left)")
-              : L("调整会话阅读宽度（右侧）", "Adjust reading width (right)")
-          }
-          width={Math.min(preference, max)}
-          minWidth={spec.minWidth}
-          maxWidth={max}
-          defaultWidth={spec.defaultWidth}
-          onChange={preview}
-          onCommit={commit}
-          onReset={() => commit(spec.defaultWidth)}
-        />
-      ))}
+    <div className="reading-handles">
+      <div className="reading-handles-track">
+        {(["left", "right"] as const).map((side) => (
+          <PaneResizer
+            key={side}
+            side={side}
+            variant="reading"
+            label={
+              side === "left"
+                ? L("调整会话阅读宽度（左侧）", "Adjust reading width (left)")
+                : L("调整会话阅读宽度（右侧）", "Adjust reading width (right)")
+            }
+            tooltip={tooltip}
+            width={effectiveWidth}
+            minWidth={spec.minWidth}
+            maxWidth={max}
+            defaultWidth={spec.defaultWidth}
+            onChange={preview}
+            onCommit={commit}
+            onReset={() => commit(spec.defaultWidth)}
+            onDraggingChange={handleDraggingChange}
+          />
+        ))}
+      </div>
     </div>
   );
 }
