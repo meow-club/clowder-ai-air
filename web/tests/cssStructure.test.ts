@@ -136,6 +136,7 @@ test("colocated component CSS and base layers do not accumulate dead classes", (
     "is-deepseek",
     "is-devin",
     "is-gemini",
+    "is-google-ai-ultra",
     "is-grok",
     "is-kimi",
     "is-zai",

@@ -1247,3 +1247,45 @@ func (qs *QuotaService) callGeminiCodeAssist(ctx context.Context, endpoint, toke
 	}
 	return resp.StatusCode, nil
 }
+
+func (qs *QuotaService) probeGoogleAIUltra(ctx context.Context, now time.Time) (QuotaCard, bool) {
+	dir := qs.piAgentDirFn()
+	if dir == "" {
+		return QuotaCard{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil {
+		return QuotaCard{}, false
+	}
+	cred, ok := clowderruntime.ParsePiGoogleAIUltraAuthJSON(raw)
+	if !ok {
+		return QuotaCard{}, false
+	}
+	card := QuotaCard{Provider: "google-ai-ultra", Name: "Google AI Ultra", Account: "Pi · 第三方 Agent 共享池", Plan: "Ultra", ReadAt: &now}
+
+	const expiredHint = "访问令牌已过期，向 Pi 发一条消息即可自动刷新；若授权已满 7 天，请在终端运行 pi 并执行 /login google-ai-ultra。"
+	const forbiddenHint = "Google 拒绝了额度查询（403），请确认账号已订阅 Google AI Ultra，或在终端运行 pi 并执行 /login google-ai-ultra 重新授权。"
+	if cred.Access == "" || (cred.ExpiresAt != nil && !cred.ExpiresAt.After(now)) {
+		card.Error = expiredHint
+		return card, true
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	q, status, err := clowderruntime.FetchGoogleAIUltraQuota(reqCtx, qs.httpClient, qs.googleAIUltraBaseURL, cred.Access)
+	if err != nil {
+		switch status {
+		case http.StatusUnauthorized:
+			card.Error = expiredHint
+		case http.StatusForbidden:
+			card.Error = forbiddenHint
+		default:
+			card.Error = fmt.Sprintf("查询失败: %v", err)
+		}
+		return card, true
+	}
+	card.Windows = []QuotaWindow{{Name: "月度共享额度", UsedPercent: q.UsedPercent, SpanSeconds: 30 * 86400, ResetsAt: q.ResetTime}}
+	if models := clowderruntime.FormatGoogleAIUltraModelUsages(q.ModelUsages); models != "" {
+		card.Windows = append(card.Windows, QuotaWindow{Name: "已用占比", Display: models})
+	}
+	return card, true
+}

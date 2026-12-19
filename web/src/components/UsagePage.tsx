@@ -143,6 +143,8 @@ function providerGlyph(prov: string): string {
       return "A";
     case "claude":
       return "C";
+    case "google-ai-ultra":
+      return "U";
     case "zai":
       return "Z";
     case "kimi":

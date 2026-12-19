@@ -62,6 +62,11 @@
   color: var(--amber);
 }
 
+.usage-quota-badge-dot.is-google-ai-ultra {
+  background: rgba(49, 134, 255, 0.12);
+  color: #1a73e8;
+}
+
 .usage-quota-badge-dot.is-zai {
   background: rgba(99, 102, 241, 0.12);
   color: #4f46e5;
@@ -110,6 +115,10 @@
 
 :root[data-theme="dark"] .usage-quota-badge-dot.is-grok {
   background: rgba(255, 255, 255, 0.1);
+}
+
+:root[data-theme="dark"] .usage-quota-badge-dot.is-google-ai-ultra {
+  color: #8ab4f8;
 }
 
 :root[data-theme="dark"] .usage-quota-badge-dot.is-gemini {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
@@ -52,6 +53,7 @@ type Manager struct {
 	deepseekBaseURL     string
 	devinServerURL      string
 	grokBaseURL         string
+	googleAIUltraBaseURL string
 	codexHomeFn         func() string
 	claudeDirFn         func() string
 	claudeProfilePathFn func() string
@@ -122,12 +124,13 @@ func NewManager(vaultPath string) *Manager {
 		capsCacheTTL:       15 * time.Second,
 		drivers:            drivers,
 		adapterOrder:       order,
-		httpClient:         &http.Client{Timeout: 12 * time.Second},
+		httpClient:           netproxy.NewHTTPClient(12 * time.Second),
 		codexBaseURL:       "https://chatgpt.com/backend-api",
 		claudeBaseURL:      "https://api.anthropic.com",
 		kimiBaseURL:        "https://api.kimi.com/coding/v1",
 		deepseekBaseURL:    "https://api.deepseek.com",
 		grokBaseURL:        clowderruntime.DefaultGrokBaseURL,
+		googleAIUltraBaseURL: clowderruntime.DefaultGoogleAIUltraBaseURL,
 		codexHomeFn:        defaultCodexHome,
 		claudeDirFn:        defaultClaudeDir,
 		agyTokenPathFn:     defaultAgyTokenPath,
@@ -421,7 +424,7 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 	if len(v.Accounts) > 0 {
 		filtered := v.Accounts[:0]
 		for _, a := range v.Accounts {
-			if isStaleDSHYAMLAccount(a) {
+			if isStaleDSHYAMLAccount(a) || isStalePiOAuthProfile(a) {
 				changed = true
 				continue
 			}

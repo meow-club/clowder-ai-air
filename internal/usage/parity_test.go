@@ -80,6 +80,8 @@ func TestAllBuiltinHarnessesUsageParity(t *testing.T) {
 	svc.cachedAt["agy"] = now
 	svc.cached["zai"] = QuotaCard{Provider: "zai", Name: "GLM Coding Plan"}
 	svc.cachedAt["zai"] = now
+	svc.cached["google-ai-ultra"] = QuotaCard{Provider: "google-ai-ultra", Name: "Google AI Ultra"}
+	svc.cachedAt["google-ai-ultra"] = now
 	svc.mu.Unlock()
 
 	svc.InvalidateProvider("antigravity")
@@ -93,9 +95,13 @@ func TestAllBuiltinHarnessesUsageParity(t *testing.T) {
 	svc.InvalidateProvider("pi")
 	svc.mu.Lock()
 	_, zaiStillCached := svc.cached["zai"]
+	_, ultraStillCached := svc.cached["google-ai-ultra"]
 	svc.mu.Unlock()
 	if zaiStillCached {
 		t.Fatalf("InvalidateProvider(\"pi\") failed to clear \"zai\" quota cache")
+	}
+	if ultraStillCached {
+		t.Fatalf("InvalidateProvider(\"pi\") failed to clear \"google-ai-ultra\" quota cache")
 	}
 }
 
