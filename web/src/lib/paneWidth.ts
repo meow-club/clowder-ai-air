@@ -7,7 +7,7 @@ export interface PaneWidthSpec {
 
 export const SIDEBAR_WIDTH_SPEC: PaneWidthSpec = {
   storageKey: "clowder-sidebar-width",
-  defaultWidth: 244,
+  defaultWidth: 232,
   minWidth: 188,
   maxWidth: 480,
 };
@@ -19,8 +19,9 @@ export const SCENE_WIDTH_SPEC: PaneWidthSpec = {
   maxWidth: 2560,
 };
 
-// Layout geometry constants matching layout.css & ScenePanel.css
-const SHELL_HORIZONTAL_CHROME_PX = 36; // 12px left + 12px right padding + 12px sidebar resizer gutter
+// Layout geometry constants matching layout.css, NavRail.css & ScenePanel.css
+// 6px left pad + 44px NavRail + 6px rail margin + 12px sidebar resizer gutter + 12px right pad
+const SHELL_HORIZONTAL_CHROME_PX = 80;
 const MIN_MAIN_ISLAND_WIDTH_PX = 420;
 const MIN_CHAT_COL_WIDTH_PX = 320;
 export const SCENE_OVERLAY_BREAKPOINT_PX = 1060;

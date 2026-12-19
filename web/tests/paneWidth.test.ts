@@ -40,16 +40,16 @@ test("clampPaneWidth enforces bounds, rounds floats, and guards non-finite input
 
 test("getEffectiveSidebarMaxWidth leaves enough space for main island on narrow viewports", () => {
   assert.equal(getEffectiveSidebarMaxWidth(1600), SIDEBAR_WIDTH_SPEC.maxWidth);
-  assert.equal(getEffectiveSidebarMaxWidth(800), 344); // 800 - 36 - 420
+  assert.equal(getEffectiveSidebarMaxWidth(800), 300); // 800 - 80 - 420
   assert.equal(getEffectiveSidebarMaxWidth(500), SIDEBAR_WIDTH_SPEC.minWidth);
   assert.equal(getEffectiveSidebarMaxWidth(0), SIDEBAR_WIDTH_SPEC.maxWidth);
 });
 
 test("getEffectiveSceneMaxWidth respects side-by-side chat width and overlay breakpoint", () => {
-  // Wide desktop: 1600 - 244 - 36 - 320 = 1000, leaving room for the chat
-  assert.equal(getEffectiveSceneMaxWidth(1600, 244), 1000);
-  // Medium desktop: 1120 - 360 - 36 - 320 = 404
-  assert.equal(getEffectiveSceneMaxWidth(1120, 360), 404);
+  // Wide desktop: 1600 - 232 - 80 - 320 = 968, leaving room for the chat
+  assert.equal(getEffectiveSceneMaxWidth(1600, 232), 968);
+  // Medium desktop: 1120 - 360 - 80 - 320 = 360
+  assert.equal(getEffectiveSceneMaxWidth(1120, 360), 360);
   // Tight desktop above overlay breakpoint: never shrinks below minWidth
   assert.equal(getEffectiveSceneMaxWidth(1070, 480), SCENE_WIDTH_SPEC.minWidth);
   // Overlay drawer (<= 1060px): constrained by viewport - 80, not sidebar width

@@ -35,6 +35,7 @@ import {
 } from "./lib/desktopBridge";
 import { installDesktopExternalLinkInterceptor } from "./lib/externalLink";
 import { LibraryView } from "./components/LibraryView";
+import { NavRail } from "./components/NavRail";
 import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { PaneResizer } from "./components/PaneResizer";
@@ -1816,16 +1817,74 @@ export function App() {
     writeNewTopicButtonPosition(next);
   }, []);
 
+  const chatViewActive =
+    !worksOpen &&
+    !libraryOpen &&
+    !usageOpen &&
+    !dataOpen &&
+    !schedulesOpen &&
+    !activeSidebarSlot;
+
+  const returnToChatView = useCallback(() => {
+    setWorksOpen(false);
+    setLibraryOpen(false);
+    setUsageOpen(false);
+    setDataOpen(false);
+    setSchedulesOpen(false);
+    setPluginNavKey(null);
+  }, []);
+
   const shellContent = (
     <div className="app-shell">
+      <NavRail
+        chatActive={chatViewActive}
+        chatUnreadCount={unreadBadgeCount}
+        worksActive={worksOpen}
+        worksCount={works.length}
+        libraryActive={libraryOpen}
+        libraryCount={libraryCount}
+        usageActive={usageOpen}
+        dataActive={dataOpen}
+        dataCount={commonsTableCount}
+        dataLivePulse={commonsJustUpdated}
+        schedulesActive={schedulesOpen}
+        schedulesCount={schedulesActiveCount}
+        schedulesRunning={schedulesRunning}
+        activePluginKey={activeSidebarSlot?.key ?? null}
+        settingsOpen={settingsOpen}
+        cliUpdatableCount={cliUpdatableCount}
+        onOpenChat={returnToChatView}
+        onOpenWorks={() => openWorkLibrary(null, null)}
+        onOpenLibrary={openLibraryView}
+        onOpenUsage={openUsageView}
+        onOpenData={openDataView}
+        onOpenSchedules={openSchedulesView}
+        onOpenPluginSlot={(slot) => {
+          setInboxOpen(false);
+          setCreatingNewTopic(false);
+          setRefPickerOpen(false);
+          setWorksOpen(false);
+          setLibraryOpen(false);
+          setUsageOpen(false);
+          setDataOpen(false);
+          setSchedulesOpen(false);
+          setPluginNavKey(slot.key);
+        }}
+        onOpenSettings={() => {
+          setSettingsInitialTab("general");
+          setSettingsOpen(true);
+        }}
+      />
+
       <Sidebar
         width={effectiveSidebarWidth}
         topics={topics}
         archivedTopics={archivedTopics}
         agents={agents}
         activeTopicId={activeTopicId}
+        chatViewActive={chatViewActive}
         newTopicActive={showDraftCanvas}
-        inboxActive={inboxOpen && !worksOpen && !libraryOpen && !usageOpen && !dataOpen && !schedulesOpen && !activeSidebarSlot}
+        inboxActive={inboxOpen && chatViewActive}
         inboxPendingCount={inboxPendingCount}
         companion={companion}
         companionTopic={
@@ -1853,21 +1912,6 @@ export function App() {
           })();
         }}
         topicPendingCounts={topicPendingCounts}
-        worksActive={worksOpen}
-        worksCount={works.length}
-        libraryActive={libraryOpen}
-        libraryCount={libraryCount}
-        usageActive={usageOpen}
-        dataActive={dataOpen}
-        dataCount={commonsTableCount}
-        dataLivePulse={commonsJustUpdated}
-        schedulesActive={schedulesOpen}
-        schedulesCount={schedulesActiveCount}
-        schedulesRunning={schedulesRunning}
-        activePluginKey={activeSidebarSlot?.key ?? null}
-        onOpenPluginSlot={(slot) => {
-          setInboxOpen(false); setCreatingNewTopic(false); setRefPickerOpen(false); setWorksOpen(false); setLibraryOpen(false); setUsageOpen(false); setDataOpen(false); setSchedulesOpen(false); setPluginNavKey(slot.key);
-        }}
         activeScheduleTopicIds={activeScheduleTopicIds}
         notificationsMuted={notificationPrefs.muted}
         onToggleMute={() =>
@@ -1877,11 +1921,6 @@ export function App() {
         newTopicButtonPosition={newTopicButtonPosition}
         onSelectTopic={openTopicById}
         onToggleInbox={toggleInboxDrawer}
-        onOpenWorks={() => openWorkLibrary(null, null)}
-        onOpenLibrary={openLibraryView}
-        onOpenUsage={openUsageView}
-        onOpenData={openDataView}
-        onOpenSchedules={openSchedulesView}
         onNewTopic={() => {
           setWorksOpen(false);
           setLibraryOpen(false);
@@ -1928,11 +1967,6 @@ export function App() {
           setNewTopicFocusTick((t) => t + 1);
           setRefPickerOpen(false);
         }}
-        onOpenSettings={() => {
-          setSettingsInitialTab("general");
-          setSettingsOpen(true);
-        }}
-        cliUpdatableCount={cliUpdatableCount}
         onOpenSearch={(q = "") => {
           setSearchInitialQuery(q);
           setSearchOpen(true);

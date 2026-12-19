@@ -1111,15 +1111,6 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-empty-path:hover { background: var(--hover); color: var(--ink-strong); }
 
-/* Sidebar live dot for Data entry */
-.sb-nav-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--green);
-  flex-shrink: 0;
-}
-
 @media (max-width: 960px) {
   .data-rail {
     width: 172px;

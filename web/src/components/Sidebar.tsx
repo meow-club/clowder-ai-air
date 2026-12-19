@@ -1,22 +1,16 @@
 import {
   Archive,
   ArchiveRestore,
-  BarChart3,
   Bell,
   BellOff,
-  BookMarked,
   ChevronRight,
   Clock,
-  Database,
   Folder,
   Inbox,
   Infinity as InfinityIcon,
-  Layers,
   Pin,
   Plus,
-  Puzzle,
   Search,
-  Settings,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -65,7 +59,6 @@ import {
   type SidebarTopUnit,
 } from "../lib/topicTags";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
 import { SidebarViewMenu, SORT_LABEL } from "./SidebarViewMenu";
 import "./Sidebar.css";
 
@@ -78,6 +71,7 @@ interface SidebarProps {
   archivedTopics?: Topic[];
   agents?: Agent[];
   activeTopicId: string | null;
+  chatViewActive?: boolean;
   newTopicActive?: boolean;
   inboxActive?: boolean;
   inboxPendingCount?: number;
@@ -85,28 +79,11 @@ interface SidebarProps {
   companionTopic?: Topic | null;
   onOpenCompanion?: () => void;
   topicPendingCounts?: Map<string, number>;
-  worksActive?: boolean;
-  worksCount?: number;
-  libraryActive?: boolean;
-  libraryCount?: number;
-  usageActive?: boolean;
-  dataActive?: boolean;
-  dataCount?: number;
-  dataLivePulse?: boolean;
-  schedulesActive?: boolean;
-  schedulesCount?: number;
-  schedulesRunning?: boolean;
-  activePluginKey?: string | null; onOpenPluginSlot?: (slot: ActivePluginSlot) => void;
   activeScheduleTopicIds?: Set<string>;
   notificationsMuted?: boolean;
   onToggleMute?: () => void;
   onSelectTopic: (id: string) => void;
   onToggleInbox: () => void;
-  onOpenWorks: () => void;
-  onOpenLibrary: () => void;
-  onOpenUsage: () => void;
-  onOpenData: () => void;
-  onOpenSchedules: () => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
   onReorderTopics?: (orderedMainIds: string[]) => void;
@@ -116,8 +93,6 @@ interface SidebarProps {
   onSpawnSubtopic?: (sourceTopic: Topic, tagPath?: string) => void;
   onNewTopicWithTag?: (tagPath: string) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
-  onOpenSettings: () => void;
-  cliUpdatableCount?: number;
   onOpenSearch: (initialQuery?: string) => void;
   archiveToast?: { topicIds: string[]; label: string } | null;
   onUndoArchive?: (topicIds: string[]) => void;
@@ -142,6 +117,7 @@ export function Sidebar({
   archivedTopics = [],
   agents = [],
   activeTopicId,
+  chatViewActive = true,
   newTopicActive = false,
   inboxActive = false,
   inboxPendingCount = 0,
@@ -149,28 +125,11 @@ export function Sidebar({
   companionTopic = null,
   onOpenCompanion,
   topicPendingCounts,
-  worksActive = false,
-  worksCount = 0,
-  libraryActive = false,
-  libraryCount = 0,
-  usageActive = false,
-  dataActive = false,
-  dataCount = 0,
-  dataLivePulse = false,
-  schedulesActive = false,
-  schedulesCount = 0,
-  schedulesRunning = false,
-  activePluginKey, onOpenPluginSlot,
   activeScheduleTopicIds,
   notificationsMuted = false,
   onToggleMute,
   onSelectTopic,
   onToggleInbox,
-  onOpenWorks,
-  onOpenLibrary,
-  onOpenUsage,
-  onOpenData,
-  onOpenSchedules,
   onNewTopic,
   onTogglePin,
   onReorderTopics,
@@ -180,8 +139,6 @@ export function Sidebar({
   onSpawnSubtopic,
   onNewTopicWithTag,
   onNewTopicWithProject,
-  onOpenSettings,
-  cliUpdatableCount = 0,
   onOpenSearch,
   archiveToast = null,
   onUndoArchive,
@@ -191,7 +148,6 @@ export function Sidebar({
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
-  const pluginSlots = usePluginSlots("sidebar_nav");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -278,8 +234,7 @@ export function Sidebar({
     () => ({ filterActive, query, archivedOnly }),
     [filterActive, query, archivedOnly],
   );
-  const isTopicSelectionAllowed =
-    !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && !schedulesActive && !activePluginKey;
+  const isTopicSelectionAllowed = !newTopicActive && chatViewActive;
 
   const companionTopicId = companion?.config.topicId || companionTopic?.id || "";
   const nonCompanionTopics = useMemo(
@@ -1371,58 +1326,6 @@ export function Sidebar({
             {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
           </span>
         </button>
-        <button
-          type="button"
-          className={`sb-nav-item${worksActive ? " is-selected" : ""}`}
-          onClick={onOpenWorks}
-          title="全局作品库"
-        >
-          <Layers size={15} strokeWidth={1.8} />
-          <span>作品</span>
-          {worksCount > 0 && <span className="sb-nav-count">{worksCount}</span>}
-        </button>
-        <button
-          type="button"
-          className={`sb-nav-item${libraryActive ? " is-selected" : ""}`}
-          onClick={onOpenLibrary}
-          title="指令集 · Skills · MCP · 项目配置"
-        >
-          <BookMarked size={15} strokeWidth={1.8} />
-          <span>资源库</span>
-          {libraryCount > 0 && <span className="sb-nav-count">{libraryCount}</span>}
-        </button>
-        <button
-          type="button"
-          className={`sb-nav-item${usageActive ? " is-selected" : ""}`}
-          onClick={onOpenUsage}
-          title="用量、花费与本机订阅额度"
-        >
-          <BarChart3 size={15} strokeWidth={1.8} />
-          <span>用量</span>
-        </button>
-        <button
-          type="button"
-          className={`sb-nav-item${dataActive ? " is-selected" : ""}`}
-          onClick={onOpenData}
-          title="猫猫共享 SQLite 数据（只读）"
-        >
-          <Database size={15} strokeWidth={1.8} />
-          <span>数据</span>
-          {dataLivePulse && <span className="sb-nav-live-dot" aria-hidden="true" />}
-          {dataCount > 0 && <span className="sb-nav-count">{dataCount}</span>}
-        </button>
-        <button
-          type="button"
-          className={`sb-nav-item${schedulesActive ? " is-selected" : ""}`}
-          onClick={onOpenSchedules}
-          title="定时任务（自动唤醒话题与执行记录）"
-        >
-          <Clock size={15} strokeWidth={1.8} />
-          <span>定时任务</span>
-          {schedulesRunning && <span className="sb-nav-live-dot is-breathing" aria-hidden="true" />}
-          {schedulesCount > 0 && <span className="sb-nav-count">{schedulesCount}</span>}
-        </button>
-        {pluginSlots.map((slot) => <button key={slot.key} type="button" className={`sb-nav-item${activePluginKey === slot.key ? " is-selected" : ""}`} onClick={() => onOpenPluginSlot?.(slot)} title={slot.title}><Puzzle size={15} strokeWidth={1.8} /><span>{slot.title}</span></button>)}
       </div>
 
       <div className="sb-topic-list-wrap">
@@ -1709,56 +1612,19 @@ export function Sidebar({
       )}
       </div>
 
-      <div className="sb-footer">
-        {newTopicButtonPosition === "bottom" ? (
-          <>
-            <button
-              type="button"
-              className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
-              title="新建话题"
-              onClick={onNewTopic}
-            >
-              <Plus size={15} strokeWidth={2} />
-              <span>新话题</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn sb-settings-btn"
-              title={
-                cliUpdatableCount > 0
-                  ? `设置（${cliUpdatableCount} 个 CLI 有新版本）`
-                  : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）"
-              }
-              aria-label="设置"
-              onClick={onOpenSettings}
-            >
-              <Settings size={15} />
-              {cliUpdatableCount > 0 && <span className="sb-settings-dot" aria-hidden="true" />}
-            </button>
-          </>
-        ) : (
+      {newTopicButtonPosition === "bottom" && (
+        <div className="sb-footer">
           <button
             type="button"
-            className="sb-settings-row"
-            title={
-              cliUpdatableCount > 0
-                ? `设置（${cliUpdatableCount} 个 CLI 有新版本）`
-                : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）"
-            }
-            aria-label="设置"
-            onClick={onOpenSettings}
+            className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
+            title="新建话题"
+            onClick={onNewTopic}
           >
-            <Settings size={15} />
-            <span>设置</span>
-            {cliUpdatableCount > 0 && (
-              <span className="sb-settings-update-pill">
-                <span className="sb-settings-update-dot" aria-hidden="true" />
-                <span>{cliUpdatableCount} 更新</span>
-              </span>
-            )}
+            <Plus size={15} strokeWidth={2} />
+            <span>新话题</span>
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {filterOpen && (
         <SidebarViewMenu

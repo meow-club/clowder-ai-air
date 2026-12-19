@@ -49,14 +49,6 @@
   color: var(--ink-strong);
 }
 
-.sb-nav-count {
-  margin-left: auto;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
-
 /* Main Island Container */
 .works-island {
   flex: 1;
