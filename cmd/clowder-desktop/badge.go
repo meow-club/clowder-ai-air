@@ -96,7 +96,15 @@ func (c *wailsBadgeController) SetCount(count int) error {
 	goos := c.goos
 	c.mu.Unlock()
 
-	return applyBadgeState(count, goos, platform, tray)
+	err := applyBadgeState(count, goos, platform, tray)
+	if err != nil {
+		c.mu.Lock()
+		if c.count == count {
+			c.hasState = false
+		}
+		c.mu.Unlock()
+	}
+	return err
 }
 
 // Reapply re-applies the last non-zero badge state (used on Windows when the
@@ -164,136 +172,97 @@ func applyBadgeState(count int, goos string, platform platformDockBadge, tray tr
 	return err
 }
 
-// 5x7 crisp bitmap glyphs for digits 0-9 and '+', used for Windows taskbar
-// overlay icons without requiring external font packages or OS font files.
-var badgeGlyphs5x7 = map[rune][7]uint8{
-	'0': {0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110},
-	'1': {0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110},
-	'2': {0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111},
-	'3': {0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110},
-	'4': {0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010},
-	'5': {0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110},
-	'6': {0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110},
-	'7': {0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000},
-	'8': {0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110},
-	'9': {0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100},
-	'+': {0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000},
+// Glyph paths use a 12 by 20 centreline grid. Curves are quadratic Beziers.
+var badgePaths = map[rune][]float64{
+	'0': {6, 0, 0, 0, 0, 10, 0, 20, 6, 20, 12, 20, 12, 10, 12, 0, 6, 0},
+	'1': {2, 4, 5, 2, 8, 0, 8, 10, 8, 20},
+	'2': {0, 4, 2, 0, 6, 0, 12, 0, 12, 5, 12, 9, 0, 20, 6, 20, 12, 20},
+	'3': {0, 2, 11, -4, 11, 5, 11, 10, 5, 10, 12, 10, 12, 15, 12, 23, 0, 18},
+	'4': {10, 20, 10, 10, 10, 0, 5, 7, 0, 14, 6, 14, 13, 14},
+	'5': {11, 0, 6, 0, 1, 0, 1, 4, 0, 9, 12, 5, 12, 14, 12, 23, 0, 19},
+	'6': {10, 0, 0, 1, 0, 13, 0, 20, 6, 20, 12, 20, 12, 14, 12, 5, 0, 11},
+	'7': {0, 0, 6, 0, 12, 0, 7, 10, 3, 20},
+	'8': {6, 10, 1, 9, 1, 5, 1, 0, 6, 0, 11, 0, 11, 5, 11, 9, 6, 10, 0, 11, 0, 15, 0, 20, 6, 20, 12, 20, 12, 15, 12, 11, 6, 10},
+	'9': {2, 20, 12, 19, 12, 7, 12, 0, 6, 0, 0, 0, 0, 6, 0, 15, 12, 9},
 }
 
-// 4x7 compact glyphs used when rendering 3-character labels such as "99+".
-var badgeGlyphs4x7 = map[rune][7]uint8{
-	'0': {0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110},
-	'1': {0b0100, 0b1100, 0b0100, 0b0100, 0b0100, 0b0100, 0b1110},
-	'2': {0b0110, 0b1001, 0b0001, 0b0110, 0b1000, 0b1000, 0b1111},
-	'3': {0b1110, 0b0001, 0b0001, 0b0110, 0b0001, 0b0001, 0b1110},
-	'4': {0b0010, 0b0110, 0b1010, 0b1010, 0b1111, 0b0010, 0b0010},
-	'5': {0b1111, 0b1000, 0b1110, 0b0001, 0b0001, 0b1001, 0b0110},
-	'6': {0b0110, 0b1000, 0b1110, 0b1001, 0b1001, 0b1001, 0b0110},
-	'7': {0b1111, 0b0001, 0b0010, 0b0100, 0b0100, 0b0100, 0b0100},
-	'8': {0b0110, 0b1001, 0b1001, 0b0110, 0b1001, 0b1001, 0b0110},
-	'9': {0b0110, 0b1001, 0b1001, 0b0111, 0b0001, 0b0010, 0b1100},
-	'+': {0b0000, 0b0100, 0b0100, 0b1110, 0b0100, 0b0100, 0b0000},
+type badgeStroke struct{ x, y, dx, dy float64 }
+
+func badgeDigit(ch rune, cx, height float64) []badgeStroke {
+	path := badgePaths[ch]
+	var lines []badgeStroke
+	for i := 2; i < len(path); i += 4 {
+		x, y := path[i-2], path[i-1]
+		for step := 1; step <= 8; step++ {
+			t := float64(step) / 8
+			u := 1 - t
+			a := u*u*path[i-2] + 2*u*t*path[i] + t*t*path[i+2]
+			b := u*u*path[i-1] + 2*u*t*path[i+1] + t*t*path[i+3]
+			if x != a || y != b {
+				scale := height / 20
+				lines = append(lines, badgeStroke{cx + (x-6)*scale, 32 + (y-10)*scale, (a - x) * scale, (b - y) * scale})
+			}
+			x, y = a, b
+		}
+	}
+	return lines
 }
 
-// renderBadgePNG draws a 32x32 antialiased red circular badge with crisp white
-// digits suitable for Windows taskbar overlay icons.
 func renderBadgePNG(label string) ([]byte, error) {
-	const size = 32
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-
-	// Red matching macOS system badge (#FF3B30).
-	const (
-		bgR = 255
-		bgG = 59
-		bgB = 48
-	)
-	cx, cy := float64(size-1)/2.0, float64(size-1)/2.0
-	radius := float64(size)/2.0 - 0.5
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			dx := float64(x) - cx
-			dy := float64(y) - cy
-			dist := math.Hypot(dx, dy)
-			if dist <= radius-0.6 {
-				img.SetNRGBA(x, y, color.NRGBA{R: bgR, G: bgG, B: bgB, A: 255})
-			} else if dist < radius+0.6 {
-				alpha := uint8(math.Round((radius + 0.6 - dist) / 1.2 * 255))
-				img.SetNRGBA(x, y, color.NRGBA{R: bgR, G: bgG, B: bgB, A: alpha})
-			}
+	radius, half, height, width, spacing := 29., 0., 32., 5.8, 0.
+	if len(label) == 2 {
+		radius, half, height, width, spacing = 25, 6, 26.5, 4.8, 20
+	}
+	if label == "99+" {
+		radius, half, height, width, spacing = 23, 9, 22, 4, 17
+	}
+	var lines []badgeStroke
+	for i, ch := range label {
+		if ch == '+' {
+			lines = append(lines, badgeStroke{45.75, 26, 10.5, 0}, badgeStroke{51, 20.75, 0, 10.5})
+			continue
 		}
+		cx := 32 + (float64(i)-float64(len(label)-1)/2)*spacing
+		if ch == '1' {
+			cx -= height / 12
+		}
+		lines = append(lines, badgeDigit(ch, cx, height-width)...)
 	}
-
-	runes := []rune(label)
-	if len(runes) > 3 {
-		runes = []rune("99+")
-	}
-
-	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-	if len(runes) == 0 {
-		// Solid inner white dot fallback if ever called with empty label.
-		for y := 0; y < size; y++ {
-			for x := 0; x < size; x++ {
-				if math.Hypot(float64(x)-cx, float64(y)-cy) <= 4.0 {
-					img.SetNRGBA(x, y, white)
+	img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			var alpha, red float64
+			for sample := range 16 {
+				px := float64(x) + (float64(sample%4)+.5)/4
+				py := float64(y) + (float64(sample/4)+.5)/4
+				d := math.Hypot(max(0, math.Abs(px-32)-half), py-32) - radius
+				if d > 0 {
+					continue
 				}
-			}
-		}
-	} else {
-		glyphW := 5
-		scale := 3
-		gap := 2
-		useCompact := false
-		switch len(runes) {
-		case 1:
-			glyphW, scale, gap = 5, 3, 0
-		case 2:
-			glyphW, scale, gap = 5, 2, 2
-		default:
-			glyphW, scale, gap = 4, 2, 1
-			useCompact = true
-		}
-
-		totalW := len(runes)*glyphW*scale + (len(runes)-1)*gap
-		totalH := 7 * scale
-		startX := (size - totalW) / 2
-		startY := (size - totalH) / 2
-
-		for i, ch := range runes {
-			var rows [7]uint8
-			var ok bool
-			if useCompact {
-				rows, ok = badgeGlyphs4x7[ch]
-			} else {
-				rows, ok = badgeGlyphs5x7[ch]
-			}
-			if !ok {
-				continue
-			}
-			ox := startX + i*(glyphW*scale+gap)
-			for ry := 0; ry < 7; ry++ {
-				rowBits := rows[ry]
-				for rx := 0; rx < glyphW; rx++ {
-					bit := uint8(1) << uint(glyphW-1-rx)
-					if rowBits&bit == 0 {
-						continue
-					}
-					for sy := 0; sy < scale; sy++ {
-						for sx := 0; sx < scale; sx++ {
-							px := ox + rx*scale + sx
-							py := startY + ry*scale + sy
-							if px >= 0 && px < size && py >= 0 && py < size {
-								img.SetNRGBA(px, py, white)
-							}
-						}
+				if d > -3 {
+					alpha += .86
+					continue
+				}
+				alpha++
+				red++
+				for _, l := range lines {
+					dx, dy := px-l.x, py-l.y
+					t := min(1, max(0, (dx*l.dx+dy*l.dy)/(l.dx*l.dx+l.dy*l.dy)))
+					dx -= t * l.dx
+					dy -= t * l.dy
+					if dx*dx+dy*dy <= width*width/4 {
+						red--
+						break
 					}
 				}
 			}
+			if alpha > 0 {
+				channel := func(c float64) uint8 { return uint8(math.Round(255 - (255-c)*red/alpha)) }
+				img.SetNRGBA(x, y, color.NRGBA{channel(196), channel(43), channel(28), uint8(math.Round(alpha * 255 / 16))})
+			}
 		}
 	}
-
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	err := png.Encode(&buf, img)
+	return buf.Bytes(), err
 }

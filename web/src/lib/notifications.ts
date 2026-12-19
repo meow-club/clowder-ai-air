@@ -18,6 +18,7 @@ export interface NotificationPrefs {
   /** Quick mute toggle (silences both desktop notifications and sounds). */
   muted: boolean;
   /** Whether browser desktop notifications are enabled (requires browser permission). */
+  desktopBadgeEnabled: boolean;
   desktopEnabled: boolean;
   /** Whether synthesized audio cues are enabled. */
   soundEnabled: boolean;
@@ -67,6 +68,7 @@ const SYNC_CHANNEL_NAME = "clowder-notify-sync-v1";
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   muted: false,
+  desktopBadgeEnabled: true,
   desktopEnabled: true,
   soundEnabled: true,
   soundVolume: "medium",
@@ -92,6 +94,7 @@ export function normalizeNotificationPrefs(raw: unknown): NotificationPrefs {
 
   return {
     muted: typeof obj.muted === "boolean" ? obj.muted : DEFAULT_NOTIFICATION_PREFS.muted,
+    desktopBadgeEnabled: obj.desktopBadgeEnabled !== false,
     desktopEnabled:
       typeof obj.desktopEnabled === "boolean"
         ? obj.desktopEnabled

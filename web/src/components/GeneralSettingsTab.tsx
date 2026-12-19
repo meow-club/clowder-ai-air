@@ -86,6 +86,7 @@ interface GeneralSettingsTabProps {
     retryStyle?: UIStyle;
     retryLocale?: LocalePref;
   } | null;
+  onRetryBadge?: () => void;
   notificationPrefs: NotificationPrefs;
   onChangeTheme: (pref: ThemePref) => void;
   onSelectUIStyle: (style: UIStyle) => Promise<void> | void;
@@ -109,6 +110,7 @@ export function GeneralSettingsTab({
   replyFoldMode,
   switchingStyle,
   uiStyleError,
+  onRetryBadge,
   notificationPrefs,
   onChangeTheme,
   onSelectUIStyle,
@@ -251,6 +253,7 @@ export function GeneralSettingsTab({
   const [autoArchiveFeedback, setAutoArchiveFeedback] = useState("");
 
   const desktopApp = isDesktopApp();
+  const badgePlatform = desktopApp && getDesktopPlatform();
   const canOpenDesktopSettings = Boolean(getDesktopBridgeInfo()?.canOpenSettings);
 
   useEffect(() => {
@@ -966,6 +969,45 @@ export function GeneralSettingsTab({
         </div>
 
         <div className="inset-div" />
+
+        {(badgePlatform === "windows" || badgePlatform === "darwin") && (
+          <>
+            <div className="general-inset-row">
+              <div className="general-row-copy">
+                <div className="general-row-title">
+                  {badgePlatform === "windows"
+                    ? L("任务栏未读角标", "Taskbar unread badge")
+                    : L("应用图标未读数", "App icon unread count")}
+                </div>
+                <div className="general-row-hint">
+                  {L("同时控制托盘或菜单栏未读数，不影响应用内未读", "Also controls tray or menu bar counts. In-app counts stay visible.")}
+                </div>
+                {onRetryBadge && (
+                  <div role="alert">
+                    {L("未能确认桌面角标更新", "Could not confirm the badge update")}{" "}
+                    <button type="button" className="btn btn-sm" onClick={onRetryBadge}>
+                      {L("重试", "Retry")}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="theme-seg">
+                {[true, false].map((enabled) => (
+                  <button
+                    key={String(enabled)}
+                    type="button"
+                    aria-pressed={notificationPrefs.desktopBadgeEnabled === enabled}
+                    className={notificationPrefs.desktopBadgeEnabled === enabled ? "theme-seg-btn is-active" : "theme-seg-btn"}
+                    onClick={() => onChangeNotificationPrefs({ ...notificationPrefs, desktopBadgeEnabled: enabled })}
+                  >
+                    {enabled ? L("开启", "On") : L("关闭", "Off")}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="inset-div" />
+          </>
+        )}
 
         <div className="general-inset-row">
           <div

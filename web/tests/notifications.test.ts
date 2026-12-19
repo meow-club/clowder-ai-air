@@ -11,6 +11,8 @@ import {
   detectWorkAlert,
   evaluateAlertDelivery,
   getDesktopPermissionState,
+  loadNotificationPrefs,
+  saveNotificationPrefs,
   normalizeNotificationPrefs,
   refreshDesktopPermissionState,
   requestDesktopPermission,
@@ -351,4 +353,22 @@ test("desktop bridge permission flow bypasses browser Notification API", async (
     setDesktopBridgeForTest(null);
     globalThis.fetch = origFetch;
   }
+});
+
+test("desktop badge defaults on for old preferences and persists opt-out", (t) => {
+  let raw = JSON.stringify({ muted: true });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => raw,
+    setItem: (_key: string, value: string) => { raw = value; },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const old = loadNotificationPrefs();
+  assert.equal(old.desktopBadgeEnabled, true);
+  saveNotificationPrefs({ ...old, desktopBadgeEnabled: false });
+  assert.equal(loadNotificationPrefs().desktopBadgeEnabled, false);
+  assert.equal(loadNotificationPrefs().muted, true);
 });

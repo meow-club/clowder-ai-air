@@ -128,6 +128,7 @@ interface SettingsModalProps {
   resolvedLocale: Locale;
   newTopicButtonPosition: NewTopicButtonPosition;
   replyFoldMode: ReplyFoldMode;
+  onRetryBadge?: () => void;
   notificationPrefs: NotificationPrefs;
   initialProvider?: import("../lib/api").ProviderFocus;
   initialTab?: SettingsTab;
@@ -183,6 +184,7 @@ export function SettingsModal({
   resolvedLocale,
   newTopicButtonPosition,
   replyFoldMode,
+  onRetryBadge,
   notificationPrefs,
   initialProvider,
   initialTab = "general",
@@ -2385,6 +2387,7 @@ export function SettingsModal({
               replyFoldMode={replyFoldMode}
               switchingStyle={switchingStyle}
               uiStyleError={uiStyleError}
+              onRetryBadge={onRetryBadge}
               notificationPrefs={notificationPrefs}
               onChangeTheme={onChangeTheme}
               onSelectUIStyle={handleSelectUIStyle}
