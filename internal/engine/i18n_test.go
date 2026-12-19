@@ -191,6 +191,40 @@ func TestResolveNamedTargetsActiveDefaultBeatsImplicitCrossLocale(t *testing.T) 
 	if !strings.Contains(rec, "[Decision Receipt]") || !strings.Contains(rec, "Option A") {
 		t.Fatalf("unexpected English approval receipt: %q", rec)
 	}
+	customEn := formatApprovalReceiptForLocale(store.Approval{
+		Kind:           store.ApprovalKindDecision,
+		Status:         store.ApprovalRejected,
+		Title:          "Choose i18n strategy",
+		DecisionReason: "Need a third approach",
+	}, i18n.LocaleEn)
+	if customEn != `[Decision Receipt] Custom response (for "Choose i18n strategy"): Need a third approach` {
+		t.Fatalf("unexpected English custom response decision receipt: %q", customEn)
+	}
+	skippedEn := formatApprovalReceiptForLocale(store.Approval{
+		Kind:   store.ApprovalKindDecision,
+		Status: store.ApprovalRejected,
+		Title:  "Choose i18n strategy",
+	}, i18n.LocaleEn)
+	if skippedEn != `[Decision Receipt] Skipped "Choose i18n strategy"` {
+		t.Fatalf("unexpected English skipped decision receipt: %q", skippedEn)
+	}
+	customZh := formatApprovalReceiptForLocale(store.Approval{
+		Kind:           store.ApprovalKindDecision,
+		Status:         store.ApprovalRejected,
+		Title:          "方案确认",
+		DecisionReason: "都不合适，按新思路重拟",
+	}, i18n.LocaleZhCN)
+	if customZh != "【拍板回执】自定义回复（针对「方案确认」）：都不合适，按新思路重拟" {
+		t.Fatalf("unexpected Chinese custom response decision receipt: %q", customZh)
+	}
+	skippedZh := formatApprovalReceiptForLocale(store.Approval{
+		Kind:   store.ApprovalKindDecision,
+		Status: store.ApprovalRejected,
+		Title:  "方案确认",
+	}, i18n.LocaleZhCN)
+	if skippedZh != "【拍板回执】已跳过「方案确认」" {
+		t.Fatalf("unexpected Chinese skipped decision receipt: %q", skippedZh)
+	}
 	ref := formatReferencedTopicsBlockForLocale([]ReferencedTopicHint{{
 		TopicID: "t-1",
 		Title:   "API Refactor",
