@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Folder,
   MessageSquare,
+  Pin,
   RefreshCw,
   Settings,
   Upload,
@@ -51,6 +52,7 @@ interface NewTopicDraftProps {
     projectId: string | null;
     leadAgentId: string;
     endlessMode?: boolean;
+    pinned?: boolean;
     agentEfforts?: Record<string, string>;
     firstMessage: string;
     attachmentIds: string[];
@@ -91,6 +93,7 @@ export function NewTopicDraft({
     resolveInitialNewTopicLeadAgentId({ agents, topics }),
   );
   const [endlessMode, setEndlessMode] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [agentEfforts, setAgentEfforts] = useState<Record<string, string>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -295,62 +298,82 @@ export function NewTopicDraft({
       <div className="draft-dock">
         <div className="draft-dock-inner">
           <div className="draft-context-row">
-            <div className="draft-dir-anchor">
-              <button
-                type="button"
-                className={`draft-dir-trigger${pickerOpen ? " is-open" : ""}${selectedProject ? "" : " is-none"}`}
-                aria-expanded={pickerOpen}
-                aria-haspopup="menu"
-                title={selectedProject ? `主工作目录：${selectedProject.path}` : "纯对话（不关联本地目录）"}
-                onClick={() => setPickerOpen((v) => !v)}
-              >
-                {selectedProject ? (
-                  <Folder size={13.5} className="draft-dir-ico is-accent" />
-                ) : (
-                  <MessageSquare size={13.5} className="draft-dir-ico" />
-                )}
-                <span className="draft-dir-text">
-                  <span className="draft-dir-prefix">
-                    {selectedProject ? "工作目录" : "模式"}
-                  </span>
-                  <span className="draft-dir-name">
-                    {selectedProject ? selectedProject.name : "纯对话（不关联目录）"}
-                  </span>
-                  {selectedProject && (
-                    <span className="draft-dir-path">
-                      {shortenHomePath(selectedProject.path)}
-                    </span>
+            <div className="draft-context-left">
+              <div className="draft-dir-anchor">
+                <button
+                  type="button"
+                  className={`draft-dir-trigger${pickerOpen ? " is-open" : ""}${selectedProject ? "" : " is-none"}`}
+                  aria-expanded={pickerOpen}
+                  aria-haspopup="menu"
+                  title={selectedProject ? `主工作目录：${selectedProject.path}` : "纯对话（不关联本地目录）"}
+                  onClick={() => setPickerOpen((v) => !v)}
+                >
+                  {selectedProject ? (
+                    <Folder size={13.5} className="draft-dir-ico is-accent" />
+                  ) : (
+                    <MessageSquare size={13.5} className="draft-dir-ico" />
                   )}
-                </span>
-                <ChevronDown size={13} className="draft-dir-chev" />
-              </button>
+                  <span className="draft-dir-text">
+                    <span className="draft-dir-prefix">
+                      {selectedProject ? "工作目录" : "模式"}
+                    </span>
+                    <span className="draft-dir-name">
+                      {selectedProject ? selectedProject.name : "纯对话（不关联目录）"}
+                    </span>
+                    {selectedProject && (
+                      <span className="draft-dir-path">
+                        {shortenHomePath(selectedProject.path)}
+                      </span>
+                    )}
+                  </span>
+                  <ChevronDown size={13} className="draft-dir-chev" />
+                </button>
 
-              {pickerOpen && (
-                <FolderPickerPopover
-                  projects={projects}
-                  selectedPaths={selectedProject ? [selectedProject.path] : []}
-                  recentProjectIds={recentProjectIds}
-                  allowNone
-                  alignUp
-                  onSelectProject={(p) => {
-                    userPickedProjectRef.current = true;
-                    setSelectedProjectId(p.id);
-                    writeLastNewTopicProjectId(p.id);
-                  }}
-                  onSelectPath={async (dirPath) => {
-                    userPickedProjectRef.current = true;
-                    const registered = await onRegisterProjectPath(dirPath);
-                    setSelectedProjectId(registered.id);
-                    writeLastNewTopicProjectId(registered.id);
-                  }}
-                  onSelectNone={() => {
-                    userPickedProjectRef.current = true;
-                    setSelectedProjectId(null);
-                    writeLastNewTopicProjectId(null);
-                  }}
-                  onClose={() => setPickerOpen(false)}
+                {pickerOpen && (
+                  <FolderPickerPopover
+                    projects={projects}
+                    selectedPaths={selectedProject ? [selectedProject.path] : []}
+                    recentProjectIds={recentProjectIds}
+                    allowNone
+                    alignUp
+                    onSelectProject={(p) => {
+                      userPickedProjectRef.current = true;
+                      setSelectedProjectId(p.id);
+                      writeLastNewTopicProjectId(p.id);
+                    }}
+                    onSelectPath={async (dirPath) => {
+                      userPickedProjectRef.current = true;
+                      const registered = await onRegisterProjectPath(dirPath);
+                      setSelectedProjectId(registered.id);
+                      writeLastNewTopicProjectId(registered.id);
+                    }}
+                    onSelectNone={() => {
+                      userPickedProjectRef.current = true;
+                      setSelectedProjectId(null);
+                      writeLastNewTopicProjectId(null);
+                    }}
+                    onClose={() => setPickerOpen(false)}
+                  />
+                )}
+              </div>
+
+              <label
+                className={`draft-pin-check${pinned ? " is-checked" : ""}`}
+                title="创建后自动置顶到会话列表顶部"
+              >
+                <input
+                  type="checkbox"
+                  checked={pinned}
+                  onChange={(e) => setPinned(e.target.checked)}
                 />
-              )}
+                <Pin
+                  size={12.5}
+                  fill={pinned ? "currentColor" : "none"}
+                  className="draft-pin-ico"
+                  aria-hidden="true"
+                />
+                <span>置顶</span>
+              </label>
             </div>
 
             <LeadRoster
@@ -391,11 +414,13 @@ export function NewTopicDraft({
                 projectId: selectedProjectId,
                 leadAgentId,
                 endlessMode: Boolean(leadAgentId && endlessMode),
+                pinned,
                 agentEfforts,
                 firstMessage: content,
                 attachmentIds,
               });
               setEndlessMode(false);
+              setPinned(false);
               setAgentEfforts({});
             }}
           />

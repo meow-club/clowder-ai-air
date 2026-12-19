@@ -1247,6 +1247,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		LeadAgentID       *string           `json:"leadAgentId"`
 		EndlessMode       bool              `json:"endlessMode"`
 		EndlessGoal       string            `json:"endlessGoal"`
+		Pinned            bool              `json:"pinned"`
 		ProjectIDs        []string          `json:"projectIds"`
 		ProjectPaths      []string          `json:"projectPaths"`
 		Tags              []string          `json:"tags"`
@@ -1300,6 +1301,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessMode:       body.EndlessMode,
 		EndlessGoal:       endlessGoal,
 		EndlessGoalSource: endlessGoalSource,
+		Pinned:            body.Pinned,
 		Tags:              body.Tags,
 		SourceTopicID:     strings.TrimSpace(body.SourceTopicID),
 		SourceMessageID:   strings.TrimSpace(body.SourceMessageID),
