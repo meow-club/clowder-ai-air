@@ -414,7 +414,7 @@ func TestLinkOrCopyPreventsSelfRecursiveDirectoryCopy(t *testing.T) {
 	}
 }
 
-func TestAntigravityPrepareRuntimeSkipsRecursiveHomeDirAndWritesLegacyTokenFile(t *testing.T) {
+func TestAntigravityPrepareRuntimeMaterializesUnifiedAndLegacyLayouts(t *testing.T) {
 	ctx := context.Background()
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
@@ -435,8 +435,13 @@ func TestAntigravityPrepareRuntimeSkipsRecursiveHomeDirAndWritesLegacyTokenFile(
 	if err := os.WriteFile(filepath.Join(clowderDir, "host-secret.txt"), []byte("do-not-copy"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate stale unified token file left behind by prior versions.
-	if err := os.WriteFile(filepath.Join(cliDir, agyUnifiedTokenFileName), []byte(`{"stale":true}`), 0o600); err != nil {
+
+	// Simulate broken state left behind by prior bug: legacy file + orphaned unified-session marker,
+	// with no unified token file.
+	if err := os.WriteFile(filepath.Join(cliDir, agyLegacyTokenFileName), []byte(`{"stale":"legacy"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cliDir, agyUnifiedSessionFlagFileName), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -450,23 +455,73 @@ func TestAntigravityPrepareRuntimeSkipsRecursiveHomeDirAndWritesLegacyTokenFile(
 		Auth:    unifiedRaw,
 	}
 
-	_, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
-	if err != nil {
-		t.Fatalf("PrepareRuntime: %v", err)
+	// 1. Unified account: writes antigravity-oauth-token-unified, ensures unified-session marker,
+	// and removes stale legacy token file.
+	if _, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir); err != nil {
+		t.Fatalf("PrepareRuntime(unified): %v", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(preexistingNested, "host-secret.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected preexisting profile .clowder-l directory not to copy host .clowder-l, err=%v", err)
 	}
-	gotLegacy, err := os.ReadFile(filepath.Join(cliDir, agyLegacyTokenFileName))
+	gotUnified, err := os.ReadFile(filepath.Join(cliDir, agyUnifiedTokenFileName))
 	if err != nil {
-		t.Fatalf("expected legacy token file %s written: %v", agyLegacyTokenFileName, err)
+		t.Fatalf("expected unified token file %s written: %v", agyUnifiedTokenFileName, err)
 	}
-	if !strings.Contains(string(gotLegacy), "uni-a") {
-		t.Fatalf("expected unified payload written to %s, got %q", agyLegacyTokenFileName, string(gotLegacy))
+	if !strings.Contains(string(gotUnified), "uni-a") {
+		t.Fatalf("expected unified payload written to %s, got %q", agyUnifiedTokenFileName, string(gotUnified))
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedSessionFlagFileName)); err != nil {
+		t.Fatalf("expected unified session flag %s present: %v", agyUnifiedSessionFlagFileName, err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyLegacyTokenFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected stale %s removed, err=%v", agyLegacyTokenFileName, err)
+	}
+
+	// 2. Concurrent turn: preserves existing rotated token file and does not remove sibling files.
+	rotatedUnified := []byte(`{"token":{"access_token":"uni-rotated","refresh_token":"uni-r2"},"auth_method":"consumer","unified":true,"id_token_email":"uni@example.com"}`)
+	if err := os.WriteFile(filepath.Join(cliDir, agyUnifiedTokenFileName), rotatedUnified, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cliDir, agyLegacyTokenFileName), []byte(`{"keep":"sibling"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.acquireProfileTurn(profileDir)
+	m.acquireProfileTurn(profileDir)
+	if _, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir); err != nil {
+		t.Fatalf("PrepareRuntime(concurrent): %v", err)
+	}
+	m.releaseProfileTurn(profileDir)
+	m.releaseProfileTurn(profileDir)
+	gotConcurrent, err := os.ReadFile(filepath.Join(cliDir, agyUnifiedTokenFileName))
+	if err != nil || !strings.Contains(string(gotConcurrent), "uni-rotated") {
+		t.Fatalf("expected concurrent turn to preserve rotated token, got %q (err=%v)", string(gotConcurrent), err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyLegacyTokenFileName)); err != nil {
+		t.Fatalf("expected concurrent turn not to remove sibling files: %v", err)
+	}
+
+	// 3. Legacy account: writes antigravity-oauth-token and removes BOTH unified-session marker
+	// and unified token file.
+	legacyRaw := []byte(`{"token":{"access_token":"leg-a","refresh_token":"leg-r"},"auth_method":"consumer","id_token_email":"leg@example.com"}`)
+	legacyAcc := Account{
+		ID:      "antigravity-test",
+		Adapter: AdapterAntigravity,
+		Email:   "leg@example.com",
+		Auth:    legacyRaw,
+	}
+	if _, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, legacyAcc, profileDir); err != nil {
+		t.Fatalf("PrepareRuntime(legacy): %v", err)
+	}
+	gotLegacy, err := os.ReadFile(filepath.Join(cliDir, agyLegacyTokenFileName))
+	if err != nil || !strings.Contains(string(gotLegacy), "leg-a") {
+		t.Fatalf("expected legacy token file written, got %q (err=%v)", string(gotLegacy), err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedSessionFlagFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected %s removed for legacy account, err=%v", agyUnifiedSessionFlagFileName, err)
 	}
 	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedTokenFileName)); !os.IsNotExist(err) {
-		t.Fatalf("expected stale %s removed, err=%v", agyUnifiedTokenFileName, err)
+		t.Fatalf("expected %s removed for legacy account, err=%v", agyUnifiedTokenFileName, err)
 	}
 }
 

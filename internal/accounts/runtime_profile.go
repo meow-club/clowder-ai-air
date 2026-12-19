@@ -804,15 +804,12 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 		)
 	}
 
-	// Under AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, agy CLI always reads antigravity-oauth-token
-	// (even for unified-session payloads). Remove any stale unified file so syncBack reads the
-	// active legacy file rather than an outdated unified file.
-	tokPath := filepath.Join(cliDir, agyLegacyTokenFileName)
-	if err := writeProfileAuth(m, profileDir, tokPath, append(rawAuth, '\n')); err != nil {
+	// Under AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, agy CLI uses
+	// antigravity-oauth-token-unified-session as a selector: when present it reads
+	// antigravity-oauth-token-unified, and when absent it reads antigravity-oauth-token.
+	// Materialize the matching layout atomically so orphaned markers never break sign-in.
+	if err := writeAgyTokenFilesInDir(cliDir, rawAuth, m.isProfileTurnConcurrent(profileDir)); err != nil {
 		return nil, nil, nil, err
-	}
-	if !m.isProfileTurnConcurrent(profileDir) {
-		_ = os.Remove(filepath.Join(cliDir, agyUnifiedTokenFileName))
 	}
 
 	origAuth := cloneRaw(rawAuth)

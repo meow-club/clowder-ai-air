@@ -123,6 +123,69 @@ func TestAntigravityWriteLiveTargetsUnifiedKeyringAndSyncsExistingFile(t *testin
 	if err != nil || !strings.Contains(string(gotFile), "next@gmail.com") {
 		t.Fatalf("expected existing plaintext file also synced, got %q (err=%v)", string(gotFile), err)
 	}
+	cliDir := filepath.Dir(m.agyTokenPathFn())
+	if gotUni, err := os.ReadFile(filepath.Join(cliDir, agyUnifiedTokenFileName)); err != nil || !strings.Contains(string(gotUni), "next@gmail.com") {
+		t.Fatalf("expected unified token file synced, got %q (err=%v)", string(gotUni), err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedSessionFlagFileName)); err != nil {
+		t.Fatalf("expected unified session flag file created: %v", err)
+	}
+}
+
+func TestAntigravityWriteLiveFileOnlySwitchesUnifiedAndLegacyCleanly(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	m := NewManager(filepath.Join(tmp, "accounts.json"))
+	m.allowKeychain = false
+	cliDir := filepath.Join(tmp, ".gemini", "antigravity-cli")
+	m.agyTokenPathFn = func() string { return filepath.Join(cliDir, agyLegacyTokenFileName) }
+
+	unifiedAcc := Account{
+		ID:      stableAccountID(AdapterAntigravity, "uni@gmail.com"),
+		Adapter: AdapterAntigravity,
+		User:    "uni@gmail.com",
+		Email:   "uni@gmail.com",
+		Auth:    json.RawMessage(`{"token":{"access_token":"uni-at","refresh_token":"uni-rt"},"auth_method":"consumer","unified":true,"id_token_email":"uni@gmail.com"}`),
+	}
+	if err := (antigravityDriver{}).WriteLive(ctx, m, unifiedAcc); err != nil {
+		t.Fatalf("WriteLive(unified): %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(cliDir, agyUnifiedTokenFileName)); err != nil || !strings.Contains(string(got), "uni-at") {
+		t.Fatalf("expected unified token file written, got %q (err=%v)", string(got), err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedSessionFlagFileName)); err != nil {
+		t.Fatalf("expected unified session flag created: %v", err)
+	}
+
+	legacyAcc := Account{
+		ID:      stableAccountID(AdapterAntigravity, "leg@gmail.com"),
+		Adapter: AdapterAntigravity,
+		User:    "leg@gmail.com",
+		Email:   "leg@gmail.com",
+		Auth:    json.RawMessage(`{"token":{"access_token":"leg-at","refresh_token":"leg-rt"},"auth_method":"consumer","id_token_email":"leg@gmail.com"}`),
+	}
+	if err := (antigravityDriver{}).WriteLive(ctx, m, legacyAcc); err != nil {
+		t.Fatalf("WriteLive(legacy): %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(cliDir, agyLegacyTokenFileName)); err != nil || !strings.Contains(string(got), "leg-at") {
+		t.Fatalf("expected legacy token file written, got %q (err=%v)", string(got), err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedSessionFlagFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected unified session flag removed on legacy switch, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedTokenFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected unified token file removed on legacy switch, err=%v", err)
+	}
+
+	if err := (antigravityDriver{}).WriteLive(ctx, m, unifiedAcc); err != nil {
+		t.Fatalf("WriteLive(back to unified): %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(cliDir, agyUnifiedTokenFileName)); err != nil || !strings.Contains(string(got), "uni-at") {
+		t.Fatalf("expected unified token file restored, got %q (err=%v)", string(got), err)
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedSessionFlagFileName)); err != nil {
+		t.Fatalf("expected unified session flag recreated: %v", err)
+	}
 }
 
 func TestRemoveSoleActiveAccountDismissesWithoutMutatingHostAndSupportsRediscover(t *testing.T) {

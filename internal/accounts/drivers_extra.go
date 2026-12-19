@@ -105,12 +105,13 @@ func parseAgyTokenJSON(raw []byte) (email string, ok bool) {
 }
 
 const (
-	agyKeyringService           = "gemini"
-	agyUnifiedAccount           = "antigravity-unified"
-	agyLegacyAccount            = "antigravity"
-	agyForceFileTokenStorageEnv = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
-	agyUnifiedTokenFileName     = "antigravity-oauth-token-unified"
-	agyLegacyTokenFileName      = "antigravity-oauth-token"
+	agyKeyringService             = "gemini"
+	agyUnifiedAccount             = "antigravity-unified"
+	agyLegacyAccount              = "antigravity"
+	agyForceFileTokenStorageEnv   = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+	agyUnifiedTokenFileName       = "antigravity-oauth-token-unified"
+	agyUnifiedSessionFlagFileName = "antigravity-oauth-token-unified-session"
+	agyLegacyTokenFileName        = "antigravity-oauth-token"
 )
 
 // agyIsolatedHomeEnv returns an isolated HOME/USERPROFILE environment that forces agy CLI
@@ -141,6 +142,59 @@ func agyTokenHasUnifiedFlag(raw []byte) bool {
 		Unified bool `json:"unified"`
 	}
 	return json.Unmarshal(bytes.TrimSpace(raw), &doc) == nil && doc.Unified
+}
+
+// writeAgyTokenFilesInDir materializes file-based Antigravity credentials inside cliDir
+// matching agy CLI's AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 storage contract:
+// - unified payloads ("unified": true): write antigravity-oauth-token-unified and ensure
+//   antigravity-oauth-token-unified-session exists (in that order), removing legacy token if !concurrent.
+// - legacy payloads: write antigravity-oauth-token and remove unified-session BEFORE unified token
+//   if !concurrent, so agy never observes an orphaned unified-session marker without its token file.
+func writeAgyTokenFilesInDir(cliDir string, raw []byte, concurrent bool) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return errors.New("缺少 Antigravity 凭证")
+	}
+	if err := os.MkdirAll(cliDir, 0o700); err != nil {
+		return err
+	}
+	data := append(cloneRaw(trimmed), '\n')
+	unifiedPath := filepath.Join(cliDir, agyUnifiedTokenFileName)
+	unifiedFlagPath := filepath.Join(cliDir, agyUnifiedSessionFlagFileName)
+	legacyPath := filepath.Join(cliDir, agyLegacyTokenFileName)
+
+	writeIfAllowed := func(path string) error {
+		if concurrent {
+			if existing, ok := readFileTrimmed(path); ok && len(existing) > 0 {
+				return nil
+			}
+		}
+		return writeFileAtomic(path, data, 0o600)
+	}
+
+	if agyTokenHasUnifiedFlag(trimmed) {
+		if err := writeIfAllowed(unifiedPath); err != nil {
+			return err
+		}
+		if _, err := os.Stat(unifiedFlagPath); err != nil {
+			if err := writeFileAtomic(unifiedFlagPath, nil, 0o600); err != nil {
+				return err
+			}
+		}
+		if !concurrent {
+			_ = os.Remove(legacyPath)
+		}
+		return nil
+	}
+
+	if err := writeIfAllowed(legacyPath); err != nil {
+		return err
+	}
+	if !concurrent {
+		_ = os.Remove(unifiedFlagPath)
+		_ = os.Remove(unifiedPath)
+	}
+	return nil
 }
 
 func agyUnifiedSessionMarkerExists(m *Manager) bool {
@@ -248,29 +302,38 @@ func (antigravityDriver) WriteLive(ctx context.Context, m *Manager, acc Account)
 			keyringWritten = true
 		} else if !errors.Is(err, errKeyringUnsupported) {
 			if p := m.agyTokenPathFn(); p != "" {
-				return writeFileAtomic(p, append(raw, '\n'), 0o600)
+				return writeAgyTokenFilesInDir(filepath.Dir(p), raw, false)
 			}
 			return fmt.Errorf("写入 Antigravity 系统凭据失败: %w", err)
 		}
 	}
 
 	if p := m.agyTokenPathFn(); p != "" {
-		unifiedPath := filepath.Join(filepath.Dir(p), agyUnifiedTokenFileName)
+		cliDir := filepath.Dir(p)
+		unifiedPath := filepath.Join(cliDir, agyUnifiedTokenFileName)
+		unifiedFlagPath := filepath.Join(cliDir, agyUnifiedSessionFlagFileName)
 		_, legacyExists := os.Stat(p)
 		_, unifiedExists := os.Stat(unifiedPath)
-		writeUnified := agyTokenHasUnifiedFlag(raw) || unifiedExists == nil
-		if unifiedExists == nil || legacyExists == nil || !keyringWritten {
-			if writeUnified {
-				if err := writeFileAtomic(unifiedPath, append(raw, '\n'), 0o600); err != nil {
+		_, unifiedFlagExists := os.Stat(unifiedFlagPath)
+		if unifiedExists == nil || unifiedFlagExists == nil || legacyExists == nil || !keyringWritten {
+			if agyTokenHasUnifiedFlag(raw) {
+				if err := writeFileAtomic(unifiedPath, append(cloneRaw(raw), '\n'), 0o600); err != nil {
 					return err
+				}
+				if unifiedFlagExists != nil {
+					if err := writeFileAtomic(unifiedFlagPath, nil, 0o600); err != nil {
+						return err
+					}
 				}
 				if legacyExists == nil {
-					_ = writeFileAtomic(p, append(raw, '\n'), 0o600)
+					_ = writeFileAtomic(p, append(cloneRaw(raw), '\n'), 0o600)
 				}
 			} else {
-				if err := writeFileAtomic(p, append(raw, '\n'), 0o600); err != nil {
+				if err := writeFileAtomic(p, append(cloneRaw(raw), '\n'), 0o600); err != nil {
 					return err
 				}
+				_ = os.Remove(unifiedFlagPath)
+				_ = os.Remove(unifiedPath)
 			}
 		}
 	}
@@ -349,7 +412,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	}
 	var env []string
 	var tmpDir string
-	var tokFile string
+	var probeCLIDir string
 	if !isActive {
 		// Isolate non-active Antigravity probe into a temporary HOME with file-based token storage.
 		var err error
@@ -358,8 +421,8 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
 		defer os.RemoveAll(tmpDir)
-		tokFile = filepath.Join(tmpDir, ".gemini", "antigravity-cli", agyLegacyTokenFileName)
-		if err := writeFileAtomic(tokFile, acc.Auth, 0o600); err != nil {
+		probeCLIDir = filepath.Join(tmpDir, ".gemini", "antigravity-cli")
+		if err := writeAgyTokenFilesInDir(probeCLIDir, acc.Auth, false); err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
 		env = envWithOverrides(agyIsolatedHomeEnv(tmpDir))
@@ -443,8 +506,8 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	var authRaw []byte
 	if isActive {
 		authRaw = m.ActiveAntigravityAuthRaw(ctx)
-	} else if tokFile != "" {
-		if refreshed, ok := readAgyTokenFileInDir(filepath.Dir(tokFile)); ok {
+	} else if probeCLIDir != "" {
+		if refreshed, ok := readAgyTokenFileInDir(probeCLIDir); ok {
 			authRaw = refreshed
 			if !rawEqual(refreshed, acc.Auth) {
 				q.UpdatedAuth = cloneRaw(refreshed)
