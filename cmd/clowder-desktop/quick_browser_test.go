@@ -1,0 +1,262 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+type stubNamedWindow struct {
+	application.Window
+	name string
+}
+
+func (s stubNamedWindow) Name() string { return s.name }
+
+func TestNormalizeQuickBrowserURL(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{in: "https://github.com/meow-club/clowder-ai-air/pull/35", want: "https://github.com/meow-club/clowder-ai-air/pull/35"},
+		{in: "http://localhost:5173/docs?a=1", want: "http://localhost:5173/docs?a=1"},
+		{in: "github.com/meow-club/clowder-ai-air", want: "https://github.com/meow-club/clowder-ai-air"},
+		{in: "localhost:3000/app", want: "http://localhost:3000/app"},
+		{in: "127.0.0.1:8080", want: "http://127.0.0.1:8080"},
+		{in: "192.168.1.10:9000/ui", want: "http://192.168.1.10:9000/ui"},
+		{in: "   ", wantErr: true},
+		{in: "javascript:alert(1)", wantErr: true},
+		{in: "file:///etc/passwd", wantErr: true},
+		{in: "data:text/html,<h1>hi</h1>", wantErr: true},
+		{in: "mailto:hi@example.com", wantErr: true},
+		{in: "https://example.com/\nfoo", wantErr: true},
+		{in: "https://example.com/" + strings.Repeat("a", quickBrowserMaxURLLen), wantErr: true},
+	}
+
+	for _, tc := range cases {
+		got, err := normalizeQuickBrowserURL(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("normalizeQuickBrowserURL(%q) = %q, want error", tc.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("normalizeQuickBrowserURL(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("normalizeQuickBrowserURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestFormatQuickBrowserTitle(t *testing.T) {
+	if got := formatQuickBrowserTitle("PR #35", "https://github.com/meow-club/clowder-ai-air/pull/35"); got != "PR #35 — github.com" {
+		t.Fatalf("got %q, want %q", got, "PR #35 — github.com")
+	}
+	if got := formatQuickBrowserTitle("GitHub · github.com", "https://github.com/a"); got != "GitHub · github.com" {
+		t.Fatalf("duplicate host should not be appended: got %q", got)
+	}
+	if got := formatQuickBrowserTitle("", "https://example.com/a"); got != "example.com · Clowder AI" {
+		t.Fatalf("empty title fallback got %q", got)
+	}
+	if got := formatQuickBrowserTitle("", ""); got != quickBrowserDefaultTitle {
+		t.Fatalf("empty both fallback got %q", got)
+	}
+}
+
+func TestQuickBrowserHandleRawMessageSecurityAndActions(t *testing.T) {
+	var openedExternal string
+	var quotedURL, quotedTitle string
+
+	ctrl := newQuickBrowserController(
+		nil,
+		nil,
+		nil,
+		func(u string) error {
+			openedExternal = u
+			return nil
+		},
+		func(u, title string) {
+			quotedURL = u
+			quotedTitle = title
+		},
+	)
+
+	qbWin := stubNamedWindow{name: quickBrowserWindowName}
+	mainWin := stubNamedWindow{name: "main"}
+	mainFrame := &application.OriginInfo{IsMainFrame: true, Origin: "https://github.com"}
+	childFrame := &application.OriginInfo{IsMainFrame: false, Origin: "https://evil.example"}
+
+	marshal := func(msg quickBrowserRawMessage) string {
+		b, _ := json.Marshal(msg)
+		return string(b)
+	}
+
+	// Reject wrong window, child iframe, and wrong token.
+	validExternal := marshal(quickBrowserRawMessage{
+		Marker: 1,
+		Token:  ctrl.nonce,
+		Action: "open-external",
+		URL:    "https://github.com/meow-club/clowder-ai-air",
+	})
+	if ctrl.HandleRawMessage(mainWin, validExternal, mainFrame) {
+		t.Fatal("expected message from main window to be rejected")
+	}
+	if ctrl.HandleRawMessage(qbWin, validExternal, childFrame) {
+		t.Fatal("expected message from child iframe to be rejected")
+	}
+	wrongToken := marshal(quickBrowserRawMessage{
+		Marker: 1,
+		Token:  "wrong-token",
+		Action: "open-external",
+		URL:    "https://github.com/meow-club/clowder-ai-air",
+	})
+	if ctrl.HandleRawMessage(qbWin, wrongToken, mainFrame) {
+		t.Fatal("expected message with wrong token to be rejected")
+	}
+	if openedExternal != "" {
+		t.Fatalf("openExternal should not have fired, got %q", openedExternal)
+	}
+
+	// Valid sync updates cached URL & title.
+	syncMsg := marshal(quickBrowserRawMessage{
+		Marker: 1,
+		Token:  ctrl.nonce,
+		Action: "sync",
+		URL:    "https://github.com/meow-club/clowder-ai-air/pull/35",
+		Title:  "Fix multi-agent handoff",
+	})
+	if !ctrl.HandleRawMessage(qbWin, syncMsg, mainFrame) {
+		t.Fatal("expected valid sync message to be handled")
+	}
+
+	// Valid send-to-chat uses cached URL/title when omitted.
+	chatMsg := marshal(quickBrowserRawMessage{
+		Marker: 1,
+		Token:  ctrl.nonce,
+		Action: "send-to-chat",
+	})
+	if !ctrl.HandleRawMessage(qbWin, chatMsg, mainFrame) {
+		t.Fatal("expected send-to-chat to be handled")
+	}
+	if quotedURL != "https://github.com/meow-club/clowder-ai-air/pull/35" || quotedTitle != "Fix multi-agent handoff" {
+		t.Fatalf("unexpected quote payload: url=%q title=%q", quotedURL, quotedTitle)
+	}
+
+	// Valid open-external invokes external opener and blocks unsafe URLs.
+	unsafeExternal := marshal(quickBrowserRawMessage{
+		Marker: 1,
+		Token:  ctrl.nonce,
+		Action: "open-external",
+		URL:    "javascript:alert(1)",
+	})
+	if !ctrl.HandleRawMessage(qbWin, unsafeExternal, mainFrame) {
+		t.Fatal("expected unsafe open-external to be consumed safely")
+	}
+	if openedExternal != "" {
+		t.Fatalf("unsafe URL must not be opened externally, got %q", openedExternal)
+	}
+	if !ctrl.HandleRawMessage(qbWin, validExternal, mainFrame) {
+		t.Fatal("expected valid open-external to be handled")
+	}
+	if openedExternal != "https://github.com/meow-club/clowder-ai-air" {
+		t.Fatalf("unexpected openedExternal %q", openedExternal)
+	}
+}
+
+func TestQuickBrowserOverlayAndStartPageTemplates(t *testing.T) {
+	js := buildQuickBrowserOverlayJS("tok_123", true)
+	if !strings.Contains(js, `attachShadow({ mode: "closed" })`) {
+		t.Fatal("overlay must use closed shadow DOM")
+	}
+	if !strings.Contains(js, `"tok_123"`) {
+		t.Fatal("overlay must embed session nonce")
+	}
+	if !strings.Contains(js, `target !== "_blank"`) {
+		t.Fatal("overlay must patch target=_blank navigation")
+	}
+
+	html := buildQuickBrowserStartPageHTML("tok_456")
+	if !strings.Contains(html, `"tok_456"`) || !strings.Contains(html, `action: "navigate"`) {
+		t.Fatal("start page must embed nonce and navigate action")
+	}
+}
+
+type stubQuickBrowserOpener struct {
+	opened []string
+	hidden int
+}
+
+func (s *stubQuickBrowserOpener) Open(rawURL string) error {
+	s.opened = append(s.opened, rawURL)
+	return nil
+}
+
+func (s *stubQuickBrowserOpener) Hide() {
+	s.hidden++
+}
+
+func TestDesktopBridgeQuickBrowserEndpoint(t *testing.T) {
+	br, err := startDesktopBridge("http://127.0.0.1:3030", nil, nil)
+	if err != nil {
+		t.Fatalf("startDesktopBridge: %v", err)
+	}
+	defer func() { _ = br.Close() }()
+
+	stub := &stubQuickBrowserOpener{}
+	br.SetQuickBrowser(stub)
+
+	post := func(token, body string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, br.baseURL+"/quick-browser/open", bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if token != "" {
+			req.Header.Set(desktopBridgeTokenHdr, token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		return resp
+	}
+
+	// Unauthorized request must be rejected.
+	resp := post("bad", `{"url":"https://github.com/org/repo"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+
+	// Unsafe scheme must be rejected.
+	resp = post(br.token, `{"url":"javascript:alert(1)"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsafe URL, got %d", resp.StatusCode)
+	}
+
+	// Empty URL opens/reveals Quick Browser start page or last URL.
+	resp = post(br.token, `{"url":""}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for empty URL, got %d", resp.StatusCode)
+	}
+
+	// Valid URL normalizes and forwards to quickBrowserOpener.
+	resp = post(br.token, `{"url":"https://github.com/meow-club/clowder-ai-air/pull/35"}`)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for valid URL, got %d", resp.StatusCode)
+	}
+
+	if len(stub.opened) != 2 || stub.opened[0] != "" || stub.opened[1] != "https://github.com/meow-club/clowder-ai-air/pull/35" {
+		t.Fatalf("unexpected opened URLs: %#v", stub.opened)
+	}
+}

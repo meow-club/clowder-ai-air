@@ -31,10 +31,16 @@ import {
   hasCustomDesktopTitlebar,
   isDesktopApp,
   setDesktopBadgeCount,
+  subscribeDesktopQuickBrowserQuote,
   subscribeDesktopWindowState,
+  supportsDesktopQuickBrowser,
   syncDesktopWindowAppearance,
 } from "./lib/desktopBridge";
-import { installDesktopExternalLinkInterceptor } from "./lib/externalLink";
+import {
+  formatQuickBrowserQuote,
+  installDesktopExternalLinkInterceptor,
+  openQuickBrowserLink,
+} from "./lib/externalLink";
 import { LibraryView } from "./components/LibraryView";
 import { NavRail } from "./components/NavRail";
 import { SchedulesView } from "./components/SchedulesView";
@@ -453,6 +459,16 @@ export function App() {
         e.preventDefault();
         setSearchInitialQuery("");
         setSearchOpen((prev) => !prev);
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "b" &&
+        supportsDesktopQuickBrowser()
+      ) {
+        e.preventDefault();
+        void openQuickBrowserLink();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1562,6 +1578,17 @@ export function App() {
     }
   };
 
+  const quoteInlineInChatRef = useRef(quoteInlineInChat);
+  quoteInlineInChatRef.current = quoteInlineInChat;
+  useEffect(() => {
+    return subscribeDesktopQuickBrowserQuote((ev) => {
+      const token = formatQuickBrowserQuote(ev.url, ev.title);
+      if (token) {
+        quoteInlineInChatRef.current(token);
+      }
+    });
+  }, []);
+
   const quoteInChat = (text: string) => {
     if (!activeTopic) return;
     updateTopicDraft(activeTopic.id, (prev) => ({
@@ -2609,6 +2636,9 @@ export function App() {
               setSearchInitialQuery("");
               setSearchOpen(true);
             }}
+            onOpenQuickBrowser={
+              supportsDesktopQuickBrowser() ? () => void openQuickBrowserLink() : undefined
+            }
           />
           {shellContent}
         </div>
