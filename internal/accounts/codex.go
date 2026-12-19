@@ -160,7 +160,7 @@ func (m *Manager) readCodexLiveRaw(ctx context.Context, home string) ([]byte, bo
 		return nil, false
 	}
 	readKeychain := func() ([]byte, bool) {
-		if !codexConfigUsesKeychain(home) {
+		if !m.allowKeychain || !codexConfigUsesKeychain(home) {
 			return nil, false
 		}
 		acct := codexKeychainAccount(home)
@@ -207,7 +207,7 @@ func (m *Manager) writeCodexLiveRaw(ctx context.Context, home string, raw []byte
 	if err := writeFileAtomic(filepath.Join(home, "auth.json"), raw, 0o600); err != nil {
 		return fmt.Errorf("write codex auth.json: %w", err)
 	}
-	if codexConfigUsesKeychain(home) {
+	if m.allowKeychain && codexConfigUsesKeychain(home) {
 		acct := codexKeychainAccount(home)
 		if acct != "" {
 			tctx, cancel := context.WithTimeout(ctx, 4*time.Second)

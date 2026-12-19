@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -73,6 +74,10 @@ func TestPrepareDefaultCodexRuntimeIsolatesActiveAccountAndSyncsBack(t *testing.
 
 	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
 	m.codexHomeFn = func() string { return hostHome }
+	m.runCmdFn = func(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, []byte, error) {
+		t.Fatalf("unexpected external command during test (must not touch OS Keychain): %s %v", name, args)
+		return nil, nil, nil
+	}
 
 	active, ok := m.ActiveAccount(ctx, AdapterCodex)
 	if !ok {
@@ -154,6 +159,10 @@ func TestPrepareDefaultCodexRuntimeFallbackForAPIKeyAndMissingAuth(t *testing.T)
 
 	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
 	m.codexHomeFn = func() string { return hostHome }
+	m.runCmdFn = func(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, []byte, error) {
+		t.Fatalf("unexpected external command during test (must not touch OS Keychain): %s %v", name, args)
+		return nil, nil, nil
+	}
 
 	// 1. API-key auth (or unknown/lapsed preferredAccountID) falls back to account-profiles/codex/default.
 	prep, err := m.PrepareDefaultCodexRuntime(ctx, "nonexistent-account", false)
@@ -183,5 +192,63 @@ func TestPrepareDefaultCodexRuntimeFallbackForAPIKeyAndMissingAuth(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(prep2.ProfileDir, "auth.json")); !os.IsNotExist(err) {
 		t.Fatalf("expected stale auth.json removed when host has no auth.json, stat err=%v", err)
+	}
+}
+
+func TestCodexKeychainRespectsAllowKeychainFlag(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "codex-home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("cli_auth_credentials_store = \"keyring\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	if m.allowKeychain {
+		t.Fatalf("expected NewManager to disable host keychain access under go test by default")
+	}
+
+	var calls []string
+	m.runCmdFn = func(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, []byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if name == "security" && len(args) > 0 && args[0] == "find-generic-password" {
+			return []byte(`{"tokens":{"access_token":"kc-tok","account_id":"kc-acct"}}`), nil, nil
+		}
+		return nil, nil, nil
+	}
+
+	// With allowKeychain == false, neither read nor write may invoke `security`.
+	if _, ok := m.readCodexLiveRaw(ctx, home); ok {
+		t.Fatalf("expected no auth when auth.json is absent and allowKeychain is false")
+	}
+	if err := m.writeCodexLiveRaw(ctx, home, []byte(`{"tokens":{"access_token":"file-tok"}}`)); err != nil {
+		t.Fatalf("writeCodexLiveRaw(allowKeychain=false): %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("expected zero security calls when allowKeychain=false, got %v", calls)
+	}
+
+	if runtime.GOOS != "darwin" {
+		return
+	}
+
+	// With allowKeychain == true (production behavior), darwin keyring mode reads and writes Keychain.
+	m.allowKeychain = true
+	if raw, ok := m.readCodexLiveRaw(ctx, home); !ok || !strings.Contains(string(raw), "kc-tok") {
+		t.Fatalf("expected keychain read when allowKeychain=true, got ok=%v raw=%q", ok, string(raw))
+	}
+	if err := m.writeCodexLiveRaw(ctx, home, []byte(`{"tokens":{"access_token":"kc-tok-v2"}}`)); err != nil {
+		t.Fatalf("writeCodexLiveRaw(allowKeychain=true): %v", err)
+	}
+	wantAcct := codexKeychainAccount(home)
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, "security find-generic-password -s Codex Auth -a "+wantAcct+" -w") {
+		t.Fatalf("expected find-generic-password call for %s, got:\n%s", wantAcct, joined)
+	}
+	if !strings.Contains(joined, "security add-generic-password -U -s Codex Auth -a "+wantAcct+" -w") {
+		t.Fatalf("expected add-generic-password call for %s, got:\n%s", wantAcct, joined)
 	}
 }

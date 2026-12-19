@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -147,6 +148,7 @@ type QuotaService struct {
 	grokHomeFn      func() string
 	geminiHomeFn    func() string
 	envLookupFn     func(string) string
+	allowKeychain   bool
 	runCmdFn        func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
 	lookPathFn      func(file string) (string, error)
 }
@@ -184,6 +186,7 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		grokHomeFn:      defaultGrokHome,
 		geminiHomeFn:    defaultGeminiHome,
 		envLookupFn:     os.Getenv,
+		allowKeychain:   flag.Lookup("test.v") == nil,
 		runCmdFn:        runCommandDefault,
 		lookPathFn:      defaultLookPath,
 	}
@@ -1069,7 +1072,7 @@ func (qs *QuotaService) readCodexAuthBytes(ctx context.Context, home string) ([]
 	}
 	// Codex 0.162+ may store credentials in macOS Keychain ("Codex Auth") when
 	// config.toml configures `cli_auth_credentials_store = "keyring"` or `"auto"`.
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" || !qs.allowKeychain {
 		return nil, false
 	}
 	if !codexConfigUsesKeychain(home) {

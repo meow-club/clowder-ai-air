@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -158,7 +159,7 @@ func NewManager(vaultPath string) *Manager {
 		opencodeAuthPathFn:   defaultOpenCodeAuthPath,
 		piAgentDirFn:         defaultPiAgentDir,
 		magpieLoginsPathFn:   defaultMagpieLoginsPath,
-		allowKeychain:        true,
+		allowKeychain:        flag.Lookup("test.v") == nil,
 		runCmdFn:             runCmdDefault,
 	}
 	m.claudeProfilePathFn = func() string {
