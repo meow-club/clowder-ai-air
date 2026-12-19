@@ -433,6 +433,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/relay/clients/{id}", s.handleRevokeRelayClient)
 
 	// Agents
+	s.registerMigration()
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/agents", s.handleCreateAgent)
 	s.mux.HandleFunc("POST /api/v1/agents/sync-detected", s.handleSyncDetectedAgents)

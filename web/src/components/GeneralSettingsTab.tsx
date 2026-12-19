@@ -34,6 +34,7 @@ import {
 } from "../lib/backendConnection";
 import {
   api,
+  type Agent,
   type Locale,
   type LocalePref,
   type TopicAutoArchiveStatus,
@@ -65,9 +66,14 @@ import {
 import type { ReplyFoldMode } from "../lib/messageFold";
 import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { ThemePref } from "./SettingsModal";
+import { LegacyMigration } from "./LegacyMigration";
 import "./GeneralSettingsTab.css";
 
 interface GeneralSettingsTabProps {
+  migrationAgents: Agent[];
+  onMigrationStarted: (topic: import("../lib/api").Topic) => void;
+  onOpenMigrationTopic?: (topicId: string) => void;
+  onConfigureMembers: () => void;
   themePref: ThemePref;
   uiStyle: UIStyle;
   localePref: LocalePref;
@@ -91,6 +97,10 @@ interface GeneralSettingsTabProps {
 }
 
 export function GeneralSettingsTab({
+  migrationAgents,
+  onMigrationStarted,
+  onOpenMigrationTopic,
+  onConfigureMembers,
   themePref,
   uiStyle,
   localePref,
@@ -1228,6 +1238,17 @@ export function GeneralSettingsTab({
           </>
         )}
       </div>
+
+      <div className="general-sec-head" style={{ marginTop: 2 }}>
+        <span>{L("从旧版 Clowder AI 搬家", "Move from Clowder AI")}</span>
+      </div>
+      <LegacyMigration
+        variant="settings"
+        agents={migrationAgents}
+        onStarted={onMigrationStarted}
+        onOpenTopic={onOpenMigrationTopic}
+        onConfigure={onConfigureMembers}
+      />
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>
         <span>{L("关于与更新", "About & Updates")}</span>
