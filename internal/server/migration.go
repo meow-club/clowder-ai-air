@@ -106,7 +106,7 @@ func (s *Server) startMigration(w http.ResponseWriter, r *http.Request) {
 			"  - 项目：`clowder project add \"<项目目录>\" \"<名称>\"`\n"+
 			"  - 成员：`clowder agent list`、`clowder agent create` / `clowder agent update`（支持具名参数或 `-` 从 stdin 读 JSON）、`clowder agent profile set`\n"+
 			"  - 技能与外部 MCP：`clowder library`（写入后按需执行 `clowder library sync`）\n"+
-			"  - 记忆提炼：仅提炼获准的非敏感摘要，个人长期偏好与背景写入主猫活记忆 `clowder companion memory set`，跨项目经验与知识写入共享库 `clowder db`\n"+
+			"  - 记忆提炼：仅提炼获准的非敏感摘要，固定个人画像、边界与挂念写入主猫活记忆 `clowder companion memory set`，事实、规则、参考、流程与经历等原子条目写入按需检索、平时不占上下文的长尾记忆 `clowder memory save`，跨项目结构化公共表与里程碑结晶写入共享库 `clowder db`\n"+
 			"- **跳过与验收**：跳过 Redis 聊天流、OAuth 会话及不支持的协议；完成后逐项回读验收，汇报已迁、跳过、失败项与回退方式。\n\n"+
 			"</details>",
 		src.Root, src.Root, src.Root,

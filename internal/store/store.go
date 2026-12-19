@@ -21,6 +21,7 @@ var ErrNotFound = errors.New("not found")
 // Store is the single owner of SQLite persistence.
 type Store struct {
 	db           *sql.DB
+	path         string
 	publicSeqMu  sync.Mutex
 	publicMaxSeq map[string]int64
 }
@@ -46,12 +47,20 @@ func Open(dbPath string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	s := &Store{db: db}
+	s := &Store{db: db, path: dbPath}
 	if err := s.migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// Path returns the underlying database path passed to Open.
+func (s *Store) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
 }
 
 func (s *Store) Close() error {

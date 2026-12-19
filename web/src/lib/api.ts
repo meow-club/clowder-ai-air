@@ -696,6 +696,7 @@ export interface RoutingDecision {
 }
 
 export interface ModelOption {
+  resolvedModel?: string;
   id: string;
   label?: string;
   group?: string;
@@ -2544,6 +2545,33 @@ export const api = {
       body: JSON.stringify({ resetConfig }),
     }),
 
+  // Built-in Clowder Memory
+  getMemoryStatus: () => req<MemoryStatus>("/api/v1/memory/status"),
+  updateMemoryConfig: (cfg: MemoryConfig) =>
+    req<MemoryStatus>("/api/v1/memory/config", { method: "PUT", body: JSON.stringify(cfg) }),
+  setMemoryMCP: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/memory/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  listMemoryItems: (q?: string, scope?: MemoryScope | "") => {
+    const params = new URLSearchParams(), query = (q ?? "").trim();
+    if (query) params.set("q", query);
+    if (scope) params.set("scope", scope);
+    return req<MemoryItemsResponse>(`/api/v1/memory/items${params.size ? `?${params}` : ""}`);
+  },
+  createMemoryItem: (body: MemoryCreateRequest) =>
+    req<{ ok: boolean }>("/api/v1/memory/items", { method: "POST", body: JSON.stringify(body) }),
+  updateMemoryItem: (id: string, body: { text: string; kind: MemoryKind }) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify(body) }),
+  deleteMemoryItem: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listMemoryDreams: () => req<MemoryDreamsResponse>("/api/v1/memory/dreams"),
+  runMemoryDream: () => req<{ ok: boolean }>("/api/v1/memory/dreams", { method: "POST" }),
+  rollbackMemoryDream: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+
   // Usage & Quotas
   getUsageSummary: (opts: { period?: string; from?: string; to?: string; tz?: string }) => {
     const qs = new URLSearchParams();
@@ -2849,6 +2877,30 @@ export interface WebSearchTestResult {
   elapsedMs: number;
   results: { title: string; url: string; snippet: string }[];
 }
+
+export type MemoryScope = "global" | "project" | "agent";
+export type MemoryKind =
+  | "profile" | "preference" | "rule" | "reference"
+  | "fact" | "procedure" | "episode";
+
+export interface MemoryConfig {
+  enabled: boolean;
+  dreamEnabled: boolean;
+  dreamIntervalMinutes: number;
+  agentId: string;
+}
+
+export interface MemoryStatus { config: MemoryConfig; }
+
+export interface MemoryItem { id: string; scope: string; kind: string; text: string; projectId: string; agentId: string; updatedAt: string; }
+
+export interface MemoryCreateRequest { text: string; kind: MemoryKind; scope: MemoryScope; projectId: string; agentId: string; }
+
+export interface MemoryItemsResponse { items: MemoryItem[]; }
+
+export interface MemoryDreamRun { id: string; createdAt: string; summary: string; rolledBack: boolean; }
+
+export interface MemoryDreamsResponse { runs: MemoryDreamRun[]; }
 
 export interface LibraryTargetInfo {
   id: string;

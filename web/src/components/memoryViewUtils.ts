@@ -1,0 +1,94 @@
+import { tr } from "../lib/i18n.ts";
+import { isAgentReady, type Agent, type MemoryConfig, type MemoryItem, type Project } from "../lib/api.ts";
+export const MEMORY_KINDS = [
+  { value: "profile", get label() { return tr("画像", "Profile"); } }, { value: "preference", get label() { return tr("偏好", "Preference"); } },
+  { value: "rule", get label() { return tr("规则", "Rule"); } }, { value: "reference", get label() { return tr("参考", "Reference"); } },
+  { value: "fact", get label() { return tr("事实", "Fact"); } }, { value: "procedure", get label() { return tr("流程", "Procedure"); } },
+  { value: "episode", get label() { return tr("经历", "Episode"); } },
+] as const;
+export type MemoryKindValue = (typeof MEMORY_KINDS)[number]["value"];
+export const MEMORY_SCOPES = [
+  { value: "global", get label() { return tr("全局", "Global"); } }, { value: "project", get label() { return tr("项目", "Project"); } }, { value: "agent", get label() { return tr("成员", "Member"); } },
+] as const;
+const KIND_VALUES = new Set<string>(MEMORY_KINDS.map((item) => item.value));
+export const isMemoryKind = (value: unknown): value is MemoryKindValue =>
+  typeof value === "string" && KIND_VALUES.has(value);
+export const memoryKindLabel = (kind: string): string =>
+  MEMORY_KINDS.find((item) => item.value === kind)?.label ?? (kind || tr("未分类", "Uncategorized"));
+export const memoryScopeLabel = (scope: string): string =>
+  MEMORY_SCOPES.find((item) => item.value === scope)?.label ?? (scope || tr("未知范围", "Unknown scope"));
+export type MemoryConfigDraft = {
+  enabled: boolean; dreamEnabled: boolean;
+  dreamIntervalMinutes: string; agentId: string;
+};
+export function toMemoryConfigDraft(config?: MemoryConfig): MemoryConfigDraft {
+  return {
+    enabled: Boolean(config?.enabled), dreamEnabled: Boolean(config?.dreamEnabled),
+    dreamIntervalMinutes: String(config?.dreamIntervalMinutes ?? 60),
+    agentId: config?.agentId || "",
+  };
+}
+export function isMemoryConfigDirty(draft: MemoryConfigDraft, config?: MemoryConfig): boolean {
+  if (!config) return false;
+  return draft.enabled !== Boolean(config.enabled)
+    || draft.dreamEnabled !== Boolean(config.dreamEnabled)
+    || draft.dreamIntervalMinutes !== String(config.dreamIntervalMinutes)
+    || draft.agentId !== (config.agentId || "");
+}
+export function memoryAutomationLabel(draft: Pick<MemoryConfigDraft, "enabled" | "dreamEnabled">): string {
+  const active = [draft.enabled ? tr("自动摘要", "Auto summary") : "", draft.dreamEnabled ? tr("自动做梦", "Auto Dream") : ""].filter(Boolean);
+  return active.length ? tr(`${active.join("、")}已开启`, `${active.join(" and ")} enabled`) : tr("默认关闭", "Off by default");
+}
+export function findMemoryAgent(agents: Agent[], agentId: string): Agent | undefined {
+  return agentId ? agents.find((agent) => agent.id === agentId) : undefined;
+}
+export function readyMemoryAgents(agents: Agent[]): Agent[] {
+  return agents.filter(isAgentReady);
+}
+export function findReadyMemoryAgent(agents: Agent[], agentId: string): Agent | undefined {
+  return findMemoryAgent(readyMemoryAgents(agents), agentId);
+}
+export function memoryStatusLabel(config: MemoryConfig | undefined, agents: Agent[]): string {
+  const agent = config?.enabled ? findReadyMemoryAgent(agents, config.agentId) : undefined;
+  return agent ? tr("自动摘要 · ", "Auto summary · ") + agentName(agent) : tr("本机已启用", "Enabled locally");
+}
+const WINDOWS_PROJECT_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+/**
+ * Display-only alias matching Go procutil.PathKey for already-cleaned Windows
+ * project paths. POSIX paths keep their case so distinct paths never collide.
+ */
+export function memoryProjectAlias(raw: string): string {
+  const trimmed = raw.trim();
+  if (!WINDOWS_PROJECT_PATH.test(trimmed)) return "";
+  return trimmed.replace(/\//g, "\\").toLowerCase();
+}
+export function buildMemoryProjectMap(projects: Project[]): Map<string, Project> {
+  const map = new Map<string, Project>();
+  for (const project of projects) {
+    map.set(project.id, project);
+    const path = project.path?.trim() ?? "";
+    if (!path) continue;
+    map.set(project.path, project);
+    const alias = memoryProjectAlias(path);
+    if (alias) map.set(alias, project);
+  }
+  return map;
+}
+export function withEditingMemoryItem(items: MemoryItem[], editing: MemoryItem | null): MemoryItem[] {
+  return editing && !items.some((item) => item.id === editing.id) ? [editing, ...items] : items;
+}
+export const errorText = (err: unknown): string => err instanceof Error ? err.message : String(err);
+export const agentName = (agent: Agent): string => agent.displayName || agent.name || agent.id;
+export function parsePositiveMinutes(raw: string): number | null {
+  const text = String(raw ?? "").trim();
+  const value = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  return Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+export function formatMemoryDateTime(iso: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}

@@ -65,7 +65,7 @@ func TestMigrationJourney(t *testing.T) {
 		t.Fatal(err, msgs)
 	}
 	content := msgs[0].Content
-	for _, want := range []string{"<details>", "clowder migrate detect", "clowder companion memory set", "clowder db"} {
+	for _, want := range []string{"<details>", "clowder migrate detect", "clowder companion memory set", "clowder memory save", "clowder db"} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("first message missing %q:\n%s", want, content)
 		}

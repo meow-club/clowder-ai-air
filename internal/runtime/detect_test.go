@@ -545,3 +545,14 @@ func TestOfficialCLIInstallDirs(t *testing.T) {
 		t.Fatalf("agy resolved to %q", got)
 	}
 }
+
+func TestParseClaudeInitResolvedAlias(t *testing.T) {
+	res, ok := parseClaudeInitResponse([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"clowder-probe-init","response":{"models":[
+ {"value":"default","displayName":"Default (recommended)","resolvedModel":"kitcoding-claude/claude-opus-5-5"},
+ {"value":"opus","displayName":"Opus 5.5","resolvedModel":"kitcoding-claude/claude-opus-5-5"},
+ {"value":"auto/claude-opus-5-5[1m]","displayName":"Claude Opus 5.5 · routing group","resolvedModel":"auto/claude-opus-5-5"}
+ ]}}}`))
+	if !ok || len(res.Options) != 2 || res.DefaultModelLabel != "Opus 5.5" || res.Options[0].ResolvedModel != "kitcoding-claude/claude-opus-5-5" || res.Options[1].ResolvedModel != "auto/claude-opus-5-5" {
+		t.Fatalf("unexpected alias mapping: %+v", res)
+	}
+}

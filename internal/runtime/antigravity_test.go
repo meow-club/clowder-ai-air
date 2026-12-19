@@ -79,12 +79,12 @@ func writeAntigravityTestGenMetaDB(t *testing.T, dbPath string, rows map[int64][
 
 func TestExtractAntigravityResponseModel(t *testing.T) {
 	blob := buildAntigravityGenMetadataBlob("gemini-4-neon-r", "models/gemini-4-neon-r-full", "Gemini 4 Neon (XHigh)")
-	if got := extractAntigravityResponseModel(blob); got != "gemini-4-neon-r" {
+	if got := extractAntigravityResponseModel(blob).ResponseModel; got != "gemini-4-neon-r" {
 		t.Fatalf("expected primary response_model gemini-4-neon-r, got %q", got)
 	}
 
 	fallbackBlob := buildAntigravityGenMetadataBlob("", "gemini-4-neon-d", "Gemini 4 Neon (Medium)")
-	if got := extractAntigravityResponseModel(fallbackBlob); got != "gemini-4-neon-d" {
+	if got := extractAntigravityResponseModel(fallbackBlob).ResponseModel; got != "gemini-4-neon-d" {
 		t.Fatalf("expected fallback response_model_full gemini-4-neon-d, got %q", got)
 	}
 
@@ -96,7 +96,7 @@ func TestExtractAntigravityResponseModel(t *testing.T) {
 		{0x0a, 0x7f, 0x01, 0x02},
 		buildAntigravityGenMetadataBlob("\x00\x01bad", "", ""),
 	} {
-		if got := extractAntigravityResponseModel(bad); got != "" {
+		if got := extractAntigravityResponseModel(bad).ResponseModel; got != "" {
 			t.Fatalf("expected empty result for malformed blob %x, got %q", bad, got)
 		}
 	}
@@ -314,4 +314,31 @@ done
 			t.Fatalf("expected EventUsage.Model=gemini-4-neon-high, got %q", usageModel)
 		}
 	})
+}
+
+func TestExtractAntigravityPlannerAcrossWorkerSteps(t *testing.T) {
+	const planner = "gemini-pro-orchestrator-neon"
+	const worker = "gemini-flash-worker-agy"
+	for _, tc := range []struct{ name, requested, plan, display, want string }{
+		{"long turn", planner, planner, "Gemini Helium (Orchestrator)", planner},
+		{"canary", planner, planner + "-r", "Gemini Helium (Orchestrator)", planner + "-r"},
+		{"worker only", planner, "", "", ""},
+		{"display only", "", "", "Gemini Helium (Orchestrator)", ""},
+		{"rerouted", "gemini-4-neon", "", "Gemini Helium (Orchestrator)", worker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "turn.db")
+			rows := map[int64][]byte{0: buildAntigravityGenMetadataBlob(planner, "", "Orchestrator (Neon)")}
+			if tc.plan != "" {
+				rows[1] = buildAntigravityGenMetadataBlob(tc.plan, "", "Orchestrator (Neon)")
+			}
+			for i := int64(2); i < 12; i++ {
+				rows[i] = buildAntigravityGenMetadataBlob(worker, "", tc.display)
+			}
+			writeAntigravityTestGenMetaDB(t, dbPath, rows)
+			if _, got := readAntigravityLatestResponseModel(dbPath, 0, tc.requested); got != tc.want {
+				t.Errorf("got %q want %q", got, tc.want)
+			}
+		})
+	}
 }
