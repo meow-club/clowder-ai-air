@@ -23,10 +23,10 @@ Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯
 - **曾考虑的方案**：平行现实树、跨项目活拓扑地图、塔台多轨雷达、活约束稳态场及两栏按需滑出（B）/紧迫度平铺（C）。因前四者人类理解成本过高、B/C 综合不如 A 直观而选定布局 A。
 - **影响与约束**：话题仅暴露 4 个人话状态（`空闲` / `干活中` / `等你回复` / `出错了`）与独立的已读水位线（普通猫回复只亮未读、看一眼即消；仅主动 `ping` 或保险丝触发 `等你回复`、回复或手动标已知晓才消）；严禁引入中心化「主责包工头 Agent」替代平等多主体协作。
 
-### 003：统一触发链（显式动作协议 + `clowder ping` + 本地确定性回退）
-彻底将「给人看的话」与「系统控制触发」解耦，废除老仓正则猜行首 `@` 与 60 文件投影栈：优先执行人类显式 `@`/拍板卡、运行中实时插话（`Steer`）、Agent 末尾协作动作（`handoff` / `parallel` / `done`，未调默认 `done` 安静落回 `空闲` + 人类未读）与主动 `@` 人类命令（`"$CLOWDER_BIN" ping "<原因>"`，将话题显式标为 `等你回复`）；人类未显式 `@` 且无成员运行中时，走本地确定性回退（话题统筹 → 上次 `@` → 最近回复 → 话题偏好 → 首个可用成员）。
-- **曾考虑的方案**：基于 `diff_hash` 代码指纹的自动审校触发器（原路线 2）与外置 Decision API 语义路由层。因现阶段日用场景下显式指令与本地确定性回退已足够，暂不引入外部语义路由依赖，留待后续需要时再按独立层接入。
-- **影响与约束**：不再设单轮自动接力硬步数上限（允许连续自主接力直至 `done` 或人类中断）；任意 Agent 异常必须立刻停止并标为 `出错了` / 冒泡到「待我回复」，严禁静默假死或无上限自动重试。
+### 003：统一触发链（纯带外 CLI 控制协议 + 本地确定性回退）
+彻底将「给人看的正文流」与「给系统执行的控制指令」物理隔离，废除老仓正则猜行首 `@`、60 文件投影栈以及正文末尾 `clowder-action` 代码块解析：优先执行人类显式 `@`/拍板卡、运行中实时插话（`Steer`）、Agent 带外 CLI 控制命令（`"$CLOWDER_BIN" handoff` 单人接力/多人并行、`"$CLOWDER_BIN" topic title` 话题命名、`"$CLOWDER_BIN" topic goal` 无穷模式首轮起草目标、未调交接默认安静落回 `空闲` + 人类未读）与主动 `@` 人类命令（`"$CLOWDER_BIN" ping "<原因>"`，将话题显式标为 `等你回复`）；人类未显式 `@` 且无成员运行中时，走本地确定性回退（话题统筹 → 上次 `@` → 最近回复 → 话题偏好 → 首个可用成员）。
+- **曾考虑的方案**：正文末尾带内 `clowder-action` 代码块/标签协议（因数据面与控制面混流导致流式隐藏、残缺块兜底与行内提及误切补丁链而废除）、基于 `diff_hash` 代码指纹的自动审校触发器与外置 Decision API 语义路由层。
+- **影响与约束**：不再解析或剥离任何正文里的控制代码块（Markdown 正文所见即所得）；不再设单轮自动接力硬步数上限（允许连续自主接力直至收口或人类中断）；任意 Agent 异常必须立刻停止并标为 `出错了` / 冒泡到「待我回复」，严禁静默假死或无上限自动重试。
 
 ### 004：CLI 协议全封闭在 `internal/runtime`，优先 ACP 并支持运行中 `Steer` / 打断顶替
 所有 Agent CLI（`claude` / `codex` / `antigravity` / `pi` / `devin` / `deepseek` / `grok` / `gemini` / `mock` 等）统一藏在 `Runner.Run(ctx, req) (RunHandle, error)` 背后（`RunHandle` 仅暴露 `Events()` 与 `Steer(ctx, text)`），Prompt 经 stdin / JSON-RPC 传递，取消按进程组 `SIGTERM → 3s → SIGKILL` 清理。凡 CLI 原生提供 ACP 接口时优先走 `ACPRunner`（如 `agy acp`、`grok agent --no-leader stdio`、`devin acp`、`dsh --profile acp`）；Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）、Pi 通过 RPC、Devin 通过 ACP `midTurnPrompts` 原生支持运行中插话；不支持运行中注入的适配器返回 `ErrSteerUnsupported`，其中人类发言直接触发「优雅打断当前回合（如 ACP `session/cancel`）并立刻转入新消息顶替」，同伴私聊 `dm` 仍走静默排队不打断主线。

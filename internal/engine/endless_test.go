@@ -59,8 +59,8 @@ func TestEndlessModeLoopsThroughDoneAndStopsOnlyOnCancel(t *testing.T) {
 			}
 		}
 
-		// Even when the coordinator outputs a final summary + `done`, endless mode must keep going.
-		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: fmt.Sprintf("第 %d 轮阶段汇报完成。\n```clowder-action\n{\"action\":\"done\"}\n```", n)})
+		// Even when the coordinator outputs a plain final summary, endless mode must keep going.
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: fmt.Sprintf("第 %d 轮阶段汇报完成。", n)})
 
 		tpNow, _ := stRef.GetTopic(context.Background(), topicID)
 		mu.Lock()
@@ -405,6 +405,8 @@ func TestEndlessGoalDraftOnceReadOnlyForAgentsAndFreshSessionSelfCheck(t *testin
 	doneCh := make(chan struct{})
 	var closeOnce sync.Once
 
+	var engRef *Engine
+	var topicID string
 	mock := runtime.NewMockRunner()
 	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		mu.Lock()
@@ -423,16 +425,30 @@ func TestEndlessGoalDraftOnceReadOnlyForAgentsAndFreshSessionSelfCheck(t *testin
 		if req.AgentID == "claude" {
 			switch cNum {
 			case 1:
-				// Round 1: coordinator drafts the initial endlessGoal AND hands off to codex.
+				// Round 1: coordinator drafts the initial endlessGoal via CLI/API AND hands off to codex.
+				if _, applied, err := engRef.SetTopicEndlessGoal(context.Background(), topicID, "claude", "目标：验证持续学习正向迁移。\n红线：禁止人工代学。"); err != nil || !applied {
+					t.Errorf("round 1 SetTopicEndlessGoal failed: applied=%v err=%v", applied, err)
+				}
+				if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+					TopicID:     topicID,
+					FromAgentID: "claude",
+					Targets:     []string{"codex"},
+					Goal:        "核对实验口径",
+				}); err != nil {
+					t.Errorf("round 1 QueueHandoff failed: %v", err)
+				}
 				emit(runtime.Event{
 					Kind: runtime.EventTextDelta,
-					Text: "首轮起草完成。\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"核对实验口径\",\"endlessGoal\":\"目标：验证持续学习正向迁移。\\n红线：禁止人工代学。\"}\n```",
+					Text: "首轮起草完成。",
 				})
 			case 2:
 				// Round 2 (fresh session reset): agent tries to overwrite endlessGoal — must be ignored!
+				if _, applied, err := engRef.SetTopicEndlessGoal(context.Background(), topicID, "claude", "试图篡改目标为优化 SQLite 缓存"); err != nil || applied {
+					t.Errorf("round 2 SetTopicEndlessGoal should be read-only: applied=%v err=%v", applied, err)
+				}
 				emit(runtime.Event{
 					Kind: runtime.EventTextDelta,
-					Text: "继续推进。\n```clowder-action\n{\"action\":\"done\",\"endlessGoal\":\"试图篡改目标为优化 SQLite 缓存\"}\n```",
+					Text: "继续推进。",
 				})
 				closeOnce.Do(func() { close(doneCh) })
 			default:
@@ -447,6 +463,7 @@ func TestEndlessGoalDraftOnceReadOnlyForAgentsAndFreshSessionSelfCheck(t *testin
 	reg.Register("mock", mock)
 
 	eng := New(st, reg)
+	engRef = eng
 	// Reset CLI session every 2 rounds so claude round 2 gets endlessFreshSession=true.
 	eng.SetEndlessTuningForTest([]time.Duration{5 * time.Millisecond}, 5*time.Millisecond, 5*time.Millisecond, 2)
 	defer eng.CancelAll()
@@ -459,6 +476,7 @@ func TestEndlessGoalDraftOnceReadOnlyForAgentsAndFreshSessionSelfCheck(t *testin
 	if err != nil {
 		t.Fatalf("CreateTopic: %v", err)
 	}
+	topicID = tp.ID
 
 	if _, err := eng.PostUserMessage(ctx, PostInput{
 		TopicID: tp.ID,

@@ -62,7 +62,7 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 		"--to", "codex",
 		"--prompt", "定位路径大小写问题",
 		"--json",
-	}, "", &spawnOut); err != nil {
+	}, "", nil, &spawnOut); err != nil {
 		t.Fatalf("topic spawn failed: %v", err)
 	}
 	var spawned engine.SpawnSubtopicResult
@@ -78,7 +78,7 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 
 	// 2. Check relations from spawned topic sees parent
 	var relOut bytes.Buffer
-	if err := runTopicCLI([]string{"relations", "--topic", spawned.Topic.ID}, "", &relOut); err != nil {
+	if err := runTopicCLI([]string{"relations", "--topic", spawned.Topic.ID}, "", nil, &relOut); err != nil {
 		t.Fatalf("topic relations failed: %v", err)
 	}
 	if !strings.Contains(relOut.String(), "[parent]") || !strings.Contains(relOut.String(), "重构账号系统") {
@@ -87,18 +87,82 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 
 	// 3. Tag add & rm via CLI
 	var tagOut bytes.Buffer
-	if err := runTopicCLI([]string{"tag", "add", "#v0.9发版", "--topic", spawned.Topic.ID}, "", &tagOut); err != nil {
+	if err := runTopicCLI([]string{"tag", "add", "#v0.9发版", "--topic", spawned.Topic.ID}, "", nil, &tagOut); err != nil {
 		t.Fatalf("tag add failed: %v", err)
 	}
 	if !strings.Contains(tagOut.String(), "v0.9发版") {
 		t.Fatalf("expected v0.9发版 in tag add output: %s", tagOut.String())
 	}
 	tagOut.Reset()
-	if err := runTopicCLI([]string{"tag", "rm", "v0.9发版", "--topic", spawned.Topic.ID}, "", &tagOut); err != nil {
+	if err := runTopicCLI([]string{"tag", "rm", "v0.9发版", "--topic", spawned.Topic.ID}, "", nil, &tagOut); err != nil {
 		t.Fatalf("tag rm failed: %v", err)
 	}
 	if strings.Contains(tagOut.String(), "v0.9发版") {
 		t.Fatalf("expected v0.9发版 removed: %s", tagOut.String())
+	}
+
+	// 4. Agent topic title naming respects manual lock
+	autoTopic, err := st.CreateTopic(ctx, store.Topic{Title: ""}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var titleOut bytes.Buffer
+	if err := runTopicCLI([]string{"title", "重构登录鉴权", "--topic", autoTopic.ID}, "", nil, &titleOut); err != nil {
+		t.Fatalf("topic title failed: %v", err)
+	}
+	if !strings.Contains(titleOut.String(), "重构登录鉴权") {
+		t.Fatalf("unexpected title output: %s", titleOut.String())
+	}
+	gotAuto, _ := st.GetTopic(ctx, autoTopic.ID)
+	if gotAuto.Title != "重构登录鉴权" || gotAuto.TitleSource != store.TitleSourceAgent {
+		t.Fatalf("expected agent title saved, got %+v", gotAuto)
+	}
+
+	// Manual rename (empty --from) locks against subsequent agent rename.
+	titleOut.Reset()
+	if err := runTopicCLI([]string{"title", "人类手动标题", "--topic", autoTopic.ID, "--from", ""}, "", nil, &titleOut); err != nil {
+		t.Fatalf("manual topic title failed: %v", err)
+	}
+	titleOut.Reset()
+	if err := runTopicCLI([]string{"title", "不应覆盖", "--topic", autoTopic.ID}, "", nil, &titleOut); err != nil {
+		t.Fatalf("locked topic title failed: %v", err)
+	}
+	gotLocked, _ := st.GetTopic(ctx, autoTopic.ID)
+	if gotLocked.Title != "人类手动标题" || gotLocked.TitleSource != store.TitleSourceManual {
+		t.Fatalf("expected manual title locked, got %+v", gotLocked)
+	}
+
+	// 5. Endless-mode topic goal: lead drafts once via stdin, peer rejected, second agent draft ignored
+	endlessTP, err := st.CreateTopic(ctx, store.Topic{
+		Title:       "持续探索",
+		LeadAgentID: "claude",
+		EndlessMode: true,
+	}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var goalOut bytes.Buffer
+	if err := runTopicCLI([]string{"goal", "非统筹不能起草", "--topic", endlessTP.ID, "--from", "codex"}, "", nil, &goalOut); err == nil {
+		t.Fatalf("expected non-lead agent goal draft to fail")
+	}
+	goalStdin := strings.NewReader("目标：验证纯带外控制。\n红线：不污染正文。")
+	if err := runTopicCLI([]string{"goal", "-", "--topic", endlessTP.ID}, "", goalStdin, &goalOut); err != nil {
+		t.Fatalf("lead topic goal failed: %v", err)
+	}
+	gotGoal, _ := st.GetTopic(ctx, endlessTP.ID)
+	if gotGoal.EndlessGoal != "目标：验证纯带外控制。\n红线：不污染正文。" || gotGoal.EndlessGoalSource != store.EndlessGoalSourceAgent {
+		t.Fatalf("unexpected endless goal: %+v", gotGoal)
+	}
+	goalOut.Reset()
+	if err := runTopicCLI([]string{"goal", "试图覆盖", "--topic", endlessTP.ID}, "", nil, &goalOut); err != nil {
+		t.Fatalf("second topic goal failed: %v", err)
+	}
+	if !strings.Contains(goalOut.String(), "只读") {
+		t.Fatalf("expected read-only notice on second goal write, got: %s", goalOut.String())
+	}
+	gotGoalAfter, _ := st.GetTopic(ctx, endlessTP.ID)
+	if gotGoalAfter.EndlessGoal != gotGoal.EndlessGoal {
+		t.Fatalf("endless goal must remain read-only for agents, got %q", gotGoalAfter.EndlessGoal)
 	}
 
 	eng.Wait()

@@ -154,6 +154,8 @@ func TestParallelBarrierReportsPerTargetOutcomes(t *testing.T) {
 	releaseCodex := make(chan struct{})
 	var mu sync.Mutex
 	claudeCalls := 0
+	var engRef *Engine
+	var topicID string
 	eng, st := setupTestEngine(t, func(rctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		switch req.AgentID {
 		case "claude":
@@ -162,7 +164,17 @@ func TestParallelBarrierReportsPerTargetOutcomes(t *testing.T) {
 			call := claudeCalls
 			mu.Unlock()
 			if call == 1 {
-				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "并行开始\n```clowder-action\n{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\",\"extra\"],\"goal\":\"各自核验\",\"thenNotify\":\"claude\"}\n```"})
+				if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+					TopicID:     topicID,
+					FromAgentID: "claude",
+					Targets:     []string{"codex", "gemini", "extra"},
+					Goal:        "各自核验",
+					ThenNotify:  "claude",
+					Parallel:    true,
+				}); err != nil {
+					t.Errorf("QueueHandoff parallel failed: %v", err)
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "并行开始"})
 				return
 			}
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "汇总完成"})
@@ -183,6 +195,7 @@ func TestParallelBarrierReportsPerTargetOutcomes(t *testing.T) {
 			<-rctx.Done()
 		}
 	})
+	engRef = eng
 	if _, err := st.CreateAgent(ctx, store.Agent{
 		ID: "extra", Name: "extra", DisplayName: "Extra", Adapter: "mock", Available: true,
 	}); err != nil {
@@ -192,6 +205,7 @@ func TestParallelBarrierReportsPerTargetOutcomes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create topic: %v", err)
 	}
+	topicID = tp.ID
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始并行"}); err != nil {
 		t.Fatalf("post: %v", err)
 	}
@@ -227,23 +241,37 @@ func TestParallelHumanSummaryAndStoppedTopicNoRedispatch(t *testing.T) {
 	ctx := context.Background()
 	var mu sync.Mutex
 	claudeCalls := 0
+	var engRef *Engine
+	var topicID string
 	eng, st := setupTestEngine(t, func(rctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		switch req.AgentID {
 		case "claude":
 			mu.Lock()
 			claudeCalls++
 			mu.Unlock()
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "并行\n```clowder-action\n{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"检查\",\"thenNotify\":\"human\"}\n```"})
+			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+				TopicID:     topicID,
+				FromAgentID: "claude",
+				Targets:     []string{"codex", "gemini"},
+				Goal:        "检查",
+				ThenNotify:  "human",
+				Parallel:    true,
+			}); err != nil {
+				t.Errorf("QueueHandoff parallel failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "并行"})
 		case "codex":
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "codex ok"})
 		case "gemini":
 			emit(runtime.Event{Kind: runtime.EventError, Err: "gemini boom"})
 		}
 	})
+	engRef = eng
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "人类汇总"}, nil)
 	if err != nil {
 		t.Fatalf("create topic: %v", err)
 	}
+	topicID = tp.ID
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始"}); err != nil {
 		t.Fatalf("post: %v", err)
 	}
@@ -261,13 +289,25 @@ func TestParallelHumanSummaryAndStoppedTopicNoRedispatch(t *testing.T) {
 	geminiStarted := make(chan struct{}, 1)
 	var mu2 sync.Mutex
 	claudeCalls2 := 0
+	var eng2Ref *Engine
+	var topic2ID string
 	eng2, st2 := setupTestEngine(t, func(rctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		switch req.AgentID {
 		case "claude":
 			mu2.Lock()
 			claudeCalls2++
 			mu2.Unlock()
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "并行\n```clowder-action\n{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"检查\",\"thenNotify\":\"claude\"}\n```"})
+			if _, err := eng2Ref.QueueHandoff(context.Background(), QueueHandoffInput{
+				TopicID:     topic2ID,
+				FromAgentID: "claude",
+				Targets:     []string{"codex", "gemini"},
+				Goal:        "检查",
+				ThenNotify:  "claude",
+				Parallel:    true,
+			}); err != nil {
+				t.Errorf("QueueHandoff parallel failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "并行"})
 		case "codex":
 			select {
 			case codexStarted <- struct{}{}:
@@ -282,7 +322,9 @@ func TestParallelHumanSummaryAndStoppedTopicNoRedispatch(t *testing.T) {
 			<-rctx.Done()
 		}
 	})
+	eng2Ref = eng2
 	tp2, _ := st2.CreateTopic(ctx, store.Topic{Title: "停止后不重派"}, nil)
+	topic2ID = tp2.ID
 	if _, err := eng2.PostUserMessage(ctx, PostInput{TopicID: tp2.ID, Content: "@claude 开始"}); err != nil {
 		t.Fatalf("post 2: %v", err)
 	}
@@ -412,124 +454,6 @@ func TestDispatchQueueSteerSuccessMaterializesOnceAndMarksSeen(t *testing.T) {
 		t.Fatalf("expected topic read watermark advanced to %d, got %d", userMsg.Seq, cur.LastReadSeq)
 	}
 	eng.Wait()
-}
-
-func TestExtractActionBlockCleansResidualAndMalformedBlocks(t *testing.T) {
-	agents := []store.Agent{
-		{ID: "claude", Name: "claude", DisplayName: "Claude", Available: true},
-		{ID: "codex", Name: "codex", DisplayName: "Codex", Available: true},
-	}
-
-	cases := []struct {
-		name           string
-		reply          string
-		wantAction     string
-		wantTitle      string
-		wantText       []string
-		forbidSubstr   []string
-	}{
-		{
-			name:         "multiple blocks with invalid tail strips broken tail without executing earlier example",
-			reply:        "开头说明\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"]}\n```\n中间正文\n```clowder-action\n{not-json}\n```\n尾部正常文本",
-			wantText:     []string{"开头说明", "中间正文", "尾部正常文本", `"action":"handoff"`},
-			forbidSubstr: []string{"{not-json}"},
-		},
-		{
-			name:         "earlier doc example preserved while valid trailing action executes and strips only tail",
-			reply:        "说明\n```clowder-action\n{\"action\":\"done\"}\n```\n正文\n<clowder-action>{\"action\":\"done\",\"title\":\"最终\"}</clowder-action>",
-			wantAction:   "done",
-			wantTitle:    "最终",
-			wantText:     []string{"说明", "正文", "```clowder-action"},
-			forbidSubstr: []string{"<clowder-action>", `"最终"`},
-		},
-		{
-			name:         "unclosed tag stripped without executing",
-			reply:        "正文\n<clowder-action>{\"action\":\"handoff\",\"targets\":[\"codex\"]}",
-			wantText:     []string{"正文"},
-			forbidSubstr: []string{"clowder-act", `"action"`},
-		},
-		{
-			name:         "half closing tag stripped",
-			reply:        "正文\n</clowder-action>\n结尾",
-			wantText:     []string{"正文", "结尾"},
-			forbidSubstr: []string{"clowder-act"},
-		},
-		{
-			name:         "unclosed fence stripped",
-			reply:        "正文\n```clowder-action\n{\"action\":\"done\"",
-			wantText:     []string{"正文"},
-			forbidSubstr: []string{"clowder-act", `"action"`},
-		},
-		{
-			name:         "truncated opening tag stripped",
-			reply:        "正文\n<clowder-act",
-			wantText:     []string{"正文"},
-			forbidSubstr: []string{"clowder-act"},
-		},
-		{
-			name:         "truncated closing tag stripped",
-			reply:        "正文\n</clowder-act",
-			wantText:     []string{"正文"},
-			forbidSubstr: []string{"clowder-act"},
-		},
-		{
-			name:         "truncated fence stripped",
-			reply:        "正文\n```clowder-act\n{\"action\":\"done\"}",
-			wantText:     []string{"正文"},
-			forbidSubstr: []string{"clowder-act", `"action"`},
-		},
-		{
-			name: "inline backtick clowder-action mention preserved when trailing valid action stripped",
-			reply: "1. **当前话题接力**\n" +
-				"   - 跑 `clowder handoff`（或在回复最末尾附 ```clowder-action` JSON 块）。\n" +
-				"2. **后台私聊唤醒**\n" +
-				"   - 跑 `clowder peer send`。\n\n" +
-				"```clowder-action\n{\"action\":\"done\",\"title\":\"拉起其他猫猫的方式\"}\n```",
-			wantAction:   "done",
-			wantTitle:    "拉起其他猫猫的方式",
-			wantText:     []string{"当前话题接力", "```clowder-action` JSON 块", "后台私聊唤醒", "clowder peer send"},
-			forbidSubstr: []string{"拉起其他猫猫的方式"},
-		},
-		{
-			name: "inline clowder-action mention without trailing action preserved intact",
-			reply: "说明：可以在末尾附 ```clowder-action` 或 `<clowder-action>` / `</clowder-action>` 块。\n" +
-				"```clowder-action` 即使刚好落在行首也不应吞掉后续正文。\n" +
-				"<clowder-action> 标签本身不是 JSON 块，也不应吞掉后续正文。\n" +
-				"最后一段完整保留。",
-			wantText: []string{"```clowder-action`", "`<clowder-action>`", "`</clowder-action>`", "即使刚好落在行首", "标签本身不是 JSON 块", "最后一段完整保留。"},
-		},
-		{
-			name:         "earlier closed doc example kept while later unclosed trailing fence stripped",
-			reply:        "示例：\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"]}\n```\n后续正文。\n```clowder-action\n{\"action\":\"done\"",
-			wantText:     []string{"示例：", `"action":"handoff"`, "后续正文。"},
-			forbidSubstr: []string{`"action":"done"`},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			clean, act := ExtractActionBlock(tc.reply, "claude", agents)
-			if tc.wantAction == "" {
-				if act != nil {
-					t.Fatalf("expected no action, got %+v (clean=%q)", act, clean)
-				}
-			} else if act == nil || act.Action != tc.wantAction || act.Title != tc.wantTitle {
-				t.Fatalf("unexpected action %+v, clean=%q", act, clean)
-			}
-			for _, bad := range tc.forbidSubstr {
-				if strings.Contains(clean, bad) {
-					t.Fatalf("control block residue %q leaked into clean reply: %q", bad, clean)
-				}
-			}
-			for _, want := range tc.wantText {
-				if !strings.Contains(clean, want) {
-					t.Fatalf("clean reply %q missing normal text %q", clean, want)
-				}
-			}
-		})
-	}
-	if clean, act := ExtractActionBlock("普通正文", "claude", agents); clean != "普通正文" || act != nil {
-		t.Fatalf("plain text changed: clean=%q act=%+v", clean, act)
-	}
 }
 
 func TestExternalEventPromptEscapesClosingBoundary(t *testing.T) {

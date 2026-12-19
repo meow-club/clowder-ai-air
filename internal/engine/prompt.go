@@ -36,14 +36,20 @@ func BuildSystemPromptWithLineage(self store.Agent, topic store.Topic, allAgents
 	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, lineage, goruntime.GOOS)
 }
 
+func cliCommandForOS(goos string) string {
+	if goos == "windows" {
+		return `& "$env:CLOWDER_BIN"`
+	}
+	return `"$CLOWDER_BIN"`
+}
+
 func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string, lineage TopicLineageContext, goos string) string {
-	cliCmd := `"$CLOWDER_BIN"`
+	cliCmd := cliCommandForOS(goos)
 	visualDirVar := "$CLOWDER_VISUAL_DIR"
 	legacyVisualDirVar := "$ORCA_CHAT_SCRATCH_DIR"
 	selfTopicRef := `"clowder:$CLOWDER_TOPIC_ID"`
 	winShellNote := ""
 	if goos == "windows" {
-		cliCmd = `& "$env:CLOWDER_BIN"`
 		visualDirVar = "$env:CLOWDER_VISUAL_DIR"
 		legacyVisualDirVar = "$env:ORCA_CHAT_SCRATCH_DIR"
 		selfTopicRef = `"clowder:$($env:CLOWDER_TOPIC_ID)"`
@@ -74,9 +80,9 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "- 本机 CLI：猫咖已将当前二进制目录并入 `PATH` 并注入上下文环境变量（`CLOWDER_BIN`、`CLOWDER_API_URL`、`CLOWDER_TOPIC_ID`、`CLOWDER_AGENT_ID`、`CLOWDER_DATA_PATH`）；在终端中可直接运行 `clowder ...`（或 `%s ...`）%s，完整用法随时可查 `clowder help` / `clowder <子命令> --help`。\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` 能力速览：\n")
 		if topic.EndlessMode {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		} else {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（命名/目标/派生子话题与标签）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		}
 		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
@@ -202,18 +208,16 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	}
 
 	fmt.Fprintf(&b, "\n# 显式协作动作协议（Layer 1）\n")
-	fmt.Fprintf(&b, "- 正常用人话汇报结论；普通正文里的 `@某人` 不会自动触发其他成员，也不会把话题标成「等你回复」（人类会通过未读消息自然看到你的发言）。\n")
-	if cliEnabled && len(teammates) > 0 {
-		fmt.Fprintf(&b, "- **推荐用 CLI 命令交接（最稳，不受正文排版位置影响）**%s：\n", winShellNote)
-		fmt.Fprintf(&b, "  - 交接给下一位：`%s handoff <同伴ID> \"下一步明确目标\"`（多人并行：`%s handoff <id1,id2> \"目标\" [--then <汇总成员ID|human>]`）\n", cliCmd, cliCmd)
+	fmt.Fprintf(&b, "- 正常用人话汇报结论；普通正文里的 `@某人` 不会自动触发其他成员，也不会把话题标成「等你回复」（人类会通过未读消息自然看到你的发言）；不调用交接命令即默认安静收口。\n")
+	if cliEnabled {
+		if len(teammates) > 0 {
+			fmt.Fprintf(&b, "- **通过 CLI 显式交接**%s：\n", winShellNote)
+			fmt.Fprintf(&b, "  - 交接给下一位：`%s handoff <同伴ID> \"下一步明确目标\"`（多人并行：`%s handoff <id1,id2> \"目标\" --parallel [--then <汇总成员ID|human>]`）\n", cliCmd, cliCmd)
+		}
+		fmt.Fprintf(&b, "- **命名或刷新话题标题**（已被人类手动改名除外）：`%s topic title \"简短准确标题\"`（建议 4–16 字，也可在 `handoff` 时顺带 `--title`）\n", cliCmd)
 	}
-	fmt.Fprintf(&b, "- 也可在回复**最末尾**（其后不要再加正文）附单个 ```clowder-action JSON 块：\n")
-	fmt.Fprintf(&b, "  - 交接给同伴：`{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校改动并补测试\"}`\n")
-	fmt.Fprintf(&b, "  - 并行派发并汇合：`{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"分别检查后端与前端\",\"thenNotify\":\"human\"}`\n")
-	fmt.Fprintf(&b, "  - 直接收口（默认，可不写块）：`{\"action\":\"done\"}`\n")
-	fmt.Fprintf(&b, "  - 顺带命名或刷新话题标题（已被人类手动改名除外）：可在上述 JSON 中附 `\"title\":\"简短准确标题\"`（建议 4–16 字，例如 `{\"action\":\"done\",\"title\":\"登录鉴权重构\"}`）\n")
 	if len(teammates) > 0 {
-		fmt.Fprintf(&b, "- **双猫/多猫接力协作准则**：只要共同推进的任务尚未到达里程碑，或仍需同伴审校、对照、复核与续跑，**不要用 `done`（或省略动作）直接截断循环**，请显式 `handoff` 交给下一位继续。")
+		fmt.Fprintf(&b, "- **双猫/多猫接力协作准则**：只要共同推进的任务尚未到达里程碑，或仍需同伴审校、对照、复核与续跑，**不要直接收口截断循环**，请显式调用 `handoff` 交给下一位继续。")
 		if cliEnabled {
 			fmt.Fprintf(&b, "（`peer send` 仅用于双方并行干活时私下对齐细节，**不会触发公屏下一轮接力**；阶段性结论落地后仍须在公屏显式 `handoff`。）")
 		}
@@ -701,7 +705,8 @@ func formatEndlessGoalPrefix(topic store.Topic, self store.Agent, trigger store.
 		return fmt.Sprintf("[无穷模式 · 本话题唯一目标（%s）]\n%s", lockNote, goal)
 	}
 	if strings.TrimSpace(topic.LeadAgentID) != "" && self.ID == topic.LeadAgentID {
-		return "[无穷模式 · 首次起草本话题唯一目标]\n当前尚未设定持久目标。请结合上下文在本轮回复末尾 ```clowder-action 中附带 \"endlessGoal\":\"...\"（建议 3–6 行精炼写清：目标、禁止滑向的红线、检验标准）。提交后该目标将每轮开头自动注入全员且对你只读，之后仅人类可查看和修改。"
+		cliCmd := cliCommandForOS(goruntime.GOOS)
+		return fmt.Sprintf("[无穷模式 · 首次起草本话题唯一目标]\n当前尚未设定持久目标。请结合上下文调用 `%s topic goal \"目标文本\"`（多行可用 stdin 传 `-`，建议 3–6 行精炼写清：目标、禁止滑向的红线、检验标准）。提交后该目标将每轮开头自动注入全员且对你只读，之后仅人类可查看和修改。", cliCmd)
 	}
 	return ""
 }
@@ -710,17 +715,18 @@ func formatTopicTitleHint(topic store.Topic, trigger store.Message) string {
 	if trigger.Channel == store.ChannelDM || topic.TitleSource == store.TitleSourceManual {
 		return ""
 	}
+	cliCmd := cliCommandForOS(goruntime.GOOS)
 	title := strings.TrimSpace(topic.Title)
 	if isPlaceholderOrAutoTitle(topic) {
 		if title == "" {
 			title = "新话题"
 		}
-		return fmt.Sprintf("[话题标题] 当前标题为「%s」（自动占位）。请在本轮回复末尾 ```clowder-action 附带 \"title\":\"简短准确标题\"（建议 4–16 字，例如 {\"action\":\"done\",\"title\":\"...\"}）为其命名。", title)
+		return fmt.Sprintf("[话题标题] 当前标题为「%s」（自动占位）。请在本轮调用 `%s topic title \"简短准确标题\"`（建议 4–16 字）为其命名。", title, cliCmd)
 	}
 	if title == "" {
 		return ""
 	}
-	return fmt.Sprintf("[话题标题] 当前标题为「%s」（仅当讨论重心已明显切换时，在末尾 clowder-action 附 \"title\" 刷新；否则无需附带）。", title)
+	return fmt.Sprintf("[话题标题] 当前标题为「%s」（仅当讨论重心已明显切换时，调用 `%s topic title \"新标题\"` 刷新；否则无需调用）。", title, cliCmd)
 }
 
 func isPlaceholderOrAutoTitle(topic store.Topic) bool {

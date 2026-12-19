@@ -16,7 +16,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-func runTopicCLI(args []string, defaultDB string, out io.Writer) error {
+func runTopicCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printTopicUsage(out)
 		return nil
@@ -30,9 +30,13 @@ func runTopicCLI(args []string, defaultDB string, out io.Writer) error {
 		return runTopicRelationsCLI(rest, defaultDB, out)
 	case "tag", "tags":
 		return runTopicTagCLI(rest, defaultDB, out)
+	case "title", "rename":
+		return runTopicTitleCLI(rest, defaultDB, out)
+	case "goal", "endless-goal":
+		return runTopicGoalCLI(rest, defaultDB, stdin, out)
 	default:
 		printTopicUsage(out)
-		return fmt.Errorf("unknown topic subcommand %q (expected: spawn | relations | tag)", sub)
+		return fmt.Errorf("unknown topic subcommand %q (expected: spawn | relations | tag | title | goal)", sub)
 	}
 }
 
@@ -41,6 +45,8 @@ func printTopicUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder topic spawn <title> [--tag <path>] [--to <agentIds>] [--prompt <text>] [--source-topic <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic relations [--topic <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic tag <list|add|rm|set> [paths...] [--topic <id>] [--json]")
+	fmt.Fprintln(w, "  clowder topic title <title> [--topic <id>] [--from <agentId>] [--json]")
+	fmt.Fprintln(w, "  clowder topic goal <text|-> [--topic <id>] [--from <agentId>] [--json]")
 }
 
 type multiStringFlag []string
@@ -319,6 +325,168 @@ func runTopicTagCLI(args []string, defaultDB string, out io.Writer) error {
 		fmt.Fprintln(out, "已清空标签。")
 	} else {
 		fmt.Fprintf(out, "当前标签：%s\n", strings.Join(updated.Tags, ", "))
+	}
+	return nil
+}
+
+func runTopicTitleCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("topic title", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicFlag := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	fromFlag := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Sender agent ID (empty for manual rename)")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+		"-from": true, "--from": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if title == "" {
+		return fmt.Errorf("missing title (usage: clowder topic title \"简短准确标题\" [--topic <id>])")
+	}
+	topicID := strings.TrimSpace(*topicFlag)
+	if topicID == "" {
+		return fmt.Errorf("missing topic ID (set CLOWDER_TOPIC_ID or pass --topic <id>)")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"title":       title,
+		"fromAgentId": strings.TrimSpace(*fromFlag),
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPut, apiURL+"/api/v1/topics/"+url.PathEscape(topicID)+"/title", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		return parsePeerHTTPError("topic title", resp.StatusCode, body)
+	}
+	if *asJSON {
+		_, err = fmt.Fprintln(out, strings.TrimSpace(string(body)))
+		return err
+	}
+	var res struct {
+		Topic   store.Topic `json:"topic"`
+		Applied bool        `json:"applied"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return err
+	}
+	if res.Applied {
+		fmt.Fprintf(out, "已更新话题标题：「%s」\n", res.Topic.Title)
+	} else if res.Topic.TitleSource == store.TitleSourceManual {
+		fmt.Fprintf(out, "话题标题已由人类手动设定，未覆盖（当前：「%s」）\n", res.Topic.Title)
+	} else {
+		fmt.Fprintf(out, "话题标题未变化：「%s」\n", res.Topic.Title)
+	}
+	return nil
+}
+
+func runTopicGoalCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer) error {
+	fs := flag.NewFlagSet("topic goal", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicFlag := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	fromFlag := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Sender agent ID (empty for manual update)")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+		"-from": true, "--from": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	var goal string
+	if len(rest) == 1 && rest[0] == "-" {
+		if stdin == nil {
+			stdin = os.Stdin
+		}
+		b, err := io.ReadAll(io.LimitReader(stdin, 64*1024))
+		if err != nil {
+			return fmt.Errorf("read goal from stdin: %w", err)
+		}
+		goal = string(b)
+	} else {
+		goal = strings.Join(rest, " ")
+	}
+	goal = strings.TrimSpace(goal)
+	if goal == "" {
+		return fmt.Errorf("missing goal text (usage: clowder topic goal \"目标文本\" [--topic <id>])")
+	}
+	topicID := strings.TrimSpace(*topicFlag)
+	if topicID == "" {
+		return fmt.Errorf("missing topic ID (set CLOWDER_TOPIC_ID or pass --topic <id>)")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"goal":        goal,
+		"fromAgentId": strings.TrimSpace(*fromFlag),
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPut, apiURL+"/api/v1/topics/"+url.PathEscape(topicID)+"/endless-goal", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		return parsePeerHTTPError("topic goal", resp.StatusCode, body)
+	}
+	if *asJSON {
+		_, err = fmt.Fprintln(out, strings.TrimSpace(string(body)))
+		return err
+	}
+	var res struct {
+		Topic   store.Topic `json:"topic"`
+		Applied bool        `json:"applied"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return err
+	}
+	if res.Applied {
+		fmt.Fprintln(out, "已设定本话题无穷模式目标（已对 Agent 锁定为只读）。")
+	} else {
+		fmt.Fprintln(out, "本话题无穷模式目标已锁定且对 Agent 只读，未覆盖。")
 	}
 	return nil
 }

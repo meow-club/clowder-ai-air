@@ -2833,21 +2833,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	stopFlusher()
 	msg, initialSeq, rawReply, finalThinking, finalTools, segHasProgress, didSplit, allSegMsgIDs := seg.finish()
-	cleanReply, textAct := ExtractActionBlock(rawReply, agent.ID, allAgents)
-	if strings.TrimSpace(cleanReply) == "" {
-		cleanReply = ""
-	}
+	cleanReply := strings.TrimSpace(rawReply)
 
 	e.mu.Lock()
 	turnPingReason := slot.pingReason
-	pendingAct := slot.pendingAction
+	act := slot.pendingAction
 	slot.pendingAction = nil
 	cancelReason := slot.cancelReason
 	cancelTopicNote := slot.cancelTopicNote
 	slot.cancelReason = ""
 	slot.cancelTopicNote = ""
 	e.mu.Unlock()
-	act := mergeTurnActions(textAct, pendingAct)
 
 	// If a mid-turn steer opened a fresh trailing segment right as the runtime exited
 	// cleanly with zero additional output and no work attachments, discard the empty trailing stub.
@@ -2880,9 +2876,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				if channel == store.ChannelPublic && act != nil {
 					if act.Title != "" {
 						e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
-					}
-					if act.EndlessGoal != "" {
-						e.maybeApplyAgentEndlessGoal(task.topicID, act.EndlessGoal)
 					}
 					var prevMsg store.Message
 					for i := len(allSegMsgIDs) - 1; i >= 0; i-- {
@@ -3157,27 +3150,112 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if act != nil && act.Title != "" {
 		e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
 	}
-	if act != nil && act.EndlessGoal != "" {
-		e.maybeApplyAgentEndlessGoal(task.topicID, act.EndlessGoal)
-	}
 
 	// Post-completion trigger chain: explicit action -> quiet idle.
 	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
 	return
 }
 
-func (e *Engine) maybeApplyAgentEndlessGoal(topicID, rawGoal string) {
+func (e *Engine) isAgentInActiveDMTurn(topicID, agentID string) bool {
+	if strings.TrimSpace(agentID) == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.slots[slotKey{topicID: topicID, agentID: strings.TrimSpace(agentID)}]
+	return s != nil && s.busy && s.activeChannel == store.ChannelDM
+}
+
+// SetTopicTitle updates a topic title on behalf of an agent (when fromAgentID != "")
+// or manually (when fromAgentID == ""). Agent updates never overwrite a manually set
+// title, returning applied=false in that case.
+func (e *Engine) SetTopicTitle(ctx context.Context, topicID, fromAgentID, rawTitle string) (store.Topic, bool, error) {
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return store.Topic{}, false, err
+	}
+	if tp.Archived {
+		return store.Topic{}, false, errors.New("话题已归档，无法修改标题")
+	}
+	nextTitle := sanitizeTopicTitle(rawTitle)
+	if nextTitle == "" {
+		return store.Topic{}, false, errors.New("标题不能为空或占位文本")
+	}
+	if strings.TrimSpace(fromAgentID) != "" {
+		if e.isAgentInActiveDMTurn(topicID, fromAgentID) {
+			return tp, false, errors.New("私聊（dm）回合不能修改话题标题")
+		}
+		if tp.TitleSource == store.TitleSourceManual {
+			return tp, false, nil
+		}
+		if tp.Title == nextTitle && tp.TitleSource == store.TitleSourceAgent {
+			return tp, false, nil
+		}
+		tp.Title = nextTitle
+		tp.TitleSource = store.TitleSourceAgent
+	} else {
+		tp.Title = nextTitle
+		tp.TitleSource = store.TitleSourceManual
+	}
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return store.Topic{}, false, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, true, nil
+}
+
+// SetTopicEndlessGoal writes the topic's endless-mode goal. When fromAgentID != "",
+// the goal can only be drafted once while empty (and only by the topic lead when set),
+// remaining read-only for all agents afterwards.
+func (e *Engine) SetTopicEndlessGoal(ctx context.Context, topicID, fromAgentID, rawGoal string) (store.Topic, bool, error) {
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return store.Topic{}, false, err
+	}
+	if tp.Archived {
+		return store.Topic{}, false, errors.New("话题已归档，无法设定目标")
+	}
+	if !tp.EndlessMode {
+		return store.Topic{}, false, errors.New("当前话题未开启无穷模式")
+	}
 	nextGoal := sanitizeEndlessGoal(rawGoal)
 	if nextGoal == "" {
-		return
+		return store.Topic{}, false, errors.New("目标内容不能为空")
 	}
-	tp, err := e.store.GetTopic(context.Background(), topicID)
-	if err != nil || !tp.EndlessMode || strings.TrimSpace(tp.EndlessGoal) != "" || strings.TrimSpace(tp.EndlessGoalSource) != "" {
-		return
-	}
-	if updated, ok, uErr := e.store.SetTopicEndlessGoalIfEmpty(context.Background(), topicID, nextGoal, store.EndlessGoalSourceAgent); uErr == nil && ok {
+	agentID := strings.TrimSpace(fromAgentID)
+	if agentID != "" {
+		if e.isAgentInActiveDMTurn(topicID, agentID) {
+			return tp, false, errors.New("私聊（dm）回合不能设定无穷模式目标")
+		}
+		if strings.TrimSpace(tp.EndlessGoal) != "" || strings.TrimSpace(tp.EndlessGoalSource) != "" {
+			return tp, false, nil
+		}
+		if strings.TrimSpace(tp.LeadAgentID) != "" && agentID != strings.TrimSpace(tp.LeadAgentID) {
+			return tp, false, errors.New("仅本话题统筹成员可首次起草无穷模式目标")
+		}
+		updated, ok, err := e.store.SetTopicEndlessGoalIfEmpty(ctx, topicID, nextGoal, store.EndlessGoalSourceAgent)
+		if err != nil {
+			return store.Topic{}, false, err
+		}
+		if !ok {
+			latest, gErr := e.store.GetTopic(ctx, topicID)
+			if gErr == nil {
+				return latest, false, nil
+			}
+			return tp, false, nil
+		}
 		e.publishTopicUpdated(updated)
+		return updated, true, nil
 	}
+	tp.EndlessGoal = nextGoal
+	tp.EndlessGoalSource = store.EndlessGoalSourceManual
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return store.Topic{}, false, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, true, nil
 }
 
 func sanitizeEndlessGoal(raw string) string {
@@ -3195,22 +3273,7 @@ func sanitizeEndlessGoal(raw string) string {
 }
 
 func (e *Engine) maybeApplyAgentTopicTitle(topicID, rawTitle string) {
-	nextTitle := sanitizeTopicTitle(rawTitle)
-	if nextTitle == "" {
-		return
-	}
-	tp, err := e.store.GetTopic(context.Background(), topicID)
-	if err != nil || tp.TitleSource == store.TitleSourceManual {
-		return
-	}
-	if tp.Title == nextTitle && tp.TitleSource == store.TitleSourceAgent {
-		return
-	}
-	tp.Title = nextTitle
-	tp.TitleSource = store.TitleSourceAgent
-	if updated, uErr := e.store.UpdateTopic(context.Background(), tp); uErr == nil {
-		e.publishTopicUpdated(updated)
-	}
+	_, _, _ = e.SetTopicTitle(context.Background(), topicID, "agent", rawTitle)
 }
 
 func sanitizeTopicTitle(raw string) string {

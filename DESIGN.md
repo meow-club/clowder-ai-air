@@ -30,7 +30,7 @@
 1. **显式指令与本地确定性回退（0 延迟）**：
    - 人类显式 `@成员`（支持 `@all`/`@全体`/`@本话题` 与 `#execute`/`#ideate`/`#critique` 标签）或点击拍板卡；
    - 未写 `@` 时：若有成员正在干活，优先实时插话（`Steer`）；否则走本地确定性回退（话题统筹 → 上次 `@` → 最近回复 → 话题偏好 → 首个可用成员）；
-   - Agent 显式协作动作：`"$CLOWDER_BIN" handoff` CLI 命令或回复末尾 `clowder-action` 块（`handoff(to, goal)`、`parallel(tasks, then)`、`done`，未调任何动作默认 `done` 安静落回 `空闲` + 人类未读，零客套 ping-pong）；
+   - Agent 显式带外控制动作：统一走本机 CLI（`"$CLOWDER_BIN" handoff` 单人接力/多人并行、`"$CLOWDER_BIN" topic title` 命名、`"$CLOWDER_BIN" topic goal` 无穷模式首轮起草目标；不调用交接命令即默认安静落回 `空闲` + 人类未读，零客套 ping-pong；正文流绝不解析或剥离任何带内控制块）；
    - Agent 遇到明确选项需要人类拍板或要执行持久/外部副作用（如新建/修改/删除定时任务、未来插件与长期记忆写入）时，调用 `"$CLOWDER_BIN" ask` / `"$CLOWDER_BIN" schedule propose` / `"$CLOWDER_BIN" approve propose` 异步提交结构化审批单（统一落入 `approvals` 单表、进入常驻「收件箱」并在本话题流原位展示审批卡，人类批准后经服务端门禁执行并双通道写回回执）；需要人类自由回复时再调用 `"$CLOWDER_BIN" ping "<简短原因>"` 主动 `@` 人类。
 2. **运行中实时插话（`Steer`）、打断顶替、跨话题感知与同伴私聊（`dm` 通道）**：
    - `internal/runtime` 的 `RunHandle` 暴露 `Steer(ctx, text)`：凡 CLI 支持 ACP 时优先接入共享 `ACPRunner`（如 Antigravity `agy acp`、Grok `grok agent --no-leader stdio`、Devin `devin acp`、DeepSeek `dsh --profile acp`）；Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）、Pi 通过 RPC、Devin ACP 通过 `midTurnPrompts` 原生支持运行中途注入消息；不支持运行中注入的适配器返回 `ErrSteerUnsupported`，人类发言时由引擎自动打断当前回合并立刻以新消息顶替执行（`dm` 私聊仍自动降级为轮末排队）；

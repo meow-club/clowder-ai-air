@@ -59,7 +59,15 @@ func TestLayer1HandoffAndPingHuman(t *testing.T) {
 		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
 		switch {
 		case req.AgentID == "claude" && callCount == 1:
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "实现完毕，请审校。\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校安全边界\"}\n```"})
+			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+				TopicID:     topicID,
+				FromAgentID: "claude",
+				Targets:     []string{"codex"},
+				Goal:        "审校安全边界",
+			}); err != nil {
+				t.Errorf("queue handoff failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "实现完毕，请审校。"})
 		case req.AgentID == "codex" && callCount == 2:
 			// Simulate `$CLOWDER_BIN ping "刷新窗口选 7 天还是 30 天？"` mid-turn.
 			if _, err := engRef.PingHuman(context.Background(), PingHumanInput{
@@ -92,9 +100,8 @@ func TestLayer1HandoffAndPingHuman(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("expected 3 messages (user + claude + codex), got %d", len(msgs))
 	}
-	// Action fence must be stripped from visible content.
-	if strings.Contains(msgs[1].Content, "clowder-action") {
-		t.Fatalf("action fence leaked into visible text: %q", msgs[1].Content)
+	if msgs[1].Content != "实现完毕，请审校。" {
+		t.Fatalf("unexpected claude visible text: %q", msgs[1].Content)
 	}
 	if msgs[2].PingReason != "刷新窗口选 7 天还是 30 天？" {
 		t.Fatalf("expected pingReason on codex reply, got %q", msgs[2].PingReason)
@@ -256,6 +263,8 @@ func TestParallelSimultaneousFinishNeverLeavesWorking(t *testing.T) {
 func TestLayer1ParallelBarrier(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
+	var engRef *Engine
+	var topicID string
 
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		if req.AgentID == "codex" {
@@ -267,14 +276,26 @@ func TestLayer1ParallelBarrier(t *testing.T) {
 		mu.Unlock()
 
 		if req.AgentID == "claude" && n == 1 {
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "兵分两路\n```clowder-action\n{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"各自检查\",\"thenNotify\":\"claude\"}\n```"})
+			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+				TopicID:     topicID,
+				FromAgentID: "claude",
+				Targets:     []string{"codex", "gemini"},
+				Goal:        "各自检查",
+				ThenNotify:  "claude",
+				Parallel:    true,
+			}); err != nil {
+				t.Errorf("queue parallel handoff failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "兵分两路"})
 			return
 		}
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: req.AgentID + " 完成"})
 	})
+	engRef = eng
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "并行屏障"}, nil)
+	topicID = tp.ID
 	_, _ = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 并行查一下"})
 	eng.Wait()
 
@@ -287,6 +308,8 @@ func TestLayer1ParallelBarrier(t *testing.T) {
 func TestAutoHandoffNoSixHopLimit(t *testing.T) {
 	var turns int
 	var mu sync.Mutex
+	var engRef *Engine
+	var topicID string
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		mu.Lock()
 		turns++
@@ -300,11 +323,20 @@ func TestAutoHandoffNoSixHopLimit(t *testing.T) {
 		if req.AgentID == "codex" {
 			next = "claude"
 		}
-		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "接力\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"" + next + "\"]}\n```"})
+		if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+			TopicID:     topicID,
+			FromAgentID: req.AgentID,
+			Targets:     []string{next},
+		}); err != nil {
+			t.Errorf("queue handoff failed: %v", err)
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "接力"})
 	})
+	engRef = eng
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "连续自动接力测试"}, nil)
+	topicID = tp.ID
 	_, _ = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始"})
 	eng.Wait()
 
@@ -1648,27 +1680,6 @@ func TestPostUserMessageFallbackAfterMultiMention(t *testing.T) {
 	}
 }
 
-func TestExtractActionBlockWithTitle(t *testing.T) {
-	agents := []store.Agent{{ID: "claude", Name: "claude", DisplayName: "Claude", Available: true}}
-
-	clean, act := ExtractActionBlock("这里是分析结论。\n```clowder-action\n{\"action\":\"done\",\"title\":\"登录鉴权重构\"}\n```", "claude", agents)
-	if clean != "这里是分析结论。" {
-		t.Fatalf("expected clean reply, got %q", clean)
-	}
-	if act == nil || act.Action != "done" || act.Title != "登录鉴权重构" {
-		t.Fatalf("unexpected action intent: %+v", act)
-	}
-
-	// Omitting action while providing title defaults action to "done" and still strips the block.
-	clean2, act2 := ExtractActionBlock("已定位问题。\n```clowder-action\n{\"title\":\"  数据库锁死排查  \"}\n```", "claude", agents)
-	if clean2 != "已定位问题。" {
-		t.Fatalf("expected clean reply for title-only action, got %q", clean2)
-	}
-	if act2 == nil || act2.Action != "done" || act2.Title != "数据库锁死排查" {
-		t.Fatalf("unexpected title-only action intent: %+v", act2)
-	}
-}
-
 func TestSanitizeTopicTitle(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -1693,6 +1704,8 @@ func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
 	var mu sync.Mutex
 	var prompts []string
 	turn := 0
+	var engRef *Engine
+	var topicID string
 
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		mu.Lock()
@@ -1704,23 +1717,38 @@ func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
 		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
 		switch curTurn {
 		case 1:
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "我先帮你查一下。\n```clowder-action\n{\"action\":\"done\",\"title\":\"排查登录接口报错\"}\n```"})
+			if _, applied, err := engRef.SetTopicTitle(context.Background(), topicID, req.AgentID, "排查登录接口报错"); err != nil || !applied {
+				t.Errorf("turn 1 SetTopicTitle failed: applied=%v err=%v", applied, err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "我先帮你查一下。"})
 		case 2:
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已切到 OAuth 改造。\n```clowder-action\n{\"action\":\"done\",\"title\":\"重构 OAuth 鉴权流程\"}\n```"})
+			if _, applied, err := engRef.SetTopicTitle(context.Background(), topicID, req.AgentID, "重构 OAuth 鉴权流程"); err != nil || !applied {
+				t.Errorf("turn 2 SetTopicTitle failed: applied=%v err=%v", applied, err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已切到 OAuth 改造。"})
 		case 3:
-			// Even if agent tries to rename after manual lock, engine must ignore it.
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已处理。\n```clowder-action\n{\"action\":\"done\",\"title\":\"不该覆盖手动标题\"}\n```"})
+			// Quiet DM turn must be rejected if it tries to rename the public topic.
+			if _, _, err := engRef.SetTopicTitle(context.Background(), topicID, req.AgentID, "DM 不该改标题"); err == nil {
+				t.Errorf("turn 3 DM SetTopicTitle should be rejected")
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "DM 回复。"})
 		default:
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "DM 回复。\n```clowder-action\n{\"action\":\"done\",\"title\":\"DM 不该改标题\"}\n```"})
+			// Even if agent tries to rename after manual lock, engine must ignore it.
+			if _, applied, err := engRef.SetTopicTitle(context.Background(), topicID, req.AgentID, "不该覆盖手动标题"); err != nil || applied {
+				t.Errorf("turn 4 SetTopicTitle should be ignored after manual lock: applied=%v err=%v", applied, err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已处理。"})
 		}
 		emit(runtime.Event{Kind: runtime.EventDone})
 	})
+	engRef = eng
 
 	ctx := context.Background()
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: ""}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	topicID = tp.ID
 	if tp.Title != "新话题" || tp.TitleSource != store.TitleSourceAuto {
 		t.Fatalf("expected auto default topic title, got %+v", tp)
 	}
@@ -1777,12 +1805,6 @@ func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
 	if _, err := st.UpdateTopic(ctx, afterDM); err != nil {
 		t.Fatal(err)
 	}
-
-	// Reset turn counter to 3 by decrementing turn before posting turn 3? Actually curTurn was 4 on DM;
-	// let's make sure case >=3 handles turn 3+ by checking prompts and title protection.
-	mu.Lock()
-	turn = 2 // next turn will be curTurn == 3
-	mu.Unlock()
 
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 继续"}); err != nil {
 		t.Fatal(err)
@@ -2131,40 +2153,41 @@ func waitForAgentSSE(t *testing.T, evCh <-chan SSEEvent, wantType, wantAgentID s
 	}
 }
 
-func TestExtractActionBlockTrailingProseFallback(t *testing.T) {
-	agents := []store.Agent{
-		{ID: "claude", Name: "claude", DisplayName: "Claude", Available: true},
-		{ID: "codex", Name: "codex", DisplayName: "Codex", Available: true},
-	}
+func TestClowderActionTextBlocksArePlainProse(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
 
-	// 1. Short closing sentence after clowder-action fence still extracts handoff and strips only the fence.
-	replyWithTrailingNote := "已完成主实验设计。\n\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校参数\"}\n```\n已通过私聊向 @Codex 同步背景，请接力核查。"
-	clean, act := ExtractActionBlock(replyWithTrailingNote, "claude", agents)
-	if act == nil || act.Action != "handoff" || len(act.Targets) != 1 || act.Targets[0] != "codex" || act.Goal != "审校参数" {
-		t.Fatalf("expected handoff with trailing prose to parse, got %+v", act)
-	}
-	if strings.Contains(clean, "clowder-action") || !strings.Contains(clean, "已完成主实验设计。") || !strings.Contains(clean, "已通过私聊向 @Codex 同步背景") {
-		t.Fatalf("unexpected cleaned reply: %q", clean)
-	}
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		calls = append(calls, req.AgentID)
+		mu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		emit(runtime.Event{
+			Kind: runtime.EventTextDelta,
+			Text: "协议说明：正文里的 ```clowder-action` 或代码块不再触发动作。\n\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"title\":\"不应生效\"}\n```\n\n后续正文完整保留。",
+		})
+	})
 
-	// 2. Example block in the middle followed by long prose or another code fence must NOT falsely trigger.
-	docReply := "协议说明如下：\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"示例\"}\n```\n\n下面还有一段代码示例：\n```go\nfmt.Println(\"ok\")\n```\n" + strings.Repeat("说明文字。", 80)
-	cleanDoc, actDoc := ExtractActionBlock(docReply, "claude", agents)
-	if actDoc != nil {
-		t.Fatalf("expected documentation example not to trigger, got %+v", actDoc)
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "纯正文验证"}, nil)
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 说明一下"}); err != nil {
+		t.Fatalf("post: %v", err)
 	}
-	if cleanDoc != docReply {
-		t.Fatalf("expected doc reply untouched, got %q", cleanDoc)
-	}
+	eng.Wait()
 
-	// 3. Example in middle + valid trailing action block at end -> trailing block wins.
-	bothReply := "引用示例：\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"]}\n```\n\n最终结论如上。\n```clowder-action\n{\"action\":\"done\",\"title\":\"协议说明\"}\n```"
-	cleanBoth, actBoth := ExtractActionBlock(bothReply, "claude", agents)
-	if actBoth == nil || actBoth.Action != "done" || actBoth.Title != "协议说明" {
-		t.Fatalf("expected trailing block to win, got %+v", actBoth)
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 1 || gotCalls[0] != "claude" {
+		t.Fatalf("expected inline/fenced clowder-action text NOT to trigger handoff, got calls=%v", gotCalls)
 	}
-	if strings.HasSuffix(cleanBoth, "```") && strings.Contains(cleanBoth, "协议说明") {
-		t.Fatalf("expected trailing action fence stripped, got %q", cleanBoth)
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	if len(msgs) != 2 || !strings.Contains(msgs[1].Content, "```clowder-action") || !strings.Contains(msgs[1].Content, "后续正文完整保留。") {
+		t.Fatalf("expected message prose preserved verbatim, got %+v", msgs)
+	}
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Title != "纯正文验证" {
+		t.Fatalf("expected title untouched by text block, got %q", tpAfter.Title)
 	}
 }
 
@@ -2183,16 +2206,17 @@ func TestQueueHandoffMidTurnAndLoop(t *testing.T) {
 		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
 		switch {
 		case req.AgentID == "claude" && step == 1:
-			// Simulate `$CLOWDER_BIN handoff codex "审校改动"` followed by a habitual trailing `done` + title block.
+			// Simulate `$CLOWDER_BIN handoff codex "审校改动" --title "双猫接力验证"`.
 			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
 				TopicID:     topicID,
 				FromAgentID: "claude",
 				Targets:     []string{"codex"},
 				Goal:        "审校改动",
+				Title:       "双猫接力验证",
 			}); err != nil {
 				t.Errorf("QueueHandoff failed: %v", err)
 			}
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "第一轮实验方案已写完。\n```clowder-action\n{\"action\":\"done\",\"title\":\"双猫接力验证\"}\n```"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "第一轮实验方案已写完。"})
 		case req.AgentID == "codex" && step == 2:
 			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
 				TopicID:     topicID,
@@ -2240,7 +2264,7 @@ func TestQueueHandoffMidTurnAndLoop(t *testing.T) {
 
 	tpAfter, _ := st.GetTopic(ctx, tp.ID)
 	if tpAfter.Title != "双猫接力验证" {
-		t.Fatalf("expected title preserved from trailing block, got %q", tpAfter.Title)
+		t.Fatalf("expected title preserved from handoff CLI flag, got %q", tpAfter.Title)
 	}
 	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
 	if len(msgs) != 4 {
@@ -2259,6 +2283,8 @@ func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
 	releaseClaudeExit := make(chan struct{})
 	var mu sync.Mutex
 	var calls []string
+	var engRef *Engine
+	var topicID string
 
 	eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
 		mu.Lock()
@@ -2266,7 +2292,15 @@ func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
 		mu.Unlock()
 		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
 		if req.AgentID == "claude" {
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成。\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"复核\"}\n```"})
+			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+				TopicID:     topicID,
+				FromAgentID: "claude",
+				Targets:     []string{"codex"},
+				Goal:        "复核",
+			}); err != nil {
+				t.Errorf("QueueHandoff failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成。"})
 			close(claudePreDone)
 			<-steerCh
 			<-releaseClaudeExit
@@ -2274,9 +2308,11 @@ func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
 		}
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已接手复核。"})
 	})
+	engRef = eng
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "分段保留交接"}, nil)
+	topicID = tp.ID
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始"}); err != nil {
 		t.Fatalf("post u1: %v", err)
 	}

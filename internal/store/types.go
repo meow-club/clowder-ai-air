@@ -366,14 +366,13 @@ type QuotaSnapshot struct {
 	RecordedAt  time.Time  `json:"recordedAt"`
 }
 
-// ActionIntent captures Layer 1 structured control actions emitted by an agent.
+// ActionIntent captures Layer 1 structured control actions emitted by an agent via CLI.
 type ActionIntent struct {
-	Action      string   `json:"action"` // handoff | parallel | done
-	Targets     []string `json:"targets,omitempty"`
-	Goal        string   `json:"goal,omitempty"`
-	ThenNotify  string   `json:"thenNotify,omitempty"` // agentId or "human"
-	Title       string   `json:"title,omitempty"`
-	EndlessGoal string   `json:"endlessGoal,omitempty"`
+	Action     string   `json:"action"` // handoff | parallel | done
+	Targets    []string `json:"targets,omitempty"`
+	Goal       string   `json:"goal,omitempty"`
+	ThenNotify string   `json:"thenNotify,omitempty"` // agentId or "human"
+	Title      string   `json:"title,omitempty"`
 }
 
 // DecisionCard represents an inline human decision prompt attached to a message.

@@ -416,6 +416,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/topics/{id}", s.handleUpdateTopic)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/tags", s.handleSetTopicTags)
+	s.mux.HandleFunc("PUT /api/v1/topics/{id}/title", s.handleSetTopicTitle)
+	s.mux.HandleFunc("PUT /api/v1/topics/{id}/endless-goal", s.handleSetTopicEndlessGoal)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/relations", s.handleListTopicRelations)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/spawn", s.handleSpawnSubtopic)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/archive-subtree", s.handleArchiveTopicSubtree)
@@ -1806,6 +1808,56 @@ func (s *Server) handleQueueHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSetTopicTitle(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		Title       string `json:"title"`
+		FromAgentID string `json:"fromAgentId"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	updated, applied, err := s.engine.SetTopicTitle(r.Context(), topicID, body.FromAgentID, body.Title)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topic":   updated,
+		"applied": applied,
+	})
+}
+
+func (s *Server) handleSetTopicEndlessGoal(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		Goal        string `json:"goal"`
+		FromAgentID string `json:"fromAgentId"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	updated, applied, err := s.engine.SetTopicEndlessGoal(r.Context(), topicID, body.FromAgentID, body.Goal)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topic":   updated,
+		"applied": applied,
+	})
 }
 
 func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
