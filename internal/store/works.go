@@ -113,7 +113,7 @@ func (s *Store) PublishWork(
 	}
 
 	now := time.Now().UTC()
-	nowStr := now.Format(time.RFC3339Nano)
+	nowStr := formatSortableTimestamp(now)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -436,7 +436,7 @@ func (s *Store) UpdateWorkTitle(ctx context.Context, id, title string) (Work, er
 	if title == "" {
 		return Work{}, errors.New("title is required")
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	res, err := s.db.ExecContext(ctx, `UPDATE works SET title = ?, updated_at = ? WHERE id = ?`, title, now, id)
 	if err != nil {
 		return Work{}, err

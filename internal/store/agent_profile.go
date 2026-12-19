@@ -215,7 +215,7 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, patch AgentPr
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET profile_json = ?, updated_at = ?
 		WHERE id = ?`,
-		marshalAgentProfile(next), now.Format(time.RFC3339Nano), existing.ID,
+		marshalAgentProfile(next), formatSortableTimestamp(now), existing.ID,
 	)
 	if err != nil {
 		return Agent{}, err

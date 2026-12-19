@@ -149,7 +149,7 @@ func (s *Store) CreateIngressSource(ctx context.Context, src IngressSourceSecret
 	if src.DefaultTargets == nil {
 		src.DefaultTargets = []string{}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO ingress_sources (
 			id, name, token_prefix, token_hash, hmac_secret,
@@ -204,7 +204,7 @@ func (s *Store) UpdateIngressSource(ctx context.Context, src IngressSourceSecret
 	if maxWakes == 0 {
 		maxWakes = DefaultMaxWakesPerHour
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE ingress_sources SET
 			name = ?, token_prefix = ?, token_hash = ?, hmac_secret = ?,
@@ -246,7 +246,7 @@ func (s *Store) TouchIngressSourceLastEvent(ctx context.Context, id string, at t
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE ingress_sources SET last_event_at = ? WHERE id = ?`, at.UTC().Format(time.RFC3339Nano), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE ingress_sources SET last_event_at = ? WHERE id = ?`, formatSortableTimestamp(at), id)
 	return err
 }
 
@@ -258,7 +258,7 @@ func (s *Store) ClaimEventReceipt(ctx context.Context, sourceID, idempotencyKey 
 	if sourceID == "" || idempotencyKey == "" {
 		return nil, false, errors.New("sourceID and idempotencyKey are required")
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	res, err := s.db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO event_receipts (source_id, idempotency_key, created_at)
 		VALUES (?, ?, ?)`, sourceID, idempotencyKey, now)
@@ -320,7 +320,7 @@ func (s *Store) CountRecentEventWakes(ctx context.Context, sourceID string, sinc
 		SELECT COUNT(*)
 		FROM event_receipts
 		WHERE source_id = ? AND woke = 1 AND created_at >= ?`,
-		strings.ToLower(strings.TrimSpace(sourceID)), since.UTC().Format(time.RFC3339Nano),
+		strings.ToLower(strings.TrimSpace(sourceID)), formatSortableTimestamp(since),
 	).Scan(&count)
 	return count, err
 }

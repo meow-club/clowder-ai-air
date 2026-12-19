@@ -66,7 +66,7 @@ func (s *Store) CreateApproval(ctx context.Context, a Approval) (Approval, error
 		boolToInt(a.AllowNote), string(a.Status), a.ChosenOption, a.DecisionReason,
 		a.DecidedBy, "", string(a.ExecStatus), a.ExecResultJSON,
 		a.ExecSummary, a.ExecError, string(a.WakePolicy),
-		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		formatSortableTimestamp(now), formatSortableTimestamp(now),
 	)
 	if err != nil {
 		return Approval{}, err
@@ -88,7 +88,7 @@ func (s *Store) GetApproval(ctx context.Context, id string) (Approval, error) {
 }
 
 func (s *Store) SetApprovalCardMessage(ctx context.Context, id, cardMessageID string) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE approvals
 		SET card_message_id = ?, updated_at = ?
@@ -171,7 +171,7 @@ func (s *Store) ResolveApprovalCAS(
 	reason string,
 	decidedBy string,
 ) (Approval, bool, error) {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE approvals
 		SET status = ?, chosen_option = ?, decision_reason = ?, decided_by = ?, decided_at = ?, updated_at = ?
@@ -192,7 +192,7 @@ func (s *Store) ResolveApprovalCAS(
 
 // CancelApprovalCAS atomically cancels a still-pending approval.
 func (s *Store) CancelApprovalCAS(ctx context.Context, id, reason string) (Approval, bool, error) {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE approvals
 		SET status = 'canceled', decision_reason = ?, decided_at = ?, updated_at = ?
@@ -219,7 +219,7 @@ func (s *Store) UpdateApprovalExecution(
 	execSummary string,
 	execErr string,
 ) (Approval, error) {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE approvals
 		SET exec_status = ?, exec_result_json = ?, exec_summary = ?, exec_error = ?, updated_at = ?

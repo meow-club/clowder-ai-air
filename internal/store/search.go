@@ -236,7 +236,7 @@ func (s *Store) searchTopics(ctx context.Context, terms []string, opts SearchOpt
 	}
 	if !opts.Since.IsZero() {
 		where = append(where, `t.updated_at >= ?`)
-		args = append(args, opts.Since.UTC().Format(time.RFC3339Nano))
+		args = append(args, formatSortableTimestamp(opts.Since))
 	}
 	if hasArchived {
 		switch opts.Archived {
@@ -381,7 +381,7 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 	}
 	if !opts.Since.IsZero() {
 		where = append(where, `m.created_at >= ?`)
-		args = append(args, opts.Since.UTC().Format(time.RFC3339Nano))
+		args = append(args, formatSortableTimestamp(opts.Since))
 	}
 	if hasArchived {
 		switch opts.Archived {

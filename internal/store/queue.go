@@ -128,7 +128,7 @@ func (s *Store) EnqueueTopicEntry(ctx context.Context, entry QueueEntry) (QueueE
 		entry.ID, entry.TopicID, string(entry.SourceType), entry.SourceMessageID, entry.SenderName,
 		entry.Content, string(attsJSON), string(targetsJSON), entry.Mode, boolToInt(entry.Critique),
 		entry.HandoffGoal, entry.RoutingNote, entry.HopDepth, entry.ThenNotify, entry.Priority,
-		manualPos, entry.CreatedAt.UTC().Format(time.RFC3339Nano),
+		manualPos, formatSortableTimestamp(entry.CreatedAt),
 	)
 	if err != nil {
 		return QueueEntry{}, 0, fmt.Errorf("insert queue entry: %w", err)

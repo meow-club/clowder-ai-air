@@ -218,7 +218,7 @@ func (s *Store) SetTopicTags(ctx context.Context, topicID string, rawTags []stri
 		return Topic{}, err
 	}
 	tags := NormalizeTagPaths(rawTags)
-	nowRaw := time.Now().UTC().Format(time.RFC3339Nano)
+	nowRaw := formatSortableTimestamp(time.Now())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Topic{}, err

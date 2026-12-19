@@ -1,6 +1,8 @@
 package store
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -132,5 +134,69 @@ func TestDiffSchemaTablesCatchesUnregisteredAndStale(t *testing.T) {
 	}
 	if len(missing) != 1 || missing[0] != "obsolete" {
 		t.Fatalf("expected missing=[obsolete], got %v", missing)
+	}
+}
+
+func TestStoreNoVariableWidthRFC3339NanoWrites(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if strings.Contains(string(raw), ".Format(time.RFC3339Nano)") {
+			t.Errorf("%s uses variable-width .Format(time.RFC3339Nano); use formatSortableTimestamp() so SQLite lexicographic ordering matches nanosecond chronology", name)
+		}
+	}
+}
+
+func TestSortableTimestampColumnsCoverSchema(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "ts-guard.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer s.Close()
+
+	registered := map[string]map[string]bool{}
+	for _, spec := range sortableTimestampColumns {
+		if registered[spec.table] == nil {
+			registered[spec.table] = map[string]bool{}
+		}
+		for _, col := range spec.cols {
+			registered[spec.table][col] = true
+		}
+	}
+
+	for table := range allowedBusinessTables {
+		if table == "messages_fts" {
+			continue
+		}
+		rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+		if err != nil {
+			t.Fatalf("PRAGMA table_info(%s): %v", table, err)
+		}
+		for rows.Next() {
+			var cid int
+			var colName, colType string
+			var notNull, pk int
+			var dflt any
+			if err := rows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk); err != nil {
+				_ = rows.Close()
+				t.Fatalf("scan table_info(%s): %v", table, err)
+			}
+			if strings.HasSuffix(colName, "_at") && strings.EqualFold(colType, "TEXT") {
+				if !registered[table][colName] {
+					t.Errorf("timestamp column %s.%s is missing from sortableTimestampColumns in internal/store/store.go", table, colName)
+				}
+			}
+		}
+		_ = rows.Close()
 	}
 }

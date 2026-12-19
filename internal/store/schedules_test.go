@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestListScheduleRunsIsolatesHistoryInReusedTopic(t *testing.T) {
@@ -228,11 +230,11 @@ func TestListScheduleRunsIsolatesHistoryInReusedTopic(t *testing.T) {
 
 func TestRFC3339NanoTrailingZeroOrdering(t *testing.T) {
 	ctx := context.Background()
-	st, err := Open(":memory:")
+	dbPath := filepath.Join(t.TempDir(), "ts-order.db")
+	st, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	defer st.Close()
 
 	sc, err := st.CreateSchedule(ctx, Schedule{
 		Name:     "秒级排序回归",
@@ -260,14 +262,52 @@ func TestRFC3339NanoTrailingZeroOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Force RFC3339Nano strings with trimmed trailing zeros where raw ASCII order would invert ('Z' > '.' and 'Z' > '1').
+	m3, err := st.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderSchedule, ScheduleMeta: meta, Content: "t3", Status: StatusComplete})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Also test a public user message for incremental scan boundary comparison.
+	u1, err := st.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "user-after-59", Status: StatusComplete})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate legacy DB rows written with variable-width RFC3339Nano and non-UTC offset.
 	for id, ts := range map[string]string{
 		m0.ID: "2026-12-19T12:03:30Z",
 		m1.ID: "2026-12-19T12:03:30.59Z",
-		m2.ID: "2026-12-19T12:03:30.591234Z",
+		m2.ID: "2026-12-19T20:03:30.591+08:00", // UTC 12:03:30.591000000Z
+		m3.ID: "2026-12-19T12:03:30.591234Z",
+		u1.ID: "2026-12-19T12:03:30.591234Z",
 	} {
 		if _, err := st.db.ExecContext(ctx, `UPDATE messages SET created_at = ? WHERE id = ?`, ts, id); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open triggers idempotent migrateSortableTimestamps normalization.
+	st, err = Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer st.Close()
+
+	wantStored := map[string]string{
+		m0.ID: "2026-12-19T12:03:30.000000000Z",
+		m1.ID: "2026-12-19T12:03:30.590000000Z",
+		m2.ID: "2026-12-19T12:03:30.591000000Z",
+		m3.ID: "2026-12-19T12:03:30.591234000Z",
+	}
+	for id, want := range wantStored {
+		var got string
+		if err := st.db.QueryRowContext(ctx, `SELECT created_at FROM messages WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatalf("query created_at(%s): %v", id, err)
+		}
+		if got != want {
+			t.Fatalf("message %s created_at normalized to %q, want %q", id, got, want)
 		}
 	}
 
@@ -275,7 +315,23 @@ func TestRFC3339NanoTrailingZeroOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs) != 3 || runs[0].MessageID != m2.ID || runs[1].MessageID != m1.ID || runs[2].MessageID != m0.ID {
-		t.Fatalf("expected newest-first [m2, m1, m0], got %+v", runs)
+	if len(runs) != 4 || runs[0].MessageID != m3.ID || runs[1].MessageID != m2.ID || runs[2].MessageID != m1.ID || runs[3].MessageID != m0.ID {
+		t.Fatalf("expected newest-first [m3, m2, m1, m0], got %+v", runs)
+	}
+
+	// Native SQL > comparison against trimmed-zero boundary (.59) must find u1 (.591234).
+	since59, _ := time.Parse(time.RFC3339Nano, "2026-12-19T12:03:30.59Z")
+	cnt, err := st.CountCompletedPublicMessagesSince(ctx, since59)
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected 1 public message after .59Z, got cnt=%d err=%v", cnt, err)
+	}
+	gotMsgs, err := st.ListRecentPublicMessagesSince(ctx, since59, 10)
+	if err != nil || len(gotMsgs) != 1 || gotMsgs[0].MessageID != u1.ID {
+		t.Fatalf("expected [u1] after .59Z, got %+v err=%v", gotMsgs, err)
+	}
+
+	// Verify second migration pass is a no-op / idempotent.
+	if err := st.migrateSortableTimestamps(ctx); err != nil {
+		t.Fatalf("idempotent second migration failed: %v", err)
 	}
 }

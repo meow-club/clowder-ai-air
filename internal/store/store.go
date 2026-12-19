@@ -511,6 +511,110 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	if err := s.migrateAgentCustomNames(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateSortableTimestamps(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+// sortableTimestampColumns lists every TEXT timestamp column across all business tables
+// that must be stored in fixed-width UTC RFC3339Nano ("2006-01-02T15:04:05.000000000Z")
+// so native SQLite string ordering & range comparisons match exact nanosecond chronology.
+var sortableTimestampColumns = []struct {
+	table string
+	cols  []string
+}{
+	{"agents", []string{"created_at", "updated_at"}},
+	{"projects", []string{"created_at"}},
+	{"topics", []string{"archived_at", "created_at", "updated_at", "last_activity_at"}},
+	{"topic_projects", []string{"added_at"}},
+	{"messages", []string{"created_at", "updated_at"}},
+	{"agent_sessions", []string{"updated_at"}},
+	{"agent_seen_messages", []string{"seen_at"}},
+	{"settings", []string{"updated_at"}},
+	{"works", []string{"created_at", "updated_at"}},
+	{"work_versions", []string{"created_at"}},
+	{"ingress_sources", []string{"last_event_at", "created_at", "updated_at"}},
+	{"event_receipts", []string{"created_at"}},
+	{"quota_snapshots", []string{"resets_at", "recorded_at"}},
+	{"schedules", []string{"last_run_at", "last_check_at", "next_run_at", "created_at", "updated_at"}},
+	{"topic_tags", []string{"created_at"}},
+	{"queue_entries", []string{"created_at"}},
+	{"approvals", []string{"decided_at", "created_at", "updated_at"}},
+}
+
+// migrateSortableTimestamps idempotently normalizes legacy variable-width RFC3339Nano
+// timestamps (e.g. "2026-12-19T12:03:30.59Z" or "+08:00") into fixed 30-byte UTC
+// ("2006-01-02T15:04:05.000000000Z"). Fast pure-SQL updates handle standard UTC rows
+// in place, with a Go fallback for any non-UTC offset rows.
+func (s *Store) migrateSortableTimestamps(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin sortable timestamp migration: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, spec := range sortableTimestampColumns {
+		for _, col := range spec.cols {
+			// Whole-second UTC: "2026-12-19T12:03:30Z" -> "2026-12-19T12:03:30.000000000Z"
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+				UPDATE %s
+				SET %s = substr(%s, 1, 19) || '.000000000Z'
+				WHERE length(%s) = 20 AND substr(%s, 20, 1) = 'Z'`,
+				spec.table, col, col, col, col,
+			)); err != nil {
+				return fmt.Errorf("normalize whole-second %s.%s: %w", spec.table, col, err)
+			}
+			// Trimmed fractional UTC: "2026-12-19T12:03:30.59Z" -> "2026-12-19T12:03:30.590000000Z"
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+				UPDATE %s
+				SET %s = substr(%s, 1, length(%s) - 1) || substr('000000000', 1, 30 - length(%s)) || 'Z'
+				WHERE length(%s) BETWEEN 22 AND 29 AND substr(%s, 20, 1) = '.' AND substr(%s, -1, 1) = 'Z'`,
+				spec.table, col, col, col, col, col, col, col,
+			)); err != nil {
+				return fmt.Errorf("normalize fractional %s.%s: %w", spec.table, col, err)
+			}
+			// Fallback for any remaining non-canonical timestamps (e.g. non-UTC timezone offsets).
+			rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+				SELECT rowid, %s FROM %s
+				WHERE %s != '' AND NOT (length(%s) = 30 AND substr(%s, 20, 1) = '.' AND substr(%s, 30, 1) = 'Z')`,
+				col, spec.table, col, col, col, col,
+			))
+			if err != nil {
+				return fmt.Errorf("scan non-canonical %s.%s: %w", spec.table, col, err)
+			}
+			type rowFix struct {
+				rowid int64
+				fixed string
+			}
+			var fixes []rowFix
+			for rows.Next() {
+				var rowid int64
+				var raw string
+				if sErr := rows.Scan(&rowid, &raw); sErr != nil {
+					_ = rows.Close()
+					return sErr
+				}
+				if parsed := parseStoredTime(raw); !parsed.IsZero() {
+					fixes = append(fixes, rowFix{rowid: rowid, fixed: formatSortableTimestamp(parsed)})
+				}
+			}
+			if rErr := rows.Err(); rErr != nil {
+				_ = rows.Close()
+				return rErr
+			}
+			_ = rows.Close()
+			for _, f := range fixes {
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET %s = ? WHERE rowid = ?`, spec.table, col), f.fixed, f.rowid); err != nil {
+					return fmt.Errorf("update fallback %s.%s rowid=%d: %w", spec.table, col, f.rowid, err)
+				}
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit sortable timestamp migration: %w", err)
+	}
 	return nil
 }
 
@@ -558,7 +662,7 @@ func (s *Store) migrateSeenMessagesBackfill(ctx context.Context) error {
 	if val == "1" {
 		return nil
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	_, err = s.db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO agent_seen_messages (topic_id, agent_id, message_id, seen_at)
 		SELECT s.topic_id, s.agent_id, m.id, ?
@@ -593,7 +697,7 @@ func (s *Store) MarkInterruptedStreamingMessages(ctx context.Context) (int64, er
 // `working` topics while sparing messages/topics still actively draining in a predecessor
 // instance during hot handover.
 func (s *Store) MarkInterruptedStreamingMessagesExcept(ctx context.Context, keepTopicIDs, keepMessageIDs []string) (int64, error) {
-	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	nowStr := formatSortableTimestamp(time.Now())
 	var (
 		res sql.Result
 		err error
@@ -660,7 +764,7 @@ func (s *Store) MarkSpecificStreamingMessagesInterrupted(ctx context.Context, sl
 	if len(slots) == 0 {
 		return nil
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	nowStr := formatSortableTimestamp(time.Now())
 	affectedSeen := make(map[string]struct{}, len(slots))
 	var affectedTopics []string
 	for _, sl := range slots {
@@ -963,7 +1067,7 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"), marshalAgentProfile(a.Profile),
-		boolToInt(a.Available), a.SortOrder, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		boolToInt(a.Available), a.SortOrder, formatSortableTimestamp(now), formatSortableTimestamp(now),
 	)
 	if err != nil {
 		return Agent{}, err
@@ -999,7 +1103,7 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 		WHERE id = ?`,
 		a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"), marshalAgentProfile(a.Profile),
-		boolToInt(a.Available), a.UpdatedAt.Format(time.RFC3339Nano), a.ID,
+		boolToInt(a.Available), formatSortableTimestamp(a.UpdatedAt), a.ID,
 	)
 	if err != nil {
 		return Agent{}, err
@@ -1078,7 +1182,7 @@ func (s *Store) ClearAgentAccountID(ctx context.Context, accountID string) error
 	}
 	_ = rows.Close()
 
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	if _, err := s.db.ExecContext(ctx, `UPDATE agents SET account_id = '', updated_at = ? WHERE account_id = ?`, now, accountID); err != nil {
 		return err
 	}
@@ -1179,7 +1283,7 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 	}
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)`,
-		p.ID, p.Name, p.Path, p.CreatedAt.Format(time.RFC3339Nano),
+		p.ID, p.Name, p.Path, formatSortableTimestamp(p.CreatedAt),
 	)
 	if err != nil {
 		return Project{}, err
@@ -1438,9 +1542,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 	archivedAtRaw := ""
 	if t.Archived {
 		if t.ArchivedAt != nil {
-			archivedAtRaw = t.ArchivedAt.UTC().Format(time.RFC3339Nano)
+			archivedAtRaw = formatSortableTimestamp(*t.ArchivedAt)
 		} else {
-			archivedAtRaw = now.Format(time.RFC3339Nano)
+			archivedAtRaw = formatSortableTimestamp(now)
 		}
 	}
 	if !t.Archived && t.Pinned && t.SortOrder == 0 {
@@ -1456,17 +1560,17 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, endless_mode, endless_rounds, endless_goal, endless_goal_source, source_topic_id, source_message_id, spawn_depth, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at, last_activity_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), strings.TrimSpace(t.SourceTopicID), strings.TrimSpace(t.SourceMessageID), max(0, t.SpawnDepth), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
-		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), formatSortableTimestamp(t.LastActivityAt),
+		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, formatSortableTimestamp(now), formatSortableTimestamp(now), formatSortableTimestamp(t.LastActivityAt),
 	)
 	if err != nil {
 		return Topic{}, err
 	}
 
-	if err := insertTopicProjects(ctx, tx, t.ID, projectIDs, now.Format(time.RFC3339Nano)); err != nil {
+	if err := insertTopicProjects(ctx, tx, t.ID, projectIDs, formatSortableTimestamp(now)); err != nil {
 		return Topic{}, err
 	}
 	if len(t.Tags) > 0 {
-		if err := replaceTopicTagsTx(ctx, tx, t.ID, NormalizeTagPaths(t.Tags), now.Format(time.RFC3339Nano)); err != nil {
+		if err := replaceTopicTagsTx(ctx, tx, t.ID, NormalizeTagPaths(t.Tags), formatSortableTimestamp(now)); err != nil {
 			return Topic{}, err
 		}
 	}
@@ -1538,11 +1642,11 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	archivedAtRaw := ""
 	if t.Archived {
 		if t.ArchivedAt != nil && !t.ArchivedAt.IsZero() {
-			archivedAtRaw = t.ArchivedAt.UTC().Format(time.RFC3339Nano)
+			archivedAtRaw = formatSortableTimestamp(*t.ArchivedAt)
 		} else if existing.ArchivedAt != nil && !existing.ArchivedAt.IsZero() {
-			archivedAtRaw = existing.ArchivedAt.UTC().Format(time.RFC3339Nano)
+			archivedAtRaw = formatSortableTimestamp(*existing.ArchivedAt)
 		} else {
-			archivedAtRaw = t.UpdatedAt.Format(time.RFC3339Nano)
+			archivedAtRaw = formatSortableTimestamp(t.UpdatedAt)
 		}
 	}
 
@@ -1554,7 +1658,7 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 		WHERE id = ?`,
 		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
 		t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), strings.TrimSpace(t.SourceTopicID), strings.TrimSpace(t.SourceMessageID), max(0, t.SpawnDepth), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
-		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), formatSortableTimestamp(t.LastActivityAt), t.ID,
+		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, formatSortableTimestamp(t.UpdatedAt), formatSortableTimestamp(t.LastActivityAt), t.ID,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -1572,7 +1676,7 @@ func (s *Store) SetTopicEndlessGoalIfEmpty(ctx context.Context, topicID, goal, s
 	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET endless_goal = ?, endless_goal_source = ?, updated_at = ? WHERE id = ? AND endless_goal = '' AND endless_goal_source = ''`,
-		goal, source, time.Now().UTC().Format(time.RFC3339Nano), topicID,
+		goal, source, formatSortableTimestamp(time.Now()), topicID,
 	)
 	if err != nil {
 		return Topic{}, false, err
@@ -1590,7 +1694,7 @@ func (s *Store) SetTopicEndlessGoalIfEmpty(ctx context.Context, topicID, goal, s
 func (s *Store) IncrementTopicEndlessRound(ctx context.Context, topicID string) (Topic, bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET endless_rounds = endless_rounds + 1, updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
-		time.Now().UTC().Format(time.RFC3339Nano), topicID,
+		formatSortableTimestamp(time.Now()), topicID,
 	)
 	if err != nil {
 		return Topic{}, false, err
@@ -1608,7 +1712,7 @@ func (s *Store) IncrementTopicEndlessRound(ctx context.Context, topicID string) 
 func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status TopicStatus, statusNote, needsReplyNote string) (Topic, error) {
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = ?, updated_at = ? WHERE id = ?`,
-		string(status), statusNote, needsReplyNote, time.Now().UTC().Format(time.RFC3339Nano), topicID,
+		string(status), statusNote, needsReplyNote, formatSortableTimestamp(time.Now()), topicID,
 	); err != nil {
 		return Topic{}, err
 	}
@@ -1619,7 +1723,7 @@ func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status To
 func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, status TopicStatus, statusNote string) (Topic, bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = '', updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
-		string(status), statusNote, time.Now().UTC().Format(time.RFC3339Nano), topicID,
+		string(status), statusNote, formatSortableTimestamp(time.Now()), topicID,
 	)
 	if err != nil {
 		return Topic{}, false, err
@@ -1644,7 +1748,7 @@ func (s *Store) TouchTopicActivity(ctx context.Context, topicID string) (Topic, 
 	if _, err := s.db.ExecContext(
 		ctx,
 		`UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`,
-		now.Format(time.RFC3339Nano),
+		formatSortableTimestamp(now),
 		formatSortableTimestamp(now),
 		topicID,
 	); err != nil {
@@ -1790,7 +1894,7 @@ func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs
 	if _, err := s.GetTopic(ctx, topicID); err != nil {
 		return Topic{}, err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Topic{}, err
@@ -1919,18 +2023,18 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID,
 		m.PeerTopicID, m.PeerTopicTitle, string(m.PeerDirection), m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking,
 		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, m.ApprovalID, workRefJSON, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, scheduleMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
-		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
+		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, formatSortableTimestamp(now),
 	)
 	if err != nil {
 		return Message{}, err
 	}
 
 	if m.Channel == ChannelPublic {
-		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), formatSortableTimestamp(now), m.TopicID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, formatSortableTimestamp(now), formatSortableTimestamp(now), m.TopicID); err != nil {
 			return Message{}, err
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, formatSortableTimestamp(now), m.TopicID); err != nil {
 			return Message{}, err
 		}
 	}
@@ -2045,7 +2149,7 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 		m.Attachments = []Attachment{}
 	}
 	if m.Status != StatusStreaming {
-		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		nowStr := formatSortableTimestamp(time.Now())
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE messages SET
 				content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
@@ -2119,7 +2223,7 @@ func (s *Store) PromoteMessageToTail(ctx context.Context, messageID string) (Mes
 	}
 	if currentSeq < maxSeq {
 		nextSeq := maxSeq + 1
-		if _, err := tx.ExecContext(ctx, `UPDATE messages SET seq = ?, created_at = ? WHERE id = ?`, nextSeq, now.Format(time.RFC3339Nano), messageID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET seq = ?, created_at = ? WHERE id = ?`, nextSeq, formatSortableTimestamp(now), messageID); err != nil {
 			return Message{}, err
 		}
 	}
@@ -2167,16 +2271,16 @@ func (s *Store) SealMessageSegment(ctx context.Context, m Message) (Message, err
 			work_refs_json = ?, routing_note = ?, status = ?, updated_at = ?
 		WHERE id = ?`,
 		m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"),
-		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, string(StatusComplete), now.Format(time.RFC3339Nano), m.ID,
+		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, string(StatusComplete), formatSortableTimestamp(now), m.ID,
 	); err != nil {
 		return Message{}, err
 	}
 	if channelRaw == "" || channelRaw == string(ChannelPublic) {
-		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), formatSortableTimestamp(now), m.TopicID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, formatSortableTimestamp(now), formatSortableTimestamp(now), m.TopicID); err != nil {
 			return Message{}, err
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, formatSortableTimestamp(now), m.TopicID); err != nil {
 			return Message{}, err
 		}
 	}
@@ -2264,7 +2368,7 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 	updatedAtStr := ""
 	if m.Status != StatusStreaming {
 		m.UpdatedAt = now
-		updatedAtStr = now.Format(time.RFC3339Nano)
+		updatedAtStr = formatSortableTimestamp(now)
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -2274,7 +2378,7 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 			updated_at = CASE WHEN ? != '' THEN ? ELSE updated_at END
 		WHERE id = ?`,
 		m.Seq, m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
-		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, createdAt.Format(time.RFC3339Nano),
+		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, formatSortableTimestamp(createdAt),
 		updatedAtStr, updatedAtStr, m.ID,
 	)
 	if err != nil {
@@ -2282,11 +2386,11 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 	}
 
 	if (channelRaw == "" || channelRaw == string(ChannelPublic)) && (m.Status == StatusComplete || m.Status == StatusError) {
-		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), formatSortableTimestamp(now), m.TopicID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`, formatSortableTimestamp(now), formatSortableTimestamp(now), m.TopicID); err != nil {
 			return Message{}, err
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, formatSortableTimestamp(now), m.TopicID); err != nil {
 			return Message{}, err
 		}
 	}
@@ -2443,7 +2547,7 @@ const publicMessageEffectiveTSExpr = `COALESCE(NULLIF(m.updated_at, ''), m.creat
 func (s *Store) HasUserMessageSince(ctx context.Context, since time.Time) (bool, error) {
 	sinceStr := ""
 	if !since.IsZero() {
-		sinceStr = since.UTC().Format(time.RFC3339Nano)
+		sinceStr = formatSortableTimestamp(since)
 	}
 	var count int
 	var err error
@@ -2456,7 +2560,7 @@ func (s *Store) HasUserMessageSince(ctx context.Context, since time.Time) (bool,
 		err = s.db.QueryRowContext(ctx, `
 			SELECT COUNT(1) FROM messages m
 			WHERE m.sender_type = 'user' AND (m.channel = '' OR m.channel = 'public')
-			  AND TRIM(m.content) != '' AND rtrim(`+publicMessageEffectiveTSExpr+`, 'Z') > rtrim(?, 'Z')`,
+			  AND TRIM(m.content) != '' AND `+publicMessageEffectiveTSExpr+` > ?`,
 			sinceStr,
 		).Scan(&count)
 	}
@@ -2486,8 +2590,8 @@ func (s *Store) CountCompletedPublicMessagesSince(ctx context.Context, since tim
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			  AND rtrim(`+publicMessageEffectiveTSExpr+`, 'Z') > rtrim(?, 'Z')`,
-			since.UTC().Format(time.RFC3339Nano),
+			  AND `+publicMessageEffectiveTSExpr+` > ?`,
+			formatSortableTimestamp(since),
 		).Scan(&count)
 	}
 	return count, err
@@ -2546,7 +2650,7 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			ORDER BY rtrim(effective_ts, 'Z') DESC, m.id DESC
+			ORDER BY effective_ts DESC, m.id DESC
 			LIMIT ?`, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
@@ -2558,9 +2662,9 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			  AND rtrim(`+publicMessageEffectiveTSExpr+`, 'Z') > rtrim(?, 'Z')
-			ORDER BY rtrim(effective_ts, 'Z') ASC, m.id ASC
-			LIMIT ?`, since.UTC().Format(time.RFC3339Nano), limit)
+			  AND `+publicMessageEffectiveTSExpr+` > ?
+			ORDER BY effective_ts ASC, m.id ASC
+			LIMIT ?`, formatSortableTimestamp(since), limit)
 	}
 	if err != nil {
 		return nil, err
@@ -2599,7 +2703,7 @@ func (s *Store) ListLatestPublicMessagesForTopic(ctx context.Context, topicID st
 		  AND m.status != 'streaming'
 		  AND m.sender_type IN ('user', 'agent')
 		  AND TRIM(m.content) != ''
-		ORDER BY rtrim(effective_ts, 'Z') DESC, m.seq DESC
+		ORDER BY effective_ts DESC, m.seq DESC
 		LIMIT ?`, topicID, limit)
 	if err != nil {
 		return nil, err
@@ -2634,7 +2738,7 @@ func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (A
 }
 
 func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agent_sessions (topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, last_context_hash, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -2721,7 +2825,7 @@ func (s *Store) MarkMessagesSeen(ctx context.Context, topicID, agentID string, m
 	if len(messageIDs) == 0 {
 		return nil
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -2760,7 +2864,7 @@ func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 }
 
 func (s *Store) SetSetting(ctx context.Context, key, value string) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,

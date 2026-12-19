@@ -71,7 +71,7 @@ func formatOptTime(t *time.Time) string {
 	if t == nil || t.IsZero() {
 		return ""
 	}
-	return t.UTC().Format(time.RFC3339Nano)
+	return formatSortableTimestamp(*t)
 }
 
 func normalizeScheduleDefaults(s *Schedule) {
@@ -118,7 +118,7 @@ func (s *Store) CreateSchedule(ctx context.Context, sched Schedule) (Schedule, e
 		string(sched.TopicMode), strings.TrimSpace(sched.TopicID), boolToInt(sched.FreshSession), boolToInt(sched.Enabled),
 		formatOptTime(sched.LastRunAt), sched.LastStatus, sched.LastError, strings.TrimSpace(sched.LastTopicID),
 		formatOptTime(sched.LastCheckAt), sched.LastCheckStatus, sched.LastCheckSummary,
-		formatOptTime(sched.NextRunAt), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		formatOptTime(sched.NextRunAt), formatSortableTimestamp(now), formatSortableTimestamp(now),
 	)
 	if err != nil {
 		return Schedule{}, err
@@ -177,7 +177,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, sched Schedule) (Schedule, e
 		string(sched.TopicMode), strings.TrimSpace(sched.TopicID), boolToInt(sched.FreshSession), boolToInt(sched.Enabled),
 		formatOptTime(sched.LastRunAt), sched.LastStatus, sched.LastError, strings.TrimSpace(sched.LastTopicID),
 		formatOptTime(sched.LastCheckAt), sched.LastCheckStatus, sched.LastCheckSummary,
-		formatOptTime(sched.NextRunAt), sched.UpdatedAt.Format(time.RFC3339Nano), sched.ID,
+		formatOptTime(sched.NextRunAt), formatSortableTimestamp(sched.UpdatedAt), sched.ID,
 	)
 	if err != nil {
 		return Schedule{}, err
@@ -193,8 +193,8 @@ func (s *Store) ClaimScheduleTick(ctx context.Context, id string, prevNextRun, n
 		UPDATE schedules
 		SET next_run_at = ?, updated_at = ?
 		WHERE id = ? AND enabled = 1 AND next_run_at = ?`,
-		newNextRun.UTC().Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
-		id, prevNextRun.UTC().Format(time.RFC3339Nano),
+		formatSortableTimestamp(newNextRun), formatSortableTimestamp(now),
+		id, formatSortableTimestamp(prevNextRun),
 	)
 	if err != nil {
 		return false, err
@@ -204,7 +204,7 @@ func (s *Store) ClaimScheduleTick(ctx context.Context, id string, prevNextRun, n
 }
 
 func (s *Store) UpdateScheduleRunState(ctx context.Context, id string, lastRunAt *time.Time, lastStatus, lastError, lastTopicID, boundTopicID string) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	if lastRunAt != nil {
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE schedules
@@ -230,7 +230,7 @@ func (s *Store) UpdateScheduleRunState(ctx context.Context, id string, lastRunAt
 }
 
 func (s *Store) UpdateScheduleCheckState(ctx context.Context, id string, checkAt time.Time, status, summary string) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := formatSortableTimestamp(time.Now())
 	t := checkAt.UTC()
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE schedules
@@ -282,7 +282,7 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 			WHERE m.sender_type = 'schedule'
 			  AND json_valid(m.schedule_meta_json)
 			  AND json_extract(m.schedule_meta_json, '$.scheduleId') = ?
-			ORDER BY rtrim(m.created_at, 'Z') DESC, m.seq DESC
+			ORDER BY m.created_at DESC, m.seq DESC
 			LIMIT ?
 		)
 		SELECT
@@ -344,7 +344,7 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 				LIMIT 1
 			), '') AS last_error_text
 		FROM target_runs tr
-		ORDER BY rtrim(tr.created_at, 'Z') DESC, tr.seq DESC`, scheduleID, limit)
+		ORDER BY tr.created_at DESC, tr.seq DESC`, scheduleID, limit)
 	if err != nil {
 		return nil, err
 	}

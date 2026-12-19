@@ -30,11 +30,11 @@ func (s *Store) ListUsageRows(ctx context.Context, since, until time.Time) ([]Us
 	where = append(where, `m.sender_type = 'agent'`, `m.status != 'streaming'`)
 	if !since.IsZero() {
 		where = append(where, `m.created_at >= ?`)
-		args = append(args, since.UTC().Format(time.RFC3339Nano))
+		args = append(args, formatSortableTimestamp(since))
 	}
 	if !until.IsZero() {
 		where = append(where, `m.created_at < ?`)
-		args = append(args, until.UTC().Format(time.RFC3339Nano))
+		args = append(args, formatSortableTimestamp(until))
 	}
 
 	query := `
@@ -159,12 +159,12 @@ func (s *Store) InsertQuotaSnapshot(ctx context.Context, snap QuotaSnapshot, min
 
 	resetsRaw := ""
 	if snap.ResetsAt != nil && !snap.ResetsAt.IsZero() {
-		resetsRaw = snap.ResetsAt.UTC().Format(time.RFC3339Nano)
+		resetsRaw = formatSortableTimestamp(*snap.ResetsAt)
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO quota_snapshots(provider, account, window_name, used_percent, resets_at, recorded_at)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, snap.Provider, snap.Account, snap.WindowName, snap.UsedPercent, resetsRaw, snap.RecordedAt.UTC().Format(time.RFC3339Nano))
+	`, snap.Provider, snap.Account, snap.WindowName, snap.UsedPercent, resetsRaw, formatSortableTimestamp(snap.RecordedAt))
 	return err
 }
 
@@ -186,7 +186,7 @@ func (s *Store) ListQuotaSnapshots(ctx context.Context, since time.Time) ([]Quot
 			FROM quota_snapshots
 			WHERE recorded_at >= ?
 			ORDER BY recorded_at ASC, id ASC
-		`, since.UTC().Format(time.RFC3339Nano))
+		`, formatSortableTimestamp(since))
 	}
 	if err != nil {
 		return nil, err
