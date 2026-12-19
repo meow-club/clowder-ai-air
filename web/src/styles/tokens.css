@@ -18,6 +18,7 @@
   --elevated: #ffffff;
   --hover: rgba(55, 53, 47, 0.048);
   --selected: rgba(55, 53, 47, 0.075);
+  --selected-strong: rgba(55, 53, 47, 0.105);
   --scrim: rgba(15, 15, 15, 0.28);
 
   /* Ink */
@@ -90,6 +91,7 @@
   --elevated: #242422;
   --hover: rgba(255, 255, 255, 0.055);
   --selected: rgba(255, 255, 255, 0.09);
+  --selected-strong: rgba(255, 255, 255, 0.125);
   --scrim: rgba(0, 0, 0, 0.55);
 
   --ink-strong: #f4f3ef;
@@ -143,6 +145,7 @@
   --elevated: #fffefb;
   --hover: rgba(74, 56, 38, 0.052);
   --selected: rgba(74, 56, 38, 0.086);
+  --selected-strong: rgba(74, 56, 38, 0.115);
 
   --ink-strong: #231d18;
   --ink: #3c342d;
@@ -173,6 +176,7 @@
   --elevated: #28231e;
   --hover: rgba(255, 244, 232, 0.058);
   --selected: rgba(255, 244, 232, 0.098);
+  --selected-strong: rgba(255, 244, 232, 0.13);
 
   --ink-strong: #f6f0e8;
   --ink: #e0d8ce;

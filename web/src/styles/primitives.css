@@ -11,6 +11,35 @@
   animation: clowderDotBreath 1.8s ease-in-out infinite;
 }
 
+.working-spinner {
+  width: 13px;
+  height: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--blue);
+}
+
+.working-spinner.is-sm {
+  width: 11px;
+  height: 11px;
+}
+
+.working-spinner svg {
+  width: 100%;
+  height: 100%;
+  animation: clowderSpin 1.35s linear infinite;
+}
+
+.working-spinner-track {
+  stroke: color-mix(in srgb, var(--blue) 22%, transparent);
+}
+
+.working-spinner-arc {
+  stroke: var(--blue);
+}
+
 .icon-btn {
   width: 28px;
   height: 28px;
@@ -110,8 +139,18 @@
   }
 }
 
+@keyframes clowderSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dot.is-breathing,
+  .working-spinner svg,
   .msg-wait-dots i,
   .working-routing-dots i,
   .msg-body.is-streaming > .md-root > :last-child::after,
