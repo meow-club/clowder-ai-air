@@ -159,6 +159,7 @@
 .acct-dot.is-muted { background: var(--dot-idle); }
 
 /* Right CLI platform workspace */
+.acct-platform { container: account-pane / inline-size; }
 .acct-main {
   flex: 1;
   min-width: 0;
@@ -262,6 +263,7 @@
   flex-direction: column;
   gap: 10px;
 }
+.acct-platform .acct-body { gap: 8px; }
 
 .acct-body > * {
   flex-shrink: 0;
@@ -384,6 +386,45 @@
   margin-top: 6px;
 }
 
+.acct-platform .acct-card-main { padding: 8px 10px; gap: 6px; }
+.acct-card-main:has(.acct-summary) { padding-block: 5px; gap: 2px; }
+.acct-platform .acct-card-top, .acct-platform .acct-card-who { align-items: center; }
+.acct-platform .acct-card-who > .acct-dot { margin-top: 0; }
+
+.acct-fold-all, .acct-fold {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-3);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.acct-fold-all { margin-left: auto; font-size: 12px; white-space: nowrap; }
+.acct-fold-all:hover, .acct-card-who:hover .acct-fold { color: var(--blue); }
+.acct-card-who:has(.acct-fold), .acct-summary { cursor: pointer; }
+.acct-fold { height: 26px; flex: none; }
+.acct-fold svg { transition: transform .16s ease; }
+.acct-fold[aria-expanded=true] svg { transform: rotate(180deg); }
+
+.acct-summary, .acct-mini {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.acct-summary { padding-left: 22px; gap: 4px 14px; }
+.acct-mini { overflow-wrap: anywhere; }
+.acct-mini .quota-bar-row { width: 38px; }
+.acct-mini .quota-bar-track { height: 4px; }
+.acct-mini[data-used="true"] .quota-bar-fill { min-width: 4px; }
+.acct-mini b { color: var(--ink-strong); }
+.acct-mini:has(.is-danger) b { color: var(--danger); }
+.acct-mini:has(.is-warn) b { color: var(--amber); }
+
+
 .acct-card-name-wrap {
   min-width: 0;
   flex: 1;
@@ -453,6 +494,8 @@
   flex-shrink: 0;
 }
 
+.acct-chip.is-no-auto { color: var(--amber); background: var(--hover); }
+
 .acct-chip.is-neutral {
   background: var(--hover);
   color: var(--ink-2);
@@ -470,12 +513,17 @@
 
 /* Quota bars */
 .acct-quota-list {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 166px), 1fr));
+  gap: 8px;
 }
-
+.acct-card-main .quota-pace-slot { display: none; }
 .acct-q-group {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--subtle);
+  border-radius: 8px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -507,17 +555,14 @@
   font-weight: 500;
 }
 
-.acct-q-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
 
 .acct-q-reset {
   font-size: 11.5px;
   color: var(--ink-3);
 }
 
+.acct-q-group .acct-q-head { flex-wrap: wrap; gap: 3px; }
+.acct-q-group .acct-q-pct { margin-left: auto; }
 .acct-q-pct {
   color: var(--ink-strong);
   font-weight: 600;
@@ -532,7 +577,6 @@
   color: var(--danger);
 }
 
-/* Inline expand drawer for alias, pool & remove */
 .acct-card-expand {
   border-top: 1px solid var(--hairline);
   padding: 10px 14px;
@@ -540,6 +584,52 @@
   flex-direction: column;
   gap: 9px;
   background: var(--scene-bg);
+}
+
+.acct-drawer, .acct-drawer-panel { border-bottom-right-radius: var(--r-lg); }
+.acct-drawer-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-drawer {
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  background: rgb(0 0 0 / 14%);
+  color: var(--ink);
+  overflow: hidden;
+}
+.acct-drawer::backdrop { background: transparent; }
+.acct-drawer-panel {
+  box-sizing: border-box;
+  margin-left: auto;
+  width: min(282px, 100%);
+  height: 100%;
+  padding: 14px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--paper);
+  box-shadow: var(--card-shadow);
+}
+.acct-drawer-panel > * { flex: none; }
+.acct-drawer-panel .acct-exp-foot { flex-direction: column; align-items: flex-end; }
+.acct-drawer-panel .acct-alias-input { flex: 1; min-width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .acct-drawer-panel { animation: acct-slide-in .18s ease-out; }
+  @keyframes acct-slide-in { from { transform: translateX(100%); } }
+}
+@container account-pane (max-width: 390px) {
+  .acct-plat-top, .acct-card-top, .acct-plat-policy { flex-wrap: wrap; }
+  .acct-card-who { flex-basis: 170px; }
+  .acct-card-actions { margin-left: auto; flex-wrap: wrap; max-width: 100%; }
 }
 
 .acct-exp-row {

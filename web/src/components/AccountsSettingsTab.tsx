@@ -16,6 +16,7 @@ import {
   api,
   type APIProviderView,
   type AccountView,
+  type AccountQuotaWindow,
   type AccountsSnapshot,
   type AdapterAccountCapability,
   type Agent,
@@ -44,16 +45,17 @@ type RailSelection =
   | { kind: "adapter"; id: string }
   | { kind: "provider"; id: string };
 
-function fmtResetShort(iso?: string): string {
+function fmtResetShort(iso: string, compact: boolean): string {
   if (!iso) return "";
   const diff = new Date(iso).getTime() - Date.now();
   if (Number.isNaN(diff) || diff <= 0) return tr("即将重置", "Resets soon");
   const mins = Math.floor(diff / 60000);
-  if (mins < 60) return tr(`${mins}m 后重置`, `Resets in ${mins}m`);
+
   const hrs = Math.floor(mins / 60);
-  if (hrs < 48) return tr(`${hrs}h ${mins % 60}m 后重置`, `Resets in ${hrs}h ${mins % 60}m`);
-  const days = Math.floor(hrs / 24);
-  return tr(`${days}d ${hrs % 24}h 后重置`, `Resets in ${days}d ${hrs % 24}h`);
+  const duration = mins < 60 ? mins + "m"
+    : hrs < 48 ? hrs + "h " + mins % 60 + "m"
+    : Math.floor(hrs / 24) + "d " + hrs % 24 + "h";
+  return compact ? duration : tr(duration + " 后重置", "Resets in " + duration);
 }
 
 function fmtDateShort(iso?: string): string {
@@ -173,6 +175,71 @@ function resolveRailSelection(
   return { kind: "adapter", id: firstInstalled?.id ?? accountAdapters[0]?.id ?? "" };
 }
 
+function groupWindows(windows: AccountQuotaWindow[]) {
+  const groups = new Map<string, AccountQuotaWindow[]>();
+  for (const win of windows) {
+    const key = win.group || win.name;
+    const group = groups.get(key) ?? [];
+    group.push(win);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+function QuotaDetails({ windows, compact = false }: { windows: AccountQuotaWindow[]; compact?: boolean }) {
+  const { L } = useI18n();
+  const groups = groupWindows(windows);
+  return (
+    <div className="acct-quota-list">
+      {Array.from(groups, ([key, items]) => (
+        <div key={key} className="acct-q-group">
+          {items[0].group && <div className="acct-q-group-label">{key}</div>}
+          {items.map((w) => {
+            const textOnly = w.display && w.usedPercent === 0;
+            const pace = computeQuotaPace(w, false);
+            const pct = Math.round(w.usedPercent * 10) / 10 + "%";
+            return (
+              <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
+                <div className="acct-q-head">
+                  <span className="acct-q-name">{w.name}</span>
+                  {w.resetsAt && <span className="acct-q-reset" title={fmtResetShort(w.resetsAt, false)}>· {fmtResetShort(w.resetsAt, compact)}</span>}
+                  <span className="acct-q-pct" title={textOnly ? undefined : L("已用 " + pct, pct + " used")}>
+                    {textOnly ? w.display : compact ? pct : L("已用 " + pct, pct + " used")}
+                  </span>
+                </div>
+                {!textOnly && <QuotaBar fillPct={w.usedPercent} tone={barTone(w.usedPercent)} pace={pace} haloColor="var(--subtle)" />}
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
+  const { L } = useI18n();
+  const peaks = Array.from(groupWindows(windows), ([key, items]) => {
+    const peak = items.reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b);
+    return [key, peak] as const;
+  });
+  return (
+    <div className="acct-summary">
+      {peaks.map(([key, w]) => (
+        <span key={key} className="acct-mini" data-used={w.usedPercent > 0} title={key + " · " + w.name + L(" 已用", " used")}>
+          {key.replace(/ models$/i, "").replace("Claude and GPT", "Claude & GPT")}
+          {w.display && !w.usedPercent ? w.display : (
+            <>
+              <QuotaBar fillPct={w.usedPercent} tone={barTone(w.usedPercent)} pace={null} />
+              <b>{Math.round(w.usedPercent * 10) / 10}%</b>
+            </>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export function AccountsSettingsTab({
   agents,
   initialAdapter,
@@ -190,7 +257,7 @@ export function AccountsSettingsTab({
     return cachedSnap ? resolveRailSelection(cachedSnap, base, initialAdapter) : base;
   });
   const [showUnlogged, setShowUnlogged] = useState(false);
-  const [expandedAccId, setExpandedAccId] = useState<string>("");
+  const [managedAccId, setManagedAccId] = useState<string>("");
   const [aliasDraft, setAliasDraft] = useState("");
   const [busySwitchId, setBusySwitchId] = useState<string>("");
   const [autoProbeBusyId, setAutoProbeBusyId] = useState<string>("");
@@ -317,23 +384,51 @@ export function AccountsSettingsTab({
     () => accountsByAdapter.get(currentAdapterId) ?? [],
     [accountsByAdapter, currentAdapterId],
   );
-  const expandedAcc = useMemo(
-    () => platformAccounts.find((a) => a.id === expandedAccId) ?? null,
-    [platformAccounts, expandedAccId],
+  const [openQuotas, setOpenQuotas] = useState<Record<string, boolean>>({});
+  const canFold = (a: AccountView) => !a.lapsed && !!a.quota?.windows?.length;
+  const isOpen = (a: AccountView) => openQuotas[a.id] ?? a.active;
+  const foldable = platformAccounts.filter(canFold);
+  const allOpen = foldable.every(isOpen);
+  const drawerRef = useRef<HTMLDialogElement>(null);
+  const managedAcc = useMemo(
+    () => platformAccounts.find((a) => a.id === managedAccId) ?? null,
+    [platformAccounts, managedAccId],
   );
   const addCap = adapterMap.get(addAdapter) ?? addableAdapters[0];
 
   // Auto-expand unlogged section when there are zero logged-in CLIs yet.
+  useEffect(() => {
+    const dialog = drawerRef.current;
+    const pane = dialog?.closest(".acct-main");
+    if (!dialog || !pane) return;
+    const align = () => {
+      const { left, top, width, height } = pane.getBoundingClientRect();
+      Object.assign(dialog.style, { left: left + "px", top: top + "px", width: width + "px", height: height + "px" });
+    };
+    align();
+    const trigger = document.activeElement;
+    dialog.showModal();
+    const observer = new ResizeObserver(align);
+    observer.observe(pane);
+    window.addEventListener("resize", align);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", align);
+      dialog.close();
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+    };
+  }, [managedAcc?.id]);
+
   const isUnloggedExpanded = showUnlogged || loggedAdapters.length === 0;
 
   useEffect(() => {
-    if (!expandedAcc) {
+    if (!managedAcc) {
       setAliasDraft("");
       return;
     }
-    setAliasDraft(expandedAcc.alias);
+    setAliasDraft(managedAcc.alias);
     setConfirmRemoveId("");
-  }, [expandedAcc?.id, expandedAcc?.alias]);
+  }, [managedAcc?.id, managedAcc?.alias]);
 
   const mountedRef = useRef(false);
   useEffect(() => {
@@ -374,7 +469,7 @@ export function AccountsSettingsTab({
 
   const handleSelectAdapter = (id: string) => {
     setSelection({ kind: "adapter", id });
-    setExpandedAccId("");
+    setManagedAccId("");
     setConfirmRemoveId("");
     setNotice("");
     setErrMsg("");
@@ -382,7 +477,7 @@ export function AccountsSettingsTab({
 
   const handleSelectProvider = (id: string) => {
     setSelection({ kind: "provider", id });
-    setExpandedAccId("");
+    setManagedAccId("");
     setConfirmRemoveId("");
     setNotice("");
     setErrMsg("");
@@ -395,6 +490,7 @@ export function AccountsSettingsTab({
     try {
       const res = await api.switchAccount(id);
       applySnap(res.snapshot);
+      setOpenQuotas({});
       showNotice(
         L(
           `${adapterLabel(res.account.adapter)} 已切换至「${res.account.alias}」`,
@@ -505,7 +601,7 @@ export function AccountsSettingsTab({
       const res = await api.deleteAccount(acc.id);
       applySnap(res.snapshot);
       setConfirmRemoveId("");
-      setExpandedAccId((prev) => (prev === acc.id ? "" : prev));
+      setManagedAccId((prev) => (prev === acc.id ? "" : prev));
       showNotice(L(`已从猫咖移除「${acc.alias}」`, `Removed "${acc.alias}" from Clowder`));
       onAccountsChanged?.();
     } catch (e) {
@@ -904,7 +1000,7 @@ export function AccountsSettingsTab({
         </aside>
 
         {/* Right Workspace — either API Provider or Native Account CLI */}
-        <div className="acct-main">
+        <div className={currentProvider ? "acct-main" : "acct-main acct-platform"}>
           {loading ? (
             <div className="acct-empty">{L("正在读取本机账号...", "Loading local accounts...")}</div>
           ) : currentProvider ? (
@@ -956,6 +1052,12 @@ export function AccountsSettingsTab({
                       </div>
                     </div>
                   </div>
+                  {foldable.length > 0 && (
+                    <button type="button" className="acct-fold-all"
+                      onClick={() => setOpenQuotas(Object.fromEntries(foldable.map(a => [a.id, !allOpen])))}>
+                      {allOpen ? L("全部收起", "Collapse all") : L("全部展开", "Expand all")}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -1131,7 +1233,9 @@ export function AccountsSettingsTab({
                   )}
 
                   {platformAccounts.map((acc) => {
-                    const expanded = expandedAccId === acc.id;
+                    const expanded = managedAccId === acc.id;
+                    const open = isOpen(acc);
+                    const toggle = () => setOpenQuotas(prev => ({ ...prev, [acc.id]: !open }));
                     const boundAgents = boundAgentsByAccount.get(acc.id) ?? [];
                     const emailSub = acc.email || acc.user || "";
                     const showSubEmail = Boolean(emailSub && emailSub !== acc.alias);
@@ -1143,7 +1247,13 @@ export function AccountsSettingsTab({
                       <div key={acc.id} className="acct-card">
                         <div className="acct-card-main">
                           <div className="acct-card-top">
-                            <div className="acct-card-who">
+                            <div className="acct-card-who" onClick={canFold(acc) ? toggle : undefined}>
+                              {canFold(acc) && (
+                                <button type="button" className="acct-fold" aria-expanded={open}
+                                  aria-label={acc.alias + L(" 额度", " quota")}>
+                                  <ChevronDown size={14} />
+                                </button>
+                              )}
                               <span className={`acct-dot ${accountDotClass(acc)}`} />
                               <div className="acct-card-name-wrap">
                                 <div className="acct-card-name-line">
@@ -1155,8 +1265,11 @@ export function AccountsSettingsTab({
                                   ) : acc.lapsed ? (
                                     <span className="acct-chip is-danger">{L("需重登", "Sign in")}</span>
                                   ) : null}
+                                  {canFold(acc) && !open && currentCap.supportsAutoSwitch && !acc.inPool && (
+                                    <span className="acct-chip is-no-auto">{L("不自动切", "Auto-switch off")}</span>
+                                  )}
                                 </div>
-                                {(acc.plan || showSubEmail) && (
+                                {(!canFold(acc) || open) && (acc.plan || showSubEmail) && (
                                   <div className="acct-card-meta-line">
                                     {acc.plan && (
                                       <span className="acct-chip is-neutral">{acc.plan}</span>
@@ -1242,7 +1355,7 @@ export function AccountsSettingsTab({
                                 title={L("备注、可用池与移除", "Label, auto-switch pool & remove")}
                                 aria-expanded={expanded}
                                 onClick={() => {
-                                  setExpandedAccId((prev) => (prev === acc.id ? "" : acc.id));
+                                  setManagedAccId((prev) => (prev === acc.id ? "" : acc.id));
                                   setConfirmRemoveId("");
                                 }}
                               >
@@ -1254,67 +1367,9 @@ export function AccountsSettingsTab({
                           {!acc.lapsed && (
                             <>
                               {acc.quota?.windows && acc.quota.windows.length > 0 ? (
-                                (() => {
-                                  const hasAnyPace = acc.quota.windows.some(
-                                    (win) => !(win.display && win.usedPercent === 0) && computeQuotaPace(win, false) !== null,
-                                  );
-                                  const grouped: { group: string; windows: typeof acc.quota.windows }[] = [];
-                                  for (const win of acc.quota.windows) {
-                                    const g = win.group ?? "";
-                                    const last = grouped[grouped.length - 1];
-                                    if (last && last.group === g) {
-                                      last.windows.push(win);
-                                    } else {
-                                      grouped.push({ group: g, windows: [win] });
-                                    }
-                                  }
-                                  return (
-                                    <div className="acct-quota-list">
-                                      {grouped.map((sec) => (
-                                        <div key={sec.group || "__root__"} className="acct-q-group">
-                                          {sec.group && (
-                                            <div className="acct-q-group-label">{sec.group}</div>
-                                          )}
-                                          {sec.windows.map((w) => {
-                                            if (w.display && w.usedPercent === 0) {
-                                              return (
-                                                <div key={`${sec.group}-${w.name}`} className="acct-q-head">
-                                                  <span className="acct-q-name">{w.name}</span>
-                                                  <span className="acct-q-pct">{w.display}</span>
-                                                </div>
-                                              );
-                                            }
-                                            const pace = computeQuotaPace(w, false);
-                                            return (
-                                              <div key={`${sec.group}-${w.name}`} className="acct-q-win" title={pace?.tooltip}>
-                                                <div className="acct-q-head">
-                                                  <span className="acct-q-name">{w.name}</span>
-                                                  <span className="acct-q-right">
-                                                    {w.resetsAt && (
-                                                      <span className="acct-q-reset">
-                                                        {fmtResetShort(w.resetsAt)}
-                                                      </span>
-                                                    )}
-                                                    <span className="acct-q-pct">
-                                                      {L(`已用 ${Math.round(w.usedPercent * 10) / 10}%`, `${Math.round(w.usedPercent * 10) / 10}% used`)}
-                                                    </span>
-                                                  </span>
-                                                </div>
-                                                <QuotaBar
-                                                  fillPct={w.usedPercent}
-                                                  tone={barTone(w.usedPercent)}
-                                                  pace={pace}
-                                                  reservePaceSlot={hasAnyPace}
-                                                  haloColor="var(--subtle)"
-                                                />
-                                              </div>
-                                            );
-                                          })}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  );
-                                })()
+                                open ? <QuotaDetails windows={acc.quota.windows} compact /> : (
+                                  <div onClick={toggle}><QuotaSummary windows={acc.quota.windows} /></div>
+                                )
                               ) : acc.quota?.error ? (
                                 <div className="acct-quota-hint is-err">{acc.quota.error}</div>
                               ) : autoProbeBusyId === acc.id || busyRefreshIds.has(acc.id) ? (
@@ -1327,11 +1382,21 @@ export function AccountsSettingsTab({
                         </div>
 
                         {expanded && (
-                          <div className="acct-card-expand">
+                          <dialog ref={drawerRef} className="acct-drawer" aria-label={acc.alias}
+                            onKeyDown={e => { if (e.key === "Escape") e.stopPropagation(); }}
+                            onCancel={() => setManagedAccId("")}
+                            onClick={e => { if (e.target === e.currentTarget) setManagedAccId(""); }}>
+                          <div className="acct-drawer-panel">
+                            <div className="acct-exp-row">
+                              <strong className="acct-drawer-title" title={acc.alias}>{acc.alias}</strong>
+                              <button type="button" className="icon-btn" aria-label={L("关闭", "Close")} onClick={() => setManagedAccId("")}><X size={16} /></button>
+                            </div>
+                            {errMsg && <div role="alert" className="acct-quota-hint is-err">{errMsg}</div>}
                             <div className="acct-exp-row">
                               <span className="acct-exp-label">{L("账号备注", "Account label")}</span>
                               <input
                                 className="acct-alias-input"
+                                aria-label={L("账号备注", "Account label")}
                                 value={aliasDraft}
                                 placeholder={acc.email || acc.user}
                                 onChange={(e) => setAliasDraft(e.target.value)}
@@ -1356,6 +1421,7 @@ export function AccountsSettingsTab({
                                   type="button"
                                   role="switch"
                                   aria-checked={acc.inPool}
+                                  aria-label={L("参与自动切换可用池", "Include in auto-switch pool")}
                                   className={`acct-toggle sm${acc.inPool ? " is-on" : ""}`}
                                   onClick={() => void handleToggleInPool(acc)}
                                 />
@@ -1367,6 +1433,7 @@ export function AccountsSettingsTab({
                               <span className="acct-muted-val">{sourceText}</span>
                             </div>
 
+                            {canFold(acc) && acc.quota && <QuotaDetails windows={acc.quota.windows} />}
                             <div className="acct-exp-foot">
                               <span className="acct-exp-note">
                                 {L("仅从猫咖保险库移除，不影响本机登录与远端订阅", "Removes from Clowder Vault only; does not affect local login or remote subscription")}
@@ -1403,6 +1470,7 @@ export function AccountsSettingsTab({
                               )}
                             </div>
                           </div>
+                          </dialog>
                         )}
                       </div>
                     );
