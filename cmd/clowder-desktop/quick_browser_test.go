@@ -260,3 +260,80 @@ func TestDesktopBridgeQuickBrowserEndpoint(t *testing.T) {
 		t.Fatalf("unexpected opened URLs: %#v", stub.opened)
 	}
 }
+
+func TestComputeQuickBrowserDockedLayout(t *testing.T) {
+	// Case 1: Plenty of room on the right -> main untouched, browser docks seamlessly beside it.
+	workWide := application.Rect{X: 0, Y: 25, Width: 2560, Height: 1415}
+	mainLeft := application.Rect{X: 120, Y: 100, Width: 1200, Height: 860}
+	got := computeQuickBrowserDockedLayout(mainLeft, workWide, 0, mainWindowMinWidth, quickBrowserMinW, quickBrowserDockGap)
+	if got.MainAdjusted || !got.Docked {
+		t.Fatalf("case 1 expected MainAdjusted=false Docked=true, got %+v", got)
+	}
+	if got.NextMain != mainLeft {
+		t.Fatalf("case 1 main should stay untouched: got %+v", got.NextMain)
+	}
+	if got.Browser.X != mainLeft.X+mainLeft.Width+quickBrowserDockGap || got.Browser.Y != mainLeft.Y || got.Browser.Height != mainLeft.Height {
+		t.Fatalf("case 1 browser misaligned: %+v", got.Browser)
+	}
+	if got.Browser.Width != quickBrowserMaxAutoW {
+		t.Fatalf("case 1 expected auto width %d, got %d", quickBrowserMaxAutoW, got.Browser.Width)
+	}
+
+	// Case 2: Not enough room on the right, but both fit at full width by shifting main left.
+	mainCentered := application.Rect{X: 700, Y: 100, Width: 1360, Height: 860}
+	got = computeQuickBrowserDockedLayout(mainCentered, workWide, 0, mainWindowMinWidth, quickBrowserMinW, quickBrowserDockGap)
+	if !got.MainAdjusted || !got.Docked {
+		t.Fatalf("case 2 expected MainAdjusted=true Docked=true, got %+v", got)
+	}
+	if got.NextMain.Width != mainCentered.Width {
+		t.Fatalf("case 2 should shift main without shrinking: got width %d", got.NextMain.Width)
+	}
+	if got.Browser.X+got.Browser.Width != workWide.X+workWide.Width {
+		t.Fatalf("case 2 browser right edge should align with work area right edge: %+v", got.Browser)
+	}
+	if got.Browser.X != got.NextMain.X+got.NextMain.Width+quickBrowserDockGap {
+		t.Fatalf("case 2 gap mismatch: main=%+v browser=%+v", got.NextMain, got.Browser)
+	}
+
+	// Case 3: Full-width main on a 1440px laptop display -> cleanly split side-by-side without overlap.
+	workLaptop := application.Rect{X: 0, Y: 25, Width: 1440, Height: 875}
+	mainFull := application.Rect{X: 0, Y: 25, Width: 1440, Height: 875}
+	got = computeQuickBrowserDockedLayout(mainFull, workLaptop, 0, mainWindowMinWidth, quickBrowserMinW, quickBrowserDockGap)
+	if !got.MainAdjusted || !got.Docked {
+		t.Fatalf("case 3 expected MainAdjusted=true Docked=true, got %+v", got)
+	}
+	if got.NextMain.X != 0 || got.NextMain.Width < mainWindowMinWidth {
+		t.Fatalf("case 3 invalid main rect: %+v", got.NextMain)
+	}
+	if got.Browser.X != got.NextMain.X+got.NextMain.Width+quickBrowserDockGap {
+		t.Fatalf("case 3 windows must sit side-by-side with exact gap: main=%+v browser=%+v", got.NextMain, got.Browser)
+	}
+	if got.Browser.X+got.Browser.Width != workLaptop.Width {
+		t.Fatalf("case 3 browser should fill right side cleanly: %+v", got.Browser)
+	}
+	if got.Browser.Y != got.NextMain.Y || got.Browser.Height != got.NextMain.Height {
+		t.Fatalf("case 3 vertical alignment mismatch: main=%+v browser=%+v", got.NextMain, got.Browser)
+	}
+
+	// Secondary monitor with non-zero WorkArea X/Y + user preferred width.
+	workSecond := application.Rect{X: 1440, Y: 38, Width: 1920, Height: 1042}
+	mainSecond := application.Rect{X: 1440, Y: 38, Width: 1920, Height: 1042}
+	got = computeQuickBrowserDockedLayout(mainSecond, workSecond, 620, mainWindowMinWidth, quickBrowserMinW, quickBrowserDockGap)
+	if !got.MainAdjusted || !got.Docked || got.Browser.Width != 620 {
+		t.Fatalf("secondary monitor preferred width failed: %+v", got)
+	}
+	if got.NextMain.X != 1440 || got.Browser.X+got.Browser.Width != 1440+1920 {
+		t.Fatalf("secondary monitor bounds out of screen: main=%+v browser=%+v", got.NextMain, got.Browser)
+	}
+
+	// Case 4: Ultra-narrow screen where mainMinW+gap+browserMinW > work.Width -> fallback undocked right edge.
+	workTiny := application.Rect{X: 0, Y: 0, Width: 1024, Height: 700}
+	mainTiny := application.Rect{X: 0, Y: 0, Width: 1024, Height: 700}
+	got = computeQuickBrowserDockedLayout(mainTiny, workTiny, 0, mainWindowMinWidth, quickBrowserMinW, quickBrowserDockGap)
+	if got.MainAdjusted || got.Docked {
+		t.Fatalf("case 4 expected fallback undocked without mutating main: %+v", got)
+	}
+	if got.Browser.X+got.Browser.Width != workTiny.Width || got.Browser.Width != quickBrowserMinW {
+		t.Fatalf("case 4 unexpected browser rect: %+v", got.Browser)
+	}
+}

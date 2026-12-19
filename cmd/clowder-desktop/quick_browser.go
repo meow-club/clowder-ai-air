@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -19,12 +20,22 @@ import (
 const (
 	quickBrowserWindowName   = "quick-browser"
 	quickBrowserDefaultTitle = "随手看网页 · Clowder AI"
-	quickBrowserDefaultW     = 1080
-	quickBrowserDefaultH     = 780
-	quickBrowserMinW         = 480
+	quickBrowserDefaultW     = 580
+	quickBrowserMinAutoW     = 480
+	quickBrowserMaxAutoW     = 680
+	quickBrowserDefaultH     = 860
+	quickBrowserMinW         = 420
 	quickBrowserMinH         = 360
+	quickBrowserDockGap      = 8
 	quickBrowserMaxURLLen    = 4096
 )
+
+type quickBrowserDockedLayout struct {
+	NextMain     application.Rect
+	Browser      application.Rect
+	MainAdjusted bool
+	Docked       bool
+}
 
 type quickBrowserOpener interface {
 	Open(rawURL string) error
@@ -57,12 +68,21 @@ type quickBrowserController struct {
 	nonce     string
 	overlayJS string
 
-	mu           sync.Mutex
-	win          *application.WebviewWindow
-	closing      bool
-	hasLoadedURL bool
-	currentURL   string
-	currentTitle string
+	mu                sync.Mutex
+	win               *application.WebviewWindow
+	closing           bool
+	visible           bool
+	docked            bool
+	preferredWidth    int
+	didAdjustMain     bool
+	savedMainBounds   application.Rect
+	savedMainWasMax   bool
+	dockedMainBounds  application.Rect
+	lastBrowserBounds application.Rect
+	syncIgnoreUntil   time.Time
+	hasLoadedURL      bool
+	currentURL        string
+	currentTitle      string
 }
 
 func newQuickBrowserController(
@@ -77,7 +97,7 @@ func newQuickBrowserController(
 		// Fallback to a static marker only if crypto/rand fails; practically unreachable.
 		nonce = "clowder-qb-fallback"
 	}
-	return &quickBrowserController{
+	ctrl := &quickBrowserController{
 		app:          app,
 		mainWin:      mainWin,
 		quitting:     quitting,
@@ -86,6 +106,212 @@ func newQuickBrowserController(
 		nonce:        nonce,
 		overlayJS:    buildQuickBrowserOverlayJS(nonce, runtime.GOOS == "darwin"),
 	}
+	if mainWin != nil {
+		follow := func(_ *application.WindowEvent) {
+			ctrl.followMainWindow()
+		}
+		mainWin.OnWindowEvent(events.Common.WindowDidMove, follow)
+		mainWin.OnWindowEvent(events.Common.WindowDidResize, follow)
+		mainWin.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+			ctrl.hideWithoutRestoringMain()
+		})
+	}
+	return ctrl
+}
+
+// computeQuickBrowserDockedLayout places the Quick Browser immediately to the
+// right of the main window (macOS WeChat side-by-side style), matching its top
+// Y and height. When space to the right is insufficient, it shifts or shrinks
+// the main window within the active screen's work area so the two windows never
+// overlap.
+func computeQuickBrowserDockedLayout(
+	main application.Rect,
+	work application.Rect,
+	preferredBrowserW int,
+	mainMinW int,
+	browserMinW int,
+	gap int,
+) quickBrowserDockedLayout {
+	if work.Width <= 0 || work.Height <= 0 || main.Width <= 0 || main.Height <= 0 {
+		w := preferredBrowserW
+		if w <= 0 {
+			w = quickBrowserDefaultW
+		}
+		h := main.Height
+		if h <= 0 {
+			h = quickBrowserDefaultH
+		}
+		return quickBrowserDockedLayout{
+			NextMain: main,
+			Browser: application.Rect{
+				X:      main.X + main.Width + gap,
+				Y:      main.Y,
+				Width:  w,
+				Height: h,
+			},
+			MainAdjusted: false,
+			Docked:       true,
+		}
+	}
+
+	targetW := preferredBrowserW
+	if targetW <= 0 {
+		targetW = (work.Width * 38) / 100
+		if targetW < quickBrowserMinAutoW {
+			targetW = quickBrowserMinAutoW
+		}
+		if targetW > quickBrowserMaxAutoW {
+			targetW = quickBrowserMaxAutoW
+		}
+	}
+	if targetW < browserMinW {
+		targetW = browserMinW
+	}
+
+	// Clamp vertical span cleanly within the screen work area.
+	y := main.Y
+	h := main.Height
+	if h > work.Height {
+		h = work.Height
+	}
+	if h < quickBrowserMinH {
+		h = quickBrowserMinH
+	}
+	if y < work.Y {
+		y = work.Y
+	}
+	if y+h > work.Y+work.Height {
+		y = work.Y + work.Height - h
+	}
+
+	workRight := work.X + work.Width
+	availRight := workRight - (main.X + main.Width + gap)
+
+	// Case 1: Enough room to the right of main without touching main at all.
+	if availRight >= targetW {
+		return quickBrowserDockedLayout{
+			NextMain: main,
+			Browser: application.Rect{
+				X:      main.X + main.Width + gap,
+				Y:      y,
+				Width:  targetW,
+				Height: h,
+			},
+			MainAdjusted: false,
+			Docked:       true,
+		}
+	}
+
+	// Case 2: Both windows fit at full width if main shifts left inside work area.
+	if main.Width+gap+targetW <= work.Width {
+		nextMainX := workRight - targetW - gap - main.Width
+		if nextMainX < work.X {
+			nextMainX = work.X
+		}
+		nextMain := application.Rect{
+			X:      nextMainX,
+			Y:      y,
+			Width:  main.Width,
+			Height: h,
+		}
+		return quickBrowserDockedLayout{
+			NextMain: nextMain,
+			Browser: application.Rect{
+				X:      nextMain.X + nextMain.Width + gap,
+				Y:      y,
+				Width:  targetW,
+				Height: h,
+			},
+			MainAdjusted: nextMain != main,
+			Docked:       true,
+		}
+	}
+
+	// Case 3: Main is wide (e.g. near full-screen width); smoothly split work
+	// area between main (>= mainMinW) and browser (>= browserMinW).
+	if mainMinW+gap+browserMinW <= work.Width {
+		maxBrowserW := work.Width - mainMinW - gap
+		browserW := targetW
+		if browserW > maxBrowserW {
+			browserW = maxBrowserW
+		}
+		if browserW < browserMinW {
+			browserW = browserMinW
+		}
+		mainW := work.Width - gap - browserW
+		nextMain := application.Rect{
+			X:      work.X,
+			Y:      y,
+			Width:  mainW,
+			Height: h,
+		}
+		return quickBrowserDockedLayout{
+			NextMain: nextMain,
+			Browser: application.Rect{
+				X:      nextMain.X + nextMain.Width + gap,
+				Y:      y,
+				Width:  browserW,
+				Height: h,
+			},
+			MainAdjusted: nextMain != main,
+			Docked:       true,
+		}
+	}
+
+	// Case 4: Ultra-narrow display fallback — keep browser on the right edge of work area.
+	browserW := browserMinW
+	if browserW > work.Width {
+		browserW = work.Width
+	}
+	return quickBrowserDockedLayout{
+		NextMain: main,
+		Browser: application.Rect{
+			X:      workRight - browserW,
+			Y:      y,
+			Width:  browserW,
+			Height: h,
+		},
+		MainAdjusted: false,
+		Docked:       false,
+	}
+}
+
+func approxEqualRect(a, b application.Rect, tol int) bool {
+	abs := func(v int) int {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	return abs(a.X-b.X) <= tol &&
+		abs(a.Y-b.Y) <= tol &&
+		abs(a.Width-b.Width) <= tol &&
+		abs(a.Height-b.Height) <= tol
+}
+
+// applyWindowRect sets size BEFORE position so macOS Cocoa's bottom-left frame
+// anchoring aligns top-left Y and height identically with the companion window.
+func applyWindowRect(w *application.WebviewWindow, r application.Rect) {
+	if w == nil || r.Width <= 0 || r.Height <= 0 {
+		return
+	}
+	w.SetSize(r.Width, r.Height)
+	w.SetPosition(r.X, r.Y)
+}
+
+func workAreaForWindow(w *application.WebviewWindow) application.Rect {
+	if w == nil {
+		return application.Rect{}
+	}
+	if sc, err := w.GetScreen(); err == nil && sc != nil {
+		if sc.WorkArea.Width > 0 && sc.WorkArea.Height > 0 {
+			return sc.WorkArea
+		}
+		if sc.Bounds.Width > 0 && sc.Bounds.Height > 0 {
+			return sc.Bounds
+		}
+	}
+	return application.Rect{}
 }
 
 // normalizeQuickBrowserURL accepts either a full http(s) URL or a shorthand
@@ -258,8 +484,10 @@ func (c *quickBrowserController) Open(rawURL string) error {
 				existing.SetTitle(formatQuickBrowserTitle("", target))
 				existing.SetURL(target)
 			}
-			existing.Show()
-			existing.Focus()
+			c.mu.Lock()
+			alreadyVisible := c.visible
+			c.mu.Unlock()
+			c.dockAndShow(existing, alreadyVisible)
 			return
 		}
 		c.createAndShowWindow(target)
@@ -282,13 +510,13 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	}
 	if c.win != nil {
 		w := c.win
+		alreadyVisible := c.visible
 		c.mu.Unlock()
 		if initialURL != "" {
 			w.SetTitle(formatQuickBrowserTitle("", initialURL))
 			w.SetURL(initialURL)
 		}
-		w.Show()
-		w.Focus()
+		c.dockAndShow(w, alreadyVisible)
 		return
 	}
 	c.mu.Unlock()
@@ -347,16 +575,23 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	win.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, reinject)
 	win.OnWindowEvent(events.Windows.WebViewNavigationCompleted, reinject)
 
+	// Track user's resized width and automatically undock if dragged away manually.
+	win.OnWindowEvent(events.Common.WindowDidResize, func(_ *application.WindowEvent) {
+		c.onBrowserGeometryChanged(win, true)
+	})
+	win.OnWindowEvent(events.Common.WindowDidMove, func(_ *application.WindowEvent) {
+		c.onBrowserGeometryChanged(win, false)
+	})
+
 	// Closing hides the preview window so reopening is instant and preserves
-	// window geometry and browsing context.
+	// browsing context, while smoothly restoring the main window if we shifted/shrunk it.
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		c.mu.Lock()
 		forceClose := c.closing || (c.quitting != nil && c.quitting.Load())
 		c.mu.Unlock()
 		if !forceClose {
-			win.Hide()
 			e.Cancel()
-			c.focusMainWindow()
+			c.hideAndRestoreMain(win)
 		}
 	})
 
@@ -369,9 +604,222 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	c.win = win
 	c.mu.Unlock()
 
+	c.dockAndShow(win, false)
+}
+
+func (c *quickBrowserController) dockAndShow(win *application.WebviewWindow, alreadyVisible bool) {
+	if win == nil {
+		return
+	}
+	if alreadyVisible {
+		win.Show()
+		win.Focus()
+		return
+	}
+
+	if c.mainWin != nil && !c.mainWin.IsFullscreen() && !c.mainWin.IsMinimised() {
+		mainBounds := c.mainWin.Bounds()
+		wasMax := c.mainWin.IsMaximised()
+		work := workAreaForWindow(c.mainWin)
+
+		c.mu.Lock()
+		prefW := c.preferredWidth
+		c.mu.Unlock()
+
+		layout := computeQuickBrowserDockedLayout(
+			mainBounds,
+			work,
+			prefW,
+			mainWindowMinWidth,
+			quickBrowserMinW,
+			quickBrowserDockGap,
+		)
+
+		c.mu.Lock()
+		c.syncIgnoreUntil = time.Now().Add(500 * time.Millisecond)
+		c.visible = true
+		c.docked = layout.Docked
+		c.lastBrowserBounds = layout.Browser
+		c.dockedMainBounds = layout.NextMain
+		if layout.MainAdjusted {
+			if !c.didAdjustMain {
+				c.savedMainBounds = mainBounds
+				c.savedMainWasMax = wasMax
+			}
+			c.didAdjustMain = true
+		} else {
+			c.didAdjustMain = false
+		}
+		c.mu.Unlock()
+
+		if layout.MainAdjusted {
+			if wasMax {
+				c.mainWin.UnMaximise()
+			}
+			applyWindowRect(c.mainWin, layout.NextMain)
+		}
+		applyWindowRect(win, layout.Browser)
+		win.Show()
+		win.Focus()
+		return
+	}
+
+	c.mu.Lock()
+	c.visible = true
+	c.docked = false
+	c.didAdjustMain = false
+	c.mu.Unlock()
+
 	win.Center()
 	win.Show()
 	win.Focus()
+}
+
+func (c *quickBrowserController) followMainWindow() {
+	if c == nil || c.mainWin == nil {
+		return
+	}
+	c.mu.Lock()
+	win := c.win
+	if win == nil || !c.visible || !c.docked || time.Now().Before(c.syncIgnoreUntil) {
+		c.mu.Unlock()
+		return
+	}
+	prefW := c.preferredWidth
+	lastBrowser := c.lastBrowserBounds
+	c.mu.Unlock()
+
+	if c.mainWin.IsFullscreen() || c.mainWin.IsMinimised() {
+		return
+	}
+
+	mainBounds := c.mainWin.Bounds()
+	work := workAreaForWindow(c.mainWin)
+	width := prefW
+	if width <= 0 {
+		width = lastBrowser.Width
+	}
+	if width < quickBrowserMinW {
+		width = quickBrowserDefaultW
+	}
+	target := application.Rect{
+		X:      mainBounds.X + mainBounds.Width + quickBrowserDockGap,
+		Y:      mainBounds.Y,
+		Width:  width,
+		Height: mainBounds.Height,
+	}
+	if work.Width > 0 && work.Height > 0 {
+		workRight := work.X + work.Width
+		if target.X+target.Width > workRight {
+			avail := workRight - target.X
+			if avail >= quickBrowserMinW {
+				target.Width = avail
+			} else {
+				target.Width = quickBrowserMinW
+				target.X = workRight - target.Width
+			}
+		}
+		if target.Height > work.Height {
+			target.Height = work.Height
+		}
+		if target.Y < work.Y {
+			target.Y = work.Y
+		}
+		if target.Y+target.Height > work.Y+work.Height {
+			target.Y = work.Y + work.Height - target.Height
+		}
+	}
+
+	if approxEqualRect(target, lastBrowser, 2) {
+		return
+	}
+
+	c.mu.Lock()
+	c.syncIgnoreUntil = time.Now().Add(250 * time.Millisecond)
+	c.lastBrowserBounds = target
+	c.mu.Unlock()
+
+	applyWindowRect(win, target)
+}
+
+func (c *quickBrowserController) onBrowserGeometryChanged(win *application.WebviewWindow, resized bool) {
+	if c == nil || win == nil {
+		return
+	}
+	c.mu.Lock()
+	if !c.visible || time.Now().Before(c.syncIgnoreUntil) {
+		c.mu.Unlock()
+		return
+	}
+	docked := c.docked
+	c.mu.Unlock()
+
+	cur := win.Bounds()
+	c.mu.Lock()
+	c.lastBrowserBounds = cur
+	if resized && cur.Width >= quickBrowserMinW {
+		c.preferredWidth = cur.Width
+	}
+	if docked && !resized && c.mainWin != nil {
+		mainBounds := c.mainWin.Bounds()
+		expectedX := mainBounds.X + mainBounds.Width + quickBrowserDockGap
+		dx := cur.X - expectedX
+		if dx < 0 {
+			dx = -dx
+		}
+		dy := cur.Y - mainBounds.Y
+		if dy < 0 {
+			dy = -dy
+		}
+		if dx > 28 || dy > 28 {
+			c.docked = false
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *quickBrowserController) hideAndRestoreMain(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	c.mu.Lock()
+	shouldRestore := c.didAdjustMain
+	savedBounds := c.savedMainBounds
+	savedWasMax := c.savedMainWasMax
+	expectedMain := c.dockedMainBounds
+	c.visible = false
+	c.didAdjustMain = false
+	c.syncIgnoreUntil = time.Now().Add(450 * time.Millisecond)
+	c.mu.Unlock()
+
+	win.Hide()
+
+	if shouldRestore && c.mainWin != nil && !c.mainWin.IsFullscreen() && !c.mainWin.IsMinimised() {
+		if approxEqualRect(c.mainWin.Bounds(), expectedMain, 24) {
+			if savedWasMax {
+				c.mainWin.Maximise()
+			} else if savedBounds.Width > 0 && savedBounds.Height > 0 {
+				applyWindowRect(c.mainWin, savedBounds)
+			}
+		}
+	}
+	c.focusMainWindow()
+}
+
+func (c *quickBrowserController) hideWithoutRestoringMain() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	w := c.win
+	wasVisible := c.visible
+	c.visible = false
+	c.mu.Unlock()
+	if w != nil && wasVisible {
+		c.invokeUI(func() {
+			w.Hide()
+		})
+	}
 }
 
 func (c *quickBrowserController) Hide() {
@@ -385,8 +833,7 @@ func (c *quickBrowserController) Hide() {
 		return
 	}
 	c.invokeUI(func() {
-		w.Hide()
-		c.focusMainWindow()
+		c.hideAndRestoreMain(w)
 	})
 }
 
