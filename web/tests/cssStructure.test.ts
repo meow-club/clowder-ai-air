@@ -805,3 +805,10 @@ test("text sizes follow interface or content preferences", () => {
     assert.doesNotMatch(stripCssComments(fs.readFileSync(file, "utf8")), /\bfont-size\s*:\s*[\d.]+px\b/i, relSrc(file));
   }
 });
+
+test("HTML thumbnail scale follows the measured container", () => {
+  for (const file of ["styles/works.css", "components/NewTopicDraft.css"]) {
+    const css = fs.readFileSync(path.join(SRC_DIR, file), "utf8");
+    assert.doesNotMatch(css, /\.work-html-thumb-frame\b[^{}]*\{[^{}]*transform\s*:\s*scale\(\s*[\d.]/i, file);
+  }
+});
