@@ -274,15 +274,16 @@ function MessageInfo({ className, children }: { className: string; children: Rea
     const position = () => {
       const bounds = timeline.getBoundingClientRect();
       const anchor = wrap.getBoundingClientRect();
-      pop.style.maxWidth = Math.min(380, bounds.width - 40) + "px";
-      pop.style.left = Math.min(0, bounds.right - 20 - anchor.left - pop.offsetWidth) + "px";
+      pop.style.maxWidth = Math.max(120, Math.min(380, bounds.width - 40)) + "px";
+      const left = Math.max(bounds.left + 20, Math.min(anchor.left, bounds.right - 20 - pop.offsetWidth));
+      pop.style.left = left - anchor.left + "px";
       pop.classList.toggle("is-below", anchor.top - bounds.top < pop.offsetHeight + 10);
     };
     position();
     const observer = new ResizeObserver(position);
     observer.observe(timeline);
     observer.observe(pop);
-    timeline.addEventListener("scroll", position);
+    timeline.addEventListener("scroll", position, { passive: true });
     return () => {
       observer.disconnect();
       timeline.removeEventListener("scroll", position);

@@ -447,6 +447,9 @@ test("Claude resolves aliases before offline family fallback and preserves the r
   harness.modelOptions?.push(routed);
   assert.equal(resolveModelOptionById("auto/claude-opus-5-5", harness)?.id, routed.id);
   assert.equal(resolveModelOptionById(model, harness)?.id, "opus");
+  const emptySlug = { ...harness, modelOptions: [{ id: "provider/" }] };
+  assert.equal(resolveModelOptionById("[1m]", emptySlug), undefined);
+  assert.equal(resolveModelOptionById("other/", emptySlug), undefined);
   assert.equal(areSameModelId("opus", "claude-sonnet-5", { adapter, harness }), false);
   assert.equal(areSameModelId("opus", "claude-opus-4", { adapter, harness }), false);
   for (const family of ["opus", "sonnet", "haiku", "fable"]) {

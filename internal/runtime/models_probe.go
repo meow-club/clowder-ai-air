@@ -317,7 +317,7 @@ func parseClaudeInitResponse(line []byte) (probedModelsResult, bool) {
 	}
 	if res.DefaultModel != "" {
 		for _, opt := range res.Options {
-			if opt.ResolvedModel == res.DefaultModel {
+			if strings.EqualFold(opt.ResolvedModel, res.DefaultModel) {
 				res.DefaultModelLabel = opt.Label
 				break
 			}

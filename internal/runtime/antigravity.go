@@ -236,8 +236,13 @@ func isAntigravityOrchestratorModel(model string) bool {
 
 // Execution steps belong to the planner. Keep scanning for its actual variant.
 func isAntigravityOrchestratorWorker(meta antigravityGenMetaModel, requestedModel string) bool {
+	// The worker's display name is static, even for a rerouted standalone request.
+	requestedModel = strings.TrimSpace(requestedModel)
+	if requestedModel != "" && !isAntigravityOrchestratorModel(requestedModel) {
+		return false
+	}
 	return strings.Contains(strings.ToLower(meta.DisplayName), "(orchestrator)") ||
-		(isAntigravityOrchestratorModel(requestedModel) && strings.EqualFold(meta.ResponseModel, "gemini-flash-worker-agy"))
+		(requestedModel != "" && strings.EqualFold(meta.ResponseModel, "gemini-flash-worker-agy"))
 }
 
 // extractAntigravityResponseModel parses the protobuf wire format of an Antigravity

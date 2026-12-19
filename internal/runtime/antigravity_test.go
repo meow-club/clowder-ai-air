@@ -324,7 +324,7 @@ func TestExtractAntigravityPlannerAcrossWorkerSteps(t *testing.T) {
 		{"canary", planner, planner + "-r", "Gemini Helium (Orchestrator)", planner + "-r"},
 		{"worker only", planner, "", "", ""},
 		{"display only", "", "", "Gemini Helium (Orchestrator)", ""},
-		{"rerouted", "gemini-4-neon", "", "Gemini Helium", worker},
+		{"rerouted", "gemini-4-neon", "", "Gemini Helium (Orchestrator)", worker},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "turn.db")

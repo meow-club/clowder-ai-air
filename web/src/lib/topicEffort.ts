@@ -375,11 +375,13 @@ export function resolveModelOptionById(
   const ci = options.find((o) => o.id.toLowerCase() === lower);
   if (ci) return ci;
   const base = lower.replace(CONTEXT_SUFFIX_RE, "");
-  const slug = normalizeModelSlug(clean);
-  return options.find((o) => o.id.toLowerCase().replace(CONTEXT_SUFFIX_RE, "") === base)
+  const matched = options.find((o) => o.id.toLowerCase().replace(CONTEXT_SUFFIX_RE, "") === base)
     ?? options.find((o) => o.resolvedModel?.toLowerCase() === lower)
-    ?? options.find((o) => o.resolvedModel?.toLowerCase().replace(CONTEXT_SUFFIX_RE, "") === base)
-    ?? options.find((o) => normalizeModelSlug(o.id) === slug)
+    ?? options.find((o) => o.resolvedModel?.toLowerCase().replace(CONTEXT_SUFFIX_RE, "") === base);
+  if (matched) return matched;
+  const slug = normalizeModelSlug(clean);
+  if (!slug) return undefined;
+  return options.find((o) => normalizeModelSlug(o.id) === slug)
     ?? options.find((o) => o.resolvedModel && normalizeModelSlug(o.resolvedModel) === slug);
 }
 
