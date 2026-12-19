@@ -1,7 +1,7 @@
 /* Unified Sidebar View & Filter Popover (portaled to document.body) */
 .sb-view-pop {
   position: fixed;
-  width: 244px;
+  width: min(244px, calc(100vw - 16px));
   padding: 5px;
   z-index: var(--z-popover);
 }
@@ -95,6 +95,31 @@
 .sb-view-submenu.is-flip-left {
   left: auto;
   right: calc(100% + 6px);
+}
+
+/* Invisible hover bridge across the 6px gap so pointer travel into the submenu does not dismiss it */
+.sb-view-submenu::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -8px;
+  width: 8px;
+}
+
+.sb-view-submenu.is-flip-left::before {
+  left: auto;
+  right: -8px;
+}
+
+.sb-view-pop[data-sub-below] .sb-view-submenu {
+  left: auto;
+  right: 0;
+  top: 100%;
+}
+
+.sb-view-pop[data-sub-below] .sb-view-submenu::before {
+  display: none;
 }
 
 .sb-view-sub-opt {
