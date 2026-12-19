@@ -29,7 +29,7 @@
 
 .friends-list-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 1.07143rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
@@ -66,7 +66,7 @@
 }
 
 .friends-me-name {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -75,7 +75,7 @@
 }
 
 .friends-me-sub {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   margin-top: 1px;
   white-space: nowrap;
@@ -85,7 +85,7 @@
 
 .friends-list-sec {
   padding: 2px 14px 5px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--ink-3);
   display: flex;
@@ -128,7 +128,7 @@
 }
 
 .friends-row-name {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -137,7 +137,7 @@
 }
 
 .friends-row-sub {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   margin-top: 2px;
   white-space: nowrap;
@@ -148,7 +148,7 @@
 .friends-empty-list {
   padding: 24px 14px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   line-height: 1.6;
 }
@@ -199,14 +199,14 @@
 }
 
 .friends-hero-name {
-  font-size: 16px;
+  font-size: 1.14286rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .friends-hero-id {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   margin-top: 2px;
   word-break: break-all;
@@ -225,7 +225,7 @@
   border-radius: 9px;
   background: var(--subtle);
   color: var(--ink-strong);
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -238,14 +238,14 @@
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
 }
 
 .friends-host-badge.is-lg {
   width: 40px;
   height: 40px;
   border-radius: 11px;
-  font-size: 15px;
+  font-size: 1.07143rem;
 }
 
 .friends-status-dot {
@@ -277,7 +277,7 @@
   height: 21px;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -305,7 +305,7 @@
 }
 
 .friends-sec-label {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--ink-3);
   padding: 0 2px;
@@ -336,13 +336,13 @@
 }
 
 .friends-row-label {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
 }
 
 .friends-row-sub-text {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   margin-top: 2px;
   word-break: break-all;
@@ -352,7 +352,7 @@
   border: none;
   background: transparent;
   text-align: right;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   outline: none;
   min-width: 150px;
@@ -365,7 +365,7 @@
 
 .friends-inline-input.is-mono {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .friends-cat-stack {
@@ -447,19 +447,19 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
 }
 
 .friends-cat-role {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   margin-top: 1px;
 }
 
 .friends-tag {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   padding: 1px 6px;
   border-radius: 5px;
   background: var(--subtle);
@@ -472,7 +472,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -555,7 +555,7 @@
 }
 
 .friends-notice {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--green);
   display: inline-flex;
   align-items: center;
@@ -597,7 +597,7 @@
 
 .friends-modal-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
@@ -611,7 +611,7 @@
 
 .friends-modal-desc {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   line-height: 1.5;
 }
@@ -622,7 +622,7 @@
   box-shadow: var(--card-shadow);
   padding: 10px 12px;
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.5;
   color: var(--ink);
   word-break: break-all;
@@ -640,7 +640,7 @@
   box-shadow: var(--card-shadow);
   padding: 10px 12px;
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-strong);
   resize: vertical;
   outline: none;
@@ -654,7 +654,7 @@
   border-radius: 8px;
   box-shadow: var(--card-shadow);
   padding: 0 11px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   outline: none;
 }
