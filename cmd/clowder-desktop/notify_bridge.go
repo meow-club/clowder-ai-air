@@ -911,7 +911,7 @@ func (b *desktopBridge) handleOpenExternalURL(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err := fn(safeURL); err != nil {
-		writeBridgeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeBridgeJSON(w, http.StatusInternalServerError, map[string]any{"code": opener.ErrorCode(err), "error": err.Error()})
 		return
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL})
