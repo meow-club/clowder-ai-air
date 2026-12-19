@@ -20,6 +20,7 @@ type pendingRPC struct {
 	observe func(*rpcResponse)
 }
 type rpcResponse struct {
+	closed bool
 	Result json.RawMessage
 	Err    string
 }
@@ -178,7 +179,7 @@ func (c *jsonrpcConn) Close() {
 	c.pendingClosed = true
 	for id, ch := range c.pending {
 		select {
-		case ch.ch <- rpcResponse{Err: ErrSteerClosed.Error()}:
+		case ch.ch <- rpcResponse{closed: true, Err: ErrSteerClosed.Error()}:
 		default:
 		}
 		delete(c.pending, id)
@@ -234,6 +235,9 @@ func (c *jsonrpcConn) Call(ctx context.Context, method string, params any) (json
 	}
 	select {
 	case resp := <-ch:
+		if resp.closed {
+			return nil, ErrSteerClosed
+		}
 		if resp.Err != "" {
 			return nil, errors.New(resp.Err)
 		}

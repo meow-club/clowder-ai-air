@@ -154,22 +154,31 @@ type acpRunHandle struct {
 	emit                              func(Event)
 	parser                            *acpEventParser
 
-	mu       sync.Mutex
-	closed   bool
-	inFlight int
-	firstErr error
-	allDone  chan struct{}
+	mu         sync.Mutex
+	closed     bool
+	inFlight   int
+	lastPrompt uint64
+	doneOnce   sync.Once
+	firstErr   error
+	allDone    chan struct{}
 }
 
 func (h *acpRunHandle) Events() <-chan Event { return h.events }
 
 func (h *acpRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
-	if ctx.Err() != nil || h.ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h.ctx.Err() != nil {
 		return ErrSteerClosed
 	}
 	blocks := acpBlocks(text, "", false, attachments, h.images && h.mode != acpSteerDSHBridge)
 	h.mu.Lock()
-	if h.closed || h.ctx.Err() != nil || ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
+		h.mu.Unlock()
+		return err
+	}
+	if h.closed || h.ctx.Err() != nil {
 		h.mu.Unlock()
 		return ErrSteerClosed
 	}
@@ -205,9 +214,11 @@ func (h *acpRunHandle) Steer(ctx context.Context, text string, attachments ...At
 		return err
 	}
 	h.inFlight++
+	h.lastPrompt++
+	seq := h.lastPrompt
 	h.mu.Unlock()
 
-	go h.awaitPrompt(ch, cleanup)
+	go h.awaitPrompt(ch, cleanup, seq)
 	return nil
 }
 
@@ -217,16 +228,18 @@ func (h *acpRunHandle) startInitialPrompt(fullPrompt []map[string]any) {
 	if err != nil {
 		h.firstErr = err
 		h.closed = true
-		close(h.allDone)
+		h.doneOnce.Do(func() { close(h.allDone) })
 		h.mu.Unlock()
 		return
 	}
 	h.inFlight++
+	h.lastPrompt++
+	seq := h.lastPrompt
 	h.mu.Unlock()
-	go h.awaitPrompt(ch, cleanup)
+	go h.awaitPrompt(ch, cleanup, seq)
 }
 
-func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
+func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func(), seq uint64) {
 	res := <-ch
 	var callErr error
 	if res.Err != "" {
@@ -234,13 +247,20 @@ func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
 	}
 
 	h.mu.Lock()
+	// Sequence numbers distinguish supersession even when waiters run out of order.
+	if callErr == nil && h.ctx.Err() == nil {
+		reason := acpStopReason(res.Result)
+		if reason != "cancelled" || seq == h.lastPrompt {
+			callErr = acpAbnormalStopError(reason)
+		}
+	}
 	if callErr != nil && h.firstErr == nil {
 		h.firstErr = callErr
 	}
 	h.inFlight--
 	if h.inFlight == 0 {
 		h.closed = true
-		close(h.allDone)
+		h.doneOnce.Do(func() { close(h.allDone) })
 	}
 	h.mu.Unlock()
 	cleanup()

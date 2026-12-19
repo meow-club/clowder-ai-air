@@ -1376,11 +1376,11 @@ func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
 
 	// AgentSession LastEffort persists and clears cleanly.
 	if err := s.UpsertAgentSession(ctx, AgentSession{
-		TopicID:      tp.ID,
-		AgentID:      "codex",
-		CLISessionID: "thr-1",
-		LastSeenSeq:  1,
-		LastEffort:   "persistent",
+		TopicID:         tp.ID,
+		AgentID:         "codex",
+		CLISessionID:    "thr-1",
+		LastSeenSeq:     1,
+		LastEffort:      "persistent",
 		LastContextHash: "v1:self=abc",
 	}); err != nil {
 		t.Fatalf("upsert session: %v", err)

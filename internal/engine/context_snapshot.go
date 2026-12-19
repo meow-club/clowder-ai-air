@@ -3,11 +3,12 @@ package engine
 import (
 	"crypto/sha256"
 	"fmt"
+	"sort"
+	"strings"
+
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
-	"sort"
-	"strings"
 )
 
 type contextSnapshot struct {
@@ -22,12 +23,12 @@ func BuildDynamicContextSnapshot(self store.Agent, tp store.Topic, agents []stor
 		if a.ID == self.ID || !a.IsCallable() {
 			continue
 		}
-		team = append(team, fmt.Sprintf("%s | %s | %s | %s | %s | %s", a.ID, a.Name, formatAgentRuntimeSpec(a, nil), a.Profile.Summary, a.Profile.Strengths, a.Profile.Cautions))
+		team = append(team, fmt.Sprintf("%s | %s (@%s) | %s | %s | %s | %s", a.ID, a.DisplayName, a.Name, formatAgentRuntimeSpec(a, nil), a.Profile.Summary, a.Profile.Strengths, a.Profile.Cautions))
 	}
 	sort.Strings(team)
 	p := self.Profile
 	s := contextSnapshot{parts: []contextPart{
-		{"self", "我的画像", "My profile", strings.Join([]string{self.Name, p.Personality, p.Moments, p.Summary, p.Strengths, p.Cautions}, "\n")},
+		{"self", "我的画像", "My profile", strings.Join([]string{self.DisplayName, self.Name, p.Personality, p.Moments, p.Summary, p.Strengths, p.Cautions}, "\n")},
 		{"lead", "话题统筹 ID", "Topic lead ID", tp.LeadAgentID},
 		{"team", "同伴成员", "Team", strings.Join(team, "\n")},
 		{"mem", "活记忆", "Memory", memory},
@@ -45,13 +46,26 @@ func (s contextSnapshot) forTurn(previous string, loc i18n.Locale, mode runtime.
 	if mode == runtime.SystemPromptNativeMutable || previous == "" || previous == s.hash {
 		return ""
 	}
-	old := strings.Split(strings.TrimPrefix(previous, "v1:"), ";")
+	old := map[string]string{}
+	for _, entry := range strings.Split(strings.TrimPrefix(previous, "v1:"), ";") {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			old[key] = value
+		}
+	}
 	var out strings.Builder
 	for idx, hash := range strings.Split(strings.TrimPrefix(s.hash, "v1:"), ";") {
-		if idx < len(old) && old[idx] == hash {
+		key, value, _ := strings.Cut(hash, "=")
+		if old[key] == value {
 			continue
 		}
 		part := s.parts[idx]
+		if part.key == "lead" && part.body == "" {
+			part.body = "无（已取消统筹）"
+			if i18n.IsEnglish(loc) {
+				part.body = "None"
+			}
+		}
 		label := part.zh
 		if i18n.IsEnglish(loc) {
 			label = part.en

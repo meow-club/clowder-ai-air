@@ -2633,7 +2633,7 @@ func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error
 			cli_session_id = CASE WHEN excluded.cli_session_id != '' THEN excluded.cli_session_id ELSE agent_sessions.cli_session_id END,
 			last_seen_seq = MAX(agent_sessions.last_seen_seq, excluded.last_seen_seq),
 			last_effort = excluded.last_effort,
-last_context_hash=CASE WHEN excluded.last_context_hash!='' THEN excluded.last_context_hash ELSE agent_sessions.last_context_hash END,
+			last_context_hash = CASE WHEN excluded.last_context_hash != '' THEN excluded.last_context_hash ELSE agent_sessions.last_context_hash END,
 			updated_at = excluded.updated_at`,
 		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, strings.TrimSpace(sess.LastEffort), sess.LastContextHash, now,
 	)

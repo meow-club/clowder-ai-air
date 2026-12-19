@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,7 +88,7 @@ func retryLoad(err error) bool {
 	if err == nil || acpIsAuthError(err) {
 		return false
 	}
-	for _, hint := range []string{"-32601", "unsupported", "failed to read session", "-32002", "not found"} {
+	for _, hint := range []string{"-32601", "unsupported", "failed to read session", "-32002", "session not found", "method not found"} {
 		if strings.Contains(strings.ToLower(err.Error()), hint) {
 			return true
 		}
@@ -97,12 +98,20 @@ func retryLoad(err error) bool {
 
 func acpStartupError(stage string, err error, stderr string) error {
 	tail := filterACPErrorStderr(stderr)
-	msg := strings.ToLower(tail)
-	if strings.Contains(msg, "acp") && (strings.Contains(msg, "unknown command") || strings.Contains(msg, "no such command") || strings.Contains(msg, "unrecognized subcommand")) {
-		return fmt.Errorf("当前 CLI 不支持 acp，请升级 CLI (%s): %w", tail, err)
-	}
 	if tail != "" {
-		return fmt.Errorf("acp %s (%s): %w", stage, tail, err)
+		if errors.Is(err, ErrSteerClosed) {
+			err = errors.New(tail)
+		} else {
+			err = fmt.Errorf("%s: %w", tail, err)
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "acp") {
+		for _, hint := range []string{"unknown command", "no such command", "unrecognized subcommand", "unexpected argument", "unknown subcommand", "invalid choice"} {
+			if strings.Contains(msg, hint) {
+				return fmt.Errorf("当前 CLI 不支持 acp，请升级 CLI: %w", err)
+			}
+		}
 	}
 	return fmt.Errorf("acp %s: %w", stage, err)
 }
@@ -115,7 +124,7 @@ func acpBlocks(text, system string, include bool, atts []Attachment, images bool
 		if images && a.IsImage && isSupportedInlineImageMIME(a.MimeType) {
 			if st, err := os.Stat(a.Path); err == nil && st.Mode().IsRegular() && st.Size() > 0 && st.Size() <= 3<<20 && st.Size() <= budget {
 				if b, err := os.ReadFile(a.Path); err == nil && int64(len(b)) == st.Size() {
-					blocks = append(blocks, map[string]any{"type": "image", "mimeType": a.MimeType, "data": base64.StdEncoding.EncodeToString(b)})
+					blocks = append(blocks, map[string]any{"type": "image", "mimeType": strings.ToLower(strings.TrimSpace(a.MimeType)), "data": base64.StdEncoding.EncodeToString(b)})
 					budget -= st.Size()
 					continue
 				}
@@ -152,28 +161,13 @@ func (h *acpRunHandle) observeResult(res *rpcResponse) {
 	if res.Err != "" {
 		return
 	}
-	emitACPPromptResultUsage(res.Result, h.resolvedModel, func(e Event) {
-		h.update(e)
-		if h.segmented {
-			h.completedUsage = h.totalUsage()
-			h.activePromptUsage = Event{}
-		}
-	})
+	emitACPPromptResultUsage(res.Result, h.resolvedModel, h.update)
+	// AGY may report tokens only via usage_update before an empty result.
+	if h.segmented {
+		h.completedUsage = h.totalUsage()
+		h.activePromptUsage = Event{}
+	}
 	if h.parser != nil {
 		res.Err = extractACPExecutorError(h.parser.takeTurnAssistantText())
-	}
-	if res.Err == "" && h.ctx.Err() == nil {
-		reason := acpStopReason(res.Result)
-		if reason == "cancelled" {
-			h.mu.Lock()
-			superseded := h.inFlight > 1
-			h.mu.Unlock()
-			if superseded {
-				return
-			}
-		}
-		if err := acpAbnormalStopError(reason); err != nil {
-			res.Err = err.Error()
-		}
 	}
 }

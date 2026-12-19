@@ -106,6 +106,9 @@ func runParityHelper(mode string) {
 		switch q.Method {
 		case "initialize":
 			meta := ""
+			if mode == "legacy" {
+				meta = `,"agentInfo":{"name":"Antigravity ACP Server","version":"1.4.0"}`
+			}
 			if mode == "opencode" {
 				meta = `,"_meta":{"steering":{"supported":true}}`
 			}
@@ -113,7 +116,13 @@ func runParityHelper(mode string) {
 		case "session/resume", "session/load", "session/new":
 			var p struct{ AdditionalDirectories []string }
 			json.Unmarshal(q.Params, &p)
-			if len(p.AdditionalDirectories) != 1 || strings.Contains(string(q.Params), "PRIVATE_SYS") {
+			if mode == "load" && q.Method != "session/load" {
+				os.Exit(5)
+			}
+			if mode == "legacy" && (q.Method != "session/new" || !strings.Contains(string(q.Params), `"systemPrompt":{"append":"PRIVATE_SYS"}`)) {
+				os.Exit(6)
+			}
+			if len(p.AdditionalDirectories) != 1 || mode != "legacy" && strings.Contains(string(q.Params), "PRIVATE_SYS") {
 				os.Exit(3)
 			}
 			if q.Method == "session/resume" && mode == "agy" {
@@ -122,7 +131,7 @@ func runParityHelper(mode string) {
 			}
 			reply(q.ID, `{"sessionId":"test"}`)
 		case "session/prompt":
-			if mode == "kimi" {
+			if mode == "legacy" || mode == "load" || mode == "kimi" {
 				reply(q.ID, `{"stopReason":"end_turn"}`)
 				continue
 			}
@@ -133,6 +142,9 @@ func runParityHelper(mode string) {
 			reply(first, `{"stopReason":"cancelled","usage":{"inputTokens":19926,"outputTokens":140}}`)
 			reply(q.ID, `{"stopReason":"end_turn","usage":{"inputTokens":2470,"outputTokens":41,"cachedReadTokens":17709}}`)
 		case "_session/steering":
+			if strings.Contains(string(q.Params), "disconnect") {
+				return
+			}
 			if !strings.Contains(string(q.Params), "idleBehavior") {
 				os.Exit(4)
 			}
@@ -156,7 +168,7 @@ func TestACPParity(t *testing.T) {
 			dir := t.TempDir()
 			h, err := r.Run(ctx, RunRequest{Cwd: dir, AdditionalDirs: []string{dir, dir}, Env: map[string]string{"GO_PARITY_HELPER": mode}, SessionID: "test", Prompt: "PRIVATE_TEXT", SystemPrompt: "PRIVATE_SYS"})
 			if mode == "old" {
-				if err == nil || !strings.Contains(err.Error(), "unknown command acp") {
+				if err == nil || strings.Contains(err.Error(), ErrSteerClosed.Error()) || !strings.Contains(err.Error(), "unknown command acp") {
 					t.Fatal(err)
 				}
 				return
@@ -167,6 +179,13 @@ func TestACPParity(t *testing.T) {
 			if mode == "opencode" {
 				if err = h.Steer(ctx, "idle-test"); !errors.Is(err, ErrSteerClosed) {
 					t.Fatal(err)
+				}
+			}
+			if mode == "opencode" {
+				select {
+				case <-h.(*acpRunHandle).allDone:
+					t.Fatal("idle steering ended prompt")
+				default:
 				}
 			}
 			if mode != "kimi" {
@@ -200,10 +219,10 @@ func TestACPBlocks(t *testing.T) {
 		if err := os.WriteFile(path, make([]byte, n), 0600); err != nil {
 			t.Fatal(err)
 		}
-		atts = append(atts, Attachment{Path: path, MimeType: "image/png", IsImage: true})
+		atts = append(atts, Attachment{Path: path, MimeType: " IMAGE/PNG ", IsImage: true})
 	}
 	b := acpBlocks("hello", "", false, atts, true)
-	if len(b) != 3 || !strings.Contains(b[0]["text"].(string), atts[2].Path) || !strings.Contains(b[0]["text"].(string), atts[3].Path) {
+	if len(b) != 3 || b[1]["mimeType"] != "image/png" || !strings.Contains(b[0]["text"].(string), atts[2].Path) || !strings.Contains(b[0]["text"].(string), atts[3].Path) {
 		t.Fatal("mixed fallback")
 	}
 	if len(acpBlocks("hello", "", false, atts, false)) != 1 {
@@ -226,5 +245,75 @@ func TestACPUsageAndExecutorError(t *testing.T) {
 	h.observeResult(&rpcResponse{Result: json.RawMessage(`{"stopReason":"end_turn","usage":{"inputTokens":13913,"outputTokens":437}}`)})
 	if len(frames) != 4 || frames[3].InputTokens != 13913 || frames[3].OutputTokens != 437 {
 		t.Fatal(frames)
+	}
+}
+
+func TestACPUpdateOnlySegment(t *testing.T) {
+	var last Event
+	h := acpRunHandle{segmented: true, emit: func(e Event) { last = e }}
+	h.update(Event{Kind: EventUsage, InputTokens: 19926, OutputTokens: 140})
+	h.observeResult(&rpcResponse{Result: json.RawMessage(`{"stopReason":"end_turn"}`)})
+	h.update(Event{Kind: EventUsage, InputTokens: 2470, OutputTokens: 41})
+	if last.InputTokens != 22396 || last.OutputTokens != 181 {
+		t.Fatal(last)
+	}
+}
+
+func TestACPFinalCancellation(t *testing.T) {
+	for _, order := range [][]uint64{{1, 2}, {2, 1}} {
+		h := acpRunHandle{ctx: context.Background(), lastPrompt: 2, inFlight: 2, allDone: make(chan struct{})}
+		for _, seq := range order {
+			ch := make(chan rpcResponse, 1)
+			ch <- rpcResponse{Result: json.RawMessage(`{"stopReason":"cancelled"}`)}
+			h.awaitPrompt(ch, func() {}, seq)
+		}
+		if h.firstErr == nil {
+			t.Fatal("lost final cancellation")
+		}
+	}
+}
+
+func TestACPSessionAndSteerBoundaries(t *testing.T) {
+	bin, _ := os.Executable()
+	for _, mode := range []string{"legacy", "load", "cancel", "opencode"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			r := ACPRunner{Binary: bin, Args: []string{"acp"}, AllowConcurrentPromptSteer: true, PreferSessionLoad: mode == "load"}
+			sid := "test"
+			if mode == "legacy" {
+				sid = ""
+			}
+			h, err := r.Run(ctx, RunRequest{Cwd: dir, SessionID: sid, Env: map[string]string{"GO_PARITY_HELPER": mode}, AdditionalDirs: []string{dir}, SystemPrompt: "PRIVATE_SYS", Prompt: "hello"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "legacy":
+				if err := h.Steer(ctx, "next"); !errors.Is(err, ErrSteerUnsupported) {
+					t.Fatal(err)
+				}
+			case "cancel":
+				caller, stop := context.WithCancel(ctx)
+				stop()
+				if err := h.Steer(caller, "caller"); !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				cancel()
+				if err := h.Steer(context.Background(), "after"); !errors.Is(err, ErrSteerClosed) {
+					t.Fatal(err)
+				}
+			case "opencode":
+				if err := h.Steer(ctx, "disconnect"); !errors.Is(err, ErrSteerClosed) {
+					t.Fatal(err)
+				}
+			}
+			for e := range h.Events() {
+				if (mode == "legacy" || mode == "load") && e.Kind == EventError {
+					t.Fatal(e.Err)
+				}
+			}
+		})
 	}
 }
