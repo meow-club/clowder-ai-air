@@ -127,11 +127,17 @@ func runApproveCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func printApproveUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, `  clowder approve propose --action <actionType> --title "<title>" [--summary "..."] [--payload '{...}'] [--preview "键=值"] [--wake always|on_reject|never] [--json]`)
-	fmt.Fprintln(w, `  clowder approve list [--status pending|handled] [--topic <id>] [--json]`)
-	fmt.Fprintln(w, `  clowder approve resolve <id> [--approve | --reject | --option "<opt>"] [--reason "..."] [--json]`)
-	fmt.Fprintln(w, `  clowder approve cancel <id> [--reason "..."]`)
+	fmt.Fprint(w, cliT(`用法:
+  clowder approve propose --action <actionType> --title "<title>" [--summary "..."] [--payload '{...}'] [--preview "键=值"] [--wake always|on_reject|never] [--json]
+  clowder approve list [--status pending|handled] [--topic <id>] [--json]
+  clowder approve resolve <id> [--approve | --reject | --option "<opt>"] [--reason "..."] [--json]
+  clowder approve cancel <id> [--reason "..."]
+`, `Usage:
+  clowder approve propose --action <actionType> --title "<title>" [--summary "..."] [--payload '{...}'] [--preview "key=value"] [--wake always|on_reject|never] [--json]
+  clowder approve list [--status pending|handled] [--topic <id>] [--json]
+  clowder approve resolve <id> [--approve | --reject | --option "<opt>"] [--reason "..."] [--json]
+  clowder approve cancel <id> [--reason "..."]
+`))
 }
 
 func runApproveProposeCLI(args []string, defaultDB string, out io.Writer) error {
@@ -393,13 +399,21 @@ func runScheduleCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func printScheduleCLIUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, `  clowder schedule list [--json]`)
-	fmt.Fprintln(w, `  clowder schedule propose --name "<名称>" --cron "30 8 * * 1-5" --prompt "<指令>" [--check "<前置条件脚本>"] [--check-timeout 30] [--timezone "Asia/Shanghai"] [--mode reuse|new] [--disabled] [--json]`)
-	fmt.Fprintln(w, `  clowder schedule propose --update <scheduleId> [--name "..."] [--cron "..."] [--prompt "..."] [--check "..."|--clear-check] [--check-timeout 30] [--enabled|--disabled] [--json]`)
-	fmt.Fprintln(w, `  clowder schedule propose --delete <scheduleId> [--json]`)
-	fmt.Fprintln(w, `  clowder schedule test <scheduleId> [--json]`)
-	fmt.Fprintln(w, `  clowder schedule run <scheduleId> [--force] [--json]`)
+	fmt.Fprint(w, cliT(`用法:
+  clowder schedule list [--json]
+  clowder schedule propose --name "<名称>" --cron "30 8 * * 1-5" --prompt "<指令>" [--check "<前置条件脚本>"] [--check-timeout 30] [--timezone "Asia/Shanghai"] [--mode reuse|new] [--disabled] [--json]
+  clowder schedule propose --update <scheduleId> [--name "..."] [--cron "..."] [--prompt "..."] [--check "..."|--clear-check] [--check-timeout 30] [--enabled|--disabled] [--json]
+  clowder schedule propose --delete <scheduleId> [--json]
+  clowder schedule test <scheduleId> [--json]
+  clowder schedule run <scheduleId> [--force] [--json]
+`, `Usage:
+  clowder schedule list [--json]
+  clowder schedule propose --name "<name>" --cron "30 8 * * 1-5" --prompt "<prompt>" [--check "<precheck script>"] [--check-timeout 30] [--timezone "Asia/Shanghai"] [--mode reuse|new] [--disabled] [--json]
+  clowder schedule propose --update <scheduleId> [--name "..."] [--cron "..."] [--prompt "..."] [--check "..."|--clear-check] [--check-timeout 30] [--enabled|--disabled] [--json]
+  clowder schedule propose --delete <scheduleId> [--json]
+  clowder schedule test <scheduleId> [--json]
+  clowder schedule run <scheduleId> [--force] [--json]
+`))
 }
 
 func runScheduleListCLI(args []string, defaultDB string, out io.Writer) error {

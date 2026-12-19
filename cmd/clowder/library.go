@@ -41,6 +41,11 @@ func runLibraryCLI(args []string, defaultDB string, in io.Reader, out io.Writer)
 		rest = append(rest, a)
 	}
 
+	if len(rest) > 0 && (rest[0] == "-h" || rest[0] == "--help" || rest[0] == "help") {
+		printLibraryHelp(out)
+		return nil
+	}
+
 	if libDir == "" {
 		absDB, err := filepath.Abs(dataPath)
 		if err != nil {
@@ -87,7 +92,7 @@ func runLibraryWithManager(mgr *library.Manager, args []string, in io.Reader, ou
 }
 
 func printLibraryHelp(w io.Writer) {
-	fmt.Fprintln(w, `clowder library — 统一管理所有本机 Agent 的指令集、Skills、MCP 与项目级配置
+	fmt.Fprintln(w, cliT(`clowder library — 统一管理所有本机 Agent 的指令集、Skills、MCP 与项目级配置
 
 用法:
   clowder library [status] [--json]                        查看资源库总览
@@ -125,7 +130,45 @@ MCP 服务器 (mcp):
   clowder library project add|rm <dir>
   clowder library project instructions <dir> [--file <file>|-|<text>] [--agents a,b...|all|none]
   clowder library project skill <dir> <skill> <a,b...|all|none>
-  clowder library project mcp <dir> <server> <a,b...|all|none>`)
+  clowder library project mcp <dir> <server> <a,b...|all|none>`, `clowder library — Manage shared instructions, Skills, MCP servers, and project overrides
+
+Usage:
+  clowder library [status] [--json]                        Show library overview
+  clowder library sync [--json]                            Sync everything to installed agents and projects
+  clowder library targets [--json]                         List detected local agents and config paths
+  clowder library import-magpie [--from ~/.config/magpie] [--dry-run] [--takeover] [--json]
+                                                           Import and take over from Magpie
+
+Instructions:
+  clowder library instructions                             List/view instruction sets
+  clowder library instructions set <file|-> [--set default|<id>] [--name "Name"]
+  clowder library instructions add <name> [--file <file>|-] [--agents a,b...|all]
+  clowder library instructions toggle <id> <on|off>
+  clowder library instructions agents <a,b...|all|none> [--set <id>]
+  clowder library instructions restore <user-profile|commons-db>
+  clowder library instructions rm <id>
+
+MCP Servers:
+  clowder library mcp                                      List MCP servers
+  clowder library mcp add <name> <url | command args...> [--agents a,b...|all] [--env K=V] [--header K=V] [--note "..."] [--local]
+  clowder library mcp show <name>
+  clowder library mcp agents <name> <a,b...|all|none>
+  clowder library mcp on|off <name>
+  clowder library mcp rm <name>
+
+Skills:
+  clowder library skill                                    List skills
+  clowder library skill add <local-dir | owner/repo | git-url> [--agents a,b...|all]
+  clowder library skill agents <name> <a,b...|all|none>
+  clowder library skill how <link|copy>
+  clowder library skill rm <name> [--no-backup]
+
+Project Overrides:
+  clowder library project [list]
+  clowder library project add|rm <dir>
+  clowder library project instructions <dir> [--file <file>|-|<text>] [--agents a,b...|all|none]
+  clowder library project skill <dir> <skill> <a,b...|all|none>
+  clowder library project mcp <dir> <server> <a,b...|all|none>`))
 }
 
 func resolveAgentArg(mgr *library.Manager, raw string, kind string) ([]string, error) {

@@ -36,7 +36,7 @@ func runUsageCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func printUsageCLIHelp(w io.Writer) {
-	fmt.Fprint(w, `clowder usage — 查看各 CLI 订阅额度余量与本地用量统计
+	fmt.Fprint(w, cliT(`clowder usage — 查看各 CLI 订阅额度余量与本地用量统计
 
 用法:
   clowder usage [quotas] [--provider <name>] [--refresh] [--json]
@@ -45,7 +45,16 @@ func printUsageCLIHelp(w io.Writer) {
 说明:
   默认执行 quotas，直接查看各订阅账号的剩余额度百分比、余额与重置倒计时。
   别名: clowder quota / clowder quotas
-`)
+`, `clowder usage — View CLI subscription quota remaining and local usage statistics
+
+Usage:
+  clowder usage [quotas] [--provider <name>] [--refresh] [--json]
+  clowder usage summary [--period today|24h|7d|30d|90d|all] [--tz <IANA>] [--json]
+
+Notes:
+  Defaults to quotas, showing remaining quota percentages, balances, and reset countdowns.
+  Aliases: clowder quota / clowder quotas
+`))
 }
 
 func runUsageQuotasCLI(args []string, defaultDB string, out io.Writer) error {

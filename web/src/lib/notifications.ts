@@ -296,7 +296,7 @@ export function detectTopicAlert(
   // 3. Background round completed (working -> idle).
   if (prev && prev.status === "working" && next.status === "idle") {
     if (opts.suppressedStop) return null;
-    if (nextStatusNote === "已暂停自动接力") return null;
+    if (nextStatusNote === "已暂停自动接力" || nextStatusNote === "Auto-handoff paused") return null;
     if (nextNote !== "") return null;
     return {
       kind: "done",

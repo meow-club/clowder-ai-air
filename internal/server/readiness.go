@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -30,9 +31,13 @@ func isBuiltinAdapter(adapter string) bool {
 // Policy: conservatively keep `unknown` states callable (e.g. offline/probe timeout/unwarmed cache),
 // and mark an agent unavailable only when its CLI is confirmed missing, logged out / missing API key,
 // vault-lapsed, or hit a confirmed runtime auth failure.
-func (s *Server) EvaluateAgentsReadiness(_ context.Context, agents []store.Agent) []store.Agent {
+func (s *Server) EvaluateAgentsReadiness(ctx context.Context, agents []store.Agent) []store.Agent {
 	if s == nil || len(agents) == 0 {
 		return agents
+	}
+	loc := i18n.HostLocale()
+	if s.store != nil {
+		loc = s.store.GetResolvedLocale(ctx)
 	}
 
 	s.harnessesMu.Lock()
@@ -68,7 +73,7 @@ func (s *Server) EvaluateAgentsReadiness(_ context.Context, agents []store.Agent
 		if harnessMap != nil {
 			if h, ok := harnessMap[adapter]; ok && !h.Installed {
 				a.RuntimeUnavailable = true
-				a.RuntimeUnavailableReason = "CLI 未安装"
+				a.RuntimeUnavailableReason = i18n.Pick(loc, "CLI 未安装", "CLI not installed")
 				out[i] = a
 				continue
 			}
@@ -100,7 +105,7 @@ func (s *Server) EvaluateAgentsReadiness(_ context.Context, agents []store.Agent
 			if h, ok := harnessMap[adapter]; ok && h.AuthStatus == runtime.AuthStateLoggedOut {
 				reason := strings.TrimSpace(h.AuthDetail)
 				if reason == "" {
-					reason = "未登录或未配置有效凭证"
+					reason = i18n.Pick(loc, "未登录或未配置有效凭证", "Not signed in or missing valid credentials")
 				}
 				a.RuntimeUnavailable = true
 				a.RuntimeUnavailableReason = reason
@@ -143,7 +148,11 @@ func (s *Server) ReportAgentAuthFailure(agent store.Agent, reason string) {
 	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		reason = "未登录或凭证无效"
+		loc := i18n.HostLocale()
+		if s.store != nil {
+			loc = s.store.GetResolvedLocale(context.Background())
+		}
+		reason = i18n.Pick(loc, "未登录或凭证无效", "Not signed in or invalid credentials")
 	}
 	key := makeAuthFailureKey(adapter, agent.AccountID)
 	s.authFailureMu.Lock()

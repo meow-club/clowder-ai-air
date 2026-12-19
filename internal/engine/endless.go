@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -159,9 +160,10 @@ func (e *Engine) StartEndlessTopic(ctx context.Context, topicID string) (bool, e
 	if qs.Paused {
 		return false, nil
 	}
+	loc := e.resolvedLocale(ctx)
 	lead, err := e.getResolvedAgent(ctx, tp.LeadAgentID)
 	if err != nil || !lead.IsCallable() {
-		return false, fmt.Errorf("统筹成员不可用")
+		return false, fmt.Errorf("%s", i18n.Pick(loc, "统筹成员不可用", "Topic lead is unavailable"))
 	}
 
 	e.mu.Lock()
@@ -182,14 +184,23 @@ func (e *Engine) StartEndlessTopic(ctx context.Context, topicID string) (bool, e
 			tp = bumped
 		}
 	}
-	e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 无穷死磕中（第 %d 轮）", lead.DisplayName, maxInt(1, tp.EndlessRounds)))
+	round := maxInt(1, tp.EndlessRounds)
+	e.updateTopicStatus(
+		topicID,
+		store.TopicWorking,
+		i18n.Pick(
+			loc,
+			fmt.Sprintf("%s 无穷死磕中（第 %d 轮）", lead.DisplayName, round),
+			fmt.Sprintf("%s in Endless mode (round %d)", lead.DisplayName, round),
+		),
+	)
 
 	err = e.enqueue(queuedTask{
 		topicID:      topicID,
 		agentID:      lead.ID,
 		trigger:      trigger,
-		endlessRound: maxInt(1, tp.EndlessRounds),
-		routingNote:  fmt.Sprintf("无穷模式第 %d 轮", maxInt(1, tp.EndlessRounds)),
+		endlessRound: round,
+		routingNote:  i18n.Pick(loc, fmt.Sprintf("无穷模式第 %d 轮", round), fmt.Sprintf("Endless round %d", round)),
 	})
 	if err != nil {
 		return false, err
@@ -323,7 +334,12 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 		freshSession = true
 	}
 
-	statusNote := fmt.Sprintf("%s 无穷死磕中（第 %d 轮）", lead.DisplayName, tp.EndlessRounds)
+	loc := e.resolvedLocale(ctx)
+	statusNote := i18n.Pick(
+		loc,
+		fmt.Sprintf("%s 无穷死磕中（第 %d 轮）", lead.DisplayName, tp.EndlessRounds),
+		fmt.Sprintf("%s in Endless mode (round %d)", lead.DisplayName, tp.EndlessRounds),
+	)
 	saved, updatedEndless, uErr := e.store.UpdateTopicStatusIfEndless(ctx, topicID, store.TopicWorking, statusNote)
 	if uErr != nil || !updatedEndless {
 		return true
@@ -406,17 +422,26 @@ func (e *Engine) scheduleEndlessDispatch(
 		}
 		// Keep the timer slot occupied until enqueue marks the agent slot busy, preventing
 		// a concurrent settlement from observing an idle gap and double-incrementing EndlessRounds.
+		loc := e.resolvedLocale(context.Background())
 		err = e.enqueue(queuedTask{
 			topicID:             topicID,
 			agentID:             leadID,
 			trigger:             trigger,
 			endlessRound:        round,
 			endlessFreshSession: freshSession,
-			routingNote:         fmt.Sprintf("无穷模式第 %d 轮", round),
+			routingNote:         i18n.Pick(loc, fmt.Sprintf("无穷模式第 %d 轮", round), fmt.Sprintf("Endless round %d", round)),
 		})
 		clearTimer()
 		if err != nil {
-			e.updateTopicStatus(topicID, store.TopicError, fmt.Sprintf("%s 无穷模式入队失败：%v", leadName, err))
+			e.updateTopicStatus(
+				topicID,
+				store.TopicError,
+				i18n.Pick(
+					loc,
+					fmt.Sprintf("%s 无穷模式入队失败：%v", leadName, err),
+					fmt.Sprintf("%s Endless enqueue failed: %v", leadName, err),
+				),
+			)
 		}
 	}
 
