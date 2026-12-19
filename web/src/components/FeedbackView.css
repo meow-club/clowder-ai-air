@@ -99,7 +99,7 @@
 .feedback-section-title svg { color: var(--ink-3); flex-shrink: 0; }
 .feedback-section-sub { display: block; min-width: 0; overflow-wrap: anywhere; }
 .feedback-agent-row { gap: 6px 8px; }
-.feedback-agent-picker { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; flex-shrink: 0; }
+.feedback-agent-picker { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; flex-shrink: 0; max-width: 100%; min-width: 0; }
 .feedback-agent-btn {
   width: 36px; height: 36px; padding: 2px; border-radius: 9px; border: 2px solid transparent;
   display: inline-flex; align-items: center; justify-content: center; background: var(--subtle);

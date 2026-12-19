@@ -1070,15 +1070,17 @@ body.is-reordering-members * {
   flex-shrink: 0;
 }
 
+@media (min-width: 681px) and (max-width: 800px) {
+  .settings-modal:has(.member-split) .settings-nav {
+    width: 120px;
+    padding-inline: 4px;
+  }
+}
+
 @media (max-width: 800px) {
   .settings-modal .settings-nav {
     width: 148px;
     padding-inline: 8px;
-  }
-
-  .settings-modal:has(.member-split) .settings-nav {
-    width: 120px;
-    padding-inline: 4px;
   }
 
   .member-split-list {
