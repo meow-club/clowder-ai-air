@@ -26,6 +26,10 @@
       {
         "category": "improvement",
         "text": "「设置 → CLI 工具」新增 Antigravity CLI（`agy`）官方脚本一键安装、最新版本检测与 `agy update` 自升级支持。"
+      },
+      {
+        "category": "fix",
+        "text": "修复模型选择器中 CLI 默认项悬停时未显示完整提示文案的问题，并在服务关闭时及时取消回收后台 CLI 探测任务。"
       }
     ]
   },
