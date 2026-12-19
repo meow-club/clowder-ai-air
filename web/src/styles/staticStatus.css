@@ -1,0 +1,113 @@
+/* Keep status indicators visible without continuous WebView2 frame submissions. */
+html[data-desktop-chrome="windows"] {
+  .msg-wait-dots i,
+  .msg-body.is-streaming > .md-root > p:last-child::after,
+  .msg-body.is-streaming > .md-root > ul:last-child > li:last-child::after,
+  .msg-body.is-streaming > .md-root > ol:last-child > li:last-child::after,
+  .msg-body.is-streaming > .md-root > blockquote:last-child > p:last-child::after,
+  .msg-body.is-streaming > .md-root > h1:last-child::after,
+  .msg-body.is-streaming > .md-root > h2:last-child::after,
+  .msg-body.is-streaming > .md-root > h3:last-child::after,
+  .msg-body.is-streaming > .md-root > h4:last-child::after,
+  .msg-body.is-streaming > .md-root > h5:last-child::after,
+  .msg-body.is-streaming > .md-root > h6:last-child::after,
+  .cli-progress-fill.is-indeterminate,
+  .cli-spin,
+  .comp-spin,
+  .comp-topbar-dot.is-busy,
+  .data-refresh-btn.is-spinning svg,
+  .dt-update-spin,
+  .lead-pill-av.is-endless-ring::after,
+  .mention-steer-dot,
+  .m-dot.is-working,
+  .nav-rail-dot.is-breathing,
+  .scene-act-btn.is-spinning svg,
+  .sched-dot.is-running,
+  .sb-companion-dot.is-breathing,
+  .update-spin,
+  .usage-spin,
+  .working-routing-dots i,
+  .wt-ico-btn.is-spinning svg,
+  .wt-agent-working-dot,
+  .dot.is-breathing,
+  .working-ring-svg,
+  .is-spinning,
+  .spin {
+    animation: none;
+  }
+
+  .working-ring-svg { will-change: auto; }
+
+  .working-ring-arc {
+    stroke-dasharray: 24 34;
+    stroke-dashoffset: -1;
+    stroke-width: 2.2;
+  }
+
+  .mention-steer-dot,
+  .dot.is-breathing,
+  .sb-companion-dot.is-breathing,
+  .nav-rail-dot.is-breathing,
+  .comp-topbar-dot.is-busy,
+  .wt-agent-working-dot,
+  .sched-dot.is-running,
+  .m-dot.is-working {
+    outline: 2px solid color-mix(in srgb, var(--blue) 19%, transparent);
+    outline-offset: 1px;
+  }
+
+  .mention-steer-dot,
+  .nav-rail-dot.is-green.is-breathing {
+    outline-color: color-mix(in srgb, var(--green) 19%, transparent);
+  }
+
+  :is(.msg-wait-dots, .working-routing-dots) i {
+    &:first-child { opacity: 0.45; }
+    &:nth-child(2) { opacity: 0.72; }
+    &:last-child { opacity: 1; }
+  }
+
+  .cli-progress-fill.is-indeterminate {
+    margin-inline: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-wait-dots i,
+  .msg-body.is-streaming > .md-root > p:last-child::after,
+  .msg-body.is-streaming > .md-root > ul:last-child > li:last-child::after,
+  .msg-body.is-streaming > .md-root > ol:last-child > li:last-child::after,
+  .msg-body.is-streaming > .md-root > blockquote:last-child > p:last-child::after,
+  .msg-body.is-streaming > .md-root > h1:last-child::after,
+  .msg-body.is-streaming > .md-root > h2:last-child::after,
+  .msg-body.is-streaming > .md-root > h3:last-child::after,
+  .msg-body.is-streaming > .md-root > h4:last-child::after,
+  .msg-body.is-streaming > .md-root > h5:last-child::after,
+  .msg-body.is-streaming > .md-root > h6:last-child::after,
+  .cli-progress-fill.is-indeterminate,
+  .cli-spin,
+  .comp-spin,
+  .comp-topbar-dot.is-busy,
+  .data-refresh-btn.is-spinning svg,
+  .dt-update-spin,
+  .lead-pill-av.is-endless-ring::after,
+  .mention-steer-dot,
+  .m-dot.is-working,
+  .nav-rail-dot.is-breathing,
+  .scene-act-btn.is-spinning svg,
+  .sched-dot.is-running,
+  .sb-companion-dot.is-breathing,
+  .update-spin,
+  .usage-spin,
+  .working-routing-dots i,
+  .wt-ico-btn.is-spinning svg,
+  .wt-agent-working-dot,
+  .dot.is-breathing,
+  .working-ring-svg,
+  .is-spinning,
+  .spin {
+    animation: none;
+  }
+
+  .working-ring-svg { will-change: auto; }
+}

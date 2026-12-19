@@ -51,7 +51,7 @@ test("working-ring CSS inherits var(--blue), rotates via transform only, and hon
     /@keyframes workingRingSpin\s*\{\s*to\s*\{\s*transform:\s*rotate\(360deg\);\s*\}\s*\}/s,
   );
   assert.doesNotMatch(primitives, /stroke-dash(array|offset)/);
-  assert.match(primitives, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.working-ring-svg/);
+  assert.match(readFileSync(path.join(SRC_DIR, 'styles/staticStatus.css'), 'utf8'), /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.working-ring-svg/);
 
   assert.match(tokens, /:root\s*\{[\s\S]*--blue:\s*#2383e2[\s\S]*--working-ring-track-opacity:/);
   assert.match(
