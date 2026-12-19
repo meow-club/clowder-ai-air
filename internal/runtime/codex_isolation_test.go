@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -133,6 +134,13 @@ func init() {
 		switch req.Method {
 		case "initialize":
 			reply(`{"userAgent":"test"}`)
+		case "config/read":
+			config := os.Getenv("CONFIG_TIER")
+			if config == "error" {
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"cannot read config"}}`+"\n", req.ID)
+			} else {
+				reply(fmt.Sprintf(`{"config":{"service_tier":%s}}`, config))
+			}
 		case "thread/start", "thread/resume":
 			if req.Method == "thread/resume" {
 				notify("turn/completed", childTurn)
@@ -164,20 +172,29 @@ func init() {
 }
 
 func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
-	for name, session := range map[string]string{"start": "", "resume": "th-root", "inherit": ""} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct{ name, session, tier, config, want, observed string }{
+		{"start", "", "priority", "", `"priority"`, "priority"},
+		{"resume", "th-root", "default", "", `"default"`, "default"},
+		{"inherit", "", "", "", "", "default"},
+		{"resume-standard", "th-root", "", `"default"`, `"default"`, "default"},
+		{"resume-fast", "th-root", "", `"priority"`, `"priority"`, "priority"},
+		{"resume-unset", "th-root", "", "null", "null", "default"},
+		{"read-error", "th-root", "", "error", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			tier := map[string]string{"start": "priority", "resume": "default"}[name]
-			want := ""
-			if tier != "" {
-				want = fmt.Sprintf("%q", tier)
-			}
 			r := CodexRunner{Binary: os.Args[0]}
 			handle, err := r.Run(ctx, RunRequest{
-				Cwd: t.TempDir(), SessionID: session, Prompt: "hello", CodexServiceTier: tier,
-				Env: map[string]string{"GO_WANT_CODEX_ISOLATION_HELPER": "1", "WANT_TIER": want, "RETURN_TIER": tier},
+				Cwd: t.TempDir(), SessionID: tc.session, Prompt: "hello", CodexServiceTier: tc.tier,
+				Env: map[string]string{"GO_WANT_CODEX_ISOLATION_HELPER": "1", "CONFIG_TIER": tc.config, "WANT_TIER": tc.want, "RETURN_TIER": tc.observed},
 			})
+			if tc.config == "error" {
+				if handle != nil || err == nil || !strings.Contains(err.Error(), "cannot read config") {
+					t.Fatalf("config failure: %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +204,7 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 				switch e.Kind {
 				case EventSessionInit:
 					initCount++
-					if e.SessionID != "th-root" || e.ServiceTier == nil || *e.ServiceTier != tier {
+					if e.SessionID != "th-root" || e.ServiceTier == nil || *e.ServiceTier != tc.observed {
 						t.Fatalf("session: %+v", e)
 					}
 				case EventTextDelta:

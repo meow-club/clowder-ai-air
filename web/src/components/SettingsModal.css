@@ -1055,3 +1055,78 @@ body.is-reordering-members * {
     font-size: 0.82143rem;
   }
 }
+
+@media (max-width: 800px) {
+  .settings-modal:has(.member-split) .settings-nav {
+    width: 112px;
+    padding-inline: 4px;
+  }
+
+  .member-split-list {
+    width: 160px;
+  }
+
+  .member-detail-scroll {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .member-detail .inset-row {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 680px) {
+  .settings-modal:has(.member-split) {
+    flex-direction: column;
+    max-height: 96dvh;
+  }
+
+  .settings-modal:has(.member-split) .settings-nav {
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 4px;
+    border-right: 0;
+  }
+
+  .settings-modal:has(.member-split) .settings-nav-title {
+    display: none;
+  }
+
+  .settings-modal:has(.member-split) .settings-nav-item {
+    flex-shrink: 0;
+  }
+
+  .member-split {
+    flex-direction: column;
+  }
+
+  .member-split-list {
+    width: 100%;
+    height: clamp(58px, 100dvh - 440px, 158px);
+    flex-direction: row;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .member-split-scroll {
+    min-width: 0;
+    padding-block: 4px;
+  }
+
+  .member-split-list .settings-rail-foot {
+    border-top: 0;
+  }
+
+  .member-add-pop {
+    inset: 100% 8px auto auto;
+    max-height: 55dvh;
+  }
+
+  .member-detail-foot {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
+}

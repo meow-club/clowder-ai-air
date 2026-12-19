@@ -1062,6 +1062,7 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.AccountID = strings.TrimSpace(a.AccountID)
 	a.Model = strings.TrimSpace(a.Model)
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
+	a.CodexServiceTier = strings.TrimSpace(a.CodexServiceTier)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
 			id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort, codex_service_tier,
@@ -1098,6 +1099,7 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.AccountID = strings.TrimSpace(a.AccountID)
 	a.Model = strings.TrimSpace(a.Model)
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
+	a.CodexServiceTier = strings.TrimSpace(a.CodexServiceTier)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
 			name = ?, display_name = ?, custom_name = ?, avatar = ?, color = ?, adapter = ?, account_id = ?, model = ?, reasoning_effort = ?, codex_service_tier = ?,

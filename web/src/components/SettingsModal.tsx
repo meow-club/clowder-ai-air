@@ -366,6 +366,7 @@ export function SettingsModal({
         }
       } catch (e) {
         if (mountedRef.current && activeAgentIdRef.current === agentId) {
+          setOpenPop((current) => current === "model" ? "none" : current);
           setMemberErr(e instanceof Error ? e.message : String(e));
         }
       } finally {

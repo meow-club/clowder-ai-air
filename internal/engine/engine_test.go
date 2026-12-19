@@ -2834,12 +2834,12 @@ func TestHumanInterjectionInterruptsDuringStartupAndPreservesEndless(t *testing.
 }
 
 func TestFastNoticeOncePerSession(t *testing.T) {
+	observed := "priority"
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		if req.CodexServiceTier != "priority" {
 			t.Error(req.CodexServiceTier)
 		}
-		tier := "default"
-		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "thread", ServiceTier: &tier})
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "thread", ServiceTier: &observed})
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
 	})
 	ctx := t.Context()
@@ -2855,6 +2855,20 @@ func TestFastNoticeOncePerSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex hello"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	initial, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range initial {
+		if m.SenderType == store.SenderSystem {
+			t.Fatal("unexpected notice for active Fast")
+		}
+	}
+	observed = "default"
 	for range 2 {
 		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex hello"}); err != nil {
 			t.Fatal(err)

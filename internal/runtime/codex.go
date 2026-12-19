@@ -230,6 +230,23 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}
 	if req.CodexServiceTier == "priority" || req.CodexServiceTier == "default" {
 		threadParams["serviceTier"] = req.CodexServiceTier
+	} else if req.SessionID != "" && req.CodexServiceTier == "" {
+		// Omitting serviceTier on resume retains the thread's previous override.
+		raw, err := conn.Call(initCtx, "config/read", map[string]any{})
+		if err != nil {
+			abortConn()
+			return nil, fmt.Errorf("codex config/read: %w", err)
+		}
+		var result struct {
+			Config struct {
+				ServiceTier *string `json:"service_tier"`
+			} `json:"config"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			abortConn()
+			return nil, fmt.Errorf("decode codex config/read: %w", err)
+		}
+		threadParams["serviceTier"] = result.Config.ServiceTier
 	}
 	if strings.TrimSpace(req.SystemPrompt) != "" {
 		threadParams["developerInstructions"] = req.SystemPrompt
