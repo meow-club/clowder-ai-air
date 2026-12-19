@@ -157,6 +157,7 @@
 }
 
 .cli-inset-group.is-missing {
+  container-type: inline-size;
   opacity: 0.96;
 }
 
@@ -508,6 +509,31 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@container (max-width: 440px) {
+  .is-missing .cli-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .is-missing .cli-right {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .is-missing .cli-name-line,
+  .cli-missing-sub {
+    flex-wrap: wrap;
+  }
+
+  .is-missing .cli-via,
+  .cli-missing-cmd,
+  .cli-missing-note {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .cli-install-progress {
