@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -248,4 +249,177 @@ drained:
 			t.Fatal("timed out waiting for commons_changed after subsequent write")
 		}
 	}
+}
+
+func waitCommonsChanged(t *testing.T, subCh <-chan engine.SSEEvent, label string) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-subCh:
+			if ev.Type == "commons_changed" {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for commons_changed (%s)", label)
+		}
+	}
+}
+
+func drainCommonsEvents(subCh <-chan engine.SSEEvent) {
+	time.Sleep(350 * time.Millisecond)
+	for len(subCh) > 0 {
+		<-subCh
+	}
+}
+
+func fetchCommonsOverview(t *testing.T, baseURL string) store.CommonsOverview {
+	t.Helper()
+	resp, err := http.Get(baseURL + "/api/v1/commons/overview")
+	if err != nil {
+		t.Fatalf("GET overview: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET overview status=%d", resp.StatusCode)
+	}
+	var ov store.CommonsOverview
+	if err := json.NewDecoder(resp.Body).Decode(&ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	return ov
+}
+
+func TestCommonsWatcherImmediateFirstCreateWithoutPriorOverview(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clowder.db")
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", dbPath)
+
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// Subscribe immediately WITHOUT calling /api/v1/commons/overview first,
+	// and create workspace.db from scratch right away.
+	subCh, cancel := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer cancel()
+
+	var out bytes.Buffer
+	if err := store.RunCommons(context.Background(), dbPath, `
+		CREATE TABLE first_notes (id INTEGER PRIMARY KEY, body TEXT);
+		INSERT INTO first_notes (body) VALUES ('hello');
+	`, false, &out); err != nil {
+		t.Fatalf("RunCommons first create: %v", err)
+	}
+
+	waitCommonsChanged(t, subCh, "immediate first create without prior overview")
+	ov := fetchCommonsOverview(t, ts.URL)
+	if !ov.Exists || len(ov.Tables) != 1 || ov.Tables[0].Name != "first_notes" {
+		t.Fatalf("unexpected overview after first create: %+v", ov)
+	}
+}
+
+func TestCommonsWatcherLifecycleFromEmptyAndDropToZero(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clowder.db")
+	commonsDir := dbPath + ".commons"
+
+	// Pre-create an empty .commons directory (no workspace.db yet).
+	if err := os.MkdirAll(commonsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll empty .commons: %v", err)
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", dbPath)
+
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	subCh, cancel := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer cancel()
+
+	// 1. First write inside pre-existing empty .commons creates workspace.db and emits commons_changed.
+	var out bytes.Buffer
+	if err := store.RunCommons(context.Background(), dbPath, `
+		CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);
+	`, false, &out); err != nil {
+		t.Fatalf("RunCommons create table: %v", err)
+	}
+	waitCommonsChanged(t, subCh, "first table in pre-existing empty .commons")
+	ov := fetchCommonsOverview(t, ts.URL)
+	if !ov.Exists || len(ov.Tables) != 1 {
+		t.Fatalf("expected 1 table after create, got %+v", ov)
+	}
+
+	// 2. Dropping the last table brings table count back to 0 and emits commons_changed.
+	drainCommonsEvents(subCh)
+	if err := store.RunCommons(context.Background(), dbPath, `DROP TABLE items;`, false, &out); err != nil {
+		t.Fatalf("RunCommons drop table: %v", err)
+	}
+	waitCommonsChanged(t, subCh, "drop last table to 0")
+	ov = fetchCommonsOverview(t, ts.URL)
+	if !ov.Exists || len(ov.Tables) != 0 {
+		t.Fatalf("expected 0 tables after drop, got %+v", ov)
+	}
+
+	// 3. Re-creating a table in the existing 0-table workspace.db emits commons_changed again.
+	drainCommonsEvents(subCh)
+	if err := store.RunCommons(context.Background(), dbPath, `
+		CREATE TABLE reborn (id INTEGER PRIMARY KEY, note TEXT);
+	`, false, &out); err != nil {
+		t.Fatalf("RunCommons recreate table: %v", err)
+	}
+	waitCommonsChanged(t, subCh, "recreate table in 0-table db")
+	ov = fetchCommonsOverview(t, ts.URL)
+	if len(ov.Tables) != 1 || ov.Tables[0].Name != "reborn" {
+		t.Fatalf("expected reborn table, got %+v", ov)
+	}
+
+	// 4. Renaming .commons away emits commons_changed (0 tables), and recreating .commons
+	// re-attaches the directory watch so both creation and subsequent writes emit commons_changed.
+	drainCommonsEvents(subCh)
+	movedDir := commonsDir + ".moved"
+	if err := os.Rename(commonsDir, movedDir); err != nil {
+		t.Fatalf("rename .commons away: %v", err)
+	}
+	waitCommonsChanged(t, subCh, "rename .commons away")
+	ov = fetchCommonsOverview(t, ts.URL)
+	if ov.Exists || len(ov.Tables) != 0 {
+		t.Fatalf("expected empty overview after rename away, got %+v", ov)
+	}
+
+	drainCommonsEvents(subCh)
+	if err := store.RunCommons(context.Background(), dbPath, `
+		CREATE TABLE fresh (id INTEGER PRIMARY KEY, val TEXT);
+	`, false, &out); err != nil {
+		t.Fatalf("RunCommons after rename away: %v", err)
+	}
+	waitCommonsChanged(t, subCh, "recreate .commons after rename away")
+
+	drainCommonsEvents(subCh)
+	if err := store.RunCommons(context.Background(), dbPath, `
+		INSERT INTO fresh (val) VALUES ('live-after-reattach');
+	`, false, &out); err != nil {
+		t.Fatalf("RunCommons subsequent insert after reattach: %v", err)
+	}
+	waitCommonsChanged(t, subCh, "subsequent write inside reattached .commons")
 }

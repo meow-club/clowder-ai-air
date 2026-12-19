@@ -7,6 +7,7 @@ type CacheListener<T = unknown> = (value: T) => void;
 
 const store = new Map<string, unknown>();
 const inFlight = new Map<string, Promise<unknown>>();
+const latestFetchSeq = new Map<string, number>();
 const listeners = new Map<string, Set<CacheListener>>();
 
 export interface CacheBucketOptions {
@@ -66,6 +67,8 @@ export function setCached<T>(key: string, value: T, opts?: CacheBucketOptions): 
 
 export function deleteCached(key: string): void {
   store.delete(key);
+  inFlight.delete(key);
+  latestFetchSeq.set(key, (latestFetchSeq.get(key) ?? 0) + 1);
 }
 
 export function deleteCachedByPrefix(prefix: string): void {
@@ -73,6 +76,12 @@ export function deleteCachedByPrefix(prefix: string): void {
   for (const k of Array.from(store.keys())) {
     if (k.startsWith(prefix)) {
       store.delete(k);
+    }
+  }
+  for (const k of Array.from(inFlight.keys())) {
+    if (k.startsWith(prefix)) {
+      inFlight.delete(k);
+      latestFetchSeq.set(k, (latestFetchSeq.get(k) ?? 0) + 1);
     }
   }
 }
@@ -106,6 +115,8 @@ export function fetchCached<T>(
       return pending as Promise<T>;
     }
   }
+  const seq = (latestFetchSeq.get(key) ?? 0) + 1;
+  latestFetchSeq.set(key, seq);
   let raw: Promise<T>;
   try {
     raw = Promise.resolve(fetcher());
@@ -113,7 +124,9 @@ export function fetchCached<T>(
     return Promise.reject(err);
   }
   const run = raw.then((value) => {
-    setCached(key, value, opts);
+    if (latestFetchSeq.get(key) === seq) {
+      setCached(key, value, opts);
+    }
     return value;
   });
   inFlight.set(key, run);
@@ -127,6 +140,7 @@ export function fetchCached<T>(
 export function clearViewCache(): void {
   store.clear();
   inFlight.clear();
+  latestFetchSeq.clear();
   listeners.clear();
 }
 

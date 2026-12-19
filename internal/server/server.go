@@ -2189,6 +2189,7 @@ func (s *Server) handleSetTopicFSWatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
+	s.ensureCommonsWatcher()
 	s.streamSSE(w, r, engine.GlobalTopicKey, `{"scope":"global"}`)
 }
 

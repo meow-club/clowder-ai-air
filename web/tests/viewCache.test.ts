@@ -106,3 +106,45 @@ test("a failed work detail fetch rejects its caller and allows a fresh retry", a
   assert.equal(hasCached(key), false);
   assert.equal(await fetchCached(key, async () => "restored"), "restored");
 });
+
+test("force refresh supersedes an older in-flight fetch even if the older request resolves later", async () => {
+  clearViewCache();
+
+  let resolveOld!: (val: { tables: string[] }) => void;
+  const oldPromise = new Promise<{ tables: string[] }>((resolve) => {
+    resolveOld = resolve;
+  });
+
+  // Initial overview fetch is still in-flight with stale empty result.
+  const pOld = fetchCached("commons:overview", () => oldPromise);
+
+  // commons_changed arrives before initial fetch returns -> force refresh starts and finishes first.
+  const fresh = await fetchCached(
+    "commons:overview",
+    async () => ({ tables: ["memories"] }),
+    { force: true },
+  );
+  assert.deepEqual(fresh, { tables: ["memories"] });
+  assert.deepEqual(getCached("commons:overview"), { tables: ["memories"] });
+
+  // Stale initial fetch resolves afterwards; it must NOT overwrite the fresher cache entry.
+  resolveOld({ tables: [] });
+  await pOld;
+  assert.deepEqual(getCached("commons:overview"), { tables: ["memories"] });
+});
+
+test("deleteCached invalidates any in-flight fetch so stale responses do not repopulate cache", async () => {
+  clearViewCache();
+
+  let resolveStale!: (val: string) => void;
+  const stalePromise = new Promise<string>((resolve) => {
+    resolveStale = resolve;
+  });
+
+  const p = fetchCached("commons:rows:notes", () => stalePromise);
+  deleteCachedByPrefix("commons:rows:");
+
+  resolveStale("stale-rows");
+  await p;
+  assert.equal(hasCached("commons:rows:notes"), false);
+});

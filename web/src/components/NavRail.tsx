@@ -11,6 +11,7 @@ import {
 import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
 import { WorkingIndicator } from "./WorkingIndicator";
 import { useI18n } from "../lib/i18n";
+import { shouldShowDataNav } from "../lib/navRail";
 import "./NavRail.css";
 
 interface NavRailProps {
@@ -68,6 +69,7 @@ export function NavRail({
 }: NavRailProps) {
   const pluginSlots = usePluginSlots("sidebar_nav");
   const { L, isEn, t } = useI18n();
+  const showDataNav = shouldShowDataNav(dataCount, dataActive);
 
   const chatTitle = isEn
     ? !chatActive && chatUnreadCount > 0
@@ -170,19 +172,21 @@ export function NavRail({
           <BarChart3 size={16} strokeWidth={1.85} />
         </button>
 
-        <button
-          type="button"
-          className={`nav-rail-btn${dataActive ? " is-selected" : ""}`}
-          title={dataTitle}
-          aria-label={t("nav.data")}
-          aria-current={dataActive ? "page" : undefined}
-          onClick={onOpenData}
-        >
-          <Database size={16} strokeWidth={1.85} />
-          {dataLivePulse && (
-            <span className="nav-rail-dot is-green" aria-hidden="true" />
-          )}
-        </button>
+        {showDataNav && (
+          <button
+            type="button"
+            className={`nav-rail-btn${dataActive ? " is-selected" : ""}`}
+            title={dataTitle}
+            aria-label={t("nav.data")}
+            aria-current={dataActive ? "page" : undefined}
+            onClick={onOpenData}
+          >
+            <Database size={16} strokeWidth={1.85} />
+            {dataLivePulse && (
+              <span className="nav-rail-dot is-green" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"

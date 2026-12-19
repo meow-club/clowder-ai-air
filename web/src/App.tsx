@@ -147,6 +147,7 @@ import {
 } from "./lib/topicStream";
 import {
   deleteCached,
+  deleteCachedByPrefix,
   fetchCached,
   getCached,
   setCached,
@@ -259,6 +260,7 @@ export function App() {
   const [commonsRevision, setCommonsRevision] = useState(0);
   const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
   const commonsPulseTimerRef = useRef<number | null>(null);
+  const commonsCountReqSeqRef = useRef(0);
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
@@ -613,12 +615,15 @@ export function App() {
     setWorks(res.works ?? []);
   }, []);
 
-  const refreshCommonsCount = useCallback(async () => {
+  const refreshCommonsCount = useCallback(async (force = false) => {
+    const seq = ++commonsCountReqSeqRef.current;
     try {
       const ov = await fetchCached(
         VIEW_CACHE_KEYS.commonsOverview,
         () => api.getCommonsOverview(),
+        { force },
       );
+      if (seq !== commonsCountReqSeqRef.current) return;
       setCommonsTableCount(ov.tables.length);
     } catch {
       // ignore transient errors
@@ -1083,7 +1088,8 @@ export function App() {
       void refreshProjects();
       void refreshTopics();
       void refreshWorks();
-      void refreshCommonsCount();
+      deleteCachedByPrefix(VIEW_CACHE_KEYS.commonsRowsPrefix);
+      void refreshCommonsCount(true);
       void refreshSchedules();
       void refreshInbox();
       void refreshCompanion();
@@ -1216,8 +1222,9 @@ export function App() {
         removeWork(id);
       },
       onCommonsChanged: () => {
+        deleteCachedByPrefix(VIEW_CACHE_KEYS.commonsRowsPrefix);
         setCommonsRevision((n) => n + 1);
-        void refreshCommonsCount();
+        void refreshCommonsCount(true);
         setCommonsJustUpdated(true);
         if (commonsPulseTimerRef.current !== null) {
           window.clearTimeout(commonsPulseTimerRef.current);

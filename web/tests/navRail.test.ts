@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { shouldShowDataNav } from "../src/lib/navRail.ts";
 
 const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
@@ -46,5 +47,37 @@ test("Sidebar stays focused on daily companion, inbox, topics, and full-width Ne
     sidebarTsx,
     /\{newTopicButtonPosition === "bottom" && \(\s*<div className="sb-footer">/,
     "Sidebar.tsx must omit .sb-footer completely when New Topic sits at the top",
+  );
+});
+
+test("shouldShowDataNav hides Shared DB entry when empty unless DataView is currently active", () => {
+  assert.equal(shouldShowDataNav(0, false), false);
+  assert.equal(shouldShowDataNav(undefined, false), false);
+  assert.equal(shouldShowDataNav(-1, false), false);
+  assert.equal(shouldShowDataNav(Number.NaN, false), false);
+
+  assert.equal(shouldShowDataNav(1, false), true);
+  assert.equal(shouldShowDataNav(5, false), true);
+
+  // Keep the nav tab visible while the user is actively viewing DataView even if all tables were dropped;
+  // leaving DataView (dataActive -> false) then collapses it cleanly.
+  assert.equal(shouldShowDataNav(0, true), true);
+  assert.equal(shouldShowDataNav(3, true), true);
+});
+
+test("NavRail gates Shared DB entry with shouldShowDataNav and App forces fresh overview on commons_changed", () => {
+  const railTsx = fs.readFileSync(path.join(SRC_DIR, "components/NavRail.tsx"), "utf8");
+  assert.match(railTsx, /const showDataNav = shouldShowDataNav\(dataCount, dataActive\);/);
+  assert.match(
+    railTsx,
+    /\{showDataNav && \(\s*<button[\s\S]*?aria-label=\{t\("nav\.data"\)\}/,
+    "NavRail.tsx must wrap the Shared DB button in showDataNav",
+  );
+
+  const appTsx = fs.readFileSync(path.join(SRC_DIR, "App.tsx"), "utf8");
+  assert.match(
+    appTsx,
+    /onCommonsChanged:\s*\(\)\s*=>\s*\{[\s\S]*?deleteCachedByPrefix\(VIEW_CACHE_KEYS\.commonsRowsPrefix\);[\s\S]*?refreshCommonsCount\(true\);/,
+    "App.tsx must bypass in-flight overview cache and clear stale rows cache on commons_changed",
   );
 });

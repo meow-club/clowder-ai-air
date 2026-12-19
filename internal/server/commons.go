@@ -12,6 +12,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -123,7 +124,6 @@ func (s *Server) handleCommonsTableRow(w http.ResponseWriter, r *http.Request) {
 type commonsWatcher struct {
 	commonsDir string
 	parentDir  string
-	dirBase    string
 	debounce   time.Duration
 	publish    func(ev engine.SSEEvent)
 
@@ -165,7 +165,6 @@ func newCommonsWatcher(dataPath string, debounce time.Duration, publish func(ev 
 	cw := &commonsWatcher{
 		commonsDir: dir,
 		parentDir:  filepath.Dir(dir),
-		dirBase:    filepath.Base(dir),
 		debounce:   debounce,
 		publish:    publish,
 		watcher:    w,
@@ -174,8 +173,19 @@ func newCommonsWatcher(dataPath string, debounce time.Duration, publish func(ev 
 	}
 	_ = w.Add(cw.parentDir)
 	cw.attachCommonsDir()
-	go cw.loop()
+	initialState := readCommonsFileState(cw.commonsDir)
+	go cw.loop(initialState)
 	return cw
+}
+
+func (cw *commonsWatcher) reattachCommonsDir() {
+	info, err := os.Stat(cw.commonsDir)
+	if err != nil || !info.IsDir() {
+		cw.detachCommonsDir()
+		return
+	}
+	cw.detachCommonsDir()
+	cw.attachCommonsDir()
 }
 
 func (cw *commonsWatcher) attachCommonsDir() {
@@ -203,6 +213,12 @@ func (cw *commonsWatcher) detachCommonsDir() {
 	cw.mu.Unlock()
 	if was {
 		_ = cw.watcher.Remove(cw.commonsDir)
+		// On kqueue (macOS/BSD), Remove(dir) walks the directory on disk to unwatch
+		// child files; if dir was already removed or renamed away, orphaned child-path
+		// watches would otherwise block re-watching recreated files at the same path.
+		for _, base := range []string{"workspace.db", "workspace.db-wal", "workspace.db-shm", "workspace.db-journal"} {
+			_ = cw.watcher.Remove(filepath.Join(cw.commonsDir, base))
+		}
 	}
 }
 
@@ -247,11 +263,11 @@ func isCommonsDBFile(name string) bool {
 	return base == "workspace.db" || base == "workspace.db-wal"
 }
 
-func (cw *commonsWatcher) loop() {
+func (cw *commonsWatcher) loop(initialState commonsFileState) {
 	defer close(cw.doneCh)
 	defer cw.watcher.Close()
 
-	lastState := readCommonsFileState(cw.commonsDir)
+	lastState := initialState
 	var timer *time.Timer
 	var timerCh <-chan time.Time
 
@@ -294,9 +310,9 @@ func (cw *commonsWatcher) loop() {
 			}
 			cleanName := filepath.Clean(ev.Name)
 			// Event in parentDir concerning the .commons directory itself
-			if filepath.Dir(cleanName) == cw.parentDir && filepath.Base(cleanName) == cw.dirBase {
+			if procutil.SamePath(cleanName, cw.commonsDir) {
 				if ev.Op&(fsnotify.Create|fsnotify.Rename) != 0 {
-					cw.attachCommonsDir()
+					cw.reattachCommonsDir()
 					armDebounce()
 				} else if ev.Op&fsnotify.Remove != 0 {
 					cw.detachCommonsDir()
@@ -305,7 +321,7 @@ func (cw *commonsWatcher) loop() {
 				continue
 			}
 			// Event inside .commons directory: only trigger on workspace.db* files (skip daily snapshots)
-			if filepath.Dir(cleanName) == cw.commonsDir && isCommonsDBFile(cleanName) {
+			if procutil.SamePath(filepath.Dir(cleanName), cw.commonsDir) && isCommonsDBFile(cleanName) {
 				if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) != 0 {
 					armDebounce()
 				}

@@ -293,6 +293,7 @@ export function DataView({
 
   const copyTimerRef = useRef<number | null>(null);
   const labelTimerRef = useRef<number | null>(null);
+  const overviewReqSeqRef = useRef(0);
   const rowsReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
   const colsAnchorRef = useRef<HTMLDivElement>(null);
@@ -375,25 +376,37 @@ export function DataView({
   }, []);
 
   const loadOverview = useCallback(
-    async (silent = false) => {
+    async (silent = false, force = false) => {
+      const seq = ++overviewReqSeqRef.current;
       const hasHit = Boolean(getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview));
       if (!silent && !hasHit) setOverviewLoading(true);
       try {
         const res = await fetchCached(
           VIEW_CACHE_KEYS.commonsOverview,
           () => api.getCommonsOverview(),
+          { force },
         );
+        if (seq !== overviewReqSeqRef.current) return;
         setOverview(res);
         setOverviewErr(null);
         onTableCountChange?.(res.tables.length);
-        setSelectedTable((curr) => {
-          if (curr && res.tables.some((t) => t.name === curr)) return curr;
-          return res.tables[0]?.name ?? "";
-        });
+        if (res.tables.length === 0) {
+          setSelectedTable("");
+          setRowsPage(null);
+          setSelectedRowKey(null);
+          setRowDetail(null);
+          setRowsErr(null);
+        } else {
+          setSelectedTable((curr) => {
+            if (curr && res.tables.some((t) => t.name === curr)) return curr;
+            return res.tables[0]?.name ?? "";
+          });
+        }
       } catch (e) {
+        if (seq !== overviewReqSeqRef.current) return;
         setOverviewErr(e instanceof Error ? e.message : String(e));
       } finally {
-        if (!silent) setOverviewLoading(false);
+        if (!silent && seq === overviewReqSeqRef.current) setOverviewLoading(false);
       }
     },
     [onTableCountChange],
@@ -458,7 +471,7 @@ export function DataView({
   useEffect(() => {
     if (refreshRevision === prevRevRef.current) return;
     prevRevRef.current = refreshRevision;
-    void loadOverview(true);
+    void loadOverview(true, true);
     if (selectedTable && mode === "data") {
       void loadRows(selectedTable, true);
     }
@@ -641,7 +654,7 @@ export function DataView({
   const handleManualRefresh = async () => {
     setManualSpinning(true);
     try {
-      await loadOverview(true);
+      await loadOverview(true, true);
       if (selectedTable && mode === "data") {
         await loadRows(selectedTable, true);
       }
