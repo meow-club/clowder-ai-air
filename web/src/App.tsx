@@ -2511,11 +2511,12 @@ export function App() {
             }}
             onOpenWork={(workId, version) => openWorkLibrary(workId, version)}
             onOpenWorks={() => openWorkLibrary(null, null)}
-            onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, agentEfforts, firstMessage, attachmentIds }) => {
+            onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, pinned, agentEfforts, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
                 leadAgentId,
                 endlessMode,
+                pinned,
                 projectIds: projectId ? [projectId] : [],
                 agentEfforts,
               });

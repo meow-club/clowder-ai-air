@@ -1202,3 +1202,78 @@ func TestReorderTopicsAPIAndSSE(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateTopicPinned(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", runtime.NewMockRunner())
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postTopic := func(payload map[string]any) store.Topic {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /api/v1/topics status = %d, want 201", resp.StatusCode)
+		}
+		var out store.Topic
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	normal := postTopic(map[string]any{"title": "普通新会话"})
+	if normal.Pinned {
+		t.Fatalf("expected default topic pinned=false, got true")
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	pinned1 := postTopic(map[string]any{"title": "置顶新会话1", "pinned": true})
+	if !pinned1.Pinned {
+		t.Fatalf("expected pinned1 pinned=true, got false")
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	pinned2 := postTopic(map[string]any{"title": "置顶新会话2", "pinned": true})
+	if !pinned2.Pinned {
+		t.Fatalf("expected pinned2 pinned=true, got false")
+	}
+
+	listResp, err := http.Get(ts.URL + "/api/v1/topics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listResp.Body.Close()
+	var listWrap struct {
+		Topics []store.Topic `json:"topics"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&listWrap); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{pinned2.ID, pinned1.ID, normal.ID}
+	if len(listWrap.Topics) != len(want) {
+		t.Fatalf("got %d topics, want %d", len(listWrap.Topics), len(want))
+	}
+	for i := range want {
+		if listWrap.Topics[i].ID != want[i] {
+			t.Fatalf("GET /api/v1/topics[%d] = %q, want %q", i, listWrap.Topics[i].ID, want[i])
+		}
+	}
+}

@@ -1482,6 +1482,7 @@ export const api = {
     leadAgentId?: string;
     endlessMode?: boolean;
     endlessGoal?: string;
+    pinned?: boolean;
     projectIds?: string[];
     projectPaths?: string[];
     tags?: string[];

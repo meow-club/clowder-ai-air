@@ -57,6 +57,7 @@ import { writeTextToClipboard } from "../lib/messageCopy";
 import { parseFileRefRange } from "../lib/mobileSheet";
 import { relayClient, type RelayHostState } from "../lib/relayClient";
 import { resolveAgentRuntimeDisplay } from "../lib/topicEffort";
+import { compareTopics } from "../lib/topicFilter";
 import { applyTopicStreamEvent } from "../lib/topicStream";
 import {
   DEFAULT_CAT_CAFE_PRESETS,
@@ -241,6 +242,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [topicSettingsBusy, setTopicSettingsBusy] = useState(false);
   const [newTopicTitle, setNewTopicTitle] = useState("");
   const [newTopicProjectId, setNewTopicProjectId] = useState("");
+  const [newTopicPinned, setNewTopicPinned] = useState(false);
   const [creatingTopic, setCreatingTopic] = useState(false);
 
   // File preview & lightbox state
@@ -912,6 +914,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const openNewTopicSheet = () => {
     setNewTopicTitle("");
     setNewTopicProjectId(activeTopic?.projects[0]?.id ?? "");
+    setNewTopicPinned(false);
     setSheet("newTopic");
   };
 
@@ -921,13 +924,14 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     try {
       const created = await api.createTopic({
         title: newTopicTitle.trim() || undefined,
+        pinned: newTopicPinned || undefined,
         projectIds: newTopicProjectId ? [newTopicProjectId] : undefined,
       });
-      setTopics((prev) => [created, ...prev]);
+      setTopics((prev) => [created, ...prev].sort(compareTopics));
       selectTopic(created.id);
       setMessagesTopicId(created.id);
       setMessagesLoading(false);
-      showToast("已创建新话题");
+      showToast(created.pinned ? "已创建并置顶新话题" : "已创建新话题");
     } catch (e) {
       showToast(e instanceof Error ? e.message : "创建话题失败");
     } finally {
@@ -1863,6 +1867,21 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 ))}
               </div>
             </div>
+
+            <label className={`m-form-check${newTopicPinned ? " is-checked" : ""}`}>
+              <input
+                type="checkbox"
+                checked={newTopicPinned}
+                onChange={(e) => setNewTopicPinned(e.target.checked)}
+              />
+              <Pin
+                size={13.5}
+                fill={newTopicPinned ? "currentColor" : "none"}
+                className="m-form-check-ico"
+                aria-hidden="true"
+              />
+              <span className="m-form-check-text">创建后置顶此话题</span>
+            </label>
 
             <button
               type="button"
