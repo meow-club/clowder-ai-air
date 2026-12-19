@@ -1,3 +1,4 @@
+import { stripNonMentionSegments } from "../lib/composerHighlight";
 import { AtSign, Check, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CatCafePreset, DetectedHarness, RoutingDecision } from "../lib/api";
@@ -20,14 +21,6 @@ interface MemberMentionPickerProps {
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function stripNonMentionSegments(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`[^`]+`/g, " ")
-    .replace(/https?:\/\/\S+/g, " ")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
 }
 
 function mentionRegex(token: string, global = false): RegExp {

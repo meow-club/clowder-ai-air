@@ -1,3 +1,5 @@
+import { isAutolinkUrlBoundary, trimAutolinkTrailingPunctuation } from "../components/markdown/remarkAutolinkBoundary.ts";
+import { isInsideCodeSpan } from "./composerCompletion.ts";
 import { parseCodePathRef, type CodePathRef } from "../components/markdown/preprocess.ts";
 import { isAgentReady, type Agent, type CatCafePreset, type Work } from "./api.ts";
 import { tr } from "./i18n.ts";
@@ -89,8 +91,28 @@ export const MODE_DISPLAY_LABELS: Record<string, string> = {
 
 const RE_FENCED_CODE = /```[\s\S]*?```/g;
 const RE_INLINE_CODE = /`[^`]+`/g;
-const RE_URL = /https?:\/\/\S+/g;
+const RE_URL = /https?:\/\/\S+/gi;
 const RE_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+export function stripNonMentionSegments(text: string): string {
+  return text.replace(RE_FENCED_CODE, " ").replace(RE_INLINE_CODE, " ").replace(RE_URL, " ").replace(RE_EMAIL, " ");
+}
+
+// Display follows bare Markdown URL boundaries. Routing masks the entire non-space run.
+export function composerUrlRanges(text: string) {
+  const ranges: { start: number; end: number }[] = [];
+  const protocol = /https?:\/\//gi;
+  let match: RegExpExecArray | null;
+  while ((match = protocol.exec(text))) {
+    if (isInsideCodeSpan(text, match.index)) continue;
+    let end = protocol.lastIndex;
+    while (end < text.length && !isAutolinkUrlBoundary(text.charCodeAt(end))) end++;
+    const [url] = trimAutolinkTrailingPunctuation(text.slice(match.index, end));
+    if (url.length > match[0].length) ranges.push({ start: match.index, end: match.index + url.length });
+    protocol.lastIndex = end;
+  }
+  return ranges;
+}
 
 const BOUNDARY_BEFORE_BLOCK_RE = /[\p{L}\p{N}_.]/u;
 const BOUNDARY_AFTER_BLOCK_RE = /[\p{L}\p{N}_-]/u;
