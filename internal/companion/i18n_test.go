@@ -65,6 +65,10 @@ func TestParseDueAtStructuredAndRejectsInvalid(t *testing.T) {
 	if _, err := mgr.UpdateLoop(ctx, lp.ID, UpdateLoopInput{DueAt: &badDue}); err == nil {
 		t.Fatal("expected UpdateLoop to reject non-structured dueAt")
 	}
+	emptyDue := ""
+	if _, err := mgr.UpdateLoop(ctx, lp.ID, UpdateLoopInput{DueAt: &emptyDue}); err == nil {
+		t.Fatal("expected UpdateLoop to reject empty dueAt without clearing existing schedule")
+	}
 }
 
 func TestCompanionLocaleSwitchPreservesHistoryAndLocalizesPresetsNonDestructively(t *testing.T) {

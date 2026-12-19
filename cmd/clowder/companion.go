@@ -36,15 +36,37 @@ func runCompanionCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 }
 
+func formatCLILoopDue(lp companion.OpenLoop) string {
+	dueStr := ""
+	if strings.TrimSpace(lp.DueAt) != "" {
+		if t, err := time.Parse(time.RFC3339, lp.DueAt); err == nil {
+			dueStr = t.In(time.Local).Format("2006-01-02 15:04")
+		} else {
+			dueStr = strings.TrimSpace(lp.DueAt)
+		}
+	}
+	note := strings.TrimSpace(lp.WhenLabel)
+	switch {
+	case dueStr != "" && note != "":
+		return fmt.Sprintf("%s（备注：%s）", dueStr, note)
+	case dueStr != "":
+		return dueStr
+	case note != "":
+		return note
+	default:
+		return "未设定"
+	}
+}
+
 func printCompanionUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  clowder companion list [--json]")
 	fmt.Fprintln(w, "  clowder companion organize [--json]")
 	fmt.Fprintln(w, "  clowder companion memory set <id> --content <text> [--sources <a,b>] [--json]")
 	fmt.Fprintln(w, "  clowder companion memory clear <id> [--json]")
-	fmt.Fprintln(w, "  clowder companion loop add <title> [--when <label>] [--desc <text>] [--memory <id>] [--json]")
+	fmt.Fprintln(w, "  clowder companion loop add <title> --due <RFC3339|2h|1d|3d|1w> [--when <note>] [--desc <text>] [--memory <id>] [--json]")
 	fmt.Fprintln(w, "  clowder companion loop done <id> [--json]")
-	fmt.Fprintln(w, "  clowder companion loop snooze <id> [--when <label>] [--json]")
+	fmt.Fprintln(w, "  clowder companion loop snooze <id> --due <RFC3339|2h|1d|2d|1w> [--when <note>] [--json]")
 	fmt.Fprintln(w, "  clowder companion say <text> [--cue <label>] [--json]")
 }
 
@@ -123,7 +145,7 @@ func runCompanionListCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "\n挂念 (%d):\n", len(snap.Loops))
 	for _, lp := range snap.Loops {
-		fmt.Fprintf(out, "- [%s] %s (%s) %s", lp.Status, lp.ID, lp.WhenLabel, lp.Title)
+		fmt.Fprintf(out, "- [%s] %s (%s) %s", lp.Status, lp.ID, formatCLILoopDue(lp), lp.Title)
 		if lp.Desc != "" {
 			fmt.Fprintf(out, " — %s", lp.Desc)
 		}
@@ -253,7 +275,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		fs := flag.NewFlagSet("companion loop add", flag.ContinueOnError)
 		fs.SetOutput(out)
 		apiFlag := fs.String("api", "", "Clowder API base URL")
-		when := fs.String("when", "", "Optional display note")
+		when := fs.String("when", "", "Optional display note (does not set schedule time)")
 		due := fs.String("due", "24h", "Due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
 		desc := fs.String("desc", "", "Description")
 		memID := fs.String("memory", "", "Related memory ID")
@@ -268,6 +290,14 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		if err := fs.Parse(reordered); err != nil {
 			return err
 		}
+		visited := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+		if visited["due"] && strings.TrimSpace(*due) == "" {
+			return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 3d, 1w)")
+		}
+		if visited["when"] && !visited["due"] {
+			return fmt.Errorf("--when is only an optional note and does not set due time; pass explicit --due (RFC3339 or 2h/1d/3d/1w)")
+		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
 		if title == "" {
 			return fmt.Errorf("missing loop title (usage: clowder companion loop add \"Title\" --due \"24h\")")
@@ -278,7 +308,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 			Title:          title,
 			Desc:           *desc,
 			WhenLabel:      *when,
-			DueAt:          *due,
+			DueAt:          strings.TrimSpace(*due),
 			SourceMemoryID: *memID,
 		}, nil, &lp)
 		if err != nil {
@@ -287,7 +317,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		if *asJSON {
 			return json.NewEncoder(out).Encode(lp)
 		}
-		fmt.Fprintf(out, "已新增挂念 %s（%s · %s）\n", lp.ID, lp.Title, lp.WhenLabel)
+		fmt.Fprintf(out, "已新增挂念 %s（%s · %s）\n", lp.ID, lp.Title, formatCLILoopDue(lp))
 		return nil
 
 	case "done":
@@ -318,7 +348,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		fs := flag.NewFlagSet("companion loop snooze", flag.ContinueOnError)
 		fs.SetOutput(out)
 		apiFlag := fs.String("api", "", "Clowder API base URL")
-		when := fs.String("when", "", "Optional display note")
+		when := fs.String("when", "", "Optional display note (does not set schedule time)")
 		due := fs.String("due", "2d", "New due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 2d, 1w)")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		reordered := reorderFlagsFirst(rest, map[string]bool{
@@ -329,13 +359,21 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		if err := fs.Parse(reordered); err != nil {
 			return err
 		}
+		visited := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+		if visited["due"] && strings.TrimSpace(*due) == "" {
+			return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 2d, 1w)")
+		}
+		if visited["when"] && !visited["due"] {
+			return fmt.Errorf("--when is only an optional note and does not set due time; pass explicit --due (RFC3339 or 2h/1d/2d/1w)")
+		}
 		if fs.NArg() < 1 {
 			return fmt.Errorf("missing loop id")
 		}
 		id := strings.TrimSpace(fs.Arg(0))
 		base := resolvePeerAPIURL(*apiFlag, defaultDB)
 		patch := map[string]any{"dueAt": strings.TrimSpace(*due)}
-		if strings.TrimSpace(*when) != "" {
+		if visited["when"] {
 			patch["whenLabel"] = strings.TrimSpace(*when)
 		}
 		var lp companion.OpenLoop
@@ -345,7 +383,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		if *asJSON {
 			return json.NewEncoder(out).Encode(lp)
 		}
-		fmt.Fprintf(out, "已推迟挂念 %s 至 %s\n", lp.ID, lp.WhenLabel)
+		fmt.Fprintf(out, "已推迟挂念 %s 至 %s\n", lp.ID, formatCLILoopDue(lp))
 		return nil
 
 	default:

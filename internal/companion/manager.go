@@ -835,16 +835,12 @@ func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput)
 	}
 	if in.DueAt != nil {
 		rawDue := strings.TrimSpace(*in.DueAt)
-		if rawDue == "" {
-			lp.DueAt = ""
-		} else {
-			parsed, err := ParseDueAt(now, rawDue)
-			if err != nil {
-				m.mu.Unlock()
-				return OpenLoop{}, err
-			}
-			lp.DueAt = parsed.UTC().Format(time.RFC3339)
+		parsed, err := ParseDueAt(now, rawDue)
+		if err != nil {
+			m.mu.Unlock()
+			return OpenLoop{}, err
 		}
+		lp.DueAt = parsed.UTC().Format(time.RFC3339)
 	}
 	if in.Status != nil {
 		st := strings.TrimSpace(*in.Status)

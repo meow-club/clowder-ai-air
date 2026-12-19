@@ -26,42 +26,87 @@ import { useI18n } from "../lib/i18n";
 import "./CompanionPanel.css";
 
 const ALL_TOKEN = "*";
-type LoopPresetKey = "afternoon" | "tomorrow" | "in3days" | "weekend";
-const LOOP_DUE_PRESETS: { key: LoopPresetKey; zh: string; en: string }[] = [
-  { key: "afternoon", zh: "今天下午", en: "This afternoon" },
-  { key: "tomorrow", zh: "明天上午", en: "Tomorrow morning" },
-  { key: "in3days", zh: "3 天后", en: "In 3 days" },
-  { key: "weekend", zh: "本周末", en: "This weekend" },
-];
+type LoopPresetKey = "soon" | "tomorrow" | "in3days" | "weekend";
+interface LoopDueOption {
+  key: LoopPresetKey;
+  label: string;
+  dueISO: string;
+}
 
-function computePresetDueISO(preset: LoopPresetKey, now = new Date()): string {
+function buildLoopDueOptions(now: Date, isEn: boolean): LoopDueOption[] {
   const y = now.getFullYear();
   const mo = now.getMonth();
   const d = now.getDate();
-  let target: Date;
-  switch (preset) {
-    case "afternoon": {
-      target = new Date(y, mo, d, 15, 0, 0, 0);
-      if (target.getTime() <= now.getTime()) {
-        target = new Date(now.getTime() + 2 * 3600 * 1000);
-      }
-      break;
-    }
-    case "tomorrow":
-      target = new Date(y, mo, d + 1, 9, 30, 0, 0);
-      break;
-    case "in3days":
-      target = new Date(y, mo, d + 3, 10, 0, 0, 0);
-      break;
-    case "weekend": {
-      const wd = now.getDay();
-      let delta = (6 - wd + 7) % 7;
-      if (delta === 0) delta = 7;
-      target = new Date(y, mo, d + delta, 10, 0, 0, 0);
-      break;
+  const options: LoopDueOption[] = [];
+
+  // Option 1: today afternoon (15:00) only while 15:00 is still in the future;
+  // otherwise "+2h" only if it stays on the same calendar day (never silently spills to 01:00 tomorrow).
+  const todayAfternoon = new Date(y, mo, d, 15, 0, 0, 0);
+  if (todayAfternoon.getTime() > now.getTime()) {
+    options.push({
+      key: "soon",
+      label: isEn ? "Today 15:00" : "今天下午",
+      dueISO: todayAfternoon.toISOString(),
+    });
+  } else {
+    const plus2h = new Date(now.getTime() + 2 * 3600 * 1000);
+    if (plus2h.getDate() === d) {
+      const hh = String(plus2h.getHours()).padStart(2, "0");
+      const mm = String(plus2h.getMinutes()).padStart(2, "0");
+      options.push({
+        key: "soon",
+        label: isEn ? `Today ${hh}:${mm}` : `2 小时后`,
+        dueISO: plus2h.toISOString(),
+      });
     }
   }
-  return target.toISOString();
+
+  // Option 2: tomorrow morning 09:30 (always valid).
+  options.push({
+    key: "tomorrow",
+    label: isEn ? "Tomorrow 09:30" : "明天上午",
+    dueISO: new Date(y, mo, d + 1, 9, 30, 0, 0).toISOString(),
+  });
+
+  // Option 3: in 3 days 10:00.
+  options.push({
+    key: "in3days",
+    label: isEn ? "In 3 days" : "3 天后",
+    dueISO: new Date(y, mo, d + 3, 10, 0, 0, 0).toISOString(),
+  });
+
+  // Option 4: upcoming weekend slot — label ALWAYS matches the exact computed date.
+  const wd = now.getDay(); // 0=Sun, 6=Sat
+  if (wd === 6) {
+    const satMorning = new Date(y, mo, d, 10, 0, 0, 0);
+    if (satMorning.getTime() > now.getTime()) {
+      options.push({
+        key: "weekend",
+        label: isEn ? "Today 10:00" : "今天上午",
+        dueISO: satMorning.toISOString(),
+      });
+    } else {
+      options.push({
+        key: "weekend",
+        label: isEn ? "Sun 10:00" : "明天周日",
+        dueISO: new Date(y, mo, d + 1, 10, 0, 0, 0).toISOString(),
+      });
+    }
+  } else if (wd === 0) {
+    options.push({
+      key: "weekend",
+      label: isEn ? "Next Sat" : "下周六",
+      dueISO: new Date(y, mo, d + 6, 10, 0, 0, 0).toISOString(),
+    });
+  } else {
+    const delta = 6 - wd;
+    options.push({
+      key: "weekend",
+      label: isEn ? "This Sat" : "本周六",
+      dueISO: new Date(y, mo, d + delta, 10, 0, 0, 0).toISOString(),
+    });
+  }
+  return options;
 }
 
 function formatLoopDueLabel(lp: CompanionOpenLoop, isEn: boolean): string {
@@ -289,13 +334,24 @@ export function CompanionPanel({
     });
   };
 
+  const loopDueOptions = useMemo(
+    () => buildLoopDueOptions(new Date(), isEn),
+    // Recompute whenever opening the add-loop form or switching locale
+    [addingLoop, isEn],
+  );
+
   const handleCreateLoop = async () => {
     const title = qlTitle.trim();
     if (!title) return;
+    const freshOptions = buildLoopDueOptions(new Date(), isEn);
+    const picked =
+      freshOptions.find((o) => o.key === qlPreset) ??
+      freshOptions.find((o) => o.key === "tomorrow") ??
+      freshOptions[0];
     const created = await api.createCompanionLoop({
       title,
       desc: isEn ? "Manually noted for a timely follow-up" : "手动记下，到点顺嘴提醒并跟进",
-      dueAt: computePresetDueISO(qlPreset),
+      dueAt: picked.dueISO,
     });
     setQlTitle("");
     setAddingLoop(false);
@@ -827,17 +883,17 @@ export function CompanionPanel({
                     }}
                   >
                     <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
-                      {LOOP_DUE_PRESETS.map((p) => (
+                      {loopDueOptions.map((opt) => (
                         <button
-                          key={p.key}
+                          key={opt.key}
                           type="button"
-                          className={`comp-tiny-btn${qlPreset === p.key ? " is-accent" : ""}`}
+                          className={`comp-tiny-btn${qlPreset === opt.key ? " is-accent" : ""}`}
                           style={
-                            qlPreset === p.key ? { background: "var(--blue-tint)" } : undefined
+                            qlPreset === opt.key ? { background: "var(--blue-tint)" } : undefined
                           }
-                          onClick={() => setQlPreset(p.key)}
+                          onClick={() => setQlPreset(opt.key)}
                         >
-                          {isEn ? p.en : p.zh}
+                          {opt.label}
                         </button>
                       ))}
                     </div>

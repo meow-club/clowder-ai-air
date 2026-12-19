@@ -481,7 +481,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       if (styleSnap) {
         applyHostStyleSnapshot(styleSnap, reqHostId);
       }
-      setAgents(agList);
+      if (!styleSnap?.agents) {
+        setAgents(agList);
+      }
       if (harnessRes && harnessRes.length > 0) {
         syncDetectedHarnesses(harnessRes);
         setHarnesses(harnessRes);
