@@ -1127,7 +1127,7 @@ export function CompanionPanel({
               gap: 8,
             }}
           >
-            <span style={{ fontSize: 12.5, color: "var(--ink)" }}>{L("后台自动整理", "Auto-organize in background")}</span>
+            <span style={{ fontSize: "0.89286rem", color: "var(--ink)" }}>{L("后台自动整理", "Auto-organize in background")}</span>
             <button
               type="button"
               role="switch"
@@ -1158,7 +1158,7 @@ export function CompanionPanel({
                 </button>
               ))}
             </div>
-            <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 4 }}>
+            <div style={{ fontSize: "0.78571rem", color: "var(--ink-3)", marginTop: 4 }}>
               {L(
                 "仅在有新对话或挂念到期时触发，无动静不耗额度。",
                 "Only runs when there are new chats or due follow-ups — zero idle quota usage.",
@@ -1186,7 +1186,7 @@ export function CompanionPanel({
                 </button>
               ))}
             </div>
-            <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 4 }}>
+            <div style={{ fontSize: "0.78571rem", color: "var(--ink-3)", marginTop: 4 }}>
               {L(
                 `默认安静，且两次主动开口至少间隔 ${snapshot.config.proactiveCooldownHours} 小时。`,
                 `Quiet by default, with at least ${snapshot.config.proactiveCooldownHours}h between proactive check-ins.`,

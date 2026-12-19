@@ -149,7 +149,7 @@
   background: rgba(55, 53, 47, 0.065);
   color: var(--ink-2);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-code), sans-serif;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   line-height: 1;
   vertical-align: 0.04em;
@@ -166,7 +166,7 @@
 .composer-editor {
   min-height: 48px;
   max-height: 220px;
-  font-size: 14px;
+  font-size: max(12px, var(--font-size-content) - 1px);
   line-height: 1.62;
 }
 
@@ -220,7 +220,7 @@
   background: var(--subtle);
   box-shadow: 0 0 0 1px var(--hairline);
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 450;
   line-height: 1.5;
 }
@@ -247,7 +247,7 @@
 .composer-pill-ver {
   flex-shrink: 0;
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--green);
   opacity: 0.88;
@@ -352,7 +352,7 @@
   gap: 10px;
   padding: 6px 8px;
   border-radius: var(--r-sm);
-  font-size: 13px;
+  font-size: 0.92857rem;
   text-align: left;
 }
 
@@ -385,7 +385,7 @@
 
 .mention-member-model {
   display: block;
-  font-size: 11px;
+  font-size: 0.78571rem;
   line-height: 1.35;
   color: var(--ink-3);
   overflow: hidden;
@@ -426,7 +426,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   white-space: nowrap;
   min-width: 0;
@@ -445,7 +445,7 @@
 }
 
 .mention-item-sub.is-hash {
-  font-size: 11px;
+  font-size: 0.78571rem;
 }
 
 .mention-item:hover,
@@ -523,7 +523,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   color: var(--ink-3);
 }
@@ -581,7 +581,7 @@
   border-radius: 8px;
   background: var(--paper);
   box-shadow: 0 0 0 1px var(--hairline);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-strong);
 }
 
@@ -596,7 +596,7 @@
 }
 
 .att-chip-name {
-  font-size: 12px;
+  font-size: 0.85714rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -604,7 +604,7 @@
 }
 
 .att-chip-meta {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   white-space: nowrap;
   flex-shrink: 0;
@@ -639,7 +639,7 @@
   border-radius: 7px;
   background: var(--danger-tint);
   color: var(--danger);
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .composer-feedback-close {
@@ -665,7 +665,7 @@
   width: auto;
   max-width: min(320px, 100%);
   padding: 7px 11px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.4;
   color: var(--ink-3);
   pointer-events: none;
@@ -688,7 +688,7 @@
 }
 
 .hash-file-name {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -697,7 +697,7 @@
 
 .hash-file-dir {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   overflow: clip;
   text-overflow: ellipsis;
@@ -706,7 +706,7 @@
 }
 
 .hash-file-proj {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--ink-3);
   background: var(--subtle);
   padding: 1px 5px;
@@ -716,7 +716,7 @@
 }
 
 .hash-work-badge {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--green);
   background: var(--green-tint);
@@ -771,7 +771,7 @@
   border-radius: 8px;
   background: var(--danger-tint);
   color: var(--danger);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   display: inline-flex;
@@ -814,7 +814,7 @@
   border-radius: 999px;
   background: var(--danger);
   color: #fff;
-  font-size: 9.5px;
+  font-size: 0.67857rem;
   font-weight: 600;
   line-height: 15px;
   text-align: center;
@@ -858,7 +858,7 @@
 
 .composer-stop-menu-title {
   padding: 5px 8px 4px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-weight: 500;
 }
@@ -873,7 +873,7 @@
   gap: 10px;
   text-align: left;
   color: var(--ink-strong);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
 }
 
 .composer-stop-item:hover {
@@ -898,7 +898,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   flex-shrink: 0;
   transition: color 0.12s ease;

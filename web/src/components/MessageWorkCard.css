@@ -60,14 +60,14 @@
 }
 
 .msg-work-title {
-  font-size: 13.5px;
-  line-height: 19px;
+  font-size: 0.96429rem;
+  line-height: 1.41;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .msg-work-meta {
-  font-size: 12px;
-  line-height: 17px;
+  font-size: 0.85714rem;
+  line-height: 1.41;
   color: var(--ink-2);
 }

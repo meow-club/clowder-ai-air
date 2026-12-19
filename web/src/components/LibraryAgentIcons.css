@@ -118,7 +118,7 @@
   background: transparent;
   border-color: transparent;
   box-shadow: none;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -163,7 +163,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   background: var(--subtle);
   border: 1px solid transparent;
