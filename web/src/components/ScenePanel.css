@@ -12,56 +12,184 @@
   user-select: none;
 }
 
-.scene-col.has-previews {
+.scene-col.has-wb-tabs {
   container: scene / inline-size;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  body:not(.is-col-resizing) .scene-col.has-previews {
-    transition: width 180ms ease-out;
-  }
-  @starting-style {
-    body:not(.is-col-resizing) .scene-col.has-previews { width: 0 !important; }
-  }
-}
-
-.scene-previews.center-tabs {
-  margin-left: 0;
-}
-
-.scene-previews .center-tab {
-  position: relative;
-  max-width: min(210px, 100%);
-}
-
-.scene-previews .center-tab-name::after {
-  content: "";
+.scene-col.is-expanded {
   position: absolute;
   inset: 0;
+  width: 100% !important;
+  border-left: none;
+  z-index: 35;
 }
 
-.scene-previews .center-tab-close { position: relative; }
-
-.scene-previews .center-tab-name {
-  height: 100%;
-  color: inherit;
-  font: inherit;
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.is-col-resizing) .scene-col.has-wb-tabs:not(.is-expanded) {
+    transition: width 180ms ease-out;
+  }
 }
 
-.scene-previews .center-tab-close[aria-pressed="true"] { color: var(--amber); }
-
-.has-previews .scene-tabs {
-  flex: 0 0 auto;
+.wb-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-@container scene (max-width: 620px) {
-  .scene-tabs .scene-tab-count, .scene-tabs .scene-tab > svg { display: none; }
-  .scene-tabs .scene-tab { padding: 0 6px; }
+.wb-tabs::-webkit-scrollbar {
+  display: none;
 }
 
-@container scene (max-width: 410px) {
-  .has-previews .scene-head { flex-wrap: wrap; height: auto; padding-block: 5px; }
-  .scene-head .scene-previews { flex-basis: 100%; }
+.wb-tab {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  max-width: min(210px, 100%);
+  flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.wb-tab:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.wb-tab.is-active {
+  background: var(--selected);
+  color: var(--ink-strong);
+}
+
+.wb-tab-ico {
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.wb-tab.is-active .wb-tab-ico {
+  color: var(--ink-2);
+}
+
+.wb-tab-ico.is-diff {
+  color: var(--amber);
+}
+
+.wb-tab-ico.is-work {
+  color: var(--blue);
+}
+
+.wb-tab-ico.is-visual {
+  color: var(--green);
+}
+
+.wb-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-tab-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  margin-right: -3px;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.wb-tab-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.wb-tab-btn.is-pinned {
+  color: var(--amber);
+}
+
+.wb-tab.is-pinned .wb-tab-btn.is-pinned {
+  margin-right: -4px;
+}
+
+.scene-head-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--hairline);
+  flex-shrink: 0;
+}
+
+.scene-nav-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.scene-nav-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.scene-nav-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.scene-nav-btn.is-active {
+  background: var(--selected);
+  color: var(--ink-strong);
+}
+
+.scene-nav-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.scene-nav-btn.is-active .scene-nav-badge {
+  color: var(--ink-2);
+}
+
+.scene-head-win {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+@container scene (max-width: 420px) {
+  .scene-nav-badge {
+    display: none;
+  }
+  .wb-tab {
+    max-width: 150px;
+  }
 }
 
 .scene-col > .md-visual-wrap.is-embedded {
@@ -110,10 +238,6 @@
 
 .scene-tabs::-webkit-scrollbar {
   display: none;
-}
-
-.scene-head > .icon-btn {
-  flex-shrink: 0;
 }
 
 .scene-tab {

@@ -1,87 +1,17 @@
-/* ChatPane — center tabs, breadcrumbs, conversation stream, messages, DMs & decisions */
+/* ChatPane — breadcrumbs, conversation stream, messages, DMs & decisions */
 
-.center-tabs {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-  overflow-x: auto;
-  scrollbar-width: none;
-  margin-left: -6px;
+.icon-btn.has-wb-badge {
+  width: auto;
+  padding: 0 7px;
+  gap: 4px;
 }
 
-.center-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.center-tab {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 7px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 500;
+.chat-wb-toggle-count {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
   color: var(--ink-2);
-  white-space: nowrap;
-  max-width: 210px;
-  flex-shrink: 0;
-  cursor: pointer;
-  user-select: none;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.center-tab:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.center-tab.is-active {
-  background: var(--selected);
-  color: var(--ink-strong);
-}
-
-.center-tab-ico {
-  flex-shrink: 0;
-  color: var(--ink-3);
-}
-
-.center-tab.is-active .center-tab-ico {
-  color: var(--ink-2);
-}
-
-.center-tab-ico.is-diff {
-  color: var(--amber);
-}
-
-.center-tab-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.center-tab-close {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink-3);
-  margin-right: -4px;
-  flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.center-tab-close:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.is-hidden-by-tab {
-  display: none !important;
+  font-variant-numeric: tabular-nums;
 }
 
 .crumb-wrap {
