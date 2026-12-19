@@ -110,6 +110,25 @@ func TestAntigravityConversationDBPathAndURI(t *testing.T) {
 		t.Fatalf("HOME path: got (%q, %v), want (%q, true)", got, ok, want)
 	}
 
+	geminiDir := filepath.Join(t.TempDir(), "profile", ".gemini")
+	gotGemini, ok := antigravityConversationDBPath(RunRequest{Env: map[string]string{
+		"HOME":                  home,
+		AntigravityGeminiDirEnv: geminiDir,
+	}}, "conv-123")
+	wantGemini := filepath.Join(geminiDir, "antigravity-cli", "conversations", "conv-123.db")
+	if !ok || gotGemini != wantGemini {
+		t.Fatalf("AntigravityGeminiDirEnv path: got (%q, %v), want (%q, true)", gotGemini, ok, wantGemini)
+	}
+
+	args := buildAntigravityArgs(RunRequest{
+		Env:            map[string]string{AntigravityGeminiDirEnv: geminiDir},
+		AdditionalDirs: []string{"/tmp/extra"},
+	})
+	wantArgs := []string{"acp", "--dangerously-skip-permissions", "--gemini-dir", geminiDir, "--app-data-dir", "antigravity-cli", "--add-dir", "/tmp/extra"}
+	if strings.Join(args, "\x00") != strings.Join(wantArgs, "\x00") {
+		t.Fatalf("buildAntigravityArgs: got %v, want %v", args, wantArgs)
+	}
+
 	appDir := filepath.Join(t.TempDir(), "custom-jetski")
 	gotApp, ok := antigravityConversationDBPath(RunRequest{Env: map[string]string{
 		"HOME":                home,

@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 func newTestKeyringManager(t *testing.T) (*Manager, string, map[string][]byte) {
@@ -302,7 +304,8 @@ func TestAntigravityIsolatedLoginAndRuntimeForceFileTokenStorage(t *testing.T) {
 		t.Fatalf("expected unified token file preferred over legacy, got %+v", view)
 	}
 
-	// 3. PrepareRuntime must also set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 and syncBack rotated tokens.
+	// 3. PrepareRuntime must set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 and CLOWDER_AGY_GEMINI_DIR
+	// without overriding HOME/USERPROFILE, and syncBack rotated tokens.
 	profileDir := filepath.Join(tmp, "profile")
 	acc := Account{
 		ID:      view.ID,
@@ -314,8 +317,15 @@ func TestAntigravityIsolatedLoginAndRuntimeForceFileTokenStorage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareRuntime: %v", err)
 	}
-	if rtEnv[agyForceFileTokenStorageEnv] != "1" || rtEnv["HOME"] != profileDir {
+	wantGeminiDir := filepath.Join(profileDir, ".gemini")
+	if rtEnv[agyForceFileTokenStorageEnv] != "1" || rtEnv[clowderruntime.AntigravityGeminiDirEnv] != wantGeminiDir {
 		t.Fatalf("unexpected runtime env: %+v", rtEnv)
+	}
+	if _, hasHome := rtEnv["HOME"]; hasHome {
+		t.Fatalf("PrepareRuntime must not override HOME, got %+v", rtEnv)
+	}
+	if _, hasUserProfile := rtEnv["USERPROFILE"]; hasUserProfile {
+		t.Fatalf("PrepareRuntime must not override USERPROFILE, got %+v", rtEnv)
 	}
 	rotated := []byte(`{"token":{"access_token":"uni-a-rotated","refresh_token":"uni-r"},"auth_method":"consumer","unified":true,"id_token_email":"unified-iso@gmail.com"}`)
 	if err := writeFileAtomic(filepath.Join(profileDir, ".gemini", "antigravity-cli", agyUnifiedTokenFileName), rotated, 0o600); err != nil {

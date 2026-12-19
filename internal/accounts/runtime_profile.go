@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // PreparedRuntime holds the isolated environment overrides, stripped host env keys,
@@ -386,10 +387,6 @@ func ensureSymlinkIfMissing(src, dst string) {
 	_ = linkOrCopyIfMissing(src, dst, os.Symlink)
 }
 
-func ensureSymlinkNoDirCopy(src, dst string) {
-	_ = linkOrCopyIfMissingWithMode(src, dst, os.Symlink, false)
-}
-
 func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string) error) error {
 	return linkOrCopyIfMissingWithMode(src, dst, symlinkFn, true)
 }
@@ -521,15 +518,6 @@ func symlinkHostItems(hostDir, profileDir string, names ...string) {
 	}
 	for _, name := range names {
 		ensureSymlinkIfMissing(filepath.Join(hostDir, name), filepath.Join(profileDir, name))
-	}
-}
-
-func symlinkHostItemsNoDirCopy(hostDir, profileDir string, names ...string) {
-	if hostDir == "" || profileDir == "" || procutil.SamePath(hostDir, profileDir) {
-		return
-	}
-	for _, name := range names {
-		ensureSymlinkNoDirCopy(filepath.Join(hostDir, name), filepath.Join(profileDir, name))
 	}
 }
 
@@ -798,36 +786,22 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 	if len(rawAuth) == 0 {
 		return nil, nil, nil, errors.New("缺少 Antigravity 凭证")
 	}
-	cliDir := filepath.Join(profileDir, ".gemini", "antigravity-cli")
+	geminiDir := filepath.Join(profileDir, ".gemini")
+	cliDir := filepath.Join(geminiDir, "antigravity-cli")
 	if err := os.MkdirAll(cliDir, 0o700); err != nil {
 		return nil, nil, nil, err
 	}
 
-	// Preserve essential host dotfiles & shared .gemini config so git/ssh/go/clowder/skills
-	// continue to work under isolated HOME. Never copy large $HOME directories recursively.
-	realHome, _ := os.UserHomeDir()
-	if realHome != "" {
-		symlinkHostItemsNoDirCopy(realHome, profileDir,
-			".gitconfig", ".ssh", ".npmrc", ".config", ".local", ".clowder-l",
-			".zshrc", ".bash_profile", ".profile", ".cargo", "go", ".npm", ".pnpm-store",
-			".aws", ".kube", ".docker", ".gnupg", ".rustup", ".nvm", ".pyenv", ".netrc",
-		)
-		symlinkHostItems(filepath.Join(realHome, ".gemini"), filepath.Join(profileDir, ".gemini"), "config")
+	// Share host Antigravity config/settings/skills/rules via symlink while keeping
+	// auth token, conversations, and brain isolated under profileDir/.gemini.
+	// HOME is intentionally untouched because `agy acp` honors `--gemini-dir` directly.
+	if realHome := procutil.HostHomeDir(); realHome != "" {
+		symlinkHostItems(filepath.Join(realHome, ".gemini"), geminiDir, "config")
 		symlinkHostItems(
 			filepath.Join(realHome, ".gemini", "antigravity-cli"),
 			cliDir,
 			"settings.json", "mcp_config.json", "skills", "rules",
 		)
-		if runtime.GOOS == "darwin" {
-			// Symlink ONLY Library/Keychains (never the whole ~/Library) so host tools like
-			// gh, git-credential-osxkeychain, and security keep working under isolated HOME,
-			// while agy itself stays strictly file-backed via AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1.
-			symlinkHostItemsNoDirCopy(
-				filepath.Join(realHome, "Library"),
-				filepath.Join(profileDir, "Library"),
-				"Keychains",
-			)
-		}
 	}
 
 	// Under AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, agy CLI always reads antigravity-oauth-token
@@ -850,69 +824,14 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 		return latest, nil, true
 	}
 
-	env := agyIsolatedHomeEnv(profileDir)
-	if realHome != "" {
-		env["CLOWDER_HOST_HOME"] = realHome
-		preserveHostDevCacheEnv(realHome, env)
+	env := map[string]string{
+		clowderruntime.AntigravityGeminiDirEnv: geminiDir,
+		agyForceFileTokenStorageEnv:            "1",
 	}
 	return env,
 		[]string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 		syncBack,
 		nil
-}
-
-// preserveHostDevCacheEnv keeps Go, pnpm, and Corepack caches anchored to the real host
-// home directory when HOME is redirected to an isolated Antigravity profile directory.
-// Without this, each account profile duplicates multi-GB go-build/pnpm caches and causes
-// pnpm store-location mismatches across accounts.
-func preserveHostDevCacheEnv(realHome string, env map[string]string) {
-	if strings.TrimSpace(realHome) == "" || env == nil {
-		return
-	}
-	if strings.TrimSpace(os.Getenv("GOPATH")) == "" {
-		env["GOPATH"] = filepath.Join(realHome, "go")
-	}
-	hostCacheDir, _ := os.UserCacheDir()
-	if hostCacheDir != "" && strings.TrimSpace(os.Getenv("GOCACHE")) == "" {
-		env["GOCACHE"] = filepath.Join(hostCacheDir, "go-build")
-	}
-	hostPnpmDir := hostPnpmDataDir(realHome)
-	if hostPnpmDir != "" {
-		if strings.TrimSpace(os.Getenv("PNPM_HOME")) == "" {
-			env["PNPM_HOME"] = hostPnpmDir
-		}
-		if strings.TrimSpace(os.Getenv("pnpm_config_store_dir")) == "" {
-			env["pnpm_config_store_dir"] = filepath.Join(hostPnpmDir, "store")
-		}
-	}
-	if strings.TrimSpace(os.Getenv("COREPACK_HOME")) == "" && hostCacheDir != "" {
-		primary := filepath.Join(hostCacheDir, "node", "corepack")
-		legacy := filepath.Join(realHome, ".cache", "node", "corepack")
-		if _, err := os.Stat(primary); err == nil {
-			env["COREPACK_HOME"] = primary
-		} else if _, err := os.Stat(legacy); err == nil {
-			env["COREPACK_HOME"] = legacy
-		} else {
-			env["COREPACK_HOME"] = primary
-		}
-	}
-}
-
-func hostPnpmDataDir(realHome string) string {
-	switch runtime.GOOS {
-	case "darwin":
-		return filepath.Join(realHome, "Library", "pnpm")
-	case "windows":
-		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-			return filepath.Join(local, "pnpm")
-		}
-		return filepath.Join(realHome, "AppData", "Local", "pnpm")
-	default:
-		if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-			return filepath.Join(xdg, "pnpm")
-		}
-		return filepath.Join(realHome, ".local", "share", "pnpm")
-	}
 }
 
 // --- 4. Grok (`grok`) ---

@@ -14,6 +14,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// AntigravityGeminiDirEnv carries an isolated `.gemini` directory path from
+// accounts.PrepareRuntime into AntigravityRunner so `agy acp` receives
+// `--gemini-dir <dir> --app-data-dir antigravity-cli` without overriding HOME.
+const AntigravityGeminiDirEnv = "CLOWDER_AGY_GEMINI_DIR"
+
 var antigravityParentEnvStrip = []string{
 	"ANTIGRAVITY_AGENT",
 	"ANTIGRAVITY_TRAJECTORY_ID",
@@ -40,6 +45,9 @@ func buildAntigravityArgs(req RunRequest) []string {
 		"acp",
 		"--dangerously-skip-permissions",
 	}
+	if gdir := strings.TrimSpace(req.Env[AntigravityGeminiDirEnv]); gdir != "" {
+		args = append(args, "--gemini-dir", gdir, "--app-data-dir", "antigravity-cli")
+	}
 	for _, dir := range req.AdditionalDirs {
 		if d := strings.TrimSpace(dir); d != "" {
 			args = append(args, "--add-dir", d)
@@ -53,13 +61,24 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 	if bin == "" {
 		bin = "agy"
 	}
+	origReq := req
+	if _, ok := req.Env[AntigravityGeminiDirEnv]; ok {
+		cleanEnv := make(map[string]string, len(req.Env))
+		for k, v := range req.Env {
+			if k == AntigravityGeminiDirEnv {
+				continue
+			}
+			cleanEnv[k] = v
+		}
+		req.Env = cleanEnv
+	}
 	acp := &ACPRunner{
 		AllowConcurrentPromptSteer: true,
 		Binary:                     bin,
-		BuildArgs:                  buildAntigravityArgs,
+		BuildArgs:                  func(_ RunRequest) []string { return buildAntigravityArgs(origReq) },
 		EnvStrip:                   antigravityParentEnvStrip,
-		ObserveTurnModel:           newAntigravityTurnModelObserver(req),
-		NewToolObserver:            newAntigravitySubagentObserver(req),
+		ObserveTurnModel:           newAntigravityTurnModelObserver(origReq),
+		NewToolObserver:            newAntigravitySubagentObserver(origReq),
 	}
 	return acp.Run(ctx, req)
 }
@@ -114,6 +133,9 @@ func isSafeAntigravitySessionID(sessionID string) bool {
 func antigravityAppDataDir(req RunRequest) (string, bool) {
 	if appDir := strings.TrimSpace(req.Env["JETSKI_APP_DATA_DIR"]); appDir != "" {
 		return appDir, true
+	}
+	if gdir := strings.TrimSpace(req.Env[AntigravityGeminiDirEnv]); gdir != "" {
+		return filepath.Join(gdir, "antigravity-cli"), true
 	}
 	home := strings.TrimSpace(req.Env["HOME"])
 	if home == "" {
