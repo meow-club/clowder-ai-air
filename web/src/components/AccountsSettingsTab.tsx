@@ -1891,12 +1891,12 @@ export function AccountsSettingsTab({
               {addErr && <div className="acct-submodal-err">{addErr}</div>}
               {addMode === "oauth" && addErr && !addFlow && (
                 <div className="login-fallback-cmd">
-                  <span className="login-fallback-label">{L("终端登录命令", "Terminal command")}</span>
+                  <span className="login-fallback-label">{addAdapter === "devin" ? L("终端登录会替换当前生效账号", "Terminal sign-in replaces the active account") : L("终端登录命令", "Terminal command")}</span>
                   <div className="login-fallback-row">
                     <code className="login-fallback-code">{terminalLoginCommandForAdapter(addAdapter)}</code>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="login-inline-btn"
                       onClick={() => void handleCopy(terminalLoginCommandForAdapter(addAdapter), "cmd")}
                     >
                       {copiedKey === "cmd" ? <Check size={12} /> : <Copy size={12} />}
@@ -1957,7 +1957,9 @@ export function AccountsSettingsTab({
                         ? L("启动中...", "Starting...")
                         : addErr
                           ? L("重新尝试", "Try again")
-                          : L("生成授权链接", "Generate sign-in link")}
+                          : addAdapter === "devin"
+                            ? L("打开浏览器登录", "Open browser sign-in")
+                            : L("生成授权链接", "Generate sign-in link")}
                     </button>
                   )}
                   {addMode === "token" && (

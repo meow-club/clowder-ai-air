@@ -1108,13 +1108,11 @@ func (m *Manager) usesDevinLiveSwap() bool {
 
 // CleanupIsolatedLoginDir restores any backed-up live credential snapshot if an
 // isolated login flow finishes without importing (e.g. cancelled or failed).
-func (m *Manager) CleanupIsolatedLoginDir(adapter, dir string) {
-	if strings.TrimSpace(dir) == "" {
-		return
+func (m *Manager) CleanupIsolatedLoginDir(adapter, dir string) error {
+	if strings.TrimSpace(dir) != "" && strings.EqualFold(strings.TrimSpace(adapter), AdapterDevin) {
+		return cleanupDevinLiveSwap(m, dir)
 	}
-	if strings.EqualFold(strings.TrimSpace(adapter), AdapterDevin) {
-		cleanupDevinLiveSwap(m, dir)
-	}
+	return nil
 }
 
 // ImportFromIsolatedDir reads newly authorized credentials from a temp login directory into the vault.

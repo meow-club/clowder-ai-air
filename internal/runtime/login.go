@@ -81,10 +81,10 @@ type LoginFlowSnapshot struct {
 // LoginStartOptions customizes a CLI sign-in flow (e.g. isolated CODEX_HOME/CLAUDE_CONFIG_DIR
 // when adding an additional account without disturbing the currently active host sign-in).
 type LoginStartOptions struct {
-	ExtraEnv   map[string]string
-	StripEnv   []string
+	Prepare    func() (map[string]string, []string, error)
 	OnFinished func(succeeded bool) (accountLabel string, err error)
-	Cleanup    func()
+	// LoginManager calls Cleanup once after successful preparation, including startup errors.
+	Cleanup func()
 }
 
 type loginFlow struct {
@@ -103,6 +103,7 @@ type loginFlow struct {
 // LoginManager orchestrates interactive CLI sign-in flows (OAuth / device code)
 // with process-group cleanup and safe browser-open interception.
 type LoginManager struct {
+	starts      sync.Map // adapter ID -> *sync.Mutex
 	mu          sync.Mutex
 	flows       map[string]*loginFlow
 	activeByAdp map[string]string // adapterID -> flowID
@@ -157,17 +158,32 @@ func (m *LoginManager) StartWithOptions(adapterID, methodID string, opts LoginSt
 		}
 	}
 
-	// Cancel any existing active flow for the same adapter and prune expired entries.
+	// Serialize preparation through registration, including ordinary sign-ins.
+	gate, _ := m.starts.LoadOrStore(adapterID, &sync.Mutex{})
+	lock := gate.(*sync.Mutex)
+	lock.Lock()
+	defer lock.Unlock()
 	m.mu.Lock()
 	m.pruneLocked(time.Now().UTC())
-	if prevID, exists := m.activeByAdp[adapterID]; exists {
-		if prev := m.flows[prevID]; prev != nil {
-			prev.cancelFlow()
-		}
-		delete(m.activeByAdp, adapterID)
-	}
+	prev := m.flows[m.activeByAdp[adapterID]]
 	m.mu.Unlock()
-
+	if prev != nil {
+		prev.cancelFlow()
+		select {
+		case <-prev.done:
+		case <-time.After(10 * time.Second):
+			return LoginFlowSnapshot{}, errors.New("上次登录仍在清理，请稍后重试")
+		}
+	}
+	var extra map[string]string
+	var strip []string
+	if opts.Prepare != nil {
+		var err error
+		extra, strip, err = opts.Prepare()
+		if err != nil {
+			return LoginFlowSnapshot{}, err
+		}
+	}
 	shimDir, shimPath, err := createBrowserInterceptShim()
 	if err != nil {
 		if opts.Cleanup != nil {
@@ -177,7 +193,7 @@ func (m *LoginManager) StartWithOptions(adapterID, methodID string, opts LoginSt
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), loginFlowTimeout)
-	env := buildLoginEnvWithOptions(shimDir, shimPath, opts.ExtraEnv, opts.StripEnv)
+	env := buildLoginEnvWithOptions(shimDir, shimPath, extra, strip)
 	homeDir, _ := os.UserHomeDir()
 
 	if strings.TrimSpace(chosen.ACPAuthMethod) != "" {
@@ -365,6 +381,22 @@ func (f *loginFlow) snapshot() LoginFlowSnapshot {
 	return cp
 }
 
+// finishFlow releases the adapter only after credential restoration.
+func (m *LoginManager) finishFlow(f *loginFlow, adapterID string) {
+	defer close(f.done)
+	if f.shimDir != "" {
+		_ = os.RemoveAll(f.shimDir)
+	}
+	if f.cleanup != nil {
+		f.cleanup()
+	}
+	m.mu.Lock()
+	if m.activeByAdp[adapterID] == f.snap.FlowID {
+		delete(m.activeByAdp, adapterID)
+	}
+	m.mu.Unlock()
+}
+
 func (m *LoginManager) watchFlow(
 	ctx context.Context,
 	f *loginFlow,
@@ -374,20 +406,7 @@ func (m *LoginManager) watchFlow(
 	spec AdapterSpec,
 	binPath string,
 ) {
-	defer func() {
-		close(f.done)
-		if f.shimDir != "" {
-			_ = os.RemoveAll(f.shimDir)
-		}
-		if f.cleanup != nil {
-			f.cleanup()
-		}
-		m.mu.Lock()
-		if m.activeByAdp[spec.ID] == f.snap.FlowID {
-			delete(m.activeByAdp, spec.ID)
-		}
-		m.mu.Unlock()
-	}()
+	defer m.finishFlow(f, spec.ID)
 
 	var wg sync.WaitGroup
 	readPipe := func(r io.Reader) {
@@ -457,20 +476,7 @@ func (m *LoginManager) watchACPFlow(
 	chosen AuthMethodSpec,
 	env []string,
 ) {
-	defer func() {
-		close(f.done)
-		if f.shimDir != "" {
-			_ = os.RemoveAll(f.shimDir)
-		}
-		if f.cleanup != nil {
-			f.cleanup()
-		}
-		m.mu.Lock()
-		if m.activeByAdp[spec.ID] == f.snap.FlowID {
-			delete(m.activeByAdp, spec.ID)
-		}
-		m.mu.Unlock()
-	}()
+	defer m.finishFlow(f, spec.ID)
 
 	dialAndInit := func(args []string) (*jsonrpcConn, []acpAuthMethod, error) {
 		conn, err := startJSONRPCConn(ctx, binPath, args, homeDir, env, nil, jsonrpcHandlers{
@@ -501,7 +507,7 @@ func (m *LoginManager) watchACPFlow(
 	}
 
 	conn, authMethods, err := dialAndInit(chosen.Args)
-	if err != nil && ctx.Err() == nil && len(chosen.Args) > 1 && chosen.Args[0] == "acp" {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) && len(chosen.Args) > 1 && chosen.Args[0] == "acp" {
 		conn, authMethods, err = dialAndInit([]string{"acp"})
 	}
 	if err != nil {
@@ -692,20 +698,13 @@ func (f *loginFlow) ingestACPChunk(chunk string) {
 	}
 	f.snap.Output = strings.TrimSpace(full)
 
-	shimURL, fallbackURL := parseAuthURL(full)
+	shimURL, _ := parseAuthURL(full)
 	if shimURL != "" {
 		f.shimIntercepted = true
 		f.snap.BrowserLaunched = false
 		if f.snap.AuthURL == "" || len(shimURL) > len(f.snap.AuthURL) {
 			f.snap.AuthURL = shimURL
 		}
-		if f.snap.Status == "starting" {
-			f.snap.Status = "waiting"
-		}
-		return
-	}
-	if !f.shimIntercepted && fallbackURL != "" && (f.snap.AuthURL == "" || len(fallbackURL) > len(f.snap.AuthURL)) {
-		f.snap.AuthURL = fallbackURL
 		if f.snap.Status == "starting" {
 			f.snap.Status = "waiting"
 		}
@@ -770,7 +769,7 @@ func (m *LoginManager) resolveAdapter(adapterID string) (AdapterSpec, string, bo
 func (m *LoginManager) pruneLocked(now time.Time) {
 	for id, f := range m.flows {
 		snap := f.snapshot()
-		if snap.FinishedAt != nil && now.Sub(*snap.FinishedAt) > loginFlowRetention {
+		if m.activeByAdp[snap.Adapter] != id && snap.FinishedAt != nil && now.Sub(*snap.FinishedAt) > loginFlowRetention {
 			delete(m.flows, id)
 		}
 	}

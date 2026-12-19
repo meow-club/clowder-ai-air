@@ -556,6 +556,25 @@ func TestLoginManagerACPLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("restart waits for credential restoration", func(t *testing.T) {
+		mgr := newACPMgr(t, "hang-for-cancel", nil)
+		var restored atomic.Bool
+		first, err := mgr.StartWithOptions("devin", "oauth", LoginStartOptions{Cleanup: func() { time.Sleep(50 * time.Millisecond); restored.Store(true) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr.Cancel(first.FlowID)
+		second, err := mgr.StartWithOptions("devin", "oauth", LoginStartOptions{Prepare: func() (map[string]string, []string, error) {
+			if !restored.Load() {
+				t.Error("snapshot taken before previous cleanup")
+			}
+			return nil, nil, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr.Cancel(second.FlowID)
+	})
 	t.Run("cancel", func(t *testing.T) {
 		mgr := newACPMgr(t, "hang-for-cancel", nil)
 		start, err := mgr.Start("devin", "oauth")
@@ -587,6 +606,7 @@ func TestIngestACPChunkIgnoresNoiseAndExtractsShimURL(t *testing.T) {
 	}
 	f.ingestACPChunk("2026-12-19T08:59:12.373Z INFO chisel_agent::acp_shared::auth: ACP: Starting browser-based PKCE authentication flow\n")
 	f.ingestACPChunk("2026-12-19T08:59:12.562Z WARN chisel_agent::acp_shared::auth: Devin host unreachable, using windsurf.com login fallback\n")
+	f.ingestACPChunk("INFO endpoint https://api.devin.ai/v1\n")
 	f.ingestACPChunk("code: ABCD-1234\n")
 	snap := f.snapshot()
 	if snap.AuthURL != "" || snap.UserCode != "" || snap.AcceptsInput {

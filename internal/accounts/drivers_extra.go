@@ -26,14 +26,14 @@ import (
 
 // --- Default path helpers for all non-Codex/Claude CLIs ---
 
-func defaultAgyTokenPath() string    { return clowderruntime.AgyTokenPath() }
-func defaultGrokHome() string        { return clowderruntime.GrokHomeDir() }
-func defaultDevinCredPath() string   { return clowderruntime.DevinCredPath() }
-func defaultKimiHome() string        { return clowderruntime.KimiHomeDir() }
-func defaultGeminiHome() string      { return clowderruntime.GeminiConfigDir() }
-func defaultDSHHome() string         { return clowderruntime.DSHHomeDir() }
+func defaultAgyTokenPath() string     { return clowderruntime.AgyTokenPath() }
+func defaultGrokHome() string         { return clowderruntime.GrokHomeDir() }
+func defaultDevinCredPath() string    { return clowderruntime.DevinCredPath() }
+func defaultKimiHome() string         { return clowderruntime.KimiHomeDir() }
+func defaultGeminiHome() string       { return clowderruntime.GeminiConfigDir() }
+func defaultDSHHome() string          { return clowderruntime.DSHHomeDir() }
 func defaultOpenCodeAuthPath() string { return clowderruntime.OpenCodeAuthPath() }
-func defaultPiAgentDir() string      { return clowderruntime.PiAgentDir() }
+func defaultPiAgentDir() string       { return clowderruntime.PiAgentDir() }
 
 func methodsOf(spec clowderruntime.AdapterSpec) []clowderruntime.AuthMethodSpec {
 	if spec.Auth == nil || len(spec.Auth.Methods) == 0 {
@@ -893,33 +893,36 @@ const (
 	devinLiveBackupFile = ".live-backup.toml"
 )
 
-func cleanupDevinLiveSwap(m *Manager, dir string) {
-	if m == nil || strings.TrimSpace(dir) == "" {
-		return
+func cleanupDevinLiveSwap(m *Manager, dir string) error {
+	marker := filepath.Join(dir, devinLiveSwapMarker)
+	state, err := os.ReadFile(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	markerPath := filepath.Join(dir, devinLiveSwapMarker)
-	stateBytes, err := os.ReadFile(markerPath)
 	if err != nil {
-		return
+		return err
 	}
-	defer func() {
-		_ = os.Remove(markerPath)
-	}()
-	if m.devinCredPathFn == nil {
-		return
+	if m == nil || m.devinCredPathFn == nil {
+		return errors.New("missing Devin credential path")
 	}
-	credPath := m.devinCredPathFn()
-	if credPath == "" {
-		return
-	}
-	switch strings.TrimSpace(string(stateBytes)) {
+	path := m.devinCredPathFn()
+	switch strings.TrimSpace(string(state)) {
 	case "existed":
-		if backup, err := os.ReadFile(filepath.Join(dir, devinLiveBackupFile)); err == nil {
-			_ = writeFileAtomic(credPath, backup, 0o600)
+		backup, err := os.ReadFile(filepath.Join(dir, devinLiveBackupFile))
+		if err != nil {
+			return fmt.Errorf("read Devin backup: %w", err)
+		}
+		if err := writeFileAtomic(path, backup, 0600); err != nil {
+			return fmt.Errorf("restore Devin credentials: %w", err)
 		}
 	case "absent":
-		_ = os.Remove(credPath)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	default:
+		return errors.New("invalid Devin backup marker")
 	}
+	return os.Remove(marker)
 }
 
 func (devinDriver) PrepareIsolatedLogin(m *Manager) (string, map[string]string, []string, error) {
@@ -966,30 +969,26 @@ func (devinDriver) ImportFromIsolatedDir(_ context.Context, m *Manager, dir, ali
 		}
 		credPath := m.devinCredPathFn()
 		if credPath == "" {
-			cleanupDevinLiveSwap(m, dir)
 			return Account{}, errors.New("未检测到 Devin 登录凭证")
 		}
 		raw, err = os.ReadFile(credPath)
 		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-			cleanupDevinLiveSwap(m, dir)
 			return Account{}, errors.New("未检测到 Devin 登录凭证")
 		}
 		acc, ok := wrapDevinCredentialsTOML(raw, "", "")
 		if !ok {
-			cleanupDevinLiveSwap(m, dir)
 			return Account{}, errors.New("无法解析 Devin 凭证")
 		}
 		// Restore the previously active live file BEFORE returning to saveImportedAccount
 		// (so syncLiveLocked still sees the original active account).
-		if strings.TrimSpace(string(stateBytes)) == "existed" {
-			if backup, bErr := os.ReadFile(filepath.Join(dir, devinLiveBackupFile)); bErr == nil {
-				if wErr := writeFileAtomic(credPath, backup, 0o600); wErr != nil {
-					_ = os.Remove(markerPath)
-					return Account{}, fmt.Errorf("恢复原 Devin 凭证失败: %w", wErr)
-				}
+		if strings.TrimSpace(string(stateBytes)) == "absent" {
+			// The first successful login becomes the active account.
+			if err := os.Remove(markerPath); err != nil {
+				return Account{}, err
 			}
+		} else if err := cleanupDevinLiveSwap(m, dir); err != nil {
+			return Account{}, err
 		}
-		_ = os.Remove(markerPath)
 		acc.Alias = strings.TrimSpace(alias)
 		acc.Source = "oauth"
 		return acc, nil

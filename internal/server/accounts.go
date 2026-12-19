@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -232,15 +233,13 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	adp := strings.ToLower(strings.TrimSpace(body.Adapter))
 	alias := strings.TrimSpace(body.Alias)
-	dir, extraEnv, stripEnv, err := mgr.PrepareIsolatedLoginDir(adp)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-
+	var dir string
 	snap, err := s.loginMgr.StartWithOptions(adp, body.Method, runtime.LoginStartOptions{
-		ExtraEnv: extraEnv,
-		StripEnv: stripEnv,
+		Prepare: func() (map[string]string, []string, error) {
+			d, extra, strip, err := mgr.PrepareIsolatedLoginDir(adp)
+			dir = d
+			return extra, strip, err
+		},
 		OnFinished: func(succeeded bool) (string, error) {
 			if !succeeded {
 				return "", nil
@@ -258,13 +257,14 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 			return imported.Alias, nil
 		},
 		Cleanup: func() {
-			mgr.CleanupIsolatedLoginDir(adp, dir)
+			if err := mgr.CleanupIsolatedLoginDir(adp, dir); err != nil {
+				log.Printf("login cleanup failed, retained %s: %v", dir, err)
+				return
+			}
 			_ = os.RemoveAll(dir)
 		},
 	})
 	if err != nil {
-		mgr.CleanupIsolatedLoginDir(adp, dir)
-		_ = os.RemoveAll(dir)
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

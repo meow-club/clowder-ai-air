@@ -534,6 +534,19 @@ func TestDevinWindowsLiveSwapIsolatedLogin(t *testing.T) {
 	if err := writeFileAtomic(credPath, []byte(newB), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	backup := filepath.Join(dir, devinLiveBackupFile)
+	if err := os.Rename(backup, backup+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ImportFromIsolatedDir(ctx, AdapterDevin, dir, "Bob"); err == nil {
+		t.Fatal("import succeeded without backup")
+	}
+	if err := m.CleanupIsolatedLoginDir(AdapterDevin, dir); err == nil {
+		t.Fatal("cleanup lost recovery marker")
+	}
+	if err := os.Rename(backup+".held", backup); err != nil {
+		t.Fatal(err)
+	}
 	imported, err := m.ImportFromIsolatedDir(ctx, AdapterDevin, dir, "Bob")
 	if err != nil {
 		t.Fatalf("ImportFromIsolatedDir failed: %v", err)
