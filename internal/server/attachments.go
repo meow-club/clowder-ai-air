@@ -24,13 +24,13 @@ import (
 )
 
 const (
-	maxAttachmentBytes    = 32 * 1024 * 1024 // 32 MB per uploaded attachment
-	maxAttachmentsPerMsg  = 16
-	stagingCleanupPeriod  = 30 * time.Minute
-	stagingMaxAge         = 24 * time.Hour
-	maxFileSearchVisited  = 8000
-	defaultFileSearchCap  = 20
-	maxFileSearchCap      = 50
+	maxAttachmentBytes   = 32 * 1024 * 1024 // 32 MB per uploaded attachment
+	maxAttachmentsPerMsg = 16
+	stagingCleanupPeriod = 30 * time.Minute
+	stagingMaxAge        = 24 * time.Hour
+	maxFileSearchVisited = 8000
+	defaultFileSearchCap = 20
+	maxFileSearchCap     = 50
 )
 
 var (
@@ -283,6 +283,16 @@ func (s *Server) handleGetTopicAttachment(w http.ResponseWriter, r *http.Request
 	fullPath, origName, err := findAttachmentInDir(dir, attID)
 	if err != nil || fullPath == "" {
 		writeErr(w, http.StatusNotFound, errors.New("attachment not found"))
+		return
+	}
+	if strings.HasPrefix(attID, "timg_") && r.URL.Query().Get("resolve") == "1" {
+		path := fullPath
+		if original := r.URL.Query().Get("original"); original != "" {
+			if resolved, info, e := s.resolveTopicLocalActionPath(r.Context(), topicID, original); e == nil && info.Mode().IsRegular() {
+				path = resolved
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"path": path})
 		return
 	}
 	serveAttachmentFile(w, r, fullPath, origName)

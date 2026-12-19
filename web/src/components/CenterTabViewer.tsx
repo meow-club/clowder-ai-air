@@ -1,3 +1,4 @@
+import { snapshotTitle } from "../lib/topicImages";
 import hljs from "highlight.js/lib/common";
 import {
   Check,
@@ -48,7 +49,7 @@ export type CenterTab = WorkbenchTab;
 export function makeFileCenterTab(fileRef: string, projects: Project[]): DocumentTab {
   const parsed = parseLocalFileRef(fileRef);
   const canonical = canonicalizeFileRef(fileRef, projects);
-  const title = parsed.basename || fileRef;
+  const title = snapshotTitle(parsed.basename || fileRef);
   return {
     id: `file:${canonical}`,
     kind: "file",

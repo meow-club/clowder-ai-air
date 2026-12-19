@@ -2175,6 +2175,8 @@ export const api = {
     req<PickFilesResult>("/api/v1/fs/pick-files", { method: "POST" }),
   readClipboardPaths: () =>
     req<ReadClipboardPathsResult>("/api/v1/fs/clipboard-paths"),
+  resolveToolImage: (src: string, original = "") =>
+    req<{ path: string }>(src + "?" + new URLSearchParams({ resolve: "1", original })),
   getTopicFile: (topicId: string, path: string, opts?: { start?: number; end?: number }) => {
     const qs = new URLSearchParams();
     qs.set("path", path);

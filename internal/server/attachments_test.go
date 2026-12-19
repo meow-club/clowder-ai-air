@@ -9,12 +9,14 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -304,5 +306,73 @@ func TestSearchTopicFilesFuzzyAndSkipIgnoredDirs(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if len(out.Files) != 1 || out.Files[0].RelPath != "web/src/components/Composer.tsx" {
 		t.Fatalf("expected only Composer.tsx (skipping node_modules/.git), got %+v", out.Files)
+	}
+}
+
+func TestToolImageSnapshotAction(t *testing.T) {
+	s, st, eng, _, _ := newAttachmentTestServer(t)
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "snapshot"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := eng.TopicAttachmentsDir(tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	id := "timg_e2c2f87fc6f8461c27893612"
+	path := filepath.Join(dir, id+"__design-preview-light.png")
+	data, _ := base64.StdEncoding.DecodeString(test1x1PNGBase64)
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(original string) string {
+		r := httptest.NewRequest("GET", "/attachments/"+id+"?resolve=1&original="+url.QueryEscape(original), nil)
+		r.SetPathValue("id", tp.ID)
+		r.SetPathValue("attId", id)
+		w := httptest.NewRecorder()
+		s.handleGetTopicAttachment(w, r)
+		var result struct{ Path string }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Path
+	}
+	sameResolved := func(a, b string) bool {
+		if ea, err := filepath.EvalSymlinks(a); err == nil {
+			a = ea
+		}
+		if eb, err := filepath.EvalSymlinks(b); err == nil {
+			b = eb
+		}
+		return procutil.SamePath(a, b)
+	}
+	original := filepath.Join(dir, "original.png")
+	if err = os.WriteFile(original, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if gotOrig := resolve(original); !sameResolved(gotOrig, original) {
+		t.Fatalf("existing original ignored: got %q want %q", gotOrig, original)
+	}
+	if err = os.Remove(original); err != nil {
+		t.Fatal(err)
+	}
+	ref := resolve(original)
+	if !sameResolved(ref, path) || !sameResolved(resolve(""), path) {
+		t.Fatalf("snapshot unavailable: ref=%q empty=%q want=%q", ref, resolve(""), path)
+	}
+	got, _, err := s.resolveTopicLocalActionPath(ctx, tp.ID, ref)
+	if err != nil || !sameResolved(got, path) {
+		t.Fatalf("got %q want %q err=%v", got, path, err)
+	}
+	r := httptest.NewRequest("GET", "/file?path="+url.QueryEscape(ref)+"&raw=1", nil)
+	r.SetPathValue("id", tp.ID)
+	w := httptest.NewRecorder()
+	s.handleGetTopicFile(w, r)
+	if !bytes.Equal(w.Body.Bytes(), data) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }

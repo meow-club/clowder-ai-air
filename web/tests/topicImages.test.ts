@@ -5,6 +5,8 @@ import test from "node:test";
 import type { Message } from "../src/lib/api.ts";
 import {
   collectTopicImages,
+  snapshotTitle,
+  isToolSnapshot,
   extractMarkdownImages,
   resolveLightboxGallery,
   resolveMarkdownImageSrc,
@@ -180,4 +182,11 @@ test("ImageLightbox component and stylesheet preserve frameless frosted design &
   assert.match(css, /\.md-lightbox-backdrop\.img-lb-backdrop\s*\{/);
   assert.match(css, /\[data-theme="dark"\]\s+\.md-lightbox-backdrop\.img-lb-backdrop/);
   assert.doesNotMatch(css, /border-left/);
+});
+
+test("tool snapshots use their readable filename and ordinary images retain theirs", () => {
+  const id = "timg_e2c2f87fc6f8461c27893612";
+  assert.ok(isToolSnapshot("/api/v1/topics/t1/attachments/" + id));
+  assert.equal(snapshotTitle(id + "__design-preview-light.png"), "design-preview-light.png");
+  assert.equal(snapshotTitle("project__image.png"), "project__image.png");
 });
