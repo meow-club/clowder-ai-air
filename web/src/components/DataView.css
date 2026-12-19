@@ -60,7 +60,7 @@
 }
 
 .data-group-label {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   color: var(--ink-3);
   padding: 8px 8px 4px;
@@ -77,7 +77,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink);
   width: 100%;
   text-align: left;
@@ -103,11 +103,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
 }
 
 .data-table-count {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
@@ -118,7 +118,7 @@
 
 .data-rail-empty {
   padding: 16px 8px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   text-align: center;
 }
@@ -126,7 +126,7 @@
 .data-rail-foot {
   padding: 9px 12px;
   border-top: 1px solid var(--hairline);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   display: flex;
   flex-direction: column;
@@ -175,7 +175,7 @@
 }
 
 .data-title {
-  font-size: 14.5px;
+  font-size: 1.03571rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -183,7 +183,7 @@
 
 .data-title-code {
   font-family: var(--font-code);
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 600;
   color: var(--ink-strong);
   overflow: hidden;
@@ -206,7 +206,7 @@
 .data-table-picker-btn:hover { background: var(--hover); }
 
 .data-meta {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -225,7 +225,7 @@
   height: 24px;
   padding: 0 9px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -268,7 +268,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
 }
 
@@ -296,7 +296,7 @@
   border-radius: 7px;
   background: var(--subtle);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -339,7 +339,7 @@
   justify-content: space-between;
   padding: 4px 6px 6px;
   border-bottom: 1px solid var(--hairline);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 600;
   color: var(--ink-3);
 }
@@ -390,7 +390,7 @@
 
 .data-col-check-name {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -422,7 +422,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-2);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -458,7 +458,7 @@
 table.data-grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 0.92857rem;
   table-layout: auto;
 }
 
@@ -470,7 +470,7 @@ table.data-grid thead th {
   border-bottom: 1px solid var(--hairline-strong);
   padding: 8px 12px;
   text-align: left;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-2);
   white-space: nowrap;
@@ -517,7 +517,7 @@ table.data-grid tbody tr.data-row.is-selected td.data-sticky-col { background: c
 
 .data-th-type {
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 400;
   color: var(--ink-3);
 }
@@ -545,7 +545,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-cell-clamp.is-primary { color: var(--ink-strong); font-weight: 500; }
 
-.data-cell-clamp.is-muted { color: var(--ink); font-size: 12.5px; }
+.data-cell-clamp.is-muted { color: var(--ink); font-size: 0.89286rem; }
 
 .data-cell-nowrap {
   max-width: 240px;
@@ -556,7 +556,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-cell-code {
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -564,7 +564,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-cell-num {
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-variant-numeric: tabular-nums;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -572,7 +572,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-cell-null {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-style: italic;
 }
@@ -585,14 +585,14 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   border-radius: 5px;
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-2);
   white-space: nowrap;
 }
 
 .data-cell-json {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
@@ -607,7 +607,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   padding: 0 7px;
   border-radius: 999px;
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -653,13 +653,13 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   border-radius: 5px;
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-2);
   white-space: nowrap;
 }
 
 .data-chip-more {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -677,7 +677,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   border-radius: var(--r-md);
   background: var(--subtle);
   color: var(--danger);
-  font-size: 13px;
+  font-size: 0.92857rem;
   line-height: 1.5;
   user-select: text;
   -webkit-user-select: text;
@@ -730,7 +730,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-drawer-code {
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -738,7 +738,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 }
 
 .data-drawer-subtitle {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -779,12 +779,12 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .data-meta-k {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
 }
 
@@ -822,7 +822,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-field-name {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 600;
   color: var(--ink-2);
   overflow: hidden;
@@ -840,7 +840,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   padding: 2px 6px;
   border-radius: 5px;
@@ -855,7 +855,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 .data-mini-btn.is-on { background: var(--selected); color: var(--ink-strong); }
 
 .data-field-val {
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   line-height: 1.62;
   word-break: break-word;
@@ -866,7 +866,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 }
 
 .data-field-md {
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   line-height: 1.6;
   word-break: break-word;
@@ -878,7 +878,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   border-radius: var(--r-sm);
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.55;
   color: var(--ink);
   white-space: pre-wrap;
@@ -886,13 +886,13 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   overflow-x: auto;
 }
 
-.data-field-note { font-size: 11.5px; color: var(--ink-3); }
+.data-field-note { font-size: 0.82143rem; color: var(--ink-3); }
 
 /* Structured JSON object metrics table */
 .data-metrics-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 0.85714rem;
   border-radius: 6px;
   overflow: hidden;
   border: 1px solid var(--hairline);
@@ -952,7 +952,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   background: var(--paper);
@@ -969,7 +969,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   background: var(--subtle);
 }
@@ -995,7 +995,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 }
 
 .data-schema-title {
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-3);
   margin: 0;
@@ -1005,13 +1005,13 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   width: 100%;
   border-collapse: collapse;
   margin-bottom: 24px;
-  font-size: 13px;
+  font-size: 0.92857rem;
 }
 
 .data-schema-cols th {
   text-align: left;
   padding: 7px 10px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 600;
   color: var(--ink-3);
   border-bottom: 1px solid var(--hairline-strong);
@@ -1025,7 +1025,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-type-tag {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--subtle);
@@ -1034,7 +1034,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-pk-tag {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
@@ -1048,7 +1048,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   border-radius: var(--r-md);
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   line-height: 1.65;
   color: var(--ink-strong);
   white-space: pre-wrap;
@@ -1079,14 +1079,14 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 }
 
 .data-empty-title {
-  font-size: 15px;
+  font-size: 1.07143rem;
   font-weight: 600;
   color: var(--ink-strong);
   margin: 0 0 6px;
 }
 
 .data-empty-desc {
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   max-width: 420px;
   margin: 0 0 16px;
@@ -1095,7 +1095,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
 
 .data-empty-desc code {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--subtle);
@@ -1110,7 +1110,7 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   border-radius: 7px;
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   max-width: 100%;
   overflow: hidden;

@@ -1,5 +1,8 @@
 /* Clowder-L Design Tokens — HeiNote quiet light paper default + Notion dark. */
 :root {
+  --font-size-ui: 14px;
+  --font-size-content: 15px;
+  --font-size-code: max(11px, var(--font-size-content) - 2px);
   color-scheme: light;
 
   --font-body: "Noto Sans SC Variable", "Noto Sans SC", -apple-system, BlinkMacSystemFont,
@@ -214,7 +217,7 @@ body,
   background: var(--shell);
   color: var(--ink);
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: var(--font-size-ui);
   line-height: 1.58;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;

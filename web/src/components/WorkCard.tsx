@@ -98,7 +98,7 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
       {isVideo ? (
         <>
           <Film size={22} />
-          <span style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
+          <span style={{ fontSize: "0.82143rem", color: "var(--ink-3)" }}>
             {latest?.fileName || L("视频作品", "Video")}
           </span>
         </>
@@ -115,7 +115,7 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
           </div>
           <span
             style={{
-              fontSize: 11.5,
+              fontSize: "0.82143rem",
               color: "var(--ink-3)",
               display: "inline-flex",
               alignItems: "center",

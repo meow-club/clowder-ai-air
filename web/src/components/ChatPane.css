@@ -43,7 +43,7 @@
 }
 
 .chat-wb-toggle-count {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   line-height: 1;
   color: var(--ink-2);
@@ -73,7 +73,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   white-space: nowrap;
   min-width: 0;
@@ -88,7 +88,7 @@
 
 .crumb-repo-name {
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -96,7 +96,7 @@
 }
 
 .crumb-extra {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-family: var(--font-body);
   flex-shrink: 0;
@@ -105,7 +105,7 @@
 .crumb-sep {
   color: var(--ink-3);
   opacity: 0.65;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   user-select: none;
   flex-shrink: 0;
   margin: 0 1px;
@@ -136,7 +136,7 @@
 
 .crumb-pop-head {
   padding: 4px 8px 5px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   color: var(--ink-3);
   display: flex;
@@ -148,7 +148,7 @@
   height: 22px;
   padding: 0 6px;
   border-radius: 5px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--blue);
 }
@@ -159,7 +159,7 @@
 
 .crumb-pop-empty {
   padding: 8px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -186,7 +186,7 @@
 }
 
 .crumb-pop-name {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
   overflow: hidden;
@@ -196,7 +196,7 @@
 
 .crumb-pop-path {
   font-family: var(--font-code);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -233,7 +233,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--blue);
 }
@@ -277,7 +277,7 @@
   border: 1px solid var(--hairline-strong);
   background: var(--elevated);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(15, 15, 15, 0.08), 0 1px 2px rgba(15, 15, 15, 0.04);
@@ -329,7 +329,7 @@
   border: 1px solid var(--hairline);
   background: var(--subtle);
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.4;
   padding: 5px 14px;
   border-radius: 999px;
@@ -357,7 +357,7 @@
   background: var(--subtle);
   border-radius: 12px;
   padding: 10px 14px;
-  font-size: 14.5px;
+  font-size: var(--font-size-content);
   color: var(--ink-strong);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -369,7 +369,7 @@
 
 .msg-user-note {
   align-self: flex-end;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   padding-right: 4px;
 }
@@ -378,7 +378,7 @@
   border-radius: 9px;
   background: var(--subtle);
   padding: 7px 11px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
 }
 
@@ -418,7 +418,7 @@
 }
 
 .dm-live {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--blue);
   white-space: nowrap;
 }
@@ -457,7 +457,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
@@ -474,7 +474,7 @@
   border: none;
   background: var(--paper);
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   font-family: inherit;
   line-height: 1.5;
@@ -490,7 +490,7 @@ button.dm-peer-topic:hover {
 }
 
 .dm-item-body {
-  font-size: 13px;
+  font-size: max(12px, var(--font-size-content) - 2px);
   line-height: 1.55;
   color: var(--ink);
   min-width: 0;
@@ -501,7 +501,7 @@ button.dm-peer-topic:hover {
 
 .msg-system {
   align-self: center;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   background: var(--subtle);
   padding: 4px 12px;
@@ -527,7 +527,7 @@ button.dm-peer-topic:hover {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -541,7 +541,7 @@ button.dm-peer-topic:hover {
 
 .msg-event-type {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--paper);
@@ -549,7 +549,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-event-tag {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
 }
 
@@ -567,18 +567,18 @@ button.dm-peer-topic:hover {
 
 .msg-event-time {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
 .msg-event-body {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   color: var(--ink);
   min-width: 0;
 }
 
 .msg-event-note {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
@@ -618,7 +618,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-sender {
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
@@ -636,7 +636,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-meta {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -676,7 +676,7 @@ button.dm-peer-topic:hover {
   white-space: normal;
   background: var(--ink-strong);
   color: var(--paper);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.5;
   padding: 6px 10px;
   border-radius: 7px;
@@ -704,7 +704,7 @@ button.dm-peer-topic:hover {
   padding: 2px 8px;
   border-radius: var(--r-sm);
   background: var(--subtle);
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.45;
   color: var(--ink-3);
   text-align: left;
@@ -743,7 +743,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-route-note {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -771,7 +771,7 @@ button.dm-peer-topic:hover {
   border-radius: 999px;
   background: var(--subtle);
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.5;
   text-align: left;
   transition: background 0.12s ease, color 0.12s ease;
@@ -830,7 +830,7 @@ button.dm-peer-topic:hover {
 
 .msg-wait-silent {
   margin-left: 4px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -842,7 +842,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-body {
-  font-size: 14.5px;
+  font-size: var(--font-size-content);
   line-height: 1.66;
   color: var(--ink);
   min-width: 0;
@@ -907,7 +907,7 @@ button.dm-peer-topic:hover {
 }
 
 .decision-q {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
   user-select: text;
@@ -926,7 +926,7 @@ button.dm-peer-topic:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -938,7 +938,7 @@ button.dm-peer-topic:hover {
   border-radius: 10px;
   background: var(--amber-tint);
   color: #8a5708;
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.45;
   font-weight: 500;
   user-select: text;
@@ -966,7 +966,7 @@ button.dm-peer-topic:hover {
   padding: 7px 16px;
   background: var(--subtle);
   border-bottom: 1px solid var(--hairline);
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   flex-shrink: 0;
   flex-wrap: wrap;
@@ -992,7 +992,7 @@ button.dm-peer-topic:hover {
 }
 
 .archived-delete-warn {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--danger);
   margin-right: 2px;
 }
@@ -1004,7 +1004,7 @@ button.dm-peer-topic:hover {
   height: 25px;
   padding: 0 9px;
   border-radius: var(--r-sm);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   background: transparent;
   transition: background 120ms ease, color 120ms ease;
@@ -1112,7 +1112,7 @@ button.dm-peer-topic:hover {
   padding: 0 8px;
   min-width: 0;
   color: var(--ink-strong);
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .msg-att-chip-main:hover {
@@ -1125,7 +1125,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-att-chip-name {
-  font-size: 12px;
+  font-size: 0.85714rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1133,7 +1133,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-att-chip-meta {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   white-space: nowrap;
   flex-shrink: 0;
@@ -1161,7 +1161,7 @@ button.dm-peer-topic:hover {
   gap: 5px;
   padding: 4px 10px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   color: var(--ink-strong);
   background: var(--paper);

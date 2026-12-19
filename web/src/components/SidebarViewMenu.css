@@ -16,7 +16,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
   text-align: left;
   transition: background 90ms ease;
@@ -31,7 +31,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   flex-shrink: 0;
 }
@@ -131,7 +131,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
   text-align: left;
   transition: background 90ms ease, color 90ms ease;
@@ -179,7 +179,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink);
   text-align: left;
 }
@@ -197,7 +197,7 @@
 
 .sb-filter-cnt {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -295,12 +295,12 @@
   align-items: center;
   justify-content: space-between;
   padding: 4px 6px 2px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
 .sb-filter-reset-link {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--blue);
   padding: 2px 5px;

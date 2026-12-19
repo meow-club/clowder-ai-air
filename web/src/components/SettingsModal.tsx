@@ -2170,7 +2170,7 @@ export function SettingsModal({
                             display: "flex",
                             alignItems: "center",
                             gap: 8,
-                            fontSize: 12.5,
+                            fontSize: "0.89286rem",
                             cursor: "pointer",
                           }}
                         >

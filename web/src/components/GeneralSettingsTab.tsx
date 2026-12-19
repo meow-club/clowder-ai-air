@@ -16,7 +16,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   checkForAppUpdate,
   getAppUpdateState,
@@ -42,6 +42,7 @@ import {
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
+import { defaultFonts, fontMax, fontMin, getFonts, setFonts, subscribeFonts } from "../lib/fontPrefs";
 import { NumberField } from "./NumberField";
 import {
   getDesktopBridgeInfo,
@@ -705,6 +706,8 @@ export function GeneralSettingsTab({
           </div>
         </div>
       )}
+
+      <FontSettings />
 
       <div className="inset-group">
         <div className="general-inset-row">
@@ -1386,5 +1389,61 @@ export function GeneralSettingsTab({
         </div>
       </div>
     </div>
+  );
+}
+
+function FontSettings() {
+  const { L } = useI18n();
+  const fonts = useSyncExternalStore(subscribeFonts, getFonts, getFonts);
+  const changed = fonts.ui !== defaultFonts.ui || fonts.content !== defaultFonts.content;
+  const labels = [L("紧凑", "Compact"), L("默认", "Default"), L("舒适", "Comfortable"), L("大", "Large")];
+  return (
+    <>
+      <div className="general-sec-head font-settings-head">
+        <span>{L("字号", "Font size")}</span>
+        <span className="general-sec-meta">{L("仅当前设备生效", "This device only")}</span>
+        {changed && (
+          <button type="button" className="btn btn-sm" onClick={() => setFonts(defaultFonts)}>
+            {L("恢复默认", "Reset to defaults")}
+          </button>
+        )}
+      </div>
+      <div className="inset-group">
+        {(["ui", "content"] as const).map((field) => {
+          const ui = field === "ui";
+          const title = ui ? L("界面字号", "Interface size") : L("内容字号", "Content size");
+          const values = ui ? [12, 14, 16, 18] : [13, 15, 17, 20];
+          const range = { min: fontMin, max: fontMax[field], step: 1 };
+          return (
+            <Fragment key={field}>
+              {!ui && <div className="inset-div" />}
+              <div className="general-inset-row font-row">
+                <div className="general-row-copy">
+                  <span className="general-row-title">{title}</span>
+                  {!ui && (
+                    <div className="font-sample">
+                      {L("成员回复", "Reply")}
+                      <code>x = 42</code>
+                    </div>
+                  )}
+                </div>
+                <NumberField
+                  {...range}
+                  value={fonts[field]}
+                  unit="px"
+                  variant="inset"
+                  size="sm"
+                  ariaLabel={title}
+                  popTitle={title}
+                  slider={range}
+                  presets={values.map((value, i) => ({ value, label: value + " px", sub: labels[i] }))}
+                  onChange={(value: number) => setFonts({ ...fonts, [field]: value })}
+                />
+              </div>
+            </Fragment>
+          );
+        })}
+      </div>
+    </>
   );
 }

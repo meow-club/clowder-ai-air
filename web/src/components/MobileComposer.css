@@ -18,7 +18,7 @@
   border-radius: 10px;
   background: var(--amber-tint);
   color: var(--amber);
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .m-recover-txt {
@@ -37,7 +37,7 @@
   border-radius: 7px;
   background: var(--paper);
   color: var(--ink-strong);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -61,14 +61,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-strong);
   min-width: 0;
 }
 
 .m-queue-cnt {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--amber);
   background: var(--amber-tint);
   padding: 0 5px;
@@ -87,7 +87,7 @@
   border-radius: 6px;
   background: var(--paper);
   color: var(--ink-2);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -124,7 +124,7 @@
   border-radius: 999px;
   background: var(--subtle);
   color: var(--ink-3);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -135,7 +135,7 @@
 .m-queue-txt {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -173,7 +173,7 @@
 }
 
 .m-inline-mention-name {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
@@ -249,7 +249,7 @@
   border-radius: 8px;
   background: var(--card);
   box-shadow: var(--card-shadow);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-strong);
   display: inline-flex;
   align-items: center;
@@ -295,7 +295,7 @@
   resize: none;
   background: transparent;
   color: var(--ink-strong);
-  font-size: 15px;
+  font-size: var(--font-size-content);
   line-height: 1.48;
   min-height: 24px;
   max-height: 132px;
@@ -345,7 +345,7 @@
 }
 
 .m-mention-tag {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--ink-2);
   overflow: hidden;
@@ -378,7 +378,7 @@
 
 .m-av-stack-more {
   margin-left: 3px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--ink-3);
 }
@@ -390,7 +390,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--_ef-ink, var(--ink-2));
   background: transparent;
@@ -461,7 +461,7 @@
 }
 
 .m-stop-cnt {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 700;
 }
 
@@ -525,7 +525,7 @@
 }
 
 .m-effort-agent-name {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-strong);
 }
@@ -553,7 +553,7 @@
 }
 
 .m-effort-base-hint {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -571,7 +571,7 @@
   border-radius: 10px;
   background: var(--subtle);
   color: var(--_ef-ink, var(--ink-2));
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -588,7 +588,7 @@
 
 .m-effort-footnote {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
@@ -601,7 +601,7 @@
   border-radius: 999px;
   background: var(--danger-tint);
   color: var(--danger);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -624,6 +624,6 @@
 
 @media (pointer: coarse) {
   .m-composer-input {
-    font-size: 16px;
+    font-size: max(16px, var(--font-size-content));
   }
 }

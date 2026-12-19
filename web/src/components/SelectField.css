@@ -49,7 +49,7 @@
 }
 
 .sf-trigger-sub {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 400;
   color: var(--ink-3);
   overflow: hidden;
@@ -102,12 +102,12 @@
 
 /* Variant: filter (toolbar filter capsule) */
 .sf-trigger.is-filter {
-  height: 26px;
+  min-height: 26px;
   padding: 0 7px 0 9px;
   border-radius: 6px;
   background: var(--card);
   box-shadow: var(--card-shadow);
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 400;
   color: var(--ink-2);
   max-width: 196px;
@@ -146,13 +146,13 @@
 
 /* Variant: inset (Apple inset-row sibling of NumberField is-inset) */
 .sf-trigger.is-inset {
-  height: 28px;
+  min-height: 28px;
   padding: 0 7px 0 9px;
   margin-right: -4px;
   border-radius: 7px;
   background: transparent;
   box-shadow: none;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-strong);
   max-width: 240px;
@@ -179,12 +179,12 @@
 
 /* Variant: action (lightweight inline adder like "+ 工作区项目…") */
 .sf-trigger.is-action {
-  height: 26px;
+  min-height: 26px;
   padding: 0 7px 0 9px;
   border-radius: 6px;
   background: var(--subtle);
   box-shadow: inset 0 0 0 1px var(--hairline);
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 400;
   color: var(--ink-2);
   max-width: 180px;
@@ -204,12 +204,12 @@
 
 /* Variant: field (recessed form input for modals & cards) */
 .sf-trigger.is-field {
-  height: 32px;
+  min-height: 32px;
   padding: 0 9px 0 10px;
   border-radius: 8px;
   background: var(--subtle);
   box-shadow: inset 0 0 0 1px var(--hairline);
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
 }
@@ -259,7 +259,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
   padding: 0;
 }
@@ -286,7 +286,7 @@
 
 .sf-kbd {
   font-family: var(--font-code);
-  font-size: 10px;
+  font-size: 0.71429rem;
   padding: 0 4px;
   height: 16px;
   line-height: 16px;
@@ -317,7 +317,7 @@
   justify-content: space-between;
   gap: 10px;
   text-align: left;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
   flex-shrink: 0;
 }
@@ -356,7 +356,7 @@
 
 .sf-opt-meta {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 400;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
@@ -375,6 +375,6 @@
 .sf-empty {
   padding: 14px 10px;
   text-align: center;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }

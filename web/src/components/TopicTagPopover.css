@@ -12,7 +12,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   transition: background 120ms ease, color 120ms ease;
 }
@@ -62,7 +62,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -81,7 +81,7 @@
   padding: 2px 6px 2px 7px;
   border-radius: 5px;
   background: var(--subtle);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink);
 }
 
@@ -114,7 +114,7 @@
   border: 1px solid var(--hairline-strong);
   border-radius: 6px;
   background: var(--paper);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-strong);
   outline: none;
 }
@@ -139,7 +139,7 @@
   border-radius: 5px;
   background: transparent;
   border: 1px solid var(--hairline);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-2);
   max-width: 100%;
   overflow: hidden;
@@ -176,7 +176,7 @@
   align-items: center;
   gap: 7px;
   text-align: left;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink);
   transition: background 100ms ease;
 }
@@ -195,7 +195,7 @@
 }
 
 .topic-tag-rel-role {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
@@ -208,7 +208,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   transition: background 100ms ease, color 100ms ease;
 }
@@ -223,7 +223,7 @@
   height: 26px;
   padding: 0 6px;
   border-radius: var(--r-sm);
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   min-width: 0;
   max-width: 150px;

@@ -909,7 +909,7 @@ function OverviewTab({
 
           <div className="usage-quotas-grid">
             {cards.length === 0 && quotasLoading ? (
-              <div className="usage-quota-card" style={{ color: "var(--ink-3)", fontSize: 12.5 }}>
+              <div className="usage-quota-card" style={{ color: "var(--ink-3)", fontSize: "0.89286rem" }}>
                 {L(
                   "正在读取本机各 CLI 订阅额度…",
                   "Loading local CLI subscription quotas…",
@@ -1015,7 +1015,7 @@ function OverviewTab({
 
       {/* Unpriced models hint */}
       {summary && summary.unpricedModels.length > 0 && (
-        <div className="usage-sec-head" style={{ fontSize: 12, color: "var(--amber)" }}>
+        <div className="usage-sec-head" style={{ fontSize: "0.85714rem", color: "var(--amber)" }}>
           <span>
             {L(
               `${summary.unpricedModels.length} 个模型暂无官方标价（${summary.unpricedModels.slice(0, 3).join("、")}${summary.unpricedModels.length > 3 ? "…" : ""}），可在下方模型清单点击单价标签自定义价格。`,
@@ -1856,7 +1856,7 @@ function RequestsTab({
                       {sp.displayName || sp.model}
                     </span>
                     {sp.adapter && (
-                      <span style={{ marginLeft: 6, fontSize: 11, color: "var(--ink-3)" }}>
+                      <span style={{ marginLeft: 6, fontSize: "0.78571rem", color: "var(--ink-3)" }}>
                         {sp.adapter}
                       </span>
                     )}
@@ -2451,7 +2451,7 @@ function SplitTrendSection({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontSize: 11.5, color: "var(--ink-3)" }}>{L("拆分维度", "Group by")}</span>
+          <span style={{ fontSize: "0.82143rem", color: "var(--ink-3)" }}>{L("拆分维度", "Group by")}</span>
           <div className="usage-segs">
             {(
               [
@@ -2639,7 +2639,7 @@ function TopicsTab({
         <section className="usage-card">
           <div className="usage-chart-title">{L("最耗话题 Top", "Top Topics")}</div>
           {topTopics.length === 0 ? (
-            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
+            <div style={{ padding: "24px 0", fontSize: "0.85714rem", color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
           ) : (
             <div className="usage-mini-bars">
               {topTopics.map((t) => (
@@ -2714,7 +2714,7 @@ function TopicsTab({
         <section className="usage-card">
           <div className="usage-chart-title">{L("项目消耗分布", "Top Projects")}</div>
           {topProjects.length === 0 ? (
-            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
+            <div style={{ padding: "24px 0", fontSize: "0.85714rem", color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
           ) : (
             <div className="usage-mini-bars">
               {topProjects.map((p) => (
@@ -2744,7 +2744,7 @@ function TopicsTab({
         <section className="usage-card">
           <div className="usage-chart-title">{L("成员贡献分布", "Member Breakdown")}</div>
           {(summary?.byAgent ?? []).length === 0 ? (
-            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
+            <div style={{ padding: "24px 0", fontSize: "0.85714rem", color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
           ) : (
             <div className="usage-mini-bars">
               {(summary?.byAgent ?? []).slice(0, 6).map((a) => {

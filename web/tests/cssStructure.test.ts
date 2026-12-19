@@ -799,3 +799,9 @@ test("settings/accounts flex scroll panes keep flex-shrink: 0, valid button clas
   const codexSvg = fs.readFileSync(path.join(SRC_DIR, "assets/agent-icons/codex-color.svg"), "utf8");
   assert.doesNotMatch(codexSvg, /fill="#fff"/i, "codex-color.svg must not embed an opaque white background box");
 });
+
+test("text sizes follow interface or content preferences", () => {
+  for (const file of walkFiles(SRC_DIR, [".css"])) {
+    assert.doesNotMatch(stripCssComments(fs.readFileSync(file, "utf8")), /\bfont-size\s*:\s*[\d.]+px\b/i, relSrc(file));
+  }
+});

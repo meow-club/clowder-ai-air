@@ -15,7 +15,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   background: transparent;
   white-space: nowrap;
@@ -87,7 +87,7 @@
   border-radius: 6px;
   background: var(--subtle);
   box-shadow: 0 0 0 1.5px var(--stack-ring);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--ink-2);
   display: inline-flex;
@@ -131,7 +131,7 @@
 }
 
 .mention-picker-prefix {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
@@ -142,7 +142,7 @@
 }
 
 .mention-picker-name {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink);
   max-width: 116px;
@@ -158,13 +158,13 @@
 }
 
 .mention-picker-meta {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
 
 .member-pop-default {
-  font-size: 10px;
+  font-size: 0.71429rem;
   font-weight: 500;
   line-height: 15px;
   padding: 0.5px 5px;
@@ -197,7 +197,7 @@
 
 .member-pop-head {
   padding: 4px 8px 6px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--ink-2);
   display: flex;
@@ -206,7 +206,7 @@
 }
 
 .member-pop-clear {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--blue);
   padding: 1px 5px;
   border-radius: 4px;
@@ -235,7 +235,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   text-align: left;
 }
@@ -289,7 +289,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   line-height: 1.35;
   color: var(--ink-2);
   white-space: nowrap;

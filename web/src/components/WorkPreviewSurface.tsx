@@ -1123,7 +1123,7 @@ export function WorkPreviewSurface({
                     <div style={{ fontWeight: 600, color: "var(--ink-strong)" }}>
                       {work.title}
                     </div>
-                    <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                    <div style={{ fontSize: "0.85714rem", color: "var(--ink-3)" }}>
                       {activeVer.fileName} · {formatWorkSize(activeVer.sizeBytes)}
                     </div>
                   </div>

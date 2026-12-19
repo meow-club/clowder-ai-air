@@ -24,7 +24,7 @@
 
 .draft-heading {
   margin: 0;
-  font-size: 21px;
+  font-size: 1.5rem;
   font-weight: 600;
   color: var(--ink-strong);
   letter-spacing: -0.015em;
@@ -70,7 +70,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-strong);
   transition: background 120ms ease, color 120ms ease;
 }
@@ -129,7 +129,7 @@
 
 .draft-dir-path {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: clip;
   text-overflow: ellipsis;
@@ -176,13 +176,13 @@
 }
 
 .draft-no-agents-title {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .draft-no-agents-sub {
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.45;
   color: var(--ink-3);
 }
@@ -209,7 +209,7 @@
 }
 
 .draft-recent-works-title {
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -218,7 +218,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   padding: 2px 6px;
   margin-right: -6px;
