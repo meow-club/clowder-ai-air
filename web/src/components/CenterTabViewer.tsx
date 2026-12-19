@@ -45,16 +45,6 @@ export { makeWorkCenterTab } from "../lib/workbenchTabs";
 
 export type CenterTab = WorkbenchTab;
 
-export interface TopicCenterTabs {
-  tabs: DocumentTab[];
-  activeTabId: string; // "chat" or CenterTab.id
-}
-
-export const EMPTY_TOPIC_TABS: TopicCenterTabs = {
-  tabs: [],
-  activeTabId: "chat",
-};
-
 export function makeFileCenterTab(fileRef: string, projects: Project[]): DocumentTab {
   const parsed = parseLocalFileRef(fileRef);
   const canonical = canonicalizeFileRef(fileRef, projects);

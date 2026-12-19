@@ -11,7 +11,7 @@
 
 .center-viewer-bar {
   min-height: 40px;
-  padding: 6px calc(14px + var(--scene-overlay-inset, 0px)) 6px 18px;
+  padding: 6px 14px;
   border-bottom: 1px solid var(--hairline);
   background: var(--subtle);
   display: flex;

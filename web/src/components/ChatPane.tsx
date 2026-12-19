@@ -4,12 +4,9 @@ import {
   ArchiveRestore,
   ArrowDown,
   ChevronDown,
-  FileDiff,
   Folder,
   FolderPlus,
-  MessageSquare,
   PanelRight,
-  Pin,
   Trash2,
   Upload,
   X,
@@ -62,7 +59,6 @@ import { sortTimelineMessages } from "../lib/topicStream";
 import { computeTopicRelations } from "../lib/topicTags";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { collectTimelineWorkRefs } from "../lib/works";
-import { isTabPinned } from "../lib/workbenchTabs";
 import {
   flushTopicScrollSnapshots,
   getTopicScrollSnapshot,
@@ -71,7 +67,6 @@ import {
 } from "../lib/scrollMemory";
 import { resolveAgentRuntimeDisplay, type EffortTier } from "../lib/topicEffort";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
-import { CenterTabViewer, type TopicCenterTabs } from "./CenterTabViewer";
 import {
   TimelineDmGroupRow,
   TimelineMessageRow,
@@ -83,8 +78,6 @@ import {
   extractDroppedFiles,
   type ComposerHandle,
 } from "./Composer";
-import { useFileActions } from "./FileContextMenu";
-import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
@@ -105,10 +98,7 @@ interface ChatPaneProps {
   queue?: TopicQueueSnapshot | null;
   onQueueChange?: (next: TopicQueueSnapshot) => void;
   sceneOpen: boolean;
-  centerTabs: TopicCenterTabs;
-  onSelectCenterTab: (tabId: string) => void;
-  onCloseCenterTab: (tabId: string) => void;
-  onToggleCenterTabPin: (tabId: string) => void;
+  openWorkbenchTabCount?: number;
   onOpenFileTab: (fileRef: string) => void;
   onToggleScene: () => void;
   onOpenFilesPanel: (openAttachPicker?: boolean) => void;
@@ -240,10 +230,7 @@ export function ChatPane({
   queue = null,
   onQueueChange,
   sceneOpen,
-  centerTabs,
-  onSelectCenterTab,
-  onCloseCenterTab,
-  onToggleCenterTabPin,
+  openWorkbenchTabCount = 0,
   onOpenFileTab,
   onToggleScene,
   onOpenFilesPanel,
@@ -309,7 +296,6 @@ export function ChatPane({
   }, [mainCatPopOpen]);
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
-  const fileActions = useFileActions();
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
@@ -320,7 +306,6 @@ export function ChatPane({
     alt?: string;
     fileRef?: string;
   } | null>(null);
-  const centerTabsRef = useRef<HTMLDivElement>(null);
   const chatColRef = useRef<HTMLElement>(null);
   const [sceneOverlayInset, setSceneOverlayInset] = useState(0);
   const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
@@ -372,10 +357,8 @@ export function ChatPane({
   });
   const topicIdRef = useRef(topic.id);
   topicIdRef.current = topic.id;
-  const hasCenterTabsRef = useRef(false);
   const callbacksRef = useRef({
     onOpenFileTab,
-    onSelectCenterTab,
     onSend,
     onResolveDecision,
     onResolveApproval,
@@ -385,7 +368,6 @@ export function ChatPane({
   });
   callbacksRef.current = {
     onOpenFileTab,
-    onSelectCenterTab,
     onSend,
     onResolveDecision,
     onResolveApproval,
@@ -420,52 +402,9 @@ export function ChatPane({
     dragDepthRef.current = 0;
   }, [topic.id]);
 
-  const hasCenterTabs = centerTabs.tabs.length > 0;
-  const activeCenterTab = useMemo(
-    () =>
-      centerTabs.activeTabId !== "chat"
-        ? centerTabs.tabs.find((t) => t.id === centerTabs.activeTabId) ?? null
-        : null,
-    [centerTabs.activeTabId, centerTabs.tabs],
-  );
-  hasCenterTabsRef.current = Boolean(activeCenterTab);
-
-  // Keep the active center tab fully visible inside the scrolling strip.
-  const revealActiveCenterTab = useCallback(() => {
-    const strip = centerTabsRef.current;
-    if (!strip) return;
-    const activeEl = strip.querySelector<HTMLElement>(".center-tab.is-active");
-    if (!activeEl) return;
-    const stripRect = strip.getBoundingClientRect();
-    const tabRect = activeEl.getBoundingClientRect();
-    if (tabRect.right > stripRect.right) {
-      strip.scrollLeft += tabRect.right - stripRect.right;
-    } else if (tabRect.left < stripRect.left) {
-      strip.scrollLeft -= stripRect.left - tabRect.left;
-    }
-  }, []);
-
-  // Re-reveal the active center tab whenever the strip itself changes width
-  // (right panel opened/resized, window resized), not only when the tab changes.
-  useEffect(() => {
-    if (!hasCenterTabs || !centerTabsRef.current) return;
-    revealActiveCenterTab();
-    const strip = centerTabsRef.current;
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => revealActiveCenterTab());
-    ro.observe(strip);
-    return () => ro.disconnect();
-  }, [
-    hasCenterTabs,
-    topic.id,
-    centerTabs.activeTabId,
-    centerTabs.tabs.length,
-    revealActiveCenterTab,
-  ]);
-
   // In narrow layouts the right panel overlays the chat column. Measure that overlap
-  // from the actual DOM geometry so the topbar and viewer toolbar reserve exactly the
-  // covered width and stay fully reachable instead of relying on window-width guesses.
+  // from the actual DOM geometry so the topbar reserves exactly the covered width
+  // and stays fully reachable instead of relying on window-width guesses.
   useEffect(() => {
     const col = chatColRef.current;
     const parent = col?.parentElement;
@@ -476,7 +415,7 @@ export function ChatPane({
       raf = 0;
       const colRect = col.getBoundingClientRect();
       let inset = 0;
-      if (sceneEl) {
+      if (sceneEl && !sceneEl.classList.contains("is-expanded")) {
         const sceneRect = sceneEl.getBoundingClientRect();
         const overlap = Math.round(colRect.right - sceneRect.left);
         if (sceneRect.width > 0 && overlap > 0) {
@@ -502,63 +441,6 @@ export function ChatPane({
     };
   }, [sceneOpen, topic.id]);
 
-  const focusCenterTab = (tabId: string) => {
-    const nodes = centerTabsRef.current?.querySelectorAll<HTMLElement>("[data-center-tab-id]");
-    if (!nodes) return;
-    for (const node of nodes) {
-      if (node.dataset.centerTabId === tabId) {
-        node.focus({ preventScroll: true });
-        return;
-      }
-    }
-  };
-
-  const handleCenterTabKeyDown = (
-    e: React.KeyboardEvent<HTMLElement>,
-    currentTabId: string,
-  ) => {
-    if (e.target !== e.currentTarget) return;
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onSelectCenterTab(currentTabId);
-      return;
-    }
-    if (
-      e.key !== "ArrowLeft" &&
-      e.key !== "ArrowRight" &&
-      e.key !== "Home" &&
-      e.key !== "End"
-    ) {
-      return;
-    }
-    e.preventDefault();
-    const ids = ["chat", ...centerTabs.tabs.map((tab) => tab.id)];
-    const currentIdx = ids.indexOf(currentTabId);
-    if (currentIdx < 0) return;
-    let nextIdx = currentIdx;
-    if (e.key === "ArrowLeft") nextIdx = (currentIdx - 1 + ids.length) % ids.length;
-    else if (e.key === "ArrowRight") nextIdx = (currentIdx + 1) % ids.length;
-    else if (e.key === "Home") nextIdx = 0;
-    else nextIdx = ids.length - 1;
-    const nextId = ids[nextIdx];
-    onSelectCenterTab(nextId);
-    focusCenterTab(nextId);
-  };
-
-  // Escape returns from an open file/diff tab back to chat (unless a lightbox or input handles it).
-  useEffect(() => {
-    if (!activeCenterTab || lightboxImg) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      if (document.querySelector(".modal-backdrop, .md-lightbox-backdrop")) return;
-      onSelectCenterTab("chat");
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [activeCenterTab, lightboxImg, onSelectCenterTab]);
-
   useEffect(() => {
     if (!topic.archived) setConfirmDelete(false);
   }, [topic.archived]);
@@ -582,9 +464,6 @@ export function ChatPane({
       const sep = curr && !curr.endsWith(" ") && !curr.endsWith("\n") ? " " : "";
       return { ...prev, text: `${curr}${sep}${refText} ` };
     });
-    if (hasCenterTabsRef.current) {
-      callbacksRef.current.onSelectCenterTab("chat");
-    }
     window.requestAnimationFrame(() => {
       composerRef.current?.focus();
     });
@@ -598,9 +477,6 @@ export function ChatPane({
       dragDepthRef.current = 0;
       setDragMode("none");
       setDropNotice("");
-      if (hasCenterTabsRef.current) {
-        callbacksRef.current.onSelectCenterTab("chat");
-      }
       composerRef.current?.insertLocalPaths(ev.items);
       window.requestAnimationFrame(() => {
         composerRef.current?.focus();
@@ -812,9 +688,6 @@ export function ChatPane({
 
   const handleJumpToMessage = useCallback(
     (targetId: string, behavior: ScrollBehavior = "smooth") => {
-      if (hasCenterTabsRef.current) {
-        callbacksRef.current.onSelectCenterTab("chat");
-      }
       const items = timelineItemsRef.current;
       const idx = findTimelineItemIndex(items, targetId);
       const needed = computeExpandedWindowCount(items.length, activeWindowCountRef.current, idx);
@@ -1316,119 +1189,7 @@ export function ChatPane({
         style={chatRightInset > 0 ? { paddingRight: `${18 + chatRightInset}px` } : undefined}
       >
         <div className="chat-topbar-left">
-          {hasCenterTabs ? (
-            <div
-              className="center-tabs"
-              ref={centerTabsRef}
-              role="tablist"
-              aria-label="主区视图标签"
-              onWheel={(e) => {
-                const strip = centerTabsRef.current;
-                if (!strip || strip.scrollWidth <= strip.clientWidth) return;
-                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                  strip.scrollLeft += e.deltaY;
-                }
-              }}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={centerTabs.activeTabId === "chat"}
-                tabIndex={centerTabs.activeTabId === "chat" ? 0 : -1}
-                data-center-tab-id="chat"
-                className={`center-tab${centerTabs.activeTabId === "chat" ? " is-active" : ""}`}
-                title={
-                  primaryProject
-                    ? `${primaryProject.name} / ${topic.title}`
-                    : topic.title
-                }
-                onClick={() => onSelectCenterTab("chat")}
-                onKeyDown={(e) => handleCenterTabKeyDown(e, "chat")}
-              >
-                <MessageSquare size={13.5} strokeWidth={1.85} className="center-tab-ico" />
-                <span className="center-tab-name">对话</span>
-              </button>
-
-              {centerTabs.tabs.map((tab) => {
-                const isActive = centerTabs.activeTabId === tab.id;
-                const pinned = isTabPinned(tab);
-                const fullTooltip =
-                  tab.kind === "diff"
-                    ? `${tab.repoName}/${tab.relPath}（Git 更改）`
-                    : tab.fileRef;
-                return (
-                  <div
-                    key={tab.id}
-                    role="tab"
-                    tabIndex={isActive ? 0 : -1}
-                    aria-selected={isActive}
-                    data-center-tab-id={tab.id}
-                    className={`center-tab${isActive ? " is-active" : ""}${pinned ? " is-pinned" : ""}`}
-                    title={fullTooltip}
-                    onClick={() => onSelectCenterTab(tab.id)}
-                    onContextMenu={(e) => {
-                      const targetRef =
-                        tab.kind === "diff"
-                          ? `${tab.repoPath.replace(/[\\/]+$/, "")}/${tab.relPath}`
-                          : tab.fileRef;
-                      fileActions?.openContextMenu(e, {
-                        fileRef: targetRef,
-                        label: tab.title,
-                        hideOpenInTab: isActive && tab.kind === "file",
-                      });
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        if (!pinned) onCloseCenterTab(tab.id);
-                      }
-                    }}
-                    onKeyDown={(e) => handleCenterTabKeyDown(e, tab.id)}
-                  >
-                    {tab.kind === "diff" ? (
-                      <FileDiff size={13.5} strokeWidth={1.85} className="center-tab-ico is-diff" />
-                    ) : (
-                      <FileTypeIcon name={tab.title} size={14} />
-                    )}
-                    <span className="center-tab-name">{tab.title}</span>
-                    <button
-                      type="button"
-                      className="center-tab-close"
-                      style={{
-                        marginRight: pinned ? -4 : -2,
-                        color: pinned ? "var(--amber)" : undefined,
-                      }}
-                      title={pinned ? "取消固定" : "固定标签"}
-                      aria-label={pinned ? `取消固定 ${tab.title}` : `固定 ${tab.title}`}
-                      aria-pressed={pinned}
-                      onAuxClick={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleCenterTabPin(tab.id);
-                      }}
-                    >
-                      <Pin size={11} fill={pinned ? "currentColor" : "none"} />
-                    </button>
-                    {!pinned && (
-                      <button
-                        type="button"
-                        className="center-tab-close"
-                        title="关闭标签"
-                        aria-label={`关闭 ${tab.title}`}
-                        onAuxClick={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCloseCenterTab(tab.id);
-                        }}
-                      >
-                        <X size={12} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : isCompanionTopic && companionMainAgent ? (
+          {isCompanionTopic && companionMainAgent ? (
             <div className="comp-topbar-left" ref={mainCatPopRef}>
               <button
                 type="button"
@@ -1754,12 +1515,23 @@ export function ChatPane({
           {!sceneOpen && (
             <button
               type="button"
-              className="icon-btn"
-              title="展开文件面板"
-              aria-label="展开文件面板"
+              className={`icon-btn${openWorkbenchTabCount > 0 ? " has-wb-badge" : ""}`}
+              title={
+                openWorkbenchTabCount > 0
+                  ? `展开工作台（${openWorkbenchTabCount} 个已打开标签）`
+                  : "展开右侧工作台"
+              }
+              aria-label={
+                openWorkbenchTabCount > 0
+                  ? `展开工作台（${openWorkbenchTabCount} 个已打开标签）`
+                  : "展开右侧工作台"
+              }
               onClick={onToggleScene}
             >
               <PanelRight size={15} strokeWidth={1.7} />
+              {openWorkbenchTabCount > 0 && (
+                <span className="chat-wb-toggle-count">{openWorkbenchTabCount}</span>
+              )}
             </button>
           )}
             </>
@@ -1767,20 +1539,8 @@ export function ChatPane({
         </div>
       </header>
 
-      {activeCenterTab && (
-        <CenterTabViewer
-          key={activeCenterTab.id}
-          topicId={topic.id}
-          tab={activeCenterTab}
-          agents={agents}
-          onOpenFile={handleOpenFile}
-          onQuoteFile={handleQuoteFile}
-          onOpenWork={onOpenWork}
-        />
-      )}
-
       {topic.archived && (
-        <div className={`archived-banner${activeCenterTab ? " is-hidden-by-tab" : ""}`} role="status">
+        <div className="archived-banner" role="status">
           <div className="archived-banner-text">
             <Archive size={13} className="archived-banner-icon" />
             <span>此话题已归档，仅隐藏于侧边栏；发送消息会自动恢复</span>
@@ -1828,7 +1588,7 @@ export function ChatPane({
         </div>
       )}
 
-      <div className={`timeline-stage${activeCenterTab ? " is-hidden-by-tab" : ""}`}>
+      <div className="timeline-stage">
         <div
           className="timeline"
           ref={timelineRef}
@@ -1962,8 +1722,7 @@ export function ChatPane({
       )}
       </div>
 
-      <div className={activeCenterTab ? "is-hidden-by-tab" : undefined}>
-        <Composer
+      <Composer
           ref={composerRef}
           variant="chat"
           draftKey={topic.id}
@@ -1990,7 +1749,6 @@ export function ChatPane({
           notice={dropNotice}
           onClearNotice={() => setDropNotice("")}
         />
-      </div>
 
       {dragMode !== "none" && (
         <div className="drop-overlay">

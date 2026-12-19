@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  CenterTabViewer,
   makeFileCenterTab,
   makeWorkCenterTab,
-  type CenterTab,
 } from "./components/CenterTabViewer";
 import { WorkPreviewSurface } from "./components/WorkPreviewSurface";
 import { HtmlVisualFrame, OpenVisualContext } from "./components/markdown/HtmlVisualFrame";
@@ -60,12 +60,13 @@ import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
 import {
   EMPTY_TOPIC_WORKBENCH,
   closeTab,
-  isPreviewTab,
   type PreviewTab,
+  type WorkbenchTab,
   removeTopicWorkbench,
   sceneWidthFromRatio,
   sceneWidthRatioFromWidth,
   selectTab,
+  setBrowseWidthRatio,
   setSceneOpen as setWorkbenchSceneOpen,
   setSceneWidthRatio,
   toggleTabPinned,
@@ -295,28 +296,21 @@ export function App() {
     [],
   );
 
-  const upsertCenterTab = useCallback(
-    (topicId: string, nextTab: CenterTab) => {
-      applyTopicWorkbench(topicId, (curr) => upsertTab(curr, nextTab));
-    },
-    [applyTopicWorkbench],
-  );
-
-  const selectCenterTab = useCallback(
-    (topicId: string, tabId: string) => {
+  const selectWorkbenchTab = useCallback(
+    (topicId: string, tabId?: string) => {
       applyTopicWorkbench(topicId, (curr) => selectTab(curr, tabId));
     },
     [applyTopicWorkbench],
   );
 
-  const closeCenterTab = useCallback(
+  const closeWorkbenchTab = useCallback(
     (topicId: string, tabId: string) => {
       applyTopicWorkbench(topicId, (curr) => closeTab(curr, tabId));
     },
     [applyTopicWorkbench],
   );
 
-  const toggleCenterTabPin = useCallback(
+  const toggleWorkbenchTabPin = useCallback(
     (topicId: string, tabId: string) => {
       applyTopicWorkbench(topicId, (curr) => toggleTabPinned(curr, tabId));
     },
@@ -964,7 +958,7 @@ export function App() {
       }
       if (alert.topicId) {
         openTopicById(alert.topicId);
-        selectCenterTab(alert.topicId, "chat");
+        setSceneExpanded(false);
       }
     });
     dispatcherRef.current = dispatcher;
@@ -974,7 +968,7 @@ export function App() {
         dispatcherRef.current = null;
       }
     };
-  }, [openTopicById, openWorkLibrary, selectCenterTab]);
+  }, [openTopicById, openWorkLibrary]);
 
   useEffect(() => {
     const syncNativePerm = () => {
@@ -1470,47 +1464,116 @@ export function App() {
     (activeTopicId ? workbenchByTopic[activeTopicId] : undefined) ??
     EMPTY_TOPIC_WORKBENCH;
   const sceneOpen = activeWorkbench.sceneOpen;
-  const previewTabs = activeWorkbench.tabs.filter(isPreviewTab);
-  const activePreview = previewTabs.find(t => t.id === activeWorkbench.activePreviewId);
-  const centerTabs = useMemo(() => ({
-    tabs: activeWorkbench.tabs.filter(t => !isPreviewTab(t)),
-    activeTabId: activeWorkbench.activeTabId,
-  }), [activeWorkbench.tabs, activeWorkbench.activeTabId]);
+  const workbenchTabs = activeWorkbench.tabs;
+  const activeWorkbenchTab = useMemo(
+    () =>
+      activeWorkbench.activeTabId
+        ? workbenchTabs.find((t) => t.id === activeWorkbench.activeTabId) ?? null
+        : null,
+    [workbenchTabs, activeWorkbench.activeTabId],
+  );
+  const [sceneExpanded, setSceneExpanded] = useState(false);
   const [focusComposerTick, setFocusComposerTick] = useState(0);
-  const openPreview = useCallback((tab: PreviewTab) => {
-    if (!activeTopicId) return;
-    setRefPickerOpen(false);
-    applyTopicWorkbench(activeTopicId, curr => {
-      const next = upsertTab(curr, tab);
-      const comfortable = Math.min(sceneMaxWidth, Math.max(480, viewportWidth * 0.44));
-      return setSceneWidthRatio(next, Math.max(curr.sceneWidthRatio ?? 0, comfortable / viewportWidth));
-    });
-  }, [activeTopicId, applyTopicWorkbench, sceneMaxWidth, viewportWidth]);
+
+  useEffect(() => {
+    setSceneExpanded(false);
+  }, [activeTopicId]);
+
+  useEffect(() => {
+    if (!sceneOpen || !activeWorkbenchTab) {
+      setSceneExpanded(false);
+    }
+  }, [sceneOpen, activeWorkbenchTab]);
+
+  useEffect(() => {
+    if (!sceneExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop, .md-lightbox-backdrop")) return;
+      setSceneExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sceneExpanded]);
+
+  const comfortableReaderWidth = Math.min(sceneMaxWidth, Math.max(480, Math.round(viewportWidth * 0.44)));
+
+  const openWorkbenchTab = useCallback(
+    (topicId: string, tab: WorkbenchTab) => {
+      setRefPickerOpen(false);
+      applyTopicWorkbench(topicId, (curr) => {
+        const next = upsertTab(curr, tab);
+        const vp = Math.max(1, viewportWidth);
+        const comfortable = Math.min(sceneMaxWidth, Math.max(480, vp * 0.44));
+        const currReaderPx = curr.sceneWidthRatio !== undefined ? curr.sceneWidthRatio * vp : 0;
+        const shouldEnsureComfortable = !curr.activeTabId && currReaderPx < 400;
+        const ratio =
+          curr.sceneWidthRatio === undefined || shouldEnsureComfortable
+            ? Math.max(curr.sceneWidthRatio ?? 0, comfortable / vp)
+            : curr.sceneWidthRatio;
+        return setSceneWidthRatio(next, ratio);
+      });
+    },
+    [applyTopicWorkbench, sceneMaxWidth, viewportWidth],
+  );
+
+  const openVisualTab = useCallback(
+    (tab: Extract<PreviewTab, { kind: "visual" }>) => {
+      if (!activeTopicId) return;
+      openWorkbenchTab(activeTopicId, tab);
+    },
+    [activeTopicId, openWorkbenchTab],
+  );
 
   const openWorkView: OpenWork = (workId, version, ref) => {
+    if (!activeTopicId) return;
     const work = works.find(w => w.id === workId) ?? (ref && { ...ref, id: workId, latestVersion: ref.version });
     // A plugin can publish before the works list refreshes. The surface owns loading and retries.
-    openPreview(makeWorkCenterTab(work ?? workId, version));
+    openWorkbenchTab(activeTopicId, makeWorkCenterTab(work ?? workId, version));
+  };
+
+  const finishQuoteToChat = (topicId: string) => {
+    setSceneExpanded(false);
+    if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+      applyTopicWorkbench(topicId, (curr) => setWorkbenchSceneOpen(curr, false));
+    }
+    setFocusComposerTick((t) => t + 1);
   };
 
   const quoteInChat = (text: string) => {
     if (!activeTopic) return;
-    updateTopicDraft(activeTopic.id, prev => ({
+    updateTopicDraft(activeTopic.id, (prev) => ({
       ...prev,
       text: prev.text ? `${prev.text}\n${text}` : text,
     }));
-    selectCenterTab(activeTopic.id, "chat");
-    if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
-      applyTopicWorkbench(activeTopic.id, curr => setWorkbenchSceneOpen(curr, false));
-    }
-    setFocusComposerTick(t => t + 1);
+    finishQuoteToChat(activeTopic.id);
+  };
+
+  const quoteFileInChat = (refText: string) => {
+    if (!activeTopic) return;
+    updateTopicDraft(activeTopic.id, (prev) => ({
+      ...prev,
+      text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
+    }));
+    finishQuoteToChat(activeTopic.id);
   };
 
   const showCompanion = companion && companion.config.topicId === activeTopic?.id &&
-    !(sceneOpen && previewTabs.length);
-  const effectiveSceneWidth =
-    activeWorkbench.sceneWidthRatio !== undefined
+    !(sceneOpen && workbenchTabs.length > 0);
+  const isViewingWorkbenchTab = Boolean(activeWorkbenchTab);
+  const effectiveSceneWidth = isViewingWorkbenchTab
+    ? activeWorkbench.sceneWidthRatio !== undefined
       ? sceneWidthFromRatio(activeWorkbench.sceneWidthRatio, viewportWidth, sceneMaxWidth)
+      : clampPaneWidth(comfortableReaderWidth, SCENE_WIDTH_SPEC, sceneMaxWidth)
+    : activeWorkbench.browseWidthRatio !== undefined
+      ? sceneWidthFromRatio(activeWorkbench.browseWidthRatio, viewportWidth, sceneMaxWidth)
       : clampPaneWidth(defaultSceneWidthPref, SCENE_WIDTH_SPEC, sceneMaxWidth);
   const resolvingTopic =
     !creatingNewTopic && !activeTopic && (!topicsLoaded || Boolean(activeTopicId));
@@ -2006,7 +2069,7 @@ export function App() {
             onSelectEntry={(entry) => {
               setActiveInboxKey(entry.key);
               openTopicById(entry.topicId);
-              selectCenterTab(entry.topicId, "chat");
+              setSceneExpanded(false);
               if (entry.focusMessageId) {
                 setFocusMessageId(entry.focusMessageId);
               }
@@ -2031,7 +2094,7 @@ export function App() {
             onRefresh={refreshSchedules}
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);
-              selectCenterTab(topicId, "chat");
+              setSceneExpanded(false);
               if (msgId) setFocusMessageId(msgId);
             }}
           />
@@ -2045,7 +2108,7 @@ export function App() {
           <UsagePage
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);
-              selectCenterTab(topicId, "chat");
+              setSceneExpanded(false);
               if (msgId) setFocusMessageId(msgId);
             }}
           />
@@ -2066,7 +2129,7 @@ export function App() {
             }}
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);
-              selectCenterTab(topicId, "chat");
+              setSceneExpanded(false);
               if (msgId) setFocusMessageId(msgId);
             }}
             onOpenPreviewPlugins={openPreviewPlugins}
@@ -2080,21 +2143,18 @@ export function App() {
             projects={activeTopic.projects}
             hostOS={hostOS}
             onOpenFileTab={(fileRef) =>
-              upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+              openWorkbenchTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
             }
-            onQuoteFile={(refText) => {
-              updateTopicDraft(activeTopic.id, (prev) => ({
-                ...prev,
-                text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
-              }));
-              selectCenterTab(activeTopic.id, "chat");
-            }}
+            onQuoteFile={quoteFileInChat}
             onRevealInFileTree={(absPath) => {
-              applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen({ ...curr, activePreviewId: undefined }, true));
+              setSceneExpanded(false);
+              applyTopicWorkbench(activeTopic.id, (curr) =>
+                setWorkbenchSceneOpen(selectTab(curr), true),
+              );
               setRevealTreeTarget((prev) => ({ path: absPath, seq: (prev?.seq ?? 0) + 1 }));
             }}
           >
-            <OpenVisualContext.Provider value={openPreview}>
+            <OpenVisualContext.Provider value={openVisualTab}>
             <ChatPane
               focusComposerTick={focusComposerTick}
               topic={activeTopic}
@@ -2111,25 +2171,24 @@ export function App() {
                   ? companionPanelOpen
                   : sceneOpen
               }
-              centerTabs={centerTabs}
-              onSelectCenterTab={(tabId) => selectCenterTab(activeTopic.id, tabId)}
-              onCloseCenterTab={(tabId) => closeCenterTab(activeTopic.id, tabId)}
-              onToggleCenterTabPin={(tabId) => toggleCenterTabPin(activeTopic.id, tabId)}
+              openWorkbenchTabCount={showCompanion ? 0 : workbenchTabs.length}
               onOpenFileTab={(fileRef) =>
-                upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+                openWorkbenchTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
               }
               onToggleScene={() => {
                 if (showCompanion) {
                   setCompanionPanelOpen((v) => !v);
                   return;
                 }
+                setSceneExpanded(false);
                 applyTopicWorkbench(activeTopic.id, (curr) =>
                   setWorkbenchSceneOpen(curr, !curr.sceneOpen),
                 );
               }}
               onOpenFilesPanel={(openAttachPicker = false) => {
+                setSceneExpanded(false);
                 applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen({ ...curr, activePreviewId: undefined }, true),
+                  setWorkbenchSceneOpen(selectTab(curr), true),
                 );
                 if (openAttachPicker) setRefPickerOpen(true);
               }}
@@ -2215,8 +2274,9 @@ export function App() {
                   r.worktrees.some((w) => w.isMain && w.path === wt.path),
                 );
                 setBrowseWorktree(isMain ? null : wt);
+                setSceneExpanded(false);
                 applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen({ ...curr, activePreviewId: undefined }, true),
+                  setWorkbenchSceneOpen(selectTab(curr), true),
                 );
               }}
               onRemoveWorktrees={handleRemoveWorktrees}
@@ -2259,14 +2319,14 @@ export function App() {
                         const ratio = sceneWidthRatioFromWidth(next, viewportWidth);
                         applyTopicWorkbench(
                           activeTopic.id,
-                          (curr) => setSceneWidthRatio(curr, ratio),
+                          (curr) => setBrowseWidthRatio(curr, ratio),
                           false,
                         );
                       }}
                       onCommit={(finalWidth) => {
                         const ratio = sceneWidthRatioFromWidth(finalWidth, viewportWidth);
                         applyTopicWorkbench(activeTopic.id, (curr) =>
-                          setSceneWidthRatio(curr, ratio),
+                          setBrowseWidthRatio(curr, ratio),
                         );
                       }}
                       onReset={() => {
@@ -2275,7 +2335,7 @@ export function App() {
                           viewportWidth,
                         );
                         applyTopicWorkbench(activeTopic.id, (curr) =>
-                          setSceneWidthRatio(curr, ratio),
+                          setBrowseWidthRatio(curr, ratio),
                         );
                       }}
                     />
@@ -2289,78 +2349,112 @@ export function App() {
             ) : (
               sceneOpen && (
                 <ScenePanel
-                previewTabs={previewTabs}
-                activePreviewId={activePreview?.id}
-                onSelectPreview={(id) => applyTopicWorkbench(activeTopic.id, curr =>
-                  id ? selectTab(curr, id) : { ...curr, activePreviewId: undefined },
-                )}
-                onPinPreview={(id) => toggleCenterTabPin(activeTopic.id, id)}
-                onClosePreview={(id) => closeCenterTab(activeTopic.id, id)}
-                preview={activePreview?.kind === "work" ? (
-                  <WorkPreviewSurface
-                    embedded
-                    key={activePreview.id}
-                    workId={activePreview.workId}
-                    initialVersion={activePreview.version}
-                    initialWork={works.find(w => w.id === activePreview.workId)}
-                    agents={agents}
-                    onVersionChange={version => applyTopicWorkbench(activeTopic.id, curr =>
-                      upsertTab(curr, { ...activePreview, version }),
-                    )}
-                    onOpenPreviewPlugins={openPreviewPlugins}
-                    onWorkResolved={activePreview.slug !== undefined ? undefined : (work, version) =>
-                      applyTopicWorkbench(activeTopic.id, curr =>
-                        curr.activePreviewId === activePreview.id
-                          ? upsertTab(curr, makeWorkCenterTab(work, version))
-                          : curr,
-                      )
-                    }
-                    onOpenLibrary={openWorkLibrary}
-                    onOpenWork={openWorkView}
-                    onQuoteWork={(work, ver) => quoteInChat(workQuote(work, ver.version))}
-                  />
-                ) : activePreview ? (
-                  <HtmlVisualFrame
-                    embedded
-                    key={activePreview.id}
-                    topicId={activeTopic.id}
-                    title={activePreview.title}
-                    html={activePreview.html}
-                    file={activePreview.file}
-                    onFillComposer={quoteInChat}
-                  />
-                ) : null}
+                workbenchTabs={workbenchTabs}
+                activeWorkbenchTabId={activeWorkbenchTab?.id}
+                onSelectWorkbenchTab={(id) => {
+                  if (!id) setSceneExpanded(false);
+                  selectWorkbenchTab(activeTopic.id, id);
+                }}
+                onPinWorkbenchTab={(id) => toggleWorkbenchTabPin(activeTopic.id, id)}
+                onCloseWorkbenchTab={(id) => closeWorkbenchTab(activeTopic.id, id)}
+                expanded={sceneExpanded}
+                onToggleExpanded={() => setSceneExpanded((v) => !v)}
+                activeTabContent={
+                  activeWorkbenchTab?.kind === "work" ? (
+                    <WorkPreviewSurface
+                      embedded
+                      key={activeWorkbenchTab.id}
+                      workId={activeWorkbenchTab.workId}
+                      initialVersion={activeWorkbenchTab.version}
+                      initialWork={works.find((w) => w.id === activeWorkbenchTab.workId)}
+                      agents={agents}
+                      onVersionChange={(version) =>
+                        applyTopicWorkbench(activeTopic.id, (curr) =>
+                          upsertTab(curr, { ...activeWorkbenchTab, version }),
+                        )
+                      }
+                      onOpenPreviewPlugins={openPreviewPlugins}
+                      onWorkResolved={
+                        activeWorkbenchTab.slug !== undefined
+                          ? undefined
+                          : (work, version) =>
+                              applyTopicWorkbench(activeTopic.id, (curr) =>
+                                curr.activeTabId === activeWorkbenchTab.id
+                                  ? upsertTab(curr, makeWorkCenterTab(work, version))
+                                  : curr,
+                              )
+                      }
+                      onOpenLibrary={openWorkLibrary}
+                      onOpenWork={openWorkView}
+                      onQuoteWork={(work, ver) => quoteInChat(workQuote(work, ver.version))}
+                    />
+                  ) : activeWorkbenchTab?.kind === "visual" ? (
+                    <HtmlVisualFrame
+                      embedded
+                      key={activeWorkbenchTab.id}
+                      topicId={activeTopic.id}
+                      title={activeWorkbenchTab.title}
+                      html={activeWorkbenchTab.html}
+                      file={activeWorkbenchTab.file}
+                      onFillComposer={quoteInChat}
+                    />
+                  ) : activeWorkbenchTab ? (
+                    <CenterTabViewer
+                      key={activeWorkbenchTab.id}
+                      topicId={activeTopic.id}
+                      tab={activeWorkbenchTab}
+                      agents={agents}
+                      onOpenFile={(fileRef) =>
+                        openWorkbenchTab(
+                          activeTopic.id,
+                          makeFileCenterTab(fileRef, activeTopic.projects),
+                        )
+                      }
+                      onQuoteFile={quoteFileInChat}
+                      onOpenWork={openWorkView}
+                    />
+                  ) : null
+                }
                 width={effectiveSceneWidth}
                 resizer={
                   <PaneResizer
                     side="right"
                     variant="edge"
                     width={effectiveSceneWidth}
-                    defaultWidth={SCENE_WIDTH_SPEC.defaultWidth}
+                    defaultWidth={
+                      isViewingWorkbenchTab ? comfortableReaderWidth : SCENE_WIDTH_SPEC.defaultWidth
+                    }
                     minWidth={SCENE_WIDTH_SPEC.minWidth}
                     maxWidth={sceneMaxWidth}
-                    label="调整右侧面板宽度"
+                    label="调整右侧工作台宽度"
                     onChange={(next) => {
                       const ratio = sceneWidthRatioFromWidth(next, viewportWidth);
                       applyTopicWorkbench(
                         activeTopic.id,
-                        (curr) => setSceneWidthRatio(curr, ratio),
+                        (curr) =>
+                          isViewingWorkbenchTab
+                            ? setSceneWidthRatio(curr, ratio)
+                            : setBrowseWidthRatio(curr, ratio),
                         false,
                       );
                     }}
                     onCommit={(finalWidth) => {
                       const ratio = sceneWidthRatioFromWidth(finalWidth, viewportWidth);
                       applyTopicWorkbench(activeTopic.id, (curr) =>
-                        setSceneWidthRatio(curr, ratio),
+                        isViewingWorkbenchTab
+                          ? setSceneWidthRatio(curr, ratio)
+                          : setBrowseWidthRatio(curr, ratio),
                       );
                     }}
                     onReset={() => {
-                      const ratio = sceneWidthRatioFromWidth(
-                        SCENE_WIDTH_SPEC.defaultWidth,
-                        viewportWidth,
-                      );
+                      const resetWidth = isViewingWorkbenchTab
+                        ? comfortableReaderWidth
+                        : SCENE_WIDTH_SPEC.defaultWidth;
+                      const ratio = sceneWidthRatioFromWidth(resetWidth, viewportWidth);
                       applyTopicWorkbench(activeTopic.id, (curr) =>
-                        setSceneWidthRatio(curr, ratio),
+                        isViewingWorkbenchTab
+                          ? setSceneWidthRatio(curr, ratio)
+                          : setBrowseWidthRatio(curr, ratio),
                       );
                     }}
                   />
@@ -2378,32 +2472,23 @@ export function App() {
                 onRemoveProject={handleRemoveProject}
                 onSetPrimaryProject={handleSetPrimaryProject}
                 onClose={() => {
+                  setSceneExpanded(false);
+                  if (companion && companion.config.topicId === activeTopic.id) {
+                    setCompanionPanelOpen(false);
+                  }
                   applyTopicWorkbench(activeTopic.id, (curr) =>
                     setWorkbenchSceneOpen(curr, false),
                   );
                   setRefPickerOpen(false);
                 }}
-                activeCenterTab={
-                  (() => {
-                    const st = workbenchByTopic[activeTopic.id];
-                    if (!st || st.activeTabId === "chat") return null;
-                    return st.tabs.find((t) => t.id === st.activeTabId) ?? null;
-                  })()
-                }
                 revealTarget={revealTreeTarget}
                 browseWorktree={browseWorktree}
                 onResetBrowseWorktree={() => setBrowseWorktree(null)}
                 onOpenFile={(fileRef) =>
-                  upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+                  openWorkbenchTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
                 }
-                onOpenDiff={(tab) => upsertCenterTab(activeTopic.id, tab)}
-                onQuoteFile={(refText) => {
-                  updateTopicDraft(activeTopic.id, (prev) => ({
-                    ...prev,
-                    text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
-                  }));
-                  selectCenterTab(activeTopic.id, "chat");
-                }}
+                onOpenDiff={(tab) => openWorkbenchTab(activeTopic.id, tab)}
+                onQuoteFile={quoteFileInChat}
                 onOpenWork={openWorkView}
               />
               )
@@ -2486,7 +2571,7 @@ export function App() {
           agents={agents}
           onJump={(topicId, msgId) => {
             openTopicById(topicId);
-            selectCenterTab(topicId, "chat");
+            setSceneExpanded(false);
             setFocusMessageId(msgId ?? null);
           }}
           onClose={() => setSearchOpen(false)}

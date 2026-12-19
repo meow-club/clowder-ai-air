@@ -1,7 +1,10 @@
 import {
+  AppWindow,
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Eye,
   EyeOff,
   FileDiff,
@@ -34,7 +37,7 @@ import {
   matchProjectRelativePath,
   parentDirOfPath,
 } from "../lib/fileRef";
-import type { PreviewTab } from "../lib/workbenchTabs";
+import { isTabPinned, type WorkbenchTab } from "../lib/workbenchTabs";
 import { isImeComposing } from "../lib/ime";
 import { makeDiffCenterTab, type CenterTab } from "./CenterTabViewer";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
@@ -129,13 +132,14 @@ interface ScenePanelProps {
   onRemoveProject: (projectId: string) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
-  previewTabs: PreviewTab[];
-  activePreviewId?: string;
-  preview: ReactNode;
-  onSelectPreview: (id?: string) => void;
-  onClosePreview: (id: string) => void;
-  onPinPreview: (id: string) => void;
-  activeCenterTab?: CenterTab | null;
+  workbenchTabs: WorkbenchTab[];
+  activeWorkbenchTabId?: string;
+  activeTabContent: ReactNode;
+  onSelectWorkbenchTab: (id?: string) => void;
+  onCloseWorkbenchTab: (id: string) => void;
+  onPinWorkbenchTab: (id: string) => void;
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
   revealTarget?: { path: string; seq: number } | null;
   browseWorktree?: BrowsingWorktree | null;
   onResetBrowseWorktree?: () => void;
@@ -161,13 +165,14 @@ export function ScenePanel({
   onRemoveProject,
   onSetPrimaryProject,
   onClose,
-  previewTabs,
-  activePreviewId,
-  preview,
-  onSelectPreview,
-  onClosePreview,
-  onPinPreview,
-  activeCenterTab,
+  workbenchTabs,
+  activeWorkbenchTabId,
+  activeTabContent,
+  onSelectWorkbenchTab,
+  onCloseWorkbenchTab,
+  onPinWorkbenchTab,
+  expanded = false,
+  onToggleExpanded,
   revealTarget,
   browseWorktree,
   onResetBrowseWorktree,
@@ -179,16 +184,91 @@ export function ScenePanel({
   resizer,
 }: ScenePanelProps) {
   const fileActions = useFileActions();
+  const openTabIds = useMemo(() => new Set(workbenchTabs.map((t) => t.id)), [workbenchTabs]);
+  const openFilePaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const t of workbenchTabs) {
+      if (t.kind === "file" && t.canonicalPath) paths.add(t.canonicalPath);
+    }
+    return paths;
+  }, [workbenchTabs]);
   const [panelTab, setPanelTab] = useState<PanelTab>("files");
-  const activeTab = activePreviewId ? "preview" : panelTab;
+  const activeWorkbenchTab = useMemo(
+    () =>
+      activeWorkbenchTabId
+        ? workbenchTabs.find((t) => t.id === activeWorkbenchTabId) ?? null
+        : null,
+    [workbenchTabs, activeWorkbenchTabId],
+  );
+  const activeTab = activeWorkbenchTab ? "viewer" : panelTab;
   const setActiveTab = (tab: PanelTab) => {
-    if (activePreviewId) onSelectPreview();
+    if (activeWorkbenchTab) onSelectWorkbenchTab();
     setPanelTab(tab);
   };
-  const previewStrip = useRef<HTMLDivElement>(null);
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const revealActiveWorkbenchTab = useCallback(() => {
+    const strip = tabStripRef.current;
+    if (!strip) return;
+    const activeEl = strip.querySelector<HTMLElement>(".wb-tab.is-active");
+    if (!activeEl) return;
+    const stripRect = strip.getBoundingClientRect();
+    const tabRect = activeEl.getBoundingClientRect();
+    if (tabRect.right > stripRect.right) {
+      strip.scrollLeft += tabRect.right - stripRect.right;
+    } else if (tabRect.left < stripRect.left) {
+      strip.scrollLeft -= stripRect.left - tabRect.left;
+    }
+  }, []);
   useEffect(() => {
-    previewStrip.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activePreviewId]);
+    if (!workbenchTabs.length || !tabStripRef.current) return;
+    revealActiveWorkbenchTab();
+    const strip = tabStripRef.current;
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => revealActiveWorkbenchTab());
+    ro.observe(strip);
+    return () => ro.disconnect();
+  }, [activeWorkbenchTabId, workbenchTabs.length, topic.id, revealActiveWorkbenchTab]);
+  const focusWorkbenchTab = (tabId: string) => {
+    const nodes = tabStripRef.current?.querySelectorAll<HTMLElement>("[data-wb-tab-id]");
+    if (!nodes) return;
+    for (const node of nodes) {
+      if (node.dataset.wbTabId === tabId) {
+        node.focus({ preventScroll: true });
+        return;
+      }
+    }
+  };
+  const handleWorkbenchTabKeyDown = (
+    e: React.KeyboardEvent<HTMLElement>,
+    currentTabId: string,
+  ) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelectWorkbenchTab(currentTabId);
+      return;
+    }
+    if (
+      e.key !== "ArrowLeft" &&
+      e.key !== "ArrowRight" &&
+      e.key !== "Home" &&
+      e.key !== "End"
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const ids = workbenchTabs.map((t) => t.id);
+    const currentIdx = ids.indexOf(currentTabId);
+    if (currentIdx < 0) return;
+    let nextIdx = currentIdx;
+    if (e.key === "ArrowLeft") nextIdx = (currentIdx - 1 + ids.length) % ids.length;
+    else if (e.key === "ArrowRight") nextIdx = (currentIdx + 1) % ids.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else nextIdx = ids.length - 1;
+    const nextId = ids[nextIdx];
+    onSelectWorkbenchTab(nextId);
+    focusWorkbenchTab(nextId);
+  };
   const [sortMode, setSortMode] = useState<SortMode>("name");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [showHidden, setShowHidden] = useState<boolean>(readInitialShowHidden);
@@ -769,11 +849,8 @@ export function ScenePanel({
         {visibleEntries.map((entry) => {
           const rel = relativeToRoot(entry.path, repo.path, entry.name);
           const normEntry = entry.path.replace(/\\/g, "/");
-          const isOpenInCenter =
-            !entry.isDir &&
-            activeCenterTab?.kind === "file" &&
-            activeCenterTab.canonicalPath === normEntry;
-          const isSelected = isOpenInCenter || selectedPath === entry.path;
+          const isOpenInWorkbench = !entry.isDir && openFilePaths.has(normEntry);
+          const isSelected = isOpenInWorkbench || selectedPath === entry.path;
 
           if (entry.isDir) {
             const isOpen = Boolean(expandedDirs[entry.path]);
@@ -876,104 +953,249 @@ export function ScenePanel({
     );
   };
 
+  const hasWorkbenchTabs = workbenchTabs.length > 0;
+  const isViewingTab = Boolean(activeWorkbenchTab && activeTabContent);
+
   return (
     <aside
-      className={previewTabs.length ? "scene-col has-previews" : "scene-col"}
-      style={width !== undefined ? { width } : undefined}
+      className={`scene-col${hasWorkbenchTabs ? " has-wb-tabs" : ""}${expanded && isViewingTab ? " is-expanded" : ""}`}
+      style={expanded && isViewingTab ? undefined : width !== undefined ? { width } : undefined}
     >
-      {resizer}
-      {/* Row 1: Top Tabs (文件 / 作品 / 更改 / +) + Collapse */}
+      {!(expanded && isViewingTab) && resizer}
+      {/* Row 1: Unified Workbench Tabs + Compact Browse Nav (or full Browse Tabs when no tabs open) */}
       <div className="scene-head">
-        {previewTabs.length > 0 && (
-          <div className="center-tabs scene-previews" ref={previewStrip} role="group" aria-label="已打开的预览"
-            onWheel={event => {
-              if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY;
-            }}>
-            {previewTabs.map(tab => (
-              <div key={tab.id}
-                className={`center-tab${activePreviewId === tab.id ? " is-active" : ""}`}
-                onAuxClick={e => {
-                  if (e.button === 1 && !tab.pinned) onClosePreview(tab.id);
+        {hasWorkbenchTabs ? (
+          <>
+            <div
+              className="wb-tabs"
+              ref={tabStripRef}
+              role="tablist"
+              aria-label="已打开的工作台标签"
+              onWheel={(event) => {
+                if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+                  event.currentTarget.scrollLeft += event.deltaY;
+                }
+              }}
+            >
+              {workbenchTabs.map((tab, idx) => {
+                const isActive = activeWorkbenchTabId === tab.id;
+                const isTabFocusable = isActive || (!activeWorkbenchTabId && idx === 0);
+                const pinned = isTabPinned(tab);
+                const fullTooltip =
+                  tab.kind === "diff"
+                    ? `${tab.repoName}/${tab.relPath}（Git 更改）`
+                    : tab.kind === "file"
+                      ? tab.fileRef
+                      : tab.kind === "work"
+                        ? `作品 · ${tab.title}${tab.version ? ` v${tab.version}` : ""}`
+                        : `交互视图 · ${tab.title}`;
+                return (
+                  <div
+                    key={tab.id}
+                    role="tab"
+                    tabIndex={isTabFocusable ? 0 : -1}
+                    aria-selected={isActive}
+                    data-wb-tab-id={tab.id}
+                    className={`wb-tab${isActive ? " is-active" : ""}${pinned ? " is-pinned" : ""}`}
+                    title={fullTooltip}
+                    onClick={() => onSelectWorkbenchTab(tab.id)}
+                    onContextMenu={(e) => {
+                      if (tab.kind !== "file" && tab.kind !== "diff") return;
+                      const targetRef =
+                        tab.kind === "diff"
+                          ? `${tab.repoPath.replace(/[\\/]+$/, "")}/${tab.relPath}`
+                          : tab.fileRef;
+                      fileActions?.openContextMenu(e, {
+                        fileRef: targetRef,
+                        label: tab.title,
+                        hideOpenInTab: isActive && tab.kind === "file",
+                      });
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        if (!pinned) onCloseWorkbenchTab(tab.id);
+                      }
+                    }}
+                    onKeyDown={(e) => handleWorkbenchTabKeyDown(e, tab.id)}
+                  >
+                    {tab.kind === "diff" ? (
+                      <FileDiff size={13.5} strokeWidth={1.85} className="wb-tab-ico is-diff" />
+                    ) : tab.kind === "work" ? (
+                      <Layers size={13.5} strokeWidth={1.85} className="wb-tab-ico is-work" />
+                    ) : tab.kind === "visual" ? (
+                      <AppWindow size={13.5} strokeWidth={1.85} className="wb-tab-ico is-visual" />
+                    ) : (
+                      <FileTypeIcon name={tab.title} size={14} />
+                    )}
+                    <span className="wb-tab-name">{tab.title}</span>
+                    <button
+                      type="button"
+                      className={`wb-tab-btn${pinned ? " is-pinned" : ""}`}
+                      title={pinned ? "取消固定" : "固定标签"}
+                      aria-label={`${pinned ? "取消固定" : "固定"} ${tab.title}`}
+                      aria-pressed={pinned}
+                      onAuxClick={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPinWorkbenchTab(tab.id);
+                      }}
+                    >
+                      <Pin size={11} fill={pinned ? "currentColor" : "none"} />
+                    </button>
+                    {!pinned && (
+                      <button
+                        type="button"
+                        className="wb-tab-btn"
+                        title="关闭标签"
+                        aria-label={`关闭 ${tab.title}`}
+                        onAuxClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseWorkbenchTab(tab.id);
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <span className="scene-head-sep" aria-hidden="true" />
+            <div className="scene-nav-compact" ref={sceneTabsRef} role="tablist" aria-label="工作台面板">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "files"}
+                className={`scene-nav-btn${activeTab === "files" ? " is-active" : ""}`}
+                title="文件"
+                aria-label="文件"
+                onClick={() => setActiveTab("files")}
+              >
+                <Files size={14} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "works"}
+                className={`scene-nav-btn${activeTab === "works" ? " is-active" : ""}`}
+                title={topicWorks.length > 0 ? `作品（${topicWorks.length}）` : "作品"}
+                aria-label={topicWorks.length > 0 ? `作品（${topicWorks.length}）` : "作品"}
+                onClick={() => setActiveTab("works")}
+              >
+                <Layers size={14} strokeWidth={1.8} />
+                {topicWorks.length > 0 && (
+                  <span className="scene-nav-badge">{topicWorks.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "changes"}
+                className={`scene-nav-btn${activeTab === "changes" ? " is-active" : ""}`}
+                title={changeCount > 0 ? `更改（${changeCount}）` : "更改"}
+                aria-label={changeCount > 0 ? `更改（${changeCount}）` : "更改"}
+                onClick={() => {
+                  setActiveTab("changes");
+                  if (activeTab !== "changes") void loadChanges();
                 }}
               >
-                <button type="button" className="center-tab-name" title={tab.title}
-                  aria-pressed={activePreviewId === tab.id} onClick={() => onSelectPreview(tab.id)}>
-                  {tab.title}
+                <FileDiff size={14} strokeWidth={1.8} />
+                {changeCount > 0 && <span className="scene-nav-badge">{changeCount}</span>}
+              </button>
+              {!isViewingTab && (
+                <button
+                  type="button"
+                  className={`scene-head-plus${refPickerOpen ? " is-active" : ""}`}
+                  title={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
+                  aria-label={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
+                  onClick={() => onRefPickerOpenChange(!refPickerOpen)}
+                >
+                  <Plus size={15} strokeWidth={1.8} />
                 </button>
-                <button type="button" className="center-tab-close"
-                  title={tab.pinned ? "取消固定" : "固定标签"}
-                  aria-label={`${tab.pinned ? "取消固定" : "固定"} ${tab.title}`}
-                  aria-pressed={!!tab.pinned} onClick={() => onPinPreview(tab.id)}>
-                  <Pin size={12} fill={tab.pinned ? "currentColor" : "none"} />
-                </button>
-                {!tab.pinned && (
-                  <button type="button" className="center-tab-close" title="关闭标签"
-                    aria-label={`关闭 ${tab.title}`} onClick={() => onClosePreview(tab.id)}>
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            ))}
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="scene-tabs" ref={sceneTabsRef} role="tablist" aria-label="右侧面板">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "files"}
+              className={`scene-tab${activeTab === "files" ? " is-active" : ""}`}
+              onClick={() => setActiveTab("files")}
+            >
+              <Files size={14} strokeWidth={1.8} />
+              <span>文件</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "works"}
+              className={`scene-tab${activeTab === "works" ? " is-active" : ""}`}
+              onClick={() => setActiveTab("works")}
+            >
+              <Layers size={14} strokeWidth={1.8} />
+              <span>作品</span>
+              {topicWorks.length > 0 && (
+                <span className="scene-tab-count">{topicWorks.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "changes"}
+              className={`scene-tab${activeTab === "changes" ? " is-active" : ""}`}
+              onClick={() => {
+                setActiveTab("changes");
+                if (activeTab !== "changes") void loadChanges();
+              }}
+            >
+              <FileDiff size={14} strokeWidth={1.8} />
+              <span>更改</span>
+              {changeCount > 0 && <span className="scene-tab-count">{changeCount}</span>}
+            </button>
+            <button
+              type="button"
+              className={`scene-head-plus${refPickerOpen ? " is-active" : ""}`}
+              title={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
+              aria-label={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
+              onClick={() => onRefPickerOpenChange(!refPickerOpen)}
+            >
+              <Plus size={15} strokeWidth={1.8} />
+            </button>
           </div>
         )}
-        <div className="scene-tabs" ref={sceneTabsRef} role="tablist" aria-label="右侧面板">
+
+        <div className="scene-head-win">
+          {isViewingTab && onToggleExpanded && (
+            <button
+              type="button"
+              className={`icon-btn${expanded ? " is-active" : ""}`}
+              title={expanded ? "还原分栏视图（Esc）" : "展开占满工作区"}
+              aria-label={expanded ? "还原分栏视图" : "展开占满工作区"}
+              aria-pressed={expanded}
+              onClick={onToggleExpanded}
+            >
+              {expanded ? (
+                <ChevronsRight size={15} strokeWidth={1.8} />
+              ) : (
+                <ChevronsLeft size={15} strokeWidth={1.8} />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
-            role="tab"
-            aria-selected={activeTab === "files"}
-            className={`scene-tab${activeTab === "files" ? " is-active" : ""}`}
-            onClick={() => setActiveTab("files")}
+            className="icon-btn"
+            title="收起工作台"
+            aria-label="收起工作台"
+            onClick={onClose}
           >
-            <Files size={14} strokeWidth={1.8} />
-            <span>文件</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "works"}
-            className={`scene-tab${activeTab === "works" ? " is-active" : ""}`}
-            onClick={() => setActiveTab("works")}
-          >
-            <Layers size={14} strokeWidth={1.8} />
-            <span>作品</span>
-            {topicWorks.length > 0 && (
-              <span className="scene-tab-count">{topicWorks.length}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "changes"}
-            className={`scene-tab${activeTab === "changes" ? " is-active" : ""}`}
-            onClick={() => {
-              setActiveTab("changes");
-              if (activeTab !== "changes") void loadChanges();
-            }}
-          >
-            <FileDiff size={14} strokeWidth={1.8} />
-            <span>更改</span>
-            {changeCount > 0 && <span className="scene-tab-count">{changeCount}</span>}
-          </button>
-          <button
-            type="button"
-            className={`scene-head-plus${refPickerOpen ? " is-active" : ""}`}
-            title={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
-            aria-label={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
-            onClick={() => onRefPickerOpenChange(!refPickerOpen)}
-          >
-            <Plus size={15} strokeWidth={1.8} />
+            <PanelRight size={15} strokeWidth={1.7} />
           </button>
         </div>
-
-        <button
-          type="button"
-          className="icon-btn"
-          title="收起右侧面板"
-          aria-label="收起右侧面板"
-          onClick={onClose}
-        >
-          <PanelRight size={15} strokeWidth={1.7} />
-        </button>
 
         {refPickerOpen && (
           <FolderPickerPopover
@@ -991,7 +1213,7 @@ export function ScenePanel({
         )}
       </div>
 
-      {preview ?? <>
+      {isViewingTab ? activeTabContent : <>
       {/* Row 2: Sub-toolbar */}
       {activeTab === "works" ? null : activeTab === "files" ? (
         <div className="scene-subbar">
@@ -1239,7 +1461,7 @@ export function ScenePanel({
                         relPath: file.relPath,
                         status: file.status,
                       });
-                      const isSelected = activeCenterTab?.id === tab.id;
+                      const isSelected = openTabIds.has(tab.id);
                       return (
                         <button
                           key={file.path}
