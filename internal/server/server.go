@@ -774,20 +774,15 @@ func (s *Server) handleListHarnesses(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"harnesses": detected})
 }
 
-func (s *Server) lookupDefaultEffort(ctx context.Context, adapter, model string) string {
+func (s *Server) lookupDefaultEffort(_ context.Context, adapter, model string) string {
 	adapter = strings.TrimSpace(adapter)
 	model = strings.TrimSpace(model)
-	if adapter == "" {
+	if adapter == "" || strings.EqualFold(adapter, "mock") {
 		return ""
 	}
 	s.harnessesMu.Lock()
 	cached := s.harnessesCache
 	s.harnessesMu.Unlock()
-	if len(cached) == 0 {
-		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		cached, _ = s.getHarnesses(probeCtx, false)
-		cancel()
-	}
 	for _, h := range cached {
 		if !strings.EqualFold(h.ID, adapter) {
 			continue
