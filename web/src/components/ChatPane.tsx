@@ -84,6 +84,7 @@ import { LeadRoster } from "./LeadRoster";
 import { TopicTagPopover } from "./TopicTagPopover";
 import { WorktreePopover, type BrowsingWorktree } from "./WorktreePopover";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
+import { collectTopicImages, resolveLightboxGallery, type LightboxOpenRequest } from "../lib/topicImages";
 import "./ChatPane.css";
 import "./CompanionPanel.css";
 
@@ -301,11 +302,15 @@ export function ChatPane({
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
-  const [lightboxImg, setLightboxImg] = useState<{
-    src: string;
-    alt?: string;
-    fileRef?: string;
-  } | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
+  const topicImages = useMemo(
+    () => collectTopicImages(messages, topic.id),
+    [messages, topic.id],
+  );
+  const resolvedLightbox = useMemo(
+    () => (lightboxImg ? resolveLightboxGallery(lightboxImg, topicImages) : null),
+    [lightboxImg, topicImages],
+  );
   const chatColRef = useRef<HTMLElement>(null);
   const [sceneOverlayInset, setSceneOverlayInset] = useState(0);
   const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
@@ -1763,11 +1768,13 @@ export function ChatPane({
         </div>
       )}
 
-      {lightboxImg && (
+      {lightboxImg && resolvedLightbox && (
         <ImageLightbox
           src={lightboxImg.src}
           alt={lightboxImg.alt}
           fileRef={lightboxImg.fileRef}
+          items={resolvedLightbox.items}
+          initialIndex={resolvedLightbox.initialIndex}
           onOpenFile={handleOpenFile}
           onClose={() => setLightboxImg(null)}
         />

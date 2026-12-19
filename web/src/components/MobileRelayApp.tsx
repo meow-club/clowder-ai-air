@@ -81,6 +81,7 @@ import {
 } from "./MobileMessageItem";
 import { RelayImage } from "./RelayImage";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
+import { collectTopicImages, resolveLightboxGallery, type LightboxOpenRequest } from "../lib/topicImages";
 import "./MobileRelayApp.css";
 
 interface MobileRelayAppProps {
@@ -250,7 +251,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [filePreviewData, setFilePreviewData] = useState<TopicFilePreview | null>(null);
   const [filePreviewLoading, setFilePreviewLoading] = useState(false);
   const [filePreviewError, setFilePreviewError] = useState("");
-  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string; fileRef?: string } | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
+  const topicImages = useMemo(
+    () => collectTopicImages(messages, activeTopicId || undefined),
+    [messages, activeTopicId],
+  );
+  const resolvedLightbox = useMemo(
+    () => (lightboxImg ? resolveLightboxGallery(lightboxImg, topicImages) : null),
+    [lightboxImg, topicImages],
+  );
 
   // Pairing & device management state
   const [pairInput, setPairInput] = useState("");
@@ -2501,11 +2510,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           </div>
         </MobileBottomSheet>
 
-        {lightboxImg && (
+        {lightboxImg && resolvedLightbox && (
           <ImageLightbox
             src={lightboxImg.src}
             alt={lightboxImg.alt}
             fileRef={lightboxImg.fileRef}
+            items={resolvedLightbox.items}
+            initialIndex={resolvedLightbox.initialIndex}
             onOpenFile={(ref) => {
               setLightboxImg(null);
               handleOpenFilePreview(ref);

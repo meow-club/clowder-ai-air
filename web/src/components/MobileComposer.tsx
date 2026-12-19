@@ -67,6 +67,7 @@ import {
   resolveFormattedAgentRuntime,
 } from "./AgentAvatar";
 import { MobileBottomSheet } from "./MobileBottomSheet";
+import type { LightboxOpenRequest } from "../lib/topicImages";
 import { RelayImage } from "./RelayImage";
 import "./MobileComposer.css";
 
@@ -175,7 +176,7 @@ export interface MobileComposerProps {
   onCancel: (keepQueue?: boolean, agentId?: string) => Promise<void>;
   onFocusChange: (focused: boolean) => void;
   onToast: (msg: string) => void;
-  onOpenLightbox: (img: { src: string; alt?: string }) => void;
+  onOpenLightbox: (img: LightboxOpenRequest) => void;
   externalFillRequest?: { id: number; text: string } | null;
 }
 
@@ -938,9 +939,21 @@ export function MobileComposer({
                     onClick={() => {
                       const src = att.previewUrl || att.server?.url;
                       if (src) {
+                        const imgItems = draft.attachments
+                          .filter((a) => a.isImage && (a.previewUrl || a.server?.url))
+                          .map((a) => ({
+                            src: (a.previewUrl || a.server?.url)!,
+                            alt: a.name,
+                          }));
+                        const idx = Math.max(
+                          0,
+                          imgItems.findIndex((it) => it.src === src),
+                        );
                         onOpenLightbox({
                           src,
                           alt: att.name,
+                          items: imgItems,
+                          initialIndex: idx,
                         });
                       }
                     }}

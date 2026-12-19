@@ -842,6 +842,7 @@ function ProcessStepRow({
                 streaming={item.running}
                 compact
                 onOpenFile={onOpenFile}
+                onOpenLightbox={onOpenLightbox}
               />
             </div>
           ) : (

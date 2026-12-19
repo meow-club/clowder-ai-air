@@ -214,6 +214,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
                 agents={agents}
                 compact
                 onOpenFile={onOpenFile}
+                onOpenLightbox={onOpenLightbox}
               />
             </div>
           )}
@@ -278,6 +279,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               compact
               onOpenFile={onOpenFile}
               onFillComposer={onFillComposer}
+              onOpenLightbox={onOpenLightbox}
             />
           </div>
         )}
@@ -310,6 +312,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               compact
               onOpenFile={onOpenFile}
               onFillComposer={onFillComposer}
+              onOpenLightbox={onOpenLightbox}
             />
           </div>
         )}
@@ -523,6 +526,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               streaming={showCaret}
               onOpenFile={onOpenFile}
               onFillComposer={onFillComposer}
+              onOpenLightbox={onOpenLightbox}
             />
           </div>
         );

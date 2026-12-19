@@ -549,6 +549,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 agents={agents}
                 compact
                 onOpenFile={onOpenFile}
+                onOpenLightbox={onOpenLightbox}
               />
             )}
           </div>
@@ -626,6 +627,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               agents={agents}
               compact
               onOpenFile={onOpenFile}
+              onOpenLightbox={onOpenLightbox}
             />
           </div>
         )}
@@ -661,6 +663,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               agents={agents}
               compact
               onOpenFile={onOpenFile}
+              onOpenLightbox={onOpenLightbox}
             />
           </div>
         )}
@@ -978,6 +981,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 onOpenFile={onOpenFile}
                 onFillComposer={onFillComposer}
                 onSendPrompt={onSendFromVisual}
+                onOpenLightbox={onOpenLightbox}
               />
             </div>
           );

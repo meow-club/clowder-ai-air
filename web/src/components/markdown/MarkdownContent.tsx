@@ -31,7 +31,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { topicFileRawUrl, type Agent } from "../../lib/api";
+import type { Agent } from "../../lib/api";
 import {
   buildMentionAliasTable,
   findInlineTokensInText,
@@ -48,6 +48,7 @@ import {
   resolveRelativeFileRef,
   type LocalFileMediaKind,
 } from "../../lib/fileRef";
+import { resolveMarkdownImageSrc, type LightboxImageItem } from "../../lib/topicImages";
 import { useUIStyle } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { useFileActions, type FileActionsContextValue } from "../FileContextMenu";
@@ -68,6 +69,7 @@ export interface MarkdownContentProps {
   onOpenFile?: (fileRef: string) => void;
   onFillComposer?: (text: string) => void;
   onSendPrompt?: (text: string) => void;
+  onOpenLightbox?: (img: LightboxImageItem) => void;
 }
 
 // Allow safe rich HTML elements (details/summary/kbd/mark/sub/sup/task checkbox) and math classes
@@ -159,30 +161,6 @@ function extractGitHubAlert(children: ReactNode): { kind: AlertKind; body: React
   return { kind, body: nextNodes };
 }
 
-function resolveImageSrc(
-  src: string | undefined,
-  topicId?: string,
-  basePath?: string,
-): { url: string; localFileRef?: string } | null {
-  if (!src) return null;
-  const s = src.trim();
-  if (!s) return null;
-  if (
-    s.startsWith("http://") ||
-    s.startsWith("https://") ||
-    s.startsWith("data:") ||
-    s.startsWith("blob:") ||
-    s.startsWith("/api/")
-  ) {
-    return { url: s };
-  }
-  if (topicId) {
-    const localRef = basePath ? resolveRelativeFileRef(s, basePath) : s;
-    return { url: topicFileRawUrl(topicId, localRef), localFileRef: localRef };
-  }
-  return { url: s };
-}
-
 function FileRefKindIcon({ kind }: { kind: LocalFileMediaKind }) {
   switch (kind) {
     case "image":
@@ -262,7 +240,8 @@ interface MarkdownRenderContext {
   onFillComposer?: (text: string) => void;
   onSendPrompt?: (text: string) => void;
   fileActions: FileActionsContextValue | null;
-  setLightboxImg: (img: { src: string; alt?: string; fileRef?: string } | null) => void;
+  onOpenLightbox?: (img: LightboxImageItem) => void;
+  setLightboxImg: (img: LightboxImageItem | null) => void;
 }
 
 const InsideLinkContext = createContext(false);
@@ -440,15 +419,21 @@ function createMarkdownComponents(
 
     img({ src, alt, title }) {
       const ctx = ctxRef.current;
-      const resolved = resolveImageSrc(src, ctx.topicId, ctx.basePath);
+      const resolved = resolveMarkdownImageSrc(src, ctx.topicId, ctx.basePath);
       if (!resolved) return null;
       const isRemoteImg = !resolved.localFileRef && /^https?:\/\//i.test(resolved.url);
-      const openLightbox = () =>
-        ctx.setLightboxImg({
+      const openLightbox = () => {
+        const payload: LightboxImageItem = {
           src: resolved.url,
           alt: alt ?? title,
           fileRef: resolved.localFileRef,
-        });
+        };
+        if (ctx.onOpenLightbox) {
+          ctx.onOpenLightbox(payload);
+        } else {
+          ctx.setLightboxImg(payload);
+        }
+      };
       return (
         <RelayImage
           src={resolved.url}
@@ -493,12 +478,9 @@ function MarkdownContentInner({
   onOpenFile,
   onFillComposer,
   onSendPrompt,
+  onOpenLightbox,
 }: MarkdownContentProps) {
-  const [lightboxImg, setLightboxImg] = useState<{
-    src: string;
-    alt?: string;
-    fileRef?: string;
-  } | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<LightboxImageItem | null>(null);
   const fileActions = useFileActions();
 
   const { presets } = useUIStyle();
@@ -520,6 +502,7 @@ function MarkdownContentInner({
     onFillComposer,
     onSendPrompt,
     fileActions,
+    onOpenLightbox,
     setLightboxImg,
   });
   ctxRef.current = {
@@ -531,6 +514,7 @@ function MarkdownContentInner({
     onFillComposer,
     onSendPrompt,
     fileActions,
+    onOpenLightbox,
     setLightboxImg,
   };
 

@@ -57,6 +57,7 @@ import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentA
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ReturnKeyIcon } from "./ReturnKeyIcon";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
+import type { LightboxOpenRequest } from "../lib/topicImages";
 import { MemberMentionPicker } from "./MemberMentionPicker";
 import { QueueDockPanel } from "./QueueDockPanel";
 import { TopicEffortPicker } from "./TopicEffortPicker";
@@ -211,7 +212,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [isFocused, setIsFocused] = useState(false);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
-  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
   const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<RoutingDecision | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const stopMenuRef = useRef<HTMLDivElement>(null);
@@ -1186,9 +1187,21 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   <button
                     type="button"
                     className="att-thumb-btn"
-                    onClick={() =>
-                      setLightboxImg({ src: att.previewUrl!, alt: att.name })
-                    }
+                    onClick={() => {
+                      const imgItems = draft.attachments
+                        .filter((a) => a.isImage && a.previewUrl)
+                        .map((a) => ({ src: a.previewUrl!, alt: a.name }));
+                      const idx = Math.max(
+                        0,
+                        imgItems.findIndex((it) => it.src === att.previewUrl),
+                      );
+                      setLightboxImg({
+                        src: att.previewUrl!,
+                        alt: att.name,
+                        items: imgItems,
+                        initialIndex: idx,
+                      });
+                    }}
                   >
                     <img src={att.previewUrl} alt={att.name} />
                   </button>
@@ -1561,6 +1574,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         <ImageLightbox
           src={lightboxImg.src}
           alt={lightboxImg.alt}
+          items={lightboxImg.items}
+          initialIndex={lightboxImg.initialIndex}
           onClose={() => setLightboxImg(null)}
         />
       )}
