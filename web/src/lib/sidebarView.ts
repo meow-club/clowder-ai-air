@@ -1,0 +1,294 @@
+import type { Topic } from "./api";
+import {
+  compareActivityTimestampsDesc,
+  getTopicActivityTimestamp,
+  type TopicSortBy,
+} from "./topicFilter.ts";
+import {
+  buildSidebarTreeRows,
+  type BuiltSidebarTree,
+  type SidebarTopUnit,
+} from "./topicTags.ts";
+
+export type TopicGroupBy = "none" | "project";
+
+export interface SidebarViewPrefs {
+  groupBy: TopicGroupBy;
+  sortBy: TopicSortBy;
+}
+
+export const DEFAULT_SIDEBAR_VIEW_PREFS: SidebarViewPrefs = {
+  groupBy: "none",
+  sortBy: "activity",
+};
+
+export const NO_PROJECT_GROUP_ID = "__none__";
+export const PROJECT_GROUP_MAX_NEST_DEPTH = 1;
+
+const VIEW_PREFS_STORAGE_KEY = "clowder.sidebarViewPrefs.v1";
+const PROJECT_ORDER_STORAGE_KEY = "clowder.sidebarProjectOrder.v1";
+const COLLAPSED_PROJECTS_STORAGE_KEY = "clowder.collapsedProjectIds.v1";
+
+export function readSidebarViewPrefs(): SidebarViewPrefs {
+  try {
+    const raw = window.localStorage.getItem(VIEW_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SIDEBAR_VIEW_PREFS;
+    const parsed = JSON.parse(raw) as Partial<SidebarViewPrefs>;
+    const groupBy: TopicGroupBy = parsed.groupBy === "project" ? "project" : "none";
+    const sortBy: TopicSortBy =
+      parsed.sortBy === "created" || parsed.sortBy === "manual" ? parsed.sortBy : "activity";
+    return { groupBy, sortBy };
+  } catch {
+    return DEFAULT_SIDEBAR_VIEW_PREFS;
+  }
+}
+
+export function writeSidebarViewPrefs(prefs: SidebarViewPrefs): void {
+  try {
+    window.localStorage.setItem(VIEW_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function readSidebarProjectOrder(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PROJECT_ORDER_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string" && x.trim() !== "")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeSidebarProjectOrder(order: string[]): void {
+  try {
+    window.localStorage.setItem(PROJECT_ORDER_STORAGE_KEY, JSON.stringify(order));
+  } catch {
+    // ignore
+  }
+}
+
+export function readCollapsedProjectIds(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_PROJECTS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeCollapsedProjectIds(map: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_PROJECTS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Every topic belongs to at most one primary project group (its first attached project),
+ * preventing duplicate rows when a topic spans multiple repositories.
+ */
+export function getPrimaryProjectId(topic: Topic): string {
+  return topic.projects.length > 0 && topic.projects[0]?.id
+    ? topic.projects[0].id
+    : NO_PROJECT_GROUP_ID;
+}
+
+export interface SidebarProjectGroup {
+  id: string;
+  name: string;
+  count: number;
+  hasWorking: boolean;
+  hasUrgent: boolean;
+  unreadCount: number;
+  latestActivity: string;
+  latestCreatedAt: string;
+  collapsed: boolean;
+  tree: BuiltSidebarTree;
+}
+
+export interface BuildProjectGroupsOptions {
+  sortBy: TopicSortBy;
+  projectOrder: string[];
+  collapsedProjectIds: Record<string, boolean>;
+  collapsedTagPaths: Record<string, boolean>;
+  activeTopicId?: string | null;
+}
+
+/**
+ * Pure pipeline stage: Group -> Bucket 1-level Tree -> Sort.
+ * - Topics are placed strictly under their primary project (projects[0]).
+ * - Pinned topics remain anchored at the top of their own project group.
+ * - Within each project group, tag/subtopic trees remain enabled with visual depth capped at 1.
+ * - Unassigned topics gather in a quiet trailing "未关联项目" bucket.
+ */
+export function buildSidebarProjectGroups(
+  topics: Topic[],
+  opts: BuildProjectGroupsOptions,
+): SidebarProjectGroup[] {
+  const buckets = new Map<string, { name: string; topics: Topic[] }>();
+
+  for (const t of topics) {
+    const pid = getPrimaryProjectId(t);
+    const existing = buckets.get(pid);
+    if (existing) {
+      existing.topics.push(t);
+    } else {
+      const name =
+        pid === NO_PROJECT_GROUP_ID
+          ? "未关联项目"
+          : (t.projects[0]?.name || pid);
+      buckets.set(pid, { name, topics: [t] });
+    }
+  }
+
+  const orderRank = new Map<string, number>();
+  opts.projectOrder.forEach((id, idx) => {
+    if (!orderRank.has(id)) orderRank.set(id, idx);
+  });
+
+  const groups: SidebarProjectGroup[] = [];
+  for (const [id, bucket] of buckets.entries()) {
+    let hasWorking = false;
+    let hasUrgent = false;
+    let unreadCount = 0;
+    let latestActivity = "";
+    let latestCreatedAt = "";
+
+    for (const t of bucket.topics) {
+      if (t.status === "working") hasWorking = true;
+      if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
+      if (!t.archived && t.id !== opts.activeTopicId) {
+        unreadCount += t.unreadCount ?? 0;
+      }
+      const act = getTopicActivityTimestamp(t);
+      if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) {
+        latestActivity = act;
+      }
+      const cr = t.createdAt || "";
+      if (!latestCreatedAt || compareActivityTimestampsDesc(cr, latestCreatedAt) < 0) {
+        latestCreatedAt = cr;
+      }
+    }
+
+    const tree = buildSidebarTreeRows(
+      bucket.topics,
+      opts.collapsedTagPaths,
+      opts.activeTopicId,
+      {
+        sortBy: opts.sortBy,
+        maxVisualDepth: PROJECT_GROUP_MAX_NEST_DEPTH,
+      },
+    );
+
+    groups.push({
+      id,
+      name: bucket.name,
+      count: bucket.topics.length,
+      hasWorking,
+      hasUrgent,
+      unreadCount,
+      latestActivity,
+      latestCreatedAt,
+      collapsed: Boolean(opts.collapsedProjectIds[id]),
+      tree,
+    });
+  }
+
+  groups.sort((a, b) => {
+    if (a.id === NO_PROJECT_GROUP_ID && b.id !== NO_PROJECT_GROUP_ID) return 1;
+    if (b.id === NO_PROJECT_GROUP_ID && a.id !== NO_PROJECT_GROUP_ID) return -1;
+
+    if (opts.sortBy === "manual") {
+      const ra = orderRank.get(a.id);
+      const rb = orderRank.get(b.id);
+      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
+      if (ra !== undefined && rb === undefined) return -1;
+      if (ra === undefined && rb !== undefined) return 1;
+    }
+
+    if (opts.sortBy === "created") {
+      const crCmp = compareActivityTimestampsDesc(a.latestCreatedAt, b.latestCreatedAt);
+      if (crCmp !== 0) return crCmp;
+    }
+
+    const actCmp = compareActivityTimestampsDesc(a.latestActivity, b.latestActivity);
+    if (actCmp !== 0) return actCmp;
+    return a.name.localeCompare(b.name, "zh-CN");
+  });
+
+  return groups;
+}
+
+export function canDragProjectGroups(
+  view: SidebarViewPrefs,
+  opts: { filterActive: boolean; query: string; archivedOnly: boolean },
+): boolean {
+  if (opts.filterActive || opts.archivedOnly || opts.query.trim() !== "") return false;
+  return view.groupBy === "project" && view.sortBy === "manual";
+}
+
+export function canDragUnitInZone(
+  pinned: boolean,
+  view: SidebarViewPrefs,
+  opts: { filterActive: boolean; query: string; archivedOnly: boolean },
+): boolean {
+  if (opts.filterActive || opts.archivedOnly || opts.query.trim() !== "") return false;
+  if (view.sortBy === "manual") return true;
+  return pinned;
+}
+
+/**
+ * Flatten topic IDs from a reordered zone of SidebarTopUnits.
+ * Pinned zones reorder `pinTopicIds`; unpinned zones reorder `allTopicIds`
+ * (deduplicated so first-mounted branch anchors multi-tagged topics deterministically).
+ */
+export function collectReorderedTopicIdsForZone(
+  reorderedUnits: SidebarTopUnit[],
+  pinnedZone: boolean,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const unit of reorderedUnits) {
+    const ids = pinnedZone ? unit.pinTopicIds : unit.allTopicIds;
+    for (const id of ids) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Merge a reordered slice of visible project IDs into the persisted projectOrder array,
+ * retaining any temporarily hidden/archived projects at their relative positions.
+ */
+export function mergeReorderedProjectOrder(
+  prevOrder: string[],
+  visibleReorderedIds: string[],
+): string[] {
+  const cleaned = visibleReorderedIds.filter((id) => id !== NO_PROJECT_GROUP_ID);
+  const cleanedSet = new Set(cleaned);
+  const out: string[] = [];
+  let cursor = 0;
+  for (const id of prevOrder) {
+    if (cleanedSet.has(id)) {
+      if (cursor < cleaned.length) {
+        out.push(cleaned[cursor++]);
+      }
+    } else if (id !== NO_PROJECT_GROUP_ID) {
+      out.push(id);
+    }
+  }
+  while (cursor < cleaned.length) {
+    out.push(cleaned[cursor++]);
+  }
+  return out;
+}

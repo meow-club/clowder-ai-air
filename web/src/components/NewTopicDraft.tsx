@@ -40,6 +40,7 @@ interface NewTopicDraftProps {
   topics?: Topic[];
   works: Work[];
   focusTick?: number;
+  presetProject?: { projectId: string | null; tick: number } | null;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
@@ -69,6 +70,7 @@ export function NewTopicDraft({
   topics = [],
   works,
   focusTick = 0,
+  presetProject = null,
   onRegisterProjectPath,
   onAgentsChanged,
   onOpenMemberSettings,
@@ -78,10 +80,12 @@ export function NewTopicDraft({
 }: NewTopicDraftProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
-  const userPickedProjectRef = useRef(false);
+  const userPickedProjectRef = useRef(Boolean(presetProject && presetProject.tick > 0));
   const userPickedLeadRef = useRef(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
-    resolveInitialNewTopicProjectId({ projects, topics }),
+    presetProject && presetProject.tick > 0
+      ? presetProject.projectId
+      : resolveInitialNewTopicProjectId({ projects, topics }),
   );
   const [leadAgentId, setLeadAgentId] = useState(() =>
     resolveInitialNewTopicLeadAgentId({ agents, topics }),
@@ -126,6 +130,12 @@ export function NewTopicDraft({
       composerRef.current?.focus();
     }
   }, [focusTick]);
+
+  useEffect(() => {
+    if (!presetProject || presetProject.tick <= 0) return;
+    userPickedProjectRef.current = true;
+    setSelectedProjectId(presetProject.projectId);
+  }, [presetProject]);
 
   useEffect(() => {
     if (!supportsDesktopFileDrop()) return;

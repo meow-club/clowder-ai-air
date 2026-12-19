@@ -194,16 +194,25 @@ export function compareActivityTimestampsDesc(aRaw: string, bRaw: string): numbe
   return bRaw > aRaw ? 1 : -1;
 }
 
+export type TopicSortBy = "activity" | "created" | "manual";
+
 /**
- * Deterministic topic comparator matching backend SQL:
- * pinned DESC, (pinned ? sort_order : 0) ASC, COALESCE(last_activity_at, updated_at) DESC, id ASC.
+ * Deterministic topic comparator parameterized by sidebar sort mode:
+ * - Pinned topics always stay anchored above unpinned topics in `sortOrder ASC`.
+ * - In `manual` mode, unpinned topics also obey `sortOrder ASC` (new/unpinned topics with 0 land first).
+ * - In `created` mode, unpinned topics sort by `createdAt DESC`.
+ * - In `activity` mode (default), unpinned topics float by `lastActivityAt DESC`.
  */
-export function compareTopics(a: Topic, b: Topic): number {
+export function compareTopicsBySort(a: Topic, b: Topic, sortBy: TopicSortBy = "activity"): number {
   if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-  if (a.pinned) {
+  if (a.pinned || sortBy === "manual") {
     const ao = a.sortOrder ?? 0;
     const bo = b.sortOrder ?? 0;
     if (ao !== bo) return ao - bo;
+  }
+  if (!a.pinned && sortBy === "created") {
+    const createdCmp = compareActivityTimestampsDesc(a.createdAt || "", b.createdAt || "");
+    if (createdCmp !== 0) return createdCmp;
   }
   const actCmp = compareActivityTimestampsDesc(
     getTopicActivityTimestamp(a),
@@ -211,6 +220,14 @@ export function compareTopics(a: Topic, b: Topic): number {
   );
   if (actCmp !== 0) return actCmp;
   return a.id.localeCompare(b.id);
+}
+
+/**
+ * Deterministic topic comparator matching backend SQL:
+ * pinned DESC, (pinned ? sort_order : 0) ASC, COALESCE(last_activity_at, updated_at) DESC, id ASC.
+ */
+export function compareTopics(a: Topic, b: Topic): number {
+  return compareTopicsBySort(a, b, "activity");
 }
 
 /**
@@ -276,6 +293,18 @@ export function applyMainTopicOrder(
     cursor++;
     return nextId ?? t.id;
   });
+}
+
+/**
+ * Merge a reordered subset of topic IDs into the full active list ordered by manual sortOrder first,
+ * so reordering inside one project group or one pin zone never clobbers manual order elsewhere.
+ */
+export function applyManualTopicOrder(
+  allTopics: Topic[],
+  reorderedSubsetIds: string[],
+): string[] {
+  const manualBase = [...allTopics].sort((a, b) => compareTopicsBySort(a, b, "manual"));
+  return applyMainTopicOrder(manualBase, reorderedSubsetIds);
 }
 
 export function upsertActiveTopic(list: Topic[], updated: Topic): Topic[] {

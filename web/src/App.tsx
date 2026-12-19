@@ -112,7 +112,7 @@ import {
   type WorkVersion,
 } from "./lib/api";
 import {
-  applyMainTopicOrder,
+  applyManualTopicOrder,
   compareTopics,
   upsertActiveTopic,
 } from "./lib/topicFilter";
@@ -228,6 +228,10 @@ export function App() {
     initialTopicSelection.creatingNewTopic,
   );
   const [newTopicFocusTick, setNewTopicFocusTick] = useState(0);
+  const [newTopicPresetProject, setNewTopicPresetProject] = useState<{
+    projectId: string | null;
+    tick: number;
+  } | null>(null);
   const [archiveToast, setArchiveToast] = useState<{ topicIds: string[]; label: string } | null>(null);
   const archiveToastTimerRef = useRef<number | null>(null);
   const externalTopicRef = useRef<Topic | null>(null);
@@ -1632,7 +1636,7 @@ export function App() {
   const handleReorderTopics = useCallback(
     async (reorderedMainIds: string[]) => {
       const seq = ++reorderSeqRef.current;
-      const fullOrder = applyMainTopicOrder(topicsRef.current, reorderedMainIds);
+      const fullOrder = applyManualTopicOrder(topicsRef.current, reorderedMainIds);
       const rankMap = new Map(fullOrder.map((id, idx) => [id, idx + 1]));
       setTopics((prev) =>
         [...prev]
@@ -1909,6 +1913,20 @@ export function App() {
         }}
         onNewTopicWithTag={(tagPath) => {
           void handleNewTopicWithTag(tagPath);
+        }}
+        onNewTopicWithProject={(projectId) => {
+          setWorksOpen(false);
+          setLibraryOpen(false);
+          setUsageOpen(false);
+          setDataOpen(false);
+          setSchedulesOpen(false);
+          setCreatingNewTopic(true);
+          setNewTopicPresetProject((prev) => ({
+            projectId,
+            tick: (prev?.tick ?? 0) + 1,
+          }));
+          setNewTopicFocusTick((t) => t + 1);
+          setRefPickerOpen(false);
         }}
         onOpenSettings={() => {
           setSettingsInitialTab("general");
@@ -2365,6 +2383,7 @@ export function App() {
             topics={topics}
             works={works}
             focusTick={newTopicFocusTick}
+            presetProject={newTopicPresetProject}
             onRegisterProjectPath={handleRegisterProjectPath}
             onAgentsChanged={refreshAgents}
             onOpenMemberSettings={() => {

@@ -1,8 +1,9 @@
 import type { Topic, TopicRelation } from "./api";
 import {
   compareActivityTimestampsDesc,
-  compareTopics,
+  compareTopicsBySort,
   getTopicActivityTimestamp,
+  type TopicSortBy,
 } from "./topicFilter.ts";
 
 export const MAX_VISUAL_TREE_DEPTH = 3;
@@ -70,10 +71,18 @@ export interface SidebarTopUnit {
   pinned: boolean;
   pinSortOrder: number;
   pinTopicIds: string[];
+  manualSortOrder: number;
+  allTopicIds: string[];
+  latestCreatedAt: string;
   latestActivity: string;
   tieBreakId: string;
   topic?: Topic;
   rows: SidebarTagRow[];
+}
+
+export interface BuildSidebarTreeOptions {
+  sortBy?: TopicSortBy;
+  maxVisualDepth?: number;
 }
 
 export interface BuiltSidebarTree {
@@ -145,7 +154,10 @@ export function buildSidebarTreeRows(
   topics: Topic[],
   collapsedPaths: Record<string, boolean>,
   activeTopicId?: string | null,
+  options?: BuildSidebarTreeOptions,
 ): BuiltSidebarTree {
+  const sortBy: TopicSortBy = options?.sortBy ?? "activity";
+  const maxVisualDepth = options?.maxVisualDepth ?? MAX_VISUAL_TREE_DEPTH;
   const byId = new Map<string, Topic>();
   const untaggedTopics: Topic[] = [];
   let hasTaggedTopics = false;
@@ -159,12 +171,49 @@ export function buildSidebarTreeRows(
     }
   }
 
+  const compareMeta = (
+    a: {
+      pinned: boolean;
+      pinSortOrder: number;
+      manualSortOrder: number;
+      latestCreatedAt: string;
+      latestActivity: string;
+      tieBreakId: string;
+    },
+    b: {
+      pinned: boolean;
+      pinSortOrder: number;
+      manualSortOrder: number;
+      latestCreatedAt: string;
+      latestActivity: string;
+      tieBreakId: string;
+    },
+  ): number => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.pinned && a.pinSortOrder !== b.pinSortOrder) {
+      return a.pinSortOrder - b.pinSortOrder;
+    }
+    if (!a.pinned && sortBy === "manual" && a.manualSortOrder !== b.manualSortOrder) {
+      return a.manualSortOrder - b.manualSortOrder;
+    }
+    if (!a.pinned && sortBy === "created") {
+      const createdCmp = compareActivityTimestampsDesc(a.latestCreatedAt, b.latestCreatedAt);
+      if (createdCmp !== 0) return createdCmp;
+    }
+    const actCmp = compareActivityTimestampsDesc(a.latestActivity, b.latestActivity);
+    if (actCmp !== 0) return actCmp;
+    return a.tieBreakId.localeCompare(b.tieBreakId);
+  };
+
   const makeUntaggedUnit = (t: Topic): SidebarTopUnit => ({
     key: `topic::${t.id}`,
     kind: "topic",
     pinned: t.pinned,
     pinSortOrder: t.pinned ? (t.sortOrder ?? 0) : 0,
     pinTopicIds: t.pinned ? [t.id] : [],
+    manualSortOrder: t.sortOrder ?? 0,
+    allTopicIds: [t.id],
+    latestCreatedAt: t.createdAt || "",
     latestActivity: getTopicActivityTimestamp(t),
     tieBreakId: t.id,
     topic: t,
@@ -187,44 +236,51 @@ export function buildSidebarTreeRows(
   });
 
   if (!hasTaggedTopics) {
-    const units = topics.map(makeUntaggedUnit);
-    return { hasTaggedTopics: false, units, rows: [], untaggedTopics: topics };
+    const units = topics.map(makeUntaggedUnit).sort(compareMeta);
+    const sortedTopics = units.map((u) => u.topic!).filter(Boolean);
+    return { hasTaggedTopics: false, units, rows: [], untaggedTopics: sortedTopics };
   }
 
   const root = buildTagPrefixTree(topics);
 
   const computeNodeMeta = (node: TagTreeNode) => {
     const pinnedTopics: Topic[] = [];
+    const nodeTopics: Topic[] = [];
     let latestActivity = "";
+    let latestCreatedAt = "";
     for (const id of node.allTopicIds) {
       const tp = byId.get(id);
       if (!tp) continue;
+      nodeTopics.push(tp);
       if (tp.pinned) pinnedTopics.push(tp);
       const act = getTopicActivityTimestamp(tp);
       if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) {
         latestActivity = act;
       }
+      const cr = tp.createdAt || "";
+      if (!latestCreatedAt || compareActivityTimestampsDesc(cr, latestCreatedAt) < 0) {
+        latestCreatedAt = cr;
+      }
     }
-    pinnedTopics.sort(compareTopics);
+    pinnedTopics.sort((a, b) => compareTopicsBySort(a, b, sortBy));
+    nodeTopics.sort((a, b) => compareTopicsBySort(a, b, "manual"));
     const pinned = pinnedTopics.length > 0;
     const pinSortOrder = pinned ? (pinnedTopics[0].sortOrder ?? 0) : 0;
     const pinTopicIds = pinnedTopics.map((tp) => tp.id);
+    const manualSortOrder = nodeTopics.length > 0 ? (nodeTopics[0].sortOrder ?? 0) : 0;
+    const allTopicIds = nodeTopics.map((tp) => tp.id);
     const tieBreakId =
       node.directTopics.length === 1 ? node.directTopics[0].id : `tag:${node.path}`;
-    return { pinned, pinSortOrder, pinTopicIds, latestActivity, tieBreakId };
-  };
-
-  const compareMeta = (
-    a: { pinned: boolean; pinSortOrder: number; latestActivity: string; tieBreakId: string },
-    b: { pinned: boolean; pinSortOrder: number; latestActivity: string; tieBreakId: string },
-  ): number => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    if (a.pinned && a.pinSortOrder !== b.pinSortOrder) {
-      return a.pinSortOrder - b.pinSortOrder;
-    }
-    const actCmp = compareActivityTimestampsDesc(a.latestActivity, b.latestActivity);
-    if (actCmp !== 0) return actCmp;
-    return a.tieBreakId.localeCompare(b.tieBreakId);
+    return {
+      pinned,
+      pinSortOrder,
+      pinTopicIds,
+      manualSortOrder,
+      allTopicIds,
+      latestCreatedAt,
+      latestActivity,
+      tieBreakId,
+    };
   };
 
   const computeAgg = (node: TagTreeNode, excludeTopicId?: string) => {
@@ -247,13 +303,13 @@ export function buildSidebarTreeRows(
   };
 
   const walkNode = (child: TagTreeNode, depth: number, targetRows: SidebarTagRow[]) => {
-    const visualDepth = Math.min(depth, MAX_VISUAL_TREE_DEPTH);
+    const visualDepth = Math.min(depth, maxVisualDepth);
     const isCol = Boolean(collapsedPaths[child.path]);
     const sortedChildren = [...child.children].sort((a, b) =>
       compareMeta(computeNodeMeta(a), computeNodeMeta(b)),
     );
     const hasSubTags = sortedChildren.length > 0;
-    const sortedDirect = [...child.directTopics].sort(compareTopics);
+    const sortedDirect = [...child.directTopics].sort((a, b) => compareTopicsBySort(a, b, sortBy));
 
     if (sortedDirect.length === 1) {
       // Refined-B auto-merge: single direct topic absorbs the tag node cleanly.
@@ -298,7 +354,7 @@ export function buildSidebarTreeRows(
       });
       if (!isCol) {
         const tDepth = depth + 1;
-        const tVisual = Math.min(tDepth, MAX_VISUAL_TREE_DEPTH);
+        const tVisual = Math.min(tDepth, maxVisualDepth);
         for (const t of sortedDirect) {
           targetRows.push({
             key: `topic:${child.path}:${t.id}`,
@@ -333,6 +389,9 @@ export function buildSidebarTreeRows(
       pinned: meta.pinned,
       pinSortOrder: meta.pinSortOrder,
       pinTopicIds: meta.pinTopicIds,
+      manualSortOrder: meta.manualSortOrder,
+      allTopicIds: meta.allTopicIds,
+      latestCreatedAt: meta.latestCreatedAt,
       latestActivity: meta.latestActivity,
       tieBreakId: meta.tieBreakId,
       rows: branchRows,

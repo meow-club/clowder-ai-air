@@ -5,7 +5,6 @@ import {
   Bell,
   BellOff,
   BookMarked,
-  Check,
   ChevronRight,
   Clock,
   Database,
@@ -13,25 +12,42 @@ import {
   Inbox,
   Infinity as InfinityIcon,
   Layers,
-  ListFilter,
   Pin,
   Plus,
   Puzzle,
   Search,
   Settings,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { STATUS_META, type Agent, type CompanionSnapshot, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
   type NewTopicButtonPosition,
 } from "../lib/newTopicPrefs";
+import {
+  buildSidebarProjectGroups,
+  canDragProjectGroups,
+  canDragUnitInZone,
+  collectReorderedTopicIdsForZone,
+  getPrimaryProjectId,
+  mergeReorderedProjectOrder,
+  NO_PROJECT_GROUP_ID,
+  readCollapsedProjectIds,
+  readSidebarProjectOrder,
+  readSidebarViewPrefs,
+  writeCollapsedProjectIds,
+  writeSidebarProjectOrder,
+  writeSidebarViewPrefs,
+  type SidebarViewPrefs,
+  type TopicGroupBy,
+} from "../lib/sidebarView";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import {
   collectFilterProjects,
+  compareTopicsBySort,
   computeTopicStatusCounts,
   EMPTY_TOPIC_FILTER,
   filterTopics,
@@ -39,6 +55,7 @@ import {
   movePinnedUnit,
   NO_PROJECT_FILTER,
   type TopicFilterState,
+  type TopicSortBy,
   type TopicStatusFilter,
 } from "../lib/topicFilter";
 import {
@@ -49,6 +66,7 @@ import {
 } from "../lib/topicTags";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
+import { SidebarViewMenu, SORT_LABEL } from "./SidebarViewMenu";
 import "./Sidebar.css";
 
 const isMacPlatform =
@@ -97,6 +115,7 @@ interface SidebarProps {
   onUnarchiveTopic?: (t: Topic) => void;
   onSpawnSubtopic?: (sourceTopic: Topic, tagPath?: string) => void;
   onNewTopicWithTag?: (tagPath: string) => void;
+  onNewTopicWithProject?: (projectId: string | null) => void;
   onOpenSettings: () => void;
   cliUpdatableCount?: number;
   onOpenSearch: (initialQuery?: string) => void;
@@ -160,6 +179,7 @@ export function Sidebar({
   onUnarchiveTopic,
   onSpawnSubtopic,
   onNewTopicWithTag,
+  onNewTopicWithProject,
   onOpenSettings,
   cliUpdatableCount = 0,
   onOpenSearch,
@@ -176,6 +196,11 @@ export function Sidebar({
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
   const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
+  const [viewPrefs, setViewPrefs] = useState<SidebarViewPrefs>(() => readSidebarViewPrefs());
+  const [projectOrder, setProjectOrder] = useState<string[]>(() => readSidebarProjectOrder());
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Record<string, boolean>>(() =>
+    readCollapsedProjectIds(),
+  );
   const [collapsedTagPaths, setCollapsedTagPaths] = useState<Record<string, boolean>>(() => {
     try {
       const raw = window.localStorage.getItem("clowder.collapsedTagPaths.v1");
@@ -184,6 +209,32 @@ export function Sidebar({
       return {};
     }
   });
+
+  const handleChangeGroupBy = useCallback((groupBy: TopicGroupBy) => {
+    setViewPrefs((prev) => {
+      if (prev.groupBy === groupBy) return prev;
+      const next = { ...prev, groupBy };
+      writeSidebarViewPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeSortBy = useCallback((sortBy: TopicSortBy) => {
+    setViewPrefs((prev) => {
+      if (prev.sortBy === sortBy) return prev;
+      const next = { ...prev, sortBy };
+      writeSidebarViewPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const toggleProjectCollapsed = useCallback((projectId: string) => {
+    setCollapsedProjectIds((prev) => {
+      const next = { ...prev, [projectId]: !prev[projectId] };
+      writeCollapsedProjectIds(next);
+      return next;
+    });
+  }, []);
 
   const toggleTagCollapsed = useCallback((tagPath: string) => {
     setCollapsedTagPaths((prev) => {
@@ -203,8 +254,11 @@ export function Sidebar({
   const popRef = useRef<HTMLDivElement | null>(null);
 
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [draggingZone, setDraggingZone] = useState<string | null>(null);
   const [dropSlot, setDropSlot] = useState<number | null>(null);
   const dragStateRef = useRef<{
+    kind: "project" | "unit";
+    zoneId: string;
     key: string;
     fromIndex: number;
     groupEnd: number;
@@ -213,11 +267,17 @@ export function Sidebar({
     startY: number;
     lastClientY: number;
     active: boolean;
+    onCommit: (reorderedSlot: number) => void;
   } | null>(null);
   const suppressClickRef = useRef(false);
   const autoScrollRafRef = useRef<number | null>(null);
 
   const filterActive = hasActiveTopicFilter(filter);
+  const archivedOnly = filter.status === "archived";
+  const dragGuard = useMemo(
+    () => ({ filterActive, query, archivedOnly }),
+    [filterActive, query, archivedOnly],
+  );
   const isTopicSelectionAllowed =
     !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && !schedulesActive && !activePluginKey;
 
@@ -251,9 +311,33 @@ export function Sidebar({
       ? `${companionPendingLoops} 条挂念待跟进`
       : companion?.config.lastOrganizeSummary || "平时聊聊天，我来记住你";
 
-  const mainList = filteredItems;
+  const sortedFlatItems = useMemo(
+    () => [...filteredItems].sort((a, b) => compareTopicsBySort(a, b, viewPrefs.sortBy)),
+    [filteredItems, viewPrefs.sortBy],
+  );
+  const mainList = sortedFlatItems;
 
-  const useTagTree = !filterActive && !query.trim();
+  const useProjectGroups = viewPrefs.groupBy === "project";
+  const projectGroups = useMemo(() => {
+    if (!useProjectGroups) return [];
+    return buildSidebarProjectGroups(filteredItems, {
+      sortBy: viewPrefs.sortBy,
+      projectOrder,
+      collapsedProjectIds,
+      collapsedTagPaths,
+      activeTopicId,
+    });
+  }, [
+    useProjectGroups,
+    filteredItems,
+    viewPrefs.sortBy,
+    projectOrder,
+    collapsedProjectIds,
+    collapsedTagPaths,
+    activeTopicId,
+  ]);
+
+  const useTagTree = !useProjectGroups && !filterActive && !query.trim();
   const builtTree = useMemo(() => {
     if (!useTagTree) {
       return {
@@ -263,13 +347,28 @@ export function Sidebar({
         untaggedTopics: mainList,
       };
     }
-    return buildSidebarTreeRows(filteredItems, collapsedTagPaths, activeTopicId);
-  }, [useTagTree, filteredItems, mainList, collapsedTagPaths, activeTopicId]);
+    return buildSidebarTreeRows(filteredItems, collapsedTagPaths, activeTopicId, {
+      sortBy: viewPrefs.sortBy,
+    });
+  }, [useTagTree, filteredItems, mainList, collapsedTagPaths, activeTopicId, viewPrefs.sortBy]);
 
+  // Auto-expand ancestor tags and primary project when activeTopicId changes.
   useEffect(() => {
-    if (!activeTopicId || !builtTree.hasTaggedTopics) return;
+    if (!activeTopicId) return;
     const active = topics.find((t) => t.id === activeTopicId);
-    if (!active || !active.tags?.length) return;
+    if (!active) return;
+
+    if (useProjectGroups) {
+      const pid = getPrimaryProjectId(active);
+      setCollapsedProjectIds((prev) => {
+        if (!prev[pid]) return prev;
+        const next = { ...prev, [pid]: false };
+        writeCollapsedProjectIds(next);
+        return next;
+      });
+    }
+
+    if (!active.tags?.length) return;
     const toExpand = ancestorTagPathsForTopic(active);
     if (toExpand.length === 0) return;
     setCollapsedTagPaths((prev) => {
@@ -289,30 +388,29 @@ export function Sidebar({
       }
       return next;
     });
-  }, [activeTopicId, builtTree.hasTaggedTopics, topics]);
+  }, [activeTopicId, useProjectGroups, topics]);
 
-  const pinnedUnits = useMemo(
-    () => (useTagTree ? builtTree.units.filter((u) => u.pinned) : []),
-    [useTagTree, builtTree.units],
-  );
-  const pinnedUnitsRef = useRef<SidebarTopUnit[]>(pinnedUnits);
-  pinnedUnitsRef.current = pinnedUnits;
   const onReorderTopicsRef = useRef(onReorderTopics);
   onReorderTopicsRef.current = onReorderTopics;
-  const canReorder =
-    useTagTree &&
-    pinnedUnits.length > 1 &&
-    Boolean(onReorderTopics);
 
-  const computeDropSlot = useCallback(
-    (clientY: number, fromIndex: number): { slot: number | null; groupEnd: number } => {
+  const draggableProjectIds = useMemo(
+    () =>
+      canDragProjectGroups(viewPrefs, dragGuard)
+        ? projectGroups.filter((g) => g.id !== NO_PROJECT_GROUP_ID).map((g) => g.id)
+        : [],
+    [viewPrefs, dragGuard, projectGroups],
+  );
+  const canDragProjectsNow = draggableProjectIds.length > 1;
+
+  const computeZoneDropSlot = useCallback(
+    (clientY: number, zoneId: string, fromIndex: number): { slot: number | null; groupEnd: number } => {
       const container = listRef.current;
-      const list = pinnedUnitsRef.current;
-      const groupEnd = list.length - 1;
-      if (!container || groupEnd <= 0) return { slot: null, groupEnd };
+      if (!container) return { slot: null, groupEnd: -1 };
 
-      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-pinned-unit-key]"));
-      if (rows.length !== list.length) return { slot: null, groupEnd };
+      const allEls = Array.from(container.querySelectorAll<HTMLElement>("[data-drag-zone]"));
+      const rows = allEls.filter((el) => el.dataset.dragZone === zoneId);
+      const groupEnd = rows.length - 1;
+      if (groupEnd <= 0) return { slot: null, groupEnd };
 
       let slot = groupEnd + 1;
       for (let i = 0; i <= groupEnd; i++) {
@@ -330,24 +428,34 @@ export function Sidebar({
     [],
   );
 
-  const handlePinnedUnitPointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>, unit: SidebarTopUnit, pinnedIdx: number) => {
-      if (!canReorder || !unit.pinned || e.button !== 0) return;
+  const startZonePointerDrag = useCallback(
+    (
+      e: React.PointerEvent<HTMLElement>,
+      opts: {
+        kind: "project" | "unit";
+        zoneId: string;
+        key: string;
+        fromIndex: number;
+        totalInZone: number;
+        onCommit: (dropSlot: number) => void;
+      },
+    ) => {
+      if (e.button !== 0 || opts.totalInZone <= 1) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest("button, .topic-row-actions")) return;
 
-      const list = pinnedUnitsRef.current;
-      if (list.length <= 1) return;
-
       dragStateRef.current = {
-        key: unit.key,
-        fromIndex: pinnedIdx,
-        groupEnd: list.length - 1,
+        kind: opts.kind,
+        zoneId: opts.zoneId,
+        key: opts.key,
+        fromIndex: opts.fromIndex,
+        groupEnd: opts.totalInZone - 1,
         dropSlot: null,
         startX: e.clientX,
         startY: e.clientY,
         lastClientY: e.clientY,
         active: false,
+        onCommit: opts.onCommit,
       };
 
       const stopAutoScroll = () => {
@@ -376,7 +484,11 @@ export function Sidebar({
           const prevScroll = container.scrollTop;
           container.scrollTop += delta;
           if (container.scrollTop !== prevScroll) {
-            const { slot, groupEnd } = computeDropSlot(cur.lastClientY, cur.fromIndex);
+            const { slot, groupEnd } = computeZoneDropSlot(
+              cur.lastClientY,
+              cur.zoneId,
+              cur.fromIndex,
+            );
             cur.groupEnd = groupEnd;
             if (slot !== cur.dropSlot) {
               cur.dropSlot = slot;
@@ -402,8 +514,9 @@ export function Sidebar({
           document.body.classList.add("is-dragging-topic");
           window.getSelection()?.removeAllRanges();
           setDraggingKey(cur.key);
+          setDraggingZone(cur.zoneId);
         }
-        const { slot, groupEnd } = computeDropSlot(ev.clientY, cur.fromIndex);
+        const { slot, groupEnd } = computeZoneDropSlot(ev.clientY, cur.zoneId, cur.fromIndex);
         cur.groupEnd = groupEnd;
         if (slot !== cur.dropSlot) {
           cur.dropSlot = slot;
@@ -428,6 +541,7 @@ export function Sidebar({
         const cur = dragStateRef.current;
         dragStateRef.current = null;
         setDraggingKey(null);
+        setDraggingZone(null);
         setDropSlot(null);
 
         if (cur?.active) {
@@ -435,26 +549,7 @@ export function Sidebar({
             suppressClickRef.current = false;
           }, 0);
           if (ev.type === "pointerup" && cur.dropSlot !== null) {
-            const reordered = movePinnedUnit(
-              pinnedUnitsRef.current,
-              cur.fromIndex,
-              cur.dropSlot,
-            );
-            if (reordered) {
-              const seen = new Set<string>();
-              const orderedPinnedIds: string[] = [];
-              for (const item of reordered) {
-                for (const id of item.pinTopicIds) {
-                  if (!seen.has(id)) {
-                    seen.add(id);
-                    orderedPinnedIds.push(id);
-                  }
-                }
-              }
-              if (orderedPinnedIds.length > 0) {
-                onReorderTopicsRef.current?.(orderedPinnedIds);
-              }
-            }
+            cur.onCommit(cur.dropSlot);
           }
         }
       };
@@ -463,7 +558,7 @@ export function Sidebar({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [canReorder, computeDropSlot],
+    [computeZoneDropSlot],
   );
 
   useEffect(() => {
@@ -600,19 +695,30 @@ export function Sidebar({
   const hasAnyTopicsInWorkspace = topics.length > 0 || archivedTopics.length > 0;
 
   const mainSectionTitle =
-    filter.status === "archived"
+    archivedOnly
       ? "已归档话题"
       : filterActive
         ? "筛选结果"
-        : "全部话题";
+        : useProjectGroups
+          ? "项目"
+          : "全部话题";
   const mainSectionCount = filterActive
     ? `${mainList.length}/${pool.length}`
     : `${mainList.length}`;
 
+  type UnitDragMeta = {
+    zoneId: string;
+    key: string;
+    index: number;
+    zoneUnits: SidebarTopUnit[];
+    pinnedZone: boolean;
+  };
+
   const renderTopicRow = (
     t: Topic,
     urgentStyle: boolean,
-    pinnedDrag?: { unit: SidebarTopUnit; index: number },
+    unitDrag?: UnitDragMeta,
+    showMultiProjectHint = false,
   ) => {
     const st = STATUS_META[t.status] ?? (urgentStyle ? STATUS_META.needs_reply : STATUS_META.idle);
     const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
@@ -621,23 +727,22 @@ export function Sidebar({
     const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
 
     const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
-    const isPinnedDraggable = Boolean(pinnedDrag) && canReorder;
-    const isDragging = isPinnedDraggable && draggingKey === pinnedDrag!.unit.key;
+    const isDraggable = Boolean(unitDrag);
+    const isDragging =
+      isDraggable && draggingZone === unitDrag!.zoneId && draggingKey === unitDrag!.key;
     const dragCur = dragStateRef.current;
+    const inActiveZone = isDraggable && draggingZone === unitDrag!.zoneId && dragCur !== null;
     const showDropBefore =
-      isPinnedDraggable &&
-      draggingKey !== null &&
+      inActiveZone &&
       dropSlot !== null &&
-      dragCur !== null &&
       dropSlot <= dragCur.groupEnd &&
-      dropSlot === pinnedDrag!.index;
+      dropSlot === unitDrag!.index;
     const showDropAfter =
-      isPinnedDraggable &&
-      draggingKey !== null &&
+      inActiveZone &&
       dropSlot !== null &&
-      dragCur !== null &&
       dropSlot === dragCur.groupEnd + 1 &&
-      pinnedDrag!.index === dragCur.groupEnd;
+      unitDrag!.index === dragCur.groupEnd;
+    const extraProjectCount = showMultiProjectHint && t.projects.length > 1 ? t.projects.length - 1 : 0;
 
     if (urgentStyle && isUrgentStatus) {
       return (
@@ -692,11 +797,29 @@ export function Sidebar({
     return (
       <div
         key={t.id}
-        data-pinned-unit-key={isPinnedDraggable ? pinnedDrag!.unit.key : undefined}
+        data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
         className={`topic-row is-compact${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
         onPointerDown={
-          isPinnedDraggable
-            ? (e) => handlePinnedUnitPointerDown(e, pinnedDrag!.unit, pinnedDrag!.index)
+          isDraggable
+            ? (e) =>
+                startZonePointerDrag(e, {
+                  kind: "unit",
+                  zoneId: unitDrag!.zoneId,
+                  key: unitDrag!.key,
+                  fromIndex: unitDrag!.index,
+                  totalInZone: unitDrag!.zoneUnits.length,
+                  onCommit: (slot) => {
+                    const reordered = movePinnedUnit(unitDrag!.zoneUnits, unitDrag!.index, slot);
+                    if (!reordered) return;
+                    const orderedIds = collectReorderedTopicIdsForZone(
+                      reordered,
+                      unitDrag!.pinnedZone,
+                    );
+                    if (orderedIds.length > 0) {
+                      onReorderTopicsRef.current?.(orderedIds);
+                    }
+                  },
+                })
             : undefined
         }
         onClick={() => {
@@ -715,6 +838,14 @@ export function Sidebar({
             <span className="dot" style={{ background: st.color }} />
           )}
           <span className="topic-row-title">{t.title}</span>
+          {extraProjectCount > 0 && (
+            <span
+              className="topic-row-multi-proj"
+              title={`关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`}
+            >
+              +{extraProjectCount}
+            </span>
+          )}
           {t.endlessMode && !t.archived && (
             <InfinityIcon
               size={12}
@@ -797,11 +928,330 @@ export function Sidebar({
     );
   };
 
-  const showProjectSection =
-    filterProjects.length > 0 ||
-    unassignedCount > 0 ||
-    filter.projectIds.length > 0;
-  const showAgentSection = agents.length > 0;
+  const renderUnitsList = (
+    units: SidebarTopUnit[],
+    hasTaggedTopics: boolean,
+    groupId: string,
+    showMultiProjectHint: boolean,
+  ) => {
+    const pinnedZone = units.filter((u) => u.pinned);
+    const unpinnedZone = units.filter((u) => !u.pinned);
+
+    return (
+      <div className={hasTaggedTopics ? "sb-tag-tree" : "sb-unit-list"}>
+        {units.map((unit) => {
+          const zoneUnits = unit.pinned ? pinnedZone : unpinnedZone;
+          const zoneId = `unit:${groupId}:${unit.pinned ? "pin" : "unpin"}`;
+          const zoneDraggable =
+            canDragUnitInZone(unit.pinned, viewPrefs, dragGuard) &&
+            zoneUnits.length > 1 &&
+            Boolean(onReorderTopics);
+          const zoneIdx = zoneDraggable ? zoneUnits.findIndex((x) => x.key === unit.key) : -1;
+          const unitDrag: UnitDragMeta | undefined =
+            zoneIdx >= 0
+              ? {
+                  zoneId,
+                  key: `${groupId}::${unit.key}`,
+                  index: zoneIdx,
+                  zoneUnits,
+                  pinnedZone: unit.pinned,
+                }
+              : undefined;
+
+          if (unit.kind === "topic" && unit.topic) {
+            return renderTopicRow(unit.topic, false, unitDrag, showMultiProjectHint);
+          }
+
+          const renderedRows = unit.rows.map((row) => {
+            const padLeft = 8 + row.visualDepth * 13;
+            const guides: number[] = [];
+            for (let g = 1; g <= row.visualDepth; g++) {
+              guides.push(8 + (g - 1) * 13 + 6);
+            }
+
+            if (row.kind === "group") {
+              return (
+                <div
+                  key={`${groupId}:${row.key}`}
+                  className="sb-tag-group-row"
+                  style={{ paddingLeft: `${padLeft}px` }}
+                  onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
+                    toggleTagCollapsed(row.tagPath);
+                  }}
+                >
+                  {guides.map((left) => (
+                    <span
+                      key={left}
+                      className="sb-tree-guide"
+                      style={{ left: `${left}px` }}
+                      aria-hidden="true"
+                    />
+                  ))}
+                  <button
+                    type="button"
+                    className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
+                    aria-label={row.collapsed ? "展开分组" : "折叠分组"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleTagCollapsed(row.tagPath);
+                    }}
+                  >
+                    <ChevronRight size={11} />
+                  </button>
+                  <span className="sb-tag-group-name" title={row.tagPath}>
+                    {row.groupName}
+                  </span>
+                  <span className="sb-tag-group-meta">
+                    {row.collapsed && row.descendantUrgent ? (
+                      <span className="dot" style={{ background: "var(--amber)" }} />
+                    ) : row.collapsed && row.descendantWorking ? (
+                      <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+                    ) : null}
+                    <span>{row.descendantCount}</span>
+                  </span>
+                  <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+                    {onNewTopicWithTag && (
+                      <button
+                        type="button"
+                        className="icon-btn sb-row-act"
+                        title={`在「${row.groupName}」下新建话题`}
+                        aria-label="在此分组下新建话题"
+                        onClick={() => onNewTopicWithTag(row.tagPath)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    )}
+                    {onArchiveTagBranch && (
+                      <button
+                        type="button"
+                        className="icon-btn sb-row-act"
+                        title={`归档「${row.groupName}」下的话题`}
+                        aria-label="归档整个标签分组"
+                        onClick={() => onArchiveTagBranch(row.tagPath)}
+                      >
+                        <Archive size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            const t = row.topic!;
+            const st = STATUS_META[t.status] ?? STATUS_META.idle;
+            const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
+            const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
+            const isWorking = t.status === "working";
+            const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
+            const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
+            const extraProjectCount =
+              showMultiProjectHint && t.projects.length > 1 ? t.projects.length - 1 : 0;
+
+            return (
+              <div
+                key={`${groupId}:${row.key}`}
+                className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
+                style={{ paddingLeft: `${padLeft}px` }}
+                onClick={() => {
+                  if (suppressClickRef.current) {
+                    suppressClickRef.current = false;
+                    return;
+                  }
+                  onSelectTopic(t.id);
+                }}
+              >
+                {guides.map((left) => (
+                  <span
+                    key={left}
+                    className="sb-tree-guide"
+                    style={{ left: `${left}px` }}
+                    aria-hidden="true"
+                  />
+                ))}
+                <div className="topic-row-top">
+                  {row.hasChildren && (
+                    <button
+                      type="button"
+                      className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
+                      title={row.collapsed ? "展开子话题" : "折叠子话题"}
+                      aria-label={row.collapsed ? "展开子话题" : "折叠子话题"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleTagCollapsed(row.tagPath);
+                      }}
+                    >
+                      <ChevronRight size={11} />
+                    </button>
+                  )}
+                  {isWorking && (
+                    <span className="dot is-breathing" style={{ background: st.color }} />
+                  )}
+                  {!isWorking && isUrgentStatus && (
+                    <span className="dot" style={{ background: st.color }} />
+                  )}
+                  <span className="topic-row-title">{t.title}</span>
+                  {extraProjectCount > 0 && (
+                    <span
+                      className="topic-row-multi-proj"
+                      title={`关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`}
+                    >
+                      +{extraProjectCount}
+                    </span>
+                  )}
+                  {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
+                    <span
+                      className="dot sb-tree-agg-dot"
+                      style={{ background: "var(--amber)" }}
+                      title="包含待回复子话题"
+                    />
+                  )}
+                  {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
+                    <span
+                      className="dot is-breathing sb-tree-agg-dot"
+                      style={{ background: "var(--blue)" }}
+                      title="包含干活中子话题"
+                    />
+                  )}
+                  {t.endlessMode && !t.archived && (
+                    <InfinityIcon
+                      size={12}
+                      className="topic-row-endless"
+                      aria-label="无穷模式持续推进中"
+                    />
+                  )}
+                  {hasActiveSchedule && (
+                    <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
+                  )}
+                  {t.archived && (
+                    <Archive size={11} className="topic-row-archived-ico" aria-label="已归档" />
+                  )}
+                  {t.pinned && !t.archived && (
+                    <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
+                  )}
+                  {!t.archived && (topicPendingCounts?.get(t.id) ?? 0) > 0 && (
+                    <span
+                      className="topic-row-pending"
+                      title={`${topicPendingCounts?.get(t.id)} 项待审批/拍板`}
+                    >
+                      {topicPendingCounts?.get(t.id)}
+                    </span>
+                  )}
+                  {unread && (
+                    <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+                      {t.unreadCount > 99 ? "99+" : t.unreadCount}
+                    </span>
+                  )}
+                  <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+                    {!t.archived && onSpawnSubtopic && (
+                      <button
+                        type="button"
+                        className="icon-btn sb-row-act"
+                        title="在此下新建子话题"
+                        aria-label="在此下新建子话题"
+                        onClick={() => onSpawnSubtopic(t, row.tagPath)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    )}
+                    {!t.archived && (
+                      <button
+                        type="button"
+                        className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
+                        title={t.pinned ? "取消置顶" : "置顶"}
+                        aria-label={t.pinned ? "取消置顶" : "置顶"}
+                        aria-pressed={t.pinned}
+                        onClick={() => onTogglePin(t)}
+                      >
+                        <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
+                      </button>
+                    )}
+                    {t.archived ? (
+                      onUnarchiveTopic && (
+                        <button
+                          type="button"
+                          className="icon-btn sb-row-act"
+                          title="恢复到活跃话题"
+                          aria-label="取消归档"
+                          onClick={() => onUnarchiveTopic(t)}
+                        >
+                          <ArchiveRestore size={12} />
+                        </button>
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        className="icon-btn sb-row-act"
+                        title={
+                          row.hasChildren
+                            ? "归档本话题及子话题"
+                            : "归档话题（隐藏但可搜索）"
+                        }
+                        aria-label="归档话题"
+                        onClick={() => onArchiveTopic(t)}
+                      >
+                        <Archive size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          });
+
+          if (unitDrag) {
+            const dragCur = dragStateRef.current;
+            const inActiveZone = draggingZone === unitDrag.zoneId && dragCur !== null;
+            const isUnitDragging = inActiveZone && draggingKey === unitDrag.key;
+            const showUnitDropBefore =
+              inActiveZone &&
+              dropSlot !== null &&
+              dropSlot <= dragCur.groupEnd &&
+              dropSlot === unitDrag.index;
+            const showUnitDropAfter =
+              inActiveZone &&
+              dropSlot !== null &&
+              dropSlot === dragCur.groupEnd + 1 &&
+              unitDrag.index === dragCur.groupEnd;
+            return (
+              <div
+                key={`${groupId}:${unit.key}`}
+                data-drag-zone={unitDrag.zoneId}
+                className={`sb-drag-unit${isUnitDragging ? " is-dragging" : ""}${showUnitDropBefore ? " is-drop-before" : ""}${showUnitDropAfter ? " is-drop-after" : ""}`}
+                onPointerDown={(e) =>
+                  startZonePointerDrag(e, {
+                    kind: "unit",
+                    zoneId: unitDrag.zoneId,
+                    key: unitDrag.key,
+                    fromIndex: unitDrag.index,
+                    totalInZone: unitDrag.zoneUnits.length,
+                    onCommit: (slot) => {
+                      const reordered = movePinnedUnit(unitDrag.zoneUnits, unitDrag.index, slot);
+                      if (!reordered) return;
+                      const orderedIds = collectReorderedTopicIdsForZone(
+                        reordered,
+                        unitDrag.pinnedZone,
+                      );
+                      if (orderedIds.length > 0) {
+                        onReorderTopicsRef.current?.(orderedIds);
+                      }
+                    },
+                  })
+                }
+              >
+                {renderedRows}
+              </div>
+            );
+          }
+
+          return <Fragment key={`${groupId}:${unit.key}`}>{renderedRows}</Fragment>;
+        })}
+      </div>
+    );
+  };
 
   return (
     <aside
@@ -986,20 +1436,25 @@ export function Sidebar({
         {showMainSection && (
           <div className="sb-section">
             <div className="sb-section-head">
-              <span>{mainSectionTitle}</span>
+              <span className="sb-section-head-left">
+                <span>{mainSectionTitle}</span>
+                {viewPrefs.sortBy !== "activity" && (
+                  <span className="sb-sort-hint">{SORT_LABEL[viewPrefs.sortBy]}</span>
+                )}
+              </span>
               <span className="sb-section-head-right">
                 <span>{mainSectionCount}</span>
                 <button
                   ref={filterBtnRef}
                   type="button"
                   className={`sb-filter-btn${filterOpen ? " is-open" : ""}${filterActive ? " has-filter" : ""}`}
-                  title="筛选话题（状态 · 项目 · 成员）"
-                  aria-label="筛选话题"
+                  title="分组、排序与筛选"
+                  aria-label="分组、排序与筛选"
                   aria-expanded={filterOpen}
                   aria-haspopup="dialog"
                   onClick={() => setFilterOpen((v) => !v)}
                 >
-                  <ListFilter size={13} />
+                  <SlidersHorizontal size={13} />
                 </button>
               </span>
             </div>
@@ -1087,266 +1542,133 @@ export function Sidebar({
               </div>
             )}
 
-            {useTagTree && builtTree.units.length > 0 ? (
-              <div className={builtTree.hasTaggedTopics ? "sb-tag-tree" : "sb-unit-list"}>
-                {builtTree.units.map((unit) => {
-                  const pinnedIdx =
-                    unit.pinned && canReorder
-                      ? pinnedUnits.findIndex((u) => u.key === unit.key)
+            {useProjectGroups && projectGroups.length > 0 ? (
+              <div className="sb-proj-list">
+                {projectGroups.map((group) => {
+                  const isUnassigned = group.id === NO_PROJECT_GROUP_ID;
+                  const projDragIdx =
+                    canDragProjectsNow && !isUnassigned
+                      ? draggableProjectIds.indexOf(group.id)
                       : -1;
-                  const pinnedDrag =
-                    pinnedIdx >= 0 ? { unit, index: pinnedIdx } : undefined;
+                  const projDraggable = projDragIdx >= 0;
+                  const dragCur = dragStateRef.current;
+                  const inProjZone = projDraggable && draggingZone === "projects" && dragCur !== null;
+                  const isProjDragging = inProjZone && draggingKey === group.id;
+                  const showProjDropBefore =
+                    inProjZone &&
+                    dropSlot !== null &&
+                    dropSlot <= dragCur.groupEnd &&
+                    dropSlot === projDragIdx;
+                  const showProjDropAfter =
+                    inProjZone &&
+                    dropSlot !== null &&
+                    dropSlot === dragCur.groupEnd + 1 &&
+                    projDragIdx === dragCur.groupEnd;
 
-                  if (unit.kind === "topic" && unit.topic) {
-                    return renderTopicRow(unit.topic, false, pinnedDrag);
-                  }
-
-                  const renderedRows = unit.rows.map((row) => {
-                    const padLeft = 8 + row.visualDepth * 13;
-                    const guides: number[] = [];
-                    for (let g = 1; g <= row.visualDepth; g++) {
-                      guides.push(8 + (g - 1) * 13 + 6);
-                    }
-
-                    if (row.kind === "group") {
-                      return (
-                        <div
-                          key={row.key}
-                          className="sb-tag-group-row"
-                          style={{ paddingLeft: `${padLeft}px` }}
-                          onClick={() => {
-                            if (suppressClickRef.current) {
-                              suppressClickRef.current = false;
-                              return;
-                            }
-                            toggleTagCollapsed(row.tagPath);
-                          }}
-                        >
-                          {guides.map((left) => (
-                            <span
-                              key={left}
-                              className="sb-tree-guide"
-                              style={{ left: `${left}px` }}
-                              aria-hidden="true"
-                            />
-                          ))}
-                          <button
-                            type="button"
-                            className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
-                            aria-label={row.collapsed ? "展开分组" : "折叠分组"}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleTagCollapsed(row.tagPath);
-                            }}
-                          >
-                            <ChevronRight size={11} />
-                          </button>
-                          <span className="sb-tag-group-name" title={row.tagPath}>
-                            {row.groupName}
-                          </span>
-                          <span className="sb-tag-group-meta">
-                            {row.collapsed && row.descendantUrgent ? (
-                              <span className="dot" style={{ background: "var(--amber)" }} />
-                            ) : row.collapsed && row.descendantWorking ? (
-                              <span
-                                className="dot is-breathing"
-                                style={{ background: "var(--blue)" }}
-                              />
-                            ) : null}
-                            <span>{row.descendantCount}</span>
-                          </span>
-                          <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-                            {onNewTopicWithTag && (
-                              <button
-                                type="button"
-                                className="icon-btn sb-row-act"
-                                title={`在「${row.groupName}」下新建话题`}
-                                aria-label="在此分组下新建话题"
-                                onClick={() => onNewTopicWithTag(row.tagPath)}
-                              >
-                                <Plus size={12} />
-                              </button>
-                            )}
-                            {onArchiveTagBranch && (
-                              <button
-                                type="button"
-                                className="icon-btn sb-row-act"
-                                title={`归档「${row.groupName}」下的话题`}
-                                aria-label="归档整个标签分组"
-                                onClick={() => onArchiveTagBranch(row.tagPath)}
-                              >
-                                <Archive size={12} />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    const t = row.topic!;
-                    const st = STATUS_META[t.status] ?? STATUS_META.idle;
-                    const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
-                    const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
-                    const isWorking = t.status === "working";
-                    const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
-                    const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
-
-                    return (
+                  return (
+                    <div
+                      key={group.id}
+                      data-drag-zone={projDraggable ? "projects" : undefined}
+                      className={`sb-proj-group${isProjDragging ? " is-dragging" : ""}${showProjDropBefore ? " is-drop-before" : ""}${showProjDropAfter ? " is-drop-after" : ""}`}
+                    >
                       <div
-                        key={row.key}
-                        className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}`}
-                        style={{ paddingLeft: `${padLeft}px` }}
+                        className="sb-proj-group-row"
+                        onPointerDown={
+                          projDraggable
+                            ? (e) =>
+                                startZonePointerDrag(e, {
+                                  kind: "project",
+                                  zoneId: "projects",
+                                  key: group.id,
+                                  fromIndex: projDragIdx,
+                                  totalInZone: draggableProjectIds.length,
+                                  onCommit: (slot) => {
+                                    const reordered = movePinnedUnit(
+                                      draggableProjectIds,
+                                      projDragIdx,
+                                      slot,
+                                    );
+                                    if (!reordered) return;
+                                    setProjectOrder((prev) => {
+                                      const next = mergeReorderedProjectOrder(prev, reordered);
+                                      writeSidebarProjectOrder(next);
+                                      return next;
+                                    });
+                                  },
+                                })
+                            : undefined
+                        }
                         onClick={() => {
                           if (suppressClickRef.current) {
                             suppressClickRef.current = false;
                             return;
                           }
-                          onSelectTopic(t.id);
+                          toggleProjectCollapsed(group.id);
                         }}
                       >
-                        {guides.map((left) => (
-                          <span
-                            key={left}
-                            className="sb-tree-guide"
-                            style={{ left: `${left}px` }}
-                            aria-hidden="true"
-                          />
-                        ))}
-                        <div className="topic-row-top">
-                          {row.hasChildren && (
-                            <button
-                              type="button"
-                              className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
-                              title={row.collapsed ? "展开子话题" : "折叠子话题"}
-                              aria-label={row.collapsed ? "展开子话题" : "折叠子话题"}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleTagCollapsed(row.tagPath);
-                              }}
-                            >
-                              <ChevronRight size={11} />
-                            </button>
-                          )}
-                          {isWorking && (
-                            <span className="dot is-breathing" style={{ background: st.color }} />
-                          )}
-                          {!isWorking && isUrgentStatus && (
-                            <span className="dot" style={{ background: st.color }} />
-                          )}
-                          <span className="topic-row-title">{t.title}</span>
-                          {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
-                            <span
-                              className="dot sb-tree-agg-dot"
-                              style={{ background: "var(--amber)" }}
-                              title="包含待回复子话题"
-                            />
-                          )}
-                          {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
-                            <span
-                              className="dot is-breathing sb-tree-agg-dot"
-                              style={{ background: "var(--blue)" }}
-                              title="包含干活中子话题"
-                            />
-                          )}
-                          {t.endlessMode && !t.archived && (
-                            <InfinityIcon
-                              size={12}
-                              className="topic-row-endless"
-                              aria-label="无穷模式持续推进中"
-                            />
-                          )}
-                          {hasActiveSchedule && (
-                            <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
-                          )}
-                          {t.pinned && !t.archived && (
-                            <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
-                          )}
-                          {!t.archived && (topicPendingCounts?.get(t.id) ?? 0) > 0 && (
-                            <span
-                              className="topic-row-pending"
-                              title={`${topicPendingCounts?.get(t.id)} 项待审批/拍板`}
-                            >
-                              {topicPendingCounts?.get(t.id)}
-                            </span>
-                          )}
-                          {unread && (
-                            <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
-                              {t.unreadCount > 99 ? "99+" : t.unreadCount}
-                            </span>
-                          )}
+                        <button
+                          type="button"
+                          className={`sb-tree-twisty${group.collapsed ? "" : " is-open"}`}
+                          aria-label={group.collapsed ? "展开项目" : "折叠项目"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleProjectCollapsed(group.id);
+                          }}
+                        >
+                          <ChevronRight size={11} />
+                        </button>
+                        {isUnassigned ? (
+                          <Inbox size={13} className="sb-proj-group-ico" />
+                        ) : (
+                          <Folder size={13} className="sb-proj-group-ico" />
+                        )}
+                        <span className="sb-proj-group-name" title={group.name}>
+                          {group.name}
+                        </span>
+                        <span className="sb-proj-group-meta">
+                          {group.collapsed && group.hasUrgent ? (
+                            <span className="dot" style={{ background: "var(--amber)" }} />
+                          ) : group.collapsed && group.hasWorking ? (
+                            <span className="dot is-breathing" style={{ background: "var(--blue)" }} />
+                          ) : null}
+                          <span>{group.count}</span>
+                        </span>
+                        {!archivedOnly && onNewTopicWithProject && (
                           <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-                            {onSpawnSubtopic && (
-                              <button
-                                type="button"
-                                className="icon-btn sb-row-act"
-                                title="在此下新建子话题"
-                                aria-label="在此下新建子话题"
-                                onClick={() => onSpawnSubtopic(t, row.tagPath)}
-                              >
-                                <Plus size={12} />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-                              title={t.pinned ? "取消置顶" : "置顶"}
-                              aria-label={t.pinned ? "取消置顶" : "置顶"}
-                              aria-pressed={t.pinned}
-                              onClick={() => onTogglePin(t)}
-                            >
-                              <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
-                            </button>
                             <button
                               type="button"
                               className="icon-btn sb-row-act"
                               title={
-                                row.hasChildren
-                                  ? "归档本话题及子话题"
-                                  : "归档话题（隐藏但可搜索）"
+                                isUnassigned
+                                  ? "新建无项目话题"
+                                  : `在「${group.name}」下新建话题`
                               }
-                              aria-label="归档话题"
-                              onClick={() => onArchiveTopic(t)}
+                              aria-label="在此项目下新建话题"
+                              onClick={() =>
+                                onNewTopicWithProject(isUnassigned ? null : group.id)
+                              }
                             >
-                              <Archive size={12} />
+                              <Plus size={12} />
                             </button>
                           </div>
+                        )}
+                      </div>
+                      {!group.collapsed && (
+                        <div className="sb-proj-group-body">
+                          {renderUnitsList(
+                            group.tree.units,
+                            group.tree.hasTaggedTopics,
+                            group.id,
+                            true,
+                          )}
                         </div>
-                      </div>
-                    );
-                  });
-
-                  if (pinnedDrag) {
-                    const dragCur = dragStateRef.current;
-                    const isUnitDragging = draggingKey === unit.key;
-                    const showUnitDropBefore =
-                      draggingKey !== null &&
-                      dropSlot !== null &&
-                      dragCur !== null &&
-                      dropSlot <= dragCur.groupEnd &&
-                      dropSlot === pinnedDrag.index;
-                    const showUnitDropAfter =
-                      draggingKey !== null &&
-                      dropSlot !== null &&
-                      dragCur !== null &&
-                      dropSlot === dragCur.groupEnd + 1 &&
-                      pinnedDrag.index === dragCur.groupEnd;
-                    return (
-                      <div
-                        key={unit.key}
-                        data-pinned-unit-key={unit.key}
-                        className={`sb-pinned-unit${isUnitDragging ? " is-dragging" : ""}${showUnitDropBefore ? " is-drop-before" : ""}${showUnitDropAfter ? " is-drop-after" : ""}`}
-                        onPointerDown={(e) =>
-                          handlePinnedUnitPointerDown(e, unit, pinnedDrag.index)
-                        }
-                      >
-                        {renderedRows}
-                      </div>
-                    );
-                  }
-
-                  return <Fragment key={unit.key}>{renderedRows}</Fragment>;
+                      )}
+                    </div>
+                  );
                 })}
               </div>
+            ) : useTagTree && builtTree.units.length > 0 ? (
+              renderUnitsList(builtTree.units, builtTree.hasTaggedTopics, "__all__", false)
             ) : mainList.length > 0 ? (
               mainList.map((t) => renderTopicRow(t, filterActive))
             ) : filterActive || query.trim() ? (
@@ -1438,164 +1760,26 @@ export function Sidebar({
         )}
       </div>
 
-      {filterOpen &&
-        createPortal(
-          <div
-            ref={popRef}
-            className="custom-pop sb-filter-pop"
-            role="dialog"
-            aria-label="筛选话题"
-            style={
-              popPos
-                ? { left: `${popPos.left}px`, top: `${popPos.top}px` }
-                : { left: "14px", top: "240px", visibility: "hidden" }
-            }
-          >
-            <div className="custom-pop-sec">状态</div>
-            <div className="sb-filter-status-grid">
-              <button
-                type="button"
-                className={`sb-filter-status-opt${filter.status === "working" ? " is-active" : ""}`}
-                onClick={() => toggleStatus("working")}
-              >
-                <span className="dot" style={{ background: "var(--blue)" }} />
-                <span>干活中</span>
-                <span className="sb-filter-cnt">{statusCounts.working}</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-filter-status-opt${filter.status === "unread" ? " is-active" : ""}`}
-                onClick={() => toggleStatus("unread")}
-              >
-                <span
-                  className="dot"
-                  style={{ background: "var(--blue)", opacity: 0.55 }}
-                />
-                <span>未读</span>
-                <span className="sb-filter-cnt">{statusCounts.unread}</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-filter-status-opt${filter.status === "needs_reply" ? " is-active" : ""}`}
-                onClick={() => toggleStatus("needs_reply")}
-              >
-                <span className="dot" style={{ background: "var(--amber)" }} />
-                <span>待回复</span>
-                <span className="sb-filter-cnt">{statusCounts.needsReply}</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-filter-status-opt${filter.status === "pinned" ? " is-active" : ""}`}
-                onClick={() => toggleStatus("pinned")}
-              >
-                <Pin size={11} />
-                <span>已置顶</span>
-                <span className="sb-filter-cnt">{statusCounts.pinned}</span>
-              </button>
-              <button
-                type="button"
-                className={`sb-filter-status-opt is-full${filter.status === "archived" ? " is-active" : ""}`}
-                onClick={() => toggleStatus("archived")}
-              >
-                <Archive size={11} />
-                <span>已归档</span>
-                <span className="sb-filter-cnt">{statusCounts.archived}</span>
-              </button>
-            </div>
-
-            {showProjectSection && (
-              <>
-                <div className="custom-pop-div" />
-                <div className="custom-pop-sec">项目</div>
-                <div className="sb-filter-proj-list thin-scroll">
-                  {filterProjects.map((p) => {
-                    const active = filter.projectIds.includes(p.id);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={`custom-pop-item sb-filter-proj-row${active ? " is-active" : ""}`}
-                        onClick={() => toggleProject(p.id)}
-                      >
-                        <Folder size={13} className="sb-filter-row-ico" />
-                        <span className="sb-filter-row-label">{p.name}</span>
-                        <span className="sb-filter-cnt">{p.count}</span>
-                        <span className="sb-filter-check">
-                          {active && <Check size={12} />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {(unassignedCount > 0 ||
-                    filter.projectIds.includes(NO_PROJECT_FILTER)) && (
-                    <button
-                      type="button"
-                      className={`custom-pop-item sb-filter-proj-row${filter.projectIds.includes(NO_PROJECT_FILTER) ? " is-active" : ""}`}
-                      onClick={() => toggleProject(NO_PROJECT_FILTER)}
-                    >
-                      <Inbox size={13} className="sb-filter-row-ico" />
-                      <span className="sb-filter-row-label">未关联项目</span>
-                      <span className="sb-filter-cnt">{unassignedCount}</span>
-                      <span className="sb-filter-check">
-                        {filter.projectIds.includes(NO_PROJECT_FILTER) && (
-                          <Check size={12} />
-                        )}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-
-            {showAgentSection && (
-              <>
-                <div className="custom-pop-div" />
-                <div className="custom-pop-sec">成员 / 统筹</div>
-                <div className="sb-filter-avatar-row">
-                  {agents.map((ag) => {
-                    const active = filter.agentIds.includes(ag.id);
-                    const name = ag.displayName || ag.name;
-                    return (
-                      <button
-                        key={ag.id}
-                        type="button"
-                        className={`sb-filter-avatar-btn${active ? " is-active" : ""}`}
-                        title={active ? `取消筛选 ${name}` : `按 ${name} 筛选`}
-                        aria-label={name}
-                        aria-pressed={active}
-                        onClick={() => toggleAgent(ag.id)}
-                      >
-                        <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
-                        {active && (
-                          <span className="sb-filter-avatar-badge" aria-hidden="true">
-                            <Check size={8} strokeWidth={2.8} />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-
-            {filterActive && (
-              <>
-                <div className="custom-pop-div" />
-                <div className="sb-filter-pop-foot">
-                  <span>匹配 {mainList.length} 个话题</span>
-                  <button
-                    type="button"
-                    className="sb-filter-reset-link"
-                    onClick={resetFilters}
-                  >
-                    重置筛选
-                  </button>
-                </div>
-              </>
-            )}
-          </div>,
-          document.body,
-        )}
+      {filterOpen && (
+        <SidebarViewMenu
+          popRef={popRef}
+          popPos={popPos}
+          viewPrefs={viewPrefs}
+          onChangeGroupBy={handleChangeGroupBy}
+          onChangeSortBy={handleChangeSortBy}
+          filter={filter}
+          filterActive={filterActive}
+          matchedCount={mainList.length}
+          statusCounts={statusCounts}
+          filterProjects={filterProjects}
+          unassignedCount={unassignedCount}
+          agents={agents}
+          onToggleStatus={toggleStatus}
+          onToggleProject={toggleProject}
+          onToggleAgent={toggleAgent}
+          onResetFilters={resetFilters}
+        />
+      )}
     </aside>
   );
 }
