@@ -72,3 +72,20 @@ export function terminalLoginCommandForAdapter(adapter: string, binary?: string)
 export function missingLoginCLI(mode: string, adapter?: { id: string; installed: boolean }) {
   return mode === "oauth" && adapter && !adapter.installed ? adapter.id : undefined;
 }
+
+/**
+ * Returns a deduplication key (`flowId:authUrl`) when a login flow exposes an
+ * OAuth URL that Clowder should automatically open once in the system browser.
+ */
+export function loginAutoOpenKey(
+  flow: Pick<LoginFlowSnapshot, "flowId" | "status" | "authUrl" | "browserLaunched"> | null,
+  lastOpenedKey: string,
+): string | null {
+  if (!flow) return null;
+  if (flow.status !== "starting" && flow.status !== "waiting") return null;
+  if (flow.browserLaunched) return null;
+  const url = flow.authUrl?.trim();
+  if (!url || !flow.flowId) return null;
+  const key = `${flow.flowId}:${url}`;
+  return key === lastOpenedKey ? null : key;
+}

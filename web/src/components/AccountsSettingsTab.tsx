@@ -27,11 +27,13 @@ import { resetQuotaProbes, startQuotaProbes } from "../lib/accountQuotaProbe";
 import { tr, useI18n } from "../lib/i18n";
 import {
   hasInteractiveMenuCue,
+  loginAutoOpenKey,
   missingLoginCLI,
   LOGIN_OUTPUT_STALL_MS,
   shouldAutoExpandLoginOutput,
   terminalLoginCommandForAdapter,
 } from "../lib/loginFlowView";
+import { openExternalLink } from "../lib/openRouter";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
@@ -284,12 +286,14 @@ export function AccountsSettingsTab({
   const [addOpen, setAddOpen] = useState(false);
   const [addEntityKind, setAddEntityKind] = useState<AddEntityKind>("account");
   const [addKeyTargetProvider, setAddKeyTargetProvider] = useState<APIProviderView | null>(null);
+  const [addAdapterLocked, setAddAdapterLocked] = useState(false);
   const [addAdapter, setAddAdapter] = useState<string>("codex");
   const [addMode, setAddMode] = useState<AddTabMode>("oauth");
   const [addAlias, setAddAlias] = useState("");
   const [addMethod, setAddMethod] = useState<string>("");
   const [addToken, setAddToken] = useState("");
   const [addFlow, setAddFlow] = useState<LoginFlowSnapshot | null>(null);
+  const [autoOpenState, setAutoOpenState] = useState<"idle" | "opened" | "failed">("idle");
   const [addErr, setAddErr] = useState("");
   const [addBusy, setAddBusy] = useState(false);
   const [copiedKey, setCopiedKey] = useState<"" | "url" | "code" | "cmd">("");
@@ -299,6 +303,7 @@ export function AccountsSettingsTab({
   const [addOutputStalled, setAddOutputStalled] = useState(false);
 
   const activeFlowIdRef = useRef("");
+  const autoOpenedFlowKeyRef = useRef("");
   const userToggledAddOutputRef = useRef(false);
 
   const applySnap = useCallback((next: AccountsSnapshot) => {
@@ -692,6 +697,8 @@ export function AccountsSettingsTab({
     const cap = adapterMap.get(adapterId);
     setAddAdapter(adapterId);
     setAddFlow(null);
+    setAutoOpenState("idle");
+    autoOpenedFlowKeyRef.current = "";
     setAddErr("");
     setAddToken("");
     setCallbackInput("");
@@ -719,6 +726,7 @@ export function AccountsSettingsTab({
     presetAlias = "",
     entityKind?: AddEntityKind,
     keyTargetProvider?: APIProviderView | null,
+    lockAdapter = false,
   ) => {
     const target =
       adapterId ||
@@ -728,6 +736,7 @@ export function AccountsSettingsTab({
       "codex";
     setAddAlias(presetAlias);
     setAddKeyTargetProvider(keyTargetProvider ?? null);
+    setAddAdapterLocked(lockAdapter && !keyTargetProvider);
     setAddEntityKind(
       entityKind ?? (keyTargetProvider || selection.kind === "provider" ? "provider" : "account"),
     );
@@ -740,6 +749,9 @@ export function AccountsSettingsTab({
     setAddOpen(false);
     setAddFlow(null);
     setAddKeyTargetProvider(null);
+    setAddAdapterLocked(false);
+    setAutoOpenState("idle");
+    autoOpenedFlowKeyRef.current = "";
     setLastAddOutput("");
     setShowAddOutput(false);
     setAddOutputStalled(false);
@@ -765,6 +777,8 @@ export function AccountsSettingsTab({
     await cancelAddFlow();
     setAddErr("");
     setAddBusy(true);
+    setAutoOpenState("idle");
+    autoOpenedFlowKeyRef.current = "";
     setCallbackInput("");
     setLastAddOutput("");
     setShowAddOutput(false);
@@ -780,6 +794,25 @@ export function AccountsSettingsTab({
     } finally {
       setAddBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if (!addOpen || !addFlow) return;
+    const key = loginAutoOpenKey(addFlow, autoOpenedFlowKeyRef.current);
+    if (!key) return;
+    autoOpenedFlowKeyRef.current = key;
+    let cancelled = false;
+    void openExternalLink(addFlow.authUrl!, { silent: true }).then((ok) => {
+      if (!cancelled) setAutoOpenState(ok ? "opened" : "failed");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [addOpen, addFlow]);
+
+  const handleOpenAuthURL = async (url: string) => {
+    const ok = await openExternalLink(url);
+    if (ok) setAutoOpenState("opened");
   };
 
   useEffect(() => {
@@ -1123,7 +1156,7 @@ export function AccountsSettingsTab({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => openAddModal(currentCap.id, undefined, "", "account")}
+                    onClick={() => openAddModal(currentCap.id, undefined, "", "account", null, true)}
                   >
                     <Plus size={12} />
                     <span>{L("添加账号", "Add account")}</span>
@@ -1238,7 +1271,7 @@ export function AccountsSettingsTab({
                     <button
                       type="button"
                       className={(snap?.dismissedLive?.[currentCap.id] ?? 0) > 0 ? "btn" : "btn primary"}
-                      onClick={() => openAddModal(currentCap.id)}
+                      onClick={() => openAddModal(currentCap.id, undefined, "", "account", null, true)}
                     >
                       <Plus size={13} />
                       <span>{L(`添加 ${currentCap.label} 账号`, `Add ${currentCap.label} account`)}</span>
@@ -1380,6 +1413,9 @@ export function AccountsSettingsTab({
                                         ? "token"
                                         : "oauth",
                                       acc.alias,
+                                      "account",
+                                      null,
+                                      true,
                                     )
                                   }
                                 >
@@ -1582,7 +1618,7 @@ export function AccountsSettingsTab({
             </div>
 
             <div className="acct-submodal-body">
-              {!addKeyTargetProvider && (
+              {!addKeyTargetProvider && !addAdapterLocked && (
                 <div className="acct-seg">
                   <button
                     type="button"
@@ -1631,23 +1667,25 @@ export function AccountsSettingsTab({
               ) : (
                 <>
               {/* Dynamic CLI selector grid across native-account built-in harnesses */}
-              <div>
-                <div className="acct-field-label">{L("选择 CLI", "Choose CLI")}</div>
-                <div className="acct-cli-grid">
-                  {addableAdapters.map((adp) => (
-                    <button
-                      key={adp.id}
-                      type="button"
-                      className={`acct-cli-chip${addAdapter === adp.id ? " is-active" : ""}${!adp.installed ? " is-uninstalled" : ""}`}
-                      title={adp.installed ? adp.label : L(`${adp.label}（本机未检测到 CLI）`, `${adp.label} (CLI not detected locally)`)}
-                      onClick={() => selectAddAdapter(adp.id)}
-                    >
-                      <HarnessGlyph adapter={adp.id} size={13} />
-                      <span>{adp.label}</span>
-                    </button>
-                  ))}
+              {!addAdapterLocked && (
+                <div>
+                  <div className="acct-field-label">{L("选择 CLI", "Choose CLI")}</div>
+                  <div className="acct-cli-grid">
+                    {addableAdapters.map((adp) => (
+                      <button
+                        key={adp.id}
+                        type="button"
+                        className={`acct-cli-chip${addAdapter === adp.id ? " is-active" : ""}${!adp.installed ? " is-uninstalled" : ""}`}
+                        title={adp.installed ? adp.label : L(`${adp.label}（本机未检测到 CLI）`, `${adp.label} (CLI not detected locally)`)}
+                        onClick={() => selectAddAdapter(adp.id)}
+                      >
+                        <HarnessGlyph adapter={adp.id} size={13} />
+                        <span>{adp.label}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Dynamic add-mode tabs for the selected CLI */}
               <div className="acct-seg">
@@ -1729,25 +1767,15 @@ export function AccountsSettingsTab({
                     </div>
                   ) : !addFlow ? (
                     <div className="acct-flow-desc">
-                      {addCap.id === "devin"
-                        ? L(
-                            <>
-                              将启动官方 <code>{addCap.label}</code> 浏览器授权流程，完成后自动入库并
-                              <strong>保留你当前正在使用的账号</strong>。
-                            </>,
-                            <>
-                              Starts the official <code>{addCap.label}</code> browser sign-in flow. The new account is saved automatically while <strong>your current active account stays intact</strong>.
-                            </>,
-                          )
-                        : L(
-                            <>
-                              在临时隔离目录启动官方 <code>{addCap.label}</code> 登录流程，可复制链接到其他 Chrome Profile 或无痕窗口授权，
-                              <strong>不会影响你当前正在使用的账号</strong>。
-                            </>,
-                            <>
-                              Starts the official <code>{addCap.label}</code> sign-in flow in an isolated directory. Copy the link to another browser profile or incognito window — <strong>your current active account is untouched</strong>.
-                            </>,
-                          )}
+                      {L(
+                        <>
+                          将在系统浏览器完成 <code>{addCap.label}</code> 官方授权，完成后自动入库，
+                          <strong>不影响当前正在使用的账号</strong>。
+                        </>,
+                        <>
+                          Opens official <code>{addCap.label}</code> sign-in in your browser. Saved automatically while <strong>your active account stays intact</strong>.
+                        </>,
+                      )}
                     </div>
                   ) : (
                     <div className="acct-flow-live">
@@ -1758,16 +1786,19 @@ export function AccountsSettingsTab({
                         )}
                         <span>
                           {addFlow.authUrl
-                            ? addFlow.browserLaunched
+                            ? addFlow.browserLaunched || autoOpenState === "opened"
                               ? L(
-                                  "已在系统浏览器打开授权页，如未弹出可打开或复制下方链接，完成后自动保存",
-                                  "Opened sign-in in your browser. If it did not appear, open or copy the link below — saved automatically.",
+                                  "已在系统浏览器打开授权页，完成后自动保存",
+                                  "Opened sign-in in your browser; saved automatically once authorized",
                                 )
-                              : L("请在目标浏览器窗口完成官方授权，授权后自动保存", "Complete sign-in in your browser; saved automatically once authorized")
+                              : L(
+                                  "请打开浏览器完成官方授权，完成后自动保存",
+                                  "Open the sign-in page in your browser; saved automatically once authorized",
+                                )
                             : addFlow.browserLaunched
                               ? L(
-                                  `已在系统浏览器打开 ${addCap.label} 登录页，请在浏览器完成授权，完成后自动保存`,
-                                  `Opened ${addCap.label} sign-in in your browser. Complete authorization there — saved automatically.`,
+                                  `已在系统浏览器打开 ${addCap.label} 登录页，完成后自动保存`,
+                                  `Opened ${addCap.label} sign-in in your browser; saved automatically once authorized`,
                                 )
                               : addOutputStalled || hasInteractiveMenuCue(addFlow.output)
                                 ? L(
@@ -1793,32 +1824,33 @@ export function AccountsSettingsTab({
                       )}
 
                       {addFlow.authUrl && (
-                        <>
-                          <div className="acct-auth-url">{addFlow.authUrl}</div>
-                          <div className="acct-url-actions">
-                            <a
-                              className="btn primary btn-sm"
-                              href={addFlow.authUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              <ExternalLink size={12} />
-                              <span>{L("直接打开授权页", "Open sign-in page")}</span>
-                            </a>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => void handleCopy(addFlow.authUrl!, "url")}
-                            >
-                              {copiedKey === "url" ? <Check size={12} /> : <Copy size={12} />}
-                              <span>
-                                {copiedKey === "url"
-                                  ? L("已复制链接", "Link copied")
-                                  : L("复制链接（贴到其他浏览器）", "Copy link (for another browser)")}
-                              </span>
-                            </button>
-                          </div>
-                        </>
+                        <div className="acct-url-actions">
+                          <button
+                            type="button"
+                            className="btn primary btn-sm"
+                            onClick={() => void handleOpenAuthURL(addFlow.authUrl!)}
+                          >
+                            <ExternalLink size={12} />
+                            <span>
+                              {addFlow.browserLaunched || autoOpenState === "opened"
+                                ? L("重新打开授权页", "Reopen sign-in page")
+                                : L("打开授权页", "Open sign-in page")}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            title={L("复制链接到其他浏览器或无痕窗口", "Copy link for another browser or incognito window")}
+                            onClick={() => void handleCopy(addFlow.authUrl!, "url")}
+                          >
+                            {copiedKey === "url" ? <Check size={12} /> : <Copy size={12} />}
+                            <span>
+                              {copiedKey === "url"
+                                ? L("已复制", "Copied")
+                                : L("复制链接", "Copy link")}
+                            </span>
+                          </button>
+                        </div>
                       )}
 
                       {addFlow.acceptsInput && (
@@ -1970,9 +2002,7 @@ export function AccountsSettingsTab({
                         ? L("启动中...", "Starting...")
                         : addErr
                           ? L("重新尝试", "Try again")
-                          : addAdapter === "devin"
-                            ? L("打开浏览器登录", "Open browser sign-in")
-                            : L("生成授权链接", "Generate sign-in link")}
+                          : L("打开浏览器登录", "Open browser sign-in")}
                     </button>
                   )}
                   {addMode === "token" && (

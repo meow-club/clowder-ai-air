@@ -20,10 +20,12 @@ import {
 import { useI18n } from "../lib/i18n";
 import {
   hasInteractiveMenuCue,
+  loginAutoOpenKey,
   LOGIN_OUTPUT_STALL_MS,
   shouldAutoExpandLoginOutput,
   terminalLoginCommandForAdapter,
 } from "../lib/loginFlowView";
+import { openExternalLink } from "../lib/openRouter";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./HarnessLoginModal.css";
 
@@ -61,8 +63,10 @@ export function HarnessLoginModal({
   const [showOutput, setShowOutput] = useState(false);
   const [outputStalled, setOutputStalled] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [autoOpenState, setAutoOpenState] = useState<"idle" | "opened" | "failed">("idle");
 
   const activeFlowIdRef = useRef<string>("");
+  const autoOpenedFlowKeyRef = useRef<string>("");
   const notifiedSuccessRef = useRef<boolean>(false);
   const userToggledOutputRef = useRef<boolean>(false);
 
@@ -88,6 +92,8 @@ export function HarnessLoginModal({
       setCallbackInput("");
       setShowOutput(false);
       setOutputStalled(false);
+      setAutoOpenState("idle");
+      autoOpenedFlowKeyRef.current = "";
       notifiedSuccessRef.current = false;
       userToggledOutputRef.current = false;
       try {
@@ -163,6 +169,25 @@ export function HarnessLoginModal({
 
     return () => window.clearInterval(timer);
   }, [flow, onLoginSucceeded, request.adapter]);
+
+  useEffect(() => {
+    if (!flow) return;
+    const key = loginAutoOpenKey(flow, autoOpenedFlowKeyRef.current);
+    if (!key) return;
+    autoOpenedFlowKeyRef.current = key;
+    let cancelled = false;
+    void openExternalLink(flow.authUrl!, { silent: true }).then((ok) => {
+      if (!cancelled) setAutoOpenState(ok ? "opened" : "failed");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [flow]);
+
+  const handleOpenAuthURL = async (url: string) => {
+    const ok = await openExternalLink(url);
+    if (ok) setAutoOpenState("opened");
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -365,19 +390,19 @@ export function HarnessLoginModal({
                 <Loader2 size={15} className="is-spinning" />
                 <span>
                   {flow?.authUrl
-                    ? flow.browserLaunched
+                    ? flow.browserLaunched || autoOpenState === "opened"
                       ? L(
-                          "已在系统浏览器打开登录页，如未弹出可点击下方按钮或复制链接，完成后会自动更新",
-                          "Opened sign-in in your browser. If it did not appear, open or copy the link below — this updates automatically.",
+                          "已在系统浏览器打开授权页，完成后会自动更新",
+                          "Opened sign-in in your browser; this updates automatically once authorized",
                         )
                       : flow.method === "device"
                         ? L(
-                            "请在浏览器打开下方链接并核对设备码，完成后会自动生效",
-                            "Open the link below in your browser and confirm the device code. This will update automatically.",
+                            "请在浏览器打开授权页并核对设备码，完成后会自动生效",
+                            "Open the sign-in page in your browser and confirm the device code. This will update automatically.",
                           )
                         : L(
-                            "请在浏览器完成授权，成功后此处会自动更新",
-                            "Complete authorization in your browser. This dialog will update automatically.",
+                            "请打开浏览器完成授权，成功后此处会自动更新",
+                            "Open the sign-in page in your browser. This dialog will update automatically.",
                           )
                     : flow?.browserLaunched
                       ? L(
@@ -411,29 +436,28 @@ export function HarnessLoginModal({
               )}
 
               {flow?.authUrl && (
-                <div className="login-url-card">
-                  <div className="login-url-actions">
-                    <a
-                      href={flow.authUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn primary login-open-btn"
-                    >
-                      <ExternalLink size={14} />
-                      <span>{L("在浏览器打开登录页", "Open sign-in page")}</span>
-                    </a>
-                    <button
-                      type="button"
-                      className="btn ghost login-copy-btn"
-                      onClick={() => void handleCopy("url", flow.authUrl!)}
-                    >
-                      {copiedKey === "url" ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedKey === "url" ? L("已复制链接", "Link copied") : L("复制链接", "Copy link")}</span>
-                    </button>
-                  </div>
-                  <div className="login-url-preview" title={flow.authUrl}>
-                    {flow.authUrl}
-                  </div>
+                <div className="login-url-actions">
+                  <button
+                    type="button"
+                    className="btn primary login-open-btn"
+                    onClick={() => void handleOpenAuthURL(flow.authUrl!)}
+                  >
+                    <ExternalLink size={14} />
+                    <span>
+                      {flow.browserLaunched || autoOpenState === "opened"
+                        ? L("重新打开授权页", "Reopen sign-in page")
+                        : L("打开授权页", "Open sign-in page")}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn login-copy-btn"
+                    title={L("复制链接到其他浏览器或无痕窗口", "Copy link for another browser or incognito window")}
+                    onClick={() => void handleCopy("url", flow.authUrl!)}
+                  >
+                    {copiedKey === "url" ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copiedKey === "url" ? L("已复制", "Copied") : L("复制链接", "Copy link")}</span>
+                  </button>
                 </div>
               )}
 

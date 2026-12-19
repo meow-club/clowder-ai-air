@@ -1028,27 +1028,10 @@
   cursor: auto;
 }
 
-.acct-auth-url {
-  font-family: var(--font-code);
-  font-size: 0.78571rem;
-  color: var(--ink);
-  background: var(--paper);
-  padding: 7px 9px;
-  border-radius: 7px;
-  word-break: break-all;
-  max-height: 76px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  border: 1px solid var(--hairline);
-  user-select: text;
-  -webkit-user-select: text;
-  cursor: auto;
-}
-
 .acct-url-actions {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 

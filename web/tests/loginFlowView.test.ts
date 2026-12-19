@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   hasInteractiveMenuCue,
+  loginAutoOpenKey,
   missingLoginCLI,
   shouldAutoExpandLoginOutput,
   terminalLoginCommandForAdapter,
@@ -83,4 +86,75 @@ test("official sign-in routes missing CLIs to their install target only", () => 
     assert.equal(missingLoginCLI("token", missing), undefined);
     assert.equal(missingLoginCLI("import", missing), undefined);
   }
+});
+
+test("loginAutoOpenKey deduplicates active OAuth URLs and skips native-launched or terminal flows", () => {
+  const url = "https://accounts.google.com/o/oauth2/auth?state=abc";
+  const key = loginAutoOpenKey(
+    { flowId: "login-1", status: "waiting", authUrl: url, browserLaunched: false },
+    "",
+  );
+  assert.equal(key, `login-1:${url}`);
+
+  // Same flow+URL must not reopen on subsequent polls.
+  assert.equal(
+    loginAutoOpenKey(
+      { flowId: "login-1", status: "waiting", authUrl: url, browserLaunched: false },
+      key!,
+    ),
+    null,
+  );
+
+  // New flow with same URL or updated URL opens once.
+  assert.equal(
+    loginAutoOpenKey(
+      { flowId: "login-2", status: "starting", authUrl: url, browserLaunched: false },
+      key!,
+    ),
+    `login-2:${url}`,
+  );
+
+  // Skip when CLI already launched the browser natively, or when flow ended, or URL missing.
+  assert.equal(
+    loginAutoOpenKey(
+      { flowId: "login-1", status: "waiting", authUrl: url, browserLaunched: true },
+      "",
+    ),
+    null,
+  );
+  assert.equal(
+    loginAutoOpenKey(
+      { flowId: "login-1", status: "succeeded", authUrl: url, browserLaunched: false },
+      "",
+    ),
+    null,
+  );
+  assert.equal(
+    loginAutoOpenKey(
+      { flowId: "login-1", status: "waiting", authUrl: "   ", browserLaunched: false },
+      "",
+    ),
+    null,
+  );
+});
+
+test("OAuth login modals open authUrl via openExternalLink buttons instead of bare target=_blank anchors or raw URL walls", () => {
+  const srcRoot = path.resolve(import.meta.dirname, "../src");
+  for (const rel of ["components/AccountsSettingsTab.tsx", "components/HarnessLoginModal.tsx"]) {
+    const src = fs.readFileSync(path.join(srcRoot, rel), "utf8");
+    assert.match(src, /\bopenExternalLink\b/, `${rel} must use openExternalLink for OAuth sign-in URLs`);
+    assert.match(src, /\bloginAutoOpenKey\b/, `${rel} must auto-open OAuth URLs once via loginAutoOpenKey`);
+    assert.doesNotMatch(
+      src,
+      /<a\b[^>]*href=\{(?:addFlow|flow)\.authUrl\}/s,
+      `${rel} must not render bare <a href={...authUrl}> (intercepted by desktop Quick Browser / dropped in WKWebView)`,
+    );
+    assert.doesNotMatch(
+      src,
+      /className="(?:acct-auth-url|login-url-preview)"/,
+      `${rel} must not render raw OAuth URL preview boxes`,
+    );
+  }
+  const primitives = fs.readFileSync(path.join(srcRoot, "styles/primitives.css"), "utf8");
+  assert.match(primitives, /\.btn\s*\{[^}]*text-decoration:\s*none;/s, ".btn must suppress browser anchor underlines");
 });

@@ -145,12 +145,6 @@
   background: var(--hover);
 }
 
-.login-url-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .login-url-actions {
   display: flex;
   align-items: center;
@@ -162,28 +156,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  text-decoration: none;
 }
 
 .login-copy-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-
-.login-url-preview {
-  font-family: var(--font-code);
-  font-size: 0.82143rem;
-  color: var(--ink-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--subtle);
-  user-select: text;
-  -webkit-user-select: text;
-  cursor: auto;
 }
 
 .login-callback-form {
