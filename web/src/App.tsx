@@ -2028,7 +2028,8 @@ export function App() {
           setRefPickerOpen(false);
         }}
         onTogglePin={async (t) => {
-          await api.updateTopic(t.id, { pinned: !t.pinned });
+          const updated = await api.updateTopic(t.id, { pinned: !t.pinned });
+          updateKnownTopic(updated);
           await refreshTopics();
         }}
         onReorderTopics={(ids) => {
@@ -2231,6 +2232,13 @@ export function App() {
               onSetPrimaryProject={handleSetPrimaryProject}
               onRenameTopic={async (title) => {
                 const updated = await api.updateTopic(activeTopic.id, { title });
+                updateKnownTopic(updated);
+                await refreshTopics();
+              }}
+              onTogglePin={async () => {
+                const updated = await api.updateTopic(activeTopic.id, {
+                  pinned: !activeTopic.pinned,
+                });
                 updateKnownTopic(updated);
                 await refreshTopics();
               }}
@@ -2544,12 +2552,11 @@ export function App() {
             }}
             onOpenWork={(workId, version) => openWorkLibrary(workId, version)}
             onOpenWorks={() => openWorkLibrary(null, null)}
-            onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, pinned, agentEfforts, firstMessage, attachmentIds }) => {
+            onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, agentEfforts, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
                 leadAgentId,
                 endlessMode,
-                pinned,
                 projectIds: projectId ? [projectId] : [],
                 agentEfforts,
               });

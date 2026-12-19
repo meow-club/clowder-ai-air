@@ -6,6 +6,42 @@
   gap: 4px;
 }
 
+.chat-pin-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.chat-pin-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.chat-pin-btn.is-pinned {
+  color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.chat-pin-btn.is-pinned:hover {
+  color: var(--blue-hover);
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
+:root[data-theme="dark"] .chat-pin-btn.is-pinned:hover {
+  background: color-mix(in srgb, var(--blue) 26%, transparent);
+}
+
+.chat-pin-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .chat-wb-toggle-count {
   font-size: 11px;
   font-weight: 600;
