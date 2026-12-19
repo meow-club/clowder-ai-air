@@ -194,6 +194,11 @@ func (m *LoginManager) StartWithOptions(adapterID, methodID string, opts LoginSt
 
 	ctx, cancel := context.WithTimeout(context.Background(), loginFlowTimeout)
 	env := buildLoginEnvWithOptions(shimDir, shimPath, extra, strip)
+	if spec.ID == "antigravity" {
+		env = WithAgyAutoUpdateDisabled(env)
+	} else {
+		env = WithAgyAutoUpdateDisabledIfAgy(binPath, env)
+	}
 	homeDir, _ := os.UserHomeDir()
 
 	if strings.TrimSpace(chosen.ACPAuthMethod) != "" {

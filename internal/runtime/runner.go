@@ -522,7 +522,7 @@ func startManagedProcessWithStderr(
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	cmd.Env = env
+	cmd.Env = WithAgyAutoUpdateDisabledIfAgy(binary, env)
 	configureProcessGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()

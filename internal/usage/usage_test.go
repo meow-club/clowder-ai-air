@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1002,8 +1003,12 @@ func TestAgyPlanProbeFallbackAndGracefulFailure(t *testing.T) {
 	qs.httpClient = srv.Client()
 	qs.agyCodeAssistBaseURL = srv.URL
 	qs.agyTokenPathFn = func() string { return tokPath }
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 	qs.lookPathFn = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
 	qs.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		if !slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true") {
+			t.Errorf("%v: missing update override", args)
+		}
 		if len(args) >= 2 && args[0] == "login" && args[1] == "--status" {
 			return []byte("Signed in as free@example.com (Google OAuth).\n"), nil, nil
 		}

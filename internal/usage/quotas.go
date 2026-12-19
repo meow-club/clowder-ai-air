@@ -125,15 +125,15 @@ type QuotaService struct {
 	asyncWG    sync.WaitGroup
 
 	// Overridable hooks for deterministic unit tests.
-	codexBaseURL    string
-	zaiCNBaseURL    string
-	zaiGlobalURL    string
-	kimiCodeBaseURL string
-	moonshotCNURL   string
-	moonshotAIURL   string
-	deepseekBaseURL string
-	geminiBaseURL   string
-	devinServerURL  string
+	codexBaseURL         string
+	zaiCNBaseURL         string
+	zaiGlobalURL         string
+	kimiCodeBaseURL      string
+	moonshotCNURL        string
+	moonshotAIURL        string
+	deepseekBaseURL      string
+	geminiBaseURL        string
+	devinServerURL       string
 	grokBaseURL          string
 	googleAIUltraBaseURL string
 	agyCodeAssistBaseURL string
@@ -142,53 +142,53 @@ type QuotaService struct {
 	agyTokenPathFn       func() string
 	agyAuthProvider      func(context.Context) []byte
 	piAgentDirFn         func() string
-	kimiHomeFn      func() string
-	dshHomeFn       func() string
-	devinCredPathFn func() string
-	grokHomeFn      func() string
-	geminiHomeFn    func() string
-	envLookupFn     func(string) string
-	allowKeychain   bool
-	runCmdFn        func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
-	lookPathFn      func(file string) (string, error)
+	kimiHomeFn           func() string
+	dshHomeFn            func() string
+	devinCredPathFn      func() string
+	grokHomeFn           func() string
+	geminiHomeFn         func() string
+	envLookupFn          func(string) string
+	allowKeychain        bool
+	runCmdFn             func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
+	lookPathFn           func(file string) (string, error)
 }
 
 func NewQuotaService(st *store.Store) *QuotaService {
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	qs := &QuotaService{
-		store:           st,
-		httpClient:      newQuotaHTTPClient(),
-		ttl:             defaultQuotaTTL,
-		cached:          map[string]QuotaCard{},
-		cachedAt:        map[string]time.Time{},
-		inFlight:        map[string]*quotaProbeCall{},
-		bgInitDelay:     defaultQuotaBgInitDelay,
-		bgInterval:      defaultQuotaBgInterval,
-		lifeCtx:         lifeCtx,
-		lifeCancel:      lifeCancel,
-		codexBaseURL:    "https://chatgpt.com/backend-api",
-		zaiCNBaseURL:    "https://open.bigmodel.cn",
-		zaiGlobalURL:    "https://api.z.ai",
-		kimiCodeBaseURL: "https://api.kimi.com/coding/v1",
-		moonshotCNURL:   "https://api.moonshot.cn",
-		moonshotAIURL:   "https://api.moonshot.ai",
-		deepseekBaseURL: "https://api.deepseek.com",
-		geminiBaseURL:   "https://cloudcode-pa.googleapis.com",
-		grokBaseURL:     clowderruntime.DefaultGrokBaseURL,
+		store:                st,
+		httpClient:           newQuotaHTTPClient(),
+		ttl:                  defaultQuotaTTL,
+		cached:               map[string]QuotaCard{},
+		cachedAt:             map[string]time.Time{},
+		inFlight:             map[string]*quotaProbeCall{},
+		bgInitDelay:          defaultQuotaBgInitDelay,
+		bgInterval:           defaultQuotaBgInterval,
+		lifeCtx:              lifeCtx,
+		lifeCancel:           lifeCancel,
+		codexBaseURL:         "https://chatgpt.com/backend-api",
+		zaiCNBaseURL:         "https://open.bigmodel.cn",
+		zaiGlobalURL:         "https://api.z.ai",
+		kimiCodeBaseURL:      "https://api.kimi.com/coding/v1",
+		moonshotCNURL:        "https://api.moonshot.cn",
+		moonshotAIURL:        "https://api.moonshot.ai",
+		deepseekBaseURL:      "https://api.deepseek.com",
+		geminiBaseURL:        "https://cloudcode-pa.googleapis.com",
+		grokBaseURL:          clowderruntime.DefaultGrokBaseURL,
 		googleAIUltraBaseURL: clowderruntime.DefaultGoogleAIUltraBaseURL,
-		codexHomeFn:     defaultCodexHome,
-		claudeHomeFn:    defaultClaudeHome,
-		agyTokenPathFn:  defaultAgyTokenPath,
-		piAgentDirFn:    defaultPiAgentDir,
-		kimiHomeFn:      defaultKimiHome,
-		dshHomeFn:       defaultDSHHome,
-		devinCredPathFn: defaultDevinCredPath,
-		grokHomeFn:      defaultGrokHome,
-		geminiHomeFn:    defaultGeminiHome,
-		envLookupFn:     os.Getenv,
-		allowKeychain:   flag.Lookup("test.v") == nil,
-		runCmdFn:        runCommandDefault,
-		lookPathFn:      defaultLookPath,
+		codexHomeFn:          defaultCodexHome,
+		claudeHomeFn:         defaultClaudeHome,
+		agyTokenPathFn:       defaultAgyTokenPath,
+		piAgentDirFn:         defaultPiAgentDir,
+		kimiHomeFn:           defaultKimiHome,
+		dshHomeFn:            defaultDSHHome,
+		devinCredPathFn:      defaultDevinCredPath,
+		grokHomeFn:           defaultGrokHome,
+		geminiHomeFn:         defaultGeminiHome,
+		envLookupFn:          os.Getenv,
+		allowKeychain:        flag.Lookup("test.v") == nil,
+		runCmdFn:             runCommandDefault,
+		lookPathFn:           defaultLookPath,
 	}
 	qs.loadCacheFromStore()
 	return qs
@@ -1327,7 +1327,7 @@ func (qs *QuotaService) probeAgy(ctx context.Context, now time.Time) (QuotaCard,
 
 	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	stdout, stderr, runErr := qs.runCmdFn(reqCtx, "", nil, bin, "usage", "--json")
+	stdout, stderr, runErr := qs.runCmdFn(reqCtx, "", clowderruntime.WithAgyAutoUpdateDisabled(nil), bin, "usage", "--json")
 
 	card := QuotaCard{
 		Provider: "agy",
