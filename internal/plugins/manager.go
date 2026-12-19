@@ -316,7 +316,7 @@ func (m *Manager) ResolveAssetPath(id, relPath string) (string, error) {
 	m.mu.RLock()
 	lp, ok := m.loaded[id]
 	m.mu.RUnlock()
-	if !ok || lp.Dir == "" {
+	if !ok || lp.Dir == "" || lp.Err != "" {
 		return "", fmt.Errorf("plugin %q not found", id)
 	}
 	if lp.Manifest.Kind != "extension" {

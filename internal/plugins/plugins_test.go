@@ -455,7 +455,10 @@ func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 }
 
 func TestExtensionIcon(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(root, "qext")
 	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0755); err != nil {
 		t.Fatal(err)
@@ -504,5 +507,9 @@ func TestExtensionIcon(t *testing.T) {
 		if _, err := ParseManifest(dir); err == nil {
 			t.Errorf("accepted %s", rel)
 		}
+	}
+	m.Reload()
+	if _, err := m.ResolveAssetPath("qext", "other.png"); err == nil {
+		t.Fatal("served asset from a plugin with an invalid manifest")
 	}
 }

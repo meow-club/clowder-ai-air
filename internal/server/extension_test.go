@@ -50,7 +50,7 @@ func TestExtensionManifestAndStaticView(t *testing.T) {
 	}
 	const assets = "/api/v1/plugins/qext/assets/"
 	icon := get(assets + "hero.svg")
-	if icon.Code != http.StatusOK || icon.Body.String() != "<svg/>" || icon.Header().Get("Content-Security-Policy") != "sandbox; default-src 'none';" || icon.Header().Get("X-Content-Type-Options") != "nosniff" || icon.Header().Get("Cache-Control") != "no-cache" {
+	if icon.Code != http.StatusOK || icon.Body.String() != "<svg/>" || icon.Header().Get("Content-Security-Policy") != "sandbox; default-src 'none';" || icon.Header().Get("X-Content-Type-Options") != "nosniff" || icon.Header().Get("Cache-Control") != "no-cache" || icon.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("bad icon response: %d %v", icon.Code, icon.Header())
 	}
 	for _, rel := range []string{"other.png", "dist/index.html", "%2e%2e/clowder-plugin.json"} {

@@ -46,27 +46,32 @@ interface PluginsSettingsTabProps {
 
 type PluginsSubView = "installed" | "discover";
 
-export function PluginIcon({ plugin }: { plugin: PluginInfo | DiscoveredPlugin }) {
+type IconPlugin = PluginInfo | DiscoveredPlugin;
+
+function PluginIcon({ plugin }: { plugin: IconPlugin }) {
   // A refreshed list supplies fresh records, even when the image URL is unchanged.
-  const [failed, setFailed] = useState<typeof plugin | null>(null);
+  const [failed, setFailed] = useState<IconPlugin | null>(null);
+  return <div className="plg-icon-slot">{renderPluginIcon(plugin, failed, setFailed)}</div>;
+}
+
+export function renderPluginIcon(plugin: IconPlugin, failed: IconPlugin | null, onFailure: (p: IconPlugin) => void) {
+  if (!plugin.iconUrl || failed === plugin) {
+    return (
+      <span className="plg-icon-fallback" style={{ background: plugin.color || "#6b6962" }}>
+        {plugin.name.slice(0, 1).toUpperCase()}
+      </span>
+    );
+  }
   return (
-    <div className="plg-icon-slot">
-      {plugin.iconUrl && failed !== plugin ? (
-        <img
-          key={plugin.version}
-          src={plugin.iconUrl}
-          alt=""
-          width={22}
-          height={22}
-          draggable={false}
-          onError={() => setFailed(plugin)}
-        />
-      ) : (
-        <span className="plg-icon-fallback" style={{ background: plugin.color || "#6b6962" }}>
-          {plugin.name.slice(0, 1).toUpperCase()}
-        </span>
-      )}
-    </div>
+    <img
+      key={plugin.version}
+      src={plugin.iconUrl}
+      alt=""
+      width={22}
+      height={22}
+      draggable={false}
+      onError={() => onFailure(plugin)}
+    />
   );
 }
 
