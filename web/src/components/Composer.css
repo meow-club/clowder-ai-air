@@ -258,6 +258,27 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 32%, transparent);
 }
 
+.composer-pill.is-topic {
+  padding-left: 5.5px;
+  max-width: min(320px, calc(100% - 2px));
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 9%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
+  font-size: 0.93em;
+  font-weight: 500;
+  line-height: 1.42;
+}
+
+.composer-pill.is-topic > .composer-pill-ico {
+  color: var(--blue);
+  opacity: 0.92;
+}
+
+:root[data-theme="dark"] .composer-pill.is-topic {
+  background: color-mix(in srgb, var(--blue) 18%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 32%, transparent);
+}
+
 .composer-pill > .agent-avatar-wrap,
 .composer-pill-ico {
   align-self: center;

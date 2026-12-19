@@ -1,4 +1,5 @@
 import type { Project } from "./api";
+import { parseTopicDeepLink } from "./topicLink.ts";
 
 const SAFE_STANDARD_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp|tel):/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
@@ -115,6 +116,9 @@ export function markdownUrlTransform(value: string, key?: string): string {
   if (/^file:\/\//i.test(trimmed)) {
     return trimmed;
   }
+  if (parseTopicDeepLink(trimmed)) {
+    return trimmed;
+  }
   if (key === "src" && SAFE_DATA_IMAGE_RE.test(trimmed)) {
     return trimmed;
   }
@@ -139,15 +143,21 @@ export function markdownUrlTransform(value: string, key?: string): string {
 export type MarkdownHrefClassification =
   | { kind: "anchor" }
   | { kind: "external" }
+  | { kind: "topic"; topicId: string }
   | { kind: "file"; fileRef: string };
 
 /**
- * Classifies a Markdown link `href` into an external URL, in-page anchor, or local file reference.
+ * Classifies a Markdown link `href` into an external URL, in-page anchor, topic deep link,
+ * or local file reference.
  */
 export function classifyMarkdownHref(href: string | undefined): MarkdownHrefClassification {
   const raw = (href ?? "").trim();
   if (!raw || raw.startsWith("#")) {
     return { kind: "anchor" };
+  }
+  const topicRef = parseTopicDeepLink(raw);
+  if (topicRef) {
+    return { kind: "topic", topicId: topicRef.topicId };
   }
   if (raw.startsWith("//") || raw.startsWith("?")) {
     return { kind: "external" };

@@ -7,6 +7,7 @@ import {
   Hash,
   Image as ImageIcon,
   Layers,
+  MessageCircle,
   Music,
   Users,
 } from "lucide-react";
@@ -63,6 +64,7 @@ const PILL_CLASS_BY_KIND: Record<Exclude<HighlightKind, "plain">, string> = {
   mode: "composer-pill is-mode",
   file: "composer-pill is-file",
   work: "composer-pill is-work",
+  topic: "composer-pill is-topic",
 };
 
 function renderWorkPillIcon(work?: Work) {
@@ -133,6 +135,14 @@ function renderPillInner(seg: HighlightSegment) {
       </>
     );
   }
+  if (seg.kind === "topic" && seg.topicRef) {
+    return (
+      <>
+        <MessageCircle size={12.5} className="composer-pill-ico" />
+        <span className="composer-pill-label">{seg.topicLabel ?? seg.topicRef.topicId}</span>
+      </>
+    );
+  }
   return <span className="composer-pill-label">{seg.text}</span>;
 }
 
@@ -149,6 +159,11 @@ function pillTitle(seg: HighlightSegment): string {
       ? `作品「${seg.work.title}」(${seg.workRef.slug}${ver})（Backspace 整颗删除）`
       : `作品 ${seg.workRef.slug}${ver}（Backspace 整颗删除）`;
   }
+  if (seg.kind === "topic" && seg.topicRef) {
+    return seg.topicLabel
+      ? `话题「${seg.topicLabel}」(${seg.topicRef.raw})（Backspace 整颗删除）`
+      : `${seg.topicRef.raw}（Backspace 整颗删除）`;
+  }
   return seg.text;
 }
 
@@ -161,6 +176,7 @@ interface RichComposerInputProps {
   agents: Agent[];
   presets: CatCafePreset[];
   works?: readonly Work[];
+  topicTitles?: ReadonlyMap<string, string>;
   onChange: (nextText: string) => void;
   onSelectionChange: (sel: { start: number; end: number }) => void;
   onFocusChange: (focused: boolean) => void;
@@ -180,6 +196,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       agents,
       presets,
       works = [],
+      topicTitles,
       onChange,
       onSelectionChange,
       onFocusChange,
@@ -328,12 +345,19 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       const activeCaret =
         liveSel && liveSel.start === liveSel.end ? liveSel.start : undefined;
 
-      const segments = tokenizeComposerHighlights(value, agents, presets, activeCaret, works);
+      const segments = tokenizeComposerHighlights(
+        value,
+        agents,
+        presets,
+        activeCaret,
+        works,
+        topicTitles,
+      );
       const chipSegments = segments.filter((s) => s.isChip);
       const expectedTokens = chipSegments.map((s) => s.text);
 
       if (domChipsMatch(root, expectedTokens, value)) {
-        // Refresh portal metadata in-place (e.g. when `works` resolves a title asynchronously)
+        // Refresh portal metadata in-place (e.g. when `works` or `topicTitles` resolves a title asynchronously)
         // without tearing down the contentEditable DOM or disturbing the caret.
         setPillHosts((prev) => {
           if (prev.length !== chipSegments.length) return prev;
@@ -344,6 +368,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
               host.seg.workLabel === nextSeg.workLabel &&
               host.seg.work?.kind === nextSeg.work?.kind &&
               host.seg.work?.latestVersion === nextSeg.work?.latestVersion &&
+              host.seg.topicLabel === nextSeg.topicLabel &&
               host.seg.agent?.displayName === nextSeg.agent?.displayName &&
               host.seg.agent?.avatar === nextSeg.agent?.avatar
             ) {
@@ -431,7 +456,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
         };
         onSelectionChange(lastSelectionRef.current);
       }
-    }, [value, agents, presets, works, caretTick, onSelectionChange]);
+    }, [value, agents, presets, works, topicTitles, caretTick, onSelectionChange]);
 
     const handleInput = () => {
       const root = editorRef.current;

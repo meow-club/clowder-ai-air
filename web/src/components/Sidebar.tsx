@@ -61,6 +61,11 @@ import {
 } from "../lib/topicTags";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { SidebarViewMenu, SORT_LABEL } from "./SidebarViewMenu";
+import {
+  TopicContextMenu,
+  TopicContextToast,
+  type TopicContextMenuState,
+} from "./TopicContextMenu";
 import "./Sidebar.css";
 
 const isMacPlatform =
@@ -88,10 +93,16 @@ interface SidebarProps {
   onToggleInbox: () => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
+  onRenameTopic?: (t: Topic, nextTitle: string) => void | Promise<void>;
+  onInsertTopicRef?: (t: Topic) => void;
+  onMarkTopicUnread?: (t: Topic) => void;
+  onMarkTopicRead?: (t: Topic) => void;
+  manuallyUnreadTopicId?: string | null;
   onReorderTopics?: (orderedMainIds: string[]) => void;
   onArchiveTopic: (t: Topic) => void;
   onArchiveTagBranch?: (tagPath: string) => void;
   onUnarchiveTopic?: (t: Topic) => void;
+  onDeleteTopic?: (t: Topic) => void;
   onSpawnSubtopic?: (sourceTopic: Topic, tagPath?: string) => void;
   onNewTopicWithTag?: (tagPath: string) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
@@ -135,10 +146,16 @@ export function Sidebar({
   onToggleInbox,
   onNewTopic,
   onTogglePin,
+  onRenameTopic,
+  onInsertTopicRef,
+  onMarkTopicUnread,
+  onMarkTopicRead,
+  manuallyUnreadTopicId = null,
   onReorderTopics,
   onArchiveTopic,
   onArchiveTagBranch,
   onUnarchiveTopic,
+  onDeleteTopic,
   onSpawnSubtopic,
   onNewTopicWithTag,
   onNewTopicWithProject,
@@ -155,6 +172,75 @@ export function Sidebar({
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
   const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<TopicContextMenuState | null>(null);
+  const [ctxToast, setCtxToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const ctxToastTimerRef = useRef<number | null>(null);
+  const [renamingTopicId, setRenamingTopicId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameCommittedRef = useRef(false);
+
+  const showCtxToast = useCallback((text: string, isError = false) => {
+    if (ctxToastTimerRef.current !== null) {
+      window.clearTimeout(ctxToastTimerRef.current);
+    }
+    setCtxToast({ text, isError });
+    ctxToastTimerRef.current = window.setTimeout(() => {
+      setCtxToast(null);
+      ctxToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (ctxToastTimerRef.current !== null) {
+        window.clearTimeout(ctxToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!renamingTopicId) return;
+    const el = renameInputRef.current;
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, [renamingTopicId]);
+
+  const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({ topic, x: e.clientX, y: e.clientY });
+  }, []);
+
+  const closeTopicContextMenu = useCallback(() => {
+    setCtxMenu(null);
+  }, []);
+
+  const startRenameTopic = useCallback((topic: Topic) => {
+    renameCommittedRef.current = false;
+    setRenamingTopicId(topic.id);
+    setRenameDraft(topic.title);
+  }, []);
+
+  const cancelRenameTopic = useCallback(() => {
+    renameCommittedRef.current = true;
+    setRenamingTopicId(null);
+  }, []);
+
+  const commitRenameTopic = useCallback(
+    (topic: Topic) => {
+      if (renameCommittedRef.current) return;
+      renameCommittedRef.current = true;
+      const next = renameDraft.trim();
+      setRenamingTopicId(null);
+      if (next && next !== topic.title && onRenameTopic) {
+        void onRenameTopic(topic, next);
+      }
+    },
+    [renameDraft, onRenameTopic],
+  );
   const [viewPrefs, setViewPrefs] = useState<SidebarViewPrefs>(() => readSidebarViewPrefs());
   const [projectOrder, setProjectOrder] = useState<string[]>(() => readSidebarProjectOrder());
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Record<string, boolean>>(() =>
@@ -414,7 +500,7 @@ export function Sidebar({
     ) => {
       if (e.button !== 0 || opts.totalInZone <= 1) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest("button, .topic-row-actions")) return;
+      if (target?.closest("button, input, .topic-row-actions")) return;
 
       dragStateRef.current = {
         kind: opts.kind,
@@ -686,6 +772,36 @@ export function Sidebar({
     pinnedZone: boolean;
   };
 
+  const renderTopicTitleContent = (t: Topic) => {
+    if (renamingTopicId === t.id) {
+      return (
+        <input
+          ref={renameInputRef}
+          type="text"
+          className="topic-row-rename-input"
+          value={renameDraft}
+          aria-label="重命名话题"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.stopPropagation()}
+          onChange={(e) => setRenameDraft(e.target.value)}
+          onBlur={() => commitRenameTopic(t)}
+          onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitRenameTopic(t);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              cancelRenameTopic();
+            }
+          }}
+        />
+      );
+    }
+    return <span className="topic-row-title">{t.title}</span>;
+  };
+
   const renderTopicRow = (
     t: Topic,
     urgentStyle: boolean,
@@ -694,7 +810,11 @@ export function Sidebar({
   ) => {
     const st = STATUS_META[t.status] ?? (urgentStyle ? STATUS_META.needs_reply : STATUS_META.idle);
     const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
-    const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
+    const unread =
+      (!isSelected || t.id === manuallyUnreadTopicId) &&
+      !t.archived &&
+      (t.unreadCount ?? 0) > 0;
+    const isCtxOpen = ctxMenu?.topic.id === t.id;
     const isWorking = t.status === "working";
     const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
 
@@ -720,12 +840,13 @@ export function Sidebar({
       return (
         <div
           key={t.id}
-          className={`topic-row${isSelected ? " is-selected" : ""}`}
+          className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
           onClick={() => onSelectTopic(t.id)}
+          onContextMenu={(e) => openTopicContextMenu(e, t)}
         >
           <div className="topic-row-top">
             <span className="dot" style={{ background: st.color }} />
-            <span className="topic-row-title">{t.title}</span>
+            {renderTopicTitleContent(t)}
             {t.endlessMode && !t.archived && (
               <InfinityIcon size={12} className="topic-row-endless" aria-label="无穷模式" />
             )}
@@ -734,6 +855,11 @@ export function Sidebar({
             )}
             {t.pinned && (
               <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
+            )}
+            {unread && (
+              <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+                {t.unreadCount > 99 ? "99+" : t.unreadCount}
+              </span>
             )}
             <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
               <button
@@ -770,7 +896,7 @@ export function Sidebar({
       <div
         key={t.id}
         data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
-        className={`topic-row is-compact${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+        className={`topic-row is-compact${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
         onPointerDown={
           isDraggable
             ? (e) =>
@@ -801,9 +927,10 @@ export function Sidebar({
           }
           onSelectTopic(t.id);
         }}
+        onContextMenu={(e) => openTopicContextMenu(e, t)}
       >
         <div className="topic-row-top">
-          <span className="topic-row-title">{t.title}</span>
+          {renderTopicTitleContent(t)}
           {extraProjectCount > 0 && (
             <span
               className="topic-row-multi-proj"
@@ -1026,7 +1153,11 @@ export function Sidebar({
             const t = row.topic!;
             const st = STATUS_META[t.status] ?? STATUS_META.idle;
             const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
-            const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
+            const unread =
+              (!isSelected || t.id === manuallyUnreadTopicId) &&
+              !t.archived &&
+              (t.unreadCount ?? 0) > 0;
+            const isCtxOpen = ctxMenu?.topic.id === t.id;
             const isWorking = t.status === "working";
             const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
             const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
@@ -1039,7 +1170,7 @@ export function Sidebar({
             return (
               <div
                 key={`${groupId}:${row.key}`}
-                className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
+                className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
                 style={{ paddingLeft: `${padLeft}px` }}
                 onClick={() => {
                   if (suppressClickRef.current) {
@@ -1048,6 +1179,7 @@ export function Sidebar({
                   }
                   onSelectTopic(t.id);
                 }}
+                onContextMenu={(e) => openTopicContextMenu(e, t)}
               >
                 {guides.map((left) => (
                   <span
@@ -1072,7 +1204,7 @@ export function Sidebar({
                       <ChevronRight size={11} />
                     </button>
                   )}
-                  <span className="topic-row-title">{t.title}</span>
+                  {renderTopicTitleContent(t)}
                   {extraProjectCount > 0 && (
                     <span
                       className="topic-row-multi-proj"
@@ -1696,6 +1828,27 @@ export function Sidebar({
           onResetFilters={resetFilters}
         />
       )}
+      <TopicContextMenu
+        menu={ctxMenu}
+        canInsertToComposer={Boolean(
+          onInsertTopicRef &&
+            ctxMenu &&
+            (newTopicActive || (chatViewActive && activeTopicId && ctxMenu.topic.id !== activeTopicId)),
+        )}
+        isManuallyUnread={Boolean(ctxMenu && ctxMenu.topic.id === manuallyUnreadTopicId)}
+        onClose={closeTopicContextMenu}
+        onTogglePin={onTogglePin}
+        onStartRename={startRenameTopic}
+        onSpawnSubtopic={onSpawnSubtopic}
+        onInsertTopicRef={onInsertTopicRef}
+        onMarkTopicUnread={onMarkTopicUnread}
+        onMarkTopicRead={onMarkTopicRead}
+        onArchiveTopic={onArchiveTopic}
+        onUnarchiveTopic={onUnarchiveTopic}
+        onDeleteTopic={onDeleteTopic}
+        onNotify={showCtxToast}
+      />
+      <TopicContextToast toast={ctxToast} />
     </aside>
   );
 }

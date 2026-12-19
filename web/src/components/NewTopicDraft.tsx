@@ -38,6 +38,8 @@ interface NewTopicDraftProps {
   agents: Agent[];
   harnesses?: DetectedHarness[];
   topics?: Topic[];
+  topicTitles?: ReadonlyMap<string, string>;
+  onEnsureTopicTitles?: (topicIds: readonly string[]) => void;
   works: Work[];
   focusTick?: number;
   presetProject?: { projectId: string | null; tick: number } | null;
@@ -68,6 +70,8 @@ export function NewTopicDraft({
   agents,
   harnesses = [],
   topics = [],
+  topicTitles,
+  onEnsureTopicTitles,
   works,
   focusTick = 0,
   presetProject = null,
@@ -379,6 +383,8 @@ export function NewTopicDraft({
             leadAgentId={leadAgentId}
             agents={agents}
             works={works}
+            topicTitles={topicTitles}
+            onEnsureTopicTitles={onEnsureTopicTitles}
             harnesses={harnesses}
             agentEfforts={agentEfforts}
             onChangeAgentEfforts={(next) => setAgentEfforts(next)}
