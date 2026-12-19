@@ -155,3 +155,36 @@ func TestDesktopFallbackSafety(t *testing.T) {
 		t.Fatal("non-init error fell back")
 	}
 }
+
+func TestHideHandedOverDesktopUIOrder(t *testing.T) {
+	var calls []string
+	origDock := hidePredecessorFromDockFn
+	hidePredecessorFromDockFn = func() { calls = append(calls, "dock") }
+	t.Cleanup(func() { hidePredecessorFromDockFn = origDock })
+
+	hideHandedOverDesktopUI(
+		func(fn func()) {
+			calls = append(calls, "invoke")
+			fn()
+		},
+		func() { calls = append(calls, "window") },
+		func() { calls = append(calls, "tray") },
+	)
+
+	want := "invoke,window,tray,dock"
+	if got := strings.Join(calls, ","); got != want {
+		t.Fatalf("unexpected call order: got %q, want %q", got, want)
+	}
+}
+
+func TestHideHandedOverDesktopUIWithoutInvokeStillHidesDock(t *testing.T) {
+	dockHidden := false
+	origDock := hidePredecessorFromDockFn
+	hidePredecessorFromDockFn = func() { dockHidden = true }
+	t.Cleanup(func() { hidePredecessorFromDockFn = origDock })
+
+	hideHandedOverDesktopUI(nil, nil, nil)
+	if !dockHidden {
+		t.Fatal("expected hidePredecessorFromDockFn to be called when invoke is nil")
+	}
+}

@@ -80,9 +80,10 @@ func main() {
 	}
 
 	var (
-		quitting atomic.Bool
-		uiReady  atomic.Bool
-		uiMu     sync.Mutex
+		quitting     atomic.Bool
+		handedOver   atomic.Bool
+		uiReady      atomic.Bool
+		uiMu         sync.Mutex
 		app          *application.App
 		mainWin      *application.WebviewWindow
 		tray         *application.SystemTray
@@ -99,6 +100,7 @@ func main() {
 		BeforeGive: releaseDesktopInstance,
 		OnRollback: retakeDesktopInstance,
 		OnHandedOver: func(res server.HandoverResult) {
+			handedOver.Store(true)
 			log.Printf("desktop hot handover: successor pid=%d (%s) is serving %s; hiding predecessor UI while draining %d topic(s)",
 				res.NewPID, res.NewVersion, res.Addr, len(res.DrainingTopics))
 			uiMu.Lock()
@@ -113,16 +115,19 @@ func main() {
 			if br != nil {
 				_ = br.Close()
 			}
+			var invoke func(func())
 			if a != nil {
-				application.InvokeAsync(func() {
-					if w != nil {
-						w.Hide()
-					}
-					if t != nil {
-						t.Destroy()
-					}
-				})
+				invoke = application.InvokeAsync
 			}
+			var hideWin func()
+			if w != nil {
+				hideWin = func() { w.Hide() }
+			}
+			var destroyTray func()
+			if t != nil {
+				destroyTray = t.Destroy
+			}
+			hideHandedOverDesktopUI(invoke, hideWin, destroyTray)
 		},
 		OnDrained: func() {
 			quitting.Store(true)
@@ -175,6 +180,9 @@ func main() {
 	}
 
 	showMainWindow := func() {
+		if handedOver.Load() {
+			return
+		}
 		uiMu.Lock()
 		w := mainWin
 		uiMu.Unlock()
@@ -592,6 +600,27 @@ func resolveCLIBinary() string {
 func isExecutableFile(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir()
+}
+
+var hidePredecessorFromDockFn = hidePredecessorFromDock
+
+func hideHandedOverDesktopUI(invoke func(func()), hideWindow func(), destroyTray func()) {
+	hide := func() {
+		if hideWindow != nil {
+			hideWindow()
+		}
+		if destroyTray != nil {
+			destroyTray()
+		}
+		if hidePredecessorFromDockFn != nil {
+			hidePredecessorFromDockFn()
+		}
+	}
+	if invoke != nil {
+		invoke(hide)
+		return
+	}
+	hide()
 }
 
 func filterDesktopArgs(args []string) []string {
