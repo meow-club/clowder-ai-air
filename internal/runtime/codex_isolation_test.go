@@ -149,7 +149,7 @@ func init() {
 		case "turn/start":
 			const turn = `{"id":"turn-root","items":[],"status":"inProgress"}`
 			reply(`{"turn":` + turn + `}`)
-			notify("turn/started", `{"threadId":"th-root","turn":`+turn+`}`)
+			notify("thread/tokenUsage/updated", codexUsageParams(rootScopeFields, 20))
 			notify("thread/started", childThread)
 			notify("turn/started", `{"threadId":"th-sub","turn":{"id":"turn-sub","items":[],"status":"inProgress"}}`)
 			notify("item/agentMessage/delta", childText)
@@ -216,7 +216,7 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 					}
 				case EventUsage:
 					usage++
-					if e.InputTokens != 42 {
+					if (usage == 1 && e.InputTokens != 20) || (usage == 2 && e.InputTokens != 42) {
 						t.Fatalf("usage: %+v", e)
 					}
 				case EventDone:
@@ -225,7 +225,7 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 					t.Fatalf("unexpected event: %+v", e)
 				}
 			}
-			if text != "readyafter" || usage != 1 || done != 1 || initCount != 1 {
+			if text != "readyafter" || usage != 2 || done != 1 || initCount != 1 {
 				t.Fatalf("text=%q usage=%d done=%d init=%d", text, usage, done, initCount)
 			}
 		})
@@ -252,6 +252,99 @@ func TestCodexModelServiceTiers(t *testing.T) {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || string(fields["serviceTiers"]) != want {
 			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+}
+
+func TestCodexResumeTurnUsage(t *testing.T) {
+	// Previous turn replay and 15 calls from a real rollout.
+	samples := []struct{ total, last codexTokenCounts }{
+		{codexTokenCounts{653264, 608716, 0, 3983, 365}, codexTokenCounts{54618, 53945, 0, 1172, 127}},
+		{codexTokenCounts{714788, 663331, 0, 4234, 365}, codexTokenCounts{61524, 54615, 0, 251, 0}},
+		{codexTokenCounts{779555, 724852, 0, 4376, 365}, codexTokenCounts{64767, 61521, 0, 142, 0}},
+		{codexTokenCounts{847538, 789616, 0, 4701, 435}, codexTokenCounts{67983, 64764, 0, 325, 70}},
+		{codexTokenCounts{920249, 857596, 0, 5005, 519}, codexTokenCounts{72711, 67980, 0, 304, 84}},
+		{codexTokenCounts{993409, 930304, 0, 5246, 577}, codexTokenCounts{73160, 72708, 0, 241, 58}},
+		{codexTokenCounts{1068505, 1003461, 0, 5435, 634}, codexTokenCounts{75096, 73157, 0, 189, 57}},
+		{codexTokenCounts{1144014, 1078554, 0, 5754, 696}, codexTokenCounts{75509, 75093, 0, 319, 62}},
+		{codexTokenCounts{1221288, 1154060, 0, 5900, 716}, codexTokenCounts{77274, 75506, 0, 146, 20}},
+		{codexTokenCounts{1299061, 1231331, 0, 6007, 716}, codexTokenCounts{77773, 77271, 0, 107, 0}},
+		{codexTokenCounts{1377138, 1309101, 0, 6099, 716}, codexTokenCounts{78077, 77770, 0, 92, 0}},
+		{codexTokenCounts{1455544, 1387175, 0, 6237, 728}, codexTokenCounts{78406, 78074, 0, 138, 12}},
+		{codexTokenCounts{1534820, 1465578, 0, 6264, 728}, codexTokenCounts{79276, 78403, 0, 27, 0}},
+		{codexTokenCounts{1614355, 1544835, 0, 6409, 737}, codexTokenCounts{79535, 79257, 0, 145, 9}},
+		{codexTokenCounts{1694132, 1624354, 0, 6508, 744}, codexTokenCounts{79777, 79519, 0, 99, 7}},
+		{codexTokenCounts{1774286, 1704128, 0, 7305, 757}, codexTokenCounts{80154, 79774, 0, 797, 13}},
+	}
+	p := codexAppServerParser{isResume: true}
+	p.SetRootThread("th-root")
+	var got []Event
+	send := func(scope string, i int) {
+		b, err := json.Marshal(map[string]any{"last": samples[i].last, "total": samples[i].total})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.HandleNotification("thread/tokenUsage/updated", json.RawMessage(`{`+scope+`"tokenUsage":`+string(b)+`}`), func(e Event) { got = append(got, e) })
+	}
+	const old = `"threadId":"th-root","turnId":"old",`
+	send(old, 0)
+	p.SetRootTurn("turn-root")
+	for i := 1; i < len(samples); i++ {
+		send(childScope, 15)
+		send(old, 15)
+		send(rootScopeFields, i)
+		send(rootScopeFields, i)
+		if len(got) != i {
+			t.Fatalf("step %d: %+v", i, got)
+		}
+		u := got[i-1]
+		if u.InputTokens+u.CacheReadTokens+u.OutputTokens != samples[i].total.InputTokens+samples[i].total.OutputTokens-657247 {
+			t.Fatalf("step %d: %+v", i, u)
+		}
+	}
+	u := got[14]
+	if got[0].InputTokens+got[0].CacheReadTokens+got[0].OutputTokens != 61775 || u.InputTokens != 25610 || u.CacheReadTokens != 1095412 || u.CacheWriteTokens != 0 || u.OutputTokens != 3322 || u.ReasoningTokens != 392 {
+		t.Fatalf("first=%+v final=%+v", got[0], u)
+	}
+}
+
+func TestCodexPartialUsageAndCounterReset(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		p := codexAppServerParser{isResume: resume}
+		p.SetRootTurn("turn-root")
+		var got []Event
+		send := func(fields string) {
+			p.HandleNotification("thread/tokenUsage/updated", json.RawMessage(`{`+rootScopeFields+`"tokenUsage":{`+fields+`}}`), func(e Event) { got = append(got, e) })
+		}
+		send(`"total":{"inputTokens":100}`)
+		base := 100
+		if resume {
+			base = 0
+		}
+		if len(got) != base/100 {
+			t.Fatalf("resume=%v: %+v", resume, got)
+		}
+		got = nil
+		send(`"last":{"inputTokens":10}`)
+		send(`"last":{"inputTokens":10}`)
+		send(`"total":{"inputTokens":125}`)
+		send(`"total":{"inputTokens":5}`)
+		send(`"total":{"inputTokens":130}`)
+		send(`"total":{"inputTokens":3},"last":{"inputTokens":3}`)
+		send(`"total":{"inputTokens":4}`)
+		p.HandleNotification("model/rerouted", json.RawMessage(`{"fromModel":"a","toModel":"b"}`), func(Event) {})
+		send(`"last":{"cacheWriteInputTokens":7}`)
+		send(`"last":{"reasoningOutputTokens":2}`)
+		if len(got) != 8 {
+			t.Fatalf("%+v", got)
+		}
+		for i, n := range []int{10, 20, 25, 30, 33, 34, 34, 34} {
+			if got[i].InputTokens != base+n {
+				t.Fatalf("step %d: %+v", i, got[i])
+			}
+		}
+		if u := got[7]; u.Model != "b" || u.CacheWriteTokens != 7 || u.ReasoningTokens != 2 {
+			t.Fatalf("%+v", u)
 		}
 	}
 }
