@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
+import { ChevronRight, FolderOpen, HardDrive, RefreshCw, Search, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
@@ -225,9 +225,37 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
             {snapshot.volumes?.map(v => <span key={v.name}>{v.name} {size(v.free)} / {size(v.total)}</span>)}
           </div>
         </div>
-        <div className="storage-line">
-          <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={L("搜索名称或路径", "Search name or path")} />
-          <SelectField variant="filter" value={group} onChange={setGroup} options={[{ value: "", label: L("全部分类", "All categories") }, ...groups]} />
+        <div className="storage-filter-bar">
+          <div className="storage-search">
+            <Search size={14} className="storage-search-ic" aria-hidden="true" />
+            <input
+              type="text"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder={L("搜索名称或路径", "Search name or path")}
+              aria-label={L("搜索名称或路径", "Search name or path")}
+            />
+            {query && (
+              <button
+                type="button"
+                className="storage-search-clear"
+                aria-label={L("清空搜索", "Clear search")}
+                onClick={() => setQuery("")}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <SelectField
+            variant="filter"
+            defaultValue=""
+            align="right"
+            ariaLabel={L("按分类筛选", "Filter by category")}
+            className="storage-filter-select"
+            value={group}
+            onChange={setGroup}
+            options={[{ value: "", label: L("全部分类", "All categories") }, ...groups]}
+          />
         </div>
         {groups.map(g => {
           if (group && group !== g.value) return null;
