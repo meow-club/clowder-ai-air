@@ -254,6 +254,10 @@ export function GeneralSettingsTab({
 
   const desktopApp = isDesktopApp();
   const badgePlatform = desktopApp && getDesktopPlatform();
+  const badgeHint = L(
+    "同时控制托盘或菜单栏未读数，不影响应用内未读",
+    "Also controls tray or menu bar counts. In-app counts stay visible.",
+  );
   const canOpenDesktopSettings = Boolean(getDesktopBridgeInfo()?.canOpenSettings);
 
   useEffect(() => {
@@ -973,36 +977,41 @@ export function GeneralSettingsTab({
         {(badgePlatform === "windows" || badgePlatform === "darwin") && (
           <>
             <div className="general-inset-row">
-              <div className="general-row-copy">
-                <div className="general-row-title">
-                  {badgePlatform === "windows"
-                    ? L("任务栏未读角标", "Taskbar unread badge")
-                    : L("应用图标未读数", "App icon unread count")}
-                </div>
-                <div className="general-row-hint">
-                  {L("同时控制托盘或菜单栏未读数，不影响应用内未读", "Also controls tray or menu bar counts. In-app counts stay visible.")}
+              <div className="general-row-copy" title={badgeHint}>
+                <div className="general-row-inline">
+                  <span className="general-row-title">
+                    {badgePlatform === "windows"
+                      ? L("任务栏未读角标", "Taskbar unread badge")
+                      : L("应用图标未读数", "App icon unread count")}
+                  </span>
+                  <span className="general-row-hint">{badgeHint}</span>
                 </div>
                 {onRetryBadge && (
-                  <div role="alert">
-                    {L("未能确认桌面角标更新", "Could not confirm the badge update")}{" "}
-                    <button type="button" className="btn btn-sm" onClick={onRetryBadge}>
+                  <div className="general-style-feedback" role="alert" aria-live="assertive" style={{ marginTop: 6 }}>
+                    <AlertCircle size={13} aria-hidden="true" className="general-style-feedback-icon" />
+                    <span className="general-style-feedback-text">
+                      {L("未能确认桌面角标更新", "Could not confirm the badge update")}
+                    </span>
+                    <button type="button" className="general-style-feedback-btn" onClick={onRetryBadge}>
                       {L("重试", "Retry")}
                     </button>
                   </div>
                 )}
               </div>
-              <div className="theme-seg">
-                {[true, false].map((enabled) => (
-                  <button
-                    key={String(enabled)}
-                    type="button"
-                    aria-pressed={notificationPrefs.desktopBadgeEnabled === enabled}
-                    className={notificationPrefs.desktopBadgeEnabled === enabled ? "theme-seg-btn is-active" : "theme-seg-btn"}
-                    onClick={() => onChangeNotificationPrefs({ ...notificationPrefs, desktopBadgeEnabled: enabled })}
-                  >
-                    {enabled ? L("开启", "On") : L("关闭", "Off")}
-                  </button>
-                ))}
+              <div className="general-row-ctrl">
+                <div className="theme-seg">
+                  {[true, false].map((enabled) => (
+                    <button
+                      key={String(enabled)}
+                      type="button"
+                      aria-pressed={notificationPrefs.desktopBadgeEnabled === enabled}
+                      className={notificationPrefs.desktopBadgeEnabled === enabled ? "theme-seg-btn is-active" : "theme-seg-btn"}
+                      onClick={() => onChangeNotificationPrefs({ ...notificationPrefs, desktopBadgeEnabled: enabled })}
+                    >
+                      {enabled ? L("开启", "On") : L("关闭", "Off")}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
             <div className="inset-div" />
