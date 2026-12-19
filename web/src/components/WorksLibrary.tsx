@@ -208,6 +208,7 @@ export function WorksLibrary({
               <Layers size={20} />
             </span>
             <h3>还没有已发布的作品</h3>
+            <p>对话截图和内嵌原型可在预览工具栏点击「存为作品」收录。</p>
             <p>
               当成员完成交互原型、图表、报告或媒体成品后，运行{" "}
               <code>clowder work publish &lt;文件&gt;</code>{" "}
@@ -217,7 +218,7 @@ export function WorksLibrary({
         ) : filtered.length === 0 ? (
           <div className="works-empty">
             <h3>没有匹配的作品</h3>
-            <p>试试切换类型筛选或清空关键词。</p>
+            <p>{!query && (kindFilter === "image" || kindFilter === "html") ? "在对话图片或原型预览中点击「存为作品」，即可收录到这里。" : "试试切换类型筛选或清空关键词。"}</p>
           </div>
         ) : viewMode === "grid" ? (
           <div className="works-grid">

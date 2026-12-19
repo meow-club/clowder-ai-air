@@ -307,3 +307,24 @@ func TestWorksPublishDuringDMTurnDoesNotPollutePublicTimeline(t *testing.T) {
 		t.Fatalf("expected work card to attach onto active DM reply message, msgs=%+v", msgs)
 	}
 }
+
+func TestWorksSavePreviewSilently(t *testing.T) {
+	srv, st, _, _, _ := newAttachmentTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	ctx := context.Background()
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "preview"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := uploadMultipartWork(t, ts.URL, map[string]string{"topicId": topic.ID, "silent": "1", "slug": "saved-example"}, "preview.html", []byte("<b>Example</b>"))
+	defer resp.Body.Close()
+	var result struct{ Work store.Work }
+	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil || resp.StatusCode != http.StatusCreated || result.Work.TopicID != topic.ID || result.Work.Kind != store.WorkKindHTML {
+		t.Fatalf("publish: %d %+v %v", resp.StatusCode, result, err)
+	}
+	messages, err := st.ListMessages(ctx, topic.ID, 0)
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("unexpected timeline: %v %v", messages, err)
+	}
+}

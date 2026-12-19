@@ -91,3 +91,15 @@
   background: var(--danger);
   color: #fff;
 }
+
+.file-ctx-toast.save-work-notice {
+  pointer-events: auto;
+}
+
+.save-work-notice button {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}

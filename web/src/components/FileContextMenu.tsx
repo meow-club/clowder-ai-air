@@ -1,3 +1,4 @@
+import { SaveWorkButton } from "./SaveWork";
 import {
   Copy,
   Download,
@@ -415,6 +416,7 @@ export function FileActionProvider({
           <div className="file-ctx-sep" role="separator" />
 
           <div className="file-ctx-group">
+            {target.imageSrc && <SaveWorkButton className="file-ctx-item" close={closeMenu} source={{ src: target.imageSrc, name: trimmedLabel || "图片" }} />}
             {target.imageSrc && typeof ClipboardItem !== "undefined" && (
               <button
                 type="button"
@@ -609,6 +611,7 @@ export function FileActionProvider({
             <span>引用到输入框</span>
           </button>
 
+          {isImage && effectiveImageSrc && <SaveWorkButton className="file-ctx-item" close={closeMenu} source={{ src: effectiveImageSrc, name: target.label || target.fileRef }} />}
           {isImage && effectiveImageSrc && typeof ClipboardItem !== "undefined" && (
             <button
               type="button"

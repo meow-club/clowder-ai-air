@@ -1178,6 +1178,7 @@ export function WorkPreviewSurface({
 
       {imageZoomOpen && work.kind === "image" && (
         <ImageLightbox
+          hideSaveWork
           src={rawUrl}
           alt={work.title}
           onClose={() => setImageZoomOpen(false)}
