@@ -305,25 +305,64 @@ test("all tab kinds share one unified right workbench tab strip, pin across work
   assert.deepEqual(readTopicWorkbench("b", storage), EMPTY_TOPIC_WORKBENCH);
 });
 
-test("closing any tab picks its adjacent neighbour across mixed tab kinds", () => {
+test("closing any tab picks its adjacent neighbour and restores auto-opened workbench state", () => {
   const one = makeWorkCenterTab(board);
   const diff = diffTab("diff");
   const two = makeWorkCenterTab({ ...board, id: "wk_other" });
+  // Started closed -> opening tabs marks sceneOpenedByTab, closing the final tab collapses it.
   let state = upsertTab(upsertTab(upsertTab(EMPTY_TOPIC_WORKBENCH, one), diff), two);
   assert.equal(state.activeTabId, two.id);
+  assert.equal(state.sceneOpen, true);
+  assert.equal(state.sceneOpenedByTab, true);
 
-  // Closing last tab (`two`) falls back to its left neighbour (`diff`).
+  // Closing last tab (`two`) falls back to its left neighbour (`diff`) while keeping panel open.
   state = closeTab(state, two.id);
   assert.equal(state.activeTabId, diff.id);
+  assert.equal(state.sceneOpen, true);
+  assert.equal(state.sceneOpenedByTab, true);
 
   // Closing `diff` falls back to `one`.
   state = closeTab(state, diff.id);
   assert.equal(state.activeTabId, one.id);
 
-  // Closing final tab returns to browse view with workbench open.
+  // Closing final tab collapses the panel back to closed.
   state = closeTab(state, one.id);
   assert.equal(state.activeTabId, undefined);
-  assert.equal(state.sceneOpen, true);
+  assert.equal(state.sceneOpen, false);
+  assert.equal(state.sceneOpenedByTab, undefined);
+
+  // Started already open on Files -> closing final tab keeps Files open at browse width.
+  let preOpened = setSceneOpen(EMPTY_TOPIC_WORKBENCH, true);
+  preOpened = upsertTab(preOpened, one);
+  assert.equal(preOpened.sceneOpenedByTab, undefined);
+  preOpened = closeTab(preOpened, one.id);
+  assert.equal(preOpened.activeTabId, undefined);
+  assert.equal(preOpened.sceneOpen, true);
+
+  // Explicitly switching to Files/Works/Changes clears sceneOpenedByTab so closing a background tab keeps Files open.
+  let switchedToBrowse = upsertTab(EMPTY_TOPIC_WORKBENCH, one);
+  assert.equal(switchedToBrowse.sceneOpenedByTab, true);
+  switchedToBrowse = selectTab(switchedToBrowse, undefined);
+  assert.equal(switchedToBrowse.activeTabId, undefined);
+  assert.equal(switchedToBrowse.sceneOpen, true);
+  assert.equal(switchedToBrowse.sceneOpenedByTab, undefined);
+  switchedToBrowse = closeTab(switchedToBrowse, one.id);
+  assert.equal(switchedToBrowse.tabs.length, 0);
+  assert.equal(switchedToBrowse.sceneOpen, true);
+
+  // Transient visual that auto-opened a closed panel collapses cleanly when dropped on reload.
+  const transientAutoOpen = upsertTab(EMPTY_TOPIC_WORKBENCH, {
+    kind: "visual",
+    title: "临时预览",
+    id: "visual:tmp",
+    html: "<p>hi</p>",
+  });
+  assert.equal(transientAutoOpen.sceneOpen, true);
+  assert.equal(transientAutoOpen.sceneOpenedByTab, true);
+  const afterReload = sanitizeTopicWorkbench(transientAutoOpen);
+  assert.equal(afterReload.tabs.length, 0);
+  assert.equal(afterReload.sceneOpen, false);
+  assert.equal(afterReload.sceneOpenedByTab, undefined);
 });
 
 test("restore rejects invalid versions, drops transient HTML, and migrates legacy activePreviewId", () => {

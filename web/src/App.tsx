@@ -1573,7 +1573,7 @@ export function App() {
 
   const showCompanion = companion && companion.config.topicId === activeTopic?.id &&
     !(sceneOpen && workbenchTabs.length > 0);
-  const isViewingWorkbenchTab = Boolean(activeWorkbenchTab);
+  const isViewingWorkbenchTab = !showCompanion && Boolean(activeWorkbenchTab);
   const effectiveSceneWidth = isViewingWorkbenchTab
     ? activeWorkbench.sceneWidthRatio !== undefined
       ? sceneWidthFromRatio(activeWorkbench.sceneWidthRatio, viewportWidth, sceneMaxWidth)

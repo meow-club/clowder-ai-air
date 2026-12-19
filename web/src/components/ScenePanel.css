@@ -25,7 +25,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  body:not(.is-col-resizing) .scene-col.has-wb-tabs:not(.is-expanded) {
+  body:not(.is-col-resizing) .scene-col:not(.is-expanded) {
     transition: width 180ms ease-out;
   }
 }
