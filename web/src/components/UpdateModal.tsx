@@ -17,6 +17,7 @@ import {
   isPrereleaseVersion,
   openUpdateModal,
   openUpdateReleasePage,
+  refreshAppUpdateIfStale,
   type AppUpdateViewState,
 } from "../lib/appUpdate";
 import {
@@ -80,6 +81,11 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
       setView(defaultChangelogView(modalMode));
     }
   }, [modalOpen, modalMode]);
+
+  useEffect(() => {
+    if (!modalOpen || isHistory || !status.available) return;
+    void refreshAppUpdateIfStale();
+  }, [modalOpen, isHistory, status.available]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -241,7 +247,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
     ? L("刷新页面", "Reload page")
     : status.state === "waiting_idle"
       ? L("立即重启", "Restart now")
-      : status.error || actionError
+      : effectiveErr
         ? L("重试更新", "Retry update")
         : L("立即更新", "Update now");
 
@@ -532,6 +538,17 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
               </>
             ) : status.available || reloadNeeded ? (
               <>
+                {!reloadNeeded && status.state !== "waiting_idle" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={isBusy || checking}
+                    onClick={() => void checkForAppUpdate()}
+                  >
+                    <RefreshCw size={13} className={checking ? "update-spin" : undefined} />
+                    <span>{checking ? L("检查中…", "Checking…") : L("重新检查", "Recheck")}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn"
@@ -544,7 +561,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   <button
                     type="button"
                     className="btn primary"
-                    disabled={isBusy}
+                    disabled={isBusy || (!reloadNeeded && checking)}
                     onClick={() => void applyAppUpdate()}
                   >
                     {isBusy ? (

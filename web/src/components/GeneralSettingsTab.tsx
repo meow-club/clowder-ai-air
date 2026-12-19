@@ -1307,27 +1307,31 @@ export function GeneralSettingsTab({
             >
               <span>{L("更新日志", "Changelog")}</span>
             </button>
-            {updateState.autoCheck && updateState.status.available ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={
+                updateState.checking ||
+                updateState.status.state === "downloading" ||
+                updateState.status.state === "installing" ||
+                updateState.status.state === "restarting" ||
+                updateState.status.state === "waiting_idle"
+              }
+              onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
+            >
+              <RefreshCw
+                size={12}
+                className={updateState.checking ? "is-spinning" : undefined}
+              />
+              <span>{updateState.checking ? t("general.update.checking") : t("general.update.checkNow")}</span>
+            </button>
+            {updateState.autoCheck && updateState.status.available && (
               <button
                 type="button"
                 className="btn btn-sm primary"
                 onClick={() => openUpdateModal()}
               >
-                <RefreshCw size={12} />
                 <span>{L("查看更新", "View update")}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={updateState.checking}
-                onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
-              >
-                <RefreshCw
-                  size={12}
-                  className={updateState.checking ? "is-spinning" : undefined}
-                />
-                <span>{updateState.checking ? t("general.update.checking") : t("general.update.checkNow")}</span>
               </button>
             )}
           </div>
