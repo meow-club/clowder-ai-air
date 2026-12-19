@@ -84,6 +84,7 @@ export function ImageLightbox({
   const [manualScale, setManualScale] = useState<number | null>(null);
   const [canPan, setCanPan] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [desktopTopInset, setDesktopTopInset] = useState(0);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -112,6 +113,19 @@ export function ImageLightbox({
     prevScrollLeft: number;
     prevScrollTop: number;
   } | null>(null);
+
+  // Keep the desktop titlebar (macOS traffic lights / Windows caption buttons / drag region)
+  // unobstructed by starting the lightbox overlay cleanly beneath `.desktop-titlebar`.
+  useLayoutEffect(() => {
+    const measure = () => {
+      const bar = document.querySelector<HTMLElement>(".desktop-titlebar");
+      const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+      setDesktopTopInset((prev) => (prev === h ? prev : h));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
 
   // Sync activeIndex when caller switches opening target
   useEffect(() => {
@@ -186,9 +200,11 @@ export function ImageLightbox({
     const stage = stageRef.current;
     if (!stage || !naturalSize?.width || !naturalSize?.height) return;
     const narrow = stage.clientWidth <= 640;
-    const padX = narrow ? 32 : isMulti ? 140 : 48;
-    const padY = narrow ? 20 : 28;
-    const availW = Math.max(120, stage.clientWidth - padX);
+    const padX = narrow ? 32 : isMulti ? 156 : 72;
+    const padY = narrow ? 20 : 36;
+    const availW = narrow
+      ? Math.max(120, stage.clientWidth - padX)
+      : Math.max(120, Math.min(stage.clientWidth - padX, 1140));
     const availH = Math.max(120, stage.clientHeight - padY);
     const next = computeFitScale(naturalSize.width, naturalSize.height, availW, availH, {
       minScale: MIN_ZOOM,
@@ -460,6 +476,7 @@ export function ImageLightbox({
   const content = (
     <div
       className="md-lightbox-backdrop img-lb-backdrop"
+      style={desktopTopInset > 0 ? { top: `${desktopTopInset}px` } : undefined}
       role="dialog"
       aria-modal="true"
       aria-label={displayTitle}

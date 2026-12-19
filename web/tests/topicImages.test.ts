@@ -174,6 +174,8 @@ test("ImageLightbox component and stylesheet preserve frameless frosted design &
   assert.match(tsx, /ArrowLeft/);
   assert.match(tsx, /ArrowRight/);
   assert.match(tsx, /img-lb-strip/);
+  // Starts cleanly beneath desktop titlebar so macOS traffic lights / Windows buttons stay unobstructed
+  assert.match(tsx, /\.desktop-titlebar/);
   // Frosted surface overrides .md-lightbox-backdrop specificity, supports dark theme, and never introduces left accent bars
   assert.match(css, /\.md-lightbox-backdrop\.img-lb-backdrop\s*\{/);
   assert.match(css, /\[data-theme="dark"\]\s+\.md-lightbox-backdrop\.img-lb-backdrop/);
