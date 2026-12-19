@@ -327,6 +327,59 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 	return strings.TrimSpace(b.String())
 }
 
+// formatTurnIdentityAnchorForLocale returns a concise one-line per-turn identity & personality
+// anchor for public turns so long threads, multi-agent discussions, and resumed CLI sessions
+// without native per-turn system channels stay grounded without polluting KV cache prefixes.
+func formatTurnIdentityAnchorForLocale(self store.Agent, topic store.Topic, trigger store.Message, loc i18n.Locale) string {
+	if trigger.Channel == store.ChannelDM {
+		return ""
+	}
+	name := strings.TrimSpace(self.DisplayName)
+	if name == "" {
+		name = strings.TrimSpace(self.Name)
+	}
+	if name == "" {
+		name = strings.TrimSpace(self.ID)
+	}
+	if name == "" {
+		return ""
+	}
+	isLead := strings.TrimSpace(topic.LeadAgentID) != "" && topic.LeadAgentID == self.ID
+	var meta []string
+	if id := strings.TrimSpace(self.ID); id != "" {
+		meta = append(meta, id)
+	}
+	if model := strings.TrimSpace(self.Model); model != "" {
+		meta = append(meta, model)
+	}
+	personality := strings.Join(strings.Fields(self.Profile.Personality), " ")
+
+	if i18n.IsEnglish(loc) {
+		if isLead {
+			meta = append(meta, "topic coordinator")
+		}
+		line := "[Current Identity] " + name
+		if len(meta) > 0 {
+			line += " (" + strings.Join(meta, " · ") + ")"
+		}
+		if personality != "" {
+			line += " | Personality: " + personality
+		}
+		return line
+	}
+	if isLead {
+		meta = append(meta, "本话题统筹")
+	}
+	line := "[当前身份] " + name
+	if len(meta) > 0 {
+		line += "（" + strings.Join(meta, " · ") + "）"
+	}
+	if personality != "" {
+		line += "｜性格：" + personality
+	}
+	return line
+}
+
 // formatTurnLanguageDirective returns a concise per-turn language directive so resumed CLI
 // sessions that do not re-inject system prompts still adapt immediately after a locale switch.
 func formatTurnLanguageDirective(loc i18n.Locale, isDM bool) string {

@@ -2283,6 +2283,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				res.Prompt = langHint
 			}
 		}
+		if idAnchor := formatTurnIdentityAnchorForLocale(agent, latestTP, task.trigger, turnLocale); idAnchor != "" {
+			if strings.TrimSpace(res.Prompt) != "" {
+				res.Prompt += "\n\n" + idAnchor
+			} else {
+				res.Prompt = idAnchor
+			}
+		}
 		return res, seenAtStart
 	}
 

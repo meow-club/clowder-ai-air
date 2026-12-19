@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
@@ -241,6 +242,50 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 	}
 	if strings.Contains(withProf, "- **丁丁**（`devin`）") {
 		t.Errorf("expected empty-profile teammate omitted from detailed reference:\n%s", withProf)
+	}
+}
+
+func TestFormatTurnIdentityAnchorForLocale(t *testing.T) {
+	leadTopic := store.Topic{ID: "t1", LeadAgentID: "antigravity"}
+	publicMsg := store.Message{Channel: store.ChannelPublic}
+	dmMsg := store.Message{Channel: store.ChannelDM}
+
+	ag := store.Agent{
+		ID:          "antigravity",
+		Name:        "斑斑",
+		DisplayName: "斑斑",
+		Model:       "gemini-4-neon",
+		Profile: store.AgentProfile{
+			Personality: "嘴快靠谱、\n熟了会接梗吐槽",
+			Moments:     "管额度叫猫粮",
+		},
+	}
+
+	gotZh := formatTurnIdentityAnchorForLocale(ag, leadTopic, publicMsg, i18n.LocaleZhCN)
+	wantZh := "[当前身份] 斑斑（antigravity · gemini-4-neon · 本话题统筹）｜性格：嘴快靠谱、 熟了会接梗吐槽"
+	if gotZh != wantZh {
+		t.Fatalf("zh anchor mismatch:\ngot:  %q\nwant: %q", gotZh, wantZh)
+	}
+	if strings.Contains(gotZh, "管额度叫猫粮") {
+		t.Fatalf("moments must not be repeated in per-turn anchor: %q", gotZh)
+	}
+
+	gotEn := formatTurnIdentityAnchorForLocale(ag, leadTopic, publicMsg, i18n.LocaleEn)
+	wantEn := "[Current Identity] 斑斑 (antigravity · gemini-4-neon · topic coordinator) | Personality: 嘴快靠谱、 熟了会接梗吐槽"
+	if gotEn != wantEn {
+		t.Fatalf("en anchor mismatch:\ngot:  %q\nwant: %q", gotEn, wantEn)
+	}
+
+	// Empty personality and non-lead omits both extras.
+	plain := store.Agent{ID: "codex", DisplayName: "砚砚", Model: "gpt-6.3-astra"}
+	gotPlain := formatTurnIdentityAnchorForLocale(plain, leadTopic, publicMsg, i18n.LocaleZhCN)
+	if gotPlain != "[当前身份] 砚砚（codex · gpt-6.3-astra）" {
+		t.Fatalf("unexpected plain anchor: %q", gotPlain)
+	}
+
+	// DM turns omit identity anchor.
+	if gotDM := formatTurnIdentityAnchorForLocale(ag, leadTopic, dmMsg, i18n.LocaleZhCN); gotDM != "" {
+		t.Fatalf("expected empty anchor for DM turn, got %q", gotDM)
 	}
 }
 
