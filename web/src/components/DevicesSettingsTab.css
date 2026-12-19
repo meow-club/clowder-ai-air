@@ -9,7 +9,7 @@
 
 .devices-head-title {
   margin: 0;
-  font-size: 1.03571rem;
+  font-size: 1.28571rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -55,7 +55,7 @@
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   background: var(--subtle);
   color: var(--ink-3);
@@ -83,7 +83,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--green);
   white-space: nowrap;
@@ -103,10 +103,10 @@
   overflow-x: hidden;
   overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 14px 10px 16px 18px;
+  padding: 18px 14px 22px 24px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .devices-scroll > * {
@@ -248,7 +248,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
 }
 
@@ -266,7 +266,7 @@
 
 .devices-host-fp {
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   padding: 1px 5px;
   margin: -1px 0;
@@ -288,12 +288,12 @@
 }
 
 .devices-config-btn {
-  height: 28px;
-  padding: 0 8px 0 10px;
+  height: 32px;
+  padding: 0 10px 0 12px;
   border-radius: 7px;
   background: var(--subtle);
   color: var(--ink-strong);
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -393,7 +393,7 @@
 
 .devices-pair-timer {
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 5px;
@@ -416,7 +416,7 @@
 
 .devices-pair-desc code {
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   background: var(--subtle);
   padding: 1px 5px;
   border-radius: 4px;
@@ -496,7 +496,7 @@
 }
 
 .devices-client-meta {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -582,7 +582,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
@@ -603,7 +603,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   padding: 2px 5px;
   margin-right: -5px;
@@ -619,8 +619,8 @@
 
 /* Push subpage (Relay & Deploy) inset rows */
 .devices-inset-row {
-  min-height: 40px;
-  padding: 5px 13px;
+  min-height: 46px;
+  padding: 8px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -636,14 +636,14 @@
 }
 
 .devices-row-title {
-  font-size: 0.92857rem;
+  font-size: 1.03571rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
 }
 
 .devices-row-hint {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -686,7 +686,7 @@
 }
 
 .devices-inline-btn {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   padding: 2px 6px;
   border-radius: 5px;
@@ -710,10 +710,10 @@
 }
 
 .devices-seg-btn {
-  height: 24px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 12px;
   border-radius: 5px;
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -745,7 +745,7 @@
 
 .devices-fp-chip {
   font-family: var(--font-code);
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   background: var(--hover);
   padding: 3px 8px;
@@ -777,7 +777,7 @@
 
 .devices-cmd-code {
   font-family: var(--font-code);
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   word-break: break-all;
   min-width: 0;
@@ -788,7 +788,7 @@
 }
 
 .devices-deploy-note {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   line-height: 1.48;
 }

@@ -1,10 +1,11 @@
 /* 问题反馈 — compact white cards inside settings-content */
 
-.settings-body.feedback-body { padding: 18px 18px 20px; gap: 12px; }
+.settings-body.feedback-body { padding: 20px 24px 24px; gap: 14px; }
+.settings-body.feedback-body > * { max-width: 720px; }
 .feedback-card { padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
 .feedback-field { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.feedback-label { font-size: 0.82143rem; font-weight: 600; color: var(--ink-2); flex-shrink: 0; }
+.feedback-label { font-size: 0.92857rem; font-weight: 600; color: var(--ink-2); flex-shrink: 0; }
 
 .feedback-type-group,
 .feedback-env-opts,
@@ -20,24 +21,24 @@
 .feedback-type-btn {
   height: 26px; padding: 0 9px; border-radius: 7px; background: var(--subtle); color: var(--ink-2);
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  font-size: 0.82143rem; font-weight: 500; max-width: 100%; transition: background 120ms ease, color 120ms ease;
+  font-size: 0.92857rem; font-weight: 500; max-width: 100%; transition: background 120ms ease, color 120ms ease;
 }
 .feedback-type-btn:hover { background: var(--hover); color: var(--ink-strong); }
 .feedback-type-btn.is-active { background: var(--blue-tint); color: var(--blue); font-weight: 600; }
 
 .feedback-body .field { gap: 4px; min-width: 0; }
-.feedback-body .field label { font-size: 0.82143rem; line-height: 1.35; }
-.feedback-body .field input { height: 30px; padding: 5px 9px; font-size: 0.89286rem; }
+.feedback-body .field label { font-size: 0.92857rem; line-height: 1.35; }
+.feedback-body .field input { height: 36px; padding: 6px 12px; font-size: 0.96429rem; }
 .feedback-body .field textarea {
   height: 72px; min-height: 72px; max-height: 240px; padding: 5px 9px; font-size: 0.89286rem; line-height: 1.45;
   resize: vertical; overflow-wrap: anywhere;
 }
 
 .feedback-env-opts { gap: 4px 16px; }
-.feedback-section-sub, .feedback-hint { font-size: 0.82143rem; line-height: 1.4; color: var(--ink-3); }
+.feedback-section-sub, .feedback-hint { font-size: 0.92857rem; line-height: 1.4; color: var(--ink-3); }
 .feedback-hint { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; min-width: 0; }
 
-.feedback-check { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; max-width: 100%; font-size: 0.82143rem; color: var(--ink-2); cursor: pointer; }
+.feedback-check { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; max-width: 100%; font-size: 0.92857rem; color: var(--ink-2); cursor: pointer; }
 .feedback-check > span { min-width: 0; overflow-wrap: anywhere; }
 .feedback-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--blue); flex-shrink: 0; }
 .feedback-check strong { color: var(--ink-strong); font-weight: 500; }
@@ -69,7 +70,7 @@
 .feedback-hint-actions { gap: 2px 8px; }
 .feedback-link-btn, .feedback-error-action {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  border-radius: 5px; font-size: 0.82143rem; font-weight: 500;
+  border-radius: 5px; font-size: 0.92857rem; font-weight: 500;
 }
 .feedback-link-btn { padding: 2px 5px; color: var(--blue); }
 .feedback-link-btn:hover { background: var(--blue-tint); }
@@ -84,13 +85,13 @@
 .feedback-result.is-success { background: var(--green-tint); }
 .feedback-result-line { gap: 6px; }
 .feedback-result-line > span { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
-.feedback-result-warn, .feedback-result-hint { font-size: 0.82143rem; line-height: 1.5; color: var(--ink-2); overflow-wrap: anywhere; }
+.feedback-result-warn, .feedback-result-hint { font-size: 0.92857rem; line-height: 1.5; color: var(--ink-2); overflow-wrap: anywhere; }
 .feedback-ok { color: var(--green); }
 .feedback-danger { color: var(--danger); }
 .feedback-ok, .feedback-danger { flex-shrink: 0; }
 .feedback-manual-copy {
   width: 100%; min-width: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--hairline);
-  background: var(--paper); color: var(--ink); font-family: var(--font-code); font-size: 0.78571rem;
+  background: var(--paper); color: var(--ink); font-family: var(--font-code); font-size: 0.89286rem;
   line-height: 1.5; resize: vertical; overflow-wrap: anywhere; outline: none;
 }
 
@@ -119,8 +120,8 @@
 .feedback-record-row:hover { background: var(--hover); }
 .feedback-record-main { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .feedback-record-title { font-size: 0.89286rem; font-weight: 500; color: var(--ink-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.feedback-record-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; font-size: 0.78571rem; color: var(--ink-3); }
-.feedback-record-type { height: 18px; padding: 0 5px; border-radius: 5px; display: inline-flex; align-items: center; font-size: 0.75rem; font-weight: 500; background: var(--subtle); color: var(--ink-2); }
+.feedback-record-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; font-size: 0.89286rem; color: var(--ink-3); }
+.feedback-record-type { height: 18px; padding: 0 5px; border-radius: 5px; display: inline-flex; align-items: center; font-size: 0.85714rem; font-weight: 500; background: var(--subtle); color: var(--ink-2); }
 .feedback-record-type.is-tone-bug { background: var(--danger-tint); color: var(--danger); }
 .feedback-record-type.is-tone-feature { background: var(--blue-tint); color: var(--blue); }
 .feedback-record-type.is-tone-ux { background: var(--amber-tint); color: var(--amber); }

@@ -15,10 +15,10 @@
 }
 
 .cli-autocheck-pill {
-  height: 26px;
-  padding: 0 9px;
+  height: 30px;
+  padding: 0 11px;
   border-radius: 6px;
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   font-weight: 400;
   color: var(--ink-2);
   background: var(--card);
@@ -53,10 +53,10 @@
   overflow-x: hidden;
   overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 13px 8px 16px 16px;
+  padding: 18px 14px 22px 24px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .cli-body > * {
@@ -139,7 +139,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-3);
   padding: 2px 2px 0;
@@ -179,11 +179,11 @@
 }
 
 .cli-row {
-  min-height: 46px;
-  padding: 8px 12px;
+  min-height: 52px;
+  padding: 10px 14px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   text-align: left;
   width: 100%;
   transition: background 100ms ease;
@@ -224,14 +224,14 @@
 }
 
 .cli-name {
-  font-size: 0.92857rem;
+  font-size: 1.03571rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
 }
 
 .cli-via {
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -273,7 +273,7 @@
   gap: 5px;
   font-family: var(--font-code);
   font-variant-numeric: tabular-nums;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   min-width: 0;
 }
@@ -290,7 +290,7 @@
 .cli-ver-step {
   font-family: var(--font-body);
   color: var(--blue);
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -304,10 +304,10 @@
 }
 
 .cli-btn-soft {
-  height: 25px;
-  padding: 0 9px;
+  height: 30px;
+  padding: 0 11px;
   border-radius: 6px;
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -331,13 +331,13 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--green);
   white-space: nowrap;
 }
 
 .cli-status-muted {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -348,7 +348,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--amber);
   border-top: 1px dashed var(--hairline);
 }
@@ -384,7 +384,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--danger);
   font-weight: 500;
 }
@@ -407,7 +407,7 @@
   background: var(--subtle);
   color: var(--ink-2);
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-all;
@@ -418,7 +418,7 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-2);
 }
 
@@ -439,7 +439,7 @@
   flex: 1;
   min-width: 0;
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -453,7 +453,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-3);
   padding: 4px 2px;
@@ -481,7 +481,7 @@
 }
 
 .cli-term-tag {
-  font-size: 0.75rem;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   background: var(--subtle);
   border-radius: 4px;
@@ -492,7 +492,7 @@
 
 .cli-missing-cmd {
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -504,7 +504,7 @@
 }
 
 .cli-missing-note {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -569,14 +569,14 @@
 }
 
 .cli-confirm-title {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
 }
 
 .cli-confirm-cmd {
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;

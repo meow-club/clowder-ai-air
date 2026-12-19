@@ -24,7 +24,7 @@
 
 /* Left CLI index rail */
 .acct-rail {
-  width: 168px;
+  width: 212px;
   flex-shrink: 0;
   border-right: 1px solid var(--hairline);
   background: var(--scene-bg);
@@ -50,7 +50,7 @@
 }
 
 .acct-rail-sec {
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-3);
   padding: 4px 8px 4px;
@@ -62,8 +62,8 @@
 
 .acct-cli-row {
   width: 100%;
-  height: 34px;
-  padding: 0 8px;
+  height: 38px;
+  padding: 0 10px;
   border-radius: 7px;
   display: flex;
   align-items: center;
@@ -91,7 +91,7 @@
 .acct-cli-name {
   flex: 1;
   min-width: 0;
-  font-size: 0.89286rem;
+  font-size: 0.96429rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -112,7 +112,7 @@
 }
 
 .acct-cli-cnt {
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -126,7 +126,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-3);
 }
@@ -169,7 +169,7 @@
 }
 
 .acct-plat-head {
-  padding: 14px 18px 12px;
+  padding: 16px 24px 14px;
   border-bottom: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;
@@ -208,7 +208,7 @@
 }
 
 .acct-plat-title {
-  font-size: 1.07143rem;
+  font-size: 1.21429rem;
   font-weight: 600;
   color: var(--ink-strong);
   line-height: 1.25;
@@ -258,10 +258,10 @@
   overflow-x: hidden;
   overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 14px 10px 16px 18px;
+  padding: 16px 14px 20px 24px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .acct-platform .acct-body { gap: 8px; }
 
@@ -412,7 +412,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-3);
 }
 .acct-summary { padding-left: 22px; gap: 4px 14px; }
@@ -439,7 +439,7 @@
 }
 
 .acct-card-name {
-  font-size: 0.92857rem;
+  font-size: 1.03571rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -458,7 +458,7 @@
 }
 
 .acct-card-email {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;
@@ -485,7 +485,7 @@
 }
 
 .acct-chip {
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 5px;
@@ -530,7 +530,7 @@
 }
 
 .acct-q-group-label {
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--ink-3);
   margin-top: 1px;
@@ -557,7 +557,7 @@
 
 
 .acct-q-reset {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
 }
 
@@ -569,7 +569,7 @@
 }
 
 .acct-quota-hint {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
 }
 
@@ -654,7 +654,7 @@
 }
 
 .acct-exp-note {
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   min-width: 0;
   flex: 1;
@@ -662,12 +662,12 @@
 
 .acct-alias-input {
   width: 196px;
-  height: 28px;
-  padding: 0 8px;
+  height: 34px;
+  padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--hairline-strong);
   background: var(--paper);
-  font-size: 0.89286rem;
+  font-size: 0.96429rem;
   color: var(--ink-strong);
   outline: none;
 }
@@ -785,9 +785,9 @@
 }
 
 .btn.xs {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 0.82143rem;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.85714rem;
 }
 
 /* Add Account Submodal */
@@ -856,7 +856,7 @@
   border: 1px solid var(--hairline-strong);
   background: var(--paper);
   font-family: var(--font-code);
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   resize: vertical;
   overflow-x: hidden;
@@ -910,9 +910,9 @@
 
 .acct-seg-btn {
   flex: 1;
-  height: 28px;
+  height: 32px;
   border-radius: 6px;
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-2);
   display: inline-flex;
@@ -937,12 +937,12 @@
 
 .acct-text-input {
   width: 100%;
-  height: 33px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: 7px;
   border: 1px solid var(--hairline-strong);
   background: var(--paper);
-  font-size: 0.92857rem;
+  font-size: 0.96429rem;
   color: var(--ink-strong);
   outline: none;
 }
@@ -968,7 +968,7 @@
 
 .acct-flow-desc code {
   font-family: var(--font-code);
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
 }
 
@@ -1068,12 +1068,12 @@
 
 .acct-mono-sub {
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
 }
 
 .acct-mono-input {
   font-family: var(--font-code);
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
 }
 
 .acct-sync-bar {
@@ -1094,7 +1094,7 @@
   border-radius: 6px;
   background: var(--subtle);
   color: var(--ink-2);
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1141,7 +1141,7 @@
 
 .acct-model-tag {
   font-family: var(--font-code);
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-2);
   background: var(--subtle);
   padding: 2px 7px;

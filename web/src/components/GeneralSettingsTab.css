@@ -1,15 +1,19 @@
 /* GeneralSettingsTab — visual style thumbnails, theme switcher, and grouped notification rows */
 
 .settings-body.settings-body-general {
-  padding: 12px 10px 14px 18px;
-  gap: 8px;
+  padding: 18px 14px 22px 24px;
+  gap: 12px;
+}
+
+.settings-body.settings-body-general > * {
+  max-width: 720px;
 }
 
 .general-sec-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-3);
   padding: 2px 2px 0;
@@ -23,7 +27,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-2);
 }
@@ -35,7 +39,7 @@
 .general-conn-retry {
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   font-weight: 600;
   color: var(--blue);
   transition: background 120ms ease;
@@ -86,7 +90,7 @@
   gap: 4px;
   padding: 2px 8px;
   border-radius: 6px;
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-strong);
   background: var(--paper);
@@ -360,7 +364,7 @@
 }
 
 .general-style-sub {
-  font-size: 0.78571rem;
+  font-size: 0.89286rem;
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;
@@ -397,7 +401,7 @@
 }
 
 .general-theme-label {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-3);
   padding: 0 4px;
@@ -410,13 +414,13 @@
 }
 
 .general-theme-opt {
-  height: 24px;
-  padding: 0 8px;
+  height: 30px;
+  padding: 0 10px;
   border-radius: 6px;
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   text-align: left;
 }
@@ -450,12 +454,12 @@
 }
 
 .general-inset-row {
-  min-height: 36px;
-  padding: 5px 13px;
+  min-height: 44px;
+  padding: 8px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .general-row-copy {
@@ -471,7 +475,7 @@
 }
 
 .general-row-title {
-  font-size: 0.92857rem;
+  font-size: 1.03571rem;
   font-weight: 500;
   color: var(--ink-strong);
   flex-shrink: 0;
@@ -483,7 +487,7 @@
   height: 17px;
   padding: 0 5px;
   border-radius: 4px;
-  font-size: 0.75rem;
+  font-size: 0.85714rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   background: var(--amber-tint);
@@ -492,7 +496,7 @@
 }
 
 .general-row-hint {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;
@@ -500,7 +504,7 @@
 }
 
 .general-row-feedback {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   margin-top: 2px;
 }
@@ -513,12 +517,12 @@
 }
 
 .general-event-row {
-  height: 33px;
-  padding: 0 13px;
+  min-height: 40px;
+  padding: 6px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .general-event-check {
@@ -538,14 +542,14 @@
 }
 
 .general-event-title {
-  font-size: 0.92857rem;
+  font-size: 1.03571rem;
   font-weight: 500;
   color: var(--ink-strong);
   flex-shrink: 0;
 }
 
 .general-event-hint {
-  font-size: 0.82143rem;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;

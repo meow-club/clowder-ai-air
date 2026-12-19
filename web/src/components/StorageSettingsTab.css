@@ -1,12 +1,15 @@
 .storage-body {
   color: var(--ink);
-  font-size: .86rem;
+  font-size: 0.96429rem;
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
+.storage-body > :not(.storage-empty) {
+  max-width: 720px;
+}
 .storage-body small, .storage-volumes {
   color: var(--ink-3);
-  font-size: .8rem;
+  font-size: 0.89286rem;
 }
 .storage-empty {
   margin: auto;
@@ -53,8 +56,9 @@
   flex: 1;
   min-width: 6rem;
   max-width: 100%;
+  min-height: 36px;
   border-radius: 8px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   background: var(--card);
   box-shadow: var(--card-shadow);
   color: var(--ink);
