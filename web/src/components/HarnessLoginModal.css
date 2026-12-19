@@ -279,6 +279,37 @@
   cursor: auto;
 }
 
+.login-fallback-cmd {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--subtle);
+  box-shadow: 0 0 0 1px var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.login-fallback-label {
+  font-size: 0.82143rem;
+  color: var(--ink-3);
+}
+
+.login-fallback-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.login-fallback-code {
+  font-family: var(--font-code);
+  font-size: 0.85714rem;
+  color: var(--ink-strong);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+}
+
 .login-manual-box {
   display: flex;
   align-items: flex-start;

@@ -1,7 +1,10 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,70 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("GO_WANT_ACP_LOGIN_HELPER") == "1" {
+		runACPLoginHelper()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func runACPLoginHelper() {
+	mode := os.Getenv("ACP_LOGIN_HELPER_MODE")
+	hasAgentType := false
+	for _, a := range os.Args[1:] {
+		if a == "--agent-type" {
+			hasAgentType = true
+		}
+	}
+	if mode == "fallback-plain-acp" && hasAgentType {
+		fmt.Fprintln(os.Stderr, "error: unexpected argument '--agent-type' found")
+		os.Exit(2)
+	}
+
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			methods := `[{"id":"devin-browser","name":"Log in with browser","description":"Sign in via your browser"}]`
+			if mode == "missing-method" {
+				methods = `[{"id":"other-method","name":"Other","description":"Other"}]`
+			}
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"authMethods":%s}}`+"\n", string(req.ID), methods)
+		case "authenticate":
+			switch mode {
+			case "ok-shim":
+				fmt.Fprintln(os.Stderr, "[clowder-auth-url] https://app.devin.ai/auth/cli/continue?state=xyz")
+				time.Sleep(150 * time.Millisecond)
+				fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{}}`+"\n", string(req.ID))
+			case "ok-browser", "fallback-plain-acp":
+				fmt.Fprintln(os.Stderr, "2026-12-19T08:59:12.373Z INFO chisel_agent::acp_shared::auth: ACP: Starting browser-based PKCE authentication flow")
+				fmt.Fprintln(os.Stderr, "2026-12-19T08:59:12.562Z WARN chisel_agent::acp_shared::auth: Devin host unreachable, using windsurf.com login fallback")
+				time.Sleep(600 * time.Millisecond)
+				fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{}}`+"\n", string(req.ID))
+			case "rpc-error":
+				fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication token exchange failed"}}`+"\n", string(req.ID))
+			case "hang-for-cancel":
+				fmt.Fprintln(os.Stderr, "waiting for browser callback")
+				// Block until stdin closes or process is terminated.
+				for sc.Scan() {
+				}
+				return
+			default:
+				fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{}}`+"\n", string(req.ID))
+			}
+		}
+	}
+}
 
 func TestParseLoginOutput(t *testing.T) {
 	// 1. Grok OAuth output with callback paste prompt.
@@ -347,5 +414,207 @@ func TestProbeGeminiModels(t *testing.T) {
 	}
 	if res.DefaultModel != "gemini-2.5-flash" || !res.Options[0].IsDefault {
 		t.Fatalf("expected gemini-2.5-flash as default first option, got %+v", res)
+	}
+}
+
+func TestLoginManagerACPLifecycle(t *testing.T) {
+	newACPMgr := func(t *testing.T, mode string, succeeded *atomic.Int32) *LoginManager {
+		t.Helper()
+		t.Setenv("GO_WANT_ACP_LOGIN_HELPER", "1")
+		t.Setenv("ACP_LOGIN_HELPER_MODE", mode)
+		mgr := NewLoginManager(func(adapterID string) {
+			if adapterID == "devin" && succeeded != nil {
+				succeeded.Add(1)
+			}
+		})
+		mgr.resolveSpecForTest = func(adapterID string) (AdapterSpec, string, bool) {
+			return AdapterSpec{
+				ID:     "devin",
+				Label:  "Devin",
+				Binary: "devin",
+				Auth: &AuthSpec{
+					Methods: []AuthMethodSpec{
+						{
+							ID:            "oauth",
+							Label:         "浏览器登录",
+							Args:          []string{"acp", "--agent-type", "lister", "--process-model", "in-process"},
+							ACPAuthMethod: "devin-browser",
+						},
+					},
+					CheckAuth: func(_ context.Context, _ string) AuthStatus {
+						return AuthStatus{State: AuthStateLoggedIn, Account: "alice@devin.ai"}
+					},
+				},
+			}, os.Args[0], true
+		}
+		return mgr
+	}
+
+	waitFinal := func(t *testing.T, mgr *LoginManager, flowID string) LoginFlowSnapshot {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			snap, ok := mgr.Get(flowID)
+			if !ok {
+				t.Fatalf("flow %s disappeared", flowID)
+			}
+			if snap.Status == "succeeded" || snap.Status == "failed" || snap.Status == "cancelled" {
+				return snap
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cur, _ := mgr.Get(flowID)
+		t.Fatalf("flow %s timed out in status=%q snap=%+v", flowID, cur.Status, cur)
+		return LoginFlowSnapshot{}
+	}
+
+	t.Run("ok-shim", func(t *testing.T) {
+		var count atomic.Int32
+		mgr := newACPMgr(t, "ok-shim", &count)
+		start, err := mgr.Start("devin", "oauth")
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		final := waitFinal(t, mgr, start.FlowID)
+		if final.Status != "succeeded" || final.Account != "alice@devin.ai" {
+			t.Fatalf("expected succeeded alice@devin.ai, got %+v", final)
+		}
+		if final.AuthURL != "https://app.devin.ai/auth/cli/continue?state=xyz" {
+			t.Fatalf("expected shim authUrl, got %q", final.AuthURL)
+		}
+		if final.BrowserLaunched {
+			t.Fatalf("expected BrowserLaunched=false when shim intercepted URL, got %+v", final)
+		}
+		if count.Load() != 1 {
+			t.Fatalf("expected onSucceeded once, got %d", count.Load())
+		}
+	})
+
+	t.Run("ok-browser-and-send-input-rejected", func(t *testing.T) {
+		var count atomic.Int32
+		mgr := newACPMgr(t, "ok-browser", &count)
+		start, err := mgr.Start("devin", "oauth")
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		var sawLaunched bool
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			cur, _ := mgr.Get(start.FlowID)
+			if cur.BrowserLaunched {
+				sawLaunched = true
+				if _, err := mgr.SendInput(start.FlowID, "raw-text"); err == nil {
+					t.Fatalf("expected SendInput to reject raw text on ACP login flow")
+				}
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !sawLaunched {
+			t.Fatalf("expected BrowserLaunched=true via ACP state timer without shim URL")
+		}
+		final := waitFinal(t, mgr, start.FlowID)
+		if final.Status != "succeeded" || final.Account != "alice@devin.ai" || final.UserCode != "" {
+			t.Fatalf("unexpected final snap: %+v", final)
+		}
+	})
+
+	t.Run("missing-method", func(t *testing.T) {
+		mgr := newACPMgr(t, "missing-method", nil)
+		start, err := mgr.Start("devin", "oauth")
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		final := waitFinal(t, mgr, start.FlowID)
+		if final.Status != "failed" || !strings.Contains(final.Error, "devin-browser") {
+			t.Fatalf("expected failure mentioning devin-browser, got %+v", final)
+		}
+	})
+
+	t.Run("fallback-plain-acp", func(t *testing.T) {
+		var count atomic.Int32
+		mgr := newACPMgr(t, "fallback-plain-acp", &count)
+		start, err := mgr.Start("devin", "oauth")
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		final := waitFinal(t, mgr, start.FlowID)
+		if final.Status != "succeeded" || count.Load() != 1 {
+			t.Fatalf("expected fallback to plain acp to succeed, got %+v count=%d", final, count.Load())
+		}
+	})
+
+	t.Run("rpc-error", func(t *testing.T) {
+		mgr := newACPMgr(t, "rpc-error", nil)
+		start, err := mgr.Start("devin", "oauth")
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		final := waitFinal(t, mgr, start.FlowID)
+		if final.Status != "failed" || !strings.Contains(final.Error, "授权码换取令牌失败") || !strings.Contains(final.Error, "Authentication token exchange failed") {
+			t.Fatalf("expected friendly error preserving raw message, got %+v", final)
+		}
+	})
+
+	t.Run("restart waits for credential restoration", func(t *testing.T) {
+		mgr := newACPMgr(t, "hang-for-cancel", nil)
+		var restored atomic.Bool
+		first, err := mgr.StartWithOptions("devin", "oauth", LoginStartOptions{Cleanup: func() { time.Sleep(50 * time.Millisecond); restored.Store(true) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr.Cancel(first.FlowID)
+		second, err := mgr.StartWithOptions("devin", "oauth", LoginStartOptions{Prepare: func() (map[string]string, []string, error) {
+			if !restored.Load() {
+				t.Error("snapshot taken before previous cleanup")
+			}
+			return nil, nil, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr.Cancel(second.FlowID)
+	})
+	t.Run("cancel", func(t *testing.T) {
+		mgr := newACPMgr(t, "hang-for-cancel", nil)
+		start, err := mgr.Start("devin", "oauth")
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			cur, _ := mgr.Get(start.FlowID)
+			if cur.BrowserLaunched {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancelled, ok := mgr.Cancel(start.FlowID)
+		if !ok || cancelled.Status != "cancelled" {
+			t.Fatalf("expected cancelled flow, got ok=%v snap=%+v", ok, cancelled)
+		}
+		final := waitFinal(t, mgr, start.FlowID)
+		if final.Status != "cancelled" {
+			t.Fatalf("expected flow to remain cancelled, got %+v", final)
+		}
+	})
+}
+
+func TestIngestACPChunkIgnoresNoiseAndExtractsShimURL(t *testing.T) {
+	f := &loginFlow{
+		snap: LoginFlowSnapshot{Status: "starting"},
+	}
+	f.ingestACPChunk("2026-12-19T08:59:12.373Z INFO chisel_agent::acp_shared::auth: ACP: Starting browser-based PKCE authentication flow\n")
+	f.ingestACPChunk("2026-12-19T08:59:12.562Z WARN chisel_agent::acp_shared::auth: Devin host unreachable, using windsurf.com login fallback\n")
+	f.ingestACPChunk("INFO endpoint https://api.devin.ai/v1\n")
+	f.ingestACPChunk("code: ABCD-1234\n")
+	snap := f.snapshot()
+	if snap.AuthURL != "" || snap.UserCode != "" || snap.AcceptsInput {
+		t.Fatalf("ACP noise should not populate AuthURL/UserCode/AcceptsInput, got %+v", snap)
+	}
+	f.ingestACPChunk("[clowder-auth-url] https://app.devin.ai/auth/cli/continue?code_challenge=abc\n")
+	snap = f.snapshot()
+	if snap.AuthURL != "https://app.devin.ai/auth/cli/continue?code_challenge=abc" || snap.BrowserLaunched {
+		t.Fatalf("expected shim URL with BrowserLaunched=false, got %+v", snap)
 	}
 }

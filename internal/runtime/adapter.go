@@ -265,8 +265,12 @@ func BuiltinSpecs() []AdapterSpec {
 			ProbeModels:    probeDevinModels,
 			Auth: &AuthSpec{
 				Methods: []AuthMethodSpec{
-					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
-					{ID: "manual", Label: "手动令牌", Args: []string{"auth", "login", "--force-manual-token-flow"}},
+					{
+						ID:            "oauth",
+						Label:         "浏览器登录",
+						Args:          []string{"acp", "--agent-type", "lister", "--process-model", "in-process"},
+						ACPAuthMethod: "devin-browser",
+					},
 				},
 				CheckAuth: checkDevinAuth,
 			},

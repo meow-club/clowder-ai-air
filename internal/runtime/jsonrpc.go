@@ -22,6 +22,7 @@ type rpcResponse struct {
 type jsonrpcHandlers struct {
 	OnNotification  func(method string, params json.RawMessage) (stop bool)
 	OnServerRequest func(id json.RawMessage, method string, params json.RawMessage)
+	OnStderr        func(chunk string)
 	OnExit          func(waitErr error)
 }
 
@@ -51,7 +52,7 @@ func startJSONRPCConn(
 	cleanup func(),
 	handlers jsonrpcHandlers,
 ) (*jsonrpcConn, error) {
-	proc, err := startManagedProcess(ctx, binary, args, cwd, env, cleanup)
+	proc, err := startManagedProcessWithStderr(ctx, binary, args, cwd, env, cleanup, handlers.OnStderr)
 	if err != nil {
 		return nil, err
 	}
