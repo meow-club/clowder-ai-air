@@ -19,11 +19,13 @@ import (
 // Grok (`grok agent --no-leader stdio`), DeepSeek DSH (`dsh --profile acp`),
 // and Devin (`devin acp`).
 type ACPRunner struct {
-	Binary        string
-	Args          []string
-	BuildArgs     func(RunRequest) []string
-	ResolveLaunch func() (binary string, args []string, extraEnv map[string]string, err error)
-	EnvStrip      []string
+	ProbeBridgeSteer bool
+	onStartupFailure func(error) (RunHandle, error)
+	Binary           string
+	Args             []string
+	BuildArgs        func(RunRequest) []string
+	ResolveLaunch    func() (binary string, args []string, extraEnv map[string]string, err error)
+	EnvStrip         []string
 	// Mode optionally selects an ACP session mode (e.g. "bypass") when advertised.
 	Mode string
 	// ConfigOptions optionally applies extra ACP session config options by ID
@@ -124,6 +126,8 @@ type acpSessionMeta struct {
 }
 
 type acpRunHandle struct {
+	bridge        bool
+	delivery      atomic.Uint64
 	ctx           context.Context
 	events        <-chan Event
 	conn          *jsonrpcConn
@@ -151,6 +155,10 @@ func (h *acpRunHandle) Steer(ctx context.Context, text string, attachments ...At
 	if h.closed {
 		h.mu.Unlock()
 		return ErrSteerClosed
+	}
+	if h.bridge {
+		h.mu.Unlock()
+		return h.steerBridge(ctx, promptText)
 	}
 	ch, cleanup, err := h.conn.StartCall("session/prompt", map[string]any{
 		"sessionId": h.sessionID,
@@ -258,6 +266,12 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		return nil, err
 	}
 
+	fallback := func(err error) (RunHandle, error) {
+		if r.onStartupFailure != nil && ctx.Err() == nil {
+			return r.onStartupFailure(err)
+		}
+		return nil, err
+	}
 	cwd := strings.TrimSpace(req.Cwd)
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -338,7 +352,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	})
 	if err != nil {
 		procCancel()
-		return nil, err
+		return fallback(err)
 	}
 	connRef.Store(conn)
 	abortConn := func() {
@@ -362,10 +376,13 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			"version": "2.0",
 		},
 	})
+	if err == nil && r.ProbeBridgeSteer {
+		err = bridgeHello(initCtx, conn)
+	}
 	initCancel()
 	if err != nil {
 		abortConn()
-		return nil, fmt.Errorf("acp initialize: %w", err)
+		return fallback(fmt.Errorf("acp initialize: %w", err))
 	}
 
 	var initResp struct {
@@ -488,6 +505,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	// 4. Execute session/prompt in background; cancel cleanly on ctx.Done().
 	// When the server advertises mid-turn prompts (e.g. Devin ACP), expose Steer().
 	handle := &acpRunHandle{
+		bridge:        r.ProbeBridgeSteer,
 		ctx:           ctx,
 		events:        eventsCh,
 		conn:          conn,
@@ -593,7 +611,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		}
 	}()
 
-	if supportsMidTurn {
+	if supportsMidTurn || r.ProbeBridgeSteer {
 		return handle, nil
 	}
 	return staticRunHandle{events: eventsCh}, nil

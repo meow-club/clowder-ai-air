@@ -224,6 +224,7 @@ func BuiltinSpecs() []AdapterSpec {
 		},
 		{
 			ID:             "deepseek",
+			SupportsSteer:  true,
 			Label:          "DeepSeek (DSH)",
 			Binary:         "dsh",
 			Color:          "#4D6BFE",
