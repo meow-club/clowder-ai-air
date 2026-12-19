@@ -152,6 +152,7 @@ interface CompanionPanelProps {
   onFocusLoopHandled?: () => void;
   onSnapshotChange: (next: CompanionSnapshot) => void;
   onQuoteLoop: (loop: CompanionOpenLoop) => void;
+  onOpenTopic?: (topicId: string) => void;
 }
 
 function formatRelativeTime(iso: string | undefined, locale: Locale): string {
@@ -195,6 +196,7 @@ export function CompanionPanel({
   onFocusLoopHandled,
   onSnapshotChange,
   onQuoteLoop,
+  onOpenTopic,
 }: CompanionPanelProps) {
   const { L, resolvedLocale } = useI18n();
   const memoryMaxCharsPresets = useMemo(
@@ -1041,6 +1043,20 @@ export function CompanionPanel({
                           )}
                         </div>
                         {lp.desc && <div className="comp-loop-desc">{lp.desc}</div>}
+                        {lp.sourceTopicId && onOpenTopic && (
+                          <button
+                            type="button"
+                            className="comp-loop-source"
+                            title={L(
+                              `前往来源话题：${lp.sourceTopicTitle || lp.sourceTopicId}`,
+                              `Open source topic: ${lp.sourceTopicTitle || lp.sourceTopicId}`,
+                            )}
+                            onClick={() => onOpenTopic(lp.sourceTopicId!)}
+                          >
+                            <ExternalLink size={11} />
+                            <span>{lp.sourceTopicTitle || L("来源话题", "Source topic")}</span>
+                          </button>
+                        )}
                         <div className="comp-loop-foot">
                           <button
                             type="button"
@@ -1105,6 +1121,20 @@ export function CompanionPanel({
                           <div className="comp-loop-top">
                             <span className="comp-loop-title">{lp.title}</span>
                           </div>
+                          {lp.sourceTopicId && onOpenTopic && (
+                            <button
+                              type="button"
+                              className="comp-loop-source"
+                              title={L(
+                                `前往来源话题：${lp.sourceTopicTitle || lp.sourceTopicId}`,
+                                `Open source topic: ${lp.sourceTopicTitle || lp.sourceTopicId}`,
+                              )}
+                              onClick={() => onOpenTopic(lp.sourceTopicId!)}
+                            >
+                              <ExternalLink size={11} />
+                              <span>{lp.sourceTopicTitle || L("来源话题", "Source topic")}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}

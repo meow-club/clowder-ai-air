@@ -53,15 +53,17 @@ type Memory struct {
 
 // OpenLoop represents an unresolved personal follow-up ("挂念") tracked by the main cat.
 type OpenLoop struct {
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	Desc           string `json:"desc"`
-	WhenLabel      string `json:"whenLabel"`
-	DueAt          string `json:"dueAt,omitempty"`
-	Status         string `json:"status"` // pending | done
-	SourceMemoryID string `json:"sourceMemoryId,omitempty"`
-	CreatedAt      string `json:"createdAt"`
-	UpdatedAt      string `json:"updatedAt"`
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	Desc             string `json:"desc"`
+	WhenLabel        string `json:"whenLabel"`
+	DueAt            string `json:"dueAt,omitempty"`
+	Status           string `json:"status"` // pending | done
+	SourceMemoryID   string `json:"sourceMemoryId,omitempty"`
+	SourceTopicID    string `json:"sourceTopicId,omitempty"`
+	SourceTopicTitle string `json:"sourceTopicTitle,omitempty"`
+	CreatedAt        string `json:"createdAt"`
+	UpdatedAt        string `json:"updatedAt"`
 }
 
 // Snapshot is the unified JSON view exposed by GET /api/v1/companion and SSE updates.
@@ -107,20 +109,24 @@ type UpdateMemoryInput struct {
 
 // CreateLoopInput creates a new open loop ("挂念").
 type CreateLoopInput struct {
-	Title          string `json:"title"`
-	Desc           string `json:"desc,omitempty"`
-	WhenLabel      string `json:"whenLabel,omitempty"`
-	DueAt          string `json:"dueAt,omitempty"`
-	SourceMemoryID string `json:"sourceMemoryId,omitempty"`
+	Title            string `json:"title"`
+	Desc             string `json:"desc,omitempty"`
+	WhenLabel        string `json:"whenLabel,omitempty"`
+	DueAt            string `json:"dueAt,omitempty"`
+	SourceMemoryID   string `json:"sourceMemoryId,omitempty"`
+	SourceTopicID    string `json:"sourceTopicId,omitempty"`
+	SourceTopicTitle string `json:"sourceTopicTitle,omitempty"`
 }
 
 // UpdateLoopInput selectively updates an open loop.
 type UpdateLoopInput struct {
-	Title     *string `json:"title,omitempty"`
-	Desc      *string `json:"desc,omitempty"`
-	WhenLabel *string `json:"whenLabel,omitempty"`
-	DueAt     *string `json:"dueAt,omitempty"`
-	Status    *string `json:"status,omitempty"`
+	Title            *string `json:"title,omitempty"`
+	Desc             *string `json:"desc,omitempty"`
+	WhenLabel        *string `json:"whenLabel,omitempty"`
+	DueAt            *string `json:"dueAt,omitempty"`
+	Status           *string `json:"status,omitempty"`
+	SourceTopicID    *string `json:"sourceTopicId,omitempty"`
+	SourceTopicTitle *string `json:"sourceTopicTitle,omitempty"`
 }
 
 // SayResult summarizes the outcome of a proactive say request.
@@ -134,15 +140,19 @@ type SayResult struct {
 
 // OrganizeResult summarizes one organize pass.
 type OrganizeResult struct {
-	Ran            bool     `json:"ran"`
-	Skipped        bool     `json:"skipped,omitempty"`
-	SkipReason     string   `json:"skipReason,omitempty"`
-	ScannedTopics  int      `json:"scannedTopics"`
-	ScannedMsgs    int      `json:"scannedMessages"`
-	UpdatedIDs     []string `json:"updatedIds"`
-	ProactiveSent  bool     `json:"proactiveSent"`
-	Summary        string   `json:"summary"`
-	Error          string   `json:"error,omitempty"`
+	Ran           bool     `json:"ran"`
+	Skipped       bool     `json:"skipped,omitempty"`
+	SkipReason    string   `json:"skipReason,omitempty"`
+	ScannedTopics int      `json:"scannedTopics"`
+	ScannedMsgs   int      `json:"scannedMessages"`
+	UpdatedIDs    []string `json:"updatedIds"`
+	LoopsAdded    int      `json:"loopsAdded,omitempty"`
+	LoopsUpdated  int      `json:"loopsUpdated,omitempty"`
+	LoopsClosed   int      `json:"loopsClosed,omitempty"`
+	HasMore       bool     `json:"hasMore,omitempty"`
+	ProactiveSent bool     `json:"proactiveSent"`
+	Summary       string   `json:"summary"`
+	Error         string   `json:"error,omitempty"`
 }
 
 // DefaultDirForDB returns the companion directory sibling to the Clowder SQLite DB file.

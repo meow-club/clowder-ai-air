@@ -556,6 +556,8 @@ export interface CompanionOpenLoop {
   dueAt?: string;
   status: "pending" | "done";
   sourceMemoryId?: string;
+  sourceTopicId?: string;
+  sourceTopicTitle?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -574,6 +576,10 @@ export interface CompanionOrganizeResult {
   scannedTopics: number;
   scannedMessages: number;
   updatedIds: string[];
+  loopsAdded?: number;
+  loopsUpdated?: number;
+  loopsClosed?: number;
+  hasMore?: boolean;
   proactiveSent: boolean;
   summary: string;
   error?: string;
@@ -1959,6 +1965,8 @@ export const api = {
     whenLabel?: string;
     dueAt?: string;
     sourceMemoryId?: string;
+    sourceTopicId?: string;
+    sourceTopicTitle?: string;
   }) =>
     req<CompanionOpenLoop>("/api/v1/companion/loops", {
       method: "POST",
@@ -1972,6 +1980,8 @@ export const api = {
       whenLabel?: string;
       dueAt?: string;
       status?: "pending" | "done";
+      sourceTopicId?: string;
+      sourceTopicTitle?: string;
     },
   ) =>
     req<CompanionOpenLoop>(`/api/v1/companion/loops/${encodeURIComponent(id)}`, {

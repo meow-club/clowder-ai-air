@@ -2651,6 +2651,12 @@ export function App() {
                       setCompanionPanelOpen(false);
                     }
                   }}
+                  onOpenTopic={(topicId) => {
+                    openTopicById(topicId);
+                    if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+                      setCompanionPanelOpen(false);
+                    }
+                  }}
                 />
               )
             ) : (

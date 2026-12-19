@@ -548,6 +548,7 @@ type Message struct {
 	Usage            *Usage         `json:"usage,omitempty"`
 	ErrorText        string         `json:"errorText,omitempty"`
 	CreatedAt        time.Time      `json:"createdAt"`
+	UpdatedAt        time.Time      `json:"updatedAt,omitempty"`
 }
 
 type AgentSession struct {

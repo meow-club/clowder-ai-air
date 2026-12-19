@@ -612,6 +612,35 @@
   cursor: auto;
 }
 
+.comp-loop-source {
+  margin-top: 4px;
+  padding: 1px 4px;
+  margin-left: -4px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% + 4px);
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.comp-loop-source svg {
+  flex-shrink: 0;
+}
+
+.comp-loop-source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comp-loop-source:hover {
+  background: var(--hover);
+  color: var(--blue);
+}
+
 .comp-loop-foot {
   margin-top: 6px;
   display: flex;

@@ -64,7 +64,8 @@ func printCompanionUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder companion organize [--json]")
 	fmt.Fprintln(w, "  clowder companion memory set <id> --content <text> [--sources <a,b>] [--json]")
 	fmt.Fprintln(w, "  clowder companion memory clear <id> [--json]")
-	fmt.Fprintln(w, "  clowder companion loop add <title> --due <RFC3339|2h|1d|3d|1w> [--when <note>] [--desc <text>] [--memory <id>] [--json]")
+	fmt.Fprintln(w, "  clowder companion loop add <title> --due <RFC3339|2h|1d|3d|1w> [--when <note>] [--desc <text>] [--topic <topicId>] [--memory <id>] [--json]")
+	fmt.Fprintln(w, "  clowder companion loop update <id> [--title <text>] [--desc <text>] [--due <RFC3339|2h|1d|3d|1w>] [--when <note>] [--topic <topicId>] [--json]")
 	fmt.Fprintln(w, "  clowder companion loop done <id> [--json]")
 	fmt.Fprintln(w, "  clowder companion loop snooze <id> --due <RFC3339|2h|1d|2d|1w> [--when <note>] [--json]")
 	fmt.Fprintln(w, "  clowder companion say <text> [--cue <label>] [--json]")
@@ -146,6 +147,13 @@ func runCompanionListCLI(args []string, defaultDB string, out io.Writer) error {
 	fmt.Fprintf(out, "\n挂念 (%d):\n", len(snap.Loops))
 	for _, lp := range snap.Loops {
 		fmt.Fprintf(out, "- [%s] %s (%s) %s", lp.Status, lp.ID, formatCLILoopDue(lp), lp.Title)
+		if lp.SourceTopicID != "" {
+			if lp.SourceTopicTitle != "" {
+				fmt.Fprintf(out, " [话题: %s (%s)]", lp.SourceTopicTitle, lp.SourceTopicID)
+			} else {
+				fmt.Fprintf(out, " [话题: %s]", lp.SourceTopicID)
+			}
+		}
 		if lp.Desc != "" {
 			fmt.Fprintf(out, " — %s", lp.Desc)
 		}
@@ -266,7 +274,7 @@ func runCompanionMemoryCLI(args []string, defaultDB string, out io.Writer) error
 func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 {
 		printCompanionUsage(out)
-		return fmt.Errorf("missing loop subcommand (expected: add | done | snooze)")
+		return fmt.Errorf("missing loop subcommand (expected: add | update | done | snooze)")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -279,6 +287,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		due := fs.String("due", "24h", "Due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
 		desc := fs.String("desc", "", "Description")
 		memID := fs.String("memory", "", "Related memory ID")
+		topicID := fs.String("topic", "", "Source topic ID")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		reordered := reorderFlagsFirst(rest, map[string]bool{
 			"-api": true, "--api": true,
@@ -286,6 +295,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 			"-due": true, "--due": true,
 			"-desc": true, "--desc": true,
 			"-memory": true, "--memory": true,
+			"-topic": true, "--topic": true,
 		}, map[string]bool{"-json": true, "--json": true})
 		if err := fs.Parse(reordered); err != nil {
 			return err
@@ -310,6 +320,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 			WhenLabel:      *when,
 			DueAt:          strings.TrimSpace(*due),
 			SourceMemoryID: *memID,
+			SourceTopicID:  strings.TrimSpace(*topicID),
 		}, nil, &lp)
 		if err != nil {
 			return err
@@ -318,6 +329,69 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 			return json.NewEncoder(out).Encode(lp)
 		}
 		fmt.Fprintf(out, "已新增挂念 %s（%s · %s）\n", lp.ID, lp.Title, formatCLILoopDue(lp))
+		return nil
+
+	case "update":
+		fs := flag.NewFlagSet("companion loop update", flag.ContinueOnError)
+		fs.SetOutput(out)
+		apiFlag := fs.String("api", "", "Clowder API base URL")
+		title := fs.String("title", "", "New loop title")
+		desc := fs.String("desc", "", "Updated progress or description")
+		due := fs.String("due", "", "New due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
+		when := fs.String("when", "", "Optional display note")
+		topicID := fs.String("topic", "", "Bind source topic ID (empty string clears binding)")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		reordered := reorderFlagsFirst(rest, map[string]bool{
+			"-api": true, "--api": true,
+			"-title": true, "--title": true,
+			"-desc": true, "--desc": true,
+			"-due": true, "--due": true,
+			"-when": true, "--when": true,
+			"-topic": true, "--topic": true,
+		}, map[string]bool{"-json": true, "--json": true})
+		if err := fs.Parse(reordered); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("missing loop id (usage: clowder companion loop update <id> [--title ...] [--desc ...] [--due ...] [--when ...] [--topic ...])")
+		}
+		visited := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+		patch := map[string]any{}
+		if visited["title"] {
+			if strings.TrimSpace(*title) == "" {
+				return fmt.Errorf("--title cannot be empty")
+			}
+			patch["title"] = strings.TrimSpace(*title)
+		}
+		if visited["desc"] {
+			patch["desc"] = strings.TrimSpace(*desc)
+		}
+		if visited["due"] {
+			if strings.TrimSpace(*due) == "" {
+				return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 3d, 1w)")
+			}
+			patch["dueAt"] = strings.TrimSpace(*due)
+		}
+		if visited["when"] {
+			patch["whenLabel"] = strings.TrimSpace(*when)
+		}
+		if visited["topic"] {
+			patch["sourceTopicId"] = strings.TrimSpace(*topicID)
+		}
+		if len(patch) == 0 {
+			return fmt.Errorf("nothing to update: specify at least one of --title, --desc, --due, --when, --topic")
+		}
+		id := strings.TrimSpace(fs.Arg(0))
+		base := resolvePeerAPIURL(*apiFlag, defaultDB)
+		var lp companion.OpenLoop
+		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), patch, nil, &lp); err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(lp)
+		}
+		fmt.Fprintf(out, "已更新挂念 %s（%s）\n", lp.ID, lp.Title)
 		return nil
 
 	case "done":
@@ -387,7 +461,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown loop subcommand %q (expected: add | done | snooze)", sub)
+		return fmt.Errorf("unknown loop subcommand %q (expected: add | update | done | snooze)", sub)
 	}
 }
 

@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	usage_json TEXT NOT NULL DEFAULT '',
 	error_text TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL DEFAULT '',
 	UNIQUE(topic_id, seq)
 );
 
@@ -416,6 +417,7 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN work_refs_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN event_meta_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN approval_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN check_cmd TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN check_timeout_sec INTEGER NOT NULL DEFAULT 30`)
@@ -580,18 +582,19 @@ func (s *Store) MarkInterruptedStreamingMessages(ctx context.Context) (int64, er
 // `working` topics while sparing messages/topics still actively draining in a predecessor
 // instance during hot handover.
 func (s *Store) MarkInterruptedStreamingMessagesExcept(ctx context.Context, keepTopicIDs, keepMessageIDs []string) (int64, error) {
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	var (
 		res sql.Result
 		err error
 	)
 	if len(keepMessageIDs) == 0 && len(keepTopicIDs) == 0 {
 		res, err = s.db.ExecContext(ctx,
-			`UPDATE messages SET status = ? WHERE status = ?`,
-			string(StatusInterrupted), string(StatusStreaming),
+			`UPDATE messages SET status = ?, updated_at = ? WHERE status = ?`,
+			string(StatusInterrupted), nowStr, string(StatusStreaming),
 		)
 	} else {
 		var conds []string
-		args := []any{string(StatusInterrupted), string(StatusStreaming)}
+		args := []any{string(StatusInterrupted), nowStr, string(StatusStreaming)}
 		if len(keepMessageIDs) > 0 {
 			conds = append(conds, fmt.Sprintf("id NOT IN (%s)", placeholders(len(keepMessageIDs))))
 			for _, id := range keepMessageIDs {
@@ -604,7 +607,7 @@ func (s *Store) MarkInterruptedStreamingMessagesExcept(ctx context.Context, keep
 				args = append(args, id)
 			}
 		}
-		query := `UPDATE messages SET status = ? WHERE status = ? AND ` + strings.Join(conds, " AND ")
+		query := `UPDATE messages SET status = ?, updated_at = ? WHERE status = ? AND ` + strings.Join(conds, " AND ")
 		res, err = s.db.ExecContext(ctx, query, args...)
 	}
 	if err != nil {
@@ -646,6 +649,7 @@ func (s *Store) MarkSpecificStreamingMessagesInterrupted(ctx context.Context, sl
 	if len(slots) == 0 {
 		return nil
 	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	affectedSeen := make(map[string]struct{}, len(slots))
 	var affectedTopics []string
 	for _, sl := range slots {
@@ -656,18 +660,18 @@ func (s *Store) MarkSpecificStreamingMessagesInterrupted(ctx context.Context, sl
 		switch {
 		case sl.MessageID != "":
 			res, err = s.db.ExecContext(ctx,
-				`UPDATE messages SET status = ? WHERE status = ? AND id = ?`,
-				string(StatusInterrupted), string(StatusStreaming), sl.MessageID,
+				`UPDATE messages SET status = ?, updated_at = ? WHERE status = ? AND id = ?`,
+				string(StatusInterrupted), nowStr, string(StatusStreaming), sl.MessageID,
 			)
 		case sl.TopicID != "" && sl.AgentID != "":
 			res, err = s.db.ExecContext(ctx,
-				`UPDATE messages SET status = ? WHERE status = ? AND topic_id = ? AND agent_id = ?`,
-				string(StatusInterrupted), string(StatusStreaming), sl.TopicID, sl.AgentID,
+				`UPDATE messages SET status = ?, updated_at = ? WHERE status = ? AND topic_id = ? AND agent_id = ?`,
+				string(StatusInterrupted), nowStr, string(StatusStreaming), sl.TopicID, sl.AgentID,
 			)
 		case sl.TopicID != "":
 			res, err = s.db.ExecContext(ctx,
-				`UPDATE messages SET status = ? WHERE status = ? AND topic_id = ?`,
-				string(StatusInterrupted), string(StatusStreaming), sl.TopicID,
+				`UPDATE messages SET status = ?, updated_at = ? WHERE status = ? AND topic_id = ?`,
+				string(StatusInterrupted), nowStr, string(StatusStreaming), sl.TopicID,
 			)
 		}
 		if err != nil || res == nil {
@@ -1838,7 +1842,7 @@ const messageSelectCols = `
 	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
 	tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
-	trigger_message_id, hop_depth, usage_json, error_text, created_at`
+	trigger_message_id, hop_depth, usage_json, error_text, created_at, updated_at`
 
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	now := time.Now().UTC()
@@ -2029,6 +2033,18 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 	if m.Attachments == nil {
 		m.Attachments = []Attachment{}
 	}
+	if m.Status != StatusStreaming {
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE messages SET
+				content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
+				routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, updated_at = ?
+			WHERE id = ?`,
+			m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
+			m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, nowStr, m.ID,
+		)
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE messages SET
 			content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
@@ -2129,6 +2145,7 @@ func (s *Store) SealMessageSegment(ctx context.Context, m Message) (Message, err
 	m.WorkRefs = mergeStoredWorkRefs(workRefsRaw, m.WorkRefs)
 	m.Seq = currentSeq
 	m.Status = StatusComplete
+	m.UpdatedAt = now
 	if parsed, pErr := time.Parse(time.RFC3339Nano, createdAtRaw); pErr == nil {
 		m.CreatedAt = parsed
 	}
@@ -2136,10 +2153,10 @@ func (s *Store) SealMessageSegment(ctx context.Context, m Message) (Message, err
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE messages SET
 			content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?,
-			work_refs_json = ?, routing_note = ?, status = ?
+			work_refs_json = ?, routing_note = ?, status = ?, updated_at = ?
 		WHERE id = ?`,
 		m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"),
-		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, string(StatusComplete), m.ID,
+		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, string(StatusComplete), now.Format(time.RFC3339Nano), m.ID,
 	); err != nil {
 		return Message{}, err
 	}
@@ -2233,14 +2250,21 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 	}
 	m.Seq = finalSeq
 	m.CreatedAt = createdAt
+	updatedAtStr := ""
+	if m.Status != StatusStreaming {
+		m.UpdatedAt = now
+		updatedAtStr = now.Format(time.RFC3339Nano)
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE messages SET
 			seq = ?, content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
-			work_refs_json = ?, routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?
+			work_refs_json = ?, routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?,
+			updated_at = CASE WHEN ? != '' THEN ? ELSE updated_at END
 		WHERE id = ?`,
 		m.Seq, m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
-		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, createdAt.Format(time.RFC3339Nano), m.ID,
+		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, createdAt.Format(time.RFC3339Nano),
+		updatedAtStr, updatedAtStr, m.ID,
 	)
 	if err != nil {
 		return Message{}, err
@@ -2387,18 +2411,22 @@ func (s *Store) LatestPublicMessagesByTopic(ctx context.Context) (map[string]Mes
 }
 
 // RecentCrossTopicMessage is a lightweight cross-topic public message slice used by the
-// companion organizer to detect delta user activity and extract living memories.
+// companion organizer to detect delta activity and extract living memories / follow-ups.
 type RecentCrossTopicMessage struct {
-	MessageID  string
-	TopicID    string
-	TopicTitle string
-	Seq        int64
-	SenderType SenderType
-	SenderName string
-	AgentID    string
-	Content    string
-	CreatedAt  time.Time
+	MessageID   string
+	TopicID     string
+	TopicTitle  string
+	Seq         int64
+	SenderType  SenderType
+	SenderName  string
+	AgentID     string
+	Content     string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	EffectiveAt time.Time
 }
+
+const publicMessageEffectiveTSExpr = `COALESCE(NULLIF(m.updated_at, ''), m.created_at)`
 
 // HasUserMessageSince reports whether any topic received a user message after since.
 func (s *Store) HasUserMessageSince(ctx context.Context, since time.Time) (bool, error) {
@@ -2410,14 +2438,14 @@ func (s *Store) HasUserMessageSince(ctx context.Context, since time.Time) (bool,
 	var err error
 	if sinceStr == "" {
 		err = s.db.QueryRowContext(ctx, `
-			SELECT COUNT(1) FROM messages
-			WHERE sender_type = 'user' AND (channel = '' OR channel = 'public') AND TRIM(content) != ''`,
+			SELECT COUNT(1) FROM messages m
+			WHERE m.sender_type = 'user' AND (m.channel = '' OR m.channel = 'public') AND TRIM(m.content) != ''`,
 		).Scan(&count)
 	} else {
 		err = s.db.QueryRowContext(ctx, `
-			SELECT COUNT(1) FROM messages
-			WHERE sender_type = 'user' AND (channel = '' OR channel = 'public')
-			  AND TRIM(content) != '' AND created_at > ?`,
+			SELECT COUNT(1) FROM messages m
+			WHERE m.sender_type = 'user' AND (m.channel = '' OR m.channel = 'public')
+			  AND TRIM(m.content) != '' AND `+publicMessageEffectiveTSExpr+` > ?`,
 			sinceStr,
 		).Scan(&count)
 	}
@@ -2427,59 +2455,148 @@ func (s *Store) HasUserMessageSince(ctx context.Context, since time.Time) (bool,
 	return count > 0, nil
 }
 
-// ListRecentPublicMessagesSince returns up to limit recent non-empty completed public messages
-// across all topics created after since (oldest-first within the returned window).
+// CountCompletedPublicMessagesSince counts non-empty completed public messages (user or agent)
+// across all topics whose effective completion time (updated_at fallback created_at) is after since.
+func (s *Store) CountCompletedPublicMessagesSince(ctx context.Context, since time.Time) (int, error) {
+	var count int
+	var err error
+	if since.IsZero() {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT COUNT(1) FROM messages m
+			WHERE (m.channel = '' OR m.channel = 'public')
+			  AND m.status != 'streaming'
+			  AND m.sender_type IN ('user', 'agent')
+			  AND TRIM(m.content) != ''`,
+		).Scan(&count)
+	} else {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT COUNT(1) FROM messages m
+			WHERE (m.channel = '' OR m.channel = 'public')
+			  AND m.status != 'streaming'
+			  AND m.sender_type IN ('user', 'agent')
+			  AND TRIM(m.content) != ''
+			  AND `+publicMessageEffectiveTSExpr+` > ?`,
+			since.UTC().Format(time.RFC3339Nano),
+		).Scan(&count)
+	}
+	return count, err
+}
+
+func scanCrossTopicMessages(rows *sql.Rows) ([]RecentCrossTopicMessage, error) {
+	out := []RecentCrossTopicMessage{}
+	for rows.Next() {
+		var item RecentCrossTopicMessage
+		var senderRaw, createdRaw, updatedRaw, effectiveRaw string
+		if err := rows.Scan(
+			&item.MessageID, &item.TopicID, &item.TopicTitle, &item.Seq,
+			&senderRaw, &item.SenderName, &item.AgentID, &item.Content,
+			&createdRaw, &updatedRaw, &effectiveRaw,
+		); err != nil {
+			return nil, err
+		}
+		item.SenderType = SenderType(senderRaw)
+		item.CreatedAt = parseStoredTime(createdRaw)
+		if strings.TrimSpace(updatedRaw) != "" {
+			item.UpdatedAt = parseStoredTime(updatedRaw)
+		}
+		item.EffectiveAt = parseStoredTime(effectiveRaw)
+		if item.EffectiveAt.IsZero() {
+			item.EffectiveAt = item.CreatedAt
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListRecentPublicMessagesSince returns up to limit non-empty completed public messages
+// across all topics in chronological (oldest-first) order.
+// When since is non-zero, it consumes the oldest batch strictly after since (ASC LIMIT)
+// so watermarks advance incrementally without ever skipping middle messages.
+// When since is zero (initial lookback / manual fallback), it takes the latest limit messages
+// and reverses them to chronological order.
 func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Time, limit int) ([]RecentCrossTopicMessage, error) {
 	if limit <= 0 {
 		limit = 40
 	}
-	sinceStr := ""
-	if !since.IsZero() {
-		sinceStr = since.UTC().Format(time.RFC3339Nano)
-	}
 	var rows *sql.Rows
 	var err error
-	if sinceStr == "" {
+	reverseResult := false
+	if since.IsZero() {
+		reverseResult = true
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content, m.created_at
+			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content,
+			       m.created_at, m.updated_at, `+publicMessageEffectiveTSExpr+` AS effective_ts
 			FROM messages m
 			LEFT JOIN topics t ON t.id = m.topic_id
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			ORDER BY m.created_at DESC
+			ORDER BY effective_ts DESC, m.id DESC
 			LIMIT ?`, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content, m.created_at
+			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content,
+			       m.created_at, m.updated_at, `+publicMessageEffectiveTSExpr+` AS effective_ts
 			FROM messages m
 			LEFT JOIN topics t ON t.id = m.topic_id
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			  AND m.created_at > ?
-			ORDER BY m.created_at DESC
-			LIMIT ?`, sinceStr, limit)
+			  AND `+publicMessageEffectiveTSExpr+` > ?
+			ORDER BY effective_ts ASC, m.id ASC
+			LIMIT ?`, since.UTC().Format(time.RFC3339Nano), limit)
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := []RecentCrossTopicMessage{}
-	for rows.Next() {
-		var item RecentCrossTopicMessage
-		var senderRaw, createdRaw string
-		if err := rows.Scan(&item.MessageID, &item.TopicID, &item.TopicTitle, &item.Seq, &senderRaw, &item.SenderName, &item.AgentID, &item.Content, &createdRaw); err != nil {
-			return nil, err
-		}
-		item.SenderType = SenderType(senderRaw)
-		item.CreatedAt = parseStoredTime(createdRaw)
-		out = append(out, item)
+	out, err := scanCrossTopicMessages(rows)
+	if err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
+	if reverseResult {
+		for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+			out[l], out[r] = out[r], out[l]
+		}
+	}
+	return out, nil
+}
+
+// ListLatestPublicMessagesForTopic returns up to limit most recently finalized non-empty
+// public messages (user or agent) for a single topic, ordered oldest-first within the slice.
+func (s *Store) ListLatestPublicMessagesForTopic(ctx context.Context, topicID string, limit int) ([]RecentCrossTopicMessage, error) {
+	topicID = strings.TrimSpace(topicID)
+	if topicID == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 2
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content,
+		       m.created_at, m.updated_at, `+publicMessageEffectiveTSExpr+` AS effective_ts
+		FROM messages m
+		LEFT JOIN topics t ON t.id = m.topic_id
+		WHERE m.topic_id = ?
+		  AND (m.channel = '' OR m.channel = 'public')
+		  AND m.status != 'streaming'
+		  AND m.sender_type IN ('user', 'agent')
+		  AND TRIM(m.content) != ''
+		ORDER BY effective_ts DESC, m.seq DESC
+		LIMIT ?`, topicID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out, err := scanCrossTopicMessages(rows)
+	if err != nil {
 		return nil, err
 	}
 	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
@@ -2754,12 +2871,12 @@ func scanTopic(r scanner) (Topic, error) {
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
-	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, scheduleMetaRaw, usageRaw, createdRaw string
+	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, scheduleMetaRaw, usageRaw, createdRaw, updatedRaw string
 	err := r.Scan(
 		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
 		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &attachmentsRaw, &m.Thinking,
 		&toolsRaw, &actionRaw, &decisionRaw, &m.ApprovalID, &workRefRaw, &workRefsRaw, &eventMetaRaw, &scheduleMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
-		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
+		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Message{}, err
@@ -2811,6 +2928,9 @@ func scanMessage(r scanner) (Message, error) {
 		m.Usage = &u
 	}
 	m.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	if strings.TrimSpace(updatedRaw) != "" {
+		m.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+	}
 	return m, nil
 }
 
