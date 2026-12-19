@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -267,7 +268,11 @@ func TestProactiveGateAndDeltaOrganize(t *testing.T) {
 		seenPrompt = req.Prompt
 		txt := "坚持无冻结原语，不加补丁刷分。"
 		_, _ = mgr.UpdateMemory(ctx, "northstar", UpdateMemoryInput{Content: &txt, ByAgent: true})
+		mgr.RecordAgentProfileUpdated("codex")
+		mgr.RecordAgentProfileUpdated("codex") // duplicate should be deduped
 	}
+	// Calls outside an active organize run must be ignored.
+	mgr.RecordAgentProfileUpdated("stale-agent")
 	res2, err := mgr.OrganizeNow(ctx, false)
 	if err != nil {
 		t.Fatalf("OrganizeNow with delta: %v", err)
@@ -275,8 +280,32 @@ func TestProactiveGateAndDeltaOrganize(t *testing.T) {
 	if !res2.Ran || sr.calls != 1 || !strings.Contains(seenPrompt, "我绝对不要冻结补丁刷分") {
 		t.Fatalf("expected organize to run on delta, res=%+v calls=%d", res2, sr.calls)
 	}
-	if !strings.Contains(seenPrompt, "当前猫猫画像") {
-		t.Fatalf("expected organizer prompt to include member profile section:\n%s", seenPrompt)
+	if !strings.Contains(seenPrompt, "当前猫猫画像") || !strings.Contains(seenPrompt, "clowder agent profile set") {
+		t.Fatalf("expected organizer prompt to include member profile section and closing CLI instruction:\n%s", seenPrompt)
+	}
+	if len(res2.UpdatedProfileIDs) != 1 || res2.UpdatedProfileIDs[0] != "codex" {
+		t.Fatalf("expected updatedProfileIds=[codex], got %+v", res2.UpdatedProfileIDs)
+	}
+	if !strings.Contains(res2.Summary, "更新 1 份画像") {
+		t.Fatalf("expected organize summary to include profile count, got %q", res2.Summary)
+	}
+	if snapAfter, err := mgr.Snapshot(ctx); err != nil || snapAfter.Config.LastOrganizeSummary != res2.Summary {
+		t.Fatalf("expected persisted LastOrganizeSummary=%q, got %q (err=%v)", res2.Summary, snapAfter.Config.LastOrganizeSummary, err)
+	}
+
+	// Verify English prompt closing instruction & English summary formatting too.
+	_, enUser := buildOrganizerPrompts(*now, i18n.LocaleEn, snap.Config, snap.Memories, nil, nil, nil)
+	if !strings.Contains(enUser, "clowder agent profile set") {
+		t.Fatalf("expected English organizer prompt to mention clowder agent profile set:\n%s", enUser)
+	}
+	if enSum := formatOrganizeSummary(i18n.LocaleEn, 1, 1, 1, true); enSum != "Scanned 1 topic · updated 1 memory · updated 1 profile · 1 proactive check-in" {
+		t.Fatalf("unexpected English singular organize summary: %q", enSum)
+	}
+	if enSum := formatOrganizeSummary(i18n.LocaleEn, 3, 2, 2, false); enSum != "Scanned 3 topics · updated 2 memories · updated 2 profiles" {
+		t.Fatalf("unexpected English plural organize summary: %q", enSum)
+	}
+	if enSum := formatOrganizeSummary(i18n.LocaleEn, 0, 0, 0, false); enSum != "Scanned 0 topics · updated 0 memories" {
+		t.Fatalf("unexpected English zero organize summary: %q", enSum)
 	}
 
 	// 3. Running again with no new messages skips cleanly.
