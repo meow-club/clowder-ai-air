@@ -66,6 +66,13 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			Probe:               (*QuotaService).probeClaude,
 		},
 		{
+			ProviderID:          "google-ai-ultra",
+			Aliases:             []string{"google_ai_ultra", "googleaiultra"},
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"google-ai-ultra"},
+			Probe:               (*QuotaService).probeGoogleAIUltra,
+		},
+		{
 			// Standalone Zhipu / Z.ai GLM Coding Plan (discovered from env or Pi auth.json).
 			ProviderID:          "zai",
 			Mode:                QuotaModeDirect,
@@ -111,8 +118,8 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 		{
 			SpecID:              "pi",
 			Mode:                QuotaModeDelegated,
-			DelegatedNote:       "Pi 是多供应商 BYOK CLI，无独立官方配额接口；其 auth.json 中配置的智谱/GLM Coding Plan 已由 zai 探针自动展示",
-			InvalidateProviders: []string{"zai"},
+			DelegatedNote:       "Pi 的 Google AI Ultra 和智谱 GLM 订阅分别展示额度",
+			InvalidateProviders: []string{"zai", "google-ai-ultra"},
 		},
 		{
 			SpecID:              "opencode",

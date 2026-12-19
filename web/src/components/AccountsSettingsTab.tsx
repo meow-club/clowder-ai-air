@@ -131,20 +131,23 @@ function defaultAddModeFor(cap?: AdapterAccountCapability): AddTabMode {
   return "import";
 }
 
+function platformAdapters(adapters: AccountsSnapshot["adapters"], accounts: AccountsSnapshot["accounts"]) {
+  return adapters.filter((a) => a.supported && (a.accountKind !== "byok" ||
+    accounts.some((account) => account.adapter === a.id && account.authKind === "oauth")));
+}
+
 function resolveRailSelection(
   data: AccountsSnapshot,
   prev: RailSelection,
   preferAdapter?: string,
 ): RailSelection {
-  const accountAdapters = data.adapters.filter(
-    (a) => a.supported && a.accountKind !== "byok",
-  );
+  const accountAdapters = platformAdapters(data.adapters, data.accounts);
   const provs = data.providers ?? [];
   const withAccounts = new Set(data.accounts.map((a) => a.adapter));
 
   if (preferAdapter) {
     const matchedCap = data.adapters.find((a) => a.id === preferAdapter);
-    if (matchedCap?.accountKind === "byok") {
+    if (matchedCap?.accountKind === "byok" && !accountAdapters.includes(matchedCap)) {
       const matchedProv = provs.find((p) => p.targets?.[preferAdapter]) ?? provs[0];
       if (matchedProv) return { kind: "provider", id: matchedProv.id };
     }
@@ -268,8 +271,8 @@ export function AccountsSettingsTab({
 
   // Left section 1: native-account CLIs (logged-in on top; installed-unlogged collapsed underneath).
   const nativeAdapters = useMemo(
-    () => adapters.filter((a) => a.supported && a.accountKind !== "byok"),
-    [adapters],
+    () => platformAdapters(adapters, accounts),
+    [adapters, accounts],
   );
 
   const loggedAdapters = useMemo(
@@ -1149,7 +1152,7 @@ export function AccountsSettingsTab({
                                                   </span>
                                                 )}
                                                 <span className="acct-q-pct">
-                                                  已用 {Math.round(w.usedPercent)}%
+                                                  已用 {Math.round(w.usedPercent * 10) / 10}%
                                                 </span>
                                               </span>
                                             </div>
