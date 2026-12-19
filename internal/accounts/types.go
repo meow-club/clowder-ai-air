@@ -44,12 +44,15 @@ type QuotaWindow struct {
 
 // AccountQuota holds the latest cached quota reading for an account.
 type AccountQuota struct {
-	Plan    string        `json:"plan,omitempty"`
-	Balance string        `json:"balance,omitempty"`
-	Until   *time.Time    `json:"until,omitempty"`
-	Windows []QuotaWindow `json:"windows"`
-	ReadAt  *time.Time    `json:"readAt,omitempty"`
-	Error   string        `json:"error,omitempty"`
+	Plan        string          `json:"plan,omitempty"`
+	Email       string          `json:"email,omitempty"`
+	Balance     string          `json:"balance,omitempty"`
+	Until       *time.Time      `json:"until,omitempty"`
+	Held        bool            `json:"held,omitempty"`
+	Windows     []QuotaWindow   `json:"windows"`
+	ReadAt      *time.Time      `json:"readAt,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	UpdatedAuth json.RawMessage `json:"-"` // internal: refreshed credential bytes to persist back to vault
 }
 
 // AdapterCapability describes one built-in CLI harness's multi-account support,
@@ -89,8 +92,9 @@ type Account struct {
 	Lapsed    string          `json:"lapsed,omitempty"`   // non-empty if auth expired/refused
 	SeenAt    time.Time       `json:"seenAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
-	Auth      json.RawMessage `json:"auth,omitempty"`    // secret credential payload
-	Profile   json.RawMessage `json:"profile,omitempty"` // auxiliary profile JSON (e.g. Claude oauthAccount / Gemini google_accounts)
+	Auth      json.RawMessage `json:"auth,omitempty"`      // secret credential payload
+	Profile   json.RawMessage `json:"profile,omitempty"`   // auxiliary profile JSON (e.g. Claude oauthAccount / Gemini google_accounts)
+	LastQuota *AccountQuota   `json:"lastQuota,omitempty"` // last known quota snapshot persisted across restarts
 }
 
 // AccountView is the secret-free public view returned by REST APIs and CLI --json.

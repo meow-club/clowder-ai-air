@@ -75,6 +75,49 @@ func (s *Server) handleUsageHeatmap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func normalizeUsageProviderQuery(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return ""
+	case accounts.AdapterAntigravity, "agy":
+		return "agy"
+	case "dsh", accounts.AdapterDeepSeek:
+		return "deepseek"
+	case accounts.AdapterPi, "google_ai_ultra", "google-ai-ultra":
+		return "google-ai-ultra"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func filterQuotaCards(cards []usage.QuotaCard, providerQuery, accountID string) []usage.QuotaCard {
+	provNorm := normalizeUsageProviderQuery(providerQuery)
+	accID := strings.TrimSpace(accountID)
+	if provNorm == "" && accID == "" {
+		return cards
+	}
+	out := make([]usage.QuotaCard, 0, len(cards))
+	for _, c := range cards {
+		if accID != "" && c.AccountID != accID {
+			continue
+		}
+		if provNorm != "" && normalizeUsageProviderQuery(c.Provider) != provNorm {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (s *Server) recordVaultAccountSnapshot(ctx context.Context, view accounts.AccountView) {
+	if s.quotas == nil || view.Quota == nil || view.Quota.Error != "" {
+		return
+	}
+	prov := adapterToUsageProvider(view.Adapter)
+	card := accountViewToQuotaCard(view, prov, "")
+	s.quotas.RecordCardSnapshots(ctx, card, time.Now().UTC())
+}
+
 func (s *Server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	force := q.Get("refresh") == "1" || q.Get("refresh") == "true"
@@ -91,6 +134,7 @@ func (s *Server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
 	}
 	res := s.quotas.GetQuotas(r.Context(), force && accountID == "", provider, days)
 	res = s.enrichAndLocalizeQuotas(r.Context(), res, !force)
+	res.Cards = filterQuotaCards(res.Cards, provider, accountID)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -105,26 +149,18 @@ func (s *Server) handleRefreshUsageQuotas(w http.ResponseWriter, r *http.Request
 	provider := strings.TrimSpace(q.Get("provider"))
 	accountID := strings.TrimSpace(q.Get("accountId"))
 
-	refreshLive := true
+	var res usage.QuotasResponse
 	if accountID != "" && s.accounts != nil {
-		// Single-account refresh: probe that vault account directly; only also refresh
-		// QuotaService live cache when the targeted account is currently active.
-		if view, ok := s.accounts.GetAccountView(r.Context(), accountID); ok {
-			if provider == "" {
-				provider = adapterToUsageProvider(view.Adapter)
-			}
-			refreshLive = view.Active
+		// Single-account refresh: probe that vault account once (works identically for
+		// both active and secondary accounts, avoiding double upstream probes and keeping
+		// Settings -> Accounts and Usage Quotas in lockstep).
+		if view, err := s.accounts.ProbeQuota(r.Context(), accountID); err == nil {
+			s.recordVaultAccountSnapshot(r.Context(), view)
 		}
-		_, _ = s.accounts.ProbeQuota(r.Context(), accountID)
+		res = s.quotas.GetQuotas(r.Context(), false, "", days)
 	} else {
 		s.probeVaultQuotasForRefresh(r.Context(), provider, "")
-	}
-
-	var res usage.QuotasResponse
-	if refreshLive {
 		res = s.quotas.GetQuotas(r.Context(), true, provider, days)
-	} else {
-		res = s.quotas.GetQuotas(r.Context(), false, "", days)
 	}
 	res = s.enrichAndLocalizeQuotas(r.Context(), res, false)
 	if s.engine != nil {
@@ -245,9 +281,10 @@ func accountViewToQuotaCard(acc accounts.AccountView, provider, fallbackName str
 		if strings.TrimSpace(acc.Quota.Balance) != "" {
 			card.Balance = strings.TrimSpace(acc.Quota.Balance)
 		}
-		if acc.Quota.Until != nil {
+		if acc.Quota.Until != nil && acc.Quota.Until.After(time.Now().UTC()) {
 			card.Until = acc.Quota.Until
 		}
+		card.Held = acc.Quota.Held
 		if acc.Quota.ReadAt != nil {
 			card.ReadAt = acc.Quota.ReadAt
 		}
@@ -277,7 +314,9 @@ func (s *Server) probeVaultQuotasForRefresh(ctx context.Context, onlyProvider, a
 		return
 	}
 	if accountID != "" {
-		_, _ = s.accounts.ProbeQuota(ctx, accountID)
+		if view, err := s.accounts.ProbeQuota(ctx, accountID); err == nil {
+			s.recordVaultAccountSnapshot(ctx, view)
+		}
 		return
 	}
 	snap := s.accounts.List(ctx)
@@ -285,10 +324,7 @@ func (s *Server) probeVaultQuotasForRefresh(ctx context.Context, onlyProvider, a
 	for _, c := range snap.Adapters {
 		caps[c.ID] = c
 	}
-	onlyNorm := strings.ToLower(strings.TrimSpace(onlyProvider))
-	if onlyNorm == accounts.AdapterAntigravity {
-		onlyNorm = "agy"
-	}
+	onlyNorm := normalizeUsageProviderQuery(onlyProvider)
 	var targets []string
 	for _, acc := range snap.Accounts {
 		if acc.Active || acc.Lapsed != "" {
@@ -312,7 +348,9 @@ func (s *Server) probeVaultQuotasForRefresh(ctx context.Context, onlyProvider, a
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = s.accounts.ProbeQuota(ctx, id)
+			if view, err := s.accounts.ProbeQuota(ctx, id); err == nil {
+				s.recordVaultAccountSnapshot(ctx, view)
+			}
 		}()
 	}
 	wg.Wait()
@@ -354,7 +392,9 @@ func (s *Server) triggerSecondaryQuotaProbe(ids []string) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, _ = s.accounts.ProbeQuota(ctx, id)
+				if view, err := s.accounts.ProbeQuota(ctx, id); err == nil {
+					s.recordVaultAccountSnapshot(ctx, view)
+				}
 			}()
 		}
 		wg.Wait()
@@ -440,11 +480,28 @@ func (s *Server) enrichQuotasWithAccounts(ctx context.Context, res usage.QuotasR
 		}
 		consumedProv[prov] = true
 
-		// Attach metadata from the matching vault account (prefer exact email/user match,
-		// falling back to the active account when the live card omits account email).
+		// Attach metadata from the matching vault account.
+		// Prefer active account when email matches OR when the live host is using an
+		// overriding token (e.g. Claude setup-token alongside an inactive ~/.claude.json OAuth).
 		matchedIdx := -1
 		cardAcctLower := strings.ToLower(strings.TrimSpace(card.Account))
 		if cardAcctLower != "" {
+			for i, acc := range vaultAccs {
+				if acc.Active && (strings.EqualFold(acc.Email, cardAcctLower) || strings.EqualFold(acc.User, cardAcctLower)) {
+					matchedIdx = i
+					break
+				}
+			}
+		}
+		if matchedIdx < 0 && card.Provider == "claude" {
+			for i, acc := range vaultAccs {
+				if acc.Active && acc.AuthKind == accounts.AuthKindSetupToken {
+					matchedIdx = i
+					break
+				}
+			}
+		}
+		if matchedIdx < 0 && cardAcctLower != "" {
 			for i, acc := range vaultAccs {
 				if strings.EqualFold(acc.Email, cardAcctLower) || strings.EqualFold(acc.User, cardAcctLower) {
 					matchedIdx = i
@@ -459,6 +516,9 @@ func (s *Server) enrichQuotasWithAccounts(ctx context.Context, res usage.QuotasR
 					break
 				}
 			}
+		}
+		if matchedIdx < 0 && len(vaultAccs) == 1 && (prov == "deepseek" || prov == "kimi") {
+			matchedIdx = 0
 		}
 		if matchedIdx >= 0 {
 			acc := vaultAccs[matchedIdx]
@@ -477,6 +537,24 @@ func (s *Server) enrichQuotasWithAccounts(ctx context.Context, res usage.QuotasR
 				accAlias != strings.TrimSpace(acc.User) &&
 				accAlias != strings.TrimSpace(acc.Email) {
 				card.Alias = accAlias
+			}
+			// If the vault account has a NEWER probe reading (e.g. refreshed from Settings -> Accounts
+			// or single-card Usage refresh), overlay its fresh windows/balance/error onto the live card.
+			if acc.Quota != nil && acc.Quota.ReadAt != nil && (card.ReadAt == nil || acc.Quota.ReadAt.After(*card.ReadAt)) {
+				freshCard := accountViewToQuotaCard(acc, prov, card.Name)
+				if len(freshCard.Windows) > 0 || freshCard.Balance != "" || freshCard.Error != "" {
+					card.Windows = freshCard.Windows
+					card.Balance = freshCard.Balance
+					card.Held = freshCard.Held
+					card.ReadAt = freshCard.ReadAt
+					card.Error = freshCard.Error
+					if freshCard.Plan != "" {
+						card.Plan = freshCard.Plan
+					}
+					if freshCard.Until != nil {
+						card.Until = freshCard.Until
+					}
+				}
 			}
 			vaultPlan := strings.TrimSpace(acc.Plan)
 			if acc.Quota != nil && strings.TrimSpace(acc.Quota.Plan) != "" {
@@ -513,20 +591,24 @@ func (s *Server) enrichQuotasWithAccounts(ctx context.Context, res usage.QuotasR
 		}
 	}
 
-	// Include any quota-supporting vault accounts whose provider had no card from QuotaService
-	// yet (e.g., cached quota already probed in Settings -> Accounts).
+	// Include any quota-supporting vault accounts whose provider had no live card from
+	// QuotaService (e.g. vault-only isolated OAuth or setup-token accounts after restart)
+	// and queue stale ones for background probing.
 	for _, prov := range provOrder {
 		if consumedProv[prov] {
 			continue
 		}
 		for _, acc := range byProv[prov] {
-			if acc.Quota == nil || (len(acc.Quota.Windows) == 0 && acc.Quota.Balance == "" && acc.Quota.Error == "") {
-				continue
+			if acc.Lapsed == "" && (acc.Quota == nil || acc.Quota.ReadAt == nil || now.Sub(*acc.Quota.ReadAt) >= secondaryQuotaTTL) {
+				staleSecondaryIDs = append(staleSecondaryIDs, acc.ID)
 			}
 			out = append(out, accountViewToQuotaCard(acc, prov, caps[acc.Adapter].Label))
 		}
 	}
 
+	if res.Days > 0 && s.quotas != nil {
+		s.quotas.AttachCardHistory(ctx, out, res.Days, now)
+	}
 	res.Cards = out
 	if triggerBgProbe && len(staleSecondaryIDs) > 0 {
 		res.Refreshing = true

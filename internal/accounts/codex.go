@@ -250,49 +250,144 @@ type codexWhamWindow struct {
 	ResetAt            int64   `json:"reset_at"`
 }
 
+const codexOAuthClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
+
+func (m *Manager) refreshCodexOAuthToken(ctx context.Context, rawAuth []byte, refreshToken string) (updatedAuth []byte, newAccess string, permanentErr bool, err error) {
+	tokenURL := strings.TrimSpace(m.codexTokenURL)
+	if tokenURL == "" && m.codexBaseURL == defaultCodexBaseURL {
+		tokenURL = "https://auth.openai.com/oauth/token"
+	}
+	if tokenURL == "" {
+		return nil, "", false, errors.New("codex token refresh endpoint unavailable")
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"grant_type":    "refresh_token",
+		"refresh_token": refreshToken,
+		"client_id":     codexOAuthClientID,
+	})
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, tokenURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, "", false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, "", true, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var tokResp struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		IDToken      string `json:"id_token"`
+	}
+	if json.Unmarshal(body, &tokResp) != nil || strings.TrimSpace(tokResp.AccessToken) == "" {
+		return nil, "", false, errors.New("invalid refresh response")
+	}
+	doc := map[string]any{}
+	if json.Unmarshal(rawAuth, &doc) != nil {
+		doc = map[string]any{}
+	}
+	toks, _ := doc["tokens"].(map[string]any)
+	if toks == nil {
+		toks = map[string]any{}
+	}
+	toks["access_token"] = strings.TrimSpace(tokResp.AccessToken)
+	if strings.TrimSpace(tokResp.RefreshToken) != "" {
+		toks["refresh_token"] = strings.TrimSpace(tokResp.RefreshToken)
+	}
+	if strings.TrimSpace(tokResp.IDToken) != "" {
+		toks["id_token"] = strings.TrimSpace(tokResp.IDToken)
+	}
+	doc["tokens"] = toks
+	doc["last_refresh"] = time.Now().UTC().Format(time.RFC3339)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return out, strings.TrimSpace(tokResp.AccessToken), false, nil
+}
+
 func (m *Manager) probeCodexAccountQuota(ctx context.Context, acc Account, now time.Time) (AccountQuota, bool) {
 	id, payload, ok := parseCodexAuth(acc.Auth)
 	if !ok {
 		return AccountQuota{Error: "凭据缺失或格式无效", ReadAt: &now}, true
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	endpoint := strings.TrimRight(m.codexBaseURL, "/") + "/wham/usage"
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return AccountQuota{Error: err.Error(), ReadAt: &now}, false
-	}
-	req.Header.Set("Authorization", "Bearer "+payload.Tokens.AccessToken)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", fmt.Sprintf("codex_cli_rs/0.177.0 (%s; %s)", runtime.GOOS, runtime.GOARCH))
-	if id.AccountID != "" {
-		req.Header.Set("chatgpt-account-id", id.AccountID)
+	fetchWham := func(accessTok string) (int, []byte, error) {
+		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		endpoint := strings.TrimRight(m.codexBaseURL, "/") + "/wham/usage"
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+accessTok)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", fmt.Sprintf("codex_cli_rs/0.177.0 (%s; %s)", runtime.GOOS, runtime.GOARCH))
+		if id.AccountID != "" {
+			req.Header.Set("chatgpt-account-id", id.AccountID)
+		}
+
+		resp, err := m.httpClient.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		return resp.StatusCode, body, nil
 	}
 
-	resp, err := m.httpClient.Do(req)
+	status, body, err := fetchWham(payload.Tokens.AccessToken)
 	if err != nil {
 		return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+
+	var updatedAuth []byte
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		if rt := strings.TrimSpace(payload.Tokens.RefreshToken); rt != "" {
+			newRaw, newAccess, permErr, refErr := m.refreshCodexOAuthToken(ctx, acc.Auth, rt)
+			if refErr == nil && newAccess != "" {
+				updatedAuth = newRaw
+				status, body, err = fetchWham(newAccess)
+				if err != nil {
+					return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now, UpdatedAuth: updatedAuth}, false
+				}
+			} else if permErr {
+				return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+			} else if m.codexTokenURL != "" || m.codexBaseURL == defaultCodexBaseURL {
+				return AccountQuota{Plan: id.Plan, Error: "访问令牌暂需刷新，请稍后重试", ReadAt: &now}, false
+			}
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+		}
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), ReadAt: &now}, false
+	if status < 200 || status >= 300 {
+		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", status), ReadAt: &now, UpdatedAuth: updatedAuth}, false
 	}
 
 	var data codexWhamUsageResp
 	if err := json.Unmarshal(body, &data); err != nil {
-		return AccountQuota{Error: "无法解析 Codex 额度响应", ReadAt: &now}, false
+		return AccountQuota{Error: "无法解析 Codex 额度响应", ReadAt: &now, UpdatedAuth: updatedAuth}, false
 	}
 
 	q := AccountQuota{
-		Plan:    normalizeCodexPlan(data.PlanType),
-		Until:   id.Until,
-		Windows: []QuotaWindow{},
-		ReadAt:  &now,
+		Plan:        normalizeCodexPlan(data.PlanType),
+		Until:       id.Until,
+		Held:        data.RateLimit.LimitReached != nil && *data.RateLimit.LimitReached,
+		Windows:     []QuotaWindow{},
+		ReadAt:      &now,
+		UpdatedAuth: updatedAuth,
 	}
 	if q.Plan == "" {
 		q.Plan = id.Plan

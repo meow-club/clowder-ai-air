@@ -17,11 +17,11 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 // --- Default path helpers for all non-Codex/Claude CLIs ---
@@ -390,7 +390,15 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 		if msg == "" {
 			msg = "当前账号暂无法读取 Antigravity 额度"
 		}
-		return AccountQuota{Error: msg, ReadAt: &now}, false
+		lower := strings.ToLower(msg)
+		markLapsed := false
+		for _, bad := range []string{"not logged in", "unauthenticated", "invalid_grant", "token expired", "login required", "authentication required"} {
+			if strings.Contains(lower, bad) {
+				markLapsed = true
+				break
+			}
+		}
+		return AccountQuota{Error: msg, ReadAt: &now}, markLapsed
 	}
 	q := AccountQuota{Plan: strings.TrimSpace(acc.Plan), Windows: []QuotaWindow{}, ReadAt: &now}
 	for _, g := range payload.Command.Data.Groups {
@@ -438,6 +446,9 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	} else if tokFile != "" {
 		if refreshed, ok := readAgyTokenFileInDir(filepath.Dir(tokFile)); ok {
 			authRaw = refreshed
+			if !rawEqual(refreshed, acc.Auth) {
+				q.UpdatedAuth = cloneRaw(refreshed)
+			}
 		}
 	}
 	if len(authRaw) == 0 {
@@ -648,10 +659,10 @@ func (grokDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
 	}, true
 }
 
-func refreshGrokAccountAuth(ctx context.Context, m *Manager, acc Account, isActive bool) (clowderruntime.GrokCredential, bool) {
+func refreshGrokAccountAuth(ctx context.Context, m *Manager, acc Account, isActive bool) (clowderruntime.GrokCredential, []byte, bool) {
 	bin, ok := clowderruntime.ResolveCLIBinary("grok")
 	if !ok {
-		return clowderruntime.GrokCredential{}, false
+		return clowderruntime.GrokCredential{}, nil, false
 	}
 	var targetDir string
 	var env []string
@@ -663,26 +674,27 @@ func refreshGrokAccountAuth(ctx context.Context, m *Manager, acc Account, isActi
 	} else {
 		tmp, err := os.MkdirTemp("", "clowder-grok-probe-*")
 		if err != nil {
-			return clowderruntime.GrokCredential{}, false
+			return clowderruntime.GrokCredential{}, nil, false
 		}
 		defer os.RemoveAll(tmp)
 		if err := writeFileAtomic(filepath.Join(tmp, "auth.json"), acc.Auth, 0o600); err != nil {
-			return clowderruntime.GrokCredential{}, false
+			return clowderruntime.GrokCredential{}, nil, false
 		}
 		targetDir = tmp
 		env = envWithOverrides(map[string]string{"GROK_HOME": tmp})
 	}
 	if targetDir == "" {
-		return clowderruntime.GrokCredential{}, false
+		return clowderruntime.GrokCredential{}, nil, false
 	}
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	_, _, _ = m.runCmdFn(tctx, "", env, bin, "models")
 	raw, err := os.ReadFile(filepath.Join(targetDir, "auth.json"))
 	if err != nil {
-		return clowderruntime.GrokCredential{}, false
+		return clowderruntime.GrokCredential{}, nil, false
 	}
-	return clowderruntime.ParseGrokAuthJSON(raw)
+	cred, ok := clowderruntime.ParseGrokAuthJSON(raw)
+	return cred, bytes.TrimSpace(raw), ok
 }
 
 func (grokDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (AccountQuota, bool) {
@@ -700,10 +712,14 @@ func (grokDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isAct
 	}
 
 	refreshed := false
+	var updatedAuth []byte
 	if cred.NeedsRefresh(now) {
 		refreshed = true
-		if fresh, fok := refreshGrokAccountAuth(ctx, m, acc, isActive); fok {
+		if fresh, freshRaw, fok := refreshGrokAccountAuth(ctx, m, acc, isActive); fok {
 			cred = fresh
+			if !rawEqual(freshRaw, acc.Auth) {
+				updatedAuth = freshRaw
+			}
 		}
 	}
 
@@ -712,8 +728,11 @@ func (grokDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isAct
 	st, status, fetchErr := clowderruntime.FetchGrokBilling(reqCtx, m.httpClient, m.grokBaseURL, cred.Key)
 	if status == http.StatusUnauthorized && !refreshed {
 		refreshed = true
-		if fresh, fok := refreshGrokAccountAuth(ctx, m, acc, isActive); fok && fresh.Key != "" {
+		if fresh, freshRaw, fok := refreshGrokAccountAuth(ctx, m, acc, isActive); fok && fresh.Key != "" {
 			cred = fresh
+			if !rawEqual(freshRaw, acc.Auth) {
+				updatedAuth = freshRaw
+			}
 			st, status, fetchErr = clowderruntime.FetchGrokBilling(reqCtx, m.httpClient, m.grokBaseURL, cred.Key)
 		}
 	}
@@ -728,7 +747,7 @@ func (grokDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isAct
 				Display:     w.Display,
 			})
 		}
-		return AccountQuota{Plan: st.Plan, Windows: ws, ReadAt: &now}, false
+		return AccountQuota{Plan: st.Plan, Windows: ws, ReadAt: &now, UpdatedAuth: updatedAuth}, false
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
@@ -938,7 +957,9 @@ func (devinDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isAc
 				}
 				return AccountQuota{
 					Plan:    st.Plan,
+					Email:   strings.TrimSpace(st.Account),
 					Until:   st.Until,
+					Held:    st.LimitReached,
 					Windows: ws,
 					ReadAt:  &now,
 				}, false
@@ -1133,6 +1154,21 @@ func (kimiDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (
 
 func (kimiDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
 
+func convertUsageWindows(in []usage.QuotaWindow) []QuotaWindow {
+	out := make([]QuotaWindow, 0, len(in))
+	for _, w := range in {
+		out = append(out, QuotaWindow{
+			Name:        w.Name,
+			Group:       w.Group,
+			UsedPercent: w.UsedPercent,
+			SpanSeconds: w.SpanSeconds,
+			ResetsAt:    w.ResetsAt,
+			Display:     w.Display,
+		})
+	}
+	return out
+}
+
 func (kimiDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
 	var stored kimiStoredAuth
 	if json.Unmarshal(acc.Auth, &stored) != nil || strings.TrimSpace(stored.APIKey) == "" {
@@ -1154,54 +1190,46 @@ func (kimiDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ boo
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// Fall back to Moonshot API balance endpoint when a Moonshot API key was added via AddToken.
+		moonBase := strings.TrimSpace(m.moonshotBaseURL)
+		if moonBase == "" && m.kimiBaseURL == defaultKimiBaseURL {
+			moonBase = "https://api.moonshot.cn"
+		}
+		if moonBase != "" {
+			mReq, mErr := http.NewRequestWithContext(reqCtx, http.MethodGet, strings.TrimRight(moonBase, "/")+"/v1/users/me/balance", nil)
+			if mErr == nil {
+				mReq.Header.Set("Authorization", "Bearer "+stored.APIKey)
+				mReq.Header.Set("Accept", "application/json")
+				if mResp, err := m.httpClient.Do(mReq); err == nil {
+					mBody, _ := io.ReadAll(io.LimitReader(mResp.Body, 128<<10))
+					_ = mResp.Body.Close()
+					if mResp.StatusCode >= 200 && mResp.StatusCode < 300 {
+						var mb struct {
+							Data struct {
+								AvailableBalance float64 `json:"available_balance"`
+							} `json:"data"`
+						}
+						q := AccountQuota{Plan: "Moonshot API", Windows: []QuotaWindow{}, ReadAt: &now}
+						if json.Unmarshal(mBody, &mb) == nil {
+							disp := fmt.Sprintf("¥%.2f", mb.Data.AvailableBalance)
+							q.Balance = disp
+							q.Windows = []QuotaWindow{{Name: "可用余额", Display: disp}}
+						} else {
+							q.Windows = []QuotaWindow{{Name: "状态", Display: "凭证有效"}}
+						}
+						return q, false
+					}
+				}
+			}
+		}
 		return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), ReadAt: &now}, false
 	}
-	var r struct {
-		Usages map[string]map[string]any `json:"usages"`
-	}
 	q := AccountQuota{Plan: "Kimi Code", Windows: []QuotaWindow{}, ReadAt: &now}
-	if json.Unmarshal(body, &r) == nil {
-		for _, sp := range []struct {
-			key, name string
-			span      int64
-		}{
-			{"limit_5h", "5 小时", 5 * 3600},
-			{"limit_7d", "7 天", 7 * 86400},
-			{"limit_month_code", "月度", 30 * 86400},
-		} {
-			if d := r.Usages[sp.key]; d != nil {
-				ratio := anyFloatVal(d["used_ratio"])
-				if ratio >= 0 {
-					var resetsAt *time.Time
-					for _, rk := range []string{"resetTime", "resetAt", "reset_at", "reset_time", "next_reset_time"} {
-						if s, _ := d[rk].(string); s != "" {
-							if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-								utc := t.UTC()
-								resetsAt = &utc
-								break
-							}
-						}
-						if n := anyFloatVal(d[rk]); n > 0 {
-							t := time.Unix(int64(n), 0).UTC()
-							if n > 1e11 {
-								t = time.UnixMilli(int64(n)).UTC()
-							}
-							resetsAt = &t
-							break
-						}
-					}
-					q.Windows = append(q.Windows, QuotaWindow{
-						Name:        sp.name,
-						UsedPercent: math.Min(100, math.Max(0, math.Round(ratio*1000)/10)),
-						SpanSeconds: sp.span,
-						ResetsAt:    resetsAt,
-					})
-				}
-			}
-		}
+	if wins, ok := usage.ParseKimiCodeUsageJSON(body); ok && len(wins) > 0 {
+		q.Windows = convertUsageWindows(wins)
 	}
 	if len(q.Windows) == 0 {
 		q.Windows = []QuotaWindow{{Name: "状态", Display: "凭证有效"}}
@@ -1229,8 +1257,8 @@ func (geminiDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) 
 		TokenLabel:         "OAuth JSON",
 		TokenPlaceholder:   `{"access_token":"...","refresh_token":"..."}`,
 		TokenHint:          "在终端登录不同 Google 账号后猫咖会自动记住；也可直接粘贴 oauth_creds.json 内容或从 Magpie 导入。",
-		SupportsQuota:      false,
-		SupportsAutoSwitch: false,
+		SupportsQuota:      true,
+		SupportsAutoSwitch: true,
 		ManualAddHint:      "在终端运行 gemini 切换 Google 账号后，猫咖会自动记住每个账号快照，之后即可在此一键互切。",
 	}
 }
@@ -1364,8 +1392,34 @@ func (geminiDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
 	}, true
 }
 
-func (geminiDriver) ProbeQuota(_ context.Context, _ *Manager, _ Account, _ bool, now time.Time) (AccountQuota, bool) {
-	return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "Google OAuth 凭据已保存"}}, ReadAt: &now}, false
+func (geminiDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	var mCred map[string]any
+	if json.Unmarshal(bytes.TrimSpace(acc.Auth), &mCred) != nil {
+		return AccountQuota{Error: "凭据缺失或格式无效", ReadAt: &now}, true
+	}
+	accessTok := strings.TrimSpace(strField(mCred, "access_token"))
+	if accessTok == "" {
+		return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "Google OAuth 凭据已保存"}}, ReadAt: &now}, false
+	}
+	project := firstNonEmptyStr(
+		strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")),
+		strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT_ID")),
+	)
+	plan, wins, status, err := usage.ProbeGeminiCodeAssist(ctx, m.httpClient, m.geminiBaseURL, accessTok, project, now)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			if strings.TrimSpace(strField(mCred, "refresh_token")) != "" {
+				return AccountQuota{Plan: acc.Plan, Error: "OAuth 访问令牌已过期，下次运行时将自动刷新", ReadAt: &now}, false
+			}
+			return AccountQuota{Error: "OAuth 凭据已过期，请运行 gemini 重新登录", ReadAt: &now}, true
+		}
+		return AccountQuota{Plan: acc.Plan, Error: fmt.Sprintf("查询失败: %v", err), ReadAt: &now}, false
+	}
+	return AccountQuota{
+		Plan:    firstNonEmptyStr(plan, acc.Plan, "Google OAuth"),
+		Windows: convertUsageWindows(wins),
+		ReadAt:  &now,
+	}, false
 }
 
 // =========================================================================
@@ -1550,28 +1604,17 @@ func (deepseekDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), ReadAt: &now}, false
 	}
-	var r struct {
-		BalanceInfos []struct {
-			Currency     string `json:"currency"`
-			TotalBalance string `json:"total_balance"`
-		} `json:"balance_infos"`
-	}
-	if json.Unmarshal(body, &r) != nil || len(r.BalanceInfos) == 0 {
+	balance, wins, held, ok := usage.ParseDeepSeekBalanceJSON(body)
+	if !ok {
 		return AccountQuota{Error: "无法解析 DeepSeek 余额", ReadAt: &now}, false
 	}
-	q := AccountQuota{Plan: "API", Windows: []QuotaWindow{}, ReadAt: &now}
-	for _, info := range r.BalanceInfos {
-		if tot, err := strconv.ParseFloat(strings.TrimSpace(info.TotalBalance), 64); err == nil {
-			sym := "¥"
-			if strings.EqualFold(info.Currency, "USD") {
-				sym = "$"
-			}
-			disp := fmt.Sprintf("%s%.2f", sym, tot)
-			q.Balance = disp
-			q.Windows = append(q.Windows, QuotaWindow{Name: "账户余额", Display: disp})
-		}
-	}
-	return q, false
+	return AccountQuota{
+		Plan:    "API",
+		Balance: balance,
+		Held:    held,
+		Windows: convertUsageWindows(wins),
+		ReadAt:  &now,
+	}, false
 }
 
 // =========================================================================

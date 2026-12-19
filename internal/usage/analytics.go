@@ -706,11 +706,18 @@ func BuildSummary(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRa
 
 // BuildLedger computes filtered paginated call rows, split trend series, and speed ranks.
 func BuildLedger(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRaw string, f Filter, offset, limit int, now time.Time) (LedgerResponse, error) {
+	return buildLedger(ctx, st, periodRaw, fromRaw, toRaw, f, offset, limit, 500, now)
+}
+
+func buildLedger(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRaw string, f Filter, offset, limit, maxLimit int, now time.Time) (LedgerResponse, error) {
 	if f.Loc == nil {
 		f.Loc = time.Local
 	}
-	if limit <= 0 || limit > 500 {
-		limit = 50
+	if maxLimit <= 0 {
+		maxLimit = 500
+	}
+	if limit <= 0 || limit > maxLimit {
+		limit = min(50, maxLimit)
 	}
 	if offset < 0 {
 		offset = 0
@@ -785,10 +792,11 @@ func BuildLedger(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRaw
 	var grand totalsAcc
 	seriesMap := map[string]*SplitSeries{}
 	speedMap := map[string]*struct {
-		model   string
-		adapter string
-		acc     totalsAcc
-		outSum  int
+		model    string
+		priceKey string
+		adapter  string
+		acc      totalsAcc
+		outSum   int
 	}{}
 
 	for _, r := range filtered {
@@ -839,11 +847,12 @@ func BuildLedger(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRaw
 		sm := speedMap[r.model]
 		if sm == nil {
 			sm = &struct {
-				model   string
-				adapter string
-				acc     totalsAcc
-				outSum  int
-			}{model: r.model, adapter: r.adapter}
+				model    string
+				priceKey string
+				adapter  string
+				acc      totalsAcc
+				outSum   int
+			}{model: r.model, priceKey: r.priceKey, adapter: r.adapter}
 			speedMap[r.model] = sm
 		}
 		sm.acc.add(r)
@@ -872,8 +881,15 @@ func BuildLedger(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRaw
 			avgOut = sm.outSum / t.Calls
 		}
 		display := ""
-		if mp, ok := pricer.Lookup(sm.model); ok {
-			display = mp.Display
+		if sm.priceKey != "" {
+			if mp, ok := pricer.Lookup(sm.priceKey); ok {
+				display = mp.Display
+			}
+		}
+		if display == "" {
+			if mp, ok := pricer.Lookup(sm.model); ok {
+				display = mp.Display
+			}
 		}
 		speeds = append(speeds, SpeedRow{
 			Model:        sm.model,
@@ -982,9 +998,12 @@ func BuildHeatmap(ctx context.Context, st *store.Store, f Filter, now time.Time)
 	}, nil
 }
 
-// WriteCSV streams all matching ledger rows (unpaginated, newest first) as UTF-8 CSV.
+// WriteCSV streams all matching ledger rows (unpaginated, up to 100,000, newest first) as UTF-8 CSV.
 func WriteCSV(ctx context.Context, st *store.Store, w io.Writer, periodRaw, fromRaw, toRaw string, f Filter, now time.Time) error {
-	res, err := BuildLedger(ctx, st, periodRaw, fromRaw, toRaw, f, 0, 100000, now)
+	if f.Loc == nil {
+		f.Loc = time.Local
+	}
+	res, err := buildLedger(ctx, st, periodRaw, fromRaw, toRaw, f, 0, 100000, 100000, now)
 	if err != nil {
 		return err
 	}

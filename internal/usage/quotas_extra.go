@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,75 +19,15 @@ import (
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
-func defaultPiAgentDir() string {
-	if env := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); env != "" {
-		return env
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".pi", "agent")
-}
-
-func defaultKimiHome() string {
-	if env := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR")); env != "" {
-		return env
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".kimi")
-}
-
-func defaultDSHHome() string {
-	if env := strings.TrimSpace(os.Getenv("DSH_HOME")); env != "" {
-		return env
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".dsh")
-}
-
-func defaultDevinCredPath() string {
-	if runtime.GOOS == "windows" {
-		if app := strings.TrimSpace(os.Getenv("APPDATA")); app != "" {
-			return filepath.Join(app, "devin", "credentials.toml")
-		}
-	}
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-		return filepath.Join(xdg, "devin", "credentials.toml")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".local", "share", "devin", "credentials.toml")
-}
-
-func defaultGrokHome() string {
-	if env := strings.TrimSpace(os.Getenv("GROK_HOME")); env != "" {
-		return env
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".grok")
-}
+func defaultPiAgentDir() string      { return clowderruntime.PiAgentDir() }
+func defaultKimiHome() string        { return clowderruntime.KimiHomeDir() }
+func defaultDSHHome() string         { return clowderruntime.DSHHomeDir() }
+func defaultDevinCredPath() string   { return clowderruntime.DevinCredPath() }
+func defaultGrokHome() string        { return clowderruntime.GrokHomeDir() }
 
 var agyStatusEmailRe = regexp.MustCompile(`(?i)signed in as\s+([^\s(]+)`)
 
-func defaultAgyTokenPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-}
+func defaultAgyTokenPath() string { return clowderruntime.AgyTokenPath() }
 
 func (qs *QuotaService) probeAgyAccount(ctx context.Context, bin string) string {
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -479,6 +418,12 @@ func (qs *QuotaService) probeKimi(ctx context.Context, now time.Time) (QuotaCard
 	return card, true
 }
 
+// ParseKimiCodeUsageJSON parses Kimi Code `/usages` responses (supporting modern
+// `limits[]`, `usage`, and legacy `usages` schemas) into normalized QuotaWindows.
+func ParseKimiCodeUsageJSON(body []byte) ([]QuotaWindow, bool) {
+	return parseKimiCodeUsageJSON(body)
+}
+
 func parseKimiCodeUsageJSON(body []byte) ([]QuotaWindow, bool) {
 	type row map[string]any
 	var r struct {
@@ -687,6 +632,22 @@ func (qs *QuotaService) probeDeepSeek(ctx context.Context, now time.Time) (Quota
 		return card, true
 	}
 
+	balance, windows, held, ok := ParseDeepSeekBalanceJSON(body)
+	if !ok {
+		card.Error = "无法解析 DeepSeek 余额响应"
+		return card, true
+	}
+	card.Balance = balance
+	card.Windows = windows
+	card.Held = held
+	tNow := now
+	card.ReadAt = &tNow
+	return card, true
+}
+
+// ParseDeepSeekBalanceJSON parses DeepSeek `/user/balance` JSON into a combined balance
+// string, per-currency windows (splitting topped-up and granted balances), and held flag.
+func ParseDeepSeekBalanceJSON(body []byte) (balance string, windows []QuotaWindow, held bool, ok bool) {
 	var r struct {
 		IsAvailable  bool `json:"is_available"`
 		BalanceInfos []struct {
@@ -697,11 +658,11 @@ func (qs *QuotaService) probeDeepSeek(ctx context.Context, now time.Time) (Quota
 		} `json:"balance_infos"`
 	}
 	if json.Unmarshal(body, &r) != nil || len(r.BalanceInfos) == 0 {
-		card.Error = "无法解析 DeepSeek 余额响应"
-		return card, true
+		return "", nil, false, false
 	}
 
 	var parts []string
+	windows = []QuotaWindow{}
 	for _, info := range r.BalanceInfos {
 		sign := currencySymbol(info.Currency)
 		tot, err := strconv.ParseFloat(strings.TrimSpace(info.TotalBalance), 64)
@@ -712,27 +673,21 @@ func (qs *QuotaService) probeDeepSeek(ctx context.Context, now time.Time) (Quota
 		granted, _ := strconv.ParseFloat(strings.TrimSpace(info.GrantedBalance), 64)
 		topped, _ := strconv.ParseFloat(strings.TrimSpace(info.ToppedUpBalance), 64)
 		if granted > 0 && topped > 0 {
-			card.Windows = append(card.Windows,
+			windows = append(windows,
 				QuotaWindow{Name: "充值余额", Display: fmt.Sprintf("%s%.2f", sign, topped)},
 				QuotaWindow{Name: "赠送余额", Display: fmt.Sprintf("%s%.2f", sign, granted)},
 			)
 		} else {
-			card.Windows = append(card.Windows, QuotaWindow{
+			windows = append(windows, QuotaWindow{
 				Name:    "账户余额",
 				Display: fmt.Sprintf("%s%.2f", sign, tot),
 			})
 		}
 	}
 	if len(parts) == 0 {
-		return QuotaCard{}, false
+		return "", nil, false, false
 	}
-	card.Balance = strings.Join(parts, " · ")
-	if !r.IsAvailable {
-		card.Held = true
-	}
-	tNow := now
-	card.ReadAt = &tNow
-	return card, true
+	return strings.Join(parts, " · "), windows, !r.IsAvailable, true
 }
 
 func currencySymbol(code string) string {
@@ -1096,16 +1051,7 @@ func parseGrokUsageJSON(raw []byte, now time.Time) (string, []QuotaWindow, bool)
 
 // --- 9. Gemini CLI Quota Probe (Google Code Assist) ---
 
-func defaultGeminiHome() string {
-	if env := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME")); env != "" {
-		return env
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".gemini")
-}
+func defaultGeminiHome() string { return clowderruntime.GeminiConfigDir() }
 
 func (qs *QuotaService) discoverGeminiOAuth() (accessToken, account, project string, present bool) {
 	dir := ""
@@ -1160,15 +1106,71 @@ func (qs *QuotaService) probeGemini(ctx context.Context, now time.Time) (QuotaCa
 		Windows:  []QuotaWindow{},
 	}
 
-	base := strings.TrimRight(qs.geminiBaseURL, "/")
+	plan, windows, status, err := ProbeGeminiCodeAssist(ctx, qs.httpClient, qs.geminiBaseURL, token, project, now)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			card.Error = "OAuth 凭据已过期，请运行 gemini 重新登录"
+		} else {
+			card.Error = fmt.Sprintf("查询失败: %v", err)
+		}
+		return card, true
+	}
+	card.Plan = plan
+	card.Windows = windows
+	tNow := now
+	card.ReadAt = &tNow
+	return card, true
+}
+
+// ProbeGeminiCodeAssist queries Google Code Assist loadCodeAssist + retrieveUserQuota
+// for a single Gemini CLI OAuth access token. Shared by QuotaService and accounts.geminiDriver.
+func ProbeGeminiCodeAssist(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	token string,
+	project string,
+	now time.Time,
+) (plan string, windows []QuotaWindow, status int, err error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		base = "https://cloudcode-pa.googleapis.com"
 	}
-
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	// 1. Discover project + plan via loadCodeAssist.
+	call := func(endpoint string, reqBody any, out any) (int, error) {
+		payload, err := json.Marshal(reqBody)
+		if err != nil {
+			return 0, err
+		}
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		if out != nil && len(bytes.TrimSpace(body)) > 0 {
+			if err := json.Unmarshal(body, out); err != nil {
+				return resp.StatusCode, err
+			}
+		}
+		return resp.StatusCode, nil
+	}
+
 	loadBody := map[string]any{
 		"metadata": map[string]any{
 			"ideType":    "IDE_UNSPECIFIED",
@@ -1186,28 +1188,18 @@ func (qs *QuotaService) probeGemini(ctx context.Context, now time.Time) (QuotaCa
 			Name string `json:"name"`
 		} `json:"currentTier"`
 	}
-	status, err := qs.callGeminiCodeAssist(reqCtx, base+"/v1internal:loadCodeAssist", token, loadBody, &loadResp)
+	status, err = call(base+"/v1internal:loadCodeAssist", loadBody, &loadResp)
 	if err != nil {
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			card.Error = "OAuth 凭据已过期，请运行 gemini 重新登录"
-		} else {
-			card.Error = fmt.Sprintf("查询失败: %v", err)
-		}
-		return card, true
+		return "", nil, status, err
 	}
 	if loadResp.CurrentTier != nil {
-		card.Plan = firstNonEmpty(loadResp.CurrentTier.Name, loadResp.CurrentTier.ID)
+		plan = firstNonEmpty(loadResp.CurrentTier.Name, loadResp.CurrentTier.ID)
 	}
 	projID := firstNonEmpty(loadResp.CloudaicompanionProject, project)
 	if projID == "" {
-		// Personal Google accounts without a Code Assist project don't expose retrieveUserQuota.
-		tNow := now
-		card.ReadAt = &tNow
-		card.Windows = []QuotaWindow{{Name: "账号状态", Display: "已登录（未绑定 GCP 项目）"}}
-		return card, true
+		return plan, []QuotaWindow{{Name: "账号状态", Display: "已登录（未绑定 GCP 项目）"}}, http.StatusOK, nil
 	}
 
-	// 2. Fetch per-model quota buckets via retrieveUserQuota.
 	var quotaResp struct {
 		Buckets []struct {
 			ModelID           string   `json:"modelId"`
@@ -1215,14 +1207,9 @@ func (qs *QuotaService) probeGemini(ctx context.Context, now time.Time) (QuotaCa
 			ResetTime         string   `json:"resetTime"`
 		} `json:"buckets"`
 	}
-	status, err = qs.callGeminiCodeAssist(reqCtx, base+"/v1internal:retrieveUserQuota", token, map[string]any{"project": projID}, &quotaResp)
+	status, err = call(base+"/v1internal:retrieveUserQuota", map[string]any{"project": projID}, &quotaResp)
 	if err != nil {
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			card.Error = "OAuth 凭据已过期，请运行 gemini 重新登录"
-		} else {
-			card.Error = fmt.Sprintf("查询配额失败: %v", err)
-		}
-		return card, true
+		return plan, nil, status, err
 	}
 
 	seen := map[string]bool{}
@@ -1252,10 +1239,8 @@ func (qs *QuotaService) probeGemini(ctx context.Context, now time.Time) (QuotaCa
 	if len(ws) == 0 {
 		ws = []QuotaWindow{{Name: "账号状态", Display: "已登录"}}
 	}
-	card.Windows = ws
-	tNow := now
-	card.ReadAt = &tNow
-	return card, true
+	_ = now
+	return plan, ws, http.StatusOK, nil
 }
 
 func (qs *QuotaService) callGeminiCodeAssist(ctx context.Context, endpoint, token string, reqBody any, out any) (int, error) {

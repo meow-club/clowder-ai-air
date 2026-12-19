@@ -234,6 +234,9 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 	}
 
 	parser := newClaudeStreamParser()
+	if strings.TrimSpace(req.Env["CLAUDE_CONFIG_DIR"]) != "" || strings.TrimSpace(req.Env["CLAUDE_CODE_OAUTH_TOKEN"]) != "" {
+		parser.skipGlobalRateLimit = true
+	}
 
 	go func() {
 		defer close(ch)
@@ -298,8 +301,9 @@ type claudeStreamParser struct {
 	activeParentTools  map[string]bool
 	subagentSteps      map[string][]string
 	model              string
-	defaultErrMsg      string
-	emittedSessionInit bool
+	defaultErrMsg       string
+	emittedSessionInit  bool
+	skipGlobalRateLimit bool
 }
 
 func newClaudeStreamParser() *claudeStreamParser {
@@ -444,7 +448,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			if overage == nil {
 				overage = rl.IsUsingOverageSnk
 			}
-			if kind != "" || overage != nil {
+			if (kind != "" || overage != nil) && !p.skipGlobalRateLimit {
 				notifyClaudeRateLimit(ClaudeRateLimitInfo{
 					RateLimitType:  kind,
 					Utilization:    rl.Utilization,

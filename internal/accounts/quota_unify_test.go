@@ -1,0 +1,273 @@
+package accounts
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestClaudeQuotaDoesNotMultiplyOnePercentToHundredAndRefreshesOn401(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	var refreshCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			refreshCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "sk-ant-oat01-fresh",
+				"refresh_token": "rt-fresh",
+				"expires_in":    28800,
+			})
+		case "/api/oauth/usage":
+			if r.Header.Get("Authorization") != "Bearer sk-ant-oat01-fresh" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			// 1.0 means 1% used (0..100 scale), NOT 100%!
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"five_hour": map[string]any{"utilization": 1.0, "resets_at": time.Now().Add(4 * time.Hour).UTC().Format(time.RFC3339)},
+				"seven_day": map[string]any{"utilization": 0.5, "resets_at": time.Now().Add(6 * 24 * time.Hour).UTC().Format(time.RFC3339)},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.allowKeychain = false
+	m.claudeBaseURL = srv.URL
+	m.claudeTokenURL = srv.URL + "/oauth/token"
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	v.Accounts = []Account{{
+		ID:       "claude-standby",
+		Adapter:  AdapterClaude,
+		User:     "standby@example.com",
+		Email:    "standby@example.com",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Auth:     json.RawMessage(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-stale","refreshToken":"rt-old"}}`),
+	}}
+	_ = m.writeVaultLocked(v)
+	m.mu.Unlock()
+
+	view, err := m.ProbeQuota(ctx, "claude-standby")
+	if err != nil {
+		t.Fatalf("ProbeQuota: %v", err)
+	}
+	if refreshCalls != 1 {
+		t.Fatalf("expected 1 refresh call on 401, got %d", refreshCalls)
+	}
+	if view.Lapsed != "" {
+		t.Fatalf("standby account should NOT be marked lapsed after successful refresh, got %q", view.Lapsed)
+	}
+	if view.Quota == nil || len(view.Quota.Windows) < 2 {
+		t.Fatalf("expected 2 quota windows, got %+v", view.Quota)
+	}
+	if view.Quota.Windows[0].UsedPercent != 1.0 {
+		t.Fatalf("expected 1%% used (1.0), NOT 100%%, got %.1f", view.Quota.Windows[0].UsedPercent)
+	}
+	if view.Quota.Windows[1].UsedPercent != 0.5 {
+		t.Fatalf("expected 0.5%% used, got %.1f", view.Quota.Windows[1].UsedPercent)
+	}
+	if isQuotaExhausted(*view.Quota, time.Now().UTC()) {
+		t.Fatalf("1%% used must NOT be considered exhausted")
+	}
+
+	// Verify refreshed access/refresh token persisted into vault
+	m.mu.Lock()
+	v2 := m.readVaultLocked()
+	m.mu.Unlock()
+	if !strings.Contains(string(v2.Accounts[0].Auth), "sk-ant-oat01-fresh") || !strings.Contains(string(v2.Accounts[0].Auth), "rt-fresh") {
+		t.Fatalf("expected refreshed tokens persisted to vault, got %s", string(v2.Accounts[0].Auth))
+	}
+}
+
+func TestUpsertAccountPreservesLapsedWhenHostCredentialsUnchanged(t *testing.T) {
+	auth := json.RawMessage(`{"tokens":{"access_token":"expired-tok","refresh_token":""}}`)
+	list := []Account{{
+		ID:       "codex-1",
+		Adapter:  AdapterCodex,
+		User:     "a@example.com",
+		Email:    "a@example.com",
+		Source:   "live",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Lapsed:   "登录态已过期，请重新登录",
+		Auth:     auth,
+	}}
+	// Host sync reads the exact same unchanged expired credential with Lapsed=""
+	incoming := Account{
+		ID:       "codex-1",
+		Adapter:  AdapterCodex,
+		User:     "a@example.com",
+		Email:    "a@example.com",
+		Source:   "live",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Auth:     auth,
+	}
+	out, saved, mutated, credChanged := upsertAccount(list, incoming)
+	if saved.Lapsed == "" || out[0].Lapsed == "" {
+		t.Fatalf("expected Lapsed preserved for unchanged host credentials, got %+v", saved)
+	}
+	if mutated || credChanged {
+		t.Fatalf("unchanged expired credential must not mutate or fire credentialChanged (mutated=%v, credChanged=%v)", mutated, credChanged)
+	}
+
+	// Re-login with NEW auth clears Lapsed and marks credentialChanged=true
+	incomingNew := incoming
+	incomingNew.Auth = json.RawMessage(`{"tokens":{"access_token":"brand-new-tok","refresh_token":"rt-new"}}`)
+	out2, saved2, mutated2, credChanged2 := upsertAccount(out, incomingNew)
+	if saved2.Lapsed != "" || out2[0].Lapsed != "" {
+		t.Fatalf("expected new auth to clear Lapsed, got %q", saved2.Lapsed)
+	}
+	if !mutated2 || !credChanged2 {
+		t.Fatalf("expected mutated=true credChanged=true on new auth, got mutated=%v credChanged=%v", mutated2, credChanged2)
+	}
+}
+
+func TestGeminiKimiMoonshotAndDeepSeekUnifiedProbes(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cloudaicompanionProject": "proj-1",
+				"currentTier":             map[string]any{"id": "standard", "name": "Gemini Standard"},
+			})
+		case "/v1internal:retrieveUserQuota":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"buckets": []map[string]any{
+					{"modelId": "gemini-2.5-pro", "remainingFraction": 0.75},
+				},
+			})
+		case "/coding/v1/usages":
+			if r.Header.Get("Authorization") == "Bearer sk-moonshot-key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			// Modern Kimi limits[] schema
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"limits": []map[string]any{
+					{"window": map[string]any{"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}, "detail": map[string]any{"limit": 100, "used": 30}},
+				},
+			})
+		case "/v1/users/me/balance":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"available_balance": 42.5},
+			})
+		case "/user/balance":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"is_available": true,
+				"balance_infos": []map[string]any{
+					{"currency": "CNY", "total_balance": "15.00", "granted_balance": "5.00", "topped_up_balance": "10.00"},
+					{"currency": "USD", "total_balance": "3.20", "granted_balance": "0.00", "topped_up_balance": "3.20"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.allowKeychain = false
+	m.geminiBaseURL = srv.URL
+	m.kimiBaseURL = srv.URL + "/coding/v1"
+	m.moonshotBaseURL = srv.URL
+	m.deepseekBaseURL = srv.URL
+
+	// 1. Gemini supports quota via shared Code Assist probe
+	gemView, err := m.AddTokenAccount(ctx, AdapterGemini, `{"access_token":"gem-tok","refresh_token":"gem-ref"}`, "Gem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gemProbed, err := m.ProbeQuota(ctx, gemView.ID)
+	if err != nil || gemProbed.Quota == nil || len(gemProbed.Quota.Windows) == 0 || gemProbed.Quota.Windows[0].UsedPercent != 25.0 {
+		t.Fatalf("unexpected gemini quota: err=%v quota=%+v", err, gemProbed.Quota)
+	}
+
+	// 2. Kimi modern limits[] schema
+	kimiView, err := m.AddTokenAccount(ctx, AdapterKimi, "sk-kimi-coding", "KimiCoding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kimiProbed, err := m.ProbeQuota(ctx, kimiView.ID)
+	if err != nil || kimiProbed.Quota == nil || len(kimiProbed.Quota.Windows) == 0 || kimiProbed.Quota.Windows[0].UsedPercent != 30.0 {
+		t.Fatalf("unexpected kimi modern quota: err=%v quota=%+v", err, kimiProbed.Quota)
+	}
+
+	// 3. Moonshot key does NOT get falsely marked Lapsed
+	moonView, err := m.AddTokenAccount(ctx, AdapterKimi, "sk-moonshot-key", "Moonshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moonProbed, err := m.ProbeQuota(ctx, moonView.ID)
+	if err != nil || moonProbed.Lapsed != "" || moonProbed.Quota == nil || !strings.Contains(moonProbed.Quota.Balance, "42.50") {
+		t.Fatalf("expected valid Moonshot balance without Lapsed, got err=%v lapsed=%q quota=%+v", err, moonProbed.Lapsed, moonProbed.Quota)
+	}
+
+	// 4. DeepSeek preserves both CNY + USD and splits topped-up / granted balances
+	dshView, err := m.AddTokenAccount(ctx, AdapterDeepSeek, "sk-dsh-123456", "DSH")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dshProbed, err := m.ProbeQuota(ctx, dshView.ID)
+	if err != nil || dshProbed.Quota == nil || !strings.Contains(dshProbed.Quota.Balance, "¥15.00") || !strings.Contains(dshProbed.Quota.Balance, "$3.20") {
+		t.Fatalf("expected multi-currency DeepSeek balance, got err=%v quota=%+v", err, dshProbed.Quota)
+	}
+
+	// 5. Verify LastQuota persists across Manager restart
+	m2 := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m2.allowKeychain = false
+	m2.geminiHomeFn = func() string { return filepath.Join(tmp, "empty-gem") }
+	m2.kimiHomeFn = func() string { return filepath.Join(tmp, "empty-kimi") }
+	m2.dshHomeFn = func() string { return filepath.Join(tmp, "empty-dsh") }
+	m2.codexHomeFn = func() string { return filepath.Join(tmp, "empty-codex") }
+	m2.claudeDirFn = func() string { return filepath.Join(tmp, "empty-claude") }
+	m2.grokHomeFn = func() string { return filepath.Join(tmp, "empty-grok") }
+	m2.devinCredPathFn = func() string { return filepath.Join(tmp, "empty-devin") }
+	m2.agyTokenPathFn = func() string { return filepath.Join(tmp, "empty-agy") }
+	m2.opencodeAuthPathFn = func() string { return filepath.Join(tmp, "empty-oc") }
+	m2.piAgentDirFn = func() string { return filepath.Join(tmp, "empty-pi") }
+	snap := m2.List(ctx)
+	foundGemQuota := false
+	for _, a := range snap.Accounts {
+		if a.ID == gemView.ID && a.Quota != nil && len(a.Quota.Windows) > 0 {
+			foundGemQuota = true
+		}
+	}
+	if !foundGemQuota {
+		t.Fatalf("expected persisted LastQuota to survive Manager restart")
+	}
+}
+
+func TestAntigravityModelGroupAutoSwitchScoping(t *testing.T) {
+	now := time.Now().UTC()
+	future := now.Add(3 * time.Hour)
+	q := AccountQuota{
+		Windows: []QuotaWindow{
+			{Name: "5 小时", Group: "Gemini Models", UsedPercent: 100.0, ResetsAt: &future},
+			{Name: "5 小时", Group: "Claude and GPT models", UsedPercent: 10.0, ResetsAt: &future},
+		},
+	}
+	if !isQuotaExhaustedForModel(q, now, "gemini-4-neon") {
+		t.Fatalf("expected Gemini model exhausted when Gemini Models group is at 100%%")
+	}
+	if isQuotaExhaustedForModel(q, now, "claude-opus-5-5") {
+		t.Fatalf("expected Claude model NOT exhausted when Claude and GPT models group is at 10%%")
+	}
+	_ = os.ErrNotExist
+}

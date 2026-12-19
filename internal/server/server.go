@@ -170,7 +170,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	if eng != nil {
 		s.registerBuiltinApprovalHandlers()
 		s.quotas.SetOnUpdated(func(resp usage.QuotasResponse) {
-			enriched := s.enrichAndLocalizeQuotas(context.Background(), resp, false)
+			enriched := s.enrichAndLocalizeQuotas(context.Background(), resp, true)
 			eng.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 				Type: "usage_quotas_updated",
 				Data: enriched,

@@ -62,7 +62,7 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 			var accountLabel string
 			var stripAPIKeyEnv bool
 			var switchedNow bool
-			if switched, ok := mgr.MaybeAutoSwitch(ctx, agent.Adapter); ok && switched != nil {
+			if switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, false); ok && switched != nil {
 				preferredID = switched.ID
 				accountLabel = switched.Alias
 				stripAPIKeyEnv = true
@@ -95,6 +95,35 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 				}, nil
 			}
 			return engine.TurnAccountBinding{}, nil
+		})
+		s.engine.SetOnQuotaExhaustedHook(func(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, bool) {
+			// Only auto-switch unbound agents (dedicated account_id bindings stay pinned).
+			if strings.TrimSpace(agent.AccountID) != "" {
+				return engine.TurnAccountBinding{}, false
+			}
+			switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, true)
+			if !ok || switched == nil {
+				return engine.TurnAccountBinding{}, false
+			}
+			if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
+				if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, switched.ID, true); err == nil {
+					label := strings.TrimSpace(prep.AccountAlias)
+					if label == "" {
+						label = switched.Alias
+					}
+					return engine.TurnAccountBinding{
+						AccountLabel: label,
+						ExtraEnv:     prep.ExtraEnv,
+						StripEnv:     prep.StripEnv,
+						ResetSession: true,
+						Cleanup:      prep.Cleanup,
+					}, true
+				}
+			}
+			return engine.TurnAccountBinding{
+				AccountLabel: switched.Alias,
+				ResetSession: true,
+			}, true
 		})
 	}
 }
@@ -387,6 +416,7 @@ func (s *Server) handleRefreshAccountQuota(w http.ResponseWriter, r *http.Reques
 	if view.Lapsed == "" {
 		s.ClearAdapterAuthFailures(view.Adapter)
 	}
+	s.recordVaultAccountSnapshot(r.Context(), view)
 	s.publishAgentsChanged(r.Context(), nil)
 	s.publishEnrichedUsageQuotas(r.Context())
 	loc := s.store.GetResolvedLocale(r.Context())

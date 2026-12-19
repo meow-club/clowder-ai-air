@@ -52,11 +52,15 @@ type Manager struct {
 
 	httpClient           *http.Client
 	codexBaseURL         string
+	codexTokenURL        string
 	claudeBaseURL        string
+	claudeTokenURL       string
 	kimiBaseURL          string
+	moonshotBaseURL      string
 	deepseekBaseURL      string
 	devinServerURL       string
 	grokBaseURL          string
+	geminiBaseURL        string
 	googleAIUltraBaseURL string
 	agyCodeAssistBaseURL string
 	codexHomeFn          func() string
@@ -132,11 +136,12 @@ func NewManager(vaultPath string) *Manager {
 		drivers:              drivers,
 		adapterOrder:         order,
 		httpClient:           netproxy.NewHTTPClient(12 * time.Second),
-		codexBaseURL:         "https://chatgpt.com/backend-api",
-		claudeBaseURL:        "https://api.anthropic.com",
-		kimiBaseURL:          "https://api.kimi.com/coding/v1",
+		codexBaseURL:         defaultCodexBaseURL,
+		claudeBaseURL:        defaultClaudeBaseURL,
+		kimiBaseURL:          defaultKimiBaseURL,
 		deepseekBaseURL:      "https://api.deepseek.com",
 		grokBaseURL:          clowderruntime.DefaultGrokBaseURL,
+		geminiBaseURL:        "https://cloudcode-pa.googleapis.com",
 		googleAIUltraBaseURL: clowderruntime.DefaultGoogleAIUltraBaseURL,
 		codexHomeFn:          defaultCodexHome,
 		claudeDirFn:          defaultClaudeDir,
@@ -299,6 +304,15 @@ func (m *Manager) readVaultLocked() VaultFile {
 			v.AutoSwitch[sp.ID] = false
 		}
 	}
+	for _, a := range v.Accounts {
+		if a.LastQuota != nil {
+			if _, exists := m.quotas[a.ID]; !exists {
+				qCopy := *a.LastQuota
+				qCopy.UpdatedAuth = nil
+				m.quotas[a.ID] = qCopy
+			}
+		}
+	}
 	return v
 }
 
@@ -404,12 +418,24 @@ func upsertAccount(list []Account, incoming Account) ([]Account, Account, bool, 
 			if len(incoming.Profile) == 0 {
 				incoming.Profile = existing.Profile
 			}
+			if incoming.Email == "" && existing.Email != "" {
+				incoming.Email = existing.Email
+			}
+			if incoming.LastQuota == nil && existing.LastQuota != nil {
+				incoming.LastQuota = existing.LastQuota
+			}
+			// Preserve existing Lapsed status when re-reading identical unchanged host credentials,
+			// so expired live credentials are not silently wiped back to healthy on the next sync.
+			authUnchanged := jsonRawEqual(existing.Auth, incoming.Auth)
+			if authUnchanged && strings.TrimSpace(incoming.Lapsed) == "" && strings.TrimSpace(existing.Lapsed) != "" {
+				incoming.Lapsed = existing.Lapsed
+			}
 			if accountsSemanticallyEqual(existing, incoming) {
 				return list, existing, false, false
 			}
 			validAuth := len(bytes.TrimSpace(incoming.Auth)) > 0 && strings.TrimSpace(incoming.Lapsed) == ""
 			credentialChanged := validAuth &&
-				(!jsonRawEqual(existing.Auth, incoming.Auth) || strings.TrimSpace(existing.Lapsed) != "")
+				(!authUnchanged || strings.TrimSpace(existing.Lapsed) != "")
 			list[i] = incoming
 			return list, list[i], true, credentialChanged
 		}
@@ -1262,10 +1288,25 @@ func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error
 
 	now := time.Now().UTC()
 	q, markLapsed := drv.ProbeQuota(ctx, m, acc, isActive, now)
+	updatedAuth := cloneRaw(q.UpdatedAuth)
+	q.UpdatedAuth = nil
 
+	var writeBackLive *Account
 	m.mu.Lock()
 	v = m.readVaultLocked()
 	if i := findAccountIndex(v.Accounts, acc.ID, ""); i >= 0 {
+		if len(bytes.TrimSpace(updatedAuth)) > 0 {
+			v.Accounts[i].Auth = updatedAuth
+			v.Accounts[i].UpdatedAt = now
+		}
+		if em := strings.TrimSpace(q.Email); em != "" && strings.Contains(em, "@") {
+			if strings.TrimSpace(v.Accounts[i].Email) == "" {
+				v.Accounts[i].Email = em
+			}
+			if strings.HasPrefix(v.Accounts[i].User, v.Accounts[i].Adapter+"-") {
+				v.Accounts[i].User = em
+			}
+		}
 		if markLapsed {
 			v.Accounts[i].Lapsed = q.Error
 		} else if q.Error == "" {
@@ -1277,17 +1318,30 @@ func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error
 				v.Accounts[i].Until = q.Until
 			}
 		}
+		if q.Error != "" && !markLapsed {
+			if prev, had := m.quotas[acc.ID]; had && len(prev.Windows) > 0 && len(q.Windows) == 0 {
+				prev.Error = q.Error
+				q = prev
+			}
+		}
+		qPersist := q
+		qPersist.UpdatedAuth = nil
+		v.Accounts[i].LastQuota = &qPersist
 		_ = m.writeVaultLocked(v)
 		acc = v.Accounts[i]
-	}
-	if q.Error != "" && !markLapsed {
-		if prev, had := m.quotas[acc.ID]; had && len(prev.Windows) > 0 && len(q.Windows) == 0 {
-			prev.Error = q.Error
-			q = prev
+		if len(bytes.TrimSpace(updatedAuth)) > 0 && isActive {
+			accCopy := acc
+			writeBackLive = &accCopy
 		}
 	}
 	m.quotas[acc.ID] = q
 	m.mu.Unlock()
+
+	if writeBackLive != nil {
+		if _, curLiveID := drv.ReadLive(ctx, m); curLiveID == writeBackLive.ID {
+			_ = drv.WriteLive(ctx, m, *writeBackLive)
+		}
+	}
 
 	return toAccountView(acc, isActive, q), nil
 }
@@ -1325,6 +1379,13 @@ func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
 // MaybeAutoSwitch checks whether auto-switch is enabled for adapter and whether the active
 // account's quota is exhausted (>= 100%). If so, atomically switches to the next in-pool account with headroom.
 func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switchedTo *AccountView, switched bool) {
+	return m.MaybeAutoSwitchForModel(ctx, adapter, "", false)
+}
+
+// MaybeAutoSwitchForModel behaves like MaybeAutoSwitch while optionally scoping exhaustion
+// checks to the matching model group (e.g. Antigravity Gemini vs Claude/GPT) and allowing
+// reactive mid-turn 429 failures (force=true) to bypass the 2-minute quota cache TTL.
+func (m *Manager) MaybeAutoSwitchForModel(ctx context.Context, adapter, modelHint string, force bool) (switchedTo *AccountView, switched bool) {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
 	if _, ok := m.Driver(adp); !ok {
 		return nil, false
@@ -1346,13 +1407,17 @@ func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switched
 	m.mu.Unlock()
 
 	now := time.Now().UTC()
-	if activeQuota.ReadAt == nil || now.Sub(*activeQuota.ReadAt) > 2*time.Minute {
-		if refreshed, err := m.ProbeQuota(ctx, activeID); err == nil && refreshed.Quota != nil {
-			activeQuota = *refreshed.Quota
+	if !force {
+		if activeQuota.ReadAt == nil || now.Sub(*activeQuota.ReadAt) > 2*time.Minute {
+			if refreshed, err := m.ProbeQuota(ctx, activeID); err == nil && refreshed.Quota != nil {
+				activeQuota = *refreshed.Quota
+			}
 		}
-	}
-	if !isQuotaExhausted(activeQuota, now) {
-		return nil, false
+		if !isQuotaExhaustedForModel(activeQuota, now, modelHint) {
+			return nil, false
+		}
+	} else {
+		_, _ = m.ProbeQuota(ctx, activeID)
 	}
 
 	snap := m.List(ctx)
@@ -1361,12 +1426,12 @@ func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switched
 			continue
 		}
 		q := cand.Quota
-		if q == nil || q.ReadAt == nil || now.Sub(*q.ReadAt) > 3*time.Minute {
+		if force || q == nil || q.ReadAt == nil || now.Sub(*q.ReadAt) > 3*time.Minute {
 			if probed, err := m.ProbeQuota(ctx, cand.ID); err == nil {
 				q = probed.Quota
 			}
 		}
-		if q != nil && !isQuotaExhausted(*q, now) && q.Error == "" {
+		if q != nil && !isQuotaExhaustedForModel(*q, now, modelHint) && q.Error == "" {
 			if target, err := m.Switch(ctx, cand.ID); err == nil {
 				applog.Warn("accounts", "autoswitch.ok", "adapter", adp, "from", applog.ShortID(activeID), "to", target.Alias)
 				return &target, true
@@ -1377,10 +1442,30 @@ func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switched
 }
 
 func isQuotaExhausted(q AccountQuota, now time.Time) bool {
+	return isQuotaExhaustedForModel(q, now, "")
+}
+
+func isQuotaExhaustedForModel(q AccountQuota, now time.Time, modelHint string) bool {
+	if q.Held {
+		return true
+	}
 	if len(q.Windows) == 0 {
 		return false
 	}
+	hint := strings.ToLower(strings.TrimSpace(modelHint))
+	matchedAnyGroup := false
+	if hint != "" {
+		for _, w := range q.Windows {
+			if quotaWindowMatchesModelGroup(w.Group, hint) {
+				matchedAnyGroup = true
+				break
+			}
+		}
+	}
 	for _, w := range q.Windows {
+		if matchedAnyGroup && !quotaWindowMatchesModelGroup(w.Group, hint) {
+			continue
+		}
 		if w.Display != "" && w.UsedPercent == 0 {
 			continue
 		}
@@ -1393,6 +1478,26 @@ func isQuotaExhausted(q AccountQuota, now time.Time) bool {
 	}
 	return false
 }
+
+func quotaWindowMatchesModelGroup(group, modelLower string) bool {
+	g := strings.ToLower(strings.TrimSpace(group))
+	if g == "" || modelLower == "" {
+		return false
+	}
+	if strings.Contains(modelLower, "gemini") {
+		return strings.Contains(g, "gemini")
+	}
+	if strings.Contains(modelLower, "claude") || strings.Contains(modelLower, "opus") || strings.Contains(modelLower, "sonnet") || strings.Contains(modelLower, "gpt") {
+		return strings.Contains(g, "claude") || strings.Contains(g, "gpt")
+	}
+	return false
+}
+
+const (
+	defaultCodexBaseURL  = "https://chatgpt.com/backend-api"
+	defaultClaudeBaseURL = "https://api.anthropic.com"
+	defaultKimiBaseURL   = "https://api.kimi.com/coding/v1"
+)
 
 // BestCodexAuth returns an accessToken and accountID for built-in websearch,
 // preferring the active live Codex account and falling back to another non-lapsed vault account.

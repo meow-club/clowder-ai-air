@@ -226,6 +226,7 @@ type Engine struct {
 	endlessTimerSeq      uint64
 	topicStopEpoch       map[string]uint64
 	beforeRunHook          func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
+	onQuotaExhaustedHook   func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
 	defaultEffortFn        func(ctx context.Context, adapter, model string) string
 	agentReadinessFn       func(ctx context.Context, agents []store.Agent) []store.Agent
 	fallbackInstructionsFn func(adapter string) string
@@ -249,6 +250,14 @@ type Engine struct {
 func (e *Engine) SetBeforeRunHook(fn func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)) {
 	e.mu.Lock()
 	e.beforeRunHook = fn
+	e.mu.Unlock()
+}
+
+// SetOnQuotaExhaustedHook registers an optional reactive failover callback invoked when
+// a turn hits ErrorKindQuotaExhausted, allowing auto-switch to rotate to a healthy backup account.
+func (e *Engine) SetOnQuotaExhaustedHook(fn func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)) {
+	e.mu.Lock()
+	e.onQuotaExhaustedHook = fn
 	e.mu.Unlock()
 }
 
@@ -2526,6 +2535,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		hasNonWhitespaceText   bool
 		hasThinking            bool
 		retriedFresh           bool
+		quotaFailoverTried     bool
 		transientRetries       int
 		emptyReplyRetries      int
 		currentPrompt          = promptRes.Prompt
@@ -3219,6 +3229,51 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 
 		cls := ClassifyRuntimeError(nil, errText)
+
+		// Reactive quota-exhausted auto-switch: when an unbound member hits HTTP 429 /
+		// quota exhaustion before emitting final text, attempt one immediate account switch
+		// and restart cleanly on the backup account.
+		if cls.Kind == ErrorKindQuotaExhausted && !quotaFailoverTried && !hasNonWhitespaceText {
+			quotaFailoverTried = true
+			e.mu.Lock()
+			qHook := e.onQuotaExhaustedHook
+			e.mu.Unlock()
+			if qHook != nil {
+				if newBinding, switched := qHook(ctx, agent); switched {
+					if newBinding.Cleanup != nil {
+						defer newBinding.Cleanup()
+					}
+					if strings.TrimSpace(newBinding.AccountLabel) != "" {
+						executedAccount = strings.TrimSpace(newBinding.AccountLabel)
+					}
+					if len(newBinding.ExtraEnv) > 0 {
+						if runEnv == nil {
+							runEnv = map[string]string{}
+						}
+						for k, v := range newBinding.ExtraEnv {
+							runEnv[k] = v
+						}
+					}
+					if len(newBinding.StripEnv) > 0 {
+						stripEnv = newBinding.StripEnv
+					}
+					_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
+					requestedSessID = ""
+					newSessID = ""
+					promptRes, seenAtStart = preparePrompt("")
+					currentPrompt = promptRes.Prompt
+					currentAttachments = append([]runtime.Attachment(nil), baseTriggerAttachments...)
+					stepMsg := "当前账号额度已耗尽，已自动切换至备用账号重试"
+					if executedAccount != "" {
+						stepMsg = fmt.Sprintf("当前账号额度已耗尽，已自动切换至「%s」重试", executedAccount)
+					}
+					recordRecoveryStep("quota-failover-1", "自动切号重试", stepMsg, errText, 0)
+					applog.Warn("engine", "quota.failover", "topic", applog.ShortID(task.topicID), "agent", agent.ID, "adapter", agent.Adapter, "account", executedAccount)
+					attempt++
+					continue
+				}
+			}
+		}
 
 		// Async resume failure fallback (e.g. `claude --resume <stale>` or `agy --resume <stale>`
 		// exits with error before emitting output): clear the stale binding and retry once with full history.

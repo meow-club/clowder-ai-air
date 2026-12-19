@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -82,6 +83,9 @@ func runUsageQuotasCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 
 	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if base == "" {
+		return errors.New(cliT("猫咖服务未运行，请先运行 `clowder start` 启动后再查询用量", "Clowder server is not running; start it with `clowder start` first"))
+	}
 	q := url.Values{}
 	if p := strings.TrimSpace(*provider); p != "" {
 		q.Set("provider", p)
@@ -110,6 +114,10 @@ func formatUsageQuotas(out io.Writer, resp usage.QuotasResponse, now time.Time) 
 		fmt.Fprintln(out, "暂无可查询的订阅额度卡片（可先在设置→账号中登录对应 CLI，或加 --refresh 重试）。")
 		return
 	}
+	provCount := map[string]int{}
+	for _, c := range resp.Cards {
+		provCount[strings.ToLower(strings.TrimSpace(c.Provider))]++
+	}
 	for i, card := range resp.Cards {
 		if i > 0 {
 			fmt.Fprintln(out)
@@ -124,8 +132,14 @@ func formatUsageQuotas(out io.Writer, resp usage.QuotasResponse, now time.Time) 
 		if card.Plan != "" {
 			header += " [" + card.Plan + "]"
 		}
+		if card.Active != nil && *card.Active && provCount[strings.ToLower(strings.TrimSpace(card.Provider))] > 1 {
+			header += " [当前]"
+		}
 		if card.Account != "" {
 			header += " · " + card.Account
+		}
+		if card.Alias != "" && card.Alias != card.Account {
+			header += " (" + card.Alias + ")"
 		}
 		if card.Balance != "" {
 			header += " · 余额 " + card.Balance
@@ -201,6 +215,9 @@ func runUsageSummaryCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 
 	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if base == "" {
+		return errors.New(cliT("猫咖服务未运行，请先运行 `clowder start` 启动后再查询用量", "Clowder server is not running; start it with `clowder start` first"))
+	}
 	q := url.Values{}
 	if p := strings.TrimSpace(*period); p != "" {
 		q.Set("period", p)

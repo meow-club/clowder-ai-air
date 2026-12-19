@@ -110,7 +110,23 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 		if len(rest) < 2 {
 			return errors.New(cliT("用法: clowder accounts switch <cli> <备注|邮箱|ID>", "Usage: clowder accounts switch <cli> <label|email|id>"))
 		}
-		view, err := mgr.SwitchByAdapter(ctx, rest[0], strings.Join(rest[1:], " "))
+		query := strings.Join(rest[1:], " ")
+		if base := resolvePeerAPIURL("", *dataPath); base != "" {
+			var resp struct {
+				Account accounts.AccountView `json:"account"`
+			}
+			if apiErr := companionDoJSON("POST", base+"/api/v1/accounts/switch", map[string]string{
+				"adapter": rest[0],
+				"query":   query,
+			}, nil, &resp); apiErr == nil && resp.Account.ID != "" {
+				if *asJSON {
+					return json.NewEncoder(out).Encode(resp.Account)
+				}
+				fmt.Fprintf(out, "✓ %s 已切换至 %s (%s)\n", resp.Account.Adapter, resp.Account.Alias, resp.Account.User)
+				return nil
+			}
+		}
+		view, err := mgr.SwitchByAdapter(ctx, rest[0], query)
 		if err != nil {
 			return err
 		}
@@ -136,6 +152,25 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 			return errors.New(cliT("用法: clowder accounts auto-switch <cli> <on|off>", "Usage: clowder accounts auto-switch <cli> <on|off>"))
 		}
 		on := strings.EqualFold(rest[1], "on") || strings.EqualFold(rest[1], "true") || rest[1] == "1"
+		if base := resolvePeerAPIURL("", *dataPath); base != "" {
+			var resp struct {
+				AutoSwitch map[string]bool `json:"autoSwitch"`
+			}
+			if apiErr := companionDoJSON("PUT", base+"/api/v1/accounts/auto-switch", map[string]any{
+				"adapter": rest[0],
+				"enabled": on,
+			}, nil, &resp); apiErr == nil && resp.AutoSwitch != nil {
+				if *asJSON {
+					return json.NewEncoder(out).Encode(resp.AutoSwitch)
+				}
+				stateStr := "已关闭"
+				if on {
+					stateStr = "已开启"
+				}
+				fmt.Fprintf(out, "✓ %s 额度耗尽自动切下一个：%s\n", rest[0], stateStr)
+				return nil
+			}
+		}
 		auto, err := mgr.SetAutoSwitch(rest[0], on)
 		if err != nil {
 			return err

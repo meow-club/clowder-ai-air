@@ -740,6 +740,37 @@ func (qs *QuotaService) buildCachedResponseLocked(now time.Time, historyDays int
 	}
 }
 
+// AttachCardHistory attaches persisted sparkline history curves from quota_snapshots
+// onto cards (used by multi-account enrichment for secondary cards as well).
+func (qs *QuotaService) AttachCardHistory(ctx context.Context, cards []QuotaCard, historyDays int, now time.Time) {
+	qs.attachHistoryIfNeeded(ctx, cards, clampHistoryDays(historyDays), now)
+}
+
+// RecordCardSnapshots persists quota_snapshots rows for one card (used for both
+// primary QuotaService probes and secondary vault-account probes).
+func (qs *QuotaService) RecordCardSnapshots(ctx context.Context, card QuotaCard, now time.Time) {
+	if card.Error != "" || qs == nil || qs.store == nil || len(card.Windows) == 0 {
+		return
+	}
+	for _, w := range card.Windows {
+		if w.Display != "" && w.UsedPercent == 0 && w.ResetsAt == nil {
+			continue
+		}
+		winKey := w.Name
+		if w.Group != "" {
+			winKey = w.Group + " · " + w.Name
+		}
+		_ = qs.store.InsertQuotaSnapshot(ctx, store.QuotaSnapshot{
+			Provider:    card.Provider,
+			Account:     card.Account,
+			WindowName:  winKey,
+			UsedPercent: w.UsedPercent,
+			ResetsAt:    w.ResetsAt,
+			RecordedAt:  now,
+		}, 5*time.Minute)
+	}
+}
+
 func (qs *QuotaService) attachHistoryIfNeeded(ctx context.Context, cards []QuotaCard, historyDays int, now time.Time) {
 	if historyDays > 0 && qs.store != nil && len(cards) > 0 {
 		since := now.AddDate(0, 0, -historyDays)
@@ -923,25 +954,7 @@ func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, 
 	changed = true
 	qs.mu.Unlock()
 
-	if card.Error == "" && qs.store != nil {
-		for _, w := range card.Windows {
-			if w.Display != "" && w.UsedPercent == 0 && w.ResetsAt == nil {
-				continue
-			}
-			winKey := w.Name
-			if w.Group != "" {
-				winKey = w.Group + " · " + w.Name
-			}
-			_ = qs.store.InsertQuotaSnapshot(ctx, store.QuotaSnapshot{
-				Provider:    card.Provider,
-				Account:     card.Account,
-				WindowName:  winKey,
-				UsedPercent: w.UsedPercent,
-				ResetsAt:    w.ResetsAt,
-				RecordedAt:  now,
-			}, 5*time.Minute)
-		}
-	}
+	qs.RecordCardSnapshots(ctx, card, now)
 
 	return adjustElapsedWindows(card, now), true, changed
 }
