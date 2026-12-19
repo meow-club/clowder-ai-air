@@ -654,17 +654,6 @@
 .work-detail.is-embedded .work-detail-iframe { min-height: 0; }
 .work-detail.is-embedded .work-detail-actions .work-act-btn.is-primary { margin-left: auto; }
 
-.work-version-select {
-  font: inherit;
-  font-size: 12px;
-  height: 28px;
-  padding: 0 4px;
-  border: 1px solid var(--hairline);
-  border-radius: 6px;
-  background: var(--paper);
-  color: var(--ink);
-}
-
 @container work-preview (max-width: 440px) {
   .work-detail-actions .works-seg span { display: none; }
   .work-detail-actions .works-seg button { padding: 0 6px; }

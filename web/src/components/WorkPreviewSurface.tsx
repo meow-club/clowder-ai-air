@@ -48,6 +48,7 @@ import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
+import { SelectField } from "./SelectField";
 
 export const WORK_KIND_LABELS: Record<WorkKind, string> = {
   html: "交互页",
@@ -415,18 +416,21 @@ export function WorkPreviewSurface({
 
         <div className="work-detail-actions">
           {embedded && versions.length > 1 ? (
-            <select
-              className="work-version-select"
-              aria-label="切换版本"
-              value={activeVer.version}
-              onChange={e => {
-                const version = Number(e.target.value);
+            <SelectField
+              variant="filter"
+              ariaLabel="切换版本"
+              value={String(activeVer.version)}
+              options={versions.map((v) => ({
+                value: String(v.version),
+                label: `v${v.version}`,
+                sub: v.note || undefined,
+              }))}
+              onChange={(next) => {
+                const version = Number(next);
                 setSelectedVersion(version);
                 onVersionChange?.(version);
               }}
-            >
-              {versions.map(v => <option key={v.id} value={v.version}>v{v.version}</option>)}
-            </select>
+            />
           ) : versions.length > 1 ? (
             <div className="works-seg" role="tablist" aria-label="切换版本">
               {versions.map((v) => (
