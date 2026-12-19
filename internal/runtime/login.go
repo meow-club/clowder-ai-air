@@ -297,14 +297,16 @@ func (m *LoginManager) StartWithOptions(adapterID, methodID string, opts LoginSt
 		cleanup:    opts.Cleanup,
 	}
 
-	// Ensure whole process tree is torn down on cancel/timeout.
-	go func() {
-		select {
-		case <-ctx.Done():
-			terminateProcessTree(cmd, 2*time.Second, f.done)
-		case <-f.done:
-		}
-	}()
+	// Windows handles tree cancellation in cmd.Cancel before the root exits.
+	if goruntime.GOOS != "windows" {
+		go func() {
+			select {
+			case <-ctx.Done():
+				terminateProcessTree(cmd, 2*time.Second, f.done)
+			case <-f.done:
+			}
+		}()
+	}
 
 	m.mu.Lock()
 	m.flows[flowID] = f

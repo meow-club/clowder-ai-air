@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -148,6 +149,11 @@ func runProbeOutput(ctx context.Context, combineStderr bool, binPath string, arg
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, false
+	}
+	if goruntime.GOOS == "windows" {
+		// CommandContext owns cancellation and Wait drains the inherited pipes.
+		err := cmd.Wait()
+		return buf.Bytes(), err == nil
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
