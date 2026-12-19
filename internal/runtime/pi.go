@@ -251,20 +251,39 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	}
 
 	var sawError atomic.Bool
-	emit := func(ev Event) {
+	// State recovery can publish concurrently with EOF or the cancellation fallback.
+	var eventsMu sync.RWMutex
+	var eventsClosed bool
+	send := func(ev Event, terminal bool) {
+		eventsMu.RLock()
+		defer eventsMu.RUnlock()
+		if eventsClosed {
+			return
+		}
 		if ev.Kind == EventError {
 			sawError.Store(true)
 		}
-		emitEventUnlessCanceled(ctx, eventsCh, ev)
-	}
-	emitFinal := func(ev Event) {
-		if ev.Kind == EventError {
-			sawError.Store(true)
+		if terminal {
+			emitTerminalEvent(eventsCh, ev)
+			return
 		}
-		emitTerminalEvent(eventsCh, ev)
+		select {
+		case eventsCh <- ev:
+		case <-ctx.Done():
+		case <-settledCh:
+		}
 	}
-	var closeEventsOnce sync.Once
-	finishEvents := func() { closeEventsOnce.Do(func() { close(eventsCh) }) }
+	emit := func(ev Event) { send(ev, false) }
+	emitFinal := func(ev Event) { send(ev, true) }
+	finishEvents := func() {
+		markSettled()
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		if !eventsClosed {
+			eventsClosed = true
+			close(eventsCh)
+		}
+	}
 
 	go func() {
 		defer close(readerDone)
@@ -324,6 +343,9 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 			emitFinal(Event{Kind: EventDone})
 			return
 		}
+		if msg := parser.FlushPendingError(); msg != "" {
+			emitFinal(Event{Kind: EventError, Err: msg})
+		}
 		if !sawError.Load() && !sawSettled {
 			msg := "Pi 进程未返回回合结束信号即提前退出"
 			if waitErr != nil {
@@ -337,34 +359,49 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		emitFinal(Event{Kind: EventDone})
 	}()
 
-	// Query state once to capture Pi's authoritative sessionId and active model.
-	initCtx, initCancel := context.WithTimeout(ctx, 10*time.Second)
-	stateResp, stateErr := handle.request(initCtx, "get_state", nil)
-	initCancel()
-	if stateErr == nil {
+	active := func() bool {
+		select {
+		case <-settledCh:
+			return false
+		case <-ctx.Done():
+			return false
+		default:
+			return true
+		}
+	}
+	captureState := func() bool {
+		stateCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		resp, err := handle.request(stateCtx, "get_state", nil)
+		if err != nil || !active() {
+			return false
+		}
 		var st struct {
 			SessionID string `json:"sessionId"`
-			Model     *struct {
-				Provider string `json:"provider"`
-				ID       string `json:"id"`
+			Model     struct {
+				ID string `json:"id"`
 			} `json:"model"`
 		}
-		if json.Unmarshal(stateResp.Data, &st) == nil {
-			var stateModel string
-			if st.Model != nil {
-				if id := strings.TrimSpace(st.Model.ID); id != "" && id != "unknown" {
-					stateModel = id
-				}
-			}
-			if stateModel != "" {
-				parser.setModel(stateModel)
-			}
-			if st.SessionID != "" {
-				emit(Event{Kind: EventSessionInit, SessionID: st.SessionID, Model: stateModel})
-			}
+		if json.Unmarshal(resp.Data, &st) != nil {
+			return false
 		}
-	} else if req.SessionID != "" {
+		model := strings.TrimSpace(st.Model.ID)
+		if model == "unknown" {
+			model = ""
+		}
+		if model != "" {
+			parser.setModel(model)
+		}
+		if st.SessionID == "" {
+			return false
+		}
+		emit(Event{Kind: EventSessionInit, SessionID: st.SessionID, Model: model})
+		return true
+	}
+	haveSession := captureState()
+	if !haveSession && req.SessionID != "" {
 		emit(Event{Kind: EventSessionInit, SessionID: req.SessionID})
+		haveSession = true
 	}
 
 	// Send initial prompt command; keep stdin open so mid-turn Steer() works.
@@ -391,6 +428,11 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 			}
 			return nil, fmt.Errorf("pi prompt: %w", promptErr)
 		}
+	}
+
+	if promptErr == nil && !haveSession && active() {
+		// Let Run return so the caller can drain events while Pi answers get_state.
+		go captureState()
 	}
 
 	// On cancellation, snapshot descendants, politely request abort while stdin is
@@ -422,6 +464,7 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 }
 
 type piEventParser struct {
+	pendingErr       string
 	streamedText     string
 	streamedThinking string
 	modelMu          sync.RWMutex
@@ -445,11 +488,18 @@ func (p *piEventParser) getModel() string {
 	return p.model
 }
 
+func (p *piEventParser) FlushPendingError() string {
+	msg := p.pendingErr
+	p.pendingErr = ""
+	return msg
+}
+
 // HandleEvent maps one Pi JSONL RPC event into normalized Events.
 // Returns true when the turn has settled (`agent_end` or `agent_settled`).
 func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 	var env struct {
 		Type                  string          `json:"type"`
+		WillRetry             *bool           `json:"willRetry"`
 		ToolCallID            string          `json:"toolCallId"`
 		ToolName              string          `json:"toolName"`
 		Args                  json.RawMessage `json:"args"`
@@ -547,9 +597,10 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 			if msg == "" {
 				msg = "Pi 执行失败 (" + env.Message.StopReason + ")"
 			}
-			emit(Event{Kind: EventError, Err: msg})
+			p.pendingErr = msg
 			return false
 		}
+		p.pendingErr = ""
 		// Flush any final text/thinking not already streamed via deltas.
 		var fullText, fullThinking strings.Builder
 		for _, blk := range env.Message.Content {
@@ -648,6 +699,11 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(env.ErrorMessage)
 		}
+		if env.Success {
+			p.pendingErr = ""
+		} else if errMsg != "" {
+			p.pendingErr = errMsg
+		}
 		emit(Event{
 			Kind:         EventRetry,
 			RetryPhase:   "end",
@@ -656,7 +712,15 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 			Err:          errMsg,
 		})
 
-	case "agent_end", "agent_settled":
+	case "agent_end":
+		if env.WillRetry != nil && *env.WillRetry {
+			return false
+		}
+		fallthrough
+	case "agent_settled":
+		if msg := p.FlushPendingError(); msg != "" {
+			emit(Event{Kind: EventError, Err: msg})
+		}
 		return true
 	}
 

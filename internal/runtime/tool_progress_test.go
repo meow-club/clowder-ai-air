@@ -31,8 +31,11 @@ func TestPiEventParserToolProgressAndAutoRetry(t *testing.T) {
 	if !settled {
 		t.Fatal("expected agent_end to mark turn settled")
 	}
-	if len(events) != 8 {
-		t.Fatalf("expected 8 events, got %d: %+v", len(events), events)
+	if len(events) != 9 {
+		t.Fatalf("expected 9 events, got %d: %+v", len(events), events)
+	}
+	if events[8].Kind != EventError || events[8].Err != "quota exhausted" {
+		t.Fatalf("missing final retry failure: %+v", events[8])
 	}
 	if events[0].Kind != EventToolUse || events[0].ToolUseID != "call-1" || events[0].ToolName != "bash" {
 		t.Fatalf("unexpected event[0]: %+v", events[0])
