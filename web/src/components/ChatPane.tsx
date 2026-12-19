@@ -51,7 +51,7 @@ import {
   computeWindowBounds,
   findTimelineItemIndex,
 } from "../lib/historyWindow";
-import { lastHumanIndex } from "../lib/messageFold";
+import { DEFAULT_REPLY_FOLD_MODE, lastHumanIndex, type ReplyFoldMode } from "../lib/messageFold";
 import { isImeComposing } from "../lib/ime";
 import {
   copyImageUrlToClipboard,
@@ -99,6 +99,7 @@ import { ReadingHandles } from "./ReadingHandles";
 interface ChatPaneProps {
   readingWidth: number;
   onReadingWidth: (width: number) => void;
+  replyFoldMode?: ReplyFoldMode;
   topic: Topic;
   projects: Project[];
   messages: Message[];
@@ -236,6 +237,7 @@ function applyTimelineAnchor(
 export function ChatPane({
   readingWidth,
   onReadingWidth,
+  replyFoldMode = DEFAULT_REPLY_FOLD_MODE,
   topic,
   projects,
   messages,
@@ -666,7 +668,6 @@ export function ChatPane({
     [handleFillComposer],
   );
 
-  const foldOverrides = useMemo(() => new Map<string, boolean>(), [topic.id]);
   const releaseBottomPin = useCallback(() => {
     isPinnedBottomRef.current = false;
     pendingAnchorRef.current = null;
@@ -1754,7 +1755,7 @@ export function ChatPane({
             return (
               <TimelineMessageRow
                 key={m.id}
-                foldOverrides={foldOverrides}
+                replyFoldMode={replyFoldMode}
                 searchHit={searchId === m.id}
                 currentTurn={absIdx > humanIndex}
                 onToggleBody={releaseBottomPin}

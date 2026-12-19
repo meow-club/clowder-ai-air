@@ -59,6 +59,11 @@ import {
   type NewTopicButtonPosition,
 } from "./lib/newTopicPrefs";
 import {
+  readReplyFoldMode,
+  writeReplyFoldMode,
+  type ReplyFoldMode,
+} from "./lib/messageFold";
+import {
   SCENE_OVERLAY_BREAKPOINT_PX,
   SCENE_WIDTH_SPEC,
   SIDEBAR_WIDTH_SPEC,
@@ -209,6 +214,7 @@ export function App() {
   const [newTopicButtonPosition, setNewTopicButtonPosition] = useState<NewTopicButtonPosition>(
     () => readNewTopicButtonPosition(),
   );
+  const [replyFoldMode, setReplyFoldMode] = useState<ReplyFoldMode>(() => readReplyFoldMode());
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
   );
@@ -2157,6 +2163,11 @@ export function App() {
     writeNewTopicButtonPosition(next);
   }, []);
 
+  const handleChangeReplyFoldMode = useCallback((next: ReplyFoldMode) => {
+    setReplyFoldMode(next);
+    writeReplyFoldMode(next);
+  }, []);
+
   const chatViewActive =
     !worksOpen &&
     !libraryOpen &&
@@ -2446,6 +2457,7 @@ export function App() {
             <ChatPane
               readingWidth={readingWidth}
               onReadingWidth={setReadingWidth}
+              replyFoldMode={replyFoldMode}
               focusComposerTick={focusComposerTick}
               topic={activeTopic}
               projects={projects}
@@ -2871,6 +2883,7 @@ export function App() {
           localePref={localePref}
           resolvedLocale={resolvedLocale}
           newTopicButtonPosition={newTopicButtonPosition}
+          replyFoldMode={replyFoldMode}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
           initialPluginId={settingsInitialTab === "plugins" ? settingsPluginId : undefined}
@@ -2879,6 +2892,7 @@ export function App() {
           onChangeUIStyle={handleChangeUIStyle}
           onChangeLocale={handleChangeLocale}
           onChangeNewTopicButtonPosition={handleChangeNewTopicButtonPosition}
+          onChangeReplyFoldMode={handleChangeReplyFoldMode}
           onChangeNotificationPrefs={setNotificationPrefs}
           onAgentsChanged={refreshAgents}
           onHarnessesLoaded={setHarnesses}
