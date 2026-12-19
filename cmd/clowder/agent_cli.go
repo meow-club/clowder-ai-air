@@ -40,15 +40,15 @@ func runAgentCLI(args []string, defaultDB string, in io.Reader, out io.Writer) e
 func printAgentUsage(w io.Writer) {
 	fmt.Fprint(w, cliT(`用法:
   clowder agent list [--json]
-  clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
-  clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
   clowder agent profile list [--json]
   clowder agent profile set <id|名称> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
   clowder agent profile clear <id|名称> [--json]
 `, `Usage:
   clowder agent list [--json]
-  clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
-  clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
   clowder agent profile list [--json]
   clowder agent profile set <id|name> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
   clowder agent profile clear <id|name> [--json]

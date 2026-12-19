@@ -116,12 +116,20 @@ func init() {
 		var req struct {
 			ID     json.RawMessage
 			Method string
-			Params struct{ ThreadID, ExpectedTurnID string }
+			Params struct {
+				ThreadID, ExpectedTurnID string
+				ServiceTier              json.RawMessage
+			}
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			panic(err)
 		}
 		reply := func(result string) { fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", req.ID, result) }
+		if req.Method == "thread/start" || req.Method == "thread/resume" || req.Method == "turn/start" {
+			if string(req.Params.ServiceTier) != os.Getenv("WANT_TIER") {
+				panic(string(scanner.Bytes()))
+			}
+		}
 		switch req.Method {
 		case "initialize":
 			reply(`{"userAgent":"test"}`)
@@ -129,7 +137,7 @@ func init() {
 			if req.Method == "thread/resume" {
 				notify("turn/completed", childTurn)
 			}
-			reply(`{"thread":{"id":"th-root"}}`)
+			reply(fmt.Sprintf(`{"thread":{"id":"th-root"},"serviceTier":%q}`, os.Getenv("RETURN_TIER")))
 		case "turn/start":
 			const turn = `{"id":"turn-root","items":[],"status":"inProgress"}`
 			reply(`{"turn":` + turn + `}`)
@@ -156,14 +164,19 @@ func init() {
 }
 
 func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
-	for name, session := range map[string]string{"start": "", "resume": "th-root"} {
+	for name, session := range map[string]string{"start": "", "resume": "th-root", "inherit": ""} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
+			tier := map[string]string{"start": "priority", "resume": "default"}[name]
+			want := ""
+			if tier != "" {
+				want = fmt.Sprintf("%q", tier)
+			}
 			r := CodexRunner{Binary: os.Args[0]}
 			handle, err := r.Run(ctx, RunRequest{
-				Cwd: t.TempDir(), SessionID: session, Prompt: "hello",
-				Env: map[string]string{"GO_WANT_CODEX_ISOLATION_HELPER": "1"},
+				Cwd: t.TempDir(), SessionID: session, Prompt: "hello", CodexServiceTier: tier,
+				Env: map[string]string{"GO_WANT_CODEX_ISOLATION_HELPER": "1", "WANT_TIER": want, "RETURN_TIER": tier},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -174,7 +187,7 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 				switch e.Kind {
 				case EventSessionInit:
 					initCount++
-					if e.SessionID != "th-root" {
+					if e.SessionID != "th-root" || e.ServiceTier == nil || *e.ServiceTier != tier {
 						t.Fatalf("session: %+v", e)
 					}
 				case EventTextDelta:
@@ -199,5 +212,29 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 				t.Fatalf("text=%q usage=%d done=%d init=%d", text, usage, done, initCount)
 			}
 		})
+	}
+}
+
+func TestCodexModelServiceTiers(t *testing.T) {
+	var items []codexModelPayload
+	if err := json.Unmarshal([]byte(`[
+ {"id":"gpt-6.3-astra","model":"gpt-6.3-astra","additionalSpeedTiers":["fast"],"serviceTiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"}],"defaultServiceTier":null},
+ {"id":"legacy","additionalSpeedTiers":["fast","fast"]},{"id":"unsupported","serviceTiers":[],"additionalSpeedTiers":["fast"]},{"id":"unknown"}
+ ]`), &items); err != nil {
+		t.Fatal(err)
+	}
+	res, ok := parseCodexModelsPayload(items)
+	if !ok || len(res.Options) != 4 {
+		t.Fatal(res)
+	}
+	for i, want := range []string{`["priority"]`, `["fast"]`, "[]", ""} {
+		raw, err := json.Marshal(res.Options[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || string(fields["serviceTiers"]) != want {
+			t.Fatalf("%s: %v", raw, err)
+		}
 	}
 }

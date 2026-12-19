@@ -96,22 +96,24 @@ func parseAgentWriteArgs(args []string, in io.Reader) (id string, body map[strin
 	var pos []string
 
 	stringKeys := map[string]string{
-		"--name":         "name",
-		"-name":          "name",
-		"--display-name": "displayName",
-		"-display-name":  "displayName",
-		"--adapter":      "adapter",
-		"-adapter":       "adapter",
-		"--model":        "model",
-		"-model":         "model",
-		"--effort":       "reasoningEffort",
-		"-effort":        "reasoningEffort",
-		"--color":        "color",
-		"-color":         "color",
-		"--avatar":       "avatar",
-		"-avatar":        "avatar",
-		"--account":      "accountId",
-		"-account":       "accountId",
+		"--name":               "name",
+		"-name":                "name",
+		"--display-name":       "displayName",
+		"-display-name":        "displayName",
+		"--adapter":            "adapter",
+		"-adapter":             "adapter",
+		"--model":              "model",
+		"-model":               "model",
+		"--codex-service-tier": "codexServiceTier",
+		"-codex-service-tier":  "codexServiceTier",
+		"--effort":             "reasoningEffort",
+		"-effort":              "reasoningEffort",
+		"--color":              "color",
+		"-color":               "color",
+		"--avatar":             "avatar",
+		"-avatar":              "avatar",
+		"--account":            "accountId",
+		"-account":             "accountId",
 	}
 	boolKeys := map[string]string{
 		"--available":   "available",
@@ -149,6 +151,9 @@ func parseAgentWriteArgs(args []string, in io.Reader) (id string, body map[strin
 				flags[field] = rest[i]
 			} else {
 				return "", nil, "", fmt.Errorf("missing value for %s", name)
+			}
+			if field == "codexServiceTier" && flags[field] == "inherit" {
+				flags[field] = ""
 			}
 			continue
 		}

@@ -228,6 +228,9 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	if req.Model != "" {
 		threadParams["model"] = req.Model
 	}
+	if req.CodexServiceTier == "priority" || req.CodexServiceTier == "default" {
+		threadParams["serviceTier"] = req.CodexServiceTier
+	}
 	if strings.TrimSpace(req.SystemPrompt) != "" {
 		threadParams["developerInstructions"] = req.SystemPrompt
 	}
@@ -264,6 +267,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}
 
 	var threadResp struct {
+		ServiceTier     string `json:"serviceTier"`
 		Model           string `json:"model"`
 		ReasoningEffort string `json:"reasoningEffort"`
 		Thread          struct {
@@ -296,6 +300,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		SessionID:       threadResp.Thread.ID,
 		Model:           resolvedModel,
 		ReasoningEffort: resolvedEffort,
+		ServiceTier:     &threadResp.ServiceTier,
 	})
 
 	turnParams := map[string]any{
@@ -310,6 +315,9 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		turnParams["effort"] = effort
 	}
 
+	if tier, ok := threadParams["serviceTier"]; ok {
+		turnParams["serviceTier"] = tier
+	}
 	turnRaw, err := conn.Call(initCtx, "turn/start", turnParams)
 	if err != nil {
 		abortConn()

@@ -15,7 +15,8 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import type { DetectedHarness, ModelOption } from "../lib/api";
+import type { Agent, DetectedHarness, ModelOption } from "../lib/api";
+import { supportsFast } from "../lib/memberDraft";
 import { isImeComposing } from "../lib/ime";
 import { buildDefaultModelTooltip } from "../lib/modelPickerTooltip";
 import { EFFORT_SHORT, formatEffortShort, resolveEffortTier } from "../lib/topicEffort";
@@ -133,6 +134,9 @@ interface ModelPickerPopoverProps {
   options: ModelOption[];
   model: string;
   reasoningEffort: string;
+  serviceTier?: Agent["codexServiceTier"];
+  fastSupported?: boolean;
+  onSelectTier: (tier: NonNullable<Agent["codexServiceTier"]>) => void;
   scanning: boolean;
   hasReadinessBanner: boolean;
   anchorRef: RefObject<HTMLElement | null>;
@@ -148,6 +152,9 @@ export function ModelPickerPopover({
   options,
   model,
   reasoningEffort,
+  serviceTier = "",
+  fastSupported,
+  onSelectTier,
   scanning,
   hasReadinessBanner,
   anchorRef,
@@ -210,8 +217,9 @@ export function ModelPickerPopover({
       window.removeEventListener("resize", onWinChange);
       window.removeEventListener("scroll", onWinChange, true);
     };
-  }, [showCustomInput, model, options.length, hasReadinessBanner]);
+  }, [showCustomInput, model, options.length, hasReadinessBanner, serviceTier, fastSupported]);
 
+  const alternative = fastSupported === false ? options.find(supportsFast) : undefined;
   const normalized = useMemo(
     () => options.map((o) => normalizeModelOption(adapter, o)),
     [adapter, options, resolvedLocale],
@@ -532,6 +540,52 @@ export function ModelPickerPopover({
                 );
               })}
             </div>
+          </div>
+        )}
+        {adapter === "codex" && (
+          <div className="model-pop-a-thinking">
+            <div className="model-pop-a-thinking-head">
+              <span className="model-pop-a-thinking-title">{L("速度", "Speed")}</span>
+              <span className="model-speed-note">{L("下次独立运行生效", "Applies to the next run")}</span>
+            </div>
+            <div className="model-pop-a-track" role="group" aria-label={L("速度", "Speed")}>
+              {(["", "default", "priority"] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  className={serviceTier === tier ? "model-pop-a-pill is-active" : "model-pop-a-pill"}
+                  aria-pressed={serviceTier === tier}
+                  disabled={tier === "priority" && fastSupported === false}
+                  onClick={() => onSelectTier(tier)}
+                >
+                  {tier === "" ? L("跟随 CLI", "Follow CLI") : tier === "default" ? L("标准", "Standard") : "Fast"}
+                </button>
+              ))}
+            </div>
+            {fastSupported === false ? (
+              <div className="model-speed-note">
+                {L("当前模型不支持 Fast。", "Fast is unavailable for this model. ")}
+                {alternative ? (
+                  <button type="button" onClick={() => {
+                    setQuery("");
+                    onSelectModel(alternative.id, alternative.effortLevels?.includes(reasoningEffort) ? reasoningEffort : "", false);
+                  }}>
+                    {L("切换至 ", "Switch to ")}{alternative.label || alternative.id}
+                  </button>
+                ) : (
+                  <button type="button" onClick={onRefresh}>{L("刷新模型", "Refresh models")}</button>
+                )}
+              </div>
+            ) : (
+              <>
+                {serviceTier === "priority" && (
+                  <div className="model-speed-note">{L("生成更快，可能增加额度消耗或费用。", "Faster generation may increase usage or cost.")}</div>
+                )}
+                {fastSupported === undefined && (
+                  <div className="model-speed-note">{L("实际可用性取决于模型和账号。", "Availability depends on the model and account.")}</div>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>

@@ -152,7 +152,7 @@ func (s *Server) completeMemory(ctx context.Context, agentID, systemPrompt, user
 	}
 	defer os.RemoveAll(dir)
 	handle, err := runner.Run(ctx, runtime.RunRequest{
-		AgentID: agent.ID, Model: agent.Model, ReasoningEffort: agent.ReasoningEffort, Cwd: dir,
+		AgentID: agent.ID, Model: agent.Model, ReasoningEffort: agent.ReasoningEffort, CodexServiceTier: agent.CodexServiceTier, Cwd: dir,
 		SystemPrompt: systemPrompt, Prompt: userPrompt,
 		Env: extraEnv, StripEnv: append(stripEnv, memoryStripEnv...),
 	})

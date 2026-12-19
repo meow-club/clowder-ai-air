@@ -8,6 +8,7 @@ import {
   hasMemberChanges,
   parseMemberAliases,
   reorderAgentIds,
+  supportsFast,
 } from "../src/lib/memberDraft.ts";
 
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
@@ -106,4 +107,26 @@ test("reorderAgentIds and applyAgentOrder move items cleanly and handle edge cas
     applyAgentOrder(items, ["c", "missing", "a"]).map((x) => x.id),
     ["c", "a", "b"],
   );
+});
+
+test("member speed persists independently, resets explicitly and clears on adapter change", () => {
+  const saved = makeAgent({ adapter: "codex" });
+  const fast = { ...saved, codexServiceTier: "priority" as const };
+  const change = buildMemberUpdatePayload(fast, "", saved);
+  assert.ok(change.ok && hasMemberChanges(change.payload, saved));
+  assert.equal(change.payload.codexServiceTier, "priority");
+  for (const draft of [saved, { ...fast, adapter: "claude" }]) {
+    const reset = buildMemberUpdatePayload(draft, "", fast);
+    assert.ok(reset.ok && hasMemberChanges(reset.payload, fast));
+    assert.equal(reset.payload.codexServiceTier, "");
+  }
+});
+
+test("missing model tier metadata is distinct from an explicit empty list", () => {
+  assert.equal(supportsFast(null), undefined);
+  assert.equal(supportsFast({ id: "m" }), undefined);
+  assert.equal(supportsFast({ id: "m", serviceTiers: [] }), false);
+  for (const tier of ["priority", "fast"]) {
+    assert.equal(supportsFast({ id: "m", serviceTiers: [tier] }), true);
+  }
 });

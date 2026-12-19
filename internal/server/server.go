@@ -1068,6 +1068,18 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
 }
 
+func normalizeAgentTier(a *store.Agent) error {
+	switch a.CodexServiceTier {
+	case "", "default", "priority":
+	default:
+		return errors.New("invalid codexServiceTier")
+	}
+	if a.Adapter != "codex" {
+		a.CodexServiceTier = ""
+	}
+	return nil
+}
+
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	var in store.Agent
 	if err := decodeJSON(r, &in); err != nil {
@@ -1079,6 +1091,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.runners.Get(in.Adapter); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := normalizeAgentTier(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -1275,6 +1291,13 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		patch.Adapter = existing.Adapter
 	}
 	if _, err := s.runners.Get(patch.Adapter); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if _, ok := rawFields["codexServiceTier"]; !ok {
+		patch.CodexServiceTier = existing.CodexServiceTier
+	}
+	if err := normalizeAgentTier(&patch); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

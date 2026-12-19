@@ -58,6 +58,7 @@ import {
   deriveMentionHandle,
   hasMemberChanges,
   reorderAgentIds,
+  supportsFast,
 } from "../lib/memberDraft";
 import type { ReplyFoldMode } from "../lib/messageFold";
 import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
@@ -760,6 +761,10 @@ export function SettingsModal({
     return currentModelOptions.find((m) => m.id === draft.model) ?? null;
   }, [currentModelOptions, draft]);
 
+  const fastSupported = currentHarness?.modelsSource === "live" && !draft?.accountId
+    ? supportsFast(selectedModelOption)
+    : undefined;
+
   const availableEffortLevels = useMemo(() => {
     if (!draft) return [];
     if (selectedModelOption) {
@@ -1358,12 +1363,10 @@ export function SettingsModal({
                           type="button"
                           className="member-unready-action"
                           onClick={() => {
-                            flushPendingMemberSave();
-                            setAccountsFocusAdapter(draft.adapter);
-                            setTab("accounts");
+                            handleSelectTab(currentHarness?.installed === false ? "cli" : "accounts", draft.adapter);
                           }}
                         >
-                          {L("去配置", "Configure")}
+                          {currentHarness?.installed === false ? L("去安装", "Install") : L("去配置", "Configure")}
                         </button>
                       </div>
                     )}
@@ -1714,6 +1717,7 @@ export function SettingsModal({
                                         {
                                           ...draft,
                                           adapter: h.id,
+                                          codexServiceTier: "",
                                           accountId: "",
                                           model: "",
                                           reasoningEffort: "",
@@ -2119,6 +2123,12 @@ export function SettingsModal({
                                   : L("默认", "Default")}
                             </span>
                           )}
+                          {draft.adapter === "codex" && draft.codexServiceTier && (
+                            <span className="inset-effort-tag">
+                              {draft.codexServiceTier === "default" ? L("标准", "Standard")
+                                : fastSupported === false ? L("Fast 不可用", "Fast unavailable") : "Fast"}
+                            </span>
+                          )}
                           <ChevronDown size={13} className="custom-select-caret" />
                         </button>
 
@@ -2129,6 +2139,11 @@ export function SettingsModal({
                             options={currentModelOptions}
                             model={draft.model}
                             reasoningEffort={draft.reasoningEffort}
+                            serviceTier={draft.codexServiceTier}
+                            fastSupported={fastSupported}
+                            onSelectTier={(codexServiceTier) =>
+                              updateMemberDraft({ ...draft, codexServiceTier }, aliasesText, true)
+                            }
                             scanning={scanning}
                             hasReadinessBanner={Boolean(selectedAgent?.runtimeUnavailable)}
                             anchorRef={modelTriggerRef}

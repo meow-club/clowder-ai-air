@@ -21,6 +21,8 @@ const modelProbeTimeout = 12 * time.Second
 
 // ModelOption describes one selectable model returned by a CLI harness.
 type ModelOption struct {
+	// Preserve an explicit empty list (known unsupported) versus missing metadata.
+	ServiceTiers  []string `json:"serviceTiers,omitzero"`
 	ResolvedModel string   `json:"resolvedModel,omitempty"`
 	ID            string   `json:"id"`
 	Label         string   `json:"label,omitempty"`
@@ -392,13 +394,17 @@ func probeCodexModels(ctx context.Context, binPath string) (probedModelsResult, 
 }
 
 type codexModelPayload struct {
-	ID                        string `json:"id"`
-	Model                     string `json:"model"`
-	DisplayName               string `json:"displayName"`
-	Description               string `json:"description"`
-	Hidden                    bool   `json:"hidden"`
-	IsDefault                 bool   `json:"isDefault"`
-	DefaultReasoningEffort    string `json:"defaultReasoningEffort"`
+	ServiceTiers []struct {
+		ID string `json:"id"`
+	} `json:"serviceTiers"`
+	AdditionalSpeedTiers      []string `json:"additionalSpeedTiers"`
+	ID                        string   `json:"id"`
+	Model                     string   `json:"model"`
+	DisplayName               string   `json:"displayName"`
+	Description               string   `json:"description"`
+	Hidden                    bool     `json:"hidden"`
+	IsDefault                 bool     `json:"isDefault"`
+	DefaultReasoningEffort    string   `json:"defaultReasoningEffort"`
 	SupportedReasoningEfforts []struct {
 		ReasoningEffort string `json:"reasoningEffort"`
 	} `json:"supportedReasoningEfforts"`
@@ -431,6 +437,16 @@ func parseCodexModelsPayload(items []codexModelPayload) (probedModelsResult, boo
 		for _, e := range m.SupportedReasoningEfforts {
 			rawEfforts = append(rawEfforts, e.ReasoningEffort)
 		}
+		tiers := m.AdditionalSpeedTiers
+		if m.ServiceTiers != nil {
+			tiers = make([]string, 0, len(m.ServiceTiers))
+			for _, tier := range m.ServiceTiers {
+				tiers = append(tiers, tier.ID)
+			}
+		}
+		if tiers != nil {
+			tiers = uniqueModelValues(tiers)
+		}
 		efforts := normalizeEffortLevels(rawEfforts)
 		defEff := strings.TrimSpace(m.DefaultReasoningEffort)
 
@@ -438,6 +454,7 @@ func parseCodexModelsPayload(items []codexModelPayload) (probedModelsResult, boo
 			ID:            id,
 			Label:         label,
 			Description:   strings.TrimSpace(m.Description),
+			ServiceTiers:  tiers,
 			IsDefault:     m.IsDefault,
 			EffortLevels:  efforts,
 			DefaultEffort: defEff,
@@ -760,6 +777,10 @@ func parseGeminiAPIModels(raw []byte, defaultModel string) (probedModelsResult, 
 }
 
 func normalizeEffortLevels(levels []string) []string {
+	return uniqueModelValues(levels)
+}
+
+func uniqueModelValues(levels []string) []string {
 	out := make([]string, 0, len(levels))
 	seen := map[string]bool{}
 	for _, lv := range levels {
