@@ -97,6 +97,42 @@ func TestClassifyRuntimeError(t *testing.T) {
 			wantRetryable: false,
 		},
 		{
+			name:          "agy FetchAvailableModels EOF cascading into unknown model key is transient",
+			errText:       `failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found: 2026/12/19 16:49:46 FetchAvailableModels failed: failed to get load code assist response: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF`,
+			wantKind:      ErrorKindTransient,
+			wantRetryable: true,
+		},
+		{
+			name:          "agy FetchAvailableModels Windows wsarecv reset cascading into unknown model key is transient",
+			errText:       `failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found: 2026/12/19 16:49:46 FetchAvailableModels failed: failed to get load code assist response: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": read tcp 127.0.0.1:51234->142.250.0.1:443: wsarecv: An existing connection was forcibly closed by the remote host.`,
+			wantKind:      ErrorKindTransient,
+			wantRetryable: true,
+		},
+		{
+			name:          "agy FetchAvailableModels not logged in cascading into unknown model key stays fatal auth",
+			errText:       `failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found: 2026/12/19 16:49:46 FetchAvailableModels failed: error getting token source: You are not logged into Antigravity.`,
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
+		{
+			name:          "agy FetchAvailableModels HTTP 401 cascading into unknown model key stays fatal auth",
+			errText:       `failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found: 2026/12/19 16:49:46 FetchAvailableModels failed: failed to get load code assist response: HTTP 401 Unauthorized`,
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
+		{
+			name:          "agy unknown model key without FetchAvailableModels failed stays fatal invalid model",
+			errText:       `failed to construct executor: unknown model key MODEL_PLACEHOLDER_M999: model not found`,
+			wantKind:      ErrorKindInvalidModel,
+			wantRetryable: false,
+		},
+		{
+			name:          "context overflow with stale FetchAvailableModels failed in stderr stays fatal invalid model",
+			errText:       `context_length_exceeded: maximum context length exceeded: 2026/12/19 16:49:46 FetchAvailableModels failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF`,
+			wantKind:      ErrorKindInvalidModel,
+			wantRetryable: false,
+		},
+		{
 			name:          "gemini model not found must not retry",
 			errText:       `models/gemini-bad is not found for API version v1beta`,
 			wantKind:      ErrorKindInvalidModel,
