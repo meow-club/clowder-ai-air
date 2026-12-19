@@ -347,3 +347,44 @@ func TestComputeQuickBrowserDockedLayout(t *testing.T) {
 		t.Fatalf("case 4 unexpected browser rect: %+v", got.Browser)
 	}
 }
+
+func TestBuildQuickBrowserWindowOptionsForMacFullscreenSafety(t *testing.T) {
+	appear := desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"}
+	macOpts := buildQuickBrowserWindowOptionsForOS("darwin", "https://github.com/org/repo", appear, "tok", "", nil)
+	if !macOpts.Frameless {
+		t.Fatal("macOS Quick Browser should be frameless with unified Clowder topbar")
+	}
+	if macOpts.Mac.WindowClass != application.MacWindowClassPanel {
+		t.Fatalf("macOS Quick Browser must use NSPanel to stay auxiliary in fullscreen Spaces, got %v", macOpts.Mac.WindowClass)
+	}
+	wantBehavior := application.MacWindowCollectionBehaviorMoveToActiveSpace | application.MacWindowCollectionBehaviorFullScreenAuxiliary
+	if macOpts.Mac.CollectionBehavior != wantBehavior {
+		t.Fatalf("macOS CollectionBehavior = %v, want %v (must not default to FullScreenPrimary)", macOpts.Mac.CollectionBehavior, wantBehavior)
+	}
+
+	linuxOpts := buildQuickBrowserWindowOptionsForOS("linux", "", appear, "tok", "", nil)
+	if linuxOpts.Frameless {
+		t.Fatal("Linux Quick Browser should keep native OS decorations")
+	}
+}
+
+func TestComputeQuickBrowserFullscreenLayout(t *testing.T) {
+	screen := application.Rect{X: 0, Y: 0, Width: 1512, Height: 982}
+	got := computeQuickBrowserFullscreenLayout(screen, 0, quickBrowserMinW)
+	if got.X+got.Width != screen.Width-12 {
+		t.Fatalf("fullscreen panel should align 12px inside right edge: %+v", got)
+	}
+	if got.Y != 12 || got.Height != screen.Height-24 {
+		t.Fatalf("fullscreen panel should inset 12px top & bottom: %+v", got)
+	}
+	if got.Width < 520 || got.Width > 760 {
+		t.Fatalf("fullscreen panel auto width out of range: %d", got.Width)
+	}
+
+	// Secondary monitor with non-zero origin & user preferred width.
+	sec := application.Rect{X: 1512, Y: 0, Width: 2560, Height: 1440}
+	gotSec := computeQuickBrowserFullscreenLayout(sec, 700, quickBrowserMinW)
+	if gotSec.Width != 700 || gotSec.X != 1512+2560-700-12 {
+		t.Fatalf("secondary fullscreen panel rect mismatch: %+v", gotSec)
+	}
+}

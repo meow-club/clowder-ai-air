@@ -118,6 +118,12 @@ func newQuickBrowserController(
 		}
 		mainWin.OnWindowEvent(events.Common.WindowDidMove, follow)
 		mainWin.OnWindowEvent(events.Common.WindowDidResize, follow)
+		mainWin.OnWindowEvent(events.Common.WindowFullscreen, func(_ *application.WindowEvent) {
+			ctrl.onMainFullscreenChanged(true)
+		})
+		mainWin.OnWindowEvent(events.Common.WindowUnFullscreen, func(_ *application.WindowEvent) {
+			ctrl.onMainFullscreenChanged(false)
+		})
 		mainWin.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
 			ctrl.hideWithoutRestoringMain()
 		})
@@ -318,6 +324,114 @@ func workAreaForWindow(w *application.WebviewWindow) application.Rect {
 		}
 	}
 	return application.Rect{}
+}
+
+func screenBoundsForWindow(w *application.WebviewWindow) application.Rect {
+	if w == nil {
+		return application.Rect{}
+	}
+	if sc, err := w.GetScreen(); err == nil && sc != nil {
+		if sc.Bounds.Width > 0 && sc.Bounds.Height > 0 {
+			return sc.Bounds
+		}
+		if sc.WorkArea.Width > 0 && sc.WorkArea.Height > 0 {
+			return sc.WorkArea
+		}
+	}
+	return application.Rect{}
+}
+
+// computeQuickBrowserFullscreenLayout places the Quick Browser cleanly as a
+// right-side floating panel inside a macOS/Windows Fullscreen Space without
+// covering the left chat pane or forcing the app out of fullscreen.
+func computeQuickBrowserFullscreenLayout(
+	screen application.Rect,
+	preferredBrowserW int,
+	browserMinW int,
+) application.Rect {
+	const inset = 12
+	if screen.Width <= 0 || screen.Height <= 0 {
+		return application.Rect{X: 120, Y: 40, Width: quickBrowserDefaultW, Height: quickBrowserDefaultH}
+	}
+	maxW := (screen.Width * 75) / 100
+	if maxW < browserMinW {
+		maxW = screen.Width - inset*2
+	}
+	w := preferredBrowserW
+	if w <= 0 {
+		w = (screen.Width * 44) / 100
+		if w < 520 {
+			w = 520
+		}
+		if w > 760 {
+			w = 760
+		}
+	}
+	if w < browserMinW {
+		w = browserMinW
+	}
+	if w > maxW {
+		w = maxW
+	}
+	h := screen.Height - inset*2
+	if h < quickBrowserMinH {
+		h = screen.Height
+	}
+	x := screen.X + screen.Width - w - inset
+	if x < screen.X+inset {
+		x = screen.X + inset
+	}
+	y := screen.Y + inset
+	return application.Rect{X: x, Y: y, Width: w, Height: h}
+}
+
+func buildQuickBrowserWindowOptionsForOS(
+	goos string,
+	initialURL string,
+	appear desktopWindowAppearance,
+	nonce string,
+	overlayJS string,
+	keyBindings map[string]func(window application.Window),
+) application.WebviewWindowOptions {
+	bg := application.NewRGB(245, 241, 234)
+	if r, g, b, err := parseHexRGB(appear.BackgroundColor); err == nil {
+		bg = application.NewRGB(r, g, b)
+	} else if appear.Dark {
+		bg = application.NewRGB(28, 27, 25)
+	}
+
+	opts := application.WebviewWindowOptions{
+		Name:             quickBrowserWindowName,
+		Title:            formatQuickBrowserTitle("", initialURL),
+		Width:            quickBrowserDefaultW,
+		Height:           quickBrowserDefaultH,
+		MinWidth:         quickBrowserMinW,
+		MinHeight:        quickBrowserMinH,
+		Frameless:        supportsCustomTitlebarForOS(goos),
+		BackgroundColour: bg,
+		Mac: application.MacWindow{
+			CornerType: application.MacWindowCornerTypeRounded,
+			// Use NSPanel + FullScreenAuxiliary|MoveToActiveSpace so opening the
+			// Quick Browser while the main window is in a macOS Fullscreen Space
+			// overlays cleanly in the active Space instead of triggering a black
+			// FullScreenPrimary Space transition.
+			WindowClass:        application.MacWindowClassPanel,
+			CollectionBehavior: application.MacWindowCollectionBehaviorMoveToActiveSpace | application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+		},
+		Windows: application.WindowsWindow{
+			Theme:                             application.SystemDefault,
+			DisableFramelessWindowDecorations: false,
+			NonClientRegionSupport:            true,
+		},
+		JS:          overlayJS + "\n" + buildQuickBrowserThemeSyncJS(appear),
+		KeyBindings: keyBindings,
+	}
+	if initialURL != "" {
+		opts.URL = initialURL
+	} else {
+		opts.HTML = buildQuickBrowserStartPageHTML(nonce, goos == "darwin", appear)
+	}
+	return opts
 }
 
 // normalizeQuickBrowserURL accepts either a full http(s) URL or a shorthand
@@ -528,66 +642,35 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	appear := c.appearance
 	c.mu.Unlock()
 
-	bg := application.NewRGB(245, 241, 234)
-	if r, g, b, err := parseHexRGB(appear.BackgroundColor); err == nil {
-		bg = application.NewRGB(r, g, b)
-	} else if appear.Dark {
-		bg = application.NewRGB(28, 27, 25)
-	}
-
-	useUnifiedChrome := supportsCustomTitlebar()
-	opts := application.WebviewWindowOptions{
-		Name:             quickBrowserWindowName,
-		Title:            formatQuickBrowserTitle("", initialURL),
-		Width:            quickBrowserDefaultW,
-		Height:           quickBrowserDefaultH,
-		MinWidth:         quickBrowserMinW,
-		MinHeight:        quickBrowserMinH,
-		Frameless:        useUnifiedChrome,
-		BackgroundColour: bg,
-		Mac: application.MacWindow{
-			CornerType: application.MacWindowCornerTypeRounded,
+	keyBindings := map[string]func(window application.Window){
+		"CmdOrCtrl+W": func(_ application.Window) {
+			c.Hide()
 		},
-		Windows: application.WindowsWindow{
-			Theme:                             application.SystemDefault,
-			DisableFramelessWindowDecorations: false,
-			NonClientRegionSupport:            true,
+		"CmdOrCtrl+R": func(w application.Window) {
+			if ww, ok := w.(*application.WebviewWindow); ok {
+				ww.Reload()
+			}
 		},
-		JS: c.overlayJS + "\n" + buildQuickBrowserThemeSyncJS(appear),
-		KeyBindings: map[string]func(window application.Window){
-			"CmdOrCtrl+W": func(_ application.Window) {
-				c.Hide()
-			},
-			"CmdOrCtrl+R": func(w application.Window) {
-				if ww, ok := w.(*application.WebviewWindow); ok {
-					ww.Reload()
-				}
-			},
-			"CmdOrCtrl+L": func(w application.Window) {
-				if ww, ok := w.(*application.WebviewWindow); ok {
-					ww.ExecJS("window.dispatchEvent(new CustomEvent('__clowder_qb_focus_url'));")
-				}
-			},
-			"CmdOrCtrl+[": func(w application.Window) {
-				if ww, ok := w.(*application.WebviewWindow); ok {
-					ww.ExecJS("window.history.back();")
-				}
-			},
-			"CmdOrCtrl+]": func(w application.Window) {
-				if ww, ok := w.(*application.WebviewWindow); ok {
-					ww.ExecJS("window.history.forward();")
-				}
-			},
-			"CmdOrCtrl+O": func(_ application.Window) {
-				c.openCurrentInExternalBrowser()
-			},
+		"CmdOrCtrl+L": func(w application.Window) {
+			if ww, ok := w.(*application.WebviewWindow); ok {
+				ww.ExecJS("window.dispatchEvent(new CustomEvent('__clowder_qb_focus_url'));")
+			}
+		},
+		"CmdOrCtrl+[": func(w application.Window) {
+			if ww, ok := w.(*application.WebviewWindow); ok {
+				ww.ExecJS("window.history.back();")
+			}
+		},
+		"CmdOrCtrl+]": func(w application.Window) {
+			if ww, ok := w.(*application.WebviewWindow); ok {
+				ww.ExecJS("window.history.forward();")
+			}
+		},
+		"CmdOrCtrl+O": func(_ application.Window) {
+			c.openCurrentInExternalBrowser()
 		},
 	}
-	if initialURL != "" {
-		opts.URL = initialURL
-	} else {
-		opts.HTML = buildQuickBrowserStartPageHTML(c.nonce, runtime.GOOS == "darwin", appear)
-	}
+	opts := buildQuickBrowserWindowOptionsForOS(runtime.GOOS, initialURL, appear, c.nonce, c.overlayJS, keyBindings)
 
 	win := c.app.Window.NewWithOptions(opts)
 
@@ -685,21 +768,58 @@ func (c *quickBrowserController) dockAndShow(win *application.WebviewWindow, alr
 			}
 			applyWindowRect(c.mainWin, layout.NextMain)
 		}
+		win.SetAlwaysOnTop(false)
 		applyWindowRect(win, layout.Browser)
 		win.Show()
 		win.Focus()
 		return
 	}
 
+	// Main window is in fullscreen (or minimised/unavailable): overlay the
+	// preview panel cleanly on the right side of the active display inside the
+	// Fullscreen Space and keep it above the fullscreen main window while open.
 	c.mu.Lock()
+	prefW := c.preferredWidth
+	c.syncIgnoreUntil = time.Now().Add(500 * time.Millisecond)
 	c.visible = true
 	c.docked = false
 	c.didAdjustMain = false
 	c.mu.Unlock()
 
-	win.Center()
+	isFS := c.mainWin != nil && c.mainWin.IsFullscreen()
+	win.SetAlwaysOnTop(isFS)
+	if isFS {
+		fsRect := computeQuickBrowserFullscreenLayout(screenBoundsForWindow(c.mainWin), prefW, quickBrowserMinW)
+		c.mu.Lock()
+		c.lastBrowserBounds = fsRect
+		c.mu.Unlock()
+		applyWindowRect(win, fsRect)
+	} else {
+		win.Center()
+	}
 	win.Show()
 	win.Focus()
+}
+
+func (c *quickBrowserController) onMainFullscreenChanged(fullscreen bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	win := c.win
+	vis := c.visible
+	c.mu.Unlock()
+	if win == nil || !vis {
+		return
+	}
+	c.invokeUI(func() {
+		if fullscreen {
+			c.dockAndShow(win, false)
+			return
+		}
+		win.SetAlwaysOnTop(false)
+		c.dockAndShow(win, false)
+	})
 }
 
 func (c *quickBrowserController) followMainWindow() {
