@@ -281,3 +281,40 @@ test("preserves tool_result images in their exact chronological step groups acro
     assert.equal(imgs[0].name, "screenshot.png");
   }
 });
+
+test("keeps non-trailing steps block marked hasPendingTools while async subagents run after prose", () => {
+  const prose = "已派发 2 个并行子代理，等待汇合。";
+  const runningBlocks = buildMessageTimeline(
+    makeMsg({
+      status: "streaming",
+      content: prose,
+      toolEvents: [
+        { id: "sub-1", type: "tool_use", toolName: "Run invoke_subagent", input: '{"Role":"Slice 1"}', status: "pending", textOffset: 0, timestamp: "" },
+        { id: "sub-2", type: "tool_use", toolName: "Run invoke_subagent", input: '{"Role":"Slice 2"}', status: "pending", textOffset: 0, timestamp: "" },
+        { id: "sub-1", type: "tool_result", toolName: "Run invoke_subagent", output: "done 1", status: "ok", textOffset: prose.length, timestamp: "" },
+      ],
+    }),
+  );
+
+  assert.deepEqual(runningBlocks.map((b) => b.kind), ["steps", "text"]);
+  if (runningBlocks[0].kind === "steps") {
+    assert.equal(runningBlocks[0].hasTrailingContent, true);
+    assert.equal(runningBlocks[0].hasPendingTools, true);
+  }
+
+  const finishedBlocks = buildMessageTimeline(
+    makeMsg({
+      status: "streaming",
+      content: prose,
+      toolEvents: [
+        { id: "sub-1", type: "tool_use", toolName: "Run invoke_subagent", input: '{"Role":"Slice 1"}', status: "pending", textOffset: 0, timestamp: "" },
+        { id: "sub-2", type: "tool_use", toolName: "Run invoke_subagent", input: '{"Role":"Slice 2"}', status: "pending", textOffset: 0, timestamp: "" },
+        { id: "sub-1", type: "tool_result", toolName: "Run invoke_subagent", output: "done 1", status: "ok", textOffset: prose.length, timestamp: "" },
+        { id: "sub-2", type: "tool_result", toolName: "Run invoke_subagent", output: "done 2", status: "ok", textOffset: prose.length, timestamp: "" },
+      ],
+    }),
+  );
+  if (finishedBlocks[0].kind === "steps") {
+    assert.equal(finishedBlocks[0].hasPendingTools, false);
+  }
+});

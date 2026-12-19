@@ -58,6 +58,7 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 		BuildArgs:        buildAntigravityArgs,
 		EnvStrip:         antigravityParentEnvStrip,
 		ObserveTurnModel: newAntigravityTurnModelObserver(req),
+		NewToolObserver:  newAntigravitySubagentObserver(req),
 	}
 	return acp.Run(ctx, req)
 }
@@ -95,19 +96,23 @@ func newAntigravityTurnModelObserver(req RunRequest) func(sessionID string, init
 	}
 }
 
-func antigravityConversationDBPath(req RunRequest, sessionID string) (string, bool) {
+func isSafeAntigravitySessionID(sessionID string) bool {
 	if sessionID == "" || sessionID != strings.TrimSpace(sessionID) ||
 		sessionID == "." || strings.Contains(sessionID, "..") ||
 		strings.HasSuffix(sessionID, ".") || strings.ContainsAny(sessionID, `/\:*?"<>|`) {
-		return "", false
+		return false
 	}
 	for _, r := range sessionID {
 		if r < 0x20 || r == 0x7f {
-			return "", false
+			return false
 		}
 	}
+	return true
+}
+
+func antigravityAppDataDir(req RunRequest) (string, bool) {
 	if appDir := strings.TrimSpace(req.Env["JETSKI_APP_DATA_DIR"]); appDir != "" {
-		return filepath.Join(appDir, "conversations", sessionID+".db"), true
+		return appDir, true
 	}
 	home := strings.TrimSpace(req.Env["HOME"])
 	if home == "" {
@@ -121,7 +126,25 @@ func antigravityConversationDBPath(req RunRequest, sessionID string) (string, bo
 	if home == "" {
 		return "", false
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "conversations", sessionID+".db"), true
+	return filepath.Join(home, ".gemini", "antigravity-cli"), true
+}
+
+func antigravityConversationDBPath(req RunRequest, sessionID string) (string, bool) {
+	if !isSafeAntigravitySessionID(sessionID) {
+		return "", false
+	}
+	appDir, ok := antigravityAppDataDir(req)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(appDir, "conversations", sessionID+".db"), true
+}
+
+func antigravityTranscriptPath(appDir, sessionID string) (string, bool) {
+	if strings.TrimSpace(appDir) == "" || !isSafeAntigravitySessionID(sessionID) {
+		return "", false
+	}
+	return filepath.Join(appDir, "brain", sessionID, ".system_generated", "logs", "transcript.jsonl"), true
 }
 
 func antigravitySQLiteReadOnlyURI(p string) string {

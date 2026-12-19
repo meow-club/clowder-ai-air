@@ -7,6 +7,7 @@ export type MessageTimelineBlock =
       events: ToolEvent[];
       includeLegacyThinking: boolean;
       hasTrailingContent: boolean;
+      hasPendingTools: boolean;
       isLastSteps: boolean;
       elapsedMs?: number;
     }
@@ -131,6 +132,7 @@ export function buildMessageTimeline(
       events: pendingSteps,
       includeLegacyThinking: includeLegacy,
       hasTrailingContent: false,
+      hasPendingTools: false,
       isLastSteps: false,
     };
     for (const id of pendingToolIds) {
@@ -223,6 +225,7 @@ export function buildMessageTimeline(
       seenTrailingContent = true;
     } else if (b.kind === "steps") {
       b.hasTrailingContent = seenTrailingContent;
+      b.hasPendingTools = stepsBlockHasPendingTools(b.events);
       if (!markedLastSteps) {
         b.isLastSteps = true;
         markedLastSteps = true;
@@ -247,4 +250,25 @@ export function buildMessageTimeline(
   }
 
   return blocks;
+}
+
+function stepsBlockHasPendingTools(events: ToolEvent[]): boolean {
+  const pendingIds = new Set<string>();
+  let unmatchedUnnamedUses = 0;
+  for (const ev of events) {
+    if (ev.type === "tool_use") {
+      if (ev.id) {
+        pendingIds.add(ev.id);
+      } else {
+        unmatchedUnnamedUses++;
+      }
+    } else if (ev.type === "tool_result") {
+      if (ev.id) {
+        pendingIds.delete(ev.id);
+      } else if (unmatchedUnnamedUses > 0) {
+        unmatchedUnnamedUses--;
+      }
+    }
+  }
+  return pendingIds.size > 0 || unmatchedUnnamedUses > 0;
 }

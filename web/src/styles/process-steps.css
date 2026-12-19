@@ -69,7 +69,7 @@
   color: var(--ink-2);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 92px;
+  max-height: 124px;
   overflow-y: auto;
   overflow-x: hidden;
 }
