@@ -1,7 +1,8 @@
 import {
   AlertCircle,
-  ChevronLeft,
   Check,
+  ChevronDown,
+  ChevronLeft,
   Code2,
   Download,
   ExternalLink,
@@ -9,15 +10,18 @@ import {
   FileText,
   Film,
   FolderOpen,
-  Loader2,
-  MessageSquareQuote,
-  Music,
-  Maximize2,
-  Minimize2,
   Library,
+  Loader2,
+  Maximize2,
+  MessageSquareQuote,
+  Minimize2,
+  Music,
+  Scan,
   Trash2,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   api,
   workHTMLPreviewUrl,
@@ -29,6 +33,11 @@ import {
 } from "../lib/api";
 import { useRelayMediaUrl } from "./RelayImage";
 import { isDesktopApp } from "../lib/desktopBridge";
+import {
+  openExternalLink,
+  openQuickBrowserLink,
+  supportsDesktopQuickBrowser,
+} from "../lib/externalLink";
 import { isImeComposing } from "../lib/ime";
 import {
   deleteCached,
@@ -44,6 +53,14 @@ import {
   type WorkDownloadState,
 } from "../lib/workDownload";
 import { isOfficeDocument, resolveWorkFileKind } from "../lib/workFileKind";
+import {
+  buildWorkPreviewSrcDoc,
+  mergeDetectedWideWidth,
+  parseWorkPreviewMetrics,
+  resolveWorkOpenExternalUrl,
+  resolveWorkPreviewFit,
+  type WorkPreviewFitMode,
+} from "../lib/workPreviewFit";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -136,24 +153,68 @@ export function WorkPreviewSurface({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [imageZoomOpen, setImageZoomOpen] = useState(false);
 
-  const surfaceRef = useRef<HTMLElement>(null);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [fullscreenError, setFullscreenError] = useState(false);
-  useEffect(() => {
-    if (!embedded) return;
-    const sync = () => setFullscreen(Boolean(surfaceRef.current && document.fullscreenElement === surfaceRef.current));
-    document.addEventListener("fullscreenchange", sync);
-    return () => document.removeEventListener("fullscreenchange", sync);
-  }, [embedded]);
+  const htmlFrameId = useId();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const htmlIframeRef = useRef<HTMLIFrameElement>(null);
+  const fitBtnRef = useRef<HTMLButtonElement>(null);
+  const fitMenuRef = useRef<HTMLDivElement>(null);
 
-  const toggleFullscreen = async () => {
-    setFullscreenError(false);
-    try {
-      if (fullscreen) await document.exitFullscreen();
-      else await surfaceRef.current?.requestFullscreen();
-    } catch {
-      setFullscreenError(true);
-    }
+  const [windowExpanded, setWindowExpanded] = useState(false);
+  const [desktopTopInset, setDesktopTopInset] = useState(0);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [fitMode, setFitMode] = useState<WorkPreviewFitMode>("auto");
+  const [fitMenuOpen, setFitMenuOpen] = useState(false);
+  const [fitMenuPos, setFitMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [detectedWideWidth, setDetectedWideWidth] = useState<number | null>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number>(0);
+  const [fitHintDismissed, setFitHintDismissed] = useState(false);
+
+  // Keep desktop titlebar unobstructed when expanded to fill the window.
+  useLayoutEffect(() => {
+    if (!windowExpanded) return;
+    const measure = () => {
+      const bar = document.querySelector<HTMLElement>(".desktop-titlebar");
+      const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+      setDesktopTopInset((prev) => (prev === h ? prev : h));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [windowExpanded]);
+
+  // Escape closes the window-fullscreen preview (unless a higher-priority modal/lightbox is open).
+  useEffect(() => {
+    if (!windowExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop, .md-lightbox-backdrop")) return;
+      if (fitMenuOpen) {
+        setFitMenuOpen(false);
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      setWindowExpanded(false);
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [windowExpanded, fitMenuOpen]);
+
+  const toggleWindowExpanded = () => {
+    setFitMenuOpen(false);
+    setWindowExpanded((prev) => !prev);
   };
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -173,6 +234,11 @@ export function WorkPreviewSurface({
     setConfirmDelete(false);
     setHtmlMode("preview");
     setImageZoomOpen(false);
+    setFitMode("auto");
+    setFitMenuOpen(false);
+    setDetectedWideWidth(null);
+    setMeasuredHeight(0);
+    setFitHintDismissed(false);
     void fetchCached(workDetailCacheKey(workId), () => api.getWork(workId), {
       bucketPrefix: VIEW_CACHE_KEYS.workDetailPrefix,
       maxBucketEntries: 24,
@@ -256,11 +322,130 @@ export function WorkPreviewSurface({
       ? resolveWorkFileKind(activeVer.fileName, activeVer.mimeType, Boolean(provider))
       : null;
 
-  const needsTextFetch = Boolean(
-    work && activeVer &&
-      ((docKind === "text" || docKind === "markdown") ||
-        (work.kind === "html" && htmlMode === "source")),
+  const HTML_PROBE_MAX_BYTES = 2 * 1024 * 1024;
+  const shouldProbeHtml = Boolean(
+    work &&
+      activeVer &&
+      work.kind === "html" &&
+      htmlMode === "preview" &&
+      activeVer.sizeBytes <= HTML_PROBE_MAX_BYTES,
   );
+  const needsTextFetch = Boolean(
+    work &&
+      activeVer &&
+      (docKind === "text" ||
+        docKind === "markdown" ||
+        (work.kind === "html" && (htmlMode === "source" || shouldProbeHtml))),
+  );
+
+  // Reset measured HTML layout when switching versions.
+  useEffect(() => {
+    setDetectedWideWidth(null);
+    setMeasuredHeight(0);
+    setFitHintDismissed(false);
+  }, [work?.id, activeVer?.version]);
+
+  // Track stage container width/height for live fit scaling while resizing the pane.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", sync);
+      return () => window.removeEventListener("resize", sync);
+    }
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [windowExpanded, work?.id, activeVer?.version, htmlMode]);
+
+  const htmlFit = useMemo(
+    () =>
+      resolveWorkPreviewFit({
+        mode: fitMode,
+        stageWidth: stageSize.width,
+        stageHeight: stageSize.height,
+        windowExpanded,
+        detectedWideWidth,
+        measuredHeight,
+      }),
+    [fitMode, stageSize.width, stageSize.height, windowExpanded, detectedWideWidth, measuredHeight],
+  );
+  const htmlScaledRef = useRef(htmlFit.scaled);
+  htmlScaledRef.current = htmlFit.scaled;
+
+  // Receive read-only overflow / squish metrics from the sandboxed HTML work preview iframe.
+  useEffect(() => {
+    if (!work || work.kind !== "html" || htmlMode !== "preview") return;
+    const onMessage = (ev: MessageEvent) => {
+      if (!htmlIframeRef.current || ev.source !== htmlIframeRef.current.contentWindow) return;
+      const metrics = parseWorkPreviewMetrics(ev.data, htmlFrameId);
+      if (!metrics) return;
+      if (metrics.naturalHeight > 0) {
+        setMeasuredHeight((prev) =>
+          Math.abs(prev - metrics.naturalHeight) > 8 ? metrics.naturalHeight : prev,
+        );
+      }
+      setDetectedWideWidth((prev) =>
+        mergeDetectedWideWidth(prev, metrics, htmlScaledRef.current),
+      );
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [work, htmlMode, htmlFrameId]);
+
+  // Position and dismiss the zoom popover cleanly.
+  useLayoutEffect(() => {
+    if (!fitMenuOpen) {
+      setFitMenuPos(null);
+      return;
+    }
+    const position = () => {
+      const btn = fitBtnRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const menuW = 204;
+      const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+      const top = Math.min(window.innerHeight - 190, rect.bottom + 6);
+      setFitMenuPos({ top, left });
+    };
+    position();
+    window.addEventListener("resize", position);
+    return () => window.removeEventListener("resize", position);
+  }, [fitMenuOpen]);
+
+  useEffect(() => {
+    if (!fitMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (fitBtnRef.current?.contains(target) || fitMenuRef.current?.contains(target)) return;
+      setFitMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFitMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [fitMenuOpen]);
+
+  const htmlPreviewSrcDoc = useMemo(() => {
+    if (!shouldProbeHtml || textContent === null) return null;
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return buildWorkPreviewSrcDoc(textContent, htmlFrameId, origin);
+  }, [shouldProbeHtml, textContent, htmlFrameId]);
 
   useEffect(() => {
     if (!work || !activeVer || !needsTextFetch || !media.resolvedUrl) {
@@ -290,7 +475,13 @@ export function WorkPreviewSurface({
         if (!cancelled) setTextContent(txt);
       })
       .catch((e) => {
-        if (!cancelled) setTextContent(`加载内容失败：${e instanceof Error ? e.message : String(e)}`);
+        if (!cancelled) {
+          setTextContent(
+            work.kind === "html" && htmlMode === "preview"
+              ? null
+              : `加载内容失败：${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
       })
       .finally(() => {
         if (!cancelled) setTextLoading(false);
@@ -362,6 +553,21 @@ export function WorkPreviewSurface({
   }
 
   const rawUrl = media.resolvedUrl;
+  const externalPreviewUrl = resolveWorkOpenExternalUrl(
+    work.kind === "html"
+      ? workHTMLPreviewUrl(work.id, activeVer.version)
+      : rawUrl,
+  );
+  const canOpenDetached = Boolean(externalPreviewUrl && !rawUrl.startsWith("blob:"));
+  const quickBrowserAvailable = supportsDesktopQuickBrowser();
+  const handleOpenDetached = () => {
+    if (!externalPreviewUrl) return;
+    if (quickBrowserAvailable) {
+      void openQuickBrowserLink(externalPreviewUrl);
+      return;
+    }
+    void openExternalLink(externalPreviewUrl);
+  };
   const downloadUrl = rawUrl.startsWith("blob:") ? rawUrl : workVersionRawUrl(work.id, activeVer.version, true);
   const downloadKey = workDownloadKey(work.id, activeVer.version);
   const activeDownload = downloadState?.key === downloadKey ? downloadState : null;
@@ -381,11 +587,37 @@ export function WorkPreviewSurface({
   const authorName =
     authorAgent?.displayName || activeVer.agentName || work.agentName || "成员";
   const isVideo = activeVer.mimeType.startsWith("video/");
+  const isHtmlPreview = work.kind === "html" && htmlMode === "preview";
+  const isCompactEmbedded = Boolean(embedded && !windowExpanded);
 
-  return (
-    <section ref={surfaceRef} className={embedded ? "work-detail is-embedded" : "work-detail"}>
+  const selectFitMode = (next: WorkPreviewFitMode) => {
+    setFitMode(next);
+    setFitMenuOpen(false);
+    setFitHintDismissed(false);
+  };
+
+  const fitOptions: Array<{ mode: WorkPreviewFitMode; label: string; sub: string; sepAfter?: boolean }> = [
+    { mode: "auto", label: "自动适配宽度", sub: "推荐", sepAfter: true },
+    { mode: "fit1280", label: "适配桌面画布", sub: "1280px" },
+    { mode: "fit1024", label: "适配中等画布", sub: "1024px" },
+    { mode: "actual", label: "原始尺寸", sub: "100%" },
+  ];
+
+  const surfaceClassName = windowExpanded
+    ? "work-detail is-window-fullscreen"
+    : embedded
+      ? "work-detail is-embedded"
+      : "work-detail";
+
+  const surfaceNode = (
+    <section
+      className={surfaceClassName}
+      style={windowExpanded ? { top: desktopTopInset } : undefined}
+      role={windowExpanded ? "dialog" : undefined}
+      aria-label={windowExpanded ? `${work.title} · 整窗预览` : undefined}
+    >
       <header className="work-detail-head">
-        {!embedded && <div className="work-crumb">
+        {!embedded && !windowExpanded && <div className="work-crumb">
           <button type="button" className="work-crumb-back" onClick={onBack}>
             <ChevronLeft size={15} />
             <span>作品</span>
@@ -414,8 +646,19 @@ export function WorkPreviewSurface({
           />
         </div>}
 
+        {windowExpanded && (
+          <div className="work-crumb">
+            <span className={`work-kind-badge work-kind-${work.kind}`}>
+              {WORK_KIND_LABELS[work.kind] ?? work.kind}
+            </span>
+            <span className="work-fullscreen-title" title={work.title}>
+              {work.title}
+            </span>
+          </div>
+        )}
+
         <div className="work-detail-actions">
-          {embedded && versions.length > 1 ? (
+          {isCompactEmbedded && versions.length > 1 ? (
             <SelectField
               variant="filter"
               ariaLabel="切换版本"
@@ -440,7 +683,10 @@ export function WorkPreviewSurface({
                   role="tab"
                   aria-selected={v.version === activeVer.version}
                   className={v.version === activeVer.version ? "is-active" : ""}
-                  onClick={() => setSelectedVersion(v.version)}
+                  onClick={() => {
+                    setSelectedVersion(v.version);
+                    onVersionChange?.(v.version);
+                  }}
                   title={v.note ? `v${v.version} · ${v.note}` : `版本 v${v.version}`}
                 >
                   v{v.version}
@@ -476,7 +722,26 @@ export function WorkPreviewSurface({
             </div>
           )}
 
-          {!embedded && work.topicId && onJumpToTopic && (
+          {isCompactEmbedded && <span className="work-detail-actions-spacer" aria-hidden="true" />}
+
+          {isHtmlPreview && (
+            <button
+              ref={fitBtnRef}
+              type="button"
+              className={`work-fit-btn${htmlFit.scaled ? " is-scaled" : ""}`}
+              onClick={() => setFitMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={fitMenuOpen}
+              aria-label={`预览宽度缩放：${htmlFit.label}`}
+              title="切换预览画布适配比例"
+            >
+              <Scan size={13} />
+              <span className="work-fit-btn-label">{htmlFit.label}</span>
+              <ChevronDown size={12} className="work-fit-btn-chev" />
+            </button>
+          )}
+
+          {!embedded && !windowExpanded && work.topicId && onJumpToTopic && (
             <button
               type="button"
               className="work-act-btn"
@@ -493,7 +758,7 @@ export function WorkPreviewSurface({
             className="work-act-btn is-primary"
             aria-label="引用续聊"
             onClick={() => {
-              if (fullscreen) void document.exitFullscreen();
+              if (windowExpanded) setWindowExpanded(false);
               onQuoteWork(work, activeVer);
             }}
             title={embedded ? "引用到当前对话，继续讨论或提出修改要求" : "带着这份作品回到聊天继续讨论或迭代"}
@@ -502,10 +767,26 @@ export function WorkPreviewSurface({
             <span>引用续聊</span>
           </button>
 
-          {embedded && document.fullscreenEnabled && (
-            <button type="button" className="icon-btn" onClick={toggleFullscreen}
-              title={fullscreen ? "退出全屏" : "全屏预览"} aria-label={fullscreen ? "退出全屏" : "全屏预览"}>
-              {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          <button
+            type="button"
+            className={`icon-btn${windowExpanded ? " is-active" : ""}`}
+            onClick={toggleWindowExpanded}
+            title={windowExpanded ? "退出整窗铺满（Esc）" : "铺满整个窗口预览"}
+            aria-label={windowExpanded ? "退出整窗铺满" : "铺满整个窗口预览"}
+            aria-pressed={windowExpanded}
+          >
+            {windowExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
+
+          {canOpenDetached && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleOpenDetached}
+              title={quickBrowserAvailable ? "在独立窗口打开" : "在新标签页打开"}
+              aria-label={quickBrowserAvailable ? "在独立窗口打开" : "在新标签页打开"}
+            >
+              <ExternalLink size={14} />
             </button>
           )}
 
@@ -537,13 +818,13 @@ export function WorkPreviewSurface({
             </a>
           )}
 
-          {onOpenLibrary && (
+          {onOpenLibrary && !windowExpanded && (
             <button type="button" className="icon-btn" title="在作品库查看" aria-label="在作品库查看"
               onClick={() => onOpenLibrary(work.id, activeVer.version)}>
               <Library size={15} />
             </button>
           )}
-          {!embedded && <button
+          {!embedded && !windowExpanded && <button
             type="button"
             className="work-act-btn is-danger"
             onClick={() => void handleDelete()}
@@ -555,7 +836,6 @@ export function WorkPreviewSurface({
           </button>}
         </div>
       </header>
-      {fullscreenError && <div role="alert" className="work-download-bar">无法进入全屏，请重试。</div>}
 
       {desktopApp && activeDownload && activeDownload.phase !== "idle" && (
         <div className="work-download-bar" role="status" aria-live="polite">
@@ -611,7 +891,7 @@ export function WorkPreviewSurface({
         </div>
       )}
 
-      {!embedded && <div className="work-meta-strip">
+      {!embedded && !windowExpanded && <div className="work-meta-strip">
         <div className="work-meta-left">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <AgentAvatar agent={authorAgent} size={AVATAR_SIZE.compact} />
@@ -647,18 +927,52 @@ export function WorkPreviewSurface({
         </div>
       </div>}
 
-      <div className="work-detail-stage">
-        {work.kind === "html" && htmlMode === "preview" && (
-          <iframe
-            key={`${work.id}-${activeVer.version}`}
-            src={rawUrl}
-            title={work.title}
-            className="work-detail-iframe"
-            sandbox="allow-scripts allow-downloads"
-            allowFullScreen
-            allow="fullscreen *"
-          />
-        )}
+      <div className="work-detail-stage-wrap">
+        <div
+          ref={stageRef}
+          className={`work-detail-stage${isHtmlPreview && htmlFit.scaled ? " is-fit-canvas" : ""}`}
+        >
+          {isHtmlPreview && (
+            shouldProbeHtml && textLoading && textContent === null ? (
+              <div className="works-empty" role="status">
+                <p>正在加载作品…</p>
+              </div>
+            ) : (
+              <div
+                className={
+                  htmlFit.scaled && htmlFit.scaledWidth && htmlFit.scaledHeight
+                    ? "work-fit-frame-wrap"
+                    : "work-fit-frame-plain"
+                }
+                style={
+                  htmlFit.scaled && htmlFit.scaledWidth && htmlFit.scaledHeight
+                    ? { width: htmlFit.scaledWidth, height: htmlFit.scaledHeight }
+                    : undefined
+                }
+              >
+                <iframe
+                  ref={htmlIframeRef}
+                  key={`${work.id}-${activeVer.version}`}
+                  src={htmlPreviewSrcDoc === null ? rawUrl : undefined}
+                  srcDoc={htmlPreviewSrcDoc ?? undefined}
+                  title={work.title}
+                  className="work-detail-iframe"
+                  style={
+                    htmlFit.scaled && htmlFit.virtualWidth && htmlFit.virtualHeight
+                      ? {
+                          width: htmlFit.virtualWidth,
+                          height: htmlFit.virtualHeight,
+                          transform: `scale(${htmlFit.scale})`,
+                        }
+                      : undefined
+                  }
+                  sandbox="allow-scripts allow-downloads"
+                  allowFullScreen
+                  allow="fullscreen *"
+                />
+              </div>
+            )
+          )}
 
         {work.kind === "html" && htmlMode === "source" && (
           <pre className="work-detail-code">
@@ -728,7 +1042,7 @@ export function WorkPreviewSurface({
                 type="button"
                 className="work-act-btn is-primary"
                 onClick={() => {
-                  if (fullscreen) void document.exitFullscreen();
+                  if (windowExpanded) setWindowExpanded(false);
                   onOpenPreviewPlugins(activeVer.fileName);
                 }}
               >
@@ -775,7 +1089,92 @@ export function WorkPreviewSurface({
               <p>该文件类型暂不支持内嵌预览，请点击右上角下载查看。</p>
             </div>
           )}
+        </div>
+
+        {isHtmlPreview && htmlFit.showQuietHint && !fitHintDismissed && (
+          <div className="work-fit-hint" role="status" aria-live="polite">
+            <span className="work-fit-hint-text">
+              {htmlFit.showQuietHint === "auto-scaled"
+                ? `已按 ${Math.round(htmlFit.scale * 100)}% 适配宽屏作品`
+                : "内容宽于当前栏宽"}
+            </span>
+            {htmlFit.showQuietHint === "auto-scaled" ? (
+              <>
+                <button
+                  type="button"
+                  className="work-fit-hint-btn is-accent"
+                  onClick={toggleWindowExpanded}
+                >
+                  铺满整窗看 100%
+                </button>
+                <button
+                  type="button"
+                  className="work-fit-hint-btn"
+                  onClick={() => selectFitMode("actual")}
+                >
+                  切回 100%
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="work-fit-hint-btn is-accent"
+                  onClick={() => selectFitMode("auto")}
+                >
+                  适配当前栏宽
+                </button>
+                <button
+                  type="button"
+                  className="work-fit-hint-btn"
+                  onClick={toggleWindowExpanded}
+                >
+                  铺满整窗
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="work-fit-hint-close"
+              onClick={() => setFitHintDismissed(true)}
+              aria-label="收起适配提示"
+              title="收起提示"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
       </div>
+
+      {fitMenuOpen &&
+        fitMenuPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={fitMenuRef}
+            className="work-fit-menu"
+            role="menu"
+            aria-label="选择预览缩放比例"
+            style={{ top: fitMenuPos.top, left: fitMenuPos.left }}
+          >
+            {fitOptions.map((opt) => (
+              <div key={opt.mode}>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={fitMode === opt.mode}
+                  className={`work-fit-menu-item${fitMode === opt.mode ? " is-active" : ""}`}
+                  onClick={() => selectFitMode(opt.mode)}
+                >
+                  <span className="work-fit-menu-label">{opt.label}</span>
+                  <span className="work-fit-menu-sub">{opt.sub}</span>
+                </button>
+                {opt.sepAfter && <div className="work-fit-menu-sep" aria-hidden="true" />}
+              </div>
+            ))}
+          </div>,
+          document.body,
+        )}
 
       {imageZoomOpen && work.kind === "image" && (
         <ImageLightbox
@@ -786,6 +1185,11 @@ export function WorkPreviewSurface({
       )}
     </section>
   );
+
+  if (windowExpanded && typeof document !== "undefined") {
+    return createPortal(surfaceNode, document.body);
+  }
+  return surfaceNode;
 }
 
 export function WorkMediaIcon({ mimeType }: { mimeType?: string }) {
