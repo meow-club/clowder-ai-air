@@ -27,8 +27,27 @@ const (
 	quickBrowserMinW         = 420
 	quickBrowserMinH         = 360
 	quickBrowserDockGap      = 8
+	quickBrowserMacRailH     = 38
 	quickBrowserMaxURLLen    = 4096
 )
+
+type quickBrowserChromeAction struct {
+	Action string
+	URL    string
+	Title  string
+}
+
+type quickBrowserChromeHost interface {
+	Attach(win *application.WebviewWindow, appear desktopWindowAppearance, initialURL string, onAction func(quickBrowserChromeAction)) bool
+	SyncFromPage() (pageURL, pageTitle string, canBack, canFwd bool)
+	UpdateState(pageURL, pageTitle string, canBack, canFwd bool)
+	SetAppearance(appear desktopWindowAppearance)
+	FocusAddressBar()
+	GoBack()
+	GoForward()
+	Reload()
+	Close()
+}
 
 type quickBrowserDockedLayout struct {
 	NextMain     application.Rect
@@ -66,11 +85,13 @@ type quickBrowserController struct {
 	openExternal func(string) error
 	onSendToChat func(url, title string)
 
-	nonce     string
-	overlayJS string
+	nonce        string
+	overlayJS    string
+	pageHelperJS string
 
 	mu                sync.Mutex
 	win               *application.WebviewWindow
+	chromeHost        quickBrowserChromeHost
 	appearance        desktopWindowAppearance
 	closing           bool
 	visible           bool
@@ -110,7 +131,8 @@ func newQuickBrowserController(
 			Dark:            false,
 			BackgroundColor: "#f5f1ea",
 		},
-		overlayJS: buildQuickBrowserOverlayJS(nonce, runtime.GOOS == "darwin"),
+		overlayJS:    buildQuickBrowserOverlayJS(nonce, runtime.GOOS == "darwin"),
+		pageHelperJS: buildQuickBrowserPageHelperJS(nonce),
 	}
 	if mainWin != nil {
 		follow := func(_ *application.WindowEvent) {
@@ -429,7 +451,7 @@ func buildQuickBrowserWindowOptionsForOS(
 	if initialURL != "" {
 		opts.URL = initialURL
 	} else {
-		opts.HTML = buildQuickBrowserStartPageHTML(nonce, goos == "darwin", appear)
+		opts.HTML = buildQuickBrowserStartPageHTML(nonce, goos == "darwin", appear, true)
 	}
 	return opts
 }
@@ -603,6 +625,12 @@ func (c *quickBrowserController) Open(rawURL string) error {
 			if target != "" {
 				existing.SetTitle(formatQuickBrowserTitle("", target))
 				existing.SetURL(target)
+				c.mu.Lock()
+				ch := c.chromeHost
+				c.mu.Unlock()
+				if ch != nil {
+					ch.UpdateState(target, "", false, false)
+				}
 			}
 			c.mu.Lock()
 			alreadyVisible := c.visible
@@ -642,26 +670,57 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	appear := c.appearance
 	c.mu.Unlock()
 
+	chromeHost := newPlatformQuickBrowserChromeHost()
+	hasPlatformChrome := chromeHost != nil
+
 	keyBindings := map[string]func(window application.Window){
 		"CmdOrCtrl+W": func(_ application.Window) {
 			c.Hide()
 		},
 		"CmdOrCtrl+R": func(w application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.Reload()
+				return
+			}
 			if ww, ok := w.(*application.WebviewWindow); ok {
 				ww.Reload()
 			}
 		},
 		"CmdOrCtrl+L": func(w application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.FocusAddressBar()
+				return
+			}
 			if ww, ok := w.(*application.WebviewWindow); ok {
 				ww.ExecJS("window.dispatchEvent(new CustomEvent('__clowder_qb_focus_url'));")
 			}
 		},
 		"CmdOrCtrl+[": func(w application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.GoBack()
+				return
+			}
 			if ww, ok := w.(*application.WebviewWindow); ok {
 				ww.ExecJS("window.history.back();")
 			}
 		},
 		"CmdOrCtrl+]": func(w application.Window) {
+			c.mu.Lock()
+			ch := c.chromeHost
+			c.mu.Unlock()
+			if ch != nil {
+				ch.GoForward()
+				return
+			}
 			if ww, ok := w.(*application.WebviewWindow); ok {
 				ww.ExecJS("window.history.forward();")
 			}
@@ -670,18 +729,44 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 			c.openCurrentInExternalBrowser()
 		},
 	}
-	opts := buildQuickBrowserWindowOptionsForOS(runtime.GOOS, initialURL, appear, c.nonce, c.overlayJS, keyBindings)
+
+	injectedJS := c.overlayJS
+	if hasPlatformChrome {
+		injectedJS = c.pageHelperJS
+	}
+	opts := buildQuickBrowserWindowOptionsForOS(runtime.GOOS, initialURL, appear, c.nonce, injectedJS, keyBindings)
+	if initialURL == "" && hasPlatformChrome {
+		opts.HTML = buildQuickBrowserStartPageHTML(c.nonce, runtime.GOOS == "darwin", appear, false)
+	}
 
 	win := c.app.Window.NewWithOptions(opts)
 
-	// Re-inject the idempotent Closed Shadow DOM unified topbar after every
-	// navigation on both macOS and Windows so it survives cross-origin hops.
+	attachedChrome := false
+	if chromeHost != nil {
+		attachedChrome = chromeHost.Attach(win, appear, initialURL, c.handleChromeAction)
+		if !attachedChrome {
+			chromeHost = nil
+		}
+	}
+
+	// Re-inject the idempotent script after every navigation so target="_blank"
+	// patching, quiet scrollbars, and (when using fallback overlay) the topbar
+	// survive cross-origin hops.
 	reinject := func(_ *application.WindowEvent) {
 		c.mu.Lock()
 		curAppear := c.appearance
+		ch := c.chromeHost
 		c.mu.Unlock()
+		if ch != nil {
+			win.ExecJS(c.pageHelperJS + "\n" + buildQuickBrowserThemeSyncJS(curAppear))
+			c.syncNativeChromeFromPage()
+			return
+		}
 		win.ExecJS(c.overlayJS + "\n" + buildQuickBrowserThemeSyncJS(curAppear))
 	}
+	win.OnWindowEvent(events.Mac.WebViewDidCommitNavigation, func(_ *application.WindowEvent) {
+		c.syncNativeChromeFromPage()
+	})
 	win.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, reinject)
 	win.OnWindowEvent(events.Windows.WebViewNavigationCompleted, reinject)
 
@@ -708,13 +793,99 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	c.mu.Lock()
 	if c.closing {
 		c.mu.Unlock()
+		if chromeHost != nil {
+			chromeHost.Close()
+		}
 		win.Close()
 		return
 	}
 	c.win = win
+	c.chromeHost = chromeHost
 	c.mu.Unlock()
 
 	c.dockAndShow(win, false)
+}
+
+func (c *quickBrowserController) syncNativeChromeFromPage() {
+	c.mu.Lock()
+	ch := c.chromeHost
+	w := c.win
+	c.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	pageURL, pageTitle, _, _ := ch.SyncFromPage()
+	if pageURL != "" {
+		if safe, err := opener.ValidateURL(pageURL); err == nil {
+			c.mu.Lock()
+			c.currentURL = safe
+			c.currentTitle = pageTitle
+			c.hasLoadedURL = true
+			c.mu.Unlock()
+			if w != nil {
+				title := formatQuickBrowserTitle(pageTitle, safe)
+				c.invokeUI(func() {
+					w.SetTitle(title)
+				})
+			}
+		}
+	}
+}
+
+func (c *quickBrowserController) handleChromeAction(act quickBrowserChromeAction) {
+	switch act.Action {
+	case "navigate":
+		target, err := normalizeQuickBrowserURL(act.URL)
+		if err != nil {
+			return
+		}
+		c.mu.Lock()
+		c.currentURL = target
+		c.currentTitle = ""
+		c.hasLoadedURL = true
+		w := c.win
+		ch := c.chromeHost
+		c.mu.Unlock()
+		if ch != nil {
+			ch.UpdateState(target, "", false, false)
+		}
+		if w != nil {
+			title := formatQuickBrowserTitle("", target)
+			c.invokeUI(func() {
+				w.SetTitle(title)
+				w.SetURL(target)
+			})
+		}
+	case "open-external":
+		raw := strings.TrimSpace(act.URL)
+		if raw == "" {
+			c.mu.Lock()
+			raw = c.currentURL
+			c.mu.Unlock()
+		}
+		if safe, err := opener.ValidateURL(raw); err == nil && c.openExternal != nil {
+			_ = c.openExternal(safe)
+		}
+	case "send-to-chat":
+		raw := strings.TrimSpace(act.URL)
+		title := strings.TrimSpace(act.Title)
+		c.mu.Lock()
+		if raw == "" {
+			raw = c.currentURL
+		}
+		if title == "" {
+			title = c.currentTitle
+		}
+		c.mu.Unlock()
+		if safe, err := opener.ValidateURL(raw); err == nil && c.onSendToChat != nil {
+			c.onSendToChat(safe, title)
+			c.invokeUI(func() {
+				c.focusMainWindow()
+			})
+		}
+	case "close":
+		c.Hide()
+	}
 }
 
 func (c *quickBrowserController) dockAndShow(win *application.WebviewWindow, alreadyVisible bool) {
@@ -994,7 +1165,11 @@ func (c *quickBrowserController) SetAppearance(req desktopWindowAppearance) {
 	c.mu.Lock()
 	c.appearance = normalized
 	w := c.win
+	ch := c.chromeHost
 	c.mu.Unlock()
+	if ch != nil {
+		ch.SetAppearance(normalized)
+	}
 	if w == nil {
 		return
 	}
@@ -1039,8 +1214,13 @@ func (c *quickBrowserController) Close() {
 	c.mu.Lock()
 	c.closing = true
 	w := c.win
+	ch := c.chromeHost
 	c.win = nil
+	c.chromeHost = nil
 	c.mu.Unlock()
+	if ch != nil {
+		ch.Close()
+	}
 	if w == nil {
 		return
 	}
@@ -1105,7 +1285,11 @@ func (c *quickBrowserController) HandleRawMessage(win application.Window, messag
 				c.currentTitle = pageTitle
 				c.hasLoadedURL = true
 				w := c.win
+				ch := c.chromeHost
 				c.mu.Unlock()
+				if ch != nil {
+					c.syncNativeChromeFromPage()
+				}
 				if w != nil {
 					title := formatQuickBrowserTitle(pageTitle, safe)
 					c.invokeUI(func() {
@@ -1174,18 +1358,29 @@ func (c *quickBrowserController) HandleRawMessage(win application.Window, messag
 	return false
 }
 
-func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWindowAppearance) string {
+func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWindowAppearance, includeRail bool) string {
 	tokenJSON, _ := json.Marshal(nonce)
 	norm := normalizeQuickBrowserAppearance(appear)
 	railH := 36
 	mod := "Ctrl+"
 	if isMac {
-		railH = 38
+		railH = quickBrowserMacRailH
 		mod = "⌘"
 	}
 	darkAttr := ""
 	if norm.Dark {
 		darkAttr = ` data-theme="dark"`
+	}
+	railHTML := ""
+	wrapOffset := 0
+	if includeRail {
+		wrapOffset = railH
+		railHTML = fmt.Sprintf(`<header class="rail" id="rail">
+  <span class="rail-title">随手看网页</span>
+  <button type="button" class="rail-btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
+    <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+  </button>
+</header>`, mod)
 	}
 	return fmt.Sprintf(`<!doctype html>
 <html lang="zh-CN"%s>
@@ -1318,12 +1513,7 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
 </style>
 </head>
 <body>
-<header class="rail" id="rail">
-  <span class="rail-title">随手看网页</span>
-  <button type="button" class="rail-btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
-    <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-  </button>
-</header>
+%s
 <div class="wrap">
   <div class="panel">
     <h1>随手看网页</h1>
@@ -1354,14 +1544,19 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
     postRaw(JSON.stringify(Object.assign({ __clowderQB: 1, token: TOKEN }, payload)));
   }
   const rail = document.getElementById("rail");
-  rail.addEventListener("mousedown", function(e) {
-    if (!IS_MAC || e.button !== 0 || e.detail !== 1) return;
-    if (e.target && e.target.closest && e.target.closest("button,input,a")) return;
-    postRaw("wails:drag");
-  });
-  document.getElementById("close").addEventListener("click", function() {
-    post({ action: "close" });
-  });
+  if (rail) {
+    rail.addEventListener("mousedown", function(e) {
+      if (!IS_MAC || e.button !== 0 || e.detail !== 1) return;
+      if (e.target && e.target.closest && e.target.closest("button,input,a")) return;
+      postRaw("wails:drag");
+    });
+  }
+  const closeBtn = document.getElementById("close");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", function() {
+      post({ action: "close" });
+    });
+  }
   const form = document.getElementById("f");
   const input = document.getElementById("u");
   form.addEventListener("submit", function(e) {
@@ -1384,7 +1579,420 @@ func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWind
 })();
 </script>
 </body>
-</html>`, darkAttr, norm.BackgroundColor, railH, railH, mod, mod, mod, string(tokenJSON), isMac)
+</html>`, darkAttr, norm.BackgroundColor, railH, wrapOffset, railHTML, mod, mod, string(tokenJSON), isMac)
+}
+
+// buildQuickBrowserChromeBarHTML builds the standalone top toolbar loaded into
+// the independent native chrome WKWebView (macOS), physically separated above
+// the webpage WKWebView so scrollbars stay strictly inside the webpage box and
+// the topbar never flickers on navigation.
+func buildQuickBrowserChromeBarHTML(isMac bool, appear desktopWindowAppearance, initialURL string) string {
+	norm := normalizeQuickBrowserAppearance(appear)
+	railH := 36
+	mod := "Ctrl+"
+	if isMac {
+		railH = quickBrowserMacRailH
+		mod = "⌘"
+	}
+	darkAttr := ""
+	if norm.Dark {
+		darkAttr = ` data-theme="dark"`
+	}
+	initURLJSON, _ := json.Marshal(strings.TrimSpace(initialURL))
+	return fmt.Sprintf(`<!doctype html>
+<html lang="zh-CN"%s>
+<head>
+<meta charset="utf-8" />
+<style>
+  :root {
+    --qb-shell: %s;
+    --qb-ink: #5a5147;
+    --qb-ink-strong: #2d2823;
+    --qb-pill-bg: rgba(74, 56, 38, 0.058);
+    --qb-pill-hover: rgba(74, 56, 38, 0.095);
+    --qb-btn-hover: rgba(74, 56, 38, 0.075);
+    --qb-btn-active: rgba(74, 56, 38, 0.12);
+    --qb-hairline: rgba(55, 53, 47, 0.09);
+    --qb-input-bg: #ffffff;
+    --qb-input-ring: rgba(55, 53, 47, 0.24);
+    --qb-ok: #16a34a;
+  }
+  :root[data-theme="dark"] {
+    --qb-ink: #c4bdb4;
+    --qb-ink-strong: #f2ede6;
+    --qb-pill-bg: rgba(255, 244, 232, 0.065);
+    --qb-pill-hover: rgba(255, 244, 232, 0.11);
+    --qb-btn-hover: rgba(255, 244, 232, 0.09);
+    --qb-btn-active: rgba(255, 244, 232, 0.15);
+    --qb-hairline: rgba(255, 255, 255, 0.085);
+    --qb-input-bg: #262421;
+    --qb-input-ring: rgba(255, 244, 232, 0.26);
+    --qb-ok: #4ade80;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%%;
+    height: %dpx;
+    overflow: hidden;
+    background: var(--qb-shell);
+    color: var(--qb-ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  .rail {
+    height: %dpx;
+    padding: 0 10px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 8px;
+    border-bottom: 1px solid var(--qb-hairline);
+  }
+  .group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    padding: 0 2px;
+  }
+  .btn {
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--qb-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    flex: 0 0 auto;
+    transition: background 110ms ease, color 110ms ease, opacity 110ms ease;
+  }
+  .btn:hover:not(:disabled) { background: var(--qb-btn-hover); color: var(--qb-ink-strong); }
+  .btn:active:not(:disabled) { background: var(--qb-btn-active); }
+  .btn:disabled { opacity: 0.34; cursor: default; }
+  .btn.ok { color: var(--qb-ok); }
+  .sep {
+    width: 1px;
+    height: 13px;
+    background: var(--qb-hairline);
+    margin: 0 3px;
+    flex: 0 0 auto;
+  }
+  .url-btn {
+    border: 0;
+    background: var(--qb-pill-bg);
+    color: var(--qb-ink);
+    height: 25px;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    line-height: 25px;
+    width: min(100%%, 340px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: text;
+    text-align: center;
+    font-family: inherit;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .url-btn:hover { background: var(--qb-pill-hover); color: var(--qb-ink-strong); }
+  .url-form { display: none; align-items: center; width: min(100%%, 380px); }
+  .url-form.editing { display: flex; }
+  .url-btn.editing { display: none; }
+  .url-input {
+    width: 100%%;
+    height: 25px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--qb-input-ring);
+    background: var(--qb-input-bg);
+    color: var(--qb-ink-strong);
+    font-size: 12px;
+    outline: 0;
+    font-family: inherit;
+  }
+  svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<header class="rail" id="rail">
+  <div class="group">
+    <button type="button" class="btn" id="back" title="后退 (%s[)" aria-label="后退" disabled>
+      <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <button type="button" class="btn" id="fwd" title="前进 (%s])" aria-label="前进" disabled>
+      <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+    </button>
+    <button type="button" class="btn" id="reload" title="刷新 (%sR)" aria-label="刷新">
+      <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+    </button>
+  </div>
+  <div class="center">
+    <button type="button" class="url-btn" id="urlBtn" title="点击编辑网址 (%sL)"></button>
+    <form class="url-form" id="urlForm">
+      <input type="text" class="url-input" id="urlInput" placeholder="输入网址回车前往…" autocomplete="off" spellcheck="false" />
+    </form>
+  </div>
+  <div class="group">
+    <button type="button" class="btn" id="copy" title="复制当前链接" aria-label="复制当前链接">
+      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+    </button>
+    <button type="button" class="btn" id="chat" title="发回猫咖输入框" aria-label="发回猫咖输入框">
+      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    </button>
+    <button type="button" class="btn" id="ext" title="在默认浏览器中打开 (%sO)" aria-label="在默认浏览器中打开">
+      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
+    </button>
+    <span class="sep"></span>
+    <button type="button" class="btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
+      <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+    </button>
+  </div>
+</header>
+<script>
+(function(){
+  const CHECK = '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>';
+  let currentURL = %s;
+  let currentTitle = "";
+
+  function send(payload) {
+    try {
+      window.webkit.messageHandlers.clowderQBChrome.postMessage(payload);
+    } catch (_) {}
+  }
+
+  function formatDisplay(raw) {
+    if (!raw) return "随手看网页";
+    try {
+      const u = new URL(raw);
+      const path = (u.pathname && u.pathname !== "/") ? u.pathname : "";
+      return u.host + path;
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  function flash(btn) {
+    if (!btn.__orig) btn.__orig = btn.innerHTML;
+    btn.classList.add("ok");
+    btn.innerHTML = CHECK;
+    clearTimeout(btn.__t);
+    btn.__t = setTimeout(function() {
+      btn.classList.remove("ok");
+      btn.innerHTML = btn.__orig;
+    }, 1200);
+  }
+
+  const rail = document.getElementById("rail");
+  const btnBack = document.getElementById("back");
+  const btnFwd = document.getElementById("fwd");
+  const btnReload = document.getElementById("reload");
+  const urlBtn = document.getElementById("urlBtn");
+  const urlForm = document.getElementById("urlForm");
+  const urlInput = document.getElementById("urlInput");
+  const btnCopy = document.getElementById("copy");
+  const btnChat = document.getElementById("chat");
+  const btnExt = document.getElementById("ext");
+  const btnClose = document.getElementById("close");
+
+  urlBtn.textContent = formatDisplay(currentURL);
+
+  rail.addEventListener("mousedown", function(e) {
+    if (e.button !== 0 || e.detail !== 1) return;
+    if (e.target && e.target.closest && e.target.closest("button,input,form,a")) return;
+    send({ action: "drag" });
+  });
+  rail.addEventListener("dblclick", function(e) {
+    if (e.button !== 0) return;
+    if (e.target && e.target.closest && e.target.closest("button,input,form,a")) return;
+    send({ action: "dblclick" });
+  });
+
+  btnBack.addEventListener("click", function() { send({ action: "back" }); });
+  btnFwd.addEventListener("click", function() { send({ action: "forward" }); });
+  btnReload.addEventListener("click", function() { send({ action: "reload" }); });
+  btnCopy.addEventListener("click", function() { send({ action: "copy" }); flash(btnCopy); });
+  btnChat.addEventListener("click", function() { send({ action: "send-to-chat", url: currentURL, title: currentTitle }); flash(btnChat); });
+  btnExt.addEventListener("click", function() { send({ action: "open-external", url: currentURL }); });
+  btnClose.addEventListener("click", function() { send({ action: "close" }); });
+
+  function startEdit() {
+    urlInput.value = currentURL || "";
+    urlBtn.classList.add("editing");
+    urlForm.classList.add("editing");
+    urlInput.focus();
+    urlInput.select();
+  }
+  function stopEdit() {
+    urlBtn.classList.remove("editing");
+    urlForm.classList.remove("editing");
+  }
+  urlBtn.addEventListener("click", startEdit);
+  urlInput.addEventListener("blur", stopEdit);
+  urlInput.addEventListener("keydown", function(e) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      stopEdit();
+    }
+  });
+  urlForm.addEventListener("submit", function(e) {
+    e.preventDefault();
+    const val = (urlInput.value || "").trim();
+    stopEdit();
+    if (!val) return;
+    send({ action: "navigate", url: val });
+  });
+
+  window.__qbFocusUrl = startEdit;
+  window.__qbSetState = function(st) {
+    if (!st) return;
+    if (typeof st.url === "string" && st.url) {
+      currentURL = st.url;
+      urlBtn.textContent = formatDisplay(currentURL);
+    }
+    if (typeof st.title === "string") {
+      currentTitle = st.title;
+    }
+    if (typeof st.canGoBack === "boolean") btnBack.disabled = !st.canGoBack;
+    if (typeof st.canGoFwd === "boolean") btnFwd.disabled = !st.canGoFwd;
+  };
+  window.__qbSetTheme = function(t) {
+    if (!t) return;
+    if (t.shell) document.documentElement.style.setProperty("--qb-shell", t.shell);
+    if (t.dark) document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+  };
+})();
+</script>
+</body>
+</html>`, darkAttr, norm.BackgroundColor, railH, railH, mod, mod, mod, mod, mod, mod, string(initURLJSON))
+}
+
+// buildQuickBrowserPageHelperJS is injected into the inner webpage WKWebView
+// when the native split topbar is active: zero injected topbar DOM and zero
+// padding-top hacks — only target="_blank" forwarding, quiet scrollbars, and
+// SPA navigation state sync.
+func buildQuickBrowserPageHelperJS(nonce string) string {
+	tokenJSON, _ := json.Marshal(nonce)
+	return `(function(){
+  if (!window.location || (window.location.protocol !== "http:" && window.location.protocol !== "https:")) return;
+  if (window.__clowderQBHelperInstalled) return;
+  window.__clowderQBHelperInstalled = true;
+
+  const TOKEN = ` + string(tokenJSON) + `;
+
+  function post(payload) {
+    const raw = JSON.stringify(Object.assign({ __clowderQB: 1, token: TOKEN }, payload));
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.external) {
+        window.webkit.messageHandlers.external.postMessage(raw);
+      } else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
+        window.chrome.webview.postMessage(raw);
+      }
+    } catch (_) {}
+  }
+
+  // Forward target="_blank" and window.open clicks cleanly within the preview webview.
+  document.addEventListener("click", function(e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const el = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!el || el.hasAttribute("download")) return;
+    const target = (el.getAttribute("target") || "").trim().toLowerCase();
+    if (target !== "_blank") return;
+    const href = el.href;
+    if (!href || !/^https?:\/\//i.test(href)) return;
+    e.preventDefault();
+    window.location.href = href;
+  }, true);
+
+  const origOpen = window.open;
+  window.open = function(url, target, features) {
+    if (typeof url === "string" && /^https?:\/\//i.test(url.trim())) {
+      window.location.href = url.trim();
+      return window;
+    }
+    return origOpen ? origOpen.call(window, url, target, features) : null;
+  };
+
+  if (!document.getElementById("__clowder_qb_page_style")) {
+    const pageStyle = document.createElement("style");
+    pageStyle.id = "__clowder_qb_page_style";
+    pageStyle.textContent =
+      ":root,html,body,*{scrollbar-width:auto !important;scrollbar-color:auto !important;}" +
+      "::-webkit-scrollbar,*::-webkit-scrollbar{width:8px !important;height:8px !important;}" +
+      "::-webkit-scrollbar-track,::-webkit-scrollbar-corner,*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent !important;}" +
+      "::-webkit-scrollbar-button,*::-webkit-scrollbar-button{display:none !important;width:0 !important;height:0 !important;}" +
+      "::-webkit-scrollbar-thumb,*::-webkit-scrollbar-thumb{background-color:var(--clowder-qb-sb,rgba(74,56,38,0.16)) !important;background-clip:content-box !important;border:2px solid transparent !important;border-radius:999px !important;min-height:32px !important;min-width:32px !important;}" +
+      "::-webkit-scrollbar-thumb:hover,*::-webkit-scrollbar-thumb:hover{background-color:var(--clowder-qb-sb-hover,rgba(74,56,38,0.30)) !important;border-width:1px !important;}" +
+      "::-webkit-scrollbar-thumb:active,*::-webkit-scrollbar-thumb:active{background-color:var(--clowder-qb-sb-active,rgba(74,56,38,0.42)) !important;border-width:1px !important;}" +
+      "@media(prefers-color-scheme:dark){:root{--clowder-qb-sb:rgba(255,244,232,0.18);--clowder-qb-sb-hover:rgba(255,244,232,0.32);--clowder-qb-sb-active:rgba(255,244,232,0.44);}}";
+    (document.head || document.documentElement).appendChild(pageStyle);
+  }
+
+  window.addEventListener("__clowder_qb_theme", function(e) {
+    const d = e && e.detail ? e.detail : null;
+    if (!d) return;
+    if (d.dark) {
+      document.documentElement.style.setProperty("--clowder-qb-sb", "rgba(255, 244, 232, 0.18)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-hover", "rgba(255, 244, 232, 0.32)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-active", "rgba(255, 244, 232, 0.44)");
+    } else {
+      document.documentElement.style.setProperty("--clowder-qb-sb", "rgba(74, 56, 38, 0.16)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-hover", "rgba(74, 56, 38, 0.30)");
+      document.documentElement.style.setProperty("--clowder-qb-sb-active", "rgba(74, 56, 38, 0.42)");
+    }
+  });
+
+  let lastSynced = "";
+  function syncState() {
+    const href = window.location.href;
+    const title = document.title || "";
+    const key = href + "\n" + title;
+    if (key !== lastSynced) {
+      lastSynced = key;
+      post({ action: "sync", url: href, title: title });
+    }
+  }
+  syncState();
+
+  const origPush = history.pushState;
+  const origReplace = history.replaceState;
+  if (origPush) {
+    history.pushState = function() {
+      const r = origPush.apply(this, arguments);
+      setTimeout(syncState, 0);
+      return r;
+    };
+  }
+  if (origReplace) {
+    history.replaceState = function() {
+      const r = origReplace.apply(this, arguments);
+      setTimeout(syncState, 0);
+      return r;
+    };
+  }
+  window.addEventListener("popstate", syncState);
+  window.addEventListener("hashchange", syncState);
+  try {
+    const titleEl = document.querySelector("title");
+    if (titleEl && typeof MutationObserver !== "undefined") {
+      new MutationObserver(syncState).observe(titleEl, { childList: true, characterData: true, subtree: true });
+    }
+  } catch (_) {}
+})();`
 }
 
 func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
