@@ -1,5 +1,6 @@
 import { parseCodePathRef, type CodePathRef } from "../components/markdown/preprocess.ts";
-import { isAgentReady, type Agent, type CatCafePreset } from "./api.ts";
+import { isAgentReady, type Agent, type CatCafePreset, type Work } from "./api.ts";
+import { parseWorkTokenRef, type WorkTokenRef } from "./works.ts";
 
 export interface MentionAliasEntry {
   aliasLower: string;
@@ -7,7 +8,7 @@ export interface MentionAliasEntry {
   agent: Agent;
 }
 
-export type HighlightKind = "plain" | "mention" | "group" | "mode" | "file";
+export type HighlightKind = "plain" | "mention" | "group" | "mode" | "file" | "work";
 
 export interface HighlightSegment {
   text: string;
@@ -19,6 +20,9 @@ export interface HighlightSegment {
   color?: string;
   fileRef?: CodePathRef;
   fileLabel?: string;
+  workRef?: WorkTokenRef;
+  work?: Work;
+  workLabel?: string;
 }
 
 export interface InlineTokenMatch {
@@ -233,6 +237,35 @@ export interface LocalPathInsertInput {
 }
 
 /**
+ * Formats one or more inline reference tokens (e.g. `` `path/file.ts` ``, `` `work:slug@v1` ``)
+ * with clean boundary spacing around the insertion point so each token folds into an atomic
+ * chip immediately and the caret lands ready for typing.
+ */
+export function formatInlineTokensInsertText(
+  rawTokens: readonly string[],
+  beforeText: string,
+  afterText: string,
+): string {
+  const tokens = rawTokens.map((t) => t.trim()).filter(Boolean);
+  if (tokens.length === 0) return "";
+  const needsLeadSpace = beforeText.length > 0 && !/[\s(（[【]$/.test(beforeText);
+  const needsTrailSpace = afterText.length === 0 || !/^[\s)）\]】.,，。;；:：!?！？]/.test(afterText);
+  return `${needsLeadSpace ? " " : ""}${tokens.join(" ")}${needsTrailSpace ? " " : ""}`;
+}
+
+/**
+ * Appends inline reference tokens to the end of a draft string using the exact same
+ * spacing contract as caret-aware insertion.
+ */
+export function appendInlineTokensToDraftText(
+  currentText: string,
+  rawTokens: readonly string[],
+): string {
+  const inserted = formatInlineTokensInsertText(rawTokens, currentText, "");
+  return inserted ? `${currentText}${inserted}` : currentText;
+}
+
+/**
  * Formats one or more local file/directory paths into backtick-wrapped inline reference
  * tokens with clean boundary spacing around the insertion point so each token folds into
  * an atomic file chip immediately.
@@ -254,10 +287,7 @@ export function formatLocalPathInsertText(
     }
     tokens.push(formatted.includes("`") ? formatted : `\`${formatted}\``);
   }
-  if (tokens.length === 0) return "";
-  const needsLeadSpace = beforeText.length > 0 && !/[\s(（[【]$/.test(beforeText);
-  const needsTrailSpace = afterText.length === 0 || !/^[\s)）\]】.,，。;；:：!?！？]/.test(afterText);
-  return `${needsLeadSpace ? " " : ""}${tokens.join(" ")}${needsTrailSpace ? " " : ""}`;
+  return formatInlineTokensInsertText(tokens, beforeText, afterText);
 }
 
 /**
@@ -271,10 +301,15 @@ export function tokenizeComposerHighlights(
   agents: readonly Agent[],
   presets: readonly CatCafePreset[] = [],
   activeCaret?: number,
+  works: readonly Work[] = [],
 ): HighlightSegment[] {
   if (!text) return [];
 
   const aliasTable = buildMentionAliasTable(agents, presets, { includeUnavailable: false });
+  const workBySlug = new Map<string, Work>();
+  for (const w of works) {
+    if (w.slug) workBySlug.set(w.slug, w);
+  }
   // Use UTF-16 code-unit array so regex match.index and slice() indices match verbatim.
   const utf16Chars = text.split("");
 
@@ -284,6 +319,8 @@ export function tokenizeComposerHighlights(
     kind: Exclude<HighlightKind, "plain">;
     agent?: Agent;
     fileRef?: CodePathRef;
+    workRef?: WorkTokenRef;
+    work?: Work;
   }
   const spans: Span[] = [];
 
@@ -302,6 +339,17 @@ export function tokenizeComposerHighlights(
   maskPattern(RE_FENCED_CODE);
   maskPattern(RE_INLINE_CODE, (start, end, raw) => {
     const inner = raw.slice(1, -1);
+    const workRef = parseWorkTokenRef(inner);
+    if (workRef) {
+      spans.push({
+        start,
+        end,
+        kind: "work",
+        workRef,
+        work: workBySlug.get(workRef.slug),
+      });
+      return;
+    }
     const ref = parseCodePathRef(inner);
     if (ref) {
       spans.push({ start, end, kind: "file", fileRef: ref });
@@ -356,6 +404,9 @@ export function tokenizeComposerHighlights(
       color: sp.agent?.color,
       fileRef: sp.fileRef,
       fileLabel: sp.fileRef ? formatFileChipLabel(sp.fileRef) : undefined,
+      workRef: sp.workRef,
+      work: sp.work,
+      workLabel: sp.workRef ? sp.work?.title?.trim() || sp.workRef.slug : undefined,
     });
     cursor = sp.end;
   }

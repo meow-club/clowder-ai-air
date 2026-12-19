@@ -39,6 +39,7 @@ import {
 } from "../lib/fileRef";
 import { isTabPinned, type WorkbenchTab } from "../lib/workbenchTabs";
 import { isImeComposing } from "../lib/ime";
+import { formatWorkToken } from "../lib/works";
 import { makeDiffCenterTab, type CenterTab } from "./CenterTabViewer";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { useFileActions } from "./FileContextMenu";
@@ -1385,28 +1386,59 @@ export function ScenePanel({
             }
             return (
               <div className="scene-works-list">
-                {filteredWorks.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    className="scene-work-row"
-                    onClick={() => onOpenWork(w.id, w.latestVersion)}
-                    title={`打开作品「${w.title}」`}
-                  >
-                    <span className={`work-kind-badge work-kind-${w.kind}`}>
-                      {WORK_KIND_LABELS[w.kind] ?? w.kind}
-                    </span>
-                    <span className="scene-work-main">
-                      <span className="scene-work-title">{w.title}</span>
-                      <span className="scene-work-sub">
-                        <span>{w.agentName || "成员"}</span>
-                        <span>·</span>
-                        <span>{formatRelativeWorkTime(w.updatedAt)}</span>
+                {filteredWorks.map((w) => {
+                  const workRefToken = formatWorkToken(w.slug, w.latestVersion);
+                  return (
+                    <div
+                      key={w.id}
+                      role="button"
+                      tabIndex={0}
+                      draggable={Boolean(workRefToken)}
+                      className="scene-work-row"
+                      onClick={() => onOpenWork(w.id, w.latestVersion)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onOpenWork(w.id, w.latestVersion);
+                        }
+                      }}
+                      onDragStart={(e) => {
+                        if (!workRefToken) return;
+                        e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, workRefToken);
+                        e.dataTransfer.setData("text/plain", workRefToken);
+                        e.dataTransfer.effectAllowed = "copy";
+                      }}
+                      title={`打开作品「${w.title}」（可拖入对话引用）`}
+                    >
+                      <span className={`work-kind-badge work-kind-${w.kind}`}>
+                        {WORK_KIND_LABELS[w.kind] ?? w.kind}
                       </span>
-                    </span>
-                    <span className="work-ver-pill">v{w.latestVersion}</span>
-                  </button>
-                ))}
+                      <span className="scene-work-main">
+                        <span className="scene-work-title">{w.title}</span>
+                        <span className="scene-work-sub">
+                          <span>{w.agentName || "成员"}</span>
+                          <span>·</span>
+                          <span>{formatRelativeWorkTime(w.updatedAt)}</span>
+                        </span>
+                      </span>
+                      <span className="work-ver-pill">v{w.latestVersion}</span>
+                      {workRefToken && (
+                        <button
+                          type="button"
+                          className="tree-quote-btn"
+                          title="引用作品到输入框"
+                          aria-label={`引用作品「${w.title}」`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuoteFile(workRefToken);
+                          }}
+                        >
+                          <MessageSquareQuote size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             );
           })()
@@ -1462,13 +1494,35 @@ export function ScenePanel({
                         status: file.status,
                       });
                       const isSelected = openTabIds.has(tab.id);
+                      const fileRef = `\`${repo.projectName}/${file.relPath}\``;
                       return (
-                        <button
+                        <div
                           key={file.path}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
+                          draggable
                           className={`tree-row scene-change-row${isSelected ? " is-selected" : ""}`}
-                          title={file.path}
+                          title={`${file.path}（可拖入对话引用，右键更多操作）`}
                           onClick={() => onOpenDiff(tab)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              onOpenDiff(tab);
+                            }
+                          }}
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, fileRef);
+                            e.dataTransfer.setData("text/plain", fileRef);
+                            e.dataTransfer.effectAllowed = "copy";
+                          }}
+                          onContextMenu={(e) => {
+                            fileActions?.openContextMenu(e, {
+                              fileRef: file.path,
+                              label: fileName,
+                              isDir: false,
+                              quoteRef: fileRef,
+                            });
+                          }}
                         >
                           <span className={`git-status-badge is-${file.status.toLowerCase()}`}>
                             {file.status}
@@ -1487,7 +1541,19 @@ export function ScenePanel({
                               )}
                             </span>
                           )}
-                        </button>
+                          <button
+                            type="button"
+                            className="tree-quote-btn"
+                            title="引用文件路径到输入框"
+                            aria-label={`引用 ${fileName} 路径`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onQuoteFile(fileRef);
+                            }}
+                          >
+                            <MessageSquareQuote size={13} />
+                          </button>
+                        </div>
                       );
                     })}
                   </div>

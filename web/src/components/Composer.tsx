@@ -2,10 +2,15 @@ import {
   ArrowUp,
   FileCode2,
   FileText,
+  Film,
+  Globe,
   Hash,
+  Image as ImageIcon,
+  Layers,
   ListPlus,
   Loader2,
   Maximize2,
+  Music,
   Paperclip,
   Puzzle,
   Square,
@@ -32,19 +37,23 @@ import {
   type RoutingDecision,
   type TopicFileSearchHit,
   type TopicQueueSnapshot,
+  type Work,
 } from "../lib/api";
 import {
   EMPTY_DRAFT,
+  registerDraftInlineInserter,
   useTopicDraft,
   type DraftAttachment,
   type TopicDraft,
 } from "../lib/draftStore";
 import { computeDraftRoutingPreview } from "../lib/routingPreview";
 import {
+  formatInlineTokensInsertText,
   formatLocalPathInsertText,
   tokenizeComposerHighlights,
   type LocalPathInsertInput,
 } from "../lib/composerHighlight";
+import { formatWorkToken, pickRecentWorks } from "../lib/works";
 import {
   applyCompletionReplacement,
   detectCompletionTrigger,
@@ -76,6 +85,7 @@ export { EMPTY_DRAFT, type DraftAttachment, type TopicDraft };
 export interface ComposerHandle {
   addFiles: (files: File[]) => void;
   insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) => void;
+  insertInlineTokens: (tokens: readonly string[]) => void;
   focus: () => void;
 }
 
@@ -156,6 +166,7 @@ interface ComposerProps {
   routingRefreshKey?: string;
   hasProjects?: boolean;
   agents: Agent[];
+  works?: readonly Work[];
   harnesses?: DetectedHarness[];
   agentEfforts?: Record<string, string>;
   onChangeAgentEfforts?: (next: Record<string, string>) => void | Promise<void>;
@@ -186,6 +197,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     routingRefreshKey = "",
     hasProjects = false,
     agents,
+    works = [],
     harnesses = [],
     agentEfforts,
     onChangeAgentEfforts,
@@ -521,12 +533,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     [topicId, onDraftChange, onClearNotice],
   );
 
-  const insertLocalPathsAtRange = useCallback(
+  const insertFormattedAtRange = useCallback(
     (
-      items: readonly (string | LocalPathInsertInput)[],
+      buildInserted: (beforeText: string, afterText: string) => string,
       explicitRange?: { start: number; end: number },
     ) => {
-      if (items.length === 0) return;
       setSendError("");
       onClearNotice?.();
 
@@ -544,7 +555,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         }
       }
 
-      const inserted = formatLocalPathInsertText(items, cur.slice(0, start), cur.slice(end));
+      const inserted = buildInserted(cur.slice(0, start), cur.slice(end));
       if (!inserted) return;
 
       if (editorRef.current) {
@@ -558,6 +569,37 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     },
     [onClearNotice, onDraftChange],
   );
+
+  const insertInlineTokensAtRange = useCallback(
+    (tokens: readonly string[], explicitRange?: { start: number; end: number }) => {
+      if (tokens.length === 0) return;
+      insertFormattedAtRange(
+        (before, after) => formatInlineTokensInsertText(tokens, before, after),
+        explicitRange,
+      );
+    },
+    [insertFormattedAtRange],
+  );
+
+  const insertLocalPathsAtRange = useCallback(
+    (
+      items: readonly (string | LocalPathInsertInput)[],
+      explicitRange?: { start: number; end: number },
+    ) => {
+      if (items.length === 0) return;
+      insertFormattedAtRange(
+        (before, after) => formatLocalPathInsertText(items, before, after),
+        explicitRange,
+      );
+    },
+    [insertFormattedAtRange],
+  );
+
+  useEffect(() => {
+    return registerDraftInlineInserter(draftKey, (tokens) => {
+      insertInlineTokensAtRange(tokens);
+    });
+  }, [draftKey, insertInlineTokensAtRange]);
 
   const handlePickFilesClick = useCallback(() => {
     if (pickingFilesRef.current) return;
@@ -588,9 +630,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       addFiles: (files: File[]) => enqueueFiles(files),
       insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) =>
         insertLocalPathsAtRange(items),
+      insertInlineTokens: (tokens: readonly string[]) => insertInlineTokensAtRange(tokens),
       focus: () => editorRef.current?.focus(),
     }),
-    [enqueueFiles, insertLocalPathsAtRange],
+    [enqueueFiles, insertLocalPathsAtRange, insertInlineTokensAtRange],
   );
 
   const removeAttachment = useCallback(
@@ -797,24 +840,47 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   }, [hashQuery, topicId, hasProjects]);
 
   type HashCandidate =
+    | { kind: "work"; id: string; work: Work }
     | { kind: "file"; id: string; hit: TopicFileSearchHit }
     | { kind: "tag"; id: string; tag: string; label: string; sub: string };
 
   const hashCandidates = useMemo<HashCandidate[]>(() => {
     if (hashQuery === null) return [];
-    const qLower = hashQuery.toLowerCase();
-    const out: HashCandidate[] = fileHits.map((hit) => ({
-      kind: "file",
-      id: `f:${hit.path}`,
-      hit,
-    }));
+    const qLower = hashQuery.trim().toLowerCase();
+    const out: HashCandidate[] = [];
+
+    if (works.length > 0) {
+      const topicWorks = topicId ? works.filter((w) => w.topicId === topicId) : [];
+      const otherWorks = topicId ? works.filter((w) => w.topicId !== topicId) : works;
+      const ordered = [
+        ...pickRecentWorks(topicWorks, topicWorks.length),
+        ...pickRecentWorks(otherWorks, otherWorks.length),
+      ];
+      const matchedWorks = qLower
+        ? ordered
+            .filter(
+              (w) =>
+                w.title.toLowerCase().includes(qLower) ||
+                w.slug.toLowerCase().includes(qLower) ||
+                (w.latest?.fileName ?? "").toLowerCase().includes(qLower),
+            )
+            .slice(0, 6)
+        : (topicWorks.length > 0 ? pickRecentWorks(topicWorks, 4) : pickRecentWorks(ordered, 3));
+      for (const work of matchedWorks) {
+        out.push({ kind: "work", id: `w:${work.id}`, work });
+      }
+    }
+
+    for (const hit of fileHits) {
+      out.push({ kind: "file", id: `f:${hit.path}`, hit });
+    }
     for (const t of MODE_TAGS) {
       if (!qLower || t.tag.includes(qLower) || t.label.includes(qLower)) {
         out.push({ kind: "tag", id: `t:${t.tag}`, ...t });
       }
     }
     return out;
-  }, [hashQuery, fileHits]);
+  }, [hashQuery, fileHits, works, topicId]);
 
   const activeKind: CompletionKind | null =
     mentionCandidates.length > 0
@@ -836,8 +902,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     mentionCandidates.length === 0;
 
   const highlightSegments = useMemo(
-    () => tokenizeComposerHighlights(draft.text, availAgents, presets),
-    [draft.text, availAgents, presets],
+    () => tokenizeComposerHighlights(draft.text, availAgents, presets, undefined, works),
+    [draft.text, availAgents, presets, works],
   );
 
   useEffect(() => {
@@ -949,7 +1015,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const applyHashCandidate = useCallback(
     (cand: HashCandidate) => {
-      if (cand.kind === "file") {
+      if (cand.kind === "work") {
+        const token = formatWorkToken(cand.work.slug, cand.work.latestVersion);
+        if (!token) return;
+        commitCompletion("hash", token, [
+          cand.work.slug,
+          cand.work.title,
+          cand.work.latest?.fileName ?? "",
+        ]);
+      } else if (cand.kind === "file") {
         const parts = cand.hit.relPath.split("/");
         const fileName = parts[parts.length - 1] ?? cand.hit.relPath;
         commitCompletion(
@@ -1121,6 +1195,43 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       {activeKind === "hash" && (
         <div ref={popoverRef} className={`${popClass} is-wide`}>
           {hashCandidates.map((cand, idx) => {
+            if (cand.kind === "work") {
+              const WorkIco =
+                cand.work.kind === "html"
+                  ? Globe
+                  : cand.work.kind === "image"
+                    ? ImageIcon
+                    : cand.work.kind === "doc"
+                      ? FileText
+                      : cand.work.kind === "media"
+                        ? cand.work.latest?.mimeType.startsWith("audio/")
+                          ? Music
+                          : Film
+                        : Layers;
+              return (
+                <button
+                  key={cand.id}
+                  type="button"
+                  className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyHashCandidate(cand);
+                  }}
+                >
+                  <span className="hash-file-left">
+                    <WorkIco size={13} style={{ color: "var(--green)", flexShrink: 0 }} />
+                    <span className="hash-file-text">
+                      <span className="hash-file-name">{cand.work.title}</span>
+                      <span className="hash-file-dir">{cand.work.slug}</span>
+                    </span>
+                  </span>
+                  <span className="hash-work-badge">
+                    作品 · v{cand.work.latestVersion}
+                  </span>
+                </button>
+              );
+            }
             if (cand.kind === "file") {
               const parts = cand.hit.relPath.split("/");
               const fileName = parts[parts.length - 1] ?? cand.hit.relPath;
@@ -1274,6 +1385,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         placeholderContent={placeholderContent}
         agents={availAgents}
         presets={presets}
+        works={works}
         onChange={setText}
         onSelectionChange={handleSelectionChange}
         onFocusChange={setIsFocused}

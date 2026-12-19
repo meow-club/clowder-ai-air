@@ -376,6 +376,67 @@
   opacity: 0.8;
 }
 
+/* Clickable published work ref chip (`work:<slug>@v1`) */
+.md-work-ref {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4.5px;
+  vertical-align: baseline;
+  font-family: var(--font-body);
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.38;
+  padding: 0 6.5px 0 5.5px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--green) 10%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 24%, transparent);
+  color: var(--ink-strong);
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+  max-width: min(320px, calc(100% - 2px));
+  text-align: left;
+}
+
+button.md-work-ref:hover {
+  background: color-mix(in srgb, var(--green) 17%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 36%, transparent);
+}
+
+.md-work-ref.is-static {
+  cursor: default;
+}
+
+.md-work-ref-icon {
+  align-self: center;
+  flex-shrink: 0;
+  color: var(--green);
+}
+
+.md-work-ref-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-work-ref-ver {
+  flex-shrink: 0;
+  font-family: var(--font-code);
+  font-size: 0.8em;
+  font-weight: 500;
+  color: var(--green);
+  opacity: 0.9;
+}
+
+:root[data-theme="dark"] .md-work-ref {
+  background: color-mix(in srgb, var(--green) 18%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 32%, transparent);
+}
+
+:root[data-theme="dark"] button.md-work-ref:hover {
+  background: color-mix(in srgb, var(--green) 26%, rgba(255, 255, 255, 0.08));
+}
+
 /* @member mention pill */
 .md-mention-chip {
   display: inline-flex;

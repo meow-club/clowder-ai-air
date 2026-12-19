@@ -1,7 +1,30 @@
 import type { Message, Work, WorkCardRef } from "./api.ts";
 
-export function workQuote(work: Work, version: number): string {
-  return `关于作品「${work.title}」（slug: \`${work.slug}\`, v${version}）：`;
+export interface WorkTokenRef {
+  raw: string;
+  slug: string;
+  version?: number;
+}
+
+const WORK_TOKEN_RE = /^work:([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:@v([1-9]\d*))?$/;
+
+export function formatWorkToken(slug: string, version?: number): string {
+  const clean = slug.trim();
+  if (!clean) return "";
+  return version && version > 0 ? `\`work:${clean}@v${version}\`` : `\`work:${clean}\``;
+}
+
+export function parseWorkTokenRef(rawText: string): WorkTokenRef | null {
+  const raw = rawText.trim();
+  if (!raw || raw.length > 160 || /[\r\n\t\s]/.test(raw)) return null;
+  const match = raw.match(WORK_TOKEN_RE);
+  if (!match) return null;
+  const version = match[2] ? Number(match[2]) : undefined;
+  return { raw, slug: match[1], version };
+}
+
+export function workQuote(work: Pick<Work, "slug">, version?: number): string {
+  return formatWorkToken(work.slug, version);
 }
 
 function workTimestampMs(iso: string): number {

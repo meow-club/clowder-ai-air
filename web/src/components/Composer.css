@@ -228,6 +228,35 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
+.composer-pill.is-work {
+  padding-left: 5.5px;
+  max-width: min(300px, calc(100% - 2px));
+  color: var(--ink-strong);
+  background: color-mix(in srgb, var(--green) 10%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 24%, transparent);
+  font-size: 0.93em;
+  font-weight: 500;
+  line-height: 1.42;
+}
+
+.composer-pill.is-work > .composer-pill-ico {
+  color: var(--green);
+}
+
+.composer-pill-ver {
+  flex-shrink: 0;
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--green);
+  opacity: 0.88;
+}
+
+:root[data-theme="dark"] .composer-pill.is-work {
+  background: color-mix(in srgb, var(--green) 18%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 32%, transparent);
+}
+
 .composer-pill > .agent-avatar-wrap,
 .composer-pill-ico {
   align-self: center;
@@ -637,6 +666,17 @@
   font-size: 10.5px;
   color: var(--ink-3);
   background: var(--subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hash-work-badge {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--green);
+  background: var(--green-tint);
   padding: 1px 5px;
   border-radius: 4px;
   white-space: nowrap;

@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Agent, CatCafePreset } from "../src/lib/api.ts";
+import type { Agent, CatCafePreset, Work } from "../src/lib/api.ts";
 import {
+  appendInlineTokensToDraftText,
   buildMentionAliasTable,
   findInlineTokensInText,
+  formatInlineTokensInsertText,
   formatLocalPathInsertText,
   tokenizeComposerHighlights,
 } from "../src/lib/composerHighlight.ts";
+import { formatWorkToken, parseWorkTokenRef, workQuote } from "../src/lib/works.ts";
 
 const AGENTS: Agent[] = [
   {
@@ -185,5 +188,80 @@ test("formatLocalPathInsertText and tokenizeComposerHighlights support spaces, f
   assert.equal(
     formatLocalPathInsertText([{ path: "D:\\Datasets\\Run 01", isDir: true }], "", ""),
     "`D:\\Datasets\\Run 01\\` ",
+  );
+});
+
+test("work token formatting, parsing, and composer work pill tokenization", () => {
+  const sampleWork: Work = {
+    id: "work-1",
+    slug: "image-lightbox-prototypes",
+    title: "图片预览灯箱 · 3 方案对比原型",
+    kind: "html",
+    topicId: "topic-1",
+    topicTitle: "图片预览灯箱交互优化",
+    projectName: "clowder-ai-air",
+    agentId: "antigravity",
+    agentName: "斑斑",
+    latestVersion: 2,
+    createdAt: "2026-12-19T00:00:00Z",
+    updatedAt: "2026-12-19T01:00:00Z",
+  };
+
+  assert.equal(workQuote(sampleWork, 1), "`work:image-lightbox-prototypes@v1`");
+  assert.equal(formatWorkToken("arch-diagram"), "`work:arch-diagram`");
+  assert.equal(formatWorkToken("   "), "");
+
+  assert.deepEqual(parseWorkTokenRef("work:image-lightbox-prototypes@v1"), {
+    raw: "work:image-lightbox-prototypes@v1",
+    slug: "image-lightbox-prototypes",
+    version: 1,
+  });
+  assert.deepEqual(parseWorkTokenRef("work:arch_2.0"), {
+    raw: "work:arch_2.0",
+    slug: "arch_2.0",
+    version: undefined,
+  });
+  // Reject invalid versions, whitespace, paths, or empty slugs
+  assert.equal(parseWorkTokenRef("work:bad@v0"), null);
+  assert.equal(parseWorkTokenRef("work:has space@v1"), null);
+  assert.equal(parseWorkTokenRef("work:dir/file.ts"), null);
+  assert.equal(parseWorkTokenRef("web/src/works.ts"), null);
+
+  const input = "请 @宪宪 看看 `work:image-lightbox-prototypes@v1` 和 `work:unknown-slug@v3` 以及 `web/src/App.tsx` ";
+  const segs = tokenizeComposerHighlights(input, AGENTS, PRESETS, input.length, [sampleWork]);
+  assert.equal(segs.map((s) => s.text).join(""), input);
+
+  const workSegs = segs.filter((s) => s.kind === "work");
+  assert.equal(workSegs.length, 2);
+  assert.equal(workSegs[0].work?.id, "work-1");
+  assert.equal(workSegs[0].workLabel, "图片预览灯箱 · 3 方案对比原型");
+  assert.equal(workSegs[0].workRef?.version, 1);
+  assert.equal(workSegs[1].work, undefined);
+  assert.equal(workSegs[1].workLabel, "unknown-slug");
+  assert.equal(workSegs[1].workRef?.version, 3);
+
+  // Caret inside work token keeps it editable plain text; moving caret past trailing space folds it.
+  const tokenStr = "`work:image-lightbox-prototypes@v1`";
+  const editing = tokenizeComposerHighlights(tokenStr, AGENTS, PRESETS, 5, [sampleWork]);
+  assert.equal(editing.some((s) => s.isChip), false);
+});
+
+test("formatInlineTokensInsertText and appendInlineTokensToDraftText maintain clean boundary spacing", () => {
+  assert.equal(formatInlineTokensInsertText(["`work:demo@v1`"], "", ""), "`work:demo@v1` ");
+  assert.equal(
+    formatInlineTokensInsertText(["`work:demo@v1`"], "帮我改下", "的配色"),
+    " `work:demo@v1` ",
+  );
+  assert.equal(
+    formatInlineTokensInsertText(["`work:demo@v1`"], "帮我改下（", "）里的按钮"),
+    "`work:demo@v1`",
+  );
+  assert.equal(
+    appendInlineTokensToDraftText("先看下", ["`work:demo@v1`"]),
+    "先看下 `work:demo@v1` ",
+  );
+  assert.equal(
+    appendInlineTokensToDraftText("先看下\n", ["`work:demo@v1`"]),
+    "先看下\n`work:demo@v1` ",
   );
 });

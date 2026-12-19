@@ -401,6 +401,7 @@ export function NewTopicDraft({
             autoFocus
             leadAgentId={leadAgentId}
             agents={agents}
+            works={works}
             harnesses={harnesses}
             agentEfforts={agentEfforts}
             onChangeAgentEfforts={(next) => setAgentEfforts(next)}

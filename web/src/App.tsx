@@ -12,6 +12,7 @@ import { ChatPane } from "./components/ChatPane";
 import {
   NEW_TOPIC_DRAFT_KEY,
   deleteTopicDraft,
+  insertDraftInlineTokens,
   updateTopicDraft,
 } from "./lib/draftStore";
 import { DataView } from "./components/DataView";
@@ -859,18 +860,15 @@ export function App() {
 
   const handleQuoteWork = useCallback(
     (w: Work, ver: WorkVersion) => {
-      const refText = workQuote(w, ver.version);
+      const refToken = workQuote(w, ver.version);
+      if (!refToken) return;
       if (w.topicId) {
-        updateTopicDraft(w.topicId, (prev) => ({
-          ...prev,
-          text: prev.text ? `${prev.text}\n${refText}` : refText,
-        }));
+        insertDraftInlineTokens(w.topicId, [refToken]);
         openTopicById(w.topicId);
+        selectCenterTab(w.topicId, "chat");
+        setFocusComposerTick((t) => t + 1);
       } else {
-        updateTopicDraft(NEW_TOPIC_DRAFT_KEY, (prev) => ({
-          ...prev,
-          text: prev.text ? `${prev.text}\n${refText}` : refText,
-        }));
+        insertDraftInlineTokens(NEW_TOPIC_DRAFT_KEY, [refToken]);
         setWorksOpen(false);
         setLibraryOpen(false);
         setDataOpen(false);
@@ -879,7 +877,7 @@ export function App() {
         setNewTopicFocusTick((t) => t + 1);
       }
     },
-    [openTopicById],
+    [openTopicById, selectCenterTab],
   );
 
   const showArchiveToast = useCallback((topicIds: string[], label: string) => {
@@ -1534,7 +1532,9 @@ export function App() {
 
   const openWorkView: OpenWork = (workId, version, ref) => {
     if (!activeTopicId) return;
-    const work = works.find(w => w.id === workId) ?? (ref && { ...ref, id: workId, latestVersion: ref.version });
+    const work =
+      works.find((w) => w.id === workId || w.slug === workId) ??
+      (ref && { ...ref, id: workId, latestVersion: ref.version });
     // A plugin can publish before the works list refreshes. The surface owns loading and retries.
     openWorkbenchTab(activeTopicId, makeWorkCenterTab(work ?? workId, version));
   };
@@ -1547,20 +1547,23 @@ export function App() {
     setFocusComposerTick((t) => t + 1);
   };
 
+  const quoteInlineInChat = (token: string) => {
+    if (!activeTopic || !token.trim()) return;
+    const handledLive = insertDraftInlineTokens(activeTopic.id, [token]);
+    setSceneExpanded(false);
+    if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+      applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(curr, false));
+    }
+    if (!handledLive) {
+      setFocusComposerTick((t) => t + 1);
+    }
+  };
+
   const quoteInChat = (text: string) => {
     if (!activeTopic) return;
     updateTopicDraft(activeTopic.id, (prev) => ({
       ...prev,
       text: prev.text ? `${prev.text}\n${text}` : text,
-    }));
-    finishQuoteToChat(activeTopic.id);
-  };
-
-  const quoteFileInChat = (refText: string) => {
-    if (!activeTopic) return;
-    updateTopicDraft(activeTopic.id, (prev) => ({
-      ...prev,
-      text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
     }));
     finishQuoteToChat(activeTopic.id);
   };
@@ -2145,7 +2148,7 @@ export function App() {
             onOpenFileTab={(fileRef) =>
               openWorkbenchTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
             }
-            onQuoteFile={quoteFileInChat}
+            onQuoteFile={quoteInlineInChat}
             onRevealInFileTree={(absPath) => {
               setSceneExpanded(false);
               applyTopicWorkbench(activeTopic.id, (curr) =>
@@ -2386,7 +2389,7 @@ export function App() {
                       }
                       onOpenLibrary={openWorkLibrary}
                       onOpenWork={openWorkView}
-                      onQuoteWork={(work, ver) => quoteInChat(workQuote(work, ver.version))}
+                      onQuoteWork={(work, ver) => quoteInlineInChat(workQuote(work, ver.version))}
                     />
                   ) : activeWorkbenchTab?.kind === "visual" ? (
                     <HtmlVisualFrame
@@ -2410,7 +2413,7 @@ export function App() {
                           makeFileCenterTab(fileRef, activeTopic.projects),
                         )
                       }
-                      onQuoteFile={quoteFileInChat}
+                      onQuoteFile={quoteInlineInChat}
                       onOpenWork={openWorkView}
                     />
                   ) : null
@@ -2488,7 +2491,7 @@ export function App() {
                   openWorkbenchTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
                 }
                 onOpenDiff={(tab) => openWorkbenchTab(activeTopic.id, tab)}
-                onQuoteFile={quoteFileInChat}
+                onQuoteFile={quoteInlineInChat}
                 onOpenWork={openWorkView}
               />
               )

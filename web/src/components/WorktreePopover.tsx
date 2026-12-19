@@ -340,7 +340,10 @@ export function WorktreePopover({
                 onClick={(e) => {
                   e.stopPropagation();
                   setOpen(false);
-                  onQuotePath(`\`${shortenHomePath(wt.path)}\``);
+                  const shortPath = shortenHomePath(wt.path);
+                  const sep = shortPath.includes("\\") && !shortPath.includes("/") ? "\\" : "/";
+                  const dirPath = shortPath.endsWith("/") || shortPath.endsWith("\\") ? shortPath : `${shortPath}${sep}`;
+                  onQuotePath(`\`${dirPath}\``);
                 }}
               >
                 <MessageSquareQuote size={13} strokeWidth={1.85} />

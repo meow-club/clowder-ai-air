@@ -1,4 +1,15 @@
-import { FileCode2, Folder, Hash, Users } from "lucide-react";
+import {
+  FileCode2,
+  FileText,
+  Film,
+  Folder,
+  Globe,
+  Hash,
+  Image as ImageIcon,
+  Layers,
+  Music,
+  Users,
+} from "lucide-react";
 import {
   forwardRef,
   useCallback,
@@ -13,7 +24,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import type { Agent, CatCafePreset } from "../lib/api";
+import type { Agent, CatCafePreset, Work } from "../lib/api";
 import {
   GROUP_DISPLAY_LABELS,
   MODE_DISPLAY_LABELS,
@@ -51,7 +62,23 @@ const PILL_CLASS_BY_KIND: Record<Exclude<HighlightKind, "plain">, string> = {
   group: "composer-pill is-group",
   mode: "composer-pill is-mode",
   file: "composer-pill is-file",
+  work: "composer-pill is-work",
 };
+
+function renderWorkPillIcon(work?: Work) {
+  if (!work) return <Layers size={12} className="composer-pill-ico" />;
+  if (work.kind === "html") return <Globe size={12} className="composer-pill-ico" />;
+  if (work.kind === "image") return <ImageIcon size={12} className="composer-pill-ico" />;
+  if (work.kind === "doc") return <FileText size={12} className="composer-pill-ico" />;
+  if (work.kind === "media") {
+    return work.latest?.mimeType.startsWith("audio/") ? (
+      <Music size={12} className="composer-pill-ico" />
+    ) : (
+      <Film size={12} className="composer-pill-ico" />
+    );
+  }
+  return <Layers size={12} className="composer-pill-ico" />;
+}
 
 function renderPillInner(seg: HighlightSegment) {
   if (seg.kind === "mention" && seg.agent) {
@@ -94,6 +121,18 @@ function renderPillInner(seg: HighlightSegment) {
       </>
     );
   }
+  if (seg.kind === "work" && seg.workRef) {
+    const ver = seg.workRef.version ?? seg.work?.latestVersion;
+    return (
+      <>
+        {renderWorkPillIcon(seg.work)}
+        <span className="composer-pill-label">{seg.workLabel ?? seg.workRef.slug}</span>
+        {ver !== undefined && ver > 0 && (
+          <span className="composer-pill-ver">v{ver}</span>
+        )}
+      </>
+    );
+  }
   return <span className="composer-pill-label">{seg.text}</span>;
 }
 
@@ -103,6 +142,12 @@ function pillTitle(seg: HighlightSegment): string {
   }
   if (seg.kind === "file" && seg.fileRef) {
     return seg.fileRef.raw;
+  }
+  if (seg.kind === "work" && seg.workRef) {
+    const ver = seg.workRef.version ? ` v${seg.workRef.version}` : "";
+    return seg.work
+      ? `作品「${seg.work.title}」(${seg.workRef.slug}${ver})（Backspace 整颗删除）`
+      : `作品 ${seg.workRef.slug}${ver}（Backspace 整颗删除）`;
   }
   return seg.text;
 }
@@ -115,6 +160,7 @@ interface RichComposerInputProps {
   autoFocus?: boolean;
   agents: Agent[];
   presets: CatCafePreset[];
+  works?: readonly Work[];
   onChange: (nextText: string) => void;
   onSelectionChange: (sel: { start: number; end: number }) => void;
   onFocusChange: (focused: boolean) => void;
@@ -133,6 +179,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       autoFocus = false,
       agents,
       presets,
+      works = [],
       onChange,
       onSelectionChange,
       onFocusChange,
@@ -281,10 +328,33 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       const activeCaret =
         liveSel && liveSel.start === liveSel.end ? liveSel.start : undefined;
 
-      const segments = tokenizeComposerHighlights(value, agents, presets, activeCaret);
-      const expectedTokens = segments.filter((s) => s.isChip).map((s) => s.text);
+      const segments = tokenizeComposerHighlights(value, agents, presets, activeCaret, works);
+      const chipSegments = segments.filter((s) => s.isChip);
+      const expectedTokens = chipSegments.map((s) => s.text);
 
       if (domChipsMatch(root, expectedTokens, value)) {
+        // Refresh portal metadata in-place (e.g. when `works` resolves a title asynchronously)
+        // without tearing down the contentEditable DOM or disturbing the caret.
+        setPillHosts((prev) => {
+          if (prev.length !== chipSegments.length) return prev;
+          let changed = false;
+          const updated = prev.map((host, idx) => {
+            const nextSeg = chipSegments[idx];
+            if (
+              host.seg.workLabel === nextSeg.workLabel &&
+              host.seg.work?.kind === nextSeg.work?.kind &&
+              host.seg.work?.latestVersion === nextSeg.work?.latestVersion &&
+              host.seg.agent?.displayName === nextSeg.agent?.displayName &&
+              host.seg.agent?.avatar === nextSeg.agent?.avatar
+            ) {
+              return host;
+            }
+            changed = true;
+            host.el.title = pillTitle(nextSeg);
+            return { ...host, seg: nextSeg };
+          });
+          return changed ? updated : prev;
+        });
         if (pending) {
           pendingSelectionRef.current = null;
           if (pending.focus) root.focus();
@@ -361,7 +431,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
         };
         onSelectionChange(lastSelectionRef.current);
       }
-    }, [value, agents, presets, caretTick, onSelectionChange]);
+    }, [value, agents, presets, works, caretTick, onSelectionChange]);
 
     const handleInput = () => {
       const root = editorRef.current;

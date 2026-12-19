@@ -7,6 +7,8 @@ import {
   deleteTopicDraft,
   flushPersistedDrafts,
   getTopicDraft,
+  insertDraftInlineTokens,
+  registerDraftInlineInserter,
   resetDraftStoreForTest,
   subscribeTopicDraft,
   updateTopicDraft,
@@ -324,5 +326,34 @@ test("draftStore evicts oldest entries when hitting localStorage quota so active
     assert.equal(stored["old-topic"], undefined);
   } finally {
     env.restore();
+  }
+});
+
+test("insertDraftInlineTokens routes through mounted Composer inserter and falls back to inline append", () => {
+  resetDraftStoreForTest();
+  const captured: string[][] = [];
+
+  try {
+    // Fallback when no Composer is mounted for topic-x: appends with clean inline spacing (no forced newline).
+    assert.equal(insertDraftInlineTokens("topic-x", ["`work:demo@v1`"]), false);
+    assert.equal(getTopicDraft("topic-x").text, "`work:demo@v1` ");
+
+    updateTopicDraft("topic-x", (prev) => ({ ...prev, text: "帮我改下" }));
+    assert.equal(insertDraftInlineTokens("topic-x", ["`work:demo@v2`"]), false);
+    assert.equal(getTopicDraft("topic-x").text, "帮我改下 `work:demo@v2` ");
+
+    // When Composer registers a live inserter, token insertion delegates directly to it.
+    const unreg = registerDraftInlineInserter("topic-x", (tokens) => {
+      captured.push([...tokens]);
+    });
+    assert.equal(insertDraftInlineTokens("topic-x", ["`web/src/App.tsx`"]), true);
+    assert.deepEqual(captured, [["`web/src/App.tsx`"]]);
+
+    // After unregistering, it transparently falls back to draft store again.
+    unreg();
+    assert.equal(insertDraftInlineTokens("topic-x", ["`work:demo@v3`"]), false);
+    assert.equal(getTopicDraft("topic-x").text, "帮我改下 `work:demo@v2` `work:demo@v3` ");
+  } finally {
+    resetDraftStoreForTest();
   }
 });

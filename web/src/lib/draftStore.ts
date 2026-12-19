@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Attachment } from "./api.ts";
+import { appendInlineTokensToDraftText } from "./composerHighlight.ts";
 
 export interface DraftAttachment {
   localId: string;
@@ -38,6 +39,7 @@ let draftsMap: Record<string, TopicDraft> | null = null;
 const updatedAtByKey = new Map<string, number>();
 const dirtyKeys = new Set<string>();
 const listenersByKey = new Map<string, Set<() => void>>();
+const inlineInsertersByKey = new Map<string, (tokens: readonly string[]) => void>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let windowListenersInstalled = false;
 
@@ -320,6 +322,45 @@ export function updateTopicDraft(
   schedulePersistDrafts();
 }
 
+/**
+ * Registers a live Composer's caret-aware inline token inserter for `key`.
+ * When registered, `insertDraftInlineTokens(key, ...)` inserts directly at the
+ * current caret and focuses the editor; otherwise it falls back to appending to
+ * the stored draft with identical boundary spacing.
+ */
+export function registerDraftInlineInserter(
+  key: string,
+  inserter: (tokens: readonly string[]) => void,
+): () => void {
+  if (!key) return () => {};
+  inlineInsertersByKey.set(key, inserter);
+  return () => {
+    if (inlineInsertersByKey.get(key) === inserter) {
+      inlineInsertersByKey.delete(key);
+    }
+  };
+}
+
+/**
+ * Inserts one or more inline reference tokens (file path, work ref, etc.) into the
+ * target draft. Returns true when handled synchronously by a mounted Composer.
+ */
+export function insertDraftInlineTokens(key: string, tokens: readonly string[]): boolean {
+  if (!key || tokens.length === 0) return false;
+  const clean = tokens.map((t) => t.trim()).filter(Boolean);
+  if (clean.length === 0) return false;
+  const activeInserter = inlineInsertersByKey.get(key);
+  if (activeInserter) {
+    activeInserter(clean);
+    return true;
+  }
+  updateTopicDraft(key, (prev) => ({
+    ...prev,
+    text: appendInlineTokensToDraftText(prev.text, clean),
+  }));
+  return false;
+}
+
 export function deleteTopicDraft(key: string): void {
   if (!key) return;
   const map = ensureDraftsMap();
@@ -387,4 +428,5 @@ export function resetDraftStoreForTest(): void {
   updatedAtByKey.clear();
   dirtyKeys.clear();
   listenersByKey.clear();
+  inlineInsertersByKey.clear();
 }

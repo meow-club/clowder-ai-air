@@ -6,9 +6,11 @@ import {
   Film,
   Flame,
   Folder,
+  Globe,
   Hash,
   Image as ImageIcon,
   Info,
+  Layers,
   Lightbulb,
   Music,
   Users,
@@ -31,7 +33,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import type { Agent } from "../../lib/api";
+import type { Agent, Work } from "../../lib/api";
 import {
   buildMentionAliasTable,
   findInlineTokensInText,
@@ -39,6 +41,7 @@ import {
   MODE_DISPLAY_LABELS,
   type MentionAliasEntry,
 } from "../../lib/composerHighlight";
+import { parseWorkTokenRef } from "../../lib/works";
 import {
   classifyFileRefMediaKind,
   classifyMarkdownHref,
@@ -52,6 +55,7 @@ import { resolveMarkdownImageSrc, type LightboxImageItem } from "../../lib/topic
 import { useUIStyle } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { useFileActions, type FileActionsContextValue } from "../FileContextMenu";
+import type { OpenWork } from "../MessageWorkCard";
 import { RelayImage } from "../RelayImage";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
@@ -64,9 +68,11 @@ export interface MarkdownContentProps {
   topicId?: string;
   basePath?: string;
   agents?: Agent[];
+  works?: readonly Work[];
   streaming?: boolean;
   compact?: boolean;
   onOpenFile?: (fileRef: string) => void;
+  onOpenWork?: OpenWork;
   onFillComposer?: (text: string) => void;
   onSendPrompt?: (text: string) => void;
   onOpenLightbox?: (img: LightboxImageItem) => void;
@@ -161,6 +167,20 @@ function extractGitHubAlert(children: ReactNode): { kind: AlertKind; body: React
   return { kind, body: nextNodes };
 }
 
+function WorkRefKindIcon({ work }: { work?: Work }) {
+  if (!work) return <Layers size={11.5} className="md-work-ref-icon" />;
+  if (work.kind === "html") return <Globe size={11.5} className="md-work-ref-icon" />;
+  if (work.kind === "image") return <ImageIcon size={11.5} className="md-work-ref-icon" />;
+  if (work.kind === "doc") return <FileText size={11.5} className="md-work-ref-icon" />;
+  if (work.kind === "media") {
+    return work.latest?.mimeType.startsWith("audio/") ? (
+      <Music size={11.5} className="md-work-ref-icon" />
+    ) : (
+      <Film size={11.5} className="md-work-ref-icon" />
+    );
+  }
+  return <Layers size={11.5} className="md-work-ref-icon" />;
+}
 function FileRefKindIcon({ kind }: { kind: LocalFileMediaKind }) {
   switch (kind) {
     case "image":
@@ -236,7 +256,9 @@ interface MarkdownRenderContext {
   basePath?: string;
   streaming: boolean;
   mentionAliasTable: readonly MentionAliasEntry[];
+  worksBySlug: Map<string, Work>;
   onOpenFile?: (fileRef: string) => void;
+  onOpenWork?: OpenWork;
   onFillComposer?: (text: string) => void;
   onSendPrompt?: (text: string) => void;
   fileActions: FileActionsContextValue | null;
@@ -286,9 +308,42 @@ function createMarkdownComponents(
       const insideLink = useContext(InsideLinkContext);
       const ctx = ctxRef.current;
       const text = extractText(children);
-      // Inline code: detect workspace file paths & line numbers -> clickable chip!
+      // Inline code: detect work refs (`work:<slug>@v1`) or workspace file paths -> clickable chip!
       // Skip when nested inside an <a> (e.g. `[`LeadRoster.tsx:457`](file:///.../LeadRoster.tsx#L457)`)
       // to avoid invalid nested <button> elements and hijacking the outer full-path link.
+      if (!insideLink && !className && !text.includes("\n")) {
+        const workRef = parseWorkTokenRef(text);
+        if (workRef) {
+          const matchedWork = ctx.worksBySlug.get(workRef.slug);
+          const label = matchedWork?.title?.trim() || workRef.slug;
+          const ver = workRef.version ?? matchedWork?.latestVersion;
+          const verText = ver !== undefined && ver > 0 ? `v${ver}` : "";
+          const tip = matchedWork
+            ? `点击打开作品「${matchedWork.title}」${verText ? ` (${verText})` : ""}`
+            : `点击打开作品 ${workRef.slug}${verText ? ` (${verText})` : ""}`;
+          if (ctx.onOpenWork) {
+            return (
+              <button
+                type="button"
+                className="md-work-ref"
+                title={tip}
+                onClick={() => ctx.onOpenWork?.(matchedWork?.id ?? workRef.slug, workRef.version)}
+              >
+                <WorkRefKindIcon work={matchedWork} />
+                <span className="md-work-ref-label">{label}</span>
+                {verText && <span className="md-work-ref-ver">{verText}</span>}
+              </button>
+            );
+          }
+          return (
+            <span className="md-work-ref is-static" title={workRef.raw}>
+              <WorkRefKindIcon work={matchedWork} />
+              <span className="md-work-ref-label">{label}</span>
+              {verText && <span className="md-work-ref-ver">{verText}</span>}
+            </span>
+          );
+        }
+      }
       if (!insideLink && !className && ctx.onOpenFile && ctx.topicId && !text.includes("\n")) {
         const ref = parseCodePathRef(text);
         if (ref) {
@@ -473,9 +528,11 @@ function MarkdownContentInner({
   topicId,
   basePath,
   agents,
+  works,
   streaming = false,
   compact = false,
   onOpenFile,
+  onOpenWork,
   onFillComposer,
   onSendPrompt,
   onOpenLightbox,
@@ -492,13 +549,22 @@ function MarkdownContentInner({
     () => buildMentionAliasTable(agents ?? [], presets, { includeUnavailable: true }),
     [agents, presets],
   );
+  const worksBySlug = useMemo(() => {
+    const map = new Map<string, Work>();
+    for (const w of works ?? []) {
+      if (w.slug) map.set(w.slug, w);
+    }
+    return map;
+  }, [works]);
 
   const ctxRef = useRef<MarkdownRenderContext>({
     topicId,
     basePath,
     streaming,
     mentionAliasTable,
+    worksBySlug,
     onOpenFile,
+    onOpenWork,
     onFillComposer,
     onSendPrompt,
     fileActions,
@@ -510,7 +576,9 @@ function MarkdownContentInner({
     basePath,
     streaming,
     mentionAliasTable,
+    worksBySlug,
     onOpenFile,
+    onOpenWork,
     onFillComposer,
     onSendPrompt,
     fileActions,

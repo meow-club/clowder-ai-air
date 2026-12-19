@@ -97,8 +97,10 @@ interface TimelineDmGroupRowProps {
   topicId: string;
   agents: Agent[];
   agentMap: Map<string, Agent>;
+  works?: readonly Work[];
   highlightedDmId: string | null;
   onOpenFile: (fileRef: string) => void;
+  onOpenWork?: OpenWork;
   onFillComposer: (text: string) => void;
   onSelectTopic?: (topicId: string) => void;
 }
@@ -119,8 +121,10 @@ export const TimelineDmGroupRow = memo(
     topicId,
     agents,
     agentMap,
+    works,
     highlightedDmId,
     onOpenFile,
+    onOpenWork,
     onFillComposer,
     onSelectTopic,
   }: TimelineDmGroupRowProps) {
@@ -212,9 +216,11 @@ export const TimelineDmGroupRow = memo(
                       content={dm.content}
                       topicId={topicId}
                       agents={agents}
+                      works={works}
                       streaming={dm.status === "streaming"}
                       compact
                       onOpenFile={onOpenFile}
+                      onOpenWork={onOpenWork}
                       onFillComposer={onFillComposer}
                     />
                   </div>
@@ -232,8 +238,10 @@ export const TimelineDmGroupRow = memo(
     prev.topicId === next.topicId &&
     prev.agents === next.agents &&
     prev.agentMap === next.agentMap &&
+    prev.works === next.works &&
     prev.highlightedDmId === next.highlightedDmId &&
     prev.onOpenFile === next.onOpenFile &&
+    prev.onOpenWork === next.onOpenWork &&
     prev.onFillComposer === next.onFillComposer &&
     prev.onSelectTopic === next.onSelectTopic &&
     areDmMessagesEqual(prev.messages, next.messages),
@@ -250,6 +258,7 @@ interface TimelineMessageRowProps {
   runtimeEffortBadge?: string;
   runtimeEffortTier?: EffortTier | null;
   runtimeEffortOverridden?: boolean;
+  works?: readonly Work[];
   worksById?: Map<string, Work>;
   triggerMsg?: Message;
   directlyFollowsTrigger: boolean;
@@ -289,6 +298,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   runtimeEffortBadge,
   runtimeEffortTier,
   runtimeEffortOverridden = false,
+  works,
   worksById,
   triggerMsg,
   directlyFollowsTrigger,
@@ -547,8 +557,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 content={m.content}
                 topicId={topicId}
                 agents={agents}
+                works={works}
                 compact
                 onOpenFile={onOpenFile}
+                onOpenWork={onOpenWork}
                 onOpenLightbox={onOpenLightbox}
               />
             )}
@@ -625,8 +637,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               content={m.content}
               topicId={topicId}
               agents={agents}
+              works={works}
               compact
               onOpenFile={onOpenFile}
+              onOpenWork={onOpenWork}
               onOpenLightbox={onOpenLightbox}
             />
           </div>
@@ -661,8 +675,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               content={m.content}
               topicId={topicId}
               agents={agents}
+              works={works}
               compact
               onOpenFile={onOpenFile}
+              onOpenWork={onOpenWork}
               onOpenLightbox={onOpenLightbox}
             />
           </div>
@@ -977,8 +993,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 content={block.text}
                 topicId={topicId}
                 agents={agents}
+                works={works}
                 streaming={showCaret}
                 onOpenFile={onOpenFile}
+                onOpenWork={onOpenWork}
                 onFillComposer={onFillComposer}
                 onSendPrompt={onSendFromVisual}
                 onOpenLightbox={onOpenLightbox}

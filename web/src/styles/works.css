@@ -894,10 +894,15 @@
   align-items: center;
   gap: 9px;
   text-align: left;
+  cursor: pointer;
 }
 
 .scene-work-row:hover {
   background: var(--hover);
+}
+
+.scene-work-row:hover .tree-quote-btn {
+  display: inline-flex;
 }
 
 .scene-work-main {

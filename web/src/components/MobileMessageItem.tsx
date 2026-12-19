@@ -12,17 +12,16 @@ import {
   MessageSquare,
   Webhook,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { Agent, Approval, Attachment, Message, Work } from "../lib/api";
 import { formatUserMessageCopyText, writeTextToClipboard } from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import type { EffortTier } from "../lib/topicEffort";
-import { collectMessageWorkRefs } from "../lib/works";
+import { collectMessageWorkRefs, workQuote } from "../lib/works";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import { LightboxShell } from "./markdown/MediaLightbox";
 import { WorkPreviewSurface } from "./WorkPreviewSurface";
-import { workQuote } from "../lib/works";
 import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { RelayImage } from "./RelayImage";
@@ -122,8 +121,16 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [preview, setPreview] = useState<{ id: string; version?: number; title: string } | null>(null);
-  const openWork: OpenWork = (id, version, ref) =>
-    setPreview({ id, version, title: worksById?.get(id)?.title || ref?.title || "作品" });
+  const worksList = useMemo(
+    () => (worksById ? Array.from(worksById.values()) : undefined),
+    [worksById],
+  );
+  const openWork: OpenWork = (id, version, ref) => {
+    const matched =
+      worksById?.get(id) ??
+      (worksList ? worksList.find((w) => w.slug === id) : undefined);
+    setPreview({ id: matched?.id ?? id, version, title: matched?.title || ref?.title || "作品" });
+  };
   const workPreview = preview && (
     <LightboxShell title={preview.title} onClose={() => setPreview(null)}>
       <WorkPreviewSurface
@@ -135,7 +142,8 @@ export const MobileMessageItem = memo(function MobileMessageItem({
         initialWork={worksById?.get(preview.id)}
         onOpenWork={openWork}
         onQuoteWork={(work, version) => {
-          onFillComposer(workQuote(work, version.version));
+          const tok = workQuote(work, version.version);
+          if (tok) onFillComposer(`${tok} `);
           setPreview(null);
         }}
       />
@@ -212,13 +220,16 @@ export const MobileMessageItem = memo(function MobileMessageItem({
                 content={msg.content}
                 topicId={topicId}
                 agents={agents}
+                works={worksList}
                 compact
                 onOpenFile={onOpenFile}
+                onOpenWork={openWork}
                 onOpenLightbox={onOpenLightbox}
               />
             </div>
           )}
         </div>
+        {workPreview}
         <div className="m-msg-user-foot">
           {msg.routingNote && <span className="m-msg-route-note">{msg.routingNote}</span>}
           <span className="m-msg-user-time">{formatMsgTime(msg.createdAt)}</span>
@@ -276,13 +287,16 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               content={msg.content}
               topicId={topicId}
               agents={agents}
+              works={worksList}
               compact
               onOpenFile={onOpenFile}
+              onOpenWork={openWork}
               onFillComposer={onFillComposer}
               onOpenLightbox={onOpenLightbox}
             />
           </div>
         )}
+        {workPreview}
         {msg.routingNote && <div className="m-msg-route-note">{msg.routingNote}</div>}
       </article>
     );
@@ -309,13 +323,16 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               content={msg.content}
               topicId={topicId}
               agents={agents}
+              works={worksList}
               compact
               onOpenFile={onOpenFile}
+              onOpenWork={openWork}
               onFillComposer={onFillComposer}
               onOpenLightbox={onOpenLightbox}
             />
           </div>
         )}
+        {workPreview}
         {msg.scheduleMeta?.checkOutput && (
           <details className="m-msg-sched-check">
             <summary>
@@ -523,8 +540,10 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               content={block.text}
               topicId={topicId}
               agents={agents}
+              works={worksList}
               streaming={showCaret}
               onOpenFile={onOpenFile}
+              onOpenWork={openWork}
               onFillComposer={onFillComposer}
               onOpenLightbox={onOpenLightbox}
             />
@@ -532,9 +551,9 @@ export const MobileMessageItem = memo(function MobileMessageItem({
         );
       })}
 
+      {workPreview}
       {agentWorkRefs.length > 0 && (
         <div className="msg-work-list">
-          {workPreview}
           {agentWorkRefs.map((wr) => (
             <MessageWorkCard
               key={`${wr.workId}-${wr.version}`}

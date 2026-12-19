@@ -35,7 +35,7 @@ import {
   type TopicQueueSnapshot,
   type Work,
 } from "../lib/api";
-import { updateTopicDraft } from "../lib/draftStore";
+import { insertDraftInlineTokens, updateTopicDraft } from "../lib/draftStore";
 import {
   subscribeDesktopFilesDropped,
   supportsDesktopFileDrop,
@@ -464,14 +464,12 @@ export function ChatPane({
   }, []);
 
   const handleQuoteFile = useCallback((refText: string) => {
-    updateTopicDraft(topicIdRef.current, (prev) => {
-      const curr = prev.text;
-      const sep = curr && !curr.endsWith(" ") && !curr.endsWith("\n") ? " " : "";
-      return { ...prev, text: `${curr}${sep}${refText} ` };
-    });
-    window.requestAnimationFrame(() => {
-      composerRef.current?.focus();
-    });
+    const handledLive = insertDraftInlineTokens(topicIdRef.current, [refText]);
+    if (!handledLive) {
+      window.requestAnimationFrame(() => {
+        composerRef.current?.focus();
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -1649,8 +1647,10 @@ export function ChatPane({
                   topicId={topic.id}
                   agents={agents}
                   agentMap={agentMap}
+                  works={works}
                   highlightedDmId={highlightedDmId}
                   onOpenFile={handleOpenFile}
+                  onOpenWork={handleOpenWorkStable}
                   onFillComposer={handleFillComposer}
                   onSelectTopic={onSelectTopic ? handleSelectTopicStable : undefined}
                 />
@@ -1683,6 +1683,7 @@ export function ChatPane({
                   m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortOverridden : false
                 }
                 workRefs={item.workRefs}
+                works={works}
                 worksById={item.workRefs ? worksById : undefined}
                 triggerMsg={triggerMsg}
                 directlyFollowsTrigger={directlyFollowsTrigger}
@@ -1742,6 +1743,7 @@ export function ChatPane({
           })()}|${agents.map((a) => `${a.id}:${isAgentReady(a) ? 1 : 0}:${a.name}`).join(",")}`}
           hasProjects={topic.projects.length > 0}
           agents={agents}
+          works={works}
           harnesses={harnesses}
           agentEfforts={topic.agentEfforts ?? {}}
           onChangeAgentEfforts={onSetAgentEfforts}
@@ -1761,7 +1763,7 @@ export function ChatPane({
             <Upload size={22} />
             <span>
               {dragMode === "ref" || supportsDesktopFileDrop()
-                ? "松手插入文件路径到输入框"
+                ? "松手插入引用到输入框"
                 : "松手添加图片或文件到消息"}
             </span>
           </div>
