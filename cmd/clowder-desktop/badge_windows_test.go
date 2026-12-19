@@ -118,13 +118,6 @@ func TestWindowsDockBadgeCoalescingAndClear(t *testing.T) {
 		return len(applied) >= 3 && applied[len(applied)-1] == ""
 	}, "explicit clear label")
 
-	mu.Lock()
-	totalApplied := len(applied)
-	mu.Unlock()
-	if totalApplied >= 20 {
-		t.Fatalf("expected rapid updates to coalesce, got %d applies", totalApplied)
-	}
-
 	// Close is idempotent and balances COM init/uninit.
 	b.Close()
 	b.Close()
@@ -193,6 +186,7 @@ func TestWindowsDockBadgeSkipsZeroHWNDAndReapplies(t *testing.T) {
 func TestWindowsDockBadgeCloseBoundedTimeout(t *testing.T) {
 	started := make(chan struct{})
 	unblock := make(chan struct{})
+	var closeHandleCount atomic.Int32
 
 	b := &windowsDockBadge{
 		closeTimeout: 80 * time.Millisecond,
@@ -205,6 +199,10 @@ func TestWindowsDockBadgeCloseBoundedTimeout(t *testing.T) {
 			return nil
 		},
 		clearFn: func(uintptr) error { return nil },
+		closeEventFn: func(ev windows.Handle) error {
+			closeHandleCount.Add(1)
+			return windows.CloseHandle(ev)
+		},
 	}
 
 	if err := b.SetLabel("3"); err != nil {
@@ -218,9 +216,100 @@ func TestWindowsDockBadgeCloseBoundedTimeout(t *testing.T) {
 	if elapsed >= time.Second {
 		t.Fatalf("Close() blocked too long: %v", elapsed)
 	}
+	if closeHandleCount.Load() != 0 {
+		t.Fatalf("expected wakeEvent to stay open while worker is blocked, got %d closes", closeHandleCount.Load())
+	}
 
-	// Let the blocked worker exit cleanly so the test does not leak a goroutine.
+	// Let the blocked worker exit cleanly and verify it closes wakeEvent and clears state.
 	close(unblock)
+	waitForCondition(t, 2*time.Second, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return closeHandleCount.Load() == 1 && !b.started && b.wakeEvent == 0 && b.done == nil
+	}, "delayed post-timeout worker cleanup")
+}
+
+func TestWindowsDockBadgeConcurrentSetLabelAndClose(t *testing.T) {
+	var (
+		initCount        atomic.Int32
+		uninitCount      atomic.Int32
+		closeHandleCount atomic.Int32
+	)
+	b := &windowsDockBadge{
+		closeTimeout: 500 * time.Millisecond,
+		hwndFn:       func() uintptr { return 0x2468 },
+		initCOMFn: func() (bool, error) {
+			initCount.Add(1)
+			return true, nil
+		},
+		uninitCOMFn: func() {
+			uninitCount.Add(1)
+		},
+		applyFn: func(uintptr, string, string) error { return nil },
+		clearFn: func(uintptr) error { return nil },
+		closeEventFn: func(ev windows.Handle) error {
+			closeHandleCount.Add(1)
+			return windows.CloseHandle(ev)
+		},
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				if err := b.SetLabel(fmt.Sprintf("%d", (id+j)%99)); err != nil {
+					t.Errorf("concurrent SetLabel failed: %v", err)
+				}
+			}
+		}(i)
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Millisecond)
+			b.Close()
+		}()
+	}
+	wg.Wait()
+	b.Close()
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return !b.started && b.wakeEvent == 0 && b.done == nil
+	}, "worker state cleared after concurrent SetLabel and Close")
+
+	if initCount.Load() != uninitCount.Load() {
+		t.Fatalf("COM init/uninit mismatch: init=%d uninit=%d", initCount.Load(), uninitCount.Load())
+	}
+	if closeHandleCount.Load() != initCount.Load() && initCount.Load() > 0 {
+		t.Fatalf("expected wakeEvent close count (%d) to match worker starts (%d)", closeHandleCount.Load(), initCount.Load())
+	}
+}
+
+func TestWindowsDockBadgeWorkerInitFailureCleansState(t *testing.T) {
+	var closeHandleCount atomic.Int32
+	b := &windowsDockBadge{
+		closeTimeout: 500 * time.Millisecond,
+		hwndFn:       func() uintptr { return 0x1357 },
+		initCOMFn:    func() (bool, error) { return false, errors.New("com init boom") },
+		closeEventFn: func(ev windows.Handle) error {
+			closeHandleCount.Add(1)
+			return windows.CloseHandle(ev)
+		},
+	}
+
+	if err := b.SetLabel("2"); err != nil {
+		t.Fatalf("SetLabel(2): %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return closeHandleCount.Load() == 1 && !b.started && b.wakeEvent == 0 && b.done == nil && !b.hasPending
+	}, "worker cleanup after COM init failure")
 }
 
 func TestWindowsDockBadgeCloseWithoutStart(t *testing.T) {

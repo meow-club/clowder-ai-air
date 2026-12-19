@@ -32,8 +32,8 @@ const (
 )
 
 var (
-	modBadgeUser32                  = windows.NewLazySystemDLL("user32.dll")
-	procMsgWaitForMultipleObjects   = modBadgeUser32.NewProc("MsgWaitForMultipleObjects")
+	modBadgeUser32                = windows.NewLazySystemDLL("user32.dll")
+	procMsgWaitForMultipleObjects = modBadgeUser32.NewProc("MsgWaitForMultipleObjects")
 )
 
 type badgeUpdate struct {
@@ -54,11 +54,12 @@ type windowsDockBadge struct {
 	closeTimeout time.Duration
 
 	// Test hooks; nil in production.
-	hwndFn      func() uintptr
-	initCOMFn   func() (bool, error)
-	uninitCOMFn func()
-	applyFn     func(hwnd uintptr, label string, desc string) error
-	clearFn     func(hwnd uintptr) error
+	hwndFn       func() uintptr
+	initCOMFn    func() (bool, error)
+	uninitCOMFn  func()
+	applyFn      func(hwnd uintptr, label string, desc string) error
+	clearFn      func(hwnd uintptr) error
+	closeEventFn func(windows.Handle) error
 }
 
 func newPlatformDockBadge(win *application.WebviewWindow) platformDockBadge {
@@ -107,16 +108,20 @@ func (w *windowsDockBadge) SetLabel(label string) error {
 	w.pending = badgeUpdate{label: label, desc: desc}
 	w.hasPending = true
 	wakeEvent, err := w.ensureWorkerLocked()
-	w.mu.Unlock()
 	if err != nil {
+		w.hasPending = false
+		w.mu.Unlock()
 		log.Printf("desktop: windows badge: start worker failed: %v", err)
 		return err
 	}
+	var setErr error
 	if wakeEvent != 0 {
-		if err := windows.SetEvent(wakeEvent); err != nil {
-			log.Printf("desktop: windows badge: SetEvent failed: %v", err)
-			return err
-		}
+		setErr = windows.SetEvent(wakeEvent)
+	}
+	w.mu.Unlock()
+	if setErr != nil {
+		log.Printf("desktop: windows badge: SetEvent failed: %v", setErr)
+		return setErr
 	}
 	return nil
 }
@@ -141,7 +146,31 @@ func (w *windowsDockBadge) runWorker(wakeEvent windows.Handle, done chan struct{
 	// Lock to a dedicated OS thread and intentionally do not unlock on exit
 	// so Go terminates the thread cleanly without leaking COM TLS state.
 	runtime.LockOSThread()
-	defer close(done)
+	// Worker exclusively owns wakeEvent closing and lifecycle state cleanup so
+	// normal close, delayed post-timeout exit, and abnormal exit never leak or
+	// double-close the handle and never leave a dead started worker behind.
+	defer func() {
+		w.mu.Lock()
+		ev := w.wakeEvent
+		w.wakeEvent = 0
+		w.started = false
+		w.done = nil
+		w.hasPending = false
+		closeFn := w.closeEventFn
+		w.mu.Unlock()
+		if ev != 0 {
+			var err error
+			if closeFn != nil {
+				err = closeFn(ev)
+			} else {
+				err = windows.CloseHandle(ev)
+			}
+			if err != nil {
+				log.Printf("desktop: windows badge: CloseHandle failed: %v", err)
+			}
+		}
+		close(done)
+	}()
 
 	if w.initCOMFn != nil {
 		coInit, err := w.initCOMFn()
@@ -189,7 +218,7 @@ func (w *windowsDockBadge) runWorker(wakeEvent windows.Handle, done chan struct{
 		}
 		w.mu.Unlock()
 
-		waitRes, _, _ := procMsgWaitForMultipleObjects.Call(
+		waitRes, _, err := procMsgWaitForMultipleObjects.Call(
 			1,
 			uintptr(unsafe.Pointer(&wakeEvent)),
 			0,
@@ -198,7 +227,7 @@ func (w *windowsDockBadge) runWorker(wakeEvent windows.Handle, done chan struct{
 		)
 		runtime.KeepAlive(&wakeEvent)
 		if uint32(waitRes) == badgeWaitFailed {
-			log.Printf("desktop: windows badge: MsgWaitForMultipleObjects failed")
+			log.Printf("desktop: windows badge: MsgWaitForMultipleObjects failed: %v", err)
 			return
 		}
 	}
@@ -304,26 +333,24 @@ func (w *windowsDockBadge) Close() {
 	if timeout <= 0 {
 		timeout = defaultBadgeCloseTimeout
 	}
+	var setErr error
+	if wakeEvent != 0 {
+		setErr = windows.SetEvent(wakeEvent)
+	}
 	w.mu.Unlock()
 
+	if setErr != nil {
+		log.Printf("desktop: windows badge: Close SetEvent failed: %v", setErr)
+	}
 	if done == nil {
 		return
-	}
-	if wakeEvent != 0 {
-		if err := windows.SetEvent(wakeEvent); err != nil {
-			log.Printf("desktop: windows badge: Close SetEvent failed: %v", err)
-		}
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-done:
-		if wakeEvent != 0 {
-			_ = windows.CloseHandle(wakeEvent)
-		}
 	case <-timer.C:
-		// Intentionally do not close wakeEvent if the worker is still blocked
-		// inside COM/explorer.exe to avoid closing a handle in use.
+		// Worker retains sole ownership of wakeEvent and closes it when exiting.
 		log.Printf("desktop: windows badge: worker close timed out after %v", timeout)
 	}
 }
