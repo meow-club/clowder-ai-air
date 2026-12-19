@@ -128,3 +128,10 @@ test("filterDiscoveredPlugins supports kind, origin, uninstalledOnly, and query"
   );
   assert.equal(formatPluginKindLabel("unknown-kind"), "unknown-kind");
 });
+
+test("extension chip follows CLI harnesses and precedes bridges", () => {
+  const items = ["event-bridge", "extension", "cli-harness"].map((kind) => makeInstalled({ kind }));
+  const { kindChips } = filterInstalledPlugins(items, { kind: "", origin: "all" });
+  assert.deepEqual(kindChips.map((chip) => chip.kind), ["", "cli-harness", "extension", "event-bridge"]);
+  assert.equal(formatPluginKindLabel("extension"), "扩展");
+});

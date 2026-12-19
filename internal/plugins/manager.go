@@ -315,15 +315,23 @@ func (m *Manager) ResolveAssetPath(id, relPath string) (string, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	m.mu.RLock()
 	lp, ok := m.loaded[id]
-	var dir string
-	if ok {
-		dir = lp.Dir
-	}
 	m.mu.RUnlock()
-	if !ok || dir == "" || lp.Manifest.Kind == "extension" {
+	if !ok || lp.Dir == "" {
 		return "", fmt.Errorf("plugin %q not found", id)
 	}
-	return resolveAssetFile(dir, relPath)
+	if lp.Manifest.Kind != "extension" {
+		return resolveAssetFile(lp.Dir, relPath, true)
+	}
+	icon, err := sanitizeAssetRelPath(lp.Manifest.Icon)
+	if err != nil {
+		return "", os.ErrNotExist
+	}
+	// pluginAssetURL omits the assets/ prefix. Always resolve the declared file.
+	clean, err := sanitizeAssetRelPath(relPath)
+	if err != nil || (clean != icon && clean != strings.TrimPrefix(icon, "assets/")) {
+		return "", os.ErrNotExist
+	}
+	return resolveAssetFile(lp.Dir, icon, false)
 }
 
 var viewAssetTypes = map[string]string{

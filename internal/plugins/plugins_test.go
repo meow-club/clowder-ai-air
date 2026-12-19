@@ -453,3 +453,56 @@ func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 		t.Fatalf("expected alpha version 1.1.0 after update, got %q", updated.Version)
 	}
 }
+
+func TestExtensionIcon(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "qext")
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := `{"schemaVersion":2,"kind":"extension","id":"qext","name":"Quick","icon":"assets/icon.png","color":" #0F766E ","uiSlots":[{"slot":"composer_toolbar","entry":"dist/index.html","title":"Quick"}]}`
+	write("clowder-plugin.json", raw)
+	write("icon.png", "shadow")
+	write("assets/other.png", "private")
+	m := NewManager(root, nil)
+	m.Reload()
+	if got := m.List()[0].IconURL; got != "" {
+		t.Fatalf("missing icon: %q", got)
+	}
+	write("assets/icon.png", "icon")
+	m.Reload()
+	if p := m.List()[0]; p.IconURL != "/api/v1/plugins/qext/assets/icon.png" || p.Color != "#0F766E" {
+		t.Fatalf("bad icon metadata: %+v", p)
+	}
+	for _, rel := range []string{"icon.png", "assets/icon.png"} {
+		if got, err := m.ResolveAssetPath("qext", rel); err != nil || got != filepath.Join(dir, "assets", "icon.png") {
+			t.Errorf("%s: %q %v", rel, got, err)
+		}
+	}
+	for _, rel := range []string{"other.png", "../icon.png", "assets/other.png"} {
+		if _, err := m.ResolveAssetPath("qext", rel); err == nil {
+			t.Errorf("served %s", rel)
+		}
+	}
+	write("clowder-plugin.json", strings.Replace(raw, "assets/icon.png", "icon.png", 1))
+	m.Reload()
+	if got, err := m.ResolveAssetPath("qext", "icon.png"); err != nil || got != filepath.Join(dir, "icon.png") {
+		t.Fatalf("top-level icon shadowed: %q %v", got, err)
+	}
+	dp, ok := buildDiscoveredFromManifest([]byte(raw), DiscoveredPlugin{Repo: "owner/repo", DefaultBranch: "main"}, "plugins/qext", "", nil)
+	if !ok || !strings.HasSuffix(dp.IconURL, "/plugins/qext/assets/icon.png") || strings.Join(dp.Capabilities, ",") != "ui-slot" {
+		t.Fatalf("bad discovery: %+v", dp)
+	}
+	for _, rel := range []string{"../icon.png", "/icon.png", "dist/index.html"} {
+		write("clowder-plugin.json", strings.Replace(raw, "assets/icon.png", rel, 1))
+		if _, err := ParseManifest(dir); err == nil {
+			t.Errorf("accepted %s", rel)
+		}
+	}
+}
