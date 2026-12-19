@@ -573,7 +573,17 @@ func buildDiscoveredFromManifest(raw []byte, base DiscoveredPlugin, subpath, fal
 	if hasHook {
 		hookActions = append([]string(nil), mf.Hook.Actions...)
 	}
-	caps := []string{"CLI 运行 (" + strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp")) + ")"}
+	var caps []string
+	if mf.Kind == "extension" {
+		if len(mf.UiSlots) > 0 {
+			caps = append(caps, "ui-slot")
+		}
+		if len(mf.ContentProviders) > 0 {
+			caps = append(caps, "content-provider")
+		}
+	} else {
+		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
+	}
 	if mf.Library != nil {
 		caps = append(caps, "资源库写回")
 	}

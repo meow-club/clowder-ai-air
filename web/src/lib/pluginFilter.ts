@@ -13,6 +13,8 @@ function knownKindLabel(kind: string): string | undefined {
   switch (kind) {
     case "cli-harness":
       return tr("CLI 接入", "CLI Harness");
+    case "extension":
+      return tr("扩展", "Extension");
     case "event-bridge":
       return tr("事件渠道", "Event Bridge");
     case "usage-probe":
@@ -24,7 +26,7 @@ function knownKindLabel(kind: string): string | undefined {
   }
 }
 
-const KNOWN_KIND_ORDER = ["cli-harness", "event-bridge", "usage-probe", "tool"];
+const KNOWN_KIND_ORDER = ["cli-harness", "extension", "event-bridge", "usage-probe", "tool"];
 const OFFICIAL_REPO_SUBSTR = "meow-club/clowder-ai-air-plugin";
 
 export function normalizePluginKind(raw?: string): string {

@@ -251,11 +251,19 @@ func (m *Manifest) Validate() error {
 		m.Version = "0.0.0"
 	}
 	m.Kind = strings.ToLower(strings.TrimSpace(m.Kind))
+	if m.Icon != "" {
+		icon, err := sanitizeAssetRelPath(m.Icon)
+		if err != nil {
+			return fmt.Errorf("插件 %q icon 路径无效: %w", m.ID, err)
+		}
+		m.Icon = icon
+	}
 	if m.SchemaVersion == ExtensionSchemaVer {
 		if m.Kind != "extension" {
 			return fmt.Errorf("插件 %q 的 schemaVersion=2 仅支持 kind extension", m.ID)
 		}
-		m.Icon, m.CatCafe, m.Binary, m.Runtime = "", nil, BinarySpec{}, RuntimeSpec{}
+		m.Color = strings.TrimSpace(m.Color)
+		m.CatCafe, m.Binary, m.Runtime = nil, BinarySpec{}, RuntimeSpec{}
 		m.Auth, m.Library, m.Accounts, m.Usage, m.CLIUpdate, m.Hook = nil, nil, nil, nil, nil, nil
 		entries, slots, exts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for i := range m.UiSlots {
@@ -297,11 +305,6 @@ func (m *Manifest) Validate() error {
 	if m.Runtime.Protocol != "acp" {
 		return fmt.Errorf("插件 %q 使用了暂不支持的 runtime.protocol %q（当前支持 acp）", m.ID, m.Runtime.Protocol)
 	}
-	if m.Icon != "" {
-		if _, err := sanitizeAssetRelPath(m.Icon); err != nil {
-			return fmt.Errorf("插件 %q icon 路径无效: %w", m.ID, err)
-		}
-	}
 	if m.CatCafe != nil && m.CatCafe.Avatar != "" {
 		if _, err := sanitizeAssetRelPath(m.CatCafe.Avatar); err != nil {
 			return fmt.Errorf("插件 %q catCafe.avatar 路径无效: %w", m.ID, err)
@@ -324,8 +327,7 @@ func sanitizeAssetRelPath(rel string) (string, error) {
 	if strings.HasPrefix(rel, "/") || strings.Contains(rel, ":") {
 		return "", errors.New("asset path must be relative")
 	}
-	cleaned := path.Clean("/" + rel)
-	cleaned = strings.TrimPrefix(cleaned, "/")
+	cleaned := path.Clean(rel)
 	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
 		return "", errors.New("asset path escapes plugin directory")
 	}
@@ -340,8 +342,8 @@ func sanitizeAssetRelPath(rel string) (string, error) {
 }
 
 // resolveAssetFile maps a validated relative asset URL path to an absolute OS path inside pluginDir.
-// It accepts both "icon.png" (mapped to assets/icon.png if present, else icon.png) and "assets/icon.png".
-func resolveAssetFile(pluginDir, rel string) (string, error) {
+// Only legacy CLI assets may look up "icon.png" under assets/ first.
+func resolveAssetFile(pluginDir, rel string, allowAssetsFallback bool) (string, error) {
 	cleaned, err := sanitizeAssetRelPath(rel)
 	if err != nil {
 		return "", err
@@ -351,7 +353,7 @@ func resolveAssetFile(pluginDir, rel string) (string, error) {
 		return "", err
 	}
 	candidates := []string{cleaned}
-	if !strings.HasPrefix(cleaned, "assets/") {
+	if allowAssetsFallback && !strings.HasPrefix(cleaned, "assets/") {
 		candidates = []string{path.Join("assets", cleaned), cleaned}
 	}
 	for _, cand := range candidates {
@@ -361,15 +363,18 @@ func resolveAssetFile(pluginDir, rel string) (string, error) {
 			return "", errors.New("asset path escapes plugin directory")
 		}
 		if st, err := os.Stat(absTarget); err == nil && !st.IsDir() {
-			if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
-				if realTarget, err := filepath.EvalSymlinks(absTarget); err == nil {
-					if !procutil.HasPathPrefix(realTarget, realRoot) {
-						return "", errors.New("asset symlink escapes plugin directory")
-					}
-					return realTarget, nil
-				}
+			realRoot, err := filepath.EvalSymlinks(absRoot)
+			if err != nil {
+				return "", err
 			}
-			return absTarget, nil
+			realTarget, err := filepath.EvalSymlinks(absTarget)
+			if err != nil {
+				return "", err
+			}
+			if !procutil.HasPathPrefix(realTarget, realRoot) {
+				return "", errors.New("asset symlink escapes plugin directory")
+			}
+			return realTarget, nil
 		}
 	}
 	return "", os.ErrNotExist

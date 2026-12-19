@@ -33,6 +33,9 @@ func (p *loadedPlugin) iconURL() string {
 	if p.Manifest.Icon == "" {
 		return ""
 	}
+	if _, err := resolveAssetFile(p.Dir, p.Manifest.Icon, p.Manifest.Kind != "extension"); err != nil {
+		return ""
+	}
 	return pluginAssetURL(p.Manifest.ID, p.Manifest.Icon)
 }
 
