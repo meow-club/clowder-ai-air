@@ -5,7 +5,6 @@ import {
   Copy,
   ExternalLink,
   Github,
-  Globe,
   Lightbulb,
   Loader2,
   MessageSquarePlus,
@@ -404,7 +403,7 @@ export function FeedbackView({
     : statusError
       ? "gh 状态检测失败，将在浏览器中预填 Issue"
       : ghReady
-        ? "将公开提交到 GitHub"
+        ? ""
         : !status?.ghInstalled
           ? "未安装 gh，将在浏览器中预填 Issue"
           : "gh 未登录，将在浏览器中预填 Issue";
@@ -426,11 +425,6 @@ export function FeedbackView({
   return (
     <div className="settings-body feedback-body">
       <div className="inset-group feedback-card">
-        <div className="feedback-public-note" role="note">
-          <Globe size={13} aria-hidden="true" />
-          <span>内容会公开提交到 GitHub，发送前自动脱敏密钥与本机路径。</span>
-        </div>
-
         <div className="feedback-field" role="group" aria-label="问题类型">
           <span className="feedback-label">问题类型</span>
           <div className="feedback-type-group">
@@ -535,22 +529,24 @@ export function FeedbackView({
                     : "打开浏览器并复制正文"}
             </span>
           </button>
+          {!statusLoading && (
+            <button type="button" className="feedback-link-btn feedback-refresh-btn" onClick={() => void refreshStatus()}>
+              <RefreshCw size={11} aria-hidden="true" />
+              <span>重新检测</span>
+            </button>
+          )}
         </div>
 
-        <div className="feedback-hint">
-          <span>{statusHint}</span>
-          <div className="feedback-hint-actions">
+        {(statusHint || statusAction) && (
+          <div className="feedback-hint">
+            {statusHint && <span>{statusHint}</span>}
             {statusAction && (
-              <button type="button" className="feedback-link-btn" onClick={statusAction.run}>{statusAction.label}</button>
-            )}
-            {!statusLoading && (
-              <button type="button" className="feedback-link-btn" onClick={() => void refreshStatus()}>
-                <RefreshCw size={11} aria-hidden="true" />
-                <span>重新检测</span>
-              </button>
+              <div className="feedback-hint-actions">
+                <button type="button" className="feedback-link-btn" onClick={statusAction.run}>{statusAction.label}</button>
+              </div>
             )}
           </div>
-        </div>
+        )}
 
         {error && (
           <div className="msg-error" role="alert">
