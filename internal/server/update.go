@@ -59,7 +59,14 @@ func copyUpdateStatus(src updater.UpdateStatus) updater.UpdateStatus {
 	out := src
 	if len(src.Releases) > 0 {
 		rels := make([]updater.UpdateReleaseNote, len(src.Releases))
-		copy(rels, src.Releases)
+		for i, rel := range src.Releases {
+			if len(rel.Items) > 0 {
+				items := make([]updater.ChangelogItem, len(rel.Items))
+				copy(items, rel.Items)
+				rel.Items = items
+			}
+			rels[i] = rel
+		}
 		out.Releases = rels
 	}
 	if len(src.WorkingTopics) > 0 {
@@ -215,6 +222,65 @@ func (s *Server) handleGetUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		snap.Channel = ch
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleGetChangelog(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	mgr := s.ensureUpdateMgr()
+	snap := mgr.snapshot()
+	q := r.URL.Query()
+
+	channel := updater.ChannelStable
+	if rawCh := strings.TrimSpace(q.Get("channel")); rawCh != "" {
+		if parsed, ok := updater.NormalizeReleaseChannel(rawCh); ok {
+			channel = parsed
+		}
+	} else if ch, err := s.updateChannel(r.Context()); err == nil {
+		channel = ch
+	}
+
+	limit := 0
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+			limit = n
+		}
+	}
+
+	var extra []updater.ChangelogEntry
+	for _, rel := range snap.Releases {
+		if len(rel.Items) == 0 {
+			continue
+		}
+		ver := updater.NormalizeVersionTag(rel.Tag)
+		if ver == "" {
+			continue
+		}
+		date := strings.TrimSpace(rel.PublishedAt)
+		if len(date) >= 10 {
+			date = date[:10]
+		}
+		extra = append(extra, updater.ChangelogEntry{
+			Version: ver,
+			Date:    date,
+			Items:   rel.Items,
+		})
+	}
+
+	entries := updater.MergeChangelogEntries(updater.EmbeddedChangelog(), extra)
+	curVer := strings.TrimSpace(s.version)
+	if curVer == "" {
+		curVer = snap.CurrentVersion
+	}
+
+	res := updater.SelectChangelog(updater.ChangelogQuery{
+		Entries:        entries,
+		CurrentVersion: curVer,
+		From:           q.Get("from"),
+		To:             q.Get("to"),
+		Channel:        channel,
+		Limit:          limit,
+	})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {

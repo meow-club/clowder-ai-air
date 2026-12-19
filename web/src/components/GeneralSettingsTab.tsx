@@ -21,6 +21,7 @@ import {
   checkForAppUpdate,
   getAppUpdateState,
   isPrereleaseVersion,
+  openChangelogModal,
   openUpdateModal,
   setAutoCheck,
   setUpdateChannel,
@@ -1100,6 +1101,13 @@ export function GeneralSettingsTab({
             </div>
           </div>
           <div className="general-row-ctrl">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => openChangelogModal()}
+            >
+              <span>更新日志</span>
+            </button>
             {updateState.autoCheck && updateState.status.available ? (
               <button
                 type="button"

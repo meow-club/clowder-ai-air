@@ -1,5 +1,14 @@
-import type { UpdateChannel, UpdateStatus } from "./desktopBridge";
-export type { DesktopUpdateState, UpdateChannel, UpdateReleaseNote, UpdateStatus } from "./desktopBridge";
+import type { ChangelogResponse, UpdateChannel, UpdateStatus } from "./desktopBridge";
+export type {
+  ChangelogCategory,
+  ChangelogEntry,
+  ChangelogItem,
+  ChangelogResponse,
+  DesktopUpdateState,
+  UpdateChannel,
+  UpdateReleaseNote,
+  UpdateStatus,
+} from "./desktopBridge";
 import { relayClient } from "./relayClient.ts";
 import type {
   FeedbackStatus,
@@ -1325,6 +1334,18 @@ export const api = {
       timeoutMs: 60_000,
     }),
   getUpdateStatus: () => req<UpdateStatus>("/api/v1/update/status"),
+  getChangelog: (
+    params?: { from?: string; to?: string; limit?: number; channel?: UpdateChannel },
+    signal?: AbortSignal,
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.from) sp.set("from", params.from);
+    if (params?.to) sp.set("to", params.to);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    if (params?.channel) sp.set("channel", params.channel);
+    const qs = sp.toString();
+    return req<ChangelogResponse>(`/api/v1/update/changelog${qs ? `?${qs}` : ""}`, { signal });
+  },
   getAutoCheck: () => req<{ enabled: boolean }>("/api/v1/update/auto-check"),
   setAutoCheck: (enabled: boolean) =>
     req<{ enabled: boolean }>("/api/v1/update/auto-check", {

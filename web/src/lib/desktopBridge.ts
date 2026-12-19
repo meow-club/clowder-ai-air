@@ -57,10 +57,35 @@ export type DesktopUpdateState =
 
 export type UpdateChannel = "stable" | "beta";
 
+export type ChangelogCategory = "feature" | "improvement" | "fix";
+
+export interface ChangelogItem {
+  category: ChangelogCategory;
+  text: string;
+}
+
+export interface ChangelogEntry {
+  version: string;
+  date?: string;
+  items: ChangelogItem[];
+}
+
+export interface ChangelogResponse {
+  currentVersion: string;
+  fromVersion?: string;
+  toVersion?: string;
+  totalReleases: number;
+  displayedReleases: number;
+  rangeStart?: string;
+  rangeEnd?: string;
+  releases: ChangelogEntry[];
+}
+
 export interface UpdateReleaseNote {
   tag: string;
   name?: string;
   body?: string;
+  items?: ChangelogItem[];
   htmlUrl?: string;
   publishedAt?: string;
   prerelease?: boolean;

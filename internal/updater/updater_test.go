@@ -522,6 +522,12 @@ func TestResolveUIReleaseNotesPrefersChangelogJSON(t *testing.T) {
 	if notes[1].HTMLURL != "https://github.com/test/clowder/releases/tag/v2.0.12" || notes[1].PublishedAt != "2026-12-16" {
 		t.Fatalf("unexpected intermediate release metadata: %+v", notes[1])
 	}
+	if len(notes[0].Items) != 3 || notes[0].Items[0].Category != "fix" || notes[0].Items[1].Category != "feature" {
+		t.Fatalf("expected structured items on release note, got %+v", notes[0].Items)
+	}
+	if len(notes[1].Items) != 1 || notes[1].Items[0].Text != "无穷模式目标" {
+		t.Fatalf("expected structured items on intermediate release note, got %+v", notes[1].Items)
+	}
 
 	// 2. Up-to-date modal (includeHistory=false) -> only v2.0.13 from changelog.json.
 	bodyUpToDate, notesUpToDate := ResolveUIReleaseNotes(srv.URL, "test/clowder", "v2.0.13", latest, false)
@@ -685,5 +691,73 @@ func TestReleaseNotesFromChangelogForChannelFiltersPrereleases(t *testing.T) {
 	betaNotes := ReleaseNotesFromChangelogForChannel("test/clowder", "v2.0.17", "v2.1.0-beta.2", &Release{TagName: "v2.1.0-beta.2", Prerelease: true}, entries, ChannelBeta, true)
 	if len(betaNotes) != 2 || betaNotes[0].Tag != "v2.1.0-beta.2" || !betaNotes[0].Prerelease || betaNotes[1].Tag != "v2.1.0-beta.1" || !betaNotes[1].Prerelease {
 		t.Fatalf("beta channel should include beta history, got %+v", betaNotes)
+	}
+}
+
+func TestEmbeddedChangelogAndSelectChangelog(t *testing.T) {
+	embedded := EmbeddedChangelog()
+	if len(embedded) == 0 {
+		t.Fatal("expected bundled changelog.json to contain releases")
+	}
+	if len(embedded[0].Items) == 0 {
+		t.Fatalf("expected latest embedded release %q to have structured items", embedded[0].Version)
+	}
+
+	sample := []ChangelogEntry{
+		{Version: "2.1.0", Date: "2026-12-20", Items: []ChangelogItem{{Category: "feature", Text: "正式版"}}},
+		{Version: "2.1.0-beta.1", Date: "2026-12-19", Items: []ChangelogItem{{Category: "fix", Text: "Beta 修复"}}},
+		{Version: "2.0.27", Date: "2026-12-19", Items: []ChangelogItem{{Category: "feature", Text: "v27 新功能"}}},
+		{Version: "2.0.26", Date: "2026-12-18", Items: []ChangelogItem{{Category: "improvement", Text: "v26 改进"}}},
+		{Version: "2.0.25", Date: "2026-12-17", Items: []ChangelogItem{{Category: "fix", Text: "v25 修复"}}},
+	}
+
+	// Range query on stable channel skips intermediate beta.
+	stableRange := SelectChangelog(ChangelogQuery{
+		Entries:        sample,
+		CurrentVersion: "v2.0.25",
+		From:           "2.0.25",
+		To:             "2.1.0",
+		Channel:        ChannelStable,
+	})
+	if stableRange.TotalReleases != 3 || stableRange.DisplayedReleases != 3 {
+		t.Fatalf("expected 3 stable releases (2.1.0, 2.0.27, 2.0.26), got %+v", stableRange)
+	}
+	if stableRange.RangeEnd != "2.1.0" || stableRange.RangeStart != "2.0.26" {
+		t.Fatalf("unexpected range bounds: %+v", stableRange)
+	}
+
+	// Beta channel keeps prerelease in range and respects limit.
+	betaRange := SelectChangelog(ChangelogQuery{
+		Entries:        sample,
+		CurrentVersion: "v2.0.25",
+		From:           "2.0.25",
+		To:             "2.1.0",
+		Channel:        ChannelBeta,
+		Limit:          2,
+	})
+	if betaRange.TotalReleases != 4 || betaRange.DisplayedReleases != 2 {
+		t.Fatalf("expected total=4 displayed=2, got %+v", betaRange)
+	}
+	if betaRange.Releases[0].Version != "2.1.0" || betaRange.Releases[1].Version != "2.1.0-beta.1" {
+		t.Fatalf("unexpected beta sliced releases: %+v", betaRange.Releases)
+	}
+
+	// Dev build without explicit `to` returns all stable entries without empty truncation.
+	devHist := SelectChangelog(ChangelogQuery{
+		Entries:        sample,
+		CurrentVersion: "dev",
+		Channel:        ChannelStable,
+	})
+	if devHist.DisplayedReleases != 4 {
+		t.Fatalf("dev history should return all 4 stable releases, got %+v", devHist)
+	}
+
+	// Merge prefers remote extra entry for the same version and prepends newer versions.
+	merged := MergeChangelogEntries(sample[2:], []ChangelogEntry{
+		{Version: "2.0.28", Date: "2026-12-21", Items: []ChangelogItem{{Category: "feature", Text: "远端新版"}}},
+		{Version: "2.0.27", Date: "2026-12-19", Items: []ChangelogItem{{Category: "feature", Text: "远端覆盖 v27"}}},
+	})
+	if len(merged) != 4 || merged[0].Version != "2.0.28" || merged[1].Items[0].Text != "远端覆盖 v27" {
+		t.Fatalf("unexpected merged changelog entries: %+v", merged)
 	}
 }

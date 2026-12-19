@@ -8,12 +8,18 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	clowder "github.com/meow-club/clowder-ai-air"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
-const defaultRawBase = "https://raw.githubusercontent.com"
+const (
+	defaultRawBase        = "https://raw.githubusercontent.com"
+	defaultChangelogLimit = 40
+	maxChangelogLimit     = 100
+)
 
 var githubRawBase = defaultRawBase
 
@@ -28,6 +34,250 @@ type ChangelogEntry struct {
 	Version string          `json:"version"`
 	Date    string          `json:"date,omitempty"`
 	Items   []ChangelogItem `json:"items"`
+}
+
+// ChangelogQuery configures version filtering for SelectChangelog.
+type ChangelogQuery struct {
+	Entries        []ChangelogEntry
+	CurrentVersion string
+	From           string
+	To             string
+	Channel        ReleaseChannel
+	Limit          int
+}
+
+// ChangelogResponse is the structured payload returned by GET /api/v1/update/changelog.
+type ChangelogResponse struct {
+	CurrentVersion    string           `json:"currentVersion"`
+	FromVersion       string           `json:"fromVersion,omitempty"`
+	ToVersion         string           `json:"toVersion,omitempty"`
+	TotalReleases     int              `json:"totalReleases"`
+	DisplayedReleases int              `json:"displayedReleases"`
+	RangeStart        string           `json:"rangeStart,omitempty"`
+	RangeEnd          string           `json:"rangeEnd,omitempty"`
+	Releases          []ChangelogEntry `json:"releases"`
+}
+
+var (
+	embeddedChangelogOnce sync.Once
+	embeddedChangelogData []ChangelogEntry
+)
+
+func normalizeChangelogCategory(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "feature":
+		return "feature"
+	case "improvement":
+		return "improvement"
+	case "fix":
+		return "fix"
+	default:
+		return ""
+	}
+}
+
+func cloneChangelogItems(src []ChangelogItem) []ChangelogItem {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]ChangelogItem, len(src))
+	copy(out, src)
+	return out
+}
+
+func cloneChangelogEntries(src []ChangelogEntry) []ChangelogEntry {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]ChangelogEntry, len(src))
+	for i, e := range src {
+		out[i] = ChangelogEntry{
+			Version: e.Version,
+			Date:    e.Date,
+			Items:   cloneChangelogItems(e.Items),
+		}
+	}
+	return out
+}
+
+// ParseChangelogJSON parses, normalizes, deduplicates, and sorts changelog.json entries (newest first).
+func ParseChangelogJSON(data []byte) ([]ChangelogEntry, error) {
+	var raw []ChangelogEntry
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]ChangelogEntry, 0, len(raw))
+	seen := map[string]bool{}
+	for _, entry := range raw {
+		ver := NormalizeVersionTag(entry.Version)
+		if ver == "" || seen[ver] {
+			continue
+		}
+		seen[ver] = true
+		items := make([]ChangelogItem, 0, len(entry.Items))
+		for _, it := range entry.Items {
+			cat := normalizeChangelogCategory(it.Category)
+			txt := strings.TrimSpace(it.Text)
+			if cat == "" || txt == "" {
+				continue
+			}
+			items = append(items, ChangelogItem{Category: cat, Text: txt})
+		}
+		if len(items) == 0 {
+			continue
+		}
+		out = append(out, ChangelogEntry{
+			Version: ver,
+			Date:    strings.TrimSpace(entry.Date),
+			Items:   items,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return IsNewerVersion(out[j].Version, out[i].Version)
+	})
+	return out, nil
+}
+
+// EmbeddedChangelog returns a copy of the structured changelog entries bundled with the binary.
+func EmbeddedChangelog() []ChangelogEntry {
+	embeddedChangelogOnce.Do(func() {
+		entries, err := ParseChangelogJSON(clowder.EmbeddedChangelogJSON)
+		if err == nil {
+			embeddedChangelogData = entries
+		}
+	})
+	return cloneChangelogEntries(embeddedChangelogData)
+}
+
+// MergeChangelogEntries merges extra entries (e.g. from a newer remote release) onto primary
+// entries, preferring extra when both define the same version, sorted newest first.
+func MergeChangelogEntries(primary, extra []ChangelogEntry) []ChangelogEntry {
+	if len(extra) == 0 {
+		return cloneChangelogEntries(primary)
+	}
+	byVer := make(map[string]ChangelogEntry, len(primary)+len(extra))
+	for _, e := range primary {
+		ver := NormalizeVersionTag(e.Version)
+		if ver == "" || len(e.Items) == 0 {
+			continue
+		}
+		byVer[ver] = ChangelogEntry{
+			Version: ver,
+			Date:    strings.TrimSpace(e.Date),
+			Items:   cloneChangelogItems(e.Items),
+		}
+	}
+	for _, e := range extra {
+		ver := NormalizeVersionTag(e.Version)
+		if ver == "" || len(e.Items) == 0 {
+			continue
+		}
+		byVer[ver] = ChangelogEntry{
+			Version: ver,
+			Date:    strings.TrimSpace(e.Date),
+			Items:   cloneChangelogItems(e.Items),
+		}
+	}
+	out := make([]ChangelogEntry, 0, len(byVer))
+	for _, e := range byVer {
+		out = append(out, e)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return IsNewerVersion(out[j].Version, out[i].Version)
+	})
+	return out
+}
+
+func cleanBaseSemver(raw string) (string, bool) {
+	norm := describeSuffix.ReplaceAllString(NormalizeVersionTag(raw), "")
+	if norm == "" {
+		return "", false
+	}
+	if _, ok := parseSemver(norm); !ok {
+		return "", false
+	}
+	return norm, true
+}
+
+// SelectChangelog filters and slices structured changelog entries for in-app history and update views.
+func SelectChangelog(q ChangelogQuery) ChangelogResponse {
+	entries := q.Entries
+	if entries == nil {
+		entries = EmbeddedChangelog()
+	}
+	ch, ok := NormalizeReleaseChannel(string(q.Channel))
+	if !ok {
+		ch = ChannelStable
+	}
+	curDisplay := NormalizeVersionTag(q.CurrentVersion)
+	curBase, curValid := cleanBaseSemver(q.CurrentVersion)
+	fromNorm := NormalizeVersionTag(q.From)
+	fromBase, hasValidFrom := cleanBaseSemver(q.From)
+
+	toNorm := NormalizeVersionTag(q.To)
+	toBase := ""
+	hasValidTo := false
+	if toNorm != "" {
+		toBase, hasValidTo = cleanBaseSemver(toNorm)
+	} else if curValid {
+		toNorm = curBase
+		toBase = curBase
+		hasValidTo = true
+	}
+
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultChangelogLimit
+	} else if limit > maxChangelogLimit {
+		limit = maxChangelogLimit
+	}
+
+	matched := make([]ChangelogEntry, 0, len(entries))
+	for _, entry := range entries {
+		verNorm := NormalizeVersionTag(entry.Version)
+		if verNorm == "" || len(entry.Items) == 0 {
+			continue
+		}
+		isPre := IsPrereleaseVersion(verNorm)
+		if ch != ChannelBeta && isPre && verNorm != toBase && verNorm != curBase {
+			continue
+		}
+		if hasValidTo && IsNewerVersion(toBase, verNorm) {
+			continue
+		}
+		if hasValidFrom && !IsNewerVersion(fromBase, verNorm) {
+			continue
+		}
+		matched = append(matched, ChangelogEntry{
+			Version: verNorm,
+			Date:    strings.TrimSpace(entry.Date),
+			Items:   cloneChangelogItems(entry.Items),
+		})
+	}
+
+	total := len(matched)
+	sliced := matched
+	if len(sliced) > limit {
+		sliced = sliced[:limit]
+	}
+
+	rangeStart := ""
+	rangeEnd := ""
+	if len(sliced) > 0 {
+		rangeEnd = sliced[0].Version
+		rangeStart = sliced[len(sliced)-1].Version
+	}
+
+	return ChangelogResponse{
+		CurrentVersion:    curDisplay,
+		FromVersion:       fromNorm,
+		ToVersion:         toNorm,
+		TotalReleases:     total,
+		DisplayedReleases: len(sliced),
+		RangeStart:        rangeStart,
+		RangeEnd:          rangeEnd,
+		Releases:          sliced,
+	}
 }
 
 // FetchChangelog fetches and parses changelog.json at the given git ref (typically a release tag).
@@ -58,41 +308,11 @@ func FetchChangelog(repo, ref, currentVersion string) ([]ChangelogEntry, error) 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	var raw []ChangelogEntry
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&raw); err != nil {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
 		return nil, err
 	}
-
-	out := make([]ChangelogEntry, 0, len(raw))
-	seen := map[string]bool{}
-	for _, entry := range raw {
-		ver := NormalizeVersionTag(entry.Version)
-		if ver == "" || seen[ver] {
-			continue
-		}
-		seen[ver] = true
-		items := make([]ChangelogItem, 0, len(entry.Items))
-		for _, it := range entry.Items {
-			cat := strings.TrimSpace(it.Category)
-			txt := strings.TrimSpace(it.Text)
-			if cat == "" || txt == "" {
-				continue
-			}
-			items = append(items, ChangelogItem{Category: cat, Text: txt})
-		}
-		if len(items) == 0 {
-			continue
-		}
-		out = append(out, ChangelogEntry{
-			Version: ver,
-			Date:    strings.TrimSpace(entry.Date),
-			Items:   items,
-		})
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return IsNewerVersion(out[j].Version, out[i].Version)
-	})
-	return out, nil
+	return ParseChangelogJSON(data)
 }
 
 // FormatChangelogEntryMarkdown renders a structured changelog entry into clean Chinese Markdown
@@ -181,8 +401,17 @@ func ReleaseNotesFromChangelogForChannel(repo, currentVersion, targetTag string,
 		} else if verNorm != targetNorm {
 			continue
 		}
+		items := make([]ChangelogItem, 0, len(entry.Items))
+		for _, it := range entry.Items {
+			cat := normalizeChangelogCategory(it.Category)
+			txt := strings.TrimSpace(it.Text)
+			if cat == "" || txt == "" {
+				continue
+			}
+			items = append(items, ChangelogItem{Category: cat, Text: txt})
+		}
 		body := FormatChangelogEntryMarkdown(entry)
-		if body == "" {
+		if body == "" || len(items) == 0 {
 			continue
 		}
 		tag := "v" + verNorm
@@ -190,6 +419,7 @@ func ReleaseNotesFromChangelogForChannel(repo, currentVersion, targetTag string,
 			Tag:         tag,
 			Name:        "Clowder AI " + tag,
 			Body:        body,
+			Items:       items,
 			HTMLURL:     fmt.Sprintf("%s/%s/releases/tag/%s", webBase, repo, url.PathEscape(tag)),
 			PublishedAt: entry.Date,
 			Prerelease:  isPre,

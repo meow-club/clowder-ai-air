@@ -19,12 +19,13 @@ const (
 
 // UpdateReleaseNote captures one release's changelog metadata for the UI modal.
 type UpdateReleaseNote struct {
-	Tag         string `json:"tag"`
-	Name        string `json:"name,omitempty"`
-	Body        string `json:"body,omitempty"`
-	HTMLURL     string `json:"htmlUrl,omitempty"`
-	PublishedAt string `json:"publishedAt,omitempty"`
-	Prerelease  bool   `json:"prerelease,omitempty"`
+	Tag         string          `json:"tag"`
+	Name        string          `json:"name,omitempty"`
+	Body        string          `json:"body,omitempty"`
+	Items       []ChangelogItem `json:"items,omitempty"`
+	HTMLURL     string          `json:"htmlUrl,omitempty"`
+	PublishedAt string          `json:"publishedAt,omitempty"`
+	Prerelease  bool            `json:"prerelease,omitempty"`
 }
 
 // UpdateStatus is the unified JSON payload shared by desktop bridge and server update APIs.

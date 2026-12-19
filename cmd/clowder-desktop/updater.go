@@ -120,7 +120,14 @@ func (u *desktopUpdater) copyStatusLocked() updater.UpdateStatus {
 	st := u.status
 	if len(st.Releases) > 0 {
 		rels := make([]updater.UpdateReleaseNote, len(st.Releases))
-		copy(rels, st.Releases)
+		for i, rel := range st.Releases {
+			if len(rel.Items) > 0 {
+				items := make([]updater.ChangelogItem, len(rel.Items))
+				copy(items, rel.Items)
+				rel.Items = items
+			}
+			rels[i] = rel
+		}
 		st.Releases = rels
 	}
 	if len(st.WorkingTopics) > 0 {

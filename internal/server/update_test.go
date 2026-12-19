@@ -341,3 +341,44 @@ func TestUpdateChannelEndpointsAndSwitching(t *testing.T) {
 		t.Fatalf("expected natural convergence (no downgrade from v2.1.0-beta.2 to v2.0.17), got %+v", st)
 	}
 }
+
+func TestUpdateChangelogEndpoint(t *testing.T) {
+	s := newUpdateTestServer(t)
+	s.SetVersion("v2.0.26")
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/update/changelog?limit=3", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/update/changelog code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+	}
+	var res updater.ChangelogResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.CurrentVersion != "2.0.26" || res.ToVersion != "2.0.26" {
+		t.Fatalf("unexpected versions: %+v", res)
+	}
+	if res.DisplayedReleases != 3 || res.TotalReleases < 3 {
+		t.Fatalf("expected 3 displayed releases, got %+v", res)
+	}
+	if res.Releases[0].Version != "2.0.26" || len(res.Releases[0].Items) == 0 {
+		t.Fatalf("expected first release to be 2.0.26 with structured items, got %+v", res.Releases[0])
+	}
+
+	// Range filter returns strictly newer versions up to `to`.
+	recRange := httptest.NewRecorder()
+	s.Handler().ServeHTTP(recRange, httptest.NewRequest(http.MethodGet, "/api/v1/update/changelog?from=2.0.24&to=2.0.26", nil))
+	if recRange.Code != http.StatusOK {
+		t.Fatalf("range query code=%d body=%s", recRange.Code, recRange.Body.String())
+	}
+	var rangeRes updater.ChangelogResponse
+	if err := json.Unmarshal(recRange.Body.Bytes(), &rangeRes); err != nil {
+		t.Fatal(err)
+	}
+	if rangeRes.DisplayedReleases != 2 || rangeRes.RangeEnd != "2.0.26" || rangeRes.RangeStart != "2.0.25" {
+		t.Fatalf("expected [2.0.26, 2.0.25], got %+v", rangeRes)
+	}
+}

@@ -1,4 +1,5 @@
 import { api, subscribeGlobalEvents, type UpdateChannel, type UpdateStatus } from "./api.ts";
+import type { UpdateModalMode } from "./changelogView.ts";
 import {
   applyDesktopUpdate,
   checkDesktopUpdate,
@@ -16,6 +17,7 @@ export interface AppUpdateViewState {
   status: UpdateStatus;
   dismissed: boolean;
   modalOpen: boolean;
+  modalMode: UpdateModalMode;
   reloadNeeded: boolean;
   reloadVersion: string;
   checking: boolean;
@@ -78,6 +80,7 @@ let state: AppUpdateViewState = {
   status: DEFAULT_STATUS,
   dismissed: false,
   modalOpen: false,
+  modalMode: "update",
   reloadNeeded: false,
   reloadVersion: "",
   checking: false,
@@ -155,6 +158,7 @@ export function resetAppUpdateForTest(): void {
     status: DEFAULT_STATUS,
     dismissed: false,
     modalOpen: false,
+    modalMode: "update",
     reloadNeeded: false,
     reloadVersion: "",
     checking: false,
@@ -342,7 +346,7 @@ export async function checkForAppUpdate(options?: {
     if (next) {
       applyIncomingStatus(next);
       if (next.available && options?.openModalOnAvailable) {
-        setState({ modalOpen: true });
+        setState({ modalOpen: true, modalMode: "update" });
       }
       return next;
     }
@@ -402,7 +406,15 @@ export async function applyAppUpdate(): Promise<void> {
 }
 
 export function openUpdateModal(keepError = false): void {
-  setState(keepError ? { modalOpen: true } : { modalOpen: true, actionError: "" });
+  setState(
+    keepError
+      ? { modalOpen: true, modalMode: "update" }
+      : { modalOpen: true, modalMode: "update", actionError: "" },
+  );
+}
+
+export function openChangelogModal(): void {
+  setState({ modalOpen: true, modalMode: "history", actionError: "" });
 }
 
 export function closeUpdateModal(): void {
@@ -449,7 +461,7 @@ export function startAppUpdateMonitor(): () => void {
   if (useDesktopBridgeUpdates()) {
     unsubDesktop = subscribeDesktopUpdateEvents({
       onUpdateState: (st) => applyIncomingStatus(st),
-      onOpenModal: () => setState({ modalOpen: true, dismissed: false }),
+      onOpenModal: () => setState({ modalOpen: true, modalMode: "update", dismissed: false }),
     });
   }
 
