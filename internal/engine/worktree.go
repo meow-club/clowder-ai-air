@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -144,9 +145,9 @@ func extractPathsFromToolInput(toolName, rawInput, cwd string) []string {
 
 // SnapshotWorktreeSignals collects live active slots and recent historical topic/agent signals
 // for topics sharing any of the given project root paths.
-func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []string) []WorktreeAgentSignal {
+func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []string) ([]WorktreeAgentSignal, error) {
 	if e == nil || e.store == nil {
-		return nil
+		return nil, errors.New("worktree signals unavailable")
 	}
 	rootSet := map[string]struct{}{}
 	for _, r := range projectRoots {
@@ -160,11 +161,11 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 
 	topics, err := e.store.ListTopics(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	agentMap := make(map[string]store.Agent, len(agents))
 	for _, a := range agents {
@@ -270,7 +271,10 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 	// keep their topic & agent attribution even across restarts).
 	for _, tp := range relatedTopics {
 		msgs, mErr := e.store.ListMessages(ctx, tp.ID, 0)
-		if mErr != nil || len(msgs) == 0 {
+		if mErr != nil {
+			return nil, mErr
+		}
+		if len(msgs) == 0 {
 			continue
 		}
 		primaryCwd := ""
@@ -347,5 +351,5 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 		}
 		return out[i].TopicID < out[j].TopicID
 	})
-	return out
+	return out, nil
 }

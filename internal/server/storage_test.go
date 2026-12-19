@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -32,7 +35,16 @@ func TestStorageEndpoints(t *testing.T) {
 		return w.Code
 	}
 	const local = "127.0.0.1"
-	for _, route := range []string{"snapshot", "scan", "scan/cancel", "clean", "reveal"} {
+	if request("POST", "clean-worktrees", "{}", "192.0.2.3") != 403 {
+		t.Fatal("accepted remote batch")
+	}
+	const batchItem = `{"kind":"merged_worktree","targetId":"a","projectId":"p"}`
+	for _, body := range []string{"{}", `{"targets":[` + batchItem + "," + batchItem + `]}`, `{"targets":[` + batchItem + `,{"kind":"rotated_log"}]}`, `{"targets":[` + batchItem + `],"path":"outside"}`} {
+		if request("POST", "clean-worktrees", body, local) != 400 {
+			t.Fatal(body)
+		}
+	}
+	for _, route := range []string{"snapshot", "scan", "scan/cancel", "clean-worktrees", "clean", "reveal"} {
 		method := "POST"
 		if route == "snapshot" {
 			method = "GET"
@@ -137,6 +149,23 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 	if target.CleanKind != "merged_worktree" {
 		t.Fatal(items)
 	}
+	broken, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.engine = engine.New(broken, runtime.NewDefaultRegistry())
+	broken.Close()
+	var failure *storage.WorktreeError
+	if err := s.removeStorageWorktree(ctx, target); !errors.As(err, &failure) || failure.Reason != "check_failed" {
+		t.Fatalf("signal failure: %v", err)
+	}
+	s.engine = nil
+	mustRunGit(t, repo, "worktree", "lock", "--reason", "testing", tree)
+	if err := s.removeStorageWorktree(ctx, target); !errors.As(err, &failure) || failure.Reason != "locked" {
+		t.Fatalf("locked: %v", err)
+	}
+	mustRunGit(t, repo, "worktree", "unlock", tree)
+	mustRunGit(t, repo, "config", "status.showUntrackedFiles", "no")
 	draft := filepath.Join(tree, "draft")
 	if err := os.WriteFile(draft, []byte("draft"), 0600); err != nil {
 		t.Fatal(err)

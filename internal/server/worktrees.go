@@ -53,6 +53,7 @@ type parsedWorktree struct {
 	Path     string
 	Head     string
 	Branch   string
+	Locked   bool
 	Detached bool
 	Bare     bool
 	Prunable bool
@@ -124,6 +125,8 @@ func parseGitWorktreePorcelain(raw string) []parsedWorktree {
 			cur.Detached = true
 		case line == "bare":
 			cur.Bare = true
+		case line == "locked" || strings.HasPrefix(line, "locked "):
+			cur.Locked = true
 		case line == "prunable" || strings.HasPrefix(line, "prunable "):
 			cur.Prunable = true
 		}
@@ -169,6 +172,11 @@ func formatAgentWorktreeActivity(displayName, rawActivity string) string {
 }
 
 func (s *Server) inspectProjectWorktrees(ctx context.Context, proj store.Project, currentTopicID string) projectWorktreesView {
+	return s.inspectWorktrees(ctx, proj, currentTopicID, "")
+}
+
+// Keep all paths for attribution, but recheck Git state only on the requested tree.
+func (s *Server) inspectWorktrees(ctx context.Context, proj store.Project, currentTopicID, onlyPath string) projectWorktreesView {
 	res := projectWorktreesView{
 		ProjectID:   proj.ID,
 		ProjectName: proj.Name,
@@ -203,9 +211,10 @@ func (s *Server) inspectProjectWorktrees(ctx context.Context, proj store.Project
 	res.MainBranch = mainWT.Branch
 	mainDirName := filepath.Base(mainWT.Path)
 
+	var signalErr error
 	var signals []engine.WorktreeAgentSignal
 	if s.engine != nil {
-		signals = s.engine.SnapshotWorktreeSignals(ctx, wtPaths)
+		signals, signalErr = s.engine.SnapshotWorktreeSignals(ctx, wtPaths)
 	}
 
 	// Match each signal to its primary target worktree index.
@@ -342,6 +351,9 @@ func (s *Server) inspectProjectWorktrees(ctx context.Context, proj store.Project
 
 	entries := make([]worktreeEntryView, 0, len(rawList))
 	for i, w := range rawList {
+		if onlyPath != "" && !w.IsMain && !procutil.SamePath(w.Path, onlyPath) {
+			continue
+		}
 		b := buckets[i]
 		agents := b.agents
 		if agents == nil {
@@ -372,11 +384,15 @@ func (s *Server) inspectProjectWorktrees(ctx context.Context, proj store.Project
 		lifecycle := "main"
 		removable := false
 		if !w.IsMain {
-			if w.Prunable {
+			if signalErr != nil {
+				lifecycle = "check_failed"
+			} else if w.Locked {
+				lifecycle = "locked"
+			} else if w.Prunable {
 				lifecycle = "merged"
 				removable = !hasWorking
 			} else {
-				statusOut, stErr := runGit(ctx, w.Path, "status", "--porcelain=v1")
+				statusOut, stErr := runGit(ctx, w.Path, "status", "--porcelain=v1", "--untracked-files=normal")
 				isClean := stErr == nil && strings.TrimSpace(string(statusOut)) == ""
 				isMerged := false
 				if mainWT.Head != "" && w.Head != "" {
@@ -385,9 +401,15 @@ func (s *Server) inspectProjectWorktrees(ctx context.Context, proj store.Project
 					}
 				}
 				switch {
+				case stErr != nil:
+					lifecycle = "check_failed"
 				case hasWorking:
 					lifecycle = "working"
 					removable = false
+				case onlyPath != "" && !isClean:
+					lifecycle = "dirty"
+				case onlyPath != "" && !isMerged:
+					lifecycle = "unmerged"
 				case isClean && isMerged:
 					lifecycle = "merged"
 					removable = true

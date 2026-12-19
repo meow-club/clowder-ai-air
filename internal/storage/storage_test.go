@@ -272,6 +272,38 @@ func TestWorktreeLinksAndNonblockingClean(t *testing.T) {
 	}
 }
 
+func TestCleanWorktreesPartialSnapshot(t *testing.T) {
+	ctx := t.Context()
+	var entries []Entry
+	for _, root := range []string{t.TempDir(), t.TempDir()} {
+		file(t, filepath.Join(root, "file"))
+		entries = append(entries, Entry{Path: root, Group: "worktrees", ProjectID: "p", CleanKind: "merged_worktree"})
+	}
+	v := scanRoots(ctx, Sources{}, entries, 100, nil)
+	var targets []Target
+	for _, e := range v.Entries {
+		targets = append(targets, Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: e.ProjectID})
+	}
+	var published Snapshot
+	m := &Manager{last: v, current: v, notify: func(s Snapshot) { published = s }}
+	s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(_ context.Context, e Entry) error {
+		if _, err := m.CleanWorktrees(ctx, Sources{}, targets); !errors.Is(err, ErrUnsafe) {
+			t.Fatal("parallel cleanup accepted")
+		}
+		if e.CleanTargetID == targets[0].TargetID {
+			return &WorktreeError{WorktreeResult: WorktreeResult{Reason: "locked"}, Err: ErrUnsafe}
+		}
+		return nil
+	}}
+	result, err := m.CleanWorktrees(ctx, s, targets)
+	if err != nil || len(result.Results) != 2 || result.Results[0].Reason != "locked" || !result.Results[1].Removed || result.FreedBytes != v.Entries[1].Bytes {
+		t.Fatal(result, err)
+	}
+	if len(published.Entries) != 1 || published.Entries[0].CleanTargetID != targets[0].TargetID || m.Snapshot().Bytes != v.Entries[0].Bytes || v.Entries[1].CleanTargetID == "" {
+		t.Fatal(published)
+	}
+}
+
 func TestAntigravityRoots(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CLOWDER_HOST_HOME", home)

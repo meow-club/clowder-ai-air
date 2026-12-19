@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -93,29 +94,100 @@ func (m *Manager) Reveal(p string, fn func(string) error) error {
 	return ErrUnsafe
 }
 
+type WorktreeResult struct {
+	TargetID         string   `json:"targetId"`
+	Removed          bool     `json:"removed"`
+	Reason           string   `json:"reason,omitempty"`
+	File             string   `json:"file,omitempty"`
+	PID              int      `json:"pid,omitempty"`
+	Process          string   `json:"process,omitempty"`
+	ProbeUnavailable bool     `json:"probeUnavailable,omitempty"`
+	TopicID          string   `json:"topicId,omitempty"`
+	AgentIDs         []string `json:"agentIds,omitempty"`
+}
+
+type WorktreeError struct {
+	WorktreeResult
+	Err error
+}
+
+func (e *WorktreeError) Error() string { return e.Err.Error() }
+func (e *WorktreeError) Unwrap() error { return e.Err }
+
+type BatchResult struct {
+	FreedBytes int64            `json:"freedBytes"`
+	Results    []WorktreeResult `json:"results"`
+}
+
+var ErrInvalidTargets = errors.New("expected distinct merged worktree targets")
+
 func (m *Manager) Clean(ctx context.Context, s Sources, t Target) (int64, error) {
-	m.mu.Lock()
-	if t.TargetID == "" || m.cancel != nil || m.closed || m.cleaning {
-		m.mu.Unlock()
-		return 0, ErrUnsafe
+	result, err := m.cleanTargets(ctx, s, []Target{t}, false)
+	return result.FreedBytes, err
+}
+
+func (m *Manager) CleanWorktrees(ctx context.Context, s Sources, targets []Target) (BatchResult, error) {
+	seen := map[string]bool{}
+	if len(targets) == 0 {
+		return BatchResult{}, ErrInvalidTargets
 	}
-	for i, e := range m.last.Entries {
-		if e.CleanTargetID != t.TargetID || e.CleanKind != t.Kind || e.ProjectID != t.ProjectID {
+	for _, t := range targets {
+		if t.Kind != "merged_worktree" || t.ProjectID == "" || t.TargetID == "" || seen[t.TargetID] {
+			return BatchResult{}, ErrInvalidTargets
+		}
+		seen[t.TargetID] = true
+	}
+	return m.cleanTargets(ctx, s, targets, true)
+}
+
+func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target, batch bool) (BatchResult, error) {
+	var result BatchResult
+	m.mu.Lock()
+	if m.cancel != nil || m.closed || m.cleaning {
+		m.mu.Unlock()
+		return result, ErrUnsafe
+	}
+	m.cleaning = true
+	v := m.last
+	m.mu.Unlock()
+	entries := map[Target]Entry{}
+	for _, e := range v.Entries {
+		if e.CleanTargetID != "" {
+			entries[Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: e.ProjectID}] = e
+		}
+	}
+	removed := map[string]bool{}
+	v.Volumes = slices.Clone(v.Volumes)
+	var singleErr error
+	for _, t := range targets {
+		e, ok := entries[t]
+		err := ErrUnsafe
+		if ok && ctx.Err() == nil {
+			err = s.clean(ctx, e)
+		}
+		if err != nil {
+			if !batch {
+				singleErr = err
+				break
+			}
+			r := WorktreeResult{Reason: "check_failed"}
+			var failure *WorktreeError
+			if errors.As(err, &failure) {
+				r = failure.WorktreeResult
+			}
+			r.TargetID = t.TargetID
+			result.Results = append(result.Results, r)
 			continue
 		}
-		m.cleaning = true
-		v := m.last
-		m.mu.Unlock()
-		if err := s.clean(ctx, e); err != nil {
-			m.mu.Lock()
-			m.cleaning = false
-			m.mu.Unlock()
-			return 0, err
-		}
-		v.Entries = slices.Delete(slices.Clone(v.Entries), i, i+1)
+		removed[t.TargetID] = true
+		result.Results = append(result.Results, WorktreeResult{TargetID: t.TargetID, Removed: true})
+		result.FreedBytes += e.Bytes
 		v.Bytes -= e.Bytes
 		v.CleanBytes -= e.Bytes
-		v.Volumes = slices.Clone(v.Volumes)
+		v.Files -= e.Files
+		v.Dirs -= e.Dirs
+		v.SkippedCount -= e.SkippedCount
+		v.UnreadableCount -= e.UnreadableCount
 		if vol, err := volume(filepath.Dir(e.Path)); err == nil {
 			for i, old := range v.Volumes {
 				if old.Name == vol.Name {
@@ -123,16 +195,19 @@ func (m *Manager) Clean(ctx context.Context, s Sources, t Target) (int64, error)
 				}
 			}
 		}
-		v.Files -= e.Files
-		v.Dirs -= e.Dirs
-		m.mu.Lock()
-		m.cleaning = false
+	}
+	if len(removed) > 0 {
+		v.Entries = slices.DeleteFunc(slices.Clone(v.Entries), func(e Entry) bool { return removed[e.CleanTargetID] })
+	}
+	m.mu.Lock()
+	m.cleaning = false
+	if len(removed) > 0 {
 		m.last = v
 		m.current = v
-		m.mu.Unlock()
-		m.notify(v)
-		return e.Bytes, nil
 	}
 	m.mu.Unlock()
-	return 0, ErrUnsafe
+	if len(removed) > 0 {
+		m.notify(v)
+	}
+	return result, singleErr
 }

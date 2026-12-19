@@ -7,6 +7,10 @@ export function storageRows(entries: StorageEntry[], group: string, query: strin
     .sort((a, b) => b.bytes - a.bytes);
 }
 
+export function mergedWorktrees(rows: StorageEntry[]) {
+  return rows.filter(e => e.group === "worktrees" && e.cleanKind === "merged_worktree" && e.cleanTargetId && e.projectId);
+}
+
 export function storageSize(bytes: number) {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let index = 0;
