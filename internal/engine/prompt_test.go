@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
@@ -195,22 +196,30 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 	// Populated profiles inject self profile, 4th column summary, and detailed teammate reference.
 	selfPop := selfEmpty
 	selfPop.Profile = store.AgentProfile{
-		Summary:    "全线主力 · UI 原型与全栈落地",
-		Strengths:  "快速产出可交互原型并端到端实现",
-		Cautions:   "注意发版不更本机",
-		AutoUpdate: true,
+		Summary:     "全线主力 · UI 原型与全栈落地",
+		Strengths:   "快速产出可交互原型并端到端实现",
+		Cautions:    "注意发版不更本机",
+		Personality: "嘴快靠谱、熟了会接梗吐槽",
+		Moments:     "管额度叫猫粮\n上次一刀砍掉重框架特别爽",
+		AutoUpdate:  true,
 	}
 	peerPop := peerEmpty
 	peerPop.Profile = store.AgentProfile{
-		Summary:    "严谨审校与实验纠偏",
-		Strengths:  "擅长找边界条件漏洞和复核实验数据",
-		Cautions:   "不要让它负责极简重构第一刀",
-		AutoUpdate: false,
+		Summary:     "严谨审校与实验纠偏",
+		Strengths:   "擅长找边界条件漏洞和复核实验数据",
+		Cautions:    "不要让它负责极简重构第一刀",
+		Personality: "嘴硬心软的毒舌审校猫",
+		Moments:     "私密梗不应泄漏给队友",
+		AutoUpdate:  false,
 	}
 	peerSilent := store.Agent{ID: "devin", Name: "丁丁", DisplayName: "丁丁", Adapter: "devin", Available: true}
 
 	withProf := buildSystemPromptForOS(selfPop, topic, []store.Agent{selfPop, peerPop, peerSilent}, true, nil, "", TopicLineageContext{}, "darwin")
 	for _, want := range []string{
+		"- 你的性格与口吻：嘴快靠谱、熟了会接梗吐槽",
+		"- 你和主人的相处片段与共同梗（自然承接，不要像背规则一样生硬复述）：",
+		"  - 管额度叫猫粮",
+		"  - 上次一刀砍掉重框架特别爽",
 		"- 你的协作画像：全线主力 · UI 原型与全栈落地",
 		"  - 擅长：快速产出可交互原型并端到端实现",
 		"  - 注意：注意发版不更本机",
@@ -222,13 +231,61 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 		"  - 擅长：擅长找边界条件漏洞和复核实验数据",
 		"  - 注意：不要让它负责极简重构第一刀",
 		"`agent`（猫猫画像）",
+		"`usage`（用量与订阅额度）",
 	} {
 		if !strings.Contains(withProf, want) {
 			t.Errorf("system prompt with profiles missing %q:\n%s", want, withProf)
 		}
 	}
+	if strings.Contains(withProf, "私密梗不应泄漏给队友") || strings.Contains(withProf, "嘴硬心软的毒舌审校猫") {
+		t.Errorf("expected peer personality/moments not leaked into teammate roster:\n%s", withProf)
+	}
 	if strings.Contains(withProf, "- **丁丁**（`devin`）") {
 		t.Errorf("expected empty-profile teammate omitted from detailed reference:\n%s", withProf)
+	}
+}
+
+func TestFormatTurnIdentityAnchorForLocale(t *testing.T) {
+	leadTopic := store.Topic{ID: "t1", LeadAgentID: "antigravity"}
+	publicMsg := store.Message{Channel: store.ChannelPublic}
+	dmMsg := store.Message{Channel: store.ChannelDM}
+
+	ag := store.Agent{
+		ID:          "antigravity",
+		Name:        "斑斑",
+		DisplayName: "斑斑",
+		Model:       "gemini-4-neon",
+		Profile: store.AgentProfile{
+			Personality: "嘴快靠谱、\n熟了会接梗吐槽",
+			Moments:     "管额度叫猫粮",
+		},
+	}
+
+	gotZh := formatTurnIdentityAnchorForLocale(ag, leadTopic, publicMsg, i18n.LocaleZhCN)
+	wantZh := "[当前身份] 斑斑（antigravity · gemini-4-neon · 本话题统筹）｜性格：嘴快靠谱、 熟了会接梗吐槽"
+	if gotZh != wantZh {
+		t.Fatalf("zh anchor mismatch:\ngot:  %q\nwant: %q", gotZh, wantZh)
+	}
+	if strings.Contains(gotZh, "管额度叫猫粮") {
+		t.Fatalf("moments must not be repeated in per-turn anchor: %q", gotZh)
+	}
+
+	gotEn := formatTurnIdentityAnchorForLocale(ag, leadTopic, publicMsg, i18n.LocaleEn)
+	wantEn := "[Current Identity] 斑斑 (antigravity · gemini-4-neon · topic coordinator) | Personality: 嘴快靠谱、 熟了会接梗吐槽"
+	if gotEn != wantEn {
+		t.Fatalf("en anchor mismatch:\ngot:  %q\nwant: %q", gotEn, wantEn)
+	}
+
+	// Empty personality and non-lead omits both extras.
+	plain := store.Agent{ID: "codex", DisplayName: "砚砚", Model: "gpt-6.3-astra"}
+	gotPlain := formatTurnIdentityAnchorForLocale(plain, leadTopic, publicMsg, i18n.LocaleZhCN)
+	if gotPlain != "[当前身份] 砚砚（codex · gpt-6.3-astra）" {
+		t.Fatalf("unexpected plain anchor: %q", gotPlain)
+	}
+
+	// DM turns omit identity anchor.
+	if gotDM := formatTurnIdentityAnchorForLocale(ag, leadTopic, dmMsg, i18n.LocaleZhCN); gotDM != "" {
+		t.Fatalf("expected empty anchor for DM turn, got %q", gotDM)
 	}
 }
 

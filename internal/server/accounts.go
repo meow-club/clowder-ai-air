@@ -36,6 +36,9 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 	if s.webSearch != nil {
 		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)
 	}
+	if s.quotas != nil {
+		s.quotas.SetAntigravityAuthProvider(mgr.ActiveAntigravityAuthRaw)
+	}
 	if s.engine != nil {
 		s.engine.SetBeforeRunHook(func(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, error) {
 			if strings.TrimSpace(agent.AccountID) != "" {

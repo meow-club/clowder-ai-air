@@ -36,7 +36,18 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 	if spec := formatAgentRuntimeSpec(self, topic.AgentEfforts); spec != "" {
 		fmt.Fprintf(&b, "- Runtime: %s\n", spec)
 	}
-	if self.Profile.HasContent() {
+	if p := strings.TrimSpace(self.Profile.Personality); p != "" {
+		fmt.Fprintf(&b, "- Your personality & tone: %s\n", strings.ReplaceAll(p, "\n", " "))
+	}
+	if m := strings.TrimSpace(self.Profile.Moments); m != "" {
+		b.WriteString("- Shared moments & running jokes with the user (carry naturally; never recite like rules):\n")
+		for _, line := range strings.Split(m, "\n") {
+			if t := strings.TrimSpace(line); t != "" {
+				fmt.Fprintf(&b, "  - %s\n", t)
+			}
+		}
+	}
+	if strings.TrimSpace(self.Profile.Summary) != "" || strings.TrimSpace(self.Profile.Strengths) != "" || strings.TrimSpace(self.Profile.Cautions) != "" {
 		if s := strings.TrimSpace(self.Profile.Summary); s != "" {
 			fmt.Fprintf(&b, "- Your profile: %s\n", s)
 		} else {
@@ -64,7 +75,7 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 		} else {
 			b.WriteString("  - Collaboration & memory: `handoff`, `ask` (structured decision card), `approve` (approval proposal), `ping` (@ human), `peer` (same/cross-topic status & DM), `project`, `topic` (title/goal/spawn), `schedule` (cron proposal), `companion` (Main Cat living memory & follow-ups), `agent` (member profiles), `db` (shared SQLite), `session` (cross-session search), `work` (Works publishing)\n")
 		}
-		b.WriteString("  - Host & diagnostics: `status`, `logs`, `reload` / `restart` (zero-downtime handover), `update`, `emit` (local event)\n")
+		b.WriteString("  - Host & diagnostics: `status`, `usage` (usage & subscription quotas), `logs`, `reload` / `restart` (zero-downtime handover), `update`, `emit` (local event)\n")
 		b.WriteString("  - Library & tools: `library` (instructions/Skills/MCP), `accounts` (accounts & API providers), `cli` (built-in CLI versions/updates), `plugin`, `browser`, `search` (built-in web search)\n")
 	}
 	cliDiagHint := ""
@@ -314,6 +325,59 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 	}
 
 	return strings.TrimSpace(b.String())
+}
+
+// formatTurnIdentityAnchorForLocale returns a concise one-line per-turn identity & personality
+// anchor for public turns so long threads, multi-agent discussions, and resumed CLI sessions
+// without native per-turn system channels stay grounded without polluting KV cache prefixes.
+func formatTurnIdentityAnchorForLocale(self store.Agent, topic store.Topic, trigger store.Message, loc i18n.Locale) string {
+	if trigger.Channel == store.ChannelDM {
+		return ""
+	}
+	name := strings.TrimSpace(self.DisplayName)
+	if name == "" {
+		name = strings.TrimSpace(self.Name)
+	}
+	if name == "" {
+		name = strings.TrimSpace(self.ID)
+	}
+	if name == "" {
+		return ""
+	}
+	isLead := strings.TrimSpace(topic.LeadAgentID) != "" && topic.LeadAgentID == self.ID
+	var meta []string
+	if id := strings.TrimSpace(self.ID); id != "" {
+		meta = append(meta, id)
+	}
+	if model := strings.TrimSpace(self.Model); model != "" {
+		meta = append(meta, model)
+	}
+	personality := strings.Join(strings.Fields(self.Profile.Personality), " ")
+
+	if i18n.IsEnglish(loc) {
+		if isLead {
+			meta = append(meta, "topic coordinator")
+		}
+		line := "[Current Identity] " + name
+		if len(meta) > 0 {
+			line += " (" + strings.Join(meta, " · ") + ")"
+		}
+		if personality != "" {
+			line += " | Personality: " + personality
+		}
+		return line
+	}
+	if isLead {
+		meta = append(meta, "本话题统筹")
+	}
+	line := "[当前身份] " + name
+	if len(meta) > 0 {
+		line += "（" + strings.Join(meta, " · ") + "）"
+	}
+	if personality != "" {
+		line += "｜性格：" + personality
+	}
+	return line
 }
 
 // formatTurnLanguageDirective returns a concise per-turn language directive so resumed CLI

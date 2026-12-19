@@ -45,6 +45,8 @@ export interface AgentProfile {
   summary: string;
   strengths: string;
   cautions: string;
+  personality: string;
+  moments: string;
   autoUpdate: boolean;
   sources: string[];
   updatedAt?: string;
@@ -54,6 +56,8 @@ export interface AgentProfilePatch {
   summary?: string;
   strengths?: string;
   cautions?: string;
+  personality?: string;
+  moments?: string;
   autoUpdate?: boolean;
   sources?: string[];
   clear?: boolean;

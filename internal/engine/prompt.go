@@ -76,7 +76,18 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	if spec := formatAgentRuntimeSpec(self, topic.AgentEfforts); spec != "" {
 		fmt.Fprintf(&b, "- 执行环境：%s\n", spec)
 	}
-	if self.Profile.HasContent() {
+	if p := strings.TrimSpace(self.Profile.Personality); p != "" {
+		fmt.Fprintf(&b, "- 你的性格与口吻：%s\n", strings.ReplaceAll(p, "\n", " "))
+	}
+	if m := strings.TrimSpace(self.Profile.Moments); m != "" {
+		b.WriteString("- 你和主人的相处片段与共同梗（自然承接，不要像背规则一样生硬复述）：\n")
+		for _, line := range strings.Split(m, "\n") {
+			if t := strings.TrimSpace(line); t != "" {
+				fmt.Fprintf(&b, "  - %s\n", t)
+			}
+		}
+	}
+	if strings.TrimSpace(self.Profile.Summary) != "" || strings.TrimSpace(self.Profile.Strengths) != "" || strings.TrimSpace(self.Profile.Cautions) != "" {
 		if s := strings.TrimSpace(self.Profile.Summary); s != "" {
 			fmt.Fprintf(&b, "- 你的协作画像：%s\n", s)
 		} else {
@@ -104,7 +115,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		} else {
 			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`project`（已注册项目）、`topic`（命名/目标/派生与跨项目开新话题）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		}
-		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
+		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`usage`（用量与订阅额度）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
 	}
 	cliDiagHint := ""

@@ -98,6 +98,10 @@ func main() {
 		err = runCompanionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "agent", "agents":
 		err = runAgentCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "usage":
+		err = runUsageCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "quota", "quotas":
+		err = runUsageQuotasCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "ping":
 		err = runPingCLI(os.Args[2:])
 	default:
@@ -153,7 +157,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / accounts / cli / plugin / browser / search / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
+  clowder library / accounts / usage / cli / plugin / browser / search / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
 `, formatVersionString())
 }
 

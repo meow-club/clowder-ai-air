@@ -24,6 +24,8 @@ func isZeroAgentProfile(p AgentProfile) bool {
 	return p.Summary == "" &&
 		p.Strengths == "" &&
 		p.Cautions == "" &&
+		p.Personality == "" &&
+		p.Moments == "" &&
 		!p.AutoUpdate &&
 		p.Sources == nil &&
 		p.UpdatedAt == ""
@@ -81,6 +83,8 @@ func NormalizeAgentProfile(p AgentProfile) AgentProfile {
 	p.Summary = normalizeSingleLine(p.Summary, AgentProfileSummaryMaxRunes)
 	p.Strengths = normalizeMultiline(p.Strengths, AgentProfileStrengthsMaxRunes)
 	p.Cautions = normalizeMultiline(p.Cautions, AgentProfileCautionsMaxRunes)
+	p.Personality = normalizeMultiline(p.Personality, AgentProfilePersonalityMaxRunes)
+	p.Moments = normalizeMultiline(p.Moments, AgentProfileMomentsMaxRunes)
 	p.Sources = normalizeProfileSources(p.Sources)
 	p.UpdatedAt = strings.TrimSpace(p.UpdatedAt)
 	return p
@@ -92,12 +96,14 @@ func unmarshalAgentProfile(raw string) AgentProfile {
 		return DefaultAgentProfile()
 	}
 	var wire struct {
-		Summary    string   `json:"summary"`
-		Strengths  string   `json:"strengths"`
-		Cautions   string   `json:"cautions"`
-		AutoUpdate *bool    `json:"autoUpdate"`
-		Sources    []string `json:"sources"`
-		UpdatedAt  string   `json:"updatedAt"`
+		Summary     string   `json:"summary"`
+		Strengths   string   `json:"strengths"`
+		Cautions    string   `json:"cautions"`
+		Personality string   `json:"personality"`
+		Moments     string   `json:"moments"`
+		AutoUpdate  *bool    `json:"autoUpdate"`
+		Sources     []string `json:"sources"`
+		UpdatedAt   string   `json:"updatedAt"`
 	}
 	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
 		return DefaultAgentProfile()
@@ -107,12 +113,14 @@ func unmarshalAgentProfile(raw string) AgentProfile {
 		auto = *wire.AutoUpdate
 	}
 	return NormalizeAgentProfile(AgentProfile{
-		Summary:    wire.Summary,
-		Strengths:  wire.Strengths,
-		Cautions:   wire.Cautions,
-		AutoUpdate: auto,
-		Sources:    wire.Sources,
-		UpdatedAt:  wire.UpdatedAt,
+		Summary:     wire.Summary,
+		Strengths:   wire.Strengths,
+		Cautions:    wire.Cautions,
+		Personality: wire.Personality,
+		Moments:     wire.Moments,
+		AutoUpdate:  auto,
+		Sources:     wire.Sources,
+		UpdatedAt:   wire.UpdatedAt,
 	})
 }
 
@@ -144,6 +152,8 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, patch AgentPr
 		next.Summary = ""
 		next.Strengths = ""
 		next.Cautions = ""
+		next.Personality = ""
+		next.Moments = ""
 		next.Sources = []string{}
 		next.UpdatedAt = ""
 	} else {
@@ -165,6 +175,20 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, patch AgentPr
 			val := normalizeMultiline(*patch.Cautions, AgentProfileCautionsMaxRunes)
 			if val != next.Cautions {
 				next.Cautions = val
+				contentChanged = true
+			}
+		}
+		if patch.Personality != nil {
+			val := normalizeMultiline(*patch.Personality, AgentProfilePersonalityMaxRunes)
+			if val != next.Personality {
+				next.Personality = val
+				contentChanged = true
+			}
+		}
+		if patch.Moments != nil {
+			val := normalizeMultiline(*patch.Moments, AgentProfileMomentsMaxRunes)
+			if val != next.Moments {
+				next.Moments = val
 				contentChanged = true
 			}
 		}

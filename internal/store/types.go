@@ -162,39 +162,47 @@ const (
 )
 
 const (
-	AgentProfileSummaryMaxRunes   = 40
-	AgentProfileStrengthsMaxRunes = 160
-	AgentProfileCautionsMaxRunes  = 160
-	AgentProfileMaxSources        = 6
+	AgentProfileSummaryMaxRunes     = 40
+	AgentProfileStrengthsMaxRunes   = 160
+	AgentProfileCautionsMaxRunes    = 160
+	AgentProfilePersonalityMaxRunes = 120
+	AgentProfileMomentsMaxRunes     = 240
+	AgentProfileMaxSources          = 6
 )
 
-// AgentProfile stores a member's evolving collaboration profile ("猫猫画像").
-// All text fields start empty so agents never fabricate capabilities before real evidence.
+// AgentProfile stores a member's evolving collaboration & personality profile ("猫猫画像").
+// All text fields start empty so agents never fabricate traits before real evidence.
 type AgentProfile struct {
-	Summary    string   `json:"summary"`
-	Strengths  string   `json:"strengths"`
-	Cautions   string   `json:"cautions"`
-	AutoUpdate bool     `json:"autoUpdate"`
-	Sources    []string `json:"sources"`
-	UpdatedAt  string   `json:"updatedAt,omitempty"`
+	Summary     string   `json:"summary"`
+	Strengths   string   `json:"strengths"`
+	Cautions    string   `json:"cautions"`
+	Personality string   `json:"personality,omitempty"`
+	Moments     string   `json:"moments,omitempty"`
+	AutoUpdate  bool     `json:"autoUpdate"`
+	Sources     []string `json:"sources"`
+	UpdatedAt   string   `json:"updatedAt,omitempty"`
 }
 
 // HasContent reports whether any descriptive text field in the profile is populated.
 func (p AgentProfile) HasContent() bool {
 	return strings.TrimSpace(p.Summary) != "" ||
 		strings.TrimSpace(p.Strengths) != "" ||
-		strings.TrimSpace(p.Cautions) != ""
+		strings.TrimSpace(p.Cautions) != "" ||
+		strings.TrimSpace(p.Personality) != "" ||
+		strings.TrimSpace(p.Moments) != ""
 }
 
-// AgentProfilePatch selectively updates a member's collaboration profile.
+// AgentProfilePatch selectively updates a member's collaboration & personality profile.
 type AgentProfilePatch struct {
-	Summary    *string   `json:"summary,omitempty"`
-	Strengths  *string   `json:"strengths,omitempty"`
-	Cautions   *string   `json:"cautions,omitempty"`
-	AutoUpdate *bool     `json:"autoUpdate,omitempty"`
-	Sources    *[]string `json:"sources,omitempty"`
-	Clear      bool      `json:"clear,omitempty"`
-	ByAgent    bool      `json:"byAgent,omitempty"`
+	Summary     *string   `json:"summary,omitempty"`
+	Strengths   *string   `json:"strengths,omitempty"`
+	Cautions    *string   `json:"cautions,omitempty"`
+	Personality *string   `json:"personality,omitempty"`
+	Moments     *string   `json:"moments,omitempty"`
+	AutoUpdate  *bool     `json:"autoUpdate,omitempty"`
+	Sources     *[]string `json:"sources,omitempty"`
+	Clear       bool      `json:"clear,omitempty"`
+	ByAgent     bool      `json:"byAgent,omitempty"`
 }
 
 type Agent struct {
