@@ -61,6 +61,7 @@ import {
   type NotificationPrefs,
   type SoundVolume,
 } from "../lib/notifications";
+import type { ReplyFoldMode } from "../lib/messageFold";
 import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { ThemePref } from "./SettingsModal";
 import "./GeneralSettingsTab.css";
@@ -71,6 +72,7 @@ interface GeneralSettingsTabProps {
   localePref: LocalePref;
   resolvedLocale: Locale;
   newTopicButtonPosition: NewTopicButtonPosition;
+  replyFoldMode: ReplyFoldMode;
   switchingStyle: boolean;
   uiStyleError: {
     message: string;
@@ -82,6 +84,7 @@ interface GeneralSettingsTabProps {
   onSelectUIStyle: (style: UIStyle) => Promise<void> | void;
   onSelectLocale: (locale: LocalePref) => Promise<void> | void;
   onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
+  onChangeReplyFoldMode: (mode: ReplyFoldMode) => void;
   onDismissUIStyleError: () => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
 }
@@ -92,6 +95,7 @@ export function GeneralSettingsTab({
   localePref,
   resolvedLocale,
   newTopicButtonPosition,
+  replyFoldMode,
   switchingStyle,
   uiStyleError,
   notificationPrefs,
@@ -99,6 +103,7 @@ export function GeneralSettingsTab({
   onSelectUIStyle,
   onSelectLocale,
   onChangeNewTopicButtonPosition,
+  onChangeReplyFoldMode,
   onDismissUIStyleError,
   onChangeNotificationPrefs,
 }: GeneralSettingsTabProps) {
@@ -782,6 +787,53 @@ export function GeneralSettingsTab({
                 onClick={() => onChangeNewTopicButtonPosition("bottom")}
               >
                 <span>{L("左下角", "Bottom-left")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="inset-div" />
+
+        <div className="general-inset-row">
+          <div
+            className="general-row-copy"
+            title={L(
+              "控制超长成员回复的默认显示方式（仅当前设备生效）。手动展开或收起的状态在本次打开期间跨话题保留，刷新后重置。",
+              "Choose how long agent replies display by default (this device only). Manual expand/collapse states stay across topic switches until reload.",
+            )}
+          >
+            <div className="general-row-inline">
+              <span className="general-row-title">{L("长回复显示", "Long replies")}</span>
+              <span className="general-row-hint">
+                {replyFoldMode === "expanded"
+                  ? L(
+                      "所有长回复默认完整显示，可在底部手动收起",
+                      "Always expand; collapse from footer",
+                    )
+                  : L(
+                      "新回复首次保持展开，历史长回复默认收起",
+                      "Expand new replies once; fold older ones",
+                    )}
+              </span>
+            </div>
+          </div>
+          <div className="general-row-ctrl">
+            <div className="theme-seg" role="group" aria-label={L("长回复显示", "Long replies")}>
+              <button
+                type="button"
+                className={`theme-seg-btn${replyFoldMode === "expanded" ? " is-active" : ""}`}
+                aria-pressed={replyFoldMode === "expanded"}
+                onClick={() => onChangeReplyFoldMode("expanded")}
+              >
+                <span>{L("默认展开", "Always expand")}</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${replyFoldMode === "first-only" ? " is-active" : ""}`}
+                aria-pressed={replyFoldMode === "first-only"}
+                onClick={() => onChangeReplyFoldMode("first-only")}
+              >
+                <span>{L("仅首次展开", "First view only")}</span>
               </button>
             </div>
           </div>

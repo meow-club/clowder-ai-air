@@ -44,7 +44,7 @@ import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
-import { isSettled } from "../lib/messageFold";
+import { DEFAULT_REPLY_FOLD_MODE, isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -263,9 +263,10 @@ export const TimelineDmGroupRow = memo(
 );
 
 interface TimelineMessageRowProps {
-  foldOverrides: Map<string, boolean>;
+  replyFoldMode?: ReplyFoldMode;
   searchHit: boolean;
   currentTurn: boolean;
+  firstUnreadView?: boolean;
   onToggleBody: () => void;
   message: Message;
   workRefs?: WorkCardRef[];
@@ -308,9 +309,10 @@ interface TimelineMessageRowProps {
 }
 
 export const TimelineMessageRow = memo(function TimelineMessageRow({
-  foldOverrides,
+  replyFoldMode = DEFAULT_REPLY_FOLD_MODE,
   searchHit,
   currentTurn,
+  firstUnreadView = false,
   onToggleBody,
   message: m,
   workRefs = [],
@@ -1116,10 +1118,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             <CollapsibleMessageBody
               key={block.id}
               blockKey={m.id + ":" + block.id}
-              overrides={foldOverrides}
+              foldMode={replyFoldMode}
               settled={isSettled(m.status)}
               streaming={m.status === "streaming"}
               currentTurn={currentTurn}
+              firstView={firstUnreadView}
               searchHit={searchHit}
               onToggle={onToggleBody}
               footerSlot={isTrailingBlock && trailingTextHostsFooter ? footerActions : undefined}
