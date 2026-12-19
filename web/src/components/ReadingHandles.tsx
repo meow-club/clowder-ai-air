@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { useI18n } from "../lib/i18n";
 import { CHAT_WIDTH_SPEC as spec, showReadingHandles, writeSavedPaneWidth } from "../lib/paneWidth";
 import { PaneResizer } from "./PaneResizer";
@@ -14,7 +14,6 @@ interface Props {
 export function ReadingHandles({ timeline, hidden, preference, onCommit }: Props) {
   const { L } = useI18n();
   const [max, setMax] = useState(0);
-  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     const el = timeline.current;
@@ -31,27 +30,10 @@ export function ReadingHandles({ timeline, hidden, preference, onCommit }: Props
       observer.disconnect();
       col.style.removeProperty("--reading-limit");
       col.style.removeProperty("--reading-preview");
-      col.classList.remove("is-reading-resizing");
     };
   }, [timeline]);
 
-  const visible = showReadingHandles(max, hidden);
-
-  useEffect(() => {
-    if (!visible && dragging) setDragging(false);
-    const col = timeline.current?.closest<HTMLElement>(".chat-col");
-    if (!col) return;
-    col.classList.toggle("is-reading-resizing", visible && dragging);
-    return () => {
-      col.classList.remove("is-reading-resizing");
-    };
-  }, [visible, dragging, timeline]);
-
-  const handleDraggingChange = useCallback((next: boolean) => {
-    setDragging(next);
-  }, []);
-
-  if (!visible) return null;
+  if (!showReadingHandles(max, hidden)) return null;
 
   const effectiveWidth = Math.min(preference, max);
   const roundedWidth = Math.round(effectiveWidth);
@@ -91,7 +73,6 @@ export function ReadingHandles({ timeline, hidden, preference, onCommit }: Props
             onChange={preview}
             onCommit={commit}
             onReset={() => commit(spec.defaultWidth)}
-            onDraggingChange={handleDraggingChange}
           />
         ))}
       </div>

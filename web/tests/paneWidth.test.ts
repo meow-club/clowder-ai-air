@@ -124,4 +124,5 @@ test("reading handles stay anchored beside the composer with neutral hover and d
   assert.doesNotMatch(hoverRule, /var\(--blue\)/);
   const dragRule = css.split(".is-reading.is-dragging::after")[1].split("}")[0];
   assert.match(dragRule, /var\(--blue\)/);
+  assert.doesNotMatch(css, /\.timeline-stage::(?:before|after)/);
 });

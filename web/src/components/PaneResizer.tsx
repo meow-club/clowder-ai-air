@@ -19,7 +19,6 @@ interface PaneResizerProps {
   onChange: (nextWidth: number) => void;
   onCommit: (finalWidth: number) => void;
   onReset: () => void;
-  onDraggingChange?: (dragging: boolean) => void;
 }
 
 const KEYBOARD_STEP_PX = 16;
@@ -37,7 +36,6 @@ export function PaneResizer({
   onChange,
   onCommit,
   onReset,
-  onDraggingChange,
 }: PaneResizerProps) {
   const { L } = useI18n();
   const [dragging, setDragging] = useState(false);
@@ -51,10 +49,6 @@ export function PaneResizer({
 
   const clamp = (value: number) =>
     Math.max(minWidth, Math.min(Math.max(minWidth, maxWidth), Math.round(value)));
-
-  useEffect(() => {
-    onDraggingChange?.(dragging);
-  }, [dragging, onDraggingChange]);
 
   useEffect(() => {
     if (!dragging) return;

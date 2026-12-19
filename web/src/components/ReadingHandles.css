@@ -65,38 +65,8 @@
   background: color-mix(in srgb, var(--blue) 60%, transparent);
 }
 
-/* Faint full-height timeline alignment guides shown ONLY while actively dragging. */
-.chat-col .timeline-stage::before,
-.chat-col .timeline-stage::after {
-  content: "";
-  position: absolute;
-  top: 12px;
-  bottom: 8px;
-  width: 1px;
-  background: color-mix(in srgb, var(--ink-strong) 13%, transparent);
-  pointer-events: none;
-  z-index: 2;
-  opacity: 0;
-  transition: opacity 110ms ease;
-}
-
-.chat-col .timeline-stage::before {
-  left: calc(50% - var(--chat-reading-width) / 2 - 1px);
-}
-
-.chat-col .timeline-stage::after {
-  right: calc(50% - var(--chat-reading-width) / 2 - 1px);
-}
-
-.chat-col.is-reading-resizing .timeline-stage::before,
-.chat-col.is-reading-resizing .timeline-stage::after {
-  opacity: 1;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .is-reading::after,
-  .chat-col .timeline-stage::before,
-  .chat-col .timeline-stage::after {
+  .is-reading::after {
     transition: none;
   }
 }
