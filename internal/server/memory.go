@@ -380,20 +380,7 @@ func (s *Server) toggleContextMCP(tool string, enable bool) (any, error) {
 	}
 	var res library.SyncResult
 	if enable {
-		var agents []string
-		for _, srv := range view.MCP {
-			if srv.Name == name {
-				agents = append([]string{}, srv.Agents...)
-			}
-		}
-		if agents == nil || (tool == "memory" && len(agents) == 0) {
-			for _, t := range view.Targets {
-				if t.CanMCP {
-					agents = append(agents, t.ID)
-				}
-			}
-		}
-		res, err = mgr.UpsertMCP(library.MCPServer{Name: name, Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", tool}, Agents: agents, Local: true})
+		res, err = mgr.UpsertBuiltinMCP(library.MCPServer{Name: name, Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", tool}, Local: true})
 	} else {
 		for _, m := range view.MCP {
 			if m.Name == name {

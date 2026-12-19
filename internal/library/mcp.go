@@ -65,7 +65,7 @@ func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 				continue
 			}
 			for _, member := range g.members {
-				if slices.Contains(srv.Agents, member.ID) {
+				if srv.AllAgents || slices.Contains(srv.Agents, member.ID) {
 					desired[srv.Name] = srv
 					break
 				}
@@ -479,9 +479,26 @@ func formatTOMLKeyPart(k string) string {
 	return strconv.Quote(k)
 }
 
+func validateMCPForFormat(format mcpFormat, s MCPServer) error {
+	switch format {
+	case fmtCodex:
+		if s.Transport == "sse" {
+			return errors.New("Codex does not support SSE MCP servers (use http or stdio)")
+		}
+	case fmtDsh:
+		if !dshNameRe.MatchString(s.Name) {
+			return fmt.Errorf("DeepSeek Harness requires server name matching [A-Za-z0-9_-]{1,32}: %q", s.Name)
+		}
+		if s.Transport == "sse" {
+			return errors.New("DeepSeek Harness does not support SSE MCP servers")
+		}
+	}
+	return nil
+}
+
 func renderTOMLMCPBlock(format mcpFormat, s MCPServer) ([]string, error) {
-	if format == fmtCodex && s.Transport == "sse" {
-		return nil, errors.New("Codex does not support SSE MCP servers (use http or stdio)")
+	if err := validateMCPForFormat(format, s); err != nil {
+		return nil, err
 	}
 	var lines []string
 	lines = append(lines, fmt.Sprintf("[mcp_servers.%s]", formatTOMLKeyPart(s.Name)))
@@ -764,11 +781,8 @@ func dshManagedItemName(item []string) (serverName string, managed bool) {
 }
 
 func renderDshMCPItem(s MCPServer) ([]string, error) {
-	if !dshNameRe.MatchString(s.Name) {
-		return nil, fmt.Errorf("DeepSeek Harness requires server name matching [A-Za-z0-9_-]{1,32}: %q", s.Name)
-	}
-	if s.Transport == "sse" {
-		return nil, errors.New("DeepSeek Harness does not support SSE MCP servers")
+	if err := validateMCPForFormat(fmtDsh, s); err != nil {
+		return nil, err
 	}
 	lines := []string{
 		"- insert:",

@@ -136,6 +136,7 @@ func (s *Server) ensureCLIUpdateMgr() *cliupdate.Manager {
 	if s.cliUpdateMgr == nil {
 		s.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
 			WorkingTopicsFn: s.workingTopicsByAdapter,
+			OnScanComplete:  s.syncNewLibraryTargets,
 			OnChange: func(snap cliupdate.Snapshot) {
 				s.publishCLIUpdateState(snap)
 			},

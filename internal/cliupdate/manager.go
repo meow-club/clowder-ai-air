@@ -119,6 +119,7 @@ type Options struct {
 	HTTPClient      *http.Client
 	WorkingTopicsFn func(ctx context.Context) map[string][]WorkingTopicRef
 	OnChange        func(snap Snapshot)
+	OnScanComplete  func()
 	OnUpdated       func(adapterID string)
 }
 
@@ -137,6 +138,7 @@ type Manager struct {
 	downloadClient *http.Client
 	workingFn      func(ctx context.Context) map[string][]WorkingTopicRef
 	onChange       func(snap Snapshot)
+	onScanComplete func()
 	onUpdated      func(adapterID string)
 
 	versions memo
@@ -212,6 +214,7 @@ func NewManager(opts Options) *Manager {
 		downloadClient: downloadClient,
 		workingFn:      opts.WorkingTopicsFn,
 		onChange:       opts.OnChange,
+		onScanComplete: opts.OnScanComplete,
 		onUpdated:      opts.OnUpdated,
 		items:          items,
 		// A browser can survive a server restart. Seed once, then advance only under mu.
@@ -505,6 +508,9 @@ func (m *Manager) checkAll(ctx context.Context, force bool, checkRemote bool) Sn
 	snap := m.Snapshot(ctx)
 	if m.onChange != nil {
 		m.onChange(snap)
+	}
+	if m.onScanComplete != nil {
+		m.onScanComplete()
 	}
 	return snap
 }

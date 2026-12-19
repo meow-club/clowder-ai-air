@@ -54,6 +54,22 @@ func TestLibraryCLIWorkflow(t *testing.T) {
 		t.Fatalf("unexpected skill add output:\n%s", addOut)
 	}
 
+	for _, mode := range []string{"all", "none", "codex"} {
+		run("", "mcp", "agents", "demo", mode)
+		run("", "skill", "agents", "cli-skill", mode)
+		v, err := mgr.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if mode == "codex" {
+			want = mode
+		}
+		if v.MCP[0].AllAgents != (mode == "all") || v.Skills[0].AllAgents != (mode == "all") || strings.Join(v.MCP[0].Agents, ",") != want || strings.Join(v.Skills[0].Agents, ",") != want {
+			t.Fatalf("mode %s: %+v %+v", mode, v.MCP, v.Skills)
+		}
+	}
+
 	// 4. Status JSON
 	statusJSON := run("", "status", "--json")
 	if !strings.Contains(statusJSON, `"cli-skill"`) || !strings.Contains(statusJSON, `"demo"`) {

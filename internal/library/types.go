@@ -62,6 +62,7 @@ func (s InstrSet) Gives(agentID string) bool {
 
 // MCPServer defines one MCP server managed by the library.
 type MCPServer struct {
+	AllAgents      bool              `json:"allAgents,omitempty"`
 	Name           string            `json:"name"`
 	Transport      string            `json:"transport"` // "stdio" | "http" | "sse"
 	Command        string            `json:"command,omitempty"`
@@ -85,6 +86,7 @@ func (s MCPServer) Remote() bool {
 
 // Skill defines one skill folder kept under <libraryDir>/skills/<Name>.
 type Skill struct {
+	AllAgents   bool     `json:"allAgents,omitempty"`
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Agents      []string `json:"agents"`
@@ -180,6 +182,7 @@ type InstrSetView struct {
 
 // SkillView enriches Skill with live description and folder metadata.
 type SkillView struct {
+	AllAgents   bool     `json:"allAgents,omitempty"`
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Agents      []string `json:"agents"`

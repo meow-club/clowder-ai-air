@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setupTestEnv(t *testing.T) (*Manager, string) {
@@ -339,7 +340,7 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	imported, syncRes, err := mgr.ImportSkills(context.Background(), srcSkill, []string{"claude", "codex", "antigravity"})
+	imported, syncRes, err := mgr.ImportSkills(context.Background(), srcSkill, []string{"claude", "codex", "antigravity"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +386,7 @@ func TestProjectOverridesAndGitInfoExclude(t *testing.T) {
 	srcSkill := filepath.Join(t.TempDir(), "proj-skill")
 	_ = os.MkdirAll(srcSkill, 0o755)
 	_ = os.WriteFile(filepath.Join(srcSkill, "SKILL.md"), []byte("---\nname: proj-skill\ndescription: test\n---\n"), 0o644)
-	if _, _, err := mgr.ImportSkills(context.Background(), srcSkill, nil); err != nil {
+	if _, _, err := mgr.ImportSkills(context.Background(), srcSkill, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mgr.UpsertMCP(MCPServer{
@@ -556,7 +557,7 @@ func TestViewJSONNeverEmitsNullSlices(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(srcSkill, "SKILL.md"), []byte("# Empty\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := mgr.ImportSkills(context.Background(), srcSkill, nil); err != nil {
+	if _, _, err := mgr.ImportSkills(context.Background(), srcSkill, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mgr.UpsertMCP(MCPServer{Name: "empty-mcp", Transport: "stdio", Command: "echo"}); err != nil {
@@ -657,5 +658,171 @@ func TestManagerPrefersClowderHostHomeOverIsolatedHome(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(isoHome, ".codex")); !os.IsNotExist(err) {
 		t.Fatalf("isolated HOME must not be polluted with .codex, stat err=%v", err)
+	}
+}
+
+func TestFollowInstalledTargets(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "library")
+	mgr := NewManager(dir, Options{HomeDir: home, DisablePATH: true})
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir := func(path string) { check(os.MkdirAll(filepath.Join(home, path), 0755)) }
+	write := func(path, text string) { check(os.WriteFile(filepath.Join(home, path), []byte(text), 0644)) }
+	mkdir(".codex")
+	for name, ids := range map[string][]string{"empty": {}, "full": {"codex"}, "partial": {"pi"}} {
+		_, err := mgr.UpsertMCP(MCPServer{Name: name, Command: "demo", Agents: ids})
+		check(err)
+	}
+	srv := MCPServer{Name: "follow", Command: "demo"}
+	_, err := mgr.UpsertBuiltinMCP(srv)
+	check(err)
+	_, err = mgr.ToggleMCP(srv.Name, false)
+	check(err)
+	mkdir(".claude")
+	ids, _, err := mgr.SyncIfMissingForAllAgents()
+	check(err)
+	if len(ids) != 0 {
+		t.Fatal(ids)
+	}
+	_, err = mgr.ToggleMCP(srv.Name, true)
+	check(err)
+	v, err := mgr.View()
+	check(err)
+	for _, s := range v.MCP {
+		if s.Name == "follow" {
+			if !s.AllAgents {
+				t.Fatal(s)
+			}
+			s.Note = "edited"
+			_, err = mgr.UpsertMCP(s)
+			check(err)
+		}
+	}
+	_, err = mgr.SetSkillMode("copy")
+	check(err)
+	mkdir("demo")
+	write("demo/SKILL.md", "---\nname: demo\ndescription: Test\n---\n")
+	for range 2 {
+		_, _, err = mgr.ImportSkills(context.Background(), filepath.Join(home, "demo"), nil, true)
+		check(err)
+	}
+	defer RegisterPluginTargets(snapshotPluginTargets())
+	mkdir("plugin")
+	write("plugin/config.json", "{")
+	p := PluginTargetSpec{ID: "extra", ConfigDirUnix: "~/plugin", MCPPath: "config.json", SkillsDir: "skills"}
+	twin := p
+	twin.ID = "other"
+	RegisterPluginTargets([]PluginTargetSpec{p, twin, {ID: "limited", ConfigDirUnix: "~/plugin"}})
+	mkdir(".pi/agent")
+	_, res, err := mgr.SyncIfMissingForAllAgents()
+	check(err)
+	v, err = mgr.View()
+	check(err)
+	if len(res.Problems) == 0 || len(v.Problems) == 0 {
+		t.Fatal("missing warning", res)
+	}
+	write("plugin/config.json", "{\"mcpServers\":{\"user\":{\"command\":\"mine\"}}}")
+	_, err = mgr.Sync()
+	check(err)
+	v, err = mgr.View()
+	check(err)
+	if len(v.Problems) > 0 || !v.Skills[0].AllAgents {
+		t.Fatal(v.Problems)
+	}
+	for _, path := range []string{"plugin/skills/demo/SKILL.md", ".pi/agent/skills/demo/SKILL.md"} {
+		_, err = os.Stat(filepath.Join(home, path))
+		check(err)
+	}
+	b, err := os.ReadFile(filepath.Join(home, "plugin/config.json"))
+	check(err)
+	if !strings.Contains(string(b), "mine") || strings.Count(string(b), "\"follow\"") != 1 || strings.Contains(string(b), "full") || strings.Contains(string(b), "empty") || strings.Contains(string(b), "partial") {
+		t.Fatal(string(b))
+	}
+	file := filepath.Join(dir, "library.json")
+	stamp := time.Unix(1700000000, 0)
+	check(os.Chtimes(file, stamp, stamp))
+	ids, _, err = mgr.SyncIfMissingForAllAgents()
+	check(err)
+	fi, err := os.Stat(file)
+	check(err)
+	if len(ids) > 0 || !fi.ModTime().Equal(stamp) {
+		t.Fatal(ids, fi.ModTime())
+	}
+	_, err = mgr.SetMCPAgents("follow", nil, false)
+	check(err)
+	_, err = mgr.UpsertBuiltinMCP(srv)
+	check(err)
+	v, err = mgr.View()
+	check(err)
+	for _, s := range v.MCP {
+		if s.AllAgents || s.Name == "follow" && len(s.Agents) > 0 {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestFollowSkipsUnsupportedMCPAndPreservesSkillConflict(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "library")
+	mgr := NewManager(dir, Options{HomeDir: home, DisablePATH: true})
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir := func(path string) { check(os.MkdirAll(filepath.Join(home, path), 0755)) }
+	for _, srv := range []MCPServer{
+		{Name: "stream", Transport: "sse", URL: "https://example.org/sse"},
+		{Name: "not.dsh", Command: "demo"},
+		{Name: strings.Repeat("a", 33), Command: "demo"},
+	} {
+		srv.AllAgents = true
+		_, err := mgr.UpsertMCP(srv)
+		check(err)
+	}
+	mkdir(".dsh")
+	file := filepath.Join(dir, "library.json")
+	unchanged := func() {
+		t.Helper()
+		stamp := time.Unix(1700000000, 0)
+		check(os.Chtimes(file, stamp, stamp))
+		ids, res, err := mgr.SyncIfMissingForAllAgents()
+		check(err)
+		fi, err := os.Stat(file)
+		check(err)
+		if len(ids) != 0 || res.Changed != 0 || !fi.ModTime().Equal(stamp) {
+			t.Fatalf("unexpected sync %v %+v %v", ids, res, fi.ModTime())
+		}
+	}
+	unchanged()
+	unchanged()
+
+	mkdir("demo")
+	check(os.WriteFile(filepath.Join(home, "demo", "SKILL.md"), []byte("---\nname: demo\ndescription: Test\n---\n"), 0644))
+	_, err := mgr.SetSkillMode("copy")
+	check(err)
+	_, _, err = mgr.ImportSkills(context.Background(), filepath.Join(home, "demo"), nil, true)
+	check(err)
+	mkdir(".codex/skills/demo")
+	own := filepath.Join(home, ".codex", "skills", "demo", "SKILL.md")
+	check(os.WriteFile(own, []byte("mine"), 0644))
+	_, res, err := mgr.SyncIfMissingForAllAgents()
+	check(err)
+	if len(res.Problems) == 0 {
+		t.Fatal("missing user skill conflict")
+	}
+	unchanged()
+	v, err := mgr.View()
+	check(err)
+	raw, err := os.ReadFile(own)
+	check(err)
+	if len(v.Problems) == 0 || string(raw) != "mine" {
+		t.Fatal("lost conflict or overwrote user skill")
 	}
 }

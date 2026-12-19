@@ -169,33 +169,11 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 
 	// Step 2: register clowder-browser in Library MCP & sync to MCP-capable agents
 	mgr := s.libMgr()
-	view, err := mgr.View()
-	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	var agents []string
-	for _, srv := range view.MCP {
-		if srv.Name == "clowder-browser" {
-			agents = srv.Agents
-			break
-		}
-	}
-	if len(agents) == 0 {
-		for _, t := range view.Targets {
-			if t.CanMCP {
-				agents = append(agents, t.ID)
-			}
-		}
-	}
-
-	res, err := mgr.UpsertMCP(library.MCPServer{
+	res, err := mgr.UpsertBuiltinMCP(library.MCPServer{
 		Name:      "clowder-browser",
 		Transport: "stdio",
 		Command:   s.browserBinPath(),
 		Args:      []string{"mcp", "browser"},
-		Agents:    agents,
 		Local:     true,
 		Disabled:  false,
 		Note:      "猫咖原生 Chrome 浏览器工具（复用本机登录态 + 空闲与退出自动回收标签页）",

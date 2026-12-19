@@ -129,11 +129,6 @@
   color: var(--ink-strong);
 }
 
-.lib-agents.is-hand .lib-ag.is-all.is-on {
-  color: var(--ink-strong);
-  font-weight: 600;
-}
-
 .lib-ag.is-warn::after {
   content: "";
   position: absolute;
@@ -195,4 +190,44 @@
 .lib-agents.is-bar .lib-ag.is-all {
   padding: 0 9px;
   font-weight: 500;
+}
+
+.lib-agents .lib-scope {
+  color: var(--ink-2);
+  font-size: 0.78571rem;
+  white-space: nowrap;
+}
+
+.lib-agents .lib-ag[data-agent]:not(.is-on) {
+  border: 1px dashed var(--hairline-strong);
+  background: var(--subtle);
+}
+
+.lib-agents .lib-ag[data-agent]:not(.is-on)::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 18px;
+  height: 1.5px;
+  transform: rotate(-45deg);
+  background: var(--ink-2);
+  z-index: 1;
+}
+
+.lib-agents.is-bar .lib-ag[data-agent]::before {
+  left: 6px;
+}
+
+.lib-agents .lib-ag.is-all[data-all] {
+  border-radius: 999px;
+  border-color: var(--hairline-strong);
+  color: var(--ink-2);
+}
+
+.lib-agents .lib-ag.is-all[data-all].is-on {
+  background: color-mix(in srgb, var(--green) 12%, var(--paper));
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 35%, transparent);
+  font-weight: 600;
 }

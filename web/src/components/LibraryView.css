@@ -192,6 +192,13 @@
   color: var(--ink);
 }
 
+.lib-banner.is-stack,
+.lib-banner.is-stack .lib-mono {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .lib-banner.is-stack {
   flex-direction: column;
   align-items: flex-start;
@@ -445,10 +452,6 @@
 
 .lib-row-foot.is-no-glyph {
   padding-left: 0;
-}
-
-.lib-row-foot .lib-ag.is-all {
-  margin-left: -7px;
 }
 
 .lib-row.is-compact {
@@ -1056,6 +1059,22 @@
 }
 
 @media (max-width: 720px) {
+  .lib-topbar {
+    height: auto;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .lib-topbar-left, .lib-tabs {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .lib-tab {
+    padding: 0 5px;
+  }
+  .lib-topbar-right {
+    margin-left: auto;
+  }
   .lib-body {
       padding: 14px 12px 56px;
     }

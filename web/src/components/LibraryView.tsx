@@ -26,6 +26,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
+  subscribeGlobalEvents,
   type BrowserOpenResult,
   type BrowserStatus,
   type LibraryDiscoveredMCP,
@@ -37,6 +38,7 @@ import {
   type WebSearchConfig,
   type WebSearchStatus,
 } from "../lib/api";
+import { editLibraryScope } from "../lib/librarySelection";
 import { isImeComposing } from "../lib/ime";
 import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
@@ -190,7 +192,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
   const [mcpHeadersText, setMcpHeadersText] = useState("");
   const [mcpNote, setMcpNote] = useState("");
   const [mcpLocal, setMcpLocal] = useState(false);
-  const [mcpAgents, setMcpAgents] = useState<string[]>([]);
+  const [mcpScope, setMcpScope] = useState({ agents: [] as string[], allAgents: false });
 
   // Projects state
   const [openProjectDir, setOpenProjectDir] = useState<string | null>(null);
@@ -296,13 +298,15 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
     [onSummaryChange],
   );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!getCached<LibraryViewData>(VIEW_CACHE_KEYS.library)) {
       setLoading(true);
     }
     try {
-      const v = await fetchCached(VIEW_CACHE_KEYS.library, () => api.getLibrary());
+      const v = await fetchCached(VIEW_CACHE_KEYS.library, () => api.getLibrary(), { force });
+      if (getCached(VIEW_CACHE_KEYS.library) !== v) return;
       applyView(v);
+      return v;
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -313,6 +317,18 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => subscribeGlobalEvents({
+    onLibraryChanged: async ({ problems, targets }) => {
+      const view = await load(true);
+      if (!view || problems || !targets?.length) return;
+      const names = groupTwinTargets(view.targets)
+        .filter((group) => group.ids.some((id) => targets.includes(id)))
+        .map((group) => group.primary.name);
+      const label = [...new Set(names)].join(", ");
+      if (label) setNotice({ kind: "ok", text: L(`已为新增 CLI 同步资源（${label}）`, `Synced resources for ${label}`) });
+    },
+  }), [load, L]);
 
   const refreshBrowserStatus = useCallback(async (syncDrafts = false) => {
     try {
@@ -393,8 +409,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
       setNotice({
         kind: "ok",
         text: L(
-          `已启用 Clowder Web Search（主源：${res.status.activeBackend || "免 Key"}）并同步给所有 Agent`,
-          `Enabled Clowder Web Search (primary: ${res.status.activeBackend || "Keyless"}) and synced to all agents`,
+          `已启用 Clowder Web Search（主源：${res.status.activeBackend || "免 Key"}）并同步配置`,
+          `Enabled Clowder Web Search (primary: ${res.status.activeBackend || "Keyless"}) and synced its configuration`,
         ),
       });
     } catch (e) {
@@ -489,7 +505,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
         setSelectedBrowserId(res.status.detectedBrowsers[0].id);
       }
       if (res.status.connected) {
-        setNotice({ kind: "ok", text: L("已启用 Clowder Browser 并同步给所有 Agent", "Enabled Clowder Browser and synced to all agents") });
+        setNotice({ kind: "ok", text: L("已启用 Clowder Browser 并同步配置", "Enabled Clowder Browser and synced its configuration") });
       } else {
         setBrowserGuideOpen(true);
       }
@@ -581,13 +597,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
   const artifacts = data?.mcp.find((m) => m.name === "clowder-artifacts");
   const hasCLI = mcpTargets.some((t) => t.installed);
   const magpieActive = data?.mcp.some((m) => m.name === "magpie-artifacts" && !m.disabled);
-  const assigned = mcpTargets.filter((t) => t.installed && artifacts?.agents?.includes(t.id));
+  const assigned = mcpTargets.filter((t) => t.installed && (artifacts?.allAgents || artifacts?.agents?.includes(t.id)));
   const syncIssue = data?.problems?.find((p) => p.kind === "mcp" && assigned.some((t) => t.id === p.scope || t.mcpPath === p.item))
     ?? (assigned.some((t) => !t.appliedMcp?.includes("clowder-artifacts"))
       ? { error: L("部分 CLI 尚未同步", "Some CLIs have not synced yet") } : undefined);
   const artifactStatus = artifacts?.disabled ? L("已暂停", "Paused")
     : syncIssue ? L("部分同步失败", "Sync incomplete")
-    : artifacts && !artifacts.agents?.length ? L("未分配", "Unassigned")
+    : artifacts && !artifacts.allAgents && !artifacts.agents?.length ? L("未分配", "Unassigned")
     : assigned.length ? L("外部已同步", "Synced externally")
     : artifacts ? L("已分配的 CLI 不可用", "Assigned CLIs unavailable") : "";
   const artifactDot = <span className={`lib-browser-dot${artifacts?.disabled || !hasCLI || (artifacts && !assigned.length) ? "" : syncIssue ? " is-warn" : " is-on"}`} />;
@@ -695,7 +711,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
     if (!data) return [];
     const q = skillQuery.trim().toLowerCase();
     return (data.skills ?? []).filter((sk) => {
-      if (skillAgentFilter !== "all" && !(sk.agents ?? []).includes(skillAgentFilter)) return false;
+      if (skillAgentFilter !== "all" && !sk.allAgents && !(sk.agents ?? []).includes(skillAgentFilter)) return false;
       if (!q) return true;
       return (sk.name ?? "").toLowerCase().includes(q) || (sk.description ?? "").toLowerCase().includes(q);
     });
@@ -713,7 +729,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
       setMcpHeadersText(formatKVLines(prefill.headers));
       setMcpNote("");
       setMcpLocal(false);
-      setMcpAgents([prefill.agentId]);
+      setMcpScope({ agents: [prefill.agentId], allAgents: false });
     } else {
       setMcpEditingName(null);
       setMcpName("");
@@ -725,7 +741,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
       setMcpHeadersText("");
       setMcpNote("");
       setMcpLocal(false);
-      setMcpAgents(mcpTargets.map((t) => t.id));
+      setMcpScope({ agents: [], allAgents: true });
     }
     setMcpFormOpen(true);
   };
@@ -741,7 +757,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
     setMcpHeadersText(formatKVLines(srv.headers));
     setMcpNote(srv.note ?? "");
     setMcpLocal(Boolean(srv.local));
-    setMcpAgents(srv.agents ?? []);
+    setMcpScope(editLibraryScope(srv));
     setMcpFormOpen(true);
   };
 
@@ -758,7 +774,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
       env: mcpTransport === "stdio" ? parseKVLines(mcpEnvText) : undefined,
       url: mcpTransport !== "stdio" ? mcpURL.trim() : undefined,
       headers: mcpTransport !== "stdio" ? parseKVLines(mcpHeadersText) : undefined,
-      agents: mcpAgents,
+      ...mcpScope,
+      disabled: data?.mcp.find((m) => m.name === mcpEditingName)?.disabled,
       note: mcpNote.trim() || undefined,
       local: mcpLocal,
     };
@@ -1048,11 +1065,19 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
             </div>
           )}
 
+          {data && data.targets.length === 0 && (
+            <div className="lib-banner">
+              <span>{L("尚未检测到可用的 CLI", "No available CLI detected")}</span>
+              <button type="button" className="lib-btn" onClick={onOpenCLITools}>{L("前往安装 CLI", "Install CLI")}</button>
+            </div>
+          )}
+
           {data?.problems && data.problems.length > 0 && (
             <div className="lib-banner is-warn is-stack">
               <div className="lib-banner-head">
                 <AlertTriangle size={14} />
                 <span>{L(`同步提醒（${data.problems.length}）`, `Sync warnings (${data.problems.length})`)}</span>
+                <button type="button" className="lib-btn" disabled={busy} onClick={() => void runMutation(() => api.syncLibrary())}>{L("重试", "Retry")}</button>
               </div>
               {data.problems.map((p, idx) => (
                 <div key={idx} className="lib-mono">
@@ -1156,8 +1181,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                                 <AgentHandChips
                                   targets={enabledInstrTargets}
                                   selected={given}
-                                  allMeansUnpicked
-                                  isAllUnpicked={!s.picked && given.length === 0}
+                                  instructions
+                                  allAgents={!s.picked && setAgents.length === 0}
                                   disabled={busy}
                                   onChange={(next, allSelected) =>
                                     void runMutation(() =>
@@ -1219,8 +1244,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                                   <AgentHandChips
                                     targets={enabledInstrTargets}
                                     selected={given}
-                                    allMeansUnpicked
-                                    isAllUnpicked={!s.picked && given.length === 0}
+                                    instructions
+                                    allAgents={!s.picked && setAgents.length === 0}
                                     disabled={busy}
                                     onChange={(next, allSelected) =>
                                       void runMutation(() =>
@@ -1669,10 +1694,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                           onClick={async () => {
                             const res = await runMutation(
                               () =>
-                                api.importLibrarySkills(
-                                  skillSource.trim(),
-                                  skillTargets.map((t) => t.id),
-                                ),
+                                api.importLibrarySkills(skillSource.trim(), [], true),
                               L("技能导入并同步完成", "Skill imported and synced"),
                             );
                             if (res) {
@@ -1768,9 +1790,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                             <AgentHandChips
                               targets={skillTargets}
                               selected={sk.agents}
+                              allAgents={Boolean(sk.allAgents)}
                               disabled={busy}
-                              onChange={(next) =>
-                                void runMutation(() => api.setLibrarySkillAgents(sk.name, next))
+                              onChange={(next, all) =>
+                                void runMutation(() => api.setLibrarySkillAgents(sk.name, next, all))
                               }
                             />
                           </div>
@@ -1973,14 +1996,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                               </div>
                             </div>
 
-                            {!srv.disabled && (
+                            {srv.disabled ? (
+                              <div className="lib-row-foot">{L("已停用", "Disabled")}</div>
+                            ) : (
                               <div className="lib-row-foot">
                                 <AgentHandChips
                                   targets={mcpTargets}
                                   selected={srv.agents}
+                                  allAgents={Boolean(srv.allAgents)}
                                   disabled={busy}
-                                  onChange={(next) =>
-                                    void runMutation(() => api.setLibraryMCPAgents(srv.name, next))
+                                  onChange={(next, all) =>
+                                    void runMutation(() => api.setLibraryMCPAgents(srv.name, next, all))
                                   }
                                 />
                               </div>
@@ -2629,8 +2655,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                   <AgentHandChips
                     variant="bar"
                     targets={mcpTargets}
-                    selected={mcpAgents}
-                    onChange={(next) => setMcpAgents(next)}
+                    selected={mcpScope.agents}
+                    allAgents={mcpScope.allAgents}
+                    onChange={(agents, all) => setMcpScope({ agents, allAgents: Boolean(all) })}
                   />
                 </div>
               </div>

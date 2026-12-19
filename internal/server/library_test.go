@@ -116,3 +116,11 @@ func TestLibraryHTTPWorkflow(t *testing.T) {
 		t.Fatalf("expected 400 for unknown preset, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestLibraryDetectionBeforeInjection(t *testing.T) {
+	s := &Server{}
+	s.syncNewLibraryTargets()
+	if s.library != nil {
+		t.Fatal("detection created a default library")
+	}
+}

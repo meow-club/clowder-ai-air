@@ -193,8 +193,27 @@ func TestArtifactsMCP(t *testing.T) {
 	if len(call("list_artifacts", obj{"current_topic": true}, false)["artifacts"].([]any)) != 1 {
 		t.Fatal("topic filter")
 	}
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	for _, enabled := range []bool{true, false} {
 		rec := do("PUT", obj{"enabled": enabled})
+		var result struct {
+			View library.View `json:"view"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if enabled && (len(result.View.MCP) != 1 || !result.View.MCP[0].AllAgents || len(result.View.MCP[0].Agents) != 0) {
+			t.Fatal(rec.Body.String())
+		}
+		config, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+		if err != nil && (enabled || !os.IsNotExist(err)) {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(config), "clowder-artifacts") != enabled {
+			t.Fatalf("enabled=%v config=%s", enabled, config)
+		}
 		if strings.Contains(rec.Body.String(), "clowder-artifacts") != enabled {
 			t.Fatal(rec.Body.String())
 		}
