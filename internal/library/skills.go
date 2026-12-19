@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	skillCopyMarker       = ".clowder-library"
-	legacyMagpieCopyMark  = ".magpie-library"
+	skillCopyMarker      = ".clowder-library"
+	legacyMagpieCopyMark = ".magpie-library"
 )
 
 var skillNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -154,7 +154,7 @@ func (m *Manager) syncSkills(lib *Library, targets []*Target, res *SyncResult) {
 		desired := map[string]bool{}
 		for _, sk := range lib.Skills {
 			for _, member := range g.members {
-				if slices.Contains(sk.Agents, member.ID) {
+				if sk.AllAgents || slices.Contains(sk.Agents, member.ID) {
 					desired[sk.Name] = true
 					break
 				}

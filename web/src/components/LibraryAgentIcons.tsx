@@ -1,3 +1,4 @@
+import { librarySelection } from "../lib/librarySelection";
 import type { CSSProperties } from "react";
 import antigravityIcon from "../assets/agent-icons/antigravity-color.svg";
 import claudeIcon from "../assets/agent-icons/claudecode-color.svg";
@@ -172,8 +173,8 @@ export function AgentHandChips({
   disabled = false,
   variant = "hand",
   showAll = true,
-  allMeansUnpicked = false,
-  isAllUnpicked = false,
+  allAgents,
+  instructions = false,
 }: {
   targets: LibraryTargetInfo[];
   selected?: string[] | null;
@@ -181,77 +182,51 @@ export function AgentHandChips({
   disabled?: boolean;
   variant?: "hand" | "bar";
   showAll?: boolean;
-  allMeansUnpicked?: boolean;
-  isAllUnpicked?: boolean;
+  allAgents?: boolean;
+  instructions?: boolean;
 }) {
   const { L } = useI18n();
   const safeTargets = targets ?? [];
   const safeSelected = selected ?? [];
   const groups = groupTwinTargets(safeTargets);
-  const allIds = safeTargets.map((t) => t.id);
-
-  const isGroupOn = (g: TargetGroup) =>
-    (allMeansUnpicked && isAllUnpicked) || g.ids.some((id) => safeSelected.includes(id));
-
-  const allOn =
-    groups.length > 0 &&
-    (allMeansUnpicked
-      ? isAllUnpicked || groups.every((g) => g.ids.some((id) => safeSelected.includes(id)))
-      : groups.every((g) => g.ids.some((id) => safeSelected.includes(id))));
-
-  const handleToggleAll = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (disabled) return;
-    if (allOn) {
-      onChange([], false);
-    } else {
-      onChange(allIds, true);
-    }
-  };
-
-  const handleToggleGroup = (e: React.MouseEvent, g: TargetGroup) => {
-    e.stopPropagation();
-    if (disabled) return;
-    const idSet = new Set(g.ids);
-    if (allMeansUnpicked && isAllUnpicked) {
-      onChange(
-        allIds.filter((id) => !idSet.has(id)),
-        false,
-      );
-      return;
-    }
-    const currentlyOn = g.ids.some((id) => safeSelected.includes(id));
-    if (currentlyOn) {
-      onChange(
-        safeSelected.filter((id) => !idSet.has(id)),
-        false,
-      );
-    } else {
-      const merged = Array.from(new Set([...safeSelected, ...g.ids]));
-      const nowAll = allIds.length > 0 && allIds.every((id) => merged.includes(id));
-      onChange(merged, allMeansUnpicked ? nowAll : false);
-    }
-  };
+  const scope = librarySelection(groups, safeSelected, allAgents);
+  const dynamic = allAgents !== undefined;
+  const tip = scope.all
+    ? dynamic && !instructions
+      ? L("包含以后新增的 CLI，再点清空选择并停止跟随", "Includes future CLIs. Click to clear and stop following.")
+      : L("取消全部选择", "Clear selection")
+    : instructions
+      ? L("跟随全局指令接收范围", "Follow global instruction recipients")
+      : dynamic
+        ? L("选中全部，包含以后新增的 CLI", "Include all current and future CLIs")
+        : L("仅选中当前项目可用的 CLI", "Select currently available CLIs for this project");
+  const change = (next: { agents: string[]; allAgents: boolean }) => onChange(next.agents, next.allAgents);
 
   return (
     <div
       className={`lib-agents ${variant === "hand" ? "is-hand" : "is-bar"}`}
       onClick={(e) => e.stopPropagation()}
     >
-      {showAll && groups.length > 1 && (
+      {showAll && scope.showAll && (
         <button
           type="button"
           disabled={disabled}
           data-all="1"
-          className={`lib-ag is-all${allOn ? " is-on" : ""}`}
-          title={allOn ? L("取消全部 Agent", "Deselect all agents") : L("分配给全部 Agent", "Assign to all agents")}
-          onClick={handleToggleAll}
+          className={`lib-ag is-all${scope.all ? " is-on" : ""}`}
+          aria-pressed={scope.all}
+          title={tip}
+          onClick={() => change(scope.toggleAll())}
         >
-          {L("全部", "All")}
+          {scope.all && "✓ "}{dynamic ? L("全部", "All") : L("全选当前", "Select current")}
         </button>
       )}
+      {dynamic && !scope.all && scope.showAll && (
+        <span className="lib-scope">
+          {scope.count ? L(`固定 ${scope.count}/${groups.length}`, `Fixed ${scope.count}/${groups.length}`) : L("未选择", "None")}
+        </span>
+      )}
       {groups.map((g) => {
-        const on = isGroupOn(g);
+        const on = scope.active(g);
         const tip = g.overrideExists
           ? L(
               `${g.label} · 检测到覆盖文件 ${g.overridePath ?? ""}`,
@@ -270,7 +245,7 @@ export function AgentHandChips({
             title={tip}
             data-agent={g.primary.id}
             className={`lib-ag${on ? " is-on" : ""}${g.overrideExists ? " is-warn" : ""}`}
-            onClick={(e) => handleToggleGroup(e, g)}
+            onClick={() => change(scope.toggleGroup(g))}
           >
             <AgentBrandIcon
               id={g.primary.id}

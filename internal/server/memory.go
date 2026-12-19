@@ -379,20 +379,7 @@ func (s *Server) toggleMemoryMCP(r *http.Request, enable bool) (any, error) {
 	}
 	var res library.SyncResult
 	if enable {
-		agents := []string{}
-		for _, srv := range view.MCP {
-			if srv.Name == "clowder-memory" {
-				agents = append(agents, srv.Agents...)
-			}
-		}
-		if len(agents) == 0 {
-			for _, t := range view.Targets {
-				if t.CanMCP {
-					agents = append(agents, t.ID)
-				}
-			}
-		}
-		res, err = mgr.UpsertMCP(library.MCPServer{Name: "clowder-memory", Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", "memory"}, Agents: agents, Local: true})
+		res, err = mgr.UpsertBuiltinMCP(library.MCPServer{Name: "clowder-memory", Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", "memory"}, Local: true})
 	} else {
 		for _, m := range view.MCP {
 			if m.Name == "clowder-memory" {

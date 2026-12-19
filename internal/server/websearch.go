@@ -92,33 +92,11 @@ func (s *Server) handleWebSearchTest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWebSearchEnableMCP(w http.ResponseWriter, r *http.Request) {
 	mgr := s.libMgr()
-	view, err := mgr.View()
-	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	var agents []string
-	for _, srv := range view.MCP {
-		if srv.Name == "clowder-web-search" {
-			agents = srv.Agents
-			break
-		}
-	}
-	if len(agents) == 0 {
-		for _, t := range view.Targets {
-			if t.CanMCP {
-				agents = append(agents, t.ID)
-			}
-		}
-	}
-
-	res, err := mgr.UpsertMCP(library.MCPServer{
+	res, err := mgr.UpsertBuiltinMCP(library.MCPServer{
 		Name:      "clowder-web-search",
 		Transport: "stdio",
 		Command:   s.browserBinPath(),
 		Args:      []string{"mcp", "web-search"},
-		Agents:    agents,
 		Local:     true,
 		Disabled:  false,
 		Note:      "猫咖内置联网搜索与网页正文读取（优先免 Key 复用 Codex 订阅，支持 Context.dev / You.com 兜底）",

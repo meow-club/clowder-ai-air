@@ -215,19 +215,18 @@ func TestMemoryHTTPContractCompleterDreamAutoExtractAndPersistence(t *testing.T)
 		Sync any          `json:"sync"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &enable)
-	foundMCP, mcpAgents := false, map[string]bool{}
+	foundMCP := false
 	for _, m := range enable.View.MCP {
 		if m.Name == "clowder-memory" {
 			foundMCP = true
-			for _, id := range m.Agents {
-				mcpAgents[id] = true
-			}
+			memTestMust(t, m.AllAgents && len(m.Agents) == 0, "expected automatic distribution: %+v", m)
 			memTestMust(t, m.Command == "/usr/local/bin/clowder" && len(m.Args) == 2 && m.Args[0] == "mcp" && m.Args[1] == "memory", "mcp args: %+v", m)
 		}
 	}
 	for _, target := range enable.View.Targets {
 		if target.CanMCP {
-			memTestMust(t, mcpAgents[target.ID], "clowder-memory not distributed to target %s", target.ID)
+			raw, err := os.ReadFile(target.MCPPath)
+			memTestMust(t, err == nil && strings.Contains(string(raw), "clowder-memory"), "clowder-memory not distributed to target %s", target.ID)
 		}
 	}
 	memTestMust(t, rec.Code == 200 && enable.Sync != nil && foundMCP, "enable-mcp: %d %s", rec.Code, rec.Body.String())

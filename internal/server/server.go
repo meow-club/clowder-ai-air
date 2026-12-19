@@ -836,6 +836,7 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 				s.ClearAdapterAuthFailures(h.ID)
 			}
 		}
+		s.syncNewLibraryTargets()
 		s.publishAgentsChanged(context.Background(), nil)
 		return detected, nil
 	}

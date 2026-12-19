@@ -2585,10 +2585,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(srv),
     }),
-  setLibraryMCPAgents: (name: string, agents: string[]) =>
+  setLibraryMCPAgents: (name: string, agents: string[], allAgents = false) =>
     req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/agents`, {
       method: "POST",
-      body: JSON.stringify({ agents }),
+      body: JSON.stringify({ agents, allAgents }),
     }),
   toggleLibraryMCP: (name: string, enabled: boolean) =>
     req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/toggle`, {
@@ -2599,15 +2599,15 @@ export const api = {
     req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
-  importLibrarySkills: (source: string, agents: string[]) =>
+  importLibrarySkills: (source: string, agents: string[], allAgents = false) =>
     req<LibraryMutationResponse & { imported: LibrarySkill[] }>("/api/v1/library/skills/import", {
       method: "POST",
-      body: JSON.stringify({ source, agents }),
+      body: JSON.stringify({ source, agents, allAgents }),
     }),
-  setLibrarySkillAgents: (name: string, agents: string[]) =>
+  setLibrarySkillAgents: (name: string, agents: string[], allAgents = false) =>
     req<LibraryMutationResponse>(`/api/v1/library/skills/${encodeURIComponent(name)}/agents`, {
       method: "POST",
-      body: JSON.stringify({ agents }),
+      body: JSON.stringify({ agents, allAgents }),
     }),
   setLibrarySkillMode: (mode: "link" | "copy") =>
     req<LibraryMutationResponse>("/api/v1/library/skills/mode", {
@@ -3126,6 +3126,7 @@ export interface LibraryBuiltinInstrTemplate {
 }
 
 export interface LibraryMCPServer {
+  allAgents?: boolean;
   name: string;
   transport: "stdio" | "http" | "sse" | string;
   command?: string;
@@ -3155,6 +3156,7 @@ export interface LibraryDiscoveredMCP {
 }
 
 export interface LibrarySkill {
+  allAgents?: boolean;
   name: string;
   description: string;
   agents: string[];
@@ -3713,6 +3715,7 @@ export interface GlobalSSEHandlers {
   onAutoCheck?: (enabled: boolean) => void;
   onUpdateChannel?: (channel: UpdateChannel) => void;
   onUpdateState?: (st: UpdateStatus) => void;
+  onLibraryChanged?: (event: { targets: string[] | null; problems: number }) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
   onStorageScanUpdated?: (snapshot: StorageSnapshot) => void;
@@ -3825,6 +3828,9 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
     case "update_state":
       dispatchGlobal((s, d) => s.onUpdateState?.(d), val as UpdateStatus);
       break;
+    case "library_changed":
+      dispatchGlobal((s, d) => s.onLibraryChanged?.(d), val as { targets: string[] | null; problems: number });
+      break;
     case "cli_update_state":
       dispatchGlobal((s, d) => s.onCLIUpdateState?.(d), val as CLIUpdateSnapshot);
       break;
@@ -3903,6 +3909,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "update_auto_check",
     "update_channel",
     "update_state",
+    "library_changed",
     "cli_update_state",
     "cli_update_auto_check",
     "storage_scan_updated",

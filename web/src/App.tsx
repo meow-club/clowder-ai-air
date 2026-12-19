@@ -2646,6 +2646,11 @@ export function App() {
             workspaceProjects={projects}
             onSummaryChange={setLibraryCount}
             onOpenMemory={openLibraryMemory}
+            onOpenCLISettings={() => {
+              setSettingsFocusMemberAdd(false);
+              setSettingsInitialTab("cli");
+              setSettingsOpen(true);
+            }}
           />
         ) : worksOpen ? (
           <WorksLibrary

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 )
 
@@ -217,13 +218,14 @@ func (s *Server) handleUpsertLibraryMCP(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleSetLibraryMCPAgents(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var body struct {
-		Agents []string `json:"agents"`
+		Agents    []string `json:"agents"`
+		AllAgents bool     `json:"allAgents"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeLibError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	res, err := s.libMgr().SetMCPAgents(name, body.Agents)
+	res, err := s.libMgr().SetMCPAgents(name, body.Agents, body.AllAgents)
 	if err != nil {
 		writeLibError(w, http.StatusBadRequest, err.Error())
 		return
@@ -264,14 +266,15 @@ func (s *Server) handleDeleteLibraryMCP(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Source string   `json:"source"`
-		Agents []string `json:"agents"`
+		Source    string   `json:"source"`
+		Agents    []string `json:"agents"`
+		AllAgents bool     `json:"allAgents"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeLibError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	imported, res, err := s.libMgr().ImportSkills(r.Context(), body.Source, body.Agents)
+	imported, res, err := s.libMgr().ImportSkills(r.Context(), body.Source, body.Agents, body.AllAgents)
 	if err != nil {
 		writeLibError(w, http.StatusBadRequest, err.Error())
 		return
@@ -292,13 +295,14 @@ func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleSetLibrarySkillAgents(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var body struct {
-		Agents []string `json:"agents"`
+		Agents    []string `json:"agents"`
+		AllAgents bool     `json:"allAgents"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeLibError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	res, err := s.libMgr().SetSkillAgents(name, body.Agents)
+	res, err := s.libMgr().SetSkillAgents(name, body.Agents, body.AllAgents)
 	if err != nil {
 		writeLibError(w, http.StatusBadRequest, err.Error())
 		return
@@ -452,4 +456,19 @@ func (s *Server) writeLibraryMutationResponse(w http.ResponseWriter, res library
 		"sync": res,
 		"view": view,
 	})
+}
+
+func (s *Server) syncNewLibraryTargets() {
+	if s.library == nil {
+		return
+	}
+	ids, res, err := s.library.SyncIfMissingForAllAgents()
+	if s.engine == nil || (len(ids) == 0 && err == nil) {
+		return
+	}
+	count := len(res.Problems)
+	if err != nil {
+		count++
+	}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "library_changed", Data: map[string]any{"targets": ids, "problems": count}})
 }

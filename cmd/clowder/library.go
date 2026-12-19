@@ -171,11 +171,22 @@ Project Overrides:
   clowder library project mcp <dir> <server> <a,b...|all|none>`))
 }
 
+func resourceSelection(raw string) ([]string, bool) {
+	if strings.EqualFold(strings.TrimSpace(raw), "all") {
+		return []string{}, true
+	}
+	return explicitAgentIDs(strings.TrimSpace(raw)), false
+}
+
+func resourceScope(ids []string, all bool) string {
+	if all {
+		return "all"
+	}
+	return formatAgentList(ids)
+}
+
 func resolveAgentArg(mgr *library.Manager, raw string, kind string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || strings.EqualFold(raw, "none") || raw == "-" {
-		return []string{}, nil
-	}
 	if strings.EqualFold(raw, "all") {
 		view, err := mgr.View()
 		if err != nil {
@@ -202,6 +213,13 @@ func resolveAgentArg(mgr *library.Manager, raw string, kind string) ([]string, e
 		}
 		return out, nil
 	}
+	return explicitAgentIDs(raw), nil
+}
+
+func explicitAgentIDs(raw string) []string {
+	if strings.EqualFold(raw, "none") || raw == "-" {
+		return []string{}
+	}
 	parts := strings.Split(raw, ",")
 	var out []string
 	for _, p := range parts {
@@ -210,7 +228,7 @@ func resolveAgentArg(mgr *library.Manager, raw string, kind string) ([]string, e
 			out = append(out, p)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func printSyncResult(out io.Writer, res library.SyncResult, asJSON bool) error {
@@ -275,7 +293,7 @@ func runLibraryStatus(mgr *library.Manager, args []string, out io.Writer) error 
 		if s.Disabled {
 			flagStr = " [已停用]"
 		}
-		fmt.Fprintf(out, "  %s (%s)%s %s → %s\n", s.Name, s.Transport, flagStr, target, formatAgentList(s.Agents))
+		fmt.Fprintf(out, "  %s (%s)%s %s → %s\n", s.Name, s.Transport, flagStr, target, resourceScope(s.Agents, s.AllAgents))
 	}
 	if len(view.DiscoveredMCP) > 0 {
 		var disc []string
@@ -287,7 +305,7 @@ func runLibraryStatus(mgr *library.Manager, args []string, out io.Writer) error 
 
 	fmt.Fprintf(out, "\nSkills (%d, 模式: %s)\n", len(view.Skills), view.SkillMode)
 	for _, sk := range view.Skills {
-		fmt.Fprintf(out, "  %s → %s\n", sk.Name, formatAgentList(sk.Agents))
+		fmt.Fprintf(out, "  %s → %s\n", sk.Name, resourceScope(sk.Agents, sk.AllAgents))
 	}
 
 	if len(view.Projects) > 0 {
@@ -532,7 +550,7 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 			return err
 		}
 		for _, s := range view.MCP {
-			fmt.Fprintf(out, "%-20s %-6s agents=[%s]\n", s.Name, s.Transport, strings.Join(s.Agents, ","))
+			fmt.Fprintf(out, "%-20s %-6s agents=[%s]\n", s.Name, s.Transport, resourceScope(s.Agents, s.AllAgents))
 		}
 		return nil
 	}
@@ -576,17 +594,15 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 		if len(pos) < 2 {
 			return fmt.Errorf("usage: clowder library mcp add <name> <url | command args...> [--agents a,b...]")
 		}
-		agents, err := resolveAgentArg(mgr, *agentsFlag, "mcp")
-		if err != nil {
-			return err
-		}
+		agents, all := resourceSelection(*agentsFlag)
 		srv := library.MCPServer{
-			Name:    pos[0],
-			Agents:  agents,
-			Note:    *note,
-			Local:   *local,
-			Env:     map[string]string(envMap),
-			Headers: map[string]string(headerMap),
+			Name:      pos[0],
+			Agents:    agents,
+			AllAgents: all,
+			Note:      *note,
+			Local:     *local,
+			Env:       map[string]string(envMap),
+			Headers:   map[string]string(headerMap),
 		}
 		target := pos[1]
 		if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
@@ -629,11 +645,8 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 		if len(rest) < 2 {
 			return fmt.Errorf("usage: clowder library mcp agents <name> <a,b...|all|none>")
 		}
-		agents, err := resolveAgentArg(mgr, rest[1], "mcp")
-		if err != nil {
-			return err
-		}
-		res, err := mgr.SetMCPAgents(rest[0], agents)
+		agents, all := resourceSelection(rest[1])
+		res, err := mgr.SetMCPAgents(rest[0], agents, all)
 		if err != nil {
 			return err
 		}
@@ -668,7 +681,7 @@ func runLibrarySkill(mgr *library.Manager, args []string, out io.Writer) error {
 			return err
 		}
 		for _, sk := range view.Skills {
-			fmt.Fprintf(out, "%-24s agents=[%s]\n", sk.Name, strings.Join(sk.Agents, ","))
+			fmt.Fprintf(out, "%-24s agents=[%s]\n", sk.Name, resourceScope(sk.Agents, sk.AllAgents))
 		}
 		return nil
 	}
@@ -685,11 +698,8 @@ func runLibrarySkill(mgr *library.Manager, args []string, out io.Writer) error {
 		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: clowder library skill add <local-dir | owner/repo | git-url> [--agents a,b...|all]")
 		}
-		agents, err := resolveAgentArg(mgr, *agentsFlag, "skill")
-		if err != nil {
-			return err
-		}
-		imported, res, err := mgr.ImportSkills(context.Background(), fs.Arg(0), agents)
+		agents, all := resourceSelection(*agentsFlag)
+		imported, res, err := mgr.ImportSkills(context.Background(), fs.Arg(0), agents, all)
 		if err != nil {
 			return err
 		}
@@ -703,11 +713,8 @@ func runLibrarySkill(mgr *library.Manager, args []string, out io.Writer) error {
 		if len(rest) < 2 {
 			return fmt.Errorf("usage: clowder library skill agents <name> <a,b...|all|none>")
 		}
-		agents, err := resolveAgentArg(mgr, rest[1], "skill")
-		if err != nil {
-			return err
-		}
-		res, err := mgr.SetSkillAgents(rest[0], agents)
+		agents, all := resourceSelection(rest[1])
+		res, err := mgr.SetSkillAgents(rest[0], agents, all)
 		if err != nil {
 			return err
 		}

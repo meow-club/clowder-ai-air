@@ -65,7 +65,7 @@ func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 				continue
 			}
 			for _, member := range g.members {
-				if slices.Contains(srv.Agents, member.ID) {
+				if srv.AllAgents || slices.Contains(srv.Agents, member.ID) {
 					desired[srv.Name] = srv
 					break
 				}

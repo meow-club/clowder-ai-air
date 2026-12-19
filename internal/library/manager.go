@@ -21,6 +21,7 @@ import (
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.
 type Manager struct {
 	mu        sync.Mutex
+	problems  []Problem
 	dir       string // e.g. ~/.clowder-l/library
 	homeDir   string // user home dir (overridable in tests)
 	magpieDir string // default ~/.config/magpie (overridable in tests)
@@ -29,8 +30,8 @@ type Manager struct {
 
 // Options customizes Manager paths (mostly for testing).
 type Options struct {
-	HomeDir   string
-	MagpieDir string
+	HomeDir     string
+	MagpieDir   string
 	DisablePATH bool
 }
 
@@ -151,13 +152,13 @@ func (m *Manager) saveLocked(lib *Library) error {
 	return atomicWriteFile(m.metaPath(), b, 0o644)
 }
 
-func (m *Manager) syncLocked(lib *Library) SyncResult {
+func (m *Manager) syncLocked(lib *Library, targets []*Target) SyncResult {
 	res := SyncResult{SyncedAt: time.Now().UTC()}
-	targets := m.targets()
 	m.syncInstructions(lib, targets, &res)
 	m.syncMCP(lib, targets, &res)
 	m.syncSkills(lib, targets, &res)
 	m.syncProjects(lib, &res)
+	m.problems = res.Problems
 	return res
 }
 
@@ -178,11 +179,62 @@ func (m *Manager) mutateAndSync(fn func(lib *Library) error) (SyncResult, error)
 	if err := m.saveLocked(lib); err != nil {
 		return SyncResult{}, err
 	}
-	res := m.syncLocked(lib)
+	res := m.syncLocked(lib, m.targets())
 	if err := m.saveLocked(lib); err != nil {
 		return res, err
 	}
 	return res, nil
+}
+
+func resourceAgents(ids []string, all bool) []string {
+	if all {
+		return []string{}
+	}
+	return uniqueSortedStrings(ids)
+}
+
+// SyncIfMissingForAllAgents only reconciles new assignments after detection.
+func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer func() {
+		if err != nil {
+			m.problems = append(res.Problems, Problem{Kind: "library", Error: err.Error()})
+		}
+	}()
+	lib, _, err := m.loadLocked()
+	if err != nil {
+		return nil, res, err
+	}
+	var servers, skills []string
+	for _, srv := range lib.MCP {
+		if srv.AllAgents && !srv.Disabled {
+			servers = append(servers, srv.Name)
+		}
+	}
+	for _, sk := range lib.Skills {
+		if sk.AllAgents {
+			skills = append(skills, sk.Name)
+		}
+	}
+	if len(servers)+len(skills) == 0 {
+		return nil, res, nil
+	}
+	missing := func(want, have []string) bool {
+		return slices.ContainsFunc(want, func(name string) bool { return !slices.Contains(have, name) })
+	}
+	targets := m.targets()
+	for _, t := range targets {
+		ap := lib.Applied[t.ID]
+		if t.Installed && ((t.MCPPath != "" && missing(servers, ap.MCP)) || (t.SkillsDir != "" && missing(skills, ap.Skills))) {
+			ids = append(ids, t.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, res, nil
+	}
+	res = m.syncLocked(lib, targets)
+	return ids, res, m.saveLocked(lib)
 }
 
 // Sync synchronizes the entire library to all installed agents and configured projects.
@@ -241,6 +293,7 @@ func (m *Manager) View() (View, error) {
 			Name:        sk.Name,
 			Description: desc,
 			Agents:      nonNilStrings(sk.Agents),
+			AllAgents:   sk.AllAgents,
 			Source:      sk.Source,
 			Path:        p,
 			HasSkillMD:  hasMD,
@@ -280,6 +333,7 @@ func (m *Manager) View() (View, error) {
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
 
 	return View{
+		Problems:              slices.Clone(m.problems),
 		Dir:                   m.dir,
 		SkillMode:             lib.SkillMode,
 		Targets:               targetInfos,
@@ -518,6 +572,16 @@ func (m *Manager) RemoveManagedInstructionSet(id string) (SyncResult, error) {
 // ============================================================================
 
 func (m *Manager) UpsertMCP(srv MCPServer) (SyncResult, error) {
+	return m.upsertMCP(srv, false)
+}
+
+// UpsertBuiltinMCP keeps the user's scope when reinstalling a bundled server.
+func (m *Manager) UpsertBuiltinMCP(srv MCPServer) (SyncResult, error) {
+	srv.AllAgents = true
+	return m.upsertMCP(srv, true)
+}
+
+func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 	srv.Name = strings.TrimSpace(srv.Name)
 	if err := validateServerName(srv.Name); err != nil {
 		return SyncResult{}, err
@@ -539,11 +603,17 @@ func (m *Manager) UpsertMCP(srv MCPServer) (SyncResult, error) {
 		srv.URL = ""
 		srv.Headers = nil
 	}
-	srv.Agents = uniqueSortedStrings(srv.Agents)
+	srv.Agents = resourceAgents(srv.Agents, srv.AllAgents)
 
 	return m.mutateAndSync(func(lib *Library) error {
 		for i, existing := range lib.MCP {
 			if existing.Name == srv.Name {
+				if builtin {
+					srv.AllAgents, srv.Agents = existing.AllAgents, existing.Agents
+					if !srv.AllAgents && existing.Disabled && len(srv.Agents) == 0 {
+						srv.Agents = existing.PausedAgents
+					}
+				}
 				lib.MCP[i] = srv
 				return nil
 			}
@@ -553,15 +623,16 @@ func (m *Manager) UpsertMCP(srv MCPServer) (SyncResult, error) {
 	})
 }
 
-func (m *Manager) SetMCPAgents(name string, agents []string) (SyncResult, error) {
-	cleaned := uniqueSortedStrings(agents)
+func (m *Manager) SetMCPAgents(name string, agents []string, all bool) (SyncResult, error) {
+	cleaned := resourceAgents(agents, all)
 	return m.mutateAndSync(func(lib *Library) error {
 		for i := range lib.MCP {
 			if lib.MCP[i].Name == name {
+				lib.MCP[i].AllAgents = all
 				lib.MCP[i].Agents = cleaned
-				if len(cleaned) > 0 {
+				lib.MCP[i].PausedAgents = nil
+				if all || len(cleaned) > 0 {
 					lib.MCP[i].Disabled = false
-					lib.MCP[i].PausedAgents = nil
 				}
 				return nil
 			}
@@ -584,7 +655,7 @@ func (m *Manager) ToggleMCP(name string, enabled bool) (SyncResult, error) {
 				}
 			} else {
 				s.Disabled = false
-				if len(s.Agents) == 0 && len(s.PausedAgents) > 0 {
+				if !s.AllAgents && len(s.Agents) == 0 && len(s.PausedAgents) > 0 {
 					s.Agents = append([]string(nil), s.PausedAgents...)
 				}
 				s.PausedAgents = nil
@@ -619,20 +690,21 @@ func (m *Manager) DeleteMCP(name string) (SyncResult, error) {
 // Skills Mutations
 // ============================================================================
 
-func (m *Manager) ImportSkills(ctx context.Context, source string, agents []string) ([]Skill, SyncResult, error) {
-	cleanedAgents := uniqueSortedStrings(agents)
+func (m *Manager) ImportSkills(ctx context.Context, source string, agents []string, all bool) ([]Skill, SyncResult, error) {
+	cleanedAgents := resourceAgents(agents, all)
 	imported, err := m.importSkillFromSource(ctx, source, cleanedAgents)
 	if err != nil {
 		return nil, SyncResult{}, err
 	}
 	res, err := m.mutateAndSync(func(lib *Library) error {
-		for _, sk := range imported {
+		for idx := range imported {
+			imported[idx].AllAgents = all
+			sk := imported[idx]
 			found := false
 			for i := range lib.Skills {
 				if lib.Skills[i].Name == sk.Name {
-					if len(cleanedAgents) > 0 {
-						lib.Skills[i].Agents = cleanedAgents
-					}
+					lib.Skills[i].Agents = cleanedAgents
+					lib.Skills[i].AllAgents = all
 					lib.Skills[i].Description = sk.Description
 					lib.Skills[i].Source = sk.Source
 					lib.Skills[i].Subpath = sk.Subpath
@@ -650,11 +722,12 @@ func (m *Manager) ImportSkills(ctx context.Context, source string, agents []stri
 	return imported, res, err
 }
 
-func (m *Manager) SetSkillAgents(name string, agents []string) (SyncResult, error) {
-	cleaned := uniqueSortedStrings(agents)
+func (m *Manager) SetSkillAgents(name string, agents []string, all bool) (SyncResult, error) {
+	cleaned := resourceAgents(agents, all)
 	return m.mutateAndSync(func(lib *Library) error {
 		for i := range lib.Skills {
 			if lib.Skills[i].Name == name {
+				lib.Skills[i].AllAgents = all
 				lib.Skills[i].Agents = cleaned
 				return nil
 			}
@@ -1147,7 +1220,7 @@ func (m *Manager) ImportFromMagpie(sourceDir string, dryRun, takeover bool) (Imp
 		return res, err
 	}
 	if takeover {
-		res.Sync = m.syncLocked(lib)
+		res.Sync = m.syncLocked(lib, m.targets())
 		if err := m.saveLocked(lib); err != nil {
 			return res, err
 		}

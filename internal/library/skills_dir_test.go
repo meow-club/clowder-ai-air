@@ -78,7 +78,7 @@ func TestSyncSkillsDetachesUnwritableParentSymlink(t *testing.T) {
 	}
 
 	src := seedTestSkill(t, "openx-cli")
-	if _, res, err := mgr.ImportSkills(context.Background(), src, []string{"claude"}); err != nil {
+	if _, res, err := mgr.ImportSkills(context.Background(), src, []string{"claude"}, false); err != nil {
 		t.Fatal(err)
 	} else if len(res.Problems) > 0 {
 		t.Fatalf("expected no sync problems after detaching read-only skills symlink, got: %+v", res.Problems)
@@ -117,7 +117,7 @@ func TestSyncSkillsDetachesDanglingParentSymlink(t *testing.T) {
 	}
 
 	src := seedTestSkill(t, "dangling-test")
-	if _, res, err := mgr.ImportSkills(context.Background(), src, []string{"codex"}); err != nil {
+	if _, res, err := mgr.ImportSkills(context.Background(), src, []string{"codex"}, false); err != nil {
 		t.Fatal(err)
 	} else if len(res.Problems) > 0 {
 		t.Fatalf("expected no sync problems after detaching dangling symlink, got: %+v", res.Problems)
@@ -153,7 +153,7 @@ func TestSyncSkillsPreservesWritableUserSymlink(t *testing.T) {
 	}
 
 	src := seedTestSkill(t, "custom-link-skill")
-	if _, res, err := mgr.ImportSkills(context.Background(), src, []string{"codex"}); err != nil {
+	if _, res, err := mgr.ImportSkills(context.Background(), src, []string{"codex"}, false); err != nil {
 		t.Fatal(err)
 	} else if len(res.Problems) > 0 {
 		t.Fatalf("unexpected sync problems: %+v", res.Problems)
