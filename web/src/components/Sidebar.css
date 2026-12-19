@@ -1,6 +1,7 @@
 /* Left Sidebar — project/topic tree & search bar */
 
 .sidebar {
+  --sb-scroll-gutter: 0px;
   width: 244px;
   flex-shrink: 0;
   display: flex;
@@ -9,6 +10,16 @@
   padding: 2px 0;
   user-select: none;
   overflow: hidden;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  .sidebar {
+    --sb-scroll-gutter: 6px;
+  }
+}
+
+.sidebar > :not(.sb-topic-list-wrap) {
+  margin-right: var(--sb-scroll-gutter);
 }
 
 .sb-mute-btn.is-muted {
@@ -247,12 +258,26 @@
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-right: 2px;
+  padding-right: 0;
+}
+
+.topic-list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.topic-list::-webkit-scrollbar-thumb {
+  border-width: 1px;
+}
+
+.topic-list::-webkit-scrollbar-thumb:hover,
+.topic-list::-webkit-scrollbar-thumb:active {
+  border-width: 1px;
 }
 
 .sb-empty {
@@ -726,7 +751,7 @@ body.is-dragging-topic * {
 .archive-toast {
   position: absolute;
   left: 2px;
-  right: 2px;
+  right: calc(2px + var(--sb-scroll-gutter));
   bottom: 6px;
   z-index: var(--z-sticky);
   display: flex;

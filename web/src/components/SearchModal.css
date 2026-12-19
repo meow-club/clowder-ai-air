@@ -106,9 +106,9 @@
   flex: 1;
   min-height: 120px;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 6px;
+  padding: 6px 0 6px 6px;
 }
 
 .search-empty {

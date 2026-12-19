@@ -163,9 +163,9 @@
 
 .usage-scroll {
   flex: 1;
-  overflow-y: auto;
+  overflow-y: scroll;
   overflow-x: hidden;
-  padding: 20px 24px 48px;
+  padding: 20px 16px 48px 24px;
 }
 
 .usage-container {

@@ -115,7 +115,7 @@
 .comp-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow-y: scroll;
   overflow-x: hidden;
   user-select: text;
 }

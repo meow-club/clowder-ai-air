@@ -1,7 +1,7 @@
 /* GeneralSettingsTab — visual style thumbnails, theme switcher, and grouped notification rows */
 
 .settings-body.settings-body-general {
-  padding: 12px 18px 14px;
+  padding: 12px 10px 14px 18px;
   gap: 8px;
 }
 

@@ -284,9 +284,9 @@
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 20px 26px 24px;
+  padding: 20px 18px 24px 26px;
 }
 
 .jump-bottom-btn {

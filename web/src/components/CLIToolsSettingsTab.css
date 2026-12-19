@@ -51,9 +51,9 @@
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 13px 16px 16px;
+  padding: 13px 8px 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -7,9 +7,9 @@
   user-select: none;
 }
 
-/* Gutter variant: fills the 12px shell gap between Sidebar and main-island */
+/* Gutter variant: fills the shell gap between Sidebar (with 6px scroll gutter) and main-island */
 .pane-resizer.is-gutter {
-  width: 12px;
+  width: 8px;
   flex-shrink: 0;
   position: relative;
   display: flex;

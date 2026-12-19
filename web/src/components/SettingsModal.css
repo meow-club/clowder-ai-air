@@ -127,9 +127,9 @@
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 16px 18px;
+  padding: 16px 10px 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -167,9 +167,9 @@
   flex: 1;
   min-height: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 10px 8px;
+  padding: 10px 0 10px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -475,9 +475,9 @@ body.is-reordering-members * {
 .member-detail-scroll {
   flex: 1;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 20px 22px;
+  padding: 20px 14px 20px 22px;
   display: flex;
   flex-direction: column;
   gap: 14px;

@@ -180,7 +180,7 @@
 .sb-filter-proj-list {
   max-height: 144px;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   display: flex;
   flex-direction: column;
   gap: 1px;

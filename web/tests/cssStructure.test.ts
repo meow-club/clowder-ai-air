@@ -168,7 +168,7 @@ test("settings modal scrollable bodies keep flex scroll container rules", () => 
   assert.ok(bodyMatch, "SettingsModal.css must define .settings-body");
   assert.match(bodyMatch[1], /flex:\s*1\b/);
   assert.match(bodyMatch[1], /min-height:\s*0\b/);
-  assert.match(bodyMatch[1], /overflow-y:\s*auto\b/);
+  assert.match(bodyMatch[1], /overflow-y:\s*(?:auto|scroll)\b/);
 
   const generalCss = fs.readFileSync(
     path.join(SRC_DIR, "components/GeneralSettingsTab.css"),
@@ -234,6 +234,47 @@ test("every overflow-y scroll container explicitly declares overflow-x", () => {
     violations,
     [],
     `Rules with overflow-y: auto/scroll must explicitly declare overflow-x:\n${violations.join("\n")}`,
+  );
+});
+
+test("primary vertical scroll panes reserve stable scrollbar width without WebKit scrollbar-gutter jump", () => {
+  // WebKit/WKWebView has a bug where `overflow-y: auto; scrollbar-gutter: stable` combined with
+  // custom `::-webkit-scrollbar` reserves the legacy 17px gutter when non-overflowing and snaps
+  // to the custom width on overflow. Using `overflow-y: scroll` with transparent track yields a
+  // true 0px layout shift in both Chromium and WKWebView.
+  const stablePanes: Array<[string, RegExp, string]> = [
+    ["components/Sidebar.css", /\.topic-list\s*\{([\s\S]*?)\}/, ".topic-list"],
+    ["components/ScenePanel.css", /\.scene-body\s*\{([\s\S]*?)\}/, ".scene-body"],
+    ["components/ChatPane.css", /\.timeline\s*\{([\s\S]*?)\}/, ".timeline"],
+    ["components/InboxDrawer.css", /\.inbox-list\s*\{([\s\S]*?)\}/, ".inbox-list"],
+    ["styles/works.css", /\.works-body\s*\{([\s\S]*?)\}/, ".works-body"],
+    ["components/LibraryView.css", /\.lib-body\s*\{([\s\S]*?)\}/, ".lib-body"],
+    ["components/UsagePage.css", /\.usage-scroll\s*\{([\s\S]*?)\}/, ".usage-scroll"],
+    ["components/SettingsModal.css", /\.settings-body\s*\{([\s\S]*?)\}/, ".settings-body"],
+  ];
+  for (const [rel, re, label] of stablePanes) {
+    const css = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    const m = css.match(re);
+    assert.ok(m, `${rel} must define ${label}`);
+    assert.match(
+      m[1],
+      /\boverflow-y:\s*scroll\b/,
+      `${rel} ${label} must use overflow-y: scroll so expanding content never shifts layout width`,
+    );
+  }
+
+  // Sidebar non-scrolling sections align with .topic-list's 6px scrollbar slot.
+  const sidebarCss = fs.readFileSync(path.join(SRC_DIR, "components/Sidebar.css"), "utf8");
+  assert.match(sidebarCss, /--sb-scroll-gutter:\s*6px\b/);
+  assert.match(sidebarCss, /\.sidebar\s*>\s*:not\(\.sb-topic-list-wrap\)\s*\{[\s\S]*?margin-right:\s*var\(--sb-scroll-gutter\)/);
+  assert.match(sidebarCss, /\.topic-list::-webkit-scrollbar\s*\{[\s\S]*?width:\s*6px\b/);
+
+  // Guard against reintroducing `scrollbar-gutter: stable` alongside custom `::-webkit-scrollbar`.
+  const primitivesCss = fs.readFileSync(path.join(SRC_DIR, "styles/primitives.css"), "utf8");
+  assert.doesNotMatch(
+    primitivesCss,
+    /\bscrollbar-gutter:\s*stable\b/,
+    "primitives.css must not use scrollbar-gutter: stable with custom ::-webkit-scrollbar (triggers 17px->6px jump in macOS WKWebView)",
   );
 });
 

@@ -338,12 +338,26 @@
 .scene-body {
   flex: 1;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  padding: 2px 6px 14px;
+  padding: 2px 0 14px 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.scene-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scene-body::-webkit-scrollbar-thumb {
+  border-width: 1px;
+}
+
+.scene-body::-webkit-scrollbar-thumb:hover,
+.scene-body::-webkit-scrollbar-thumb:active {
+  border-width: 1px;
 }
 
 .scene-empty {
