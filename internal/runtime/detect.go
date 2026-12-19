@@ -125,6 +125,12 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 		if home != "" {
 			preferred = append(preferred, filepath.Join(home, ".kimi", "bin"))
 		}
+	case "agy":
+		if local := os.Getenv("LOCALAPPDATA"); goruntime.GOOS == "windows" && local != "" {
+			preferred = append(preferred, filepath.Join(local, "agy", "bin"))
+		} else if home != "" {
+			preferred = append(preferred, filepath.Join(home, ".local", "bin"))
+		}
 	case "devin":
 		if home != "" {
 			preferred = append(preferred, filepath.Join(home, ".local", "share", "devin", "cli", "bin"))
@@ -224,6 +230,7 @@ func collectFallbackBinDirs(home string) []string {
 			if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
 				fallbackDirs = append(fallbackDirs,
 					filepath.Join(localAppData, "agy", "bin"),
+					filepath.Join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
 					filepath.Join(localAppData, "pnpm"),
 					filepath.Join(localAppData, "Volta", "bin"),
 					filepath.Join(localAppData, "Yarn", "bin"),

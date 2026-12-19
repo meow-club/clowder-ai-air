@@ -60,7 +60,8 @@ type Spec struct {
 
 	// SelfCmd returns the vendor self-updater command when the resolved binary came from
 	// the vendor's own installer; nil when not a self-updatable installation.
-	SelfCmd func(bin, realSlash string) []string
+	SelfCmd       func(bin, realSlash string) []string
+	configureSelf func(*InstallPlan, string, string)
 
 	// LinePackage picks the npm package corresponding to an installed version line
 	// (e.g. OpenCode 1.x -> opencode-ai, 2.x -> @opencode/cli).
@@ -181,6 +182,12 @@ func builtinSpecDefs() map[string]Spec {
 			},
 			SelfCmd: func(bin, realSlash string) []string {
 				lower := strings.ToLower(realSlash)
+				if strings.HasSuffix(lower, "/programs/openai/codex/bin/codex.exe") {
+					home, _ := os.UserHomeDir()
+					if info, err := os.Stat(filepath.Join(home, ".codex", "packages", "standalone")); home != "" && err == nil && info.IsDir() {
+						return []string{bin, "update"}
+					}
+				}
 				if strings.Contains(lower, "/.codex/packages/standalone/") {
 					return []string{bin, "update"}
 				}
@@ -300,8 +307,10 @@ func builtinSpecDefs() map[string]Spec {
 			LatestFunc: fetchGrokLatest,
 		},
 		"devin": {
-			InstallHint: "curl -fsSL https://cli.devin.ai/install.sh | bash",
-			InstallURL:  "https://cli.devin.ai",
+			configureSelf: configureDevin,
+			LatestFunc:    fetchDevinLatest,
+			InstallHint:   "curl -fsSL https://cli.devin.ai/install.sh | bash",
+			InstallURL:    "https://cli.devin.ai",
 			InstallScript: &InstallScript{
 				Unix:          "curl -fsSL https://cli.devin.ai/install.sh | bash",
 				Windows:       "irm https://static.devin.ai/cli/setup.ps1 | iex",
@@ -310,7 +319,7 @@ func builtinSpecDefs() map[string]Spec {
 			},
 			SelfCmd: func(bin, realSlash string) []string {
 				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "/.local/share/devin/cli/") ||
+				if strings.Contains(lower, "/devin/cli/_versions/") || strings.Contains(lower, "/.local/share/devin/cli/") ||
 					strings.Contains(lower, "/appdata/local/devin/cli/") {
 					return []string{bin, "update"}
 				}
@@ -338,13 +347,20 @@ type InstallPlan struct {
 	PathFirst string   // bin directory to prepend on PATH (e.g. matching node dir)
 	Cmd       []string // command + args to execute upgrade
 	ReshimCmd []string // optional post-upgrade reshim (mise / asdf)
-	LatestFn  func(ctx context.Context, client *http.Client) (string, error)
+
+	// Native upgrades expose a copyable fallback without executing it.
+	DisplayCmd string
+	UpgradeFn  func(context.Context, *http.Client, func(string, int)) error
+	LatestFn   func(ctx context.Context, client *http.Client) (string, error)
 }
 
 // CommandString formats the upgrade command as a user would type it.
 func (p *InstallPlan) CommandString() string {
-	if p == nil || len(p.Cmd) == 0 {
+	if p == nil {
 		return ""
+	}
+	if len(p.Cmd) == 0 {
+		return p.DisplayCmd
 	}
 	parts := make([]string, len(p.Cmd))
 	parts[0] = filepath.Base(p.Cmd[0])
@@ -517,13 +533,17 @@ func DetectInstallPlan(ctx context.Context, sp Spec, bin string, installedVer st
 			} else if len(sp.NPM) > 0 {
 				pkg = sp.NPM[0]
 			}
-			return realPath, &InstallPlan{
+			plan := &InstallPlan{
 				Via:      "self",
 				ViaLabel: "官方安装",
 				Pkg:      pkg,
 				Cmd:      cmd,
 				LatestFn: sp.LatestFunc,
 			}
+			if sp.configureSelf != nil {
+				sp.configureSelf(plan, realPath, installedVer)
+			}
+			return realPath, plan
 		}
 	}
 

@@ -1063,14 +1063,14 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	}
 	if beforeVer == "" {
 		beforeVer = m.readInstalledVersion(opCtx, sp, bin, realPath)
-		if sp.LinePackage != nil && beforeVer != "" {
+		if (sp.LinePackage != nil || sp.configureSelf != nil) && beforeVer != "" {
 			realPath, plan = m.detectPlanFn(opCtx, sp, bin, beforeVer)
 		}
 	}
 	if errors.Is(opCtx.Err(), context.Canceled) {
 		return finishCanceled(false)
 	}
-	if plan == nil || len(plan.Cmd) == 0 {
+	if plan == nil || (len(plan.Cmd) == 0 && plan.UpgradeFn == nil) {
 		err := fmt.Errorf("无法确定 %s（%s）的安装来源，请按原安装方式手动升级", sp.Label, bin)
 		m.setItemError(sp.ID, err.Error(), "")
 		m.emitChange(ctx)
@@ -1127,7 +1127,10 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	st.ViaLabel = plan.ViaLabel
 	st.Command = plan.CommandString()
 	st.State = "updating"
-	st.Step = "执行 " + filepath.Base(cmdArgs[0]) + "…"
+	st.Step = "准备升级…"
+	if len(cmdArgs) > 0 {
+		st.Step = "执行 " + filepath.Base(cmdArgs[0]) + "…"
+	}
 	st.Error = ""
 	st.ErrorOutput = ""
 	m.setItemLocked(sp.ID, st)
@@ -1138,7 +1141,25 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	defer cancel()
 
 	env := buildUpgradeEnv(plan)
-	out, err := m.runCmdFn(uctx, cmdArgs, env)
+	var out []byte
+	var err error
+	if plan.UpgradeFn != nil {
+		err = plan.UpgradeFn(uctx, m.downloadClient, func(step string, pct int) {
+			m.mu.Lock()
+			current := m.items[sp.ID]
+			if current.State != "updating" || current.Progress == pct && current.Step == step {
+				m.mu.Unlock()
+				return
+			}
+			current.Step = step
+			current.Progress = pct
+			m.setItemLocked(sp.ID, current)
+			m.mu.Unlock()
+			m.emitChange(ctx)
+		})
+	} else {
+		out, err = m.runCmdFn(uctx, cmdArgs, env)
+	}
 	if err == nil && len(plan.ReshimCmd) > 0 && !errors.Is(opCtx.Err(), context.Canceled) {
 		reshimKey := "reshim:" + strings.ToLower(filepath.Base(plan.ReshimCmd[0]))
 		if unlockReshim, rErr := m.locks.lock(uctx, reshimKey); rErr == nil {
