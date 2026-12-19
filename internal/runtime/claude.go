@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -294,6 +295,7 @@ type claudeStreamParser struct {
 	streamedMsgIDs     map[string]bool
 	streamedThinkIDs   map[string]bool
 	toolNames          map[string]string
+	subagentSteps      map[string][]string
 	model              string
 	defaultErrMsg      string
 	emittedSessionInit bool
@@ -311,6 +313,7 @@ func newClaudeStreamParserWithDefaultErr(defaultErrMsg string) *claudeStreamPars
 		streamedMsgIDs:   map[string]bool{},
 		streamedThinkIDs: map[string]bool{},
 		toolNames:        map[string]string{},
+		subagentSteps:    map[string][]string{},
 		defaultErrMsg:    defaultErrMsg,
 	}
 }
@@ -355,11 +358,16 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		Attempt       int             `json:"attempt"`
 		MaxRetries    int             `json:"max_retries"`
 		RetryDelayMS  int64           `json:"retry_delay_ms"`
-		Error         json.RawMessage `json:"error"`
-		ToolUseID     string          `json:"tool_use_id"`
-		ToolName      string          `json:"tool_name"`
-		Content       json.RawMessage `json:"content"`
-		Output        json.RawMessage `json:"output"`
+		Error           json.RawMessage `json:"error"`
+		ParentToolUseID string          `json:"parent_tool_use_id"`
+		ToolUseID       string          `json:"tool_use_id"`
+		ToolName        string          `json:"tool_name"`
+		Description     string          `json:"description"`
+		Summary         string          `json:"summary"`
+		LastToolName    string          `json:"last_tool_name"`
+		Status          string          `json:"status"`
+		Content         json.RawMessage `json:"content"`
+		Output          json.RawMessage `json:"output"`
 		Usage         *struct {
 			InputTokens              int `json:"input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
@@ -465,6 +473,17 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 				RetryDelayMS:     env.RetryDelayMS,
 				Err:              strings.TrimSpace(errMsg),
 			})
+		} else if env.Subtype == "task_started" || env.Subtype == "task_progress" || env.Subtype == "task_notification" {
+			targetID := strings.TrimSpace(env.ToolUseID)
+			if targetID == "" {
+				targetID = strings.TrimSpace(env.ParentToolUseID)
+			}
+			if targetID != "" {
+				line := formatClaudeTaskProgressLine(env.Subtype, env.LastToolName, env.Description, env.Summary, env.Status)
+				if line != "" {
+					p.emitSubagentProgress(targetID, line, emit)
+				}
+			}
 		}
 	case "tool_progress":
 		rawOut := env.Content
@@ -474,6 +493,12 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		out, _ := extractToolResultTextAndImages(rawOut)
 		if out == "" {
 			out = compactJSONOrEmpty(rawOut)
+		}
+		if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
+			if out != "" {
+				p.emitSubagentProgress(parentID, firstNonEmptyLine(out), emit)
+			}
+			return false
 		}
 		toolName := strings.TrimSpace(env.ToolName)
 		if toolName == "" && p.toolNames != nil {
@@ -487,6 +512,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			ToolOutputReplace: true,
 		})
 	case "stream_event":
+		if strings.TrimSpace(env.ParentToolUseID) != "" {
+			return false
+		}
 		if env.Event == nil {
 			return false
 		}
@@ -524,6 +552,14 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		if env.Message == nil {
 			return false
 		}
+		if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
+			for _, blk := range env.Message.Content {
+				if blk.Type == "tool_use" && strings.TrimSpace(blk.Name) != "" {
+					p.emitSubagentProgress(parentID, summarizeClaudeSubagentTool(blk.Name, blk.Input), emit)
+				}
+			}
+			return false
+		}
 		if model := normalizeStreamModel(env.Message.Model); model != "" && model != p.model {
 			p.model = model
 			emit(Event{Kind: EventModelUpdate, Model: model})
@@ -556,9 +592,23 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		if env.Message == nil {
 			return false
 		}
+		if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
+			for _, blk := range env.Message.Content {
+				if blk.Type == "tool_result" && blk.IsError {
+					out, _ := extractClaudeToolResultContent(blk.Content)
+					if errLine := firstNonEmptyLine(out); errLine != "" {
+						p.emitSubagentProgress(parentID, "工具报错："+truncateAntigravityRunes(errLine, 96), emit)
+					}
+				}
+			}
+			return false
+		}
 		for _, blk := range env.Message.Content {
 			if blk.Type != "tool_result" {
 				continue
+			}
+			if p.subagentSteps != nil {
+				delete(p.subagentSteps, blk.ToolUseID)
 			}
 			out, imgs := extractClaudeToolResultContent(blk.Content)
 			if out == "" && len(imgs) == 0 && len(bytes.TrimSpace(env.ToolUseResult)) > 0 {
@@ -639,4 +689,113 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		return true
 	}
 	return false
+}
+
+func (p *claudeStreamParser) emitSubagentProgress(parentToolUseID, line string, emit func(Event)) {
+	parentToolUseID = strings.TrimSpace(parentToolUseID)
+	line = strings.TrimSpace(line)
+	if parentToolUseID == "" || line == "" {
+		return
+	}
+	if p.subagentSteps == nil {
+		p.subagentSteps = map[string][]string{}
+	}
+	steps := p.subagentSteps[parentToolUseID]
+	if len(steps) == 0 || steps[len(steps)-1] != line {
+		steps = append(steps, line)
+		if len(steps) > maxAntigravitySubagentProgressLines {
+			steps = append([]string(nil), steps[len(steps)-maxAntigravitySubagentProgressLines:]...)
+		}
+		p.subagentSteps[parentToolUseID] = steps
+	}
+	toolName := ""
+	if p.toolNames != nil {
+		toolName = p.toolNames[parentToolUseID]
+	}
+	if toolName == "" {
+		toolName = "Agent"
+	}
+	emit(Event{
+		Kind:              EventToolProgress,
+		ToolUseID:         parentToolUseID,
+		ToolName:          toolName,
+		ToolOutput:        strings.Join(steps, "\n"),
+		ToolOutputReplace: true,
+	})
+}
+
+func formatClaudeTaskProgressLine(subtype, lastTool, description, summary, status string) string {
+	if s := strings.TrimSpace(summary); s != "" {
+		return truncateAntigravityRunes(s, 96)
+	}
+	if t := strings.TrimSpace(lastTool); t != "" {
+		if d := strings.TrimSpace(description); d != "" {
+			return truncateAntigravityRunes(t+" · "+d, 96)
+		}
+		return "调用 " + t
+	}
+	if d := strings.TrimSpace(description); d != "" {
+		return truncateAntigravityRunes(d, 96)
+	}
+	switch subtype {
+	case "task_started":
+		return "子代理已启动"
+	case "task_notification":
+		if st := strings.TrimSpace(status); st != "" {
+			return "子代理状态：" + st
+		}
+		return "子代理状态更新"
+	default:
+		return ""
+	}
+}
+
+func summarizeClaudeSubagentTool(name string, rawInput json.RawMessage) string {
+	var args map[string]any
+	if len(bytes.TrimSpace(rawInput)) > 0 {
+		_ = json.Unmarshal(rawInput, &args)
+	}
+	norm := strings.ToLower(strings.TrimSpace(name))
+	strArg := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	switch norm {
+	case "read", "read_file":
+		if p := strArg("file_path", "path"); p != "" {
+			return "读取 " + filepath.Base(p)
+		}
+		return "读取文件"
+	case "edit", "multiedit", "edit_file":
+		if p := strArg("file_path", "path"); p != "" {
+			return "编辑 " + filepath.Base(p)
+		}
+		return "编辑文件"
+	case "write", "write_file":
+		if p := strArg("file_path", "path"); p != "" {
+			return "写入 " + filepath.Base(p)
+		}
+		return "写入文件"
+	case "bash", "shell":
+		if cmd := strArg("command", "cmd"); cmd != "" {
+			return "运行 " + truncateAntigravityRunes(strings.Join(strings.Fields(cmd), " "), 52)
+		}
+		return "运行命令"
+	case "grep", "glob":
+		if q := strArg("pattern", "query"); q != "" {
+			return "搜索 " + truncateAntigravityRunes(q, 48)
+		}
+		return "搜索代码"
+	case "websearch", "webfetch":
+		if q := strArg("query", "url"); q != "" {
+			return "联网 " + truncateAntigravityRunes(q, 48)
+		}
+		return "联网检索"
+	default:
+		return "调用 " + strings.TrimSpace(name)
+	}
 }

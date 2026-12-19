@@ -1023,6 +1023,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         {timelineBlocks.map((block, blockIdx) => {
           const isTrailingBlock = blockIdx === timelineBlocks.length - 1;
           if (block.kind === "steps") {
+            const blockLive = m.status === "streaming" && (isTrailingBlock || block.hasPendingTools);
             return (
               <ProcessSteps
                 key={block.id}
@@ -1034,11 +1035,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 onOpenLightbox={onOpenLightbox}
                 eventsOverride={block.events}
                 includeLegacyThinking={block.includeLegacyThinking}
-                streamingOverride={m.status === "streaming" && isTrailingBlock}
+                streamingOverride={blockLive}
                 hasBodyAfter={block.hasTrailingContent}
                 showFooterMeta={block.isLastSteps}
                 elapsedMs={block.elapsedMs}
-                silentHint={m.status === "streaming" && isTrailingBlock ? silentHint : undefined}
+                silentHint={blockLive ? silentHint : undefined}
               />
             );
           }

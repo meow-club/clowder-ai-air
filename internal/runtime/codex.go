@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -492,13 +493,20 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 	case "item/started":
 		var v struct {
 			Item struct {
-				ID        string          `json:"id"`
-				Type      string          `json:"type"`
-				Command   string          `json:"command"`
-				Path      string          `json:"path"`
-				Server    string          `json:"server"`
-				Tool      string          `json:"tool"`
-				Arguments json.RawMessage `json:"arguments"`
+				ID                string          `json:"id"`
+				Type              string          `json:"type"`
+				Command           string          `json:"command"`
+				Path              string          `json:"path"`
+				Server            string          `json:"server"`
+				Tool              string          `json:"tool"`
+				Arguments         json.RawMessage `json:"arguments"`
+				Prompt            string          `json:"prompt"`
+				Model             string          `json:"model"`
+				ReasoningEffort   string          `json:"reasoningEffort"`
+				ReceiverThreadIDs []string        `json:"receiverThreadIds"`
+				AgentPath         string          `json:"agentPath"`
+				AgentThreadID     string          `json:"agentThreadId"`
+				Kind              string          `json:"kind"`
 			} `json:"item"`
 		}
 		if json.Unmarshal(params, &v) == nil {
@@ -540,6 +548,26 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 					ToolUseID: v.Item.ID,
 					ToolName:  toolName,
 					ToolInput: compactJSONOrEmpty(v.Item.Arguments),
+				})
+			case "collabAgentToolCall", "collab_agent_tool_call":
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  codexCollabToolName(v.Item.Tool),
+					ToolInput: buildCodexCollabToolInput(v.Item.Tool, v.Item.Prompt, v.Item.Model, v.Item.ReasoningEffort, v.Item.ReceiverThreadIDs),
+				})
+			case "subAgentActivity", "sub_agent_activity":
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  "subagent:activity",
+					ToolInput: buildCodexSubAgentActivityInput(v.Item.AgentPath, v.Item.Kind, v.Item.Model, v.Item.ReasoningEffort),
 				})
 			}
 		}
@@ -595,20 +623,31 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 	case "item/completed":
 		var v struct {
 			Item struct {
-				ID               string          `json:"id"`
-				Type             string          `json:"type"`
-				Text             string          `json:"text"`
-				Command          string          `json:"command"`
-				Path             string          `json:"path"`
-				Server           string          `json:"server"`
-				Tool             string          `json:"tool"`
-				Arguments        json.RawMessage `json:"arguments"`
-				Result           json.RawMessage `json:"result"`
-				Error            json.RawMessage `json:"error"`
-				AggregatedOutput string          `json:"aggregatedOutput"`
-				ExitCode         *int            `json:"exitCode"`
-				Status           string          `json:"status"`
-				Changes          []struct {
+				ID                string          `json:"id"`
+				Type              string          `json:"type"`
+				Text              string          `json:"text"`
+				Command           string          `json:"command"`
+				Path              string          `json:"path"`
+				Server            string          `json:"server"`
+				Tool              string          `json:"tool"`
+				Arguments         json.RawMessage `json:"arguments"`
+				Result            json.RawMessage `json:"result"`
+				Error             json.RawMessage `json:"error"`
+				AggregatedOutput  string          `json:"aggregatedOutput"`
+				ExitCode          *int            `json:"exitCode"`
+				Status            string          `json:"status"`
+				Prompt            string          `json:"prompt"`
+				Model             string          `json:"model"`
+				ReasoningEffort   string          `json:"reasoningEffort"`
+				ReceiverThreadIDs []string        `json:"receiverThreadIds"`
+				AgentsStates      map[string]struct {
+					Status  string `json:"status"`
+					Message string `json:"message"`
+				} `json:"agentsStates"`
+				AgentPath     string `json:"agentPath"`
+				AgentThreadID string `json:"agentThreadId"`
+				Kind          string `json:"kind"`
+				Changes       []struct {
 					Path string `json:"path"`
 					Kind any    `json:"kind"`
 					Diff string `json:"diff"`
@@ -726,6 +765,75 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 				ToolOutput: strings.Join(diffs, "\n\n"),
 				ToolStatus: status,
 			})
+		case "collabAgentToolCall", "collab_agent_tool_call":
+			toolName := codexCollabToolName(v.Item.Tool)
+			if v.Item.ID == "" || !p.emittedToolIDs[v.Item.ID] {
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  toolName,
+					ToolInput: buildCodexCollabToolInput(v.Item.Tool, v.Item.Prompt, v.Item.Model, v.Item.ReasoningEffort, v.Item.ReceiverThreadIDs),
+				})
+			}
+			status := "ok"
+			if v.Item.Status == "failed" || v.Item.Status == "interrupted" || v.Item.Status == "error" {
+				status = "error"
+			}
+			var lines []string
+			if len(v.Item.AgentsStates) > 0 {
+				ids := make([]string, 0, len(v.Item.AgentsStates))
+				for id := range v.Item.AgentsStates {
+					ids = append(ids, id)
+				}
+				sortStrings(ids)
+				for _, id := range ids {
+					st := v.Item.AgentsStates[id]
+					shortID := id
+					if len(shortID) > 8 {
+						shortID = shortID[:8]
+					}
+					msg := strings.TrimSpace(st.Message)
+					if msg != "" {
+						lines = append(lines, fmt.Sprintf("%s [%s]: %s", shortID, st.Status, msg))
+					} else if st.Status != "" {
+						lines = append(lines, fmt.Sprintf("%s [%s]", shortID, st.Status))
+					}
+				}
+			}
+			emit(Event{
+				Kind:       EventToolResult,
+				ToolUseID:  v.Item.ID,
+				ToolName:   toolName,
+				ToolOutput: strings.Join(lines, "\n"),
+				ToolStatus: status,
+			})
+		case "subAgentActivity", "sub_agent_activity":
+			if v.Item.ID == "" || !p.emittedToolIDs[v.Item.ID] {
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  "subagent:activity",
+					ToolInput: buildCodexSubAgentActivityInput(v.Item.AgentPath, v.Item.Kind, v.Item.Model, v.Item.ReasoningEffort),
+				})
+			}
+			status := "ok"
+			if strings.EqualFold(v.Item.Kind, "interrupted") {
+				status = "error"
+			}
+			out := formatCodexSubAgentActivitySummary(v.Item.AgentPath, v.Item.Kind)
+			emit(Event{
+				Kind:       EventToolResult,
+				ToolUseID:  v.Item.ID,
+				ToolName:   "subagent:activity",
+				ToolOutput: out,
+				ToolStatus: status,
+			})
 		case "agentMessage", "agent_message":
 			if v.Item.Text != "" && !p.streamedItems[v.Item.ID] {
 				txt := v.Item.Text
@@ -826,4 +934,87 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 	}
 
 	return false
+}
+
+func sortStrings(ss []string) { sort.Strings(ss) }
+
+func codexCollabToolName(tool string) string {
+	t := strings.TrimSpace(tool)
+	if t == "" {
+		return "subagent"
+	}
+	return "subagent:" + t
+}
+
+func buildCodexCollabToolInput(tool, prompt, model, effort string, receivers []string) string {
+	m := map[string]any{}
+	if t := strings.TrimSpace(tool); t != "" {
+		m["tool"] = t
+	}
+	if p := strings.TrimSpace(prompt); p != "" {
+		m["prompt"] = p
+	}
+	if md := strings.TrimSpace(model); md != "" {
+		m["model"] = md
+	}
+	if ef := strings.TrimSpace(effort); ef != "" {
+		m["reasoningEffort"] = ef
+	}
+	if len(receivers) > 0 {
+		m["receiverThreadIds"] = receivers
+	}
+	if len(m) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func buildCodexSubAgentActivityInput(agentPath, kind, model, effort string) string {
+	m := map[string]any{}
+	if p := strings.TrimSpace(agentPath); p != "" {
+		m["agentPath"] = p
+	}
+	if k := strings.TrimSpace(kind); k != "" {
+		m["kind"] = k
+	}
+	if md := strings.TrimSpace(model); md != "" {
+		m["model"] = md
+	}
+	if ef := strings.TrimSpace(effort); ef != "" {
+		m["reasoningEffort"] = ef
+	}
+	if len(m) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func formatCodexSubAgentActivitySummary(agentPath, kind string) string {
+	label := strings.TrimSpace(agentPath)
+	if label == "" {
+		label = "子代理"
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "started":
+		return label + " 已启动"
+	case "interacted":
+		return label + " 已交互"
+	case "interrupted":
+		return label + " 已中断"
+	case "completed":
+		return label + " 已完成"
+	default:
+		if k := strings.TrimSpace(kind); k != "" {
+			return label + " · " + k
+		}
+		return label
+	}
 }

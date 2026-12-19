@@ -573,6 +573,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       {timelineBlocks.map((block, blockIdx) => {
         const isTrailingBlock = blockIdx === timelineBlocks.length - 1;
         if (block.kind === "steps") {
+          const blockLive = msg.status === "streaming" && (isTrailingBlock || block.hasPendingTools);
           return (
             <ProcessSteps
               key={block.id}
@@ -584,11 +585,11 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               onOpenLightbox={onOpenLightbox}
               eventsOverride={block.events}
               includeLegacyThinking={block.includeLegacyThinking}
-              streamingOverride={msg.status === "streaming" && isTrailingBlock}
+              streamingOverride={blockLive}
               hasBodyAfter={block.hasTrailingContent}
               showFooterMeta={block.isLastSteps}
               elapsedMs={block.elapsedMs}
-              silentHint={msg.status === "streaming" && isTrailingBlock ? silentHint : undefined}
+              silentHint={blockLive ? silentHint : undefined}
             />
           );
         }

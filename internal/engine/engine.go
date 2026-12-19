@@ -2949,6 +2949,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				}
 				e.mu.Lock()
 				slot.lastEventAt = now
+				if isSubagentToolName(ev.ToolName) {
+					if lastLine := lastNonEmptyLine(ev.ToolOutput); lastLine != "" {
+						slot.lastActivity = "子代理 · " + truncateRunes(lastLine, 56)
+					}
+				}
 				startedAt := slot.startedAt
 				e.mu.Unlock()
 				evMsgID, rev, preview, updated := seg.updateToolProgress(toolID, ev.ToolOutput, ev.ToolOutputReplace)

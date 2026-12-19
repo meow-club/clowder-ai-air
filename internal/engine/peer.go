@@ -556,12 +556,17 @@ func summarizeToolActivity(toolName, rawInput string) string {
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(raw), &obj); err == nil {
-		for _, k := range []string{"file_path", "path", "filepath", "file", "target_file"} {
+		for _, k := range []string{"Role", "role", "subagent_type", "agentPath"} {
+			if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+				return fmt.Sprintf("子代理: %s", truncateRunes(strings.TrimSpace(v), 44))
+			}
+		}
+		for _, k := range []string{"file_path", "path", "filepath", "file", "target_file", "Path", "TargetFile"} {
 			if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
 				return fmt.Sprintf("%s: %s", name, truncateRunes(filepath.Base(strings.TrimSpace(v)), 40))
 			}
 		}
-		for _, k := range []string{"command", "cmd", "pattern", "query", "url"} {
+		for _, k := range []string{"command", "cmd", "CommandLine", "pattern", "query", "url", "description"} {
 			if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
 				compact := strings.Join(strings.Fields(v), " ")
 				return fmt.Sprintf("%s: %s", name, truncateRunes(compact, 48))
@@ -578,4 +583,30 @@ func tailRunes(s string, max int) string {
 	}
 	runes := []rune(s)
 	return "…" + string(runes[len(runes)-max:])
+}
+
+func isSubagentToolName(toolName string) bool {
+	norm := strings.ToLower(strings.TrimSpace(toolName))
+	norm = strings.TrimPrefix(norm, "run ")
+	norm = strings.ReplaceAll(norm, "-", "_")
+	norm = strings.ReplaceAll(norm, " ", "_")
+	return norm == "invoke_subagent" ||
+		norm == "agent" ||
+		norm == "task" ||
+		norm == "subagent" ||
+		norm == "sub_agent" ||
+		norm == "spawn_agent" ||
+		norm == "spawnagent" ||
+		strings.HasPrefix(norm, "subagent:") ||
+		strings.HasPrefix(norm, "collab_")
+}
+
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if t := strings.TrimSpace(lines[i]); t != "" {
+			return t
+		}
+	}
+	return ""
 }

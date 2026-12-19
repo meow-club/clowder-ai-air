@@ -43,8 +43,18 @@ type ACPRunner struct {
 	// Called once before session/prompt with init=true to snapshot a baseline cursor,
 	// and again on usage updates and turn completion with init=false.
 	ObserveTurnModel func(sessionID string, init bool) string
+	// NewToolObserver optionally creates a per-turn observer that tracks asynchronous
+	// tool lifecycles (such as Antigravity `invoke_subagent`, which completes its ACP
+	// call immediately on dispatch while running in a child session).
+	NewToolObserver func(sessionID string, emit func(Event)) acpToolObserver
 	// InitTimeout optionally overrides the ACP initialize/session handshake timeout (default 30s).
 	InitTimeout time.Duration
+}
+
+type acpToolObserver interface {
+	OnToolUse(toolUseID, toolName, rawInput string)
+	InterceptToolResult(toolUseID, toolName, status, output string) bool
+	Finish(ctxCanceled bool, emitFinal func(Event))
 }
 
 type acpTokenTotals struct {
@@ -555,6 +565,11 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	if r.ObserveTurnModel != nil {
 		_ = r.ObserveTurnModel(meta.SessionID, true)
 	}
+	var toolObserver acpToolObserver
+	if r.NewToolObserver != nil {
+		toolObserver = r.NewToolObserver(meta.SessionID, emit)
+		parser.toolObserver = toolObserver
+	}
 
 	// Emit session_init before streaming prompt output.
 	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
@@ -633,11 +648,17 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			handle.mu.Unlock()
 
 			if ctx.Err() != nil {
+				if toolObserver != nil {
+					toolObserver.Finish(true, emitFinal)
+				}
 				syncObservedModel(emitFinal)
 				emitTurnUsage()
 				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 				emitFinal(Event{Kind: EventDone})
 				return
+			}
+			if toolObserver != nil {
+				toolObserver.Finish(false, emitFinal)
 			}
 			if promptErr != nil && !sawError.Load() {
 				msg := promptErr.Error()
@@ -668,6 +689,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 			sawPromptDone.Store(true)
 			abortConn()
+			if toolObserver != nil {
+				toolObserver.Finish(true, emitFinal)
+			}
 			syncObservedModel(emitFinal)
 			emitTurnUsage()
 			emitFinal(Event{Kind: EventError, Err: "已取消执行"})
@@ -1167,6 +1191,7 @@ type acpEventParser struct {
 	emittedKinds  map[string]string          // toolCallId -> ACP tool kind (read, edit, ...)
 	emittedInputs map[string]json.RawMessage // toolCallId -> initial rawInput
 	defaultModel  string
+	toolObserver  acpToolObserver
 	turnTextMu    sync.Mutex
 	turnAssistant strings.Builder
 }
@@ -1275,11 +1300,15 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 				p.emittedInputs[u.ToolCallID] = append(json.RawMessage(nil), u.RawInput...)
 			}
 		}
+		toolInput := compactJSONOrEmpty(u.RawInput)
+		if p.toolObserver != nil {
+			p.toolObserver.OnToolUse(u.ToolCallID, name, toolInput)
+		}
 		emit(Event{
 			Kind:      EventToolUse,
 			ToolUseID: u.ToolCallID,
 			ToolName:  name,
-			ToolInput: compactJSONOrEmpty(u.RawInput),
+			ToolInput: toolInput,
 		})
 	case "tool_call_update":
 		if p.emittedTools == nil {
@@ -1310,11 +1339,15 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 			}
 			p.emittedTools[u.ToolCallID] = name
 			emittedNewUse = true
+			toolInput := compactJSONOrEmpty(u.RawInput)
+			if p.toolObserver != nil {
+				p.toolObserver.OnToolUse(u.ToolCallID, name, toolInput)
+			}
 			emit(Event{
 				Kind:      EventToolUse,
 				ToolUseID: u.ToolCallID,
 				ToolName:  name,
-				ToolInput: compactJSONOrEmpty(u.RawInput),
+				ToolInput: toolInput,
 			})
 		}
 		st := strings.ToLower(strings.TrimSpace(u.Status))
@@ -1362,6 +1395,9 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 			}
 			if out == "" && len(imgs) == 0 {
 				out = compactJSONOrEmpty(u.RawOutput)
+			}
+			if p.toolObserver != nil && p.toolObserver.InterceptToolResult(u.ToolCallID, name, toolStatus, out) {
+				return
 			}
 			emit(Event{
 				Kind:       EventToolResult,
