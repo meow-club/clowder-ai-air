@@ -453,9 +453,16 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 		ToolCallID            string          `json:"toolCallId"`
 		ToolName              string          `json:"toolName"`
 		Args                  json.RawMessage `json:"args"`
+		PartialResult         json.RawMessage `json:"partialResult"`
 		Result                json.RawMessage `json:"result"`
 		IsError               bool            `json:"isError"`
 		Aborted               bool            `json:"aborted"`
+		Attempt               int             `json:"attempt"`
+		MaxAttempts           int             `json:"maxAttempts"`
+		DelayMS               int64           `json:"delayMs"`
+		Success               bool            `json:"success"`
+		ErrorMessage          string          `json:"errorMessage"`
+		FinalError            string          `json:"finalError"`
 		AssistantMessageEvent *struct {
 			Type  string `json:"type"`
 			Delta string `json:"delta"`
@@ -591,6 +598,23 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 			ToolInput: compactJSONOrEmpty(env.Args),
 		})
 
+	case "tool_execution_update":
+		rawPartial := env.PartialResult
+		if len(bytes.TrimSpace(rawPartial)) == 0 {
+			rawPartial = env.Result
+		}
+		out, _ := extractToolResultTextAndImages(rawPartial)
+		if out == "" {
+			out = compactJSONOrEmpty(rawPartial)
+		}
+		emit(Event{
+			Kind:              EventToolProgress,
+			ToolUseID:         env.ToolCallID,
+			ToolName:          strings.TrimSpace(env.ToolName),
+			ToolOutput:        out,
+			ToolOutputReplace: true,
+		})
+
 	case "tool_execution_end":
 		status := "ok"
 		if env.IsError {
@@ -607,6 +631,29 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 			ToolOutput: out,
 			ToolStatus: status,
 			ToolImages: imgs,
+		})
+
+	case "auto_retry_start":
+		emit(Event{
+			Kind:             EventRetry,
+			RetryPhase:       "start",
+			RetryAttempt:     env.Attempt,
+			RetryMaxAttempts: env.MaxAttempts,
+			RetryDelayMS:     env.DelayMS,
+			Err:              strings.TrimSpace(env.ErrorMessage),
+		})
+
+	case "auto_retry_end":
+		errMsg := strings.TrimSpace(env.FinalError)
+		if errMsg == "" {
+			errMsg = strings.TrimSpace(env.ErrorMessage)
+		}
+		emit(Event{
+			Kind:         EventRetry,
+			RetryPhase:   "end",
+			RetryAttempt: env.Attempt,
+			RetrySuccess: env.Success,
+			Err:          errMsg,
 		})
 
 	case "agent_end", "agent_settled":

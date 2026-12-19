@@ -8,6 +8,7 @@ import {
   Folder,
   FolderPlus,
   PanelRight,
+  Pin,
   Trash2,
   Upload,
   X,
@@ -24,6 +25,7 @@ import {
 import {
   STATUS_META,
   isAgentReady,
+  type ActiveAgentState,
   type Agent,
   type Approval,
   type CompanionSnapshot,
@@ -99,6 +101,7 @@ interface ChatPaneProps {
   agents: Agent[];
   harnesses?: DetectedHarness[];
   activeAgents: string[];
+  activeAgentStates?: Record<string, ActiveAgentState>;
   queue?: TopicQueueSnapshot | null;
   onQueueChange?: (next: TopicQueueSnapshot) => void;
   sceneOpen: boolean;
@@ -111,6 +114,7 @@ interface ChatPaneProps {
   onRemoveProject: (projectId: string) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
+  onTogglePin?: () => Promise<void>;
   onSetLeadAgent: (agentId: string) => Promise<void>;
   onToggleEndless?: (enabled: boolean) => Promise<void>;
   onSaveEndlessGoal?: (goal: string) => Promise<void>;
@@ -232,6 +236,7 @@ export function ChatPane({
   agents,
   harnesses = [],
   activeAgents,
+  activeAgentStates,
   queue = null,
   onQueueChange,
   sceneOpen,
@@ -244,6 +249,7 @@ export function ChatPane({
   onRemoveProject,
   onSetPrimaryProject,
   onRenameTopic,
+  onTogglePin,
   onSetLeadAgent,
   onToggleEndless,
   onSaveEndlessGoal,
@@ -304,6 +310,7 @@ export function ChatPane({
   const styleCopy = getStyleCopy(uiStyle);
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
@@ -1492,7 +1499,10 @@ export function ChatPane({
             onSaveEndlessGoal={onSaveEndlessGoal}
           />
           {(agents.some((a) => isAgentReady(a)) || Boolean(topic.leadAgentId)) &&
-            (statusDismissible || showLiveCapsule || !sceneOpen) && (
+            (statusDismissible ||
+              showLiveCapsule ||
+              Boolean(onTogglePin && !topic.archived) ||
+              !sceneOpen) && (
               <span className="topbar-divider" aria-hidden="true" />
             )}
           {statusDismissible && (
@@ -1506,6 +1516,31 @@ export function ChatPane({
               <span className="dot" style={{ background: st.color }} />
               <span>{st.label}</span>
               <X size={11} className="status-tag-dismiss" />
+            </button>
+          )}
+          {onTogglePin && !topic.archived && (
+            <button
+              type="button"
+              className={`chat-pin-btn${topic.pinned ? " is-pinned" : ""}`}
+              title={topic.pinned ? "取消置顶此话题" : "置顶此话题"}
+              aria-label={topic.pinned ? "取消置顶此话题" : "置顶此话题"}
+              aria-pressed={Boolean(topic.pinned)}
+              disabled={pinBusy}
+              onClick={async () => {
+                if (pinBusy) return;
+                setPinBusy(true);
+                try {
+                  await onTogglePin();
+                } finally {
+                  setPinBusy(false);
+                }
+              }}
+            >
+              <Pin
+                size={13.5}
+                strokeWidth={1.8}
+                fill={topic.pinned ? "currentColor" : "none"}
+              />
             </button>
           )}
           {onSetTopicTags && onSpawnSubtopic && onSelectTopic && (
@@ -1707,6 +1742,7 @@ export function ChatPane({
                 runtimeEffortOverridden={
                   m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortOverridden : false
                 }
+                agentRuntimeState={m.agentId ? activeAgentStates?.[m.agentId] : undefined}
                 workRefs={item.workRefs}
                 works={works}
                 worksById={item.workRefs ? worksById : undefined}

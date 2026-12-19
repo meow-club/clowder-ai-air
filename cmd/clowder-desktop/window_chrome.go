@@ -51,6 +51,8 @@ func buildMainWindowOptions(windowURL string) application.WebviewWindowOptions {
 	return buildMainWindowOptionsForOS(runtime.GOOS, windowURL)
 }
 
+const mainWindowMinWidth = 760
+
 func buildMainWindowOptionsForOS(goos, windowURL string) application.WebviewWindowOptions {
 	return application.WebviewWindowOptions{
 		Name:             "main",
@@ -58,7 +60,7 @@ func buildMainWindowOptionsForOS(goos, windowURL string) application.WebviewWind
 		URL:              windowURL,
 		Width:            1360,
 		Height:           860,
-		MinWidth:         960,
+		MinWidth:         mainWindowMinWidth,
 		MinHeight:        620,
 		Frameless:        goos == "windows",
 		EnableFileDrop:   true,

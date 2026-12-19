@@ -17,7 +17,9 @@ import {
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { STATUS_META, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { resolveAgentLastEventMs } from "../lib/agentSilence";
+import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import { WorkingIndicator } from "./WorkingIndicator";
 import {
   copyImageUrlToClipboard,
@@ -32,6 +34,7 @@ import {
   AgentAvatar,
   getHarnessInfo,
   resolveFormattedAgentRuntime,
+  resolveMessageRuntime,
 } from "./AgentAvatar";
 import "./ChatTimelineRow.css";
 import { useFileActions } from "./FileContextMenu";
@@ -265,6 +268,7 @@ interface TimelineMessageRowProps {
   runtimeEffortBadge?: string;
   runtimeEffortTier?: EffortTier | null;
   runtimeEffortOverridden?: boolean;
+  agentRuntimeState?: ActiveAgentState;
   works?: readonly Work[];
   worksById?: Map<string, Work>;
   triggerMsg?: Message;
@@ -309,6 +313,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   runtimeEffortBadge,
   runtimeEffortTier,
   runtimeEffortOverridden = false,
+  agentRuntimeState,
   works,
   worksById,
   triggerMsg,
@@ -337,6 +342,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const fileActions = useFileActions();
   const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
   const attCopyTimerRef = useRef<number | null>(null);
+  const isAgentStreaming = m.senderType === "agent" && m.status === "streaming";
+  const agentLastEventMs = isAgentStreaming
+    ? resolveAgentLastEventMs(agentRuntimeState, m)
+    : null;
+  const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
 
   useEffect(() => {
     return () => {
@@ -765,19 +775,31 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
   const timelineBlocks = buildMessageTimeline(m);
   const isWaitingFirstToken = m.status === "streaming" && timelineBlocks.length === 0;
+  const trailingBlock = timelineBlocks.length > 0 ? timelineBlocks[timelineBlocks.length - 1] : null;
+  const hasLiveTrailingSteps = Boolean(
+    m.status === "streaming" && trailingBlock && trailingBlock.kind === "steps",
+  );
   const inTok = m.usage?.inputTokens ?? 0;
   const outTok = m.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(m.usage && (inTok || outTok));
   const fallbackRuntime = ag ? resolveFormattedAgentRuntime(ag) : null;
-  const resolvedModelLine = runtimeModelLine ?? fallbackRuntime?.fullText ?? "";
-  const resolvedModelBadge =
-    runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? "");
-  const resolvedEffortBadge = runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "";
-  const resolvedEffortTier =
-    runtimeEffortTier !== undefined ? runtimeEffortTier : (fallbackRuntime?.effortTier ?? null);
-  const modelLine = resolvedModelLine;
-  const drawerModelLine = resolvedModelLine;
-  const hasMetaInfo = Boolean(modelLine || hasUsage);
+  const msgRuntime = resolveMessageRuntime(m.usage, ag, undefined, {
+    line: runtimeModelLine ?? fallbackRuntime?.fullText ?? "",
+    modelBadge: runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? ""),
+    effortBadge: runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "",
+    effortTier:
+      runtimeEffortTier !== undefined ? runtimeEffortTier : (fallbackRuntime?.effortTier ?? null),
+    effortOverridden: Boolean(runtimeEffortOverridden),
+  });
+  const resolvedModelBadge = msgRuntime.modelBadge;
+  const resolvedEffortBadge = msgRuntime.effortBadge;
+  const resolvedEffortTier = msgRuntime.effortTier;
+  const resolvedEffortOverridden = msgRuntime.effortOverridden;
+  const modelLine = msgRuntime.line;
+  const drawerModelLine = msgRuntime.isRerouted
+    ? `${msgRuntime.line}（原请求 ${msgRuntime.requestedModelLabel}）`
+    : msgRuntime.line;
+  const hasMetaInfo = Boolean(modelLine || msgRuntime.isRerouted || hasUsage);
   const isSelfContinuation = Boolean(
     triggerMsg &&
       triggerMsg.senderType === "agent" &&
@@ -853,13 +875,16 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               </span>
             )}
             {resolvedModelBadge && (
-              <span className="runtime-model-kbd" title={modelLine || resolvedModelBadge}>
+              <span
+                className={`runtime-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
+                title={msgRuntime.modelTitle || resolvedModelBadge}
+              >
                 {resolvedModelBadge}
               </span>
             )}
             {resolvedEffortBadge && (
               <span
-                className={`runtime-effort-kbd is-compact${runtimeEffortOverridden ? " is-overridden" : ""}`}
+                className={`runtime-effort-kbd is-compact${resolvedEffortOverridden ? " is-overridden" : ""}`}
                 data-effort-tier={resolvedEffortTier ?? undefined}
                 title={modelLine || resolvedEffortBadge}
               >
@@ -867,6 +892,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               </span>
             )}
             <span className="msg-meta">{formatTime(m.createdAt)}</span>
+            {m.status === "streaming" &&
+              !isWaitingFirstToken &&
+              !hasLiveTrailingSteps &&
+              silentHint && <span className="msg-meta msg-silent-meta">{silentHint}</span>}
             {m.routingNote?.startsWith("proactive") && (
               <span className="msg-proactive-pill">主动</span>
             )}
@@ -890,6 +919,12 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   </button>
                   <span className="msg-info-pop" role="tooltip">
                     {modelLine && <span>{modelLine}</span>}
+                    {msgRuntime.isRerouted && (
+                      <span>
+                        服务端改模：请求 {msgRuntime.requestedModelLabel} → 实际{" "}
+                        {msgRuntime.actualModelLabel}
+                      </span>
+                    )}
                     {hasUsage && (
                       <span>
                         输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens
@@ -964,6 +999,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 hasBodyAfter={block.hasTrailingContent}
                 showFooterMeta={block.isLastSteps}
                 elapsedMs={block.elapsedMs}
+                silentHint={m.status === "streaming" && isTrailingBlock ? silentHint : undefined}
               />
             );
           }
@@ -1037,6 +1073,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             <i />
             <i />
             <i />
+            {silentHint && <span className="msg-wait-silent">{silentHint}</span>}
           </div>
         )}
 

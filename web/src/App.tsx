@@ -1,3 +1,4 @@
+import { ExternalLinkToast } from "./components/ExternalLinkToast";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   CenterTabViewer,
@@ -31,10 +32,16 @@ import {
   hasCustomDesktopTitlebar,
   isDesktopApp,
   setDesktopBadgeCount,
+  subscribeDesktopQuickBrowserQuote,
   subscribeDesktopWindowState,
+  supportsDesktopQuickBrowser,
   syncDesktopWindowAppearance,
 } from "./lib/desktopBridge";
-import { installDesktopExternalLinkInterceptor } from "./lib/externalLink";
+import {
+  formatQuickBrowserQuote,
+  installDesktopExternalLinkInterceptor,
+  openQuickBrowserLink,
+} from "./lib/externalLink";
 import { LibraryView } from "./components/LibraryView";
 import { NavRail } from "./components/NavRail";
 import { SchedulesView } from "./components/SchedulesView";
@@ -92,6 +99,7 @@ import {
   getCLIUpdateState,
   subscribeCLIUpdateState,
 } from "./lib/cliUpdate";
+import { touchActiveAgentEvent } from "./lib/agentSilence";
 import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
 import { type BrowsingWorktree } from "./components/WorktreePopover";
@@ -100,6 +108,7 @@ import {
   api,
   subscribeGlobalEvents,
   subscribeTopicEvents,
+  type ActiveAgentState,
   type Agent,
   type Approval,
   type CatCafePreset,
@@ -213,6 +222,7 @@ export function App() {
   const [pluginNavKey, setPluginNavKey] = useState<string | null>(null);
   const activeSidebarSlot = usePluginSlots("sidebar_nav").find((slot) => slot.key === pluginNavKey) ?? null;
   const [inboxOpen, setInboxOpen] = useState(false);
+  const inboxButtonRef = useRef<HTMLButtonElement | null>(null);
   const [activeInboxKey, setActiveInboxKey] = useState<string | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
   const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
@@ -274,6 +284,7 @@ export function App() {
     loaded: boolean;
   }>({ topicId: null, items: [], loaded: false });
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [activeAgentStates, setActiveAgentStates] = useState<Record<string, ActiveAgentState>>({});
   const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [workbenchByTopic, setWorkbenchByTopic] = useState<Record<string, TopicWorkbench>>(
@@ -454,6 +465,16 @@ export function App() {
         e.preventDefault();
         setSearchInitialQuery("");
         setSearchOpen((prev) => !prev);
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "b" &&
+        supportsDesktopQuickBrowser()
+      ) {
+        e.preventDefault();
+        void openQuickBrowserLink();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -481,7 +502,10 @@ export function App() {
   }, [themePref, uiStyle]);
 
   useEffect(() => { if (pluginNavKey && !activeSidebarSlot) setPluginNavKey(null); }, [pluginNavKey, activeSidebarSlot]);
-  useLayoutEffect(() => { if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic || inboxOpen)) setPluginNavKey(null); }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic, inboxOpen]);
+  useLayoutEffect(() => { if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic)) setPluginNavKey(null); }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic]);
+  useEffect(() => {
+    if (searchOpen || settingsOpen) setInboxOpen(false);
+  }, [searchOpen, settingsOpen]);
 
   useEffect(() => {
     writeCachedUIStyle(uiStyle);
@@ -767,6 +791,7 @@ export function App() {
   }, []);
 
   const openTopicById = useCallback((id: string) => {
+    setInboxOpen(false);
     setWorksOpen(false);
     setLibraryOpen(false);
     setUsageOpen(false);
@@ -779,6 +804,7 @@ export function App() {
   }, []);
 
   const openWorkLibrary = useCallback((workId?: string | null, version?: number | null) => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setUsageOpen(false);
     setDataOpen(false);
@@ -791,6 +817,7 @@ export function App() {
   }, []);
 
   const openLibraryView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -801,6 +828,7 @@ export function App() {
   }, []);
 
   const openUsageView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -811,6 +839,7 @@ export function App() {
   }, []);
 
   const openDataView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -821,6 +850,7 @@ export function App() {
   }, []);
 
   const openSchedulesView = useCallback(() => {
+    setInboxOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
@@ -832,36 +862,14 @@ export function App() {
   }, [refreshSchedules]);
 
   const toggleInboxDrawer = useCallback(() => {
-    const overlayOpen = worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || Boolean(pluginNavKey);
-    if (overlayOpen) {
-      setWorksOpen(false);
-      setLibraryOpen(false);
-      setUsageOpen(false);
-      setDataOpen(false);
-      setSchedulesOpen(false);
-      setInboxOpen(true);
-      void refreshInbox();
-      return;
-    }
     setInboxOpen((prev) => {
       const next = !prev;
       if (next) {
         void refreshInbox();
-        if (!activeTopicIdRef.current || creatingNewTopicRef.current) {
-          const entries = buildInboxPendingEntries(pendingApprovals, topicsRef.current);
-          if (entries.length > 0) {
-            setCreatingNewTopic(false);
-            setActiveTopicId(entries[0].topicId);
-            setActiveInboxKey(entries[0].key);
-            if (entries[0].focusMessageId) {
-              setFocusMessageId(entries[0].focusMessageId);
-            }
-          }
-        }
       }
       return next;
     });
-  }, [worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, pluginNavKey, refreshInbox, pendingApprovals]);
+  }, [refreshInbox]);
 
   const handleQuoteWork = useCallback(
     (w: Work, ver: WorkVersion) => {
@@ -1221,6 +1229,7 @@ export function App() {
     if (!activeTopicId) {
       setTopicMessages({ topicId: null, items: [], loaded: false });
       setActiveAgents([]);
+      setActiveAgentStates({});
       setTopicQueue(null);
       return;
     }
@@ -1234,7 +1243,11 @@ export function App() {
     };
 
     const topicCacheKey = `${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`;
-    const cachedTopic = getCached<{ items: Message[]; activeAgents: string[] }>(topicCacheKey);
+    const cachedTopic = getCached<{
+      items: Message[];
+      activeAgents: string[];
+      activeAgentStates?: Record<string, ActiveAgentState>;
+    }>(topicCacheKey);
     setTopicMessages((prev) => {
       if (prev.topicId === topicId) return prev;
       if (cachedTopic) {
@@ -1243,6 +1256,7 @@ export function App() {
       return { topicId, items: [], loaded: false };
     });
     setActiveAgents(cachedTopic ? cachedTopic.activeAgents : []);
+    setActiveAgentStates(cachedTopic?.activeAgentStates ?? {});
     setTopicQueue((prev) => (prev?.topicId === topicId ? prev : null));
 
     const syncMessagesSnapshot = async (): Promise<boolean> => {
@@ -1257,9 +1271,10 @@ export function App() {
           activeSync = null;
         }
         const items = reconcileTopicMessagesSnapshot(msgRes.messages, buffered);
+        const nextStates = msgRes.activeAgentStates ?? {};
         setCached(
           topicCacheKey,
-          { items, activeAgents: msgRes.activeAgents },
+          { items, activeAgents: msgRes.activeAgents, activeAgentStates: nextStates },
           { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
         );
         setTopicMessages({
@@ -1268,6 +1283,7 @@ export function App() {
           loaded: true,
         });
         setActiveAgents(msgRes.activeAgents);
+        setActiveAgentStates(nextStates);
         if (msgRes.queue) {
           setTopicQueue(msgRes.queue);
         }
@@ -1300,10 +1316,18 @@ export function App() {
         if (prev.topicId !== topicId) return prev;
         const nextItems = applyTopicStreamEvent(prev.items, ev);
         if (prev.loaded) {
-          const prevCached = getCached<{ items: Message[]; activeAgents: string[] }>(topicCacheKey);
+          const prevCached = getCached<{
+            items: Message[];
+            activeAgents: string[];
+            activeAgentStates?: Record<string, ActiveAgentState>;
+          }>(topicCacheKey);
           setCached(
             topicCacheKey,
-            { items: nextItems, activeAgents: prevCached?.activeAgents ?? [] },
+            {
+              items: nextItems,
+              activeAgents: prevCached?.activeAgents ?? [],
+              activeAgentStates: prevCached?.activeAgentStates,
+            },
             { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
           );
         }
@@ -1355,17 +1379,35 @@ export function App() {
         },
         onDelta: (d) => {
           dispatchStreamEvent({ type: "delta", delta: d });
+          setActiveAgentStates((prev) =>
+            touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
+          );
         },
         onToolEvent: (d) => {
           dispatchStreamEvent({ type: "tool_event", data: d });
+          setActiveAgentStates((prev) =>
+            touchActiveAgentEvent(prev, d.agentId, d.event.timestamp, d.messageId),
+          );
           if (d.event.type === "tool_use") {
             scheduleWorktreeRefresh(topicId);
           }
+        },
+        onToolProgress: (d) => {
+          dispatchStreamEvent({ type: "tool_progress", data: d });
+          setActiveAgentStates((prev) =>
+            touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
+          );
         },
         onMessageWorksUpdated: ({ messageId, workRefs }) => {
           dispatchStreamEvent({
             type: "message_works_updated",
             data: { messageId, workRefs },
+          });
+        },
+        onMessageUsageUpdated: ({ messageId, usage }) => {
+          dispatchStreamEvent({
+            type: "message_usage_updated",
+            data: { messageId, usage },
           });
         },
         onMessageDone: (done) => {
@@ -1408,6 +1450,25 @@ export function App() {
             if (st.status === "working") set.add(st.agentId);
             else set.delete(st.agentId);
             return Array.from(set);
+          });
+          setActiveAgentStates((prev) => {
+            if (st.status !== "working") {
+              if (!(st.agentId in prev)) return prev;
+              const next = { ...prev };
+              delete next[st.agentId];
+              return next;
+            }
+            const cur = prev[st.agentId];
+            return {
+              ...prev,
+              [st.agentId]: {
+                agentId: st.agentId,
+                messageId: st.messageId ?? cur?.messageId,
+                activity: cur?.activity,
+                startedAt: st.startedAt ?? cur?.startedAt,
+                lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
+              },
+            };
           });
           scheduleWorktreeRefresh(topicId);
         },
@@ -1562,6 +1623,17 @@ export function App() {
       setFocusComposerTick((t) => t + 1);
     }
   };
+
+  const quoteInlineInChatRef = useRef(quoteInlineInChat);
+  quoteInlineInChatRef.current = quoteInlineInChat;
+  useEffect(() => {
+    return subscribeDesktopQuickBrowserQuote((ev) => {
+      const token = formatQuickBrowserQuote(ev.url, ev.title);
+      if (token) {
+        quoteInlineInChatRef.current(token);
+      }
+    });
+  }, []);
 
   const quoteInChat = (text: string) => {
     if (!activeTopic) return;
@@ -1896,6 +1968,7 @@ export function App() {
     !activeSidebarSlot;
 
   const returnToChatView = useCallback(() => {
+    setInboxOpen(false);
     setWorksOpen(false);
     setLibraryOpen(false);
     setUsageOpen(false);
@@ -1954,8 +2027,9 @@ export function App() {
         activeTopicId={activeTopicId}
         chatViewActive={chatViewActive}
         newTopicActive={showDraftCanvas}
-        inboxActive={inboxOpen && chatViewActive}
+        inboxActive={inboxOpen}
         inboxPendingCount={inboxPendingCount}
+        inboxButtonRef={inboxButtonRef}
         companion={companion}
         companionTopic={
           companion?.config.topicId
@@ -1992,6 +2066,7 @@ export function App() {
         onSelectTopic={openTopicById}
         onToggleInbox={toggleInboxDrawer}
         onNewTopic={() => {
+          setInboxOpen(false);
           setWorksOpen(false);
           setLibraryOpen(false);
           setUsageOpen(false);
@@ -2002,7 +2077,8 @@ export function App() {
           setRefPickerOpen(false);
         }}
         onTogglePin={async (t) => {
-          await api.updateTopic(t.id, { pinned: !t.pinned });
+          const updated = await api.updateTopic(t.id, { pinned: !t.pinned });
+          updateKnownTopic(updated);
           await refreshTopics();
         }}
         onReorderTopics={(ids) => {
@@ -2024,6 +2100,7 @@ export function App() {
           void handleNewTopicWithTag(tagPath);
         }}
         onNewTopicWithProject={(projectId) => {
+          setInboxOpen(false);
           setWorksOpen(false);
           setLibraryOpen(false);
           setUsageOpen(false);
@@ -2053,7 +2130,10 @@ export function App() {
         minWidth={SIDEBAR_WIDTH_SPEC.minWidth}
         maxWidth={sidebarMaxWidth}
         label="调整侧边栏宽度"
-        onChange={(next) => setSidebarWidthPref(next)}
+        onChange={(next) => {
+          setInboxOpen(false);
+          setSidebarWidthPref(next);
+        }}
         onCommit={(finalWidth) => {
           const saved = writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, finalWidth);
           setSidebarWidthPref(saved);
@@ -2065,29 +2145,6 @@ export function App() {
       />
 
       <main className="main-island">
-        {inboxOpen && !schedulesOpen && !dataOpen && !usageOpen && !libraryOpen && !worksOpen && !activeSidebarSlot && (
-          <InboxDrawer
-            pendingApprovals={pendingApprovals}
-            handledApprovals={handledApprovals}
-            topics={topics}
-            agents={agents}
-            activeTopicId={activeTopicId}
-            activeApprovalKey={activeInboxKey}
-            onSelectEntry={(entry) => {
-              setActiveInboxKey(entry.key);
-              openTopicById(entry.topicId);
-              setSceneExpanded(false);
-              if (entry.focusMessageId) {
-                setFocusMessageId(entry.focusMessageId);
-              }
-            }}
-            onDismissTopicAttention={async (topicId) => {
-              const updated = await api.dismissNeedsReply(topicId);
-              updateKnownTopic(updated);
-            }}
-            onClose={() => setInboxOpen(false)}
-          />
-        )}
         {activeSidebarSlot ? (
           <PluginViewFrame mode="sidebar_nav" pluginId={activeSidebarSlot.pluginId} entry={activeSidebarSlot.entry} title={activeSidebarSlot.title} onClose={() => setPluginNavKey(null)} />
         ) : schedulesOpen ? (
@@ -2171,6 +2228,7 @@ export function App() {
               agents={agents}
               harnesses={harnesses}
               activeAgents={activeAgents}
+              activeAgentStates={activeAgentStates}
               queue={topicQueue}
               onQueueChange={(next) => setTopicQueue(next)}
               sceneOpen={
@@ -2205,6 +2263,13 @@ export function App() {
               onSetPrimaryProject={handleSetPrimaryProject}
               onRenameTopic={async (title) => {
                 const updated = await api.updateTopic(activeTopic.id, { title });
+                updateKnownTopic(updated);
+                await refreshTopics();
+              }}
+              onTogglePin={async () => {
+                const updated = await api.updateTopic(activeTopic.id, {
+                  pinned: !activeTopic.pinned,
+                });
                 updateKnownTopic(updated);
                 await refreshTopics();
               }}
@@ -2522,12 +2587,11 @@ export function App() {
             }}
             onOpenWork={(workId, version) => openWorkLibrary(workId, version)}
             onOpenWorks={() => openWorkLibrary(null, null)}
-            onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, pinned, agentEfforts, firstMessage, attachmentIds }) => {
+            onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, agentEfforts, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
                 leadAgentId,
                 endlessMode,
-                pinned,
                 projectIds: projectId ? [projectId] : [],
                 agentEfforts,
               });
@@ -2540,6 +2604,31 @@ export function App() {
           />
         )}
       </main>
+
+      {inboxOpen && (
+        <InboxDrawer
+          pendingApprovals={pendingApprovals}
+          handledApprovals={handledApprovals}
+          topics={topics}
+          agents={agents}
+          activeTopicId={activeTopicId}
+          activeApprovalKey={activeInboxKey}
+          anchorRef={inboxButtonRef}
+          onSelectEntry={(entry) => {
+            setActiveInboxKey(entry.key);
+            openTopicById(entry.topicId);
+            setSceneExpanded(false);
+            if (entry.focusMessageId) {
+              setFocusMessageId(entry.focusMessageId);
+            }
+          }}
+          onDismissTopicAttention={async (topicId) => {
+            const updated = await api.dismissNeedsReply(topicId);
+            updateKnownTopic(updated);
+          }}
+          onClose={() => setInboxOpen(false)}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsModal
@@ -2615,6 +2704,9 @@ export function App() {
               setSearchInitialQuery("");
               setSearchOpen(true);
             }}
+            onOpenQuickBrowser={
+              supportsDesktopQuickBrowser() ? () => void openQuickBrowserLink() : undefined
+            }
           />
           {shellContent}
         </div>
@@ -2622,6 +2714,7 @@ export function App() {
         shellContent
       )}
       <GlobalTooltip />
+      <ExternalLinkToast />
     </UIStyleContext.Provider>
   );
 }

@@ -31,19 +31,18 @@ type dshLaunchPlan struct {
 }
 
 func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
+	plan := dshLaunchPlan{Binary: r.Binary, Args: r.Args}
+	if strings.TrimSpace(r.Binary) == "" {
+		var ok bool
+		plan, ok = resolveDSHLaunch()
+		if !ok {
+			return nil, fmt.Errorf("DeepSeek Harness Desktop or CLI \"dsh\" (@deepseek-ai/dsh) not found")
+		}
+	} else if len(plan.Args) == 0 {
+		plan.Args = []string{"--profile", "acp"}
+	}
 	acp := &ACPRunner{
 		ResolveLaunch: func() (string, []string, map[string]string, error) {
-			if strings.TrimSpace(r.Binary) != "" {
-				args := r.Args
-				if len(args) == 0 {
-					args = []string{"--profile", "acp"}
-				}
-				return r.Binary, args, nil, nil
-			}
-			plan, ok := resolveDSHLaunch()
-			if !ok {
-				return "", nil, nil, fmt.Errorf("DeepSeek Harness Desktop or CLI \"dsh\" (@deepseek-ai/dsh) not found")
-			}
 			return plan.Binary, plan.Args, plan.Env, nil
 		},
 		ResolveDefaultModel: func(meta acpSessionMeta) string {
@@ -57,7 +56,7 @@ func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 			return totals, model
 		},
 	}
-	return acp.Run(ctx, req)
+	return runDSH(ctx, req, acp, plan)
 }
 
 func dshSessionSnapshotPath(req RunRequest, sid string) (string, bool) {

@@ -8,7 +8,13 @@ export interface DesktopBridgeInfo {
   supportsUpdate?: boolean;
   supportsFileDrop?: boolean;
   supportsBadge?: boolean;
+  supportsQuickBrowser?: boolean;
   customTitlebar?: boolean;
+}
+
+export interface DesktopQuickBrowserQuoteEvent {
+  url: string;
+  title?: string;
 }
 
 export interface DesktopDroppedPathItem {
@@ -137,6 +143,9 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (typeof obj.supportsBadge === "boolean") {
     out.supportsBadge = obj.supportsBadge;
   }
+  if (typeof obj.supportsQuickBrowser === "boolean") {
+    out.supportsQuickBrowser = obj.supportsQuickBrowser;
+  }
   if (typeof obj.customTitlebar === "boolean") {
     out.customTitlebar = obj.customTitlebar;
   }
@@ -232,6 +241,10 @@ export function hasCustomDesktopTitlebar(): boolean {
 
 export function supportsDesktopFileDrop(): boolean {
   return Boolean(getDesktopBridgeInfo()?.supportsFileDrop);
+}
+
+export function supportsDesktopQuickBrowser(): boolean {
+  return Boolean(getDesktopBridgeInfo()?.supportsQuickBrowser);
 }
 
 export function getDesktopPlatform(): string {
@@ -386,8 +399,19 @@ export async function openDesktopReleasePage(): Promise<boolean> {
   return Boolean(res && res.ok);
 }
 
-export async function openDesktopExternalURL(url: string): Promise<boolean> {
+export async function openDesktopExternalURL(url: string): Promise<{ ok: boolean; code?: string; error?: string } | null> {
   const res = await bridgeFetch("/open-url", { method: "POST", body: { url } });
+  if (!res || res.status === 401 || res.status === 404 || res.status === 503) return null;
+  if (res.ok) return { ok: true };
+  const data = await res.json().catch(() => null);
+  return { ok: false, code: data?.code, error: data?.error };
+}
+
+export async function openDesktopQuickBrowser(url?: string): Promise<boolean> {
+  const res = await bridgeFetch("/quick-browser/open", {
+    method: "POST",
+    body: { url: typeof url === "string" ? url : "" },
+  });
   return Boolean(res && res.ok);
 }
 
@@ -468,6 +492,7 @@ interface DesktopBridgeSub {
   onNotificationClick?: (ev: DesktopNotificationClickEvent) => void;
   onWindowState?: (st: DesktopWindowState) => void;
   onFilesDropped?: (ev: DesktopFilesDroppedEvent) => void;
+  onQuickBrowserQuote?: (ev: DesktopQuickBrowserQuoteEvent) => void;
 }
 
 const desktopBridgeSubs = new Set<DesktopBridgeSub>();
@@ -585,6 +610,26 @@ function ensureSharedDesktopBridgeES(url: string): void {
       // ignore malformed payloads
     }
   });
+  es.addEventListener("quick_browser_quote", (raw: Event) => {
+    try {
+      const parsed = JSON.parse((raw as MessageEvent<string>).data) as Partial<DesktopQuickBrowserQuoteEvent>;
+      if (parsed && typeof parsed === "object" && typeof parsed.url === "string" && parsed.url.trim() !== "") {
+        const ev: DesktopQuickBrowserQuoteEvent = {
+          url: parsed.url.trim(),
+          title: typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : undefined,
+        };
+        for (const sub of Array.from(desktopBridgeSubs)) {
+          try {
+            sub.onQuickBrowserQuote?.(ev);
+          } catch {
+            // isolate subscriber errors
+          }
+        }
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  });
 }
 
 function subscribeDesktopBridge(sub: DesktopBridgeSub): () => void {
@@ -634,6 +679,14 @@ export function subscribeDesktopFilesDropped(
 ): () => void {
   return subscribeDesktopBridge({
     onFilesDropped,
+  });
+}
+
+export function subscribeDesktopQuickBrowserQuote(
+  onQuickBrowserQuote: (ev: DesktopQuickBrowserQuoteEvent) => void,
+): () => void {
+  return subscribeDesktopBridge({
+    onQuickBrowserQuote,
   });
 }
 

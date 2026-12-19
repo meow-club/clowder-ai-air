@@ -253,3 +253,30 @@ test("collectReorderedTopicIdsForZone deduplicates multi-mounted tags and mergeR
   );
   assert.deepEqual(merged, ["p-hidden", "p-c", "p-b", "p-a"]);
 });
+
+test("buildSidebarProjectGroups tracks hasActiveTopic for collapsed project indicators", () => {
+  const a1 = makeTopic({ id: "a1", projects: [P_A], lastActivityAt: "2026-12-19T10:00:00Z" });
+  const b1 = makeTopic({ id: "b1", projects: [P_B], lastActivityAt: "2026-12-19T09:00:00Z" });
+
+  const withActive = buildSidebarProjectGroups([a1, b1], {
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: { [P_A.id]: true },
+    collapsedTagPaths: {},
+    activeTopicId: "a1",
+  });
+  const groupA = withActive.find((g) => g.id === P_A.id);
+  const groupB = withActive.find((g) => g.id === P_B.id);
+  assert.equal(groupA?.hasActiveTopic, true);
+  assert.equal(groupA?.collapsed, true);
+  assert.equal(groupB?.hasActiveTopic, false);
+
+  const withoutActive = buildSidebarProjectGroups([a1, b1], {
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: {},
+    collapsedTagPaths: {},
+    activeTopicId: null,
+  });
+  assert.equal(withoutActive.every((g) => !g.hasActiveTopic), true);
+});

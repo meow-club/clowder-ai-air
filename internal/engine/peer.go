@@ -18,7 +18,37 @@ const (
 	maxLiveTailRunes      = 240
 	maxRecentToolsPerSlot = 4
 	maxConcurrentHints    = 5
+	// AgentSilentThreshold is the minimum duration without any genuine CLI protocol
+	// event before surfacing an objective "no new output" hint.
+	AgentSilentThreshold = 2 * time.Minute
 )
+
+// FormatSilentDuration returns an objective silence label (e.g. "已 5m 无新输出")
+// when an active agent has not emitted any real CLI protocol event for at least threshold.
+// Returns "" when below threshold or no reference timestamp is available.
+func FormatSilentDuration(now time.Time, startedAt time.Time, lastEventAt *time.Time, threshold time.Duration) string {
+	ref := startedAt
+	if lastEventAt != nil && !lastEventAt.IsZero() {
+		ref = *lastEventAt
+	}
+	if ref.IsZero() || threshold <= 0 {
+		return ""
+	}
+	elapsed := now.Sub(ref)
+	if elapsed < threshold {
+		return ""
+	}
+	totalMins := int(elapsed / time.Minute)
+	if totalMins < 60 {
+		return fmt.Sprintf("已 %dm 无新输出", totalMins)
+	}
+	hrs := totalMins / 60
+	rem := totalMins % 60
+	if rem > 0 {
+		return fmt.Sprintf("已 %dh%dm 无新输出", hrs, rem)
+	}
+	return fmt.Sprintf("已 %dh 无新输出", hrs)
+}
 
 // ActiveAgentSnapshot captures what an active agent in a topic is doing right now.
 type ActiveAgentSnapshot struct {
@@ -29,6 +59,7 @@ type ActiveAgentSnapshot struct {
 	RecentTools []string             `json:"recentTools,omitempty"`
 	LiveTail    string               `json:"liveTail,omitempty"`
 	StartedAt   time.Time            `json:"startedAt,omitempty"`
+	LastEventAt *time.Time           `json:"lastEventAt,omitempty"`
 }
 
 // PeerMessageSummary is a compact message view returned by peer list / peek.
@@ -99,6 +130,7 @@ type slotActivitySnapshot struct {
 	recentTools []string
 	liveTail    string
 	startedAt   time.Time
+	lastEventAt time.Time
 }
 
 func (e *Engine) snapshotActiveByTopic() map[string][]slotActivitySnapshot {
@@ -127,6 +159,7 @@ func (e *Engine) snapshotActiveByTopic() map[string][]slotActivitySnapshot {
 			recentTools: toolsCopy,
 			liveTail:    s.liveTail,
 			startedAt:   s.startedAt,
+			lastEventAt: s.lastEventAt,
 		})
 	}
 	for tid := range byTopic {
@@ -153,6 +186,10 @@ func (e *Engine) materializeActiveAgents(snaps []slotActivitySnapshot, agentName
 			Channel:     s.channel,
 			Activity:    s.activity,
 			StartedAt:   s.startedAt,
+		}
+		if !s.lastEventAt.IsZero() {
+			ts := s.lastEventAt
+			item.LastEventAt = &ts
 		}
 		if includeDetail {
 			item.RecentTools = s.recentTools

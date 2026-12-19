@@ -119,3 +119,48 @@ export function formatDocumentTitleWithBadge(count: number, baseTitle = "Clowder
   const badge = normalized > 99 ? "99+" : String(normalized);
   return `(${badge}) ${baseTitle}`;
 }
+
+export interface InboxPopoverRect {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface InboxPopoverPosition {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+}
+
+/**
+ * Computes fixed-position coordinates for the floating inbox popover anchored
+ * to the right of the sidebar "收件箱" button while keeping it inside viewport
+ * bounds on narrow or short windows.
+ */
+export function computeInboxPopoverPosition(
+  anchor: InboxPopoverRect | null,
+  viewport: { width: number; height: number },
+): InboxPopoverPosition {
+  const margin = 12;
+  const gap = 10;
+  const vw = Math.max(320, Math.floor(viewport.width));
+  const vh = Math.max(320, Math.floor(viewport.height));
+  const width = Math.min(352, Math.max(268, vw - margin * 2));
+
+  const rawLeft = anchor ? anchor.right + gap : 296;
+  const left = Math.max(margin, Math.min(rawLeft, vw - width - margin));
+
+  const rawTop = anchor ? anchor.top - 6 : 56;
+  const minHeight = Math.min(260, vh - margin * 2);
+  const top = Math.max(margin, Math.min(rawTop, vh - minHeight - margin));
+  const maxHeight = Math.max(minHeight, Math.min(560, vh - top - 16));
+
+  return {
+    top: Math.round(top),
+    left: Math.round(left),
+    width: Math.round(width),
+    maxHeight: Math.round(maxHeight),
+  };
+}

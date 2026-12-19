@@ -10,6 +10,9 @@
   font-size: 14.5px;
   line-height: 1.68;
   min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .md-root.is-compact {
@@ -938,6 +941,9 @@ button.md-work-ref:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .md-file-modal-meta {
@@ -1028,6 +1034,9 @@ button.md-work-ref:hover {
   min-width: 0;
   white-space: pre;
   color: var(--ink-strong);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .md-file-lines.is-wrap .md-file-code {

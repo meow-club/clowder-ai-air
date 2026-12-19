@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -106,5 +108,70 @@ func TestPeerCLIListPeekSend(t *testing.T) {
 	}
 	if err := runPeerCLI([]string{"send", "codex", "   "}, "", strings.NewReader(""), &errOut); err == nil {
 		t.Fatal("expected peer send with blank message to fail")
+	}
+}
+
+func TestPeerPeekOutputsSilentDurationHintOnlyWhenPastThreshold(t *testing.T) {
+	now := time.Now().UTC()
+	silentAt := now.Add(-5 * time.Minute)
+	recentAt := now.Add(-30 * time.Second)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/peers/topics/topic-silent":
+			_ = json.NewEncoder(w).Encode(engine.TopicPeek{
+				TopicID: "topic-silent",
+				Title:   "长任务排查",
+				Status:  store.TopicWorking,
+				ActiveAgents: []engine.ActiveAgentSnapshot{
+					{
+						AgentID:     "pi",
+						DisplayName: "派派",
+						Channel:     store.ChannelPublic,
+						Activity:    "调用 bash: node verify.js",
+						StartedAt:   now.Add(-6 * time.Minute),
+						LastEventAt: &silentAt,
+					},
+					{
+						AgentID:     "codex",
+						DisplayName: "砚砚",
+						Channel:     store.ChannelPublic,
+						Activity:    "调用 shell: go test",
+						StartedAt:   now.Add(-4 * time.Minute),
+						LastEventAt: &recentAt,
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	t.Setenv("CLOWDER_API_URL", ts.URL)
+
+	var out bytes.Buffer
+	if err := runPeerCLI([]string{"peek", "topic-silent"}, "", nil, &out); err != nil {
+		t.Fatalf("peer peek failed: %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "派派 (pi)：调用 bash: node verify.js · 已 5m 无新输出") {
+		t.Fatalf("expected silent hint for silent agent, got:\n%s", text)
+	}
+	if strings.Contains(text, "砚砚 (codex)：调用 shell: go test · 已 ") {
+		t.Fatalf("expected NO silent hint for recently active agent, got:\n%s", text)
+	}
+
+	var jsonOut bytes.Buffer
+	if err := runPeerCLI([]string{"peek", "topic-silent", "--json"}, "", nil, &jsonOut); err != nil {
+		t.Fatalf("peer peek --json failed: %v", err)
+	}
+	var parsed engine.TopicPeek
+	if err := json.Unmarshal(jsonOut.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode peek json: %v", err)
+	}
+	if len(parsed.ActiveAgents) != 2 || parsed.ActiveAgents[0].LastEventAt == nil {
+		t.Fatalf("expected lastEventAt in peek json, got %+v", parsed.ActiveAgents)
 	}
 }

@@ -604,47 +604,6 @@
   font-size: 13.5px;
 }
 
-.m-form-check {
-  min-height: 38px;
-  padding: 7px 10px;
-  border-radius: 9px;
-  background: var(--subtle);
-  color: var(--ink-strong);
-  font-size: 13px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.m-form-check.is-checked {
-  background: var(--selected);
-  box-shadow: inset 0 0 0 1px var(--blue);
-  color: var(--blue);
-}
-
-.m-form-check input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--blue);
-  flex-shrink: 0;
-}
-
-.m-form-check-ico {
-  color: var(--ink-3);
-  flex-shrink: 0;
-}
-
-.m-form-check.is-checked .m-form-check-ico {
-  color: var(--blue);
-}
-
-.m-form-check-text {
-  font-weight: 500;
-}
-
 .m-proj-pick-list {
   display: flex;
   flex-direction: column;

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
@@ -419,6 +420,9 @@ func TestDesktopBridgeOpenExternalURL(t *testing.T) {
 
 	var opened []string
 	b.SetOpenURLHandler(func(u string) error {
+		if u == "https://example.org/busy" {
+			return opener.ErrBrowserProfileInUse
+		}
 		opened = append(opened, u)
 		return nil
 	})
@@ -437,7 +441,16 @@ func TestDesktopBridgeOpenExternalURL(t *testing.T) {
 			t.Fatalf("POST /open-url failed: %v", err)
 		}
 		defer resp.Body.Close()
+		if raw == "https://example.org/busy" {
+			var body struct{ Code string }
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Code != "browser_profile_in_use" {
+				t.Fatalf("unexpected launch failure: %+v %v", body, err)
+			}
+		}
 		return resp.StatusCode
+	}
+	if code := postURL(b.token, "https://example.org/busy"); code != http.StatusInternalServerError {
+		t.Fatalf("unexpected status %d", code)
 	}
 
 	if code := postURL("", "https://example.com"); code != http.StatusUnauthorized {

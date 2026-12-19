@@ -105,6 +105,7 @@ export interface SidebarProjectGroup {
   count: number;
   hasWorking: boolean;
   hasUrgent: boolean;
+  hasActiveTopic: boolean;
   unreadCount: number;
   latestActivity: string;
   latestCreatedAt: string;
@@ -156,6 +157,7 @@ export function buildSidebarProjectGroups(
   for (const [id, bucket] of buckets.entries()) {
     let hasWorking = false;
     let hasUrgent = false;
+    let hasActiveTopic = false;
     let unreadCount = 0;
     let latestActivity = "";
     let latestCreatedAt = "";
@@ -163,6 +165,7 @@ export function buildSidebarProjectGroups(
     for (const t of bucket.topics) {
       if (t.status === "working") hasWorking = true;
       if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
+      if (opts.activeTopicId && t.id === opts.activeTopicId) hasActiveTopic = true;
       if (!t.archived && t.id !== opts.activeTopicId) {
         unreadCount += t.unreadCount ?? 0;
       }
@@ -192,6 +195,7 @@ export function buildSidebarProjectGroups(
       count: bucket.topics.length,
       hasWorking,
       hasUrgent,
+      hasActiveTopic,
       unreadCount,
       latestActivity,
       latestCreatedAt,

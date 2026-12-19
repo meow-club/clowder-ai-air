@@ -38,6 +38,7 @@ import {
   reconnectGlobalEvents,
   subscribeGlobalEvents,
   subscribeTopicEvents,
+  type ActiveAgentState,
   type Agent,
   type Approval,
   type CatCafePreset,
@@ -52,6 +53,7 @@ import {
   type UIStyle,
   type Work,
 } from "../lib/api";
+import { touchActiveAgentEvent } from "../lib/agentSilence";
 import { buildInboxPendingEntries, type InboxPendingEntry } from "../lib/inbox";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import { parseFileRefRange } from "../lib/mobileSheet";
@@ -210,6 +212,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [messagesTopicId, setMessagesTopicId] = useState("");
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [activeAgentStates, setActiveAgentStates] = useState<Record<string, ActiveAgentState>>({});
   const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
   const [topicWorks, setTopicWorks] = useState<Work[]>([]);
   const [topicApprovals, setTopicApprovals] = useState<Record<string, Approval>>({});
@@ -244,7 +247,6 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [topicSettingsBusy, setTopicSettingsBusy] = useState(false);
   const [newTopicTitle, setNewTopicTitle] = useState("");
   const [newTopicProjectId, setNewTopicProjectId] = useState("");
-  const [newTopicPinned, setNewTopicPinned] = useState(false);
   const [creatingTopic, setCreatingTopic] = useState(false);
 
   // File preview & lightbox state
@@ -497,6 +499,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setMessages([]);
       setMessagesTopicId("");
       setActiveAgents([]);
+      setActiveAgentStates({});
       setTopicQueue(null);
       setTopicWorks([]);
       setHasMoreMessages(false);
@@ -510,6 +513,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setMessagesTopicId(tid);
       setTopicApprovals(cached.approvals);
       setActiveAgents(cached.activeAgents);
+      setActiveAgentStates({});
       setTopicQueue(cached.queue);
       setTopicWorks(cached.works);
       setHasMoreMessages(cached.hasMore);
@@ -518,6 +522,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setMessages([]);
       setMessagesTopicId("");
       setActiveAgents([]);
+      setActiveAgentStates({});
       setTopicQueue(null);
       setTopicWorks([]);
       setHasMoreMessages(false);
@@ -541,6 +546,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           aprMap[a.id] = a;
         }
         const nextActive = res.activeAgents ?? [];
+        const nextStates = res.activeAgentStates ?? {};
         const nextQueue = res.queue ?? null;
         const nextWorks = worksRes.works ?? [];
         const nextHasMore = Boolean(res.hasMore);
@@ -549,6 +555,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         setMessagesTopicId(tid);
         setTopicApprovals(aprMap);
         setActiveAgents(nextActive);
+        setActiveAgentStates(nextStates);
         setTopicQueue(nextQueue);
         setTopicWorks(nextWorks);
         setHasMoreMessages(nextHasMore);
@@ -579,9 +586,21 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       },
       onDelta: (d) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "delta", delta: d }));
+        setActiveAgentStates((prev) =>
+          touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
+        );
       },
       onToolEvent: (ev) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_event", data: ev }));
+        setActiveAgentStates((prev) =>
+          touchActiveAgentEvent(prev, ev.agentId, ev.event.timestamp, ev.messageId),
+        );
+      },
+      onToolProgress: (ev) => {
+        setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_progress", data: ev }));
+        setActiveAgentStates((prev) =>
+          touchActiveAgentEvent(prev, ev.agentId, ev.timestamp, ev.messageId),
+        );
       },
       onMessageWorksUpdated: (d) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_works_updated", data: d }));
@@ -590,6 +609,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           .then((r) => setTopicWorks(r.works ?? []))
           .catch(() => {});
       },
+      onMessageUsageUpdated: (d) => {
+        setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_usage_updated", data: d }));
+      },
       onMessageDone: (m) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_done", message: m }));
         if (m.seq > 0) void api.markTopicRead(tid, m.seq).catch(() => {});
@@ -597,12 +619,32 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       onMessageDeleted: ({ messageId }) => {
         setMessages((prev) => prev.filter((m) => m.id !== messageId));
       },
-      onAgentStatus: ({ agentId, status }) => {
+      onAgentStatus: (st) => {
+        const { agentId, status } = st;
         setActiveAgents((prev) => {
           if (status === "working") {
             return prev.includes(agentId) ? prev : [...prev, agentId];
           }
           return prev.filter((id) => id !== agentId);
+        });
+        setActiveAgentStates((prev) => {
+          if (status !== "working") {
+            if (!(agentId in prev)) return prev;
+            const next = { ...prev };
+            delete next[agentId];
+            return next;
+          }
+          const cur = prev[agentId];
+          return {
+            ...prev,
+            [agentId]: {
+              agentId,
+              messageId: st.messageId ?? cur?.messageId,
+              activity: cur?.activity,
+              startedAt: st.startedAt ?? cur?.startedAt,
+              lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
+            },
+          };
         });
       },
       onQueueUpdated: (nextQueue) => {
@@ -899,6 +941,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           setMessagesTopicId(tid);
           setTopicApprovals(cached.approvals);
           setActiveAgents(cached.activeAgents);
+          setActiveAgentStates({});
           setTopicQueue(cached.queue);
           setTopicWorks(cached.works);
           setHasMoreMessages(cached.hasMore);
@@ -908,6 +951,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           setMessages([]);
           setMessagesTopicId("");
           setActiveAgents([]);
+          setActiveAgentStates({});
           setTopicQueue(null);
           setTopicWorks([]);
           setHasMoreMessages(false);
@@ -924,7 +968,6 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const openNewTopicSheet = () => {
     setNewTopicTitle("");
     setNewTopicProjectId(activeTopic?.projects[0]?.id ?? "");
-    setNewTopicPinned(false);
     setSheet("newTopic");
   };
 
@@ -934,14 +977,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     try {
       const created = await api.createTopic({
         title: newTopicTitle.trim() || undefined,
-        pinned: newTopicPinned || undefined,
         projectIds: newTopicProjectId ? [newTopicProjectId] : undefined,
       });
       setTopics((prev) => [created, ...prev].sort(compareTopics));
       selectTopic(created.id);
       setMessagesTopicId(created.id);
       setMessagesLoading(false);
-      showToast(created.pinned ? "已创建并置顶新话题" : "已创建新话题");
+      showToast("已创建新话题");
     } catch (e) {
       showToast(e instanceof Error ? e.message : "创建话题失败");
     } finally {
@@ -1610,6 +1652,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       agent={ag}
                       isLead={isLead}
                       runtimeMeta={msg.agentId ? agentRuntimeMetaById.get(msg.agentId) : undefined}
+                      agentRuntimeState={msg.agentId ? activeAgentStates[msg.agentId] : undefined}
                       topicId={activeTopic.id}
                       agents={agents}
                       agentById={agentById}
@@ -1891,21 +1934,6 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 ))}
               </div>
             </div>
-
-            <label className={`m-form-check${newTopicPinned ? " is-checked" : ""}`}>
-              <input
-                type="checkbox"
-                checked={newTopicPinned}
-                onChange={(e) => setNewTopicPinned(e.target.checked)}
-              />
-              <Pin
-                size={13.5}
-                fill={newTopicPinned ? "currentColor" : "none"}
-                className="m-form-check-ico"
-                aria-hidden="true"
-              />
-              <span className="m-form-check-text">创建后置顶此话题</span>
-            </label>
 
             <button
               type="button"
