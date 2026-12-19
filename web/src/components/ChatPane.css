@@ -617,20 +617,6 @@ button.dm-peer-topic:hover {
   flex-wrap: wrap;
 }
 
-.msg-agent-head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-
-.msg-agent-row:hover .msg-agent-head-right,
-.msg-agent-row:focus-within .msg-agent-head-right {
-  opacity: 1;
-}
-
 .msg-sender {
   font-size: 14px;
   font-weight: 600;
@@ -681,11 +667,13 @@ button.dm-peer-topic:hover {
 .msg-info-pop {
   position: absolute;
   bottom: calc(100% + 6px);
-  right: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: min(380px, calc(100vw - 96px));
+  white-space: normal;
   background: var(--ink-strong);
   color: var(--paper);
   font-size: 11.5px;

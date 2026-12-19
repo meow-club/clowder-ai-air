@@ -889,6 +889,66 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
     : isSelfContinuation && triggerMsg
       ? L(`接续 ${formatTime(triggerMsg.createdAt)} 的执行`, `Continuing run from ${formatTime(triggerMsg.createdAt)}`)
       : replyRefPrefix;
+  const hasFooterActions =
+    m.status !== "streaming" && (hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage));
+  const trailingTextHostsFooter =
+    hasFooterActions && m.senderType === "agent" && trailingBlock?.kind === "text";
+  const footerActions = hasFooterActions ? (
+    <div className="msg-footer-actions">
+      {m.content && (
+        <button
+          type="button"
+          className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
+          title={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
+          aria-label={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
+          onClick={() => onCopyContent(m.id, m.content)}
+        >
+          {isCopied ? <Check size={13} /> : <Copy size={13} />}
+        </button>
+      )}
+      {onSpawnFromMessage && (
+        <button
+          type="button"
+          className="msg-icon-btn"
+          title={L("从此消息开子话题", "Spawn subtopic from this message")}
+          aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
+          onClick={() => onSpawnFromMessage(m)}
+        >
+          <GitBranch size={13} />
+        </button>
+      )}
+      {hasMetaInfo && (
+        <span className="msg-info-wrap">
+          <button
+            type="button"
+            className="msg-icon-btn"
+            aria-label={L("查看模型与用量", "Model & usage info")}
+          >
+            <Info size={13} />
+          </button>
+          <span className="msg-info-pop" role="tooltip">
+            {modelLine && <span>{modelLine}</span>}
+            {msgRuntime.isRerouted && (
+              <span>
+                {L(
+                  `服务端改模：请求 ${msgRuntime.requestedModelLabel} → 实际 ${msgRuntime.actualModelLabel}`,
+                  `Rerouted: requested ${msgRuntime.requestedModelLabel} → actual ${msgRuntime.actualModelLabel}`,
+                )}
+              </span>
+            )}
+            {hasUsage && (
+              <span>
+                {L(
+                  `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} tokens`,
+                  `In ${inTok.toLocaleString()} · Out ${outTok.toLocaleString()} tokens`,
+                )}
+              </span>
+            )}
+          </span>
+        </span>
+      )}
+    </div>
+  ) : null;
 
   return (
     <article
@@ -950,63 +1010,6 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               </span>
             )}
           </div>
-
-          {(hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage)) && (
-            <div className="msg-agent-head-right">
-              {hasMetaInfo && (
-                <span className="msg-info-wrap">
-                  <button
-                    type="button"
-                    className="msg-icon-btn"
-                    aria-label={L("查看模型与用量", "Model & usage info")}
-                  >
-                    <Info size={13} />
-                  </button>
-                  <span className="msg-info-pop" role="tooltip">
-                    {modelLine && <span>{modelLine}</span>}
-                    {msgRuntime.isRerouted && (
-                      <span>
-                        {L(
-                          `服务端改模：请求 ${msgRuntime.requestedModelLabel} → 实际 ${msgRuntime.actualModelLabel}`,
-                          `Rerouted: requested ${msgRuntime.requestedModelLabel} → actual ${msgRuntime.actualModelLabel}`,
-                        )}
-                      </span>
-                    )}
-                    {hasUsage && (
-                      <span>
-                        {L(
-                          `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} tokens`,
-                          `In ${inTok.toLocaleString()} · Out ${outTok.toLocaleString()} tokens`,
-                        )}
-                      </span>
-                    )}
-                  </span>
-                </span>
-              )}
-              {onSpawnFromMessage && (
-                <button
-                  type="button"
-                  className="msg-icon-btn"
-                  title={L("从此消息开子话题", "Spawn subtopic from this message")}
-                  aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
-                  onClick={() => onSpawnFromMessage(m)}
-                >
-                  <GitBranch size={13} />
-                </button>
-              )}
-              {m.content && (
-                <button
-                  type="button"
-                  className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
-                  title={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
-                  aria-label={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
-                  onClick={() => onCopyContent(m.id, m.content)}
-                >
-                  {isCopied ? <Check size={13} /> : <Copy size={13} />}
-                </button>
-              )}
-            </div>
-          )}
         </div>
 
         {showReplyRef && triggerMsg && (
@@ -1119,11 +1122,16 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               currentTurn={currentTurn}
               searchHit={searchHit}
               onToggle={onToggleBody}
+              footerSlot={isTrailingBlock && trailingTextHostsFooter ? footerActions : undefined}
             >
               {body}
             </CollapsibleMessageBody>
           );
         })}
+
+        {hasFooterActions && !trailingTextHostsFooter && (
+          <div className="msg-footer">{footerActions}</div>
+        )}
 
         {isWaitingFirstToken && (
           <div className="msg-wait-dots" role="status" aria-label={L("正在生成回复", "Generating reply")}>

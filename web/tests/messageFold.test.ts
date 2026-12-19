@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { messageFold } from "../src/lib/messageFold.ts";
 
@@ -39,4 +41,37 @@ test("interrupted and failed long replies fold while active replies stay visible
   assert.equal(messageFold(800, isSettled("interrupted"), false), "collapsed");
   assert.equal(messageFold(800, isSettled("error"), false), "collapsed");
   assert.equal(messageFold(800, isSettled("streaming"), false), "plain");
+});
+
+test("agent actions live in bottom footer and fold toggle uses fade-edge expand + footer collapse", () => {
+  const rowSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/components/ChatTimelineRow.tsx"),
+    "utf8",
+  );
+  const bodySrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/components/CollapsibleMessageBody.tsx"),
+    "utf8",
+  );
+  const paneCss = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/components/ChatPane.css"),
+    "utf8",
+  );
+
+  assert.doesNotMatch(rowSrc, /msg-agent-head-right/);
+  assert.match(rowSrc, /className="msg-footer-actions"/);
+  assert.match(rowSrc, /footerSlot=\{/);
+
+  const copyIdx = rowSrc.indexOf('onClick={() => onCopyContent(m.id, m.content)}');
+  const branchIdx = rowSrc.indexOf('onClick={() => onSpawnFromMessage(m)}', copyIdx);
+  const infoIdx = rowSrc.indexOf('className="msg-info-wrap"', copyIdx);
+  assert.ok(copyIdx > 0 && branchIdx > copyIdx && infoIdx > branchIdx);
+
+  assert.match(bodySrc, /className="reply-fade-zone"/);
+  assert.match(bodySrc, /className="reply-fade-pill"/);
+  assert.match(bodySrc, /className="msg-footer"/);
+  assert.match(bodySrc, /className="reply-collapse-btn"/);
+
+  const infoPopMatch = paneCss.match(/\.msg-info-pop\s*\{[^}]+\}/);
+  assert.ok(infoPopMatch && /left:\s*0;/.test(infoPopMatch[0]));
+  assert.ok(!/right:\s*0;/.test(infoPopMatch[0]));
 });

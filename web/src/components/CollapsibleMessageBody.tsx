@@ -12,11 +12,12 @@ interface Props {
   currentTurn: boolean;
   searchHit: boolean;
   onToggle: () => void;
+  footerSlot?: ReactNode;
   children: ReactNode;
 }
 
 export function CollapsibleMessageBody({
-  blockKey, overrides, settled, streaming, currentTurn, searchHit, onToggle, children,
+  blockKey, overrides, settled, streaming, currentTurn, searchHit, onToggle, footerSlot, children,
 }: Props) {
   const { L } = useI18n();
   const id = useId();
@@ -61,6 +62,7 @@ export function CollapsibleMessageBody({
 
   const mode = messageFold(height, settled, keepOpen && currentTurn, searchHit || override);
   const folded = mode === "collapsed";
+  const expanded = mode === "expanded";
   const toggle = () => {
     onToggle();
     overrides.set(blockKey, folded);
@@ -77,23 +79,62 @@ export function CollapsibleMessageBody({
   };
 
   return (
-    <div className="reply-fold">
-      <div id={id} className={folded ? "reply-clipped" : undefined}
-        style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}
-        onFocusCapture={(event) => {
-          // Reveal clipped links and controls reached by keyboard navigation.
-          if (folded && event.target.matches(":focus-visible") && event.target.getBoundingClientRect().bottom >
-            event.currentTarget.getBoundingClientRect().bottom - 44) toggle();
-        }}>
-        <div ref={content} className="reply-natural">{children}</div>
+    <>
+      <div className="reply-fold">
+        <div id={id} className={folded ? "reply-clipped" : undefined}
+          style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}
+          onFocusCapture={(event) => {
+            // Reveal clipped links and controls reached by keyboard navigation.
+            if (folded && event.target.matches(":focus-visible") && event.target.getBoundingClientRect().bottom >
+              event.currentTarget.getBoundingClientRect().bottom - 44) toggle();
+          }}>
+          <div ref={content} className="reply-natural">{children}</div>
+        </div>
+        {folded && (
+          <button
+            type="button"
+            className="reply-fade-zone"
+            aria-expanded={false}
+            aria-controls={id}
+            onClick={toggle}
+          >
+            <span className="reply-fade-pill">
+              <ChevronDown size={13.5} />
+              <span>{L("展开全部", "Expand all")}</span>
+            </span>
+          </button>
+        )}
       </div>
-      {mode !== "plain" && (
-        <button type="button" className="reply-toggle" aria-expanded={!folded}
-          aria-controls={id} onClick={toggle}>
-          {folded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-          {folded ? L("展开全部", "Expand all") : L("收起", "Collapse")}
-        </button>
-      )}
-    </div>
+      {footerSlot ? (
+        <div className="msg-footer">
+          {footerSlot}
+          {expanded && (
+            <button
+              type="button"
+              className="reply-collapse-btn"
+              aria-expanded={true}
+              aria-controls={id}
+              onClick={toggle}
+            >
+              <ChevronUp size={13.5} />
+              <span>{L("收起", "Collapse")}</span>
+            </button>
+          )}
+        </div>
+      ) : expanded ? (
+        <div className="reply-collapse-row">
+          <button
+            type="button"
+            className="reply-collapse-btn"
+            aria-expanded={true}
+            aria-controls={id}
+            onClick={toggle}
+          >
+            <ChevronUp size={13.5} />
+            <span>{L("收起", "Collapse")}</span>
+          </button>
+        </div>
+      ) : null}
+    </>
   );
 }

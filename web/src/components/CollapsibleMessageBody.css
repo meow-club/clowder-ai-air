@@ -1,24 +1,109 @@
-.reply-fold { min-width: 0; }
-.reply-natural { display: flow-root; }
-
-.reply-clipped {
-  overflow: clip;
-  mask-image: linear-gradient(to bottom, black calc(100% - 44px), transparent);
+.reply-fold {
+  position: relative;
+  min-width: 0;
 }
 
-.reply-toggle {
+.reply-natural {
+  display: flow-root;
+}
+
+.reply-clipped {
+  position: relative;
+  overflow: clip;
+  mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - 64px),
+    rgba(0, 0, 0, 0.18) calc(100% - 22px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - 64px),
+    rgba(0, 0, 0, 0.18) calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+.reply-fade-zone {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 62px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 1px;
+  border: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--paper) 78%, transparent) 55%,
+    var(--paper) 100%
+  );
+  cursor: pointer;
+  z-index: 4;
+}
+
+.reply-fade-zone:focus-visible {
+  outline: none;
+}
+
+.reply-fade-zone:focus-visible .reply-fade-pill {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.reply-fade-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-top: 4px;
-  padding: 4px 6px;
+  height: 25px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--elevated);
+  box-shadow: 0 1px 3px rgba(15, 15, 15, 0.06), 0 0 0 1px var(--hairline);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.reply-fade-zone:hover .reply-fade-pill {
+  background: var(--card);
+  color: var(--ink-strong);
+  box-shadow: 0 2px 8px rgba(15, 15, 15, 0.1), 0 0 0 1px var(--hairline-strong);
+}
+
+.reply-collapse-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.reply-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  margin-right: -7px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--ink-2);
+  color: var(--ink-3);
   font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
-.reply-toggle:hover { background: var(--hover); }
-.reply-toggle:focus-visible { outline: 2px solid var(--blue); }
+.reply-collapse-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.reply-collapse-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
