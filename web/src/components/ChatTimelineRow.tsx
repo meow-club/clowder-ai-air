@@ -39,6 +39,7 @@ import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
+import { isSettled } from "../lib/messageFold";
 import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -252,7 +253,7 @@ export const TimelineDmGroupRow = memo(
 interface TimelineMessageRowProps {
   foldOverrides: Map<string, boolean>;
   searchHit: boolean;
-  latest: boolean;
+  currentTurn: boolean;
   onToggleBody: () => void;
   message: Message;
   workRefs?: WorkCardRef[];
@@ -296,7 +297,7 @@ interface TimelineMessageRowProps {
 export const TimelineMessageRow = memo(function TimelineMessageRow({
   foldOverrides,
   searchHit,
-  latest,
+  currentTurn,
   onToggleBody,
   message: m,
   workRefs = [],
@@ -1020,9 +1021,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               key={block.id}
               blockKey={m.id + ":" + block.id}
               overrides={foldOverrides}
-              complete={m.status === "complete"}
+              settled={isSettled(m.status)}
               streaming={m.status === "streaming"}
-              latest={latest}
+              currentTurn={currentTurn}
               searchHit={searchHit}
               onToggle={onToggleBody}
             >

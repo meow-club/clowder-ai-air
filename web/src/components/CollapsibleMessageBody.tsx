@@ -6,16 +6,16 @@ import "./CollapsibleMessageBody.css";
 interface Props {
   blockKey: string;
   overrides: Map<string, boolean>;
-  complete: boolean;
+  settled: boolean;
   streaming: boolean;
-  latest: boolean;
+  currentTurn: boolean;
   searchHit: boolean;
   onToggle: () => void;
   children: ReactNode;
 }
 
 export function CollapsibleMessageBody({
-  blockKey, overrides, complete, streaming, latest, searchHit, onToggle, children,
+  blockKey, overrides, settled, streaming, currentTurn, searchHit, onToggle, children,
 }: Props) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
@@ -25,8 +25,8 @@ export function CollapsibleMessageBody({
 
   useLayoutEffect(() => {
     if (streaming) setKeepOpen(true);
-    else if (!latest) setKeepOpen(false);
-  }, [latest, streaming]);
+    else if (!currentTurn) setKeepOpen(false);
+  }, [currentTurn, streaming]);
 
   useLayoutEffect(() => {
     if (searchHit) {
@@ -36,8 +36,9 @@ export function CollapsibleMessageBody({
   }, [searchHit, overrides, blockKey]);
 
   useLayoutEffect(() => {
-    if (!complete) return;
-    const el = content.current!;
+    if (!settled) return;
+    const el = content.current;
+    if (!el) return;
     let timer: number | undefined;
     const measure = () => {
       window.clearTimeout(timer);
@@ -54,16 +55,17 @@ export function CollapsibleMessageBody({
       observer.disconnect();
       window.clearTimeout(timer);
     };
-  }, [complete]);
+  }, [settled]);
 
-  const mode = messageFold(height, complete, keepOpen && latest, searchHit || override);
+  const mode = messageFold(height, settled, keepOpen && currentTurn, searchHit || override);
   const folded = mode === "collapsed";
   const toggle = () => {
     onToggle();
     overrides.set(blockKey, folded);
     setOverride(folded);
     if (folded) return;
-    const el = content.current!;
+    const el = content.current;
+    if (!el) return;
     const row = el.closest("[data-scroll-anchor]") ?? el;
     const timeline = el.closest(".timeline");
     if (timeline) {
@@ -78,7 +80,7 @@ export function CollapsibleMessageBody({
         style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}
         onFocusCapture={(event) => {
           // Reveal clipped links and controls reached by keyboard navigation.
-          if (folded && event.target.getBoundingClientRect().bottom >
+          if (folded && event.target.matches(":focus-visible") && event.target.getBoundingClientRect().bottom >
             event.currentTarget.getBoundingClientRect().bottom - 44) toggle();
         }}>
         <div ref={content} className="reply-natural">{children}</div>
@@ -87,7 +89,7 @@ export function CollapsibleMessageBody({
         <button type="button" className="reply-toggle" aria-expanded={!folded}
           aria-controls={id} onClick={toggle}>
           {folded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-          {folded ? "????" : "??"}
+          {folded ? "展开全部" : "收起"}
         </button>
       )}
     </div>
