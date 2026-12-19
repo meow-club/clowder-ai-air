@@ -10,16 +10,19 @@ import (
 )
 
 var (
-	reActionFence         = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```\\s*$")
-	reActionTag           = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>\\s*$")
-	reAnyActionFence      = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```")
-	reAnyActionTag        = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>")
-	reTrailingBrokenFence = regexp.MustCompile("(?s)```[ \\t]*clowder-act(?:i(?:o(?:n)?)?)?\\b[\\s\\S]*$")
-	reTrailingBrokenTag   = regexp.MustCompile("(?is)<clowder-act(?:i(?:o(?:n)?)?)?\\b[\\s\\S]*$")
-	reOrphanCloseTag      = regexp.MustCompile("(?i)</clowder-act(?:i(?:o(?:n)?)?)?\\s*(?:>|\\z)")
+	reActionFence       = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```\\s*$")
+	reActionTag         = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>\\s*$")
+	reAnyActionFence    = regexp.MustCompile("(?s)```clowder-action\\s*(\\{.*?\\})\\s*```")
+	reAnyActionTag      = regexp.MustCompile("(?s)<clowder-action>\\s*(\\{.*?\\})\\s*</clowder-action>")
+	reBrokenFenceHeader = regexp.MustCompile("(?m)^[ \\t]*```[ \\t]*clowder-act(?:i(?:o(?:n)?)?)?(?:[ \\t]*(?:\\r?\\n|\\z)|[ \\t]+\\{)")
+	reBrokenTagHeader   = regexp.MustCompile("(?im)^[ \\t]*<clowder-act(?:i(?:o(?:n)?)?)?(?:>[ \\t]*(?:\\r?\\n|\\z|\\{)|\\z)")
+	reOrphanCloseTag    = regexp.MustCompile("(?im)^[ \\t]*</clowder-act(?:i(?:o(?:n)?)?)?[ \\t]*(?:>|\\z)[ \\t]*(?:\\r?\\n)?")
 )
 
-const maxTrailingProseRunesAfterAction = 300
+const (
+	maxTrailingProseRunesAfterAction = 300
+	maxTrailingBrokenActionRunes     = 600
+)
 
 func joinStrippedParts(before, after string) string {
 	before = strings.TrimRight(before, " \t\r\n")
@@ -35,29 +38,35 @@ func joinStrippedParts(before, after string) string {
 }
 
 // stripTrailingBrokenActionBlocks removes truncated, unclosed, or malformed trailing
-// control fragments (and orphan closing tags) without stripping intact documentation
-// examples embedded earlier in long prose.
+// control fragments (and orphan closing tags) without stripping inline mentions or
+// intact documentation examples embedded earlier in prose.
 func stripTrailingBrokenActionBlocks(text string) string {
 	cleaned := text
 
 	// 1. Remove dangling unclosed fence at the very end (e.g. "```clowder-action\n{\"action\":\"done\"").
-	if loc := reTrailingBrokenFence.FindStringIndex(cleaned); loc != nil {
-		tail := cleaned[loc[0]:]
-		restAfterHeader := tail[len("```"):]
-		if !strings.Contains(restAfterHeader, "```") {
-			cleaned = strings.TrimSpace(cleaned[:loc[0]])
+	// Anchor to line start and check the final header so inline mentions like "附 ```clowder-action` JSON 块"
+	// or earlier closed documentation examples are never truncated.
+	if locs := reBrokenFenceHeader.FindAllStringIndex(cleaned, -1); len(locs) > 0 {
+		start := locs[len(locs)-1][0]
+		tail := cleaned[start:]
+		if fenceIdx := strings.Index(tail, "```"); fenceIdx >= 0 {
+			restAfterHeader := tail[fenceIdx+len("```"):]
+			if !strings.Contains(restAfterHeader, "```") && utf8.RuneCountInString(tail) <= maxTrailingBrokenActionRunes {
+				cleaned = strings.TrimSpace(cleaned[:start])
+			}
 		}
 	}
 
 	// 2. Remove dangling unclosed/truncated opening tag at the very end (e.g. "<clowder-act" or "<clowder-action>{...").
-	if loc := reTrailingBrokenTag.FindStringIndex(cleaned); loc != nil {
-		tail := cleaned[loc[0]:]
-		if !reAnyActionTag.MatchString(tail) && utf8.RuneCountInString(tail) <= 600 {
-			cleaned = strings.TrimSpace(cleaned[:loc[0]])
+	if locs := reBrokenTagHeader.FindAllStringIndex(cleaned, -1); len(locs) > 0 {
+		start := locs[len(locs)-1][0]
+		tail := cleaned[start:]
+		if !reAnyActionTag.MatchString(tail) && utf8.RuneCountInString(tail) <= maxTrailingBrokenActionRunes {
+			cleaned = strings.TrimSpace(cleaned[:start])
 		}
 	}
 
-	// 3. Remove orphan closing tags ("</clowder-action>" or truncated "</clowder-act") when no open tag matches them.
+	// 3. Remove standalone orphan closing tags ("</clowder-action>" or truncated "</clowder-act") when no open tag matches them.
 	if !strings.Contains(strings.ToLower(cleaned), "<clowder-action>") {
 		if replaced := reOrphanCloseTag.ReplaceAllString(cleaned, ""); replaced != cleaned {
 			cleaned = strings.TrimSpace(replaced)

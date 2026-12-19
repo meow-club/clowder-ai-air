@@ -15,14 +15,72 @@ const ATTR_RE = /(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
 const SAFE_VISUAL_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.html?$/i;
 
-const TRAILING_ACTION_FENCE_COMPLETE_RE =
-  /\n?```clowder-action\s*\{[\s\S]*?\}\s*```\s*$/;
-const TRAILING_ACTION_FENCE_PARTIAL_RE =
-  /\n?```clowder-action[\s\S]*$/;
-const TRAILING_ACTION_TAG_COMPLETE_RE =
-  /\n?<clowder-action>\s*\{[\s\S]*?\}\s*<\/clowder-action>\s*$/;
-const TRAILING_ACTION_TAG_PARTIAL_RE =
-  /\n?<clowder-action>[\s\S]*$/;
+const MAX_STREAMING_PARTIAL_ACTION_CHARS = 600;
+
+const ACTION_FENCE_HEADER_RE =
+  /(?:^|\n)[ \t]*```[ \t]*clowder-act(?:i(?:o(?:n)?)?)?(?:[ \t]*(?:\n|$)|[ \t]+\{)/g;
+const ACTION_FENCE_COMPLETE_TAIL_RE =
+  /^(?:\n)?[ \t]*```[ \t]*clowder-action[ \t]*(?:\n|\s+)\{[\s\S]*?\}\s*```\s*$/;
+const ACTION_TAG_HEADER_RE =
+  /(?:^|\n)[ \t]*<clowder-act(?:i(?:o(?:n)?)?)?(?:>[ \t]*(?:\n|$|\{)|$)/gi;
+const ACTION_TAG_COMPLETE_TAIL_RE =
+  /^(?:\n)?[ \t]*<clowder-action>\s*\{[\s\S]*?\}\s*<\/clowder-action>\s*$/i;
+
+function findLastMatchIndex(text: string, re: RegExp): number {
+  re.lastIndex = 0;
+  let lastIndex = -1;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    lastIndex = match.index;
+    if (match[0].length === 0) {
+      re.lastIndex += 1;
+    }
+  }
+  return lastIndex;
+}
+
+function stripTrailingActionBlocks(rawText: string, streaming: boolean): string {
+  let text = rawText;
+
+  const lastFenceIdx = findLastMatchIndex(text, ACTION_FENCE_HEADER_RE);
+  if (lastFenceIdx >= 0) {
+    const tail = text.slice(lastFenceIdx);
+    const fencePos = tail.indexOf("```");
+    const afterOpenFence = fencePos >= 0 ? tail.slice(fencePos + 3) : "";
+    const closeIdx = afterOpenFence.indexOf("```");
+    const isSingleTrailingFence =
+      closeIdx >= 0 && afterOpenFence.slice(closeIdx + 3).trim() === "";
+    if (isSingleTrailingFence && ACTION_FENCE_COMPLETE_TAIL_RE.test(tail)) {
+      text = text.slice(0, lastFenceIdx);
+    } else if (
+      streaming &&
+      closeIdx < 0 &&
+      tail.length <= MAX_STREAMING_PARTIAL_ACTION_CHARS
+    ) {
+      text = text.slice(0, lastFenceIdx);
+    }
+  }
+
+  const lastTagIdx = findLastMatchIndex(text, ACTION_TAG_HEADER_RE);
+  if (lastTagIdx >= 0) {
+    const tail = text.slice(lastTagIdx);
+    const closeTagMatch = /<\/clowder-action>/i.exec(tail);
+    const isSingleTrailingTag =
+      closeTagMatch !== null &&
+      tail.slice(closeTagMatch.index + closeTagMatch[0].length).trim() === "";
+    if (isSingleTrailingTag && ACTION_TAG_COMPLETE_TAIL_RE.test(tail)) {
+      text = text.slice(0, lastTagIdx);
+    } else if (
+      streaming &&
+      closeTagMatch === null &&
+      tail.length <= MAX_STREAMING_PARTIAL_ACTION_CHARS
+    ) {
+      text = text.slice(0, lastTagIdx);
+    }
+  }
+
+  return text;
+}
 
 /**
  * Prepares raw agent/user markdown for safe, streaming-friendly rendering:
@@ -37,14 +95,7 @@ export function preprocessMarkdown(raw: string, streaming = false): PreprocessRe
   let text = raw.replace(/\r\n/g, "\n");
 
   // Strip internal protocol blocks so users never see raw routing JSON.
-  text = text
-    .replace(TRAILING_ACTION_FENCE_COMPLETE_RE, "")
-    .replace(TRAILING_ACTION_TAG_COMPLETE_RE, "");
-  if (streaming) {
-    text = text
-      .replace(TRAILING_ACTION_FENCE_PARTIAL_RE, "")
-      .replace(TRAILING_ACTION_TAG_PARTIAL_RE, "");
-  }
+  text = stripTrailingActionBlocks(text, streaming);
 
   const lines = text.split("\n");
   const segments: ContentSegment[] = [];

@@ -478,6 +478,32 @@ func TestExtractActionBlockCleansResidualAndMalformedBlocks(t *testing.T) {
 			wantText:     []string{"正文"},
 			forbidSubstr: []string{"clowder-act", `"action"`},
 		},
+		{
+			name: "inline backtick clowder-action mention preserved when trailing valid action stripped",
+			reply: "1. **当前话题接力**\n" +
+				"   - 跑 `clowder handoff`（或在回复最末尾附 ```clowder-action` JSON 块）。\n" +
+				"2. **后台私聊唤醒**\n" +
+				"   - 跑 `clowder peer send`。\n\n" +
+				"```clowder-action\n{\"action\":\"done\",\"title\":\"拉起其他猫猫的方式\"}\n```",
+			wantAction:   "done",
+			wantTitle:    "拉起其他猫猫的方式",
+			wantText:     []string{"当前话题接力", "```clowder-action` JSON 块", "后台私聊唤醒", "clowder peer send"},
+			forbidSubstr: []string{"拉起其他猫猫的方式"},
+		},
+		{
+			name: "inline clowder-action mention without trailing action preserved intact",
+			reply: "说明：可以在末尾附 ```clowder-action` 或 `<clowder-action>` / `</clowder-action>` 块。\n" +
+				"```clowder-action` 即使刚好落在行首也不应吞掉后续正文。\n" +
+				"<clowder-action> 标签本身不是 JSON 块，也不应吞掉后续正文。\n" +
+				"最后一段完整保留。",
+			wantText: []string{"```clowder-action`", "`<clowder-action>`", "`</clowder-action>`", "即使刚好落在行首", "标签本身不是 JSON 块", "最后一段完整保留。"},
+		},
+		{
+			name:         "earlier closed doc example kept while later unclosed trailing fence stripped",
+			reply:        "示例：\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"]}\n```\n后续正文。\n```clowder-action\n{\"action\":\"done\"",
+			wantText:     []string{"示例：", `"action":"handoff"`, "后续正文。"},
+			forbidSubstr: []string{`"action":"done"`},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
