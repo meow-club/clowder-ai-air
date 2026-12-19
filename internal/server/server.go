@@ -30,6 +30,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
@@ -53,6 +54,10 @@ type Server struct {
 	plugins       *plugins.Manager
 	browser       *browser.Relay
 	webSearch     *websearch.Service
+	memoryMu      sync.RWMutex
+	memoryPaused  bool
+	memory        *memory.Service
+	memoryDir     string
 	relay         *relay.Manager
 	browserURL    string
 	browserBin    string
@@ -243,6 +248,7 @@ func (s *Server) SetPlannedRestartHandler(fn func(ctx context.Context, req Plann
 
 // StartScheduler begins evaluating recurring cron schedules and background auto-archive on the active server.
 func (s *Server) StartScheduler() {
+	s.ResumeMemory()
 	if s.scheduler != nil {
 		s.scheduler.Start()
 	}
@@ -286,6 +292,7 @@ func (s *Server) StopScheduler() {
 // and long-lived SSE / WebSocket streams disconnect cleanly to reconnect to the successor.
 func (s *Server) SetDraining() {
 	s.draining.Store(true)
+	s.closeMemory()
 	s.StopScheduler()
 	s.StopStreams()
 	if s.browser != nil {
@@ -314,6 +321,7 @@ func (s *Server) Close() error {
 		cancel()
 	}
 	s.StopScheduler()
+	s.closeMemory()
 	if s.quotas != nil {
 		s.quotas.Close()
 	}
@@ -343,6 +351,11 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
+		}
+		if (r.URL.Path == "/api/v1/memory" || strings.HasPrefix(r.URL.Path, "/api/v1/memory/")) &&
+			(relay.IsRemoteTunnel(r.Context()) || !isLoopbackRequest(r)) {
+			writeErr(w, http.StatusForbidden, errors.New("memory API is local-only"))
+			return
 		}
 		base.ServeHTTP(w, r)
 	})
@@ -589,6 +602,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/web-search/search", s.handleWebSearchDirect)
 	s.mux.HandleFunc("POST /api/v1/web-search/enable-mcp", s.handleWebSearchEnableMCP)
 	s.mux.HandleFunc("POST /api/v1/web-search/uninstall", s.handleWebSearchUninstall)
+	s.registerMemoryRoutes()
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)

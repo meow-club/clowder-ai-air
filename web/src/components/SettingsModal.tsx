@@ -127,6 +127,7 @@ interface SettingsModalProps {
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
   initialPluginId?: string;
+  initialFocusMemberAdd?: boolean;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
@@ -177,6 +178,7 @@ export function SettingsModal({
   notificationPrefs,
   initialTab = "general",
   initialPluginId,
+  initialFocusMemberAdd = false,
   harnessesRefreshTick = 0,
   onChangeTheme,
   onChangeUIStyle,
@@ -245,7 +247,13 @@ export function SettingsModal({
   const [memberNotice, setMemberNotice] = useState("");
   const [memberErr, setMemberErr] = useState("");
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const memberAddRef = useRef<HTMLButtonElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (initialTab === "members" && initialFocusMemberAdd) {
+      memberAddRef.current?.focus();
+    }
+  }, [initialTab, initialFocusMemberAdd]);
   const mountedRef = useRef(true);
   const draftRef = useRef<{ draft: Agent | null; aliasesText: string }>({
     draft: null,
@@ -1227,6 +1235,7 @@ export function SettingsModal({
 
                 <div className="settings-rail-foot" onClick={(e) => e.stopPropagation()}>
                   <button
+                    ref={memberAddRef}
                     type="button"
                     className={`settings-rail-add-btn${openPop === "add" ? " is-open" : ""}`}
                     aria-expanded={openPop === "add"}
