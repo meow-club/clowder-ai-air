@@ -266,6 +266,28 @@ func (s *Server) handleImportMagpieAccounts(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handleRediscoverAccounts(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body struct {
+		Adapter string `json:"adapter"`
+	}
+	_ = decodeJSON(r, &body)
+	res, err := mgr.RediscoverLive(r.Context(), body.Adapter)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.ClearAdapterAuthFailures(body.Adapter)
+	s.publishAgentsChanged(r.Context(), nil)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result":   res,
+		"snapshot": mgr.ListFresh(r.Context()),
+	})
+}
+
 func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	mgr := s.requireAccounts(w)
 	if mgr == nil {

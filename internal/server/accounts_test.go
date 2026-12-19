@@ -410,3 +410,103 @@ func TestUnboundCodexAgentRunsWithIsolatedCodexHome(t *testing.T) {
 		t.Fatalf("expected isolated CODEX_HOME under %q, got %q", wantPrefix, gotCodexHome)
 	}
 }
+
+func TestAccountDeleteSoleLiveAndRediscoverEndpoints(t *testing.T) {
+	tmp := t.TempDir()
+	hostGrokHome := filepath.Join(tmp, "grok-home")
+	if err := os.MkdirAll(hostGrokHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostGrokHome, "auth.json"), []byte(`{"key":"xai-sole-live-key-123456","email":"grok-sole@example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GROK_HOME", hostGrokHome)
+
+	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
+	srv.SetAccountsManager(mgr)
+
+	// 1. GET /api/v1/accounts discovers the sole active live Grok account.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/accounts?refresh=1", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/accounts failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var snap accounts.ListSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	var grokID string
+	for _, a := range snap.Accounts {
+		if a.Adapter == accounts.AdapterGrok && a.Active {
+			grokID = a.ID
+		}
+	}
+	if grokID == "" {
+		t.Fatalf("expected active grok account discovered from GROK_HOME, got %+v", snap.Accounts)
+	}
+
+	// 2. DELETE /api/v1/accounts/{id} on the sole active account must succeed and suppress re-import.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/accounts/"+grokID, nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE sole active account failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var delResp struct {
+		OK       bool                  `json:"ok"`
+		Snapshot accounts.ListSnapshot `json:"snapshot"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &delResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range delResp.Snapshot.Accounts {
+		if a.ID == grokID {
+			t.Fatalf("deleted sole live account still present in snapshot: %+v", a)
+		}
+	}
+	if delResp.Snapshot.DismissedLive[accounts.AdapterGrok] != 1 {
+		t.Fatalf("expected dismissedLive[grok]=1, got %+v", delResp.Snapshot.DismissedLive)
+	}
+
+	// 3. POST /api/v1/accounts/rediscover restores it cleanly.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/rediscover", bytes.NewBufferString(`{"adapter":"grok"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/accounts/rediscover failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var redResp struct {
+		Result   accounts.ImportResult `json:"result"`
+		Snapshot accounts.ListSnapshot `json:"snapshot"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &redResp); err != nil {
+		t.Fatal(err)
+	}
+	if redResp.Result.Imported != 1 {
+		t.Fatalf("expected 1 imported on rediscover, got %+v", redResp.Result)
+	}
+	if redResp.Snapshot.DismissedLive[accounts.AdapterGrok] != 0 {
+		t.Fatalf("expected dismissedLive[grok] cleared, got %+v", redResp.Snapshot.DismissedLive)
+	}
+	foundBack := false
+	for _, a := range redResp.Snapshot.Accounts {
+		if a.ID == grokID && a.Active {
+			foundBack = true
+		}
+	}
+	if !foundBack {
+		t.Fatalf("expected grok account restored as active, got %+v", redResp.Snapshot.Accounts)
+	}
+}

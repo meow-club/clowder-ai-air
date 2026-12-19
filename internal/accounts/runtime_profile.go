@@ -612,10 +612,9 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Accou
 		return latest, nil, true
 	}
 
-	return map[string]string{
-			"HOME":           profileDir,
+	return isolatedHomeEnv(profileDir, map[string]string{
 			"AGY_NO_KEYRING": "1",
-		},
+		}),
 		[]string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 		syncBack,
 		nil

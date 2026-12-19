@@ -30,44 +30,49 @@ import (
 type Manager struct {
 	vaultPath string
 
-	mu               sync.Mutex
-	quotas           map[string]AccountQuota
-	providerProbes   map[string]APIProviderKeyProbe
-	onSwitchFns      []func(adapter string)
-	liveSyncTTL      time.Duration
-	capsCacheTTL     time.Duration
-	liveSyncedAt     time.Time
-	liveSyncSpecSig  string
-	cachedLiveIDs    map[string]string
-	capsCachedAt     time.Time
-	capsCacheSpecSig string
-	capsCache        []AdapterCapability
+	mu                  sync.Mutex
+	quotas              map[string]AccountQuota
+	providerProbes      map[string]APIProviderKeyProbe
+	onSwitchFns         []func(adapter string)
+	liveSyncTTL         time.Duration
+	capsCacheTTL        time.Duration
+	liveSyncedAt        time.Time
+	liveSyncSpecSig     string
+	cachedLiveIDs       map[string]string
+	cachedDismissedLive map[string]int
+	lastDismissedLive   map[string]int
+	lastLiveFoundIDs    map[string]map[string]bool
+	capsCachedAt        time.Time
+	capsCacheSpecSig    string
+	capsCache           []AdapterCapability
 
 	drivers      map[string]AccountDriver
 	adapterOrder map[string]int
 
-	httpClient          *http.Client
-	codexBaseURL        string
-	claudeBaseURL       string
-	kimiBaseURL         string
-	deepseekBaseURL     string
-	devinServerURL      string
-	grokBaseURL         string
+	httpClient           *http.Client
+	codexBaseURL         string
+	claudeBaseURL        string
+	kimiBaseURL          string
+	deepseekBaseURL      string
+	devinServerURL       string
+	grokBaseURL          string
 	googleAIUltraBaseURL string
-	codexHomeFn         func() string
-	claudeDirFn         func() string
-	claudeProfilePathFn func() string
-	agyTokenPathFn      func() string
-	grokHomeFn          func() string
-	devinCredPathFn     func() string
-	kimiHomeFn          func() string
-	geminiHomeFn        func() string
-	dshHomeFn           func() string
-	opencodeAuthPathFn  func() string
-	piAgentDirFn        func() string
-	magpieLoginsPathFn  func() string
-	allowKeychain       bool
-	runCmdFn            func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
+	codexHomeFn          func() string
+	claudeDirFn          func() string
+	claudeProfilePathFn  func() string
+	agyTokenPathFn       func() string
+	grokHomeFn           func() string
+	devinCredPathFn      func() string
+	kimiHomeFn           func() string
+	geminiHomeFn         func() string
+	dshHomeFn            func() string
+	opencodeAuthPathFn   func() string
+	piAgentDirFn         func() string
+	magpieLoginsPathFn   func() string
+	allowKeychain        bool
+	keyringReadFn        func(ctx context.Context, service, account string) ([]byte, bool)
+	keyringWriteFn       func(ctx context.Context, service, account string, raw []byte) error
+	runCmdFn             func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
 }
 
 // DefaultVaultPathForDB returns <dir-of-db>/accounts.json.
@@ -117,33 +122,33 @@ func NewManager(vaultPath string) *Manager {
 	}
 
 	m := &Manager{
-		vaultPath:          vaultPath,
-		quotas:             map[string]AccountQuota{},
-		providerProbes:     map[string]APIProviderKeyProbe{},
-		liveSyncTTL:        8 * time.Second,
-		capsCacheTTL:       15 * time.Second,
-		drivers:            drivers,
-		adapterOrder:       order,
+		vaultPath:            vaultPath,
+		quotas:               map[string]AccountQuota{},
+		providerProbes:       map[string]APIProviderKeyProbe{},
+		liveSyncTTL:          8 * time.Second,
+		capsCacheTTL:         15 * time.Second,
+		drivers:              drivers,
+		adapterOrder:         order,
 		httpClient:           netproxy.NewHTTPClient(12 * time.Second),
-		codexBaseURL:       "https://chatgpt.com/backend-api",
-		claudeBaseURL:      "https://api.anthropic.com",
-		kimiBaseURL:        "https://api.kimi.com/coding/v1",
-		deepseekBaseURL:    "https://api.deepseek.com",
-		grokBaseURL:        clowderruntime.DefaultGrokBaseURL,
+		codexBaseURL:         "https://chatgpt.com/backend-api",
+		claudeBaseURL:        "https://api.anthropic.com",
+		kimiBaseURL:          "https://api.kimi.com/coding/v1",
+		deepseekBaseURL:      "https://api.deepseek.com",
+		grokBaseURL:          clowderruntime.DefaultGrokBaseURL,
 		googleAIUltraBaseURL: clowderruntime.DefaultGoogleAIUltraBaseURL,
-		codexHomeFn:        defaultCodexHome,
-		claudeDirFn:        defaultClaudeDir,
-		agyTokenPathFn:     defaultAgyTokenPath,
-		grokHomeFn:         defaultGrokHome,
-		devinCredPathFn:    defaultDevinCredPath,
-		kimiHomeFn:         defaultKimiHome,
-		geminiHomeFn:       defaultGeminiHome,
-		dshHomeFn:          defaultDSHHome,
-		opencodeAuthPathFn: defaultOpenCodeAuthPath,
-		piAgentDirFn:       defaultPiAgentDir,
-		magpieLoginsPathFn: defaultMagpieLoginsPath,
-		allowKeychain:      true,
-		runCmdFn:           runCmdDefault,
+		codexHomeFn:          defaultCodexHome,
+		claudeDirFn:          defaultClaudeDir,
+		agyTokenPathFn:       defaultAgyTokenPath,
+		grokHomeFn:           defaultGrokHome,
+		devinCredPathFn:      defaultDevinCredPath,
+		kimiHomeFn:           defaultKimiHome,
+		geminiHomeFn:         defaultGeminiHome,
+		dshHomeFn:            defaultDSHHome,
+		opencodeAuthPathFn:   defaultOpenCodeAuthPath,
+		piAgentDirFn:         defaultPiAgentDir,
+		magpieLoginsPathFn:   defaultMagpieLoginsPath,
+		allowKeychain:        true,
+		runCmdFn:             runCmdDefault,
 	}
 	m.claudeProfilePathFn = func() string {
 		return defaultClaudeProfilePath(m.claudeDirFn())
@@ -188,6 +193,7 @@ func (m *Manager) invalidateLiveCacheLocked() {
 	m.liveSyncedAt = time.Time{}
 	m.liveSyncSpecSig = ""
 	m.cachedLiveIDs = nil
+	m.cachedDismissedLive = nil
 }
 
 // InvalidateCache clears the short-TTL live host sync and CLI capability caches
@@ -458,9 +464,39 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 	}
 	wg.Wait()
 
+	dismissedCounts := map[string]int{}
+	foundByAdapter := map[string]map[string]bool{}
 	for _, res := range results {
+		foundIDs := make(map[string]bool, len(res.found))
+		for _, inc := range res.found {
+			id := inc.ID
+			if id == "" {
+				id = stableAccountID(inc.Adapter, inc.User)
+			}
+			foundIDs[id] = true
+		}
+		foundByAdapter[res.adapter] = foundIDs
+
+		// Auto-clean stale dismissals once the host signs out or switches to a different account.
+		if len(v.DismissedLive) > 0 && res.adapter != "" {
+			for id, dismissedAdp := range v.DismissedLive {
+				if dismissedAdp == res.adapter && !foundIDs[id] {
+					delete(v.DismissedLive, id)
+					changed = true
+				}
+			}
+		}
+
 		notify := false
 		for _, inc := range res.found {
+			incID := inc.ID
+			if incID == "" {
+				incID = stableAccountID(inc.Adapter, inc.User)
+			}
+			if _, dismissed := v.DismissedLive[incID]; dismissed && findAccountIndex(v.Accounts, incID, inc.Adapter) < 0 {
+				dismissedCounts[res.adapter]++
+				continue
+			}
 			var saved Account
 			var mutated, credentialChanged bool
 			v.Accounts, saved, mutated, credentialChanged = upsertAccount(v.Accounts, inc)
@@ -478,6 +514,8 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 			changedAdapters = append(changedAdapters, res.adapter)
 		}
 	}
+	m.lastDismissedLive = dismissedCounts
+	m.lastLiveFoundIDs = foundByAdapter
 	return liveIDs, changedAdapters, changed
 }
 
@@ -604,6 +642,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	var liveIDs map[string]string
+	var dismissedLive map[string]int
 	var changedAdapters []string
 	useCached := !forceRefresh &&
 		m.liveSyncTTL > 0 &&
@@ -616,9 +655,21 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 		for k, val := range m.cachedLiveIDs {
 			liveIDs[k] = val
 		}
+		if len(m.cachedDismissedLive) > 0 {
+			dismissedLive = make(map[string]int, len(m.cachedDismissedLive))
+			for k, val := range m.cachedDismissedLive {
+				dismissedLive[k] = val
+			}
+		}
 	} else {
 		var changed bool
 		liveIDs, changedAdapters, changed = m.syncLiveLocked(ctx, &v)
+		if len(m.lastDismissedLive) > 0 {
+			dismissedLive = make(map[string]int, len(m.lastDismissedLive))
+			for k, val := range m.lastDismissedLive {
+				dismissedLive[k] = val
+			}
+		}
 		if m.seedProvidersFromHostLocked(&v) {
 			changed = true
 		}
@@ -631,6 +682,15 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 				cached[k] = val
 			}
 			m.cachedLiveIDs = cached
+			if len(dismissedLive) > 0 {
+				dCached := make(map[string]int, len(dismissedLive))
+				for k, val := range dismissedLive {
+					dCached[k] = val
+				}
+				m.cachedDismissedLive = dCached
+			} else {
+				m.cachedDismissedLive = nil
+			}
 			m.liveSyncSpecSig = sig
 			m.liveSyncedAt = time.Now()
 		}
@@ -681,6 +741,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 		ProviderPresets:   BuiltinProviderPresets(),
 		ProviderTargets:   m.providerTargetsFromCaps(caps),
 		AutoSwitch:        autoCopy,
+		DismissedLive:     dismissedLive,
 		MagpieAvailable:   magpieAvail,
 		MagpieImportCount: magpieCount,
 	}
@@ -790,6 +851,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 	v.Accounts[idx].InPool = true
 	v.Accounts[idx].SeenAt = time.Now().UTC()
 	v.Accounts[idx].UpdatedAt = time.Now().UTC()
+	delete(v.DismissedLive, target.ID)
 	_ = m.writeVaultLocked(v)
 	qSnap := m.quotas[target.ID]
 	adapter := target.Adapter
@@ -867,7 +929,10 @@ func (m *Manager) Update(ctx context.Context, id string, patch UpdatePatch) (Acc
 	return view, nil
 }
 
-// Remove forgets an account from Clowder's vault (never revokes remote subscriptions).
+// Remove forgets an account from Clowder's vault without revoking remote subscriptions or
+// mutating standalone host logins when no backup account exists. If the removed account is
+// still present in the host's live credential store, it is recorded in DismissedLive so
+// subsequent syncLiveLocked passes do not immediately ghost-reimport it.
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	v := m.readVaultLocked()
@@ -879,6 +944,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	}
 	target := v.Accounts[idx]
 	isActive := liveIDs[target.Adapter] == target.ID
+	isLiveFound := m.lastLiveFoundIDs[target.Adapter][target.ID]
 
 	var nextID string
 	for _, a := range v.Accounts {
@@ -887,16 +953,14 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 			break
 		}
 	}
-	if isActive && nextID == "" {
-		m.mu.Unlock()
-		return errors.New("当前仅剩这 1 个本机活跃账号；如需退出请在终端执行对应 CLI logout")
-	}
 	m.mu.Unlock()
 
+	switchedBackup := false
 	if isActive && nextID != "" {
 		if _, err := m.Switch(ctx, nextID); err != nil {
 			return fmt.Errorf("切换至备用账号失败: %w", err)
 		}
+		switchedBackup = true
 	}
 
 	m.mu.Lock()
@@ -909,9 +973,70 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 		}
 	}
 	v.Accounts = filtered
+	if !switchedBackup && (isActive || isLiveFound) {
+		if v.DismissedLive == nil {
+			v.DismissedLive = map[string]string{}
+		}
+		v.DismissedLive[target.ID] = target.Adapter
+	}
 	delete(m.quotas, target.ID)
 	_ = os.RemoveAll(m.accountProfileDir(target.Adapter, target.ID))
 	return m.writeVaultLocked(v)
+}
+
+// RediscoverLive clears dismissed host-discovered accounts (for a single adapter or all adapters)
+// and immediately rescans host live credentials into the vault.
+func (m *Manager) RediscoverLive(ctx context.Context, adapter string) (ImportResult, error) {
+	adp := strings.ToLower(strings.TrimSpace(adapter))
+	if adp != "" {
+		if _, ok := m.Driver(adp); !ok {
+			return ImportResult{}, fmt.Errorf("不支持的适配器 %q", adapter)
+		}
+	}
+
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	existing := make(map[string]bool, len(v.Accounts))
+	for _, a := range v.Accounts {
+		existing[a.ID] = true
+	}
+	dismissedCleared := false
+	if adp == "" {
+		if len(v.DismissedLive) > 0 {
+			v.DismissedLive = nil
+			dismissedCleared = true
+		}
+	} else if len(v.DismissedLive) > 0 {
+		for id, dismissedAdp := range v.DismissedLive {
+			if dismissedAdp == adp {
+				delete(v.DismissedLive, id)
+				dismissedCleared = true
+			}
+		}
+	}
+
+	_, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
+	var res ImportResult
+	for _, a := range v.Accounts {
+		if existing[a.ID] {
+			continue
+		}
+		if adp != "" && a.Adapter != adp {
+			continue
+		}
+		res.Imported++
+		res.Names = append(res.Names, a.DisplayAlias())
+	}
+	var writeErr error
+	if changed || dismissedCleared || res.Imported > 0 {
+		writeErr = m.writeVaultLocked(v)
+	}
+	m.mu.Unlock()
+	if writeErr != nil {
+		return res, writeErr
+	}
+	m.notifySwitchAdapters(changedAdapters)
+	return res, nil
 }
 
 // SetAutoSwitch toggles automatic failover switching on quota exhaustion for any registered adapter.
@@ -981,6 +1106,7 @@ func (m *Manager) saveImportedAccount(ctx context.Context, inc Account, alias st
 	liveIDs, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
 	var saved Account
 	v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
+	delete(v.DismissedLive, saved.ID)
 	if alias != "" {
 		for i := range v.Accounts {
 			if v.Accounts[i].ID == saved.ID {
@@ -1086,6 +1212,7 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 		}
 		var saved Account
 		v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
+		delete(v.DismissedLive, saved.ID)
 		res.Imported++
 		res.Names = append(res.Names, saved.DisplayAlias())
 	}
@@ -1272,6 +1399,13 @@ func (m *Manager) BestCodexAuth(ctx context.Context) (accessToken, accountID, em
 	} else if drv, hasCodex := m.Driver(AdapterCodex); hasCodex {
 		found, activeID := drv.ReadLive(ctx, m)
 		for _, inc := range found {
+			incID := inc.ID
+			if incID == "" {
+				incID = stableAccountID(inc.Adapter, inc.User)
+			}
+			if _, dismissed := v.DismissedLive[incID]; dismissed && findAccountIndex(v.Accounts, incID, inc.Adapter) < 0 {
+				continue
+			}
 			var saved Account
 			v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
 			if activeID != "" && (inc.ID == activeID || saved.ID == activeID) {

@@ -273,6 +273,7 @@ export interface AccountsSnapshot {
   providerPresets?: APIProviderPreset[];
   providerTargets?: APIProviderTarget[];
   autoSwitch: Record<string, boolean>;
+  dismissedLive?: Record<string, number>;
   magpieAvailable: boolean;
   magpieImportCount: number;
 }
@@ -1917,6 +1918,15 @@ export const api = {
     req<{ result: AccountsImportResult; snapshot: AccountsSnapshot }>(
       "/api/v1/accounts/import-magpie",
       { method: "POST" },
+    ),
+
+  rediscoverAccounts: (adapter?: string) =>
+    req<{ result: AccountsImportResult; snapshot: AccountsSnapshot }>(
+      "/api/v1/accounts/rediscover",
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter: adapter || "" }),
+      },
     ),
 
   updateAccount: (id: string, patch: { alias?: string; inPool?: boolean }) =>
