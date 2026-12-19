@@ -32,6 +32,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from "react";
+import { classifyApprovalState } from "../lib/approvalCard";
 import {
   api,
   isAgentReady,
@@ -1284,7 +1285,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           ? L(`已选：${body.option}`, `Selected: ${body.option}`)
           : body.decision === "approve"
             ? L("已批准", "Approved")
-            : L("已拒绝", "Rejected"),
+            : apr.kind === "decision"
+              ? L("已跳过", "Skipped")
+              : L("已拒绝", "Rejected"),
       );
       await refreshAllHostsInbox();
     } catch (e) {
@@ -2490,22 +2493,44 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     {apr && apr.status === "pending" && (
                       <div className="m-inbox-actions">
                         {apr.kind === "decision" && apr.options && apr.options.length > 0 ? (
-                          apr.options.map((opt, idx) => (
+                          <>
+                            {apr.options.map((opt, idx) => (
+                              <button
+                                key={opt.id || opt.label}
+                                type="button"
+                                className={`btn btn-sm${opt.recommended || idx === 0 ? " primary" : " subtle"}`}
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleResolveInboxApproval(entry, {
+                                    decision: "choose",
+                                    option: opt.label,
+                                  })
+                                }
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                            {apr.allowNote && (
+                              <button
+                                type="button"
+                                className="btn subtle btn-sm"
+                                disabled={busy}
+                                onClick={jumpToEntry}
+                              >
+                                {L("自行回复", "Write reply")}
+                              </button>
+                            )}
                             <button
-                              key={opt.id || opt.label}
                               type="button"
-                              className={`btn btn-sm${opt.recommended || idx === 0 ? " primary" : " subtle"}`}
+                              className="btn ghost btn-sm"
                               disabled={busy}
                               onClick={() =>
-                                void handleResolveInboxApproval(entry, {
-                                  decision: "choose",
-                                  option: opt.label,
-                                })
+                                void handleResolveInboxApproval(entry, { decision: "reject" })
                               }
                             >
-                              {opt.label}
+                              {L("跳过", "Skip")}
                             </button>
-                          ))
+                          </>
                         ) : (
                           <>
                             <button
@@ -2555,11 +2580,14 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     </span>
                     <span className="m-inbox-kind is-done">
                       {apr.chosenOption ||
-                        (apr.status === "approved"
-                          ? L("已通过", "Approved")
-                          : apr.status === "rejected"
-                            ? L("已拒绝", "Rejected")
-                            : apr.status)}
+                        (() => {
+                          const st = classifyApprovalState(apr);
+                          if (st === "approved") return L("已通过", "Approved");
+                          if (st === "custom_reply") return L("已回复", "Responded");
+                          if (st === "skipped") return L("已跳过", "Skipped");
+                          if (st === "rejected") return L("已拒绝", "Rejected");
+                          return apr.status;
+                        })()}
                     </span>
                   </button>
                 </div>

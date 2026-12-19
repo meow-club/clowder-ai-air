@@ -9,6 +9,7 @@ import {
   type InboxPopoverPosition,
 } from "../lib/inbox";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { classifyApprovalState } from "../lib/approvalCard";
 import { tr, useI18n } from "../lib/i18n";
 import type { Locale } from "../lib/api";
 import "./InboxDrawer.css";
@@ -339,15 +340,22 @@ export function InboxDrawer({
             const ag = a.agentId ? agentMap.get(a.agentId) : undefined;
             const key = `apr:${a.id}`;
             const isSelected = activeApprovalKey === key;
-            const chipClass = a.status === "approved" ? "is-approved" : "is-rejected";
+            const settledState = classifyApprovalState(a);
+            const isPositive = settledState === "approved" || settledState === "custom_reply";
+            const isSkipped = settledState === "skipped";
+            const chipClass = isPositive ? "is-approved" : "is-rejected";
             const chipText =
-              a.status === "approved"
+              settledState === "approved"
                 ? a.kind === "decision"
                   ? L("已拍板", "Decided")
                   : L("已批准", "Approved")
-                : a.status === "rejected"
-                  ? L("已拒绝", "Rejected")
-                  : L("已撤回", "Canceled");
+                : settledState === "custom_reply"
+                  ? L("已回复", "Responded")
+                  : isSkipped
+                    ? L("已跳过", "Skipped")
+                    : settledState === "rejected"
+                      ? L("已拒绝", "Rejected")
+                      : L("已撤回", "Canceled");
             return (
               <button
                 key={key}
@@ -376,7 +384,11 @@ export function InboxDrawer({
                 </div>
                 <div className="inbox-item-meta">
                   <span className={`inbox-kind-chip ${chipClass}`}>
-                    {a.status === "approved" ? <Check size={10} /> : <X size={10} />}
+                    {isPositive ? (
+                      <Check size={10} />
+                    ) : !isSkipped ? (
+                      <X size={10} />
+                    ) : null}
                     {chipText}
                   </span>
                   <span className="inbox-item-topic">{a.topicTitle || L("未命名话题", "Untitled topic")}</span>
