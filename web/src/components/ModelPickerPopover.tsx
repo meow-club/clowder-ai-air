@@ -17,6 +17,7 @@ import {
 import { createPortal } from "react-dom";
 import type { DetectedHarness, ModelOption } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { buildDefaultModelTooltip } from "../lib/modelPickerTooltip";
 import { EFFORT_SHORT, formatEffortShort, resolveEffortTier } from "../lib/topicEffort";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./ModelPickerPopover.css";
@@ -230,6 +231,14 @@ export function ModelPickerPopover({
   }, [selectedOpt, harness]);
 
   const defaultModelHint = harness?.defaultModelLabel || harness?.defaultModel || "";
+  const defaultModel = harness?.defaultModel?.trim();
+  const defaultOption = options.find((opt) => defaultModel ? opt.id === defaultModel : opt.isDefault);
+  const defaultModelTitle = buildDefaultModelTooltip({
+    defaultModel,
+    defaultModelLabel: harness?.defaultModelLabel,
+    defaultDescription: defaultOption?.description,
+    harnessLabel: getHarnessInfo(adapter).label,
+  });
 
   const { groups, totalMatched, renderedCount } = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -365,6 +374,7 @@ export function ModelPickerPopover({
           <button
             type="button"
             className={`model-pop-a-row${!model ? " is-selected" : ""}`}
+            title={defaultModelTitle}
             onClick={() => {
               const nextEfforts = harness?.defaultEffortLevels ?? [];
               const nextEffort = nextEfforts.includes(reasoningEffort) ? reasoningEffort : "";
