@@ -20,9 +20,13 @@ const PROTOCOL_CJK_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   "lib/composerHighlight.ts": new Set(["全体", "本帖", "本话题"]),
   "lib/notifications.ts": new Set(["外部事件提醒：", "已暂停自动接力"]),
   "lib/routingPreview.ts": new Set([
+    "本帖",
+    "本话题",
     "统筹",
     "上次",
     "最近",
+    "将实时插话给正在干活的成员",
+    "按 #ideate 并行交给偏好成员",
     "默认交给话题统筹",
     "沿用上次 @ 的首位成员",
     "沿用最近回复的成员",

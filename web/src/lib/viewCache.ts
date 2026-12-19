@@ -163,5 +163,6 @@ export const VIEW_CACHE_KEYS = {
   workTextPrefix: "works:text:",
   scheduleRunsPrefix: "schedules:runs:",
   topicMessagesPrefix: "topic:messages:",
+  topicRoutingPreviewPrefix: "topic:routing-preview:",
   legacyMigrationDetect: "migration:legacy-detect",
 } as const;

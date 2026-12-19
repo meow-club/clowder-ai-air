@@ -212,6 +212,10 @@ function readInitialTheme(): ThemePref {
   return "light";
 }
 
+const EMPTY_MESSAGES: Message[] = [];
+const EMPTY_STRING_LIST: string[] = [];
+const EMPTY_ACTIVE_AGENT_STATES: Record<string, ActiveAgentState> = {};
+
 export function App() {
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
   const [newTopicButtonPosition, setNewTopicButtonPosition] = useState<NewTopicButtonPosition>(
@@ -325,8 +329,11 @@ export function App() {
     items: Message[];
     loaded: boolean;
   }>({ topicId: null, items: [], loaded: false });
-  const [activeAgents, setActiveAgents] = useState<string[]>([]);
-  const [activeAgentStates, setActiveAgentStates] = useState<Record<string, ActiveAgentState>>({});
+  const [topicActive, setTopicActive] = useState<{
+    topicId: string | null;
+    agents: string[];
+    states: Record<string, ActiveAgentState>;
+  }>({ topicId: null, agents: [], states: {} });
   const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [workbenchByTopic, setWorkbenchByTopic] = useState<Record<string, TopicWorkbench>>(
@@ -1512,8 +1519,7 @@ export function App() {
   useEffect(() => {
     if (!activeTopicId) {
       setTopicMessages({ topicId: null, items: [], loaded: false });
-      setActiveAgents([]);
-      setActiveAgentStates({});
+      setTopicActive({ topicId: null, agents: [], states: {} });
       setTopicQueue(null);
       return;
     }
@@ -1532,6 +1538,17 @@ export function App() {
       activeAgents: string[];
       activeAgentStates?: Record<string, ActiveAgentState>;
     }>(topicCacheKey);
+    const topicMeta =
+      topicsRef.current.find((t) => t.id === topicId) ??
+      (externalTopicRef.current?.id === topicId ? externalTopicRef.current : null);
+    const initialActiveAgents =
+      topicMeta?.activeAgentIds !== undefined
+        ? topicMeta.activeAgentIds
+        : topicMeta?.status === "working"
+          ? (cachedTopic?.activeAgents ?? [])
+          : [];
+    const initialActiveStates =
+      initialActiveAgents.length > 0 ? (cachedTopic?.activeAgentStates ?? {}) : {};
     setTopicMessages((prev) => {
       if (prev.topicId === topicId) return prev;
       if (cachedTopic) {
@@ -1539,8 +1556,11 @@ export function App() {
       }
       return { topicId, items: [], loaded: false };
     });
-    setActiveAgents(cachedTopic ? cachedTopic.activeAgents : []);
-    setActiveAgentStates(cachedTopic?.activeAgentStates ?? {});
+    setTopicActive((prev) =>
+      prev.topicId === topicId
+        ? prev
+        : { topicId, agents: initialActiveAgents, states: initialActiveStates },
+    );
     setTopicQueue((prev) => (prev?.topicId === topicId ? prev : null));
 
     const syncMessagesSnapshot = async (): Promise<boolean> => {
@@ -1566,8 +1586,11 @@ export function App() {
           items,
           loaded: true,
         });
-        setActiveAgents(msgRes.activeAgents);
-        setActiveAgentStates(nextStates);
+        setTopicActive({
+          topicId,
+          agents: msgRes.activeAgents,
+          states: nextStates,
+        });
         if (msgRes.queue) {
           setTopicQueue(msgRes.queue);
         }
@@ -1663,24 +1686,30 @@ export function App() {
         },
         onDelta: (d) => {
           dispatchStreamEvent({ type: "delta", delta: d });
-          setActiveAgentStates((prev) =>
-            touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
-          );
+          setTopicActive((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            const nextStates = touchActiveAgentEvent(prev.states, d.agentId, d.timestamp, d.messageId);
+            return nextStates === prev.states ? prev : { ...prev, states: nextStates };
+          });
         },
         onToolEvent: (d) => {
           dispatchStreamEvent({ type: "tool_event", data: d });
-          setActiveAgentStates((prev) =>
-            touchActiveAgentEvent(prev, d.agentId, d.event.timestamp, d.messageId),
-          );
+          setTopicActive((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            const nextStates = touchActiveAgentEvent(prev.states, d.agentId, d.event.timestamp, d.messageId);
+            return nextStates === prev.states ? prev : { ...prev, states: nextStates };
+          });
           if (d.event.type === "tool_use") {
             scheduleWorktreeRefresh(topicId);
           }
         },
         onToolProgress: (d) => {
           dispatchStreamEvent({ type: "tool_progress", data: d });
-          setActiveAgentStates((prev) =>
-            touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
-          );
+          setTopicActive((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            const nextStates = touchActiveAgentEvent(prev.states, d.agentId, d.timestamp, d.messageId);
+            return nextStates === prev.states ? prev : { ...prev, states: nextStates };
+          });
         },
         onMessageWorksUpdated: ({ messageId, workRefs }) => {
           dispatchStreamEvent({
@@ -1719,6 +1748,8 @@ export function App() {
           }
         },
         onTopicDeleted: ({ topicId: deletedId }) => {
+          deleteCached(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${deletedId}`);
+          deleteCached(`${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${deletedId}`);
           deleteTopicScrollSnapshot(deletedId);
           deleteTopicDraft(deletedId);
           setTopics((prev) => {
@@ -1729,30 +1760,51 @@ export function App() {
           setExternalTopic((prev) => (prev?.id === deletedId ? null : prev));
         },
         onAgentStatus: (st) => {
-          setActiveAgents((prev) => {
-            const set = new Set(prev);
+          setTopicActive((prev) => {
+            const baseAgents = prev.topicId === topicId ? prev.agents : [];
+            const baseStates = prev.topicId === topicId ? prev.states : {};
+            const set = new Set(baseAgents);
             if (st.status === "working") set.add(st.agentId);
             else set.delete(st.agentId);
-            return Array.from(set);
-          });
-          setActiveAgentStates((prev) => {
+            const nextAgents = Array.from(set);
+
+            let nextStates = baseStates;
             if (st.status !== "working") {
-              if (!(st.agentId in prev)) return prev;
-              const next = { ...prev };
-              delete next[st.agentId];
-              return next;
+              if (st.agentId in baseStates) {
+                nextStates = { ...baseStates };
+                delete nextStates[st.agentId];
+              }
+            } else {
+              const cur = baseStates[st.agentId];
+              nextStates = {
+                ...baseStates,
+                [st.agentId]: {
+                  agentId: st.agentId,
+                  messageId: st.messageId ?? cur?.messageId,
+                  activity: cur?.activity,
+                  startedAt: st.startedAt ?? cur?.startedAt,
+                  lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
+                },
+              };
             }
-            const cur = prev[st.agentId];
-            return {
-              ...prev,
-              [st.agentId]: {
-                agentId: st.agentId,
-                messageId: st.messageId ?? cur?.messageId,
-                activity: cur?.activity,
-                startedAt: st.startedAt ?? cur?.startedAt,
-                lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
-              },
-            };
+
+            const prevCached = getCached<{
+              items: Message[];
+              activeAgents: string[];
+              activeAgentStates?: Record<string, ActiveAgentState>;
+            }>(topicCacheKey);
+            if (prevCached) {
+              setCached(
+                topicCacheKey,
+                {
+                  items: prevCached.items,
+                  activeAgents: nextAgents,
+                  activeAgentStates: nextStates,
+                },
+                { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
+              );
+            }
+            return { topicId, agents: nextAgents, states: nextStates };
           });
           scheduleWorktreeRefresh(topicId);
         },
@@ -1809,6 +1861,39 @@ export function App() {
   const activeTopic =
     topics.find((t) => t.id === activeTopicId) ??
     (externalTopic?.id === activeTopicId ? externalTopic : null);
+  const activeTopicCache = activeTopic
+    ? getCached<{
+        items: Message[];
+        activeAgents: string[];
+        activeAgentStates?: Record<string, ActiveAgentState>;
+      }>(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${activeTopic.id}`)
+    : undefined;
+  const resolvedTopicMessages = !activeTopic
+    ? EMPTY_MESSAGES
+    : topicMessages.topicId === activeTopic.id
+      ? topicMessages.items
+      : (activeTopicCache?.items ?? EMPTY_MESSAGES);
+  const resolvedTopicMessagesLoaded = !activeTopic
+    ? false
+    : topicMessages.topicId === activeTopic.id
+      ? topicMessages.loaded
+      : Boolean(activeTopicCache);
+  const resolvedActiveAgents = !activeTopic
+    ? EMPTY_STRING_LIST
+    : topicActive.topicId === activeTopic.id
+      ? topicActive.agents
+      : activeTopic.activeAgentIds !== undefined
+        ? activeTopic.activeAgentIds
+        : activeTopic.status === "working"
+          ? (activeTopicCache?.activeAgents ?? EMPTY_STRING_LIST)
+          : EMPTY_STRING_LIST;
+  const resolvedActiveAgentStates = !activeTopic
+    ? EMPTY_ACTIVE_AGENT_STATES
+    : topicActive.topicId === activeTopic.id
+      ? topicActive.states
+      : resolvedActiveAgents.length > 0
+        ? (activeTopicCache?.activeAgentStates ?? EMPTY_ACTIVE_AGENT_STATES)
+        : EMPTY_ACTIVE_AGENT_STATES;
   const activeWorkbench =
     (activeTopic ? workbenchByTopic[activeTopic.id] : undefined) ??
     (activeTopicId ? workbenchByTopic[activeTopicId] : undefined) ??
@@ -2251,6 +2336,7 @@ export function App() {
   const handleDeleteTopicPermanently = async (topicId: string) => {
     await api.deleteTopic(topicId);
     deleteCached(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`);
+    deleteCached(`${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${topicId}`);
     deleteTopicScrollSnapshot(topicId);
     deleteTopicDraft(topicId);
     removeTopicWorkbenchState(topicId);
@@ -2607,12 +2693,12 @@ export function App() {
               focusComposerTick={focusComposerTick}
               topic={activeTopic}
               projects={projects}
-              messages={topicMessages.topicId === activeTopic.id ? topicMessages.items : []}
-              messagesLoaded={topicMessages.topicId === activeTopic.id && topicMessages.loaded}
+              messages={resolvedTopicMessages}
+              messagesLoaded={resolvedTopicMessagesLoaded}
               agents={agents}
               harnesses={harnesses}
-              activeAgents={activeAgents}
-              activeAgentStates={activeAgentStates}
+              activeAgents={resolvedActiveAgents}
+              activeAgentStates={resolvedActiveAgentStates}
               queue={topicQueue}
               onQueueChange={(next) => setTopicQueue(next)}
               sceneOpen={
@@ -2694,7 +2780,7 @@ export function App() {
               onCancel={async (keepQueue = false, agentId?: string) => {
                 const targetAgentId = (agentId ?? "").trim();
                 const remaining = targetAgentId
-                  ? activeAgents.filter((id) => id !== targetAgentId)
+                  ? resolvedActiveAgents.filter((id) => id !== targetAgentId)
                   : [];
                 if (!targetAgentId || remaining.length === 0) {
                   suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);

@@ -1487,6 +1487,13 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if activeByTopic := s.engine.ActiveAgentsByTopic(); len(activeByTopic) > 0 {
+		for i := range topics {
+			if active := activeByTopic[topics[i].ID]; len(active) > 0 {
+				topics[i].ActiveAgentIDs = active
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
 }
 
@@ -1574,9 +1581,11 @@ func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	activeAgents := s.engine.ActiveAgents(tp.ID)
+	tp.ActiveAgentIDs = activeAgents
 	writeJSON(w, http.StatusOK, map[string]any{
 		"topic":             tp,
-		"activeAgents":      s.engine.ActiveAgents(tp.ID),
+		"activeAgents":      activeAgents,
 		"activeAgentStates": s.engine.ActiveAgentStates(tp.ID),
 	})
 }

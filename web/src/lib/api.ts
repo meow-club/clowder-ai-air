@@ -120,6 +120,7 @@ export interface Topic {
   preferredAgentIds: string[];
   agentEfforts?: Record<string, string>;
   participantAgentIds?: string[];
+  activeAgentIds?: string[];
   pinned: boolean;
   sortOrder?: number;
   archived: boolean;

@@ -1875,6 +1875,9 @@ export function ChatPane({
           draftKey={topic.id}
           topicId={topic.id}
           leadAgentId={topic.leadAgentId}
+          preferredAgentIds={topic.preferredAgentIds}
+          participantAgentIds={topic.participantAgentIds}
+          messages={messages}
           routingRefreshKey={`${topic.leadAgentId}|${(topic.preferredAgentIds ?? []).join(",")}|${activeAgents.join(",")}|${(() => {
             for (let i = messages.length - 1; i >= 0; i--) {
               const m = messages[i];

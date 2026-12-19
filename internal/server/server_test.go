@@ -1311,3 +1311,108 @@ func TestServerCloseCancelsAndReapsAsyncHarnessRefresh(t *testing.T) {
 		t.Fatalf("expected harnessesInFlight to be cleared after Close")
 	}
 }
+
+type blockingMockHandle struct {
+	ch <-chan runtime.Event
+}
+
+func (h blockingMockHandle) Events() <-chan runtime.Event { return h.ch }
+func (h blockingMockHandle) Steer(_ context.Context, _ string, _ ...runtime.Attachment) error {
+	return runtime.ErrSteerUnsupported
+}
+
+type blockingMockRunner struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingMockRunner) Run(ctx context.Context, _ runtime.RunRequest) (runtime.RunHandle, error) {
+	ch := make(chan runtime.Event, 2)
+	go func() {
+		defer close(ch)
+		select {
+		case r.started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.release:
+			ch <- runtime.Event{Kind: runtime.EventTextDelta, Text: "done"}
+			ch <- runtime.Event{Kind: runtime.EventDone}
+		case <-ctx.Done():
+			ch <- runtime.Event{Kind: runtime.EventError, Err: ctx.Err().Error()}
+		}
+	}()
+	return blockingMockHandle{ch: ch}, nil
+}
+
+func TestListTopicsIncludesActiveAgentIDs(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "worker", Name: "Worker", DisplayName: "Worker", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "并发干活话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &blockingMockRunner{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", runner)
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	if _, err := eng.PostUserMessage(ctx, engine.PostInput{
+		TopicID: tp.ID,
+		Content: "@Worker 干活",
+	}); err != nil {
+		t.Fatalf("PostUserMessage: %v", err)
+	}
+
+	select {
+	case <-runner.started:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for worker slot to start")
+	}
+
+	resp, err := http.Get(ts.URL + "/api/v1/topics")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/topics failed: err=%v status=%v", err, resp.StatusCode)
+	}
+	var listWrap struct {
+		Topics []store.Topic `json:"topics"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listWrap); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	var found *store.Topic
+	for i := range listWrap.Topics {
+		if listWrap.Topics[i].ID == tp.ID {
+			found = &listWrap.Topics[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("topic %q not found in list", tp.ID)
+	}
+	if len(found.ActiveAgentIDs) != 1 || found.ActiveAgentIDs[0] != "worker" {
+		t.Fatalf("expected activeAgentIds=[worker], got %v", found.ActiveAgentIDs)
+	}
+
+	close(runner.release)
+}

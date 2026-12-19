@@ -597,6 +597,41 @@ func (e *Engine) ActiveAgents(topicID string) []string {
 	return out
 }
 
+// ActiveAgentsByTopic returns a snapshot of currently busy agent IDs grouped by topic ID.
+func (e *Engine) ActiveAgentsByTopic() map[string][]string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	byTopic := map[string]map[string]struct{}{}
+	add := func(topicID, agentID string) {
+		set, ok := byTopic[topicID]
+		if !ok {
+			set = map[string]struct{}{}
+			byTopic[topicID] = set
+		}
+		set[agentID] = struct{}{}
+	}
+	for k, s := range e.slots {
+		if s.busy {
+			add(k.topicID, k.agentID)
+		}
+	}
+	for k, list := range e.remoteSlots {
+		if len(list) > 0 {
+			add(k.topicID, k.agentID)
+		}
+	}
+	out := make(map[string][]string, len(byTopic))
+	for topicID, set := range byTopic {
+		ids := make([]string, 0, len(set))
+		for id := range set {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		out[topicID] = ids
+	}
+	return out
+}
+
 // ActiveAgentState exposes pure in-memory runtime telemetry for one active agent slot.
 // Reading this snapshot never mutates LastEventAt.
 type ActiveAgentState struct {
@@ -4188,6 +4223,7 @@ func (e *Engine) AddTopicUpdatedHook(fn func(store.Topic)) {
 }
 
 func (e *Engine) publishTopicUpdated(tp store.Topic) {
+	tp.ActiveAgentIDs = e.ActiveAgents(tp.ID)
 	ev := SSEEvent{Type: "topic_updated", Data: tp}
 	e.broker.Publish(tp.ID, ev)
 	e.broker.Publish(GlobalTopicKey, ev)

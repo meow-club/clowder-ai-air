@@ -34,6 +34,7 @@ import {
   type Attachment,
   type DeliveryMode,
   type DetectedHarness,
+  type Message,
   type RoutingDecision,
   type TopicFileSearchHit,
   type TopicQueueSnapshot,
@@ -46,7 +47,12 @@ import {
   type DraftAttachment,
   type TopicDraft,
 } from "../lib/draftStore";
-import { computeDraftRoutingPreview } from "../lib/routingPreview";
+import {
+  computeDraftRoutingPreview,
+  computeTopicRoutingPreview,
+  sameRoutingDecision,
+} from "../lib/routingPreview";
+import { getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
   formatInlineTokensInsertText,
   formatLocalPathInsertText,
@@ -172,6 +178,9 @@ interface ComposerProps {
   draftKey: string;
   topicId?: string;
   leadAgentId?: string;
+  preferredAgentIds?: readonly string[];
+  participantAgentIds?: readonly string[];
+  messages?: readonly Message[];
   routingRefreshKey?: string;
   hasProjects?: boolean;
   agents: Agent[];
@@ -205,6 +214,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     draftKey,
     topicId,
     leadAgentId = "",
+    preferredAgentIds = [],
+    participantAgentIds = [],
+    messages = [],
     routingRefreshKey = "",
     hasProjects = false,
     agents,
@@ -242,7 +254,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
   const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
-  const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<RoutingDecision | null>(null);
+  const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<{
+    topicId: string;
+    draftText: string;
+    refreshKey: string;
+    decision: RoutingDecision;
+  } | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const stopMenuRef = useRef<HTMLDivElement>(null);
   const pluginSlots = usePluginSlots("composer_toolbar");
@@ -378,19 +395,38 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     const keyChanged = lastPreviewRefreshKeyRef.current !== routingRefreshKey;
     lastPreviewTopicRef.current = topicId;
     lastPreviewRefreshKeyRef.current = routingRefreshKey;
-    if (topicChanged) {
-      setRemoteRoutingPreview(null);
-    }
 
     const seq = ++previewSeqRef.current;
-    const delayMs = topicChanged || keyChanged || draft.text.trim() === "" ? 0 : 150;
+    const draftSnapshot = draft.text;
+    const refreshSnapshot = routingRefreshKey;
+    const delayMs = topicChanged || keyChanged || draftSnapshot.trim() === "" ? 0 : 150;
     const timer = window.setTimeout(() => {
       void api
-        .previewRouting(topicId, draft.text)
+        .previewRouting(topicId, draftSnapshot)
         .then((res) => {
-          if (previewSeqRef.current === seq) {
-            setRemoteRoutingPreview(res);
-          }
+          if (previewSeqRef.current !== seq) return;
+          setCached(
+            `${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${topicId}`,
+            { draftText: draftSnapshot, leadAgentId, decision: res },
+            { bucketPrefix: VIEW_CACHE_KEYS.topicRoutingPreviewPrefix, maxBucketEntries: 24 },
+          );
+          setRemoteRoutingPreview((prev) => {
+            if (
+              prev &&
+              prev.topicId === topicId &&
+              prev.draftText === draftSnapshot &&
+              prev.refreshKey === refreshSnapshot &&
+              sameRoutingDecision(prev.decision, res)
+            ) {
+              return prev;
+            }
+            return {
+              topicId,
+              draftText: draftSnapshot,
+              refreshKey: refreshSnapshot,
+              decision: res,
+            };
+          });
         })
         .catch(() => {
           // Keep last preview silently on transient error.
@@ -400,7 +436,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     return () => {
       window.clearTimeout(timer);
     };
-  }, [variant, topicId, draft.text, routingRefreshKey]);
+  }, [variant, topicId, draft.text, leadAgentId, routingRefreshKey]);
 
   const draftRoutingPreview = useMemo(
     () =>
@@ -409,8 +445,58 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         : null,
     [variant, draft.text, availAgents, leadAgentId, presets],
   );
+  const localTopicRoutingPreview = useMemo(
+    () =>
+      variant === "chat"
+        ? computeTopicRoutingPreview({
+            text: draft.text,
+            agents: availAgents,
+            leadAgentId,
+            preferredAgentIds,
+            participantAgentIds,
+            messages,
+            activeAgents,
+            presets,
+          })
+        : null,
+    [
+      variant,
+      draft.text,
+      availAgents,
+      leadAgentId,
+      preferredAgentIds,
+      participantAgentIds,
+      messages,
+      activeAgents,
+      presets,
+    ],
+  );
+  const cachedTopicRoutingPreview =
+    variant === "chat" && topicId
+      ? getCached<{ draftText: string; leadAgentId: string; decision: RoutingDecision }>(
+          `${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${topicId}`,
+        )
+      : undefined;
+  const matchedRemoteRoutingPreview =
+    remoteRoutingPreview &&
+    remoteRoutingPreview.topicId === topicId &&
+    remoteRoutingPreview.draftText === draft.text &&
+    remoteRoutingPreview.refreshKey === routingRefreshKey
+      ? remoteRoutingPreview.decision
+      : null;
   const effectiveRoutingPreview =
-    variant === "draft" ? draftRoutingPreview : remoteRoutingPreview;
+    variant === "draft"
+      ? draftRoutingPreview
+      : matchedRemoteRoutingPreview ??
+        (activeAgents.length === 0 &&
+        draft.text.trim() === "" &&
+        messages.length === 0 &&
+        cachedTopicRoutingPreview &&
+        cachedTopicRoutingPreview.draftText === draft.text &&
+        cachedTopicRoutingPreview.leadAgentId === leadAgentId &&
+        cachedTopicRoutingPreview.decision.layer !== "layer1_steer"
+          ? cachedTopicRoutingPreview.decision
+          : localTopicRoutingPreview);
 
   useEffect(() => {
     return () => {

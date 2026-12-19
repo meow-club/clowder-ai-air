@@ -3,6 +3,8 @@ import test from "node:test";
 import type { Agent, RoutingDecision } from "../src/lib/api.ts";
 import {
   computeDraftRoutingPreview,
+  computeTopicRoutingPreview,
+  sameRoutingDecision,
   summarizeRoutingPreview,
 } from "../src/lib/routingPreview.ts";
 
@@ -217,4 +219,74 @@ test("computeDraftRoutingPreview: excludes runtimeUnavailable agents from @all, 
   const mentionUnready = computeDraftRoutingPreview("@鲸鲸 看下", agentsWithUnready, "");
   assert.equal(mentionUnready.explicit, false);
   assert.deepEqual(mentionUnready.targetAgentIds, ["claude"]);
+});
+
+test("computeTopicRoutingPreview: mirrors backend steer and fallback priority synchronously", () => {
+  const steer = computeTopicRoutingPreview({
+    text: "帮我顺便检查下边界",
+    agents: AGENTS,
+    leadAgentId: "claude",
+    activeAgents: ["codex"],
+  });
+  assert.equal(steer.explicit, false);
+  assert.equal(steer.layer, "layer1_steer");
+  assert.deepEqual(steer.targetAgentIds, ["codex"]);
+  assert.deepEqual(steer.steeredAgentIds, ["codex"]);
+  assert.equal(steer.mode, "ideate");
+
+  const explicitSteer = computeTopicRoutingPreview({
+    text: "@codex @gemini 一起看",
+    agents: AGENTS,
+    activeAgents: ["codex"],
+  });
+  assert.equal(explicitSteer.explicit, true);
+  assert.deepEqual(explicitSteer.targetAgentIds, ["codex", "gemini"]);
+  assert.deepEqual(explicitSteer.steeredAgentIds, ["codex"]);
+
+  const lastMention = computeTopicRoutingPreview({
+    text: "",
+    agents: AGENTS,
+    messages: [
+      { channel: "public", senderType: "user", content: "@gemini 帮我跑下测试", status: "complete" },
+      { channel: "public", senderType: "agent", agentId: "codex", content: "完成", status: "complete" },
+      { channel: "dm", senderType: "user", content: "@claude 私聊不算", status: "complete" },
+    ],
+  });
+  assert.equal(lastMention.layer, "fallback");
+  assert.deepEqual(lastMention.targetAgentIds, ["gemini"]);
+  assert.match(lastMention.reason ?? "", /上次/);
+
+  const lastReplier = computeTopicRoutingPreview({
+    text: "",
+    agents: AGENTS,
+    messages: [
+      { channel: "public", senderType: "user", content: "普通提问", status: "complete" },
+      { channel: "public", senderType: "agent", agentId: "codex", content: "答复", status: "complete" },
+      { channel: "public", senderType: "agent", agentId: "gemini", content: "输出中", status: "streaming" },
+    ],
+  });
+  assert.deepEqual(lastReplier.targetAgentIds, ["codex"]);
+  assert.match(lastReplier.reason ?? "", /最近/);
+
+  const uncachedParticipantFallback = computeTopicRoutingPreview({
+    text: "",
+    agents: AGENTS,
+    participantAgentIds: ["claude", "gemini"],
+    messages: [],
+  });
+  assert.deepEqual(uncachedParticipantFallback.targetAgentIds, ["gemini"]);
+
+  const topicGroup = computeTopicRoutingPreview({
+    text: "@本话题 汇总一下",
+    agents: AGENTS,
+    preferredAgentIds: ["codex"],
+    messages: [
+      { channel: "public", senderType: "agent", agentId: "gemini", content: "收到", status: "complete" },
+    ],
+  });
+  assert.equal(topicGroup.explicit, true);
+  assert.deepEqual(topicGroup.targetAgentIds, ["codex", "gemini"]);
+
+  assert.equal(sameRoutingDecision(steer, { ...steer, targetAgentIds: ["codex"] }), true);
+  assert.equal(sameRoutingDecision(steer, explicitSteer), false);
 });

@@ -304,6 +304,7 @@ type Topic struct {
 	PreferredAgentIDs   []string          `json:"preferredAgentIds"`
 	AgentEfforts        map[string]string `json:"agentEfforts"`
 	ParticipantAgentIDs []string          `json:"participantAgentIds"`
+	ActiveAgentIDs      []string          `json:"activeAgentIds,omitempty"`
 	Pinned              bool              `json:"pinned"`
 	SortOrder           int64             `json:"sortOrder"`
 	Archived            bool              `json:"archived"`

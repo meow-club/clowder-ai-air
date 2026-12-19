@@ -1,4 +1,11 @@
-import { isAgentReady, type Agent, type CatCafePreset, type RoutingDecision } from "./api.ts";
+import {
+  isAgentReady,
+  type Agent,
+  type CatCafePreset,
+  type Message,
+  type RoutingDecision,
+  type Topic,
+} from "./api.ts";
 import {
   buildMentionAliasTable,
   findInlineTokensInText,
@@ -15,23 +22,32 @@ export interface RoutingPreviewSummary {
   tooltip: string;
 }
 
-/**
- * Mirrors internal/engine/mention.go ResolveExplicitOrFallback for a new-topic draft
- * (before a topicId exists on the backend), sharing the exact same single-source-of-truth
- * mention parser (`buildMentionAliasTable` + `findInlineTokensInText`) used by composer highlighting.
- */
-export function computeDraftRoutingPreview(
-  text: string,
-  agents: Agent[],
-  leadAgentId = "",
-  presets: readonly CatCafePreset[] = [],
-): RoutingDecision {
-  const availAgents = agents.filter((a) => isAgentReady(a));
-  const availOrder = availAgents.map((a) => a.id);
-  const availSet = new Set(availOrder);
-  const table = buildMentionAliasTable(availAgents, presets);
-  const tokens = findInlineTokensInText(text, table, { maskCode: true });
+export interface TopicRoutingPreviewInput {
+  text: string;
+  agents: readonly Agent[];
+  leadAgentId?: string;
+  preferredAgentIds?: readonly string[];
+  participantAgentIds?: readonly string[];
+  messages?: readonly Pick<Message, "channel" | "senderType" | "agentId" | "content" | "status">[];
+  activeAgents?: readonly string[];
+  presets?: readonly CatCafePreset[];
+}
 
+const TOPIC_GROUP_TOKENS = new Set(["topic", "thread", "本帖", "本话题"]);
+
+function parseExplicitMentions(
+  text: string,
+  table: ReturnType<typeof buildMentionAliasTable>,
+  availSet: ReadonlySet<string>,
+  availOrder: readonly string[],
+  participants: readonly string[],
+): {
+  matched: string[];
+  ideateTag: boolean;
+  executeTag: boolean;
+  critiqueTag: boolean;
+} {
+  const tokens = findInlineTokensInText(text, table, { maskCode: true });
   const matched: string[] = [];
   const added = new Set<string>();
   const add = (id: string) => {
@@ -47,7 +63,12 @@ export function computeDraftRoutingPreview(
 
   for (const tok of tokens) {
     if (tok.kind === "group") {
-      for (const id of availOrder) add(id);
+      const groupName = text.slice(tok.start + 1, tok.end).toLowerCase();
+      const pool =
+        TOPIC_GROUP_TOKENS.has(groupName) && participants.length > 0
+          ? participants
+          : availOrder;
+      for (const id of pool) add(id);
     } else if (tok.kind === "mention" && tok.agent) {
       add(tok.agent.id);
     } else if (tok.kind === "mode") {
@@ -58,33 +79,169 @@ export function computeDraftRoutingPreview(
     }
   }
 
-  const explicit = matched.length > 0;
+  return { matched, ideateTag, executeTag, critiqueTag };
+}
 
+/**
+ * Mirrors internal/engine/engine.go PreviewRouting + ResolveExplicitOrFallback synchronously
+ * so switching topics renders the exact target on frame 1 with zero empty-pill flicker.
+ */
+export function computeTopicRoutingPreview(
+  input: TopicRoutingPreviewInput,
+): RoutingDecision {
+  const {
+    text,
+    agents,
+    leadAgentId = "",
+    preferredAgentIds = [],
+    participantAgentIds = [],
+    messages = [],
+    activeAgents = [],
+    presets = [],
+  } = input;
+
+  const availAgents = agents.filter((a) => isAgentReady(a));
+  const availOrder = availAgents.map((a) => a.id);
+  const availSet = new Set(availOrder);
+  const table = buildMentionAliasTable(availAgents, presets);
+
+  const validPreferred: string[] = [];
+  const preferredSeen = new Set<string>();
+  for (const id of preferredAgentIds) {
+    if (availSet.has(id) && !preferredSeen.has(id)) {
+      preferredSeen.add(id);
+      validPreferred.push(id);
+    }
+  }
+
+  const participants: string[] = [];
+  const partSet = new Set<string>();
+  const addPart = (id: string | undefined) => {
+    const clean = (id ?? "").trim();
+    if (clean && availSet.has(clean) && !partSet.has(clean)) {
+      partSet.add(clean);
+      participants.push(clean);
+    }
+  };
+  for (const id of validPreferred) addPart(id);
+  for (const m of messages) {
+    if (m.channel !== "dm" && m.senderType === "agent" && m.agentId) {
+      addPart(m.agentId);
+    }
+  }
+  if (messages.length === 0) {
+    for (const id of participantAgentIds) addPart(id);
+  }
+
+  const { matched, ideateTag, executeTag, critiqueTag } = parseExplicitMentions(
+    text,
+    table,
+    availSet,
+    availOrder,
+    participants,
+  );
+
+  const activeOrdered: string[] = [];
+  const activeSet = new Set<string>();
+  for (const rawId of activeAgents) {
+    const id = rawId.trim();
+    if (id && !activeSet.has(id)) {
+      activeSet.add(id);
+      activeOrdered.push(id);
+    }
+  }
+
+  const explicit = matched.length > 0;
   let targetAgentIds = matched;
   let layer = "layer1_explicit";
   let reason = "";
 
   if (!explicit) {
-    layer = "fallback";
-    const trimmedLead = leadAgentId.trim();
-    if (trimmedLead && availSet.has(trimmedLead)) {
-      targetAgentIds = [trimmedLead];
-      reason = tr("默认交给话题统筹", "Default to topic lead");
-    } else if (availOrder.length > 0) {
-      targetAgentIds = [availOrder[0]];
-      reason = tr("默认交给可用成员", "Default to available member");
+    if (activeOrdered.length > 0) {
+      targetAgentIds = activeOrdered;
+      layer = "layer1_steer";
+      reason = "将实时插话给正在干活的成员";
     } else {
-      targetAgentIds = [];
+      layer = "fallback";
+      if (ideateTag && validPreferred.length > 1) {
+        targetAgentIds = validPreferred;
+        reason = "按 #ideate 并行交给偏好成员";
+      }
+      if (targetAgentIds.length === 0) {
+        const trimmedLead = leadAgentId.trim();
+        if (trimmedLead && availSet.has(trimmedLead)) {
+          targetAgentIds = [trimmedLead];
+          reason = "默认交给话题统筹";
+        }
+      }
+      if (targetAgentIds.length === 0) {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const m = messages[i];
+          if (m.channel === "dm") continue;
+          if (m.senderType === "user") {
+            const prev = parseExplicitMentions(
+              m.content,
+              table,
+              availSet,
+              availOrder,
+              participants,
+            ).matched;
+            if (prev.length > 0) {
+              targetAgentIds = [prev[0]];
+              reason = "沿用上次 @ 的首位成员";
+              break;
+            }
+          }
+        }
+      }
+      if (targetAgentIds.length === 0) {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const m = messages[i];
+          if (m.channel === "dm") continue;
+          if (m.senderType === "agent" && m.status === "complete" && m.agentId && availSet.has(m.agentId)) {
+            targetAgentIds = [m.agentId];
+            reason = "沿用最近回复的成员";
+            break;
+          }
+        }
+      }
+      if (targetAgentIds.length === 0 && messages.length === 0) {
+        for (let i = participantAgentIds.length - 1; i >= 0; i--) {
+          const id = participantAgentIds[i]?.trim();
+          if (id && availSet.has(id)) {
+            targetAgentIds = [id];
+            reason = "沿用最近回复的成员";
+            break;
+          }
+        }
+      }
+      if (targetAgentIds.length === 0 && validPreferred.length > 0) {
+        targetAgentIds = [validPreferred[0]];
+        reason = "默认交给话题偏好成员";
+      }
+      if (targetAgentIds.length === 0 && availOrder.length > 0) {
+        targetAgentIds = [availOrder[0]];
+        reason = "默认交给可用成员";
+      }
     }
   }
 
   let mode: "execute" | "ideate" = "execute";
-  if (ideateTag) mode = "ideate";
-  else if (executeTag) mode = "execute";
-  else if (targetAgentIds.length >= 2) mode = "ideate";
+  if (layer === "layer1_steer") {
+    mode = "ideate";
+  } else if (ideateTag) {
+    mode = "ideate";
+  } else if (executeTag) {
+    mode = "execute";
+  } else if (targetAgentIds.length >= 2) {
+    mode = "ideate";
+  }
+
+  const steeredAgentIds = targetAgentIds.filter((id) => activeSet.has(id));
 
   return {
     targetAgentIds,
+    steeredAgentIds: steeredAgentIds.length > 0 ? steeredAgentIds : undefined,
     mode,
     critique: critiqueTag,
     explicit,
@@ -92,6 +249,57 @@ export function computeDraftRoutingPreview(
     reason,
   };
 }
+
+/**
+ * Mirrors internal/engine/mention.go ResolveExplicitOrFallback for a new-topic draft
+ * (before a topicId exists on the backend), sharing the exact same single-source-of-truth
+ * mention parser (`buildMentionAliasTable` + `findInlineTokensInText`) used by composer highlighting.
+ */
+export function computeDraftRoutingPreview(
+  text: string,
+  agents: Agent[],
+  leadAgentId = "",
+  presets: readonly CatCafePreset[] = [],
+): RoutingDecision {
+  return computeTopicRoutingPreview({
+    text,
+    agents,
+    leadAgentId,
+    presets,
+  });
+}
+
+function sameStringList(a?: readonly string[], b?: readonly string[]): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    if (a![i] !== b![i]) return false;
+  }
+  return true;
+}
+
+export function sameRoutingDecision(
+  a: RoutingDecision | null | undefined,
+  b: RoutingDecision | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.explicit === b.explicit &&
+    a.mode === b.mode &&
+    Boolean(a.critique) === Boolean(b.critique) &&
+    (a.layer ?? "") === (b.layer ?? "") &&
+    (a.reason ?? "") === (b.reason ?? "") &&
+    sameStringList(a.targetAgentIds, b.targetAgentIds) &&
+    sameStringList(a.steeredAgentIds, b.steeredAgentIds)
+  );
+}
+
+export type TopicRoutingMeta = Pick<
+  Topic,
+  "leadAgentId" | "preferredAgentIds" | "participantAgentIds"
+>;
 
 function fallbackShortTag(reason: string | undefined, targetCount: number): string {
   const r = (reason ?? "").trim();
@@ -104,6 +312,10 @@ function fallbackShortTag(reason: string | undefined, targetCount: number): stri
 
 function localizeRoutingReason(reason: string): string {
   switch (reason) {
+    case "将实时插话给正在干活的成员":
+      return tr("将实时插话给正在干活的成员", "Will steer active member(s) live");
+    case "按 #ideate 并行交给偏好成员":
+      return tr("按 #ideate 并行交给偏好成员", "Parallel to preferred members (#ideate)");
     case "默认交给话题统筹":
       return tr("默认交给话题统筹", "Default to topic lead");
     case "沿用上次 @ 的首位成员":
