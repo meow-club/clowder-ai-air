@@ -233,6 +233,72 @@ test("media kind, OS file manager labels, and Windows inline code refs", () => {
   assert.equal(parseCodePathRef("v2.0.1"), null);
 });
 
+test("parseCodePathRef rejects multi-segment API/route paths while preserving real POSIX paths", () => {
+  // Multi-segment HTTP endpoints, route templates, query strings, and bare root segments must stay plain inline code.
+  const rejected = [
+    "/api/v1/health",
+    "/api/v1/topics",
+    "/api/v1/library/skills",
+    "/v1/chat/completions",
+    "/v2/models",
+    "/auth/callback",
+    "/users/profile",
+    "/users/:id",
+    "/api/v1/topics/:id/messages",
+    "/api/v1/topics/{id}",
+    "/api/v1/ingest/{sourceId}",
+    "/api/v1/topics?limit=20",
+    "/api/v1/openapi.json",
+    "/v1/models/gpt-4.1",
+    "/api/v1/",
+    "/auth/callback/",
+    "/static/*filepath",
+    "/home/:tab",
+    "/dev/status?verbose=1",
+    "/robots.txt",
+    "/index.html",
+    "/tmp",
+    "/home",
+    "/Users",
+  ];
+  for (const sample of rejected) {
+    assert.equal(parseCodePathRef(sample), null, `expected route/non-file ${sample} to be rejected`);
+  }
+
+  // Real POSIX absolute paths (standard roots, extensionless system files, dirs, file://, and non-root files with ext/line)
+  const accepted: Array<{ input: string; path: string; isDir?: boolean; startLine?: number; endLine?: number }> = [
+    { input: "/Users/alice/repo/Makefile", path: "/Users/alice/repo/Makefile" },
+    { input: "/home/alice/project/README", path: "/home/alice/project/README" },
+    { input: "/tmp/out", path: "/tmp/out" },
+    { input: "/tmp/out.log", path: "/tmp/out.log" },
+    { input: "/tmp/", path: "/tmp/", isDir: true },
+    { input: "/etc/hosts", path: "/etc/hosts" },
+    { input: "/etc/hosts:10", path: "/etc/hosts", startLine: 10 },
+    { input: "/var/log/syslog", path: "/var/log/syslog" },
+    { input: "/opt/homebrew/bin/go", path: "/opt/homebrew/bin/go" },
+    { input: "/private/var/folders/xx/foo", path: "/private/var/folders/xx/foo" },
+    { input: "/mnt/c/Users/alice/notes", path: "/mnt/c/Users/alice/notes" },
+    { input: "/nix/store/abc-pkg/bin/tool", path: "/nix/store/abc-pkg/bin/tool" },
+    { input: "file:///api/v1/health", path: "/api/v1/health" },
+    { input: "file:///custom/noext/doc", path: "/custom/noext/doc" },
+    { input: "/repo/a.ts", path: "/repo/a.ts" },
+    { input: "/app/Dockerfile", path: "/app/Dockerfile" },
+    { input: "/abs/path/My Video.mp4", path: "/abs/path/My Video.mp4" },
+    { input: "/workspace/handler:42", path: "/workspace/handler", startLine: 42 },
+    { input: "/custom/script#L12-L20", path: "/custom/script", startLine: 12, endLine: 20 },
+    { input: "~/notes/todo", path: "~/notes/todo" },
+    { input: "internal/server/", path: "internal/server/", isDir: true },
+  ];
+  for (const tc of accepted) {
+    const parsed = parseCodePathRef(tc.input);
+    assert.ok(parsed, `expected local path ${tc.input} to be recognized`);
+    assert.equal(parsed.path, tc.path);
+    assert.equal(parsed.isDir, tc.isDir);
+    assert.equal(parsed.startLine, tc.startLine);
+    assert.equal(parsed.endLine, tc.endLine);
+  }
+});
+
 test("ReactMarkdown + rehypeNormalizeLocalFileHrefs + rehypeSanitize preserves file:line and Windows links while blocking XSS", () => {
   const schema = {
     ...defaultSchema,

@@ -201,10 +201,31 @@ const KNOWN_BARE_FILENAMES = new Set([
   "tsconfig.json", "vite.config.ts", ".gitignore",
 ]);
 
+const KNOWN_POSIX_ROOT_DIRS = new Set([
+  // macOS / BSD
+  "Users", "Applications", "Library", "System", "Volumes", "private",
+  // Linux / FHS & Nix
+  "home", "root", "tmp", "var", "etc", "opt", "usr",
+  "bin", "sbin", "lib", "lib64", "dev", "proc", "sys", "run",
+  "mnt", "media", "srv", "boot", "nix",
+]);
+
 const EXPLICIT_WIN_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 const EXPLICIT_WIN_UNC_RE = /^\\\\[^\\]+\\[^\\]+/;
 const EXPLICIT_POSIX_SHELL_NOISE_RE = /["'|;&<>`]|(?:\s(?:&&|\|\||->|=>|=|-{1,2}[A-Za-z])\s?)/;
 const EXPLICIT_REGEX_LITERAL_RE = /^\/(?:[^/\s]*[\\^$*+?()[\]{}|][^/\s]*)\/[gimsuvy]*$/;
+// HTTP/router syntax markers: query string (`?a=1`), `:param` segment, `{param}` segment, or `*` wildcard segment.
+const EXPLICIT_ROUTE_SYNTAX_RE =
+  /\?|(?:^|\/)(?::[A-Za-z_][A-Za-z0-9_-]*|\{[^/\s{}]+\}|\*[^/\s]*)(?:\/|$)/;
+const EXPLICIT_API_ROOT_RE = /^(?:api|v\d+(?:\.\d+)?)$/i;
+
+function hasKnownFileBasename(base: string): boolean {
+  if (KNOWN_BARE_FILENAMES.has(base)) return true;
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return false;
+  const ext = base.slice(dotIdx + 1).toLowerCase();
+  return KNOWN_CODE_EXTENSIONS.has(ext);
+}
 
 export interface CodePathRef {
   raw: string;
@@ -293,17 +314,36 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
     }
     const base = trimmedPath.split(/[\\/]/).pop() ?? "";
     if (!base || base === "." || base === "..") return null;
-    // Require at least two path levels for extensionless POSIX paths (e.g. `/Users/me/dir` or `/tmp/file`)
-    // unless it explicitly ends with `/` (e.g. `/tmp/`), avoiding false positives on `/api` or `/login`.
-    if (
-      !fromFileURI &&
-      !trailingSlash &&
-      s.startsWith("/") &&
-      !base.includes(".") &&
-      trimmedPath.split("/").filter(Boolean).length < 2
-    ) {
-      return null;
+
+    if (!fromFileURI && s.startsWith("/")) {
+      if (EXPLICIT_ROUTE_SYNTAX_RE.test(s)) {
+        return null;
+      }
+      const segments = trimmedPath.split("/").filter(Boolean);
+      const firstSeg = segments[0] ?? "";
+      if (EXPLICIT_API_ROOT_RE.test(firstSeg)) {
+        return null;
+      }
+      if (KNOWN_POSIX_ROOT_DIRS.has(firstSeg)) {
+        // Require at least 2 segments unless explicitly marked as a directory (e.g. `/tmp/`),
+        // avoiding false positives on bare `/home` or `/tmp`.
+        if (!trailingSlash && segments.length < 2) {
+          return null;
+        }
+      } else {
+        // Non-standard root (e.g. `/auth/callback`, `/users/profile`, `/repo/a.ts`):
+        // require >=2 segments AND strong file evidence (known extension/filename or explicit line ref),
+        // preventing HTTP routes and single-segment web root URLs from becoming clickable file chips.
+        if (trailingSlash || segments.length < 2) {
+          return null;
+        }
+        const hasLineRef = startLine !== undefined;
+        if (!hasKnownFileBasename(base) && !(hasLineRef && !/\s/.test(s))) {
+          return null;
+        }
+      }
     }
+
     return {
       raw,
       path: s,

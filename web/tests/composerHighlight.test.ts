@@ -191,6 +191,22 @@ test("formatLocalPathInsertText and tokenizeComposerHighlights support spaces, f
   );
 });
 
+test("tokenizeComposerHighlights: keeps multi-segment API/route inline code plain while folding real POSIX paths", () => {
+  const input =
+    "检查 `/api/v1/health`、`/v1/chat/completions`、`/users/:id`、`/api/v1/topics/{id}` 和 `/auth/callback`，以及 `/etc/hosts` 和 `/tmp/out.log` ";
+  const segs = tokenizeComposerHighlights(input, AGENTS, PRESETS, input.length);
+  assert.equal(segs.map((s) => s.text).join(""), input);
+
+  const fileSegs = segs.filter((s) => s.kind === "file");
+  assert.deepEqual(
+    fileSegs.map((s) => ({ text: s.text, label: s.fileLabel })),
+    [
+      { text: "`/etc/hosts`", label: "hosts" },
+      { text: "`/tmp/out.log`", label: "out.log" },
+    ],
+  );
+});
+
 test("work token formatting, parsing, and composer work pill tokenization", () => {
   const sampleWork: Work = {
     id: "work-1",
