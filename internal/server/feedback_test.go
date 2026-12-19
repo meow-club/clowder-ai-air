@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -22,7 +23,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("CLOWDER_FAKE_GH") == "1" {
 		os.Exit(runFakeGH())
 	}
-	os.Exit(m.Run())
+	restore := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+	code := m.Run()
+	restore()
+	os.Exit(code)
 }
 
 func runFakeGH() int {
