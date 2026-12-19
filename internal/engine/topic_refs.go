@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -140,6 +141,25 @@ func (e *Engine) resolveReferencedTopicHints(ctx context.Context, currentTopicID
 }
 
 func formatTopicStatusLabel(status store.TopicStatus, archived bool) string {
+	return formatTopicStatusLabelForLocale(status, archived, i18n.LocaleZhCN)
+}
+
+func formatTopicStatusLabelForLocale(status store.TopicStatus, archived bool, loc i18n.Locale) string {
+	if i18n.IsEnglish(loc) {
+		if archived {
+			return "Archived"
+		}
+		switch status {
+		case store.TopicWorking:
+			return "Working"
+		case store.TopicNeedsReply:
+			return "Needs Reply"
+		case store.TopicError:
+			return "Error"
+		default:
+			return "Idle"
+		}
+	}
 	if archived {
 		return "已归档"
 	}
@@ -156,10 +176,37 @@ func formatTopicStatusLabel(status store.TopicStatus, archived bool) string {
 }
 
 func formatReferencedTopicsBlock(hints []ReferencedTopicHint) string {
+	return formatReferencedTopicsBlockForLocale(hints, i18n.LocaleZhCN)
+}
+
+func formatReferencedTopicsBlockForLocale(hints []ReferencedTopicHint, loc i18n.Locale) string {
 	if len(hints) == 0 {
 		return ""
 	}
 	var b strings.Builder
+	if i18n.IsEnglish(loc) {
+		b.WriteString("[Other Topics Referenced in This Message]")
+		for _, h := range hints {
+			title := strings.TrimSpace(h.Title)
+			if title == "" {
+				title = "Untitled Topic"
+			}
+			meta := []string{
+				fmt.Sprintf("ID: `%s`", h.TopicID),
+				fmt.Sprintf("status: %s", formatTopicStatusLabelForLocale(h.Status, h.Archived, loc)),
+			}
+			if len(h.ActiveAgents) > 0 {
+				meta = append(meta, fmt.Sprintf("working: %s", strings.Join(h.ActiveAgents, ", ")))
+			}
+			if len(h.ProjectPaths) > 0 {
+				meta = append(meta, fmt.Sprintf("cwd: `%s`", strings.Join(h.ProjectPaths, "`, `")))
+			}
+			fmt.Fprintf(&b, "\n- \"%s\" (%s)", title, strings.Join(meta, ", "))
+			fmt.Fprintf(&b, "\n  - Read transcript: `\"$CLOWDER_BIN\" session read \"clowder:%s\"`", h.TopicID)
+			fmt.Fprintf(&b, "\n  - Peek status: `\"$CLOWDER_BIN\" peer peek %s`", h.TopicID)
+		}
+		return b.String()
+	}
 	b.WriteString("[本条消息引用的其他话题]")
 	for _, h := range hints {
 		title := strings.TrimSpace(h.Title)
@@ -168,7 +215,7 @@ func formatReferencedTopicsBlock(hints []ReferencedTopicHint) string {
 		}
 		meta := []string{
 			fmt.Sprintf("ID: `%s`", h.TopicID),
-			fmt.Sprintf("状态: %s", formatTopicStatusLabel(h.Status, h.Archived)),
+			fmt.Sprintf("状态: %s", formatTopicStatusLabelForLocale(h.Status, h.Archived, loc)),
 		}
 		if len(h.ActiveAgents) > 0 {
 			meta = append(meta, fmt.Sprintf("正在回复: %s", strings.Join(h.ActiveAgents, "、")))

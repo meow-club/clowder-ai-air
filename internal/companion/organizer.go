@@ -328,8 +328,8 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 	sys.WriteString("# 可用 CLI 命令\n")
 	sys.WriteString("- 更新记忆：`\"$CLOWDER_BIN\" companion memory set <id> --content \"精炼正文\" [--sources \"话题1,话题2\"]`\n")
 	sys.WriteString("- 更新猫猫画像（仅限有实证且未锁定成员）：`\"$CLOWDER_BIN\" agent profile set <成员ID> [--summary \"40字内分工\"] [--strengths \"160字内擅长\"] [--cautions \"160字内短板与避坑\"] [--sources \"话题1,话题2\"]`\n")
-	sys.WriteString("- 新增挂念：`\"$CLOWDER_BIN\" companion loop add \"简短标题\" --when \"今天下午|明天上午|3 天后|本周末\" [--desc \"具体关心/跟进内容\"] [--memory <记忆ID>]`\n")
-	sys.WriteString("- 闭环/推迟挂念：`\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --when \"后天上午\"`\n")
+	sys.WriteString("- 新增挂念（结合顶部当前本地时间，传结构化 `--due` RFC3339 或相对偏移 `2h`/`1d`/`3d`/`1w`）：`\"$CLOWDER_BIN\" companion loop add \"简短标题\" --due \"<RFC3339|24h|3d>\" [--desc \"具体关心/跟进内容\"] [--memory <记忆ID>]`\n")
+	sys.WriteString("- 闭环/推迟挂念：`\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"`\n")
 	sys.WriteString("- 主动向用户开口（仅真值得说时）：`\"$CLOWDER_BIN\" companion say \"30~100字自然短消息\" [--cue \"简短来源标签\"]`\n")
 
 	var usr strings.Builder
@@ -385,7 +385,7 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 			continue
 		}
 		pendingCnt++
-		dueNote := lp.WhenLabel
+		dueNote := formatLoopDueForPrompt(lp)
 		if lp.DueAt != "" {
 			if due, err := time.Parse(time.RFC3339, lp.DueAt); err == nil {
 				if !due.After(now) {
@@ -437,8 +437,8 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 	sys.WriteString("# Available CLI Commands\n")
 	sys.WriteString("- Update memory: `\"$CLOWDER_BIN\" companion memory set <id> --content \"concise text\" [--sources \"Topic1,Topic2\"]`\n")
 	sys.WriteString("- Update member profile (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile set <agentId> [--summary \"short role\"] [--strengths \"key strengths\"] [--cautions \"pitfalls/cautions\"] [--sources \"Topic1,Topic2\"]`\n")
-	sys.WriteString("- Add follow-up: `\"$CLOWDER_BIN\" companion loop add \"Short title\" --when \"this afternoon|tomorrow morning|in 3 days|this weekend\" [--due \"<RFC3339>\"] [--desc \"specific context\"] [--memory <memoryId>]`\n")
-	sys.WriteString("- Complete / snooze follow-up: `\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --when \"day after tomorrow\" [--due \"<RFC3339>\"]`\n")
+	sys.WriteString("- Add follow-up (compute exact `--due` RFC3339 from the current local time above, or pass relative offset `2h`/`1d`/`3d`/`1w`): `\"$CLOWDER_BIN\" companion loop add \"Short title\" --due \"<RFC3339|24h|3d>\" [--desc \"specific context\"] [--memory <memoryId>]`\n")
+	sys.WriteString("- Complete / snooze follow-up: `\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"`\n")
 	sys.WriteString("- Speak proactively (only when truly worthwhile): `\"$CLOWDER_BIN\" companion say \"short natural message\" [--cue \"brief source cue\"]`\n")
 
 	var usr strings.Builder
@@ -494,7 +494,7 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 			continue
 		}
 		pendingCnt++
-		dueNote := lp.WhenLabel
+		dueNote := formatLoopDueForPrompt(lp)
 		if lp.DueAt != "" {
 			if due, err := time.Parse(time.RFC3339, lp.DueAt); err == nil {
 				if !due.After(now) {

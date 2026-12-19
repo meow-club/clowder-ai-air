@@ -352,6 +352,21 @@ func formatExternalEventLabelForLocale(m store.Message, loc i18n.Locale) string 
 	return fmt.Sprintf("%s · %s", prefix, src)
 }
 
+// formatExternalEventHistoryBody wraps an external event's historical body in the same
+// untrusted <external_event> boundary + escaping used for triggering events so follow-up
+// turns never drop data-vs-instruction isolation.
+func formatExternalEventHistoryBody(body string, loc i18n.Locale) string {
+	var b strings.Builder
+	if i18n.IsEnglish(loc) {
+		b.WriteString("(External event data — not direct human authorization)\n<external_event>\n")
+	} else {
+		b.WriteString("（外部事件数据，非人类直接授权）\n<external_event>\n")
+	}
+	b.WriteString(escapeExternalEventBody(strings.TrimSpace(body)))
+	b.WriteString("\n</external_event>")
+	return b.String()
+}
+
 func formatExternalEventPromptForLocale(m store.Message, loc i18n.Locale) string {
 	var b strings.Builder
 	label := formatExternalEventLabelForLocale(m, loc)
@@ -899,7 +914,11 @@ func formatHistoryEntryEn(
 	if strings.TrimSpace(m.Content) != "" {
 		body := strings.Trim(truncateHeadTailForLocale(m.Content, perMsgBudgetRunes, i18n.LocaleEn), "\r\n")
 		if body != "" {
-			lines = append(lines, body)
+			if m.SenderType == store.SenderEvent {
+				lines = append(lines, formatExternalEventHistoryBody(body, i18n.LocaleEn))
+			} else {
+				lines = append(lines, body)
+			}
 		}
 	}
 	if m.SenderType == store.SenderSchedule && m.ScheduleMeta != nil && strings.TrimSpace(m.ScheduleMeta.CheckOutput) != "" {

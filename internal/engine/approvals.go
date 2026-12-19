@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -413,7 +414,8 @@ func (e *Engine) ResolveApproval(ctx context.Context, in ResolveApprovalInput) (
 	e.reconcileTopicAfterApprovalChange(ctx, settled.TopicID)
 
 	// Dual-channel receipt back to origin topic + proposing agent.
-	receiptText := formatApprovalReceipt(settled)
+	loc := e.resolvedLocale(ctx)
+	receiptText := formatApprovalReceiptForLocale(settled, loc)
 	receiptMsg, msgErr := e.store.CreateMessage(ctx, store.Message{
 		TopicID:          settled.TopicID,
 		Channel:          store.ChannelPublic,
@@ -518,14 +520,54 @@ func (e *Engine) deliverApprovalReceiptToAgent(settled store.Approval, receiptMs
 	if !shouldWake {
 		return
 	}
-	note := "人类已完成审批/拍板，请按回执结果继续处理"
+	loc := e.resolvedLocale(context.Background())
+	note := i18n.Pick(loc, "人类已完成审批/拍板，请按回执结果继续处理", "The user has resolved the approval/decision—proceed according to the receipt.")
 	if settled.Status == store.ApprovalRejected {
-		note = "人类拒绝了你的提案，请根据拒绝原因调整方案"
+		note = i18n.Pick(loc, "人类拒绝了你的提案，请根据拒绝原因调整方案", "The user rejected your proposal—adjust your plan based on their reason.")
 	}
 	_ = e.dispatchTargets(settled.TopicID, []string{targetAgent}, ModeExecute, receiptMsg, false, note, "", 0, "")
 }
 
 func formatApprovalReceipt(a store.Approval) string {
+	return formatApprovalReceiptForLocale(a, i18n.LocaleZhCN)
+}
+
+func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
+	if i18n.IsEnglish(loc) {
+		var parts []string
+		if a.Kind == store.ApprovalKindDecision {
+			if a.Status == store.ApprovalApproved {
+				parts = append(parts, fmt.Sprintf("[Decision Receipt] Selected \"%s\" (for \"%s\")", a.ChosenOption, a.Title))
+			} else {
+				parts = append(parts, fmt.Sprintf("[Decision Receipt] Declined \"%s\"", a.Title))
+			}
+			if a.DecisionReason != "" {
+				parts = append(parts, "Note: "+a.DecisionReason)
+			}
+			return strings.Join(parts, " · ")
+		}
+
+		if a.Status == store.ApprovalApproved {
+			parts = append(parts, fmt.Sprintf("[Approval Receipt] Approved \"%s\" (%s)", a.Title, a.ActionType))
+			switch a.ExecStatus {
+			case store.ApprovalExecSucceeded:
+				if a.ExecSummary != "" {
+					parts = append(parts, "Result: "+a.ExecSummary)
+				} else {
+					parts = append(parts, "Executed on server")
+				}
+			case store.ApprovalExecFailed:
+				parts = append(parts, "Execution failed: "+a.ExecError)
+			}
+		} else {
+			parts = append(parts, fmt.Sprintf("[Approval Receipt] Rejected \"%s\" (%s)", a.Title, a.ActionType))
+			if a.DecisionReason != "" {
+				parts = append(parts, "Reason: "+a.DecisionReason)
+			}
+		}
+		return strings.Join(parts, " · ")
+	}
+
 	var parts []string
 	if a.Kind == store.ApprovalKindDecision {
 		if a.Status == store.ApprovalApproved {

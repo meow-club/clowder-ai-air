@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -170,14 +171,29 @@ func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
 		if explicitMatched {
 			continue
 		}
-		// Priority 3: implicit default names (current resolved name + cross-style/cross-locale aliases) for non-custom agents.
+		// Priority 3: active default Name/DisplayName for non-custom agents.
+		activeDefaultMatched := false
 		for _, a := range agents {
 			if a.CustomName || !a.IsCallable() {
 				continue
 			}
-			candidates := append([]string{a.Name, a.DisplayName}, store.ImplicitMentionAliases(a)...)
+			if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
+				strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
+				activeDefaultMatched = true
+				addIfCallable(a)
+				break
+			}
+		}
+		if activeDefaultMatched {
+			continue
+		}
+		// Priority 4: cross-style / cross-locale implicit preset aliases for non-custom agents.
+		for _, a := range agents {
+			if a.CustomName || !a.IsCallable() {
+				continue
+			}
 			matched := false
-			for _, c := range candidates {
+			for _, c := range store.ImplicitMentionAliases(a) {
 				if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c, "@"))) == tok {
 					matched = true
 					break
@@ -413,7 +429,8 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		agentNames[a.ID] = a.DisplayName
 	}
 
-	steerPayload := formatExternalEventPrompt(eventMsg)
+	evLoc := e.resolvedLocale(ctx)
+	steerPayload := formatExternalEventPromptForLocale(eventMsg, evLoc)
 	steerMeta := &steerContext{
 		senderName: eventMsg.SenderName,
 		preview:    summarizeSteerPreview(eventMsg.Content, nil),
@@ -444,7 +461,11 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 				names = append(names, id)
 			}
 		}
-		eventMsg.RoutingNote = fmt.Sprintf("已实时注入给 %s", strings.Join(names, "、"))
+		if i18n.IsEnglish(evLoc) {
+			eventMsg.RoutingNote = fmt.Sprintf("Steered live to %s", strings.Join(names, ", "))
+		} else {
+			eventMsg.RoutingNote = fmt.Sprintf("已实时注入给 %s", strings.Join(names, "、"))
+		}
 		_ = e.store.UpdateMessage(context.Background(), eventMsg)
 		e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
 	} else if routingNote != "" {

@@ -1,9 +1,7 @@
-import { isAgentReady, type Agent, type RoutingDecision } from "./api.ts";
+import { isAgentReady, type Agent, type CatCafePreset, type RoutingDecision } from "./api.ts";
 import {
   buildMentionAliasTable,
-  GROUP_MENTION_TOKENS,
-  isMentionBoundaryAfter,
-  isMentionBoundaryBefore,
+  findInlineTokensInText,
 } from "./composerHighlight.ts";
 
 export interface RoutingPreviewSummary {
@@ -16,45 +14,23 @@ export interface RoutingPreviewSummary {
   tooltip: string;
 }
 
-function stripNonMentionText(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`[^`]+`/g, " ")
-    .replace(/https?:\/\/\S+/g, " ")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
-}
-
-function hasHashTag(text: string, tag: string): boolean {
-  const low = stripNonMentionText(text).toLowerCase();
-  const target = `#${tag.toLowerCase()}`;
-  let pos = 0;
-  while (pos < low.length) {
-    const i = low.indexOf(target, pos);
-    if (i < 0) return false;
-    const after = i + target.length;
-    if (isMentionBoundaryBefore(low, i) && isMentionBoundaryAfter(low, after)) {
-      return true;
-    }
-    pos = i + 1;
-  }
-  return false;
-}
-
 /**
  * Mirrors internal/engine/mention.go ResolveExplicitOrFallback for a new-topic draft
- * (before a topicId exists on the backend).
+ * (before a topicId exists on the backend), sharing the exact same single-source-of-truth
+ * mention parser (`buildMentionAliasTable` + `findInlineTokensInText`) used by composer highlighting.
  */
 export function computeDraftRoutingPreview(
   text: string,
   agents: Agent[],
   leadAgentId = "",
+  presets: readonly CatCafePreset[] = [],
 ): RoutingDecision {
   const availAgents = agents.filter((a) => isAgentReady(a));
   const availOrder = availAgents.map((a) => a.id);
   const availSet = new Set(availOrder);
-  const table = buildMentionAliasTable(availAgents);
+  const table = buildMentionAliasTable(availAgents, presets);
+  const tokens = findInlineTokensInText(text, table, { maskCode: true });
 
-  const low = stripNonMentionText(text).toLowerCase();
   const matched: string[] = [];
   const added = new Set<string>();
   const add = (id: string) => {
@@ -64,38 +40,23 @@ export function computeDraftRoutingPreview(
     }
   };
 
-  for (let i = 0; i < low.length; i++) {
-    if (low[i] !== "@" || !isMentionBoundaryBefore(low, i)) continue;
-    const rest = low.slice(i + 1);
+  let ideateTag = false;
+  let executeTag = false;
+  let critiqueTag = false;
 
-    let consumed = 0;
-    for (const grp of GROUP_MENTION_TOKENS) {
-      if (rest.startsWith(grp) && isMentionBoundaryAfter(rest, grp.length)) {
-        for (const id of availOrder) add(id);
-        consumed = grp.length;
-        break;
-      }
-    }
-    if (consumed > 0) {
-      i += consumed;
-      continue;
-    }
-
-    for (const entry of table) {
-      if (
-        rest.startsWith(entry.aliasLower) &&
-        isMentionBoundaryAfter(rest, entry.aliasLower.length)
-      ) {
-        add(entry.agent.id);
-        i += entry.aliasLower.length;
-        break;
-      }
+  for (const tok of tokens) {
+    if (tok.kind === "group") {
+      for (const id of availOrder) add(id);
+    } else if (tok.kind === "mention" && tok.agent) {
+      add(tok.agent.id);
+    } else if (tok.kind === "mode") {
+      const modeName = text.slice(tok.start + 1, tok.end).toLowerCase();
+      if (modeName === "ideate") ideateTag = true;
+      else if (modeName === "execute") executeTag = true;
+      else if (modeName === "critique") critiqueTag = true;
     }
   }
 
-  const ideateTag = hasHashTag(text, "ideate");
-  const executeTag = hasHashTag(text, "execute");
-  const critiqueTag = hasHashTag(text, "critique");
   const explicit = matched.length > 0;
 
   let targetAgentIds = matched;

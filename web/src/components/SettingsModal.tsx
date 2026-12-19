@@ -34,7 +34,7 @@ import {
   type Project,
   type UIStyle,
 } from "../lib/api";
-import { useI18n, type MessageKey } from "../lib/i18n";
+import { useI18n, type StaticMessageKey } from "../lib/i18n";
 import {
   AVATAR_GLYPH_SENTINEL,
   findCatCafePreset,
@@ -132,7 +132,7 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-const TAB_TITLE_KEYS: Record<SettingsTab, MessageKey> = {
+const TAB_TITLE_KEYS: Record<SettingsTab, StaticMessageKey> = {
   general: "settings.tab.general",
   members: "settings.tab.members",
   accounts: "settings.tab.accounts",
@@ -268,7 +268,8 @@ export function SettingsModal({
       const agentId = targetDraft.id;
       if (deletedAgentIdsRef.current.has(agentId)) return;
 
-      const parsed = buildMemberUpdatePayload(targetDraft, targetAliasesText);
+      const saved = savedAgentByIdRef.current.get(agentId);
+      const parsed = buildMemberUpdatePayload(targetDraft, targetAliasesText, saved);
       if (!parsed.ok) {
         if (mountedRef.current && activeAgentIdRef.current === agentId) {
           clearMemberNoticeTimer();
@@ -278,7 +279,6 @@ export function SettingsModal({
         return;
       }
 
-      const saved = savedAgentByIdRef.current.get(agentId);
       if (saved && !hasMemberChanges(parsed.payload, saved)) {
         if (mountedRef.current && activeAgentIdRef.current === agentId) {
           setMemberErr("");
@@ -347,8 +347,8 @@ export function SettingsModal({
       void persistMember(latest.draft, latest.aliasesText);
       return;
     }
-    const parsed = buildMemberUpdatePayload(latest.draft, latest.aliasesText);
     const saved = savedAgentByIdRef.current.get(latest.draft.id);
+    const parsed = buildMemberUpdatePayload(latest.draft, latest.aliasesText, saved);
     if (parsed.ok && (!saved || hasMemberChanges(parsed.payload, saved))) {
       void persistMember(latest.draft, latest.aliasesText);
     }

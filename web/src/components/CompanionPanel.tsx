@@ -22,10 +22,69 @@ import {
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
+import { useI18n } from "../lib/i18n";
 import "./CompanionPanel.css";
 
 const ALL_TOKEN = "*";
-const LOOP_WHEN_PRESETS = ["今天下午", "明天上午", "3 天后", "本周末"];
+type LoopPresetKey = "afternoon" | "tomorrow" | "in3days" | "weekend";
+const LOOP_DUE_PRESETS: { key: LoopPresetKey; zh: string; en: string }[] = [
+  { key: "afternoon", zh: "今天下午", en: "This afternoon" },
+  { key: "tomorrow", zh: "明天上午", en: "Tomorrow morning" },
+  { key: "in3days", zh: "3 天后", en: "In 3 days" },
+  { key: "weekend", zh: "本周末", en: "This weekend" },
+];
+
+function computePresetDueISO(preset: LoopPresetKey, now = new Date()): string {
+  const y = now.getFullYear();
+  const mo = now.getMonth();
+  const d = now.getDate();
+  let target: Date;
+  switch (preset) {
+    case "afternoon": {
+      target = new Date(y, mo, d, 15, 0, 0, 0);
+      if (target.getTime() <= now.getTime()) {
+        target = new Date(now.getTime() + 2 * 3600 * 1000);
+      }
+      break;
+    }
+    case "tomorrow":
+      target = new Date(y, mo, d + 1, 9, 30, 0, 0);
+      break;
+    case "in3days":
+      target = new Date(y, mo, d + 3, 10, 0, 0, 0);
+      break;
+    case "weekend": {
+      const wd = now.getDay();
+      let delta = (6 - wd + 7) % 7;
+      if (delta === 0) delta = 7;
+      target = new Date(y, mo, d + delta, 10, 0, 0, 0);
+      break;
+    }
+  }
+  return target.toISOString();
+}
+
+function formatLoopDueLabel(lp: CompanionOpenLoop, isEn: boolean): string {
+  if (lp.dueAt) {
+    const dt = new Date(lp.dueAt);
+    if (Number.isFinite(dt.getTime())) {
+      const now = new Date();
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const startOfTarget = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+      const dayDiff = Math.round((startOfTarget - startOfToday) / 86400000);
+      const hh = String(dt.getHours()).padStart(2, "0");
+      const mm = String(dt.getMinutes()).padStart(2, "0");
+      const hm = `${hh}:${mm}`;
+      if (dayDiff === 0) return isEn ? `Today ${hm}` : `今天 ${hm}`;
+      if (dayDiff === 1) return isEn ? `Tomorrow ${hm}` : `明天 ${hm}`;
+      if (dayDiff === 2) return isEn ? `In 2 days ${hm}` : `后天 ${hm}`;
+      const mon = String(dt.getMonth() + 1).padStart(2, "0");
+      const day = String(dt.getDate()).padStart(2, "0");
+      return `${mon}-${day} ${hm}`;
+    }
+  }
+  return lp.whenLabel || "";
+}
 const MEMORY_MAX_CHARS_PRESETS = [
   { value: 100, label: "100 字", sub: "精简" },
   { value: 150, label: "150 字", sub: "标准" },
@@ -77,6 +136,7 @@ export function CompanionPanel({
   onSnapshotChange,
   onSendChatPrompt,
 }: CompanionPanelProps) {
+  const { isEn } = useI18n();
   const [tab, setTab] = useState<"memories" | "loops">("memories");
   const [catFilter, setCatFilter] = useState<string>("all");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -99,7 +159,7 @@ export function CompanionPanel({
 
   // Quick loop add state
   const [qlTitle, setQlTitle] = useState("");
-  const [qlWhen, setQlWhen] = useState("明天上午");
+  const [qlPreset, setQlPreset] = useState<LoopPresetKey>("tomorrow");
 
   const panelRef = useRef<HTMLElement | null>(null);
 
@@ -234,8 +294,8 @@ export function CompanionPanel({
     if (!title) return;
     const created = await api.createCompanionLoop({
       title,
-      desc: "手动记下，到点顺嘴提醒并跟进",
-      whenLabel: qlWhen,
+      desc: isEn ? "Manually noted for a timely follow-up" : "手动记下，到点顺嘴提醒并跟进",
+      dueAt: computePresetDueISO(qlPreset),
     });
     setQlTitle("");
     setAddingLoop(false);
@@ -767,17 +827,17 @@ export function CompanionPanel({
                     }}
                   >
                     <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
-                      {LOOP_WHEN_PRESETS.map((w) => (
+                      {LOOP_DUE_PRESETS.map((p) => (
                         <button
-                          key={w}
+                          key={p.key}
                           type="button"
-                          className={`comp-tiny-btn${qlWhen === w ? " is-accent" : ""}`}
+                          className={`comp-tiny-btn${qlPreset === p.key ? " is-accent" : ""}`}
                           style={
-                            qlWhen === w ? { background: "var(--blue-tint)" } : undefined
+                            qlPreset === p.key ? { background: "var(--blue-tint)" } : undefined
                           }
-                          onClick={() => setQlWhen(w)}
+                          onClick={() => setQlPreset(p.key)}
                         >
-                          {w}
+                          {isEn ? p.en : p.zh}
                         </button>
                       ))}
                     </div>
@@ -822,8 +882,8 @@ export function CompanionPanel({
                       <div className="comp-loop-main">
                         <div className="comp-loop-top">
                           <span className="comp-loop-title">{lp.title}</span>
-                          {lp.whenLabel && (
-                            <span className="comp-loop-when">{lp.whenLabel}</span>
+                          {formatLoopDueLabel(lp, isEn) && (
+                            <span className="comp-loop-when">{formatLoopDueLabel(lp, isEn)}</span>
                           )}
                         </div>
                         {lp.desc && <div className="comp-loop-desc">{lp.desc}</div>}
@@ -832,20 +892,30 @@ export function CompanionPanel({
                             type="button"
                             className="comp-tiny-btn is-accent"
                             onClick={() =>
-                              onSendChatPrompt(`我们现在聊聊「${lp.title}」吧`)
+                              onSendChatPrompt(
+                                isEn
+                                  ? `Let's talk about "${lp.title}" now`
+                                  : `我们现在聊聊「${lp.title}」吧`,
+                              )
                             }
                           >
                             <MessageCircle size={11} />
-                            <span>现在聊</span>
+                            <span>{isEn ? "Chat now" : "现在聊"}</span>
                           </button>
                           <button
                             type="button"
                             className="comp-tiny-btn"
-                            onClick={() =>
-                              void handlePatchLoop(lp, { whenLabel: "后天上午" })
-                            }
+                            onClick={() => {
+                              const snoozeDate = new Date();
+                              snoozeDate.setDate(snoozeDate.getDate() + 2);
+                              snoozeDate.setHours(9, 30, 0, 0);
+                              void handlePatchLoop(lp, {
+                                dueAt: snoozeDate.toISOString(),
+                                whenLabel: "",
+                              });
+                            }}
                           >
-                            推迟
+                            {isEn ? "Snooze" : "推迟"}
                           </button>
                           <button
                             type="button"

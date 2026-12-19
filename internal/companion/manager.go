@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -751,6 +753,8 @@ func (m *Manager) removeMemoryFromLibrary(memID string) {
 }
 
 // CreateLoop adds a new open loop ("挂念").
+// Scheduling time is strictly driven by structured DueAt (RFC3339 or relative offset like "2h", "3d", "1w"),
+// never guessed from natural-language WhenLabel strings.
 func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop, error) {
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
@@ -758,15 +762,18 @@ func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop,
 	}
 	now := m.nowFn()
 	whenLabel := strings.TrimSpace(in.WhenLabel)
-	if whenLabel == "" {
-		whenLabel = "明天上午"
-	}
-	dueAt := strings.TrimSpace(in.DueAt)
-	if dueAt == "" {
-		if parsed := inferDueAt(now, whenLabel); !parsed.IsZero() {
-			dueAt = parsed.UTC().Format(time.RFC3339)
+	rawDue := strings.TrimSpace(in.DueAt)
+	var dueTime time.Time
+	if rawDue != "" {
+		parsed, err := ParseDueAt(now, rawDue)
+		if err != nil {
+			return OpenLoop{}, err
 		}
+		dueTime = parsed
+	} else {
+		dueTime = now.Add(24 * time.Hour)
 	}
+	dueAt := dueTime.UTC().Format(time.RFC3339)
 	nowStr := now.UTC().Format(time.RFC3339)
 	lp := OpenLoop{
 		ID:             shortID("loop_"),
@@ -825,14 +832,19 @@ func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput)
 	}
 	if in.WhenLabel != nil {
 		lp.WhenLabel = strings.TrimSpace(*in.WhenLabel)
-		if in.DueAt == nil && lp.WhenLabel != "" {
-			if parsed := inferDueAt(now, lp.WhenLabel); !parsed.IsZero() {
-				lp.DueAt = parsed.UTC().Format(time.RFC3339)
-			}
-		}
 	}
 	if in.DueAt != nil {
-		lp.DueAt = strings.TrimSpace(*in.DueAt)
+		rawDue := strings.TrimSpace(*in.DueAt)
+		if rawDue == "" {
+			lp.DueAt = ""
+		} else {
+			parsed, err := ParseDueAt(now, rawDue)
+			if err != nil {
+				m.mu.Unlock()
+				return OpenLoop{}, err
+			}
+			lp.DueAt = parsed.UTC().Format(time.RFC3339)
+		}
 	}
 	if in.Status != nil {
 		st := strings.TrimSpace(*in.Status)
@@ -977,10 +989,11 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 			if len(pending) > 0 {
 				b.WriteString("- Pending follow-ups:\n")
 				for _, lp := range pending {
+					dueTag := formatLoopDueForPrompt(lp)
 					if lp.Desc != "" {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s: %s\n", lp.ID, lp.WhenLabel, lp.Title, lp.Desc)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s: %s\n", lp.ID, dueTag, lp.Title, lp.Desc)
 					} else {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, lp.WhenLabel, lp.Title)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, dueTag, lp.Title)
 					}
 				}
 			}
@@ -988,7 +1001,7 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 			b.WriteString("  - List all memory slots: `\"$CLOWDER_BIN\" companion list`\n")
 			b.WriteString("  - Update a memory slot (stay within char limit; never fabricate): `\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"Topic1,Topic2\"]`\n")
 			b.WriteString("  - View/update member profiles (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--sources \"Topic1\"]`\n")
-			b.WriteString("  - Add/complete a follow-up: `\"$CLOWDER_BIN\" companion loop add \"Title\" --when \"tomorrow morning\" [--due \"<RFC3339>\"] [--desc \"Details\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
+			b.WriteString("  - Add/complete a follow-up (always pass structured `--due` RFC3339 or relative offset `2h`/`1d`/`3d`): `\"$CLOWDER_BIN\" companion loop add \"Title\" --due \"<RFC3339|24h|3d>\" [--desc \"Details\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
 		} else {
 			b.WriteString("# 主猫日常陪伴与挂念管理\n")
 			b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
@@ -1020,10 +1033,11 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 			if len(pending) > 0 {
 				b.WriteString("- 当前待跟进挂念：\n")
 				for _, lp := range pending {
+					dueTag := formatLoopDueForPrompt(lp)
 					if lp.Desc != "" {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s：%s\n", lp.ID, lp.WhenLabel, lp.Title, lp.Desc)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s：%s\n", lp.ID, dueTag, lp.Title, lp.Desc)
 					} else {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, lp.WhenLabel, lp.Title)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, dueTag, lp.Title)
 					}
 				}
 			}
@@ -1031,7 +1045,7 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 			b.WriteString("  - 查看全部记忆项：`\"$CLOWDER_BIN\" companion list`\n")
 			b.WriteString("  - 更新某条记忆（遵守字数上限，无依据勿编造）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"话题1,话题2\"]`\n")
 			b.WriteString("  - 查看/更新猫猫画像（仅限未锁定且有实证的成员）：`\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--sources \"话题1\"]`\n")
-			b.WriteString("  - 新增/闭环挂念：`\"$CLOWDER_BIN\" companion loop add \"标题\" --when \"明天上午\" [--desc \"说明\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
+			b.WriteString("  - 新增/闭环挂念（一律传结构化 `--due` RFC3339 时间戳或相对偏移 `2h`/`1d`/`3d`）：`\"$CLOWDER_BIN\" companion loop add \"标题\" --due \"<RFC3339|24h|3d>\" [--desc \"说明\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
 		}
 	}
 
@@ -1159,38 +1173,58 @@ func truncateRunes(s string, maxRunes int) string {
 	return strings.TrimSpace(b.String())
 }
 
-func inferDueAt(now time.Time, label string) time.Time {
-	loc := now.Location()
-	y, mo, d := now.Date()
-	l := strings.TrimSpace(label)
-	low := strings.ToLower(l)
-	switch {
-	case strings.Contains(l, "今天下午") || strings.Contains(low, "this afternoon") || strings.Contains(low, "afternoon"):
-		t := time.Date(y, mo, d, 15, 0, 0, 0, loc)
-		if !t.After(now) {
-			return now.Add(2 * time.Hour)
+func formatLoopDueForPrompt(lp OpenLoop) string {
+	dueStr := ""
+	if strings.TrimSpace(lp.DueAt) != "" {
+		if t, err := time.Parse(time.RFC3339, lp.DueAt); err == nil {
+			dueStr = t.In(time.Local).Format("2006-01-02 15:04")
+		} else {
+			dueStr = strings.TrimSpace(lp.DueAt)
 		}
-		return t
-	case strings.Contains(l, "今晚") || strings.Contains(l, "今天晚上") || strings.Contains(low, "tonight") || strings.Contains(low, "this evening"):
-		t := time.Date(y, mo, d, 20, 0, 0, 0, loc)
-		if !t.After(now) {
-			return now.Add(2 * time.Hour)
-		}
-		return t
-	case strings.Contains(l, "后天") || strings.Contains(low, "day after tomorrow") || strings.Contains(low, "in 2 days") || strings.Contains(low, "2 days"):
-		return time.Date(y, mo, d+2, 9, 30, 0, 0, loc)
-	case strings.Contains(l, "明天") || strings.Contains(l, "明早") || strings.Contains(low, "tomorrow"):
-		return time.Date(y, mo, d+1, 9, 30, 0, 0, loc)
-	case strings.Contains(l, "3 天") || strings.Contains(l, "三天") || strings.Contains(low, "3 days") || strings.Contains(low, "three days"):
-		return time.Date(y, mo, d+3, 10, 0, 0, 0, loc)
-	case strings.Contains(l, "周末") || strings.Contains(l, "周六") || strings.Contains(low, "weekend") || strings.Contains(low, "saturday"):
-		wd := int(now.Weekday())
-		delta := (6 - wd + 7) % 7
-		if delta == 0 {
-			delta = 7
-		}
-		return time.Date(y, mo, d+delta, 10, 0, 0, 0, loc)
-	default:
-		return now.Add(24 * time.Hour)
 	}
+	label := strings.TrimSpace(lp.WhenLabel)
+	switch {
+	case dueStr != "" && label != "":
+		return dueStr + " · " + label
+	case dueStr != "":
+		return dueStr
+	default:
+		return label
+	}
+}
+
+var reRelativeDueOffset = regexp.MustCompile(`^\+?(\d+)([mhdw])$`)
+
+// ParseDueAt strictly parses a structured follow-up due time:
+// either RFC3339 / RFC3339Nano timestamp, or a machine-readable relative offset
+// such as "30m", "2h", "1d", "3d", "2w". Returns an error for any invalid input
+// instead of silently falling back or guessing natural language.
+func ParseDueAt(now time.Time, raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, errors.New("dueAt cannot be empty")
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	if m := reRelativeDueOffset.FindStringSubmatch(strings.ToLower(s)); len(m) == 3 {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n <= 0 || n > 3650 {
+			return time.Time{}, fmt.Errorf("invalid relative dueAt %q", raw)
+		}
+		switch m[2] {
+		case "m":
+			return now.Add(time.Duration(n) * time.Minute), nil
+		case "h":
+			return now.Add(time.Duration(n) * time.Hour), nil
+		case "d":
+			return now.Add(time.Duration(n) * 24 * time.Hour), nil
+		case "w":
+			return now.Add(time.Duration(n) * 7 * 24 * time.Hour), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid dueAt %q: expected RFC3339 timestamp or relative offset (e.g. 2h, 1d, 3d, 1w)", raw)
 }

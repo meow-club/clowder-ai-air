@@ -73,12 +73,12 @@ import {
 } from "../lib/uiStyle";
 import {
   I18nContext,
+  createTranslator,
   detectBrowserLocale,
   normalizeLocalePref,
   normalizeResolvedLocale,
   readCachedLocale,
   syncDocumentLang,
-  translate,
   writeCachedLocale,
 } from "../lib/i18n";
 import {
@@ -418,7 +418,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     syncDocumentLang(resolvedLocale);
   }, [resolvedLocale]);
 
+  const activeHostIdRef = useRef(activeHostId);
+  activeHostIdRef.current = activeHostId;
+  const hostLoadSeqRef = useRef(0);
+
   useEffect(() => {
+    hostLoadSeqRef.current += 1;
     if (!activeHostId) {
       const browserLoc = detectBrowserLocale();
       setLocalePref("auto");
@@ -437,14 +442,18 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       locale: localePref,
       resolvedLocale,
       isEn: resolvedLocale === "en",
-      t: (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
-        translate(resolvedLocale, key, params),
+      t: createTranslator(resolvedLocale),
     }),
     [localePref, resolvedLocale],
   );
 
   const loadActiveHostData = useCallback(async () => {
-    if (!activeHostId) {
+    const reqHostId = activeHostId;
+    const reqSeq = ++hostLoadSeqRef.current;
+    const isStale = () =>
+      reqSeq !== hostLoadSeqRef.current || activeHostIdRef.current !== reqHostId;
+
+    if (!reqHostId) {
       setAgents([]);
       setHarnesses([]);
       setProjects([]);
@@ -458,7 +467,8 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     }
     setHostLoadError("");
     try {
-      await relayClient.ensureSession(activeHostId);
+      await relayClient.ensureSession(reqHostId);
+      if (isStale()) return;
       const [styleSnap, agList, harnessRes, projList, tpList, inboxSnap] = await Promise.all([
         api.getUIStyle().catch(() => null),
         api.listAgents(),
@@ -467,8 +477,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         api.listTopics(),
         api.getInbox().catch(() => null),
       ]);
+      if (isStale()) return;
       if (styleSnap) {
-        applyHostStyleSnapshot(styleSnap, activeHostId);
+        applyHostStyleSnapshot(styleSnap, reqHostId);
       }
       setAgents(agList);
       if (harnessRes && harnessRes.length > 0) {
@@ -481,13 +492,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         setHandledApprovals(inboxSnap.handledApprovals ?? []);
         const entries = buildInboxPendingEntries(inboxSnap.pendingApprovals ?? [], tpList);
         const displayName =
-          relayClient.getSnapshot().hosts.find((h) => h.deviceId === activeHostId)?.deviceName ??
+          relayClient.getSnapshot().hosts.find((h) => h.deviceId === reqHostId)?.deviceName ??
           activeHostName;
         setPendingByHost((prev) => ({
           ...prev,
-          [activeHostId]: entries.map((e) => ({
+          [reqHostId]: entries.map((e) => ({
             ...e,
-            hostId: activeHostId,
+            hostId: reqHostId,
             hostName: displayName,
           })),
         }));
@@ -498,9 +509,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       });
       reconnectGlobalEvents();
     } catch (e) {
+      if (isStale()) return;
       setHostLoadError(e instanceof Error ? e.message : String(e));
     }
-  }, [activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown]);
+  }, [activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown, applyHostStyleSnapshot]);
 
   useEffect(() => {
     if (!activeHostId) return;
@@ -510,9 +522,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
   // Global SSE subscription on active host
   useEffect(() => {
-    if (!activeHost?.sessionReady) return;
+    const subscribedHostId = activeHost?.deviceId ?? "";
+    if (!subscribedHostId || !activeHost?.sessionReady) return;
+    const isCurrentHost = () => activeHostIdRef.current === subscribedHostId;
     return subscribeGlobalEvents({
       onTopicUpdated: (updated) => {
+        if (!isCurrentHost()) return;
         setTopics((prev) => {
           const idx = prev.findIndex((t) => t.id === updated.id);
           if (idx < 0) return [updated, ...prev];
@@ -522,16 +537,20 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         });
       },
       onTopicDeleted: ({ topicId }) => {
+        if (!isCurrentHost()) return;
         setTopics((prev) => prev.filter((t) => t.id !== topicId));
       },
       onApprovalUpdated: () => {
+        if (!isCurrentHost()) return;
         void refreshAllHostsInbox();
       },
       onAgentsChanged: ({ agents: next }) => {
+        if (!isCurrentHost()) return;
         if (next) setAgents(next);
         void api
           .listHarnesses(false)
           .then((res) => {
+            if (!isCurrentHost()) return;
             if (res && res.length > 0) {
               syncDetectedHarnesses(res);
               setHarnesses(res);
@@ -540,15 +559,17 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           .catch(() => {});
       },
       onUIStyleChanged: (styleSnap) => {
-        applyHostStyleSnapshot(styleSnap, activeHost?.deviceId ?? "");
+        if (!isCurrentHost()) return;
+        applyHostStyleSnapshot(styleSnap, subscribedHostId);
       },
       onPluginsUpdated: ({ presets }) => {
+        if (!isCurrentHost()) return;
         if (presets && presets.length > 0) {
           setCatPresets(presets);
         }
       },
     });
-  }, [activeHost?.deviceId, activeHost?.sessionReady, refreshAllHostsInbox]);
+  }, [activeHost?.deviceId, activeHost?.sessionReady, applyHostStyleSnapshot, refreshAllHostsInbox]);
 
   const saveTopicCache = useCallback(
     (cacheKey: string, view: CachedTopicView) => {

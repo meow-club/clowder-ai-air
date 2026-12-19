@@ -232,16 +232,37 @@ func TestUIStyleAPIAndAgentIdentityLifecycle(t *testing.T) {
 		t.Fatal("expected ui_style_changed SSE event to be broadcast")
 	}
 
-	// Cross-tab stale save: submitting old zh default name "宪宪" while locale is en must NOT lock customName.
+	// Cross-tab stale save: omitting name/displayName when updating model in en mode must NOT lock customName.
 	staleUpdated := patchAgent("claude", map[string]any{
-		"name":        "宪宪",
-		"displayName": "宪宪",
-		"adapter":     "claude",
-		"model":       "claude-opus-4-6",
-		"available":   true,
+		"adapter":   "claude",
+		"model":     "claude-opus-4-6",
+		"available": true,
 	})
 	if staleUpdated.CustomName || staleUpdated.DisplayName != "Clover" {
-		t.Fatalf("stale zh default name save in en mode should not lock customName: %+v", staleUpdated)
+		t.Fatalf("omitting name fields on model save in en mode should not lock customName: %+v", staleUpdated)
+	}
+
+	// Explicit rename in English mode: renaming Inky to "砚砚" (with customName=true) MUST stick as customName=true.
+	explicitRename := patchAgent("codex", map[string]any{
+		"name":        "砚砚",
+		"displayName": "砚砚",
+		"customName":  true,
+		"adapter":     "codex",
+		"available":   true,
+	})
+	if !explicitRename.CustomName || explicitRename.DisplayName != "砚砚" {
+		t.Fatalf("explicitly renaming Inky to 砚砚 in en mode must persist customName=true: %+v", explicitRename)
+	}
+	// Reset codex back to default before style-only check.
+	_ = patchAgent("codex", map[string]any{
+		"adapter":          "codex",
+		"available":        true,
+		"resetDefaultName": true,
+	})
+
+	// Mixed valid style with explicit locale:null must be strictly rejected with 400.
+	if code, _ := putRaw(map[string]any{"style": "catcafe", "locale": nil}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mixed style + locale:null, got %d", code)
 	}
 
 	// Style-only update preserves locale=en.

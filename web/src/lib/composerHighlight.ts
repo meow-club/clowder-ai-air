@@ -504,11 +504,23 @@ export function tokenizeComposerHighlights(
 export function findInlineTokensInText(
   text: string,
   aliasTable: readonly MentionAliasEntry[],
+  options: { maskCode?: boolean } = {},
 ): InlineTokenMatch[] {
   const hasTopicLink = text.toLowerCase().includes("clowder://topic/");
   if (!text || (!text.includes("@") && !text.includes("#") && !hasTopicLink)) return [];
   const utf16Chars = text.split("");
   const extraMatches: InlineTokenMatch[] = [];
+
+  if (options.maskCode) {
+    for (const re of [RE_FENCED_CODE, RE_INLINE_CODE]) {
+      re.lastIndex = 0;
+      const snapshot = utf16Chars.join("");
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(snapshot)) !== null) {
+        maskRange(utf16Chars, m.index, m.index + m[0].length);
+      }
+    }
+  }
 
   if (hasTopicLink) {
     RE_BARE_TOPIC_LINK.lastIndex = 0;

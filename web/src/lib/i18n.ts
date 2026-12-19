@@ -282,15 +282,33 @@ export const MESSAGES_EN: Record<MessageKey, string> = {
   "common.stop": "Stop",
 };
 
-export type TranslateParams = Record<string, string | number>;
+type ExtractParamNames<S extends string> =
+  S extends `${string}{${infer Param}}${infer Rest}`
+    ? Param | ExtractParamNames<Rest>
+    : never;
 
-export function translate(
+export type MessageParams<K extends MessageKey> =
+  [ExtractParamNames<(typeof MESSAGES_ZH)[K]>] extends [never]
+    ? undefined
+    : Record<ExtractParamNames<(typeof MESSAGES_ZH)[K]>, string | number>;
+
+export type StaticMessageKey = {
+  [K in MessageKey]: MessageParams<K> extends undefined ? K : never;
+}[MessageKey];
+
+export type TranslateFn = <K extends MessageKey>(
+  key: K,
+  ...args: MessageParams<K> extends undefined ? [] : [params: MessageParams<K>]
+) => string;
+
+export function translate<K extends MessageKey>(
   resolvedLocale: Locale,
-  key: MessageKey,
-  params?: TranslateParams,
+  key: K,
+  ...args: MessageParams<K> extends undefined ? [] : [params: MessageParams<K>]
 ): string {
   const table = resolvedLocale === "en" ? MESSAGES_EN : MESSAGES_ZH;
   let text: string = table[key] ?? MESSAGES_ZH[key] ?? key;
+  const params = args[0] as Record<string, string | number> | undefined;
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       text = text.replaceAll(`{${k}}`, String(v));
@@ -299,18 +317,27 @@ export function translate(
   return text;
 }
 
+export function createTranslator(resolvedLocale: Locale): TranslateFn {
+  return ((key: MessageKey, params?: Record<string, string | number>) =>
+    (translate as (loc: Locale, k: MessageKey, p?: Record<string, string | number>) => string)(
+      resolvedLocale,
+      key,
+      params,
+    )) as TranslateFn;
+}
+
 export interface I18nContextValue {
   locale: LocalePref;
   resolvedLocale: Locale;
   isEn: boolean;
-  t: (key: MessageKey, params?: TranslateParams) => string;
+  t: TranslateFn;
 }
 
 export const I18nContext = createContext<I18nContextValue>({
   locale: "auto",
   resolvedLocale: "zh-CN",
   isEn: false,
-  t: (key, params) => translate("zh-CN", key, params),
+  t: createTranslator("zh-CN"),
 });
 
 export function useI18n(): I18nContextValue {

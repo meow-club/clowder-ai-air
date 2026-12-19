@@ -159,11 +159,11 @@ import {
 } from "./lib/uiStyle";
 import {
   I18nContext,
+  createTranslator,
   normalizeLocalePref,
   normalizeResolvedLocale,
   readCachedLocale,
   syncDocumentLang,
-  translate,
   writeCachedLocale,
 } from "./lib/i18n";
 import {
@@ -589,8 +589,7 @@ export function App() {
       locale: localePref,
       resolvedLocale,
       isEn: resolvedLocale === "en",
-      t: (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
-        translate(resolvedLocale, key, params),
+      t: createTranslator(resolvedLocale),
     }),
     [localePref, resolvedLocale],
   );

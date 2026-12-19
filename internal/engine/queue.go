@@ -669,7 +669,7 @@ func buildSteerArgsForLocale(senderLabel, content string, attachments []store.At
 	if attBlock := formatAttachmentBlockForLocale(attachments, loc); attBlock != "" {
 		fmt.Fprintf(&steerBuilder, "\n\n%s", attBlock)
 	}
-	if refBlock := formatReferencedTopicsBlock(referencedTopics); refBlock != "" {
+	if refBlock := formatReferencedTopicsBlockForLocale(referencedTopics, loc); refBlock != "" {
 		fmt.Fprintf(&steerBuilder, "\n\n%s", refBlock)
 	}
 	rtAttachments := toRuntimeAttachments(attachments)

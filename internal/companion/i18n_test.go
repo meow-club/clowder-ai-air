@@ -10,26 +10,60 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-func TestInferDueAtBilingualParity(t *testing.T) {
-	// Fixed clock: Saturday 2026-12-19 10:00:00 local time.
-	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local)
-	pairs := [][2]string{
-		{"今天下午", "this afternoon"},
-		{"今晚", "tonight"},
-		{"明天上午", "tomorrow morning"},
-		{"后天上午", "day after tomorrow"},
-		{"3 天后", "in 3 days"},
-		{"本周末", "this weekend"},
+func TestParseDueAtStructuredAndRejectsInvalid(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	// RFC3339 timestamp.
+	wantISO := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	gotISO, err := ParseDueAt(now, "2026-12-20T15:00:00Z")
+	if err != nil || !gotISO.Equal(wantISO) {
+		t.Fatalf("ParseDueAt(RFC3339) = (%v, %v), want %v", gotISO, err, wantISO)
 	}
-	for _, pair := range pairs {
-		zhDue := inferDueAt(now, pair[0])
-		enDue := inferDueAt(now, pair[1])
-		if !zhDue.Equal(enDue) {
-			t.Errorf("inferDueAt parity mismatch for %q vs %q: zh=%s en=%s", pair[0], pair[1], zhDue, enDue)
+
+	// Machine-readable relative offsets (exact, locale-independent).
+	cases := []struct {
+		raw  string
+		want time.Time
+	}{
+		{"30m", now.Add(30 * time.Minute)},
+		{"2h", now.Add(2 * time.Hour)},
+		{"1d", now.Add(24 * time.Hour)},
+		{"12d", now.Add(12 * 24 * time.Hour)},
+		{"2w", now.Add(14 * 24 * time.Hour)},
+	}
+	for _, tc := range cases {
+		got, err := ParseDueAt(now, tc.raw)
+		if err != nil || !got.Equal(tc.want) {
+			t.Errorf("ParseDueAt(%q) = (%v, %v), want %v", tc.raw, got, err, tc.want)
 		}
-		if !zhDue.After(now) {
-			t.Errorf("expected future due time for %q, got %s", pair[0], zhDue)
+	}
+
+	// Natural-language phrases and malformed inputs must be strictly rejected.
+	for _, bad := range []string{"", "tomorrow afternoon", "in 12 days", "明天上午", "0d", "-2h", "not-a-date"} {
+		if _, err := ParseDueAt(now, bad); err == nil {
+			t.Errorf("ParseDueAt(%q) expected error, got nil", bad)
 		}
+	}
+
+	// CreateLoop and UpdateLoop must reject invalid dueAt rather than silently saving un-triggerable timestamps.
+	ctx := context.Background()
+	dir := t.TempDir()
+	mgr := NewManager(filepath.Join(dir, "companion"), nil, nil, nil, nil)
+	mgr.nowFn = func() time.Time { return now }
+
+	if _, err := mgr.CreateLoop(ctx, CreateLoopInput{Title: "bad", DueAt: "not-a-timestamp"}); err == nil {
+		t.Fatal("expected CreateLoop to reject malformed dueAt")
+	}
+	lp, err := mgr.CreateLoop(ctx, CreateLoopInput{Title: "valid", DueAt: "12d"})
+	if err != nil {
+		t.Fatalf("CreateLoop(12d) failed: %v", err)
+	}
+	if lp.DueAt != now.Add(12*24*time.Hour).Format(time.RFC3339) {
+		t.Fatalf("unexpected CreateLoop(12d) dueAt: %q", lp.DueAt)
+	}
+	badDue := "tomorrow afternoon"
+	if _, err := mgr.UpdateLoop(ctx, lp.ID, UpdateLoopInput{DueAt: &badDue}); err == nil {
+		t.Fatal("expected UpdateLoop to reject non-structured dueAt")
 	}
 }
 

@@ -402,9 +402,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const draftRoutingPreview = useMemo(
     () =>
       variant === "draft"
-        ? computeDraftRoutingPreview(draft.text, availAgents, leadAgentId)
+        ? computeDraftRoutingPreview(draft.text, availAgents, leadAgentId, presets)
         : null,
-    [variant, draft.text, availAgents, leadAgentId],
+    [variant, draft.text, availAgents, leadAgentId, presets],
   );
   const effectiveRoutingPreview =
     variant === "draft" ? draftRoutingPreview : remoteRoutingPreview;

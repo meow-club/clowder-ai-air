@@ -253,8 +253,8 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		fs := flag.NewFlagSet("companion loop add", flag.ContinueOnError)
 		fs.SetOutput(out)
 		apiFlag := fs.String("api", "", "Clowder API base URL")
-		when := fs.String("when", "明天上午", "Follow-up timing label")
-		due := fs.String("due", "", "Optional RFC3339 due timestamp")
+		when := fs.String("when", "", "Optional display note")
+		due := fs.String("due", "24h", "Due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
 		desc := fs.String("desc", "", "Description")
 		memID := fs.String("memory", "", "Related memory ID")
 		asJSON := fs.Bool("json", false, "Output JSON")
@@ -270,7 +270,7 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
 		if title == "" {
-			return fmt.Errorf("missing loop title (usage: clowder companion loop add \"标题\" --when \"明天上午\")")
+			return fmt.Errorf("missing loop title (usage: clowder companion loop add \"Title\" --due \"24h\")")
 		}
 		base := resolvePeerAPIURL(*apiFlag, defaultDB)
 		var lp companion.OpenLoop
@@ -318,8 +318,8 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		fs := flag.NewFlagSet("companion loop snooze", flag.ContinueOnError)
 		fs.SetOutput(out)
 		apiFlag := fs.String("api", "", "Clowder API base URL")
-		when := fs.String("when", "后天上午", "New timing label")
-		due := fs.String("due", "", "Optional RFC3339 due timestamp")
+		when := fs.String("when", "", "Optional display note")
+		due := fs.String("due", "2d", "New due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 2d, 1w)")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		reordered := reorderFlagsFirst(rest, map[string]bool{
 			"-api": true, "--api": true,
@@ -334,9 +334,9 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		id := strings.TrimSpace(fs.Arg(0))
 		base := resolvePeerAPIURL(*apiFlag, defaultDB)
-		patch := map[string]any{"whenLabel": *when}
-		if strings.TrimSpace(*due) != "" {
-			patch["dueAt"] = strings.TrimSpace(*due)
+		patch := map[string]any{"dueAt": strings.TrimSpace(*due)}
+		if strings.TrimSpace(*when) != "" {
+			patch["whenLabel"] = strings.TrimSpace(*when)
 		}
 		var lp companion.OpenLoop
 		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), patch, nil, &lp); err != nil {

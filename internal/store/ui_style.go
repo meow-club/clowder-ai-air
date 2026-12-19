@@ -393,20 +393,6 @@ func DefaultResolvedNamesForAdapter(adapter string) []string {
 	return out
 }
 
-// IsDefaultNameForAdapter reports whether candidate matches any default resolved name for adapter.
-func IsDefaultNameForAdapter(adapter, candidate string) bool {
-	cand := strings.TrimSpace(candidate)
-	if cand == "" {
-		return true
-	}
-	for _, def := range DefaultResolvedNamesForAdapter(adapter) {
-		if strings.EqualFold(def, cand) {
-			return true
-		}
-	}
-	return false
-}
-
 // ImplicitMentionAliases returns cross-style and cross-locale @mention handles for a non-customized
 // built-in/plugin agent so "@宪宪", "@Clover", "@Claude", and "@claude" all route seamlessly.
 // Returns nil when a.CustomName is true (preserving the no-preset-alias convention for renamed agents).

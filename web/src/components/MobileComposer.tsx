@@ -297,8 +297,14 @@ export function MobileComposer({
   }, [activeAgents, agents]);
 
   const draftRouting = useMemo<RoutingDecision>(
-    () => computeDraftRoutingPreview(draft.text, readyAgents, leadAgentId || fallbackAgentId),
-    [draft.text, readyAgents, leadAgentId, fallbackAgentId],
+    () =>
+      computeDraftRoutingPreview(
+        draft.text,
+        readyAgents,
+        leadAgentId || fallbackAgentId,
+        presets,
+      ),
+    [draft.text, readyAgents, leadAgentId, fallbackAgentId, presets],
   );
 
   const routingSummary = useMemo(

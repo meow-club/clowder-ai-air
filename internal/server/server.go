@@ -893,10 +893,12 @@ func (s *Server) buildUIStyleSnapshot(ctx context.Context) (map[string]any, erro
 		return nil, err
 	}
 	resolvedLocale := i18n.ResolveLocale(localePref)
-	agents, err := s.listResolvedAgents(ctx)
+	rawAgents, err := s.store.ListAgents(ctx)
 	if err != nil {
 		return nil, err
 	}
+	resolvedAgents := store.ResolveAgentsForStyleAndLocale(rawAgents, style, resolvedLocale)
+	agents := s.EvaluateAgentsReadiness(ctx, resolvedAgents)
 	return map[string]any{
 		"style":          style,
 		"locale":         localePref,
@@ -916,21 +918,25 @@ func (s *Server) handleGetUIStyle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Style  *string `json:"style"`
-		Locale *string `json:"locale"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
+	var raw map[string]json.RawMessage
+	if err := decodeJSON(r, &raw); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if body.Style == nil && body.Locale == nil {
+	rawStyle, hasStyle := raw["style"]
+	rawLocale, hasLocale := raw["locale"]
+	if !hasStyle && !hasLocale {
 		writeErr(w, http.StatusBadRequest, errors.New("at least one of style or locale is required"))
 		return
 	}
 	var parsedStyle store.UIStyle
-	if body.Style != nil {
-		parsed, ok := store.ParseUIStyle(*body.Style)
+	if hasStyle {
+		var styleStr string
+		if strings.TrimSpace(string(rawStyle)) == "null" || json.Unmarshal(rawStyle, &styleStr) != nil {
+			writeErr(w, http.StatusBadRequest, errors.New("style must be catcafe or minimal"))
+			return
+		}
+		parsed, ok := store.ParseUIStyle(styleStr)
 		if !ok {
 			writeErr(w, http.StatusBadRequest, errors.New("style must be catcafe or minimal"))
 			return
@@ -938,21 +944,26 @@ func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
 		parsedStyle = parsed
 	}
 	var parsedLocale i18n.LocalePref
-	if body.Locale != nil {
-		parsed, ok := i18n.ParseLocalePref(*body.Locale)
+	if hasLocale {
+		var localeStr string
+		if strings.TrimSpace(string(rawLocale)) == "null" || json.Unmarshal(rawLocale, &localeStr) != nil {
+			writeErr(w, http.StatusBadRequest, errors.New("locale must be auto, zh-CN, or en"))
+			return
+		}
+		parsed, ok := i18n.ParseLocalePref(localeStr)
 		if !ok {
 			writeErr(w, http.StatusBadRequest, errors.New("locale must be auto, zh-CN, or en"))
 			return
 		}
 		parsedLocale = parsed
 	}
-	if body.Style != nil {
+	if hasStyle {
 		if err := s.store.SetUIStyle(r.Context(), parsedStyle); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
-	if body.Locale != nil {
+	if hasLocale {
 		if err := s.store.SetLocalePref(r.Context(), parsedLocale); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -1142,23 +1153,43 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &rawFields); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	var req struct {
 		store.Agent
 		ResetDefaultName bool `json:"resetDefaultName"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	if err := json.Unmarshal(rawBody, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	_, hasNameField := rawFields["name"]
+	_, hasDisplayNameField := rawFields["displayName"]
+	var explicitCustomName *bool
+	if rawCN, ok := rawFields["customName"]; ok && strings.TrimSpace(string(rawCN)) != "null" {
+		var b bool
+		if err := json.Unmarshal(rawCN, &b); err == nil {
+			explicitCustomName = &b
+		}
+	}
+
 	patch := req.Agent
 	patch.ID = existing.ID
 	// Member profile is updated independently via PATCH /api/v1/agents/{id}/profile so
 	// routine config saves never overwrite fresh background profile updates.
 	patch.Profile = existing.Profile
-	if patch.Name == "" {
+	if !hasNameField || strings.TrimSpace(patch.Name) == "" {
 		patch.Name = existing.Name
 	}
-	if patch.DisplayName == "" {
+	if !hasDisplayNameField || strings.TrimSpace(patch.DisplayName) == "" {
 		patch.DisplayName = existing.DisplayName
 	}
 	if patch.Color == "" {
@@ -1183,20 +1214,22 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	style, _ := s.store.GetUIStyle(r.Context())
 	loc := s.store.GetResolvedLocale(r.Context())
 	resolvedExisting := store.ResolveAgentForStyleAndLocale(existing, style, loc)
-	if req.ResetDefaultName {
+	nameSubmitted := (hasNameField && strings.TrimSpace(req.Agent.Name) != "") ||
+		(hasDisplayNameField && strings.TrimSpace(req.Agent.DisplayName) != "")
+	if req.ResetDefaultName || (explicitCustomName != nil && !*explicitCustomName) {
 		patch.CustomName = false
 		if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
 			patch.Name = minName
 			patch.DisplayName = minName
 		}
+	} else if explicitCustomName != nil && *explicitCustomName {
+		// Honor explicit rename intent unconditionally (e.g. renaming "Inky" to "砚砚" in English UI).
+		patch.CustomName = true
 	} else if !existing.CustomName {
-		// Keep default-following semantics when the user only changed model/avatar/adapter
-		// and either omitted name fields or submitted any default resolved name for this adapter
-		// (e.g. stale tab before cross-tab locale switch).
+		// Keep default-following semantics when the caller omitted name fields or echoed back
+		// the currently active resolved name unchanged.
 		unchangedResolved := patch.DisplayName == resolvedExisting.DisplayName && patch.Name == resolvedExisting.Name
-		bothDefault := store.IsDefaultNameForAdapter(existing.Adapter, patch.DisplayName) &&
-			store.IsDefaultNameForAdapter(existing.Adapter, patch.Name)
-		if unchangedResolved || bothDefault {
+		if !nameSubmitted || unchangedResolved {
 			patch.CustomName = false
 			if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
 				patch.Name = minName

@@ -791,7 +791,11 @@ func formatHistoryEntry(
 	if strings.TrimSpace(m.Content) != "" {
 		body := strings.Trim(truncateHeadTail(m.Content, perMsgBudgetRunes), "\r\n")
 		if body != "" {
-			lines = append(lines, body)
+			if m.SenderType == store.SenderEvent {
+				lines = append(lines, formatExternalEventHistoryBody(body, i18n.LocaleZhCN))
+			} else {
+				lines = append(lines, body)
+			}
 		}
 	}
 	if m.SenderType == store.SenderSchedule && m.ScheduleMeta != nil && strings.TrimSpace(m.ScheduleMeta.CheckOutput) != "" {

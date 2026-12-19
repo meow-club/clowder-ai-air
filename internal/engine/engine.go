@@ -2261,7 +2261,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			}
 		}
 		if refHints := e.resolveReferencedTopicHints(ctx, task.topicID, task.trigger.Content); len(refHints) > 0 {
-			if refBlock := formatReferencedTopicsBlock(refHints); refBlock != "" {
+			if refBlock := formatReferencedTopicsBlockForLocale(refHints, turnLocale); refBlock != "" {
 				res.Prompt += "\n\n" + refBlock
 			}
 		}

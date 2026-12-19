@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { MESSAGES_EN, MESSAGES_ZH, translate, type MessageKey } from "../src/lib/i18n.ts";
+import { createTranslator, MESSAGES_EN, MESSAGES_ZH, translate, type MessageKey } from "../src/lib/i18n.ts";
 import { buildMentionAliasTable, findInlineTokensInText } from "../src/lib/composerHighlight.ts";
+import { computeDraftRoutingPreview } from "../src/lib/routingPreview.ts";
+import { buildMemberUpdatePayload } from "../src/lib/memberDraft.ts";
 import type { Agent, CatCafePreset } from "../src/lib/api.ts";
 
 describe("i18n foundation", () => {
@@ -19,23 +21,28 @@ describe("i18n foundation", () => {
       assert.deepEqual(enVars, zhVars, `placeholder mismatch for ${k}`);
     }
 
+    const tEn = createTranslator("en");
+    const tZh = createTranslator("zh-CN");
+    assert.equal(tEn("nav.works"), "Works");
+    assert.equal(tZh("nav.works"), "作品");
     assert.equal(
       translate("en", "general.language.hintAuto", { resolved: "English" }),
       "Follows host (active: English)",
     );
     assert.equal(
-      translate("zh-CN", "general.language.hintAuto", { resolved: "简体中文" }),
+      tZh("general.language.hintAuto", { resolved: "简体中文" }),
       "跟随主机（当前：简体中文）",
     );
   });
 
-  it("prioritizes custom member names over bilingual default cat names in mention highlighting", () => {
+  it("aligns mention highlighting and draft routing preview across locales & custom names", () => {
     const presets: CatCafePreset[] = [
       {
         adapter: "codex",
-        nickname: "砚砚",
+        nickname: "Inky",
+        nicknameZh: "砚砚",
         nicknameEn: "Inky",
-        breed: "缅因猫",
+        breed: "Maine Coon",
         breedEn: "Maine Coon",
         minimalName: "Codex",
         avatar: "/avatars/cats/codex.jpg",
@@ -43,9 +50,10 @@ describe("i18n foundation", () => {
       },
       {
         adapter: "claude",
-        nickname: "宪宪",
+        nickname: "Clover",
+        nicknameZh: "宪宪",
         nicknameEn: "Clover",
-        breed: "布偶猫",
+        breed: "Ragdoll",
         breedEn: "Ragdoll",
         minimalName: "Claude",
         avatar: "/avatars/cats/claude.jpg",
@@ -77,11 +85,58 @@ describe("i18n foundation", () => {
       available: true,
     };
 
+    // Highlighting & draft routing preview share the same single-source-of-truth parser:
+    // @Inky -> custom-named claude, @砚砚 -> codex (never falls back to lead).
     const table = buildMentionAliasTable([codexDefault, claudeCustomInky], presets);
     const hits = findInlineTokensInText("ask @Inky and @砚砚", table);
     const mentions = hits.filter((h) => h.kind === "mention");
     assert.equal(mentions.length, 2);
     assert.equal(mentions[0].agent?.id, "claude", "@Inky must match custom-named claude");
     assert.equal(mentions[1].agent?.id, "codex", "@砚砚 must still route to codex");
+
+    const preview = computeDraftRoutingPreview(
+      "@砚砚 please review",
+      [codexDefault, claudeCustomInky],
+      "claude",
+      presets,
+    );
+    assert.equal(preview.explicit, true);
+    assert.deepEqual(preview.targetAgentIds, ["codex"]);
+  });
+
+  it("omits untouched default name fields on save and sets customName=true on explicit rename", () => {
+    const saved: Agent = {
+      id: "codex",
+      name: "Inky",
+      displayName: "Inky",
+      customName: false,
+      avatar: "",
+      color: "#5B8C5A",
+      adapter: "codex",
+      model: "gpt-5",
+      aliases: [],
+      available: true,
+    };
+
+    const modelOnly = buildMemberUpdatePayload({ ...saved, model: "gpt-6" }, "", saved);
+    assert.equal(modelOnly.ok, true);
+    if (modelOnly.ok) {
+      assert.equal(modelOnly.payload.name, undefined);
+      assert.equal(modelOnly.payload.displayName, undefined);
+      assert.equal(modelOnly.payload.customName, undefined);
+      assert.equal(modelOnly.payload.model, "gpt-6");
+    }
+
+    const explicitRename = buildMemberUpdatePayload(
+      { ...saved, name: "砚砚", displayName: "砚砚" },
+      "",
+      saved,
+    );
+    assert.equal(explicitRename.ok, true);
+    if (explicitRename.ok) {
+      assert.equal(explicitRename.payload.name, "砚砚");
+      assert.equal(explicitRename.payload.displayName, "砚砚");
+      assert.equal(explicitRename.payload.customName, true);
+    }
   });
 });
