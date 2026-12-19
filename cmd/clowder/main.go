@@ -22,12 +22,22 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
+// resolveDefaultCLIDBPath prefers CLOWDER_DATA_PATH injected by a running
+// Clowder host (essential when an agent runs under an account-isolated HOME)
+// before falling back to ~/.clowder-l/clowder.db.
+func resolveDefaultCLIDBPath() string {
+	if v := strings.TrimSpace(os.Getenv("CLOWDER_DATA_PATH")); v != "" {
+		return v
+	}
+	return localserver.DefaultDBPath()
+}
+
 func main() {
 	if maybeRunBrowserInterceptShim(os.Args, os.Stderr) {
 		return
 	}
 	netproxy.InstallDefaultTransport()
-	defaultDB := localserver.DefaultDBPath()
+	defaultDB := resolveDefaultCLIDBPath()
 	var err error
 	sub := ""
 	if len(os.Args) >= 2 {

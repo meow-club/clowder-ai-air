@@ -31,9 +31,10 @@ type updateOptions struct {
 	FromSource  bool
 	SourceDir   string
 	Repo        string
-	APIBase     string
-	DataPath    string
-	Force       bool
+	APIBase      string
+	DataPath     string
+	ExplicitData bool
+	Force        bool
 	NoRestart   bool
 	NoDesktop   bool
 	DesktopPath string
@@ -60,17 +61,24 @@ func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	explicitData := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "data" {
+			explicitData = true
+		}
+	})
 
 	opts := updateOptions{
-		Check:       *checkOnly,
-		Version:     strings.TrimSpace(*targetVer),
-		Channel:     strings.TrimSpace(*channel),
-		FromSource:  *fromSource || strings.TrimSpace(*sourceDir) != "",
-		SourceDir:   strings.TrimSpace(*sourceDir),
-		Repo:        strings.TrimSpace(*repo),
-		APIBase:     strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_API_BASE")),
-		DataPath:    *dataPath,
-		Force:       *force,
+		Check:        *checkOnly,
+		Version:      strings.TrimSpace(*targetVer),
+		Channel:      strings.TrimSpace(*channel),
+		FromSource:   *fromSource || strings.TrimSpace(*sourceDir) != "",
+		SourceDir:    strings.TrimSpace(*sourceDir),
+		Repo:         strings.TrimSpace(*repo),
+		APIBase:      strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_API_BASE")),
+		DataPath:     *dataPath,
+		ExplicitData: explicitData,
+		Force:        *force,
 		NoRestart:   *noRestart,
 		NoDesktop:   *noDesktop,
 		DesktopPath: strings.TrimSpace(*desktopPath),
@@ -125,7 +133,7 @@ func executeUpdate(opts updateOptions, out io.Writer) error {
 		fmt.Fprintf(out, "已更新到 %s（已跳过自动重启；可稍后执行 clowder restart 生效）\n", newVer)
 		return nil
 	}
-	return maybeRestartAfterUpdate(targetBin, opts.DataPath, newVer, opts.Force, desktopInst, desktopUpdated && desktopWasRunning, out)
+	return maybeRestartAfterUpdate(targetBin, opts.DataPath, opts.ExplicitData, newVer, opts.Force, desktopInst, desktopUpdated && desktopWasRunning, out)
 }
 
 func resolveCLIUpdateChannel(explicit, dataPath string) (updater.ReleaseChannel, error) {
@@ -270,7 +278,7 @@ func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater
 	return newVer, targetBin, desktopUpdated, nil
 }
 
-func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, desktopInst *updater.DesktopInstall, restartDesktop bool, out io.Writer) error {
+func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, newVer string, force bool, desktopInst *updater.DesktopInstall, restartDesktop bool, out io.Writer) error {
 	absData, err := filepath.Abs(dataPath)
 	if err != nil {
 		return err
@@ -285,6 +293,14 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, de
 		addr = st.Addr
 	} else if svcMatches && svc.Addr != "" {
 		addr = svc.Addr
+	}
+	if !running && !explicitData {
+		if envURL := strings.TrimSpace(os.Getenv("CLOWDER_API_URL")); envURL != "" {
+			if _, ok := queryServerHealth(envURL); ok {
+				running = true
+				addr = envURL
+			}
+		}
 	}
 
 	// Prefer zero-downtime hot handover on Unix so updating while topics are working

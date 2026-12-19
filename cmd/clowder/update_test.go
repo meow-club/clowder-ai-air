@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/handoff"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
@@ -97,5 +100,106 @@ func TestUpdateCLIChannelCheck(t *testing.T) {
 	}
 	if !strings.Contains(outBeta.String(), "v2.1.0-beta.3") || !strings.Contains(outBeta.String(), "频道：Beta") {
 		t.Fatalf("expected beta update output, got %q", outBeta.String())
+	}
+}
+
+func TestResolveDefaultCLIDBPathPrefersEnvOverIsolatedHome(t *testing.T) {
+	realDB := filepath.Join(t.TempDir(), "real", "clowder.db")
+	t.Setenv("CLOWDER_DATA_PATH", realDB)
+	if got := resolveDefaultCLIDBPath(); got != realDB {
+		t.Fatalf("resolveDefaultCLIDBPath() = %q, want %q", got, realDB)
+	}
+
+	t.Setenv("CLOWDER_DATA_PATH", "   ")
+	if got, want := resolveDefaultCLIDBPath(), localserver.DefaultDBPath(); got != want {
+		t.Fatalf("resolveDefaultCLIDBPath() fallback = %q, want %q", got, want)
+	}
+}
+
+func TestMaybeRestartAfterUpdateUsesCLOWDERAPIURLForHotHandover(t *testing.T) {
+	if !handoff.Supported() {
+		t.Skip("hot handover is Unix-only")
+	}
+	var gotReq server.HandoverRequest
+	handoverCalled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": "v2.0.27"})
+		case "/api/v1/local/handover":
+			handoverCalled = true
+			_ = json.NewDecoder(r.Body).Decode(&gotReq)
+			_ = json.NewEncoder(w).Encode(server.HandoverResult{
+				Status:          "ok",
+				Addr:            r.Host,
+				OldPID:          101,
+				NewPID:          202,
+				OldVersion:      "v2.0.27",
+				NewVersion:      "v2.0.28",
+				DesktopEmbedded: true,
+				DrainingTopics:  []string{"topic-1"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("CLOWDER_API_URL", srv.URL)
+	// Point dataPath at an empty temp dir with no server.json (simulating isolated HOME).
+	emptyDB := filepath.Join(t.TempDir(), "clowder.db")
+
+	var out bytes.Buffer
+	if err := maybeRestartAfterUpdate("/tmp/clowder-new", emptyDB, false, "v2.0.28", false, nil, false, &out); err != nil {
+		t.Fatalf("maybeRestartAfterUpdate: %v", err)
+	}
+	if !handoverCalled {
+		t.Fatalf("expected hot handover via CLOWDER_API_URL, output=%q", out.String())
+	}
+	if gotReq.ExePath != "/tmp/clowder-new" || gotReq.Reason != "clowder update" {
+		t.Fatalf("unexpected handover request: %+v", gotReq)
+	}
+	if !strings.Contains(out.String(), "热重启完成") || !strings.Contains(out.String(), "后台静默排空 1 个活跃话题") {
+		t.Fatalf("unexpected handover summary: %q", out.String())
+	}
+}
+
+func TestRunRestartCLIUsesCLOWDERAPIURLForHotHandover(t *testing.T) {
+	if !handoff.Supported() {
+		t.Skip("hot handover is Unix-only")
+	}
+	handoverCalled := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": "v2.0.27"})
+		case "/api/v1/local/handover":
+			handoverCalled = true
+			_ = json.NewEncoder(w).Encode(server.HandoverResult{
+				Status:     "ok",
+				Addr:       r.Host,
+				OldPID:     101,
+				NewPID:     202,
+				OldVersion: "v2.0.27",
+				NewVersion: "v2.0.28",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("CLOWDER_API_URL", srv.URL)
+	emptyDB := filepath.Join(t.TempDir(), "clowder.db")
+
+	var out bytes.Buffer
+	if err := runRestartCLI(nil, emptyDB, &out); err != nil {
+		t.Fatalf("runRestartCLI: %v", err)
+	}
+	if !handoverCalled {
+		t.Fatalf("expected runRestartCLI to trigger hot handover via CLOWDER_API_URL, output=%q", out.String())
+	}
+	if !strings.Contains(out.String(), "热重启完成") {
+		t.Fatalf("unexpected restart output: %q", out.String())
 	}
 }
