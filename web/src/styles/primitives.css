@@ -11,6 +11,36 @@
   animation: clowderDotBreath 1.8s ease-in-out infinite;
 }
 
+.working-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--blue);
+  line-height: 0;
+}
+
+.working-ring-svg {
+  display: block;
+  animation: workingRingSpin 0.88s linear infinite;
+  will-change: transform;
+}
+
+.working-ring-track {
+  stroke: currentColor;
+  opacity: var(--working-ring-track-opacity, 0.18);
+}
+
+.working-ring-arc {
+  stroke: currentColor;
+}
+
+@keyframes workingRingSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .icon-btn {
   width: 28px;
   height: 28px;
@@ -112,6 +142,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .dot.is-breathing,
+  .working-ring-svg,
   .msg-wait-dots i,
   .working-routing-dots i,
   .msg-body.is-streaming > .md-root > :last-child::after,

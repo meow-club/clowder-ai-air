@@ -49,15 +49,6 @@
   flex-shrink: 0;
 }
 
-.ps-pulse {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--blue);
-  flex-shrink: 0;
-  animation: clowderDotBreath 1.5s ease-in-out infinite;
-}
-
 .ps-chev {
   flex-shrink: 0;
   color: var(--ink-3);

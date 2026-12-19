@@ -11,6 +11,7 @@ import {
   type TopicSearchHit,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { WorkingIndicator } from "./WorkingIndicator";
 import "./SearchModal.css";
 
 interface SearchModalProps {
@@ -346,7 +347,11 @@ export function SearchModal({
                       ) : (
                         <>
                           <Hash size={13} className="search-row-icon" />
-                          <span className="dot" style={{ background: st.color }} />
+                          {t.status === "working" ? (
+                            <WorkingIndicator size={12} />
+                          ) : (
+                            <span className="dot" style={{ background: st.color }} />
+                          )}
                         </>
                       )}
                       <span className="search-row-title">{highlightText(t.title, trimmed)}</span>

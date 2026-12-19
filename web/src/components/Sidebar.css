@@ -127,15 +127,6 @@
   white-space: nowrap;
 }
 
-.sb-companion-working {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--blue);
-  animation: sb-nav-pulse 1.4s ease-in-out infinite;
-  flex-shrink: 0;
-}
-
 .sb-companion-sub {
   font-size: 11.5px;
   color: var(--ink-2);

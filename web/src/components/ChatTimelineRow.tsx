@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { STATUS_META, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { WorkingIndicator } from "./WorkingIndicator";
 import {
   copyImageUrlToClipboard,
   getAttachmentCopyText,
@@ -580,10 +581,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   onClick={() => onSelectTopic?.(st.id)}
                 >
                   <CornerDownRight size={11.5} className="msg-spawned-ico" />
-                  <span
-                    className={`dot${st.status === "working" ? " is-breathing" : ""}`}
-                    style={{ background: meta.color }}
-                  />
+                  {st.status === "working" ? (
+                    <WorkingIndicator size={11} />
+                  ) : (
+                    <span className="dot" style={{ background: meta.color }} />
+                  )}
                   <span className="msg-spawned-title">{st.title}</span>
                 </button>
               );
@@ -1111,10 +1113,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   onClick={() => onSelectTopic?.(st.id)}
                 >
                   <CornerDownRight size={11.5} className="msg-spawned-ico" />
-                  <span
-                    className={`dot${st.status === "working" ? " is-breathing" : ""}`}
-                    style={{ background: meta.color }}
-                  />
+                  {st.status === "working" ? (
+                    <WorkingIndicator size={11} />
+                  ) : (
+                    <span className="dot" style={{ background: meta.color }} />
+                  )}
                   <span className="msg-spawned-title">{st.title}</span>
                 </button>
               );
