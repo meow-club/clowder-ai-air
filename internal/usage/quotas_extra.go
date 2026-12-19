@@ -82,6 +82,14 @@ func defaultGrokHome() string {
 
 var agyStatusEmailRe = regexp.MustCompile(`(?i)signed in as\s+([^\s(]+)`)
 
+func defaultAgyTokenPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+}
+
 func (qs *QuotaService) probeAgyAccount(ctx context.Context, bin string) string {
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -94,6 +102,35 @@ func (qs *QuotaService) probeAgyAccount(ctx context.Context, bin string) string 
 		return strings.TrimRight(m[1], ".,;:")
 	}
 	return ""
+}
+
+func (qs *QuotaService) probeAgyPlan(ctx context.Context) string {
+	qs.mu.Lock()
+	provider := qs.agyAuthProvider
+	qs.mu.Unlock()
+
+	var raw []byte
+	if provider != nil {
+		raw = provider(ctx)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 && qs.agyTokenPathFn != nil {
+		if p := strings.TrimSpace(qs.agyTokenPathFn()); p != "" {
+			if b, err := os.ReadFile(p); err == nil {
+				raw = b
+			}
+		}
+	}
+	accessTok := clowderruntime.ExtractAntigravityAccessToken(raw)
+	if accessTok == "" {
+		return ""
+	}
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	plan, err := clowderruntime.FetchAntigravityPlan(pctx, qs.httpClient, qs.agyCodeAssistBaseURL, accessTok)
+	if err != nil {
+		return ""
+	}
+	return plan
 }
 
 // --- 4. Zhipu GLM Coding Plan / Z.ai Quota Probe ---

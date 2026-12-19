@@ -57,6 +57,7 @@ type Manager struct {
 	devinServerURL       string
 	grokBaseURL          string
 	googleAIUltraBaseURL string
+	agyCodeAssistBaseURL string
 	codexHomeFn          func() string
 	claudeDirFn          func() string
 	claudeProfilePathFn  func() string
