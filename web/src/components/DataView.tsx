@@ -7,6 +7,7 @@ import {
   Database,
   Eye,
   PanelLeft,
+  HardDrive,
   RefreshCw,
   Search,
   Table2,
@@ -53,6 +54,7 @@ const COLS_STORAGE_PREFIX = "clowder.data.cols.";
 const DEFAULT_DRAWER_HEIGHT = 268;
 
 interface DataViewProps {
+  onOpenStorage: () => void;
   refreshRevision: number;
   justUpdated: boolean;
   onTableCountChange?: (count: number) => void;
@@ -288,6 +290,7 @@ function commonsRowsCacheKey(
 }
 
 export function DataView({
+  onOpenStorage,
   refreshRevision,
   justUpdated,
   onTableCountChange,
@@ -309,12 +312,12 @@ export function DataView({
     onOpenMemberSettings={onOpenMemberSettings} />;
   return (
     <div id="data-panel-commons" role="tabpanel" aria-labelledby="data-tab-commons" className="data-tabpanel">
-      <CommonsDataView refreshRevision={refreshRevision} justUpdated={justUpdated}
+      <CommonsDataView onOpenStorage={onOpenStorage} refreshRevision={refreshRevision} justUpdated={justUpdated}
         onTableCountChange={onTableCountChange} scopeTabs={scopeTabs} />
     </div>);
 }
 
-function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, scopeTabs }:
+function CommonsDataView({ onOpenStorage, refreshRevision, justUpdated, onTableCountChange, scopeTabs }:
   DataViewProps & { scopeTabs: ReactNode }) {
   const { L, resolvedLocale } = useI18n();
   const cachedOverview = getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview) ?? null;
@@ -739,6 +742,12 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
     };
   }, [overview, tableFilter]);
 
+  const storageButton = (
+    <button className="icon-btn" onClick={onOpenStorage} title={L("查看存储空间", "View storage")}
+      aria-label={L("查看存储空间", "View storage")}>
+      <HardDrive size={15} />
+    </button>
+  );
   const livePillText =
     localUpdatedLabel ?? (justUpdated ? L("刚更新", "Updated") : L("自动同步中", "Live sync"));
   const livePillActive = Boolean(localUpdatedLabel || justUpdated);
@@ -764,6 +773,7 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
             {scopeTabs}
           </div>
           <div className="data-topbar-right">
+              {storageButton}
             <button
               type="button"
               className="icon-btn"
@@ -791,6 +801,7 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
             <span className="data-meta">{L("共享 SQLite · 只读", "Shared SQLite · Read-only")}</span>
           </div>
           <div className="data-topbar-right">
+              {storageButton}
             <span
               className={`data-live-pill${livePillActive ? " is-updated" : ""}`}
               title={L("自动监听共享库文件变化", "Automatically watches Shared DB file changes")}
@@ -1064,6 +1075,7 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
             </div>
 
             <div className="data-topbar-right">
+              {storageButton}
               {mode === "data" && (
                 <>
                   <div className="data-search-box">

@@ -36,6 +36,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/usage"
 	"github.com/meow-club/clowder-ai-air/internal/websearch"
@@ -45,6 +46,7 @@ import (
 var embeddedWeb embed.FS
 
 type Server struct {
+	storage       *storage.Manager
 	store         *store.Store
 	engine        *engine.Engine
 	runners       *runtime.Registry
@@ -313,6 +315,9 @@ func (s *Server) StopStreams() {
 }
 
 func (s *Server) Close() error {
+	if s.storage != nil {
+		s.storage.Close()
+	}
 	s.lifeMu.Lock()
 	s.lifeClosed = true
 	cancel := s.lifeCancel
@@ -517,6 +522,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/fs/search", s.handleSearchTopicFS)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/git/status", s.handleTopicGitStatus)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/git/diff", s.handleTopicGitDiff)
+	s.registerStorage()
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/worktrees", s.handleTopicWorktrees)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/worktrees/remove", s.handleRemoveTopicWorktrees)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/visuals/{name}", s.handleGetTopicVisual)

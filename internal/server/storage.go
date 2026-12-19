@@ -1,0 +1,134 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+func (s *Server) storageSources() storage.Sources {
+	return storage.Sources{DataPath: s.commonsDataPath(), Worktrees: s.storageWorktrees, RemoveWorktree: s.removeStorageWorktree,
+		Orphan: func(ctx context.Context, cat, id string) bool {
+			if s.engine == nil || s.engine.IsTopicBusy(id) {
+				return false
+			}
+			if cat == "works" {
+				_, err := s.store.GetWork(ctx, id)
+				return errors.Is(err, store.ErrNotFound)
+			}
+			_, err := s.store.GetTopic(ctx, id)
+			return errors.Is(err, store.ErrNotFound)
+		},
+		DSHIdle: func(ctx context.Context) bool {
+			if s.engine == nil {
+				return false
+			}
+			for _, slot := range s.engine.ActiveSlots() {
+				a, err := s.store.GetAgent(ctx, slot.AgentID)
+				if err != nil || a.Adapter == "deepseek" {
+					return false
+				}
+			}
+			return true
+		}}
+}
+
+func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) {
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var entries []storage.Entry
+	for _, p := range projects {
+		if ctx.Err() != nil {
+			break
+		}
+		view := s.inspectProjectWorktrees(ctx, p, "")
+		for _, wt := range view.Worktrees {
+			e := storage.Entry{Path: wt.Path, Name: p.Name + " · " + wt.Branch, Group: "worktrees", ProjectID: p.ID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
+			for _, ag := range wt.Agents {
+				if ag.Working {
+					e.AgentIDs = append(e.AgentIDs, ag.AgentID)
+				}
+			}
+			if !wt.IsMain && wt.Removable && !wt.Prunable {
+				e.CleanKind = "merged_worktree"
+			}
+			entries = append(entries, e)
+		}
+	}
+	return entries, nil
+}
+
+func (s *Server) removeStorageWorktree(ctx context.Context, e storage.Entry) error {
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range projects {
+		if p.ID != e.ProjectID {
+			continue
+		}
+		v := s.inspectProjectWorktrees(ctx, p, "")
+		main := p.Path
+		for _, wt := range v.Worktrees {
+			if wt.IsMain {
+				main = wt.Path
+			}
+		}
+		for _, wt := range v.Worktrees {
+			if procutil.SamePath(wt.Path, e.Path) && !wt.IsMain && wt.Removable && !wt.Prunable {
+				return removeWorktree(ctx, main, v.MainBranch, wt)
+			}
+		}
+	}
+	return storage.ErrUnsafe
+}
+
+func (s *Server) registerStorage() {
+	s.storage = storage.New(func(ctx context.Context, progress func(storage.Snapshot)) (storage.Snapshot, error) {
+		return s.storageSources().Scan(ctx, progress)
+	}, func(v storage.Snapshot) {
+		if s.engine != nil {
+			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "storage_scan_updated", Data: v})
+		}
+	})
+	s.mux.HandleFunc("GET /api/v1/storage/snapshot", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.storage.Snapshot()) })
+	s.mux.HandleFunc("POST /api/v1/storage/scan", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusAccepted, s.storage.StartScan()) })
+	s.mux.HandleFunc("POST /api/v1/storage/scan/cancel", func(w http.ResponseWriter, r *http.Request) {
+		s.storage.CancelScan()
+		writeJSON(w, 200, s.storage.Snapshot())
+	})
+	s.mux.HandleFunc("POST /api/v1/storage/reveal", s.storageAction)
+	s.mux.HandleFunc("POST /api/v1/storage/clean", s.storageAction)
+}
+
+func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, 403, storage.ErrUnsafe)
+		return
+	}
+	var freed int64
+	var err error
+	if r.URL.Path == "/api/v1/storage/reveal" {
+		var req struct{ Path string }
+		if err = decodeJSON(r, &req); err == nil {
+			err = s.storage.Reveal(req.Path, s.revealFileFn)
+		}
+	} else {
+		var req storage.Target
+		if err = decodeJSON(r, &req); err == nil {
+			freed, err = s.storage.Clean(r.Context(), s.storageSources(), req)
+		}
+	}
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, map[string]int64{"freedBytes": freed})
+}

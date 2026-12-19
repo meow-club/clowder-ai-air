@@ -1397,7 +1397,52 @@ export interface StartLegacyMigrationResponse {
   source: LegacySource;
 }
 
+export interface StorageEntry {
+  group: "clowder" | "worktrees" | "cli";
+  path: string;
+  category: string;
+  name: string;
+  bytes: number;
+  files: number;
+  dirs: number;
+  unreadableCount: number;
+  skippedCount: number;
+  cleanKind: string;
+  cleanTargetId: string;
+  projectId: string;
+  lifecycle: string;
+  topicId: string;
+  agentIds: string[] | null;
+  topChildren: { name: string; bytes: number }[] | null;
+}
+
+export interface StorageSnapshot {
+  status: "idle" | "scanning" | "done" | "canceled" | "error";
+  current: string;
+  error: string;
+  bytes: number;
+  files: number;
+  dirs: number;
+  skippedCount: number;
+  unreadableCount: number;
+  truncated: boolean;
+  cleanBytes: number;
+  entries: StorageEntry[] | null;
+  volumes: { name: string; free: number; total: number }[] | null;
+}
+
 export const api = {
+  storageSnapshot: () => req<StorageSnapshot>("/api/v1/storage/snapshot"),
+  scanStorage: () => req<StorageSnapshot>("/api/v1/storage/scan", { method: "POST" }),
+  cancelStorage: () => req<StorageSnapshot>("/api/v1/storage/scan/cancel", { method: "POST" }),
+  revealStorage: (path: string) => req<void>("/api/v1/storage/reveal", {
+    method: "POST", body: JSON.stringify({ path }),
+  }),
+  cleanStorage: (entry: StorageEntry) => req<{ freedBytes: number }>("/api/v1/storage/clean", {
+    method: "POST", body: JSON.stringify({
+      kind: entry.cleanKind, targetId: entry.cleanTargetId, projectId: entry.projectId,
+    }),
+  }),
   detectLegacyMigration: (path?: string) =>
     req<LegacyDetectResponse>("/api/v1/migration/legacy-detect" + (path ? "?path=" + encodeURIComponent(path) : "")),
   dismissLegacyMigration: () =>
@@ -3532,6 +3577,7 @@ export interface GlobalSSEHandlers {
   onUpdateState?: (st: UpdateStatus) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
+  onStorageScanUpdated?: (snapshot: StorageSnapshot) => void;
   onUsageQuotasUpdated?: (q: UsageQuotasResponse) => void;
   onPluginsUpdated?: (d: { plugins: PluginInfo[]; presets?: CatCafePreset[] }) => void;
   onRelayStatusUpdated?: (st: RelayStatusView) => void;
@@ -3649,6 +3695,9 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
         (val as { enabled: boolean }).enabled,
       );
       break;
+    case "storage_scan_updated":
+      dispatchGlobal((s, d) => s.onStorageScanUpdated?.(d), val as StorageSnapshot);
+      break;
     case "usage_quotas_updated":
       dispatchGlobal((s, d) => s.onUsageQuotasUpdated?.(d), val as UsageQuotasResponse);
       break;
@@ -3714,6 +3763,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "update_state",
     "cli_update_state",
     "cli_update_auto_check",
+    "storage_scan_updated",
     "usage_quotas_updated",
     "plugins_updated",
     "relay_status_updated",

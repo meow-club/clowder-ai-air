@@ -2466,6 +2466,7 @@ export function App() {
           />
         ) : dataOpen ? (
           <DataView
+            onOpenStorage={() => { setSettingsInitialTab("storage"); setSettingsOpen(true); }}
             refreshRevision={commonsRevision}
             justUpdated={commonsJustUpdated}
             onTableCountChange={setCommonsTableCount}
@@ -2967,6 +2968,7 @@ export function App() {
 
       {settingsOpen && (
         <SettingsModal
+          onOpenWorks={() => { setSettingsOpen(false); openWorkLibrary(); }}
           onMigrationStarted={handleMigrationStarted}
           agents={agents}
           projects={projects}

@@ -1,0 +1,178 @@
+package storage
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+)
+
+var rotated = regexp.MustCompile(`^server\.log\.[0-9]+$`)
+
+func cacheDir() string {
+	p, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(p, "clowder", "dsh-bridge")
+}
+
+func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
+	db := filepath.Base(s.DataPath)
+	dir := filepath.Dir(s.DataPath)
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	cats := map[string]string{
+		db:                  "database",
+		db + "-wal":         "database",
+		db + "-shm":         "database",
+		db + ".commons":     "commons",
+		db + ".attachments": "attachments",
+		db + ".works":       "works",
+		db + ".visuals":     "visuals",
+		"library":           "library",
+		"accounts.json":     "accounts",
+		"account-profiles":  "accounts",
+		"companion":         "companion",
+		"plugins":           "plugins",
+		"server.log":        "log",
+	}
+	var out []Entry
+	add := func(cat, path, kind string) {
+		out = append(out, Entry{Group: "clowder", Category: cat, Path: path, CleanKind: kind})
+	}
+	for _, item := range items {
+		name := item.Name()
+		cat, kind := cats[name], ""
+		if cat == "" {
+			cat = "other"
+			if rotated.MatchString(name) {
+				cat, kind = "logs", "rotated_log"
+			}
+		}
+		add(cat, filepath.Join(dir, name), kind)
+	}
+	add("backups", filepath.Join(dir, "library", "backups"), "library_backup")
+	home := runtime.ResolveHostHomeDir()
+	add("sessions", filepath.Join(home, ".clowder", "pi-sessions"), "")
+	add("browser", filepath.Join(home, "Clowder Browser Extension"), "")
+	kind := ""
+	if s.DSHIdle != nil && s.DSHIdle(ctx) {
+		kind = "dsh_cache"
+	}
+	add("bridge", cacheDir(), kind)
+	return out, nil
+}
+
+func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if !filepath.IsAbs(s.DataPath) {
+		return Snapshot{}, errors.New("missing database path")
+	}
+	entries, err := s.dataEntries(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if progress != nil {
+		progress(Snapshot{Status: "scanning", Current: "worktrees"})
+	}
+	trees, err := s.Worktrees(ctx)
+	if err != nil && ctx.Err() == nil {
+		return Snapshot{}, err
+	}
+	return scanRoots(ctx, s, append(append(entries, trees...), cliEntries()...), 500000, progress), nil
+}
+
+func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progress func(Snapshot)) Snapshot {
+	w := walker{ctx: ctx, sources: s, limit: limit, progress: progress, roots: map[string]bool{}, volumes: map[string]bool{}}
+	var roots []Entry
+	for _, e := range entries {
+		if w.stop() {
+			break
+		}
+		if !filepath.IsAbs(e.Path) {
+			continue
+		}
+		p, err := filepath.EvalSymlinks(e.Path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				e.UnreadableCount++
+				w.finish(e)
+			}
+			continue
+		}
+		if e.Group == "clowder" && !procutil.SamePath(p, e.Path) {
+			e.SkippedCount++
+			w.finish(e)
+			continue
+		}
+		key := procutil.PathKey(p)
+		if w.roots[key] {
+			// A shared root can only be accounted for once and must remain read-only.
+			for i := range roots {
+				if procutil.SamePath(roots[i].Path, p) {
+					roots[i].CleanKind = ""
+				}
+			}
+			w.result.SkippedCount++
+			continue
+		}
+		w.roots[key] = true
+		e.Path = p
+		roots = append(roots, e)
+	}
+	for _, e := range roots {
+		if w.stop() {
+			break
+		}
+		w.result.Current = e.Group
+		fi, err := os.Lstat(e.Path)
+		if err != nil {
+			e.UnreadableCount++
+			w.finish(e)
+			continue
+		}
+		e.original = fi
+		if e.CleanKind == "rotated_log" && !fi.Mode().IsRegular() || e.CleanKind != "rotated_log" && !fi.IsDir() {
+			e.CleanKind = ""
+		}
+		w.dev = device(e.Path, fi)
+		if !w.volumes[w.dev] {
+			w.volumes[w.dev] = true
+			if v, err := volume(e.Path); err == nil {
+				w.result.Volumes = append(w.result.Volumes, v)
+			}
+		}
+		w.seen = map[uint64]bool{}
+		w.walk(&e, e.Path, fi, 0)
+		w.finish(e)
+	}
+	w.result.Status = "done"
+	return w.result
+}
+
+func (w *walker) finish(e Entry) {
+	w.result.Dirs += e.Dirs
+	w.result.SkippedCount += e.SkippedCount
+	w.result.UnreadableCount += e.UnreadableCount
+	if e.UnreadableCount+e.SkippedCount > 0 || w.result.Truncated || e.original == nil {
+		e.CleanKind = ""
+	}
+	if e.Bytes == 0 {
+		e.CleanKind = ""
+	}
+	if e.CleanKind != "" {
+		e.CleanTargetID = rand.Text()
+		w.result.CleanBytes += e.Bytes
+	}
+	w.result.Entries = append(w.result.Entries, e)
+}
