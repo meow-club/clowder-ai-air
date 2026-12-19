@@ -279,6 +279,27 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 32%, transparent);
 }
 
+.composer-pill.is-loop {
+  padding-left: 5.5px;
+  max-width: min(320px, calc(100% - 2px));
+  color: var(--ink-strong);
+  background: color-mix(in srgb, var(--amber) 11%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 26%, transparent);
+  font-size: 0.93em;
+  font-weight: 500;
+  line-height: 1.42;
+}
+
+.composer-pill.is-loop > .composer-pill-ico {
+  color: var(--amber);
+  opacity: 0.92;
+}
+
+:root[data-theme="dark"] .composer-pill.is-loop {
+  background: color-mix(in srgb, var(--amber) 18%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 32%, transparent);
+}
+
 .composer-pill > .agent-avatar-wrap,
 .composer-pill-ico {
   align-self: center;

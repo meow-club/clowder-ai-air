@@ -53,6 +53,7 @@ import {
   tokenizeComposerHighlights,
   type LocalPathInsertInput,
 } from "../lib/composerHighlight";
+import { extractPastedLoopLinks } from "../lib/loopLink";
 import {
   extractPastedTopicLinks,
   extractReferencedTopicIdsFromText,
@@ -767,6 +768,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         insertInlineTokensAtRange(pastedTopicLinks, savedSel);
         return true;
       }
+      const pastedLoopLinks = extractPastedLoopLinks(plain);
+      if (pastedLoopLinks && pastedLoopLinks.length > 0) {
+        e.preventDefault();
+        const savedSel = editorRef.current?.getSelection();
+        insertInlineTokensAtRange(pastedLoopLinks, savedSel);
+        return true;
+      }
       const lineCount = plain.split(/\r?\n/).length;
       if (lineCount >= LONG_PASTE_LINE_THRESHOLD || plain.length >= LONG_PASTE_CHAR_THRESHOLD) {
         e.preventDefault();
@@ -952,8 +960,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         undefined,
         works,
         effectiveTopicTitles,
+        topicLinkCtx.loopTitles,
       ),
-    [draft.text, availAgents, presets, works, effectiveTopicTitles],
+    [draft.text, availAgents, presets, works, effectiveTopicTitles, topicLinkCtx.loopTitles],
   );
 
   useEffect(() => {
@@ -1452,6 +1461,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         presets={presets}
         works={works}
         topicTitles={effectiveTopicTitles}
+        loopTitles={topicLinkCtx.loopTitles}
         onChange={setText}
         onSelectionChange={handleSelectionChange}
         onFocusChange={setIsFocused}

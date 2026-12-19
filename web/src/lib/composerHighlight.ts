@@ -2,6 +2,13 @@ import { parseCodePathRef, type CodePathRef } from "../components/markdown/prepr
 import { isAgentReady, type Agent, type CatCafePreset, type Work } from "./api.ts";
 import { tr } from "./i18n.ts";
 import {
+  formatLoopChipFallbackLabel,
+  parseLoopDeepLink,
+  RE_BARE_LOOP_LINK,
+  RE_MD_LOOP_LINK,
+  type LoopLinkRef,
+} from "./loopLink.ts";
+import {
   formatTopicChipFallbackLabel,
   parseTopicDeepLink,
   RE_BARE_TOPIC_LINK,
@@ -16,7 +23,15 @@ export interface MentionAliasEntry {
   agent: Agent;
 }
 
-export type HighlightKind = "plain" | "mention" | "group" | "mode" | "file" | "work" | "topic";
+export type HighlightKind =
+  | "plain"
+  | "mention"
+  | "group"
+  | "mode"
+  | "file"
+  | "work"
+  | "topic"
+  | "loop";
 
 export interface HighlightSegment {
   text: string;
@@ -33,14 +48,17 @@ export interface HighlightSegment {
   workLabel?: string;
   topicRef?: TopicLinkRef;
   topicLabel?: string;
+  loopRef?: LoopLinkRef;
+  loopLabel?: string;
 }
 
 export interface InlineTokenMatch {
   start: number;
   end: number;
-  kind: "mention" | "group" | "mode" | "topic";
+  kind: "mention" | "group" | "mode" | "topic" | "loop";
   agent?: Agent;
   topicRef?: TopicLinkRef;
+  loopRef?: LoopLinkRef;
 }
 
 export const GROUP_MENTION_TOKENS = [
@@ -348,6 +366,7 @@ export function tokenizeComposerHighlights(
   activeCaret?: number,
   works: readonly Work[] = [],
   topicTitles?: ReadonlyMap<string, string>,
+  loopTitles?: ReadonlyMap<string, string>,
 ): HighlightSegment[] {
   if (!text) return [];
 
@@ -368,6 +387,7 @@ export function tokenizeComposerHighlights(
     workRef?: WorkTokenRef;
     work?: Work;
     topicRef?: TopicLinkRef;
+    loopRef?: LoopLinkRef;
   }
   const spans: Span[] = [];
 
@@ -422,6 +442,26 @@ export function tokenizeComposerHighlights(
       }
     });
   }
+  if (text.toLowerCase().includes("clowder://loop/")) {
+    maskPattern(RE_MD_LOOP_LINK, (start, end, raw) => {
+      const loopRef = parseLoopDeepLink(raw);
+      if (loopRef) {
+        spans.push({ start, end, kind: "loop", loopRef });
+      }
+    });
+    maskPattern(RE_BARE_LOOP_LINK, (start, end, raw) => {
+      const cleanedRaw = raw.replace(/\.+$/, "");
+      const loopRef = parseLoopDeepLink(cleanedRaw);
+      if (loopRef) {
+        spans.push({
+          start,
+          end: start + cleanedRaw.length,
+          kind: "loop",
+          loopRef,
+        });
+      }
+    });
+  }
   maskPattern(RE_URL);
   maskPattern(RE_EMAIL);
 
@@ -437,8 +477,8 @@ export function tokenizeComposerHighlights(
 
   const activeSpans = spans.filter((sp) => {
     if (activeCaret === undefined) return true;
-    if (sp.kind === "topic") {
-      // Pasted deep links fold immediately even when the caret sits right at the boundary.
+    if (sp.kind === "topic" || sp.kind === "loop") {
+      // Pasted/inserted deep links fold immediately even when the caret sits right at the boundary.
       return activeCaret <= sp.start || activeCaret >= sp.end;
     }
     return activeCaret < sp.start || activeCaret > sp.end;
@@ -468,6 +508,11 @@ export function tokenizeComposerHighlights(
         sp.topicRef.label?.trim() ||
         formatTopicChipFallbackLabel(sp.topicRef.topicId)
       : undefined;
+    const resolvedLoopTitle = sp.loopRef
+      ? loopTitles?.get(sp.loopRef.loopId)?.trim() ||
+        sp.loopRef.label?.trim() ||
+        formatLoopChipFallbackLabel(sp.loopRef.loopId)
+      : undefined;
     out.push({
       text: text.slice(sp.start, sp.end),
       kind: sp.kind,
@@ -483,6 +528,8 @@ export function tokenizeComposerHighlights(
       workLabel: sp.workRef ? sp.work?.title?.trim() || sp.workRef.slug : undefined,
       topicRef: sp.topicRef,
       topicLabel: resolvedTopicTitle,
+      loopRef: sp.loopRef,
+      loopLabel: resolvedLoopTitle,
     });
     cursor = sp.end;
   }
@@ -499,16 +546,21 @@ export function tokenizeComposerHighlights(
 }
 
 /**
- * Finds `@member`, `@all`/`@全体`, `#mode`, and bare `clowder://topic/<id>` tokens in rendered
- * markdown text nodes while ignoring external URLs and email addresses.
+ * Finds `@member`, `@all`/`@全体`, `#mode`, bare `clowder://topic/<id>`, and bare
+ * `clowder://loop/<id>` tokens in rendered markdown text nodes while ignoring external URLs
+ * and email addresses.
  */
 export function findInlineTokensInText(
   text: string,
   aliasTable: readonly MentionAliasEntry[],
   options: { maskCode?: boolean } = {},
 ): InlineTokenMatch[] {
-  const hasTopicLink = text.toLowerCase().includes("clowder://topic/");
-  if (!text || (!text.includes("@") && !text.includes("#") && !hasTopicLink)) return [];
+  const lower = text.toLowerCase();
+  const hasTopicLink = lower.includes("clowder://topic/");
+  const hasLoopLink = lower.includes("clowder://loop/");
+  if (!text || (!text.includes("@") && !text.includes("#") && !hasTopicLink && !hasLoopLink)) {
+    return [];
+  }
   const utf16Chars = text.split("");
   const extraMatches: InlineTokenMatch[] = [];
 
@@ -534,6 +586,22 @@ export function findInlineTokensInText(
         const start = m.index;
         const end = start + cleanedRaw.length;
         extraMatches.push({ start, end, kind: "topic", topicRef });
+        maskRange(utf16Chars, start, end);
+      }
+    }
+  }
+
+  if (hasLoopLink) {
+    RE_BARE_LOOP_LINK.lastIndex = 0;
+    const snapshot = utf16Chars.join("");
+    let m: RegExpExecArray | null;
+    while ((m = RE_BARE_LOOP_LINK.exec(snapshot)) !== null) {
+      const cleanedRaw = m[0].replace(/\.+$/, "");
+      const loopRef = parseLoopDeepLink(cleanedRaw);
+      if (loopRef) {
+        const start = m.index;
+        const end = start + cleanedRaw.length;
+        extraMatches.push({ start, end, kind: "loop", loopRef });
         maskRange(utf16Chars, start, end);
       }
     }

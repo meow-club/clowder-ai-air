@@ -18,6 +18,7 @@ import {
   insertDraftInlineTokens,
   updateTopicDraft,
 } from "./lib/draftStore";
+import { buildLoopMarkdownLink } from "./lib/loopLink";
 import { buildTopicDeepLink } from "./lib/topicLink";
 import { DataView } from "./components/DataView";
 import { InboxDrawer } from "./components/InboxDrawer";
@@ -231,6 +232,7 @@ export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [companion, setCompanion] = useState<CompanionSnapshot | null>(null);
   const [companionPanelOpen, setCompanionPanelOpen] = useState<boolean>(true);
+  const [focusCompanionLoopId, setFocusCompanionLoopId] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
@@ -1313,13 +1315,36 @@ export function App() {
     }
   }, []);
 
+  const loopTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const lp of companion?.loops ?? []) {
+      const title = lp.title?.trim();
+      if (title) map.set(lp.id, title);
+    }
+    return map;
+  }, [companion?.loops]);
+
+  const handleSelectCompanionLoop = useCallback(
+    (loopId: string) => {
+      const dailyTopicId = companion?.config.topicId;
+      if (dailyTopicId && activeTopicIdRef.current !== dailyTopicId) {
+        openTopicById(dailyTopicId);
+      }
+      setCompanionPanelOpen(true);
+      setFocusCompanionLoopId(loopId);
+    },
+    [companion?.config.topicId, openTopicById],
+  );
+
   const topicLinkCtxValue = useMemo(
     () => ({
       topicTitles,
       onSelectTopic: openTopicById,
       onEnsureTopicTitles: ensureTopicTitles,
+      loopTitles,
+      onSelectLoop: companion ? handleSelectCompanionLoop : undefined,
     }),
-    [topicTitles, openTopicById, ensureTopicTitles],
+    [topicTitles, openTopicById, ensureTopicTitles, loopTitles, companion, handleSelectCompanionLoop],
   );
 
   const handleMarkTopicUnread = useCallback(async (t: Topic) => {
@@ -2609,9 +2634,14 @@ export function App() {
                       }}
                     />
                   }
+                  focusLoopId={focusCompanionLoopId}
+                  onFocusLoopHandled={() => setFocusCompanionLoopId(null)}
                   onSnapshotChange={(next) => setCompanion(next)}
-                  onSendChatPrompt={(text) => {
-                    void api.postMessage(activeTopic.id, text, {});
+                  onQuoteLoop={(lp) => {
+                    quoteInlineInChat(buildLoopMarkdownLink(lp.id, lp.title));
+                    if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+                      setCompanionPanelOpen(false);
+                    }
                   }}
                 />
               )

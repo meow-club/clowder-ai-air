@@ -1,5 +1,6 @@
 import type { Project } from "./api";
 import { tr } from "./i18n.ts";
+import { parseLoopDeepLink } from "./loopLink.ts";
 import { parseTopicDeepLink } from "./topicLink.ts";
 
 const SAFE_STANDARD_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp|tel):/i;
@@ -117,7 +118,7 @@ export function markdownUrlTransform(value: string, key?: string): string {
   if (/^file:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  if (parseTopicDeepLink(trimmed)) {
+  if (parseTopicDeepLink(trimmed) || parseLoopDeepLink(trimmed)) {
     return trimmed;
   }
   if (key === "src" && SAFE_DATA_IMAGE_RE.test(trimmed)) {
@@ -145,6 +146,7 @@ export type MarkdownHrefClassification =
   | { kind: "anchor" }
   | { kind: "external" }
   | { kind: "topic"; topicId: string }
+  | { kind: "loop"; loopId: string }
   | { kind: "file"; fileRef: string };
 
 /**
@@ -159,6 +161,10 @@ export function classifyMarkdownHref(href: string | undefined): MarkdownHrefClas
   const topicRef = parseTopicDeepLink(raw);
   if (topicRef) {
     return { kind: "topic", topicId: topicRef.topicId };
+  }
+  const loopRef = parseLoopDeepLink(raw);
+  if (loopRef) {
+    return { kind: "loop", loopId: loopRef.loopId };
   }
   if (raw.startsWith("//") || raw.startsWith("?")) {
     return { kind: "external" };

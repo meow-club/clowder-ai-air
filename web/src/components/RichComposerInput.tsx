@@ -1,4 +1,5 @@
 import {
+  Bell,
   FileCode2,
   FileText,
   Film,
@@ -66,6 +67,7 @@ const PILL_CLASS_BY_KIND: Record<Exclude<HighlightKind, "plain">, string> = {
   file: "composer-pill is-file",
   work: "composer-pill is-work",
   topic: "composer-pill is-topic",
+  loop: "composer-pill is-loop",
 };
 
 function renderWorkPillIcon(work?: Work) {
@@ -144,6 +146,14 @@ function renderPillInner(seg: HighlightSegment) {
       </>
     );
   }
+  if (seg.kind === "loop" && seg.loopRef) {
+    return (
+      <>
+        <Bell size={11.5} className="composer-pill-ico" />
+        <span className="composer-pill-label">{seg.loopLabel ?? seg.loopRef.loopId}</span>
+      </>
+    );
+  }
   return <span className="composer-pill-label">{seg.text}</span>;
 }
 
@@ -180,6 +190,17 @@ function pillTitle(seg: HighlightSegment): string {
           `${seg.topicRef.raw} (Backspace to remove)`,
         );
   }
+  if (seg.kind === "loop" && seg.loopRef) {
+    return seg.loopLabel
+      ? tr(
+          `挂念「${seg.loopLabel}」（Backspace 整颗删除）`,
+          `Follow-up "${seg.loopLabel}" (Backspace to remove)`,
+        )
+      : tr(
+          `${seg.loopRef.raw}（Backspace 整颗删除）`,
+          `${seg.loopRef.raw} (Backspace to remove)`,
+        );
+  }
   return seg.text;
 }
 
@@ -193,6 +214,7 @@ interface RichComposerInputProps {
   presets: CatCafePreset[];
   works?: readonly Work[];
   topicTitles?: ReadonlyMap<string, string>;
+  loopTitles?: ReadonlyMap<string, string>;
   onChange: (nextText: string) => void;
   onSelectionChange: (sel: { start: number; end: number }) => void;
   onFocusChange: (focused: boolean) => void;
@@ -213,6 +235,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       presets,
       works = [],
       topicTitles,
+      loopTitles,
       onChange,
       onSelectionChange,
       onFocusChange,
@@ -369,12 +392,13 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
         activeCaret,
         works,
         topicTitles,
+        loopTitles,
       );
       const chipSegments = segments.filter((s) => s.isChip);
       const expectedTokens = chipSegments.map((s) => s.text);
 
       if (domChipsMatch(root, expectedTokens, value)) {
-        // Refresh portal metadata in-place (e.g. when `works` or `topicTitles` resolves a title asynchronously)
+        // Refresh portal metadata in-place (e.g. when `works`, `topicTitles`, or `loopTitles` resolves asynchronously)
         // without tearing down the contentEditable DOM or disturbing the caret.
         setPillHosts((prev) => {
           if (prev.length !== chipSegments.length) return prev;
@@ -386,6 +410,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
               host.seg.work?.kind === nextSeg.work?.kind &&
               host.seg.work?.latestVersion === nextSeg.work?.latestVersion &&
               host.seg.topicLabel === nextSeg.topicLabel &&
+              host.seg.loopLabel === nextSeg.loopLabel &&
               host.seg.agent?.displayName === nextSeg.agent?.displayName &&
               host.seg.agent?.avatar === nextSeg.agent?.avatar &&
               host.el.title === pillTitle(nextSeg)
@@ -474,7 +499,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
         };
         onSelectionChange(lastSelectionRef.current);
       }
-    }, [value, agents, presets, works, topicTitles, caretTick, onSelectionChange, resolvedLocale]);
+    }, [value, agents, presets, works, topicTitles, loopTitles, caretTick, onSelectionChange, resolvedLocale]);
 
     const handleInput = () => {
       const root = editorRef.current;

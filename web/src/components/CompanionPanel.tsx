@@ -148,8 +148,10 @@ interface CompanionPanelProps {
   resizer?: ReactNode;
   focusMemoryId?: string | null;
   onFocusMemoryHandled?: () => void;
+  focusLoopId?: string | null;
+  onFocusLoopHandled?: () => void;
   onSnapshotChange: (next: CompanionSnapshot) => void;
-  onSendChatPrompt: (text: string) => void;
+  onQuoteLoop: (loop: CompanionOpenLoop) => void;
 }
 
 function formatRelativeTime(iso: string | undefined, locale: Locale): string {
@@ -189,8 +191,10 @@ export function CompanionPanel({
   resizer,
   focusMemoryId,
   onFocusMemoryHandled,
+  focusLoopId,
+  onFocusLoopHandled,
   onSnapshotChange,
-  onSendChatPrompt,
+  onQuoteLoop,
 }: CompanionPanelProps) {
   const { L, resolvedLocale } = useI18n();
   const memoryMaxCharsPresets = useMemo(
@@ -204,6 +208,8 @@ export function CompanionPanel({
   const [visPopMemId, setVisPopMemId] = useState<string | null>(null);
   const [newMemOpen, setNewMemOpen] = useState(false);
   const [addingLoop, setAddingLoop] = useState(false);
+  const [highlightedLoopId, setHighlightedLoopId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   // Subpage draft fields (save on blur / toggle)
   const [draftTitle, setDraftTitle] = useState("");
@@ -245,6 +251,38 @@ export function CompanionPanel({
       onFocusMemoryHandled?.();
     }
   }, [focusMemoryId, onFocusMemoryHandled]);
+
+  useEffect(() => {
+    if (!focusLoopId) return;
+    setTab("loops");
+    setEditingId(null);
+    setHighlightedLoopId(focusLoopId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedLoopId(null);
+    }, 1800);
+    const rafId = window.requestAnimationFrame(() => {
+      const target = panelRef.current?.querySelector<HTMLElement>(
+        `[data-loop-id="${CSS.escape(focusLoopId)}"]`,
+      );
+      target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    onFocusLoopHandled?.();
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [focusLoopId, onFocusLoopHandled]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!editingMem) return;
@@ -979,7 +1017,11 @@ export function CompanionPanel({
                   </div>
                 ) : (
                   pendingLoops.map((lp) => (
-                    <div key={lp.id} className="comp-loop-row">
+                    <div
+                      key={lp.id}
+                      data-loop-id={lp.id}
+                      className={`comp-loop-row${highlightedLoopId === lp.id ? " is-highlighted" : ""}`}
+                    >
                       <button
                         type="button"
                         className="comp-loop-check"
@@ -1003,14 +1045,11 @@ export function CompanionPanel({
                           <button
                             type="button"
                             className="comp-tiny-btn is-accent"
-                            onClick={() =>
-                              onSendChatPrompt(
-                                L(
-                                  `我们现在聊聊「${lp.title}」吧`,
-                                  `Let's talk about "${lp.title}" now`,
-                                ),
-                              )
-                            }
+                            title={L(
+                              "引用到输入框继续聊",
+                              "Insert into composer to chat",
+                            )}
+                            onClick={() => onQuoteLoop(lp)}
                           >
                             <MessageCircle size={11} />
                             <span>{L("现在聊", "Chat now")}</span>
@@ -1049,7 +1088,11 @@ export function CompanionPanel({
                       {L(`已闭环 (${doneLoops.length})`, `Done (${doneLoops.length})`)}
                     </div>
                     {doneLoops.map((lp) => (
-                      <div key={lp.id} className="comp-loop-row is-done">
+                      <div
+                        key={lp.id}
+                        data-loop-id={lp.id}
+                        className={`comp-loop-row is-done${highlightedLoopId === lp.id ? " is-highlighted" : ""}`}
+                      >
                         <button
                           type="button"
                           className="comp-loop-check"

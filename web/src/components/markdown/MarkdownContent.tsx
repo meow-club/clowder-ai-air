@@ -2,6 +2,7 @@ import "katex/dist/katex.min.css";
 import {
   AlertCircle,
   AlertTriangle,
+  Bell,
   FileText,
   Film,
   Flame,
@@ -43,6 +44,11 @@ import {
   MODE_DISPLAY_LABELS,
   type MentionAliasEntry,
 } from "../../lib/composerHighlight";
+import {
+  buildLoopDeepLink,
+  formatLoopChipFallbackLabel,
+  parseLoopDeepLink,
+} from "../../lib/loopLink";
 import {
   buildTopicDeepLink,
   extractReferencedTopicIdsFromText,
@@ -269,13 +275,56 @@ function renderTopicRefChip(
   );
 }
 
+function renderLoopRefChip(
+  loopId: string,
+  fallbackLabel: string | undefined,
+  ctx: MarkdownRenderContext,
+  key?: string,
+) {
+  const resolved = ctx.loopTitles?.get(loopId)?.trim();
+  const cleanFallback =
+    fallbackLabel && !parseLoopDeepLink(fallbackLabel) ? fallbackLabel.trim() : "";
+  const cleanId = loopId.trim();
+  const defaultFallback = ctx.isEn
+    ? `Follow-up ${cleanId.length > 10 ? cleanId.slice(0, 8) : cleanId || "?"}`
+    : formatLoopChipFallbackLabel(loopId);
+  const label = resolved || cleanFallback || defaultFallback;
+  const deepLink = buildLoopDeepLink(loopId);
+  const titleText = ctx.onSelectLoop
+    ? ctx.L(`查看挂念「${label}」`, `View follow-up “${label}”`)
+    : ctx.L(`挂念「${label}」(${deepLink})`, `Follow-up “${label}” (${deepLink})`);
+
+  if (ctx.onSelectLoop) {
+    return (
+      <button
+        key={key}
+        type="button"
+        className="md-loop-ref"
+        title={titleText}
+        onClick={() => ctx.onSelectLoop?.(loopId)}
+      >
+        <Bell size={11.5} className="md-loop-ref-icon" />
+        <span className="md-loop-ref-label">{label}</span>
+      </button>
+    );
+  }
+
+  return (
+    <span key={key} className="md-loop-ref is-static" title={titleText}>
+      <Bell size={11.5} className="md-loop-ref-icon" />
+      <span className="md-loop-ref-label">{label}</span>
+    </span>
+  );
+}
+
 function decorateMentions(node: ReactNode, ctx: MarkdownRenderContext): ReactNode {
   return Children.map(node, (child, idx) => {
     if (
       typeof child !== "string" ||
       (!child.includes("@") &&
         !child.includes("#") &&
-        !child.toLowerCase().includes("clowder://topic/"))
+        !child.toLowerCase().includes("clowder://topic/") &&
+        !child.toLowerCase().includes("clowder://loop/"))
     ) {
       return child;
     }
@@ -292,6 +341,10 @@ function decorateMentions(node: ReactNode, ctx: MarkdownRenderContext): ReactNod
       if (m.kind === "topic" && m.topicRef) {
         parts.push(
           renderTopicRefChip(m.topicRef.topicId, m.topicRef.label, ctx, `tp-${idx}-${m.start}`),
+        );
+      } else if (m.kind === "loop" && m.loopRef) {
+        parts.push(
+          renderLoopRefChip(m.loopRef.loopId, m.loopRef.label, ctx, `lp-${idx}-${m.start}`),
         );
       } else if (m.kind === "mention" && m.agent) {
         parts.push(
@@ -359,6 +412,8 @@ interface MarkdownRenderContext {
   worksBySlug: Map<string, Work>;
   topicTitles: ReadonlyMap<string, string>;
   onSelectTopic?: (topicId: string) => void;
+  loopTitles?: ReadonlyMap<string, string>;
+  onSelectLoop?: (loopId: string) => void;
   onOpenFile?: (fileRef: string) => void;
   onOpenWork?: OpenWork;
   onFillComposer?: (text: string) => void;
@@ -531,6 +586,13 @@ function createMarkdownComponents(
         return (
           <InsideLinkContext.Provider value={true}>
             {renderTopicRefChip(classified.topicId, extractText(children) || title, ctx)}
+          </InsideLinkContext.Provider>
+        );
+      }
+      if (classified.kind === "loop") {
+        return (
+          <InsideLinkContext.Provider value={true}>
+            {renderLoopRefChip(classified.loopId, extractText(children) || title, ctx)}
           </InsideLinkContext.Provider>
         );
       }
@@ -710,6 +772,8 @@ function MarkdownContentInner({
     worksBySlug,
     topicTitles: topicLinkCtx.topicTitles,
     onSelectTopic: topicLinkCtx.onSelectTopic,
+    loopTitles: topicLinkCtx.loopTitles,
+    onSelectLoop: topicLinkCtx.onSelectLoop,
     onOpenFile,
     onOpenWork,
     onFillComposer,
@@ -728,6 +792,8 @@ function MarkdownContentInner({
     worksBySlug,
     topicTitles: topicLinkCtx.topicTitles,
     onSelectTopic: topicLinkCtx.onSelectTopic,
+    loopTitles: topicLinkCtx.loopTitles,
+    onSelectLoop: topicLinkCtx.onSelectLoop,
     onOpenFile,
     onOpenWork,
     onFillComposer,
