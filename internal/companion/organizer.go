@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -148,7 +149,7 @@ func hasDuePendingLoop(loops []OpenLoop, now time.Time) bool {
 }
 
 // OrganizeNow runs one delta-triggered (with full-history searchable) organize pass via the Main Cat.
-func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult, error) {
+func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeResult, runErr error) {
 	if m.store == nil || m.runners == nil {
 		return OrganizeResult{}, errors.New("companion organizer dependencies are not configured")
 	}
@@ -163,16 +164,16 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 	}
 	m.organizing = true
 	m.runUpdatedID = map[string]bool{}
+	m.runUpdatedProfileID = map[string]bool{}
 	m.runSentSay = false
 	cfg := m.cfg
 	mems := append([]Memory{}, m.memories...)
 	loops := append([]OpenLoop{}, m.loops...)
 	m.mu.Unlock()
 
+	loc := m.resolvedLocale(ctx)
 	m.publishUpdated(ctx)
 
-	var runErr error
-	var res OrganizeResult
 	defer func() {
 		now := m.nowFn()
 		m.mu.Lock()
@@ -180,9 +181,16 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 		for id := range m.runUpdatedID {
 			updated = append(updated, id)
 		}
+		sort.Strings(updated)
+		updatedProfiles := make([]string, 0, len(m.runUpdatedProfileID))
+		for id := range m.runUpdatedProfileID {
+			updatedProfiles = append(updatedProfiles, id)
+		}
+		sort.Strings(updatedProfiles)
 		sentSay := m.runSentSay
 		m.organizing = false
 		m.runUpdatedID = nil
+		m.runUpdatedProfileID = nil
 		m.runSentSay = false
 		if runErr != nil {
 			m.cfg.LastOrganizeError = runErr.Error()
@@ -191,11 +199,9 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 			m.cfg.LastOrganizeError = ""
 			m.cfg.RecentlyUpdatedIDs = updated
 			res.UpdatedIDs = updated
+			res.UpdatedProfileIDs = updatedProfiles
 			res.ProactiveSent = sentSay
-			summary := fmt.Sprintf("扫描 %d 个话题 · 更新 %d 条记忆", res.ScannedTopics, len(updated))
-			if sentSay {
-				summary += " · 主动开口 1 次"
-			}
+			summary := formatOrganizeSummary(loc, res.ScannedTopics, len(updated), len(updatedProfiles), sentSay)
 			m.cfg.LastOrganizeSummary = summary
 			res.Summary = summary
 		}
@@ -251,7 +257,6 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (OrganizeResult,
 	}
 
 	allAgents, _ := m.store.ListResolvedAgents(ctx)
-	loc := m.resolvedLocale(ctx)
 	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, cfg, mems, loops, allAgents, deltaMsgs)
 
 	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)
@@ -425,8 +430,39 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 		}
 	}
 
-	usr.WriteString("\n请按上述纪律执行整理：直接调用所需 `clowder companion ...` 命令，完成后简短输出一行总结即可。")
+	usr.WriteString("\n请按上述纪律执行整理：直接调用所需 `clowder companion ...` 与 `clowder agent profile set ...` 命令（若近期对话里有某位未锁定成员的协作实证，顺手沉淀其猫猫画像），完成后简短输出一行总结即可。")
 	return sys.String(), usr.String()
+}
+
+func pluralEn(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+func formatOrganizeSummary(loc i18n.Locale, scannedTopics, updatedMemories, updatedProfiles int, proactiveSent bool) string {
+	if i18n.IsEnglish(loc) {
+		summary := fmt.Sprintf("Scanned %d %s · updated %d %s",
+			scannedTopics, pluralEn(scannedTopics, "topic", "topics"),
+			updatedMemories, pluralEn(updatedMemories, "memory", "memories"),
+		)
+		if updatedProfiles > 0 {
+			summary += fmt.Sprintf(" · updated %d %s", updatedProfiles, pluralEn(updatedProfiles, "profile", "profiles"))
+		}
+		if proactiveSent {
+			summary += " · 1 proactive check-in"
+		}
+		return summary
+	}
+	summary := fmt.Sprintf("扫描 %d 个话题 · 更新 %d 条记忆", scannedTopics, updatedMemories)
+	if updatedProfiles > 0 {
+		summary += fmt.Sprintf(" · 更新 %d 份画像", updatedProfiles)
+	}
+	if proactiveSent {
+		summary += " · 主动开口 1 次"
+	}
+	return summary
 }
 
 func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage) (string, string) {
@@ -540,6 +576,6 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 		}
 	}
 
-	usr.WriteString("\nExecute the pass following the rules above by calling the needed `clowder companion ...` commands, then output a brief one-line summary.")
+	usr.WriteString("\nExecute the pass following the rules above by calling the needed `clowder companion ...` and `clowder agent profile set ...` commands (also update unlocked member profiles whenever recent conversations give concrete evidence), then output a brief one-line summary.")
 	return sys.String(), usr.String()
 }

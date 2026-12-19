@@ -94,14 +94,14 @@ type Server struct {
 	authFailureMu       sync.RWMutex
 	runtimeAuthFailures map[agentAuthFailureKey]string
 
-	draining    atomic.Bool
-	lifeMu      sync.Mutex
-	lifeCtx     context.Context
-	lifeCancel  context.CancelFunc
-	lifeClosed  bool
-	bgWG        sync.WaitGroup
-	sseStopOnce sync.Once
-	sseStopCh   chan struct{}
+	draining         atomic.Bool
+	lifeMu           sync.Mutex
+	lifeCtx          context.Context
+	lifeCancel       context.CancelFunc
+	lifeClosed       bool
+	bgWG             sync.WaitGroup
+	sseStopOnce      sync.Once
+	sseStopCh        chan struct{}
 	handoverMu       sync.RWMutex
 	handoverFn       func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
 	plannedRestartFn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
@@ -1296,6 +1296,14 @@ func (s *Server) handleUpdateAgentProfile(w http.ResponseWriter, r *http.Request
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Clowder-Actor")), "agent") {
 		patch.ByAgent = true
 	}
+	var before store.Agent
+	var hasBefore bool
+	if patch.ByAgent && s.companion != nil {
+		if prev, err := s.store.GetAgent(r.Context(), id); err == nil {
+			before = prev
+			hasBefore = true
+		}
+	}
 	updated, err := s.store.UpdateAgentProfile(r.Context(), id, patch)
 	if err != nil {
 		switch {
@@ -1308,9 +1316,29 @@ func (s *Server) handleUpdateAgentProfile(w http.ResponseWriter, r *http.Request
 		}
 		return
 	}
+	if patch.ByAgent && !patch.Clear && s.companion != nil && (!hasBefore || agentProfileContentChanged(before.Profile, updated.Profile)) {
+		s.companion.RecordAgentProfileUpdated(updated.ID)
+	}
 	style, _ := s.store.GetUIStyle(r.Context())
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, s.resolveAgentWithReadiness(r.Context(), updated, style))
+}
+
+func agentProfileContentChanged(prev, next store.AgentProfile) bool {
+	if prev.Summary != next.Summary ||
+		prev.Strengths != next.Strengths ||
+		prev.Cautions != next.Cautions ||
+		prev.Personality != next.Personality ||
+		prev.Moments != next.Moments ||
+		len(prev.Sources) != len(next.Sources) {
+		return true
+	}
+	for i := range prev.Sources {
+		if prev.Sources[i] != next.Sources[i] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accountID string) error {
