@@ -13,29 +13,46 @@ func DiagnoseRemoval(ctx context.Context, root string, cause error) error {
 	defer cancel()
 	r := WorktreeResult{Reason: "remove_failed"}
 	var paths []string
-	visited := 0
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if ctx.Err() != nil || visited >= 10000 {
-			return filepath.SkipAll
-		}
-		if err != nil {
-			return err
-		}
-		visited++
-		fi, err := d.Info()
-		if err != nil {
-			return err
-		}
+	remaining := 10000
+	var visit func(string, os.FileInfo)
+	visit = func(path string, fi os.FileInfo) {
+		remaining--
 		if link(fi) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
+			return
 		}
 		paths = append(paths, path)
-		return nil
-	})
-	if err == nil && ctx.Err() == nil {
+		if !fi.IsDir() || remaining <= 0 || ctx.Err() != nil {
+			return
+		}
+		dir, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		defer dir.Close()
+		for remaining > 0 && ctx.Err() == nil {
+			batch, readErr := dir.ReadDir(min(128, remaining))
+			for _, item := range batch {
+				if remaining <= 0 || ctx.Err() != nil {
+					return
+				}
+				info, err := item.Info()
+				if err != nil {
+					remaining--
+					continue
+				}
+				visit(filepath.Join(path, item.Name()), info)
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}
+	if ctx.Err() == nil {
+		if fi, err := os.Lstat(root); err == nil {
+			visit(root, fi)
+		}
+	}
+	if len(paths) > 0 && ctx.Err() == nil {
 		probeUsage(ctx, paths, &r)
 		if r.File != "" {
 			if rel, err := filepath.Rel(root, r.File); err == nil {

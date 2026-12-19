@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -394,14 +395,11 @@ func (s *Server) inspectWorktrees(ctx context.Context, proj store.Project, curre
 			} else {
 				statusOut, stErr := runGit(ctx, w.Path, "status", "--porcelain=v1", "--untracked-files=normal")
 				isClean := stErr == nil && strings.TrimSpace(string(statusOut)) == ""
-				isMerged := false
-				if mainWT.Head != "" && w.Head != "" {
-					if _, mErr := runGit(ctx, mainWT.Path, "merge-base", "--is-ancestor", w.Head, mainWT.Head); mErr == nil {
-						isMerged = true
-					}
-				}
+				_, mergeErr := runGit(ctx, mainWT.Path, "merge-base", "--is-ancestor", w.Head, mainWT.Head)
+				var exitErr *exec.ExitError
+				isMerged := mergeErr == nil
 				switch {
-				case stErr != nil:
+				case stErr != nil || (!isMerged && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() != 1)):
 					lifecycle = "check_failed"
 				case hasWorking:
 					lifecycle = "working"

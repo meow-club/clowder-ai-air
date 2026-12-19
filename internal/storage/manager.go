@@ -150,8 +150,10 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	m.cleaning = true
 	v := m.last
 	m.mu.Unlock()
-	entries := map[Target]Entry{}
-	for _, e := range v.Entries {
+	v.Entries = slices.Clone(v.Entries)
+	entries := map[Target]*Entry{}
+	for i := range v.Entries {
+		e := &v.Entries[i]
 		if e.CleanTargetID != "" {
 			entries[Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: e.ProjectID}] = e
 		}
@@ -159,11 +161,12 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	removed := map[string]bool{}
 	v.Volumes = slices.Clone(v.Volumes)
 	var singleErr error
+	changed := false
 	for _, t := range targets {
 		e, ok := entries[t]
 		err := ErrUnsafe
 		if ok && ctx.Err() == nil {
-			err = s.clean(ctx, e)
+			err = s.clean(ctx, *e)
 		}
 		if err != nil {
 			if !batch {
@@ -175,10 +178,17 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 			if errors.As(err, &failure) {
 				r = failure.WorktreeResult
 			}
+			if ok {
+				changed = true
+				v.CleanBytes -= e.Bytes
+				e.CleanTargetID, e.CleanKind = "", ""
+				e.Lifecycle, e.TopicID, e.AgentIDs = r.Reason, r.TopicID, r.AgentIDs
+			}
 			r.TargetID = t.TargetID
 			result.Results = append(result.Results, r)
 			continue
 		}
+		changed = true
 		removed[t.TargetID] = true
 		result.Results = append(result.Results, WorktreeResult{TargetID: t.TargetID, Removed: true})
 		result.FreedBytes += e.Bytes
@@ -196,17 +206,17 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 			}
 		}
 	}
-	if len(removed) > 0 {
-		v.Entries = slices.DeleteFunc(slices.Clone(v.Entries), func(e Entry) bool { return removed[e.CleanTargetID] })
+	if changed {
+		v.Entries = slices.DeleteFunc(v.Entries, func(e Entry) bool { return removed[e.CleanTargetID] })
 	}
 	m.mu.Lock()
 	m.cleaning = false
-	if len(removed) > 0 {
+	if changed {
 		m.last = v
 		m.current = v
 	}
 	m.mu.Unlock()
-	if len(removed) > 0 {
+	if changed {
 		m.notify(v)
 	}
 	return result, singleErr

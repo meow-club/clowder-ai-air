@@ -27,7 +27,20 @@ func TestStorageWorktreeSharingViolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{store: st}
-	target := storage.Entry{ProjectID: p.ID, Path: tree}
+	items, err := s.storageWorktrees(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target storage.Entry
+	for _, e := range items {
+		if e.ProjectID == p.ID && e.CleanKind == "merged_worktree" {
+			target = e
+			break
+		}
+	}
+	if target.Path == "" {
+		t.Fatal(items)
+	}
 	func() {
 		// Git for Windows may unregister a partially removed tree. Keep the
 		// registration open too so a real retry remains possible.

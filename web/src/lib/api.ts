@@ -933,7 +933,7 @@ export interface WorktreeEntry {
   branch: string;
   head?: string;
   isMain: boolean;
-  lifecycle: "main" | "working" | "pending" | "merged";
+  lifecycle: "main" | "working" | "pending" | "merged" | "locked" | "check_failed";
   removable: boolean;
   prunable?: boolean;
   topicId?: string;

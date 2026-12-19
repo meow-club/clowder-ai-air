@@ -34,6 +34,12 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
   const target = targets[0];
   const [picking, setPicking] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!receipt && operation !== "cleaning") return;
+    feedback.current?.focus({ preventScroll: true });
+    feedback.current?.scrollIntoView({ block: "start" });
+  }, [receipt, operation === "cleaning"]);
   const revision = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++revision.current;
@@ -133,7 +139,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
           ...r, name: targets.find(e => e.cleanTargetId === r.targetId)?.name ?? "",
         }));
         setReceipt({ removed: result.results.length - skipped.length, skipped });
-        if (!skipped.length && snapshot?.cleanBytes === result.freedBytes) setOnly(false);
+        if (skipped.length || snapshot?.cleanBytes === result.freedBytes) setOnly(false);
         await refresh();
         return;
       }
@@ -175,8 +181,8 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
       </>}
     </dialog>
     <div className="settings-body storage-body">
-      {operation === "cleaning" && <div role="status">{L("正在检查并清理…", "Checking and cleaning…")}</div>}
-      {receipt && <div role="status" className="storage-receipt">
+      {operation === "cleaning" && !receipt && <div ref={feedback} tabIndex={-1} role="status">{L("正在检查并清理…", "Checking and cleaning…")}</div>}
+      {receipt && <div ref={feedback} tabIndex={-1} role="status" className="storage-receipt">
         <div className="storage-line">
           <strong>{L("已移除 ", "Removed ") + receipt.removed + L(" 项，跳过 ", ", skipped ") + receipt.skipped.length + L(" 项", "")}</strong>
           {!!receipt.skipped.length && <button className="storage-link" disabled={busy || scanning} onClick={scan}>{L("重新扫描", "Rescan")}</button>}
@@ -246,7 +252,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
                 <div className="storage-line">
                   <button className="storage-row" aria-expanded={open} onClick={() => setExpanded(open ? expanded.filter(p => p !== e.path) : [...expanded, e.path])}>
                     <ChevronRight size={14} />
-                    <span><b>{e.name}{e.lifecycle && " · " + lifecycle[e.lifecycle]}</b><small title={e.path}>{e.path}</small></span>
+                    <span><b>{e.name}{e.lifecycle && " · " + reasons[e.lifecycle]}</b><small title={e.path}>{e.path}</small></span>
                     {agents.filter(a => e.agentIds?.includes(a.id)).map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
                     <b>{size(e.bytes)}</b>
                   </button>
@@ -258,7 +264,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
                 {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
                 {open && <div className="storage-detail">
                   <div>{e.path}</div>
-                  <small>{lifecycle[e.lifecycle]} {e.files} {L("个文件", "files")} · {L("跳过", "Skipped")} {e.skippedCount}</small>
+                  <small>{reasons[e.lifecycle]} {e.files} {L("个文件", "files")} · {L("跳过", "Skipped")} {e.skippedCount}</small>
                   {e.topChildren?.map(c => <div className="storage-line" key={c.name}><span>{c.name || L("其他", "Other")}</span>{size(c.bytes)}</div>)}
                   <div className="storage-line">
                     {e.category === "works" && <button onClick={onWorks}>{L("前往作品库", "Open works")}</button>}
@@ -269,7 +275,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
             })}</div>
           </section>;
         })}
-        {!rows.length && (query || only || group !== "worktrees") && <small>{L("没有匹配的项目", "No matches")}</small>}
+        {!rows.length && (query || only || (group && group !== "worktrees")) && <small>{L("没有匹配的项目", "No matches")}</small>}
       </>}
     </div>
   </>;

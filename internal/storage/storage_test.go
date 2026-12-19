@@ -299,7 +299,7 @@ func TestCleanWorktreesPartialSnapshot(t *testing.T) {
 	if err != nil || len(result.Results) != 2 || result.Results[0].Reason != "locked" || !result.Results[1].Removed || result.FreedBytes != v.Entries[1].Bytes {
 		t.Fatal(result, err)
 	}
-	if len(published.Entries) != 1 || published.Entries[0].CleanTargetID != targets[0].TargetID || m.Snapshot().Bytes != v.Entries[0].Bytes || v.Entries[1].CleanTargetID == "" {
+	if len(published.Entries) != 1 || published.Entries[0].CleanTargetID != "" || published.Entries[0].Lifecycle != "locked" || published.CleanBytes != 0 || published.Entries[0].Path != v.Entries[0].Path || m.Snapshot().Bytes != v.Entries[0].Bytes || v.Entries[1].CleanTargetID == "" {
 		t.Fatal(published)
 	}
 }
