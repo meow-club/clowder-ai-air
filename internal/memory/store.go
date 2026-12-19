@@ -326,16 +326,27 @@ func visibleCond(a Actor, q Query) (string, []any) {
 	}
 	return cond, args
 }
-func ftsQuery(query string) string {
+func queryTokens(query string) []string {
 	seen := map[string]bool{}
+	tokens := make([]string, 0, 32)
 	for _, tok := range tokenize(query) {
-		if len(seen) >= 32 {
+		if len(tokens) >= 32 {
 			break
 		}
+		if seen[tok] {
+			continue
+		}
 		seen[tok] = true
+		tokens = append(tokens, tok)
 	}
-	parts := make([]string, 0, len(seen))
-	for tok := range seen {
+	return tokens
+}
+func hasHan(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0
+}
+func ftsQuery(tokens []string) string {
+	parts := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
 		parts = append(parts, `"`+strings.ReplaceAll(tok, `"`, `""`)+`"`)
 	}
 	return strings.Join(parts, " OR ")
@@ -359,16 +370,37 @@ func (s *Store) Search(ctx context.Context, a Actor, q Query) ([]Memory, error) 
 		return nil, ErrInvalid
 	}
 	cond, args := visibleCond(a, q)
+	order := " ORDER BY m.updated DESC,m.rowid DESC"
 	if q.Query != "" {
 		lower := strings.ToLower(q.Query)
-		clause, matchArgs := " AND (instr(lower(m.text),?)>0 OR instr(lower(m.payload),?)>0)", []any{lower, lower}
-		if match := ftsQuery(q.Query); match != "" {
-			clause = " AND (m.rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?) OR instr(lower(m.text),?)>0 OR instr(lower(m.payload),?)>0)"
-			matchArgs = []any{match, lower, lower}
+		tokens := queryTokens(q.Query)
+		match := []string{"instr(lower(m.text),?)>0", "instr(lower(m.payload),?)>0"}
+		matchArgs := []any{lower, lower}
+		if fts := ftsQuery(tokens); fts != "" {
+			match = append([]string{"m.rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?)"}, match...)
+			matchArgs = append([]any{fts}, matchArgs...)
 		}
-		cond, args = cond+clause, append(args, matchArgs...)
+		for _, tok := range tokens {
+			if hasHan(tok) {
+				match = append(match, "instr(lower(m.text),?)>0")
+				matchArgs = append(matchArgs, tok)
+			}
+		}
+		cond += " AND (" + strings.Join(match, " OR ") + ")"
+		args = append(args, matchArgs...)
+		if len(tokens) > 0 {
+			termHits := make([]string, 0, len(tokens))
+			orderArgs := make([]any, 0, len(tokens)+1)
+			orderArgs = append(orderArgs, lower)
+			for _, tok := range tokens {
+				termHits = append(termHits, "(instr(lower(m.text),?)>0)")
+				orderArgs = append(orderArgs, tok)
+			}
+			order = " ORDER BY (instr(lower(m.text),?)>0) DESC,(" + strings.Join(termHits, "+") + ") DESC,m.updated DESC,m.rowid DESC"
+			args = append(args, orderArgs...)
+		}
 	}
-	return queryMemories(ctx, s.db, "SELECT m.payload FROM memories m WHERE "+cond+" ORDER BY m.updated DESC,m.rowid DESC LIMIT ?", append(args, q.Limit)...)
+	return queryMemories(ctx, s.db, "SELECT m.payload FROM memories m WHERE "+cond+order+" LIMIT ?", append(args, q.Limit)...)
 }
 func views(mems []Memory) []ItemView {
 	out := make([]ItemView, 0, len(mems))
