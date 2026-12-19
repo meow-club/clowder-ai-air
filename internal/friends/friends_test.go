@@ -3,6 +3,7 @@ package friends
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -444,5 +445,25 @@ func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
 	}
 	if got := newMgr.Snapshot(ctx).EffectivePort; got != fixedPort {
 		t.Fatalf("expected overlapping successor to bind fixed port %d, got %d", fixedPort, got)
+	}
+}
+
+func TestStartLANServerUsesLoopbackUnderGoTest(t *testing.T) {
+	if got := lanListenHostFor(false); got != "0.0.0.0" {
+		t.Fatalf("lanListenHostFor(false) = %q, want 0.0.0.0", got)
+	}
+	if got := lanListenHostFor(true); got != "127.0.0.1" {
+		t.Fatalf("lanListenHostFor(true) = %q, want 127.0.0.1", got)
+	}
+	srv, err := startLANServer(0, func(context.Context, []byte) ([]byte, int, error) {
+		return []byte("{}"), 200, nil
+	})
+	if err != nil {
+		t.Fatalf("startLANServer: %v", err)
+	}
+	defer srv.Close()
+	tcpAddr, ok := srv.ln.Addr().(*net.TCPAddr)
+	if !ok || !tcpAddr.IP.IsLoopback() {
+		t.Fatalf("expected loopback listener under go test, got %v", srv.ln.Addr())
 	}
 }

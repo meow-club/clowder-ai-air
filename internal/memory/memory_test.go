@@ -315,3 +315,165 @@ func TestMigrationFailureRetriesAndDegrades(t *testing.T) {
 	list, err := fixed.Search(ctx, Actor{Project: filepath.Join(oldDir, "legacy")}, Query{Query: "SQLite", Limit: 10})
 	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-1", "retry search %v %+v", err, list)
 }
+
+func searchIDs(t *testing.T, svc *Service, actor Actor, q Query) []string {
+	t.Helper()
+	mems, err := svc.Search(context.Background(), actor, q)
+	must(t, err == nil, "search %q: %v", q.Query, err)
+	ids := make([]string, 0, len(mems))
+	for _, m := range mems {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+func TestSearchCJKMultiTermRecallAndRanking(t *testing.T) {
+	ctx := context.Background()
+	var nowMs atomic.Int64
+	nowMs.Store(time.Now().UnixMilli())
+	svc := openSvc(t, t.TempDir(), WithNow(func() time.Time { return time.UnixMilli(nowMs.Add(1)) }))
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "pa")}
+	both := save(t, svc, actor, Input{Text: "用户偏好用 Go 写后端，在数据库迁移时严禁随意新建多余的 SQLite 表。", Scope: ScopeProject})
+	onlyDB := save(t, svc, actor, Input{Text: "数据库规范补充说明", Scope: ScopeProject})
+	onlyMove := save(t, svc, actor, Input{Text: "迁移流程整理", Scope: ScopeProject})
+	onlySQLite := save(t, svc, actor, Input{Text: "使用 SQLite 存储", Scope: ScopeProject})
+	must(t, both.ID != onlyDB.ID && onlyDB.ID != onlyMove.ID && onlyMove.ID != onlySQLite.ID, "distinct fixtures")
+
+	got := searchIDs(t, svc, actor, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, len(got) == 3 && got[0] == both.ID && got[1] == onlyMove.ID && got[2] == onlyDB.ID, "multi-term order %v", got)
+	got = searchIDs(t, svc, actor, Query{Query: "数据库 迁移", Limit: 1})
+	must(t, len(got) == 1 && got[0] == both.ID, "limit1 %v", got)
+	got = searchIDs(t, svc, actor, Query{Query: "数据库 数据库 迁移", Limit: 1})
+	must(t, len(got) == 1 && got[0] == both.ID, "duplicate terms %v", got)
+
+	got = searchIDs(t, svc, actor, Query{Query: "SQLite 迁移", Limit: 10})
+	must(t, len(got) == 3 && got[0] == both.ID && got[1] == onlySQLite.ID && got[2] == onlyMove.ID, "mixed order %v", got)
+	got = searchIDs(t, svc, actor, Query{Query: "SQLite 迁移", Limit: 1})
+	must(t, len(got) == 1 && got[0] == both.ID, "mixed limit1 %v", got)
+
+	got = searchIDs(t, svc, actor, Query{Query: "sqlite", Limit: 10})
+	must(t, len(got) == 2 && got[0] == onlySQLite.ID && got[1] == both.ID, "english case %v", got)
+
+	got = searchIDs(t, svc, actor, Query{Query: `"数据库" "迁移"`, Limit: 1})
+	must(t, len(got) == 1 && got[0] == both.ID, "quoted terms %v", got)
+	got = searchIDs(t, svc, actor, Query{Query: `SQLite "迁移`, Limit: 1})
+	must(t, len(got) == 1 && got[0] == both.ID, "mixed quote %v", got)
+
+	got = searchIDs(t, svc, actor, Query{Query: "   ", Limit: 10})
+	must(t, len(got) == 4 && got[0] == onlySQLite.ID && got[1] == onlyMove.ID && got[2] == onlyDB.ID && got[3] == both.ID, "empty query %v", got)
+	got = searchIDs(t, svc, actor, Query{Query: "，。", Limit: 10})
+	must(t, len(got) == 0, "punctuation only %v", got)
+
+	items, err := svc.ListItems(ctx, "数据库 迁移", ScopeProject)
+	must(t, err == nil && len(items) == 1 && items[0].ID == both.ID, "list items AND %v %+v", err, items)
+
+	text, isErr := tool(t, svc, actor, "memory_search", map[string]any{"query": "数据库 迁移", "limit": 1})
+	var hits []Memory
+	_ = json.Unmarshal([]byte(text), &hits)
+	must(t, !isErr && len(hits) == 1 && hits[0].ID == both.ID, "mcp search %v %s", isErr, text)
+}
+
+func TestMCPToolDescriptionGuidesChineseSpacing(t *testing.T) {
+	svc := openSvc(t, t.TempDir())
+	_, list := mcpRaw(svc, Actor{}, "", "", "tools/list", nil)
+	tools := list["result"].(map[string]any)["tools"].([]any)
+	desc, _ := tools[0].(map[string]any)["description"].(string)
+	must(t, strings.Contains(desc, "中文关键词可用空格分隔"), "memory_search description %q", desc)
+}
+
+func TestSearchCJKKeepsVisibilityAndArchiveIsolation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	svc := openSvc(t, dir)
+	projA, projB := filepath.Join(dir, "pa"), filepath.Join(dir, "pb")
+	a := Actor{Agent: "agent-a", Project: projA}
+	b := Actor{Agent: "agent-b", Project: projB}
+	otherInA := Actor{Agent: "agent-b", Project: projA}
+
+	projMem := save(t, svc, a, Input{Text: "团队采用数据库迁移工具管理结构变更", Scope: ScopeProject})
+	otherProjMem := save(t, svc, b, Input{Text: "团队采用数据库迁移工具管理结构变更", Scope: ScopeProject})
+	agentMem := save(t, svc, Actor{Agent: "agent-a"}, Input{Text: "数据库 迁移 专属成员记录", Scope: ScopeAgent})
+
+	got := searchIDs(t, svc, a, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, len(got) == 2 && (got[0] == projMem.ID || got[0] == agentMem.ID) && (got[1] == projMem.ID || got[1] == agentMem.ID), "agent-a visible %v", got)
+	got = searchIDs(t, svc, otherInA, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, len(got) == 1 && got[0] == projMem.ID, "agent-b in project a %v", got)
+	got = searchIDs(t, svc, b, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, len(got) == 1 && got[0] == otherProjMem.ID, "project b isolation %v", got)
+	got = searchIDs(t, svc, Actor{Agent: "agent-b"}, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, len(got) == 0, "unbound actor leaked %v", got)
+
+	oldRule := save(t, svc, a, Input{Text: "数据库 迁移 规则旧版", Kind: KindRule, Scope: ScopeProject, Key: "db.migration"})
+	newRule := save(t, svc, a, Input{Text: "数据库 迁移 规则新版", Kind: KindRule, Scope: ScopeProject, Key: "db.migration"})
+	got = searchIDs(t, svc, a, Query{Query: "数据库 迁移", Limit: 10})
+	hasOld, hasNew := false, false
+	for _, id := range got {
+		hasOld = hasOld || id == oldRule.ID
+		hasNew = hasNew || id == newRule.ID
+	}
+	must(t, !hasOld && hasNew && containsID(got, projMem.ID) && containsID(got, agentMem.ID), "archived rule visible %v old=%v new=%v", got, oldRule.ID, newRule.ID)
+
+	must(t, svc.Forget(ctx, a, projMem.ID) == nil, "forget project memory")
+	got = searchIDs(t, svc, a, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, !containsID(got, projMem.ID) && containsID(got, newRule.ID) && containsID(got, agentMem.ID), "forgotten leaked %v", got)
+}
+
+func containsID(ids []string, want string) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSearchCJKPersistsAcrossReopenAndCRUD(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	svc, err := NewService(dir)
+	must(t, err == nil, "new service: %v", err)
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(dir, "pa")}
+	var version int
+	_ = svc.db.QueryRow("PRAGMA user_version").Scan(&version)
+	must(t, version == 4, "schema version %d", version)
+	saved := save(t, svc, actor, Input{Text: "数据库迁移前的检查清单", Scope: ScopeProject})
+	must(t, svc.Close() == nil, "close service")
+
+	svc = openSvc(t, dir)
+	got := searchIDs(t, svc, actor, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, len(got) == 1 && got[0] == saved.ID, "reopen search %v", got)
+	must(t, svc.UpdateItem(ctx, saved.ID, "缓存策略调整记录", KindFact) == nil, "update item")
+	got = searchIDs(t, svc, actor, Query{Query: "数据库 迁移", Limit: 10})
+	must(t, len(got) == 0, "stale FTS hit after update %v", got)
+	got = searchIDs(t, svc, actor, Query{Query: "缓存 策略", Limit: 10})
+	must(t, len(got) == 1 && got[0] == saved.ID, "updated text search %v", got)
+	must(t, svc.Forget(ctx, actor, saved.ID) == nil, "forget item")
+	got = searchIDs(t, svc, actor, Query{Query: "缓存 策略", Limit: 10})
+	must(t, len(got) == 0, "forgotten item still searchable %v", got)
+}
+
+func TestSearchCJKAtScaleTwoThousandMemories(t *testing.T) {
+	ctx := context.Background()
+	svc := openSvc(t, t.TempDir())
+	actor, err := normalizeActor(Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "scale")})
+	must(t, err == nil, "normalize actor: %v", err)
+	target := "用户偏好用 Go 写后端，在数据库迁移时严禁随意新建多余的 SQLite 表。"
+	err = svc.write(ctx, func(tx *sql.Tx) error {
+		for i := 0; i < 2000; i++ {
+			text := fmt.Sprintf("第%d条工程记录：服务部署采用容器编排，配置管理与灰度发布流程说明。", i)
+			if i == 17 {
+				text = target
+			}
+			if _, err := svc.saveTx(ctx, tx, actor, Memory{Text: text, Scope: ScopeProject}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	must(t, err == nil, "seed 2000 memories: %v", err)
+	start := time.Now()
+	res, err := svc.Search(ctx, actor, Query{Query: "数据库 迁移", Limit: 10})
+	elapsed := time.Since(start)
+	must(t, err == nil && len(res) > 0 && res[0].Text == target, "scale search %v len=%d", err, len(res))
+	t.Logf("2000-memory CJK multi-term search: hits=%d elapsed=%v", len(res), elapsed)
+}

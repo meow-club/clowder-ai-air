@@ -53,6 +53,7 @@ type PeerRecvHandler func(ctx context.Context, fromDeviceID string, payload json
 
 // PeerStatusHandler observes real-time online/offline updates for watched peer device IDs.
 type PeerStatusHandler func(deviceID string, online bool, deviceName string)
+
 // Manager runs inside the local Clowder daemon, maintaining the outbound E2EE tunnel
 // to the official (or custom self-hosted) relay and handling pairing & remote dispatch.
 type Manager struct {
@@ -889,6 +890,7 @@ func isAllowedRemotePath(method, rawPath string) bool {
 	}
 	// Block local-only OS/host/handover/MCP endpoints from remote tunnel.
 	blockedPrefixes := []string{
+		"/api/v1/artifacts/",
 		"/api/v1/local/",
 		"/api/v1/memory",
 		"/api/v1/storage",

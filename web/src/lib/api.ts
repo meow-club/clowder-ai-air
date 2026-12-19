@@ -819,7 +819,21 @@ export interface PluginInstallResult {
   plugins: PluginInfo[];
 }
 
+export interface PluginUpdateResult {
+  id: string;
+  name: string;
+  status: "updated" | "unchanged" | "failed";
+  changeType?: "version" | "content" | "none";
+  currentVersion: string;
+  latestVersion?: string;
+  currentCommit?: string;
+  latestCommit?: string;
+  error?: string;
+}
+
 export interface PluginUpdateCheckItem {
+  checkable: boolean;
+  changeType: "version" | "content" | "none";
   id: string;
   currentVersion: string;
   currentCommit?: string;
@@ -1658,19 +1672,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  checkPluginUpdates: () =>
+  checkPluginUpdates: (id?: string) =>
     req<{ updates: PluginUpdateCheckItem[] }>("/api/v1/plugins/check-updates", {
+      body: id ? JSON.stringify({ id }) : undefined,
       method: "POST",
     }),
   updatePlugin: (id: string) =>
-    req<{ plugin: PluginInfo; plugins: PluginInfo[] }>(
+    req<{ result: PluginUpdateResult; plugin: PluginInfo; plugins: PluginInfo[] }>(
       `/api/v1/plugins/${encodeURIComponent(id)}/update`,
       { method: "POST" },
     ),
-  updateAllPlugins: () =>
-    req<{ updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[] }>(
+  updateAllPlugins: (ids: string[]) =>
+    req<{ results: PluginUpdateResult[]; updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[] }>(
       "/api/v1/plugins/update-all",
-      { method: "POST" },
+      { method: "POST", body: JSON.stringify({ ids }) },
     ),
   togglePlugin: (id: string, enabled: boolean) =>
     req<{ plugin: PluginInfo; plugins: PluginInfo[] }>(
@@ -2747,6 +2762,11 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ enabled }),
     }),
+  setArtifactsMCP: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/artifacts/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
   listMemoryItems: (q?: string, scope?: MemoryScope | "") => {
     const params = new URLSearchParams(), query = (q ?? "").trim();
     if (query) params.set("q", query);
@@ -3096,6 +3116,7 @@ export interface MemoryDreamRun { id: string; createdAt: string; summary: string
 export interface MemoryDreamsResponse { runs: MemoryDreamRun[]; }
 
 export interface LibraryTargetInfo {
+  appliedMcp?: string[];
   id: string;
   name: string;
   iconUrl?: string;

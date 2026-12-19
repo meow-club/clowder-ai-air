@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -101,11 +102,22 @@ func lanAddrPriority(hostPort string) int {
 type lanServer struct {
 	ln   net.Listener
 	srv  *http.Server
+	host string
 	port int
 }
 
+// lanListenHostFor returns loopback during `go test` so ephemeral test binaries
+// do not trigger Windows Defender Firewall prompts on 0.0.0.0 binds.
+func lanListenHostFor(inTest bool) string {
+	if inTest {
+		return "127.0.0.1"
+	}
+	return "0.0.0.0"
+}
+
 func startLANServer(port int, onPacket func(ctx context.Context, raw []byte) ([]byte, int, error)) (*lanServer, error) {
-	addr := fmt.Sprintf("0.0.0.0:%d", port)
+	host := lanListenHostFor(testing.Testing())
+	addr := fmt.Sprintf("%s:%d", host, port)
 	ln, err := net.Listen("tcp4", addr)
 	if err != nil {
 		return nil, err
@@ -146,7 +158,7 @@ func startLANServer(port int, onPacket func(ctx context.Context, raw []byte) ([]
 	go func() {
 		_ = srv.Serve(ln)
 	}()
-	return &lanServer{ln: ln, srv: srv, port: actualPort}, nil
+	return &lanServer{ln: ln, srv: srv, host: host, port: actualPort}, nil
 }
 
 func (l *lanServer) Close() {

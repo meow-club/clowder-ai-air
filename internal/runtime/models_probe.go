@@ -128,7 +128,7 @@ func probeEnv() []string {
 // cancelling/cleaning up never leaks orphaned child processes.
 func startProbeCmd(ctx context.Context, binPath string, args ...string) (*exec.Cmd, func()) {
 	cmd := exec.CommandContext(ctx, binPath, args...)
-	cmd.Env = probeEnv()
+	cmd.Env = WithAgyAutoUpdateDisabledIfAgy(binPath, probeEnv())
 	configureProcessGroup(cmd)
 	cleanup := func() {
 		killProcessTreeNow(cmd)
@@ -472,7 +472,7 @@ func parseCodexModelsPayload(items []codexModelPayload) (probedModelsResult, boo
 // curated base models and thought_level options without combined-suffix duplicates),
 // falling back to `agy models` text parsing if ACP probing fails.
 func probeAntigravityModels(ctx context.Context, binPath string) (probedModelsResult, bool) {
-	if res, ok := probeACPModels(ctx, binPath, []string{"acp"}); ok {
+	if res, ok := probeACPModels(ctx, binPath, []string{"acp"}, map[string]string{AgyDisableAutoUpdateEnv: AgyDisableAutoUpdateValue}); ok {
 		return res, true
 	}
 	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)

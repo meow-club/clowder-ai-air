@@ -146,10 +146,10 @@ func agyTokenHasUnifiedFlag(raw []byte) bool {
 
 // writeAgyTokenFilesInDir materializes file-based Antigravity credentials inside cliDir
 // matching agy CLI's AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 storage contract:
-// - unified payloads ("unified": true): write antigravity-oauth-token-unified and ensure
-//   antigravity-oauth-token-unified-session exists (in that order), removing legacy token if !concurrent.
-// - legacy payloads: write antigravity-oauth-token and remove unified-session BEFORE unified token
-//   if !concurrent, so agy never observes an orphaned unified-session marker without its token file.
+//   - unified payloads ("unified": true): write antigravity-oauth-token-unified and ensure
+//     antigravity-oauth-token-unified-session exists (in that order), removing legacy token if !concurrent.
+//   - legacy payloads: write antigravity-oauth-token and remove unified-session BEFORE unified token
+//     if !concurrent, so agy never observes an orphaned unified-session marker without its token file.
 func writeAgyTokenFilesInDir(cliDir string, raw []byte, concurrent bool) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -429,6 +429,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	}
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
+	env = clowderruntime.WithAgyAutoUpdateDisabled(env)
 	stdout, stderr, runErr := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
 	var payload struct {
 		Command *struct {

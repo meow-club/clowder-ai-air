@@ -355,6 +355,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "  `%s work publish <文件路径> [--slug <稳定标识>] [--title \"作品标题\"] [--note \"本次改动说明\"]`\n", cliCmd)
 		b.WriteString("- 交稿后核对命令结果。失败时说明原因并保留本地文件路径，不能声称已入库。已通过 `clowder work publish` 交付的 Word、PPT、Excel、PDF、HTML 等成品会自动显示作品卡。正文只需简述结果，禁止再用 `::clowder-visual` 或 ```` ```html preview ```` 重复预览同一作品。\n")
 		fmt.Fprintf(&b, "- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `%s work list [--topic]` 查看已有作品及其 `slug`。\n", cliCmd)
+		b.WriteString("- 已挂载 clowder-artifacts MCP 时，它与 clowder work publish 等价，交稿二选一，勿双发，叠版复用同一 slug。\n")
 		b.WriteString("\n# 子话题与多级标签（自主拆解并行支线）\n")
 		b.WriteString("- 当复杂任务适合拆出独立子话题并行推进（避免当前对话上下文过载）或需要到其他项目新开独立会话时，可调用本机 CLI 自主派生（同项目默认继承项目、统筹与多级标签；指定 `--project` 跨项目或 `--standalone` 时不污染源话题标签）：\n")
 		fmt.Fprintf(&b, "  - 派生子话题 / 跨项目开新会话：`%s topic spawn \"简短标题\" [--project <项目名或路径>] [--standalone] [--tag \"父/子路径\"] [--to <成员ID>] [--prompt \"明确任务目标\"]`\n", cliCmd)
@@ -558,7 +559,7 @@ func buildTurnPromptWithLimit(
 		if seenIDs != nil && seenIDs[m.ID] {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil {
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil && !isTerminalAgentMessage(m) {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -779,7 +780,10 @@ func formatHistoryHeader(
 			}
 		}
 	}
-	if m.Action != nil && (m.Action.Action == "handoff" || m.Action.Action == "parallel") && len(m.Action.Targets) > 0 {
+	if status := formatHistoryStatusLabel(m, i18n.LocaleZhCN); status != "" {
+		parts = append(parts, status)
+	}
+	if m.Status == store.StatusComplete && m.Action != nil && (m.Action.Action == "handoff" || m.Action.Action == "parallel") && len(m.Action.Targets) > 0 {
 		targetNames := make([]string, 0, len(m.Action.Targets))
 		for _, id := range m.Action.Targets {
 			if n, ok := agentNames[id]; ok && n != "" {
@@ -797,6 +801,106 @@ func formatHistoryHeader(
 		}
 	}
 	return "[" + strings.Join(parts, " · ") + "]"
+}
+
+func isTerminalAgentMessage(m store.Message) bool {
+	return m.SenderType == store.SenderAgent && (m.Status == store.StatusInterrupted || m.Status == store.StatusError)
+}
+
+func interruptedReasonKey(errText string) string {
+	raw := strings.TrimSpace(errText)
+	if raw == "" {
+		return ""
+	}
+	if raw == strings.TrimSpace(plannedRestartCancelMessage(i18n.LocaleZhCN)) || raw == strings.TrimSpace(plannedRestartCancelMessage(i18n.LocaleEn)) {
+		return "planned_restart"
+	}
+	if strings.HasPrefix(raw, "热重启排空超时（") && strings.HasSuffix(raw, "），已中断执行") {
+		return "drain_timeout"
+	}
+	return ""
+}
+
+func historyErrorKindLabel(kind RuntimeErrorKind, loc i18n.Locale) string {
+	if i18n.IsEnglish(loc) {
+		switch kind {
+		case ErrorKindSessionExpired:
+			return "session expired"
+		case ErrorKindTransient:
+			return "transient upstream error"
+		case ErrorKindRateLimit:
+			return "rate limit"
+		case ErrorKindQuotaExhausted:
+			return "quota exhausted"
+		case ErrorKindAuth:
+			return "authentication"
+		case ErrorKindInvalidModel:
+			return "model configuration or context limit"
+		case ErrorKindPermission:
+			return "CLI unavailable or permission denied"
+		}
+		return ""
+	}
+	switch kind {
+	case ErrorKindSessionExpired:
+		return "会话已过期"
+	case ErrorKindTransient:
+		return "上游临时波动"
+	case ErrorKindRateLimit:
+		return "上游限流"
+	case ErrorKindQuotaExhausted:
+		return "配额或额度已用尽"
+	case ErrorKindAuth:
+		return "登录或鉴权失效"
+	case ErrorKindInvalidModel:
+		return "模型配置或上下文受限"
+	case ErrorKindPermission:
+		return "CLI 不可用或权限受限"
+	}
+	return ""
+}
+
+func formatHistoryStatusLabel(m store.Message, loc i18n.Locale) string {
+	if !isTerminalAgentMessage(m) {
+		return ""
+	}
+	if m.Status == store.StatusError {
+		kind := ClassifyRuntimeError(nil, m.ErrorText).Kind
+		if detail := historyErrorKindLabel(kind, loc); detail != "" {
+			return i18n.Pick(loc, "失败（"+detail+"）", "Failed ("+detail+")")
+		}
+		return i18n.Pick(loc, "失败", "Failed")
+	}
+	reason := ""
+	switch interruptedReasonKey(m.ErrorText) {
+	case "planned_restart":
+		reason = i18n.Pick(loc, "计划重启", "planned restart")
+	case "drain_timeout":
+		reason = i18n.Pick(loc, "排空超时", "drain timeout")
+	}
+	partial := strings.TrimSpace(m.Content) != ""
+	if i18n.IsEnglish(loc) {
+		switch {
+		case reason != "" && partial:
+			return "Interrupted (" + reason + "), partial reply, do not reassign solely for this reason"
+		case reason != "":
+			return "Interrupted (" + reason + "), do not reassign solely for this reason"
+		case partial:
+			return "Interrupted, partial reply, do not reassign solely for this reason"
+		default:
+			return "Interrupted, do not reassign solely for this reason"
+		}
+	}
+	switch {
+	case reason != "" && partial:
+		return "已中断（" + reason + "），以下为未完成内容，勿仅因中断重派"
+	case reason != "":
+		return "已中断（" + reason + "），勿仅因中断重派"
+	case partial:
+		return "已中断，以下为未完成内容，勿仅因中断重派"
+	default:
+		return "已中断，勿仅因中断重派"
+	}
 }
 
 func formatHistoryEntry(

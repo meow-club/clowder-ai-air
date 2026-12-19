@@ -706,3 +706,62 @@
 .plg-empty-cta {
   margin-top: 4px;
 }
+
+.plg-tab-wrap {
+  container-type: inline-size;
+}
+
+.plg-tab-wrap .settings-head,
+.plg-title-line,
+.plg-exp-foot,
+.plg-exp-actions {
+  flex-wrap: wrap;
+  height: auto;
+}
+
+.plg-row:not(.is-open) .plg-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plg-name,
+.plg-notice > span,
+.plg-err-line {
+  overflow-wrap: anywhere;
+}
+
+.plg-exp-actions {
+  max-width: 100%;
+}
+
+@container (max-width: 480px) {
+  .plg-tab-wrap .settings-head {
+    gap: 8px;
+  }
+
+  .plg-head-right {
+    margin-left: auto;
+  }
+
+  .plg-row {
+    flex-wrap: wrap;
+  }
+
+  .plg-row.is-open .plg-main {
+    flex-basis: calc(100% - 56px);
+  }
+
+  .plg-actions {
+    margin-left: auto;
+  }
+
+  .plg-exp-foot {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .plg-dir-mono {
+    max-width: 100%;
+  }
+}

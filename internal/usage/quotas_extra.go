@@ -33,7 +33,7 @@ func defaultAgyTokenPath() string { return clowderruntime.AgyTokenPath() }
 func (qs *QuotaService) probeAgyAccount(ctx context.Context, bin string) string {
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	stdout, stderr, err := qs.runCmdFn(tctx, "", nil, bin, "login", "--status")
+	stdout, stderr, err := qs.runCmdFn(tctx, "", clowderruntime.WithAgyAutoUpdateDisabled(nil), bin, "login", "--status")
 	if err != nil && len(stdout) == 0 && len(stderr) == 0 {
 		return ""
 	}

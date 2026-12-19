@@ -822,3 +822,39 @@ func TestScanLocalAllSkipsRemoteAndAllowsConcurrentCheckAll(t *testing.T) {
 		t.Fatalf("unexpected CheckAll result: %+v", fullSnap)
 	}
 }
+
+func TestAgyVersionAndExplicitUpdateEnv(t *testing.T) {
+	t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+	defs := map[string]Spec{}
+	for _, spec := range BuiltinSpecs() {
+		defs[spec.ID] = spec
+	}
+	sp := defs["antigravity"]
+	bin := filepath.Join(t.TempDir(), ".local", "bin", "agy")
+	mustWriteFile(t, bin, "")
+	mgr := NewManager(Options{Specs: []Spec{sp}})
+	mgr.resolveBinFn = func(Spec) (string, bool) { return bin, true }
+	version := "1.6.1"
+	mgr.probeVersionFn = func(_ context.Context, path string, env []string) (string, int, error) {
+		if slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true") != (path == bin) {
+			t.Errorf("unexpected update override for %s", path)
+		}
+		return version, 0, nil
+	}
+	mgr.readInstalledVersion(t.Context(), defs["codex"], "codex", "codex")
+	mgr.latestFn = func(context.Context, Spec, *InstallPlan) (string, error) { return "1.6.2", nil }
+	mgr.runCmdFn = func(_ context.Context, cmd, env []string) ([]byte, error) {
+		if !slices.Equal(cmd, []string{bin, "update"}) || !slices.Contains(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1") {
+			t.Errorf("unexpected command or changed host env: %v", cmd)
+		}
+		version = "1.6.2"
+		return nil, nil
+	}
+	mgr.CheckAll(t.Context(), true)
+	if _, err := mgr.UpdateOne(t.Context(), "antigravity", true); err != nil {
+		t.Fatal(err)
+	}
+	if version != "1.6.2" {
+		t.Fatal("missing explicit update")
+	}
+}

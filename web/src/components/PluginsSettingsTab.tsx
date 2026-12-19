@@ -36,6 +36,7 @@ import {
 import { syncActivePlugins } from "../lib/activePlugins";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 import { SelectField, type SelectOption } from "./SelectField";
+import { availablePluginIds, checkNotice, updateNotice } from "../lib/pluginUpdates";
 import "./PluginsSettingsTab.css";
 
 interface PluginsSettingsTabProps {
@@ -141,7 +142,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [updates, setUpdates] = useState<Record<string, PluginUpdateCheckItem>>({});
-  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string; target?: string } | null>(null);
 
   // Discover view state
   const [discoverData, setDiscoverData] = useState<PluginDiscoverResponse | null>(null);
@@ -265,10 +266,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
     [discoverData, installedIDSet, discoverKind, discoverOrigin, discoverUninstalledOnly, discoverQuery],
   );
 
-  const updatableCount = useMemo(
-    () => Object.values(updates).filter((u) => u.updateAvailable).length,
-    [updates],
-  );
+  const updatableIds = useMemo(() => availablePluginIds(updates), [updates]);
 
   const handleInstall = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -283,6 +281,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         ref: refInput.trim() || undefined,
       });
       applyPlugins(res.plugins ?? []);
+      clearInstalledUpdates(res.installed);
       setSourceInput("");
       setSubpathInput("");
       setRefInput("");
@@ -322,6 +321,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         only: [item.id],
       });
       applyPlugins(res.plugins ?? []);
+      clearInstalledUpdates(res.installed);
       setNotice({
         kind: "ok",
         text: L(`已安装 ${item.name} (v${item.version})`, `Installed ${item.name} (v${item.version})`),
@@ -334,98 +334,66 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
     }
   };
 
-  const handleRefreshInstalled = async () => {
-    if (checking) return;
+  const clearInstalledUpdates = (installed: PluginInfo[]) => setUpdates((prev) => {
+    const next = { ...prev };
+    for (const p of installed) delete next[p.id];
+    return next;
+  });
+
+  const updateBusy = checking || updatingId !== null || installing || !!installingDiscoverKey;
+
+  const handleRefreshInstalled = async (id?: string) => {
+    if (updateBusy) return;
     setChecking(true);
     setNotice(null);
     try {
-      const reloaded = await api.reloadPlugins();
-      applyPlugins(reloaded.plugins ?? []);
-      if ((reloaded.plugins ?? []).length > 0) {
-        const res = await api.checkPluginUpdates();
-        const map: Record<string, PluginUpdateCheckItem> = {};
-        let avail = 0;
-        for (const item of res.updates ?? []) {
-          map[item.id] = item;
-          if (item.updateAvailable) avail++;
-        }
-        setUpdates(map);
-        setNotice({
-          kind: "ok",
-          text:
-            avail > 0
-              ? L(`检测到 ${avail} 个插件有新版本`, `Updates available for ${avail} plugin(s)`)
-              : L("已重载并核验，全部插件已是最新", "Reloaded — all plugins are up to date"),
-        });
-      } else {
-        setNotice({ kind: "ok", text: L("已重新扫描插件目录", "Rescanned plugins directory") });
+      if (!id) {
+        const reloaded = await api.reloadPlugins();
+        applyPlugins(reloaded.plugins ?? []);
+        setUpdates({});
+        if (!reloaded.plugins?.length) return;
       }
-      onChanged?.();
+      const { updates: items } = await api.checkPluginUpdates(id);
+      setUpdates((prev) => {
+        const next: Record<string, PluginUpdateCheckItem> = id ? { ...prev } : {};
+        for (const item of items) next[item.id] = item;
+        return next;
+      });
+      if (items.length) setNotice(checkNotice(items, L));
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("检查更新失败", "Update check failed") });
+      setNotice({ kind: "err", target: id, text: err instanceof Error ? err.message : L("检查更新失败", "Update check failed") });
     } finally {
       setChecking(false);
     }
   };
 
-  const handleUpdateOne = async (id: string) => {
-    if (updatingId) return;
-    setUpdatingId(id);
+  const handleUpdate = async (id?: string) => {
+    if (updateBusy) return;
+    setUpdatingId(id ?? "__all__");
     setNotice(null);
     try {
-      const res = await api.updatePlugin(id);
-      applyPlugins(res.plugins ?? []);
+      const res = id ? await api.updatePlugin(id) : await api.updateAllPlugins(updatableIds);
+      applyPlugins(res.plugins);
+      const results = "result" in res ? [res.result] : res.results;
       setUpdates((prev) => {
         const next = { ...prev };
-        delete next[id];
+        for (const r of results) {
+          if (r.status === "failed") {
+            next[r.id] = {
+              ...(prev[r.id] ?? {
+                checkable: true, sourceType: res.plugins.find((p) => p.id === r.id)?.sourceType ?? "",
+                changeType: r.changeType ?? "none", updateAvailable: false,
+              }),
+              id: r.id, currentVersion: r.currentVersion, error: r.error,
+            };
+          } else delete next[r.id];
+        }
         return next;
       });
-      setNotice({
-        kind: "ok",
-        text: L(
-          `已更新 ${res.plugin.name} 至 v${res.plugin.version}`,
-          `Updated ${res.plugin.name} to v${res.plugin.version}`,
-        ),
-      });
-      onChanged?.();
+      setNotice(updateNotice(results, L));
+      if (results.some((r) => r.status === "updated")) onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("更新失败", "Update failed") });
-    } finally {
-      setUpdatingId(null);
-    }
-  };
-
-  const handleUpdateAll = async () => {
-    if (updatingId) return;
-    setUpdatingId("__all__");
-    setNotice(null);
-    try {
-      const res = await api.updateAllPlugins();
-      applyPlugins(res.plugins ?? []);
-      setUpdates({});
-      if (res.errors && res.errors.length > 0) {
-        setNotice({
-          kind: "err",
-          text: L(
-            `部分插件更新失败：${res.errors.join("；")}`,
-            `Some plugins failed to update: ${res.errors.join("; ")}`,
-          ),
-        });
-      } else {
-        setNotice({
-          kind: "ok",
-          text:
-            res.updated && res.updated.length > 0
-              ? L(
-                  `已更新 ${res.updated.map((p) => p.name).join("、")}`,
-                  `Updated ${res.updated.map((p) => p.name).join(", ")}`,
-                )
-              : L("没有需要更新的插件", "No plugins needed updating"),
-        });
-      }
-      onChanged?.();
-    } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("批量更新失败", "Batch update failed") });
+      setNotice({ kind: "err", target: id, text: err instanceof Error ? err.message : L("更新失败", "Update failed") });
     } finally {
       setUpdatingId(null);
     }
@@ -523,18 +491,18 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         </div>
 
         <div className="plg-head-right">
-          {view === "installed" && updatableCount > 0 && (
+          {view === "installed" && updatableIds.length > 0 && (
             <button
               type="button"
               className="btn primary btn-sm"
-              disabled={updatingId !== null}
-              onClick={() => void handleUpdateAll()}
+              disabled={updateBusy}
+              onClick={() => void handleUpdate()}
             >
               <ArrowUp size={12} />
               <span>
                 {updatingId === "__all__"
                   ? L("更新中…", "Updating…")
-                  : L(`更新 (${updatableCount})`, `Update (${updatableCount})`)}
+                  : L(`全部更新 (${updatableIds.length})`, `Update all (${updatableIds.length})`)}
               </span>
             </button>
           )}
@@ -551,7 +519,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 ? L("重载目录并检查更新", "Reload directory and check updates")
                 : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
             }
-            disabled={view === "installed" ? checking : discoverLoading}
+            disabled={view === "installed" ? updateBusy : discoverLoading}
             onClick={() =>
               view === "installed"
                 ? void handleRefreshInstalled()
@@ -622,7 +590,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
               <button
                 type="submit"
                 className="btn primary btn-sm"
-                disabled={installing || !sourceInput.trim()}
+                disabled={updateBusy || !sourceInput.trim()}
               >
                 <Download size={12} />
                 <span>{installing ? L("安装中…", "Installing…") : L("安装", "Install")}</span>
@@ -679,6 +647,14 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
           <div className={`plg-notice ${notice.kind === "err" ? "is-err" : "is-ok"}`} role="status">
             {notice.kind === "err" ? <AlertTriangle size={13} /> : <Check size={13} />}
             <span>{notice.text}</span>
+            {notice.target && (
+              <button type="button" className="btn ghost btn-sm" onClick={() => {
+                setView("installed");
+                resetInstalledFilters();
+                setExpandedId(notice.target!);
+                requestAnimationFrame(() => document.getElementById(`plugin-row-${notice.target}`)?.scrollIntoView({ block: "center" }));
+              }}>{L("查看", "View")}</button>
+            )}
             <button
               type="button"
               className="plg-notice-dismiss"
@@ -765,13 +741,12 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                     const catPreset = findCatCafePreset(presets, p.id);
                     const webHref = repoWebURL(p);
                     const isBusy =
-                      updatingId === p.id ||
-                      updatingId === "__all__" ||
+                      updateBusy ||
                       togglingId === p.id ||
                       removingId === p.id;
 
                     return (
-                      <div key={p.id} className="plg-row-wrap">
+                      <div key={p.id} id={`plugin-row-${p.id}`} className="plg-row-wrap">
                         <div
                           className={`plg-row${!p.enabled ? " is-disabled" : ""}${isOpen ? " is-open" : ""}`}
                           role="button"
@@ -791,11 +766,13 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                             <div className="plg-title-line">
                               <span className="plg-name">{p.name}</span>
                               <span className="plg-ver">v{p.version}</span>
+                              {upd?.error && <span className="plg-tag is-err">{L("失败", "Failed")}</span>}
+                              {upd?.checkable === false && <span className="plg-tag">{L("需重装", "Reinstall")}</span>}
                               {p.status === "error" && (
                                 <span className="plg-tag is-err">{L("加载异常", "Load error")}</span>
                               )}
                               {upd?.updateAvailable && (
-                                <span className="plg-tag is-accent">{L("可更新", "Update")}</span>
+                                <span className="plg-tag is-accent">{upd.changeType === "content" ? L("内容更新", "Content update") : `→ v${upd.latestVersion}`}</span>
                               )}
                             </div>
                             <div className="plg-desc">
@@ -815,7 +792,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                 type="button"
                                 className="btn primary btn-sm"
                                 disabled={isBusy}
-                                onClick={() => void handleUpdateOne(p.id)}
+                                onClick={() => void handleUpdate(p.id)}
                               >
                                 <ArrowUp size={12} />
                                 <span>{updatingId === p.id ? L("更新中…", "Updating…") : L("更新", "Update")}</span>
@@ -928,10 +905,15 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                 <span>{p.error}</span>
                               </div>
                             )}
+                            {(!p.source || p.sourceType === "archive") && (
+                              <div className="plg-err-line">{p.source
+                                ? L("压缩包无法自动检查更新", "Archives cannot be checked automatically")
+                                : L("未登记来源，无法自动检查更新", "No source registered for automatic checks")}</div>
+                            )}
                             {upd?.error && (
                               <div className="plg-err-line">
                                 <AlertTriangle size={12} />
-                                <span>{L(`更新检查失败：${upd.error}`, `Update check failed: ${upd.error}`)}</span>
+                                <span>{upd.error}</span>
                               </div>
                             )}
 
@@ -940,19 +922,27 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                 {p.dir}
                               </span>
                               <div className="plg-exp-actions">
-                                {p.source && (
+                                {p.source && (p.sourceType === "local" || p.sourceType === "git") ? (
                                   <button
                                     type="button"
                                     className="btn ghost btn-sm"
                                     disabled={isBusy}
-                                    onClick={() => void handleUpdateOne(p.id)}
+                                    onClick={() => void handleRefreshInstalled(p.id)}
                                   >
                                     <RefreshCw
                                       size={12}
-                                      className={updatingId === p.id ? "cli-spin" : undefined}
+                                      className={checking ? "cli-spin" : undefined}
                                     />
-                                    <span>{updatingId === p.id ? L("同步中…", "Syncing…") : L("检查更新", "Check update")}</span>
+                                    <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check updates")}</span>
                                   </button>
+                                ) : (
+                                  <button type="button" className="btn ghost btn-sm" disabled={isBusy} onClick={() => {
+                                    setSourceInput(p.source ?? "");
+                                    setSubpathInput(p.subpath ?? "");
+                                    setRefInput(p.ref ?? "");
+                                    setShowAdvanced(!!p.subpath || !!p.ref);
+                                    setAddOpen(true);
+                                  }}>{p.source ? L("重新安装", "Reinstall") : L("添加来源", "Add source")}</button>
                                 )}
                                 <button
                                   type="button"
@@ -1142,7 +1132,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                               <button
                                 type="button"
                                 className="btn primary btn-sm"
-                                disabled={installingDiscoverKey !== null}
+                                disabled={updateBusy}
                                 onClick={() => void handleInstallDiscovered(item)}
                               >
                                 <Download size={12} />

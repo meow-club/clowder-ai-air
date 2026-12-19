@@ -24,6 +24,17 @@ func TestClassifyRuntimeError(t *testing.T) {
 		wantRetryable  bool
 		wantSessExpire bool
 	}{
+		{name: "Google stream ended before interaction.completed", errText: "Google stream ended before interaction.completed", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "Anthropic stream ended before message_stop", errText: "Anthropic stream ended before message_stop", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "OpenAI Responses stream ended without a terminal response event", errText: "OpenAI Responses stream ended without a terminal response event", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "stream closed before response.completed", errText: "stream closed before response.completed", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "ended the response before it was complete", errText: "ended the response before it was complete", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "Google interaction ended with status cancelled", errText: "Google interaction ended with status cancelled", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "Google interaction ended with status failed", errText: "Google interaction ended with status failed", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "ECONNRESET", errText: "ECONNRESET", wantKind: ErrorKindTransient, wantRetryable: true},
+		{name: "quota exceeded", errText: "quota exceeded: stream closed before response.completed", wantKind: ErrorKindQuotaExhausted},
+		{name: "permission denied", errText: "permission denied: stream ended before message_stop", wantKind: ErrorKindPermission},
+		{name: "maximum context length exceeded", errText: "maximum context length exceeded: Google interaction ended with status failed", wantKind: ErrorKindInvalidModel},
 		{
 			name:          "agy transient 404 requested entity not found",
 			errText:       `⚠ NOT_FOUND (code 404): Requested entity was not found.`,
@@ -266,6 +277,47 @@ func TestTransientErrorBeforeOutputAutoRetries(t *testing.T) {
 	sess, _ := st.GetAgentSession(ctx, tp.ID, "claude")
 	if sess.CLISessionID != "fresh-ok-sess" {
 		t.Fatalf("expected saved session fresh-ok-sess, got %+v", sess)
+	}
+}
+
+func TestPiStreamInterruptedAfterToolsResumesSession(t *testing.T) {
+	var calls atomic.Int32
+	resumed := make(chan runtime.RunRequest, 2)
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if calls.Add(1) == 1 {
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "pi-session"})
+			for _, name := range []string{"bash", "read"} {
+				emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: name, ToolName: name})
+				emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: name, ToolName: name, ToolOutput: "ok", ToolStatus: "ok"})
+			}
+			emit(runtime.Event{Kind: runtime.EventError, Err: "Google stream ended before interaction.completed"})
+			return
+		}
+		resumed <- req
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
+	})
+	eng.SetTransientRetryDelays([]time.Duration{time.Millisecond})
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "Pi 断流续跑"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 检查文件"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	if len(resumed) != 1 {
+		t.Fatalf("got %d continuations", len(resumed))
+	}
+	if req := <-resumed; req.SessionID != "pi-session" || !strings.Contains(req.Prompt, "系统自动恢复") {
+		t.Fatalf("unexpected continuation: %q %q", req.SessionID, req.Prompt)
+	}
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := msgs[len(msgs)-1]; last.Status != store.StatusComplete || last.Content != "done" {
+		t.Fatalf("incomplete continuation: %s %q", last.Status, last.ErrorText)
 	}
 }
 

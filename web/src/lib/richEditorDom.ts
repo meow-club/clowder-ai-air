@@ -137,7 +137,7 @@ export function getTextOffsetsFromSelection(
   return start <= end ? { start, end } : { start: end, end: start };
 }
 
-function findDomPointForOffset(
+export function findDomPointForOffset(
   root: HTMLElement,
   target: number,
 ): { container: Node; offset: number } {
