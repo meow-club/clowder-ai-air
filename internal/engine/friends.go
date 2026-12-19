@@ -3,11 +3,31 @@ package engine
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+var reSafeFriendID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func sanitizeFriendPromptLabel(s string, maxRunes int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range strings.TrimSpace(s) {
+		if r == '<' || r == '>' || r == '"' || r == '\'' || r == '`' || r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+		count++
+		if maxRunes > 0 && count >= maxRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
 
 const (
 	// FriendEventType identifies external cat-friend messages stored on the unified timeline.
@@ -211,46 +231,44 @@ func (e *Engine) DeliverFriendIncoming(ctx context.Context, in FriendIncomingDel
 	if err != nil {
 		return FriendIncomingOutcome{}, err
 	}
-	targetID := resolveFriendTargetAgent(in.TargetAgentID, in.MatchedAgentID, agents)
-	if targetID == "" {
-		return FriendIncomingOutcome{}, fmt.Errorf("no callable cat available to handle friend message")
-	}
-	var targetAgent store.Agent
-	for _, a := range agents {
-		if a.ID == targetID {
-			targetAgent = a
-			break
-		}
-	}
-	targetName := targetAgent.DisplayName
-	if strings.TrimSpace(targetName) == "" {
-		targetName = targetAgent.Name
-	}
-
 	loc := e.resolvedLocale(ctx)
-	fromCat := strings.TrimSpace(in.FromCatName)
-	senderLabel := strings.TrimSpace(in.FriendName)
+	cleanFriendName := sanitizeFriendPromptLabel(in.FriendName, 48)
+	if cleanFriendName == "" {
+		cleanFriendName = "friend"
+	}
+	fromCat := sanitizeFriendPromptLabel(in.FromCatName, 48)
+	senderLabel := cleanFriendName
 	if fromCat != "" {
 		senderLabel = senderLabel + " · " + fromCat
+	}
+	safeThread := strings.TrimSpace(in.ThreadID)
+	if !reSafeFriendID.MatchString(safeThread) {
+		safeThread = ""
 	}
 	meta := &store.EventMeta{
 		SourceID:   "friend:" + strings.TrimSpace(in.FriendDeviceID),
 		SourceName: senderLabel,
 		EventType:  FriendEventType,
-		TopicKey:   encodeFriendEventTopicKey(in.ThreadID, in.Via, fromCat),
+		TopicKey:   encodeFriendEventTopicKey(safeThread, in.Via, fromCat),
 	}
 
 	// Route 1: Reply to an active/existing work topic that originated this thread.
+	// Always prefer the originating cat (in.MatchedAgentID) over the default reception cat.
 	if in.MatchedOrigin && strings.TrimSpace(in.MatchedTopicID) != "" {
 		if tp, terr := e.store.GetTopic(ctx, in.MatchedTopicID); terr == nil && !tp.Archived && !store.IsFriendTopicExternalKey(tp.ExternalKey) {
+			replyTargetID := resolveFriendTargetAgent(in.TargetAgentID, in.MatchedAgentID, agents)
+			if replyTargetID == "" {
+				return FriendIncomingOutcome{}, fmt.Errorf("no callable cat available to handle friend reply")
+			}
+			replyTargetName := agentDisplayNameByID(agents, replyTargetID)
 			dmMsg, cerr := e.store.CreateMessage(ctx, store.Message{
 				TopicID:          tp.ID,
 				Channel:          store.ChannelDM,
 				SenderType:       store.SenderEvent,
 				SenderName:       senderLabel,
-				RecipientAgentID: targetID,
+				RecipientAgentID: replyTargetID,
 				PeerTopicID:      "friend:" + strings.TrimSpace(in.FriendDeviceID),
-				PeerTopicTitle:   formatFriendPeerTitle(in.FriendName, fromCat, in.Via, 0, loc),
+				PeerTopicTitle:   formatFriendPeerTitle(cleanFriendName, fromCat, in.Via, 0, loc),
 				PeerDirection:    store.PeerDirIn,
 				Content:          strings.TrimSpace(in.Text),
 				Status:           store.StatusComplete,
@@ -262,36 +280,41 @@ func (e *Engine) DeliverFriendIncoming(ctx context.Context, in FriendIncomingDel
 			}
 			e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: dmMsg})
 
-			steerText := formatFriendMessagePrompt(dmMsg, in.FriendDeviceID, in.FriendName, fromCat, in.Via, in.ThreadID, true, loc)
-			if e.isAgentActive(tp.ID, targetID) {
-				if ok, _ := e.trySteerActive(tp.ID, targetID, steerText, dmMsg.ID, nil); ok {
+			steerText := formatFriendMessagePrompt(dmMsg, in.FriendDeviceID, cleanFriendName, fromCat, in.Via, safeThread, true, loc)
+			if e.isAgentActive(tp.ID, replyTargetID) {
+				if ok, _ := e.trySteerActive(tp.ID, replyTargetID, steerText, dmMsg.ID, nil); ok {
 					return FriendIncomingOutcome{
 						TopicID:       tp.ID,
-						AgentID:       targetID,
-						TargetCatName: targetName,
+						AgentID:       replyTargetID,
+						TargetCatName: replyTargetName,
 						MessageID:     dmMsg.ID,
 					}, nil
 				}
 			}
-			// Wake originating cat back into the work topic (public channel so it can summarize back to the human).
 			_ = e.enqueue(queuedTask{
 				topicID:     tp.ID,
-				agentID:     targetID,
+				agentID:     replyTargetID,
 				trigger:     dmMsg,
 				hopDepth:    in.Hop,
 				routingNote: steerText,
 			})
 			return FriendIncomingOutcome{
 				TopicID:       tp.ID,
-				AgentID:       targetID,
-				TargetCatName: targetName,
+				AgentID:       replyTargetID,
+				TargetCatName: replyTargetName,
 				MessageID:     dmMsg.ID,
 			}, nil
 		}
 	}
 
 	// Route 2: Unsolicited incoming message (or ongoing friend topic conversation) -> dedicated per-friend topic.
-	friendTopic, err := e.EnsureFriendTopic(ctx, in.FriendDeviceID, in.FriendName, targetID)
+	// Strictly honor the exposed reception cat resolved by friends.Manager (do not fall back to unexposed cats).
+	targetID := resolveFriendTargetAgent(in.TargetAgentID, "", agents)
+	if targetID == "" {
+		return FriendIncomingOutcome{}, fmt.Errorf("no callable cat available to handle friend message")
+	}
+	targetName := agentDisplayNameByID(agents, targetID)
+	friendTopic, err := e.EnsureFriendTopic(ctx, in.FriendDeviceID, cleanFriendName, targetID)
 	if err != nil {
 		return FriendIncomingOutcome{}, err
 	}
@@ -310,7 +333,7 @@ func (e *Engine) DeliverFriendIncoming(ctx context.Context, in FriendIncomingDel
 	}
 	e.broker.Publish(friendTopic.ID, SSEEvent{Type: "message_created", Data: msg})
 
-	promptNote := formatFriendMessagePrompt(msg, in.FriendDeviceID, in.FriendName, fromCat, in.Via, in.ThreadID, false, loc)
+	promptNote := formatFriendMessagePrompt(msg, in.FriendDeviceID, cleanFriendName, fromCat, in.Via, safeThread, false, loc)
 	if e.isAgentActive(friendTopic.ID, targetID) {
 		if ok, _ := e.trySteerActive(friendTopic.ID, targetID, promptNote, msg.ID, nil); ok {
 			return FriendIncomingOutcome{
@@ -336,8 +359,23 @@ func (e *Engine) DeliverFriendIncoming(ctx context.Context, in FriendIncomingDel
 	}, nil
 }
 
-func resolveFriendTargetAgent(preferredID, fallbackID string, agents []store.Agent) string {
-	for _, cand := range []string{preferredID, fallbackID} {
+func agentDisplayNameByID(agents []store.Agent, id string) string {
+	for _, a := range agents {
+		if a.ID == id {
+			if strings.TrimSpace(a.DisplayName) != "" {
+				return a.DisplayName
+			}
+			return a.Name
+		}
+	}
+	return id
+}
+
+// resolveFriendTargetAgent picks the local agent for an incoming friend message:
+// when matchedOriginID is present (reply to an originating work topic), it strictly takes
+// precedence over defaultExposedID; otherwise defaultExposedID is used.
+func resolveFriendTargetAgent(defaultExposedID, matchedOriginID string, agents []store.Agent) string {
+	for _, cand := range []string{matchedOriginID, defaultExposedID} {
 		cand = strings.TrimSpace(cand)
 		if cand == "" {
 			continue
@@ -378,17 +416,28 @@ func parseFriendEventTopicKey(raw string) (threadID, via, catName string) {
 func formatFriendMessagePrompt(m store.Message, friendDeviceID, friendName, fromCat, via, threadID string, isWorkReply bool, loc i18n.Locale) string {
 	var b strings.Builder
 	viaLabel := formatFriendViaLabel(via, 0, loc)
-	who := strings.TrimSpace(friendName)
-	if strings.TrimSpace(fromCat) != "" {
-		who = who + " · " + strings.TrimSpace(fromCat)
+	cleanFriend := sanitizeFriendPromptLabel(friendName, 48)
+	cleanCat := sanitizeFriendPromptLabel(fromCat, 48)
+	who := cleanFriend
+	if cleanCat != "" {
+		if who != "" {
+			who = who + " · " + cleanCat
+		} else {
+			who = cleanCat
+		}
 	}
+	if who == "" {
+		who = "friend"
+	}
+
+	// Only embed validated safe ASCII IDs into CLI command hints (never raw untrusted display names).
 	replyTarget := strings.TrimSpace(friendDeviceID)
-	if replyTarget == "" {
-		replyTarget = strings.TrimSpace(friendName)
+	if !reSafeFriendID.MatchString(replyTarget) {
+		replyTarget = "<friendDeviceId>"
 	}
 	threadFlag := ""
-	if strings.TrimSpace(threadID) != "" {
-		threadFlag = fmt.Sprintf(" --thread %s", strings.TrimSpace(threadID))
+	if tid := strings.TrimSpace(threadID); reSafeFriendID.MatchString(tid) {
+		threadFlag = fmt.Sprintf(" --thread %s", tid)
 	}
 
 	if i18n.IsEnglish(loc) {

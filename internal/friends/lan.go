@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	lanPacketPath      = "/friends/v1/packet"
-	lanDialTimeout     = 450 * time.Millisecond
-	lanRequestTimeout  = 4 * time.Second
+	lanPacketPath     = "/friends/v1/packet"
+	lanHeaderMarker   = "X-Clowder-Friends"
+	lanDialTimeout    = 400 * time.Millisecond
+	lanRequestTimeout = 3 * time.Second
 )
 
 // DetectLocalLANAddrs enumerates non-loopback, non-link-local IPv4 addresses on this machine
@@ -63,7 +64,6 @@ func DetectLocalLANAddrs(port int) []string {
 			addrs = append(addrs, hostPort)
 		}
 	}
-	// Prefer RFC1918 private LAN addresses first, then CGNAT/Tailscale, then others.
 	sort.Slice(addrs, func(i, j int) bool {
 		pi := lanAddrPriority(addrs[i])
 		pj := lanAddrPriority(addrs[j])
@@ -117,6 +117,7 @@ func startLANServer(port int, onPacket func(ctx context.Context, raw []byte) ([]
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+lanPacketPath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(lanHeaderMarker, "1")
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxWirePacketBytes+1))
 		if err != nil || len(body) == 0 || len(body) > maxWirePacketBytes {
 			http.Error(w, "invalid packet", http.StatusBadRequest)
@@ -164,8 +165,8 @@ var lanHTTPClient = &http.Client{
 			Timeout:   lanDialTimeout,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     45 * time.Second,
+		ResponseHeaderTimeout: 2500 * time.Millisecond,
+		DisableKeepAlives:     true,
 	},
 }
 
@@ -190,6 +191,7 @@ func sendLANPacket(ctx context.Context, hostPort string, rawPacket []byte) ([]by
 	}
 	defer resp.Body.Close()
 
+	isClowder := strings.TrimSpace(resp.Header.Get(lanHeaderMarker)) == "1"
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWirePacketBytes))
 	if err != nil {
 		return nil, 0, err
@@ -199,65 +201,98 @@ func sendLANPacket(ctx context.Context, hostPort string, rawPacket []byte) ([]by
 		if msg == "" {
 			msg = fmt.Sprintf("http %d", resp.StatusCode)
 		}
-		return nil, 0, &lanHTTPError{status: resp.StatusCode, msg: msg}
+		return nil, 0, &lanHTTPError{status: resp.StatusCode, msg: msg, isClowder: isClowder}
 	}
 	return body, time.Since(start), nil
 }
 
 type lanHTTPError struct {
-	status int
-	msg    string
+	status    int
+	msg       string
+	isClowder bool
 }
 
 func (e *lanHTTPError) Error() string { return e.msg }
 
-// tryLANAddrs races up to len(addrs) LAN addresses concurrently with a tight dial timeout,
-// returning the first successful response or an explicit 4xx rejection from the peer.
-func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte) ([]byte, time.Duration, string, error) {
+// rankReachableLANAddrs probes TCP reachability in parallel with a tight timeout
+// without sending any application payload, returning reachable addresses fastest-first.
+func rankReachableLANAddrs(ctx context.Context, addrs []string) []string {
+	if len(addrs) <= 1 {
+		return addrs
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, lanDialTimeout)
+	defer cancel()
+
+	type probeRes struct {
+		addr string
+		ok   bool
+	}
+	ch := make(chan probeRes, len(addrs))
+	for _, raw := range addrs {
+		a := normalizeLANAddr(raw)
+		if a == "" {
+			ch <- probeRes{ok: false}
+			continue
+		}
+		go func(target string) {
+			d := net.Dialer{Timeout: lanDialTimeout}
+			c, err := d.DialContext(probeCtx, "tcp4", target)
+			if err != nil {
+				ch <- probeRes{addr: target, ok: false}
+				return
+			}
+			_ = c.Close()
+			ch <- probeRes{addr: target, ok: true}
+		}(a)
+	}
+
+	var reachable []string
+	for i := 0; i < len(addrs); i++ {
+		res := <-ch
+		if res.ok {
+			reachable = append(reachable, res.addr)
+		}
+	}
+	return reachable
+}
+
+// tryLANAddrs probes candidate LAN addresses by TCP reachability first and then sends
+// the encrypted packet sequentially to ONE address at a time (never fanning out live
+// payloads to multiple addresses). Responses must pass verifyResp (signature + reqId
+// binding) before being accepted; unauthenticated 200/404 responses fall through to
+// the next address or blind relay.
+func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte, verifyResp func([]byte) error) ([]byte, time.Duration, string, error) {
 	if len(addrs) == 0 {
 		return nil, 0, "", errors.New("no lan addresses")
 	}
-	if len(addrs) == 1 {
-		resp, dur, err := sendLANPacket(ctx, addrs[0], rawPacket)
-		return resp, dur, addrs[0], err
-	}
-	raceCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	type attempt struct {
-		resp []byte
-		dur  time.Duration
-		addr string
-		err  error
-	}
-	ch := make(chan attempt, len(addrs))
-	for _, addr := range addrs {
-		a := addr
-		go func() {
-			resp, dur, err := sendLANPacket(raceCtx, a, rawPacket)
-			ch <- attempt{resp: resp, dur: dur, addr: a, err: err}
-		}()
+	candidates := rankReachableLANAddrs(ctx, addrs)
+	if len(candidates) == 0 {
+		return nil, 0, "", errors.New("no reachable lan addresses")
 	}
 
-	var first4xx *attempt
 	var lastErr error
-	for i := 0; i < len(addrs); i++ {
-		res := <-ch
-		if res.err == nil {
-			cancel()
-			return res.resp, res.dur, res.addr, nil
+	for _, addr := range candidates {
+		resp, dur, err := sendLANPacket(ctx, addr, rawPacket)
+		if err != nil {
+			var httpErr *lanHTTPError
+			// Only abort fallback on explicit protocol rejections emitted by a real Clowder friend endpoint.
+			if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
+				return nil, dur, addr, err
+			}
+			lastErr = err
+			continue
 		}
-		var httpErr *lanHTTPError
-		if errors.As(res.err, &httpErr) && httpErr.status >= 400 && httpErr.status < 500 {
-			cp := res
-			first4xx = &cp
-			cancel()
-			return nil, res.dur, res.addr, res.err
+		if verifyResp != nil {
+			if verr := verifyResp(resp); verr != nil {
+				// Unrelated HTTP 200 (wrong service on stale LAN IP) — try next candidate or relay.
+				lastErr = verr
+				continue
+			}
 		}
-		lastErr = res.err
+		return resp, dur, addr, nil
 	}
-	if first4xx != nil {
-		return nil, first4xx.dur, first4xx.addr, first4xx.err
+	if lastErr == nil {
+		lastErr = errors.New("lan delivery failed")
 	}
 	return nil, 0, "", lastErr
 }

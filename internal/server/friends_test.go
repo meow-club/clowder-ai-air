@@ -157,3 +157,73 @@ func TestFriendsHTTPFlowTopicRoutingAndOfflineSync(t *testing.T) {
 		t.Fatalf("expected offline SendResult, got %+v err=%v", offRes, err)
 	}
 }
+
+func TestFriendsWorkReplyWakesOriginatingCat(t *testing.T) {
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	_, stA, rmA, fmA := setupFriendsTestServer(t, hubSrv.URL, "政东")
+	_, _, rmB, fmB := setupFriendsTestServer(t, hubSrv.URL, "泽丰")
+	ctx := context.Background()
+
+	origin, err := stA.CreateAgent(ctx, store.Agent{
+		ID:          "origin",
+		Name:        "砚砚",
+		DisplayName: "砚砚",
+		Adapter:     "mock",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatalf("create origin agent: %v", err)
+	}
+	defCat := "banban"
+	if _, err := fmA.UpdateProfile(ctx, nil, &defCat, nil, nil, nil, nil); err != nil {
+		t.Fatalf("set default cat: %v", err)
+	}
+
+	inv, err := fmB.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !rmB.Status().Connected {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, _, err := fmA.AddByInvite(ctx, inv.Code, ""); err != nil {
+		t.Fatal(err)
+	}
+	for time.Now().Before(deadline) && !rmA.Status().Connected {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	workTopic, err := stA.CreateTopic(ctx, store.Topic{Title: "架构对齐"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := fmA.SendMessage(ctx, friends.SendRequest{
+		FriendQuery:  "泽丰",
+		LocalTopicID: workTopic.ID,
+		LocalAgentID: origin.ID,
+		LocalCatName: origin.DisplayName,
+		Text:         "帮忙核对一下",
+	})
+	if err != nil || !out.Delivered {
+		t.Fatalf("send failed: out=%+v err=%v", out, err)
+	}
+	if _, err := fmB.SendMessage(ctx, friends.SendRequest{
+		FriendQuery: "政东",
+		ThreadID:    out.ThreadID,
+		Text:        "已核对完成",
+	}); err != nil {
+		t.Fatalf("reply failed: %v", err)
+	}
+
+	msgs, err := stA.ListMessages(ctx, workTopic.ID, 0)
+	if err != nil || len(msgs) == 0 {
+		t.Fatalf("expected reply in originating work topic, got %+v err=%v", msgs, err)
+	}
+	if msgs[0].RecipientAgentID != origin.ID || msgs[0].Channel != store.ChannelDM {
+		t.Fatalf("expected reply delivered to origin cat %q on dm channel, got recipient=%q channel=%s", origin.ID, msgs[0].RecipientAgentID, msgs[0].Channel)
+	}
+}

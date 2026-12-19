@@ -30,6 +30,10 @@ interface FriendsViewProps {
 
 const ME_SELECTION = "__me__";
 
+function shellQuote(raw: string): string {
+  return "'" + raw.replace(/'/g, "'\\''") + "'";
+}
+
 function friendCatToAgent(cat: FriendCat): Agent {
   return {
     id: cat.id || cat.name,
@@ -838,9 +842,13 @@ export function FriendsView({
                   </div>
                 ) : (
                   selectedFriend.cats.map((c) => {
-                    const cmd = `clowder friend send ${selectedFriend.name}${
-                      c.isDefault ? "" : ` --cat ${c.name}`
-                    } "..."`;
+                    const safePeerId = /^[A-Za-z0-9_-]{1,64}$/.test(selectedFriend.deviceId)
+                      ? selectedFriend.deviceId
+                      : shellQuote(selectedFriend.deviceId);
+                    const catFlag = c.isDefault
+                      ? ""
+                      : ` --cat ${shellQuote(c.id || c.name)}`;
+                    const cmd = `clowder friend send ${safePeerId}${catFlag} '...'`;
                     return (
                       <div key={c.id || c.name} className="friends-cat-row">
                         <AgentAvatar agent={friendCatToAgent(c)} size={AVATAR_SIZE.control} />

@@ -70,6 +70,21 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 	}
 }
 
+// PauseFriendsLAN releases the isolated LAN direct listener before hot handover transfers
+// control to the successor so the new process can immediately bind the configured fixed port.
+func (s *Server) PauseFriendsLAN() {
+	if s.friends != nil {
+		s.friends.Close()
+	}
+}
+
+// ResumeFriendsLAN re-starts the isolated LAN direct listener if a hot handover rolls back.
+func (s *Server) ResumeFriendsLAN() {
+	if s.friends != nil {
+		s.friends.Start()
+	}
+}
+
 func (s *Server) handleGetFriends(w http.ResponseWriter, r *http.Request) {
 	if s.friends == nil {
 		writeJSON(w, http.StatusOK, friends.SnapshotView{
@@ -285,14 +300,22 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	isFriendTopic := false
+	if strings.TrimSpace(body.TopicID) != "" && s.store != nil {
+		if tp, terr := s.store.GetTopic(r.Context(), body.TopicID); terr == nil {
+			isFriendTopic = store.IsFriendTopicExternalKey(tp.ExternalKey)
+		}
+	}
+
 	res, err := s.friends.SendMessage(r.Context(), friends.SendRequest{
-		FriendQuery:  body.Friend,
-		TargetCat:    body.Cat,
-		Text:         body.Text,
-		ThreadID:     body.ThreadID,
-		LocalTopicID: body.TopicID,
-		LocalAgentID: body.AgentID,
-		LocalCatName: fromCatName,
+		FriendQuery:   body.Friend,
+		TargetCat:     body.Cat,
+		Text:          body.Text,
+		ThreadID:      body.ThreadID,
+		LocalTopicID:  body.TopicID,
+		LocalAgentID:  body.AgentID,
+		LocalCatName:  fromCatName,
+		IsFriendTopic: isFriendTopic,
 	})
 	if s.engine != nil && strings.TrimSpace(body.TopicID) != "" && (err == nil || errors.Is(err, friends.ErrFriendOffline)) {
 		_, _ = s.engine.RecordFriendOutbound(r.Context(), engine.FriendOutboundRecord{

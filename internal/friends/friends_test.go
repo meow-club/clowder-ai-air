@@ -170,9 +170,12 @@ func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 3) Enable LAN direct listener on B and point A's manual LAN address at B's loopback port -> must prefer LAN.
+	// 3) Enable LAN direct listener on both A and B and point A's manual LAN address at B's loopback port -> must prefer LAN.
 	lanOn := true
 	portZero := 0
+	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, &lanOn, &portZero, nil); err != nil {
+		t.Fatalf("enable LAN on A failed: %v", err)
+	}
 	snapB, err := fmB.UpdateProfile(ctx, nil, nil, nil, &lanOn, &portZero, nil)
 	if err != nil || !snapB.LANListening || snapB.EffectivePort <= 0 {
 		t.Fatalf("enable LAN on B failed: snap=%+v err=%v", snapB, err)
@@ -265,4 +268,181 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(digits)
+}
+
+func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	_, fmA := setupTestHost(t, hubSrv.URL, "A", true, nil)
+	rmB, fmB := setupTestHost(t, hubSrv.URL, "B", false, nil)
+	ctx := context.Background()
+
+	inv, err := fmB.CreateInvite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, rmB)
+	f, _, err := fmA.AddByInvite(ctx, inv.Code, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var received int
+	var mu sync.Mutex
+	fmB.SetIncomingHandler(func(ctx context.Context, m IncomingMessage) (IncomingResult, error) {
+		mu.Lock()
+		received++
+		mu.Unlock()
+		return IncomingResult{LocalTopicID: "B"}, nil
+	})
+
+	// 1) 7 independent work-topic questions without explicit threadId all succeed (each gets hop=1).
+	for i := 1; i <= 7; i++ {
+		res, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-1", Text: "independent"})
+		if err != nil || !res.Delivered {
+			t.Fatalf("independent send #%d failed: res=%+v err=%v", i, res, err)
+		}
+	}
+
+	// 2) Explicit thread replies enforce MaxFriendHops (6 succeeds, 7 rejected).
+	r1, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-2", Text: "start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hop := 2; hop <= MaxFriendHops; hop++ {
+		if _, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-2", ThreadID: r1.ThreadID, Text: "followup"}); err != nil {
+			t.Fatalf("hop %d should pass: %v", hop, err)
+		}
+	}
+	if _, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-2", ThreadID: r1.ThreadID, Text: "too-many"}); !errors.Is(err, ErrHopLimitReached) {
+		t.Fatalf("expected ErrHopLimitReached on hop %d, got %v", MaxFriendHops+1, err)
+	}
+
+	// 3) Unrelated HTTP 200 "{}" on stale LAN IP must NOT falsely succeed; with relay online it falls back to relay.
+	fake200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer fake200.Close()
+	fakeAddr := fake200.Listener.Addr().String()
+	addrs := []string{fakeAddr}
+	if _, err := fmA.UpdateFriend(ctx, f.DeviceID, nil, &addrs); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	before := received
+	mu.Unlock()
+	resFallback200, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-3", Text: "hi"})
+	mu.Lock()
+	after := received
+	mu.Unlock()
+	if err != nil || !resFallback200.Delivered || resFallback200.Via != ViaRelay || after-before != 1 {
+		t.Fatalf("expected fake 200 to fall back to relay with real delivery: res=%+v err=%v delta=%d", resFallback200, err, after-before)
+	}
+
+	// 4) Stale LAN 404 falls back cleanly to online relay.
+	fake404 := httptest.NewServer(http.NotFoundHandler())
+	defer fake404.Close()
+	addrs404 := []string{fake404.Listener.Addr().String()}
+	if _, err := fmA.UpdateFriend(ctx, f.DeviceID, nil, &addrs404); err != nil {
+		t.Fatal(err)
+	}
+	res404, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-4", Text: "hi404"})
+	if err != nil || !res404.Delivered || res404.Via != ViaRelay {
+		t.Fatalf("expected stale LAN 404 to fall back to relay: res=%+v err=%v", res404, err)
+	}
+
+	// 5) Two simultaneously reachable LAN listeners on peer trigger exactly 1 incoming callback.
+	var arrivals int
+	var arrMu sync.Mutex
+	fmB.SetIncomingHandler(func(ctx context.Context, m IncomingMessage) (IncomingResult, error) {
+		arrMu.Lock()
+		arrivals++
+		arrMu.Unlock()
+		return IncomingResult{LocalTopicID: "B"}, nil
+	})
+	s1, err := startLANServer(0, fmB.handleLANPacket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+	s2, err := startLANServer(0, fmB.handleLANPacket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	twoLAN := []string{"127.0.0.1:" + itoa(s1.port), "127.0.0.1:" + itoa(s2.port)}
+	if _, err := fmA.UpdateFriend(ctx, f.DeviceID, nil, &twoLAN); err != nil {
+		t.Fatal(err)
+	}
+	resTwo, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-5", Text: "once"})
+	arrMu.Lock()
+	gotArrivals := arrivals
+	arrMu.Unlock()
+	if err != nil || !resTwo.Delivered || resTwo.Via != ViaLAN || gotArrivals != 1 {
+		t.Fatalf("expected 1 LAN delivery across two listeners: res=%+v err=%v arrivals=%d", resTwo, err, gotArrivals)
+	}
+
+	// 6) Disabling LANEnabled on sender strictly routes via relay even with reachable manual LAN address.
+	lanOff := false
+	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, &lanOff, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	resNoLAN, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-6", Text: "relay-only"})
+	if err != nil || !resNoLAN.Delivered || resNoLAN.Via != ViaRelay {
+		t.Fatalf("expected relay-only when LANEnabled=false, got res=%+v err=%v", resNoLAN, err)
+	}
+
+	// 7) With LAN enabled, fake 200 and peer offline on relay must fail (never report delivered=true).
+	lanOn := true
+	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, &lanOn, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmA.UpdateFriend(ctx, f.DeviceID, nil, &addrs); err != nil {
+		t.Fatal(err)
+	}
+	rmB.Close()
+	offDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(offDeadline) && hub.OnlineDeviceCount() > 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	resFakeOff, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-7", Text: "must-fail"})
+	if err == nil || resFakeOff.Delivered {
+		t.Fatalf("unrelated 200 with peer offline must fail, got res=%+v err=%v", resFakeOff, err)
+	}
+
+	// 8) Hot handover overlap preserves fixed LAN port once old instance closes.
+	cfgFile := filepath.Join(t.TempDir(), "friends.json")
+	oldMgr, err := NewManager(cfgFile, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldMgr.Close()
+	zero := 0
+	snapOld, err := oldMgr.UpdateProfile(ctx, nil, nil, nil, &lanOn, &zero, nil)
+	if err != nil || snapOld.EffectivePort == 0 {
+		t.Fatalf("init old manager port: snap=%+v err=%v", snapOld, err)
+	}
+	fixedPort := snapOld.EffectivePort
+	if _, err := oldMgr.UpdateProfile(ctx, nil, nil, nil, nil, &fixedPort, nil); err != nil {
+		t.Fatal(err)
+	}
+	newMgr, err := NewManager(cfgFile, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newMgr.Close()
+	newMgr.Start()
+	oldMgr.Close()
+	portDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(portDeadline) {
+		if newMgr.Snapshot(ctx).EffectivePort == fixedPort {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if got := newMgr.Snapshot(ctx).EffectivePort; got != fixedPort {
+		t.Fatalf("expected overlapping successor to bind fixed port %d, got %d", fixedPort, got)
+	}
 }

@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -21,7 +23,38 @@ var (
 	ErrHopLimitReached = errors.New("friend conversation hop limit reached")
 	ErrSelfFriend      = errors.New("cannot add this device as a friend")
 	ErrRelayNotReady   = errors.New("relay manager unavailable")
+	ErrInvalidReply    = errors.New("unauthenticated or invalid peer reply")
 )
+
+const (
+	dedupCacheTTL      = 10 * time.Minute
+	dedupCacheMaxItems = 512
+	lanRebindWindow    = 2500 * time.Millisecond
+	lanRebindInterval  = 40 * time.Millisecond
+)
+
+var reSafeIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// IsSafeIdentifier reports whether s is a safe ASCII identifier usable in protocol IDs and CLI flags.
+func IsSafeIdentifier(s string) bool {
+	return reSafeIdentifier.MatchString(strings.TrimSpace(s))
+}
+
+func sanitizeDisplayLabel(s string, maxRunes int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range strings.TrimSpace(s) {
+		if r == '<' || r == '>' || r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+		count++
+		if maxRunes > 0 && count >= maxRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
 
 // TransportVia indicates which route carried a message or probe.
 type TransportVia string
@@ -61,18 +94,18 @@ type FriendView struct {
 
 // SnapshotView is the complete public snapshot returned by GET /api/v1/friends.
 type SnapshotView struct {
-	DeviceID        string        `json:"deviceId"`
-	Fingerprint     string        `json:"fingerprint"`
-	Profile         ProfileConfig `json:"profile"`
-	ExposedCats     []FriendCat   `json:"exposedCats"`
-	EffectivePort   int           `json:"effectiveLanPort"`
-	DetectedLAN     []string      `json:"detectedLanAddrs"`
-	LANListening    bool          `json:"lanListening"`
-	LANError        string        `json:"lanError,omitempty"`
-	RelayURL        string        `json:"relayUrl"`
-	RelayConnected  bool          `json:"relayConnected"`
-	RelayError      string        `json:"relayError,omitempty"`
-	Friends         []FriendView  `json:"friends"`
+	DeviceID       string        `json:"deviceId"`
+	Fingerprint    string        `json:"fingerprint"`
+	Profile        ProfileConfig `json:"profile"`
+	ExposedCats    []FriendCat   `json:"exposedCats"`
+	EffectivePort  int           `json:"effectiveLanPort"`
+	DetectedLAN    []string      `json:"detectedLanAddrs"`
+	LANListening   bool          `json:"lanListening"`
+	LANError       string        `json:"lanError,omitempty"`
+	RelayURL       string        `json:"relayUrl"`
+	RelayConnected bool          `json:"relayConnected"`
+	RelayError     string        `json:"relayError,omitempty"`
+	Friends        []FriendView  `json:"friends"`
 }
 
 // SendRequest describes a local request to send a plain-text message to a friend's cat.
@@ -84,6 +117,7 @@ type SendRequest struct {
 	LocalTopicID  string `json:"topicId,omitempty"`
 	LocalAgentID  string `json:"agentId,omitempty"`
 	LocalCatName  string `json:"catName,omitempty"`
+	IsFriendTopic bool   `json:"isFriendTopic,omitempty"`
 	Hop           int    `json:"hop,omitempty"`
 }
 
@@ -102,15 +136,15 @@ type SendResult struct {
 
 // IncomingMessage is delivered to the engine when an authenticated friend message arrives.
 type IncomingMessage struct {
-	Friend           Friend
-	FromCatName      string
-	TargetCatID      string
-	TargetCatName    string
-	Text             string
-	ThreadID         string
-	Hop              int
-	Via              TransportVia
-	MatchedRoute     *ThreadRoute // non-nil when replying to an existing local thread
+	Friend        Friend
+	FromCatName   string
+	TargetCatID   string
+	TargetCatName string
+	Text          string
+	ThreadID      string
+	Hop           int
+	Via           TransportVia
+	MatchedRoute  *ThreadRoute // non-nil when replying to an existing local thread
 }
 
 // IncomingResult is returned by the engine after persisting/dispatching an incoming message.
@@ -128,6 +162,7 @@ type IncomingHandler func(ctx context.Context, msg IncomingMessage) (IncomingRes
 
 // Wire inner payloads (encrypted inside WirePacket.Ct).
 type handshakeReqPayload struct {
+	ReqID      string      `json:"reqId"`
 	Code       string      `json:"code"`
 	Name       string      `json:"name"`
 	DeviceName string      `json:"deviceName,omitempty"`
@@ -137,6 +172,7 @@ type handshakeReqPayload struct {
 }
 
 type handshakeRespPayload struct {
+	ReqID      string      `json:"reqId"`
 	Name       string      `json:"name"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
@@ -145,6 +181,7 @@ type handshakeRespPayload struct {
 }
 
 type pingPayload struct {
+	ReqID      string      `json:"reqId"`
 	Name       string      `json:"name"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
@@ -152,6 +189,7 @@ type pingPayload struct {
 }
 
 type messagePayload struct {
+	ReqID          string      `json:"reqId"`
 	ThreadID       string      `json:"threadId"`
 	Hop            int         `json:"hop"`
 	FromCatName    string      `json:"fromCatName,omitempty"`
@@ -163,10 +201,23 @@ type messagePayload struct {
 }
 
 type messageAckPayload struct {
+	ReqID     string      `json:"reqId"`
 	Accepted  bool        `json:"accepted"`
 	TargetCat string      `json:"targetCat,omitempty"`
 	LANAddrs  []string    `json:"lanAddrs,omitempty"`
 	Cats      []FriendCat `json:"cats,omitempty"`
+}
+
+type dedupEntry struct {
+	reply     []byte
+	err       error
+	expiresAt time.Time
+}
+
+type dedupFlight struct {
+	done  chan struct{}
+	reply []byte
+	err   error
 }
 
 // Manager coordinates friend identity, LAN direct thin listener, blind relay fallback,
@@ -181,9 +232,14 @@ type Manager struct {
 	lanSrv      *lanServer
 	lanPort     int
 	lanErr      string
+	lanGen      uint64
 	live        map[string]LivePeerState
 	onUpdatedFn func(SnapshotView)
 	closed      bool
+
+	dedupMu       sync.Mutex
+	recentReplies map[string]dedupEntry
+	inFlight      map[string]*dedupFlight
 }
 
 // NewManager initializes the friends manager backed by <dataDir>/friends.json.
@@ -193,10 +249,12 @@ func NewManager(configPath string, relayMgr *relay.Manager, agentsFn AgentProvid
 		return nil, err
 	}
 	m := &Manager{
-		store:    fs,
-		relayMgr: relayMgr,
-		agentsFn: agentsFn,
-		live:     make(map[string]LivePeerState),
+		store:         fs,
+		relayMgr:      relayMgr,
+		agentsFn:      agentsFn,
+		live:          make(map[string]LivePeerState),
+		recentReplies: make(map[string]dedupEntry),
+		inFlight:      make(map[string]*dedupFlight),
 	}
 	if relayMgr != nil {
 		relayMgr.SetPeerHandlers(m.handleRelayPacket, m.handleRelayPeerStatus)
@@ -231,6 +289,7 @@ func (m *Manager) Start() {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
+	m.lanGen++
 	srv := m.lanSrv
 	m.lanSrv = nil
 	m.lanPort = 0
@@ -279,6 +338,8 @@ func (m *Manager) reconcileLANListener() {
 		m.mu.Unlock()
 		return
 	}
+	m.lanGen++
+	gen := m.lanGen
 	m.lanSrv = nil
 	m.lanPort = 0
 	m.lanErr = ""
@@ -292,26 +353,83 @@ func (m *Manager) reconcileLANListener() {
 	}
 
 	srv, err := startLANServer(wantPort, m.handleLANPacket)
-	if err != nil && wantPort != 0 {
-		// Fall back to an ephemeral port if the default port is occupied on this host.
-		srv, err = startLANServer(0, m.handleLANPacket)
+	if err == nil {
+		m.installLANServer(gen, srv, "")
+		return
 	}
+	if wantPort == 0 {
+		m.installLANServer(gen, nil, err.Error())
+		return
+	}
+
+	// Fixed port is busy (most commonly during hot handover overlap while the old process releases it).
+	// Retry binding the fixed port briefly in the background before falling back to an ephemeral port.
 	m.mu.Lock()
-	if m.closed {
+	if m.lanGen == gen && !m.closed {
+		m.lanErr = err.Error()
+	}
+	m.mu.Unlock()
+
+	go m.retryFixedLANPort(gen, wantPort)
+}
+
+func (m *Manager) retryFixedLANPort(gen uint64, wantPort int) {
+	deadline := time.Now().Add(lanRebindWindow)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		time.Sleep(lanRebindInterval)
+		m.mu.RLock()
+		stale := m.closed || m.lanGen != gen
+		m.mu.RUnlock()
+		if stale {
+			return
+		}
+		srv, err := startLANServer(wantPort, m.handleLANPacket)
+		if err == nil {
+			m.installLANServer(gen, srv, "")
+			m.notifyUpdated()
+			return
+		}
+		lastErr = err
+	}
+
+	m.mu.RLock()
+	stale := m.closed || m.lanGen != gen
+	m.mu.RUnlock()
+	if stale {
+		return
+	}
+	// Fixed port stayed occupied by an unrelated process -> fall back to an ephemeral port.
+	srv, err := startLANServer(0, m.handleLANPacket)
+	if err != nil {
+		errText := err.Error()
+		if lastErr != nil {
+			errText = lastErr.Error()
+		}
+		m.installLANServer(gen, nil, errText)
+	} else {
+		m.installLANServer(gen, srv, "")
+	}
+	m.notifyUpdated()
+}
+
+func (m *Manager) installLANServer(gen uint64, srv *lanServer, errText string) {
+	m.mu.Lock()
+	if m.closed || m.lanGen != gen {
 		m.mu.Unlock()
 		if srv != nil {
 			srv.Close()
 		}
 		return
 	}
-	if err != nil {
-		m.lanErr = err.Error()
-		log.Printf("friends: failed to start LAN listener: %v", err)
-	} else {
+	if srv != nil {
 		m.lanSrv = srv
 		m.lanPort = srv.port
 		m.lanErr = ""
 		log.Printf("friends: LAN direct thin listener ready on 0.0.0.0:%d", srv.port)
+	} else {
+		m.lanErr = errText
+		log.Printf("friends: failed to start LAN listener: %s", errText)
 	}
 	m.mu.Unlock()
 }
@@ -333,11 +451,14 @@ func (m *Manager) reconcileRelayDemand() {
 
 func (m *Manager) localLANAddrs() []string {
 	st := m.store.snapshot()
+	if !st.Profile.LANEnabled {
+		return nil
+	}
 	m.mu.RLock()
 	port := m.lanPort
 	m.mu.RUnlock()
 	var addrs []string
-	if st.Profile.LANEnabled && port > 0 {
+	if port > 0 {
 		addrs = append(addrs, DetectLocalLANAddrs(port)...)
 	}
 	addrs = append(addrs, st.Profile.ExtraLANAddrs...)
@@ -357,7 +478,6 @@ func (m *Manager) LocalExposedCats(ctx context.Context) ([]FriendCat, string) {
 		return nil, st.Profile.DefaultCatID
 	}
 
-	// Pick default cat: configured default if present, else first callable agent, else first agent.
 	defaultID := strings.TrimSpace(st.Profile.DefaultCatID)
 	var defaultAgent *store.Agent
 	for i := range agents {
@@ -388,7 +508,6 @@ func (m *Manager) LocalExposedCats(ctx context.Context) ([]FriendCat, string) {
 	}
 
 	out := make([]FriendCat, 0, len(exposedSet))
-	// Default cat first for predictable ordering.
 	addCat := func(a store.Agent, isDef bool) {
 		name := strings.TrimSpace(a.DisplayName)
 		if name == "" {
@@ -550,7 +669,7 @@ func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaul
 	m.store.mu.Lock()
 	p := m.store.state.Profile
 	if displayName != nil {
-		v := strings.TrimSpace(*displayName)
+		v := sanitizeDisplayLabel(*displayName, 48)
 		if v != "" {
 			p.DisplayName = v
 		}
@@ -659,8 +778,16 @@ func (m *Manager) CreateInvite(ctx context.Context) (ActiveInvite, error) {
 	}, nil
 }
 
+func newReqID(prefix string) (string, error) {
+	b, err := relay.RandomBytes(12)
+	if err != nil {
+		return "", err
+	}
+	return prefix + relay.B64U(b), nil
+}
+
 // AddByInvite parses a peer's single-use invite code, completes a signed E2EE handshake
-// (LAN direct first, blind relay fallback), and stores the friend locally.
+// (LAN direct first when local LAN is enabled, blind relay fallback), and stores the friend locally.
 func (m *Manager) AddByInvite(ctx context.Context, rawCode string, alias string) (FriendView, TransportVia, error) {
 	id, err := m.identity()
 	if err != nil {
@@ -678,12 +805,16 @@ func (m *Manager) AddByInvite(ctx context.Context, rawCode string, alias string)
 		return FriendView{}, ViaOffline, err
 	}
 
-	// Ensure relay connection is up in case LAN direct is unreachable.
 	m.relayMgr.SetDemandPeerRelay(true)
 
+	reqID, err := newReqID("hs_")
+	if err != nil {
+		return FriendView{}, ViaOffline, err
+	}
 	st := m.store.snapshot()
 	myCats, _ := m.LocalExposedCats(ctx)
 	reqBody, err := json.Marshal(handshakeReqPayload{
+		ReqID:      reqID,
 		Code:       inv.Code,
 		Name:       st.Profile.DisplayName,
 		DeviceName: m.relayMgr.Status().DeviceName,
@@ -699,34 +830,45 @@ func (m *Manager) AddByInvite(ctx context.Context, rawCode string, alias string)
 		return FriendView{}, ViaOffline, err
 	}
 
-	respRaw, via, latency, activeAddr, err := m.dispatchPacket(ctx, inv.DeviceID, inv.LANAddrs, packet, true)
+	var verifiedResp handshakeRespPayload
+	verifyResp := func(respRaw []byte) error {
+		opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
+		if oerr != nil || opened.Kind != KindReply {
+			return ErrInvalidReply
+		}
+		var r handshakeRespPayload
+		if err := json.Unmarshal(opened.Plaintext, &r); err != nil {
+			return ErrInvalidReply
+		}
+		if r.ReqID != reqID {
+			return ErrInvalidReply
+		}
+		verifiedResp = r
+		return nil
+	}
+
+	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, inv.DeviceID, inv.LANAddrs, packet, true, verifyResp)
 	if err != nil {
 		m.reconcileRelayDemand()
 		return FriendView{}, ViaOffline, err
 	}
 
-	opened, err := OpenPacket(id, respRaw, peerPubRaw)
-	if err != nil {
-		return FriendView{}, ViaOffline, fmt.Errorf("好友握手回执验签失败: %w", err)
-	}
-	var resp handshakeRespPayload
-	if err := json.Unmarshal(opened.Plaintext, &resp); err != nil {
-		return FriendView{}, ViaOffline, fmt.Errorf("好友握手回执解析失败: %w", err)
-	}
-
-	displayName := strings.TrimSpace(alias)
+	displayName := sanitizeDisplayLabel(alias, 48)
 	if displayName == "" {
-		displayName = strings.TrimSpace(resp.Name)
+		displayName = sanitizeDisplayLabel(verifiedResp.Name, 48)
 	}
 	if displayName == "" {
-		displayName = inv.Name
+		displayName = sanitizeDisplayLabel(inv.Name, 48)
 	}
-	cats := resp.Cats
+	if displayName == "" {
+		displayName = "猫咖好友"
+	}
+	cats := sanitizeFriendCats(verifiedResp.Cats)
 	if len(cats) == 0 {
-		cats = inv.Cats
+		cats = sanitizeFriendCats(inv.Cats)
 	}
-	lanAddrs := cleanAddrList(append(append([]string(nil), resp.LANAddrs...), inv.LANAddrs...))
-	relayURL := relay.NormalizeRelayHTTPBase(resp.RelayURL)
+	lanAddrs := cleanAddrList(append(append([]string(nil), verifiedResp.LANAddrs...), inv.LANAddrs...))
+	relayURL := relay.NormalizeRelayHTTPBase(verifiedResp.RelayURL)
 	if relayURL == "" {
 		relayURL = inv.RelayURL
 	}
@@ -738,7 +880,7 @@ func (m *Manager) AddByInvite(ctx context.Context, rawCode string, alias string)
 		DeviceID:   inv.DeviceID,
 		SignPub:    inv.SignPub,
 		Name:       displayName,
-		DeviceName: strings.TrimSpace(resp.DeviceName),
+		DeviceName: sanitizeDisplayLabel(verifiedResp.DeviceName, 64),
 		RelayURL:   relayURL,
 		LANAddrs:   lanAddrs,
 		Cats:       cats,
@@ -763,7 +905,12 @@ func (m *Manager) AddByInvite(ctx context.Context, rawCode string, alias string)
 
 // UpdateFriend updates a friend's local alias or manual LAN addresses.
 func (m *Manager) UpdateFriend(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string) (SnapshotView, error) {
-	_, ok, err := m.store.updateFriendMeta(deviceID, name, manualLANAddrs, nil, nil)
+	var cleanName *string
+	if name != nil {
+		v := sanitizeDisplayLabel(*name, 48)
+		cleanName = &v
+	}
+	_, ok, err := m.store.updateFriendMeta(deviceID, cleanName, manualLANAddrs, nil, nil)
 	if err != nil {
 		return SnapshotView{}, err
 	}
@@ -793,7 +940,7 @@ func (m *Manager) RemoveFriend(ctx context.Context, deviceID string) (SnapshotVi
 	return snap, nil
 }
 
-// Probe actively checks the best reachable route (LAN direct first, blind relay fallback)
+// Probe actively checks the best reachable route (LAN direct first when enabled, blind relay fallback)
 // and refreshes the friend's exposed cats and LAN addresses.
 func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 	id, err := m.identity()
@@ -808,9 +955,14 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 	if err != nil {
 		return FriendView{}, err
 	}
+	reqID, err := newReqID("pg_")
+	if err != nil {
+		return FriendView{}, err
+	}
 	st := m.store.snapshot()
 	myCats, _ := m.LocalExposedCats(ctx)
 	body, err := json.Marshal(pingPayload{
+		ReqID:      reqID,
 		Name:       st.Profile.DisplayName,
 		DeviceName: m.relayMgr.Status().DeviceName,
 		LANAddrs:   m.localLANAddrs(),
@@ -824,8 +976,25 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 		return FriendView{}, err
 	}
 
+	var verifiedRep pingPayload
+	verifyResp := func(respRaw []byte) error {
+		opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
+		if oerr != nil || opened.Kind != KindReply {
+			return ErrInvalidReply
+		}
+		var rep pingPayload
+		if err := json.Unmarshal(opened.Plaintext, &rep); err != nil {
+			return ErrInvalidReply
+		}
+		if rep.ReqID != reqID {
+			return ErrInvalidReply
+		}
+		verifiedRep = rep
+		return nil
+	}
+
 	addrs := candidateLANAddrs(f)
-	respRaw, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, addrs, packet, false)
+	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, addrs, packet, false, verifyResp)
 	if err != nil {
 		if errors.Is(err, ErrFriendOffline) {
 			m.recordLiveState(f.DeviceID, ViaOffline, 0, "", false)
@@ -840,12 +1009,7 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 		return FriendView{}, err
 	}
 
-	if opened, oerr := OpenPacket(id, respRaw, peerPubRaw); oerr == nil {
-		var rep pingPayload
-		if json.Unmarshal(opened.Plaintext, &rep) == nil {
-			_ = m.store.syncPeerInfo(f.DeviceID, rep.DeviceName, rep.LANAddrs, rep.Cats, false)
-		}
-	}
+	_ = m.store.syncPeerInfo(f.DeviceID, sanitizeDisplayLabel(verifiedRep.DeviceName, 64), verifiedRep.LANAddrs, sanitizeFriendCats(verifiedRep.Cats), false)
 	m.recordLiveState(f.DeviceID, via, latency, activeAddr, via == ViaRelay)
 	m.notifyUpdated()
 
@@ -858,8 +1022,10 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 	return FriendView{}, ErrFriendNotFound
 }
 
-// SendMessage synchronously delivers a plain-text message to a friend's cat (LAN first, relay fallback).
-// When the friend is offline, it returns ErrFriendOffline synchronously without queueing.
+// SendMessage synchronously delivers a plain-text message to a friend's cat (LAN first when enabled,
+// relay fallback). Every response must pass strict E2EE signature + ReqID + Accepted verification.
+// Independent questions from a work topic without an explicit threadId always start a fresh thread (hop=1);
+// explicit thread replies (or replies inside a dedicated friend topic) continue the thread under MaxFriendHops.
 func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult, error) {
 	id, err := m.identity()
 	if err != nil {
@@ -878,38 +1044,50 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 		return SendResult{}, err
 	}
 
-	// Resolve or create threadId & enforce anti-loop hop cap.
 	threadID := strings.TrimSpace(req.ThreadID)
+	if threadID != "" && !IsSafeIdentifier(threadID) {
+		return SendResult{}, errors.New("无效的 threadId")
+	}
+
 	hop := req.Hop
-	origin := true
-	if threadID == "" && req.LocalTopicID != "" {
-		if existing, found := m.store.findLatestThreadForTopic(req.LocalTopicID, f.DeviceID); found {
-			threadID = existing.ThreadID
-			if hop <= 0 {
-				hop = existing.LastHop + 1
-			}
-			origin = existing.Origin
-		}
-	} else if threadID != "" {
+	origin := !req.IsFriendTopic
+	if threadID != "" {
+		// Explicit reply on an existing thread -> increment hop and preserve origin flag.
 		if existing, found := m.store.findThread(threadID); found {
 			if hop <= 0 {
 				hop = existing.LastHop + 1
 			}
 			origin = existing.Origin
 		}
+	} else if req.IsFriendTopic && req.LocalTopicID != "" {
+		// Inside a friend's dedicated topic, auto-continue the latest inbound thread from this friend.
+		if existing, found := m.store.findLatestThreadForTopic(req.LocalTopicID, f.DeviceID); found && !existing.Origin {
+			threadID = existing.ThreadID
+			if hop <= 0 {
+				hop = existing.LastHop + 1
+			}
+			origin = false
+		}
 	}
 	if threadID == "" {
-		rb, rerr := relay.RandomBytes(10)
-		if rerr != nil {
-			return SendResult{}, rerr
+		threadID, err = newReqID("ft_")
+		if err != nil {
+			return SendResult{}, err
 		}
-		threadID = "ft_" + relay.B64U(rb)
+		if hop <= 0 {
+			hop = 1
+		}
 	}
 	if hop <= 0 {
 		hop = 1
 	}
 	if hop > MaxFriendHops {
 		return SendResult{}, fmt.Errorf("%w (上限 %d 跳)", ErrHopLimitReached, MaxFriendHops)
+	}
+
+	reqID, err := newReqID("fm_")
+	if err != nil {
+		return SendResult{}, err
 	}
 
 	st := m.store.snapshot()
@@ -920,10 +1098,11 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 	}
 
 	payloadBytes, err := json.Marshal(messagePayload{
+		ReqID:          reqID,
 		ThreadID:       threadID,
 		Hop:            hop,
-		FromCatName:    fromCat,
-		ToCatName:      strings.TrimSpace(req.TargetCat),
+		FromCatName:    sanitizeDisplayLabel(fromCat, 48),
+		ToCatName:      sanitizeDisplayLabel(req.TargetCat, 48),
 		Text:           text,
 		SenderName:     st.Profile.DisplayName,
 		SenderLANAddrs: m.localLANAddrs(),
@@ -937,8 +1116,25 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 		return SendResult{}, err
 	}
 
+	var verifiedAck messageAckPayload
+	verifyResp := func(respRaw []byte) error {
+		opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
+		if oerr != nil || opened.Kind != KindReply {
+			return ErrInvalidReply
+		}
+		var ack messageAckPayload
+		if err := json.Unmarshal(opened.Plaintext, &ack); err != nil {
+			return ErrInvalidReply
+		}
+		if ack.ReqID != reqID || !ack.Accepted {
+			return ErrInvalidReply
+		}
+		verifiedAck = ack
+		return nil
+	}
+
 	addrs := candidateLANAddrs(f)
-	respRaw, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, addrs, packet, false)
+	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, addrs, packet, false, verifyResp)
 	if err != nil {
 		if errors.Is(err, ErrFriendOffline) {
 			m.recordLiveState(f.DeviceID, ViaOffline, 0, "", false)
@@ -957,19 +1153,14 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 		return SendResult{}, err
 	}
 
-	targetCat := strings.TrimSpace(req.TargetCat)
-	if opened, oerr := OpenPacket(id, respRaw, peerPubRaw); oerr == nil {
-		var ack messageAckPayload
-		if json.Unmarshal(opened.Plaintext, &ack) == nil {
-			if ack.TargetCat != "" {
-				targetCat = ack.TargetCat
-			}
-			_ = m.store.syncPeerInfo(f.DeviceID, "", ack.LANAddrs, ack.Cats, true)
-		}
+	targetCat := sanitizeDisplayLabel(verifiedAck.TargetCat, 48)
+	if targetCat == "" {
+		targetCat = strings.TrimSpace(req.TargetCat)
 	}
 	if targetCat == "" && len(f.Cats) > 0 {
 		targetCat = f.Cats[0].Name
 	}
+	_ = m.store.syncPeerInfo(f.DeviceID, "", verifiedAck.LANAddrs, sanitizeFriendCats(verifiedAck.Cats), true)
 
 	if req.LocalTopicID != "" {
 		_ = m.store.saveThread(ThreadRoute{
@@ -998,22 +1189,29 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 }
 
 func candidateLANAddrs(f Friend) []string {
-	// Manual LAN addresses take precedence over auto-announced ones.
 	combined := make([]string, 0, len(f.ManualLANAddrs)+len(f.LANAddrs))
 	combined = append(combined, f.ManualLANAddrs...)
 	combined = append(combined, f.LANAddrs...)
 	return cleanAddrList(combined)
 }
 
-func (m *Manager) dispatchPacket(ctx context.Context, targetDeviceID string, lanAddrs []string, rawPacket []byte, waitForRelay bool) ([]byte, TransportVia, time.Duration, string, error) {
-	// Step 1: Race LAN direct addresses first (nearest reachable, bounded to a single dial timeout).
-	if len(lanAddrs) > 0 {
-		resp, dur, addr, err := tryLANAddrs(ctx, lanAddrs, rawPacket)
+func (m *Manager) dispatchPacket(
+	ctx context.Context,
+	targetDeviceID string,
+	lanAddrs []string,
+	rawPacket []byte,
+	waitForRelay bool,
+	verifyResp func([]byte) error,
+) ([]byte, TransportVia, time.Duration, string, error) {
+	// Step 1: Honor local LANEnabled switch symmetrically on both send and receive.
+	st := m.store.snapshot()
+	if st.Profile.LANEnabled && len(lanAddrs) > 0 {
+		resp, dur, addr, err := tryLANAddrs(ctx, lanAddrs, rawPacket, verifyResp)
 		if err == nil {
 			return resp, ViaLAN, dur, addr, nil
 		}
 		var httpErr *lanHTTPError
-		if errors.As(err, &httpErr) && httpErr.status >= 400 && httpErr.status < 500 {
+		if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
 			return nil, ViaLAN, dur, addr, err
 		}
 	}
@@ -1042,6 +1240,11 @@ func (m *Manager) dispatchPacket(ctx context.Context, targetDeviceID string, lan
 			return nil, ViaOffline, 0, "", ErrFriendOffline
 		}
 		return nil, ViaRelay, dur, "", err
+	}
+	if verifyResp != nil {
+		if verr := verifyResp([]byte(resp)); verr != nil {
+			return nil, ViaRelay, dur, "", verr
+		}
 	}
 	return []byte(resp), ViaRelay, dur, "", nil
 }
@@ -1080,8 +1283,8 @@ func (m *Manager) handleRelayPeerStatus(deviceID string, online bool, deviceName
 	m.live[deviceID] = cur
 	m.mu.Unlock()
 
-	if strings.TrimSpace(deviceName) != "" {
-		_ = m.store.syncPeerInfo(deviceID, deviceName, nil, nil, false)
+	if clean := sanitizeDisplayLabel(deviceName, 64); clean != "" {
+		_ = m.store.syncPeerInfo(deviceID, clean, nil, nil, false)
 	}
 	m.notifyUpdated()
 }
@@ -1102,13 +1305,69 @@ func (m *Manager) recordLiveState(deviceID string, via TransportVia, latency tim
 	m.mu.Unlock()
 }
 
+// runDeduped deduplicates incoming message deliveries by (fromDeviceID, reqID), coalescing
+// concurrent duplicates and returning the cached signed reply for subsequent retries.
+func (m *Manager) runDeduped(key string, fn func() ([]byte, error)) ([]byte, error) {
+	if key == "" {
+		return fn()
+	}
+	now := time.Now()
+	m.dedupMu.Lock()
+	if ent, ok := m.recentReplies[key]; ok {
+		if now.Before(ent.expiresAt) {
+			m.dedupMu.Unlock()
+			return ent.reply, ent.err
+		}
+		delete(m.recentReplies, key)
+	}
+	if fl, ok := m.inFlight[key]; ok {
+		m.dedupMu.Unlock()
+		<-fl.done
+		return fl.reply, fl.err
+	}
+	fl := &dedupFlight{done: make(chan struct{})}
+	m.inFlight[key] = fl
+	m.dedupMu.Unlock()
+
+	reply, err := fn()
+
+	m.dedupMu.Lock()
+	fl.reply = reply
+	fl.err = err
+	close(fl.done)
+	delete(m.inFlight, key)
+	if err == nil {
+		if len(m.recentReplies) >= dedupCacheMaxItems {
+			// Sweep expired entries first, then evict one if still full.
+			cutoff := time.Now()
+			for k, v := range m.recentReplies {
+				if cutoff.After(v.expiresAt) {
+					delete(m.recentReplies, k)
+				}
+			}
+			for k := range m.recentReplies {
+				if len(m.recentReplies) < dedupCacheMaxItems {
+					break
+				}
+				delete(m.recentReplies, k)
+			}
+		}
+		m.recentReplies[key] = dedupEntry{
+			reply:     reply,
+			err:       nil,
+			expiresAt: time.Now().Add(dedupCacheTTL),
+		}
+	}
+	m.dedupMu.Unlock()
+	return reply, err
+}
+
 func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via TransportVia) ([]byte, error) {
 	id, err := m.identity()
 	if err != nil {
 		return nil, err
 	}
 
-	// Peek packet kind & sender to decide whether peer must already be trusted.
 	var peek struct {
 		Kind         string `json:"kind"`
 		FromDeviceID string `json:"fromDeviceId"`
@@ -1121,7 +1380,6 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		return m.handleHandshake(ctx, id, raw, via)
 	}
 
-	// All non-handshake packets MUST come from an existing trusted friend.
 	friend, ok := m.store.getFriend(peek.FromDeviceID)
 	if !ok {
 		return nil, ErrUnauthorizedPeer
@@ -1138,14 +1396,16 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 	switch opened.Kind {
 	case KindPing:
 		var req pingPayload
-		if json.Unmarshal(opened.Plaintext, &req) == nil {
-			_ = m.store.syncPeerInfo(friend.DeviceID, req.DeviceName, req.LANAddrs, req.Cats, false)
+		if err := json.Unmarshal(opened.Plaintext, &req); err != nil {
+			return nil, errors.New("invalid ping payload")
 		}
+		_ = m.store.syncPeerInfo(friend.DeviceID, sanitizeDisplayLabel(req.DeviceName, 64), req.LANAddrs, sanitizeFriendCats(req.Cats), false)
 		m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
 		m.notifyUpdated()
 		st := m.store.snapshot()
 		myCats, _ := m.LocalExposedCats(ctx)
 		repBytes, err := json.Marshal(pingPayload{
+			ReqID:      req.ReqID,
 			Name:       st.Profile.DisplayName,
 			DeviceName: m.relayMgr.Status().DeviceName,
 			LANAddrs:   m.localLANAddrs(),
@@ -1164,83 +1424,110 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		if req.Hop > MaxFriendHops {
 			return nil, ErrHopLimitReached
 		}
-		_ = m.store.syncPeerInfo(friend.DeviceID, "", req.SenderLANAddrs, req.SenderCats, true)
-		if refreshed, exists := m.store.getFriend(friend.DeviceID); exists {
-			friend = refreshed
+		if req.ThreadID != "" && !IsSafeIdentifier(req.ThreadID) {
+			return nil, errors.New("invalid threadId")
 		}
-
-		targetCatID, targetCatName := m.resolveTargetCat(ctx, req.ToCatName)
-		var matched *ThreadRoute
-		if tr, found := m.store.findThread(req.ThreadID); found && tr.FriendDeviceID == friend.DeviceID {
-			cp := tr
-			matched = &cp
+		if req.ReqID != "" && !IsSafeIdentifier(req.ReqID) {
+			return nil, errors.New("invalid reqId")
 		}
-
-		m.mu.RLock()
-		handler := m.onMessage
-		m.mu.RUnlock()
-
-		var res IncomingResult
-		if handler != nil {
-			var herr error
-			res, herr = handler(ctx, IncomingMessage{
-				Friend:        friend,
-				FromCatName:   strings.TrimSpace(req.FromCatName),
-				TargetCatID:   targetCatID,
-				TargetCatName: targetCatName,
-				Text:          req.Text,
-				ThreadID:      req.ThreadID,
-				Hop:           req.Hop,
-				Via:           via,
-				MatchedRoute:  matched,
-			})
-			if herr != nil {
-				return nil, herr
-			}
+		dedupKey := ""
+		if req.ReqID != "" {
+			dedupKey = friend.DeviceID + ":" + req.ReqID
 		}
-
-		localTopicID := res.LocalTopicID
-		localAgentID := res.LocalAgentID
-		if localAgentID == "" {
-			localAgentID = targetCatID
-		}
-		if res.TargetCat != "" {
-			targetCatName = res.TargetCat
-		}
-		if req.ThreadID != "" && localTopicID != "" {
-			origin := false
-			if matched != nil {
-				origin = matched.Origin
-			}
-			_ = m.store.saveThread(ThreadRoute{
-				ThreadID:       req.ThreadID,
-				FriendDeviceID: friend.DeviceID,
-				LocalTopicID:   localTopicID,
-				LocalAgentID:   localAgentID,
-				FriendCatName:  strings.TrimSpace(req.FromCatName),
-				Origin:         origin,
-				LastHop:        req.Hop,
-			})
-		}
-
-		m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
-		m.notifyUpdated()
-
-		myCats, _ := m.LocalExposedCats(ctx)
-		ackBytes, err := json.Marshal(messageAckPayload{
-			Accepted:  true,
-			TargetCat: targetCatName,
-			LANAddrs:  m.localLANAddrs(),
-			Cats:      myCats,
+		return m.runDeduped(dedupKey, func() ([]byte, error) {
+			return m.processIncomingMessage(ctx, id, friend, expectedPub, req, via)
 		})
-		if err != nil {
-			return nil, err
-		}
-		return SealPacket(id, friend.DeviceID, expectedPub, KindReply, ackBytes)
 
 	default:
 		return nil, fmt.Errorf("unsupported packet kind %q", opened.Kind)
 	}
+}
+
+func (m *Manager) processIncomingMessage(
+	ctx context.Context,
+	id *relay.IdentityKey,
+	friend Friend,
+	expectedPub []byte,
+	req messagePayload,
+	via TransportVia,
+) ([]byte, error) {
+	_ = m.store.syncPeerInfo(friend.DeviceID, "", req.SenderLANAddrs, sanitizeFriendCats(req.SenderCats), true)
+	if refreshed, exists := m.store.getFriend(friend.DeviceID); exists {
+		friend = refreshed
+	}
+
+	targetCatID, targetCatName := m.resolveTargetCat(ctx, req.ToCatName)
+	var matched *ThreadRoute
+	if req.ThreadID != "" {
+		if tr, found := m.store.findThread(req.ThreadID); found && tr.FriendDeviceID == friend.DeviceID {
+			cp := tr
+			matched = &cp
+		}
+	}
+
+	m.mu.RLock()
+	handler := m.onMessage
+	m.mu.RUnlock()
+
+	fromCatClean := sanitizeDisplayLabel(req.FromCatName, 48)
+	var res IncomingResult
+	if handler != nil {
+		var herr error
+		res, herr = handler(ctx, IncomingMessage{
+			Friend:        friend,
+			FromCatName:   fromCatClean,
+			TargetCatID:   targetCatID,
+			TargetCatName: targetCatName,
+			Text:          req.Text,
+			ThreadID:      req.ThreadID,
+			Hop:           req.Hop,
+			Via:           via,
+			MatchedRoute:  matched,
+		})
+		if herr != nil {
+			return nil, herr
+		}
+	}
+
+	localTopicID := res.LocalTopicID
+	localAgentID := res.LocalAgentID
+	if localAgentID == "" {
+		localAgentID = targetCatID
+	}
+	if res.TargetCat != "" {
+		targetCatName = res.TargetCat
+	}
+	if req.ThreadID != "" && localTopicID != "" {
+		origin := false
+		if matched != nil {
+			origin = matched.Origin
+		}
+		_ = m.store.saveThread(ThreadRoute{
+			ThreadID:       req.ThreadID,
+			FriendDeviceID: friend.DeviceID,
+			LocalTopicID:   localTopicID,
+			LocalAgentID:   localAgentID,
+			FriendCatName:  fromCatClean,
+			Origin:         origin,
+			LastHop:        req.Hop,
+		})
+	}
+
+	m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
+	m.notifyUpdated()
+
+	myCats, _ := m.LocalExposedCats(ctx)
+	ackBytes, err := json.Marshal(messageAckPayload{
+		ReqID:     req.ReqID,
+		Accepted:  true,
+		TargetCat: targetCatName,
+		LANAddrs:  m.localLANAddrs(),
+		Cats:      myCats,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return SealPacket(id, friend.DeviceID, expectedPub, KindReply, ackBytes)
 }
 
 func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, raw []byte, via TransportVia) ([]byte, error) {
@@ -1256,9 +1543,9 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 		return nil, errors.New("邀请码无效、已过期或已被使用")
 	}
 
-	name := strings.TrimSpace(req.Name)
+	name := sanitizeDisplayLabel(req.Name, 48)
 	if name == "" {
-		name = strings.TrimSpace(req.DeviceName)
+		name = sanitizeDisplayLabel(req.DeviceName, 48)
 	}
 	if name == "" {
 		name = "猫咖好友"
@@ -1272,10 +1559,10 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 		DeviceID:   opened.FromDeviceID,
 		SignPub:    relay.B64U(opened.FromSignPub),
 		Name:       name,
-		DeviceName: strings.TrimSpace(req.DeviceName),
+		DeviceName: sanitizeDisplayLabel(req.DeviceName, 64),
 		RelayURL:   relayURL,
 		LANAddrs:   cleanAddrList(req.LANAddrs),
-		Cats:       req.Cats,
+		Cats:       sanitizeFriendCats(req.Cats),
 		AddedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := m.store.upsertFriend(friend); err != nil {
@@ -1289,6 +1576,7 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 	st := m.store.snapshot()
 	myCats, _ := m.LocalExposedCats(ctx)
 	respBytes, err := json.Marshal(handshakeRespPayload{
+		ReqID:      req.ReqID,
 		Name:       st.Profile.DisplayName,
 		DeviceName: m.relayMgr.Status().DeviceName,
 		RelayURL:   m.relayMgr.EffectiveRelayURL(),
@@ -1301,23 +1589,65 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 	return SealPacket(id, friend.DeviceID, opened.FromSignPub, KindReply, respBytes)
 }
 
-// resolveTargetCat maps an optional requested cat name/id strictly against the local exposed cat list,
-// falling back to the default reception cat if unspecified or not exposed.
+func sanitizeFriendCats(in []FriendCat) []FriendCat {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]FriendCat, 0, len(in))
+	for _, c := range in {
+		name := sanitizeDisplayLabel(c.Name, 32)
+		if name == "" {
+			continue
+		}
+		out = append(out, FriendCat{
+			ID:        sanitizeDisplayLabel(c.ID, 48),
+			Name:      name,
+			Role:      sanitizeDisplayLabel(c.Role, 64),
+			Color:     sanitizeDisplayLabel(c.Color, 24),
+			Avatar:    sanitizeDisplayLabel(c.Avatar, 128),
+			Adapter:   sanitizeDisplayLabel(c.Adapter, 32),
+			IsDefault: c.IsDefault,
+		})
+	}
+	return out
+}
+
+// resolveTargetCat maps an optional requested cat name/id strictly against the local exposed
+// callable cat list, falling back to the default reception cat if unspecified or not exposed.
 func (m *Manager) resolveTargetCat(ctx context.Context, requested string) (string, string) {
 	exposed, defID := m.LocalExposedCats(ctx)
 	if len(exposed) == 0 {
 		return defID, ""
 	}
+	callable := map[string]bool{}
+	if m.agentsFn != nil {
+		if agents, err := m.agentsFn(ctx); err == nil {
+			for _, a := range agents {
+				if a.IsCallable() {
+					callable[a.ID] = true
+				}
+			}
+		}
+	}
+	isUsable := func(id string) bool {
+		return len(callable) == 0 || callable[id]
+	}
+
 	q := strings.TrimSpace(requested)
 	if q != "" {
 		for _, c := range exposed {
-			if strings.EqualFold(c.ID, q) || strings.EqualFold(c.Name, q) {
+			if isUsable(c.ID) && (strings.EqualFold(c.ID, q) || strings.EqualFold(c.Name, q)) {
 				return c.ID, c.Name
 			}
 		}
 	}
 	for _, c := range exposed {
-		if c.IsDefault || c.ID == defID {
+		if (c.IsDefault || c.ID == defID) && isUsable(c.ID) {
+			return c.ID, c.Name
+		}
+	}
+	for _, c := range exposed {
+		if isUsable(c.ID) {
 			return c.ID, c.Name
 		}
 	}

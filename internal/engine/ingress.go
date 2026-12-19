@@ -69,7 +69,7 @@ func formatExternalEventLabel(m store.Message) string {
 	return fmt.Sprintf("外部事件 · %s", src)
 }
 
-var reExternalEventBoundaryTag = regexp.MustCompile(`(?i)<\s*(/?)\s*(external_event)\b([^>]*)>`)
+var reExternalEventBoundaryTag = regexp.MustCompile(`(?i)<\s*(/?)\s*(external_event|friend_message)\b([^>]*)>`)
 
 func escapeExternalEventBody(body string) string {
 	return reExternalEventBoundaryTag.ReplaceAllString(body, "&lt;${1}${2}${3}&gt;")
