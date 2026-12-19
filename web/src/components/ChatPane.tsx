@@ -91,7 +91,11 @@ import { collectTopicImages, resolveLightboxGallery, type LightboxOpenRequest } 
 import "./ChatPane.css";
 import "./CompanionPanel.css";
 
+import { ReadingHandles } from "./ReadingHandles";
+
 interface ChatPaneProps {
+  readingWidth: number;
+  onReadingWidth: (width: number) => void;
   topic: Topic;
   projects: Project[];
   messages: Message[];
@@ -226,6 +230,8 @@ function applyTimelineAnchor(
 }
 
 export function ChatPane({
+  readingWidth,
+  onReadingWidth,
   topic,
   projects,
   messages,
@@ -1629,6 +1635,7 @@ export function ChatPane({
       )}
 
       <div className="timeline-stage">
+        <ReadingHandles hidden={chatRightInset > 0} timeline={timelineRef} preference={readingWidth} onCommit={onReadingWidth} onScrollIntent={handleUserScrollIntent} />
         <div
           className="timeline"
           ref={timelineRef}

@@ -65,6 +65,7 @@ import {
   getEffectiveSidebarMaxWidth,
   readSavedPaneWidth,
   writeSavedPaneWidth,
+  CHAT_WIDTH_SPEC,
 } from "./lib/paneWidth";
 import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
 import {
@@ -396,6 +397,7 @@ export function App() {
   }, []);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [readingWidth, setReadingWidth] = useState(() => readSavedPaneWidth(CHAT_WIDTH_SPEC));
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [worktreeRepos, setWorktreeRepos] = useState<ProjectWorktrees[]>([]);
   const [worktreesLoading, setWorktreesLoading] = useState(false);
@@ -2253,7 +2255,7 @@ export function App() {
         }}
       />
 
-      <main className="main-island">
+      <main className="main-island" style={{ "--reading-pref": readingWidth + "px" } as React.CSSProperties}>
         {activeSidebarSlot ? (
           <PluginViewFrame mode="sidebar_nav" pluginId={activeSidebarSlot.pluginId} entry={activeSidebarSlot.entry} title={activeSidebarSlot.title} onClose={() => setPluginNavKey(null)} />
         ) : schedulesOpen ? (
@@ -2329,6 +2331,8 @@ export function App() {
           >
             <OpenVisualContext.Provider value={openVisualTab}>
             <ChatPane
+              readingWidth={readingWidth}
+              onReadingWidth={setReadingWidth}
               focusComposerTick={focusComposerTick}
               topic={activeTopic}
               projects={projects}
