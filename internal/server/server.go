@@ -492,9 +492,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/schedules", s.handleListSchedules)
 	s.mux.HandleFunc("POST /api/v1/schedules", s.handleCreateSchedule)
 	s.mux.HandleFunc("POST /api/v1/schedules/import-paseo", s.handleImportPaseoSchedules)
+	s.mux.HandleFunc("POST /api/v1/schedules/test-check", s.handleTestScheduleCheck)
 	s.mux.HandleFunc("PATCH /api/v1/schedules/{id}", s.handleUpdateSchedule)
 	s.mux.HandleFunc("DELETE /api/v1/schedules/{id}", s.handleDeleteSchedule)
 	s.mux.HandleFunc("POST /api/v1/schedules/{id}/run", s.handleRunScheduleNow)
+	s.mux.HandleFunc("POST /api/v1/schedules/{id}/test-check", s.handleTestScheduleCheck)
 	s.mux.HandleFunc("GET /api/v1/schedules/{id}/runs", s.handleListScheduleRuns)
 
 	// Library (Instructions, Skills, MCP & Project-level Overrides)

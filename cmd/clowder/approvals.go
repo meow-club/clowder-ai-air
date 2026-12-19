@@ -369,7 +369,7 @@ func runApproveCancelCLI(args []string, defaultDB string, out io.Writer) error {
 	return nil
 }
 
-// runScheduleCLI provides agent-safe gated schedule proposals (`clowder schedule propose|list`).
+// runScheduleCLI provides agent-safe gated schedule proposals and diagnostics (`clowder schedule propose|list|test|run`).
 func runScheduleCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printScheduleCLIUsage(out)
@@ -382,18 +382,24 @@ func runScheduleCLI(args []string, defaultDB string, out io.Writer) error {
 		return runScheduleProposeCLI(rest, defaultDB, out)
 	case "list", "ls":
 		return runScheduleListCLI(rest, defaultDB, out)
+	case "test":
+		return runScheduleTestCLI(rest, defaultDB, out)
+	case "run":
+		return runScheduleRunCLI(rest, defaultDB, out)
 	default:
 		printScheduleCLIUsage(out)
-		return fmt.Errorf("unknown schedule subcommand %q (expected: propose | list)", sub)
+		return fmt.Errorf("unknown schedule subcommand %q (expected: propose | list | test | run)", sub)
 	}
 }
 
 func printScheduleCLIUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, `  clowder schedule list [--json]`)
-	fmt.Fprintln(w, `  clowder schedule propose --name "<名称>" --cron "30 8 * * 1-5" --prompt "<指令>" [--timezone "Asia/Shanghai"] [--mode reuse|new] [--disabled] [--json]`)
-	fmt.Fprintln(w, `  clowder schedule propose --update <scheduleId> [--name "..."] [--cron "..."] [--prompt "..."] [--enabled|--disabled] [--json]`)
+	fmt.Fprintln(w, `  clowder schedule propose --name "<名称>" --cron "30 8 * * 1-5" --prompt "<指令>" [--check "<前置条件脚本>"] [--check-timeout 30] [--timezone "Asia/Shanghai"] [--mode reuse|new] [--disabled] [--json]`)
+	fmt.Fprintln(w, `  clowder schedule propose --update <scheduleId> [--name "..."] [--cron "..."] [--prompt "..."] [--check "..."|--clear-check] [--check-timeout 30] [--enabled|--disabled] [--json]`)
 	fmt.Fprintln(w, `  clowder schedule propose --delete <scheduleId> [--json]`)
+	fmt.Fprintln(w, `  clowder schedule test <scheduleId> [--json]`)
+	fmt.Fprintln(w, `  clowder schedule run <scheduleId> [--force] [--json]`)
 }
 
 func runScheduleListCLI(args []string, defaultDB string, out io.Writer) error {
@@ -437,8 +443,158 @@ func runScheduleListCLI(args []string, defaultDB string, out io.Writer) error {
 		if !sc.Enabled {
 			state = "暂停"
 		}
-		fmt.Fprintf(out, "%s  [%s]  %s  (%s · %s)\n", sc.ID, state, sc.Name, sc.CronExpr, sc.Timezone)
+		extra := ""
+		if strings.TrimSpace(sc.CheckCmd) != "" {
+			extra = "  [前置脚本]"
+			if sc.LastCheckStatus != "" {
+				extra += " 上次检查:" + sc.LastCheckStatus
+			}
+		}
+		fmt.Fprintf(out, "%s  [%s]  %s  (%s · %s)%s\n", sc.ID, state, sc.Name, sc.CronExpr, sc.Timezone, extra)
 	}
+	return nil
+}
+
+func runScheduleTestCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("schedule test", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("missing schedule ID (usage: clowder schedule test <scheduleId> [--json])")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" {
+		return fmt.Errorf("cannot locate running Clowder server")
+	}
+	endpoint := strings.TrimRight(apiBase, "/") + "/api/v1/schedules/" + url.PathEscape(id) + "/test-check"
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Post(endpoint, "application/json", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseAPIError(resp.StatusCode, body)
+	}
+	if *asJSON {
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, body, "", "  ") == nil {
+			fmt.Fprintln(out, pretty.String())
+			return nil
+		}
+		fmt.Fprintln(out, string(body))
+		return nil
+	}
+	var res struct {
+		Status     string `json:"status"`
+		ExitCode   int    `json:"exitCode"`
+		Stdout     string `json:"stdout"`
+		Stderr     string `json:"stderr"`
+		Summary    string `json:"summary"`
+		DurationMS int64  `json:"durationMs"`
+		WorkingDir string `json:"workingDir"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return err
+	}
+	label := "命中（将唤醒成员）"
+	switch res.Status {
+	case "skipped":
+		label = "未命中（静默跳过）"
+	case "error":
+		label = "脚本异常（不唤醒成员）"
+	}
+	fmt.Fprintf(out, "试跑结果：%s  [exit=%d, %dms]\n", label, res.ExitCode, res.DurationMS)
+	if res.WorkingDir != "" {
+		fmt.Fprintf(out, "工作目录：%s\n", res.WorkingDir)
+	}
+	if res.Summary != "" {
+		fmt.Fprintf(out, "摘要：%s\n", res.Summary)
+	}
+	if strings.TrimSpace(res.Stdout) != "" {
+		fmt.Fprintf(out, "--- stdout ---\n%s\n", res.Stdout)
+	}
+	if strings.TrimSpace(res.Stderr) != "" {
+		fmt.Fprintf(out, "--- stderr ---\n%s\n", res.Stderr)
+	}
+	return nil
+}
+
+func runScheduleRunCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("schedule run", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	force := fs.Bool("force", false, "Skip pre-flight check script and wake agents directly")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+	}, map[string]bool{
+		"-force": true, "--force": true,
+		"-json": true, "--json": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("missing schedule ID (usage: clowder schedule run <scheduleId> [--force] [--json])")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" {
+		return fmt.Errorf("cannot locate running Clowder server")
+	}
+	raw, _ := json.Marshal(map[string]any{"skipCheck": *force})
+	endpoint := strings.TrimRight(apiBase, "/") + "/api/v1/schedules/" + url.PathEscape(id) + "/run"
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Post(endpoint, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseAPIError(resp.StatusCode, body)
+	}
+	if *asJSON {
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, body, "", "  ") == nil {
+			fmt.Fprintln(out, pretty.String())
+			return nil
+		}
+		fmt.Fprintln(out, string(body))
+		return nil
+	}
+	var res struct {
+		Triggered   bool   `json:"triggered"`
+		TopicID     string `json:"topicId"`
+		MessageID   string `json:"messageId"`
+		CheckResult *struct {
+			Status   string `json:"status"`
+			ExitCode int    `json:"exitCode"`
+			Summary  string `json:"summary"`
+		} `json:"checkResult"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return err
+	}
+	if res.Triggered {
+		fmt.Fprintf(out, "已触发唤醒（topicId=%s, messageId=%s）\n", res.TopicID, res.MessageID)
+		return nil
+	}
+	if res.CheckResult != nil {
+		fmt.Fprintf(out, "未唤醒成员（status=%s, exit=%d）：%s（如需跳过条件强制唤醒，请加 --force）\n", res.CheckResult.Status, res.CheckResult.ExitCode, res.CheckResult.Summary)
+		return nil
+	}
+	fmt.Fprintln(out, "未触发唤醒")
 	return nil
 }
 
@@ -454,6 +610,9 @@ func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error
 	cronExpr := fs.String("cron", "", "5-field cron expression")
 	tz := fs.String("timezone", "", "IANA timezone (default Asia/Shanghai)")
 	prompt := fs.String("prompt", "", "Prompt text sent on each trigger")
+	checkCmd := fs.String("check", "", "Optional pre-flight shell condition script (exit 0 wakes agents, 1 skips, >=2 errors)")
+	checkTimeout := fs.Int("check-timeout", 0, "Pre-flight check script timeout in seconds (1-300, default 30)")
+	clearCheck := fs.Bool("clear-check", false, "Clear pre-flight check script when updating")
 	mode := fs.String("mode", "reuse", "Topic mode: reuse | new")
 	targetTopic := fs.String("target-topic", "", "Target topic ID when mode=reuse")
 	enableFlag := fs.Bool("enabled", false, "Explicitly enable schedule")
@@ -470,9 +629,12 @@ func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error
 		"-cron": true, "--cron": true,
 		"-timezone": true, "--timezone": true,
 		"-prompt": true, "--prompt": true,
+		"-check": true, "--check": true,
+		"-check-timeout": true, "--check-timeout": true,
 		"-mode": true, "--mode": true,
 		"-target-topic": true, "--target-topic": true,
 	}, map[string]bool{
+		"-clear-check": true, "--clear-check": true,
 		"-enabled": true, "--enabled": true,
 		"-disabled": true, "--disabled": true,
 		"-json": true, "--json": true,
@@ -507,6 +669,14 @@ func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error
 		if strings.TrimSpace(*prompt) != "" {
 			payloadMap["prompt"] = strings.TrimSpace(*prompt)
 		}
+		if *clearCheck {
+			payloadMap["checkCmd"] = ""
+		} else if strings.TrimSpace(*checkCmd) != "" {
+			payloadMap["checkCmd"] = strings.TrimSpace(*checkCmd)
+		}
+		if *checkTimeout > 0 {
+			payloadMap["checkTimeoutSec"] = *checkTimeout
+		}
 		if *enableFlag {
 			payloadMap["enabled"] = true
 		} else if *disableFlag {
@@ -523,6 +693,12 @@ func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error
 			"topicMode": strings.TrimSpace(*mode),
 			"topicId":   strings.TrimSpace(*targetTopic),
 			"enabled":   enabled,
+		}
+		if strings.TrimSpace(*checkCmd) != "" {
+			payloadMap["checkCmd"] = strings.TrimSpace(*checkCmd)
+		}
+		if *checkTimeout > 0 {
+			payloadMap["checkTimeoutSec"] = *checkTimeout
 		}
 		if strings.TrimSpace(*fromAgent) != "" {
 			payloadMap["agentIds"] = []string{strings.TrimSpace(*fromAgent)}

@@ -21,6 +21,7 @@ type ScheduleMeta struct {
 	ScheduleName string `json:"scheduleName"`
 	CronExpr     string `json:"cronExpr,omitempty"`
 	Manual       bool   `json:"manual,omitempty"`
+	CheckOutput  string `json:"checkOutput,omitempty"`
 }
 
 type ScheduleTopicMode string
@@ -32,24 +33,29 @@ const (
 
 // Schedule defines a recurring cron-driven prompt attached to Clowder topics.
 type Schedule struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	CronExpr     string            `json:"cronExpr"`
-	Timezone     string            `json:"timezone"`
-	Prompt       string            `json:"prompt"`
-	AgentIDs     []string          `json:"agentIds"`
-	ProjectPaths []string          `json:"projectPaths"`
-	TopicMode    ScheduleTopicMode `json:"topicMode"`
-	TopicID      string            `json:"topicId,omitempty"`
-	FreshSession bool              `json:"freshSession"`
-	Enabled      bool              `json:"enabled"`
-	LastRunAt    *time.Time        `json:"lastRunAt,omitempty"`
-	LastStatus   string            `json:"lastStatus,omitempty"` // "" | "running" | "ok" | "error"
-	LastError    string            `json:"lastError,omitempty"`
-	LastTopicID  string            `json:"lastTopicId,omitempty"`
-	NextRunAt    *time.Time        `json:"nextRunAt,omitempty"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	UpdatedAt    time.Time         `json:"updatedAt"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	CronExpr         string            `json:"cronExpr"`
+	Timezone         string            `json:"timezone"`
+	Prompt           string            `json:"prompt"`
+	CheckCmd         string            `json:"checkCmd,omitempty"`
+	CheckTimeoutSec  int               `json:"checkTimeoutSec,omitempty"`
+	AgentIDs         []string          `json:"agentIds"`
+	ProjectPaths     []string          `json:"projectPaths"`
+	TopicMode        ScheduleTopicMode `json:"topicMode"`
+	TopicID          string            `json:"topicId,omitempty"`
+	FreshSession     bool              `json:"freshSession"`
+	Enabled          bool              `json:"enabled"`
+	LastRunAt        *time.Time        `json:"lastRunAt,omitempty"`
+	LastStatus       string            `json:"lastStatus,omitempty"` // "" | "running" | "ok" | "error"
+	LastError        string            `json:"lastError,omitempty"`
+	LastTopicID      string            `json:"lastTopicId,omitempty"`
+	LastCheckAt      *time.Time        `json:"lastCheckAt,omitempty"`
+	LastCheckStatus  string            `json:"lastCheckStatus,omitempty"` // "" | "matched" | "skipped" | "error"
+	LastCheckSummary string            `json:"lastCheckSummary,omitempty"`
+	NextRunAt        *time.Time        `json:"nextRunAt,omitempty"`
+	CreatedAt        time.Time         `json:"createdAt"`
+	UpdatedAt        time.Time         `json:"updatedAt"`
 }
 
 // ScheduleRunSummary represents one past trigger of a schedule derived directly from messages/topics.

@@ -183,16 +183,18 @@ func (s *Server) handleCancelApproval(w http.ResponseWriter, r *http.Request) {
 // --- Built-in Side-Effect Action Handlers: Recurring Schedules ---
 
 type scheduleCreatePayload struct {
-	Name         string                  `json:"name"`
-	CronExpr     string                  `json:"cronExpr"`
-	Timezone     string                  `json:"timezone,omitempty"`
-	Prompt       string                  `json:"prompt"`
-	AgentIDs     []string                `json:"agentIds,omitempty"`
-	ProjectPaths []string                `json:"projectPaths,omitempty"`
-	TopicMode    store.ScheduleTopicMode `json:"topicMode,omitempty"`
-	TopicID      string                  `json:"topicId,omitempty"`
-	FreshSession *bool                   `json:"freshSession,omitempty"`
-	Enabled      *bool                   `json:"enabled,omitempty"`
+	Name            string                  `json:"name"`
+	CronExpr        string                  `json:"cronExpr"`
+	Timezone        string                  `json:"timezone,omitempty"`
+	Prompt          string                  `json:"prompt"`
+	CheckCmd        string                  `json:"checkCmd,omitempty"`
+	CheckTimeoutSec *int                    `json:"checkTimeoutSec,omitempty"`
+	AgentIDs        []string                `json:"agentIds,omitempty"`
+	ProjectPaths    []string                `json:"projectPaths,omitempty"`
+	TopicMode       store.ScheduleTopicMode `json:"topicMode,omitempty"`
+	TopicID         string                  `json:"topicId,omitempty"`
+	FreshSession    *bool                   `json:"freshSession,omitempty"`
+	Enabled         *bool                   `json:"enabled,omitempty"`
 }
 
 type scheduleCreateApprovalHandler struct {
@@ -226,6 +228,12 @@ func (h *scheduleCreateApprovalHandler) Validate(_ context.Context, topic store.
 	if p.Prompt == "" {
 		return engine.ApprovalValidation{}, errors.New("定时任务执行指令不能为空")
 	}
+	p.CheckCmd = strings.TrimSpace(p.CheckCmd)
+	checkTimeout := scheduler.DefaultCheckTimeoutSec
+	if p.CheckTimeoutSec != nil {
+		checkTimeout = scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
+	}
+	p.CheckTimeoutSec = &checkTimeout
 	if p.TopicMode != store.ScheduleTopicNew {
 		p.TopicMode = store.ScheduleTopicReuse
 	}
@@ -270,15 +278,37 @@ func (h *scheduleCreateApprovalHandler) Validate(_ context.Context, topic store.
 		effect = "批准后写入本地调度器（默认暂停）"
 	}
 
+	preview := []store.ApprovalPreviewRow{
+		{Label: "触发周期", Value: fmt.Sprintf("%s (%s)", p.CronExpr, p.Timezone), Mono: true},
+		{Label: "承载话题", Value: topicDesc},
+	}
+	if p.CheckCmd != "" {
+		preview = append(preview, store.ApprovalPreviewRow{
+			Label: "前置脚本",
+			Value: p.CheckCmd,
+			Mono:  true,
+		})
+		if len(p.ProjectPaths) > 0 {
+			preview = append(preview, store.ApprovalPreviewRow{
+				Label: "工作目录",
+				Value: p.ProjectPaths[0],
+				Mono:  true,
+			})
+		}
+		preview = append(preview, store.ApprovalPreviewRow{
+			Label: "脚本门禁",
+			Value: fmt.Sprintf("超时 %ds · 退出码 0 唤醒并附输出 / 1 跳过 / 其他报错", checkTimeout),
+		})
+	}
+	preview = append(preview,
+		store.ApprovalPreviewRow{Label: "执行指令", Value: promptClip},
+		store.ApprovalPreviewRow{Label: "副作用范围", Value: effect},
+	)
+
 	return engine.ApprovalValidation{
-		Title:   fmt.Sprintf("新建定时任务「%s」", p.Name),
-		Summary: fmt.Sprintf("周期 %s（%s），%s", p.CronExpr, p.Timezone, topicDesc),
-		Preview: []store.ApprovalPreviewRow{
-			{Label: "触发周期", Value: fmt.Sprintf("%s (%s)", p.CronExpr, p.Timezone), Mono: true},
-			{Label: "承载话题", Value: topicDesc},
-			{Label: "执行指令", Value: promptClip},
-			{Label: "副作用范围", Value: effect},
-		},
+		Title:             fmt.Sprintf("新建定时任务「%s」", p.Name),
+		Summary:           fmt.Sprintf("周期 %s（%s），%s", p.CronExpr, p.Timezone, topicDesc),
+		Preview:           preview,
 		NormalizedPayload: norm,
 	}, nil
 }
@@ -298,18 +328,24 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 	if enabled {
 		nextPtr = &next
 	}
+	checkTimeout := scheduler.DefaultCheckTimeoutSec
+	if p.CheckTimeoutSec != nil {
+		checkTimeout = scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
+	}
 	created, err := h.server.store.CreateSchedule(ctx, store.Schedule{
-		Name:         p.Name,
-		CronExpr:     p.CronExpr,
-		Timezone:     p.Timezone,
-		Prompt:       p.Prompt,
-		AgentIDs:     p.AgentIDs,
-		ProjectPaths: p.ProjectPaths,
-		TopicMode:    p.TopicMode,
-		TopicID:      p.TopicID,
-		FreshSession: fresh,
-		Enabled:      enabled,
-		NextRunAt:    nextPtr,
+		Name:            p.Name,
+		CronExpr:        p.CronExpr,
+		Timezone:        p.Timezone,
+		Prompt:          p.Prompt,
+		CheckCmd:        strings.TrimSpace(p.CheckCmd),
+		CheckTimeoutSec: checkTimeout,
+		AgentIDs:        p.AgentIDs,
+		ProjectPaths:    p.ProjectPaths,
+		TopicMode:       p.TopicMode,
+		TopicID:         p.TopicID,
+		FreshSession:    fresh,
+		Enabled:         enabled,
+		NextRunAt:       nextPtr,
 	})
 	if err != nil {
 		return nil, "", err
@@ -323,14 +359,16 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 }
 
 type scheduleUpdatePayload struct {
-	ScheduleID   string                   `json:"scheduleId"`
-	Name         *string                  `json:"name,omitempty"`
-	CronExpr     *string                  `json:"cronExpr,omitempty"`
-	Timezone     *string                  `json:"timezone,omitempty"`
-	Prompt       *string                  `json:"prompt,omitempty"`
-	Enabled      *bool                    `json:"enabled,omitempty"`
-	TopicMode    *store.ScheduleTopicMode `json:"topicMode,omitempty"`
-	FreshSession *bool                    `json:"freshSession,omitempty"`
+	ScheduleID      string                   `json:"scheduleId"`
+	Name            *string                  `json:"name,omitempty"`
+	CronExpr        *string                  `json:"cronExpr,omitempty"`
+	Timezone        *string                  `json:"timezone,omitempty"`
+	Prompt          *string                  `json:"prompt,omitempty"`
+	CheckCmd        *string                  `json:"checkCmd,omitempty"`
+	CheckTimeoutSec *int                     `json:"checkTimeoutSec,omitempty"`
+	Enabled         *bool                    `json:"enabled,omitempty"`
+	TopicMode       *store.ScheduleTopicMode `json:"topicMode,omitempty"`
+	FreshSession    *bool                    `json:"freshSession,omitempty"`
 }
 
 type scheduleUpdateApprovalHandler struct {
@@ -388,6 +426,24 @@ func (h *scheduleUpdateApprovalHandler) Validate(ctx context.Context, _ store.To
 		}
 		preview = append(preview, store.ApprovalPreviewRow{Label: "新指令", Value: clip})
 	}
+	if p.CheckCmd != nil && strings.TrimSpace(*p.CheckCmd) != cur.CheckCmd {
+		nextCheck := strings.TrimSpace(*p.CheckCmd)
+		if nextCheck == "" {
+			preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: "移除前置条件（恢复直接唤醒）"})
+		} else {
+			preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: nextCheck, Mono: true})
+		}
+	}
+	if p.CheckTimeoutSec != nil {
+		normTimeout := scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
+		p.CheckTimeoutSec = &normTimeout
+		if normTimeout != cur.CheckTimeoutSec {
+			preview = append(preview, store.ApprovalPreviewRow{
+				Label: "脚本超时",
+				Value: fmt.Sprintf("%ds → %ds", cur.CheckTimeoutSec, normTimeout),
+			})
+		}
+	}
 	norm, _ := json.Marshal(p)
 	return engine.ApprovalValidation{
 		Title:             fmt.Sprintf("修改定时任务「%s」", cur.Name),
@@ -417,6 +473,16 @@ func (h *scheduleUpdateApprovalHandler) Execute(ctx context.Context, a store.App
 	}
 	if p.Prompt != nil && strings.TrimSpace(*p.Prompt) != "" {
 		cur.Prompt = strings.TrimSpace(*p.Prompt)
+	}
+	if p.CheckCmd != nil {
+		cur.CheckCmd = strings.TrimSpace(*p.CheckCmd)
+		if cur.CheckCmd == "" {
+			cur.LastCheckStatus = ""
+			cur.LastCheckSummary = ""
+		}
+	}
+	if p.CheckTimeoutSec != nil {
+		cur.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
 	}
 	if p.Enabled != nil {
 		cur.Enabled = *p.Enabled

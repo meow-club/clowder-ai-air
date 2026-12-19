@@ -313,6 +313,14 @@ export const MobileMessageItem = memo(function MobileMessageItem({
             />
           </div>
         )}
+        {msg.scheduleMeta?.checkOutput && (
+          <details className="m-msg-sched-check">
+            <summary>
+              前置检查输出（{msg.scheduleMeta.checkOutput.split("\n").length} 行）
+            </summary>
+            <pre className="m-msg-sched-check-pre">{msg.scheduleMeta.checkOutput}</pre>
+          </details>
+        )}
         {msg.routingNote && <div className="m-msg-route-note">{msg.routingNote}</div>}
       </article>
     );

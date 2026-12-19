@@ -168,3 +168,36 @@
   white-space: nowrap;
   max-width: 280px;
 }
+
+.msg-sched-check {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.msg-sched-check > summary {
+  cursor: pointer;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.msg-sched-check > summary:hover {
+  color: var(--ink);
+}
+
+.msg-sched-check-pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: var(--paper);
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}

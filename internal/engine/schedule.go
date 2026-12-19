@@ -30,7 +30,10 @@ func expandSchedulePath(raw string) string {
 
 // TriggerSchedule posts a first-party scheduled trigger message into the bound
 // (or newly created) topic and wakes or steers the configured agents.
-func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manual bool, triggerAt time.Time) (store.Topic, store.Message, error) {
+// If checkOutput is non-empty, {{check_output}} placeholders in sched.Prompt are
+// replaced inline; otherwise checkOutput is attached in ScheduleMeta.CheckOutput
+// so agents receive it automatically without cluttering the topic bubble.
+func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manual bool, triggerAt time.Time, checkOutput string) (store.Topic, store.Message, error) {
 	name := strings.TrimSpace(sched.Name)
 	if name == "" {
 		name = "定时任务"
@@ -38,6 +41,12 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 	prompt := strings.TrimSpace(sched.Prompt)
 	if prompt == "" {
 		return store.Topic{}, store.Message{}, errors.New("schedule prompt is required")
+	}
+	trimmedCheckOut := strings.TrimSpace(checkOutput)
+	attachedCheckOut := trimmedCheckOut
+	if strings.Contains(prompt, "{{check_output}}") {
+		prompt = strings.ReplaceAll(prompt, "{{check_output}}", trimmedCheckOut)
+		attachedCheckOut = ""
 	}
 
 	agents, err := e.listResolvedAgents(ctx)
@@ -137,6 +146,7 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 		ScheduleName: name,
 		CronExpr:     sched.CronExpr,
 		Manual:       manual,
+		CheckOutput:  attachedCheckOut,
 	}
 	schedMsg, err := e.store.CreateMessage(ctx, store.Message{
 		TopicID:      tp.ID,
@@ -163,6 +173,9 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 	}
 
 	steerPayload := fmt.Sprintf("[定时任务 · %s]\n%s", name, prompt)
+	if attachedCheckOut != "" {
+		steerPayload += "\n\n[前置检查输出]\n" + attachedCheckOut
+	}
 	steerMeta := &steerContext{
 		senderName: "定时任务 · " + name,
 		preview:    summarizeSteerPreview(prompt, nil),

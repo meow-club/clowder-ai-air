@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/scheduler"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -138,5 +140,121 @@ func TestSchedulesCRUDAndRunNow(t *testing.T) {
 	delResp.Body.Close()
 	if delResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on delete, got %d", delResp.StatusCode)
+	}
+}
+
+func TestScheduleCheckAPIAndTestEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if _, err := st.CreateAgent(context.Background(), store.Agent{
+		ID:          "mock",
+		Name:        "mock",
+		DisplayName: "MockCat",
+		Adapter:     "mock",
+		Available:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	skipCmd := "exit 1"
+	matchCmd := "printf 'found issue\\n'"
+	if goruntime.GOOS == "windows" {
+		matchCmd = "Write-Output 'found issue'"
+	}
+
+	// 1. Draft test-check without saving schedule
+	draftResp, err := http.Post(ts.URL+"/api/v1/schedules/test-check", "application/json",
+		bytes.NewBufferString(`{"checkCmd":"`+matchCmd+`","checkTimeoutSec":10}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draftRes scheduler.CheckResult
+	_ = json.NewDecoder(draftResp.Body).Decode(&draftRes)
+	draftResp.Body.Close()
+	if draftResp.StatusCode != http.StatusOK || draftRes.Status != scheduler.CheckStatusMatched || draftRes.Stdout != "found issue" {
+		t.Fatalf("unexpected draft test-check: %d %+v", draftResp.StatusCode, draftRes)
+	}
+
+	// 2. Create schedule with checkCmd=exit 1
+	createResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json",
+		bytes.NewBufferString(`{"name":"巡检","cronExpr":"*/5 * * * *","prompt":"处理告警","checkCmd":"`+skipCmd+`","checkTimeoutSec":15,"agentIds":["mock"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created store.Schedule
+	_ = json.NewDecoder(createResp.Body).Decode(&created)
+	createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated || created.CheckCmd != skipCmd || created.CheckTimeoutSec != 15 {
+		t.Fatalf("unexpected created conditional schedule: %d %+v", createResp.StatusCode, created)
+	}
+
+	// 3. Test saved schedule check
+	testResp, err := http.Post(ts.URL+"/api/v1/schedules/"+created.ID+"/test-check", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var testRes scheduler.CheckResult
+	_ = json.NewDecoder(testResp.Body).Decode(&testRes)
+	testResp.Body.Close()
+	if testResp.StatusCode != http.StatusOK || testRes.Status != scheduler.CheckStatusSkipped || testRes.ExitCode != 1 {
+		t.Fatalf("unexpected saved test-check: %d %+v", testResp.StatusCode, testRes)
+	}
+
+	// 4. Run now respects check -> triggered=false
+	runResp, err := http.Post(ts.URL+"/api/v1/schedules/"+created.ID+"/run", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runPayload struct {
+		Triggered   bool                   `json:"triggered"`
+		TopicID     string                 `json:"topicId"`
+		CheckResult *scheduler.CheckResult `json:"checkResult"`
+	}
+	_ = json.NewDecoder(runResp.Body).Decode(&runPayload)
+	runResp.Body.Close()
+	if runResp.StatusCode != http.StatusOK || runPayload.Triggered || runPayload.TopicID != "" {
+		t.Fatalf("expected skipped run without topic, got %d %+v", runResp.StatusCode, runPayload)
+	}
+
+	// 5. Run now with skipCheck=true forces wake
+	forceResp, err := http.Post(ts.URL+"/api/v1/schedules/"+created.ID+"/run", "application/json",
+		bytes.NewBufferString(`{"skipCheck":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var forcePayload struct {
+		Triggered bool   `json:"triggered"`
+		TopicID   string `json:"topicId"`
+	}
+	_ = json.NewDecoder(forceResp.Body).Decode(&forcePayload)
+	forceResp.Body.Close()
+	if forceResp.StatusCode != http.StatusOK || !forcePayload.Triggered || forcePayload.TopicID == "" {
+		t.Fatalf("expected forced run to trigger, got %d %+v", forceResp.StatusCode, forcePayload)
+	}
+	eng.Wait()
+
+	// 6. Clearing checkCmd resets lastCheckStatus
+	clearReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+created.ID, bytes.NewBufferString(`{"checkCmd":""}`))
+	clearResp, err := http.DefaultClient.Do(clearReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cleared store.Schedule
+	_ = json.NewDecoder(clearResp.Body).Decode(&cleared)
+	clearResp.Body.Close()
+	if cleared.CheckCmd != "" || cleared.LastCheckStatus != "" {
+		t.Fatalf("expected cleared checkCmd and status, got %+v", cleared)
 	}
 }

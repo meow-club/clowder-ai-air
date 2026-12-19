@@ -5,6 +5,7 @@ import {
   FolderPlus,
   Play,
   Plus,
+  Terminal,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,11 +16,13 @@ import {
   type PaseoSchedulePreview,
   type Project,
   type Schedule,
+  type ScheduleCheckResult,
   type ScheduleRunSummary,
   type ScheduleTopicMode,
   type Topic,
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { NumberField } from "./NumberField";
 import { SelectField } from "./SelectField";
 import { getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import "./SchedulesView.css";
@@ -42,6 +45,8 @@ interface DraftState {
   cronExpr: string;
   timezone: string;
   prompt: string;
+  checkCmd: string;
+  checkTimeoutSec: number;
   agentIds: string[];
   projectPaths: string[];
   topicMode: ScheduleTopicMode;
@@ -114,6 +119,8 @@ function scheduleToDraft(s: Schedule): DraftState {
     cronExpr: s.cronExpr,
     timezone: s.timezone || "Asia/Shanghai",
     prompt: s.prompt,
+    checkCmd: s.checkCmd ?? "",
+    checkTimeoutSec: s.checkTimeoutSec && s.checkTimeoutSec > 0 ? s.checkTimeoutSec : 30,
     agentIds: [...(s.agentIds ?? [])],
     projectPaths: [...(s.projectPaths ?? [])],
     topicMode: s.topicMode === "new" ? "new" : "reuse",
@@ -132,6 +139,8 @@ function createEmptyDraft(agents: Agent[], projects: Project[]): DraftState {
     cronExpr: "0 3 * * *",
     timezone: "Asia/Shanghai",
     prompt: "",
+    checkCmd: "",
+    checkTimeoutSec: 30,
     agentIds: firstAvail ? [firstAvail.id] : [],
     projectPaths: projects[0]?.path ? [projects[0].path] : [],
     topicMode: "reuse",
@@ -155,6 +164,10 @@ export function SchedulesView({
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [runs, setRuns] = useState<ScheduleRunSummary[]>([]);
   const [customCronOpen, setCustomCronOpen] = useState(false);
+  const [checkSectionOpen, setCheckSectionOpen] = useState(false);
+  const [testingCheck, setTestingCheck] = useState(false);
+  const [testResult, setTestResult] = useState<ScheduleCheckResult | null>(null);
+  const [testResultFromRun, setTestResultFromRun] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [saveError, setSaveError] = useState("");
   const [runningNow, setRunningNow] = useState(false);
@@ -216,12 +229,16 @@ export function SchedulesView({
       setSelectedId(found.id);
       setDraft(scheduleToDraft(found));
       setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === found.cronExpr.trim()));
+      setCheckSectionOpen(Boolean(found.checkCmd?.trim()));
+      setTestResult(null);
+      setTestResultFromRun(false);
       setConfirmDelete(false);
       setSaveState("idle");
       setSaveError("");
     } else if (found && !draft) {
       setDraft(scheduleToDraft(found));
       setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === found.cronExpr.trim()));
+      setCheckSectionOpen(Boolean(found.checkCmd?.trim()));
     } else if (found && draft && draft.id === found.id && saveState !== "saving") {
       // Refresh server-managed topicId / enabled if updated externally (e.g. RunNow created topic).
       if (found.topicId !== draft.topicId && !draft.topicId) {
@@ -287,6 +304,8 @@ export function SchedulesView({
           cronExpr: nextDraft.cronExpr.trim(),
           timezone: nextDraft.timezone.trim() || "Asia/Shanghai",
           prompt: nextDraft.prompt.trim(),
+          checkCmd: nextDraft.checkCmd.trim(),
+          checkTimeoutSec: nextDraft.checkTimeoutSec || 30,
           agentIds: nextDraft.agentIds,
           projectPaths: nextDraft.projectPaths,
           topicMode: nextDraft.topicMode,
@@ -369,6 +388,8 @@ export function SchedulesView({
         cronExpr: draft.cronExpr.trim(),
         timezone: draft.timezone.trim() || "Asia/Shanghai",
         prompt: draft.prompt.trim(),
+        checkCmd: draft.checkCmd.trim() || undefined,
+        checkTimeoutSec: draft.checkCmd.trim() ? draft.checkTimeoutSec || 30 : undefined,
         agentIds: draft.agentIds,
         projectPaths: draft.projectPaths,
         topicMode: draft.topicMode,
@@ -394,6 +415,9 @@ export function SchedulesView({
     setSelectedId("__new__");
     setDraft(createEmptyDraft(agents, projects));
     setCustomCronOpen(false);
+    setCheckSectionOpen(false);
+    setTestResult(null);
+    setTestResultFromRun(false);
     setConfirmDelete(false);
     setSaveState("idle");
     setSaveError("");
@@ -408,24 +432,62 @@ export function SchedulesView({
     setSelectedId(s.id);
     setDraft(scheduleToDraft(s));
     setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === s.cronExpr.trim()));
+    setCheckSectionOpen(Boolean(s.checkCmd?.trim()));
+    setTestResult(null);
+    setTestResultFromRun(false);
     setConfirmDelete(false);
     setSaveState("idle");
     setSaveError("");
   };
 
-  const handleRunNow = async () => {
+  const handleTestCheck = async () => {
+    if (!draft || testingCheck) return;
+    const cmd = draft.checkCmd.trim();
+    if (!cmd) {
+      setSaveState("error");
+      setSaveError("请先填写前置条件脚本");
+      return;
+    }
+    setTestingCheck(true);
+    setSaveError("");
+    setTestResultFromRun(false);
+    try {
+      const res = await api.testScheduleCheck(draft.isNew ? null : draft.id, {
+        checkCmd: cmd,
+        checkTimeoutSec: draft.checkTimeoutSec || 30,
+        projectPaths: draft.projectPaths,
+        name: draft.name.trim() || undefined,
+      });
+      setTestResult(res);
+    } catch (e) {
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : "试跑失败");
+    } finally {
+      setTestingCheck(false);
+    }
+  };
+
+  const handleRunNow = async (skipCheck = false) => {
     if (!draft || draft.isNew || runningNow) return;
     handleFlushText();
     setRunningNow(true);
     setSaveError("");
     try {
-      const res = await api.runScheduleNow(draft.id);
+      const res = await api.runScheduleNow(draft.id, { skipCheck });
       await onRefresh();
       await loadRuns(draft.id);
-      if (res.topicId && draft.topicMode === "reuse" && !draft.topicId) {
-        setDraft((prev) => (prev ? { ...prev, topicId: res.topicId } : prev));
+      if (res.triggered) {
+        setTestResult(res.checkResult ?? null);
+        setTestResultFromRun(false);
+        if (res.topicId && draft.topicMode === "reuse" && !draft.topicId) {
+          setDraft((prev) => (prev ? { ...prev, topicId: res.topicId } : prev));
+        }
+        flashSaved();
+      } else if (res.checkResult) {
+        setCheckSectionOpen(true);
+        setTestResult(res.checkResult);
+        setTestResultFromRun(true);
       }
-      flashSaved();
     } catch (e) {
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : "触发失败");
@@ -500,13 +562,18 @@ export function SchedulesView({
   const statusDotClass = (s: Schedule) => {
     if (s.lastStatus === "running") return "sched-dot is-running";
     if (!s.enabled) return "sched-dot";
-    if (s.lastStatus === "error") return "sched-dot is-error";
+    if (s.lastStatus === "error" || s.lastCheckStatus === "error") return "sched-dot is-error";
     return "sched-dot is-enabled";
   };
 
   const boundTopicTitle = draft?.topicId
     ? topicMap.get(draft.topicId)?.title || "绑定话题"
     : "";
+
+  const subtitleIsError = Boolean(
+    !draft?.isNew &&
+      (selectedSchedule?.lastStatus === "error" || selectedSchedule?.lastCheckStatus === "error"),
+  );
 
   const subtitleText = useMemo(() => {
     if (!draft) return "";
@@ -515,11 +582,32 @@ export function SchedulesView({
     if (selectedSchedule?.lastStatus === "error") {
       return selectedSchedule.lastError || "上次执行出错，请进入对应话题查看";
     }
-    if (!draft.enabled) return "当前已暂停";
-    if (selectedSchedule?.nextRunAt) {
-      return `下次触发：${formatDateTime(selectedSchedule.nextRunAt)}（${formatCountdown(selectedSchedule.nextRunAt)}）· 休眠错过自动跳过`;
+    if (selectedSchedule?.lastCheckStatus === "error") {
+      const at = selectedSchedule.lastCheckAt ? `${formatDateTime(selectedSchedule.lastCheckAt)} ` : "";
+      return `上次检查 ${at}异常 · ${selectedSchedule.lastCheckSummary || "请点击试跑检查排查脚本"}`;
     }
-    return "休眠错过自动跳过";
+    if (!draft.enabled) return "当前已暂停";
+    const parts: string[] = [];
+    const hasCheck = Boolean(draft.checkCmd.trim());
+    if (hasCheck && selectedSchedule?.lastCheckAt) {
+      const label =
+        selectedSchedule.lastCheckStatus === "matched"
+          ? "已命中"
+          : selectedSchedule.lastCheckStatus === "skipped"
+            ? "未命中"
+            : "已检查";
+      parts.push(`上次检查 ${formatDateTime(selectedSchedule.lastCheckAt)}（${label}）`);
+    }
+    if (selectedSchedule?.lastRunAt && hasCheck) {
+      parts.push(`上次唤醒 ${formatDateTime(selectedSchedule.lastRunAt)}`);
+    }
+    if (selectedSchedule?.nextRunAt) {
+      parts.push(
+        `下次${hasCheck ? "检查" : "触发"} ${formatDateTime(selectedSchedule.nextRunAt)}（${formatCountdown(selectedSchedule.nextRunAt)}）`,
+      );
+    }
+    if (parts.length === 0) return "休眠错过自动跳过";
+    return parts.join(" · ");
   }, [draft, selectedSchedule]);
 
   return (
@@ -653,7 +741,7 @@ export function SchedulesView({
                     />
                   </div>
                   <div
-                    className={`sched-subtitle${selectedSchedule?.lastStatus === "error" ? " is-error" : ""}`}
+                    className={`sched-subtitle${subtitleIsError ? " is-error" : ""}`}
                   >
                     {subtitleText}
                   </div>
@@ -665,10 +753,10 @@ export function SchedulesView({
                       type="button"
                       className="sched-btn"
                       disabled={runningNow}
-                      onClick={() => void handleRunNow()}
+                      onClick={() => void handleRunNow(false)}
                     >
                       <Play size={12} />
-                      <span>{runningNow ? "唤醒中…" : "立即跑一次"}</span>
+                      <span>{runningNow ? "执行中…" : "立即跑一次"}</span>
                     </button>
                   )}
                   <button
@@ -945,7 +1033,177 @@ export function SchedulesView({
                     </button>
                   </div>
                 </div>
+
+                {!checkSectionOpen && !draft.checkCmd.trim() && (
+                  <>
+                    <div className="sched-inset-div" />
+                    <div className="sched-inset-row">
+                      <span className="sched-inset-label">
+                        前置条件
+                        <span className="sched-inset-hint">先跑脚本，命中条件再唤醒成员</span>
+                      </span>
+                      <div className="sched-inset-ctrl">
+                        <button
+                          type="button"
+                          className="sched-link"
+                          onClick={() => setCheckSectionOpen(true)}
+                        >
+                          <Terminal size={12} />
+                          <span>添加条件脚本</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
+
+              {/* Group 1.5: Optional Pre-flight Condition Script */}
+              {(checkSectionOpen || Boolean(draft.checkCmd.trim())) && (
+                <div className="sched-inset-group">
+                  <div className="sched-prompt-wrap">
+                    <div className="sched-prompt-head">
+                      <span className="sched-check-head-left">
+                        <Terminal size={12} />
+                        <span>前置条件脚本</span>
+                        <span className="sched-inset-hint">
+                          退出码 0 唤醒并附输出 · 1 静默跳过 · 其他报错
+                        </span>
+                      </span>
+                      <div className="sched-check-head-actions">
+                        <div className="sched-timeout-field">
+                          <span>超时</span>
+                          <NumberField
+                            value={draft.checkTimeoutSec}
+                            onChange={(next: number) =>
+                              setDraft((prev) => (prev ? { ...prev, checkTimeoutSec: next } : prev))
+                            }
+                            onCommit={(next: number) =>
+                              updateDraftImmediate((prev) => ({ ...prev, checkTimeoutSec: next }))
+                            }
+                            presets={[
+                              { value: 10, label: "10s" },
+                              { value: 30, label: "30s" },
+                              { value: 60, label: "60s" },
+                              { value: 120, label: "120s" },
+                            ]}
+                            min={1}
+                            max={300}
+                            unit="s"
+                            popTitle="脚本超时时间"
+                            rangeHint="1–300 秒"
+                            variant="inset"
+                            size="sm"
+                            ariaLabel="脚本超时秒数"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="sched-btn"
+                          disabled={testingCheck || !draft.checkCmd.trim()}
+                          onClick={() => void handleTestCheck()}
+                        >
+                          <Play size={11} />
+                          <span>{testingCheck ? "试跑中…" : "试跑检查"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="sched-link sched-link-muted"
+                          onClick={() => {
+                            setTestResult(null);
+                            setTestResultFromRun(false);
+                            setCheckSectionOpen(false);
+                            if (draft.checkCmd.trim()) {
+                              updateDraftImmediate((prev) => ({ ...prev, checkCmd: "" }));
+                            }
+                          }}
+                        >
+                          移除
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      className="sched-check-ta"
+                      value={draft.checkCmd}
+                      spellCheck={false}
+                      placeholder={
+                        "例：git fetch -q && git status -sb | grep -q behind\n命中后 stdout 会自动附给成员（也可在下方指令中用 {{check_output}} 指定位置）"
+                      }
+                      onChange={(e) =>
+                        updateDraftDebounced((prev) => ({ ...prev, checkCmd: e.target.value }))
+                      }
+                      onBlur={handleFlushText}
+                    />
+                  </div>
+
+                  {testResult && (
+                    <>
+                      <div className="sched-inset-div" />
+                      <div className="sched-check-result">
+                        <div className="sched-check-result-head">
+                          <span
+                            className={`sched-dot${
+                              testResult.status === "matched"
+                                ? " is-enabled"
+                                : testResult.status === "error"
+                                  ? " is-error"
+                                  : ""
+                            }`}
+                          />
+                          <span
+                            className={`sched-check-result-status${
+                              testResult.status === "error" ? " is-error" : ""
+                            }`}
+                          >
+                            {testResult.status === "matched"
+                              ? "命中条件（将唤醒成员）"
+                              : testResult.status === "skipped"
+                                ? "未命中条件（静默跳过）"
+                                : testResult.timedOut
+                                  ? "检查超时（不唤醒）"
+                                  : "脚本异常（不唤醒）"}
+                          </span>
+                          <span className="sched-check-result-meta">
+                            exit {testResult.exitCode} · {testResult.durationMs}ms
+                            {testResult.workingDir ? ` · ${tildePath(testResult.workingDir)}` : ""}
+                          </span>
+                          <div className="sched-check-result-actions">
+                            {testResultFromRun && !draft.isNew && testResult.status !== "matched" && (
+                              <button
+                                type="button"
+                                className="sched-link"
+                                disabled={runningNow}
+                                onClick={() => void handleRunNow(true)}
+                              >
+                                跳过条件直接唤醒
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="sched-path-del"
+                              aria-label="关闭试跑结果"
+                              onClick={() => {
+                                setTestResult(null);
+                                setTestResultFromRun(false);
+                              }}
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        {testResult.stdout && (
+                          <pre className="sched-check-out">{testResult.stdout}</pre>
+                        )}
+                        {testResult.stderr && (
+                          <pre className="sched-check-out is-stderr">{testResult.stderr}</pre>
+                        )}
+                        {!testResult.stdout && !testResult.stderr && testResult.summary && (
+                          <div className="sched-inset-hint">{testResult.summary}</div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {/* Group 2: Prompt */}
               <div className="sched-inset-group">

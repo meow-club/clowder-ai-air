@@ -11,20 +11,24 @@ import (
 )
 
 const scheduleSelectCols = `
-	id, name, cron_expr, timezone, prompt, agent_ids_json, project_paths_json,
+	id, name, cron_expr, timezone, prompt, check_cmd, check_timeout_sec,
+	agent_ids_json, project_paths_json,
 	topic_mode, topic_id, fresh_session, enabled, last_run_at, last_status, last_error,
-	last_topic_id, next_run_at, created_at, updated_at`
+	last_topic_id, last_check_at, last_check_status, last_check_summary,
+	next_run_at, created_at, updated_at`
 
 func scanSchedule(r scanner) (Schedule, error) {
 	var s Schedule
 	var agentIDsRaw, projectPathsRaw, topicModeRaw string
 	var freshInt, enabledInt int
-	var lastRunRaw, nextRunRaw, createdRaw, updatedRaw string
+	var lastRunRaw, lastCheckRaw, nextRunRaw, createdRaw, updatedRaw string
 
 	err := r.Scan(
-		&s.ID, &s.Name, &s.CronExpr, &s.Timezone, &s.Prompt, &agentIDsRaw, &projectPathsRaw,
+		&s.ID, &s.Name, &s.CronExpr, &s.Timezone, &s.Prompt, &s.CheckCmd, &s.CheckTimeoutSec,
+		&agentIDsRaw, &projectPathsRaw,
 		&topicModeRaw, &s.TopicID, &freshInt, &enabledInt, &lastRunRaw, &s.LastStatus, &s.LastError,
-		&s.LastTopicID, &nextRunRaw, &createdRaw, &updatedRaw,
+		&s.LastTopicID, &lastCheckRaw, &s.LastCheckStatus, &s.LastCheckSummary,
+		&nextRunRaw, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Schedule{}, err
@@ -38,11 +42,19 @@ func scanSchedule(r scanner) (Schedule, error) {
 	} else {
 		s.TopicMode = ScheduleTopicReuse
 	}
+	if s.CheckTimeoutSec <= 0 {
+		s.CheckTimeoutSec = 30
+	}
 	s.FreshSession = freshInt != 0
 	s.Enabled = enabledInt != 0
 	if lastRunRaw != "" {
 		if t, pErr := time.Parse(time.RFC3339Nano, lastRunRaw); pErr == nil {
 			s.LastRunAt = &t
+		}
+	}
+	if lastCheckRaw != "" {
+		if t, pErr := time.Parse(time.RFC3339Nano, lastCheckRaw); pErr == nil {
+			s.LastCheckAt = &t
 		}
 	}
 	if nextRunRaw != "" {
@@ -69,6 +81,12 @@ func normalizeScheduleDefaults(s *Schedule) {
 	if s.TopicMode != ScheduleTopicNew {
 		s.TopicMode = ScheduleTopicReuse
 	}
+	s.CheckCmd = strings.TrimSpace(s.CheckCmd)
+	if s.CheckTimeoutSec <= 0 {
+		s.CheckTimeoutSec = 30
+	} else if s.CheckTimeoutSec > 300 {
+		s.CheckTimeoutSec = 300
+	}
 	if s.AgentIDs == nil {
 		s.AgentIDs = []string{}
 	}
@@ -88,14 +106,18 @@ func (s *Store) CreateSchedule(ctx context.Context, sched Schedule) (Schedule, e
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO schedules (
-			id, name, cron_expr, timezone, prompt, agent_ids_json, project_paths_json,
+			id, name, cron_expr, timezone, prompt, check_cmd, check_timeout_sec,
+			agent_ids_json, project_paths_json,
 			topic_mode, topic_id, fresh_session, enabled, last_run_at, last_status, last_error,
-			last_topic_id, next_run_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			last_topic_id, last_check_at, last_check_status, last_check_summary,
+			next_run_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sched.ID, strings.TrimSpace(sched.Name), strings.TrimSpace(sched.CronExpr), strings.TrimSpace(sched.Timezone),
-		sched.Prompt, marshalJSON(sched.AgentIDs, "[]"), marshalJSON(sched.ProjectPaths, "[]"),
+		sched.Prompt, sched.CheckCmd, sched.CheckTimeoutSec,
+		marshalJSON(sched.AgentIDs, "[]"), marshalJSON(sched.ProjectPaths, "[]"),
 		string(sched.TopicMode), strings.TrimSpace(sched.TopicID), boolToInt(sched.FreshSession), boolToInt(sched.Enabled),
 		formatOptTime(sched.LastRunAt), sched.LastStatus, sched.LastError, strings.TrimSpace(sched.LastTopicID),
+		formatOptTime(sched.LastCheckAt), sched.LastCheckStatus, sched.LastCheckSummary,
 		formatOptTime(sched.NextRunAt), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -142,14 +164,19 @@ func (s *Store) UpdateSchedule(ctx context.Context, sched Schedule) (Schedule, e
 
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE schedules SET
-			name = ?, cron_expr = ?, timezone = ?, prompt = ?, agent_ids_json = ?, project_paths_json = ?,
+			name = ?, cron_expr = ?, timezone = ?, prompt = ?, check_cmd = ?, check_timeout_sec = ?,
+			agent_ids_json = ?, project_paths_json = ?,
 			topic_mode = ?, topic_id = ?, fresh_session = ?, enabled = ?,
-			last_run_at = ?, last_status = ?, last_error = ?, last_topic_id = ?, next_run_at = ?, updated_at = ?
+			last_run_at = ?, last_status = ?, last_error = ?, last_topic_id = ?,
+			last_check_at = ?, last_check_status = ?, last_check_summary = ?,
+			next_run_at = ?, updated_at = ?
 		WHERE id = ?`,
 		strings.TrimSpace(sched.Name), strings.TrimSpace(sched.CronExpr), strings.TrimSpace(sched.Timezone),
-		sched.Prompt, marshalJSON(sched.AgentIDs, "[]"), marshalJSON(sched.ProjectPaths, "[]"),
+		sched.Prompt, sched.CheckCmd, sched.CheckTimeoutSec,
+		marshalJSON(sched.AgentIDs, "[]"), marshalJSON(sched.ProjectPaths, "[]"),
 		string(sched.TopicMode), strings.TrimSpace(sched.TopicID), boolToInt(sched.FreshSession), boolToInt(sched.Enabled),
 		formatOptTime(sched.LastRunAt), sched.LastStatus, sched.LastError, strings.TrimSpace(sched.LastTopicID),
+		formatOptTime(sched.LastCheckAt), sched.LastCheckStatus, sched.LastCheckSummary,
 		formatOptTime(sched.NextRunAt), sched.UpdatedAt.Format(time.RFC3339Nano), sched.ID,
 	)
 	if err != nil {
@@ -198,6 +225,18 @@ func (s *Store) UpdateScheduleRunState(ctx context.Context, id string, lastRunAt
 		WHERE id = ?`,
 		lastStatus, lastError, lastTopicID, lastTopicID,
 		boundTopicID, boundTopicID, now, id,
+	)
+	return err
+}
+
+func (s *Store) UpdateScheduleCheckState(ctx context.Context, id string, checkAt time.Time, status, summary string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	t := checkAt.UTC()
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE schedules
+		SET last_check_at = ?, last_check_status = ?, last_check_summary = ?, updated_at = ?
+		WHERE id = ?`,
+		formatOptTime(&t), status, summary, now, id,
 	)
 	return err
 }

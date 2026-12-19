@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,16 +15,18 @@ import (
 )
 
 type scheduleInput struct {
-	Name         *string                  `json:"name"`
-	CronExpr     *string                  `json:"cronExpr"`
-	Timezone     *string                  `json:"timezone"`
-	Prompt       *string                  `json:"prompt"`
-	AgentIDs     *[]string                `json:"agentIds"`
-	ProjectPaths *[]string                `json:"projectPaths"`
-	TopicMode    *store.ScheduleTopicMode `json:"topicMode"`
-	TopicID      *string                  `json:"topicId"`
-	FreshSession *bool                    `json:"freshSession"`
-	Enabled      *bool                    `json:"enabled"`
+	Name            *string                  `json:"name"`
+	CronExpr        *string                  `json:"cronExpr"`
+	Timezone        *string                  `json:"timezone"`
+	Prompt          *string                  `json:"prompt"`
+	CheckCmd        *string                  `json:"checkCmd"`
+	CheckTimeoutSec *int                     `json:"checkTimeoutSec"`
+	AgentIDs        *[]string                `json:"agentIds"`
+	ProjectPaths    *[]string                `json:"projectPaths"`
+	TopicMode       *store.ScheduleTopicMode `json:"topicMode"`
+	TopicID         *string                  `json:"topicId"`
+	FreshSession    *bool                    `json:"freshSession"`
+	Enabled         *bool                    `json:"enabled"`
 }
 
 func (s *Server) publishSchedulesChanged() {
@@ -117,18 +120,29 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		nextPtr = &next
 	}
 
+	checkCmd := ""
+	if in.CheckCmd != nil {
+		checkCmd = strings.TrimSpace(*in.CheckCmd)
+	}
+	checkTimeoutSec := scheduler.DefaultCheckTimeoutSec
+	if in.CheckTimeoutSec != nil {
+		checkTimeoutSec = scheduler.NormalizeCheckTimeout(*in.CheckTimeoutSec)
+	}
+
 	created, err := s.store.CreateSchedule(r.Context(), store.Schedule{
-		Name:         name,
-		CronExpr:     cronExpr,
-		Timezone:     tz,
-		Prompt:       prompt,
-		AgentIDs:     agentIDs,
-		ProjectPaths: projectPaths,
-		TopicMode:    topicMode,
-		TopicID:      topicID,
-		FreshSession: freshSession,
-		Enabled:      enabled,
-		NextRunAt:    nextPtr,
+		Name:            name,
+		CronExpr:        cronExpr,
+		Timezone:        tz,
+		Prompt:          prompt,
+		CheckCmd:        checkCmd,
+		CheckTimeoutSec: checkTimeoutSec,
+		AgentIDs:        agentIDs,
+		ProjectPaths:    projectPaths,
+		TopicMode:       topicMode,
+		TopicID:         topicID,
+		FreshSession:    freshSession,
+		Enabled:         enabled,
+		NextRunAt:       nextPtr,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -187,6 +201,19 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("执行指令不能为空"))
 			return
 		}
+	}
+	if in.CheckCmd != nil {
+		nextCheck := strings.TrimSpace(*in.CheckCmd)
+		if nextCheck != cur.CheckCmd {
+			cur.CheckCmd = nextCheck
+			if nextCheck == "" {
+				cur.LastCheckStatus = ""
+				cur.LastCheckSummary = ""
+			}
+		}
+	}
+	if in.CheckTimeoutSec != nil {
+		cur.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*in.CheckTimeoutSec)
 	}
 	if in.AgentIDs != nil {
 		cur.AgentIDs = *in.AgentIDs
@@ -260,7 +287,16 @@ func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("scheduler unavailable"))
 		return
 	}
-	tp, msg, err := s.scheduler.RunNow(context.Background(), id)
+	var body struct {
+		SkipCheck bool `json:"skipCheck"`
+	}
+	if r.Body != nil {
+		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	outcome, err := s.scheduler.RunNowWithOptions(context.Background(), id, body.SkipCheck)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
@@ -271,10 +307,61 @@ func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
 	}
 	sched, _ := s.store.GetSchedule(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"schedule":  sched,
-		"topicId":   tp.ID,
-		"messageId": msg.ID,
+		"schedule":    sched,
+		"triggered":   outcome.Triggered,
+		"checkResult": outcome.CheckResult,
+		"topicId":     outcome.Topic.ID,
+		"messageId":   outcome.Message.ID,
 	})
+}
+
+func (s *Server) handleTestScheduleCheck(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var target store.Schedule
+	if id != "" {
+		existing, err := s.store.GetSchedule(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		target = existing
+	}
+
+	var body struct {
+		CheckCmd        *string   `json:"checkCmd"`
+		CheckTimeoutSec *int      `json:"checkTimeoutSec"`
+		ProjectPaths    *[]string `json:"projectPaths"`
+		Name            *string   `json:"name"`
+	}
+	if r.Body != nil {
+		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if body.CheckCmd != nil {
+		target.CheckCmd = strings.TrimSpace(*body.CheckCmd)
+	}
+	if body.CheckTimeoutSec != nil {
+		target.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*body.CheckTimeoutSec)
+	}
+	if body.ProjectPaths != nil {
+		target.ProjectPaths = *body.ProjectPaths
+	}
+	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
+		target.Name = strings.TrimSpace(*body.Name)
+	}
+	if strings.TrimSpace(target.CheckCmd) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("请先填写前置条件脚本"))
+		return
+	}
+
+	res := scheduler.RunCheck(r.Context(), target)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {

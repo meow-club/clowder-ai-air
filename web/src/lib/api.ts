@@ -387,9 +387,24 @@ export interface ScheduleMeta {
   scheduleName: string;
   cronExpr?: string;
   manual?: boolean;
+  checkOutput?: string;
 }
 
 export type ScheduleTopicMode = "reuse" | "new";
+
+export type ScheduleCheckStatus = "" | "matched" | "skipped" | "error";
+
+export interface ScheduleCheckResult {
+  status: "matched" | "skipped" | "error";
+  exitCode: number;
+  stdout?: string;
+  stderr?: string;
+  summary: string;
+  durationMs: number;
+  truncated?: boolean;
+  timedOut?: boolean;
+  workingDir?: string;
+}
 
 export interface Schedule {
   id: string;
@@ -397,6 +412,8 @@ export interface Schedule {
   cronExpr: string;
   timezone: string;
   prompt: string;
+  checkCmd?: string;
+  checkTimeoutSec?: number;
   agentIds: string[];
   projectPaths: string[];
   topicMode: ScheduleTopicMode;
@@ -407,6 +424,9 @@ export interface Schedule {
   lastStatus?: string; // "" | "running" | "ok" | "error"
   lastError?: string;
   lastTopicId?: string;
+  lastCheckAt?: string;
+  lastCheckStatus?: ScheduleCheckStatus;
+  lastCheckSummary?: string;
   nextRunAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -2432,6 +2452,8 @@ export const api = {
     cronExpr: string;
     timezone?: string;
     prompt: string;
+    checkCmd?: string;
+    checkTimeoutSec?: number;
     agentIds?: string[];
     projectPaths?: string[];
     topicMode?: ScheduleTopicMode;
@@ -2450,6 +2472,8 @@ export const api = {
       cronExpr: string;
       timezone: string;
       prompt: string;
+      checkCmd: string;
+      checkTimeoutSec: number;
       agentIds: string[];
       projectPaths: string[];
       topicMode: ScheduleTopicMode;
@@ -2466,10 +2490,34 @@ export const api = {
     req<{ deleted: boolean }>(`/api/v1/schedules/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  runScheduleNow: (id: string) =>
-    req<{ schedule: Schedule; topicId: string; messageId: string }>(
-      `/api/v1/schedules/${encodeURIComponent(id)}/run`,
-      { method: "POST" },
+  runScheduleNow: (id: string, opts?: { skipCheck?: boolean }) =>
+    req<{
+      schedule: Schedule;
+      triggered: boolean;
+      checkResult?: ScheduleCheckResult;
+      topicId: string;
+      messageId: string;
+    }>(`/api/v1/schedules/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+      body: JSON.stringify({ skipCheck: Boolean(opts?.skipCheck) }),
+    }),
+  testScheduleCheck: (
+    id: string | null,
+    body?: {
+      checkCmd?: string;
+      checkTimeoutSec?: number;
+      projectPaths?: string[];
+      name?: string;
+    },
+  ) =>
+    req<ScheduleCheckResult>(
+      id
+        ? `/api/v1/schedules/${encodeURIComponent(id)}/test-check`
+        : "/api/v1/schedules/test-check",
+      {
+        method: "POST",
+        body: JSON.stringify(body ?? {}),
+      },
     ),
   listScheduleRuns: (id: string) =>
     req<{ runs: ScheduleRunSummary[] }>(`/api/v1/schedules/${encodeURIComponent(id)}/runs`),

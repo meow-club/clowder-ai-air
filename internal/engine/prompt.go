@@ -231,7 +231,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			fmt.Fprintf(&b, "- **有明确选项要人类拍板时**，优先发结构化拍板卡（进入常驻「收件箱」并在本话题流原位展示，点完自动回执）%s：\n", winShellNote)
 			fmt.Fprintf(&b, "  `%s ask \"简短问题标题\" --option \"选项一（推荐）\" --option \"选项二\" [--summary \"补充说明\"]`\n", cliCmd)
 			fmt.Fprintf(&b, "- **要新建/修改/删除定时任务或提交带副作用的结构化提案**时，一律走服务端门禁提案（人类批准后才生效）：\n")
-			fmt.Fprintf(&b, "  `%s schedule propose --name \"名称\" --cron \"0 9 * * *\" --prompt \"指令\"` 或 `%s approve propose --action \"<类型>\" --title \"标题\" --payload '{...}'`\n", cliCmd, cliCmd)
+			fmt.Fprintf(&b, "  `%s schedule propose --name \"名称\" --cron \"0 9 * * *\" --prompt \"指令\" [--check \"条件脚本\"]` 或 `%s approve propose --action \"<类型>\" --title \"标题\" --payload '{...}'`\n", cliCmd, cliCmd)
 			fmt.Fprintf(&b, "- **需要人类自由回复或补充关键信息**时，再调用主动 @ 人类（进入「收件箱」）：\n")
 			fmt.Fprintf(&b, "  `%s ping \"一句话说明需要人类决定或回复什么\"`\n", cliCmd)
 		}
@@ -518,6 +518,9 @@ func buildTurnPromptWithLimit(
 		} else {
 			fmt.Fprintf(&b, "[%s]", label)
 		}
+		if trigger.ScheduleMeta != nil && strings.TrimSpace(trigger.ScheduleMeta.CheckOutput) != "" {
+			fmt.Fprintf(&b, "\n\n[前置检查输出]\n%s", strings.TrimSpace(trigger.ScheduleMeta.CheckOutput))
+		}
 	} else {
 		sender := "用户"
 		if trigger.Channel == store.ChannelDM && trigger.SenderType == store.SenderAgent {
@@ -681,6 +684,16 @@ func formatHistoryEntry(
 		body := strings.Trim(truncateHeadTail(m.Content, perMsgBudgetRunes), "\r\n")
 		if body != "" {
 			lines = append(lines, body)
+		}
+	}
+	if m.SenderType == store.SenderSchedule && m.ScheduleMeta != nil && strings.TrimSpace(m.ScheduleMeta.CheckOutput) != "" {
+		outBudget := perMsgBudgetRunes / 2
+		if outBudget < 400 {
+			outBudget = 400
+		}
+		out := strings.Trim(truncateHeadTail(strings.TrimSpace(m.ScheduleMeta.CheckOutput), outBudget), "\r\n")
+		if out != "" {
+			lines = append(lines, "[前置检查输出]\n"+out)
 		}
 	}
 	if brief := formatAttachmentBrief(m.Attachments); brief != "" {

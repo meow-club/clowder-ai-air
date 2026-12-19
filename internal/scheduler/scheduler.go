@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -9,6 +10,14 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+// RunOutcome describes the result of executing a schedule trigger (including any pre-flight check).
+type RunOutcome struct {
+	Triggered   bool          `json:"triggered"`
+	CheckResult *CheckResult  `json:"checkResult,omitempty"`
+	Topic       store.Topic   `json:"-"`
+	Message     store.Message `json:"-"`
+}
 
 const (
 	defaultTickInterval = 15 * time.Second
@@ -25,20 +34,22 @@ type Scheduler struct {
 	missedGrace time.Duration
 	nowFn       func() time.Time
 
-	mu      sync.Mutex
-	started bool
-	stopCh  chan struct{}
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	mu            sync.Mutex
+	started       bool
+	stopCh        chan struct{}
+	cancel        context.CancelFunc
+	runningChecks map[string]bool
+	wg            sync.WaitGroup
 }
 
 func New(st *store.Store, eng *engine.Engine) *Scheduler {
 	s := &Scheduler{
-		store:       st,
-		engine:      eng,
-		tickEvery:   defaultTickInterval,
-		missedGrace: defaultMissedGrace,
-		nowFn:       time.Now,
+		store:         st,
+		engine:        eng,
+		tickEvery:     defaultTickInterval,
+		missedGrace:   defaultMissedGrace,
+		nowFn:         time.Now,
+		runningChecks: map[string]bool{},
 	}
 	if eng != nil {
 		eng.AddTopicUpdatedHook(s.ObserveTopicUpdate)
@@ -222,7 +233,9 @@ func (s *Scheduler) tick(ctx context.Context) {
 			continue
 		}
 
-		go s.fireSchedule(context.Background(), sc, false, now)
+		go func(sched store.Schedule, triggerAt time.Time) {
+			_, _ = s.fireSchedule(context.Background(), sched, false, false, triggerAt)
+		}(sc, now)
 	}
 
 	if changed {
@@ -231,25 +244,104 @@ func (s *Scheduler) tick(ctx context.Context) {
 }
 
 // RunNow triggers a schedule immediately without altering its recurring nextRunAt.
+// If the schedule has a pre-flight check script, it evaluates the script first.
 func (s *Scheduler) RunNow(ctx context.Context, id string) (store.Topic, store.Message, error) {
-	sc, err := s.store.GetSchedule(ctx, id)
-	if err != nil {
-		return store.Topic{}, store.Message{}, err
-	}
-	return s.fireSchedule(ctx, sc, true, s.nowFn().UTC())
+	outcome, err := s.RunNowWithOptions(ctx, id, false)
+	return outcome.Topic, outcome.Message, err
 }
 
-func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual bool, triggerAt time.Time) (store.Topic, store.Message, error) {
+// RunNowWithOptions triggers a schedule immediately. When skipCheck is true,
+// any configured pre-flight check script is bypassed and agents are woken directly.
+func (s *Scheduler) RunNowWithOptions(ctx context.Context, id string, skipCheck bool) (RunOutcome, error) {
+	sc, err := s.store.GetSchedule(ctx, id)
+	if err != nil {
+		return RunOutcome{}, err
+	}
+	return s.fireSchedule(ctx, sc, true, skipCheck, s.nowFn().UTC())
+}
+
+func (s *Scheduler) beginCheck(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runningChecks == nil {
+		s.runningChecks = map[string]bool{}
+	}
+	if s.runningChecks[id] {
+		return false
+	}
+	s.runningChecks[id] = true
+	return true
+}
+
+func (s *Scheduler) endCheck(id string) {
+	s.mu.Lock()
+	delete(s.runningChecks, id)
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual bool, skipCheck bool, triggerAt time.Time) (RunOutcome, error) {
 	runAt := triggerAt.UTC()
+	var checkOut string
+	var checkResPtr *CheckResult
+
+	if strings.TrimSpace(sc.CheckCmd) != "" && !skipCheck {
+		// Prevent overlapping alerts on recurring conditional monitors while the
+		// previous wake is still actively running in its topic.
+		if !manual && s.engine != nil {
+			activeTopicID := strings.TrimSpace(sc.TopicID)
+			if activeTopicID == "" {
+				activeTopicID = strings.TrimSpace(sc.LastTopicID)
+			}
+			if activeTopicID != "" && len(s.engine.ActiveAgents(activeTopicID)) > 0 {
+				summary := "上一轮仍在执行，已跳过"
+				res := CheckResult{
+					Status:  CheckStatusSkipped,
+					Summary: summary,
+				}
+				_ = s.store.UpdateScheduleCheckState(ctx, sc.ID, runAt, CheckStatusSkipped, summary)
+				s.publishChanged()
+				applog.Info("scheduler", "check.skipped_busy", "id", applog.ShortID(sc.ID), "name", sc.Name, "topic", applog.ShortID(activeTopicID))
+				return RunOutcome{Triggered: false, CheckResult: &res}, nil
+			}
+		}
+
+		if !s.beginCheck(sc.ID) {
+			summary := "上一次检查尚未结束，已跳过"
+			res := CheckResult{
+				Status:  CheckStatusSkipped,
+				Summary: summary,
+			}
+			applog.Info("scheduler", "check.skipped_overlap", "id", applog.ShortID(sc.ID), "name", sc.Name)
+			return RunOutcome{Triggered: false, CheckResult: &res}, nil
+		}
+		res := RunCheck(ctx, sc)
+		s.endCheck(sc.ID)
+
+		checkResPtr = &res
+		_ = s.store.UpdateScheduleCheckState(ctx, sc.ID, runAt, res.Status, res.Summary)
+		s.publishChanged()
+
+		if res.Status != CheckStatusMatched {
+			if res.Status == CheckStatusError {
+				applog.Warn("scheduler", "check.error", "id", applog.ShortID(sc.ID), "name", sc.Name, "exit", res.ExitCode, "summary", res.Summary)
+			} else {
+				applog.Info("scheduler", "check.skipped", "id", applog.ShortID(sc.ID), "name", sc.Name, "exit", res.ExitCode, "durMs", res.DurationMS)
+			}
+			return RunOutcome{Triggered: false, CheckResult: checkResPtr}, nil
+		}
+		checkOut = res.Stdout
+		applog.Info("scheduler", "check.matched", "id", applog.ShortID(sc.ID), "name", sc.Name, "durMs", res.DurationMS, "outBytes", len(checkOut))
+	}
+
 	_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "running", "", "", "")
 	s.publishChanged()
 
-	tp, msg, err := s.engine.TriggerSchedule(ctx, sc, manual, triggerAt)
+	tp, msg, err := s.engine.TriggerSchedule(ctx, sc, manual, triggerAt, checkOut)
 	if err != nil {
 		applog.Error("scheduler", "run.fail", "id", applog.ShortID(sc.ID), "name", sc.Name, "manual", manual, "err", err)
 		_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "error", err.Error(), tp.ID, "")
 		s.publishChanged()
-		return tp, msg, err
+		return RunOutcome{Triggered: false, CheckResult: checkResPtr, Topic: tp, Message: msg}, err
 	}
 	applog.Info("scheduler", "run.fired", "id", applog.ShortID(sc.ID), "name", sc.Name, "topic", applog.ShortID(tp.ID), "manual", manual)
 
@@ -267,7 +359,7 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 	}
 	_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, status, "", tp.ID, boundTopicID)
 	s.publishChanged()
-	return tp, msg, nil
+	return RunOutcome{Triggered: true, CheckResult: checkResPtr, Topic: tp, Message: msg}, nil
 }
 
 // ComputeNextRun validates cronExpr and timezone and returns the next trigger timestamp after now.

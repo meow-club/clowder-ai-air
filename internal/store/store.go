@@ -274,6 +274,8 @@ CREATE TABLE IF NOT EXISTS schedules (
 	cron_expr TEXT NOT NULL,
 	timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
 	prompt TEXT NOT NULL,
+	check_cmd TEXT NOT NULL DEFAULT '',
+	check_timeout_sec INTEGER NOT NULL DEFAULT 30,
 	agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	project_paths_json TEXT NOT NULL DEFAULT '[]',
 	topic_mode TEXT NOT NULL DEFAULT 'reuse',
@@ -284,6 +286,9 @@ CREATE TABLE IF NOT EXISTS schedules (
 	last_status TEXT NOT NULL DEFAULT '',
 	last_error TEXT NOT NULL DEFAULT '',
 	last_topic_id TEXT NOT NULL DEFAULT '',
+	last_check_at TEXT NOT NULL DEFAULT '',
+	last_check_status TEXT NOT NULL DEFAULT '',
+	last_check_summary TEXT NOT NULL DEFAULT '',
 	next_run_at TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
@@ -408,6 +413,11 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN event_meta_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN approval_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN check_cmd TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN check_timeout_sec INTEGER NOT NULL DEFAULT 30`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN last_check_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN last_check_status TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN last_check_summary TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN role`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN persona`)

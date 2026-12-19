@@ -664,6 +664,14 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             />
           </div>
         )}
+        {m.scheduleMeta?.checkOutput && (
+          <details className="msg-sched-check">
+            <summary>
+              前置检查输出（{m.scheduleMeta.checkOutput.split("\n").length} 行）
+            </summary>
+            <pre className="msg-sched-check-pre">{m.scheduleMeta.checkOutput}</pre>
+          </details>
+        )}
         {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
       </article>
     );
