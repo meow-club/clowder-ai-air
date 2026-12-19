@@ -282,6 +282,9 @@ type desktopBridge struct {
 	windowMu   sync.RWMutex
 	windowCtrl desktopWindowController
 
+	badgeMu   sync.RWMutex
+	badgeCtrl desktopBadgeController
+
 	backendRecoverMu sync.RWMutex
 	backendRecoverFn func() desktopBackendRecoveryResult
 
@@ -310,6 +313,7 @@ type desktopBridgeBootstrap struct {
 	CanOpenSettings  bool   `json:"canOpenSettings"`
 	SupportsUpdate   bool   `json:"supportsUpdate"`
 	SupportsFileDrop bool   `json:"supportsFileDrop"`
+	SupportsBadge    bool   `json:"supportsBadge"`
 	CustomTitlebar   bool   `json:"customTitlebar"`
 }
 
@@ -341,6 +345,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/permission/request", b.handlePermissionRequest)
 	mux.HandleFunc("/notify", b.handleNotify)
 	mux.HandleFunc("/notify/clear", b.handleNotifyClear)
+	mux.HandleFunc("/badge", b.handleBadge)
 	mux.HandleFunc("/settings", b.handleOpenSettings)
 	mux.HandleFunc("/update/status", b.handleUpdateStatus)
 	mux.HandleFunc("/update/check", b.handleUpdateCheck)
@@ -385,6 +390,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		CanOpenSettings:  b.notifier != nil && b.notifier.CanOpenSettings(),
 		SupportsUpdate:   true,
 		SupportsFileDrop: true,
+		SupportsBadge:    true,
 		CustomTitlebar:   supportsCustomTitlebar(),
 	})
 	if err != nil {
@@ -461,6 +467,19 @@ func (b *desktopBridge) getWindowController() desktopWindowController {
 	b.windowMu.RLock()
 	ctrl := b.windowCtrl
 	b.windowMu.RUnlock()
+	return ctrl
+}
+
+func (b *desktopBridge) SetBadgeController(ctrl desktopBadgeController) {
+	b.badgeMu.Lock()
+	b.badgeCtrl = ctrl
+	b.badgeMu.Unlock()
+}
+
+func (b *desktopBridge) getBadgeController() desktopBadgeController {
+	b.badgeMu.RLock()
+	ctrl := b.badgeCtrl
+	b.badgeMu.RUnlock()
 	return ctrl
 }
 
@@ -687,6 +706,38 @@ func (b *desktopBridge) handleNotifyClear(w http.ResponseWriter, r *http.Request
 		_ = b.notifier.Clear(req.Tag)
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleBadge(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Count int `json:"count"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid payload"})
+		return
+	}
+	if req.Count < 0 {
+		req.Count = 0
+	}
+	if ctrl := b.getBadgeController(); ctrl != nil {
+		if err := ctrl.SetCount(req.Count); err != nil {
+			writeBridgeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"count": req.Count,
+		"label": formatBadgeLabel(req.Count),
+	})
 }
 
 func (b *desktopBridge) handleOpenSettings(w http.ResponseWriter, r *http.Request) {

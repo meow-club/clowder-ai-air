@@ -75,3 +75,47 @@ export function buildInboxPendingEntries(
   entries.sort((a, b) => Date.parse(b.timestamp || "") - Date.parse(a.timestamp || ""));
   return entries;
 }
+
+export interface UnreadBadgeOptions {
+  /**
+   * Currently visible & focused chat topic ID; plain unread messages on this
+   * topic are excluded while the user is actively viewing it (preventing brief
+   * badge flicker before `markTopicRead` completes), while explicit inbox
+   * pending items on that topic still count.
+   */
+  activeViewedTopicId?: string | null;
+}
+
+/**
+ * Counts distinct attention-worthy topics for Dock / taskbar / menu-bar / tab
+ * unread badges:
+ * - all pending inbox items (approvals, decisions, @me pings, errors)
+ * - all non-archived topics with unread messages (`unreadCount > 0`)
+ * Deduplicated by topic ID so a topic with both unread messages and an inbox
+ * item counts once.
+ */
+export function countUnreadBadgeTopics(
+  pendingApprovals: Approval[],
+  topics: Topic[],
+  opts?: UnreadBadgeOptions,
+): number {
+  const keys = new Set<string>();
+  for (const entry of buildInboxPendingEntries(pendingApprovals, topics)) {
+    keys.add(entry.topicId || entry.key);
+  }
+  const activeViewed = opts?.activeViewedTopicId ?? null;
+  for (const tp of topics) {
+    if (tp.archived) continue;
+    if ((tp.unreadCount ?? 0) <= 0) continue;
+    if (activeViewed && tp.id === activeViewed) continue;
+    keys.add(tp.id);
+  }
+  return keys.size;
+}
+
+export function formatDocumentTitleWithBadge(count: number, baseTitle = "Clowder AI"): string {
+  if (!Number.isFinite(count) || count <= 0) return baseTitle;
+  const normalized = Math.floor(count);
+  const badge = normalized > 99 ? "99+" : String(normalized);
+  return `(${badge}) ${baseTitle}`;
+}

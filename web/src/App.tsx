@@ -16,13 +16,21 @@ import {
 } from "./lib/draftStore";
 import { DataView } from "./components/DataView";
 import { InboxDrawer } from "./components/InboxDrawer";
-import { buildInboxPendingEntries } from "./lib/inbox";
+import {
+  buildInboxPendingEntries,
+  countUnreadBadgeTopics,
+  formatDocumentTitleWithBadge,
+} from "./lib/inbox";
 import { DesktopTitlebar } from "./components/DesktopTitlebar";
 import { FileActionProvider } from "./components/FileContextMenu";
 import { GlobalTooltip } from "./components/GlobalTooltip";
 import {
+  fetchDesktopWindowState,
   getDesktopPlatform,
   hasCustomDesktopTitlebar,
+  isDesktopApp,
+  setDesktopBadgeCount,
+  subscribeDesktopWindowState,
   syncDesktopWindowAppearance,
 } from "./lib/desktopBridge";
 import { installDesktopExternalLinkInterceptor } from "./lib/externalLink";
@@ -570,10 +578,87 @@ export function App() {
     return map;
   }, [topicApprovals, pendingApprovals, handledApprovals]);
 
+  const [windowFocused, setWindowFocused] = useState<boolean>(() => {
+    if (typeof document === "undefined") return true;
+    if (isDesktopApp()) return document.visibilityState === "visible";
+    return document.visibilityState === "visible" && document.hasFocus();
+  });
+  const windowFocusedRef = useRef<boolean>(windowFocused);
+  windowFocusedRef.current = windowFocused;
+
+  useEffect(() => {
+    if (isDesktopApp()) {
+      let nativeFocused = true;
+      const sync = () => {
+        setWindowFocused(nativeFocused && document.visibilityState === "visible");
+      };
+      void fetchDesktopWindowState().then((st) => {
+        if (!st) return;
+        nativeFocused = st.focused;
+        sync();
+      });
+      const unsub = subscribeDesktopWindowState((st) => {
+        nativeFocused = st.focused;
+        sync();
+      });
+      const onVis = () => sync();
+      document.addEventListener("visibilitychange", onVis);
+      return () => {
+        unsub();
+        document.removeEventListener("visibilitychange", onVis);
+      };
+    }
+    const sync = () => {
+      setWindowFocused(document.visibilityState === "visible" && document.hasFocus());
+    };
+    window.addEventListener("focus", sync);
+    window.addEventListener("blur", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("blur", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+
   const inboxPendingCount = useMemo(
     () => buildInboxPendingEntries(pendingApprovals, topics).length,
     [pendingApprovals, topics],
   );
+
+  const viewingActiveChat = Boolean(
+    activeTopicId &&
+    !creatingNewTopic &&
+    !worksOpen &&
+    !libraryOpen &&
+    !usageOpen &&
+    !dataOpen &&
+    !schedulesOpen &&
+    !pluginNavKey,
+  );
+  const activeViewedTopicId = windowFocused && viewingActiveChat ? activeTopicId : null;
+
+  const unreadBadgeCount = useMemo(
+    () => countUnreadBadgeTopics(pendingApprovals, topics, { activeViewedTopicId }),
+    [pendingApprovals, topics, activeViewedTopicId],
+  );
+
+  useEffect(() => {
+    document.title = formatDocumentTitleWithBadge(unreadBadgeCount);
+    if (isDesktopApp()) {
+      void setDesktopBadgeCount(unreadBadgeCount);
+      return;
+    }
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (unreadBadgeCount > 0) {
+      void nav.setAppBadge?.(unreadBadgeCount)?.catch(() => {});
+    } else {
+      void nav.clearAppBadge?.()?.catch(() => {});
+    }
+  }, [unreadBadgeCount]);
 
   const topicPendingCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -847,10 +932,11 @@ export function App() {
   }, []);
 
   const getCurrentFocusContext = useCallback((): FocusContext => {
-    const windowFocused =
-      typeof document !== "undefined" &&
-      document.visibilityState === "visible" &&
-      document.hasFocus();
+    const windowFocusedNow = isDesktopApp()
+      ? windowFocusedRef.current
+      : typeof document !== "undefined" &&
+        document.visibilityState === "visible" &&
+        document.hasFocus();
     const viewingChat =
       !worksOpenRef.current &&
       !libraryOpenRef.current &&
@@ -860,7 +946,7 @@ export function App() {
       !pluginNavKeyRef.current &&
       !creatingNewTopicRef.current;
     return {
-      windowFocused,
+      windowFocused: windowFocusedNow,
       viewedTopicId: viewingChat ? activeTopicIdRef.current : null,
     };
   }, []);
@@ -1114,17 +1200,21 @@ export function App() {
     };
   }, [activeTopicId, creatingNewTopic, topics, topicsLoaded]);
 
-  const markReadIfVisible = useCallback((topicId: string, upToSeq?: number) => {
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-    void api
-      .markTopicRead(topicId, upToSeq)
-      .then((updated) => {
-        setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      })
-      .catch(() => {
-        // ignore transient read-sync errors
-      });
-  }, []);
+  const markReadIfVisible = useCallback(
+    (topicId: string, upToSeq?: number) => {
+      const ctx = getCurrentFocusContext();
+      if (!ctx.windowFocused || ctx.viewedTopicId !== topicId) return;
+      void api
+        .markTopicRead(topicId, upToSeq)
+        .then((updated) => {
+          setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        })
+        .catch(() => {
+          // ignore transient read-sync errors
+        });
+    },
+    [getCurrentFocusContext],
+  );
 
   useEffect(() => {
     if (!activeTopicId) {
@@ -1355,17 +1445,17 @@ export function App() {
     };
   }, [activeTopicId, watchClientId, markReadIfVisible, refreshTopics, scheduleWorktreeRefresh]);
 
-  // Clear unread when switching back to the browser tab while viewing an unread topic.
+  const activeViewedTopicUnread = useMemo(() => {
+    if (!activeViewedTopicId) return 0;
+    const activeTp = topics.find((t) => t.id === activeViewedTopicId);
+    return activeTp?.unreadCount ?? 0;
+  }, [activeViewedTopicId, topics]);
+
+  // Clear unread when focusing the window or returning to an unread active topic.
   useEffect(() => {
-    if (!activeTopicId || creatingNewTopic) return;
-    const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        markReadIfVisible(activeTopicId);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [activeTopicId, creatingNewTopic, markReadIfVisible]);
+    if (!activeViewedTopicId || activeViewedTopicUnread <= 0) return;
+    markReadIfVisible(activeViewedTopicId);
+  }, [activeViewedTopicId, activeViewedTopicUnread, markReadIfVisible]);
 
   const activeTopic =
     topics.find((t) => t.id === activeTopicId) ??

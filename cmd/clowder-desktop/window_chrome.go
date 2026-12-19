@@ -152,6 +152,10 @@ func newWailsWindowController(win *application.WebviewWindow, onChange func(desk
 		c.focused.Store(false)
 		emitIfChanged()
 	})
+	win.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+		c.focused.Store(false)
+		emitIfChanged()
+	})
 
 	c.mu.Lock()
 	c.last = c.State()

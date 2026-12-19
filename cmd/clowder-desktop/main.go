@@ -79,10 +79,11 @@ func main() {
 		quitting atomic.Bool
 		uiReady  atomic.Bool
 		uiMu     sync.Mutex
-		app      *application.App
-		mainWin  *application.WebviewWindow
-		tray     *application.SystemTray
-		bridge   *desktopBridge
+		app       *application.App
+		mainWin   *application.WebviewWindow
+		tray      *application.SystemTray
+		bridge    *desktopBridge
+		badgeCtrl *wailsBadgeController
 	)
 
 	handoverHooks := &localserver.HandoverHooks{
@@ -96,8 +97,11 @@ func main() {
 			log.Printf("desktop hot handover: successor pid=%d (%s) is serving %s; hiding predecessor UI while draining %d topic(s)",
 				res.NewPID, res.NewVersion, res.Addr, len(res.DrainingTopics))
 			uiMu.Lock()
-			a, w, t, br := app, mainWin, tray, bridge
+			a, w, t, br, bc := app, mainWin, tray, bridge, badgeCtrl
 			uiMu.Unlock()
+			if bc != nil {
+				bc.Close()
+			}
 			if br != nil {
 				_ = br.Close()
 			}
@@ -185,8 +189,11 @@ func main() {
 		stopWatchdog()
 		releaseDesktopInstance()
 		uiMu.Lock()
-		curBridge := bridge
+		curBridge, curBadge := bridge, badgeCtrl
 		uiMu.Unlock()
+		if curBadge != nil {
+			curBadge.Close()
+		}
 		if curBridge != nil {
 			_ = curBridge.Close()
 		}
@@ -284,9 +291,20 @@ func main() {
 	newTray := app.SystemTray.New()
 	newTray.SetIcon(trayIcon)
 	newTray.SetTooltip("Clowder AI")
+	newBadgeCtrl := newWailsBadgeController(newWin, newTray)
 	uiMu.Lock()
 	tray = newTray
+	badgeCtrl = newBadgeCtrl
 	uiMu.Unlock()
+	if bridge != nil {
+		bridge.SetBadgeController(newBadgeCtrl)
+	}
+	newWin.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		newBadgeCtrl.Reapply()
+	})
+	newWin.OnWindowEvent(events.Common.WindowRestore, func(*application.WindowEvent) {
+		newBadgeCtrl.Reapply()
+	})
 
 	trayMenu := app.NewMenu()
 	trayMenu.Add("打开 Clowder AI").OnClick(func(_ *application.Context) {

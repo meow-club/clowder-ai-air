@@ -7,6 +7,7 @@ export interface DesktopBridgeInfo {
   canOpenSettings: boolean;
   supportsUpdate?: boolean;
   supportsFileDrop?: boolean;
+  supportsBadge?: boolean;
   customTitlebar?: boolean;
 }
 
@@ -132,6 +133,9 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   }
   if (typeof obj.supportsFileDrop === "boolean") {
     out.supportsFileDrop = obj.supportsFileDrop;
+  }
+  if (typeof obj.supportsBadge === "boolean") {
+    out.supportsBadge = obj.supportsBadge;
   }
   if (typeof obj.customTitlebar === "boolean") {
     out.customTitlebar = obj.customTitlebar;
@@ -298,6 +302,15 @@ export async function sendDesktopNativeNotification(
 export async function clearDesktopNativeNotification(tag: string): Promise<void> {
   if (!tag) return;
   await bridgeFetch("/notify/clear", { method: "POST", body: { tag } });
+}
+
+export async function setDesktopBadgeCount(count: number): Promise<boolean> {
+  const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  const res = await bridgeFetch("/badge", {
+    method: "POST",
+    body: { count: normalized },
+  });
+  return Boolean(res && res.ok);
 }
 
 export async function openDesktopNotificationSettings(): Promise<boolean> {
