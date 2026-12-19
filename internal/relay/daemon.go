@@ -644,7 +644,7 @@ func isAllowedRemotePath(method, rawPath string) bool {
 	blockedPrefixes := []string{
 		"/api/v1/local/",
 		"/api/v1/memory",
-    "/api/v1/storage",
+		"/api/v1/storage",
 		"/api/v1/browser/",
 		"/api/v1/web-search/mcp",
 		"/api/v1/fs/pick-",
