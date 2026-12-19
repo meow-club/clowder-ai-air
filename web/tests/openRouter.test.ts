@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
-import { downloadHrefFor, openTarget, type Target } from "../src/lib/openRouter.ts";
+import { onExternalLinkFailure, openExternalLink, downloadHrefFor, openTarget, type Target } from "../src/lib/openRouter.ts";
 
 const file = { kind: "file", topicId: "topic/1", fileRef: "docs/a b.md" } as const;
 const link = { kind: "url", url: "https://example.org/?one=1&two=2#topic" } as const;
@@ -83,4 +83,27 @@ test("reserved destinations require an explicit handler and never open an arbitr
   assert.equal(await openTarget({ kind: "url", url: "mailto:a@b" }, "browser", handlers), false);
   assert.equal(await openTarget(link, "browser", handlers), true);
   assert.deepEqual(seen, ["work/preview", "visual/preview", "file/preview", "url/browser"]);
+});
+
+test("desktop launch failures retain their code and respect inline feedback", async t => {
+  setDesktopBridgeForTest({
+    bridgeUrl: "http://127.0.0.1:4040", token: "test", platform: "windows", canOpenSettings: false,
+  });
+  t.after(() => setDesktopBridgeForTest(null));
+  const failures: string[] = [];
+  t.after(onExternalLinkFailure(f => failures.push(f.code ?? "")));
+  let bridgeMode: "fail" | "offline" | "unavailable" = "fail";
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const bridge = url.startsWith("http:");
+    if (bridge && bridgeMode === "offline") throw new Error("offline");
+    if (bridge && bridgeMode === "unavailable") return Response.json({ error: "unavailable" }, { status: 503 });
+    return Response.json({ error: "failed", code: bridge ? "browser_profile_in_use" : "browser_launch_failed" }, { status: 500 });
+  });
+  assert.equal(await openExternalLink(link.url), false);
+  bridgeMode = "offline";
+  assert.equal(await openExternalLink(link.url), false);
+  bridgeMode = "unavailable";
+  assert.equal(await openExternalLink(link.url), false);
+  assert.equal(await openExternalLink(link.url, { silent: true }), false);
+  assert.deepEqual(failures, ["browser_profile_in_use", "browser_launch_failed", "browser_launch_failed"]);
 });

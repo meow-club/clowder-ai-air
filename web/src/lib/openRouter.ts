@@ -1,4 +1,4 @@
-import { api, topicFileDownloadUrl } from "./api.ts";
+import { ApiError, api, topicFileDownloadUrl } from "./api.ts";
 import { isDesktopApp, openDesktopExternalURL } from "./desktopBridge.ts";
 
 export type Intent = "preview" | "external" | "download" | "reveal" | "browser";
@@ -54,16 +54,32 @@ export function parseSafeExternalURL(raw: string | undefined): ParsedExternalURL
   }
 }
 
-async function openExternal(parsed: ParsedExternalURL): Promise<boolean> {
+export interface ExternalLinkFailure { url: string; code?: string; message?: string }
+const listeners = new Set<(failure: ExternalLinkFailure) => void>();
+
+export function onExternalLinkFailure(listener: (failure: ExternalLinkFailure) => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+async function openExternal(parsed: ParsedExternalURL, silent = false): Promise<boolean> {
   if (isDesktopApp()) {
-    const openedViaBridge = await openDesktopExternalURL(parsed.url);
-    if (openedViaBridge) return true;
-    try {
-      const res = await api.openExternalURL(parsed.url);
-      if (res?.ok) return true;
-    } catch {
-      // Fall through to window.open as last resort.
+    const failure: ExternalLinkFailure = { url: parsed.url };
+    const bridge = await openDesktopExternalURL(parsed.url);
+    if (bridge) {
+      if (bridge.ok) return true;
+      failure.code = bridge.code;
+      failure.message = bridge.error;
+    } else {
+      try {
+        if ((await api.openExternalURL(parsed.url))?.ok) return true;
+      } catch (err) {
+        if (err instanceof ApiError) failure.code = err.code;
+        if (err instanceof Error) failure.message = err.message;
+      }
     }
+    if (!silent) listeners.forEach(listener => listener(failure));
+    return false;
   }
 
   if (typeof window !== "undefined") {
@@ -136,6 +152,10 @@ export async function openTarget(
   }
 }
 
-export function openExternalLink(url: string): Promise<boolean> {
+export function openExternalLink(url: string, opts?: { silent?: boolean }): Promise<boolean> {
+  if (opts?.silent) {
+    const parsed = parseSafeExternalURL(url);
+    return parsed ? openExternal(parsed, true) : Promise.resolve(false);
+  }
   return openTarget({ kind: "url", url }, "external");
 }
