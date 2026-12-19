@@ -145,14 +145,28 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 	}
 
 	profileDir := m.accountProfileDir(adp, acc.ID)
+	m.acquireProfileTurnLocked(profileDir)
 	extraEnv, stripEnv, syncBack, err := drv.PrepareRuntime(ctx, m, acc, profileDir)
-	m.mu.Unlock()
-	m.notifySwitchAdapters(changedAdapters)
 	if err != nil {
+		m.releaseProfileTurnLocked(profileDir)
+		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
 		return PreparedRuntime{}, fmt.Errorf("准备账号「%s」运行环境失败: %w", acc.DisplayAlias(), err)
 	}
+	_ = wasHostActive
+	m.mu.Unlock()
+	m.notifySwitchAdapters(changedAdapters)
 
+	var releaseOnce bool
 	cleanup := func() {
+		defer func() {
+			m.mu.Lock()
+			if !releaseOnce {
+				releaseOnce = true
+				m.releaseProfileTurnLocked(profileDir)
+			}
+			m.mu.Unlock()
+		}()
 		if syncBack == nil {
 			return
 		}
@@ -172,14 +186,15 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 			}
 			v2.Accounts[j].UpdatedAt = time.Now().UTC()
 			_ = m.writeVaultLocked(v2)
-			// If this account also happens to be the host's currently active account,
-			// keep host live credentials in sync with the rotated refresh token.
-			if wasHostActive {
-				latest := v2.Accounts[j]
-				m.mu.Unlock()
+			// Re-verify whether this account is STILL the host's currently active account
+			// right now (avoid reverting a manual host switch performed while this turn ran).
+			latest := v2.Accounts[j]
+			m.mu.Unlock()
+			_, curLiveID := drv.ReadLive(syncCtx, m)
+			if curLiveID == acc.ID {
 				_ = drv.WriteLive(syncCtx, m, latest)
-				return
 			}
+			return
 		}
 		m.mu.Unlock()
 	}
@@ -217,16 +232,28 @@ func (m *Manager) PrepareDefaultCodexRuntime(ctx context.Context, preferredAccou
 	profileDir := m.accountProfileDir(AdapterCodex, "default")
 
 	m.mu.Lock()
+	m.acquireProfileTurnLocked(profileDir)
 	hostHome := m.codexHomeFn()
 	hostAuth, hasHostAuth := m.readCodexLiveRaw(ctx, hostHome)
-	authPath, err := prepareCodexProfileDir(hostHome, profileDir, hostAuth)
-	m.mu.Unlock()
+	authPath, err := prepareCodexProfileDir(hostHome, profileDir, hostAuth, m.isProfileTurnConcurrentLocked(profileDir))
 	if err != nil {
+		m.releaseProfileTurnLocked(profileDir)
+		m.mu.Unlock()
 		return PreparedRuntime{}, fmt.Errorf("准备 Codex 默认隔离环境失败: %w", err)
 	}
+	m.mu.Unlock()
 
 	origAuth := cloneRaw(hostAuth)
+	var releaseOnce bool
 	cleanup := func() {
+		defer func() {
+			m.mu.Lock()
+			if !releaseOnce {
+				releaseOnce = true
+				m.releaseProfileTurnLocked(profileDir)
+			}
+			m.mu.Unlock()
+		}()
 		latest, ok := readFileTrimmed(authPath)
 		if !ok || rawEqual(latest, origAuth) || !json.Valid(latest) {
 			return
@@ -246,6 +273,47 @@ func (m *Manager) PrepareDefaultCodexRuntime(ctx context.Context, preferredAccou
 	}, nil
 }
 
+func (m *Manager) acquireProfileTurnLocked(profileDir string) {
+	if m == nil || profileDir == "" {
+		return
+	}
+	if m.profileActiveCount == nil {
+		m.profileActiveCount = map[string]int{}
+	}
+	m.profileActiveCount[procutil.PathKey(profileDir)]++
+}
+
+func (m *Manager) releaseProfileTurnLocked(profileDir string) {
+	if m == nil || profileDir == "" || m.profileActiveCount == nil {
+		return
+	}
+	k := procutil.PathKey(profileDir)
+	if n := m.profileActiveCount[k]; n <= 1 {
+		delete(m.profileActiveCount, k)
+	} else {
+		m.profileActiveCount[k] = n - 1
+	}
+}
+
+func (m *Manager) isProfileTurnConcurrentLocked(profileDir string) bool {
+	if m == nil || profileDir == "" || m.profileActiveCount == nil {
+		return false
+	}
+	return m.profileActiveCount[procutil.PathKey(profileDir)] > 1
+}
+
+// writeProfileAuthLocked writes auth bytes to path unless another concurrent turn is
+// already active inside profileDir and a non-empty credential file already exists on disk
+// (protecting freshly rotated single-use OAuth refresh tokens from being clobbered).
+func writeProfileAuthLocked(m *Manager, profileDir, path string, data []byte) error {
+	if m != nil && m.isProfileTurnConcurrentLocked(profileDir) {
+		if existing, ok := readFileTrimmed(path); ok && len(existing) > 0 {
+			return nil
+		}
+	}
+	return writeFileAtomic(path, data, 0o600)
+}
+
 // --- Shared filesystem helpers for preserving host config/skills/MCP inside isolated profiles ---
 
 func ensureSymlinkIfMissing(src, dst string) {
@@ -256,12 +324,26 @@ func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string
 	if src == "" || dst == "" {
 		return nil
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		return nil
-	}
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
+	}
+	if dstInfo, err := os.Lstat(dst); err == nil {
+		// Existing symlinks always reflect live host updates.
+		if dstInfo.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		// Copy-fallback targets (e.g. Windows without Developer Mode): refresh when host changed.
+		if info.IsDir() {
+			if dstInfo.IsDir() {
+				return copyDirFallback(src, dst)
+			}
+			return nil
+		}
+		if !dstInfo.IsDir() && (!info.ModTime().After(dstInfo.ModTime()) && info.Size() == dstInfo.Size()) {
+			return nil
+		}
+		return copyFileFallback(src, dst, info.Mode().Perm())
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
@@ -397,10 +479,13 @@ func (claudeDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, p
 	// Copy host settings.json with any overriding CLAUDE_CODE_OAUTH_TOKEN removed.
 	copyClaudeSettingsWithoutToken(hostDir, profileDir)
 
-	// Write account's .credentials.json inside profileDir.
+	// Write account's .credentials.json inside profileDir (and sync macOS Keychain for custom CLAUDE_CONFIG_DIR).
 	credPath := filepath.Join(profileDir, ".credentials.json")
-	if err := writeFileAtomic(credPath, append(rawAuth, '\n'), 0o600); err != nil {
+	if err := writeProfileAuthLocked(m, profileDir, credPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
+	}
+	if runtime.GOOS == "darwin" && m.allowKeychain && !m.isProfileTurnConcurrentLocked(profileDir) {
+		_ = m.writeClaudeKeychainRaw(context.Background(), profileDir, true, rawAuth)
 	}
 
 	// Build profileDir/.claude.json preserving host MCP servers & preferences with this account's oauthAccount.
@@ -411,9 +496,17 @@ func (claudeDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, p
 
 	origAuth := cloneRaw(rawAuth)
 	origProf := cloneRaw(acc.Profile)
-	syncBack := func(_ context.Context) (json.RawMessage, json.RawMessage, bool) {
-		latestAuth, ok := readFileTrimmed(credPath)
-		if !ok {
+	syncBack := func(syncCtx context.Context) (json.RawMessage, json.RawMessage, bool) {
+		var latestAuth []byte
+		if kcRaw, ok := m.readClaudeKeychainRaw(syncCtx, profileDir, true); ok && !rawEqual(kcRaw, origAuth) {
+			latestAuth = kcRaw
+		}
+		if len(latestAuth) == 0 {
+			if fileRaw, ok := readFileTrimmed(credPath); ok {
+				latestAuth = fileRaw
+			}
+		}
+		if len(latestAuth) == 0 {
 			return nil, nil, false
 		}
 		var latestProf []byte
@@ -466,18 +559,28 @@ func copyClaudeSettingsWithoutToken(hostDir, profileDir string) {
 
 func mergeClaudeProfileJSON(hostProfilePath, dstProfilePath string, accProfile []byte) error {
 	doc := map[string]any{}
-	// Prefer existing dstProfilePath so per-account project trust/history stays intact;
-	// seed from hostProfilePath on first run so MCP servers & onboarding flags carry over.
-	seedPath := hostProfilePath
-	if _, err := os.Stat(dstProfilePath); err == nil {
-		seedPath = dstProfilePath
-	}
-	if seedPath != "" {
-		if raw, err := os.ReadFile(seedPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+	hostDoc := map[string]any{}
+	if hostProfilePath != "" {
+		if raw, err := os.ReadFile(hostProfilePath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 			dec := json.NewDecoder(bytes.NewReader(raw))
 			dec.UseNumber()
-			_ = dec.Decode(&doc)
+			_ = dec.Decode(&hostDoc)
 		}
+	}
+	// Prefer existing dstProfilePath so per-account project trust/history stays intact;
+	// seed from hostProfilePath on first run, and always refresh host mcpServers so
+	// Library MCP additions/updates/removals propagate to bound Claude members.
+	if raw, err := os.ReadFile(dstProfilePath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		_ = dec.Decode(&doc)
+		if hostMCP, ok := hostDoc["mcpServers"]; ok {
+			doc["mcpServers"] = hostMCP
+		} else if len(hostDoc) > 0 {
+			delete(doc, "mcpServers")
+		}
+	} else {
+		doc = hostDoc
 	}
 	if len(bytes.TrimSpace(accProfile)) > 0 {
 		var acctObj any
@@ -501,19 +604,25 @@ func mergeClaudeProfileJSON(hostProfilePath, dstProfilePath string, accProfile [
 
 // --- 2. Codex (`codex`) ---
 
-func prepareCodexProfileDir(hostHome, profileDir string, rawAuth []byte) (string, error) {
+func prepareCodexProfileDir(hostHome, profileDir string, rawAuth []byte, concurrent bool) (string, error) {
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return "", err
 	}
-	symlinkHostItems(hostHome, profileDir, "AGENTS.md", "instructions.md", "skills", "rules", "prompts")
+	symlinkHostItems(hostHome, profileDir, "AGENTS.md", "AGENTS.override.md", "instructions.md", "skills", "rules", "prompts")
 	// Copy host config.toml forcing file-backed credential storage so macOS Keychain never intercepts CODEX_HOME.
 	if err := writeCodexFileStoreConfig(filepath.Join(hostHome, "config.toml"), filepath.Join(profileDir, "config.toml")); err != nil {
 		return "", err
 	}
 	authPath := filepath.Join(profileDir, "auth.json")
 	if len(rawAuth) > 0 {
-		if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
-			return "", err
+		if !concurrent {
+			if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
+				return "", err
+			}
+		} else if existing, ok := readFileTrimmed(authPath); !ok || len(existing) == 0 {
+			if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
+				return "", err
+			}
 		}
 	} else {
 		_ = os.Remove(authPath)
@@ -528,7 +637,7 @@ func (codexDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pr
 	if len(rawAuth) == 0 {
 		return nil, nil, nil, errors.New("缺少 Codex 凭证")
 	}
-	authPath, err := prepareCodexProfileDir(m.codexHomeFn(), profileDir, rawAuth)
+	authPath, err := prepareCodexProfileDir(m.codexHomeFn(), profileDir, rawAuth, m.isProfileTurnConcurrentLocked(profileDir))
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -572,7 +681,7 @@ func writeCodexFileStoreConfig(hostCfgPath, dstCfgPath string) error {
 
 // --- 3. Antigravity (`antigravity`) ---
 
-func (antigravityDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Account, profileDir string) (
+func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profileDir string) (
 	map[string]string, []string, func(context.Context) (json.RawMessage, json.RawMessage, bool), error,
 ) {
 	rawAuth := bytes.TrimSpace(acc.Auth)
@@ -584,11 +693,14 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Accou
 		return nil, nil, nil, err
 	}
 
-	// Preserve essential host dotfiles & shared .gemini config so git/ssh/skills continue to work under isolated HOME.
-	if realHome, err := os.UserHomeDir(); err == nil && realHome != "" {
+	// Preserve essential host dotfiles & shared .gemini config so git/ssh/go/clowder/skills
+	// continue to work under isolated HOME.
+	realHome, _ := os.UserHomeDir()
+	if realHome != "" {
 		symlinkHostItems(realHome, profileDir,
-			".gitconfig", ".ssh", ".npmrc", ".config", ".local",
-			".zshrc", ".bash_profile", ".profile", ".cargo", ".go", ".npm", ".pnpm-store",
+			".gitconfig", ".ssh", ".npmrc", ".config", ".local", ".clowder-l",
+			".zshrc", ".bash_profile", ".profile", ".cargo", "go", ".npm", ".pnpm-store",
+			".aws", ".kube", ".docker", ".gnupg", ".rustup", ".nvm", ".pyenv", ".netrc",
 		)
 		symlinkHostItems(filepath.Join(realHome, ".gemini"), filepath.Join(profileDir, ".gemini"), "config")
 		symlinkHostItems(
@@ -598,9 +710,16 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Accou
 		)
 	}
 
-	tokPath := filepath.Join(cliDir, agyLegacyTokenFileName)
-	if err := writeFileAtomic(tokPath, append(rawAuth, '\n'), 0o600); err != nil {
+	primaryName, staleName := agyLegacyTokenFileName, agyUnifiedTokenFileName
+	if agyTokenHasUnifiedFlag(rawAuth) {
+		primaryName, staleName = agyUnifiedTokenFileName, agyLegacyTokenFileName
+	}
+	tokPath := filepath.Join(cliDir, primaryName)
+	if err := writeProfileAuthLocked(m, profileDir, tokPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
+	}
+	if !m.isProfileTurnConcurrentLocked(profileDir) {
+		_ = os.Remove(filepath.Join(cliDir, staleName))
 	}
 
 	origAuth := cloneRaw(rawAuth)
@@ -612,7 +731,11 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Accou
 		return latest, nil, true
 	}
 
-	return agyIsolatedHomeEnv(profileDir),
+	env := agyIsolatedHomeEnv(profileDir)
+	if realHome != "" {
+		env["CLOWDER_HOST_HOME"] = realHome
+	}
+	return env,
 		[]string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 		syncBack,
 		nil
@@ -630,10 +753,10 @@ func (grokDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pro
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return nil, nil, nil, err
 	}
-	symlinkHostItems(m.grokHomeFn(), profileDir, "config.json", "settings.json", "mcp.json", "skills", "GROK.md")
+	symlinkHostItems(m.grokHomeFn(), profileDir, "AGENTS.md", "GROK.md", "config.toml", "config.json", "settings.json", "mcp.json", "skills")
 
 	authPath := filepath.Join(profileDir, "auth.json")
-	if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
+	if err := writeProfileAuthLocked(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -654,7 +777,7 @@ func (grokDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pro
 
 // --- 5. Devin (`devin`) ---
 
-func (devinDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Account, profileDir string) (
+func (devinDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profileDir string) (
 	map[string]string, []string, func(context.Context) (json.RawMessage, json.RawMessage, bool), error,
 ) {
 	var stored devinStoredAuth
@@ -666,7 +789,7 @@ func (devinDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Account, pr
 		return nil, nil, nil, err
 	}
 	credPath := filepath.Join(devinDir, "credentials.toml")
-	if err := writeFileAtomic(credPath, []byte(stored.CredentialsTOML), 0o600); err != nil {
+	if err := writeProfileAuthLocked(m, profileDir, credPath, []byte(stored.CredentialsTOML)); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -702,14 +825,14 @@ func (kimiDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pro
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return nil, nil, nil, err
 	}
-	symlinkHostItems(m.kimiHomeFn(), profileDir, "config.toml", "mcp.json", "skills", "KIMI.md")
+	symlinkHostItems(m.kimiHomeFn(), profileDir, "AGENTS.md", "KIMI.md", "config.toml", "mcp.json", "skills")
 
 	fname := stored.File
 	if fname == "" {
 		fname = "credentials.json"
 	}
 	credPath := filepath.Join(profileDir, fname)
-	if err := writeFileAtomic(credPath, append([]byte(stored.Raw), '\n'), 0o600); err != nil {
+	if err := writeProfileAuthLocked(m, profileDir, credPath, append([]byte(stored.Raw), '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -726,7 +849,10 @@ func (kimiDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pro
 		return updated, nil, true
 	}
 
-	return map[string]string{"KIMI_SHARE_DIR": profileDir},
+	return map[string]string{
+			"KIMI_SHARE_DIR": profileDir,
+			"KIMI_CODE_HOME": profileDir,
+		},
 		[]string{"KIMI_API_KEY", "MOONSHOT_API_KEY"},
 		syncBack,
 		nil
@@ -741,18 +867,20 @@ func (geminiDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, p
 	if len(rawAuth) == 0 {
 		return nil, nil, nil, errors.New("缺少 Gemini CLI 凭证")
 	}
-	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+	// Official @google/gemini-cli looks for config & auth under $GEMINI_CLI_HOME/.gemini/.
+	geminiDir := filepath.Join(profileDir, ".gemini")
+	if err := os.MkdirAll(geminiDir, 0o700); err != nil {
 		return nil, nil, nil, err
 	}
-	symlinkHostItems(m.geminiHomeFn(), profileDir, "settings.json", "GEMINI.md", "skills", "extensions", "mcp.json")
+	symlinkHostItems(m.geminiHomeFn(), geminiDir, "settings.json", "GEMINI.md", "skills", "extensions", "mcp.json")
 
-	credPath := filepath.Join(profileDir, "oauth_creds.json")
-	if err := writeFileAtomic(credPath, append(rawAuth, '\n'), 0o600); err != nil {
+	credPath := filepath.Join(geminiDir, "oauth_creds.json")
+	if err := writeProfileAuthLocked(m, profileDir, credPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 	if acc.Email != "" {
 		if out, err := json.MarshalIndent(map[string]any{"active": acc.Email, "old": []string{}}, "", "  "); err == nil {
-			_ = writeFileAtomic(filepath.Join(profileDir, "google_accounts.json"), append(out, '\n'), 0o600)
+			_ = writeFileAtomic(filepath.Join(geminiDir, "google_accounts.json"), append(out, '\n'), 0o600)
 		}
 	}
 
@@ -790,10 +918,10 @@ func (deepseekDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account,
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return nil, nil, nil, err
 	}
-	symlinkHostItems(m.dshHomeFn(), profileDir, "config.yaml", "skills", "prompts", "AGENTS.md")
+	symlinkHostItems(m.dshHomeFn(), profileDir, "profiles", "settings.yaml", ".env", "config.yaml", "skills", "prompts", "AGENTS.md")
 
 	credPath := filepath.Join(profileDir, ".credentials.yaml")
-	if err := writeFileAtomic(credPath, []byte(stored.YAML), 0o600); err != nil {
+	if err := writeProfileAuthLocked(m, profileDir, credPath, []byte(stored.YAML)); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -818,7 +946,7 @@ func (deepseekDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account,
 
 // --- 9. OpenCode (`opencode`) ---
 
-func (opencodeDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Account, profileDir string) (
+func (opencodeDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profileDir string) (
 	map[string]string, []string, func(context.Context) (json.RawMessage, json.RawMessage, bool), error,
 ) {
 	rawAuth := bytes.TrimSpace(acc.Auth)
@@ -830,7 +958,7 @@ func (opencodeDriver) PrepareRuntime(_ context.Context, _ *Manager, acc Account,
 		return nil, nil, nil, err
 	}
 	authPath := filepath.Join(ocDir, "auth.json")
-	if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
+	if err := writeProfileAuthLocked(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -858,10 +986,10 @@ func (piDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profi
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return nil, nil, nil, err
 	}
-	symlinkHostItems(m.piAgentDirFn(), profileDir, "settings.json", "models.json", "extensions", "skills", "AGENTS.md", "prompts")
+	symlinkHostItems(m.piAgentDirFn(), profileDir, "settings.json", "models.json", "mcp.json", "extensions", "skills", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "prompts")
 
 	authPath := filepath.Join(profileDir, "auth.json")
-	if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
+	if err := writeProfileAuthLocked(m, profileDir, authPath, append(rawAuth, '\n')); err != nil {
 		return nil, nil, nil, err
 	}
 

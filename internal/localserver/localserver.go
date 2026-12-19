@@ -93,9 +93,16 @@ type Instance struct {
 	closeErr  error
 }
 
-// DefaultDBPath returns ~/.clowder-l/clowder.db.
+// DefaultDBPath returns CLOWDER_DATA_PATH when set in the environment,
+// otherwise ~/.clowder-l/clowder.db (preferring CLOWDER_HOST_HOME when HOME is isolated).
 func DefaultDBPath() string {
-	home, _ := os.UserHomeDir()
+	if v := strings.TrimSpace(os.Getenv("CLOWDER_DATA_PATH")); v != "" {
+		return v
+	}
+	home := strings.TrimSpace(os.Getenv("CLOWDER_HOST_HOME"))
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
 	return filepath.Join(home, ".clowder-l", "clowder.db")
 }
 

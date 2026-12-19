@@ -46,29 +46,29 @@ type codexIdentity struct {
 var codexCredStoreRe = regexp.MustCompile(`(?m)^\s*cli_auth_credentials_store\s*=\s*"([^"]+)"`)
 
 func defaultCodexHome() string {
-	if v := strings.TrimSpace(os.Getenv("CODEX_HOME")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	return clowderruntime.CodexHomeDir()
+}
+
+func codexCredStoreMode(home string) string {
+	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".codex")
+	raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return ""
+	}
+	m := codexCredStoreRe.FindStringSubmatch(string(raw))
+	if len(m) != 2 {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(m[1]))
 }
 
 func codexConfigUsesKeychain(home string) bool {
 	if runtime.GOOS != "darwin" || home == "" {
 		return false
 	}
-	raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
-	if err != nil {
-		return false
-	}
-	m := codexCredStoreRe.FindStringSubmatch(string(raw))
-	if len(m) != 2 {
-		return false
-	}
-	mode := strings.ToLower(strings.TrimSpace(m[1]))
+	mode := codexCredStoreMode(home)
 	return mode == "keyring" || mode == "auto"
 }
 
@@ -159,18 +159,34 @@ func (m *Manager) readCodexLiveRaw(ctx context.Context, home string) ([]byte, bo
 	if home == "" {
 		return nil, false
 	}
+	readKeychain := func() ([]byte, bool) {
+		if !codexConfigUsesKeychain(home) {
+			return nil, false
+		}
+		acct := codexKeychainAccount(home)
+		if acct == "" {
+			return nil, false
+		}
+		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "Codex Auth", "-a", acct, "-w")
+		if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
+			return bytes.TrimSpace(stdout), true
+		}
+		return nil, false
+	}
+	// When config.toml explicitly selects "keyring", prefer Keychain over any leftover auth.json.
+	if codexCredStoreMode(home) == "keyring" {
+		if raw, ok := readKeychain(); ok {
+			return raw, true
+		}
+	}
 	if raw, err := os.ReadFile(filepath.Join(home, "auth.json")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 		return bytes.TrimSpace(raw), true
 	}
-	if codexConfigUsesKeychain(home) {
-		acct := codexKeychainAccount(home)
-		if acct != "" {
-			tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			defer cancel()
-			stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "Codex Auth", "-a", acct, "-w")
-			if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
-				return bytes.TrimSpace(stdout), true
-			}
+	if codexCredStoreMode(home) != "keyring" {
+		if raw, ok := readKeychain(); ok {
+			return raw, true
 		}
 	}
 	return nil, false

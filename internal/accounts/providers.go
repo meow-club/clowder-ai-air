@@ -705,6 +705,7 @@ func (m *Manager) DeleteProvider(ctx context.Context, id string) ([]string, erro
 	removedBindings := make([]string, 0, len(removed.Keys))
 	for _, k := range removed.Keys {
 		delete(m.providerProbes, providerKeyProbeCacheKey(removed.ID, k.ID))
+		m.removeProviderKeyProfileDirs(removed.ID, k.ID)
 		removedBindings = append(removedBindings, providerBindingID(removed.ID, k.ID))
 	}
 
@@ -900,6 +901,7 @@ func (m *Manager) DeleteProviderKey(ctx context.Context, providerID, keyID strin
 	wasActive := p.Keys[kIdx].Active
 	p.Keys = append(p.Keys[:kIdx], p.Keys[kIdx+1:]...)
 	delete(m.providerProbes, providerKeyProbeCacheKey(providerID, keyID))
+	m.removeProviderKeyProfileDirs(providerID, keyID)
 	if wasActive && len(p.Keys) > 0 {
 		p.Keys[0].Active = true
 	}
@@ -1608,17 +1610,58 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 			return PreparedRuntime{}, err
 		}
 		hostDir := m.piAgentDirFn()
-		symlinkHostItems(hostDir, profileDir, "settings.json", "models.json", "extensions", "skills", "AGENTS.md", "prompts")
+		symlinkHostItems(hostDir, profileDir, "settings.json", "mcp.json", "extensions", "skills", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "prompts")
+		slug := prov.nativeSlug()
 		authDoc := map[string]any{}
 		if hostDir != "" {
 			authDoc = readJSONObjectFile(filepath.Join(hostDir, "auth.json"))
 		}
-		authDoc[prov.nativeSlug()] = map[string]any{
+		authDoc[slug] = map[string]any{
 			"type": "api_key",
 			"key":  key.APIKey,
 		}
 		if err := writeJSONObjectFile(filepath.Join(profileDir, "auth.json"), authDoc); err != nil {
 			return PreparedRuntime{}, err
+		}
+		// Materialize a dedicated models.json (instead of symlinking host models.json) when
+		// the host file defines apiKey for this provider or when this provider needs a custom
+		// models.json entry, so the bound key is never shadowed by the host active key.
+		modelsDst := filepath.Join(profileDir, "models.json")
+		if info, err := os.Lstat(modelsDst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(modelsDst)
+		}
+		modelsDoc := map[string]any{}
+		if hostDir != "" {
+			modelsDoc = readJSONObjectFile(filepath.Join(hostDir, "models.json"))
+		}
+		provMap, _ := modelsDoc["providers"].(map[string]any)
+		if existing, ok := provMap[slug].(map[string]any); ok {
+			existing["apiKey"] = key.APIKey
+			provMap[slug] = existing
+			modelsDoc["providers"] = provMap
+		} else if needsPiModelsEntry(prov) {
+			if provMap == nil {
+				provMap = map[string]any{}
+			}
+			modelObjs := make([]map[string]any, 0, len(prov.Models))
+			for _, mid := range prov.Models {
+				modelObjs = append(modelObjs, map[string]any{"id": mid, "name": mid})
+			}
+			entry := map[string]any{
+				"baseUrl": prov.BaseURL,
+				"apiKey":  key.APIKey,
+				"api":     normalizeProtocol(prov.Protocol),
+			}
+			if len(modelObjs) > 0 {
+				entry["models"] = modelObjs
+			}
+			provMap[slug] = entry
+			modelsDoc["providers"] = provMap
+		}
+		if len(modelsDoc) > 0 {
+			if err := writeJSONObjectFile(modelsDst, modelsDoc); err != nil {
+				return PreparedRuntime{}, err
+			}
 		}
 		return PreparedRuntime{
 			AccountID:    bindingID,
@@ -1636,10 +1679,14 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 		if hostAuth := m.opencodeAuthPathFn(); hostAuth != "" {
 			authDoc = readJSONObjectFile(hostAuth)
 		}
-		authDoc[prov.nativeSlug()] = map[string]any{
+		entry := map[string]any{
 			"type": "api",
 			"key":  key.APIKey,
 		}
+		if prov.BaseURL != "" && prov.Preset == "custom" {
+			entry["baseURL"] = prov.BaseURL
+		}
+		authDoc[prov.nativeSlug()] = entry
 		if err := writeJSONObjectFile(filepath.Join(ocDir, "auth.json"), authDoc); err != nil {
 			return PreparedRuntime{}, err
 		}
@@ -1665,5 +1712,18 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 			}, nil
 		}
 		return PreparedRuntime{}, fmt.Errorf("CLI %q 暂不支持绑定 API 服务商密钥", adapter)
+	}
+}
+
+func (m *Manager) removeProviderKeyProfileDirs(providerID, keyID string) {
+	if m == nil || m.vaultPath == "" || providerID == "" || keyID == "" {
+		return
+	}
+	sub := "provkey-" + providerID + "-" + keyID
+	for _, adp := range []string{AdapterPi, AdapterOpenCode, AdapterDeepSeek} {
+		_ = os.RemoveAll(m.accountProfileDir(adp, sub))
+	}
+	for adp := range snapshotPluginProviderSyncers() {
+		_ = os.RemoveAll(m.accountProfileDir(adp, sub))
 	}
 }

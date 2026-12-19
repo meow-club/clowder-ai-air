@@ -33,6 +33,7 @@ type Manager struct {
 	mu                  sync.Mutex
 	quotas              map[string]AccountQuota
 	providerProbes      map[string]APIProviderKeyProbe
+	profileActiveCount  map[string]int
 	onSwitchFns         []func(adapter string)
 	liveSyncTTL         time.Duration
 	capsCacheTTL        time.Duration
@@ -981,7 +982,11 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 		v.DismissedLive[target.ID] = target.Adapter
 	}
 	delete(m.quotas, target.ID)
-	_ = os.RemoveAll(m.accountProfileDir(target.Adapter, target.ID))
+	profileDir := m.accountProfileDir(target.Adapter, target.ID)
+	if target.Adapter == AdapterClaude {
+		m.deleteClaudeKeychainEntries(ctx, profileDir, true)
+	}
+	_ = os.RemoveAll(profileDir)
 	return m.writeVaultLocked(v)
 }
 

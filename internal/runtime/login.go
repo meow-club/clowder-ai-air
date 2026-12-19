@@ -1162,13 +1162,9 @@ func checkKimiAuth(_ context.Context, _ string) AuthStatus {
 			return AuthStatus{State: AuthStateLoggedIn, Account: envKey}
 		}
 	}
-	shareDir := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR"))
+	shareDir := KimiHomeDir()
 	if shareDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return AuthStatus{State: AuthStateUnknown}
-		}
-		shareDir = filepath.Join(home, ".kimi")
+		return AuthStatus{State: AuthStateUnknown}
 	}
 	for _, credName := range []string{"credentials.json", "auth.json"} {
 		if raw, err := os.ReadFile(filepath.Join(shareDir, credName)); err == nil {
@@ -1502,13 +1498,9 @@ func checkGeminiAuth(_ context.Context, _ string) AuthStatus {
 	if strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")) != "" && strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")) != "" {
 		return AuthStatus{State: AuthStateLoggedIn, Account: "Vertex AI"}
 	}
-	geminiHome := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME"))
+	geminiHome := GeminiConfigDir()
 	if geminiHome == "" {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return AuthStatus{State: AuthStateUnknown}
-		}
-		geminiHome = filepath.Join(home, ".gemini")
+		return AuthStatus{State: AuthStateUnknown}
 	}
 	var activeEmail string
 	if raw, err := os.ReadFile(filepath.Join(geminiHome, "google_accounts.json")); err == nil {

@@ -1,0 +1,357 @@
+package accounts
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAllIsolatedRuntimesPreserveLibraryAndProviderOverrides(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.allowKeychain = false
+
+	// 1. Gemini CLI: PrepareRuntime must place config/auth under $GEMINI_CLI_HOME/.gemini/
+	hostGemini := filepath.Join(tmp, "host-gemini")
+	if err := os.MkdirAll(filepath.Join(hostGemini, "skills", "s1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(hostGemini, "GEMINI.md"), []byte("# gemini rules\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostGemini, "settings.json"), []byte(`{"mcpServers":{"demo":{}}}`), 0o600)
+	m.geminiHomeFn = func() string { return hostGemini }
+
+	gemAcc, err := m.AddTokenAccount(ctx, AdapterGemini, `{"access_token":"tok-gem","refresh_token":"ref-gem"}`, "GemWork")
+	if err != nil {
+		t.Fatalf("AddToken gemini: %v", err)
+	}
+	gemPrep, err := m.PrepareAccountRuntime(ctx, AdapterGemini, gemAcc.ID)
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime gemini: %v", err)
+	}
+	defer gemPrep.Cleanup()
+	gemRoot := gemPrep.ExtraEnv["GEMINI_CLI_HOME"]
+	if gemRoot == "" {
+		t.Fatalf("expected GEMINI_CLI_HOME env")
+	}
+	if _, err := os.Stat(filepath.Join(gemRoot, ".gemini", "oauth_creds.json")); err != nil {
+		t.Fatalf("expected oauth_creds.json under $GEMINI_CLI_HOME/.gemini/: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(gemRoot, ".gemini", "GEMINI.md")); err != nil {
+		t.Fatalf("expected GEMINI.md under $GEMINI_CLI_HOME/.gemini/: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(gemRoot, ".gemini", "settings.json")); err != nil {
+		t.Fatalf("expected settings.json under $GEMINI_CLI_HOME/.gemini/: %v", err)
+	}
+
+	// 2. Grok: AGENTS.md and config.toml (MCP) must be preserved
+	hostGrok := filepath.Join(tmp, "host-grok")
+	_ = os.MkdirAll(hostGrok, 0o700)
+	_ = os.WriteFile(filepath.Join(hostGrok, "AGENTS.md"), []byte("# grok rules\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostGrok, "config.toml"), []byte("[mcp_servers.demo]\n"), 0o600)
+	m.grokHomeFn = func() string { return hostGrok }
+	grokAcc, err := m.AddTokenAccount(ctx, AdapterGrok, "xai-test-key-123456", "GrokKey")
+	if err != nil {
+		t.Fatalf("AddToken grok: %v", err)
+	}
+	grokPrep, err := m.PrepareAccountRuntime(ctx, AdapterGrok, grokAcc.ID)
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime grok: %v", err)
+	}
+	defer grokPrep.Cleanup()
+	for _, want := range []string{"AGENTS.md", "config.toml"} {
+		if _, err := os.Stat(filepath.Join(grokPrep.ExtraEnv["GROK_HOME"], want)); err != nil {
+			t.Fatalf("grok isolated profile missing %s: %v", want, err)
+		}
+	}
+
+	// 3. Kimi: AGENTS.md preserved and both KIMI_SHARE_DIR & KIMI_CODE_HOME set
+	hostKimi := filepath.Join(tmp, "host-kimi")
+	_ = os.MkdirAll(hostKimi, 0o700)
+	_ = os.WriteFile(filepath.Join(hostKimi, "AGENTS.md"), []byte("# kimi rules\n"), 0o600)
+	m.kimiHomeFn = func() string { return hostKimi }
+	kimiAcc, err := m.AddTokenAccount(ctx, AdapterKimi, "sk-kimi-test-123456", "KimiKey")
+	if err != nil {
+		t.Fatalf("AddToken kimi: %v", err)
+	}
+	kimiPrep, err := m.PrepareAccountRuntime(ctx, AdapterKimi, kimiAcc.ID)
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime kimi: %v", err)
+	}
+	defer kimiPrep.Cleanup()
+	if kimiPrep.ExtraEnv["KIMI_CODE_HOME"] == "" || kimiPrep.ExtraEnv["KIMI_CODE_HOME"] != kimiPrep.ExtraEnv["KIMI_SHARE_DIR"] {
+		t.Fatalf("expected KIMI_CODE_HOME == KIMI_SHARE_DIR, got %+v", kimiPrep.ExtraEnv)
+	}
+	if _, err := os.Stat(filepath.Join(kimiPrep.ExtraEnv["KIMI_SHARE_DIR"], "AGENTS.md")); err != nil {
+		t.Fatalf("kimi isolated profile missing AGENTS.md: %v", err)
+	}
+
+	// 4. DeepSeek DSH: profiles/ and settings.yaml preserved for YAML credentials
+	hostDSH := filepath.Join(tmp, "host-dsh")
+	_ = os.MkdirAll(filepath.Join(hostDSH, "profiles", "acp"), 0o700)
+	_ = os.WriteFile(filepath.Join(hostDSH, "profiles", "acp", "cordis.patch.yml"), []byte("mcp: {}\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(hostDSH, "settings.yaml"), []byte("llm-pi-ai: {}\n"), 0o600)
+	m.dshHomeFn = func() string { return hostDSH }
+	dshAuth, _ := json.Marshal(dshStoredAuth{YAML: "api_key: sk-dsh-yaml\n"})
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	v.Accounts = append(v.Accounts, Account{
+		ID:       "deepseek-yaml-test",
+		Adapter:  AdapterDeepSeek,
+		User:     "dsh-yaml",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Auth:     dshAuth,
+	})
+	_ = m.writeVaultLocked(v)
+	m.mu.Unlock()
+	dshPrep, err := m.PrepareAccountRuntime(ctx, AdapterDeepSeek, "deepseek-yaml-test")
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime dsh: %v", err)
+	}
+	defer dshPrep.Cleanup()
+	for _, rel := range []string{filepath.Join("profiles", "acp", "cordis.patch.yml"), "settings.yaml"} {
+		if _, err := os.Stat(filepath.Join(dshPrep.ExtraEnv["DSH_HOME"], rel)); err != nil {
+			t.Fatalf("dsh isolated profile missing %s: %v", rel, err)
+		}
+	}
+
+	// 5. Claude: host mcpServers updates propagate on subsequent turns even when profile .claude.json already exists
+	hostClaudeDir := filepath.Join(tmp, "host-claude")
+	hostClaudeProf := filepath.Join(tmp, "host-claude.json")
+	_ = os.MkdirAll(hostClaudeDir, 0o700)
+	_ = os.WriteFile(hostClaudeProf, []byte(`{"mcpServers":{"initial":{"command":"echo"}}}`), 0o600)
+	m.claudeDirFn = func() string { return hostClaudeDir }
+	m.claudeProfilePathFn = func() string { return hostClaudeProf }
+	m.mu.Lock()
+	v = m.readVaultLocked()
+	v.Accounts = append(v.Accounts, Account{
+		ID:       "claude-mcp-test",
+		Adapter:  AdapterClaude,
+		User:     "claude@example.com",
+		Email:    "claude@example.com",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Auth:     json.RawMessage(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-a","refreshToken":"ref-a"}}`),
+		Profile:  json.RawMessage(`{"emailAddress":"claude@example.com"}`),
+	})
+	_ = m.writeVaultLocked(v)
+	m.mu.Unlock()
+
+	clPrep1, err := m.PrepareAccountRuntime(ctx, AdapterClaude, "claude-mcp-test")
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime claude 1: %v", err)
+	}
+	clPrep1.Cleanup()
+	// Host adds a second MCP server later
+	_ = os.WriteFile(hostClaudeProf, []byte(`{"mcpServers":{"initial":{"command":"echo"},"clowder-browser":{"command":"clowder"}}}`), 0o600)
+	clPrep2, err := m.PrepareAccountRuntime(ctx, AdapterClaude, "claude-mcp-test")
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime claude 2: %v", err)
+	}
+	defer clPrep2.Cleanup()
+	gotProf, err := os.ReadFile(filepath.Join(clPrep2.ExtraEnv["CLAUDE_CONFIG_DIR"], ".claude.json"))
+	if err != nil || !strings.Contains(string(gotProf), "clowder-browser") {
+		t.Fatalf("expected updated host mcpServers propagated to claude profile, got %q (err=%v)", string(gotProf), err)
+	}
+
+	// 6. Pi provkey: dedicated models.json overrides host active apiKey, and DeleteProviderKey removes disk profile dir
+	hostPi := filepath.Join(tmp, "host-pi")
+	_ = os.MkdirAll(hostPi, 0o700)
+	_ = os.WriteFile(filepath.Join(hostPi, "mcp.json"), []byte(`{}`), 0o600)
+	m.piAgentDirFn = func() string { return hostPi }
+	hostOC := filepath.Join(tmp, "host-oc", "auth.json")
+	m.opencodeAuthPathFn = func() string { return hostOC }
+
+	provView, err := m.CreateProvider(ctx, CreateAPIProviderRequest{
+		Preset:   "custom",
+		Name:     "MyGateway",
+		Protocol: "openai-completions",
+		BaseURL:  "https://gw.example.com/v1",
+		Models:   []string{"gw-1"},
+		APIKey:   "sk-primary-key-111111",
+		Targets:  map[string]bool{AdapterPi: true, AdapterOpenCode: true},
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider: %v", err)
+	}
+	provView, err = m.AddProviderKey(ctx, provView.ID, AddAPIProviderKeyRequest{
+		Alias:  "Key 2",
+		APIKey: "sk-secondary-key-222222",
+	})
+	if err != nil {
+		t.Fatalf("AddProviderKey: %v", err)
+	}
+	key2ID := provView.Keys[1].ID
+	bindID := providerBindingID(provView.ID, key2ID)
+
+	piPrep, err := m.PrepareAccountRuntime(ctx, AdapterPi, bindID)
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime pi provkey: %v", err)
+	}
+	piModelsRaw, err := os.ReadFile(filepath.Join(piPrep.ProfileDir, "models.json"))
+	if err != nil {
+		t.Fatalf("read pi isolated models.json: %v", err)
+	}
+	if !strings.Contains(string(piModelsRaw), "sk-secondary-key-222222") || strings.Contains(string(piModelsRaw), "sk-primary-key-111111") {
+		t.Fatalf("expected pi isolated models.json to use bound secondary key, got %s", string(piModelsRaw))
+	}
+	if _, err := os.Stat(filepath.Join(piPrep.ProfileDir, "mcp.json")); err != nil {
+		t.Fatalf("pi isolated profile missing mcp.json: %v", err)
+	}
+
+	ocPrep, err := m.PrepareAccountRuntime(ctx, AdapterOpenCode, bindID)
+	if err != nil {
+		t.Fatalf("PrepareAccountRuntime opencode provkey: %v", err)
+	}
+	ocAuthRaw, err := os.ReadFile(filepath.Join(ocPrep.ProfileDir, "opencode", "auth.json"))
+	if err != nil || !strings.Contains(string(ocAuthRaw), "https://gw.example.com/v1") {
+		t.Fatalf("expected opencode custom provkey auth.json to preserve baseURL, got %q (err=%v)", string(ocAuthRaw), err)
+	}
+
+	if _, _, err := m.DeleteProviderKey(ctx, provView.ID, key2ID); err != nil {
+		t.Fatalf("DeleteProviderKey: %v", err)
+	}
+	if _, err := os.Stat(piPrep.ProfileDir); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted provkey pi profile dir removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(ocPrep.ProfileDir); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted provkey opencode profile dir removed, stat err=%v", err)
+	}
+}
+
+func TestConcurrentProfileTurnsPreserveRotatedTokenAndRespectManualSwitch(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	hostCodex := filepath.Join(tmp, "host-codex")
+	_ = os.MkdirAll(hostCodex, 0o700)
+
+	tokenA1 := `{"tokens":{"access_token":"at-a1","refresh_token":"rt-a1","id_token":""},"email":"a@example.com"}`
+	tokenA2 := `{"tokens":{"access_token":"at-a2","refresh_token":"rt-a2","id_token":""},"email":"a@example.com"}`
+	tokenB1 := `{"tokens":{"access_token":"at-b1","refresh_token":"rt-b1","id_token":""},"email":"b@example.com"}`
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.allowKeychain = false
+	m.codexHomeFn = func() string { return hostCodex }
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	v.Accounts = []Account{
+		{ID: "codex-a", Adapter: AdapterCodex, User: "a@example.com", Email: "a@example.com", AuthKind: AuthKindOAuth, InPool: true, Auth: json.RawMessage(tokenA1)},
+		{ID: "codex-b", Adapter: AdapterCodex, User: "b@example.com", Email: "b@example.com", AuthKind: AuthKindOAuth, InPool: true, Auth: json.RawMessage(tokenB1)},
+	}
+	_ = m.writeVaultLocked(v)
+	m.mu.Unlock()
+	_ = os.WriteFile(filepath.Join(hostCodex, "auth.json"), []byte(tokenA1), 0o600)
+
+	// Turn 1 starts on account A (currently host active).
+	prep1, err := m.PrepareAccountRuntime(ctx, AdapterCodex, "codex-a")
+	if err != nil {
+		t.Fatalf("prep1: %v", err)
+	}
+	// Mid-turn, Codex rotates refresh token on disk: rt-a1 -> rt-a2.
+	if err := os.WriteFile(filepath.Join(prep1.ProfileDir, "auth.json"), []byte(tokenA2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 2 starts concurrently on the SAME account A before Turn 1 finishes.
+	prep2, err := m.PrepareAccountRuntime(ctx, AdapterCodex, "codex-a")
+	if err != nil {
+		t.Fatalf("prep2: %v", err)
+	}
+	// Disk auth.json MUST still hold rt-a2 (not overwritten back to stale rt-a1).
+	diskNow, _ := os.ReadFile(filepath.Join(prep1.ProfileDir, "auth.json"))
+	if !strings.Contains(string(diskNow), "rt-a2") {
+		t.Fatalf("concurrent Turn 2 clobbered rotated refresh token: %s", string(diskNow))
+	}
+
+	// User manually switches host Codex to account B while Turn 1 is still running.
+	if err := os.WriteFile(filepath.Join(hostCodex, "auth.json"), []byte(tokenB1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 1 finishes and cleans up: vault must receive rt-a2, but host must remain on B!
+	prep1.Cleanup()
+	prep2.Cleanup()
+
+	hostAfter, _ := os.ReadFile(filepath.Join(hostCodex, "auth.json"))
+	if !strings.Contains(string(hostAfter), "rt-b1") {
+		t.Fatalf("Turn 1 cleanup reverted manual host switch back from B: %s", string(hostAfter))
+	}
+	m.mu.Lock()
+	vAfter := m.readVaultLocked()
+	m.mu.Unlock()
+	idx := findAccountIndex(vAfter.Accounts, "codex-a", AdapterCodex)
+	if idx < 0 || !strings.Contains(string(vAfter.Accounts[idx].Auth), "rt-a2") {
+		t.Fatalf("expected vault to persist rotated rt-a2, got %s", string(vAfter.Accounts[idx].Auth))
+	}
+}
+
+func TestClaudeIsolatedImportReadsAndDeletesHashedMacOSKeychain(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS Keychain test")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+	isoDir := filepath.Join(tmp, "clowder-claude-login-xyz")
+	_ = os.MkdirAll(isoDir, 0o700)
+	_ = os.WriteFile(filepath.Join(isoDir, ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"kc@example.com"}}`), 0o600)
+
+	wantSvc := claudeKeychainServices(isoDir, true)[0]
+	deletedSvcs := map[string]bool{}
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.allowKeychain = true
+	m.runCmdFn = func(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, []byte, error) {
+		if name == "security" && len(args) >= 3 && args[0] == "find-generic-password" && args[1] == "-s" && args[2] == wantSvc {
+			return []byte(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kc","refreshToken":"rt-kc","subscriptionType":"max"}}`), nil, nil
+		}
+		if name == "security" && len(args) >= 3 && args[0] == "delete-generic-password" && args[1] == "-s" {
+			deletedSvcs[args[2]] = true
+			return nil, nil, nil
+		}
+		return nil, nil, errors.New("not found")
+	}
+
+	acc, err := (claudeDriver{}).ImportFromIsolatedDir(ctx, m, isoDir, "Work")
+	if err != nil {
+		t.Fatalf("ImportFromIsolatedDir macOS keychain: %v", err)
+	}
+	if acc.Email != "kc@example.com" {
+		t.Fatalf("expected email kc@example.com, got %q", acc.Email)
+	}
+	if !deletedSvcs[wantSvc] {
+		t.Fatalf("expected orphan keychain entry %q deleted after import, got %v", wantSvc, deletedSvcs)
+	}
+}
+
+func TestLinkOrCopyFallbackRefreshesUpdatedFile(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "AGENTS.md")
+	dstFile := filepath.Join(dstDir, "AGENTS.md")
+	failSymlink := func(_, _ string) error { return errors.New("no symlink") }
+
+	_ = os.WriteFile(srcFile, []byte("v1"), 0o600)
+	if err := linkOrCopyIfMissing(srcFile, dstFile, failSymlink); err != nil {
+		t.Fatal(err)
+	}
+	// Update src file with a newer timestamp and different size
+	future := time.Now().Add(2 * time.Second)
+	_ = os.WriteFile(srcFile, []byte("v2-updated-rules"), 0o600)
+	_ = os.Chtimes(srcFile, future, future)
+
+	if err := linkOrCopyIfMissing(srcFile, dstFile, failSymlink); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(dstFile)
+	if string(got) != "v2-updated-rules" {
+		t.Fatalf("expected copy-fallback file refreshed to v2-updated-rules, got %q", string(got))
+	}
+}

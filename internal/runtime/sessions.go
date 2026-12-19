@@ -23,20 +23,71 @@ import (
 // SessionScanDirs locates native local CLI session directories.
 // Empty fields default to the standard user home locations.
 type SessionScanDirs struct {
-	ClaudeDir      string
-	CodexDir       string
-	AntigravityDir string
-	GeminiDir      string
+	ClaudeDir            string
+	CodexDir             string
+	AntigravityDir       string
+	GeminiDir            string
+	ExtraClaudeDirs      []string
+	ExtraCodexDirs       []string
+	ExtraAntigravityDirs []string
+	ExtraGeminiDirs      []string
 }
 
 func DefaultSessionScanDirs() SessionScanDirs {
-	home, _ := os.UserHomeDir()
-	return SessionScanDirs{
-		ClaudeDir:      filepath.Join(home, ".claude", "projects"),
-		CodexDir:       filepath.Join(home, ".codex", "sessions"),
-		AntigravityDir: filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
-		GeminiDir:      filepath.Join(home, ".gemini", "tmp"),
+	hostHome := ResolveHostHomeDir()
+	claudeBase := ClaudeConfigDir()
+	codexBase := CodexHomeDir()
+	geminiBase := GeminiConfigDir()
+
+	dirs := SessionScanDirs{
+		ClaudeDir:      filepath.Join(claudeBase, "projects"),
+		CodexDir:       filepath.Join(codexBase, "sessions"),
+		AntigravityDir: filepath.Join(hostHome, ".gemini", "antigravity-cli", "brain"),
+		GeminiDir:      filepath.Join(geminiBase, "tmp"),
 	}
+	if claudeBase == "" {
+		dirs.ClaudeDir = ""
+	}
+	if codexBase == "" {
+		dirs.CodexDir = ""
+	}
+	if hostHome == "" {
+		dirs.AntigravityDir = ""
+	}
+	if geminiBase == "" {
+		dirs.GeminiDir = ""
+	}
+
+	// Also include sessions stored under Clowder's persistent account-profiles/.
+	dataDir := ""
+	if p := strings.TrimSpace(os.Getenv("CLOWDER_DATA_PATH")); p != "" {
+		dataDir = filepath.Dir(p)
+	} else if hostHome != "" {
+		dataDir = filepath.Join(hostHome, ".clowder-l")
+	}
+	if dataDir != "" {
+		profilesRoot := filepath.Join(dataDir, "account-profiles")
+		appendProfileSubdirs := func(adapter, sub string, dst *[]string) {
+			entries, err := os.ReadDir(filepath.Join(profilesRoot, adapter))
+			if err != nil {
+				return
+			}
+			for _, ent := range entries {
+				if !ent.IsDir() {
+					continue
+				}
+				p := filepath.Join(profilesRoot, adapter, ent.Name(), sub)
+				if info, err := os.Stat(p); err == nil && info.IsDir() {
+					*dst = append(*dst, p)
+				}
+			}
+		}
+		appendProfileSubdirs("claude", "projects", &dirs.ExtraClaudeDirs)
+		appendProfileSubdirs("codex", "sessions", &dirs.ExtraCodexDirs)
+		appendProfileSubdirs("antigravity", filepath.Join(".gemini", "antigravity-cli", "brain"), &dirs.ExtraAntigravityDirs)
+		appendProfileSubdirs("gemini", filepath.Join(".gemini", "tmp"), &dirs.ExtraGeminiDirs)
+	}
+	return dirs
 }
 
 // NormalizeSessionSource maps source aliases ("agy" -> "antigravity") to canonical names.
@@ -300,79 +351,111 @@ func discoverSessionFiles(dirs SessionScanDirs, source string, since time.Time, 
 		return source == "all" || source == name
 	}
 
-	if want("claude") && dirs.ClaudeDir != "" {
-		_ = filepath.WalkDir(dirs.ClaudeDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil
+	seenKey := map[string]bool{}
+	collectDirs := func(primary string, extras []string) []string {
+		var res []string
+		add := func(d string) {
+			d = strings.TrimSpace(d)
+			if d == "" {
+				return
 			}
-			if d.IsDir() {
-				if d.Name() == "subagents" {
-					return filepath.SkipDir
+			clean := filepath.Clean(d)
+			for _, ex := range res {
+				if procutil.SamePath(ex, clean) {
+					return
 				}
-				return nil
 			}
-			if !strings.HasSuffix(d.Name(), ".jsonl") {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil || info.Size() == 0 {
-				return nil
-			}
-			if !since.IsZero() && info.ModTime().Before(since) {
-				return nil
-			}
-			sid := strings.TrimSuffix(d.Name(), ".jsonl")
-			if _, skip := exclude[sid]; skip {
-				return nil
-			}
-			out = append(out, sessionFile{
-				Source:    "claude",
-				SessionID: sid,
-				Path:      path,
-				ModTime:   info.ModTime(),
-			})
-			return nil
-		})
+			res = append(res, clean)
+		}
+		add(primary)
+		for _, e := range extras {
+			add(e)
+		}
+		return res
 	}
 
-	if want("codex") && dirs.CodexDir != "" {
-		_ = filepath.WalkDir(dirs.CodexDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+	if want("claude") {
+		for _, dir := range collectDirs(dirs.ClaudeDir, dirs.ExtraClaudeDirs) {
+			_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					if d.Name() == "subagents" {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if !strings.HasSuffix(d.Name(), ".jsonl") {
+					return nil
+				}
+				info, err := d.Info()
+				if err != nil || info.Size() == 0 {
+					return nil
+				}
+				if !since.IsZero() && info.ModTime().Before(since) {
+					return nil
+				}
+				sid := strings.TrimSuffix(d.Name(), ".jsonl")
+				if _, skip := exclude[sid]; skip || seenKey["claude:"+sid] {
+					return nil
+				}
+				seenKey["claude:"+sid] = true
+				out = append(out, sessionFile{
+					Source:    "claude",
+					SessionID: sid,
+					Path:      path,
+					ModTime:   info.ModTime(),
+				})
 				return nil
-			}
-			info, err := d.Info()
-			if err != nil || info.Size() == 0 {
-				return nil
-			}
-			if !since.IsZero() && info.ModTime().Before(since) {
-				return nil
-			}
-			sid := extractCodexSessionIDFromFilename(d.Name())
-			if _, skip := exclude[sid]; skip {
-				return nil
-			}
-			out = append(out, sessionFile{
-				Source:    "codex",
-				SessionID: sid,
-				Path:      path,
-				ModTime:   info.ModTime(),
 			})
-			return nil
-		})
+		}
 	}
 
-	if want("antigravity") && dirs.AntigravityDir != "" {
-		entries, err := os.ReadDir(dirs.AntigravityDir)
-		if err == nil {
+	if want("codex") {
+		for _, dir := range collectDirs(dirs.CodexDir, dirs.ExtraCodexDirs) {
+			_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+					return nil
+				}
+				info, err := d.Info()
+				if err != nil || info.Size() == 0 {
+					return nil
+				}
+				if !since.IsZero() && info.ModTime().Before(since) {
+					return nil
+				}
+				sid := extractCodexSessionIDFromFilename(d.Name())
+				if _, skip := exclude[sid]; skip || seenKey["codex:"+sid] {
+					return nil
+				}
+				seenKey["codex:"+sid] = true
+				out = append(out, sessionFile{
+					Source:    "codex",
+					SessionID: sid,
+					Path:      path,
+					ModTime:   info.ModTime(),
+				})
+				return nil
+			})
+		}
+	}
+
+	if want("antigravity") {
+		for _, dir := range collectDirs(dirs.AntigravityDir, dirs.ExtraAntigravityDirs) {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
 			for _, ent := range entries {
 				if !ent.IsDir() {
 					continue
 				}
 				convID := ent.Name()
-				if _, skip := exclude[convID]; skip {
+				if _, skip := exclude[convID]; skip || seenKey["antigravity:"+convID] {
 					continue
 				}
-				p := filepath.Join(dirs.AntigravityDir, convID, ".system_generated", "logs", "transcript.jsonl")
+				p := filepath.Join(dir, convID, ".system_generated", "logs", "transcript.jsonl")
 				info, err := os.Stat(p)
 				if err != nil || info.IsDir() || info.Size() == 0 {
 					continue
@@ -380,6 +463,7 @@ func discoverSessionFiles(dirs SessionScanDirs, source string, since time.Time, 
 				if !since.IsZero() && info.ModTime().Before(since) {
 					continue
 				}
+				seenKey["antigravity:"+convID] = true
 				out = append(out, sessionFile{
 					Source:    "antigravity",
 					SessionID: convID,
@@ -390,33 +474,36 @@ func discoverSessionFiles(dirs SessionScanDirs, source string, since time.Time, 
 		}
 	}
 
-	if want("gemini") && dirs.GeminiDir != "" {
-		_ = filepath.WalkDir(dirs.GeminiDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+	if want("gemini") {
+		for _, dir := range collectDirs(dirs.GeminiDir, dirs.ExtraGeminiDirs) {
+			_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return nil
+				}
+				if !strings.HasSuffix(d.Name(), ".json") || !strings.Contains(filepath.ToSlash(path), "/chats/") {
+					return nil
+				}
+				info, err := d.Info()
+				if err != nil || info.Size() == 0 {
+					return nil
+				}
+				if !since.IsZero() && info.ModTime().Before(since) {
+					return nil
+				}
+				sid := strings.TrimSuffix(d.Name(), ".json")
+				if _, skip := exclude[sid]; skip || seenKey["gemini:"+sid] {
+					return nil
+				}
+				seenKey["gemini:"+sid] = true
+				out = append(out, sessionFile{
+					Source:    "gemini",
+					SessionID: sid,
+					Path:      path,
+					ModTime:   info.ModTime(),
+				})
 				return nil
-			}
-			if !strings.HasSuffix(d.Name(), ".json") || !strings.Contains(filepath.ToSlash(path), "/chats/") {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil || info.Size() == 0 {
-				return nil
-			}
-			if !since.IsZero() && info.ModTime().Before(since) {
-				return nil
-			}
-			sid := strings.TrimSuffix(d.Name(), ".json")
-			if _, skip := exclude[sid]; skip {
-				return nil
-			}
-			out = append(out, sessionFile{
-				Source:    "gemini",
-				SessionID: sid,
-				Path:      path,
-				ModTime:   info.ModTime(),
 			})
-			return nil
-		})
+		}
 	}
 
 	sort.Slice(out, func(i, j int) bool {

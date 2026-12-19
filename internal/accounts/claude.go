@@ -45,25 +45,99 @@ type claudeProfilePayload struct {
 }
 
 func defaultClaudeDir() string {
-	if v := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".claude")
+	return clowderruntime.ClaudeConfigDir()
 }
 
 func defaultClaudeProfilePath(claudeDir string) string {
 	if v := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); v != "" {
 		return filepath.Join(v, ".claude.json")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := clowderruntime.ResolveHostHomeDir()
+	if home == "" {
 		return filepath.Join(claudeDir, ".claude.json")
 	}
 	return filepath.Join(home, ".claude.json")
+}
+
+// claudeKeychainServices returns the macOS Keychain service name(s) Claude Code uses
+// for claudeDir. Default ~/.claude uses "Claude Code-credentials"; custom CLAUDE_CONFIG_DIR
+// uses "Claude Code-credentials-<first 8 hex chars of sha256(dir)>".
+func claudeKeychainServices(claudeDir string, customDir bool) []string {
+	if !customDir && strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")) == "" {
+		return []string{"Claude Code-credentials"}
+	}
+	dir := strings.TrimSpace(claudeDir)
+	if dir == "" {
+		return []string{"Claude Code-credentials"}
+	}
+	var out []string
+	addForPath := func(p string) {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" {
+			return
+		}
+		sum := sha256.Sum256([]byte(p))
+		svc := "Claude Code-credentials-" + hex.EncodeToString(sum[:])[:8]
+		for _, ex := range out {
+			if ex == svc {
+				return
+			}
+		}
+		out = append(out, svc)
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		addForPath(abs)
+		if real, err := filepath.EvalSymlinks(abs); err == nil && real != "" {
+			addForPath(real)
+		}
+	} else {
+		addForPath(dir)
+	}
+	return out
+}
+
+func (m *Manager) readClaudeKeychainRaw(ctx context.Context, claudeDir string, customDir bool) ([]byte, bool) {
+	if runtime.GOOS != "darwin" || !m.allowKeychain {
+		return nil, false
+	}
+	for _, svc := range claudeKeychainServices(claudeDir, customDir) {
+		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", svc, "-w")
+		cancel()
+		if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
+			return bytes.TrimSpace(stdout), true
+		}
+	}
+	return nil, false
+}
+
+func (m *Manager) writeClaudeKeychainRaw(ctx context.Context, claudeDir string, customDir bool, authRaw []byte) error {
+	if runtime.GOOS != "darwin" || !m.allowKeychain {
+		return errKeyringUnsupported
+	}
+	userName := strings.TrimSpace(os.Getenv("USER"))
+	if userName == "" {
+		userName = "claude"
+	}
+	services := claudeKeychainServices(claudeDir, customDir)
+	if len(services) == 0 {
+		return errors.New("empty claude keychain service")
+	}
+	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	_, _, err := m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", services[0], "-a", userName, "-w", string(bytes.TrimSpace(authRaw)))
+	cancel()
+	return err
+}
+
+func (m *Manager) deleteClaudeKeychainEntries(ctx context.Context, claudeDir string, customDir bool) {
+	if runtime.GOOS != "darwin" || !m.allowKeychain || !customDir {
+		return
+	}
+	for _, svc := range claudeKeychainServices(claudeDir, true) {
+		tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, _, _ = m.runCmdFn(tctx, "", nil, "security", "delete-generic-password", "-s", svc)
+		cancel()
+	}
 }
 
 func claudeProfilePathForDir(claudeDir string, customDir bool) string {
@@ -200,13 +274,10 @@ func (m *Manager) readClaudeOAuthLive(ctx context.Context, claudeDir string, cus
 	if raw, err := os.ReadFile(filepath.Join(claudeDir, ".credentials.json")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 		authRaw = bytes.TrimSpace(raw)
 	}
-	// 2. Fallback to macOS Keychain for default host ~/.claude
-	if len(authRaw) == 0 && !customDir && runtime.GOOS == "darwin" && m.allowKeychain {
-		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "Claude Code-credentials", "-w")
-		cancel()
-		if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
-			authRaw = bytes.TrimSpace(stdout)
+	// 2. Fallback to macOS Keychain (supports both default ~/.claude and hashed CLAUDE_CONFIG_DIR).
+	if len(authRaw) == 0 {
+		if kcRaw, ok := m.readClaudeKeychainRaw(ctx, claudeDir, customDir); ok {
+			authRaw = kcRaw
 		}
 	}
 	if len(authRaw) == 0 {
@@ -245,14 +316,7 @@ func (m *Manager) writeClaudeOAuthLive(ctx context.Context, claudeDir string, au
 		}
 	}
 	if runtime.GOOS == "darwin" && m.allowKeychain {
-		userName := strings.TrimSpace(os.Getenv("USER"))
-		if userName == "" {
-			userName = "claude"
-		}
-		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		_, _, err := m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", "Claude Code-credentials", "-a", userName, "-w", string(bytes.TrimSpace(authRaw)))
-		cancel()
-		if err != nil {
+		if err := m.writeClaudeKeychainRaw(ctx, claudeDir, false, authRaw); err != nil {
 			// Ensure file fallback is written if Keychain write fails.
 			if werr := writeFileAtomic(credPath, append(bytes.TrimSpace(authRaw), '\n'), 0o600); werr != nil {
 				return fmt.Errorf("save claude credentials: %w", werr)
@@ -475,10 +539,14 @@ func (claudeDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string,
 	if err != nil {
 		return "", nil, nil, err
 	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real != "" {
+		dir = real
+	}
 	return dir, map[string]string{"CLAUDE_CONFIG_DIR": dir}, []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}, nil
 }
 
 func (claudeDriver) ImportFromIsolatedDir(ctx context.Context, m *Manager, dir, alias string) (Account, error) {
+	defer m.deleteClaudeKeychainEntries(ctx, dir, true)
 	authRaw, profRaw, ok := m.readClaudeOAuthLive(ctx, dir, true)
 	if !ok {
 		return Account{}, errors.New("未在登录目录检测到 Claude 凭证，请确认授权已完成")

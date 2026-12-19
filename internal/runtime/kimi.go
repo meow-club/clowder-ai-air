@@ -303,13 +303,9 @@ func extractKimiThinking(thinking, reasoning, reasoningContent, thought, content
 
 // probeKimiModels reads configured models from ~/.kimi/config.toml (read-only, no subprocess).
 func probeKimiModels(_ context.Context, _ string) (probedModelsResult, bool) {
-	shareDir := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR"))
+	shareDir := KimiHomeDir()
 	if shareDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return probedModelsResult{}, false
-		}
-		shareDir = filepath.Join(home, ".kimi")
+		return probedModelsResult{}, false
 	}
 	raw, err := os.ReadFile(filepath.Join(shareDir, "config.toml"))
 	if err != nil {

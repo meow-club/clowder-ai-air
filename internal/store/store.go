@@ -1073,6 +1073,35 @@ func (s *Store) ClearAgentAccountID(ctx context.Context, accountID string) error
 	return nil
 }
 
+// ClearUnboundAdapterSessions clears cached CLI sessions for all agents using
+// adapter without a dedicated account_id binding (called when the host active
+// account for that adapter is switched so turns start cleanly on the new account).
+func (s *Store) ClearUnboundAdapterSessions(ctx context.Context, adapter string) error {
+	adapter = strings.ToLower(strings.TrimSpace(adapter))
+	if adapter == "" {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id FROM agents WHERE LOWER(adapter) = ? AND TRIM(COALESCE(account_id, '')) = ''`,
+		adapter,
+	)
+	if err != nil {
+		return err
+	}
+	var affected []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			affected = append(affected, id)
+		}
+	}
+	_ = rows.Close()
+	for _, agentID := range affected {
+		_ = s.ClearAllAgentSessions(ctx, agentID)
+	}
+	return nil
+}
+
 func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
 	if err != nil {

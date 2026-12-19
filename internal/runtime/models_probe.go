@@ -655,13 +655,9 @@ func readGeminiDefaultModel() string {
 	if env := strings.TrimSpace(os.Getenv("GEMINI_MODEL")); env != "" {
 		return env
 	}
-	geminiHome := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME"))
+	geminiHome := GeminiConfigDir()
 	if geminiHome == "" {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return ""
-		}
-		geminiHome = filepath.Join(home, ".gemini")
+		return ""
 	}
 	raw, err := os.ReadFile(filepath.Join(geminiHome, "settings.json"))
 	if err != nil {

@@ -190,6 +190,7 @@ type TurnAccountBinding struct {
 	AccountLabel string
 	ExtraEnv     map[string]string
 	StripEnv     []string
+	ResetSession bool
 	Cleanup      func()
 }
 
@@ -2443,6 +2444,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			accountBindErr = bErr
 		} else {
 			executedAccount = strings.TrimSpace(binding.AccountLabel)
+			if binding.ResetSession && requestedSessID != "" {
+				requestedSessID = ""
+				promptRes, seenAtStart = preparePrompt("")
+			}
 			if len(binding.ExtraEnv) > 0 {
 				if runEnv == nil {
 					runEnv = map[string]string{}

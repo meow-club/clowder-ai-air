@@ -25,6 +25,9 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 	}
 	mgr.OnSwitch(func(adapter string) {
 		s.ClearAdapterAuthFailures(adapter)
+		if s.store != nil {
+			_ = s.store.ClearUnboundAdapterSessions(context.Background(), adapter)
+		}
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
@@ -58,10 +61,12 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 			var preferredID string
 			var accountLabel string
 			var stripAPIKeyEnv bool
+			var switchedNow bool
 			if switched, ok := mgr.MaybeAutoSwitch(ctx, agent.Adapter); ok && switched != nil {
 				preferredID = switched.ID
 				accountLabel = switched.Alias
 				stripAPIKeyEnv = true
+				switchedNow = true
 			} else if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
 				preferredID = active.ID
 				accountLabel = active.Alias
@@ -78,12 +83,16 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 						AccountLabel: label,
 						ExtraEnv:     prep.ExtraEnv,
 						StripEnv:     prep.StripEnv,
+						ResetSession: switchedNow,
 						Cleanup:      prep.Cleanup,
 					}, nil
 				}
 			}
-			if accountLabel != "" {
-				return engine.TurnAccountBinding{AccountLabel: accountLabel}, nil
+			if accountLabel != "" || switchedNow {
+				return engine.TurnAccountBinding{
+					AccountLabel: accountLabel,
+					ResetSession: switchedNow,
+				}, nil
 			}
 			return engine.TurnAccountBinding{}, nil
 		})
@@ -479,6 +488,9 @@ func (s *Server) handleDeleteAPIProvider(w http.ResponseWriter, r *http.Request)
 	for _, bID := range removedBindings {
 		_ = s.store.ClearAgentAccountID(r.Context(), bID)
 	}
+	if len(removedBindings) > 0 {
+		s.publishAgentsChanged(r.Context(), nil)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"snapshot": mgr.List(r.Context()),
@@ -544,6 +556,7 @@ func (s *Server) handleDeleteAPIProviderKey(w http.ResponseWriter, r *http.Reque
 	}
 	if removedBinding != "" {
 		_ = s.store.ClearAgentAccountID(r.Context(), removedBinding)
+		s.publishAgentsChanged(r.Context(), nil)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"provider": view,

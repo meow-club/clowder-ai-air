@@ -26,95 +26,14 @@ import (
 
 // --- Default path helpers for all non-Codex/Claude CLIs ---
 
-func defaultAgyTokenPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-}
-
-func defaultGrokHome() string {
-	if v := strings.TrimSpace(os.Getenv("GROK_HOME")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".grok")
-}
-
-func defaultDevinCredPath() string {
-	if runtime.GOOS == "windows" {
-		if app := strings.TrimSpace(os.Getenv("APPDATA")); app != "" {
-			return filepath.Join(app, "devin", "credentials.toml")
-		}
-	}
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-		return filepath.Join(xdg, "devin", "credentials.toml")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".local", "share", "devin", "credentials.toml")
-}
-
-func defaultKimiHome() string {
-	if v := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".kimi")
-}
-
-func defaultGeminiHome() string {
-	if v := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".gemini")
-}
-
-func defaultDSHHome() string {
-	if v := strings.TrimSpace(os.Getenv("DSH_HOME")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".dsh")
-}
-
-func defaultOpenCodeAuthPath() string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
-		return filepath.Join(xdg, "opencode", "auth.json")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".local", "share", "opencode", "auth.json")
-}
-
-func defaultPiAgentDir() string {
-	if v := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".pi", "agent")
-}
+func defaultAgyTokenPath() string    { return clowderruntime.AgyTokenPath() }
+func defaultGrokHome() string        { return clowderruntime.GrokHomeDir() }
+func defaultDevinCredPath() string   { return clowderruntime.DevinCredPath() }
+func defaultKimiHome() string        { return clowderruntime.KimiHomeDir() }
+func defaultGeminiHome() string      { return clowderruntime.GeminiConfigDir() }
+func defaultDSHHome() string         { return clowderruntime.DSHHomeDir() }
+func defaultOpenCodeAuthPath() string { return clowderruntime.OpenCodeAuthPath() }
+func defaultPiAgentDir() string      { return clowderruntime.PiAgentDir() }
 
 func methodsOf(spec clowderruntime.AdapterSpec) []clowderruntime.AuthMethodSpec {
 	if spec.Auth == nil || len(spec.Auth.Methods) == 0 {
@@ -336,9 +255,22 @@ func (antigravityDriver) WriteLive(ctx context.Context, m *Manager, acc Account)
 	}
 
 	if p := m.agyTokenPathFn(); p != "" {
-		if _, err := os.Stat(p); err == nil || !keyringWritten {
-			if err := writeFileAtomic(p, append(raw, '\n'), 0o600); err != nil {
-				return err
+		unifiedPath := filepath.Join(filepath.Dir(p), agyUnifiedTokenFileName)
+		_, legacyExists := os.Stat(p)
+		_, unifiedExists := os.Stat(unifiedPath)
+		writeUnified := agyTokenHasUnifiedFlag(raw) || unifiedExists == nil
+		if unifiedExists == nil || legacyExists == nil || !keyringWritten {
+			if writeUnified {
+				if err := writeFileAtomic(unifiedPath, append(raw, '\n'), 0o600); err != nil {
+					return err
+				}
+				if legacyExists == nil {
+					_ = writeFileAtomic(p, append(raw, '\n'), 0o600)
+				}
+			} else {
+				if err := writeFileAtomic(p, append(raw, '\n'), 0o600); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1161,7 +1093,10 @@ func (kimiDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, [
 	if err != nil {
 		return "", nil, nil, err
 	}
-	return dir, map[string]string{"KIMI_SHARE_DIR": dir}, []string{"KIMI_API_KEY", "MOONSHOT_API_KEY"}, nil
+	return dir, map[string]string{
+		"KIMI_SHARE_DIR": dir,
+		"KIMI_CODE_HOME": dir,
+	}, []string{"KIMI_API_KEY", "MOONSHOT_API_KEY"}, nil
 }
 
 func (kimiDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
