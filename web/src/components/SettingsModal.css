@@ -1101,7 +1101,6 @@ body.is-reordering-members * {
 @media (max-width: 680px) {
   .settings-modal {
     flex-direction: column;
-    max-height: 96dvh;
   }
 
   .settings-modal .settings-nav {
