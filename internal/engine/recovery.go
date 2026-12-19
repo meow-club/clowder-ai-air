@@ -92,8 +92,22 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		}
 	}
 
+	// When Antigravity fails to fetch its remote model catalog at startup
+	// (e.g. `FetchAvailableModels failed: ... loadCodeAssist: EOF`), its empty
+	// in-memory catalog produces a secondary `unknown model key ...: model not found`.
+	// Do not short-circuit those cascading model-lookup errors as ErrorKindInvalidModel
+	// so auth/quota errors still classify accurately and transient failures retry.
+	isModelCatalogFetchFailure := strings.Contains(lower, "fetchavailablemodels failed")
+
 	// Fatal: invalid/unavailable model or context window overflow.
-	if geminiModelNotFoundRe.MatchString(raw) || containsAny(lower,
+	isContextOverflow := containsAny(lower,
+		"context_length_exceeded",
+		"context window",
+		"prompt is too long",
+		"input is too long",
+		"maximum context length",
+	)
+	isModelLookupError := !isModelCatalogFetchFailure && (geminiModelNotFoundRe.MatchString(raw) || containsAny(lower,
 		"invalid model",
 		"model not found",
 		"model_not_found",
@@ -102,12 +116,8 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"unknown model",
 		"unsupported model",
 		"not supported for generatecontent",
-		"context_length_exceeded",
-		"context window",
-		"prompt is too long",
-		"input is too long",
-		"maximum context length",
-	) {
+	))
+	if isContextOverflow || isModelLookupError {
 		return ClassifiedError{
 			Kind:    ErrorKindInvalidModel,
 			Summary: "模型配置或上下文受限",
@@ -308,7 +318,7 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"未返回结果事件即提前退出",
 		"未返回回合结束信号即提前退出",
 		"上游以异常状态提前结束回合",
-	) || lower == "eof" || strings.HasSuffix(lower, " eof") {
+	) || lower == "eof" || strings.HasSuffix(lower, " eof") || isModelCatalogFetchFailure {
 		return ClassifiedError{
 			Kind:      ErrorKindTransient,
 			Retryable: true,

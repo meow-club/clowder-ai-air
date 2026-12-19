@@ -140,19 +140,20 @@ type SayResult struct {
 
 // OrganizeResult summarizes one organize pass.
 type OrganizeResult struct {
-	Ran           bool     `json:"ran"`
-	Skipped       bool     `json:"skipped,omitempty"`
-	SkipReason    string   `json:"skipReason,omitempty"`
-	ScannedTopics int      `json:"scannedTopics"`
-	ScannedMsgs   int      `json:"scannedMessages"`
-	UpdatedIDs    []string `json:"updatedIds"`
-	LoopsAdded    int      `json:"loopsAdded,omitempty"`
-	LoopsUpdated  int      `json:"loopsUpdated,omitempty"`
-	LoopsClosed   int      `json:"loopsClosed,omitempty"`
-	HasMore       bool     `json:"hasMore,omitempty"`
-	ProactiveSent bool     `json:"proactiveSent"`
-	Summary       string   `json:"summary"`
-	Error         string   `json:"error,omitempty"`
+	Ran               bool     `json:"ran"`
+	Skipped           bool     `json:"skipped,omitempty"`
+	SkipReason        string   `json:"skipReason,omitempty"`
+	ScannedTopics     int      `json:"scannedTopics"`
+	ScannedMsgs       int      `json:"scannedMessages"`
+	UpdatedIDs        []string `json:"updatedIds"`
+	UpdatedProfileIDs []string `json:"updatedProfileIds,omitempty"`
+	LoopsAdded        int      `json:"loopsAdded,omitempty"`
+	LoopsUpdated      int      `json:"loopsUpdated,omitempty"`
+	LoopsClosed       int      `json:"loopsClosed,omitempty"`
+	HasMore           bool     `json:"hasMore,omitempty"`
+	ProactiveSent     bool     `json:"proactiveSent"`
+	Summary           string   `json:"summary"`
+	Error             string   `json:"error,omitempty"`
 }
 
 // DefaultDirForDB returns the companion directory sibling to the Clowder SQLite DB file.

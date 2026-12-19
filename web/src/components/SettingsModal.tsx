@@ -56,6 +56,7 @@ import {
   hasMemberChanges,
   reorderAgentIds,
 } from "../lib/memberDraft";
+import type { ReplyFoldMode } from "../lib/messageFold";
 import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
@@ -119,6 +120,7 @@ interface SettingsModalProps {
   localePref: LocalePref;
   resolvedLocale: Locale;
   newTopicButtonPosition: NewTopicButtonPosition;
+  replyFoldMode: ReplyFoldMode;
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
   initialPluginId?: string;
@@ -127,6 +129,7 @@ interface SettingsModalProps {
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
   onChangeLocale: (locale: LocalePref) => Promise<void> | void;
   onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
+  onChangeReplyFoldMode: (mode: ReplyFoldMode) => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
   onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void;
@@ -162,6 +165,7 @@ export function SettingsModal({
   localePref,
   resolvedLocale,
   newTopicButtonPosition,
+  replyFoldMode,
   notificationPrefs,
   initialTab = "general",
   initialPluginId,
@@ -170,6 +174,7 @@ export function SettingsModal({
   onChangeUIStyle,
   onChangeLocale,
   onChangeNewTopicButtonPosition,
+  onChangeReplyFoldMode,
   onChangeNotificationPrefs,
   onAgentsChanged,
   onHarnessesLoaded,
@@ -2165,7 +2170,7 @@ export function SettingsModal({
                             display: "flex",
                             alignItems: "center",
                             gap: 8,
-                            fontSize: 12.5,
+                            fontSize: "0.89286rem",
                             cursor: "pointer",
                           }}
                         >
@@ -2306,6 +2311,7 @@ export function SettingsModal({
               localePref={localePref}
               resolvedLocale={resolvedLocale}
               newTopicButtonPosition={newTopicButtonPosition}
+              replyFoldMode={replyFoldMode}
               switchingStyle={switchingStyle}
               uiStyleError={uiStyleError}
               notificationPrefs={notificationPrefs}
@@ -2313,6 +2319,7 @@ export function SettingsModal({
               onSelectUIStyle={handleSelectUIStyle}
               onSelectLocale={handleSelectLocale}
               onChangeNewTopicButtonPosition={onChangeNewTopicButtonPosition}
+              onChangeReplyFoldMode={onChangeReplyFoldMode}
               onDismissUIStyleError={() => setUIStyleError(null)}
               onChangeNotificationPrefs={onChangeNotificationPrefs}
             />

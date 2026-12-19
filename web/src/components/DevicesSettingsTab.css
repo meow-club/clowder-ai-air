@@ -9,7 +9,7 @@
 
 .devices-head-title {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 1.03571rem;
   font-weight: 600;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -30,7 +30,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -55,7 +55,7 @@
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   background: var(--subtle);
   color: var(--ink-3);
@@ -83,7 +83,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   color: var(--green);
   white-space: nowrap;
@@ -118,7 +118,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-3);
   padding: 2px 2px 0;
@@ -139,7 +139,7 @@
 .devices-alert {
   padding: 8px 11px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1.45;
   display: flex;
   align-items: center;
@@ -154,7 +154,7 @@
 }
 
 .devices-alert-action {
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: inherit;
   padding: 2px 7px;
@@ -228,7 +228,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 600;
   color: var(--ink-strong);
   padding: 1px 6px;
@@ -248,7 +248,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
@@ -266,7 +266,7 @@
 
 .devices-host-fp {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-2);
   padding: 1px 5px;
   margin: -1px 0;
@@ -293,7 +293,7 @@
   border-radius: 7px;
   background: var(--subtle);
   color: var(--ink-strong);
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -386,14 +386,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .devices-pair-timer {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   padding: 1px 6px;
   border-radius: 5px;
@@ -408,7 +408,7 @@
 }
 
 .devices-pair-desc {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   line-height: 1.48;
   margin: 0;
@@ -416,7 +416,7 @@
 
 .devices-pair-desc code {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   background: var(--subtle);
   padding: 1px 5px;
   border-radius: 4px;
@@ -433,7 +433,7 @@
 /* Paired mobile device list */
 .devices-loading {
   padding: 20px 2px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   color: var(--ink-3);
 }
 
@@ -480,7 +480,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
   padding: 1px 6px;
@@ -496,7 +496,7 @@
 }
 
 .devices-client-meta {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -553,13 +553,13 @@
 }
 
 .devices-empty-title {
-  font-size: 13.5px;
+  font-size: 0.96429rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .devices-empty-desc {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   max-width: 320px;
   line-height: 1.52;
@@ -582,7 +582,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   flex-shrink: 0;
 }
@@ -603,7 +603,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   padding: 2px 5px;
   margin-right: -5px;
@@ -636,14 +636,14 @@
 }
 
 .devices-row-title {
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
 }
 
 .devices-row-hint {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -664,7 +664,7 @@
   outline: none;
   background: transparent;
   text-align: right;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
   padding: 4px 7px;
   margin-right: -7px;
@@ -682,11 +682,11 @@
 
 .devices-seamless-input.is-mono {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
 }
 
 .devices-inline-btn {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   padding: 2px 6px;
   border-radius: 5px;
@@ -713,7 +713,7 @@
   height: 24px;
   padding: 0 10px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -732,7 +732,7 @@
 
 .devices-readonly-val {
   font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -745,7 +745,7 @@
 
 .devices-fp-chip {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-2);
   background: var(--hover);
   padding: 3px 8px;
@@ -777,7 +777,7 @@
 
 .devices-cmd-code {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-strong);
   word-break: break-all;
   min-width: 0;
@@ -788,7 +788,7 @@
 }
 
 .devices-deploy-note {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   line-height: 1.48;
 }

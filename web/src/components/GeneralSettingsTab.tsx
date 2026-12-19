@@ -16,7 +16,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   checkForAppUpdate,
   getAppUpdateState,
@@ -42,6 +42,7 @@ import {
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
+import { defaultFonts, fontMax, fontMin, getFonts, setFonts, subscribeFonts } from "../lib/fontPrefs";
 import { NumberField } from "./NumberField";
 import {
   getDesktopBridgeInfo,
@@ -61,6 +62,7 @@ import {
   type NotificationPrefs,
   type SoundVolume,
 } from "../lib/notifications";
+import type { ReplyFoldMode } from "../lib/messageFold";
 import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { ThemePref } from "./SettingsModal";
 import "./GeneralSettingsTab.css";
@@ -71,6 +73,7 @@ interface GeneralSettingsTabProps {
   localePref: LocalePref;
   resolvedLocale: Locale;
   newTopicButtonPosition: NewTopicButtonPosition;
+  replyFoldMode: ReplyFoldMode;
   switchingStyle: boolean;
   uiStyleError: {
     message: string;
@@ -82,6 +85,7 @@ interface GeneralSettingsTabProps {
   onSelectUIStyle: (style: UIStyle) => Promise<void> | void;
   onSelectLocale: (locale: LocalePref) => Promise<void> | void;
   onChangeNewTopicButtonPosition: (pos: NewTopicButtonPosition) => void;
+  onChangeReplyFoldMode: (mode: ReplyFoldMode) => void;
   onDismissUIStyleError: () => void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
 }
@@ -92,6 +96,7 @@ export function GeneralSettingsTab({
   localePref,
   resolvedLocale,
   newTopicButtonPosition,
+  replyFoldMode,
   switchingStyle,
   uiStyleError,
   notificationPrefs,
@@ -99,6 +104,7 @@ export function GeneralSettingsTab({
   onSelectUIStyle,
   onSelectLocale,
   onChangeNewTopicButtonPosition,
+  onChangeReplyFoldMode,
   onDismissUIStyleError,
   onChangeNotificationPrefs,
 }: GeneralSettingsTabProps) {
@@ -701,6 +707,8 @@ export function GeneralSettingsTab({
         </div>
       )}
 
+      <FontSettings />
+
       <div className="inset-group">
         <div className="general-inset-row">
           <div className="general-row-copy">
@@ -782,6 +790,53 @@ export function GeneralSettingsTab({
                 onClick={() => onChangeNewTopicButtonPosition("bottom")}
               >
                 <span>{L("左下角", "Bottom-left")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="inset-div" />
+
+        <div className="general-inset-row">
+          <div
+            className="general-row-copy"
+            title={L(
+              "控制超长成员回复的默认显示方式（仅当前设备生效）。手动展开或收起的状态在本次打开期间跨话题保留，刷新后重置。",
+              "Choose how long agent replies display by default (this device only). Manual expand/collapse states stay across topic switches until reload.",
+            )}
+          >
+            <div className="general-row-inline">
+              <span className="general-row-title">{L("长回复显示", "Long replies")}</span>
+              <span className="general-row-hint">
+                {replyFoldMode === "expanded"
+                  ? L(
+                      "所有长回复默认完整显示，可在底部手动收起",
+                      "Always expand; collapse from footer",
+                    )
+                  : L(
+                      "新回复首次保持展开，历史长回复默认收起",
+                      "Expand new replies once; fold older ones",
+                    )}
+              </span>
+            </div>
+          </div>
+          <div className="general-row-ctrl">
+            <div className="theme-seg" role="group" aria-label={L("长回复显示", "Long replies")}>
+              <button
+                type="button"
+                className={`theme-seg-btn${replyFoldMode === "expanded" ? " is-active" : ""}`}
+                aria-pressed={replyFoldMode === "expanded"}
+                onClick={() => onChangeReplyFoldMode("expanded")}
+              >
+                <span>{L("默认展开", "Always expand")}</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${replyFoldMode === "first-only" ? " is-active" : ""}`}
+                aria-pressed={replyFoldMode === "first-only"}
+                onClick={() => onChangeReplyFoldMode("first-only")}
+              >
+                <span>{L("仅首次展开", "First view only")}</span>
               </button>
             </div>
           </div>
@@ -1334,5 +1389,61 @@ export function GeneralSettingsTab({
         </div>
       </div>
     </div>
+  );
+}
+
+function FontSettings() {
+  const { L } = useI18n();
+  const fonts = useSyncExternalStore(subscribeFonts, getFonts, getFonts);
+  const changed = fonts.ui !== defaultFonts.ui || fonts.content !== defaultFonts.content;
+  const labels = [L("紧凑", "Compact"), L("默认", "Default"), L("舒适", "Comfortable"), L("大", "Large")];
+  return (
+    <>
+      <div className="general-sec-head font-settings-head">
+        <span>{L("字号", "Font size")}</span>
+        <span className="general-sec-meta">{L("仅当前设备生效", "This device only")}</span>
+        {changed && (
+          <button type="button" className="btn btn-sm" onClick={() => setFonts(defaultFonts)}>
+            {L("恢复默认", "Reset to defaults")}
+          </button>
+        )}
+      </div>
+      <div className="inset-group">
+        {(["ui", "content"] as const).map((field) => {
+          const ui = field === "ui";
+          const title = ui ? L("界面字号", "Interface size") : L("内容字号", "Content size");
+          const values = ui ? [12, 14, 16, 18] : [13, 15, 17, 20];
+          const range = { min: fontMin, max: fontMax[field], step: 1 };
+          return (
+            <Fragment key={field}>
+              {!ui && <div className="inset-div" />}
+              <div className="general-inset-row font-row">
+                <div className="general-row-copy">
+                  <span className="general-row-title">{title}</span>
+                  {!ui && (
+                    <div className="font-sample">
+                      {L("成员回复", "Reply")}
+                      <code>x = 42</code>
+                    </div>
+                  )}
+                </div>
+                <NumberField
+                  {...range}
+                  value={fonts[field]}
+                  unit="px"
+                  variant="inset"
+                  size="sm"
+                  ariaLabel={title}
+                  popTitle={title}
+                  slider={range}
+                  presets={values.map((value, i) => ({ value, label: value + " px", sub: labels[i] }))}
+                  onChange={(value: number) => setFonts({ ...fonts, [field]: value })}
+                />
+              </div>
+            </Fragment>
+          );
+        })}
+      </div>
+    </>
   );
 }

@@ -615,6 +615,7 @@ func buildInstallEnv(pathFirst string) []string {
 	env = netproxy.ApplyProxyEnv(env, "https://downloads.claude.ai")
 	return append(env,
 		"NONINTERACTIVE=1",
+		"CODEX_NON_INTERACTIVE=1",
 		"CI=1",
 		"HOMEBREW_NO_ENV_HINTS=1",
 		"HOMEBREW_NO_AUTO_UPDATE=1",
@@ -1122,6 +1123,13 @@ func downloadFileWithSHA256(ctx context.Context, client *http.Client, endpoint, 
 		return fmt.Errorf("下载失败：%s", resp.Status)
 	}
 
+	limit := expectedSize
+	if limit <= 0 {
+		limit = 512 << 20
+		if resp.ContentLength > limit {
+			return fmt.Errorf("download exceeds %d bytes", limit)
+		}
+	}
 	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
@@ -1132,12 +1140,15 @@ func downloadFileWithSHA256(ctx context.Context, client *http.Client, endpoint, 
 		total = resp.ContentLength
 	}
 	pr := &countingReader{r: resp.Body, total: total, onProgress: onProgress}
-	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(pr, expectedSize+1))
+	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(pr, limit+1))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return fmt.Errorf("下载中断：%w", err)
+	}
+	if expectedSize <= 0 && n > limit {
+		return fmt.Errorf("download exceeds %d bytes", limit)
 	}
 	if expectedSize > 0 && n != expectedSize {
 		return fmt.Errorf("下载文件不完整（已收到 %d 字节，预期 %d 字节）", n, expectedSize)

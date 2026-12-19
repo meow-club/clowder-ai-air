@@ -513,3 +513,35 @@ func TestResolveCLIBinaryDiscoversNpmrcFnmAndMiseInstalls(t *testing.T) {
 		t.Fatalf("expected pi from mise installs/node %q, got %q (ok=%v)", wantPi, gotPi, ok)
 	}
 }
+
+func TestOfficialCLIInstallDirs(t *testing.T) {
+	home := t.TempDir()
+	isolateDetectHomeEnv(t, home)
+	stray := t.TempDir()
+	t.Setenv("PATH", stray)
+	agy := filepath.Join(home, ".local", "bin", "agy")
+	if goruntime.GOOS == "windows" {
+		agy = filepath.Join(os.Getenv("LOCALAPPDATA"), "agy", "bin", "agy.exe")
+		codex := filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "OpenAI", "Codex", "bin", "codex.exe")
+		if err := os.MkdirAll(filepath.Dir(codex), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(codex, []byte("MZ"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := findBinaryInDirs("codex", collectFallbackBinDirs(home)); !ok || got != codex {
+			t.Fatalf("codex resolved to %q", got)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(agy), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{agy, filepath.Join(stray, filepath.Base(agy))} {
+		if err := os.WriteFile(path, []byte("stub"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, ok := ResolveCLIBinary("agy"); !ok || got != agy {
+		t.Fatalf("agy resolved to %q", got)
+	}
+}

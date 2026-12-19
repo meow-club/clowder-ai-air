@@ -52,11 +52,18 @@ type CreateApprovalInput struct {
 
 // ResolveApprovalInput represents a human resolving an approval from either the Inbox
 // drawer or the in-topic approval card.
+//
+// For `kind == decision`, `Decision == "reject"` encodes two distinct outcomes:
+//   - non-empty `Reason`: user submitted a custom response instead of preset options
+//     (writes a custom-response receipt and wakes the proposing agent);
+//   - empty `Reason`: user skipped the decision card (writes a skipped receipt and
+//     clears the pending item without waking the agent so it does not race with the
+//     user's next chat message).
 type ResolveApprovalInput struct {
 	ApprovalID string
 	Decision   string // "approve" | "reject" | "choose"
 	Option     string // option ID or label (for decision kind)
-	Reason     string // rejection reason or optional human note
+	Reason     string // rejection reason, custom decision response, or optional human note
 	DecidedBy  string
 }
 
@@ -517,13 +524,24 @@ func (e *Engine) deliverApprovalReceiptToAgent(settled store.Approval, receiptMs
 	default:
 		shouldWake = settled.Kind == store.ApprovalKindDecision
 	}
+	// Empty-reason reject on a decision card means "Skip": clear the pending
+	// card and leave a receipt in history without waking the agent to guess.
+	if settled.Kind == store.ApprovalKindDecision &&
+		settled.Status == store.ApprovalRejected &&
+		strings.TrimSpace(settled.DecisionReason) == "" {
+		shouldWake = false
+	}
 	if !shouldWake {
 		return
 	}
 	loc := e.resolvedLocale(context.Background())
 	note := i18n.Pick(loc, "人类已完成审批/拍板，请按回执结果继续处理", "The user has resolved the approval/decision—proceed according to the receipt.")
 	if settled.Status == store.ApprovalRejected {
-		note = i18n.Pick(loc, "人类拒绝了你的提案，请根据拒绝原因调整方案", "The user rejected your proposal—adjust your plan based on their reason.")
+		if settled.Kind == store.ApprovalKindDecision {
+			note = i18n.Pick(loc, "人类未选预设方案并给出了自定义回复，请按人类意见调整方案", "The user provided a custom response instead of the preset options—revise your plan based on their feedback.")
+		} else {
+			note = i18n.Pick(loc, "人类拒绝了你的提案，请根据拒绝原因调整方案", "The user rejected your proposal—adjust your plan based on their reason.")
+		}
 	}
 	_ = e.dispatchTargets(settled.TopicID, []string{targetAgent}, ModeExecute, receiptMsg, false, note, "", 0, "")
 }
@@ -538,13 +556,15 @@ func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
 		if a.Kind == store.ApprovalKindDecision {
 			if a.Status == store.ApprovalApproved {
 				parts = append(parts, fmt.Sprintf("[Decision Receipt] Selected \"%s\" (for \"%s\")", a.ChosenOption, a.Title))
-			} else {
-				parts = append(parts, fmt.Sprintf("[Decision Receipt] Declined \"%s\"", a.Title))
+				if a.DecisionReason != "" {
+					parts = append(parts, "Note: "+a.DecisionReason)
+				}
+				return strings.Join(parts, " · ")
 			}
-			if a.DecisionReason != "" {
-				parts = append(parts, "Note: "+a.DecisionReason)
+			if strings.TrimSpace(a.DecisionReason) != "" {
+				return fmt.Sprintf("[Decision Receipt] Custom response (for \"%s\"): %s", a.Title, strings.TrimSpace(a.DecisionReason))
 			}
-			return strings.Join(parts, " · ")
+			return fmt.Sprintf("[Decision Receipt] Skipped \"%s\"", a.Title)
 		}
 
 		if a.Status == store.ApprovalApproved {
@@ -572,13 +592,15 @@ func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
 	if a.Kind == store.ApprovalKindDecision {
 		if a.Status == store.ApprovalApproved {
 			parts = append(parts, fmt.Sprintf("【拍板回执】已选定「%s」（针对「%s」）", a.ChosenOption, a.Title))
-		} else {
-			parts = append(parts, fmt.Sprintf("【拍板回执】已拒绝「%s」", a.Title))
+			if a.DecisionReason != "" {
+				parts = append(parts, "附言："+a.DecisionReason)
+			}
+			return strings.Join(parts, " · ")
 		}
-		if a.DecisionReason != "" {
-			parts = append(parts, "附言："+a.DecisionReason)
+		if strings.TrimSpace(a.DecisionReason) != "" {
+			return fmt.Sprintf("【拍板回执】自定义回复（针对「%s」）：%s", a.Title, strings.TrimSpace(a.DecisionReason))
 		}
-		return strings.Join(parts, " · ")
+		return fmt.Sprintf("【拍板回执】已跳过「%s」", a.Title)
 	}
 
 	if a.Status == store.ApprovalApproved {

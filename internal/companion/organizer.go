@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -178,6 +179,7 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 	}
 	m.organizing = true
 	m.runUpdatedID = map[string]bool{}
+	m.runUpdatedProfileID = map[string]bool{}
 	m.runLoopsAdded = 0
 	m.runLoopsUpdated = map[string]bool{}
 	m.runLoopsClosed = map[string]bool{}
@@ -197,12 +199,19 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 		for id := range m.runUpdatedID {
 			updated = append(updated, id)
 		}
+		sort.Strings(updated)
+		updatedProfiles := make([]string, 0, len(m.runUpdatedProfileID))
+		for id := range m.runUpdatedProfileID {
+			updatedProfiles = append(updatedProfiles, id)
+		}
+		sort.Strings(updatedProfiles)
 		loopsAdded := m.runLoopsAdded
 		loopsUpdated := len(m.runLoopsUpdated)
 		loopsClosed := len(m.runLoopsClosed)
 		sentSay := m.runSentSay
 		m.organizing = false
 		m.runUpdatedID = nil
+		m.runUpdatedProfileID = nil
 		m.runLoopsAdded = 0
 		m.runLoopsUpdated = nil
 		m.runLoopsClosed = nil
@@ -215,11 +224,12 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 			m.cfg.LastOrganizeError = ""
 			m.cfg.RecentlyUpdatedIDs = updated
 			res.UpdatedIDs = updated
+			res.UpdatedProfileIDs = updatedProfiles
 			res.LoopsAdded = loopsAdded
 			res.LoopsUpdated = loopsUpdated
 			res.LoopsClosed = loopsClosed
 			res.ProactiveSent = sentSay
-			summary := formatOrganizeSummary(loc, res.ScannedTopics, len(updated), loopsAdded, loopsUpdated, loopsClosed, sentSay)
+			summary := formatOrganizeSummary(loc, res.ScannedTopics, len(updated), len(updatedProfiles), loopsAdded, loopsUpdated, loopsClosed, sentSay)
 			m.cfg.LastOrganizeSummary = summary
 			res.Summary = summary
 		}
@@ -390,29 +400,42 @@ func effectiveMessageTime(dm store.RecentCrossTopicMessage) time.Time {
 	return dm.CreatedAt
 }
 
-func formatOrganizeSummary(loc i18n.Locale, scannedTopics, updatedMems, loopsAdded, loopsUpdated, loopsClosed int, sentSay bool) string {
+func pluralEn(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+func formatOrganizeSummary(loc i18n.Locale, scannedTopics, updatedMemories, updatedProfiles, loopsAdded, loopsUpdated, loopsClosed int, proactiveSent bool) string {
 	if i18n.IsEnglish(loc) {
 		parts := []string{
-			fmt.Sprintf("Scanned %d topics", scannedTopics),
-			fmt.Sprintf("Updated %d memories", updatedMems),
+			fmt.Sprintf("Scanned %d %s", scannedTopics, pluralEn(scannedTopics, "topic", "topics")),
+			fmt.Sprintf("updated %d %s", updatedMemories, pluralEn(updatedMemories, "memory", "memories")),
+		}
+		if updatedProfiles > 0 {
+			parts = append(parts, fmt.Sprintf("updated %d %s", updatedProfiles, pluralEn(updatedProfiles, "profile", "profiles")))
 		}
 		if loopsClosed > 0 {
-			parts = append(parts, fmt.Sprintf("Closed %d follow-ups", loopsClosed))
+			parts = append(parts, fmt.Sprintf("closed %d %s", loopsClosed, pluralEn(loopsClosed, "follow-up", "follow-ups")))
 		}
 		if loopsUpdated > 0 {
-			parts = append(parts, fmt.Sprintf("Updated %d follow-ups", loopsUpdated))
+			parts = append(parts, fmt.Sprintf("updated %d %s", loopsUpdated, pluralEn(loopsUpdated, "follow-up", "follow-ups")))
 		}
 		if loopsAdded > 0 {
-			parts = append(parts, fmt.Sprintf("Added %d follow-ups", loopsAdded))
+			parts = append(parts, fmt.Sprintf("added %d %s", loopsAdded, pluralEn(loopsAdded, "follow-up", "follow-ups")))
 		}
-		if sentSay {
+		if proactiveSent {
 			parts = append(parts, "1 proactive check-in")
 		}
 		return strings.Join(parts, " · ")
 	}
 	parts := []string{
 		fmt.Sprintf("扫描 %d 个话题", scannedTopics),
-		fmt.Sprintf("更新 %d 条记忆", updatedMems),
+		fmt.Sprintf("更新 %d 条记忆", updatedMemories),
+	}
+	if updatedProfiles > 0 {
+		parts = append(parts, fmt.Sprintf("更新 %d 份画像", updatedProfiles))
 	}
 	if loopsClosed > 0 {
 		parts = append(parts, fmt.Sprintf("闭环 %d 条挂念", loopsClosed))
@@ -423,7 +446,7 @@ func formatOrganizeSummary(loc i18n.Locale, scannedTopics, updatedMems, loopsAdd
 	if loopsAdded > 0 {
 		parts = append(parts, fmt.Sprintf("新增 %d 条挂念", loopsAdded))
 	}
-	if sentSay {
+	if proactiveSent {
 		parts = append(parts, "主动开口 1 次")
 	}
 	return strings.Join(parts, " · ")
@@ -575,7 +598,7 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 		}
 	}
 
-	usr.WriteString("\n请按上述纪律执行整理：先逐条核查待跟进挂念（已结案立刻 `loop done`，有进展及时 `loop update`），再按需更新记忆/画像/挂念，直接调用所需 `clowder companion ...` 命令，完成后简短输出一行总结即可。")
+	usr.WriteString("\n请按上述纪律执行整理：先逐条核查待跟进挂念（已结案立刻 `loop done`，有进展及时 `loop update`），再按需调用 `clowder companion ...` 与 `clowder agent profile set ...` 命令（若近期对话里有某位未锁定成员的协作实证，顺手沉淀其猫猫画像），完成后简短输出一行总结即可。")
 	return sys.String(), usr.String()
 }
 
@@ -723,6 +746,6 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 		}
 	}
 
-	usr.WriteString("\nExecute the pass following the rules above: first audit every pending follow-up (close completed ones with `loop done`, refresh ongoing ones with `loop update`), then update memories/profiles/follow-ups via `clowder companion ...` commands, and output a brief one-line summary.")
+	usr.WriteString("\nExecute the pass following the rules above: first audit every pending follow-up (close completed ones with `loop done`, refresh ongoing ones with `loop update`), then call the needed `clowder companion ...` and `clowder agent profile set ...` commands (also update unlocked member profiles whenever recent conversations give concrete evidence), and output a brief one-line summary.")
 	return sys.String(), usr.String()
 }

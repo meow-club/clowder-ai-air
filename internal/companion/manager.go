@@ -46,18 +46,19 @@ type Manager struct {
 	library *library.Manager
 	nowFn   func() time.Time
 
-	mu                sync.Mutex
-	loaded            bool
-	cfg               Config
-	memories          []Memory
-	loops             []OpenLoop
-	organizing        bool
-	runUpdatedID      map[string]bool
-	runLoopsAdded     int
-	runLoopsUpdated   map[string]bool
-	runLoopsClosed    map[string]bool
-	runSentSay        bool
-	hasPendingBacklog bool
+	mu                  sync.Mutex
+	loaded              bool
+	cfg                 Config
+	memories            []Memory
+	loops               []OpenLoop
+	organizing          bool
+	runUpdatedID        map[string]bool
+	runUpdatedProfileID map[string]bool
+	runLoopsAdded       int
+	runLoopsUpdated     map[string]bool
+	runLoopsClosed      map[string]bool
+	runSentSay          bool
+	hasPendingBacklog   bool
 
 	loopMu  sync.Mutex
 	started bool
@@ -80,6 +81,23 @@ func NewManager(dir string, st *store.Store, eng *engine.Engine, runners *runtim
 func (m *Manager) SetLibraryManager(lib *library.Manager) {
 	m.mu.Lock()
 	m.library = lib
+	m.mu.Unlock()
+}
+
+// RecordAgentProfileUpdated records a member profile update performed by an agent
+// during an active organize pass so organize summaries accurately reflect profile writes.
+func (m *Manager) RecordAgentProfileUpdated(agentID string) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.organizing {
+		if m.runUpdatedProfileID == nil {
+			m.runUpdatedProfileID = map[string]bool{}
+		}
+		m.runUpdatedProfileID[agentID] = true
+	}
 	m.mu.Unlock()
 }
 

@@ -35,19 +35,19 @@
 
 .settings-nav-title {
   padding: 4px 9px 10px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   font-weight: 600;
   color: var(--ink-3);
 }
 
 .settings-nav-item {
-  height: 32px;
+  min-height: 32px;
   padding: 0 9px;
   border-radius: 7px;
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-2);
   text-align: left;
 }
@@ -71,7 +71,7 @@
   border-radius: 999px;
   background: var(--blue-tint);
   color: var(--blue);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -97,7 +97,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 14.5px;
+  font-size: 1.03571rem;
   font-weight: 600;
   color: var(--ink-strong);
   flex-shrink: 0;
@@ -198,7 +198,7 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   background: var(--paper);
   color: var(--ink-strong);
@@ -246,7 +246,7 @@
 
 .member-split-empty {
   padding: 12px 8px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -354,7 +354,7 @@ body.is-reordering-members * {
 .member-list-name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
+  font-size: 0.92857rem;
   font-weight: 500;
   line-height: 1.25;
   color: var(--ink-strong);
@@ -367,7 +367,7 @@ body.is-reordering-members * {
   display: block;
   min-width: 0;
   font-family: var(--font-body);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 400;
   line-height: 1.3;
   color: rgba(55, 53, 47, 0.56);
@@ -390,7 +390,7 @@ body.is-reordering-members * {
 
 .member-row-effort {
   font-family: var(--font-body);
-  font-size: 10px;
+  font-size: 0.71429rem;
   font-weight: 500;
   line-height: 1;
   height: 16px;
@@ -415,7 +415,7 @@ body.is-reordering-members * {
 
 .member-ver {
   font-family: var(--font-code);
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-weight: 400;
 }
@@ -424,7 +424,7 @@ body.is-reordering-members * {
   display: block;
   min-width: 0;
   font-family: var(--font-body);
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   line-height: 1.3;
   color: var(--ink-3);
@@ -443,7 +443,7 @@ body.is-reordering-members * {
   border-radius: 8px;
   background: var(--paper);
   border: 1px solid var(--hairline-strong);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
@@ -457,7 +457,7 @@ body.is-reordering-members * {
   border: 1px solid var(--hairline-strong);
   background: var(--subtle);
   color: var(--ink);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   font-weight: 500;
   padding: 3px 10px;
   border-radius: 6px;
@@ -496,7 +496,7 @@ body.is-reordering-members * {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 0.92857rem;
   color: var(--ink-3);
   padding: 20px;
   text-align: center;
@@ -518,7 +518,7 @@ body.is-reordering-members * {
   border: none;
   outline: none;
   background: transparent;
-  font-size: 17px;
+  font-size: 1.21429rem;
   font-weight: 600;
   color: var(--ink-strong);
   padding: 3px 6px;
@@ -533,7 +533,7 @@ body.is-reordering-members * {
 
 .member-hero-b-handle {
   font-family: var(--font-body);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: rgba(55, 53, 47, 0.56);
   margin-top: 1px;
 }
@@ -575,7 +575,7 @@ body.is-reordering-members * {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
   user-select: none;
 }
@@ -608,7 +608,7 @@ body.is-reordering-members * {
 .member-autosave-meta {
   display: inline-flex;
   align-items: center;
-  font-size: 12px;
+  font-size: 0.85714rem;
   line-height: 1;
 }
 
@@ -647,7 +647,7 @@ body.is-reordering-members * {
 }
 
 .member-acct-tag {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   padding: 0 5px;
   height: 17px;
@@ -680,7 +680,7 @@ body.is-reordering-members * {
 }
 
 .member-acct-opt-name {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-strong);
   overflow: hidden;
@@ -689,7 +689,7 @@ body.is-reordering-members * {
 }
 
 .member-acct-opt-sub {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -698,7 +698,7 @@ body.is-reordering-members * {
 
 .member-acct-empty {
   padding: 7px 10px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
 }
 
@@ -716,13 +716,13 @@ body.is-reordering-members * {
   align-items: center;
   justify-content: space-between;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--ink-3);
 }
 
 .member-discovered-all {
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--blue);
   padding: 1px 4px;
@@ -760,7 +760,7 @@ body.is-reordering-members * {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   text-align: left;
   transition: background 120ms ease, color 120ms ease;
@@ -822,13 +822,13 @@ body.is-reordering-members * {
 }
 
 .member-empty-title {
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 600;
   color: var(--ink-strong);
 }
 
 .member-empty-desc {
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   line-height: 1.55;
   color: var(--ink-3);
 }
@@ -842,12 +842,12 @@ body.is-reordering-members * {
 }
 
 .member-empty-feedback {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
 }
 
 .member-empty-err {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--danger);
 }
 
@@ -880,7 +880,7 @@ body.is-reordering-members * {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-2);
   white-space: nowrap;
   transition: color 0.12s ease, background 0.12s ease;
@@ -903,7 +903,7 @@ body.is-reordering-members * {
 }
 
 .member-avatar-tab-count {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 400;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
@@ -923,7 +923,7 @@ body.is-reordering-members * {
 
 .member-avatar-subsec {
   padding: 2px 6px 4px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -973,7 +973,7 @@ body.is-reordering-members * {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   padding: 1px 6px;
   border-radius: 5px;
@@ -999,7 +999,7 @@ body.is-reordering-members * {
   position: relative;
   height: 30px;
   padding: 0 1px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   font-weight: 500;
   color: var(--ink-3);
   display: inline-flex;
@@ -1038,20 +1038,20 @@ body.is-reordering-members * {
 }
 
 @media (max-width: 520px) {
-  .settings-modal.is-feedback .settings-nav {
+  .settings-modal .settings-nav {
     width: 104px;
     padding: 10px 4px;
     gap: 2px;
   }
 
-  .settings-modal.is-feedback .settings-nav-title {
+  .settings-modal .settings-nav-title {
     padding: 2px 4px 8px;
   }
 
-  .settings-modal.is-feedback .settings-nav-item {
-    height: 30px;
+  .settings-modal .settings-nav-item {
+    min-height: 30px;
     padding: 0 4px;
     gap: 5px;
-    font-size: 11.5px;
+    font-size: 0.82143rem;
   }
 }

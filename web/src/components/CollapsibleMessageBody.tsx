@@ -1,15 +1,23 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useI18n } from "../lib/i18n";
-import { FOLD_HEIGHT, messageFold } from "../lib/messageFold";
+import {
+  DEFAULT_REPLY_FOLD_MODE,
+  FOLD_HEIGHT,
+  getSessionFoldOverride,
+  messageFold,
+  setSessionFoldOverride,
+  type ReplyFoldMode,
+} from "../lib/messageFold";
 import "./CollapsibleMessageBody.css";
 
 interface Props {
   blockKey: string;
-  overrides: Map<string, boolean>;
+  foldMode?: ReplyFoldMode;
   settled: boolean;
   streaming: boolean;
   currentTurn: boolean;
+  firstView?: boolean;
   searchHit: boolean;
   onToggle: () => void;
   footerSlot?: ReactNode;
@@ -17,26 +25,47 @@ interface Props {
 }
 
 export function CollapsibleMessageBody({
-  blockKey, overrides, settled, streaming, currentTurn, searchHit, onToggle, footerSlot, children,
+  blockKey,
+  foldMode = DEFAULT_REPLY_FOLD_MODE,
+  settled,
+  streaming,
+  currentTurn,
+  firstView = false,
+  searchHit,
+  onToggle,
+  footerSlot,
+  children,
 }: Props) {
   const { L } = useI18n();
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
-  const [override, setOverride] = useState(() => overrides.get(blockKey));
-  const [keepOpen, setKeepOpen] = useState(streaming);
+  const [override, setOverride] = useState(() => getSessionFoldOverride(blockKey));
+  const [keepOpen, setKeepOpen] = useState(streaming || firstView);
+
+  const prevSyncRef = useRef({ blockKey, foldMode });
+  useLayoutEffect(() => {
+    if (
+      prevSyncRef.current.blockKey === blockKey &&
+      prevSyncRef.current.foldMode === foldMode
+    ) {
+      return;
+    }
+    prevSyncRef.current = { blockKey, foldMode };
+    setOverride(getSessionFoldOverride(blockKey));
+  }, [blockKey, foldMode]);
 
   useLayoutEffect(() => {
-    if (streaming) setKeepOpen(true);
+    if (streaming || firstView) setKeepOpen(true);
     else if (!currentTurn) setKeepOpen(false);
-  }, [currentTurn, streaming]);
+  }, [currentTurn, firstView, streaming]);
 
   useLayoutEffect(() => {
     if (searchHit) {
-      overrides.set(blockKey, true);
+      setSessionFoldOverride(blockKey, true);
       setOverride(true);
     }
-  }, [searchHit, overrides, blockKey]);
+  }, [searchHit, blockKey]);
 
   useLayoutEffect(() => {
     if (!settled) return;
@@ -60,12 +89,13 @@ export function CollapsibleMessageBody({
     };
   }, [settled]);
 
-  const mode = messageFold(height, settled, keepOpen && currentTurn, searchHit || override);
+  const effectiveOverride = override ?? (searchHit ? true : undefined);
+  const mode = messageFold(height, settled, keepOpen && currentTurn, effectiveOverride, foldMode);
   const folded = mode === "collapsed";
   const expanded = mode === "expanded";
   const toggle = () => {
     onToggle();
-    overrides.set(blockKey, folded);
+    setSessionFoldOverride(blockKey, folded);
     setOverride(folded);
     if (folded) return;
     const el = content.current;

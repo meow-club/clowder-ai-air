@@ -576,6 +576,7 @@ export interface CompanionOrganizeResult {
   scannedTopics: number;
   scannedMessages: number;
   updatedIds: string[];
+  updatedProfileIds?: string[];
   loopsAdded?: number;
   loopsUpdated?: number;
   loopsClosed?: number;

@@ -13,8 +13,10 @@ import "./styles/works.css";
 import { installGlobalErrorHandlers } from "./lib/clientError";
 import { readCachedLocale, syncDocumentLang } from "./lib/i18n";
 import { relayClient } from "./lib/relayClient";
+import { initFonts } from "./lib/fontPrefs";
 import { readCachedUIStyle } from "./lib/uiStyle";
 
+initFonts();
 document.documentElement.dataset.uiStyle = readCachedUIStyle();
 syncDocumentLang(readCachedLocale("local").resolvedLocale);
 installGlobalErrorHandlers();

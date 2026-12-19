@@ -18,7 +18,7 @@
   padding: 4px 9px 4px 5px;
   margin-left: -5px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   line-height: 1.45;
   color: var(--ink-2);
   user-select: none;
@@ -43,14 +43,14 @@
 }
 
 .ps-summary-meta {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
 .ps-summary-silent {
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -64,7 +64,7 @@
   border: 1px solid var(--hairline);
   background: var(--subtle);
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   line-height: 1.5;
   color: var(--ink-2);
   white-space: pre-wrap;
@@ -134,7 +134,7 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: 0.89286rem;
   line-height: 1.4;
   color: var(--ink-2);
   text-align: left;
@@ -178,7 +178,7 @@
 
 .ps-target {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-2);
   white-space: nowrap;
   overflow: hidden;
@@ -189,7 +189,7 @@
 
 .ps-target.is-prose {
   font-family: var(--font-body);
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
@@ -230,7 +230,7 @@
 .ps-subtab {
   padding: 1.5px 8px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   line-height: 1.45;
   color: var(--ink-2);
   white-space: nowrap;
@@ -247,7 +247,7 @@
 }
 
 .ps-status-ok {
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -257,7 +257,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--danger);
   background: var(--danger-tint);
   padding: 1px 6px;
@@ -270,7 +270,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--blue);
   white-space: nowrap;
 }
@@ -290,7 +290,7 @@
 }
 
 .ps-think-body {
-  font-size: 12.5px;
+  font-size: max(12px, var(--font-size-content) - 2px);
   line-height: 1.64;
   color: var(--ink-2);
   min-width: 0;
@@ -317,7 +317,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   font-weight: 500;
   color: var(--ink-3);
 }
@@ -328,7 +328,7 @@
   gap: 3px;
   padding: 2px 6px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 0.78571rem;
   color: var(--ink-3);
 }
 
@@ -344,7 +344,7 @@
 .ps-pre {
   margin: 0;
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: max(11px, var(--font-size-code) - 1px);
   line-height: 1.56;
   color: var(--ink);
   white-space: pre-wrap;
@@ -363,14 +363,14 @@
 }
 
 .ps-empty {
-  font-size: 12px;
+  font-size: 0.85714rem;
   color: var(--ink-3);
 }
 
 .ps-trunc-btn {
   align-self: flex-start;
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--blue);
   padding: 2px 6px;
   margin-left: -6px;
@@ -384,7 +384,7 @@
 /* Diff view inside inspector (never break words mid-identifier) */
 .ps-diff {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: max(11px, var(--font-size-code) - 1px);
   line-height: 1.56;
   border-radius: 6px;
   overflow-x: auto;
@@ -414,7 +414,7 @@
 
 .ps-diff-meta {
   font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-2);
   margin-bottom: 6px;
   word-break: break-all;
@@ -584,7 +584,7 @@
   padding: 14px 6px 4px;
   background: linear-gradient(to top, rgba(15, 15, 15, 0.72), rgba(15, 15, 15, 0));
   color: #ffffff;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.25;
   font-family: var(--font-code);
   white-space: nowrap;
@@ -604,7 +604,7 @@
 .ps-footer-meta {
   margin-top: 4px;
   padding: 5px 9px 2px;
-  font-size: 11.5px;
+  font-size: 0.82143rem;
   color: var(--ink-3);
   display: flex;
   align-items: center;

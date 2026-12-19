@@ -2891,7 +2891,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               </button>
             </div>
             <div className="lib-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ fontSize: 13 }}>
+              <div style={{ fontSize: "0.92857rem" }}>
                 {L(
                   <>已扫描 <span className="lib-mono">{tildePath(magpieModal.preview?.sourceDir)}</span>：</>,
                   <>Scanned <span className="lib-mono">{tildePath(magpieModal.preview?.sourceDir)}</span>:</>,

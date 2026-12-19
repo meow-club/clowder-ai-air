@@ -155,6 +155,201 @@ func TestStructuredDecisionApprovalFlowAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestStructuredDecisionRejectWithFeedback(t *testing.T) {
+	st, _, ts, tp := setupApprovalServerTest(t)
+	ctx := context.Background()
+
+	createBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "decision",
+		"title":       "缓存策略怎么选？",
+		"summary":     "请选择一档默认缓存策略",
+		"options": []map[string]any{
+			{"id": "opt-1", "label": "内存缓存（推荐）", "recommended": true},
+			{"id": "opt-2", "label": "落盘缓存"},
+		},
+	})
+	resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(createBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", resp.StatusCode)
+	}
+	var created store.Approval
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+
+	// Decline all options with user feedback.
+	resBody, _ := json.Marshal(map[string]any{
+		"decision": "reject",
+		"reason":   "两个方案都太重，改成按需加载",
+	})
+	resResp, err := http.Post(ts.URL+"/api/v1/approvals/"+created.ID+"/resolve", "application/json", bytes.NewReader(resBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resResp.Body.Close()
+	if resResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on reject, got %d", resResp.StatusCode)
+	}
+	var settled store.Approval
+	if err := json.NewDecoder(resResp.Body).Decode(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if settled.Status != store.ApprovalRejected || settled.ChosenOption != "" || settled.DecisionReason != "两个方案都太重，改成按需加载" {
+		t.Fatalf("unexpected rejected decision state: %+v", settled)
+	}
+
+	// Verify inbox clears pending and moves the decision into handled.
+	inboxResp, err := http.Get(ts.URL + "/api/v1/inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inboxResp.Body.Close()
+	var inbox struct {
+		PendingApprovals []store.Approval `json:"pendingApprovals"`
+		HandledApprovals []store.Approval `json:"handledApprovals"`
+	}
+	if err := json.NewDecoder(inboxResp.Body).Decode(&inbox); err != nil {
+		t.Fatal(err)
+	}
+	if len(inbox.PendingApprovals) != 0 {
+		t.Fatalf("expected 0 pending approvals after decline, got %+v", inbox.PendingApprovals)
+	}
+	if len(inbox.HandledApprovals) != 1 || inbox.HandledApprovals[0].ID != created.ID || inbox.HandledApprovals[0].Status != store.ApprovalRejected {
+		t.Fatalf("expected rejected decision in handled approvals, got %+v", inbox.HandledApprovals)
+	}
+
+	// Verify custom response receipt is written and proposing agent is woken.
+	deadline := time.Now().Add(3 * time.Second)
+	foundReceipt, foundReply := false, false
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		for _, m := range msgs {
+			if m.SenderType == store.SenderSystem &&
+				strings.Contains(m.Content, "【拍板回执】自定义回复") &&
+				strings.Contains(m.Content, "两个方案都太重，改成按需加载") {
+				foundReceipt = true
+			}
+			if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && m.AgentID == "mock-cat" {
+				foundReply = true
+			}
+		}
+		if foundReceipt && foundReply {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundReceipt || !foundReply {
+		t.Fatalf("expected custom response receipt and agent wakeup reply (receipt=%v, reply=%v)", foundReceipt, foundReply)
+	}
+	// Wait for the first turn's slot to fully settle back to idle before creating the next card,
+	// otherwise CreateApproval can observe the previous turn as still active.
+	idleDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(idleDeadline) {
+		if cur, err := st.GetTopic(ctx, tp.ID); err == nil && cur.Status == store.TopicIdle {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Skip decision without feedback -> writes skipped receipt.
+	skipCreateBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "decision",
+		"title":       "要不要顺手加埋点？",
+		"options": []map[string]any{
+			{"id": "opt-1", "label": "加埋点（推荐）", "recommended": true},
+			{"id": "opt-2", "label": "暂不加"},
+		},
+	})
+	skipCreateResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(skipCreateBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer skipCreateResp.Body.Close()
+	if skipCreateResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for skip decision create, got %d", skipCreateResp.StatusCode)
+	}
+	var skipCreated store.Approval
+	if err := json.NewDecoder(skipCreateResp.Body).Decode(&skipCreated); err != nil {
+		t.Fatal(err)
+	}
+
+	agentRepliesBeforeSkip := 0
+	if msgs, err := st.ListMessages(ctx, tp.ID, 0); err == nil {
+		for _, m := range msgs {
+			if m.SenderType == store.SenderAgent && m.AgentID == "mock-cat" {
+				agentRepliesBeforeSkip++
+			}
+		}
+	}
+
+	skipBody, _ := json.Marshal(map[string]any{"decision": "reject", "reason": ""})
+	skipResp, err := http.Post(ts.URL+"/api/v1/approvals/"+skipCreated.ID+"/resolve", "application/json", bytes.NewReader(skipBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer skipResp.Body.Close()
+	if skipResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on skip resolve, got %d", skipResp.StatusCode)
+	}
+	foundSkipped := false
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		for _, m := range msgs {
+			if m.SenderType == store.SenderSystem &&
+				strings.Contains(m.Content, "【拍板回执】已跳过「要不要顺手加埋点？」") {
+				foundSkipped = true
+				break
+			}
+		}
+		if foundSkipped {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundSkipped {
+		t.Fatalf("expected skipped decision receipt")
+	}
+
+	// Verify skipping clears inbox and returns topic to idle without waking the agent.
+	time.Sleep(250 * time.Millisecond)
+	agentRepliesAfterSkip := 0
+	msgsAfterSkip, _ := st.ListMessages(ctx, tp.ID, 0)
+	for _, m := range msgsAfterSkip {
+		if m.SenderType == store.SenderAgent && m.AgentID == "mock-cat" {
+			agentRepliesAfterSkip++
+		}
+	}
+	if agentRepliesAfterSkip != agentRepliesBeforeSkip {
+		t.Fatalf("skip must not wake agent (before=%d, after=%d)", agentRepliesBeforeSkip, agentRepliesAfterSkip)
+	}
+	if updatedTopic, err := st.GetTopic(ctx, tp.ID); err != nil || updatedTopic.Status != store.TopicIdle {
+		t.Fatalf("expected topic to return to idle after skip, got %+v (err=%v)", updatedTopic, err)
+	}
+	inboxAfterSkipResp, err := http.Get(ts.URL + "/api/v1/inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inboxAfterSkipResp.Body.Close()
+	var inboxAfterSkip struct {
+		PendingApprovals []store.Approval `json:"pendingApprovals"`
+	}
+	if err := json.NewDecoder(inboxAfterSkipResp.Body).Decode(&inboxAfterSkip); err != nil {
+		t.Fatal(err)
+	}
+	if len(inboxAfterSkip.PendingApprovals) != 0 {
+		t.Fatalf("expected 0 pending approvals after skip, got %+v", inboxAfterSkip.PendingApprovals)
+	}
+}
+
 func TestScheduleSideEffectGateApproveRejectAndCancel(t *testing.T) {
 	st, _, ts, tp := setupApprovalServerTest(t)
 	ctx := context.Background()

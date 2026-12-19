@@ -51,7 +51,12 @@ import {
   computeWindowBounds,
   findTimelineItemIndex,
 } from "../lib/historyWindow";
-import { lastHumanIndex } from "../lib/messageFold";
+import {
+  DEFAULT_REPLY_FOLD_MODE,
+  isFirstUnreadView,
+  lastHumanIndex,
+  type ReplyFoldMode,
+} from "../lib/messageFold";
 import { isImeComposing } from "../lib/ime";
 import {
   copyImageUrlToClipboard,
@@ -99,6 +104,7 @@ import { ReadingHandles } from "./ReadingHandles";
 interface ChatPaneProps {
   readingWidth: number;
   onReadingWidth: (width: number) => void;
+  replyFoldMode?: ReplyFoldMode;
   topic: Topic;
   projects: Project[];
   messages: Message[];
@@ -236,6 +242,7 @@ function applyTimelineAnchor(
 export function ChatPane({
   readingWidth,
   onReadingWidth,
+  replyFoldMode = DEFAULT_REPLY_FOLD_MODE,
   topic,
   projects,
   messages,
@@ -666,7 +673,22 @@ export function ChatPane({
     [handleFillComposer],
   );
 
-  const foldOverrides = useMemo(() => new Map<string, boolean>(), [topic.id]);
+  const entryReadStateRef = useRef<{
+    topicId: string;
+    hadUnread: boolean;
+    lastReadSeq: number;
+  }>({
+    topicId: topic.id,
+    hadUnread: (topic.unreadCount ?? 0) > 0,
+    lastReadSeq: topic.lastReadSeq ?? 0,
+  });
+  if (entryReadStateRef.current.topicId !== topic.id) {
+    entryReadStateRef.current = {
+      topicId: topic.id,
+      hadUnread: (topic.unreadCount ?? 0) > 0,
+      lastReadSeq: topic.lastReadSeq ?? 0,
+    };
+  }
   const releaseBottomPin = useCallback(() => {
     isPinnedBottomRef.current = false;
     pendingAnchorRef.current = null;
@@ -1751,12 +1773,22 @@ export function ChatPane({
                 prevTimelineItem.message.id === triggerMsg.id,
             );
             const isLead = Boolean(m.agentId && topic.leadAgentId && m.agentId === topic.leadAgentId);
+            const msgApproval = m.approvalId ? approvalsById?.get(m.approvalId) : undefined;
+            const isCurrentTurn = absIdx > humanIndex;
+            const firstUnreadView = isFirstUnreadView({
+              hadUnreadOnEntry: entryReadStateRef.current.hadUnread,
+              entryLastReadSeq: entryReadStateRef.current.lastReadSeq,
+              messageSeq: m.seq,
+              currentTurn: isCurrentTurn,
+              hasInteractiveCard: Boolean(msgApproval || m.approvalId || m.decision),
+            });
             return (
               <TimelineMessageRow
                 key={m.id}
-                foldOverrides={foldOverrides}
+                replyFoldMode={replyFoldMode}
                 searchHit={searchId === m.id}
-                currentTurn={absIdx > humanIndex}
+                currentTurn={isCurrentTurn}
+                firstUnreadView={firstUnreadView}
                 onToggleBody={releaseBottomPin}
                 message={m}
                 topicId={topic.id}
@@ -1787,7 +1819,7 @@ export function ChatPane({
                 onReuseUserMessage={handleReuseUserMessage}
                 onJumpToMessage={handleJumpToMessage}
                 onResolveDecision={handleResolveDecisionStable}
-                approval={m.approvalId ? approvalsById?.get(m.approvalId) : undefined}
+                approval={msgApproval}
                 onResolveApproval={onResolveApproval ? handleResolveApprovalStable : undefined}
                 onOpenWork={handleOpenWorkStable}
                 onOpenLightbox={setLightboxImg}
