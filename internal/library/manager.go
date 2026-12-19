@@ -20,7 +20,10 @@ import (
 
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.
 type Manager struct {
-	mu        sync.Mutex
+	mu sync.Mutex
+
+	lastMCPProblems []Problem
+
 	dir       string // e.g. ~/.clowder-l/library
 	homeDir   string // user home dir (overridable in tests)
 	magpieDir string // default ~/.config/magpie (overridable in tests)
@@ -29,8 +32,8 @@ type Manager struct {
 
 // Options customizes Manager paths (mostly for testing).
 type Options struct {
-	HomeDir   string
-	MagpieDir string
+	HomeDir     string
+	MagpieDir   string
 	DisablePATH bool
 }
 
@@ -156,6 +159,12 @@ func (m *Manager) syncLocked(lib *Library) SyncResult {
 	targets := m.targets()
 	m.syncInstructions(lib, targets, &res)
 	m.syncMCP(lib, targets, &res)
+	m.lastMCPProblems = nil
+	for _, p := range res.Problems {
+		if p.Kind == "mcp" {
+			m.lastMCPProblems = append(m.lastMCPProblems, p)
+		}
+	}
 	m.syncSkills(lib, targets, &res)
 	m.syncProjects(lib, &res)
 	return res
@@ -203,7 +212,9 @@ func (m *Manager) View() (View, error) {
 	targetInfos := make([]TargetInfo, 0, len(allTargets))
 	for _, t := range allTargets {
 		if t.Installed {
-			targetInfos = append(targetInfos, t.ToInfo())
+			info := t.ToInfo()
+			info.AppliedMCP = lib.Applied[t.ID].MCP
+			targetInfos = append(targetInfos, info)
 		}
 	}
 
@@ -283,6 +294,7 @@ func (m *Manager) View() (View, error) {
 		Dir:                   m.dir,
 		SkillMode:             lib.SkillMode,
 		Targets:               targetInfos,
+		Problems:              slices.Clone(m.lastMCPProblems),
 		InstrAgents:           nonNilStrings(lib.Instructions.Agents),
 		InstrExtras:           cloneStringMap(lib.Instructions.Extras),
 		InstrSets:             sets,

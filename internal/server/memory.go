@@ -369,9 +369,10 @@ func (s *Server) memSetMCP(r *http.Request, svc *memory.Service) (any, error) {
 	if err := dec.Decode(&in); err != nil || in.Enabled == nil {
 		return nil, memory.ErrInvalid
 	}
-	return s.toggleMemoryMCP(r, *in.Enabled)
+	return s.toggleContextMCP("memory", *in.Enabled)
 }
-func (s *Server) toggleMemoryMCP(r *http.Request, enable bool) (any, error) {
+func (s *Server) toggleContextMCP(tool string, enable bool) (any, error) {
+	name := "clowder-" + tool
 	mgr := s.libMgr()
 	view, err := mgr.View()
 	if err != nil {
@@ -379,24 +380,24 @@ func (s *Server) toggleMemoryMCP(r *http.Request, enable bool) (any, error) {
 	}
 	var res library.SyncResult
 	if enable {
-		agents := []string{}
+		var agents []string
 		for _, srv := range view.MCP {
-			if srv.Name == "clowder-memory" {
-				agents = append(agents, srv.Agents...)
+			if srv.Name == name {
+				agents = append([]string{}, srv.Agents...)
 			}
 		}
-		if len(agents) == 0 {
+		if agents == nil || (tool == "memory" && len(agents) == 0) {
 			for _, t := range view.Targets {
 				if t.CanMCP {
 					agents = append(agents, t.ID)
 				}
 			}
 		}
-		res, err = mgr.UpsertMCP(library.MCPServer{Name: "clowder-memory", Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", "memory"}, Agents: agents, Local: true})
+		res, err = mgr.UpsertMCP(library.MCPServer{Name: name, Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", tool}, Agents: agents, Local: true})
 	} else {
 		for _, m := range view.MCP {
-			if m.Name == "clowder-memory" {
-				res, err = mgr.DeleteMCP("clowder-memory")
+			if m.Name == name {
+				res, err = mgr.DeleteMCP(name)
 				break
 			}
 		}

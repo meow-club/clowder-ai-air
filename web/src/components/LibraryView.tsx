@@ -87,6 +87,8 @@ interface LibraryViewProps {
   workspaceProjects: Project[];
   onSummaryChange?: (count: number) => void;
   onOpenMemory?: () => void;
+  onOpenWorks: () => void;
+  onOpenCLITools: () => void;
 }
 
 function isMacPlatform(): boolean {
@@ -143,7 +145,7 @@ function firstContentLine(text: string): string {
   return "";
 }
 
-export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }: LibraryViewProps) {
+export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, onOpenWorks, onOpenCLITools }: LibraryViewProps) {
   const { L } = useI18n();
   const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
   const cachedBrowserStatus = getCached<BrowserStatus>(VIEW_CACHE_KEYS.browserStatus) ?? null;
@@ -576,6 +578,28 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
 
   const instrTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canInstructions), [data]);
   const mcpTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canMcp), [data]);
+  const artifacts = data?.mcp.find((m) => m.name === "clowder-artifacts");
+  const hasCLI = mcpTargets.some((t) => t.installed);
+  const magpieActive = data?.mcp.some((m) => m.name === "magpie-artifacts" && !m.disabled);
+  const assigned = mcpTargets.filter((t) => t.installed && artifacts?.agents?.includes(t.id));
+  const syncIssue = data?.problems?.find((p) => p.kind === "mcp" && assigned.some((t) => t.id === p.scope || t.mcpPath === p.item))
+    ?? (assigned.some((t) => !t.appliedMcp?.includes("clowder-artifacts"))
+      ? { error: L("部分 CLI 尚未同步", "Some CLIs have not synced yet") } : undefined);
+  const artifactStatus = artifacts?.disabled ? L("已暂停", "Paused")
+    : syncIssue ? L("部分同步失败", "Sync incomplete")
+    : artifacts && !artifacts.agents?.length ? L("未分配", "Unassigned")
+    : assigned.length ? L("外部已同步", "Synced externally")
+    : artifacts ? L("已分配的 CLI 不可用", "Assigned CLIs unavailable") : "";
+  const artifactDot = <span className={`lib-browser-dot${artifacts?.disabled || !hasCLI || (artifacts && !assigned.length) ? "" : syncIssue ? " is-warn" : " is-on"}`} />;
+  const toggleArtifacts = (enabled: boolean) => runMutation(() => api.setArtifactsMCP(enabled),
+    enabled ? L("已添加 Clowder Artifacts", "Added Clowder Artifacts")
+      : L("已卸载外部 MCP，作品全部保留", "External MCP removed. All works kept."));
+  const locateMagpie = () => {
+    const row = document.getElementById("lib-magpie-artifacts");
+    row?.scrollIntoView({ block: "center" });
+    row?.querySelector<HTMLButtonElement>('[role="switch"]')?.focus({ preventScroll: true });
+    row?.animate([{ background: "var(--blue-tint)" }, { background: "transparent" }], 1800);
+  };
   const skillTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canSkills), [data]);
 
   const enabledInstrTargets = useMemo(
@@ -1787,18 +1811,27 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                       {data.mcp.map((srv) => {
                         const isRemote = srv.transport === "http" || srv.transport === "sse";
                         const isBuiltInBrowser = srv.name === "clowder-browser";
+                        const isArtifacts = srv === artifacts;
                         const isBuiltInMemory = srv.name === "clowder-memory";
                         const isBuiltInSearch = srv.name === "clowder-web-search";
                         const manage = isBuiltInBrowser ? () => {
                           setBrowserOpen(true);
                           document.getElementById("lib-built-in-browser")?.scrollIntoView({ block: "start" });
-                        } : isBuiltInSearch ? () => setWebSearchOpen(true) : isBuiltInMemory ? onOpenMemory : undefined;
+                        } : isBuiltInSearch ? () => setWebSearchOpen(true) : isBuiltInMemory ? onOpenMemory : isArtifacts ? onOpenWorks : undefined;
                         const summary = isRemote
                           ? srv.url
                           : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
                         return (
                           <div
                             key={srv.name}
+                            id={srv.name === "magpie-artifacts" ? "lib-magpie-artifacts" : undefined}
+                            role={isArtifacts ? "button" : undefined}
+                            tabIndex={isArtifacts ? 0 : undefined}
+                            onKeyDown={(e) => {
+                              if (isArtifacts && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                                e.preventDefault(); onOpenWorks();
+                              }
+                            }}
                             onClick={manage ? (e) => {
                               if (!(e.target as Element).closest("button, a, input, label, .lib-row-foot")) manage();
                             } : undefined}
@@ -1806,9 +1839,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                           >
                             <div className="lib-row-main">
                               <span
-                                className={`lib-glyph${isBuiltInBrowser || isBuiltInSearch || isBuiltInMemory ? " lib-browser-glyph" : ""}`}
+                                className={`lib-glyph${isBuiltInBrowser || isBuiltInSearch || isBuiltInMemory || isArtifacts ? " lib-browser-glyph" : ""}`}
                               >
-                                {isBuiltInMemory ? <Brain size={14} /> : isBuiltInSearch ? (
+                                {isArtifacts ? <><FolderOpen size={14} />{artifactDot}</> : isBuiltInMemory ? <Brain size={14} /> : isBuiltInSearch ? (
                                   <Search size={14} />
                                 ) : isBuiltInBrowser || isRemote ? (
                                   <Globe size={14} />
@@ -1854,7 +1887,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                                         : L("无可用引擎", "No active engine")}
                                     </span>
                                   )}
-                                  {srv.local && !isBuiltInBrowser && !isBuiltInSearch && !isBuiltInMemory && (
+                                  {isArtifacts && artifactStatus && <span className="lib-tag">{artifactStatus}</span>}
+                                  {srv.local && !isArtifacts && !isBuiltInBrowser && !isBuiltInSearch && !isBuiltInMemory && (
                                     <span className="lib-tag">{L("仅本机", "Local only")}</span>
                                   )}
                                 </div>
@@ -1891,12 +1925,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                                     title={
                                       isBuiltInBrowser
                                         ? L("卸载 Clowder Browser", "Uninstall Clowder Browser")
+                                        : isArtifacts ? L("卸载 Clowder Artifacts", "Uninstall Clowder Artifacts")
                                         : isBuiltInMemory ? L("卸载 Clowder Memory", "Uninstall Clowder Memory")
                                         : isBuiltInSearch
                                           ? L("卸载 Clowder Web Search", "Uninstall Clowder Web Search")
                                           : L("删除并从已分配 Agent 撤回", "Delete and remove from assigned agents")
                                     }
-                                    aria-label={isBuiltInMemory ? L("卸载 Clowder Memory", "Uninstall Clowder Memory") : L(`删除 ${srv.name}`, `Delete ${srv.name}`)}
+                                    aria-label={isArtifacts ? L("卸载 Clowder Artifacts", "Uninstall Clowder Artifacts") : isBuiltInMemory ? L("卸载 Clowder Memory", "Uninstall Clowder Memory") : L(`删除 ${srv.name}`, `Delete ${srv.name}`)}
                                     disabled={busy}
                                     onClick={() => {
                                       if (isBuiltInBrowser) {
@@ -1906,6 +1941,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                                         });
                                         return;
                                       }
+                                      if (isArtifacts) { void toggleArtifacts(false); return; }
                                       if (isBuiltInMemory) { void toggleBuiltInMemory(false); return; }
                                       if (isBuiltInSearch) {
                                         void handleUninstallBuiltInWebSearch();
@@ -2350,6 +2386,44 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                                 </div>
                               </div></div>);
                         })()}
+                        <div className="lib-group-item">
+                          <div className="lib-row is-clickable lib-artifacts" role="button" tabIndex={0}
+                            aria-label={L("管理作品库", "Manage works")}
+                            onClick={(e) => { if (!(e.target as Element).closest("button")) onOpenWorks(); }}
+                            onKeyDown={(e) => {
+                              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                                e.preventDefault(); onOpenWorks();
+                              }
+                            }}>
+                            <span className="lib-glyph lib-browser-glyph"><FolderOpen size={14} />{artifactDot}</span>
+                            <div className="lib-who">
+                              <div className="lib-name-line">
+                                <span className="lib-name">Clowder Artifacts</span>
+                                <span className="lib-tag">{L("内置", "Built-in")}</span>
+                                <span className="lib-tag is-green">{L("本机可用", "Available locally")}</span>
+                                {artifactStatus && <span className={syncIssue && !artifacts?.disabled ? "lib-tag is-warn" : "lib-tag"}>{artifactStatus}</span>}
+                              </div>
+                              <div className="lib-sub">{artifacts
+                                ? L("本机作品库和 CLI 仍可用。卸载只撤回外部配置，保留所有作品。", "Local works and CLI remain available. Uninstalling removes only external configuration.")
+                                : L("本机作品库和 CLI 默认可用。添加后，外部 CLI 可发布、列出、读取、打开和删除作品。", "Local works and CLI are built in. Add MCP to publish, list, read, open and delete works from external CLIs.")}</div>
+                              {artifacts?.disabled ? <button type="button" className="lib-btn is-ghost" disabled={busy}
+                                onClick={() => void runMutation(() => api.toggleLibraryMCP("clowder-artifacts", true))}>{L("重新启用", "Resume")}</button>
+                                : syncIssue && <div className="lib-sub">{syncIssue.error} <button type="button" className="lib-btn is-ghost" disabled={busy}
+                                  onClick={() => void runMutation(() => api.syncLibrary())}>{L("重试同步", "Retry sync")}</button></div>}
+                              {!hasCLI && <div className="lib-sub">{L("暂无可用 CLI", "No CLI available")}</div>}
+                              {magpieActive && <div className="lib-sub">{L("Magpie Artifacts 已启用，作品可能发往 Magpie。", "Magpie Artifacts is enabled and may receive works.")}
+                                <button type="button" className="lib-btn is-ghost" onClick={locateMagpie}>{L("定位 magpie-artifacts", "Locate magpie-artifacts")}</button></div>}
+                            </div>
+                            <div className="lib-browser-acts">
+                              <button type="button" className="lib-btn" onClick={onOpenWorks}>{L("管理", "Manage")}</button>
+                              {(!hasCLI || (artifacts && artifacts.agents?.length > 0 && !assigned.length)) && <button type="button" className="lib-btn" onClick={onOpenCLITools}>{L("前往 CLI 工具", "Go to CLI tools")}</button>}
+                              {artifacts ? <button type="button" className="lib-btn is-ghost is-danger" disabled={busy}
+                                onClick={() => void toggleArtifacts(false)}>{L("卸载", "Uninstall")}</button>
+                                : hasCLI && <button type="button" className="lib-btn is-primary" disabled={busy}
+                                  onClick={() => void toggleArtifacts(true)}><Plus size={13} />{L("添加", "Add")}</button>}
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     );
                   })()}

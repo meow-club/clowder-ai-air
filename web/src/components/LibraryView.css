@@ -322,6 +322,58 @@
   background: var(--green);
 }
 
+.lib-browser-dot.is-warn {
+  background: var(--amber);
+}
+
+.lib-artifacts .lib-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.lib-artifacts .lib-name-line {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 768px) {
+  .app-shell:has(.lib-island, .works-island) > :is(.sidebar, .pane-resizer) {
+    display: none;
+  }
+
+  .lib-topbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 12px;
+    gap: 6px;
+  }
+
+  .lib-topbar-left {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .lib-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .lib-topbar-right {
+    margin-left: auto;
+  }
+
+  .lib-browser-acts,
+  .lib-artifacts,
+  .lib-mcp-row .lib-row-main {
+    flex-wrap: wrap;
+  }
+
+  .lib-artifacts .lib-browser-acts,
+  .lib-mcp-row .lib-row-end {
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+}
+
 .lib-browser-acts {
   display: flex;
   align-items: center;

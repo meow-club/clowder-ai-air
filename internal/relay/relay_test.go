@@ -391,6 +391,17 @@ func TestEndToEndPairingTunnelSSEAndRevocation(t *testing.T) {
 	}
 }
 
+func TestArtifactsRemotePath(t *testing.T) {
+	for _, p := range []string{"/api/v1/artifacts/mcp", "/api/v1/artifacts%2fmcp", "/api/v1/%61rtifacts/mcp"} {
+		if isAllowedRemotePath(http.MethodPost, p) || isAllowedRemotePath(http.MethodPut, p) {
+			t.Errorf("allowed %s", p)
+		}
+	}
+	if !isAllowedRemotePath(http.MethodGet, "/api/v1/works") {
+		t.Error("works must remain readable")
+	}
+}
+
 func TestRemotePathGuardBlocksEntireMemoryNamespace(t *testing.T) {
 	for _, p := range []string{
 		"/api/v1/memory/mcp", "/api/v1/memory/status", "/api/v1/memory/items", "/api/v1/memory/dreams", "/api/v1/memory/unknown",

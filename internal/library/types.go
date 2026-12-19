@@ -28,8 +28,8 @@ type Library struct {
 
 // Instructions controls multi-set markdown instructions distributed to agents.
 type Instructions struct {
-	Agents []string          `json:"agents"`          // agents enabled to receive shared instructions
-	Sets   []InstrSet        `json:"sets"`            // ordered instruction sets; "default" always exists
+	Agents []string          `json:"agents"`           // agents enabled to receive shared instructions
+	Sets   []InstrSet        `json:"sets"`             // ordered instruction sets; "default" always exists
 	Extras map[string]string `json:"extras,omitempty"` // optional per-agent extra instructions
 }
 
@@ -103,7 +103,7 @@ type Project struct {
 	Skills      map[string][]string `json:"skills,omitempty"` // skillName -> agentIDs
 	Placed      []string            `json:"placed,omitempty"` // relative skill paths created by clowder
 	MadeDirs    []string            `json:"madeDirs,omitempty"`
-	Servers     map[string][]string `json:"servers,omitempty"` // serverName -> agentIDs
+	Servers     map[string][]string `json:"servers,omitempty"`  // serverName -> agentIDs
 	WroteMCP    map[string][]string `json:"wroteMcp,omitempty"` // relFile -> serverNames written by clowder
 	MadeFiles   []string            `json:"madeFiles,omitempty"`
 }
@@ -117,13 +117,13 @@ type ProjectInstrFile struct {
 
 // Applied records exactly what Clowder last wrote to an agent so withdrawals only remove owned items.
 type Applied struct {
-	Instructions       bool     `json:"instructions,omitempty"`
-	InstructionsPath   string   `json:"instructionsPath,omitempty"`
-	InstructionsMade   bool     `json:"instructionsMade,omitempty"`
-	InstructionsHash   string   `json:"instructionsHash,omitempty"`
-	MCP                []string `json:"mcp,omitempty"`
-	MCPMade            bool     `json:"mcpMade,omitempty"`
-	Skills             []string `json:"skills,omitempty"`
+	Instructions     bool     `json:"instructions,omitempty"`
+	InstructionsPath string   `json:"instructionsPath,omitempty"`
+	InstructionsMade bool     `json:"instructionsMade,omitempty"`
+	InstructionsHash string   `json:"instructionsHash,omitempty"`
+	MCP              []string `json:"mcp,omitempty"`
+	MCPMade          bool     `json:"mcpMade,omitempty"`
+	Skills           []string `json:"skills,omitempty"`
 }
 
 // Problem reports a non-fatal sync warning or error for one agent/project item.
@@ -143,6 +143,8 @@ type SyncResult struct {
 
 // TargetInfo is the public view of a locally detected agent target.
 type TargetInfo struct {
+	AppliedMCP []string `json:"appliedMcp,omitempty"`
+
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	IconURL          string   `json:"iconUrl,omitempty"`
@@ -234,12 +236,12 @@ type View struct {
 
 // ImportMagpieResult summarizes a Magpie library import / takeover run.
 type ImportMagpieResult struct {
-	SourceDir       string     `json:"sourceDir"`
-	DryRun          bool       `json:"dryRun"`
-	SetsImported    int        `json:"setsImported"`
-	MCPImported     int        `json:"mcpImported"`
-	SkillsImported  int        `json:"skillsImported"`
-	ProjectsImported int       `json:"projectsImported"`
-	Skipped         []string   `json:"skipped,omitempty"`
-	Sync            SyncResult `json:"sync,omitempty"`
+	SourceDir        string     `json:"sourceDir"`
+	DryRun           bool       `json:"dryRun"`
+	SetsImported     int        `json:"setsImported"`
+	MCPImported      int        `json:"mcpImported"`
+	SkillsImported   int        `json:"skillsImported"`
+	ProjectsImported int        `json:"projectsImported"`
+	Skipped          []string   `json:"skipped,omitempty"`
+	Sync             SyncResult `json:"sync,omitempty"`
 }

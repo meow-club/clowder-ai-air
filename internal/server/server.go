@@ -635,6 +635,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/web-search/enable-mcp", s.handleWebSearchEnableMCP)
 	s.mux.HandleFunc("POST /api/v1/web-search/uninstall", s.handleWebSearchUninstall)
 	s.registerMemoryRoutes()
+	s.registerArtifactsRoutes()
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)
