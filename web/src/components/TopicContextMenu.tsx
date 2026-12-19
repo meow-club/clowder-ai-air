@@ -1,0 +1,474 @@
+import {
+  Archive,
+  ArchiveRestore,
+  ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
+  FileCode2,
+  Folder,
+  Link2,
+  MessageSquarePlus,
+  Pencil,
+  Pin,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { Topic } from "../lib/api";
+import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
+import "./TopicContextMenu.css";
+
+export interface TopicContextMenuState {
+  topic: Topic;
+  x: number;
+  y: number;
+}
+
+interface TopicContextMenuProps {
+  menu: TopicContextMenuState | null;
+  canInsertToComposer: boolean;
+  isManuallyUnread?: boolean;
+  onClose: () => void;
+  onTogglePin: (t: Topic) => void;
+  onStartRename: (t: Topic) => void;
+  onSpawnSubtopic?: (t: Topic) => void;
+  onInsertTopicRef?: (t: Topic) => void;
+  onMarkTopicUnread?: (t: Topic) => void;
+  onMarkTopicRead?: (t: Topic) => void;
+  onArchiveTopic: (t: Topic) => void;
+  onUnarchiveTopic?: (t: Topic) => void;
+  onDeleteTopic?: (t: Topic) => void;
+  onNotify: (text: string, isError?: boolean) => void;
+}
+
+async function copyPlainText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to execCommand fallback
+    }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "true");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.pointerEvents = "none";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function TopicContextMenu({
+  menu,
+  canInsertToComposer,
+  isManuallyUnread = false,
+  onClose,
+  onTogglePin,
+  onStartRename,
+  onSpawnSubtopic,
+  onInsertTopicRef,
+  onMarkTopicUnread,
+  onMarkTopicRead,
+  onArchiveTopic,
+  onUnarchiveTopic,
+  onDeleteTopic,
+  onNotify,
+}: TopicContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const subRef = useRef<HTMLDivElement>(null);
+  const copyTriggerRef = useRef<HTMLButtonElement>(null);
+  const subCloseTimerRef = useRef<number | null>(null);
+
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [subOpen, setSubOpen] = useState(false);
+  const [subPos, setSubPos] = useState<{ left: number; top: number } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const clearSubTimer = useCallback(() => {
+    if (subCloseTimerRef.current !== null) {
+      window.clearTimeout(subCloseTimerRef.current);
+      subCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearSubTimer(), [clearSubTimer]);
+
+  useLayoutEffect(() => {
+    setSubOpen(false);
+    setSubPos(null);
+    setConfirmDelete(false);
+    clearSubTimer();
+    if (!menu || !menuRef.current) {
+      setMenuPos(null);
+      return;
+    }
+    const rect = menuRef.current.getBoundingClientRect();
+    const pad = 8;
+    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
+    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
+    setMenuPos({
+      left: Math.min(Math.max(menu.x, pad), maxLeft),
+      top: Math.min(Math.max(menu.y, pad), maxTop),
+    });
+  }, [menu, clearSubTimer]);
+
+  useLayoutEffect(() => {
+    if (!confirmDelete || !menu || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    const pad = 8;
+    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
+    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
+    setMenuPos({
+      left: Math.min(Math.max(menu.x, pad), maxLeft),
+      top: Math.min(Math.max(menu.y, pad), maxTop),
+    });
+  }, [confirmDelete, menu]);
+
+  useLayoutEffect(() => {
+    if (!subOpen || !copyTriggerRef.current || !subRef.current || !menuRef.current) return;
+    const menuRect = menuRef.current.getBoundingClientRect();
+    const triggerRect = copyTriggerRef.current.getBoundingClientRect();
+    const subRect = subRef.current.getBoundingClientRect();
+    const pad = 8;
+    const gap = 4;
+    let left = menuRect.right + gap;
+    if (left + subRect.width + pad > window.innerWidth) {
+      left = Math.max(pad, menuRect.left - subRect.width - gap);
+    }
+    const maxTop = Math.max(pad, window.innerHeight - subRect.height - pad);
+    const top = Math.min(Math.max(triggerRect.top - 5, pad), maxTop);
+    setSubPos({ left, top });
+  }, [subOpen, menuPos]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (menuRef.current?.contains(target) || subRef.current?.contains(target))) {
+        return;
+      }
+      onClose();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    const onDismiss = () => onClose();
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onDismiss, true);
+    window.addEventListener("resize", onDismiss);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onDismiss, true);
+      window.removeEventListener("resize", onDismiss);
+    };
+  }, [menu, onClose]);
+
+  if (!menu) return null;
+
+  const { topic } = menu;
+  const primaryProjectPath = topic.projects[0]?.path?.trim() || "";
+  const isUnread = (topic.unreadCount ?? 0) > 0 || isManuallyUnread;
+
+  const scheduleCloseSub = () => {
+    clearSubTimer();
+    subCloseTimerRef.current = window.setTimeout(() => {
+      setSubOpen(false);
+    }, 120);
+  };
+
+  const openSubImmediate = () => {
+    clearSubTimer();
+    setSubOpen(true);
+  };
+
+  const handleCopy = (text: string, okLabel: string) => {
+    onClose();
+    void copyPlainText(text).then((ok) => {
+      onNotify(ok ? okLabel : "复制失败", !ok);
+    });
+  };
+
+  const portalContent = (
+    <>
+      <div
+        ref={menuRef}
+        className="topic-ctx-menu"
+        role="menu"
+        aria-label={`话题「${topic.title}」操作菜单`}
+        style={{
+          left: menuPos?.left ?? menu.x,
+          top: menuPos?.top ?? menu.y,
+          visibility: menuPos ? "visible" : "hidden",
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <div className="topic-ctx-group">
+          {!topic.archived && (
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onMouseEnter={scheduleCloseSub}
+              onClick={() => {
+                onClose();
+                onTogglePin(topic);
+              }}
+            >
+              <Pin
+                size={14}
+                fill={topic.pinned ? "currentColor" : "none"}
+                className="topic-ctx-ico"
+              />
+              <span className="topic-ctx-label">{topic.pinned ? "取消置顶" : "置顶"}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            className="topic-ctx-item"
+            onMouseEnter={scheduleCloseSub}
+            onClick={() => {
+              onClose();
+              onStartRename(topic);
+            }}
+          >
+            <Pencil size={14} className="topic-ctx-ico" />
+            <span className="topic-ctx-label">重命名</span>
+          </button>
+
+          {!topic.archived && onSpawnSubtopic && (
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onMouseEnter={scheduleCloseSub}
+              onClick={() => {
+                onClose();
+                onSpawnSubtopic(topic);
+              }}
+            >
+              <Plus size={14} className="topic-ctx-ico" />
+              <span className="topic-ctx-label">在此下新建子话题</span>
+            </button>
+          )}
+        </div>
+
+        <div className="topic-ctx-sep" role="separator" />
+
+        <div className="topic-ctx-group">
+          {canInsertToComposer && onInsertTopicRef && (
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onMouseEnter={scheduleCloseSub}
+              onClick={() => {
+                onClose();
+                onInsertTopicRef(topic);
+                onNotify("已引用到当前输入框");
+              }}
+            >
+              <MessageSquarePlus size={14} className="topic-ctx-ico" />
+              <span className="topic-ctx-label">引用到当前输入</span>
+            </button>
+          )}
+
+          <button
+            ref={copyTriggerRef}
+            type="button"
+            role="menuitem"
+            aria-haspopup="menu"
+            aria-expanded={subOpen}
+            className={`topic-ctx-item${subOpen ? " is-sub-open" : ""}`}
+            onMouseEnter={openSubImmediate}
+            onMouseLeave={scheduleCloseSub}
+            onClick={() => {
+              clearSubTimer();
+              setSubOpen((v) => !v);
+            }}
+          >
+            <Copy size={14} className="topic-ctx-ico" />
+            <span className="topic-ctx-label">复制</span>
+            <ChevronRight size={13} className="topic-ctx-chevron" />
+          </button>
+        </div>
+
+        <div className="topic-ctx-sep" role="separator" />
+
+        <div className="topic-ctx-group">
+          {!topic.archived && (isUnread ? onMarkTopicRead : onMarkTopicUnread) && (
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onMouseEnter={scheduleCloseSub}
+              onClick={() => {
+                onClose();
+                if (isUnread) {
+                  onMarkTopicRead?.(topic);
+                  onNotify("已标记为已读");
+                } else {
+                  onMarkTopicUnread?.(topic);
+                  onNotify("已标记为未读");
+                }
+              }}
+            >
+              {isUnread ? (
+                <Eye size={14} className="topic-ctx-ico" />
+              ) : (
+                <EyeOff size={14} className="topic-ctx-ico" />
+              )}
+              <span className="topic-ctx-label">{isUnread ? "标记为已读" : "标记为未读"}</span>
+            </button>
+          )}
+
+          {topic.archived ? (
+            onUnarchiveTopic && (
+              <button
+                type="button"
+                role="menuitem"
+                className="topic-ctx-item"
+                onMouseEnter={scheduleCloseSub}
+                onClick={() => {
+                  onClose();
+                  onUnarchiveTopic(topic);
+                }}
+              >
+                <ArchiveRestore size={14} className="topic-ctx-ico" />
+                <span className="topic-ctx-label">恢复到活跃话题</span>
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onMouseEnter={scheduleCloseSub}
+              onClick={() => {
+                onClose();
+                onArchiveTopic(topic);
+              }}
+            >
+              <Archive size={14} className="topic-ctx-ico" />
+              <span className="topic-ctx-label">归档话题</span>
+            </button>
+          )}
+
+          {topic.archived && onDeleteTopic && (
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item is-danger"
+              onMouseEnter={scheduleCloseSub}
+              onClick={() => {
+                if (!confirmDelete) {
+                  setConfirmDelete(true);
+                  return;
+                }
+                onClose();
+                onDeleteTopic(topic);
+              }}
+            >
+              <Trash2 size={14} className="topic-ctx-ico" />
+              <span className="topic-ctx-label">
+                {confirmDelete ? "再次点击确认彻底删除" : "彻底删除"}
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {subOpen && (
+        <div
+          ref={subRef}
+          className="topic-ctx-submenu"
+          role="menu"
+          aria-label="复制子菜单"
+          style={{
+            left: subPos?.left ?? menu.x + 190,
+            top: subPos?.top ?? menu.y,
+            visibility: subPos ? "visible" : "hidden",
+          }}
+          onMouseEnter={openSubImmediate}
+          onMouseLeave={scheduleCloseSub}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="topic-ctx-group">
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onClick={() => handleCopy(buildTopicDeepLink(topic.id), "已复制话题链接")}
+            >
+              <Link2 size={14} className="topic-ctx-ico" />
+              <span className="topic-ctx-label">复制话题链接</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onClick={() =>
+                handleCopy(buildTopicMarkdownLink(topic.id, topic.title), "已复制 Markdown 链接")
+              }
+            >
+              <FileCode2 size={14} className="topic-ctx-ico" />
+              <span className="topic-ctx-label">复制为 Markdown</span>
+            </button>
+
+            {primaryProjectPath && (
+              <button
+                type="button"
+                role="menuitem"
+                className="topic-ctx-item"
+                title={primaryProjectPath}
+                onClick={() => handleCopy(primaryProjectPath, "已复制工作目录")}
+              >
+                <Folder size={14} className="topic-ctx-ico" />
+                <span className="topic-ctx-label">复制工作目录</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  return typeof document !== "undefined" ? createPortal(portalContent, document.body) : null;
+}
+
+export function TopicContextToast({
+  toast,
+}: {
+  toast: { text: string; isError?: boolean } | null;
+}) {
+  if (!toast || typeof document === "undefined") return null;
+  return createPortal(
+    <div
+      className={`topic-ctx-toast${toast.isError ? " is-error" : ""}`}
+      role="status"
+      aria-live="polite"
+    >
+      {toast.text}
+    </div>,
+    document.body,
+  );
+}

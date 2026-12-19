@@ -53,6 +53,10 @@ import {
   tokenizeComposerHighlights,
   type LocalPathInsertInput,
 } from "../lib/composerHighlight";
+import {
+  extractPastedTopicLinks,
+  extractReferencedTopicIdsFromText,
+} from "../lib/topicLink";
 import { formatWorkToken, pickRecentWorks } from "../lib/works";
 import {
   applyCompletionReplacement,
@@ -63,6 +67,7 @@ import {
 import { isImeComposing } from "../lib/ime";
 import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
+import { useTopicLinkContext } from "./TopicLinkContext";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ReturnKeyIcon } from "./ReturnKeyIcon";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
@@ -167,6 +172,8 @@ interface ComposerProps {
   hasProjects?: boolean;
   agents: Agent[];
   works?: readonly Work[];
+  topicTitles?: ReadonlyMap<string, string>;
+  onEnsureTopicTitles?: (topicIds: readonly string[]) => void;
   harnesses?: DetectedHarness[];
   agentEfforts?: Record<string, string>;
   onChangeAgentEfforts?: (next: Record<string, string>) => void | Promise<void>;
@@ -198,6 +205,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     hasProjects = false,
     agents,
     works = [],
+    topicTitles,
+    onEnsureTopicTitles,
     harnesses = [],
     agentEfforts,
     onChangeAgentEfforts,
@@ -216,6 +225,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 ) {
   const [draft, onDraftChange] = useTopicDraft(draftKey);
   const { uiStyle, presets } = useUIStyle();
+  const topicLinkCtx = useTopicLinkContext();
+  const effectiveTopicTitles = topicTitles ?? topicLinkCtx.topicTitles;
+  const effectiveEnsureTopicTitles = onEnsureTopicTitles ?? topicLinkCtx.onEnsureTopicTitles;
   const styleCopy = getStyleCopy(uiStyle);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
@@ -731,6 +743,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     }
 
     if (plain) {
+      const pastedTopicLinks = extractPastedTopicLinks(plain);
+      if (pastedTopicLinks && pastedTopicLinks.length > 0) {
+        e.preventDefault();
+        const savedSel = editorRef.current?.getSelection();
+        insertInlineTokensAtRange(pastedTopicLinks, savedSel);
+        return true;
+      }
       const lineCount = plain.split(/\r?\n/).length;
       if (lineCount >= LONG_PASTE_LINE_THRESHOLD || plain.length >= LONG_PASTE_CHAR_THRESHOLD) {
         e.preventDefault();
@@ -902,9 +921,29 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     mentionCandidates.length === 0;
 
   const highlightSegments = useMemo(
-    () => tokenizeComposerHighlights(draft.text, availAgents, presets, undefined, works),
-    [draft.text, availAgents, presets, works],
+    () =>
+      tokenizeComposerHighlights(
+        draft.text,
+        availAgents,
+        presets,
+        undefined,
+        works,
+        effectiveTopicTitles,
+      ),
+    [draft.text, availAgents, presets, works, effectiveTopicTitles],
   );
+
+  useEffect(() => {
+    if (!effectiveEnsureTopicTitles || !draft.text) return;
+    const ids = extractReferencedTopicIdsFromText(draft.text);
+    if (ids.length === 0) return;
+    const missing = effectiveTopicTitles
+      ? ids.filter((id) => !effectiveTopicTitles.has(id))
+      : ids;
+    if (missing.length > 0) {
+      effectiveEnsureTopicTitles(missing);
+    }
+  }, [draft.text, effectiveTopicTitles, effectiveEnsureTopicTitles]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -1386,6 +1425,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         agents={availAgents}
         presets={presets}
         works={works}
+        topicTitles={effectiveTopicTitles}
         onChange={setText}
         onSelectionChange={handleSelectionChange}
         onFocusChange={setIsFocused}

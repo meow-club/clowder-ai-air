@@ -10,12 +10,14 @@ import { HtmlVisualFrame, OpenVisualContext } from "./components/markdown/HtmlVi
 import { workQuote } from "./lib/works";
 import type { OpenWork } from "./components/MessageWorkCard";
 import { ChatPane } from "./components/ChatPane";
+import { TopicLinkProvider } from "./components/TopicLinkContext";
 import {
   NEW_TOPIC_DRAFT_KEY,
   deleteTopicDraft,
   insertDraftInlineTokens,
   updateTopicDraft,
 } from "./lib/draftStore";
+import { buildTopicDeepLink } from "./lib/topicLink";
 import { DataView } from "./components/DataView";
 import { InboxDrawer } from "./components/InboxDrawer";
 import {
@@ -790,6 +792,10 @@ export function App() {
   }, []);
 
   const openTopicById = useCallback((id: string) => {
+    if (manuallyUnreadTopicIdRef.current !== null) {
+      manuallyUnreadTopicIdRef.current = null;
+      setManuallyUnreadTopicId(null);
+    }
     setInboxOpen(false);
     setWorksOpen(false);
     setLibraryOpen(false);
@@ -1208,8 +1214,88 @@ export function App() {
     };
   }, [activeTopicId, creatingNewTopic, topics, topicsLoaded]);
 
+  const [manuallyUnreadTopicId, setManuallyUnreadTopicId] = useState<string | null>(null);
+  const manuallyUnreadTopicIdRef = useRef<string | null>(null);
+  const [extraTopicTitles, setExtraTopicTitles] = useState<Record<string, string>>({});
+  const fetchedTopicTitleIdsRef = useRef<Set<string>>(new Set());
+
+  const topicTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [id, title] of Object.entries(extraTopicTitles)) {
+      if (title) map.set(id, title);
+    }
+    for (const t of archivedTopics) {
+      if (t.title) map.set(t.id, t.title);
+    }
+    for (const t of topics) {
+      if (t.title) map.set(t.id, t.title);
+    }
+    if (externalTopic?.title) {
+      map.set(externalTopic.id, externalTopic.title);
+    }
+    return map;
+  }, [extraTopicTitles, archivedTopics, topics, externalTopic]);
+
+  const ensureTopicTitles = useCallback((ids: readonly string[]) => {
+    for (const rawId of ids) {
+      const id = rawId.trim();
+      if (!id || fetchedTopicTitleIdsRef.current.has(id)) continue;
+      fetchedTopicTitleIdsRef.current.add(id);
+      void api
+        .getTopic(id)
+        .then((res) => {
+          const title = res.topic?.title?.trim();
+          if (title) {
+            setExtraTopicTitles((prev) => (prev[id] === title ? prev : { ...prev, [id]: title }));
+          }
+        })
+        .catch(() => {
+          // keep marked as attempted so missing/deleted topic IDs never refetch in a loop
+        });
+    }
+  }, []);
+
+  const topicLinkCtxValue = useMemo(
+    () => ({
+      topicTitles,
+      onSelectTopic: openTopicById,
+      onEnsureTopicTitles: ensureTopicTitles,
+    }),
+    [topicTitles, openTopicById, ensureTopicTitles],
+  );
+
+  const handleMarkTopicUnread = useCallback(async (t: Topic) => {
+    if (t.id === activeTopicIdRef.current) {
+      manuallyUnreadTopicIdRef.current = t.id;
+      setManuallyUnreadTopicId(t.id);
+    }
+    try {
+      const updated = await api.markTopicUnread(t.id);
+      setTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch {
+      if (manuallyUnreadTopicIdRef.current === t.id) {
+        manuallyUnreadTopicIdRef.current = null;
+        setManuallyUnreadTopicId(null);
+      }
+    }
+  }, []);
+
+  const handleMarkTopicRead = useCallback(async (t: Topic) => {
+    if (manuallyUnreadTopicIdRef.current === t.id) {
+      manuallyUnreadTopicIdRef.current = null;
+      setManuallyUnreadTopicId(null);
+    }
+    try {
+      const updated = await api.markTopicRead(t.id);
+      setTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch {
+      // ignore transient read-sync errors
+    }
+  }, []);
+
   const markReadIfVisible = useCallback(
     (topicId: string, upToSeq?: number) => {
+      if (manuallyUnreadTopicIdRef.current === topicId) return;
       const ctx = getCurrentFocusContext();
       if (!ctx.windowFocused || ctx.viewedTopicId !== topicId) return;
       void api
@@ -2080,6 +2166,27 @@ export function App() {
           updateKnownTopic(updated);
           await refreshTopics();
         }}
+        onRenameTopic={async (t, nextTitle) => {
+          const updated = await api.updateTopic(t.id, { title: nextTitle });
+          if (updated.archived) {
+            setArchivedTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
+          } else {
+            setTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          }
+        }}
+        onInsertTopicRef={(t) => {
+          const targetDraftKey = showDraftCanvas ? NEW_TOPIC_DRAFT_KEY : activeTopicId;
+          if (!targetDraftKey) return;
+          insertDraftInlineTokens(targetDraftKey, [buildTopicDeepLink(t.id)]);
+        }}
+        onMarkTopicUnread={(t) => {
+          void handleMarkTopicUnread(t);
+        }}
+        onMarkTopicRead={(t) => {
+          void handleMarkTopicRead(t);
+        }}
+        manuallyUnreadTopicId={manuallyUnreadTopicId}
         onReorderTopics={(ids) => {
           void handleReorderTopics(ids);
         }}
@@ -2091,6 +2198,9 @@ export function App() {
         }}
         onUnarchiveTopic={(t) => {
           void handleUnarchiveTopic(t.id);
+        }}
+        onDeleteTopic={(t) => {
+          void handleDeleteTopicPermanently(t.id);
         }}
         onSpawnSubtopic={(src, tagPath) => {
           void handleSpawnSubtopic(src, tagPath ? { tagPath } : undefined);
@@ -2686,29 +2796,31 @@ export function App() {
 
   return (
     <UIStyleContext.Provider value={uiStyleCtxValue}>
-      {customDesktopTitlebar ? (
-        <div className="desktop-frame">
-          <DesktopTitlebar
-            platform={desktopPlatform}
-            notificationsMuted={notificationPrefs.muted}
-            onToggleMute={() =>
-              setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
-            }
-            onOpenSearch={() => {
-              setSearchInitialQuery("");
-              setSearchOpen(true);
-            }}
-            onOpenQuickBrowser={
-              supportsDesktopQuickBrowser() ? () => void openQuickBrowserLink() : undefined
-            }
-          />
-          {shellContent}
-        </div>
-      ) : (
-        shellContent
-      )}
-      <GlobalTooltip />
-      <ExternalLinkToast />
+      <TopicLinkProvider value={topicLinkCtxValue}>
+        {customDesktopTitlebar ? (
+          <div className="desktop-frame">
+            <DesktopTitlebar
+              platform={desktopPlatform}
+              notificationsMuted={notificationPrefs.muted}
+              onToggleMute={() =>
+                setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
+              }
+              onOpenSearch={() => {
+                setSearchInitialQuery("");
+                setSearchOpen(true);
+              }}
+              onOpenQuickBrowser={
+                supportsDesktopQuickBrowser() ? () => void openQuickBrowserLink() : undefined
+              }
+            />
+            {shellContent}
+          </div>
+        ) : (
+          shellContent
+        )}
+        <GlobalTooltip />
+        <ExternalLinkToast />
+      </TopicLinkProvider>
     </UIStyleContext.Provider>
   );
 }

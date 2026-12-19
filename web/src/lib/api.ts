@@ -1573,6 +1573,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(upToSeq ? { upToSeq } : {}),
     }),
+  markTopicUnread: (id: string) =>
+    req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/unread`, {
+      method: "POST",
+    }),
   dismissNeedsReply: (id: string) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/dismiss`, {
       method: "POST",

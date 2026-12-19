@@ -911,7 +911,8 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if senderLabel == "" {
 		senderLabel = "用户"
 	}
-	steerPayload, rtAttachments, steerMeta := buildSteerArgs(senderLabel, content, in.Attachments)
+	refTopics := e.resolveReferencedTopicHints(ctx, in.TopicID, content)
+	steerPayload, rtAttachments, steerMeta := buildSteerArgs(senderLabel, content, in.Attachments, refTopics...)
 
 	var steeredIDs []string
 	var interruptedIDs []string
@@ -1429,6 +1430,16 @@ func (e *Engine) DismissNeedsReply(ctx context.Context, topicID string) (store.T
 // MarkTopicRead advances the human's read watermark without affecting `needs_reply` or sidebar sort order.
 func (e *Engine) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64) (store.Topic, error) {
 	updated, err := e.store.MarkTopicRead(ctx, topicID, upToSeq)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, nil
+}
+
+// MarkTopicUnread marks a topic as unread without affecting `needs_reply` or sidebar sort order.
+func (e *Engine) MarkTopicUnread(ctx context.Context, topicID string) (store.Topic, error) {
+	updated, err := e.store.MarkTopicUnread(ctx, topicID)
 	if err != nil {
 		return store.Topic{}, err
 	}
@@ -2217,6 +2228,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				res.Prompt = goalPrefix + "\n\n" + res.Prompt
 			} else {
 				res.Prompt = goalPrefix
+			}
+		}
+		if refHints := e.resolveReferencedTopicHints(ctx, task.topicID, task.trigger.Content); len(refHints) > 0 {
+			if refBlock := formatReferencedTopicsBlock(refHints); refBlock != "" {
+				res.Prompt += "\n\n" + refBlock
 			}
 		}
 		if hint := formatTopicTitleHint(latestTP, task.trigger); hint != "" {

@@ -1,5 +1,12 @@
 import { parseCodePathRef, type CodePathRef } from "../components/markdown/preprocess.ts";
 import { isAgentReady, type Agent, type CatCafePreset, type Work } from "./api.ts";
+import {
+  formatTopicChipFallbackLabel,
+  parseTopicDeepLink,
+  RE_BARE_TOPIC_LINK,
+  RE_MD_TOPIC_LINK,
+  type TopicLinkRef,
+} from "./topicLink.ts";
 import { parseWorkTokenRef, type WorkTokenRef } from "./works.ts";
 
 export interface MentionAliasEntry {
@@ -8,7 +15,7 @@ export interface MentionAliasEntry {
   agent: Agent;
 }
 
-export type HighlightKind = "plain" | "mention" | "group" | "mode" | "file" | "work";
+export type HighlightKind = "plain" | "mention" | "group" | "mode" | "file" | "work" | "topic";
 
 export interface HighlightSegment {
   text: string;
@@ -23,13 +30,16 @@ export interface HighlightSegment {
   workRef?: WorkTokenRef;
   work?: Work;
   workLabel?: string;
+  topicRef?: TopicLinkRef;
+  topicLabel?: string;
 }
 
 export interface InlineTokenMatch {
   start: number;
   end: number;
-  kind: "mention" | "group" | "mode";
+  kind: "mention" | "group" | "mode" | "topic";
   agent?: Agent;
+  topicRef?: TopicLinkRef;
 }
 
 export const GROUP_MENTION_TOKENS = [
@@ -302,6 +312,7 @@ export function tokenizeComposerHighlights(
   presets: readonly CatCafePreset[] = [],
   activeCaret?: number,
   works: readonly Work[] = [],
+  topicTitles?: ReadonlyMap<string, string>,
 ): HighlightSegment[] {
   if (!text) return [];
 
@@ -321,6 +332,7 @@ export function tokenizeComposerHighlights(
     fileRef?: CodePathRef;
     workRef?: WorkTokenRef;
     work?: Work;
+    topicRef?: TopicLinkRef;
   }
   const spans: Span[] = [];
 
@@ -355,6 +367,26 @@ export function tokenizeComposerHighlights(
       spans.push({ start, end, kind: "file", fileRef: ref });
     }
   });
+  if (text.toLowerCase().includes("clowder://topic/")) {
+    maskPattern(RE_MD_TOPIC_LINK, (start, end, raw) => {
+      const topicRef = parseTopicDeepLink(raw);
+      if (topicRef) {
+        spans.push({ start, end, kind: "topic", topicRef });
+      }
+    });
+    maskPattern(RE_BARE_TOPIC_LINK, (start, end, raw) => {
+      const cleanedRaw = raw.replace(/\.+$/, "");
+      const topicRef = parseTopicDeepLink(cleanedRaw);
+      if (topicRef) {
+        spans.push({
+          start,
+          end: start + cleanedRaw.length,
+          kind: "topic",
+          topicRef,
+        });
+      }
+    });
+  }
   maskPattern(RE_URL);
   maskPattern(RE_EMAIL);
 
@@ -368,12 +400,14 @@ export function tokenizeComposerHighlights(
     });
   }
 
-  const activeSpans = spans.filter(
-    (sp) =>
-      activeCaret === undefined ||
-      activeCaret < sp.start ||
-      activeCaret > sp.end,
-  );
+  const activeSpans = spans.filter((sp) => {
+    if (activeCaret === undefined) return true;
+    if (sp.kind === "topic") {
+      // Pasted deep links fold immediately even when the caret sits right at the boundary.
+      return activeCaret <= sp.start || activeCaret >= sp.end;
+    }
+    return activeCaret < sp.start || activeCaret > sp.end;
+  });
 
   if (activeSpans.length === 0) {
     return [{ text, kind: "plain", start: 0, end: text.length, isChip: false }];
@@ -394,6 +428,11 @@ export function tokenizeComposerHighlights(
         isChip: false,
       });
     }
+    const resolvedTopicTitle = sp.topicRef
+      ? topicTitles?.get(sp.topicRef.topicId)?.trim() ||
+        sp.topicRef.label?.trim() ||
+        formatTopicChipFallbackLabel(sp.topicRef.topicId)
+      : undefined;
     out.push({
       text: text.slice(sp.start, sp.end),
       kind: sp.kind,
@@ -407,6 +446,8 @@ export function tokenizeComposerHighlights(
       workRef: sp.workRef,
       work: sp.work,
       workLabel: sp.workRef ? sp.work?.title?.trim() || sp.workRef.slug : undefined,
+      topicRef: sp.topicRef,
+      topicLabel: resolvedTopicTitle,
     });
     cursor = sp.end;
   }
@@ -423,15 +464,33 @@ export function tokenizeComposerHighlights(
 }
 
 /**
- * Finds `@member`, `@all`/`@全体`, and `#mode` tokens in rendered markdown text nodes
- * while ignoring URLs and email addresses.
+ * Finds `@member`, `@all`/`@全体`, `#mode`, and bare `clowder://topic/<id>` tokens in rendered
+ * markdown text nodes while ignoring external URLs and email addresses.
  */
 export function findInlineTokensInText(
   text: string,
   aliasTable: readonly MentionAliasEntry[],
 ): InlineTokenMatch[] {
-  if (!text || (!text.includes("@") && !text.includes("#"))) return [];
+  const hasTopicLink = text.toLowerCase().includes("clowder://topic/");
+  if (!text || (!text.includes("@") && !text.includes("#") && !hasTopicLink)) return [];
   const utf16Chars = text.split("");
+  const extraMatches: InlineTokenMatch[] = [];
+
+  if (hasTopicLink) {
+    RE_BARE_TOPIC_LINK.lastIndex = 0;
+    const snapshot = utf16Chars.join("");
+    let m: RegExpExecArray | null;
+    while ((m = RE_BARE_TOPIC_LINK.exec(snapshot)) !== null) {
+      const cleanedRaw = m[0].replace(/\.+$/, "");
+      const topicRef = parseTopicDeepLink(cleanedRaw);
+      if (topicRef) {
+        const start = m.index;
+        const end = start + cleanedRaw.length;
+        extraMatches.push({ start, end, kind: "topic", topicRef });
+        maskRange(utf16Chars, start, end);
+      }
+    }
+  }
 
   for (const re of [RE_URL, RE_EMAIL]) {
     re.lastIndex = 0;
@@ -442,5 +501,7 @@ export function findInlineTokensInText(
     }
   }
 
-  return scanMaskedTokens(utf16Chars.join("").toLowerCase(), aliasTable);
+  const tokenMatches = scanMaskedTokens(utf16Chars.join("").toLowerCase(), aliasTable);
+  if (extraMatches.length === 0) return tokenMatches;
+  return [...extraMatches, ...tokenMatches].sort((a, b) => a.start - b.start);
 }

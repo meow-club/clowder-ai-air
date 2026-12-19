@@ -367,7 +367,8 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 	if senderLabel == "" {
 		senderLabel = "用户"
 	}
-	steerPayload, rtAttachments, steerMeta := buildSteerArgs(senderLabel, entry.Content, entry.Attachments)
+	refTopics := e.resolveReferencedTopicHints(ctx, topicID, entry.Content)
+	steerPayload, rtAttachments, steerMeta := buildSteerArgs(senderLabel, entry.Content, entry.Attachments, refTopics...)
 
 	var steeredIDs, interruptedIDs, startedIDs, skippedIDs, consumedIDs []string
 	for _, act := range actionTargets {
@@ -649,7 +650,7 @@ func handoffMetaFromTrigger(sourceType store.QueueSourceType, trigger store.Mess
 	return effortOverride, returnTo
 }
 
-func buildSteerArgs(senderLabel, content string, attachments []store.Attachment) (string, []runtime.Attachment, *steerContext) {
+func buildSteerArgs(senderLabel, content string, attachments []store.Attachment, referencedTopics ...ReferencedTopicHint) (string, []runtime.Attachment, *steerContext) {
 	var steerBuilder strings.Builder
 	fmt.Fprintf(&steerBuilder, "[人类中途补充 · 来自 %s]", senderLabel)
 	if content != "" {
@@ -657,6 +658,9 @@ func buildSteerArgs(senderLabel, content string, attachments []store.Attachment)
 	}
 	if attBlock := formatAttachmentBlock(attachments); attBlock != "" {
 		fmt.Fprintf(&steerBuilder, "\n\n%s", attBlock)
+	}
+	if refBlock := formatReferencedTopicsBlock(referencedTopics); refBlock != "" {
+		fmt.Fprintf(&steerBuilder, "\n\n%s", refBlock)
 	}
 	rtAttachments := toRuntimeAttachments(attachments)
 	if _, refImgs := extractReferencedLocalPaths(content, "", nil, rtAttachments); len(refImgs) > 0 {

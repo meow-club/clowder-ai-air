@@ -486,6 +486,25 @@ body.is-dragging-topic * {
   background: var(--selected-strong);
 }
 
+.topic-row.is-ctx-open {
+  background: var(--paper);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--blue) 68%, transparent);
+}
+
+.topic-row-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--blue);
+  background: var(--paper);
+  color: var(--ink-strong);
+  font-size: 13px;
+  font-weight: 500;
+  outline: none;
+}
+
 .topic-row-top {
   display: flex;
   align-items: center;

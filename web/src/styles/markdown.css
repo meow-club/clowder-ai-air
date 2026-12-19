@@ -379,8 +379,9 @@
   opacity: 0.8;
 }
 
-/* Clickable published work ref chip (`work:<slug>@v1`) */
-.md-work-ref {
+/* Clickable published work (`work:<slug>@v1`) & cross-topic (`clowder://topic/<id>`) chips */
+.md-work-ref,
+.md-topic-ref {
   display: inline-flex;
   align-items: baseline;
   gap: 4.5px;
@@ -392,12 +393,15 @@
   padding: 0 6.5px 0 5.5px;
   margin: 0 1px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--green) 10%, var(--paper));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 24%, transparent);
-  color: var(--ink-strong);
   transition: background 0.12s ease, box-shadow 0.12s ease;
   max-width: min(320px, calc(100% - 2px));
   text-align: left;
+}
+
+.md-work-ref {
+  background: color-mix(in srgb, var(--green) 10%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 24%, transparent);
+  color: var(--ink-strong);
 }
 
 button.md-work-ref:hover {
@@ -405,17 +409,40 @@ button.md-work-ref:hover {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 36%, transparent);
 }
 
-.md-work-ref.is-static {
+.md-topic-ref {
+  background: color-mix(in srgb, var(--blue) 9%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
+  color: var(--blue);
+  cursor: pointer;
+}
+
+button.md-topic-ref:hover {
+  background: color-mix(in srgb, var(--blue) 16%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 36%, transparent);
+}
+
+.md-work-ref.is-static,
+.md-topic-ref.is-static {
   cursor: default;
 }
 
-.md-work-ref-icon {
+.md-work-ref-icon,
+.md-topic-ref-icon {
   align-self: center;
   flex-shrink: 0;
+}
+
+.md-work-ref-icon {
   color: var(--green);
 }
 
-.md-work-ref-label {
+.md-topic-ref-icon {
+  color: var(--blue);
+  opacity: 0.92;
+}
+
+.md-work-ref-label,
+.md-topic-ref-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -438,6 +465,15 @@ button.md-work-ref:hover {
 
 :root[data-theme="dark"] button.md-work-ref:hover {
   background: color-mix(in srgb, var(--green) 26%, rgba(255, 255, 255, 0.08));
+}
+
+:root[data-theme="dark"] .md-topic-ref {
+  background: color-mix(in srgb, var(--blue) 18%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 32%, transparent);
+}
+
+:root[data-theme="dark"] button.md-topic-ref:hover {
+  background: color-mix(in srgb, var(--blue) 26%, rgba(255, 255, 255, 0.08));
 }
 
 /* @member mention pill */
