@@ -39,7 +39,7 @@ import {
   openExternalLink,
   openQuickBrowserLink,
   supportsDesktopQuickBrowser,
-} from "../lib/externalLink";
+} from "../lib/openRouter";
 import { isImeComposing } from "../lib/ime";
 import {
   deleteCached,
@@ -1240,6 +1240,7 @@ export function WorkPreviewSurface({
 
       {imageZoomOpen && work.kind === "image" && (
         <ImageLightbox
+          hideSaveWork
           src={rawUrl}
           alt={work.title}
           onClose={() => setImageZoomOpen(false)}

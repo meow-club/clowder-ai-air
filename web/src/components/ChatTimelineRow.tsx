@@ -19,6 +19,7 @@ import {
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
 import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
+import { openWebLink } from "../lib/openRouter";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -43,6 +44,8 @@ import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
+import { isSettled } from "../lib/messageFold";
+import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export type TimelineItem =
@@ -260,6 +263,10 @@ export const TimelineDmGroupRow = memo(
 );
 
 interface TimelineMessageRowProps {
+  foldOverrides: Map<string, boolean>;
+  searchHit: boolean;
+  currentTurn: boolean;
+  onToggleBody: () => void;
   message: Message;
   workRefs?: WorkCardRef[];
   topicId: string;
@@ -301,6 +308,10 @@ interface TimelineMessageRowProps {
 }
 
 export const TimelineMessageRow = memo(function TimelineMessageRow({
+  foldOverrides,
+  searchHit,
+  currentTurn,
+  onToggleBody,
   message: m,
   workRefs = [],
   topicId,
@@ -536,7 +547,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                           if (canOpenInViewer && a.path) {
                             onOpenFile(a.path);
                           } else if (a.url) {
-                            window.open(a.url, "_blank", "noopener,noreferrer");
+                            void openWebLink(a.url, { allowLocalPath: true });
                           }
                         }}
                       >
@@ -1081,7 +1092,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             );
           }
           const showCaret = m.status === "streaming" && isTrailingBlock;
-          return (
+          const body = (
             <div key={block.id} className={`msg-body${showCaret ? " is-streaming" : ""}`}>
               <MarkdownContent
                 content={block.text}
@@ -1096,6 +1107,21 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 onOpenLightbox={onOpenLightbox}
               />
             </div>
+          );
+          if (m.senderType !== "agent") return body;
+          return (
+            <CollapsibleMessageBody
+              key={block.id}
+              blockKey={m.id + ":" + block.id}
+              overrides={foldOverrides}
+              settled={isSettled(m.status)}
+              streaming={m.status === "streaming"}
+              currentTurn={currentTurn}
+              searchHit={searchHit}
+              onToggle={onToggleBody}
+            >
+              {body}
+            </CollapsibleMessageBody>
           );
         })}
 

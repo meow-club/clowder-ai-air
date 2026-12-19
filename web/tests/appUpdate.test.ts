@@ -8,10 +8,12 @@ import {
   getAppUpdateState,
   isPrereleaseVersion,
   openUpdateModal,
+  openUpdateReleasePage,
   resetAppUpdateForTest,
   setAutoCheck,
   setUpdateChannel,
 } from "../src/lib/appUpdate.ts";
+import { onExternalLinkFailure } from "../src/lib/openRouter.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 
 function installMockGlobals(fetchImpl: typeof fetch) {
@@ -36,6 +38,31 @@ function installMockGlobals(fetchImpl: typeof fetch) {
     globalThis.fetch = origFetch;
   };
 }
+
+test("failed desktop release fallback reports the release URL to ExternalLinkToast", async (t) => {
+  const releaseUrl = "https://github.com/meow-club/clowder-ai-air/releases/latest";
+  const failures: string[] = [];
+  t.after(onExternalLinkFailure(failure => failures.push(failure.url)));
+  const cleanup = installMockGlobals(async input => {
+    if (String(input).endsWith("/update/check")) {
+      return Response.json({ managed: true, state: "available", available: true, releaseUrl });
+    }
+    return new Response(null, { status: 500 });
+  });
+  t.after(() => {
+    setDesktopBridgeForTest(null);
+    resetAppUpdateForTest();
+    cleanup();
+  });
+  resetAppUpdateForTest();
+  setDesktopBridgeForTest({
+    bridgeUrl: "http://127.0.0.1:49999", token: "tok", platform: "darwin",
+    canOpenSettings: true, supportsUpdate: true,
+  });
+  await checkForAppUpdate();
+  await openUpdateReleasePage();
+  assert.deepEqual(failures, [releaseUrl]);
+});
 
 test("appUpdate checks, dismisses, reopens, and applies via desktop bridge", async () => {
   let applyCalled = 0;

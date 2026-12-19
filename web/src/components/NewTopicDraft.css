@@ -14,7 +14,7 @@
 
 .draft-stage-inner {
   width: 100%;
-  max-width: 720px;
+  max-width: var(--reading-pref, 720px);
   min-width: 0;
   margin: auto 0;
   display: flex;
@@ -37,7 +37,7 @@
 
 .draft-dock-inner {
   width: 100%;
-  max-width: 720px;
+  max-width: var(--reading-pref, 720px);
   margin: 0 auto;
   display: flex;
   flex-direction: column;

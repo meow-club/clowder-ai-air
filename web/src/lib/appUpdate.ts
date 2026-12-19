@@ -1,5 +1,6 @@
 import { api, subscribeGlobalEvents, type UpdateChannel, type UpdateStatus } from "./api.ts";
 import type { UpdateModalMode } from "./changelogView.ts";
+import { openWebLink } from "./openRouter.ts";
 import {
   applyDesktopUpdate,
   checkDesktopUpdate,
@@ -440,7 +441,7 @@ export async function openUpdateReleasePage(): Promise<void> {
   }
   const url = state.status.releaseUrl;
   if (url && typeof window !== "undefined") {
-    window.open(url, "_blank", "noopener,noreferrer");
+    await openWebLink(url);
   }
 }
 

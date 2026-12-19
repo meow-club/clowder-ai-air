@@ -9,7 +9,11 @@ import {
 import { useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { Agent } from "../lib/api";
-import type { SidebarViewPrefs, TopicGroupBy } from "../lib/sidebarView";
+import type {
+  SidebarViewMenuPosition,
+  SidebarViewPrefs,
+  TopicGroupBy,
+} from "../lib/sidebarView";
 import {
   NO_PROJECT_FILTER,
   type FilterProjectOption,
@@ -47,7 +51,7 @@ export function getSortLabel(value: TopicSortBy, locale?: Locale): string {
 
 interface SidebarViewMenuProps {
   popRef: RefObject<HTMLDivElement | null>;
-  popPos: { left: number; top: number } | null;
+  popPos: SidebarViewMenuPosition | null;
   viewPrefs: SidebarViewPrefs;
   onChangeGroupBy: (next: TopicGroupBy) => void;
   onChangeSortBy: (next: TopicSortBy) => void;
@@ -101,10 +105,7 @@ export function SidebarViewMenu({
     filter.projectIds.length +
     filter.agentIds.length;
 
-  const flipSubLeft =
-    typeof window !== "undefined" && popPos
-      ? popPos.left + 244 + 162 > window.innerWidth - 8
-      : false;
+  const flipSubLeft = popPos?.flipSubLeft ?? false;
 
   const showProjectSection =
     filterProjects.length > 0 || unassignedCount > 0 || filter.projectIds.length > 0;
@@ -114,6 +115,7 @@ export function SidebarViewMenu({
     <div
       ref={popRef}
       className="custom-pop sb-view-pop"
+      data-sub-below={popPos?.subBelow || undefined}
       role="dialog"
       aria-label={L("话题分组、排序与筛选", "Group, sort, and filter topics")}
       style={

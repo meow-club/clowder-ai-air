@@ -47,3 +47,11 @@ export function computeExpandedWindowCount(
   if (targetIndex >= startIndex) return null;
   return totalCount - Math.max(0, targetIndex - HISTORY_WINDOW_CONTEXT);
 }
+
+export function focusWindow(
+  items: readonly WindowableItem[], count: number, id: string, redirects: ReadonlyMap<string, string>,
+) {
+  const target = redirects.get(id) ?? id;
+  const index = findTimelineItemIndex(items, target);
+  return { target, expandTo: computeExpandedWindowCount(items.length, count, index) };
+}

@@ -212,6 +212,7 @@ export function WorksLibrary({
               <Layers size={20} />
             </span>
             <h3>{L("还没有已发布的作品", "No published works yet")}</h3>
+            <p>{L("对话截图和内嵌原型可在预览工具栏点击「存为作品」收录。", "Click \"Save as work\" in image or inline preview toolbars to save them here.")}</p>
             <p>
               {L(
                 <>
@@ -230,7 +231,14 @@ export function WorksLibrary({
         ) : filtered.length === 0 ? (
           <div className="works-empty">
             <h3>{L("没有匹配的作品", "No matching works")}</h3>
-            <p>{L("试试切换类型筛选或清空关键词。", "Try another filter or clear your search.")}</p>
+            <p>
+              {!query && (kindFilter === "image" || kindFilter === "html")
+                ? L(
+                    "在对话图片或原型预览中点击「存为作品」，即可收录到这里。",
+                    "Click \"Save as work\" in a chat image or prototype preview to collect it here.",
+                  )
+                : L("试试切换类型筛选或清空关键词。", "Try another filter or clear your search.")}
+            </p>
           </div>
         ) : viewMode === "grid" ? (
           <div className="works-grid">

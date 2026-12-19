@@ -1,3 +1,4 @@
+import { snapshotTitle } from "../lib/topicImages";
 import hljs from "highlight.js/lib/common";
 import {
   Check,
@@ -13,8 +14,11 @@ import {
   Music,
   WrapText,
 } from "lucide-react";
+import { isOfficeDocument } from "../lib/workFileKind";
+import { SaveWorkButton } from "./SaveWork";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
+  topicFileDownloadUrl,
   ApiError,
   api,
   type Agent,
@@ -49,7 +53,7 @@ export type CenterTab = WorkbenchTab;
 export function makeFileCenterTab(fileRef: string, projects: Project[]): DocumentTab {
   const parsed = parseLocalFileRef(fileRef);
   const canonical = canonicalizeFileRef(fileRef, projects);
-  const title = parsed.basename || fileRef;
+  const title = snapshotTitle(parsed.basename || fileRef);
   return {
     id: `file:${canonical}`,
     kind: "file",
@@ -372,6 +376,9 @@ function FileTabContent({
         </div>
 
         <div className="center-viewer-actions">
+          {data && !data.isDir && (data.isImage || isOfficeDocument(data.name) || previewKind === "audio" || previewKind === "video" || /\.(html?|pdf|md|markdown)$/i.test(data.name)) && (
+            <SaveWorkButton iconSize={13.5} className="center-viewer-icon-btn" source={{ src: data.downloadUrl || topicFileDownloadUrl(topicId, data.path), name: data.name }} />
+          )}
           {(isMd || isHtmlPreviewable) && (
             <div className="center-viewer-seg" role="tablist" aria-label={L("视图模式", "View mode")}>
               <button

@@ -1,0 +1,39 @@
+.chat-col {
+  --chat-reading-width: min(var(--reading-preview, var(--reading-pref, 720px)), var(--reading-limit, 100%));
+}
+
+.reading-handles {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: var(--chat-reading-width);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pane-resizer.is-reading {
+  position: absolute;
+  inset-block: 0;
+  width: 22px;
+  pointer-events: auto;
+}
+
+.is-reading:first-child { right: 100%; }
+.is-reading:last-child { left: 100%; }
+
+.is-reading::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: clamp(0px, calc(var(--marker-y, 50%) - 15px), calc(100% - 30px));
+  width: 3px;
+  height: 30px;
+  border-radius: 3px;
+  background: transparent;
+}
+
+.is-reading:hover::after,
+.is-reading:focus-visible::after,
+.is-reading.is-dragging::after {
+  background: var(--blue);
+}

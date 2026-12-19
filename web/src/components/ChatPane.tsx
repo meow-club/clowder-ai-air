@@ -46,10 +46,12 @@ import {
 import {
   HISTORY_WINDOW_INITIAL,
   HISTORY_WINDOW_STEP,
+  focusWindow,
   computeExpandedWindowCount,
   computeWindowBounds,
   findTimelineItemIndex,
 } from "../lib/historyWindow";
+import { lastHumanIndex } from "../lib/messageFold";
 import { isImeComposing } from "../lib/ime";
 import {
   copyImageUrlToClipboard,
@@ -92,7 +94,11 @@ import { collectTopicImages, resolveLightboxGallery, type LightboxOpenRequest } 
 import "./ChatPane.css";
 import "./CompanionPanel.css";
 
+import { ReadingHandles } from "./ReadingHandles";
+
 interface ChatPaneProps {
+  readingWidth: number;
+  onReadingWidth: (width: number) => void;
   topic: Topic;
   projects: Project[];
   messages: Message[];
@@ -129,6 +135,7 @@ interface ChatPaneProps {
   onDismissStatus: () => Promise<void>;
   onUnarchiveTopic?: () => Promise<void>;
   onDeleteTopicPermanently?: () => Promise<void>;
+  searchTarget?: string | null;
   focusMessageId?: string | null;
   onFocusMessageHandled?: () => void;
   onSelectTopic?: (topicId: string) => void;
@@ -227,6 +234,8 @@ function applyTimelineAnchor(
 }
 
 export function ChatPane({
+  readingWidth,
+  onReadingWidth,
   topic,
   projects,
   messages,
@@ -260,6 +269,7 @@ export function ChatPane({
   onDismissStatus,
   onUnarchiveTopic,
   onDeleteTopicPermanently,
+  searchTarget,
   focusMessageId,
   onFocusMessageHandled,
   onSelectTopic,
@@ -656,9 +666,17 @@ export function ChatPane({
     [handleFillComposer],
   );
 
+  const foldOverrides = useMemo(() => new Map<string, boolean>(), [topic.id]);
+  const releaseBottomPin = useCallback(() => {
+    isPinnedBottomRef.current = false;
+    pendingAnchorRef.current = null;
+  }, []);
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const lastOrderedMessage = orderedMessages[orderedMessages.length - 1];
   const { items: timelineItems, redirects } = useMemo(() => groupTimelineItems(orderedMessages), [orderedMessages]);
+  const humanIndex = lastHumanIndex(timelineItems);
+  const searchId = searchTarget && searchTarget === focusMessageId
+    ? redirects.get(searchTarget) ?? searchTarget : null;
   const timelineItemsRef = useRef(timelineItems);
   timelineItemsRef.current = timelineItems;
 
@@ -993,12 +1011,19 @@ export function ChatPane({
   useEffect(() => {
     if (!focusMessageId || !messagesLoaded) return;
     if (!orderedMessages.some((m) => m.id === focusMessageId)) return;
+    const { target, expandTo } = focusWindow(timelineItems, activeWindowCount, focusMessageId, redirects);
+    // Keep the search intent until the target row has mounted and applied its override.
+    if (expandTo !== null) {
+      setWindowState({ topicId: topic.id, count: expandTo });
+      return;
+    }
     const raf = window.requestAnimationFrame(() => {
-      handleJumpToMessage(redirects.get(focusMessageId) ?? focusMessageId, "auto");
+      handleJumpToMessage(target, "auto");
       onFocusMessageHandled?.();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusMessageId, messagesLoaded, orderedMessages, redirects, handleJumpToMessage, onFocusMessageHandled]);
+  }, [focusMessageId, messagesLoaded, orderedMessages, redirects, handleJumpToMessage, onFocusMessageHandled,
+    timelineItems, activeWindowCount, topic.id]);
 
   // Follow newly arriving messages only when already pinned to bottom; otherwise surface a quiet indicator.
   useEffect(() => {
@@ -1646,6 +1671,7 @@ export function ChatPane({
       )}
 
       <div className="timeline-stage">
+        <ReadingHandles hidden={chatRightInset > 0} timeline={timelineRef} preference={readingWidth} onCommit={onReadingWidth} onScrollIntent={handleUserScrollIntent} />
         <div
           className="timeline"
           ref={timelineRef}
@@ -1728,6 +1754,10 @@ export function ChatPane({
             return (
               <TimelineMessageRow
                 key={m.id}
+                foldOverrides={foldOverrides}
+                searchHit={searchId === m.id}
+                currentTurn={absIdx > humanIndex}
+                onToggleBody={releaseBottomPin}
                 message={m}
                 topicId={topic.id}
                 agents={agents}

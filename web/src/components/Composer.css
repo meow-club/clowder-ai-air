@@ -6,7 +6,7 @@
 }
 
 .composer-stack {
-  max-width: 720px;
+  max-width: var(--chat-reading-width, var(--reading-pref, 720px));
   width: 100%;
   min-width: 0;
   margin: 0 auto;
@@ -32,7 +32,7 @@
   position: relative;
   z-index: 2;
   width: 100%;
-  max-width: 720px;
+  max-width: var(--chat-reading-width, var(--reading-pref, 720px));
   min-width: 0;
   margin: 0 auto;
   border-radius: 14px;
@@ -705,11 +705,19 @@
   flex-shrink: 0;
 }
 
-/* Composer Right Action Controls (contextual stop/send + direct queue icon) */
+/* Composer Right Action Controls (plugin slots + contextual stop/send + direct queue icon) */
 .composer-right-tools {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-right-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--hairline-strong);
+  margin: 0 1px;
   flex-shrink: 0;
 }
 

@@ -1,3 +1,5 @@
+import { api } from "../../lib/api";
+import { isToolSnapshot } from "../../lib/topicImages";
 import {
   Check,
   ChevronLeft,
@@ -23,10 +25,11 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { openExternalLink } from "../../lib/externalLink";
+import { openExternalLink } from "../../lib/openRouter";
 import { useI18n } from "../../lib/i18n";
 import { buildSafeDownloadHref } from "../../lib/mobileSheet";
 import type { LightboxImageItem } from "../../lib/topicImages";
+import { SaveWorkButton } from "../SaveWork";
 import { useFileActions } from "../FileContextMenu";
 import { RelayImage, useRelayMediaUrl } from "../RelayImage";
 import { computeFitScale } from "./svgNormalize";
@@ -49,6 +52,7 @@ export interface ImageLightboxProps {
   /** Starting index within `items` (auto-matched by `src` when omitted). */
   initialIndex?: number;
   onOpenFile?: (fileRef: string) => void;
+  hideSaveWork?: boolean;
   onClose: () => void;
 }
 
@@ -58,6 +62,7 @@ export function ImageLightbox({
   fileRef,
   items,
   initialIndex,
+  hideSaveWork,
   onOpenFile,
   onClose,
 }: ImageLightboxProps) {
@@ -461,7 +466,20 @@ export function ImageLightbox({
     }
   };
 
-  const activeFileRef = activeItem.fileRef;
+  const [resolved, setResolved] = useState<{ src: string; path: string }>();
+  const { src: imageSrc, fileRef: original } = activeItem;
+  useEffect(() => {
+    if (!isToolSnapshot(imageSrc)) return;
+    let cancelled = false;
+    api.resolveToolImage(imageSrc, original).then(
+      ({ path }) => { if (!cancelled) setResolved({ src: imageSrc, path }); },
+      () => { if (!cancelled) setResolved(undefined); },
+    );
+    return () => { cancelled = true; };
+  }, [imageSrc, original]);
+  const activeFileRef = isToolSnapshot(imageSrc)
+    ? (resolved?.src === imageSrc ? resolved.path : original)
+    : original;
   const displayTitle = activeItem.alt || L("图片预览", "Image preview");
   const downloadHref = buildSafeDownloadHref(effectiveSrc);
   const isAtFit = manualScale === null || Math.abs(effectiveScale - fitScale) < 0.015;
@@ -559,6 +577,7 @@ export function ImageLightbox({
           >
             <Download size={14} />
           </a>
+          {!hideSaveWork && <SaveWorkButton className="img-lb-btn" source={{ src: activeItem.src, name: activeItem.alt || L("图片", "Image") }} />}
           {activeFileRef && fileActions && (
             <>
               <button

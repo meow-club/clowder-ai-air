@@ -1,3 +1,4 @@
+import { SaveWorkProvider } from "./components/SaveWork";
 import { ExternalLinkToast } from "./components/ExternalLinkToast";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -42,8 +43,8 @@ import {
 import {
   formatQuickBrowserQuote,
   installDesktopExternalLinkInterceptor,
-  openQuickBrowserLink,
 } from "./lib/externalLink";
+import { openQuickBrowserLink, tryQuickBrowser } from "./lib/openRouter";
 import { LibraryView } from "./components/LibraryView";
 import { NavRail } from "./components/NavRail";
 import { SchedulesView } from "./components/SchedulesView";
@@ -65,6 +66,7 @@ import {
   getEffectiveSidebarMaxWidth,
   readSavedPaneWidth,
   writeSavedPaneWidth,
+  CHAT_WIDTH_SPEC,
 } from "./lib/paneWidth";
 import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
 import {
@@ -414,7 +416,9 @@ export function App() {
     };
   }, []);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTarget, setSearchTarget] = useState<string | null>(null);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [readingWidth, setReadingWidth] = useState(() => readSavedPaneWidth(CHAT_WIDTH_SPEC));
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [worktreeRepos, setWorktreeRepos] = useState<ProjectWorktrees[]>([]);
   const [worktreesLoading, setWorktreesLoading] = useState(false);
@@ -783,7 +787,7 @@ export function App() {
   }, []);
 
   useEffect(() => installAudioUnlocker(), []);
-  useEffect(() => installDesktopExternalLinkInterceptor(), []);
+  useEffect(() => installDesktopExternalLinkInterceptor(tryQuickBrowser), []);
 
   useEffect(() => {
     void api
@@ -2330,7 +2334,7 @@ export function App() {
         }}
       />
 
-      <main className="main-island">
+      <main className="main-island" style={{ "--reading-pref": readingWidth + "px" } as React.CSSProperties}>
         {activeSidebarSlot ? (
           <PluginViewFrame mode="sidebar_nav" pluginId={activeSidebarSlot.pluginId} entry={activeSidebarSlot.entry} title={activeSidebarSlot.title} onClose={() => setPluginNavKey(null)} />
         ) : schedulesOpen ? (
@@ -2388,6 +2392,7 @@ export function App() {
             onWorkDeleted={removeWork}
           />
         ) : resolvingTopic ? null : !showDraftCanvas && activeTopic ? (
+          <SaveWorkProvider topicId={activeTopic.id} open={openWorkLibrary}>
           <FileActionProvider
             topicId={activeTopic.id}
             projects={activeTopic.projects}
@@ -2406,6 +2411,8 @@ export function App() {
           >
             <OpenVisualContext.Provider value={openVisualTab}>
             <ChatPane
+              readingWidth={readingWidth}
+              onReadingWidth={setReadingWidth}
               focusComposerTick={focusComposerTick}
               topic={activeTopic}
               projects={projects}
@@ -2520,7 +2527,11 @@ export function App() {
                 await handleDeleteTopicPermanently(activeTopic.id);
               }}
               focusMessageId={focusMessageId}
-              onFocusMessageHandled={() => setFocusMessageId(null)}
+              searchTarget={searchTarget}
+              onFocusMessageHandled={() => {
+                setSearchTarget(null);
+                setFocusMessageId(null);
+              }}
               onSelectTopic={openTopicById}
               works={works}
               onOpenWork={openWorkView}
@@ -2752,6 +2763,7 @@ export function App() {
               )
             )}
           </FileActionProvider>
+          </SaveWorkProvider>
         ) : (
           <NewTopicDraft
             projects={projects}
@@ -2858,6 +2870,7 @@ export function App() {
           onJump={(topicId, msgId) => {
             openTopicById(topicId);
             setSceneExpanded(false);
+            setSearchTarget(msgId ?? null);
             setFocusMessageId(msgId ?? null);
           }}
           onClose={() => setSearchOpen(false)}

@@ -27,15 +27,18 @@ import {
   canDragProjectGroups,
   canDragUnitInZone,
   collectReorderedTopicIdsForZone,
+  computeSidebarViewMenuPosition,
   getPrimaryProjectId,
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
   readCollapsedProjectIds,
   readSidebarProjectOrder,
   readSidebarViewPrefs,
+  SIDEBAR_VIEW_MENU_WIDTH,
   writeCollapsedProjectIds,
   writeSidebarProjectOrder,
   writeSidebarViewPrefs,
+  type SidebarViewMenuPosition,
   type SidebarViewPrefs,
   type TopicGroupBy,
 } from "../lib/sidebarView";
@@ -180,7 +183,7 @@ export function Sidebar({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
+  const [popPos, setPopPos] = useState<SidebarViewMenuPosition | null>(null);
   const [ctxMenu, setCtxMenu] = useState<TopicContextMenuState | null>(null);
   const [ctxToast, setCtxToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const ctxToastTimerRef = useRef<number | null>(null);
@@ -672,22 +675,30 @@ export function Sidebar({
     if (!btn) return;
     const btnRect = btn.getBoundingClientRect();
     const sbRect = sidebarRef.current?.getBoundingClientRect();
-    const popWidth = 240;
-    const popHeight = popRef.current?.offsetHeight ?? 360;
-    const left = sbRect
-      ? Math.max(8, Math.min(sbRect.left + 2, window.innerWidth - popWidth - 8))
-      : Math.max(8, Math.min(btnRect.right - popWidth, window.innerWidth - popWidth - 8));
-    const top = Math.min(
-      btnRect.bottom + 6,
-      Math.max(12, window.innerHeight - popHeight - 12),
+    const popWidth = popRef.current?.offsetWidth || SIDEBAR_VIEW_MENU_WIDTH;
+    const popHeight = popRef.current?.offsetHeight || 180;
+    const next = computeSidebarViewMenuPosition(btnRect, {
+      menuWidth: popWidth,
+      menuHeight: popHeight,
+      sidebarLeft: sbRect?.left ?? null,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
+    setPopPos((prev) =>
+      prev &&
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.flipSubLeft === next.flipSubLeft &&
+      prev.subBelow === next.subBelow
+        ? prev
+        : next,
     );
-    setPopPos({ left, top });
   }, []);
 
   useLayoutEffect(() => {
     if (!filterOpen) return;
     updatePopoverPosition();
-  }, [filterOpen, updatePopoverPosition, filter, filterProjects.length, agents.length]);
+  }, [filterOpen, updatePopoverPosition, width, filter, filterProjects.length, agents.length]);
 
   useEffect(() => {
     if (!filterOpen) return;
@@ -706,12 +717,21 @@ export function Sidebar({
     };
     const onScrollOrResize = () => updatePopoverPosition();
     const listEl = listRef.current;
+    const popEl = popRef.current;
+    const sbEl = sidebarRef.current;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => updatePopoverPosition());
+      if (popEl) ro.observe(popEl);
+      if (sbEl) ro.observe(sbEl);
+    }
 
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", onScrollOrResize);
     listEl?.addEventListener("scroll", onScrollOrResize, { passive: true });
     return () => {
+      ro?.disconnect();
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", onScrollOrResize);
@@ -1559,7 +1579,7 @@ export function Sidebar({
                   ref={filterBtnRef}
                   type="button"
                   className={`sb-filter-btn${filterOpen ? " is-open" : ""}${filterActive ? " has-filter" : ""}`}
-                  title={L("分组、排序与筛选", "Group, sort & filter")}
+                  title={filterOpen ? undefined : L("分组、排序与筛选", "Group, sort & filter")}
                   aria-label={L("分组、排序与筛选", "Group, sort & filter")}
                   aria-expanded={filterOpen}
                   aria-haspopup="dialog"

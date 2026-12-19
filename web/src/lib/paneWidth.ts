@@ -104,3 +104,21 @@ export function writeSavedPaneWidth(
   }
   return clamped;
 }
+
+export const CHAT_WIDTH_SPEC: PaneWidthSpec = {
+  storageKey: "clowder-chat-reading-width",
+  defaultWidth: 720,
+  minWidth: 480,
+  maxWidth: 2560,
+};
+
+export function paneDragWidth(start: number, dx: number, side: "left" | "right", centered: boolean) {
+  const delta = side === "left" ? dx : -dx;
+  return start + (centered ? -2 : 1) * delta;
+}
+
+// The timeline content box already excludes both scrollbar gutters and
+// 24px padding per side, leaving room for each 22px handle.
+export function showReadingHandles(contentWidth: number, overlay: boolean) {
+  return !overlay && contentWidth > CHAT_WIDTH_SPEC.minWidth + 24;
+}

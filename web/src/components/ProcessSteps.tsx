@@ -1,3 +1,5 @@
+import { api } from "../lib/api";
+import { isToolSnapshot } from "../lib/topicImages";
 import { memo, useMemo, useState } from "react";
 import {
   Bot,
@@ -13,6 +15,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { Agent, Message, ToolEvent, ToolImage } from "../lib/api";
+import { openWebLink } from "../lib/openRouter";
 import { formatStepDuration } from "../lib/messageTimeline";
 import {
   basenameOf,
@@ -139,11 +142,12 @@ function ToolImageTile({
   const fileActions = useFileActions();
   const [isSmall, setIsSmall] = useState(false);
 
+
   const openImg = () => {
     if (onOpenLightbox) {
-      onOpenLightbox({ src: img.url, alt: label, fileRef: img.path || undefined });
+      onOpenLightbox({ src: img.url, alt: label, fileRef: img.path });
     } else {
-      window.open(img.url, "_blank", "noopener,noreferrer");
+      void openWebLink(img.url, { allowLocalPath: true });
     }
   };
   const tooltip = img.path
@@ -160,11 +164,20 @@ function ToolImageTile({
         e.stopPropagation();
         openImg();
       }}
-      onContextMenu={(e) => {
-        if (!img.path || !fileActions) return;
+      onContextMenu={async (e) => {
+        if (!fileActions) return;
+        let fileRef = img.path;
+        if (isToolSnapshot(img.url)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const tile = e.currentTarget;
+          fileRef = await api.resolveToolImage(img.url, img.path).then(r => r.path, () => img.path);
+          if (!tile.isConnected) return;
+        }
+        if (!fileRef) return;
         const downloadUrl = `${img.url}${img.url.includes("?") ? "&" : "?"}download=1`;
         fileActions.openContextMenu(e, {
-          fileRef: img.path,
+          fileRef,
           label,
           imageSrc: img.url,
           downloadUrl,

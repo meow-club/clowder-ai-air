@@ -197,3 +197,11 @@ export function resolveLightboxGallery(
     initialIndex: 0,
   };
 }
+
+export function isToolSnapshot(src: string) {
+  return /^\/api\/v1\/topics\/[^/]+\/attachments\/timg_[a-f0-9]{24}$/.test(src);
+}
+
+export function snapshotTitle(name: string) {
+  return name.replace(/^timg_[a-f0-9]{24}__/, "");
+}

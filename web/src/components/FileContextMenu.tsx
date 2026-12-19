@@ -1,3 +1,4 @@
+import { SaveWorkButton } from "./SaveWork";
 import {
   Copy,
   Download,
@@ -25,13 +26,8 @@ import { createPortal } from "react-dom";
 import { topicFileRawUrl, type Locale, type Project } from "../lib/api";
 import { tr, useI18n } from "../lib/i18n";
 import { copyImageUrlToClipboard } from "../lib/messageCopy";
-import {
-  formatLinkHeaderLabel,
-  openQuickBrowserLink,
-  parseSafeExternalURL,
-  supportsDesktopQuickBrowser,
-} from "../lib/externalLink";
-import { downloadHrefFor, openExternalLink, openTarget } from "../lib/openRouter";
+import { formatLinkHeaderLabel } from "../lib/externalLink";
+import { downloadHrefFor, openExternalLink, openQuickBrowserLink, openTarget, supportsDesktopQuickBrowser, parseSafeExternalURL } from "../lib/openRouter";
 import {
   classifyFileRefMediaKind,
   detectFallbackHostOS,
@@ -442,6 +438,7 @@ export function FileActionProvider({
           <div className="file-ctx-sep" role="separator" />
 
           <div className="file-ctx-group">
+            {target.imageSrc && <SaveWorkButton className="file-ctx-item" close={closeMenu} source={{ src: target.imageSrc, name: trimmedLabel || L("图片", "Image") }} />}
             {target.imageSrc && typeof ClipboardItem !== "undefined" && (
               <button
                 type="button"
@@ -645,6 +642,7 @@ export function FileActionProvider({
             <span>{L("引用到输入框", "Quote in composer")}</span>
           </button>
 
+          {isImage && effectiveImageSrc && <SaveWorkButton className="file-ctx-item" close={closeMenu} source={{ src: effectiveImageSrc, name: target.label || target.fileRef }} />}
           {isImage && effectiveImageSrc && typeof ClipboardItem !== "undefined" && (
             <button
               type="button"

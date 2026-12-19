@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
+import { paneDragWidth } from "../lib/paneWidth";
 import "./PaneResizer.css";
 
 interface PaneResizerProps {
@@ -8,7 +9,7 @@ interface PaneResizerProps {
    *  "right": dragging left widens the pane.
    */
   side: "left" | "right";
-  variant: "gutter" | "edge";
+  variant: "gutter" | "edge" | "reading";
   width: number;
   defaultWidth: number;
   minWidth: number;
@@ -68,12 +69,14 @@ export function PaneResizer({
         // Ignore if capture was already lost
       }
     }
+    if (variant === "reading") el?.style.removeProperty("--marker-y");
     if (st.moved) {
       onCommit(st.latestWidth);
     }
   };
 
-  const variantClass = variant === "gutter" ? "is-gutter" : "is-edge";
+  const reading = variant === "reading";
+  const variantClass = reading ? "is-reading" : variant === "gutter" ? "is-gutter" : "is-edge";
 
   return (
     <div
@@ -99,11 +102,18 @@ export function PaneResizer({
         };
         setDragging(true);
       }}
+      onPointerLeave={(e) => {
+        if (reading && !dragRef.current) e.currentTarget.style.removeProperty("--marker-y");
+      }}
       onPointerMove={(e) => {
+        if (reading) {
+          const el = e.currentTarget;
+          el.style.setProperty("--marker-y", (e.clientY - el.getBoundingClientRect().top) + "px");
+        }
         const st = dragRef.current;
         if (!st || st.pointerId !== e.pointerId) return;
         const delta = e.clientX - st.startX;
-        const next = clamp(side === "left" ? st.startWidth + delta : st.startWidth - delta);
+        const next = clamp(paneDragWidth(st.startWidth, delta, side, reading));
         if (next !== st.latestWidth) {
           st.latestWidth = next;
           st.moved = true;
@@ -116,8 +126,8 @@ export function PaneResizer({
       onPointerCancel={(e) => {
         finishDrag(e.currentTarget, e.pointerId);
       }}
-      onLostPointerCapture={() => {
-        finishDrag(null);
+      onLostPointerCapture={(e) => {
+        finishDrag(e.currentTarget);
       }}
       onDoubleClick={(e) => {
         e.preventDefault();
@@ -130,12 +140,13 @@ export function PaneResizer({
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
           const dir = e.key === "ArrowRight" ? 1 : -1;
-          const signedDelta = side === "left" ? dir * step : -dir * step;
+          const signedDelta = (side === "left" !== reading ? 1 : -1) * dir * step;
           const next = clamp(width + signedDelta);
           onChange(next);
           onCommit(next);
         } else if (e.key === "Home" || e.key === "0") {
           e.preventDefault();
+          if (reading) return onReset();
           const next = clamp(defaultWidth);
           onChange(next);
           onCommit(next);
