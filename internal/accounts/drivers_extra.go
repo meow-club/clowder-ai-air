@@ -153,20 +153,7 @@ func (antigravityDriver) Capability(spec clowderruntime.AdapterSpec, installed b
 }
 
 func decodeGoKeyringValue(raw string) []byte {
-	v := strings.TrimSpace(raw)
-	switch {
-	case strings.HasPrefix(v, "go-keyring-base64:"):
-		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(v, "go-keyring-base64:"))
-		if err == nil {
-			return bytes.TrimSpace(b)
-		}
-	case strings.HasPrefix(v, "go-keyring-encoded:"):
-		b, err := hex.DecodeString(strings.TrimPrefix(v, "go-keyring-encoded:"))
-		if err == nil {
-			return bytes.TrimSpace(b)
-		}
-	}
-	return []byte(v)
+	return clowderruntime.DecodeGoKeyringValue(raw)
 }
 
 func parseAgyTokenJSON(raw []byte) (email string, ok bool) {
@@ -225,39 +212,54 @@ func agyUnifiedSessionMarkerExists(m *Manager) bool {
 	return false
 }
 
-func (antigravityDriver) ReadLive(ctx context.Context, m *Manager) ([]Account, string) {
+func (antigravityDriver) readLiveRaw(ctx context.Context, m *Manager) ([]byte, string, bool) {
 	// Follow Antigravity's official ChainedAuth priority:
 	// 1) OS Keyring unified entry (gemini / antigravity-unified)
 	// 2) OS Keyring legacy entry  (gemini / antigravity)
 	// 3) Plaintext fallback file  (~/.gemini/antigravity-cli/antigravity-oauth-token)
-	var raw []byte
-	var email string
-	tryCandidate := func(candidate []byte) bool {
+	tryCandidate := func(candidate []byte) ([]byte, string, bool) {
 		decoded := decodeGoKeyringValue(string(candidate))
 		if em, ok := parseAgyTokenJSON(decoded); ok {
-			raw = decoded
-			email = em
-			return true
+			return decoded, em, true
 		}
-		return false
+		return nil, "", false
 	}
 
-	found := false
 	if b, ok := m.readKeyring(ctx, agyKeyringService, agyUnifiedAccount); ok {
-		found = tryCandidate(b)
-	}
-	if !found {
-		if b, ok := m.readKeyring(ctx, agyKeyringService, agyLegacyAccount); ok {
-			found = tryCandidate(b)
+		if raw, em, hit := tryCandidate(b); hit {
+			return raw, em, true
 		}
 	}
-	if !found {
-		if p := m.agyTokenPathFn(); p != "" {
-			if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
-				found = tryCandidate(b)
+	if b, ok := m.readKeyring(ctx, agyKeyringService, agyLegacyAccount); ok {
+		if raw, em, hit := tryCandidate(b); hit {
+			return raw, em, true
+		}
+	}
+	if p := m.agyTokenPathFn(); p != "" {
+		if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			if raw, em, hit := tryCandidate(b); hit {
+				return raw, em, true
 			}
 		}
 	}
+	return nil, "", false
+}
+
+// ActiveAntigravityAuthRaw returns the decoded live Antigravity OAuth JSON payload
+// following Antigravity's ChainedAuth priority (OS keyring unified -> legacy -> plaintext file).
+func (m *Manager) ActiveAntigravityAuthRaw(ctx context.Context) []byte {
+	if m == nil {
+		return nil
+	}
+	raw, _, ok := (antigravityDriver{}).readLiveRaw(ctx, m)
+	if !ok {
+		return nil
+	}
+	return raw
+}
+
+func (antigravityDriver) ReadLive(ctx context.Context, m *Manager) ([]Account, string) {
+	raw, email, found := (antigravityDriver{}).readLiveRaw(ctx, m)
 	if !found {
 		return nil, ""
 	}
@@ -387,6 +389,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	}
 	var env []string
 	var tmpDir string
+	var tokFile string
 	if !isActive {
 		// Isolate non-active Antigravity probe into a temporary HOME with AGY_NO_KEYRING=1.
 		var err error
@@ -395,7 +398,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
 		defer os.RemoveAll(tmpDir)
-		tokFile := filepath.Join(tmpDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+		tokFile = filepath.Join(tmpDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 		if err := writeFileAtomic(tokFile, acc.Auth, 0o600); err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
@@ -429,7 +432,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 		}
 		return AccountQuota{Error: msg, ReadAt: &now}, false
 	}
-	q := AccountQuota{Windows: []QuotaWindow{}, ReadAt: &now}
+	q := AccountQuota{Plan: strings.TrimSpace(acc.Plan), Windows: []QuotaWindow{}, ReadAt: &now}
 	for _, g := range payload.Command.Data.Groups {
 		for _, b := range g.Buckets {
 			used := math.Min(100, math.Max(0, math.Round((1-b.RemainingFraction)*1000)/10))
@@ -457,6 +460,27 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 				w.ResetsAt = &utc
 			}
 			q.Windows = append(q.Windows, w)
+		}
+	}
+	// Resolve live subscription plan via loadCodeAssist after `agy usage` finishes
+	// (re-reading the active store or isolated file so any refreshed access token is used).
+	var authRaw []byte
+	if isActive {
+		authRaw = m.ActiveAntigravityAuthRaw(ctx)
+	} else if tokFile != "" {
+		if refreshed, err := os.ReadFile(tokFile); err == nil && len(bytes.TrimSpace(refreshed)) > 0 {
+			authRaw = refreshed
+		}
+	}
+	if len(authRaw) == 0 {
+		authRaw = acc.Auth
+	}
+	if accessTok := clowderruntime.ExtractAntigravityAccessToken(authRaw); accessTok != "" {
+		planCtx, planCancel := context.WithTimeout(ctx, 4*time.Second)
+		plan, err := clowderruntime.FetchAntigravityPlan(planCtx, m.httpClient, m.agyCodeAssistBaseURL, accessTok)
+		planCancel()
+		if err == nil && plan != "" {
+			q.Plan = plan
 		}
 	}
 	return q, false

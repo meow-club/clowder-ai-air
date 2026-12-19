@@ -218,6 +218,17 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 	// Mock Codex backend
 	resetAt := time.Now().Add(3 * time.Hour).Unix()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1internal:loadCodeAssist" {
+			if r.Header.Get("Authorization") != "Bearer agy-tok-123" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"currentTier": map[string]any{"id": "free-tier", "name": "Antigravity"},
+				"paidTier":    map[string]any{"id": "g1-ultra-tier", "name": "Google AI Ultra"},
+			})
+			return
+		}
 		if r.URL.Path != "/wham/usage" {
 			http.NotFound(w, r)
 			return
@@ -260,10 +271,15 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 
 	qs := NewQuotaService(st)
 	qs.codexBaseURL = srv.URL
+	qs.agyCodeAssistBaseURL = srv.URL
+	qs.SetAntigravityAuthProvider(func(context.Context) []byte {
+		return []byte(`{"id_token_email":"agy@example.com","token":{"access_token":"agy-tok-123"}}`)
+	})
 	qs.codexHomeFn = func() string { return codexDir }
 	qs.claudeHomeFn = func() string { return claudeDir }
 	// Isolate extra providers from the host machine during this core 3-provider test.
 	emptyDir := t.TempDir()
+	qs.agyTokenPathFn = func() string { return filepath.Join(emptyDir, "missing-agy-token") }
 	qs.piAgentDirFn = func() string { return emptyDir }
 	qs.kimiHomeFn = func() string { return emptyDir }
 	qs.dshHomeFn = func() string { return emptyDir }
@@ -293,7 +309,7 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 	if resp.Cards[0].Provider != "codex" || resp.Cards[0].Account != "user@example.com" || len(resp.Cards[0].Windows) != 2 {
 		t.Fatalf("unexpected codex card: %+v", resp.Cards[0])
 	}
-	if resp.Cards[1].Provider != "agy" || resp.Cards[1].Account != "agy@example.com" || len(resp.Cards[1].Windows) != 1 || resp.Cards[1].Windows[0].UsedPercent != 15 {
+	if resp.Cards[1].Provider != "agy" || resp.Cards[1].Account != "agy@example.com" || resp.Cards[1].Plan != "Google AI Ultra" || len(resp.Cards[1].Windows) != 1 || resp.Cards[1].Windows[0].UsedPercent != 15 {
 		t.Fatalf("unexpected agy card: %+v", resp.Cards[1])
 	}
 	if resp.Cards[2].Provider != "claude" || len(resp.Cards[2].Windows) != 2 || resp.Cards[2].Windows[0].UsedPercent != 14 {
@@ -952,5 +968,60 @@ func TestTupleUsagePricingDisplayAndFilters(t *testing.T) {
 	}
 	if filtered, err := BuildLedger(ctx, st, "7d", "", "", Filter{Query: "deepseek-v4-flash", Loc: time.UTC}, 0, 20, now); err != nil || filtered.TotalRows != 1 {
 		t.Fatalf("query filter = %+v err=%v", filtered, err)
+	}
+}
+
+func TestAgyPlanProbeFallbackAndGracefulFailure(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	resetISO := now.Add(2 * time.Hour).Format(time.RFC3339)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1internal:loadCodeAssist" {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer free-file-tok":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"currentTier": map[string]any{"id": "free-tier", "name": "Antigravity"},
+			})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+
+	tokDir := t.TempDir()
+	tokPath := filepath.Join(tokDir, "antigravity-oauth-token")
+	if err := os.WriteFile(tokPath, []byte(`{"id_token_email":"free@example.com","token":{"access_token":"free-file-tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	qs := NewQuotaService(nil)
+	qs.httpClient = srv.Client()
+	qs.agyCodeAssistBaseURL = srv.URL
+	qs.agyTokenPathFn = func() string { return tokPath }
+	qs.lookPathFn = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
+	qs.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		if len(args) >= 2 && args[0] == "login" && args[1] == "--status" {
+			return []byte("Signed in as free@example.com (Google OAuth).\n"), nil, nil
+		}
+		return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.8,"reset_time":"` + resetISO + `"}]}]}}}`), nil, nil
+	}
+
+	// 1. Plaintext file fallback resolves free-tier -> "Free".
+	card, ok := qs.probeAgy(ctx, now)
+	if !ok || card.Error != "" || card.Plan != "Free" || len(card.Windows) != 1 {
+		t.Fatalf("expected Free plan via file fallback, got ok=%v card=%+v", ok, card)
+	}
+
+	// 2. When loadCodeAssist returns 401, plan is left empty and quota windows remain intact.
+	qs.SetAntigravityAuthProvider(func(context.Context) []byte {
+		return []byte(`{"id_token_email":"free@example.com","token":{"access_token":"expired-tok"}}`)
+	})
+	card2, ok := qs.probeAgy(ctx, now)
+	if !ok || card2.Error != "" || card2.Plan != "" || len(card2.Windows) != 1 {
+		t.Fatalf("expected graceful empty plan on 401, got ok=%v card=%+v", ok, card2)
 	}
 }

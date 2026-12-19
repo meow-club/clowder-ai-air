@@ -130,11 +130,14 @@ type QuotaService struct {
 	deepseekBaseURL string
 	geminiBaseURL   string
 	devinServerURL  string
-	grokBaseURL     string
+	grokBaseURL          string
 	googleAIUltraBaseURL string
-	codexHomeFn     func() string
-	claudeHomeFn    func() string
-	piAgentDirFn    func() string
+	agyCodeAssistBaseURL string
+	codexHomeFn          func() string
+	claudeHomeFn         func() string
+	agyTokenPathFn       func() string
+	agyAuthProvider      func(context.Context) []byte
+	piAgentDirFn         func() string
 	kimiHomeFn      func() string
 	dshHomeFn       func() string
 	devinCredPathFn func() string
@@ -170,6 +173,7 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		googleAIUltraBaseURL: clowderruntime.DefaultGoogleAIUltraBaseURL,
 		codexHomeFn:     defaultCodexHome,
 		claudeHomeFn:    defaultClaudeHome,
+		agyTokenPathFn:  defaultAgyTokenPath,
 		piAgentDirFn:    defaultPiAgentDir,
 		kimiHomeFn:      defaultKimiHome,
 		dshHomeFn:       defaultDSHHome,
@@ -188,6 +192,18 @@ func NewQuotaService(st *store.Store) *QuotaService {
 func (qs *QuotaService) SetOnUpdated(fn func(QuotasResponse)) {
 	qs.mu.Lock()
 	qs.onUpdated = fn
+	qs.mu.Unlock()
+}
+
+// SetAntigravityAuthProvider registers a callback that returns the active Antigravity
+// OAuth payload (typically wired to accounts.Manager.ActiveAntigravityAuthRaw for
+// cross-platform OS keyring + plaintext file resolution).
+func (qs *QuotaService) SetAntigravityAuthProvider(fn func(context.Context) []byte) {
+	if qs == nil {
+		return
+	}
+	qs.mu.Lock()
+	qs.agyAuthProvider = fn
 	qs.mu.Unlock()
 }
 
@@ -1365,6 +1381,8 @@ func (qs *QuotaService) probeAgy(ctx context.Context, now time.Time) (QuotaCard,
 		}
 		return card.Windows[i].SpanSeconds < card.Windows[j].SpanSeconds
 	})
+
+	card.Plan = qs.probeAgyPlan(ctx)
 
 	tNow := now
 	card.ReadAt = &tNow
