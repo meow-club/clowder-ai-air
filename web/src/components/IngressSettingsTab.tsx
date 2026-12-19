@@ -18,20 +18,15 @@ import {
   type Agent,
   type EventMode,
   type IngressSource,
+  type Locale,
   type Project,
 } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { fetchCached, getCached, hasCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
 import { SelectField } from "./SelectField";
 import "./IngressSettingsTab.css";
-
-const MAX_WAKES_PRESETS = [
-  { value: -1, label: "不限", sub: "默认" },
-  { value: 10, label: "10 次", sub: "保守" },
-  { value: 30, label: "30 次", sub: "常规" },
-  { value: 60, label: "60 次", sub: "高频" },
-];
 
 interface IngressSettingsTabProps {
   agents: Agent[];
@@ -52,14 +47,6 @@ interface SourceDraft {
   clearHmac: boolean;
   enabled: boolean;
 }
-
-const MODE_META: Record<EventMode, { short: string; label: string; cls: string }> = {
-  wake: { short: "唤醒猫", label: "唤醒猫处理", cls: "wake" },
-  record: { short: "仅留痕", label: "仅留痕", cls: "record" },
-  notify: { short: "喊我", label: "直接喊我", cls: "notify" },
-};
-
-const LOCAL_CLI_EXAMPLE = `clowder emit --source ci --key "pr-42" --title "CI 失败" "go test 超时"`;
 
 function blankDraft(): SourceDraft {
   return {
@@ -98,16 +85,16 @@ function parseMaxWakes(raw: string): number | null {
   return n;
 }
 
-function formatLastEvent(iso?: string): string {
-  if (!iso) return "尚未收到事件";
+function formatLastEvent(iso?: string, locale?: Locale): string {
+  if (!iso) return tr("尚未收到事件", "No events yet", locale);
   const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return "尚未收到事件";
+  if (Number.isNaN(ts)) return tr("尚未收到事件", "No events yet", locale);
   const diffSec = Math.floor((Date.now() - ts) / 1000);
-  if (diffSec < 60) return "刚刚收到事件";
+  if (diffSec < 60) return tr("刚刚收到事件", "Just now", locale);
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 60) return tr(`${diffMin} 分钟前`, `${diffMin}m ago`, locale);
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
+  if (diffHour < 24) return tr(`${diffHour} 小时前`, `${diffHour}h ago`, locale);
   const d = new Date(ts);
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
@@ -118,7 +105,7 @@ function formatLastEvent(iso?: string): string {
     d.getMonth() === yesterday.getMonth() &&
     d.getDate() === yesterday.getDate()
   ) {
-    return `昨天 ${hh}:${mm}`;
+    return tr(`昨天 ${hh}:${mm}`, `Yesterday ${hh}:${mm}`, locale);
   }
   return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
@@ -131,6 +118,29 @@ function sameTargets(a: string[] = [], b: string[] = []): boolean {
 }
 
 export function IngressSettingsTab({ agents, projects, onClose }: IngressSettingsTabProps) {
+  const { L, resolvedLocale } = useI18n();
+  const maxWakesPresets = useMemo(
+    () => [
+      { value: -1, label: L("不限", "Unlimited"), sub: L("默认", "Default") },
+      { value: 10, label: L("10 次", "10"), sub: L("保守", "Low") },
+      { value: 30, label: L("30 次", "30"), sub: L("常规", "Normal") },
+      { value: 60, label: L("60 次", "60"), sub: L("高频", "High") },
+    ],
+    [L],
+  );
+  const modeMeta = useMemo<Record<EventMode, { short: string; label: string; cls: string }>>(
+    () => ({
+      wake: { short: L("唤醒猫", "Wake"), label: L("唤醒猫处理", "Wake agent"), cls: "wake" },
+      record: { short: L("仅留痕", "Log only"), label: L("仅留痕", "Log only"), cls: "record" },
+      notify: { short: L("喊我", "Notify"), label: L("直接喊我", "Notify me"), cls: "notify" },
+    }),
+    [L],
+  );
+  const localCliExample = L(
+    `clowder emit --source ci --key "pr-42" --title "CI 失败" "go test 超时"`,
+    `clowder emit --source ci --key "pr-42" --title "CI failed" "go test timed out"`,
+  );
+
   const [sources, setSources] = useState<IngressSource[]>(
     () => getCached<IngressSource[]>(VIEW_CACHE_KEYS.ingressSources) ?? [],
   );
@@ -220,7 +230,11 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
     const ep = endpointOf(src.id);
     const tokenPlaceholder =
       freshToken?.sourceId === src.id ? freshToken.token : "<YOUR_TOKEN>";
-    return `curl -X POST ${ep} \\\n  -H "Authorization: Bearer ${tokenPlaceholder}" \\\n  -H "Idempotency-Key: evt-001" \\\n  -H "Content-Type: application/json" \\\n  -d '{"topicKey":"demo","title":"测试事件","body":"收到一条外部事件"}'`;
+    const samplePayload = L(
+      `'{"topicKey":"demo","title":"测试事件","body":"收到一条外部事件"}'`,
+      `'{"topicKey":"demo","title":"Test event","body":"Received an external event"}'`,
+    );
+    return `curl -X POST ${ep} \\\n  -H "Authorization: Bearer ${tokenPlaceholder}" \\\n  -H "Idempotency-Key: evt-001" \\\n  -H "Content-Type: application/json" \\\n  -d ${samplePayload}`;
   };
 
   const openNew = () => {
@@ -277,12 +291,12 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
   const handleCreate = async () => {
     const id = draft.id.trim().toLowerCase();
     if (!id) {
-      setErr("请填写收件口 ID（仅小写字母、数字、- 或 _）");
+      setErr(L("请填写收件口 ID（仅小写字母、数字、- 或 _）", "Enter an ingress ID (lowercase letters, numbers, - or _)"));
       return;
     }
     const maxWakes = parseMaxWakes(draft.maxWakesText);
     if (maxWakes === null) {
-      setErr("每小时最多唤醒次数请填写 1–500，或填 -1 表示不限");
+      setErr(L("每小时最多唤醒次数请填写 1–500，或填 -1 表示不限", "Max wakes per hour must be 1–500, or -1 for unlimited"));
       return;
     }
     setSubmitting(true);
@@ -314,7 +328,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
     if (!selectedSource || submitting) return;
     const maxWakes = parseMaxWakes(draft.maxWakesText);
     if (maxWakes === null) {
-      setErr("每小时最多唤醒次数请填写 1–500，或填 -1 表示不限");
+      setErr(L("每小时最多唤醒次数请填写 1–500，或填 -1 表示不限", "Max wakes per hour must be 1–500, or -1 for unlimited"));
       return;
     }
     setSubmitting(true);
@@ -337,8 +351,9 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
       const updated = await api.updateIngressSource(selectedSource.id, payload);
       updateSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
       setDraft(draftFromSource(updated));
-      setSavedNotice("已保存");
-      setTimeout(() => setSavedNotice((c) => (c === "已保存" ? "" : c)), 1800);
+      const savedLabel = L("已保存", "Saved");
+      setSavedNotice(savedLabel);
+      setTimeout(() => setSavedNotice((c) => (c === savedLabel ? "" : c)), 1800);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -392,7 +407,8 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
       <div className="ingress-token-box">
         <div className="ingress-token-head">
           <span>
-            <strong>{freshToken.sourceId}</strong> 新 Token（仅展示一次，请立即保存）
+            <strong>{freshToken.sourceId}</strong>{" "}
+            {L("新 Token（仅展示一次，请立即保存）", "new token (shown once — save it now)")}
           </span>
           <div className="ingress-inline-actions">
             <button
@@ -401,12 +417,12 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
               onClick={() => copyText("fresh-token", freshToken.token)}
             >
               {copied ? <Check size={12} /> : <Copy size={12} />}
-              <span>{copied ? "已复制" : "复制 Token"}</span>
+              <span>{copied ? L("已复制", "Copied") : L("复制 Token", "Copy token")}</span>
             </button>
             <button
               type="button"
               className="icon-btn"
-              title="收起"
+              title={L("收起", "Dismiss")}
               onClick={() => setFreshToken(null)}
             >
               <X size={14} />
@@ -429,10 +445,10 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
           <div className="ingress-head-left">
             <button type="button" className="ingress-back-btn" onClick={backToList}>
               <ChevronLeft size={15} />
-              <span>返回</span>
+              <span>{L("返回", "Back")}</span>
             </button>
             <span className="ingress-head-sep">/</span>
-            <span className="ingress-head-crumb">{isNew ? "新建收件口" : src?.name}</span>
+            <span className="ingress-head-crumb">{isNew ? L("新建收件口", "New ingress") : src?.name}</span>
           </div>
           <div className="ingress-inline-actions">
             {!isNew && src && (
@@ -442,10 +458,10 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                 onClick={() => void handleQuickToggleEnabled()}
               >
                 <span className={`ingress-dot${draft.enabled ? "" : " is-off"}`} />
-                <span>{draft.enabled ? "已启用" : "已停用"}</span>
+                <span>{draft.enabled ? L("已启用", "Enabled") : L("已停用", "Disabled")}</span>
               </button>
             )}
-            <button type="button" className="icon-btn" title="关闭" onClick={onClose}>
+            <button type="button" className="icon-btn" title={L("关闭", "Close")} onClick={onClose}>
               <X size={16} />
             </button>
           </div>
@@ -464,17 +480,17 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
             {/* Group 1: Identity & Access */}
             <div className="inset-group">
               <div className="inset-row">
-                <span className="inset-label">显示名称</span>
+                <span className="inset-label">{L("显示名称", "Display name")}</span>
                 <input
                   className="ingress-inset-input"
                   value={draft.name}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  placeholder="例如 GitHub Webhook"
+                  placeholder={L("例如 GitHub Webhook", "e.g., GitHub Webhook")}
                 />
               </div>
               <div className="inset-div" />
               <div className="inset-row">
-                <span className="inset-label">收件口 ID</span>
+                <span className="inset-label">{L("收件口 ID", "Ingress ID")}</span>
                 {isNew ? (
                   <input
                     className="ingress-inset-input is-mono"
@@ -492,7 +508,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                   <div className="inset-div" />
                   <div className="inset-row">
                     <span className="inset-label">
-                      接入与调试
+                      {L("接入与调试", "Endpoint & test")}
                       {src.tokenPrefix && (
                         <code className="ingress-token-prefix">{src.tokenPrefix}</code>
                       )}
@@ -504,7 +520,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                         onClick={() => copyText(`url:${src.id}`, endpointOf(src.id))}
                       >
                         {copiedKey === `url:${src.id}` ? <Check size={12} /> : <Copy size={12} />}
-                        <span>{copiedKey === `url:${src.id}` ? "已复制 URL" : "复制 URL"}</span>
+                        <span>{copiedKey === `url:${src.id}` ? L("已复制 URL", "URL copied") : L("复制 URL", "Copy URL")}</span>
                       </button>
                       <button
                         type="button"
@@ -516,7 +532,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                         ) : (
                           <Terminal size={12} />
                         )}
-                        <span>{copiedKey === `curl:${src.id}` ? "已复制 curl" : "复制 curl"}</span>
+                        <span>{copiedKey === `curl:${src.id}` ? L("已复制 curl", "curl copied") : L("复制 curl", "Copy curl")}</span>
                       </button>
                       {confirmRotate ? (
                         <button
@@ -524,7 +540,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                           className="btn danger btn-sm"
                           onClick={() => void handleRotate(src)}
                         >
-                          确认轮换
+                          {L("确认轮换", "Confirm rotate")}
                         </button>
                       ) : (
                         <button
@@ -533,7 +549,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                           onClick={() => setConfirmRotate(true)}
                         >
                           <KeyRound size={12} />
-                          <span>轮换 Token</span>
+                          <span>{L("轮换 Token", "Rotate token")}</span>
                         </button>
                       )}
                     </div>
@@ -545,7 +561,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
             {/* Group 2: Routing & Limits */}
             <div className="inset-group">
               <div className="inset-row">
-                <span className="inset-label">默认处理方式</span>
+                <span className="inset-label">{L("默认处理方式", "Default handling")}</span>
                 <div className="theme-seg">
                   {(["wake", "record", "notify"] as EventMode[]).map((m) => (
                     <button
@@ -554,21 +570,21 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                       className={`theme-seg-btn${draft.defaultMode === m ? " is-active" : ""}`}
                       onClick={() => setDraft({ ...draft, defaultMode: m })}
                     >
-                      {MODE_META[m].label}
+                      {modeMeta[m].label}
                     </button>
                   ))}
                 </div>
               </div>
               <div className="inset-div" />
               <div className="inset-row">
-                <span className="inset-label">默认绑定项目</span>
+                <span className="inset-label">{L("默认绑定项目", "Default project")}</span>
                 <SelectField
                   variant="inset"
                   defaultValue=""
-                  ariaLabel="默认绑定项目"
+                  ariaLabel={L("默认绑定项目", "Default project")}
                   value={draft.defaultProjectId}
                   options={[
-                    { value: "", label: "不预设项目" },
+                    { value: "", label: L("不预设项目", "None") },
                     ...projects.map((p) => ({ value: p.id, label: p.name })),
                   ]}
                   onChange={(next) => setDraft({ ...draft, defaultProjectId: next })}
@@ -576,7 +592,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
               </div>
               <div className="inset-div" />
               <div className="inset-row">
-                <span className="inset-label">每小时最多唤醒次数</span>
+                <span className="inset-label">{L("每小时最多唤醒次数", "Max wakes per hour")}</span>
                 <NumberField
                   value={
                     draft.maxWakesText.trim() !== "" && Number.isFinite(Number(draft.maxWakesText))
@@ -586,16 +602,16 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                   min={-1}
                   max={500}
                   step={5}
-                  unit="次"
-                  sentinel={{ value: -1, label: "不限" }}
+                  unit={L("次", "/hr")}
+                  sentinel={{ value: -1, label: L("不限", "Unlimited") }}
                   variant="inset"
                   size="sm"
-                  popTitle="每小时唤醒上限"
-                  rangeHint="防循环触发"
-                  customPlaceholder="输入次数"
-                  presets={MAX_WAKES_PRESETS}
+                  popTitle={L("每小时唤醒上限", "Hourly wake limit")}
+                  rangeHint={L("防循环触发", "Prevents loops")}
+                  customPlaceholder={L("输入次数", "Enter count")}
+                  presets={maxWakesPresets}
                   slider={{ min: 5, max: 120, step: 5 }}
-                  ariaLabel="每小时最多唤醒次数"
+                  ariaLabel={L("每小时最多唤醒次数", "Max wakes per hour")}
                   onChange={(next) => setDraft({ ...draft, maxWakesText: String(next) })}
                 />
               </div>
@@ -604,13 +620,13 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                   <div className="inset-div" />
                   <div className="inset-row ingress-targets-row">
                     <span className="inset-label">
-                      默认唤醒成员
-                      <span className="ingress-hint">（可选）</span>
+                      {L("默认唤醒成员", "Default members")}
+                      <span className="ingress-hint">{L("（可选）", " (optional)")}</span>
                     </span>
                     <div
                       className="ingress-avatar-row"
                       role="group"
-                      aria-label="默认唤醒成员"
+                      aria-label={L("默认唤醒成员", "Default members")}
                     >
                       {availableAgents.map((a) => {
                         const active = draft.defaultTargets.includes(a.id);
@@ -621,11 +637,15 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                             type="button"
                             className={`ingress-av-btn${active ? " is-active" : hasAny ? " is-dim" : " is-idle"}`}
                             aria-pressed={active}
-                            aria-label={`${active ? "取消默认唤醒" : "默认唤醒"} ${a.displayName}`}
+                            aria-label={
+                              active
+                                ? L(`取消默认唤醒 ${a.displayName}`, `Remove ${a.displayName} from default wake`)
+                                : L(`默认唤醒 ${a.displayName}`, `Wake ${a.displayName} by default`)
+                            }
                             title={
                               active
-                                ? `${a.displayName}（已选 · 点击取消）`
-                                : `${a.displayName}（点击设为默认唤醒）`
+                                ? L(`${a.displayName}（已选 · 点击取消）`, `${a.displayName} (selected — click to remove)`)
+                                : L(`${a.displayName}（点击设为默认唤醒）`, `${a.displayName} (click to wake by default)`)
                             }
                             onClick={() => toggleDraftTarget(a.id)}
                           >
@@ -644,7 +664,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
               )}
               <div className="inset-div" />
               <div className="inset-row">
-                <span className="inset-label">可选 HMAC-SHA256 密钥</span>
+                <span className="inset-label">{L("可选 HMAC-SHA256 密钥", "Optional HMAC-SHA256 secret")}</span>
                 <div className="ingress-hmac-cell">
                   <input
                     type="password"
@@ -655,8 +675,8 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                     }
                     placeholder={
                       !isNew && src?.hasHmacSecret && !draft.clearHmac
-                        ? "已配置（留空保持不变）"
-                        : "留空则仅用 Bearer Token"
+                        ? L("已配置（留空保持不变）", "Configured (leave blank to keep)")
+                        : L("留空则仅用 Bearer Token", "Leave blank for Bearer token only")
                     }
                   />
                   {!isNew && src?.hasHmacSecret && !draft.clearHmac && !draft.hmacSecret && (
@@ -665,7 +685,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                       className="ingress-clear-link"
                       onClick={() => setDraft({ ...draft, clearHmac: true })}
                     >
-                      清除
+                      {L("清除", "Clear")}
                     </button>
                   )}
                 </div>
@@ -677,20 +697,20 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
             {!isNew && src ? (
               confirmDelete ? (
                 <div className="ingress-inline-confirm">
-                  <span>删除后外部请求将返回 404</span>
+                  <span>{L("删除后外部请求将返回 404", "Incoming requests will return 404 after deletion")}</span>
                   <button
                     type="button"
                     className="btn danger btn-sm"
                     onClick={() => void handleDelete(src)}
                   >
-                    确认删除
+                    {L("确认删除", "Confirm delete")}
                   </button>
                   <button
                     type="button"
                     className="btn ghost btn-sm"
                     onClick={() => setConfirmDelete(false)}
                   >
-                    取消
+                    {L("取消", "Cancel")}
                   </button>
                 </div>
               ) : (
@@ -700,12 +720,12 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                   onClick={() => setConfirmDelete(true)}
                 >
                   <Trash2 size={13} />
-                  <span>删除收件口</span>
+                  <span>{L("删除收件口", "Delete ingress")}</span>
                 </button>
               )
             ) : (
               <button type="button" className="btn ghost" onClick={backToList}>
-                取消
+                {L("取消", "Cancel")}
               </button>
             )}
 
@@ -718,7 +738,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                   disabled={submitting}
                   onClick={() => void handleCreate()}
                 >
-                  {submitting ? "创建中..." : "创建并生成 Token"}
+                  {submitting ? L("创建中...", "Creating…") : L("创建并生成 Token", "Create & generate token")}
                 </button>
               ) : (
                 <button
@@ -727,7 +747,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                   disabled={!isDetailDirty || submitting}
                   onClick={() => void handleSave()}
                 >
-                  {submitting ? "保存中..." : "保存修改"}
+                  {submitting ? L("保存中...", "Saving…") : L("保存修改", "Save changes")}
                 </button>
               )}
             </div>
@@ -741,15 +761,15 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
   return (
     <>
       <div className="settings-head">
-        <span>外部事件收件口</span>
+        <span>{L("外部事件收件口", "Event Ingress")}</span>
         <div className="ingress-inline-actions">
           {sources.length > 0 && (
             <button type="button" className="btn primary" onClick={openNew}>
               <Plus size={14} />
-              <span>新建收件口</span>
+              <span>{L("新建收件口", "New ingress")}</span>
             </button>
           )}
-          <button type="button" className="icon-btn" title="关闭" onClick={onClose}>
+          <button type="button" className="icon-btn" title={L("关闭", "Close")} onClick={onClose}>
             <X size={16} />
           </button>
         </div>
@@ -766,29 +786,33 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
           {renderTokenBanner()}
 
           {loading ? (
-            <div className="ingress-loading">加载中...</div>
+            <div className="ingress-loading">{L("加载中...", "Loading…")}</div>
           ) : sources.length === 0 ? (
             <div className="ingress-empty-stage">
               <div className="ingress-empty-icon">
                 <Webhook size={20} />
               </div>
-              <div className="ingress-empty-title">还没有外部 HTTP 收件口</div>
+              <div className="ingress-empty-title">{L("还没有外部 HTTP 收件口", "No HTTP event ingresses yet")}</div>
               <div className="ingress-empty-desc">
-                为 GitHub、监控告警或第三方服务创建独立收件口，支持独立鉴权、幂等去重与唤醒限流。
+                {L(
+                  "为 GitHub、监控告警或第三方服务创建独立收件口，支持独立鉴权、幂等去重与唤醒限流。",
+                  "Create isolated endpoints for GitHub, alerts, or third-party webhooks with per-source auth, deduplication, and wake rate limits.",
+                )}
               </div>
               <button type="button" className="btn primary" onClick={openNew}>
                 <Plus size={14} />
-                <span>新建收件口</span>
+                <span>{L("新建收件口", "New ingress")}</span>
               </button>
               <div className="ingress-empty-foot">
-                对外暴露反代时只需转发 <code>/api/v1/ingest/*</code>
+                {L("对外暴露反代时只需转发", "When exposing via reverse proxy, only forward")}{" "}
+                <code>/api/v1/ingest/*</code>
               </div>
             </div>
           ) : (
             <>
               <div className="inset-group ingress-list-group">
                 {sources.map((src, idx) => {
-                  const mm = MODE_META[src.defaultMode];
+                  const mm = modeMeta[src.defaultMode];
                   const projName = projects.find((p) => p.id === src.defaultProjectId)?.name;
                   const targetAgents = (src.defaultTargets ?? [])
                     .map((id) => agents.find((a) => a.id === id))
@@ -816,7 +840,10 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                             {targetAgents.length > 0 && (
                               <span
                                 className="ingress-row-avatars"
-                                title={`默认唤醒：${targetAgents.map((a) => a.displayName).join("、")}`}
+                                title={L(
+                                  `默认唤醒：${targetAgents.map((a) => a.displayName).join("、")}`,
+                                  `Default wake: ${targetAgents.map((a) => a.displayName).join(", ")}`,
+                                )}
                               >
                                 {targetAgents.map((a) => (
                                   <span key={a.id} className="ingress-row-av">
@@ -831,9 +858,12 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                             <code>/api/v1/ingest/{src.id}</code>
                             {projName && <span>· {projName}</span>}
                             <span>
-                              · {src.maxWakesPerHour < 0 ? "不限频" : `${src.maxWakesPerHour} 次/时`}
+                              ·{" "}
+                              {src.maxWakesPerHour < 0
+                                ? L("不限频", "Unlimited")
+                                : L(`${src.maxWakesPerHour} 次/时`, `${src.maxWakesPerHour}/hr`)}
                             </span>
-                            <span>· {formatLastEvent(src.lastEventAt)}</span>
+                            <span>· {formatLastEvent(src.lastEventAt, resolvedLocale)}</span>
                           </div>
                         </div>
 
@@ -844,7 +874,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                           <button
                             type="button"
                             className="icon-btn"
-                            title="复制 Webhook URL"
+                            title={L("复制 Webhook URL", "Copy webhook URL")}
                             onClick={() => copyText(`url:${src.id}`, endpointOf(src.id))}
                           >
                             {copiedKey === `url:${src.id}` ? (
@@ -856,7 +886,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                           <button
                             type="button"
                             className="icon-btn"
-                            title="复制 curl 示例"
+                            title={L("复制 curl 示例", "Copy curl example")}
                             onClick={() => copyText(`curl:${src.id}`, curlOf(src))}
                           >
                             {copiedKey === `curl:${src.id}` ? (
@@ -876,9 +906,14 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
               </div>
 
               <div className="ingress-list-foot">
-                <span>共 {sources.length} 个收件口 · 点击任意项编辑路由规则与凭证</span>
                 <span>
-                  反代转发 <code>/api/v1/ingest/*</code>
+                  {L(
+                    `共 ${sources.length} 个收件口 · 点击任意项编辑路由规则与凭证`,
+                    `${sources.length} ingress(es) · Click any item to edit routing & credentials`,
+                  )}
+                </span>
+                <span>
+                  {L("反代转发", "Reverse proxy")} <code>/api/v1/ingest/*</code>
                 </span>
               </div>
             </>
@@ -890,22 +925,22 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
           <div className="ingress-cli-dock-row">
             <div className="ingress-cli-dock-left">
               <Terminal size={14} className="ingress-cli-ico" />
-              <span className="ingress-cli-title">本机 CLI 免配置</span>
-              <code className="ingress-cli-inline">{LOCAL_CLI_EXAMPLE}</code>
+              <span className="ingress-cli-title">{L("本机 CLI 免配置", "Zero-config local CLI")}</span>
+              <code className="ingress-cli-inline">{localCliExample}</code>
             </div>
             <div className="ingress-inline-actions">
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => copyText("cli-example", LOCAL_CLI_EXAMPLE)}
+                onClick={() => copyText("cli-example", localCliExample)}
               >
                 {copiedKey === "cli-example" ? <Check size={12} /> : <Copy size={12} />}
-                <span>{copiedKey === "cli-example" ? "已复制" : "复制命令"}</span>
+                <span>{copiedKey === "cli-example" ? L("已复制", "Copied") : L("复制命令", "Copy command")}</span>
               </button>
               <button
                 type="button"
                 className="icon-btn"
-                title={cliExpanded ? "收起示例" : "展开示例"}
+                title={cliExpanded ? L("收起示例", "Collapse example") : L("展开示例", "Expand example")}
                 onClick={() => setCliExpanded((v) => !v)}
               >
                 {cliExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
@@ -915,9 +950,12 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
 
           {cliExpanded && (
             <div className="ingress-cli-expand">
-              <pre className="ingress-cli-pre">{LOCAL_CLI_EXAMPLE}</pre>
+              <pre className="ingress-cli-pre">{localCliExample}</pre>
               <div className="ingress-cli-note">
-                本机脚本或 Cron 直接运行即可投递事件，无需预先创建收件口或填写 Token。
+                {L(
+                  "本机脚本或 Cron 直接运行即可投递事件，无需预先创建收件口或填写 Token。",
+                  "Local scripts and cron jobs can emit events directly without creating an ingress or token.",
+                )}
               </div>
             </div>
           )}

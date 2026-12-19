@@ -1,5 +1,6 @@
 import { Check, Copy, Maximize2, Table2 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useI18n } from "../../lib/i18n";
 import { LightboxShell } from "./MediaLightbox";
 import {
   extractTableFromElement,
@@ -12,6 +13,7 @@ interface TableBlockProps {
 }
 
 export const TableBlock = memo(function TableBlock({ children }: TableBlockProps) {
+  const { L } = useI18n();
   const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -97,21 +99,21 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
 
   return (
     <div className={outerCls}>
-      <div className="md-table-actions" role="toolbar" aria-label="表格操作">
+      <div className="md-table-actions" role="toolbar" aria-label={L("表格操作", "Table actions")}>
         <button
           type="button"
           className={`md-head-btn${copiedKind === "md" ? " is-copied" : ""}`}
           onClick={() => handleCopy("md")}
-          title="复制为 Markdown"
+          title={L("复制为 Markdown", "Copy as Markdown")}
         >
           {copiedKind === "md" ? <Check size={12} /> : <Copy size={12} />}
-          <span>{copiedKind === "md" ? "已复制" : "复制"}</span>
+          <span>{copiedKind === "md" ? L("已复制", "Copied") : L("复制", "Copy")}</span>
         </button>
         <button
           type="button"
           className="md-head-btn"
           onClick={handleOpenExpanded}
-          title="展开看全表"
+          title={L("展开看全表", "Expand full table")}
         >
           <Maximize2 size={12} />
         </button>
@@ -128,10 +130,13 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
           title={
             <div className="md-file-modal-title">
               <Table2 size={14} className="md-table-modal-ico" />
-              <span className="md-lightbox-title">表格预览</span>
+              <span className="md-lightbox-title">{L("表格预览", "Table Preview")}</span>
               {dims.cols > 0 && (
                 <span className="md-file-modal-meta">
-                  {dims.cols} 列 · {dims.rows} 行
+                  {L(
+                    `${dims.cols} 列 · ${dims.rows} 行`,
+                    `${dims.cols} ${dims.cols === 1 ? "col" : "cols"} · ${dims.rows} ${dims.rows === 1 ? "row" : "rows"}`,
+                  )}
                 </span>
               )}
             </div>
@@ -142,19 +147,26 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
                 type="button"
                 className={`md-head-btn${copiedKind === "md" ? " is-copied" : ""}`}
                 onClick={() => handleCopy("md")}
-                title="复制为 Markdown"
+                title={L("复制为 Markdown", "Copy as Markdown")}
               >
                 {copiedKind === "md" ? <Check size={12} /> : <Copy size={12} />}
-                <span>{copiedKind === "md" ? "已复制" : "复制 Markdown"}</span>
+                <span>
+                  {copiedKind === "md" ? L("已复制", "Copied") : L("复制 Markdown", "Copy Markdown")}
+                </span>
               </button>
               <button
                 type="button"
                 className={`md-head-btn${copiedKind === "tsv" ? " is-copied" : ""}`}
                 onClick={() => handleCopy("tsv")}
-                title="复制为制表符分隔文本（可直接粘贴至 Excel / Numbers）"
+                title={L(
+                  "复制为制表符分隔文本（可直接粘贴至 Excel / Numbers）",
+                  "Copy as tab-separated values (paste into Excel / Numbers)",
+                )}
               >
                 {copiedKind === "tsv" ? <Check size={12} /> : <Copy size={12} />}
-                <span>{copiedKind === "tsv" ? "已复制" : "复制 TSV"}</span>
+                <span>
+                  {copiedKind === "tsv" ? L("已复制", "Copied") : L("复制 TSV", "Copy TSV")}
+                </span>
               </button>
             </>
           }

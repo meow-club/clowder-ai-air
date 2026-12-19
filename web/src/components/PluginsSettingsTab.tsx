@@ -20,10 +20,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type DiscoveredPlugin,
+  type Locale,
   type PluginDiscoverResponse,
   type PluginInfo,
   type PluginUpdateCheckItem,
 } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import {
   type PluginOriginFilter,
   filterDiscoveredPlugins,
@@ -36,19 +38,6 @@ import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 import { SelectField, type SelectOption } from "./SelectField";
 import "./PluginsSettingsTab.css";
 
-const INSTALLED_ORIGIN_OPTIONS: SelectOption<PluginOriginFilter>[] = [
-  { value: "all", label: "全部来源" },
-  { value: "official", label: "官方" },
-  { value: "community", label: "社区" },
-  { value: "local", label: "本机" },
-];
-
-const DISCOVER_ORIGIN_OPTIONS: SelectOption<"all" | "official" | "community">[] = [
-  { value: "all", label: "全部来源" },
-  { value: "official", label: "官方" },
-  { value: "community", label: "社区" },
-];
-
 interface PluginsSettingsTabProps {
   initialPluginId?: string;
   onClose: () => void;
@@ -57,8 +46,8 @@ interface PluginsSettingsTabProps {
 
 type PluginsSubView = "installed" | "discover";
 
-function compactSourceLabel(p: PluginInfo): string {
-  if (!p.source) return p.sourceType === "manual" ? "本机目录" : p.sourceType;
+function compactSourceLabel(p: PluginInfo, locale?: Locale): string {
+  if (!p.source) return p.sourceType === "manual" ? tr("本机目录", "Local folder", locale) : p.sourceType;
   const cleaned = p.source
     .replace(/^https?:\/\//i, "")
     .replace(/^git@([^:]+):/i, "$1/")
@@ -77,7 +66,25 @@ function repoWebURL(p: PluginInfo): string {
 }
 
 export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: PluginsSettingsTabProps) {
+  const { L, resolvedLocale } = useI18n();
   const { uiStyle, presets } = useUIStyle();
+  const installedOriginOptions = useMemo<SelectOption<PluginOriginFilter>[]>(
+    () => [
+      { value: "all", label: L("全部来源", "All sources") },
+      { value: "official", label: L("官方", "Official") },
+      { value: "community", label: L("社区", "Community") },
+      { value: "local", label: L("本机", "Local") },
+    ],
+    [L],
+  );
+  const discoverOriginOptions = useMemo<SelectOption<"all" | "official" | "community">[]>(
+    () => [
+      { value: "all", label: L("全部来源", "All sources") },
+      { value: "official", label: L("官方", "Official") },
+      { value: "community", label: L("社区", "Community") },
+    ],
+    [L],
+  );
   const [view, setView] = useState<PluginsSubView>("installed");
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [pluginsDir, setPluginsDir] = useState("");
@@ -128,11 +135,14 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       applyPlugins(res.plugins ?? []);
       setPluginsDir(res.dir ?? "");
     } catch (e) {
-      setNotice({ kind: "err", text: e instanceof Error ? e.message : "加载插件列表失败" });
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : L("加载插件列表失败", "Failed to load plugins"),
+      });
     } finally {
       setLoading(false);
     }
-  }, [applyPlugins]);
+  }, [L, applyPlugins]);
 
   const loadDiscover = useCallback(async (opts?: { refresh?: boolean; direct?: boolean }) => {
     setDiscoverLoading(true);
@@ -140,11 +150,14 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       const res = await api.discoverPlugins(opts);
       setDiscoverData(res);
     } catch (e) {
-      setNotice({ kind: "err", text: e instanceof Error ? e.message : "扫描 GitHub 插件失败" });
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : L("扫描 GitHub 插件失败", "Failed to scan GitHub plugins"),
+      });
     } finally {
       setDiscoverLoading(false);
     }
-  }, []);
+  }, [L]);
 
   useEffect(() => {
     void loadList();
@@ -250,13 +263,19 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       if (res.installed && res.installed.length > 0) {
         setExpandedId(res.installed[0].id);
       }
-      const names = (res.installed ?? []).map((p) => p.name).join("、");
-      const skippedNote =
-        res.skipped && res.skipped.length > 0 ? `；已跳过：${res.skipped.join("；")}` : "";
-      setNotice({ kind: "ok", text: `已安装 ${names || "插件"}${skippedNote}` });
+      const namesZh = (res.installed ?? []).map((p) => p.name).join("、");
+      const namesEn = (res.installed ?? []).map((p) => p.name).join(", ");
+      const hasSkipped = Boolean(res.skipped && res.skipped.length > 0);
+      setNotice({
+        kind: "ok",
+        text: L(
+          `已安装 ${namesZh || "插件"}${hasSkipped ? `；已跳过：${res.skipped!.join("；")}` : ""}`,
+          `Installed ${namesEn || "plugin"}${hasSkipped ? `; skipped: ${res.skipped!.join("; ")}` : ""}`,
+        ),
+      });
       onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : "安装失败" });
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("安装失败", "Installation failed") });
     } finally {
       setInstalling(false);
     }
@@ -274,10 +293,13 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         only: [item.id],
       });
       applyPlugins(res.plugins ?? []);
-      setNotice({ kind: "ok", text: `已安装 ${item.name} (v${item.version})` });
+      setNotice({
+        kind: "ok",
+        text: L(`已安装 ${item.name} (v${item.version})`, `Installed ${item.name} (v${item.version})`),
+      });
       onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : "安装失败" });
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("安装失败", "Installation failed") });
     } finally {
       setInstallingDiscoverKey(null);
     }
@@ -301,14 +323,17 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         setUpdates(map);
         setNotice({
           kind: "ok",
-          text: avail > 0 ? `检测到 ${avail} 个插件有新版本` : "已重载并核验，全部插件已是最新",
+          text:
+            avail > 0
+              ? L(`检测到 ${avail} 个插件有新版本`, `Updates available for ${avail} plugin(s)`)
+              : L("已重载并核验，全部插件已是最新", "Reloaded — all plugins are up to date"),
         });
       } else {
-        setNotice({ kind: "ok", text: "已重新扫描插件目录" });
+        setNotice({ kind: "ok", text: L("已重新扫描插件目录", "Rescanned plugins directory") });
       }
       onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : "检查更新失败" });
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("检查更新失败", "Update check failed") });
     } finally {
       setChecking(false);
     }
@@ -326,10 +351,16 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         delete next[id];
         return next;
       });
-      setNotice({ kind: "ok", text: `已更新 ${res.plugin.name} 至 v${res.plugin.version}` });
+      setNotice({
+        kind: "ok",
+        text: L(
+          `已更新 ${res.plugin.name} 至 v${res.plugin.version}`,
+          `Updated ${res.plugin.name} to v${res.plugin.version}`,
+        ),
+      });
       onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : "更新失败" });
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("更新失败", "Update failed") });
     } finally {
       setUpdatingId(null);
     }
@@ -344,19 +375,28 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       applyPlugins(res.plugins ?? []);
       setUpdates({});
       if (res.errors && res.errors.length > 0) {
-        setNotice({ kind: "err", text: `部分插件更新失败：${res.errors.join("；")}` });
+        setNotice({
+          kind: "err",
+          text: L(
+            `部分插件更新失败：${res.errors.join("；")}`,
+            `Some plugins failed to update: ${res.errors.join("; ")}`,
+          ),
+        });
       } else {
         setNotice({
           kind: "ok",
           text:
             res.updated && res.updated.length > 0
-              ? `已更新 ${res.updated.map((p) => p.name).join("、")}`
-              : "没有需要更新的插件",
+              ? L(
+                  `已更新 ${res.updated.map((p) => p.name).join("、")}`,
+                  `Updated ${res.updated.map((p) => p.name).join(", ")}`,
+                )
+              : L("没有需要更新的插件", "No plugins needed updating"),
         });
       }
       onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : "批量更新失败" });
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("批量更新失败", "Batch update failed") });
     } finally {
       setUpdatingId(null);
     }
@@ -371,7 +411,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       applyPlugins(res.plugins ?? []);
       onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : "切换状态失败" });
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("切换状态失败", "Failed to toggle plugin") });
     } finally {
       setTogglingId(null);
     }
@@ -390,10 +430,10 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         delete next[p.id];
         return next;
       });
-      setNotice({ kind: "ok", text: `已卸载 ${p.name}` });
+      setNotice({ kind: "ok", text: L(`已卸载 ${p.name}`, `Removed ${p.name}`) });
       onChanged?.();
     } catch (err) {
-      setNotice({ kind: "err", text: err instanceof Error ? err.message : "卸载失败" });
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : L("卸载失败", "Failed to remove plugin") });
     } finally {
       setRemovingId(null);
     }
@@ -422,8 +462,8 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
     <div className="plg-tab-wrap">
       <div className="settings-head">
         <div className="plg-head-left">
-          <span>插件</span>
-          <div className="plg-seg" role="tablist" aria-label="插件视图切换">
+          <span>{L("插件", "Plugins")}</span>
+          <div className="plg-seg" role="tablist" aria-label={L("插件视图切换", "Plugins view")}>
             <button
               type="button"
               role="tab"
@@ -434,7 +474,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 setAddOpen(false);
               }}
             >
-              <span>已安装</span>
+              <span>{L("已安装", "Installed")}</span>
               {plugins.length > 0 && <span className="plg-seg-count">{plugins.length}</span>}
             </button>
             <button
@@ -448,7 +488,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
               }}
             >
               <Compass size={12} />
-              <span>发现</span>
+              <span>{L("发现", "Discover")}</span>
             </button>
           </div>
         </div>
@@ -462,14 +502,26 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
               onClick={() => void handleUpdateAll()}
             >
               <ArrowUp size={12} />
-              <span>{updatingId === "__all__" ? "更新中…" : `更新 (${updatableCount})`}</span>
+              <span>
+                {updatingId === "__all__"
+                  ? L("更新中…", "Updating…")
+                  : L(`更新 (${updatableCount})`, `Update (${updatableCount})`)}
+              </span>
             </button>
           )}
           <button
             type="button"
             className="icon-btn"
-            title={view === "installed" ? "重载目录并检查更新" : "重新扫描 GitHub 仓库"}
-            aria-label={view === "installed" ? "重载目录并检查更新" : "重新扫描 GitHub 仓库"}
+            title={
+              view === "installed"
+                ? L("重载目录并检查更新", "Reload directory and check updates")
+                : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
+            }
+            aria-label={
+              view === "installed"
+                ? L("重载目录并检查更新", "Reload directory and check updates")
+                : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
+            }
             disabled={view === "installed" ? checking : discoverLoading}
             onClick={() =>
               view === "installed"
@@ -494,13 +546,13 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
             onClick={() => setAddOpen((v) => !v)}
           >
             <Plus size={12} />
-            <span>添加</span>
+            <span>{L("添加", "Add")}</span>
           </button>
           <button
             type="button"
             className="icon-btn"
-            title="关闭"
-            aria-label="关闭设置"
+            title={L("关闭", "Close")}
+            aria-label={L("关闭设置", "Close settings")}
             onClick={onClose}
           >
             <X size={16} />
@@ -509,20 +561,23 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       </div>
 
       {addOpen && (
-        <div ref={popoverRef} className="plg-add-popover" role="dialog" aria-label="添加插件">
+        <div ref={popoverRef} className="plg-add-popover" role="dialog" aria-label={L("添加插件", "Add plugin")}>
           <div className="plg-pop-head">
-            <span>从仓库或目录安装</span>
+            <span>{L("从仓库或目录安装", "Install from repo or path")}</span>
             <button
               type="button"
               className="icon-btn plg-pop-close"
-              aria-label="关闭添加浮层"
+              aria-label={L("关闭添加浮层", "Close add popover")}
               onClick={() => setAddOpen(false)}
             >
               <X size={13} />
             </button>
           </div>
           <div className="plg-pop-sub">
-            支持 GitHub 短写、Git 仓库地址、压缩包 URL 或本机路径（合集仓自动展开）。
+            {L(
+              "支持 GitHub 短写、Git 仓库地址、压缩包 URL 或本机路径（合集仓自动展开）。",
+              "Supports GitHub shorthand, Git URLs, archive URLs, or local paths (monorepos expand automatically).",
+            )}
           </div>
           <form className="plg-pop-form" onSubmit={handleInstall}>
             <div className="plg-pop-row">
@@ -532,7 +587,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 className="plg-input"
                 value={sourceInput}
                 onChange={(e) => setSourceInput(e.target.value)}
-                placeholder="如 meow-club/clowder-ai-air-plugin"
+                placeholder={L("如 meow-club/clowder-ai-air-plugin", "e.g., meow-club/clowder-ai-air-plugin")}
                 disabled={installing}
               />
               <button
@@ -541,7 +596,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 disabled={installing || !sourceInput.trim()}
               >
                 <Download size={12} />
-                <span>{installing ? "安装中…" : "安装"}</span>
+                <span>{installing ? L("安装中…", "Installing…") : L("安装", "Install")}</span>
               </button>
             </div>
             <div className="plg-pop-foot">
@@ -551,7 +606,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 onClick={() => setShowAdvanced((v) => !v)}
               >
                 <ChevronDown size={12} className={showAdvanced ? "is-open" : undefined} />
-                <span>指定子目录或分支</span>
+                <span>{L("指定子目录或分支", "Subpath or git ref")}</span>
               </button>
               {view !== "discover" && (
                 <button
@@ -562,7 +617,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                     setView("discover");
                   }}
                 >
-                  去发现页浏览 →
+                  {L("去发现页浏览 →", "Browse Discover →")}
                 </button>
               )}
             </div>
@@ -573,7 +628,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                   className="plg-input is-sm"
                   value={subpathInput}
                   onChange={(e) => setSubpathInput(e.target.value)}
-                  placeholder="子目录（如 plugins/icode）"
+                  placeholder={L("子目录（如 plugins/icode）", "Subpath (e.g., plugins/icode)")}
                   disabled={installing}
                 />
                 <input
@@ -581,7 +636,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                   className="plg-input is-sm"
                   value={refInput}
                   onChange={(e) => setRefInput(e.target.value)}
-                  placeholder="分支 / Tag / Commit"
+                  placeholder={L("分支 / Tag / Commit", "Branch / Tag / Commit")}
                   disabled={installing}
                 />
               </div>
@@ -598,7 +653,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
             <button
               type="button"
               className="plg-notice-dismiss"
-              aria-label="关闭提示"
+              aria-label={L("关闭提示", "Dismiss notice")}
               onClick={() => setNotice(null)}
             >
               <X size={12} />
@@ -609,8 +664,8 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         {view === "installed" ? (
           <>
             {plugins.length > 0 && (
-              <div className="plg-filter-bar" aria-label="插件筛选">
-                <div className="plg-kind-strip" role="group" aria-label="按类型筛选">
+              <div className="plg-filter-bar" aria-label={L("插件筛选", "Filter plugins")}>
+                <div className="plg-kind-strip" role="group" aria-label={L("按类型筛选", "Filter by kind")}>
                   {installedFiltered.kindChips.map((chip) => (
                     <button
                       key={chip.kind || "__all__"}
@@ -629,9 +684,9 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                     variant="filter"
                     align="right"
                     defaultValue="all"
-                    ariaLabel="按来源筛选"
+                    ariaLabel={L("按来源筛选", "Filter by source")}
                     value={installedOrigin}
-                    options={INSTALLED_ORIGIN_OPTIONS}
+                    options={installedOriginOptions}
                     onChange={setInstalledOrigin}
                   />
                 </div>
@@ -639,14 +694,15 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
             )}
 
             {loading ? (
-              <div className="plg-empty">加载中…</div>
+              <div className="plg-empty">{L("加载中…", "Loading…")}</div>
             ) : plugins.length === 0 ? (
               <div className="plg-empty">
                 <Puzzle size={22} />
-                <div className="plg-empty-title">尚未安装外部插件</div>
+                <div className="plg-empty-title">{L("尚未安装外部插件", "No plugins installed yet")}</div>
                 <div className="plg-empty-sub">
-                  点右上角「添加」粘贴 Git 仓库，或切到「发现」浏览带 <code>clowder-plugin</code>{" "}
-                  标签的官方与社区插件。
+                  {L("点右上角「添加」粘贴 Git 仓库，或切到「发现」浏览带", "Click Add to install from a Git repository, or switch to Discover to browse official and community repos tagged")}{" "}
+                  <code>clowder-plugin</code>
+                  {L(" 标签的官方与社区插件。", ".")}
                 </div>
                 <button
                   type="button"
@@ -654,19 +710,19 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                   onClick={() => setView("discover")}
                 >
                   <Compass size={12} />
-                  <span>浏览发现页</span>
+                  <span>{L("浏览发现页", "Browse Discover")}</span>
                 </button>
               </div>
             ) : installedFiltered.items.length === 0 ? (
               <div className="plg-empty is-compact">
-                <div className="plg-empty-title">没有符合条件的插件</div>
+                <div className="plg-empty-title">{L("没有符合条件的插件", "No matching plugins")}</div>
                 {hasActiveInstalledFilter && (
                   <button
                     type="button"
                     className="btn ghost btn-sm plg-empty-cta"
                     onClick={resetInstalledFilters}
                   >
-                    显示全部
+                    {L("显示全部", "Show all")}
                   </button>
                 )}
               </div>
@@ -718,10 +774,10 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                               <span className="plg-name">{p.name}</span>
                               <span className="plg-ver">v{p.version}</span>
                               {p.status === "error" && (
-                                <span className="plg-tag is-err">加载异常</span>
+                                <span className="plg-tag is-err">{L("加载异常", "Load error")}</span>
                               )}
                               {upd?.updateAvailable && (
-                                <span className="plg-tag is-accent">可更新</span>
+                                <span className="plg-tag is-accent">{L("可更新", "Update")}</span>
                               )}
                             </div>
                             <div className="plg-desc">
@@ -744,7 +800,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                 onClick={() => void handleUpdateOne(p.id)}
                               >
                                 <ArrowUp size={12} />
-                                <span>{updatingId === p.id ? "更新中…" : "更新"}</span>
+                                <span>{updatingId === p.id ? L("更新中…", "Updating…") : L("更新", "Update")}</span>
                               </button>
                             )}
                             <button
@@ -753,7 +809,11 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                               ref={p.id === initialPluginId ? targetSwitch : undefined}
                               role="switch"
                               aria-checked={p.enabled}
-                              aria-label={p.enabled ? `禁用 ${p.name}` : `启用 ${p.name}`}
+                              aria-label={
+                                p.enabled
+                                  ? L(`禁用 ${p.name}`, `Disable ${p.name}`)
+                                  : L(`启用 ${p.name}`, `Enable ${p.name}`)
+                              }
                               disabled={isBusy}
                               onClick={() => void handleToggle(p)}
                             >
@@ -768,13 +828,17 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                         {isOpen && (
                           <div className="plg-expand">
                             <div className="plg-kv-grid">
-                              <span className="plg-kv-k">标识</span>
+                              <span className="plg-kv-k">{L("标识", "ID")}</span>
                               <span className="plg-kv-v is-mono">
                                 {p.id} · {formatPluginKindLabel(p.kind)} ·{" "}
-                                {origin === "official" ? "官方" : origin === "community" ? "社区" : "本机"}
+                                {origin === "official"
+                                  ? L("官方", "Official")
+                                  : origin === "community"
+                                    ? L("社区", "Community")
+                                    : L("本机", "Local")}
                               </span>
 
-                              <span className="plg-kv-k">来源</span>
+                              <span className="plg-kv-k">{L("来源", "Source")}</span>
                               <span className="plg-kv-v is-mono">
                                 {webHref ? (
                                   <a
@@ -783,17 +847,17 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                     target="_blank"
                                     rel="noreferrer"
                                   >
-                                    <span>{compactSourceLabel(p)}</span>
+                                    <span>{compactSourceLabel(p, resolvedLocale)}</span>
                                     <ExternalLink size={10} />
                                   </a>
                                 ) : (
-                                  compactSourceLabel(p)
+                                  compactSourceLabel(p, resolvedLocale)
                                 )}
                               </span>
 
                               {p.capabilities && p.capabilities.length > 0 && (
                                 <>
-                                  <span className="plg-kv-k">注入能力</span>
+                                  <span className="plg-kv-k">{L("注入能力", "Capabilities")}</span>
                                   <div className="plg-cap-list">
                                     {p.capabilities.map((cap) => (
                                       <span key={cap} className="plg-cap-pill">
@@ -803,9 +867,12 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                     {p.hasHook && (
                                       <span
                                         className="plg-cap-pill"
-                                        title={`可执行 Hook：${(p.hookActions ?? []).join(", ")}`}
+                                        title={L(
+                                          `可执行 Hook：${(p.hookActions ?? []).join(", ")}`,
+                                          `Executable hooks: ${(p.hookActions ?? []).join(", ")}`,
+                                        )}
                                       >
-                                        Hook 脚本
+                                        {L("Hook 脚本", "Hook script")}
                                       </span>
                                     )}
                                   </div>
@@ -814,7 +881,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
 
                               {uiStyle === "catcafe" && (p.avatarUrl || catPreset) && (
                                 <>
-                                  <span className="plg-kv-k">猫咖角色</span>
+                                  <span className="plg-kv-k">{L("猫咖角色", "Cat Cafe persona")}</span>
                                   <div>
                                     <span className="plg-cat-chip">
                                       {(p.avatarUrl || catPreset?.avatar) && (
@@ -846,7 +913,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                             {upd?.error && (
                               <div className="plg-err-line">
                                 <AlertTriangle size={12} />
-                                <span>更新检查失败：{upd.error}</span>
+                                <span>{L(`更新检查失败：${upd.error}`, `Update check failed: ${upd.error}`)}</span>
                               </div>
                             )}
 
@@ -866,7 +933,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                       size={12}
                                       className={updatingId === p.id ? "cli-spin" : undefined}
                                     />
-                                    <span>{updatingId === p.id ? "同步中…" : "检查更新"}</span>
+                                    <span>{updatingId === p.id ? L("同步中…", "Syncing…") : L("检查更新", "Check update")}</span>
                                   </button>
                                 )}
                                 <button
@@ -876,7 +943,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                   onClick={() => void handleRemove(p)}
                                 >
                                   <Trash2 size={12} />
-                                  <span>{removingId === p.id ? "卸载中…" : "卸载"}</span>
+                                  <span>{removingId === p.id ? L("卸载中…", "Removing…") : L("卸载", "Remove")}</span>
                                 </button>
                               </div>
                             </div>
@@ -888,7 +955,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 </div>
 
                 <div className="plg-foot-note">
-                  <span>点击任意插件查看来源、注入能力与本地目录</span>
+                  <span>{L("点击任意插件查看来源、注入能力与本地目录", "Click any plugin to view source, capabilities, and local path")}</span>
                   {pluginsDir && (
                     <span className="plg-dir-mono" title={pluginsDir}>
                       {pluginsDir}
@@ -908,13 +975,13 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                   className="plg-search-input"
                   value={discoverQuery}
                   onChange={(e) => setDiscoverQuery(e.target.value)}
-                  placeholder="搜索插件名称、ID、描述或 GitHub 仓库…"
+                  placeholder={L("搜索插件名称、ID、描述或 GitHub 仓库…", "Search plugins by name, ID, description, or GitHub repo…")}
                 />
                 {discoverQuery && (
                   <button
                     type="button"
                     className="plg-search-clear"
-                    aria-label="清空搜索"
+                    aria-label={L("清空搜索", "Clear search")}
                     onClick={() => setDiscoverQuery("")}
                   >
                     <X size={12} />
@@ -922,8 +989,8 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 )}
               </div>
 
-              <div className="plg-filter-bar" aria-label="发现页筛选">
-                <div className="plg-kind-strip" role="group" aria-label="按类型筛选">
+              <div className="plg-filter-bar" aria-label={L("发现页筛选", "Filter discovered plugins")}>
+                <div className="plg-kind-strip" role="group" aria-label={L("按类型筛选", "Filter by kind")}>
                   {discoveredFiltered.kindChips.map((chip) => (
                     <button
                       key={chip.kind || "__all__"}
@@ -944,15 +1011,15 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                     aria-pressed={discoverUninstalledOnly}
                     onClick={() => setDiscoverUninstalledOnly((v) => !v)}
                   >
-                    <span>未安装</span>
+                    <span>{L("未安装", "Not installed")}</span>
                   </button>
                   <SelectField
                     variant="filter"
                     align="right"
                     defaultValue="all"
-                    ariaLabel="按来源筛选"
+                    ariaLabel={L("按来源筛选", "Filter by source")}
                     value={discoverOrigin}
-                    options={DISCOVER_ORIGIN_OPTIONS}
+                    options={discoverOriginOptions}
                     onChange={setDiscoverOrigin}
                   />
                 </div>
@@ -967,12 +1034,14 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
             )}
 
             {discoverLoading && !discoverData ? (
-              <div className="plg-empty">正在扫描 GitHub 仓库…</div>
+              <div className="plg-empty">{L("正在扫描 GitHub 仓库…", "Scanning GitHub repositories…")}</div>
             ) : discoveredFiltered.items.length === 0 ? (
               <div className="plg-empty is-compact">
                 <Compass size={20} />
                 <div className="plg-empty-title">
-                  {hasActiveDiscoverFilter ? "没有符合条件的插件" : "暂未发现外部插件"}
+                  {hasActiveDiscoverFilter
+                    ? L("没有符合条件的插件", "No matching plugins")
+                    : L("暂未发现外部插件", "No plugins discovered yet")}
                 </div>
                 {hasActiveDiscoverFilter ? (
                   <button
@@ -980,12 +1049,13 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                     className="btn ghost btn-sm plg-empty-cta"
                     onClick={resetDiscoverFilters}
                   >
-                    显示全部
+                    {L("显示全部", "Show all")}
                   </button>
                 ) : (
                   <div className="plg-empty-sub">
-                    在 GitHub 仓库添加 <code>clowder-plugin</code> topic 并包含{" "}
-                    <code>clowder-plugin.json</code>，即可免提交自动收录。
+                    {L("在 GitHub 仓库添加", "Add the")} <code>clowder-plugin</code>{" "}
+                    {L("topic 并包含", "topic and a")} <code>clowder-plugin.json</code>{" "}
+                    {L("，即可免提交自动收录。", "manifest to a GitHub repo for automatic discovery.")}
                   </div>
                 )}
               </div>
@@ -1018,14 +1088,17 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                               <span className="plg-name">{item.name}</span>
                               <span className="plg-ver">v{item.version}</span>
                               {item.official ? (
-                                <span className="plg-tag is-accent">官方</span>
+                                <span className="plg-tag is-accent">{L("官方", "Official")}</span>
                               ) : (
-                                <span className="plg-tag">社区</span>
+                                <span className="plg-tag">{L("社区", "Community")}</span>
                               )}
                               {item.hasHook && (
                                 <span
                                   className="plg-tag"
-                                  title={`包含可执行 Hook 脚本：${(item.hookActions ?? []).join(", ") || "自定义逻辑"}`}
+                                  title={L(
+                                    `包含可执行 Hook 脚本：${(item.hookActions ?? []).join(", ") || "自定义逻辑"}`,
+                                    `Includes executable hook scripts: ${(item.hookActions ?? []).join(", ") || "custom logic"}`,
+                                  )}
                                 >
                                   <Terminal size={10} />
                                   <span>Hook</span>
@@ -1056,7 +1129,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                             {isInstalled ? (
                               <span className="plg-installed-pill">
                                 <Check size={12} />
-                                <span>已安装</span>
+                                <span>{L("已安装", "Installed")}</span>
                               </span>
                             ) : (
                               <button
@@ -1066,7 +1139,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                 onClick={() => void handleInstallDiscovered(item)}
                               >
                                 <Download size={12} />
-                                <span>{isInstalling ? "安装中…" : "安装"}</span>
+                                <span>{isInstalling ? L("安装中…", "Installing…") : L("安装", "Install")}</span>
                               </button>
                             )}
                           </div>
@@ -1078,16 +1151,17 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
 
                 <div className="plg-foot-note">
                   <span>
-                    自动收录 GitHub <code>topic:{discoverData?.topic || "clowder-plugin"}</code>{" "}
-                    仓库（免 PR）；社区插件未经审核。
+                    {L("自动收录 GitHub", "Automatically indexed from GitHub")}{" "}
+                    <code>topic:{discoverData?.topic || "clowder-plugin"}</code>{" "}
+                    {L("仓库（免 PR）；社区插件未经审核。", "repos (no PR needed); community plugins are unreviewed.")}
                   </span>
                   {discoverData && (
                     <span>
                       {discoverData.source === "catalog"
-                        ? "预聚合索引"
+                        ? L("预聚合索引", "Catalog index")
                         : discoverData.source === "github"
-                          ? "GitHub 实时"
-                          : "本地缓存"}
+                          ? L("GitHub 实时", "Live GitHub")
+                          : L("本地缓存", "Local cache")}
                     </span>
                   )}
                 </div>

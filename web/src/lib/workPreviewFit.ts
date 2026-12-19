@@ -5,6 +5,8 @@
  * while measuring whether a wide HTML prototype overflows or squishes inside a narrow right pane.
  */
 
+import { tr } from "./i18n.ts";
+
 export type WorkPreviewFitMode = "auto" | "fit1280" | "fit1024" | "actual";
 
 export interface WorkPreviewMetrics {
@@ -189,7 +191,7 @@ export function resolveWorkPreviewFit(input: WorkPreviewFitInput): WorkPreviewFi
   const scaledHeight = Math.max(1, Math.round(virtualHeight * scale));
 
   const label =
-    mode === "fit1024" ? `1024 · ${pct}%` : `适配 ${pct}%`;
+    mode === "fit1024" ? `1024 · ${pct}%` : tr(`适配 ${pct}%`, `Fit ${pct}%`);
 
   const showQuietHint =
     autoApplied && !windowExpanded ? "auto-scaled" : null;

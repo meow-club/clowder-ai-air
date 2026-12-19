@@ -7,6 +7,7 @@ import {
   sendDesktopNativeNotification,
   subscribeDesktopNotificationClicks,
 } from "./desktopBridge.ts";
+import { tr } from "./i18n.ts";
 
 export type NotificationKind = "ping" | "error" | "done" | "work";
 export type NotificationScope = "unfocused" | "always";
@@ -231,7 +232,7 @@ export async function sendPreviewDesktopNotification(opts: {
 }
 
 function isAuthErrorText(text: string): boolean {
-  return /登录|凭证|认证|auth|login|token.*过期|未授权/i.test(text);
+  return /登录|凭证|认证|auth|login|token.*过期|未授权|unauthorized|expired/i.test(text);
 }
 
 /**
@@ -246,7 +247,7 @@ export function detectTopicAlert(
 ): DetectedAlert | null {
   if (next.archived) return null;
 
-  const topicTitle = (next.title || "").trim() || "未命名话题";
+  const topicTitle = (next.title || "").trim() || tr("未命名话题", "Untitled topic");
   const prevNote = (prev?.needsReplyNote || "").trim();
   const nextNote = (next.needsReplyNote || "").trim();
   const prevStatusNote = (prev?.statusNote || "").trim();
@@ -260,12 +261,13 @@ export function detectTopicAlert(
     next.status === "needs_reply" && prev?.status !== "needs_reply" && nextNote === "";
 
   if (noteAppearedOrChanged || enteredNeedsReplyWithoutNote) {
-    const body = nextNote || nextStatusNote || "需要你回复或拍板";
-    const isExternal = nextStatusNote.startsWith("外部事件提醒：");
+    const body = nextNote || nextStatusNote || tr("需要你回复或拍板", "Needs your reply or decision");
+    const isExternal =
+      nextStatusNote.startsWith("外部事件提醒：") || nextStatusNote.startsWith("External alert:");
     return {
       kind: "ping",
       topicId: next.id,
-      title: isExternal ? `外部提醒 · ${topicTitle}` : topicTitle,
+      title: isExternal ? tr(`外部提醒 · ${topicTitle}`, `External alert · ${topicTitle}`) : topicTitle,
       body,
       dedupeKey: `ping:${next.id}:${nextNote || nextStatusNote || next.updatedAt}`,
       tag: `clowder:topic:${next.id}`,
@@ -277,8 +279,10 @@ export function detectTopicAlert(
   const errorChanged =
     next.status === "error" && nextStatusNote !== "" && nextStatusNote !== prevStatusNote;
   if (enteredError || errorChanged) {
-    const body = nextStatusNote || "成员运行异常，点击查看详情";
-    const prefix = isAuthErrorText(body) ? "需要重新登录" : "出错了";
+    const body = nextStatusNote || tr("成员运行异常，点击查看详情", "Member error — click for details");
+    const prefix = isAuthErrorText(body)
+      ? tr("需要重新登录", "Sign-in required")
+      : tr("出错了", "Error");
     return {
       kind: "error",
       topicId: next.id,
@@ -297,8 +301,8 @@ export function detectTopicAlert(
     return {
       kind: "done",
       topicId: next.id,
-      title: `已完成 · ${topicTitle}`,
-      body: nextStatusNote || "话题内所有成员已回复完毕",
+      title: tr(`已完成 · ${topicTitle}`, `Done · ${topicTitle}`),
+      body: nextStatusNote || tr("话题内所有成员已回复完毕", "All members have finished replying"),
       dedupeKey: `done:${next.id}:${next.updatedAt || next.unreadCount}`,
       tag: `clowder:topic:${next.id}`,
     };
@@ -308,15 +312,18 @@ export function detectTopicAlert(
 }
 
 export function detectWorkAlert(work: Work, topicTitle?: string): DetectedAlert {
-  const versionLabel = work.latestVersion > 0 ? `v${work.latestVersion}` : "新版本";
+  const versionLabel = work.latestVersion > 0 ? `v${work.latestVersion}` : tr("新版本", "New version");
   const scopePrefix = topicTitle ? ` · ${topicTitle}` : "";
   return {
     kind: "work",
     topicId: work.topicId || "",
     workId: work.id,
     workVersion: work.latestVersion || undefined,
-    title: `新作品交稿${scopePrefix}`,
-    body: `${work.title || work.slug}（${versionLabel}）`,
+    title: tr(`新作品交稿${scopePrefix}`, `New work published${scopePrefix}`),
+    body: tr(
+      `${work.title || work.slug}（${versionLabel}）`,
+      `${work.title || work.slug} (${versionLabel})`,
+    ),
     dedupeKey: `work:${work.id}:v${work.latestVersion}`,
     tag: `clowder:work:${work.id}`,
   };

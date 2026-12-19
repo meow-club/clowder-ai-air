@@ -1,4 +1,5 @@
 import type { Work, WorkKind } from "./api.ts";
+import { tr } from "./i18n.ts";
 import { SCENE_WIDTH_SPEC, clampPaneWidth, type StorageLike } from "./paneWidth.ts";
 
 export const WORKBENCH_STORAGE_KEY = "clowder-workbench-v1";
@@ -50,7 +51,7 @@ export function makeWorkCenterTab(
   const workId = typeof work === "string" ? work : work.id;
   const tab = { id: `work:${workId}`, kind: "work" as const, workId };
   return typeof work === "string"
-    ? { ...tab, title: "作品预览", version }
+    ? { ...tab, title: tr("作品预览", "Work preview"), version }
     : {
         ...tab,
         title: work.title,

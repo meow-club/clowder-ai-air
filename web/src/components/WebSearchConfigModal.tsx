@@ -14,11 +14,13 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  type Locale,
   type WebSearchAPIItem,
   type WebSearchConfig,
   type WebSearchStatus,
   type WebSearchTestResult,
 } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { AgentBrandIcon } from "./LibraryAgentIcons";
 import "./WebSearchConfigModal.css";
 
@@ -32,49 +34,51 @@ interface VendorMeta {
   monogram?: string;
 }
 
-const CUSTOM_VENDORS: VendorMeta[] = [
-  {
-    vendor: "searxng",
-    name: "SearXNG",
-    kind: "自建 URL",
-    hint: "自托管隐私元搜索引擎",
-    needsURL: true,
-    placeholder: "https://searx.example.com",
-    monogram: "S",
-  },
-  {
-    vendor: "tavily",
-    name: "Tavily",
-    kind: "API Key",
-    hint: "面向 Agent 优化的结构化检索",
-    placeholder: "tvly-...",
-    monogram: "T",
-  },
-  {
-    vendor: "brave",
-    name: "Brave Search",
-    kind: "API Key",
-    hint: "独立索引、低延迟网页检索",
-    placeholder: "BSA...",
-    monogram: "B",
-  },
-  {
-    vendor: "exa",
-    name: "Exa",
-    kind: "API Key",
-    hint: "语义神经搜索，适合技术文章",
-    placeholder: "输入 Exa API Key",
-    monogram: "E",
-  },
-  {
-    vendor: "jina",
-    name: "Jina Search",
-    kind: "API Key",
-    hint: "原生返回干净 Markdown 正文",
-    placeholder: "jina_...",
-    monogram: "J",
-  },
-];
+function getCustomVendors(locale?: Locale): VendorMeta[] {
+  return [
+    {
+      vendor: "searxng",
+      name: "SearXNG",
+      kind: tr("自建 URL", "Self-hosted URL", locale),
+      hint: tr("自托管隐私元搜索引擎", "Self-hosted privacy metasearch engine", locale),
+      needsURL: true,
+      placeholder: "https://searx.example.com",
+      monogram: "S",
+    },
+    {
+      vendor: "tavily",
+      name: "Tavily",
+      kind: "API Key",
+      hint: tr("面向 Agent 优化的结构化检索", "Structured search built for agents", locale),
+      placeholder: "tvly-...",
+      monogram: "T",
+    },
+    {
+      vendor: "brave",
+      name: "Brave Search",
+      kind: "API Key",
+      hint: tr("独立索引、低延迟网页检索", "Independent index, low-latency web search", locale),
+      placeholder: "BSA...",
+      monogram: "B",
+    },
+    {
+      vendor: "exa",
+      name: "Exa",
+      kind: "API Key",
+      hint: tr("语义神经搜索，适合技术文章", "Neural semantic search, great for technical docs", locale),
+      placeholder: tr("输入 Exa API Key", "Enter Exa API Key", locale),
+      monogram: "E",
+    },
+    {
+      vendor: "jina",
+      name: "Jina Search",
+      kind: "API Key",
+      hint: tr("原生返回干净 Markdown 正文", "Returns clean Markdown content natively", locale),
+      placeholder: "jina_...",
+      monogram: "J",
+    },
+  ];
+}
 
 interface ResolvedSource {
   id: string;
@@ -113,7 +117,9 @@ export function normalizeSourceOrder(cfg: WebSearchConfig): string[] {
 export function resolveWebSearchSources(
   cfg: WebSearchConfig,
   status: WebSearchStatus | null,
+  locale?: Locale,
 ): ResolvedSource[] {
+  const customVendors = getCustomVendors(locale);
   const apis = (cfg.apis ?? []).map((a, idx) => ({
     ...a,
     id: a.id || `api:${a.vendor}-${idx + 1}`,
@@ -128,12 +134,16 @@ export function resolveWebSearchSources(
         return {
           id: "codex",
           vendor: "codex",
-          name: "Codex 订阅",
-          kind: "免 Key",
-          hint: "复用本机 ~/.codex/auth.json 登录态（零 token 消耗、不扣模型额度）",
+          name: tr("Codex 订阅", "Codex Subscription", locale),
+          kind: tr("免 Key", "Keyless", locale),
+          hint: tr(
+            "复用本机 ~/.codex/auth.json 登录态（零 token 消耗、不扣模型额度）",
+            "Reuses local ~/.codex/auth.json session (zero token usage, no quota cost)",
+            locale,
+          ),
           detail: detected
-            ? status?.codexAccount || "已检测到本机登录态"
-            : "未检测到 ~/.codex/auth.json",
+            ? status?.codexAccount || tr("已检测到本机登录态", "Local session detected", locale)
+            : tr("未检测到 ~/.codex/auth.json", "~/.codex/auth.json not found", locale),
           detailOk: detected,
           enabled: cfg.codexEnabled,
           builtin: true,
@@ -144,9 +154,13 @@ export function resolveWebSearchSources(
           id: "context",
           vendor: "context",
           name: "Context.dev",
-          kind: "兜底",
-          hint: "免 Key 公共检索接口，高优先级源不可用时自动降级",
-          detail: "公共免 Key 接口",
+          kind: tr("兜底", "Fallback", locale),
+          hint: tr(
+            "免 Key 公共检索接口，高优先级源不可用时自动降级",
+            "Keyless public search API; automatic fallback when higher-priority sources fail",
+            locale,
+          ),
+          detail: tr("公共免 Key 接口", "Public keyless API", locale),
           detailOk: false,
           enabled: cfg.contextDevEnabled,
           builtin: true,
@@ -157,9 +171,13 @@ export function resolveWebSearchSources(
           id: "you",
           vendor: "you",
           name: "You.com",
-          kind: "兜底",
-          hint: "免 Key 免费网页摘要引擎，自动降级兜底",
-          detail: "免费摘要引擎",
+          kind: tr("兜底", "Fallback", locale),
+          hint: tr(
+            "免 Key 免费网页摘要引擎，自动降级兜底",
+            "Keyless free web snippet engine; automatic fallback",
+            locale,
+          ),
+          detail: tr("免费摘要引擎", "Free snippet engine", locale),
           detailOk: false,
           enabled: cfg.youFreeEnabled,
           builtin: true,
@@ -167,7 +185,7 @@ export function resolveWebSearchSources(
       }
       const item = apiById.get(id);
       if (!item) return null;
-      const meta = CUSTOM_VENDORS.find((v) => v.vendor === item.vendor);
+      const meta = customVendors.find((v) => v.vendor === item.vendor);
       const isURL = item.vendor === "searxng";
       const rawVal = isURL ? item.url || "" : item.key || "";
       return {
@@ -175,8 +193,8 @@ export function resolveWebSearchSources(
         vendor: item.vendor,
         name: meta?.name || item.vendor,
         kind: meta?.kind || "API",
-        hint: meta?.hint || "自定义搜索 API 源",
-        detail: rawVal ? (isURL ? rawVal : maskSecret(rawVal)) : "未填写凭证",
+        hint: meta?.hint || tr("自定义搜索 API 源", "Custom search API source", locale),
+        detail: rawVal ? (isURL ? rawVal : maskSecret(rawVal)) : tr("未填写凭证", "No credential set", locale),
         detailOk: Boolean(rawVal),
         enabled: !item.off,
         builtin: false,
@@ -211,7 +229,7 @@ function SourceBadge({ vendor }: { vendor: string }) {
       </span>
     );
   }
-  const meta = CUSTOM_VENDORS.find((v) => v.vendor === vendor);
+  const meta = getCustomVendors().find((v) => v.vendor === vendor);
   if (meta?.monogram) {
     return <span className="ws-badge">{meta.monogram}</span>;
   }
@@ -239,6 +257,7 @@ export function WebSearchConfigModal({
   onSaveConfig,
   onClose,
 }: WebSearchConfigModalProps) {
+  const { L, resolvedLocale } = useI18n();
   const [view, setView] = useState<string>("test"); // "test" | "add" | source.id
   const [testQuery, setTestQuery] = useState("Go 1.24 release");
   const [testBusy, setTestBusy] = useState(false);
@@ -272,7 +291,11 @@ export function WebSearchConfigModal({
     toIndex: number;
   } | null>(null);
 
-  const sources = useMemo(() => resolveWebSearchSources(config, status), [config, status]);
+  const customVendors = useMemo(() => getCustomVendors(resolvedLocale), [resolvedLocale]);
+  const sources = useMemo(
+    () => resolveWebSearchSources(config, status, resolvedLocale),
+    [config, status, resolvedLocale],
+  );
   const enabledSources = useMemo(() => sources.filter((s) => s.enabled), [sources]);
   const selectedSource = useMemo(
     () => (view !== "test" && view !== "add" ? sources.find((s) => s.id === view) ?? null : null),
@@ -420,14 +443,14 @@ export function WebSearchConfigModal({
   };
 
   const handleAddCustomSource = async () => {
-    const meta = CUSTOM_VENDORS.find((v) => v.vendor === newVendor);
+    const meta = customVendors.find((v) => v.vendor === newVendor);
     const val = newValue.trim();
     if (!val) {
-      setAddError(meta?.needsURL ? "请填写实例 URL" : "请填写 API Key");
+      setAddError(meta?.needsURL ? L("请填写实例 URL", "Please enter an instance URL") : L("请填写 API Key", "Please enter an API key"));
       return;
     }
     if (meta?.needsURL && !/^https?:\/\//i.test(val)) {
-      setAddError("URL 需要以 http:// 或 https:// 开头");
+      setAddError(L("URL 需要以 http:// 或 https:// 开头", "URL must start with http:// or https://"));
       return;
     }
     setAddError(null);
@@ -490,7 +513,10 @@ export function WebSearchConfigModal({
       setSingleTestRes({
         id: src.id,
         ok: true,
-        text: `连通正常 · ${res.elapsedMs}ms · 返回 ${res.results.length} 条${topHit}`,
+        text: L(
+          `连通正常 · ${res.elapsedMs}ms · 返回 ${res.results.length} 条${topHit}`,
+          `Connected · ${res.elapsedMs}ms · ${res.results.length} results${topHit}`,
+        ),
       });
     } catch (e) {
       setSingleTestRes({
@@ -513,7 +539,7 @@ export function WebSearchConfigModal({
 
   const primaryLabel = status?.ready ? status.activeBackend : "";
   const chosenAddVendor =
-    CUSTOM_VENDORS.find((v) => v.vendor === newVendor) ?? CUSTOM_VENDORS[0];
+    customVendors.find((v) => v.vendor === newVendor) ?? customVendors[0];
 
   const selectedIndex = selectedSource
     ? sources.findIndex((s) => s.id === selectedSource.id)
@@ -532,22 +558,22 @@ export function WebSearchConfigModal({
         className="lib-modal ws-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Clowder Web Search 配置"
+        aria-label={L("Clowder Web Search 配置", "Clowder Web Search Settings")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="ws-modal-head">
           <div className="ws-modal-head-left">
             <Search size={15} className="ws-head-ic" />
-            <span className="lib-modal-title">Clowder Web Search 配置</span>
+            <span className="lib-modal-title">{L("Clowder Web Search 配置", "Clowder Web Search Settings")}</span>
             {primaryLabel ? (
-              <span className="lib-tag is-green">主源 · {primaryLabel}</span>
+              <span className="lib-tag is-green">{L(`主源 · ${primaryLabel}`, `Primary · ${primaryLabel}`)}</span>
             ) : (
-              <span className="lib-tag is-warn">未启用源</span>
+              <span className="lib-tag is-warn">{L("未启用源", "No active source")}</span>
             )}
           </div>
           <div className="ws-modal-head-right">
-            <span className="ws-count-label">默认条数</span>
-            <div className="lib-tabs ws-seg" role="radiogroup" aria-label="默认返回条数">
+            <span className="ws-count-label">{L("默认条数", "Default results")}</span>
+            <div className="lib-tabs ws-seg" role="radiogroup" aria-label={L("默认返回条数", "Default result count")}>
               {countChoices.map((n) => (
                 <button
                   key={n}
@@ -569,7 +595,7 @@ export function WebSearchConfigModal({
               type="button"
               className="lib-icon-btn"
               onClick={onClose}
-              aria-label="关闭"
+              aria-label={L("关闭", "Close")}
             >
               <X size={15} />
             </button>
@@ -589,15 +615,15 @@ export function WebSearchConfigModal({
                   <Search size={12} />
                 </span>
                 <div className="ws-nav-txt">
-                  <span className="ws-nav-name">全链路现场试搜</span>
-                  <span className="ws-nav-sub">实时验证降级命中与耗时</span>
+                  <span className="ws-nav-name">{L("全链路现场试搜", "Live Chain Test")}</span>
+                  <span className="ws-nav-sub">{L("实时验证降级命中与耗时", "Verify fallback routing & latency")}</span>
                 </div>
               </button>
             </div>
 
             <div className="ws-nav-list" ref={listRef}>
               <div className="ws-nav-kicker">
-                <span>搜索源 · 拖把手调序</span>
+                <span>{L("搜索源 · 拖把手调序", "Sources · Drag to reorder")}</span>
                 <span>{sources.length}</span>
               </div>
               {sources.map((src, idx) => {
@@ -624,8 +650,8 @@ export function WebSearchConfigModal({
                       className="ws-drag-handle"
                       role="button"
                       tabIndex={-1}
-                      title="按住拖动调整优先级"
-                      aria-label={`拖动调整 ${src.name} 顺序`}
+                      title={L("按住拖动调整优先级", "Drag to reorder priority")}
+                      aria-label={L(`拖动调整 ${src.name} 顺序`, `Drag to reorder ${src.name}`)}
                       onPointerDown={(e) => handleStartDrag(e, src.id, idx)}
                       onClick={(e) => e.stopPropagation()}
                     >
@@ -655,7 +681,7 @@ export function WebSearchConfigModal({
                 }}
               >
                 <Plus size={13} />
-                <span>添加搜索源</span>
+                <span>{L("添加搜索源", "Add Source")}</span>
               </button>
             </div>
           </aside>
@@ -665,20 +691,20 @@ export function WebSearchConfigModal({
             {view === "test" && (
               <>
                 <div className="ws-pane-head">
-                  <span className="ws-pane-title">全链路现场试搜</span>
+                  <span className="ws-pane-title">{L("全链路现场试搜", "Live Chain Test")}</span>
                   {enabledSources.length > 0 ? (
                     <span className="lib-tag is-green">
-                      首跳：{primaryLabel || enabledSources[0].name}
+                      {L(`首跳：${primaryLabel || enabledSources[0].name}`, `First hop: ${primaryLabel || enabledSources[0].name}`)}
                     </span>
                   ) : (
-                    <span className="lib-tag is-warn">无启用源</span>
+                    <span className="lib-tag is-warn">{L("无启用源", "No active source")}</span>
                   )}
                 </div>
                 <div className="ws-chain-line">
-                  调用顺序：
+                  {L("调用顺序：", "Fallback chain: ")}
                   {enabledSources.length > 0
                     ? enabledSources.map((s) => s.name).join(" → ")
-                    : "暂无启用的搜索引擎"}
+                    : L("暂无启用的搜索引擎", "No search engines enabled")}
                 </div>
 
                 <div className="ws-test-bar">
@@ -692,7 +718,7 @@ export function WebSearchConfigModal({
                         void handleRunChainTest();
                       }
                     }}
-                    placeholder="输入关键词测试整条降级链路…"
+                    placeholder={L("输入关键词测试整条降级链路…", "Enter a query to test the fallback chain…")}
                   />
                   <button
                     type="button"
@@ -700,7 +726,7 @@ export function WebSearchConfigModal({
                     disabled={testBusy}
                     onClick={() => void handleRunChainTest()}
                   >
-                    {testBusy ? "搜索中…" : "测试搜索"}
+                    {testBusy ? L("搜索中…", "Searching…") : L("测试搜索", "Run Test")}
                   </button>
                 </div>
 
@@ -714,8 +740,12 @@ export function WebSearchConfigModal({
                   <div className="ws-flat-results">
                     <div className="ws-flat-meta">
                       <span>
-                        命中 <b>{testResult.source}</b> · {testResult.elapsedMs}ms · 返回{" "}
-                        {testResult.results.length} 条
+                        {L("命中 ", "Matched ")}
+                        <b>{testResult.source}</b>
+                        {L(
+                          ` · ${testResult.elapsedMs}ms · 返回 ${testResult.results.length} 条`,
+                          ` · ${testResult.elapsedMs}ms · ${testResult.results.length} results`,
+                        )}
                       </span>
                     </div>
                     {testResult.results.map((hit, idx) => (
@@ -737,7 +767,10 @@ export function WebSearchConfigModal({
                 ) : (
                   !testError && (
                     <div className="ws-empty-hint">
-                      点击「测试搜索」或按回车，实时验证当前降级顺序、命中引擎与响应耗时。
+                      {L(
+                        "点击「测试搜索」或按回车，实时验证当前降级顺序、命中引擎与响应耗时。",
+                        "Click “Run Test” or press Enter to verify fallback order, matched engine, and latency.",
+                      )}
                     </div>
                   )
                 )}
@@ -747,12 +780,12 @@ export function WebSearchConfigModal({
             {view === "add" && (
               <>
                 <div className="ws-pane-head">
-                  <span className="ws-pane-title">添加新搜索源</span>
-                  <span className="lib-aside">支持自建 SearXNG 与多厂商 API</span>
+                  <span className="ws-pane-title">{L("添加新搜索源", "Add Search Source")}</span>
+                  <span className="lib-aside">{L("支持自建 SearXNG 与多厂商 API", "Supports self-hosted SearXNG & third-party APIs")}</span>
                 </div>
 
                 <div className="ws-vendor-grid">
-                  {CUSTOM_VENDORS.map((v) => (
+                  {customVendors.map((v) => (
                     <button
                       key={v.vendor}
                       type="button"
@@ -774,7 +807,7 @@ export function WebSearchConfigModal({
                 <div className="lib-field">
                   <label>
                     {chosenAddVendor.needsURL
-                      ? `${chosenAddVendor.name} 实例地址（URL）`
+                      ? L(`${chosenAddVendor.name} 实例地址（URL）`, `${chosenAddVendor.name} Instance URL`)
                       : `${chosenAddVendor.name} API Key`}
                   </label>
                   <input
@@ -801,14 +834,19 @@ export function WebSearchConfigModal({
                 )}
 
                 <div className="ws-pane-foot">
-                  <span className="lib-aside">添加后自动排在免 Key 兜底之前，可随时拖动调序</span>
+                  <span className="lib-aside">
+                    {L(
+                      "添加后自动排在免 Key 兜底之前，可随时拖动调序",
+                      "Placed before keyless fallbacks automatically; drag anytime to reorder",
+                    )}
+                  </span>
                   <div className="ws-pane-foot-acts">
                     <button
                       type="button"
                       className="lib-btn is-ghost"
                       onClick={() => setView("test")}
                     >
-                      取消
+                      {L("取消", "Cancel")}
                     </button>
                     <button
                       type="button"
@@ -816,7 +854,7 @@ export function WebSearchConfigModal({
                       disabled={saving}
                       onClick={() => void handleAddCustomSource()}
                     >
-                      添加到队列
+                      {L("添加到队列", "Add to Chain")}
                     </button>
                   </div>
                 </div>
@@ -835,7 +873,7 @@ export function WebSearchConfigModal({
                     type="button"
                     role="switch"
                     aria-checked={selectedSource.enabled}
-                    aria-label={`开关 ${selectedSource.name}`}
+                    aria-label={L(`开关 ${selectedSource.name}`, `Toggle ${selectedSource.name}`)}
                     className={`lib-switch${selectedSource.enabled ? " is-on" : ""}`}
                     disabled={saving}
                     onClick={() => handleToggleSource(selectedSource)}
@@ -845,7 +883,9 @@ export function WebSearchConfigModal({
 
                 <div className="ws-kv-row">
                   <span className="ws-kv-label">
-                    降级优先级（当前第 <b>{selectedIndex + 1}</b> 顺位）
+                    {L("降级优先级（当前第 ", "Fallback priority (position ")}
+                    <b>{selectedIndex + 1}</b>
+                    {L(" 顺位）", ")")}
                   </span>
                   <div className="ws-kv-acts">
                     <button
@@ -855,7 +895,7 @@ export function WebSearchConfigModal({
                       onClick={() => moveSource(selectedSource.id, -1)}
                     >
                       <ArrowUp size={12} />
-                      <span>提前</span>
+                      <span>{L("提前", "Move Up")}</span>
                     </button>
                     <button
                       type="button"
@@ -864,14 +904,14 @@ export function WebSearchConfigModal({
                       onClick={() => moveSource(selectedSource.id, 1)}
                     >
                       <ArrowDown size={12} />
-                      <span>靠后</span>
+                      <span>{L("靠后", "Move Down")}</span>
                     </button>
                   </div>
                 </div>
 
                 {selectedSource.builtin ? (
                   <div className="ws-kv-row">
-                    <span className="ws-kv-label">运行状态</span>
+                    <span className="ws-kv-label">{L("运行状态", "Status")}</span>
                     <span
                       className="ws-kv-val"
                       style={{ color: selectedSource.detailOk ? "var(--green)" : "var(--ink-3)" }}
@@ -882,7 +922,7 @@ export function WebSearchConfigModal({
                 ) : (
                   <div className="lib-field" style={{ marginTop: 2 }}>
                     <label>
-                      {selectedSource.vendor === "searxng" ? "实例地址（URL）" : "API Key"}
+                      {selectedSource.vendor === "searxng" ? L("实例地址（URL）", "Instance URL") : "API Key"}
                     </label>
                     <div className="ws-secret-row">
                       <input
@@ -903,7 +943,7 @@ export function WebSearchConfigModal({
                         <button
                           type="button"
                           className="lib-icon-btn"
-                          title={showSecret ? "隐藏 Key" : "显示 Key"}
+                          title={showSecret ? L("隐藏 Key", "Hide key") : L("显示 Key", "Show key")}
                           onClick={() => setShowSecret((v) => !v)}
                         >
                           {showSecret ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -916,7 +956,7 @@ export function WebSearchConfigModal({
                           disabled={saving}
                           onClick={() => handleSaveCustomCredential(selectedSource)}
                         >
-                          保存
+                          {L("保存", "Save")}
                         </button>
                       )}
                     </div>
@@ -934,7 +974,12 @@ export function WebSearchConfigModal({
 
                 <div className="ws-pane-foot">
                   {selectedSource.builtin ? (
-                    <span className="lib-aside">内置免 Key 源 · 可随时开关或拖动调序</span>
+                    <span className="lib-aside">
+                      {L(
+                        "内置免 Key 源 · 可随时开关或拖动调序",
+                        "Built-in keyless source · Toggle or drag to reorder anytime",
+                      )}
+                    </span>
                   ) : (
                     <button
                       type="button"
@@ -943,17 +988,21 @@ export function WebSearchConfigModal({
                       onClick={() => handleDeleteCustomSource(selectedSource)}
                     >
                       <Trash2 size={13} />
-                      <span>移除此搜索源</span>
+                      <span>{L("移除此搜索源", "Remove Source")}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     className="lib-btn"
                     disabled={singleTestBusy || credDirty}
-                    title={credDirty ? "请先保存凭证修改" : "仅向此源发一次测试请求"}
+                    title={
+                      credDirty
+                        ? L("请先保存凭证修改", "Save credential changes first")
+                        : L("仅向此源发一次测试请求", "Send a single test query to this source")
+                    }
                     onClick={() => void handleRunSingleTest(selectedSource)}
                   >
-                    {singleTestBusy ? "测试中…" : "测试此源连通性"}
+                    {singleTestBusy ? L("测试中…", "Testing…") : L("测试此源连通性", "Test Connection")}
                   </button>
                 </div>
               </>

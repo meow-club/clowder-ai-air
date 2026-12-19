@@ -18,6 +18,7 @@ import { useFileActions } from "./FileContextMenu";
 import { RelayImage } from "./RelayImage";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import { WorkingIndicator } from "./WorkingIndicator";
+import { tr, useI18n } from "../lib/i18n";
 import "../styles/process-steps.css";
 
 export type ToolCategory = "shell" | "read" | "edit" | "search" | "web" | "other";
@@ -137,7 +138,7 @@ function classifyTool(toolName: string): { category: ToolCategory; verb: string 
   ) {
     return { category: "web", verb: "Web" };
   }
-  return { category: "other", verb: toolName.replace(/\s+/g, " ").trim() || "工具" };
+  return { category: "other", verb: toolName.replace(/\s+/g, " ").trim() || tr("工具", "Tool") };
 }
 
 function tryParseJSONObject(raw: string): Record<string, unknown> | null {
@@ -186,7 +187,7 @@ function summarizeToolTarget(toolName: string, rawInput: string): string {
   }
   const plain = rawInput.replace(/\s+/g, " ").trim();
   if (plain) return plain;
-  return toolName || "工具";
+  return toolName || tr("工具", "Tool");
 }
 
 function formatDuration(ms?: number): string {
@@ -205,7 +206,7 @@ function formatInputPayload(category: ToolCategory, rawInput: string): {
     if (category === "shell") {
       const cmd = obj.command ?? obj.cmd ?? obj.CommandLine;
       if (typeof cmd === "string" && cmd.trim()) {
-        return { label: "命令", text: cmd.trim(), isCmd: true };
+        return { label: tr("命令", "Command"), text: cmd.trim(), isCmd: true };
       }
     }
 
@@ -232,7 +233,7 @@ function formatInputPayload(category: ToolCategory, rawInput: string): {
         for (const l of oldStr.split("\n")) diff.push({ kind: "del", text: `- ${l}` });
         for (const l of newStr.split("\n")) diff.push({ kind: "add", text: `+ ${l}` });
         return {
-          label: "编辑内容",
+          label: tr("编辑内容", "Changes"),
           text: rawInput,
           diff,
           diffPath: filePath || undefined,
@@ -250,7 +251,7 @@ function formatInputPayload(category: ToolCategory, rawInput: string): {
         });
         if (diff.length > 0) {
           return {
-            label: "编辑内容",
+            label: tr("编辑内容", "Changes"),
             text: rawInput,
             diff,
             diffPath: filePath || undefined,
@@ -267,15 +268,15 @@ function formatInputPayload(category: ToolCategory, rawInput: string): {
         }
       }
       if (lines.length > 0) {
-        return { label: "读取参数", text: lines.join("\n") };
+        return { label: tr("读取参数", "Read parameters"), text: lines.join("\n") };
       }
     }
 
-    return { label: "输入参数", text: JSON.stringify(obj, null, 2) };
+    return { label: tr("输入参数", "Input"), text: JSON.stringify(obj, null, 2) };
   }
 
   return {
-    label: category === "shell" ? "命令" : "输入",
+    label: category === "shell" ? tr("命令", "Command") : tr("输入", "Input"),
     text: rawInput.trim(),
     isCmd: category === "shell",
   };
@@ -395,14 +396,15 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
           }
         }
       } else {
-        const { category, verb } = classifyTool(ev.toolName || "工具");
+        const fallbackTool = tr("工具", "Tool");
+        const { category, verb } = classifyTool(ev.toolName || fallbackTool);
         items.push({
           id: ev.id || `result-${i}`,
           kind: "tool",
-          toolName: ev.toolName || "工具",
+          toolName: ev.toolName || fallbackTool,
           category,
           verb,
-          target: ev.toolName || "工具返回",
+          target: ev.toolName || tr("工具返回", "Tool result"),
           rawInput: "",
           rawOutput: ev.output ?? "",
           images: ev.images && ev.images.length > 0 ? [...ev.images] : undefined,
@@ -465,16 +467,61 @@ export function summarizeProcessTimeline(
   const displayDurationMs = elapsedMs && elapsedMs > 0 ? elapsedMs : sumItemMs;
 
   const phrases: string[] = [];
-  if (counts.shell > 0) phrases.push(`运行了 ${counts.shell} 个命令`);
-  if (counts.read > 0) phrases.push(`读取了 ${counts.read} 个文件`);
-  if (counts.edit > 0) phrases.push(`编辑了 ${counts.edit} 个文件`);
-  if (counts.search > 0) phrases.push(`搜索了 ${counts.search} 次`);
-  if (counts.web > 0) phrases.push(`检索了 ${counts.web} 次网页`);
-  if (counts.other > 0) phrases.push(`调用了 ${counts.other} 次工具`);
+  if (counts.shell > 0) {
+    phrases.push(
+      tr(
+        `运行了 ${counts.shell} 个命令`,
+        `Ran ${counts.shell} ${counts.shell === 1 ? "command" : "commands"}`,
+      ),
+    );
+  }
+  if (counts.read > 0) {
+    phrases.push(
+      tr(
+        `读取了 ${counts.read} 个文件`,
+        `Read ${counts.read} ${counts.read === 1 ? "file" : "files"}`,
+      ),
+    );
+  }
+  if (counts.edit > 0) {
+    phrases.push(
+      tr(
+        `编辑了 ${counts.edit} 个文件`,
+        `Edited ${counts.edit} ${counts.edit === 1 ? "file" : "files"}`,
+      ),
+    );
+  }
+  if (counts.search > 0) {
+    phrases.push(
+      tr(
+        `搜索了 ${counts.search} 次`,
+        `${counts.search} ${counts.search === 1 ? "search" : "searches"}`,
+      ),
+    );
+  }
+  if (counts.web > 0) {
+    phrases.push(
+      tr(
+        `检索了 ${counts.web} 次网页`,
+        `${counts.web} web ${counts.web === 1 ? "lookup" : "lookups"}`,
+      ),
+    );
+  }
+  if (counts.other > 0) {
+    phrases.push(
+      tr(
+        `调用了 ${counts.other} 次工具`,
+        `Called ${counts.other} ${counts.other === 1 ? "tool" : "tools"}`,
+      ),
+    );
+  }
 
   const joined =
     phrases.length > 1
-      ? `${phrases.slice(0, -1).join("、")} 并 ${phrases[phrases.length - 1]}`
+      ? tr(
+          `${phrases.slice(0, -1).join("、")} 并 ${phrases[phrases.length - 1]}`,
+          `${phrases.slice(0, -1).join(", ")} and ${phrases[phrases.length - 1]}`,
+        )
       : phrases[0] ?? "";
 
   const live = isStreaming && (!hasBodyContent || Boolean(runningTool));
@@ -486,14 +533,17 @@ export function summarizeProcessTimeline(
         : runningTool.target;
     const clipped = shortTarget.length > 44 ? `${shortTarget.slice(0, 43)}…` : shortTarget;
     return {
-      text: `正在${runningTool.category === "read" ? "读取" : runningTool.category === "edit" ? "编辑" : "运行"} ${clipped}…`,
+      text: tr(
+        `正在${runningTool.category === "read" ? "读取" : runningTool.category === "edit" ? "编辑" : "运行"} ${clipped}…`,
+        `${runningTool.category === "read" ? "Reading" : runningTool.category === "edit" ? "Editing" : "Running"} ${clipped}…`,
+      ),
       meta: phrases.length > 0 ? phrases.join(" · ") : "",
       live: true,
     };
   }
 
   if (live && thinkingCount > 0 && phrases.length === 0) {
-    return { text: "思考中…", meta: "", live: true };
+    return { text: tr("思考中…", "Thinking…"), meta: "", live: true };
   }
 
   if (joined) {
@@ -505,7 +555,7 @@ export function summarizeProcessTimeline(
   }
 
   return {
-    text: isStreaming && !hasBodyContent ? "思考中…" : "已思考",
+    text: isStreaming && !hasBodyContent ? tr("思考中…", "Thinking…") : tr("已思考", "Thought"),
     meta: formatDuration(displayDurationMs),
     live: isStreaming && !hasBodyContent,
   };
@@ -530,6 +580,7 @@ function StepIcon({ item }: { item: ProcessItem }) {
 }
 
 function CopyTextButton({ text }: { text: string }) {
+  const { L } = useI18n();
   const [copied, setCopied] = useState(false);
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -542,10 +593,10 @@ function CopyTextButton({ text }: { text: string }) {
       type="button"
       className={`ps-copy-btn${copied ? " is-copied" : ""}`}
       onClick={handleCopy}
-      aria-label={copied ? "已复制" : "复制"}
+      aria-label={copied ? L("已复制", "Copied") : L("复制", "Copy")}
     >
       {copied ? <Check size={11.5} /> : <Copy size={11.5} />}
-      <span>{copied ? "已复制" : "复制"}</span>
+      <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
     </button>
   );
 }
@@ -557,6 +608,7 @@ function TruncatedPre({
   text: string;
   className?: string;
 }) {
+  const { L } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const needsTrunc = !expanded && text.length > MAX_INLINE_CHARS;
   const shown = needsTrunc ? text.slice(0, MAX_INLINE_CHARS) : text;
@@ -569,7 +621,10 @@ function TruncatedPre({
           className="ps-trunc-btn"
           onClick={() => setExpanded(true)}
         >
-          展开剩余 {(text.length - MAX_INLINE_CHARS).toLocaleString()} 字符
+          {L(
+            `展开剩余 ${(text.length - MAX_INLINE_CHARS).toLocaleString()} 字符`,
+            `Show remaining ${(text.length - MAX_INLINE_CHARS).toLocaleString()} chars`,
+          )}
         </button>
       )}
     </>
@@ -596,6 +651,7 @@ function ToolImageTile({
   label: string;
   onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
 }) {
+  const { L } = useI18n();
   const fileActions = useFileActions();
   const [isSmall, setIsSmall] = useState(false);
 
@@ -606,14 +662,16 @@ function ToolImageTile({
       window.open(img.url, "_blank", "noopener,noreferrer");
     }
   };
-  const tooltip = img.path ? `${img.path}（点击查看大图）` : `${label}（点击查看大图）`;
+  const tooltip = img.path
+    ? L(`${img.path}（点击查看大图）`, `${img.path} (click to zoom)`)
+    : L(`${label}（点击查看大图）`, `${label} (click to zoom)`);
 
   return (
     <button
       type="button"
       className={`ps-media-tile${isSmall ? " is-small" : ""}`}
       title={tooltip}
-      aria-label={`查看图片 ${label}`}
+      aria-label={L(`查看图片 ${label}`, `View image ${label}`)}
       onClick={(e) => {
         e.stopPropagation();
         openImg();
@@ -662,13 +720,14 @@ function ToolImageGrid({
   compact?: boolean;
   onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
 }) {
+  const { L } = useI18n();
   if (images.length === 0) return null;
   return (
     <div
       className={`ps-media-strip${images.length === 1 ? " is-single" : ""}${compact ? " is-compact" : ""}`}
     >
       {images.map((img, idx) => {
-        const label = img.name || (img.path ? basenameOf(img.path) : "图片");
+        const label = img.name || (img.path ? basenameOf(img.path) : L("图片", "Image"));
         return (
           <ToolImageTile
             key={`${img.url}-${idx}`}
@@ -696,6 +755,7 @@ function ProcessStepRow({
   onOpenFile,
   onOpenLightbox,
 }: ProcessStepRowProps) {
+  const { L, resolvedLocale } = useI18n();
   const fileActions = useFileActions();
   const hasInput = item.kind === "tool" && item.rawInput.trim().length > 0;
   const itemImages = item.kind === "tool" && item.images ? item.images : [];
@@ -708,7 +768,7 @@ function ProcessStepRow({
 
   const formattedInput = useMemo(
     () => (item.kind === "tool" ? formatInputPayload(item.category, item.rawInput) : null),
-    [item],
+    [item, resolvedLocale],
   );
   const outputDiff = useMemo(
     () => (item.kind === "tool" ? tryParseUnifiedDiff(item.rawOutput) : null),
@@ -740,7 +800,7 @@ function ProcessStepRow({
       ? (targetPreview ? `${item.verb} ${targetPreview}` : item.verb).slice(0, 500)
       : undefined;
 
-  const outputTabLabel = outputDiff ? "Diff" : "输出";
+  const outputTabLabel = outputDiff ? "Diff" : L("输出", "Output");
   const activeTab: IOTab =
     !tabTouched && item.kind === "tool" && item.status === "running" && hasTextOutput
       ? "all"
@@ -771,7 +831,7 @@ function ProcessStepRow({
 
         <div className="ps-row-right">
           {isOpen && item.kind === "tool" && (
-            <div className="ps-subtabs" role="tablist" aria-label="输入输出切换">
+            <div className="ps-subtabs" role="tablist" aria-label={L("输入输出切换", "Switch input/output view")}>
               <button
                 type="button"
                 role="tab"
@@ -783,7 +843,7 @@ function ProcessStepRow({
                   setTab("input");
                 }}
               >
-                输入
+                {L("输入", "Input")}
               </button>
               <button
                 type="button"
@@ -809,7 +869,7 @@ function ProcessStepRow({
                   setTab("all");
                 }}
               >
-                全部
+                {L("全部", "All")}
               </button>
             </div>
           )}
@@ -817,13 +877,13 @@ function ProcessStepRow({
           {item.kind === "tool" && item.status === "running" && (
             <span className="ps-status-run">
               <WorkingIndicator size={11} />
-              <span>执行中</span>
+              <span>{L("执行中", "Running")}</span>
               {silentHint && <span className="ps-status-silent">· {silentHint}</span>}
             </span>
           )}
           {item.kind === "tool" && item.status === "error" && (
             <span className="ps-status-err">
-              {typeof item.exitCode === "number" ? `exit ${item.exitCode}` : "出错"}
+              {typeof item.exitCode === "number" ? `exit ${item.exitCode}` : L("出错", "Error")}
             </span>
           )}
           {((item.kind === "tool" && item.status === "ok") || item.kind === "thinking") &&
@@ -835,7 +895,7 @@ function ProcessStepRow({
             type="button"
             className="ps-chev-btn"
             aria-expanded={isOpen}
-            aria-label={isOpen ? "收起步骤" : "展开步骤"}
+            aria-label={isOpen ? L("收起步骤", "Collapse step") : L("展开步骤", "Expand step")}
             onClick={onToggle}
           >
             <ChevronRight size={12} className={`ps-chev${isOpen ? " is-open" : ""}`} />
@@ -866,14 +926,17 @@ function ProcessStepRow({
                     {hasInput && <CopyTextButton text={formattedInput.text} />}
                   </div>
                   {!hasInput ? (
-                    <div className="ps-empty">无输入参数</div>
+                    <div className="ps-empty">{L("无输入参数", "No input")}</div>
                   ) : formattedInput.diff ? (
                     <>
                       {formattedInput.diffPath && (
                         <button
                           type="button"
                           className="ps-diff-meta"
-                          title={`点击打开 ${formattedInput.diffPath}（右键更多操作）`}
+                          title={L(
+                            `点击打开 ${formattedInput.diffPath}（右键更多操作）`,
+                            `Click to open ${formattedInput.diffPath} (right-click for more)`,
+                          )}
                           onClick={() => onOpenFile(formattedInput.diffPath!)}
                           onContextMenu={(e) => {
                             fileActions?.openContextMenu(e, {
@@ -906,18 +969,20 @@ function ProcessStepRow({
                   <div className="ps-io-head">
                     <span>
                       {outputDiff
-                        ? "变更 Diff"
+                        ? L("变更 Diff", "Diff")
                         : item.status === "error"
-                          ? "输出（含错误）"
+                          ? L("输出（含错误）", "Output (error)")
                           : item.status === "running" && hasTextOutput
-                            ? "实时输出（最新尾部）"
-                            : "输出"}
+                            ? L("实时输出（最新尾部）", "Live output (tail)")
+                            : L("输出", "Output")}
                     </span>
                     {hasTextOutput && <CopyTextButton text={item.rawOutput} />}
                   </div>
                   {!hasOutput ? (
                     <div className="ps-empty">
-                      {item.status === "running" ? "正在等待工具返回…" : "暂无输出记录"}
+                      {item.status === "running"
+                        ? L("正在等待工具返回…", "Waiting for tool output…")
+                        : L("暂无输出记录", "No output")}
                     </div>
                   ) : (
                     <>
@@ -986,6 +1051,7 @@ export const ProcessSteps = memo(function ProcessSteps({
   elapsedMs,
   silentHint,
 }: ProcessStepsProps) {
+  const { L, resolvedLocale } = useI18n();
   const [groupOpen, setGroupOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
 
@@ -1007,7 +1073,7 @@ export const ProcessSteps = memo(function ProcessSteps({
             }
           : message,
       ),
-    [eventsOverride, includeLegacyThinking, effectiveStatus, message],
+    [eventsOverride, includeLegacyThinking, effectiveStatus, message, resolvedLocale],
   );
   const groupImages = useMemo(() => {
     const out: ToolImage[] = [];
@@ -1065,7 +1131,7 @@ export const ProcessSteps = memo(function ProcessSteps({
       </button>
 
       {collapsedLiveTail && (
-        <pre className="ps-live-tail" aria-label="工具实时输出预览">
+        <pre className="ps-live-tail" aria-label={L("工具实时输出预览", "Live tool output preview")}>
           {collapsedLiveTail}
         </pre>
       )}
@@ -1097,7 +1163,10 @@ export const ProcessSteps = memo(function ProcessSteps({
               {drawerModelLine && hasUsage && <span aria-hidden="true">·</span>}
               {hasUsage && (
                 <span>
-                  输入 {inTok.toLocaleString()} / 输出 {outTok.toLocaleString()} tokens
+                  {L(
+                    `输入 ${inTok.toLocaleString()} / 输出 ${outTok.toLocaleString()} tokens`,
+                    `In ${inTok.toLocaleString()} / Out ${outTok.toLocaleString()} tokens`,
+                  )}
                 </span>
               )}
             </div>

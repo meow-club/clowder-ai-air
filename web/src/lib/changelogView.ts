@@ -5,6 +5,7 @@ import type {
   UpdateReleaseNote,
   UpdateStatus,
 } from "./desktopBridge.ts";
+import { tr } from "./i18n.ts";
 
 export type ChangelogViewMode = "category" | "version";
 export type UpdateModalMode = "update" | "history";
@@ -34,15 +35,36 @@ export interface CategoryGroup {
 }
 
 export const CATEGORY_ORDER: readonly { key: ChangelogCategory; label: string }[] = [
-  { key: "feature", label: "新功能" },
-  { key: "improvement", label: "改进" },
-  { key: "fix", label: "修复" },
+  {
+    key: "feature",
+    get label() {
+      return tr("新功能", "Features");
+    },
+  },
+  {
+    key: "improvement",
+    get label() {
+      return tr("改进", "Improvements");
+    },
+  },
+  {
+    key: "fix",
+    get label() {
+      return tr("修复", "Fixes");
+    },
+  },
 ];
 
 export const CATEGORY_LABELS: Record<ChangelogCategory, string> = {
-  feature: "新功能",
-  improvement: "改进",
-  fix: "修复",
+  get feature() {
+    return tr("新功能", "Features");
+  },
+  get improvement() {
+    return tr("改进", "Improvements");
+  },
+  get fix() {
+    return tr("修复", "Fixes");
+  },
 };
 
 const DESCRIBE_SUFFIX_RE = /(-[0-9]+-g[0-9a-f]+(-dirty)?|-dirty)$/;
@@ -76,13 +98,17 @@ export function defaultChangelogView(mode: UpdateModalMode): ChangelogViewMode {
 function normalizeCategory(raw: string): ChangelogCategory | null {
   switch (raw.trim().toLowerCase()) {
     case "feature":
+    case "features":
+    case "new features":
     case "新功能":
       return "feature";
     case "improvement":
+    case "improvements":
     case "改进":
     case "优化":
       return "improvement";
     case "fix":
+    case "fixes":
     case "修复":
       return "fix";
     default:
@@ -234,9 +260,15 @@ export function formatChangelogSummary(options: {
         ? `v${end}`
         : "";
   if (totalReleases > displayedReleases) {
-    return `${totalReleases} 个版本 · 显示最新 ${displayedReleases} 个${range ? `，${range}` : ""}`;
+    return tr(
+      `${totalReleases} 个版本 · 显示最新 ${displayedReleases} 个${range ? `，${range}` : ""}`,
+      `${totalReleases} releases · showing latest ${displayedReleases}${range ? `, ${range}` : ""}`,
+    );
   }
-  return `${displayedReleases} 个版本${range ? ` · ${range}` : ""}`;
+  return tr(
+    `${displayedReleases} 个版本${range ? ` · ${range}` : ""}`,
+    `${displayedReleases} ${displayedReleases === 1 ? "release" : "releases"}${range ? ` · ${range}` : ""}`,
+  );
 }
 
 /** Splits backtick inline code spans (e.g. `clowder handoff`) for clean lightweight rendering. */

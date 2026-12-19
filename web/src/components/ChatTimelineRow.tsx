@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -65,7 +66,7 @@ function isAuthErrorText(text: string): boolean {
 function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleTimeString(formatLocaleTag(), { hour: "2-digit", minute: "2-digit" });
 }
 
 function summarizeDMPreview(text: string): string {
@@ -82,8 +83,8 @@ function summarizeReplySnippet(m: Message): string {
   }
   const atts = m.attachments ?? [];
   if (atts.length > 0) {
-    const names = atts.map((a) => a.name).join("、");
-    const label = `[附件: ${names}]`;
+    const names = atts.map((a) => a.name).join(tr("、", ", "));
+    const label = tr(`[附件: ${names}]`, `[Attachments: ${names}]`);
     return label.length <= 44 ? label : `${label.slice(0, 44)}…`;
   }
   return "";
@@ -132,6 +133,7 @@ export const TimelineDmGroupRow = memo(
     onFillComposer,
     onSelectTopic,
   }: TimelineDmGroupRowProps) {
+    const { L } = useI18n();
     const pairNames: string[] = [];
     const seenIds = new Set<string>();
     const peerTopicLabels: string[] = [];
@@ -154,9 +156,15 @@ export const TimelineDmGroupRow = memo(
     const hasCrossTopic = peerTopicLabels.length > 0;
     const foldTitle = hasCrossTopic
       ? peerTopicLabels.length === 1
-        ? `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`
-        : `跨话题私聊了 ${messages.length} 条`
-      : `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`;
+        ? L(
+            `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
+            `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
+          )
+        : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
+      : L(
+          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
+          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
+        );
 
     return (
       <details className="dm-fold" data-scroll-anchor={groupId}>
@@ -164,7 +172,7 @@ export const TimelineDmGroupRow = memo(
           <ChevronRight size={13} className="dm-chevron" />
           <MessageSquare size={12.5} className="dm-icon" />
           <span className="dm-title">{foldTitle}</span>
-          {streaming && <span className="dm-live">沟通中…</span>}
+          {streaming && <span className="dm-live">{L("沟通中…", "Chatting…")}</span>}
           {preview && <span className="dm-preview">· {preview}</span>}
         </summary>
         <div className="dm-list">
@@ -173,7 +181,7 @@ export const TimelineDmGroupRow = memo(
               (dm.agentId ? agentMap.get(dm.agentId)?.displayName : undefined) ??
               dm.senderName ??
               dm.agentId ??
-              "成员";
+              L("成员", "Member");
             const toName = dm.recipientAgentId
               ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
               : "";
@@ -184,7 +192,7 @@ export const TimelineDmGroupRow = memo(
                   <button
                     type="button"
                     className="dm-peer-topic"
-                    title={`跳转到话题「${peerLabel}」`}
+                    title={L(`跳转到话题「${peerLabel}」`, `Open topic "${peerLabel}"`)}
                     onClick={() => onSelectTopic(dm.peerTopicId!)}
                   >
                     {peerLabel}
@@ -210,7 +218,7 @@ export const TimelineDmGroupRow = memo(
                   <span className="msg-meta">{formatTime(dm.createdAt)}</span>
                   {dm.status === "streaming" && (
                     <span className="msg-meta" style={{ color: "var(--blue)" }}>
-                      回复中…
+                      {L("回复中…", "Replying…")}
                     </span>
                   )}
                 </div>
@@ -329,6 +337,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   onSpawnFromMessage,
   onSelectTopic,
 }: TimelineMessageRowProps) {
+  const { L } = useI18n();
   const fileActions = useFileActions();
   const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
   const attCopyTimerRef = useRef<number | null>(null);
@@ -394,10 +403,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
     const hasAttachments = atts.length > 0;
     const primaryCopyTitle =
       copyMode === "single-image"
-        ? "复制图片"
+        ? L("复制图片", "Copy image")
         : copyMode === "composite"
-          ? "复制文字与附件路径"
-          : "复制消息";
+          ? L("复制文字与附件路径", "Copy text and attachment paths")
+          : L("复制消息", "Copy message");
     return (
       <div
         className={`msg-block${isHighlighted ? " is-jump-highlight" : ""}`}
@@ -411,8 +420,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 <button
                   type="button"
                   className="msg-icon-btn"
-                  title="从此消息开子话题"
-                  aria-label="从此消息开子话题"
+                  title={L("从此消息开子话题", "Spawn subtopic from this message")}
+                  aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
                   onClick={() => onSpawnFromMessage(m)}
                 >
                   <GitBranch size={13} />
@@ -422,8 +431,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 <button
                   type="button"
                   className="msg-icon-btn"
-                  title="带附件装入输入框"
-                  aria-label="带附件装入输入框"
+                  title={L("带附件装入输入框", "Load message & attachments into composer")}
+                  aria-label={L("带附件装入输入框", "Load message & attachments into composer")}
                   onClick={() => onReuseUserMessage(m)}
                 >
                   <CornerUpLeft size={13} />
@@ -433,8 +442,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 <button
                   type="button"
                   className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
-                  title={isCopied ? "已复制" : primaryCopyTitle}
-                  aria-label={isCopied ? "已复制" : primaryCopyTitle}
+                  title={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
+                  aria-label={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
                   onClick={() => {
                     if (onCopyUserMessage) {
                       onCopyUserMessage(m);
@@ -480,8 +489,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                       <button
                         type="button"
                         className={`msg-att-img-copy${isAttCopied ? " is-copied" : ""}`}
-                        title={isAttCopied ? "已复制图片" : `复制图片 ${a.name}`}
-                        aria-label={isAttCopied ? "已复制图片" : `复制图片 ${a.name}`}
+                        title={isAttCopied ? L("已复制图片", "Image copied") : L(`复制图片 ${a.name}`, `Copy image ${a.name}`)}
+                        aria-label={isAttCopied ? L("已复制图片", "Image copied") : L(`复制图片 ${a.name}`, `Copy image ${a.name}`)}
                         onClick={(e) => {
                           e.stopPropagation();
                           void handleCopyImageAttachment(a);
@@ -520,7 +529,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                         className="msg-att-chip-main"
                         title={
                           canOpenInViewer
-                            ? `点击打开 ${a.name}（右键更多操作）`
+                            ? L(`点击打开 ${a.name}（右键更多操作）`, `Open ${a.name} (right-click for more)`)
                             : `${a.name} (${formatAttSize(a.size)})`
                         }
                         onClick={() => {
@@ -534,15 +543,25 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                         <FileText size={13} className="msg-att-chip-ico" />
                         <span className="msg-att-chip-name">{a.name}</span>
                         <span className="msg-att-chip-meta">
-                          {a.lines && a.lines > 0 ? `${a.lines} 行` : formatAttSize(a.size)}
+                          {a.lines && a.lines > 0 ? L(`${a.lines} 行`, `${a.lines} lines`) : formatAttSize(a.size)}
                         </span>
                       </button>
                       <button
                         type="button"
                         className={`msg-att-chip-copy${isAttCopied ? " is-copied" : ""}`}
-                        title={isAttCopied ? "已复制路径" : a.path ? "复制文件路径" : "复制文件名"}
+                        title={
+                          isAttCopied
+                            ? L("已复制路径", "Path copied")
+                            : a.path
+                              ? L("复制文件路径", "Copy file path")
+                              : L("复制文件名", "Copy file name")
+                        }
                         aria-label={
-                          isAttCopied ? "已复制路径" : a.path ? "复制文件路径" : "复制文件名"
+                          isAttCopied
+                            ? L("已复制路径", "Path copied")
+                            : a.path
+                              ? L("复制文件路径", "Copy file path")
+                              : L("复制文件名", "Copy file name")
                         }
                         onClick={() => void handleCopyFileAttachment(a)}
                       >
@@ -553,7 +572,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                           href={downloadHref}
                           download={a.name}
                           className="msg-att-chip-dl"
-                          title="下载文件"
+                          title={L("下载文件", "Download file")}
                         >
                           <Download size={12} />
                         </a>
@@ -587,7 +606,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   key={st.id}
                   type="button"
                   className="msg-spawned-link"
-                  title={`进入子话题「${st.title}」`}
+                  title={L(`进入子话题「${st.title}」`, `Open subtopic "${st.title}"`)}
                   onClick={() => onSelectTopic?.(st.id)}
                 >
                   <CornerDownRight size={11.5} className="msg-spawned-ico" />
@@ -607,7 +626,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   }
 
   if (m.senderType === "event") {
-    const srcLabel = m.eventMeta?.sourceName || m.eventMeta?.sourceId || m.senderName || "外部事件";
+    const srcLabel = m.eventMeta?.sourceName || m.eventMeta?.sourceId || m.senderName || L("外部事件", "External Event");
     const evType = m.eventMeta?.eventType;
     const evUrl = m.eventMeta?.url;
     return (
@@ -622,22 +641,22 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             <span>{srcLabel}</span>
           </span>
           {evType && <span className="msg-event-type">{evType}</span>}
-          {m.eventMeta?.local && <span className="msg-event-tag">本机</span>}
+          {m.eventMeta?.local && <span className="msg-event-tag">{L("本机", "Local")}</span>}
           {evUrl && (
             <a
               className="msg-event-link"
               href={evUrl}
               target="_blank"
               rel="noreferrer"
-              title={`${evUrl}（右键更多操作）`}
+              title={L(`${evUrl}（右键更多操作）`, `${evUrl} (right-click for more)`)}
               onContextMenu={(e) => {
                 fileActions?.openLinkContextMenu(e, {
                   url: evUrl,
-                  label: "来源链接",
+                  label: L("来源链接", "Source link"),
                 });
               }}
             >
-              <span>来源链接</span>
+              <span>{L("来源链接", "Source link")}</span>
               <ExternalLink size={11} />
             </a>
           )}
@@ -663,7 +682,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   }
 
   if (m.senderType === "schedule") {
-    const schedName = m.scheduleMeta?.scheduleName || m.senderName || "定时任务";
+    const schedName = m.scheduleMeta?.scheduleName || m.senderName || L("定时任务", "Schedule");
     return (
       <article
         className={`msg-event${isHighlighted ? " is-jump-highlight" : ""}`}
@@ -673,12 +692,12 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         <div className="msg-event-head">
           <span className="msg-event-badge">
             <Clock size={12} />
-            <span>定时任务 · {schedName}</span>
+            <span>{L("定时任务", "Schedule")} · {schedName}</span>
           </span>
           {m.scheduleMeta?.cronExpr && (
             <span className="msg-event-type">{m.scheduleMeta.cronExpr}</span>
           )}
-          {m.scheduleMeta?.manual && <span className="msg-event-tag">手动触发</span>}
+          {m.scheduleMeta?.manual && <span className="msg-event-tag">{L("手动触发", "Manual")}</span>}
           <span className="msg-event-time">{formatTime(m.createdAt)}</span>
         </div>
         {m.content && (
@@ -698,7 +717,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         {m.scheduleMeta?.checkOutput && (
           <details className="msg-sched-check">
             <summary>
-              前置检查输出（{m.scheduleMeta.checkOutput.split("\n").length} 行）
+              {L(
+                `前置检查输出（${m.scheduleMeta.checkOutput.split("\n").length} 行）`,
+                `Pre-check output (${m.scheduleMeta.checkOutput.split("\n").length} lines)`,
+              )}
             </summary>
             <pre className="msg-sched-check-pre">{m.scheduleMeta.checkOutput}</pre>
           </details>
@@ -740,7 +762,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             style={{ marginLeft: 0 }}
           >
             <div className="decision-q">
-              {m.decision.resolved ? `已拍板：${m.decision.resolved}` : m.decision.question}
+              {m.decision.resolved ? L(`已拍板：${m.decision.resolved}`, `Decided: ${m.decision.resolved}`) : m.decision.question}
             </div>
             {!m.decision.resolved && (
               <div className="decision-opts">
@@ -787,7 +809,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const resolvedEffortOverridden = msgRuntime.effortOverridden;
   const modelLine = msgRuntime.line;
   const drawerModelLine = msgRuntime.isRerouted
-    ? `${msgRuntime.line}（原请求 ${msgRuntime.requestedModelLabel}）`
+    ? L(
+        `${msgRuntime.line}（原请求 ${msgRuntime.requestedModelLabel}）`,
+        `${msgRuntime.line} (requested ${msgRuntime.requestedModelLabel})`,
+      )
     : msgRuntime.line;
   const hasMetaInfo = Boolean(modelLine || msgRuntime.isRerouted || hasUsage);
   const isSelfContinuation = Boolean(
@@ -811,28 +836,47 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const replyRefPrefix =
     triggerMsg?.senderType === "agent"
       ? isSelfContinuation
-        ? "接续前段"
-        : `回复 ${
-            (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
-            triggerMsg.senderName ??
-            triggerMsg.agentId ??
-            "成员"
-          }`
+        ? L("接续前段", "Continuing")
+        : L(
+            `回复 ${
+              (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
+              triggerMsg.senderName ??
+              triggerMsg.agentId ??
+              "成员"
+            }`,
+            `Replying to ${
+              (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
+              triggerMsg.senderName ??
+              triggerMsg.agentId ??
+              "Member"
+            }`,
+          )
       : triggerMsg?.senderType === "event"
-        ? `响应 ${
-            triggerMsg.eventMeta?.sourceName ||
-            triggerMsg.eventMeta?.sourceId ||
-            triggerMsg.senderName ||
-            "外部事件"
-          }`
+        ? L(
+            `响应 ${
+              triggerMsg.eventMeta?.sourceName ||
+              triggerMsg.eventMeta?.sourceId ||
+              triggerMsg.senderName ||
+              "外部事件"
+            }`,
+            `Responding to ${
+              triggerMsg.eventMeta?.sourceName ||
+              triggerMsg.eventMeta?.sourceId ||
+              triggerMsg.senderName ||
+              "External Event"
+            }`,
+          )
         : triggerMsg?.senderType === "schedule"
-          ? `执行 ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "定时任务"}`
-          : "回复";
+          ? L(
+              `执行 ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "定时任务"}`,
+              `Running ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "Schedule"}`,
+            )
+          : L("回复", "Replying to");
   const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
   const replyRefLabel = replyRefSnippet
-    ? `${replyRefPrefix}「${replyRefSnippet}」`
+    ? L(`${replyRefPrefix}「${replyRefSnippet}」`, `${replyRefPrefix} "${replyRefSnippet}"`)
     : isSelfContinuation && triggerMsg
-      ? `接续 ${formatTime(triggerMsg.createdAt)} 的执行`
+      ? L(`接续 ${formatTime(triggerMsg.createdAt)} 的执行`, `Continuing run from ${formatTime(triggerMsg.createdAt)}`)
       : replyRefPrefix;
 
   return (
@@ -860,7 +904,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           <div className="msg-agent-head-left">
             <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
             {isLead && (
-              <span className="msg-lead-icon" title="本话题统筹" aria-label="本话题统筹">
+              <span className="msg-lead-icon" title={L("本话题统筹", "Topic Lead")} aria-label={L("本话题统筹", "Topic Lead")}>
                 <Compass size={12} />
               </span>
             )}
@@ -887,11 +931,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               !hasLiveTrailingSteps &&
               silentHint && <span className="msg-meta msg-silent-meta">{silentHint}</span>}
             {m.routingNote?.startsWith("proactive") && (
-              <span className="msg-proactive-pill">主动</span>
+              <span className="msg-proactive-pill">{L("主动", "Proactive")}</span>
             )}
             {m.status === "interrupted" && (
               <span className="msg-meta" style={{ color: "var(--amber)" }}>
-                已中断
+                {L("已中断", "Interrupted")}
               </span>
             )}
           </div>
@@ -903,7 +947,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   <button
                     type="button"
                     className="msg-icon-btn"
-                    aria-label="查看模型与用量"
+                    aria-label={L("查看模型与用量", "Model & usage info")}
                   >
                     <Info size={13} />
                   </button>
@@ -911,13 +955,18 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                     {modelLine && <span>{modelLine}</span>}
                     {msgRuntime.isRerouted && (
                       <span>
-                        服务端改模：请求 {msgRuntime.requestedModelLabel} → 实际{" "}
-                        {msgRuntime.actualModelLabel}
+                        {L(
+                          `服务端改模：请求 ${msgRuntime.requestedModelLabel} → 实际 ${msgRuntime.actualModelLabel}`,
+                          `Rerouted: requested ${msgRuntime.requestedModelLabel} → actual ${msgRuntime.actualModelLabel}`,
+                        )}
                       </span>
                     )}
                     {hasUsage && (
                       <span>
-                        输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens
+                        {L(
+                          `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} tokens`,
+                          `In ${inTok.toLocaleString()} · Out ${outTok.toLocaleString()} tokens`,
+                        )}
                       </span>
                     )}
                   </span>
@@ -927,8 +976,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 <button
                   type="button"
                   className="msg-icon-btn"
-                  title="从此消息开子话题"
-                  aria-label="从此消息开子话题"
+                  title={L("从此消息开子话题", "Spawn subtopic from this message")}
+                  aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
                   onClick={() => onSpawnFromMessage(m)}
                 >
                   <GitBranch size={13} />
@@ -938,8 +987,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 <button
                   type="button"
                   className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
-                  title={isCopied ? "已复制" : "复制回复"}
-                  aria-label={isCopied ? "已复制" : "复制回复"}
+                  title={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
+                  aria-label={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
                   onClick={() => onCopyContent(m.id, m.content)}
                 >
                   {isCopied ? <Check size={13} /> : <Copy size={13} />}
@@ -967,7 +1016,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         {m.routingNote?.startsWith("proactive:") &&
           m.routingNote.slice("proactive:".length).trim() && (
             <div className="msg-proactive-cue">
-              来自：{m.routingNote.slice("proactive:".length).trim()}
+              {L("来自：", "From: ")}{m.routingNote.slice("proactive:".length).trim()}
             </div>
           )}
 
@@ -994,7 +1043,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             );
           }
           if (block.kind === "steer") {
-            const steerLabel = block.senderName ? `${block.senderName} 插话` : "中途插话";
+            const steerLabel = block.senderName
+              ? L(`${block.senderName} 插话`, `${block.senderName} steered`)
+              : L("中途插话", "Mid-turn steer");
             return (
               <div key={block.id} className="msg-steer-break">
                 <span className="msg-steer-rule" aria-hidden="true" />
@@ -1008,7 +1059,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                     <CornerDownRight size={11.5} className="msg-steer-ico" />
                     <span className="msg-steer-label">{steerLabel}</span>
                     {block.preview && (
-                      <span className="msg-steer-preview">「{block.preview}」</span>
+                      <span className="msg-steer-preview">
+                        {L(`「${block.preview}」`, `"${block.preview}"`)}
+                      </span>
                     )}
                   </button>
                 ) : (
@@ -1016,7 +1069,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                     <CornerDownRight size={11.5} className="msg-steer-ico" />
                     <span className="msg-steer-label">{steerLabel}</span>
                     {block.preview && (
-                      <span className="msg-steer-preview">「{block.preview}」</span>
+                      <span className="msg-steer-preview">
+                        {L(`「${block.preview}」`, `"${block.preview}"`)}
+                      </span>
                     )}
                   </span>
                 )}
@@ -1044,7 +1099,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         })}
 
         {isWaitingFirstToken && (
-          <div className="msg-wait-dots" role="status" aria-label="正在生成回复">
+          <div className="msg-wait-dots" role="status" aria-label={L("正在生成回复", "Generating reply")}>
             <i />
             <i />
             <i />
@@ -1071,7 +1126,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         {m.decision && (
           <div className={`decision-box${m.decision.resolved ? " is-done" : ""}`}>
             <div className="decision-q">
-              {m.decision.resolved ? `已拍板：${m.decision.resolved}` : m.decision.question}
+              {m.decision.resolved
+                ? L(`已拍板：${m.decision.resolved}`, `Decided: ${m.decision.resolved}`)
+                : m.decision.question}
             </div>
             {!m.decision.resolved && (
               <div className="decision-opts">
@@ -1092,7 +1149,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 
         {m.pingReason && (
           <div className="ping-note">
-            <span>@了你：{m.pingReason}</span>
+            <span>{L(`@了你：${m.pingReason}`, `Pinged you: ${m.pingReason}`)}</span>
           </div>
         )}
 
@@ -1103,9 +1160,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             <div className="handoff-note">
               <ArrowRight size={12} />
               <span>
-                已交给{" "}
-                {m.action.targets.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}
-                {m.action.goal ? `：${m.action.goal}` : ""}
+                {L("已交给 ", "Handed off to ")}
+                {m.action.targets.map((id) => agentMap.get(id)?.displayName ?? id).join(L("、", ", "))}
+                {m.action.goal ? L(`：${m.action.goal}`, `: ${m.action.goal}`) : ""}
               </span>
             </div>
           )}
@@ -1126,12 +1183,15 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                       topicId,
                       agentId: ag.id,
                       agentName: ag.displayName,
-                      reason: `${ag.displayName} 未登录或登录已过期`,
+                      reason: L(
+                        `${ag.displayName} 未登录或登录已过期`,
+                        `${ag.displayName} is not signed in or credentials expired`,
+                      ),
                     })
                   }
                 >
                   <LogIn size={12} />
-                  <span>去登录 {getHarnessInfo(ag.adapter).label}</span>
+                  <span>{L(`去登录 ${getHarnessInfo(ag.adapter).label}`, `Sign in to ${getHarnessInfo(ag.adapter).label}`)}</span>
                 </button>
               )}
           </div>
@@ -1146,7 +1206,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   key={st.id}
                   type="button"
                   className="msg-spawned-link"
-                  title={`进入子话题「${st.title}」`}
+                  title={L(`进入子话题「${st.title}」`, `Open subtopic "${st.title}"`)}
                   onClick={() => onSelectTopic?.(st.id)}
                 >
                   <CornerDownRight size={11.5} className="msg-spawned-ico" />

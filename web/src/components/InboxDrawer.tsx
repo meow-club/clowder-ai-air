@@ -9,6 +9,8 @@ import {
   type InboxPopoverPosition,
 } from "../lib/inbox";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { tr, useI18n } from "../lib/i18n";
+import type { Locale } from "../lib/api";
 import "./InboxDrawer.css";
 
 export type InboxFilterKind = "all" | "action" | "decision" | "attention";
@@ -20,13 +22,19 @@ const KIND_CHIP_CLASS: Record<InboxPendingEntry["kind"], string> = {
   error: "is-error",
 };
 
-function formatRelativeTime(iso: string): string {
+function formatRelativeTime(iso: string, locale?: Locale): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 60) return tr("刚刚", "just now", locale);
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    return tr(`${mins} 分钟前`, `${mins}m ago`, locale);
+  }
+  if (diffSec < 86400) {
+    const hours = Math.floor(diffSec / 3600);
+    return tr(`${hours} 小时前`, `${hours}h ago`, locale);
+  }
   const d = new Date(ts);
   return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -60,6 +68,7 @@ export function InboxDrawer({
   onDismissTopicAttention,
   onClose,
 }: Props) {
+  const { L, resolvedLocale } = useI18n();
   const [tab, setTab] = useState<"pending" | "handled">("pending");
   const [filter, setFilter] = useState<InboxFilterKind>("all");
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -149,7 +158,7 @@ export function InboxDrawer({
       ref={popoverRef}
       className="inbox-drawer"
       role="dialog"
-      aria-label="收件箱"
+      aria-label={L("收件箱", "Inbox")}
       style={{
         top: `${pos.top}px`,
         left: `${pos.left}px`,
@@ -159,9 +168,9 @@ export function InboxDrawer({
     >
       <div className="inbox-drawer-head">
         <div className="inbox-drawer-title-row">
-          <h2 className="inbox-drawer-title">收件箱</h2>
+          <h2 className="inbox-drawer-title">{L("收件箱", "Inbox")}</h2>
           <div className="inbox-drawer-controls">
-            <div className="inbox-seg" role="tablist" aria-label="收件箱视图">
+            <div className="inbox-seg" role="tablist" aria-label={L("收件箱视图", "Inbox view")}>
               <button
                 type="button"
                 role="tab"
@@ -172,7 +181,7 @@ export function InboxDrawer({
                   setFilter("all");
                 }}
               >
-                待办 {pendingEntries.length}
+                {L("待办", "Pending")} {pendingEntries.length}
               </button>
               <button
                 type="button"
@@ -184,14 +193,14 @@ export function InboxDrawer({
                   setFilter("all");
                 }}
               >
-                历史 {handledApprovals.length}
+                {L("历史", "History")} {handledApprovals.length}
               </button>
             </div>
             <button
               type="button"
               className="inbox-close-btn"
-              title="收起收件箱"
-              aria-label="收起收件箱"
+              title={L("收起收件箱", "Close Inbox")}
+              aria-label={L("收起收件箱", "Close Inbox")}
               onClick={onClose}
             >
               <X size={14} />
@@ -205,21 +214,21 @@ export function InboxDrawer({
             className={`inbox-filter-pill${filter === "all" ? " is-active" : ""}`}
             onClick={() => setFilter("all")}
           >
-            全部 {counts.all > 0 && <span className="inbox-filter-cnt">{counts.all}</span>}
+            {L("全部", "All")} {counts.all > 0 && <span className="inbox-filter-cnt">{counts.all}</span>}
           </button>
           <button
             type="button"
             className={`inbox-filter-pill${filter === "action" ? " is-active" : ""}`}
             onClick={() => setFilter("action")}
           >
-            审批 {counts.action > 0 && <span className="inbox-filter-cnt">{counts.action}</span>}
+            {L("审批", "Approvals")} {counts.action > 0 && <span className="inbox-filter-cnt">{counts.action}</span>}
           </button>
           <button
             type="button"
             className={`inbox-filter-pill${filter === "decision" ? " is-active" : ""}`}
             onClick={() => setFilter("decision")}
           >
-            拍板 {counts.decision > 0 && <span className="inbox-filter-cnt">{counts.decision}</span>}
+            {L("拍板", "Decisions")} {counts.decision > 0 && <span className="inbox-filter-cnt">{counts.decision}</span>}
           </button>
           {tab === "pending" && (
             <button
@@ -227,7 +236,7 @@ export function InboxDrawer({
               className={`inbox-filter-pill${filter === "attention" ? " is-active" : ""}`}
               onClick={() => setFilter("attention")}
             >
-              @我/报错{" "}
+              {L("@我/报错", "@Me / Errors")}{" "}
               {counts.attention > 0 && <span className="inbox-filter-cnt">{counts.attention}</span>}
             </button>
           )}
@@ -238,9 +247,12 @@ export function InboxDrawer({
         {tab === "pending" ? (
           visiblePending.length === 0 ? (
             <div className="inbox-empty">
-              <div className="inbox-empty-title">暂无待办</div>
+              <div className="inbox-empty-title">{L("暂无待办", "All caught up")}</div>
               <div className="inbox-empty-sub">
-                所有审批提案、拍板选择与主动 @ 都会汇总在这里，点击即可跳转到原话题处理。
+                {L(
+                  "所有审批提案、拍板选择与主动 @ 都会汇总在这里，点击即可跳转到原话题处理。",
+                  "Approvals, decisions, and @mentions gather here. Click any item to jump straight to its topic.",
+                )}
               </div>
             </div>
           ) : (
@@ -284,7 +296,9 @@ export function InboxDrawer({
                       </span>
                     )}
                     <span className="inbox-item-title">{entry.title}</span>
-                    <span className="inbox-item-time">{formatRelativeTime(entry.timestamp)}</span>
+                    <span className="inbox-item-time">
+                      {formatRelativeTime(entry.timestamp, resolvedLocale)}
+                    </span>
                   </div>
                   <div className="inbox-item-meta">
                     <span className={`inbox-kind-chip ${KIND_CHIP_CLASS[entry.kind]}`}>
@@ -299,13 +313,13 @@ export function InboxDrawer({
                       <button
                         type="button"
                         className="inbox-item-dismiss"
-                        title="标为已知晓"
+                        title={L("标为已知晓", "Mark as acknowledged")}
                         onClick={(e) => {
                           e.stopPropagation();
                           void onDismissTopicAttention(entry.topicId);
                         }}
                       >
-                        知晓
+                        {L("知晓", "Dismiss")}
                       </button>
                     )}
                   </div>
@@ -315,8 +329,10 @@ export function InboxDrawer({
           )
         ) : visibleHandled.length === 0 ? (
           <div className="inbox-empty">
-            <div className="inbox-empty-title">暂无已处理记录</div>
-            <div className="inbox-empty-sub">你批准、拒绝或拍板过的审批单会留档在这里。</div>
+            <div className="inbox-empty-title">{L("暂无已处理记录", "No history yet")}</div>
+            <div className="inbox-empty-sub">
+              {L("你批准、拒绝或拍板过的审批单会留档在这里。", "Past approvals and decisions will appear here.")}
+            </div>
           </div>
         ) : (
           visibleHandled.map((a) => {
@@ -327,11 +343,11 @@ export function InboxDrawer({
             const chipText =
               a.status === "approved"
                 ? a.kind === "decision"
-                  ? "已拍板"
-                  : "已批准"
+                  ? L("已拍板", "Decided")
+                  : L("已批准", "Approved")
                 : a.status === "rejected"
-                  ? "已拒绝"
-                  : "已撤回";
+                  ? L("已拒绝", "Rejected")
+                  : L("已撤回", "Canceled");
             return (
               <button
                 key={key}
@@ -355,7 +371,7 @@ export function InboxDrawer({
                   )}
                   <span className="inbox-item-title">{a.title}</span>
                   <span className="inbox-item-time">
-                    {formatRelativeTime(a.decidedAt || a.updatedAt)}
+                    {formatRelativeTime(a.decidedAt || a.updatedAt, resolvedLocale)}
                   </span>
                 </div>
                 <div className="inbox-item-meta">
@@ -363,7 +379,7 @@ export function InboxDrawer({
                     {a.status === "approved" ? <Check size={10} /> : <X size={10} />}
                     {chipText}
                   </span>
-                  <span className="inbox-item-topic">{a.topicTitle || "未命名话题"}</span>
+                  <span className="inbox-item-topic">{a.topicTitle || L("未命名话题", "Untitled topic")}</span>
                 </div>
               </button>
             );

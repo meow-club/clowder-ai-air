@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../../lib/i18n";
 import { computeFitScale } from "./svgNormalize";
 import "./MediaLightbox.css";
 
@@ -32,6 +33,7 @@ export function LightboxShell({
   onClose,
   children,
 }: LightboxShellProps) {
+  const { L } = useI18n();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -66,7 +68,7 @@ export function LightboxShell({
               type="button"
               className="md-head-btn"
               onClick={onClose}
-              title="关闭 (Esc)"
+              title={L("关闭 (Esc)", "Close (Esc)")}
             >
               <X size={14} />
             </button>
@@ -116,6 +118,7 @@ export function ZoomableLightbox({
   onClose,
   children,
 }: ZoomableLightboxProps) {
+  const { L } = useI18n();
   const stageRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
   const [manualScale, setManualScale] = useState<number | null>(null);
@@ -323,7 +326,7 @@ export function ZoomableLightbox({
             className="md-head-btn"
             onClick={handleZoomOut}
             disabled={effectiveScale <= MIN_ZOOM + 0.001}
-            title="缩小 (-)"
+            title={L("缩小 (-)", "Zoom out (-)")}
           >
             <Minus size={13} />
           </button>
@@ -331,7 +334,10 @@ export function ZoomableLightbox({
             type="button"
             className="md-head-btn md-zoom-pct-btn"
             onClick={handleToggleFitOrActual}
-            title="点击切换 100% 原始尺寸 / 适应窗口 (双击画布也可切换)"
+            title={L(
+              "点击切换 100% 原始尺寸 / 适应窗口 (双击画布也可切换)",
+              "Toggle 100% actual size / fit window (or double-click canvas)",
+            )}
           >
             {pct}%
           </button>
@@ -340,7 +346,7 @@ export function ZoomableLightbox({
             className="md-head-btn"
             onClick={handleZoomIn}
             disabled={effectiveScale >= MAX_ZOOM - 0.001}
-            title="放大 (+)"
+            title={L("放大 (+)", "Zoom in (+)")}
           >
             <Plus size={13} />
           </button>
@@ -348,10 +354,10 @@ export function ZoomableLightbox({
             type="button"
             className={`md-head-btn${isAtFit ? " is-active" : ""}`}
             onClick={handleFit}
-            title="适应窗口 (0)"
+            title={L("适应窗口 (0)", "Fit to window (0)")}
           >
             <Maximize2 size={12} />
-            <span>适应</span>
+            <span>{L("适应", "Fit")}</span>
           </button>
           {extraControls}
         </>
@@ -365,7 +371,17 @@ export function ZoomableLightbox({
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onDoubleClick={handleToggleFitOrActual}
-        title={canPan ? "按住拖拽平移，Ctrl/Cmd + 滚轮缩放，双击切换尺寸" : "Ctrl/Cmd + 滚轮缩放，双击切换尺寸"}
+        title={
+          canPan
+            ? L(
+                "按住拖拽平移，Ctrl/Cmd + 滚轮缩放，双击切换尺寸",
+                "Drag to pan, Ctrl/Cmd + scroll to zoom, double-click to toggle size",
+              )
+            : L(
+                "Ctrl/Cmd + 滚轮缩放，双击切换尺寸",
+                "Ctrl/Cmd + scroll to zoom, double-click to toggle size",
+              )
+        }
       >
         <div className="md-zoom-pad">
           <div

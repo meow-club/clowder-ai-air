@@ -1,5 +1,6 @@
 import { AlertCircle, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useI18n } from "../lib/i18n";
 import { onExternalLinkFailure, type ExternalLinkFailure } from "../lib/openRouter";
 import "./ExternalLinkToast.css";
 
@@ -10,20 +11,27 @@ interface ToastCopy {
   detail: string;
 }
 
-function formatFailureCopy(failure: ExternalLinkFailure): ToastCopy {
+function formatFailureCopy(
+  failure: ExternalLinkFailure,
+  L: (zh: string, en: string) => string,
+): ToastCopy {
   if (failure.code === "browser_profile_in_use") {
     return {
-      title: "未能唤起默认浏览器",
-      detail: "可能与浏览器权限不一致或配置被占用，可从桌面重启猫咖",
+      title: L("未能唤起默认浏览器", "Couldn't open default browser"),
+      detail: L(
+        "可能与浏览器权限不一致或配置被占用，可从桌面重启猫咖",
+        "Browser permissions or profile lock may be blocking launch. Try restarting Clowder from the desktop.",
+      ),
     };
   }
   return {
-    title: "无法打开链接",
-    detail: "请检查系统默认浏览器设置后重试",
+    title: L("无法打开链接", "Unable to open link"),
+    detail: L("请检查系统默认浏览器设置后重试", "Check your default browser settings and try again."),
   };
 }
 
 export function ExternalLinkToast() {
+  const { L } = useI18n();
   const [failure, setFailure] = useState<ExternalLinkFailure | null>(null);
   const [paused, setPaused] = useState(false);
 
@@ -55,7 +63,7 @@ export function ExternalLinkToast() {
 
   if (!failure) return null;
 
-  const { title, detail } = formatFailureCopy(failure);
+  const { title, detail } = formatFailureCopy(failure, L);
 
   return (
     <div
@@ -76,7 +84,7 @@ export function ExternalLinkToast() {
       <button
         type="button"
         className="ext-link-toast__close"
-        aria-label="关闭提示"
+        aria-label={L("关闭提示", "Dismiss notice")}
         onClick={() => setFailure(null)}
       >
         <X size={14} strokeWidth={2} />

@@ -1,4 +1,5 @@
 import type { Agent, AgentProfile } from "./api.ts";
+import { tr } from "./i18n.ts";
 
 export const AGENT_PROFILE_SUMMARY_MAX = 40;
 export const AGENT_PROFILE_STRENGTHS_MAX = 160;
@@ -48,15 +49,23 @@ export function formatAgentProfilePromptPreview(
     spec = `${spec} (${agent.reasoningEffort.trim()})`;
   }
   if (!summary && !strengths && !cautions && !personality && moments.length === 0) {
-    return `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` |\n（画像为空，不额外占用提示词空间）`;
+    return tr(
+      `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` |\n（画像为空，不额外占用提示词空间）`,
+      `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` |\n(Empty profile — takes no extra prompt tokens)`,
+    );
   }
 
   const lines: string[] = [];
   if (personality || moments.length > 0) {
-    lines.push("【仅注入给自己】");
-    if (personality) lines.push(`- 你的性格与口吻：${personality}`);
+    lines.push(tr("【仅注入给自己】", "[Self-only]"));
+    if (personality) lines.push(tr(`- 你的性格与口吻：${personality}`, `- Your personality & voice: ${personality}`));
     if (moments.length > 0) {
-      lines.push("- 你和主人的相处片段与共同梗（自然承接，不要像背规则一样生硬复述）：");
+      lines.push(
+        tr(
+          "- 你和主人的相处片段与共同梗（自然承接，不要像背规则一样生硬复述）：",
+          "- Shared moments & inside jokes with the user (carry naturally, never recite like rules):",
+        ),
+      );
       for (const m of moments) {
         lines.push(`  - ${m}`);
       }
@@ -66,16 +75,16 @@ export function formatAgentProfilePromptPreview(
   if (summary || strengths || cautions) {
     if (lines.length > 0) {
       lines.push("");
-      lines.push("【队友名册可见】");
+      lines.push(tr("【队友名册可见】", "[Visible to teammates]"));
     }
     lines.push(
       `| \`${agent.id}\` | ${agent.displayName} | \`${spec}\` | ${summary ? summary.replace(/\|/g, "\\|") : "—"} |`,
     );
     if (strengths || cautions) {
       lines.push("");
-      lines.push(`- **${agent.displayName}**（\`${agent.id}\`）：`);
-      if (strengths) lines.push(`  - 擅长：${strengths}`);
-      if (cautions) lines.push(`  - 注意：${cautions}`);
+      lines.push(tr(`- **${agent.displayName}**（\`${agent.id}\`）：`, `- **${agent.displayName}** (\`${agent.id}\`):`));
+      if (strengths) lines.push(tr(`  - 擅长：${strengths}`, `  - Strengths: ${strengths}`));
+      if (cautions) lines.push(tr(`  - 注意：${cautions}`, `  - Watch-outs: ${cautions}`));
     }
   }
   return lines.join("\n");

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { isAgentReady, type Agent, type DetectedHarness } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import "./LeadRoster.css";
 
@@ -53,6 +54,7 @@ export function LeadRoster({
   onToggleEndless,
   onSaveEndlessGoal,
 }: LeadRosterProps) {
+  const { L } = useI18n();
   const [busy, setBusy] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
@@ -254,7 +256,7 @@ export function LeadRoster({
         setGoalSavedFlash(false);
       }, 2200);
     } catch (err) {
-      setGoalError(err instanceof Error ? err.message : "保存失败，请重试");
+      setGoalError(err instanceof Error ? err.message : L("保存失败，请重试", "Save failed, please try again"));
     } finally {
       setGoalSaving(false);
     }
@@ -263,27 +265,30 @@ export function LeadRoster({
   const trimmedGoal = endlessGoal.trim();
   const goalBadge =
     !trimmedGoal
-      ? { kind: "empty", label: "待首轮起草" }
+      ? { kind: "empty", label: L("待首轮起草", "Drafted on round 1") }
       : endlessGoalSource === "manual"
-        ? { kind: "human", label: "你已修订 · 只读锁定" }
-        : { kind: "agent", label: "Agent 首轮起草 · 仅你可改" };
+        ? { kind: "human", label: L("你已修订 · 只读锁定", "Edited by you · Locked") }
+        : { kind: "agent", label: L("Agent 首轮起草 · 仅你可改", "Drafted by agent · Only you can edit") };
 
   return (
     <div
       className={`lead-roster${isTopbar ? " is-topbar" : " is-hero"}${busy ? " is-busy" : ""}`}
       role="group"
-      aria-label="本话题统筹成员"
+      aria-label={L("本话题统筹成员", "Topic Lead")}
     >
       {leadAgent ? (
         <div
           className={`lead-pill${endlessMode ? " is-endless" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}
-          title={`${leadAgent.displayName} 为本话题统筹（平时平等讨论，方案由其统一收口）`}
+          title={L(
+            `${leadAgent.displayName} 为本话题统筹（平时平等讨论，方案由其统一收口）`,
+            `${leadAgent.displayName} is the Topic Lead (coordinates tasks and drives closure)`,
+          )}
         >
           <span className={`lead-pill-av${endlessMode ? " is-endless-ring" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}>
             <AgentAvatar agent={leadAgent} size={AVATAR_SIZE.compact} />
           </span>
           <span className="lead-pill-name">{leadAgent.displayName}</span>
-          <span className="lead-icon-mark" aria-label="统筹">
+          <span className="lead-icon-mark" aria-label={L("统筹", "Lead")}>
             <Compass size={13} />
           </span>
           {onToggleEndless && (
@@ -297,27 +302,42 @@ export function LeadRoster({
               aria-haspopup={hasGoalPopover ? "dialog" : undefined}
               title={
                 hasGoalPopover
-                  ? `无穷死磕中${endlessRounds > 0 ? `（第 ${endlessRounds} 轮）` : ""} · 点击查看/修改话题目标或关闭无穷`
+                  ? L(
+                      `无穷死磕中${endlessRounds > 0 ? `（第 ${endlessRounds} 轮）` : ""} · 点击查看/修改话题目标或关闭无穷`,
+                      `Endless mode active${endlessRounds > 0 ? ` (Round ${endlessRounds})` : ""} · Click to view/edit topic goal or stop`,
+                    )
                   : endlessMode
-                    ? `无穷死磕中${endlessRounds > 0 ? `（第 ${endlessRounds} 轮）` : ""} · 仅人可控，禁 ping / 提问；点击关闭`
-                    : "开启无穷模式：统筹汇报后不收工，持续推进直到手动停止"
+                    ? L(
+                        `无穷死磕中${endlessRounds > 0 ? `（第 ${endlessRounds} 轮）` : ""} · 仅人可控，禁 ping / 提问；点击关闭`,
+                        `Endless mode active${endlessRounds > 0 ? ` (Round ${endlessRounds})` : ""} · Runs autonomously without pings; click to stop`,
+                      )
+                    : L(
+                        "开启无穷模式：统筹汇报后不收工，持续推进直到手动停止",
+                        "Enable Endless mode: Lead keeps iterating autonomously until you stop it",
+                      )
               }
               aria-label={
                 hasGoalPopover
-                  ? "查看无穷模式目标与控制"
+                  ? L("查看无穷模式目标与控制", "View Endless mode goal and controls")
                   : endlessMode
-                    ? "关闭无穷模式"
-                    : "开启无穷模式"
+                    ? L("关闭无穷模式", "Disable Endless mode")
+                    : L("开启无穷模式", "Enable Endless mode")
               }
               onClick={handleEndlessBtnClick}
             >
               <InfinityIcon size={12.5} strokeWidth={endlessMode ? 2.2 : 1.85} />
               {endlessMode ? (
                 <span className="lead-endless-label">
-                  {endlessRetrying ? "重试" : endlessRounds > 0 ? `第${endlessRounds}轮` : "无穷"}
+                  {endlessRetrying
+                    ? L("重试", "Retry")
+                    : endlessRounds > 0
+                      ? L(`第${endlessRounds}轮`, `R${endlessRounds}`)
+                      : L("无穷", "Endless")}
                 </span>
               ) : (
-                placement === "hero" && <span className="lead-endless-label">无穷</span>
+                placement === "hero" && (
+                  <span className="lead-endless-label">{L("无穷", "Endless")}</span>
+                )
               )}
               {hasGoalPopover && <span className="lead-endless-dot" aria-hidden="true" />}
             </button>
@@ -326,8 +346,8 @@ export function LeadRoster({
             type="button"
             className="lead-pill-clear"
             disabled={busy}
-            title="取消统筹（恢复全员平等）"
-            aria-label={`取消 ${leadAgent.displayName} 的统筹`}
+            title={L("取消统筹（恢复全员平等）", "Remove Lead (all members equal)")}
+            aria-label={L(`取消 ${leadAgent.displayName} 的统筹`, `Remove ${leadAgent.displayName} as Lead`)}
             onClick={() => void handlePick("")}
           >
             <X size={11} />
@@ -336,7 +356,7 @@ export function LeadRoster({
       ) : (
         <span
           className="lead-roster-hint"
-          title="点击右侧头像指定本话题统筹（可选）"
+          title={L("点击右侧头像指定本话题统筹（可选）", "Click an avatar to set a Topic Lead (optional)")}
           aria-hidden="true"
         >
           <Compass size={14} />
@@ -351,8 +371,8 @@ export function LeadRoster({
               type="button"
               disabled={busy}
               className={`lead-av-btn${leadAgent ? " is-dim" : ""}`}
-              title={`设 ${a.displayName} 为本话题统筹`}
-              aria-label={`设 ${a.displayName} 为本话题统筹`}
+              title={L(`设 ${a.displayName} 为本话题统筹`, `Set ${a.displayName} as Topic Lead`)}
+              aria-label={L(`设 ${a.displayName} 为本话题统筹`, `Set ${a.displayName} as Topic Lead`)}
               onClick={() => void handlePick(a.id)}
             >
               <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
@@ -365,8 +385,8 @@ export function LeadRoster({
                 type="button"
                 disabled={busy}
                 className={`lead-av-btn lead-av-more${leadAgent ? " is-dim" : ""}`}
-                title="更多成员"
-                aria-label="更多可选统筹成员"
+                title={L("更多成员", "More members")}
+                aria-label={L("更多可选统筹成员", "More Lead candidates")}
                 aria-expanded={moreOpen}
                 onClick={() => setMoreOpen((v) => !v)}
               >
@@ -417,18 +437,18 @@ export function LeadRoster({
             ref={goalPopRef}
             className="endless-goal-popover"
             role="dialog"
-            aria-label="无穷模式与话题目标"
+            aria-label={L("无穷模式与话题目标", "Endless mode & topic goal")}
             style={{ top: goalPos.top, right: goalPos.right, width: goalPos.width }}
           >
             <div className="endless-goal-head">
               <div className="endless-goal-head-title">
                 <Target size={14} strokeWidth={2} className="endless-goal-ico" />
                 <span>
-                  无穷模式
+                  {L("无穷模式", "Endless mode")}
                   {endlessRetrying
-                    ? " · 重试中"
+                    ? L(" · 重试中", " · Retrying")
                     : endlessRounds > 0
-                      ? ` · 第 ${endlessRounds} 轮`
+                      ? L(` · 第 ${endlessRounds} 轮`, ` · Round ${endlessRounds}`)
                       : ""}
                 </span>
               </div>
@@ -438,13 +458,13 @@ export function LeadRoster({
                 disabled={busy || goalSaving}
                 onClick={() => void handleToggleEndless(false)}
               >
-                关闭无穷
+                {L("关闭无穷", "Stop")}
               </button>
             </div>
 
             <div className="endless-goal-body">
               <div className="endless-goal-label-row">
-                <span className="endless-goal-label">本话题唯一目标</span>
+                <span className="endless-goal-label">{L("本话题唯一目标", "Topic goal")}</span>
                 <span
                   className={
                     goalBadge.kind === "human"
@@ -466,7 +486,10 @@ export function LeadRoster({
                     className="endless-goal-ta"
                     value={goalDraft}
                     disabled={goalSaving}
-                    placeholder="写下本话题的终极目标、禁止滑向的红线与检验标准…"
+                    placeholder={L(
+                      "写下本话题的终极目标、禁止滑向的红线与检验标准…",
+                      "Describe the ultimate goal, hard constraints, and acceptance criteria…",
+                    )}
                     onChange={(e) => setGoalDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (isImeComposing(e)) return;
@@ -480,8 +503,8 @@ export function LeadRoster({
                   <div className="endless-goal-actions">
                     <span className="endless-goal-foot">
                       {goalDraft.trim()
-                        ? `保存后锁定为你的口径 · ${isMac ? "⌘↵" : "Ctrl+↵"}`
-                        : "留空保存将由统筹重新起草"}
+                        ? L(`保存后锁定为你的口径 · ${isMac ? "⌘↵" : "Ctrl+↵"}`, `Locked as your wording once saved · ${isMac ? "⌘↵" : "Ctrl+↵"}`)
+                        : L("留空保存将由统筹重新起草", "Leave empty to let the Lead draft it")}
                     </span>
                     <div className="endless-goal-btn-row">
                       <button
@@ -493,7 +516,7 @@ export function LeadRoster({
                           setGoalError("");
                         }}
                       >
-                        取消
+                        {L("取消", "Cancel")}
                       </button>
                       <button
                         type="button"
@@ -501,7 +524,7 @@ export function LeadRoster({
                         disabled={goalSaving}
                         onClick={() => void handleSaveGoal()}
                       >
-                        {goalSaving ? "保存中…" : "保存目标"}
+                        {goalSaving ? L("保存中…", "Saving…") : L("保存目标", "Save goal")}
                       </button>
                     </div>
                   </div>
@@ -512,27 +535,41 @@ export function LeadRoster({
                     type="button"
                     className={`endless-goal-read${!trimmedGoal ? " is-empty" : ""}`}
                     onClick={handleStartEditGoal}
-                    title="点击直接修改本话题唯一目标"
+                    title={L("点击直接修改本话题唯一目标", "Click to edit the topic goal")}
                   >
                     {trimmedGoal ? (
                       trimmedGoal
                     ) : (
-                      "当前尚未设定目标。开启无穷模式后，统筹 Agent 会在首轮自动起草初稿；你也可以现在点击这里提前写下目标与红线。"
+                      L(
+                        "当前尚未设定目标。开启无穷模式后，统筹 Agent 会在首轮自动起草初稿；你也可以现在点击这里提前写下目标与红线。",
+                        "No goal set yet. The Lead will draft one on the first round, or click here to write your own goal and constraints now.",
+                      )
                     )}
                     <span className="endless-goal-read-hint">
                       {trimmedGoal
-                        ? "点击正文直接修改 · 保存后锁定为你的口径（Agent 仅只读）"
-                        : "点击直接输入，或等待统筹在下一轮起草初稿"}
+                        ? L(
+                            "点击正文直接修改 · 保存后锁定为你的口径（Agent 仅只读）",
+                            "Click to edit · Locked as read-only for agents once saved",
+                          )
+                        : L(
+                            "点击直接输入，或等待统筹在下一轮起草初稿",
+                            "Click to write now, or let the Lead draft on the next round",
+                          )}
                     </span>
                   </button>
                   <div className="endless-goal-actions">
                     {goalSavedFlash ? (
                       <span className="endless-goal-saved">
                         <Check size={12} strokeWidth={2.3} />
-                        已保存，下轮开头自动注入
+                        {L("已保存，下轮开头自动注入", "Saved — injected on the next round")}
                       </span>
                     ) : (
-                      <span className="endless-goal-foot">每轮开头自动注入全员 · 每 15 轮换气自检</span>
+                      <span className="endless-goal-foot">
+                        {L(
+                          "每轮开头自动注入全员 · 每 15 轮换气自检",
+                          "Injected every round · Self-check every 15 rounds",
+                        )}
+                      </span>
                     )}
                   </div>
                 </>

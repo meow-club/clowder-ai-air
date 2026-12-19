@@ -1,4 +1,5 @@
 import type { AppUpdateViewState } from "./appUpdate.ts";
+import { tr } from "./i18n.ts";
 
 export type TitlebarUpdateTone = "update" | "busy" | "ready" | "reload" | "error";
 export interface TitlebarUpdateView {
@@ -15,11 +16,18 @@ const tag = (raw?: string) => {
 };
 const flat = (raw?: string) => (raw || "").replace(/\s+/g, " ").trim();
 
-const BUSY: Record<string, [string, string]> = {
-  downloading: ["下载中…", "正在下载更新"],
-  installing: ["安装中…", "正在安装更新"],
-  restarting: ["重启中…", "正在重启切换版本"],
-};
+function getBusyLabels(state: string): [string, string] | undefined {
+  switch (state) {
+    case "downloading":
+      return [tr("下载中…", "Downloading…"), tr("正在下载更新", "Downloading update")];
+    case "installing":
+      return [tr("安装中…", "Installing…"), tr("正在安装更新", "Installing update")];
+    case "restarting":
+      return [tr("重启中…", "Restarting…"), tr("正在重启切换版本", "Restarting to switch version")];
+    default:
+      return undefined;
+  }
+}
 
 /** Pure projection of the shared app-update store onto the titlebar capsule. */
 export function projectTitlebarUpdate(update: AppUpdateViewState): TitlebarUpdateView | null {
@@ -28,38 +36,73 @@ export function projectTitlebarUpdate(update: AppUpdateViewState): TitlebarUpdat
   if (update.reloadNeeded) {
     const target = tag(update.reloadVersion);
     return {
-      tone: "reload", label: target ? `刷新至 ${target}` : "刷新页面", short: "刷新", apply: true,
-      hint: target ? `服务已更新至 ${target}，点击刷新加载新版本` : "服务已更新，点击刷新加载新版本",
+      tone: "reload",
+      label: target ? tr(`刷新至 ${target}`, `Reload to ${target}`) : tr("刷新页面", "Reload page"),
+      short: tr("刷新", "Reload"),
+      apply: true,
+      hint: target
+        ? tr(`服务已更新至 ${target}，点击刷新加载新版本`, `Service updated to ${target}. Click to reload`)
+        : tr("服务已更新，点击刷新加载新版本", "Service updated. Click to reload"),
     };
   }
-  const busy = BUSY[status.state];
+  const busy = getBusyLabels(status.state);
   if (busy) {
     return {
-      tone: "busy", label: busy[0], short: busy[0], apply: false,
-      hint: `${busy[1]}${latest ? ` ${latest}` : ""}，点击查看进度`,
+      tone: "busy",
+      label: busy[0],
+      short: busy[0],
+      apply: false,
+      hint: tr(
+        `${busy[1]}${latest ? ` ${latest}` : ""}，点击查看进度`,
+        `${busy[1]}${latest ? ` ${latest}` : ""}. Click to view progress`,
+      ),
     };
   }
   if (status.state === "waiting_idle") {
     return {
-      tone: "ready", label: "新版本就绪", short: "就绪", apply: false,
-      hint: `${latest ? `新版本 ${latest} ` : "新版本"}已就绪，点击查看正在干活的话题，按需重启`,
+      tone: "ready",
+      label: tr("新版本就绪", "Update ready"),
+      short: tr("就绪", "Ready"),
+      apply: false,
+      hint: tr(
+        `${latest ? `新版本 ${latest} ` : "新版本"}已就绪，点击查看正在干活的话题，按需重启`,
+        `${latest ? `Version ${latest}` : "New version"} is ready. Click to view active topics and restart when ready`,
+      ),
     };
   }
   const actionError = flat(update.actionError);
   if (status.available && (status.state === "error" || actionError)) {
     const reason = actionError || flat(status.error);
     return {
-      tone: "error", label: "更新失败", short: "失败", apply: false,
-      hint: reason ? `更新失败：${reason}，点击查看原因并重试` : "更新失败，点击查看原因并重试",
+      tone: "error",
+      label: tr("更新失败", "Update failed"),
+      short: tr("失败", "Failed"),
+      apply: false,
+      hint: reason
+        ? tr(`更新失败：${reason}，点击查看原因并重试`, `Update failed: ${reason}. Click to inspect and retry`)
+        : tr("更新失败，点击查看原因并重试", "Update failed. Click to inspect and retry"),
     };
   }
   if (update.autoCheck === false || !status.available) return null;
   const current = tag(status.currentVersion);
   const canApply = status.canSelfUpdate === true;
-  const pair = current && latest ? `当前版本 ${current} → ${latest}` : latest ? `新版本 ${latest}` : current ? `当前版本 ${current}` : "发现可用更新";
+  const pair =
+    current && latest
+      ? tr(`当前版本 ${current} → ${latest}`, `Version ${current} → ${latest}`)
+      : latest
+        ? tr(`新版本 ${latest}`, `New version ${latest}`)
+        : current
+          ? tr(`当前版本 ${current}`, `Current version ${current}`)
+          : tr("发现可用更新", "Update available");
   return {
-    tone: "update", label: latest ? `更新 ${latest}` : "更新", short: "更新", apply: canApply,
-    hint: `${pair}，点击${canApply ? "一键下载安装" : "查看更新详情"}`,
+    tone: "update",
+    label: latest ? tr(`更新 ${latest}`, `Update ${latest}`) : tr("更新", "Update"),
+    short: tr("更新", "Update"),
+    apply: canApply,
+    hint: tr(
+      `${pair}，点击${canApply ? "一键下载安装" : "查看更新详情"}`,
+      `${pair}. Click to ${canApply ? "download and install" : "view details"}`,
+    ),
   };
 }
 

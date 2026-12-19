@@ -1,4 +1,5 @@
 import type { WorkDownloadResult } from "./api";
+import { tr } from "./i18n.ts";
 
 export interface WorkDownloadSaved {
   path: string;
@@ -36,7 +37,7 @@ export function workDownloadKey(workId: string, version: number): string {
 function errorMessage(err: unknown): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
   const msg = String(err ?? "").trim();
-  return msg || "未知错误";
+  return msg || tr("未知错误", "Unknown error");
 }
 
 export function createWorkDownloadController(

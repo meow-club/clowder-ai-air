@@ -19,6 +19,7 @@ import type { DetectedHarness, ModelOption } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { buildDefaultModelTooltip } from "../lib/modelPickerTooltip";
 import { EFFORT_SHORT, formatEffortShort, resolveEffortTier } from "../lib/topicEffort";
+import { tr, useI18n } from "../lib/i18n";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./ModelPickerPopover.css";
 
@@ -75,7 +76,7 @@ function normalizeModelOption(adapter: string, opt: ModelOption): NormalizedMode
 
   if (adapter === "claude") {
     if (!opt.id.includes("/")) {
-      group = "快捷槽位";
+      group = tr("快捷槽位", "Quick Aliases");
       const cap = opt.id.charAt(0).toUpperCase() + opt.id.slice(1);
       if (cleanName.toLowerCase() !== opt.id.toLowerCase() && cleanName !== cap) {
         subText = cleanName;
@@ -101,16 +102,16 @@ function normalizeModelOption(adapter: string, opt: ModelOption): NormalizedMode
     if (opt.id.startsWith("gemini-4")) group = "Gemini 4";
     else if (opt.id.includes("orchestrator")) group = "Orchestrator";
     else if (opt.id.startsWith("claude")) group = "Claude 5.5";
-    else group = "其他";
+    else group = tr("其他", "Other");
   } else if (!group) {
-    group = "可用模型";
+    group = tr("可用模型", "Available Models");
   }
 
   return {
     ...opt,
     cleanName,
     subText,
-    resolvedGroup: group || "可用模型",
+    resolvedGroup: group || tr("可用模型", "Available Models"),
   };
 }
 
@@ -120,7 +121,7 @@ export function getDisplayModelTitle(
   options: ModelOption[],
 ): string {
   const m = model.trim();
-  if (!m) return "CLI 默认";
+  if (!m) return tr("CLI 默认", "CLI Default");
   const opt = options.find((x) => x.id === m);
   if (!opt) return m;
   return normalizeModelOption(adapter, opt).cleanName;
@@ -155,6 +156,7 @@ export function ModelPickerPopover({
   onRefresh,
   onClose,
 }: ModelPickerPopoverProps) {
+  const { L, resolvedLocale } = useI18n();
   const popRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -212,7 +214,7 @@ export function ModelPickerPopover({
 
   const normalized = useMemo(
     () => options.map((o) => normalizeModelOption(adapter, o)),
-    [adapter, options],
+    [adapter, options, resolvedLocale],
   );
 
   const selectedOpt = useMemo(
@@ -280,22 +282,23 @@ export function ModelPickerPopover({
     return { groups: out, totalMatched: matched, renderedCount: rendered };
   }, [normalized, query, expandedGroups]);
 
+  const defaultGroupName = L("可用模型", "Available Models");
   const showDefaultRow =
     !query.trim() ||
-    "cli 默认 default".includes(query.trim().toLowerCase()) ||
+    L("cli 默认 default", "cli default 默认").includes(query.trim().toLowerCase()) ||
     defaultModelHint.toLowerCase().includes(query.trim().toLowerCase());
 
   const currentTitle = model
     ? selectedOpt?.cleanName || model
-    : "CLI 默认";
+    : L("CLI 默认", "CLI Default");
 
   const currentSub = !model
     ? defaultModelHint
-      ? `CLI 默认 · ${defaultModelHint}`
-      : `${getHarnessInfo(adapter).label} 默认模型`
+      ? L(`CLI 默认 · ${defaultModelHint}`, `CLI Default · ${defaultModelHint}`)
+      : L(`${getHarnessInfo(adapter).label} 默认模型`, `${getHarnessInfo(adapter).label} default model`)
     : selectedOpt && selectedOpt.subText && selectedOpt.subText !== currentTitle
       ? selectedOpt.subText
-      : `${getHarnessInfo(adapter).label} 指定模型`;
+      : L(`${getHarnessInfo(adapter).label} 指定模型`, `${getHarnessInfo(adapter).label} custom model`);
 
   const applyCustomModel = () => {
     const trimmed = customDraft.trim();
@@ -312,7 +315,7 @@ export function ModelPickerPopover({
       style={posStyle}
       onClick={(e) => e.stopPropagation()}
       role="dialog"
-      aria-label="选择模型与思考强度"
+      aria-label={L("选择模型与思考强度", "Select model and reasoning effort")}
     >
       {/* Top bar: Search + Custom ID toggle + Refresh */}
       <div className="model-pop-a-top">
@@ -321,14 +324,16 @@ export function ModelPickerPopover({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={
-            options.length > 0 ? `搜索 ${options.length} 个模型…` : "搜索模型…"
+            options.length > 0
+              ? L(`搜索 ${options.length} 个模型…`, `Search ${options.length} models…`)
+              : L("搜索模型…", "Search models…")
           }
           autoFocus
         />
         <button
           type="button"
           className={`model-pop-a-tool${showCustomInput ? " is-active" : ""}`}
-          title="手动输入自定义模型 ID"
+          title={L("手动输入自定义模型 ID", "Enter custom model ID")}
           onClick={() => setShowCustomInput((v) => !v)}
         >
           <SlidersHorizontal size={13} />
@@ -336,7 +341,7 @@ export function ModelPickerPopover({
         <button
           type="button"
           className="model-pop-a-tool"
-          title="重新从本机 CLI 拉取模型列表"
+          title={L("重新从本机 CLI 拉取模型列表", "Refresh models from local CLI")}
           onClick={onRefresh}
         >
           <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
@@ -355,7 +360,7 @@ export function ModelPickerPopover({
                 applyCustomModel();
               }
             }}
-            placeholder="输入模型 ID，回车应用…"
+            placeholder={L("输入模型 ID，回车应用…", "Enter model ID and press Enter…")}
             autoFocus
           />
           <button
@@ -363,7 +368,7 @@ export function ModelPickerPopover({
             className="btn primary model-pop-a-apply"
             onClick={applyCustomModel}
           >
-            应用
+            {L("应用", "Apply")}
           </button>
         </div>
       )}
@@ -382,7 +387,7 @@ export function ModelPickerPopover({
             }}
           >
             <span className="model-pop-a-row-main">
-              <span className="model-pop-a-row-name">CLI 默认</span>
+              <span className="model-pop-a-row-name">{L("CLI 默认", "CLI Default")}</span>
             </span>
             {defaultModelHint && (
               <span className="model-pop-a-row-meta">{defaultModelHint}</span>
@@ -392,12 +397,12 @@ export function ModelPickerPopover({
         )}
 
         {scanning && options.length === 0 && (
-          <div className="custom-pop-empty">正在读取本机 CLI 模型…</div>
+          <div className="custom-pop-empty">{L("正在读取本机 CLI 模型…", "Loading models from local CLI…")}</div>
         )}
 
         {!scanning && totalMatched === 0 && !showDefaultRow && (
           <div className="custom-pop-empty" style={{ textAlign: "center", padding: "14px 8px" }}>
-            没有匹配的模型
+            {L("没有匹配的模型", "No matching models")}
           </div>
         )}
 
@@ -409,7 +414,7 @@ export function ModelPickerPopover({
 
           return (
             <div key={g.name} className="model-pop-a-group">
-              {(groups.length > 1 || g.name !== "可用模型") && (
+              {(groups.length > 1 || g.name !== defaultGroupName) && (
                 <div className="model-pop-a-group-head">{g.name}</div>
               )}
               {visibleItems.map((opt) => {
@@ -431,7 +436,7 @@ export function ModelPickerPopover({
                   >
                     <span className="model-pop-a-row-main">
                       <span className="model-pop-a-row-name">{opt.cleanName}</span>
-                      {opt.isDefault && <span className="model-pop-badge">默认</span>}
+                      {opt.isDefault && <span className="model-pop-badge">{L("默认", "Default")}</span>}
                     </span>
                     {showMeta && (
                       <span className="model-pop-a-row-meta">{opt.subText}</span>
@@ -450,7 +455,7 @@ export function ModelPickerPopover({
                     setExpandedGroups((prev) => ({ ...prev, [g.name]: true }))
                   }
                 >
-                  <span>展开全部 {g.items.length} 项</span>
+                  <span>{L(`展开全部 ${g.items.length} 项`, `Show all ${g.items.length}`)}</span>
                   <ChevronDown size={12} />
                 </button>
               )}
@@ -460,7 +465,10 @@ export function ModelPickerPopover({
 
         {totalMatched > renderedCount && query.trim() !== "" && (
           <div className="custom-pop-empty">
-            已显示前 {renderedCount} / {totalMatched} 项，继续输入缩小范围
+            {L(
+              `已显示前 ${renderedCount} / ${totalMatched} 项，继续输入缩小范围`,
+              `Showing ${renderedCount} of ${totalMatched} — keep typing to narrow results`,
+            )}
           </div>
         )}
       </div>
@@ -482,7 +490,7 @@ export function ModelPickerPopover({
           <button
             type="button"
             className="model-pop-a-done"
-            title="完成"
+            title={L("完成", "Done")}
             onClick={onClose}
           >
             <Check size={14} color="var(--blue)" />
@@ -492,7 +500,7 @@ export function ModelPickerPopover({
         {availableEfforts.length > 0 && (
           <div className="model-pop-a-thinking">
             <div className="model-pop-a-thinking-head">
-              <span className="model-pop-a-thinking-title">思考强度</span>
+              <span className="model-pop-a-thinking-title">{L("思考强度", "Reasoning effort")}</span>
               <button
                 type="button"
                 className={`model-pop-a-thinking-reset${!reasoningEffort ? " is-default" : ""}`}
@@ -500,12 +508,12 @@ export function ModelPickerPopover({
               >
                 {!reasoningEffort
                   ? defaultEffortHint
-                    ? `已用默认 (${defaultEffortHint})`
-                    : "已用默认"
-                  : "恢复默认"}
+                    ? L(`已用默认 (${defaultEffortHint})`, `Default (${defaultEffortHint})`)
+                    : L("已用默认", "Default")
+                  : L("恢复默认", "Reset")}
               </button>
             </div>
-            <div className="model-pop-a-track" role="radiogroup" aria-label="思考强度">
+            <div className="model-pop-a-track" role="radiogroup" aria-label={L("思考强度", "Reasoning effort")}>
               {availableEfforts.map((lv) => {
                 const active = reasoningEffort === lv;
                 return (

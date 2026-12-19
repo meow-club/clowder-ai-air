@@ -2,6 +2,7 @@ import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, Eye, Maximize2 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
+import { useI18n } from "../../lib/i18n";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
 import { ZoomableLightbox } from "./MediaLightbox";
 import { MermaidBlock } from "./MermaidBlock";
@@ -51,6 +52,7 @@ function highlightCode(code: string, lang: string): string {
 }
 
 function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
+  const { L } = useI18n();
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [copied, setCopied] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
@@ -100,7 +102,9 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
   return (
     <div className="md-rich-block">
       <div className="md-block-head">
-        <span className="md-block-lang">SVG{streaming ? " · 生成中…" : ""}</span>
+        <span className="md-block-lang">
+          SVG{streaming ? L(" · 生成中…", " · Generating…") : ""}
+        </span>
         <div className="md-block-actions">
           {!streaming && sanitizedSvg && (
             <>
@@ -110,13 +114,13 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
                 onClick={() => setMode((m) => (m === "preview" ? "source" : "preview"))}
               >
                 {mode === "preview" ? <Code2 size={12} /> : <Eye size={12} />}
-                <span>{mode === "preview" ? "源码" : "预览"}</span>
+                <span>{mode === "preview" ? L("源码", "Source") : L("预览", "Preview")}</span>
               </button>
               <button
                 type="button"
                 className="md-head-btn"
                 onClick={() => setZoomOpen(true)}
-                title="全屏放大"
+                title={L("全屏放大", "Fullscreen")}
               >
                 <Maximize2 size={12} />
               </button>
@@ -124,7 +128,7 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
                 type="button"
                 className="md-head-btn"
                 onClick={handleDownloadSvg}
-                title="导出 SVG"
+                title={L("导出 SVG", "Export SVG")}
               >
                 <Download size={12} />
               </button>
@@ -136,7 +140,7 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
             onClick={handleCopy}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? "已复制" : "复制"}</span>
+            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
           </button>
         </div>
       </div>
@@ -145,7 +149,7 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
         <div
           className="md-svg-canvas"
           onClick={handleCanvasClick}
-          title="点击放大查看"
+          title={L("点击放大查看", "Click to zoom")}
         >
           <div
             className="md-svg-frame"
@@ -168,7 +172,7 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
 
       {zoomOpen && zoomSvg && (
         <ZoomableLightbox
-          title="SVG 预览"
+          title={L("SVG 预览", "SVG Preview")}
           naturalWidth={zoomSvg.width}
           naturalHeight={zoomSvg.height}
           onClose={() => setZoomOpen(false)}
@@ -177,10 +181,10 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
               type="button"
               className="md-head-btn"
               onClick={handleDownloadSvg}
-              title="导出 SVG"
+              title={L("导出 SVG", "Export SVG")}
             >
               <Download size={13} />
-              <span>导出</span>
+              <span>{L("导出", "Export")}</span>
             </button>
           }
         >
@@ -197,6 +201,7 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
 }
 
 function DiffBlock({ code }: { code: string }) {
+  const { L } = useI18n();
   const [copied, setCopied] = useState(false);
   const lines = useMemo(() => code.replace(/\n$/, "").split("\n"), [code]);
   const [expanded, setExpanded] = useState(lines.length <= COLLAPSE_LINE_THRESHOLD);
@@ -213,7 +218,12 @@ function DiffBlock({ code }: { code: string }) {
   return (
     <div className="md-code-block">
       <div className="md-block-head">
-        <span className="md-block-lang">diff · {lines.length} 行</span>
+        <span className="md-block-lang">
+          {L(
+            `diff · ${lines.length} 行`,
+            `diff · ${lines.length} ${lines.length === 1 ? "line" : "lines"}`,
+          )}
+        </span>
         <div className="md-block-actions">
           <button
             type="button"
@@ -221,7 +231,7 @@ function DiffBlock({ code }: { code: string }) {
             onClick={handleCopy}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? "已复制" : "复制"}</span>
+            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
           </button>
         </div>
       </div>
@@ -246,7 +256,11 @@ function DiffBlock({ code }: { code: string }) {
           onClick={() => setExpanded((v) => !v)}
         >
           {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          <span>{expanded ? "收起代码" : `展开全部 ${lines.length} 行`}</span>
+          <span>
+            {expanded
+              ? L("收起代码", "Collapse code")
+              : L(`展开全部 ${lines.length} 行`, `Show all ${lines.length} lines`)}
+          </span>
         </button>
       )}
     </div>
@@ -262,6 +276,7 @@ export const CodeBlock = memo(function CodeBlock({
   onFillComposer,
   onSendPrompt,
 }: CodeBlockProps) {
+  const { L } = useI18n();
   const { lang, isPreviewHint } = parseLanguage(className, meta);
   const [htmlPreviewMode, setHtmlPreviewMode] = useState<boolean>(isPreviewHint);
   const [copied, setCopied] = useState(false);
@@ -307,7 +322,7 @@ export const CodeBlock = memo(function CodeBlock({
       <HtmlVisualFrame
         html={normalized}
         topicId={topicId}
-        title="HTML 交互预览"
+        title={L("HTML 交互预览", "HTML Interactive Preview")}
         onFillComposer={onFillComposer}
         onSendPrompt={onSendPrompt}
         onToggleSource={() => setHtmlPreviewMode(false)}
@@ -328,7 +343,7 @@ export const CodeBlock = memo(function CodeBlock({
       <div className="md-block-head">
         <span className="md-block-lang">
           {lang || "text"}
-          {isHtml && isPreviewHint && streaming ? " · 生成交互视图中…" : ""}
+          {isHtml && isPreviewHint && streaming ? L(" · 生成交互视图中…", " · Generating preview…") : ""}
         </span>
         <div className="md-block-actions">
           {isHtml && !streaming && (
@@ -336,10 +351,10 @@ export const CodeBlock = memo(function CodeBlock({
               type="button"
               className="md-head-btn"
               onClick={() => setHtmlPreviewMode(true)}
-              title="在沙箱中交互预览"
+              title={L("在沙箱中交互预览", "Interactive sandbox preview")}
             >
               <Eye size={12} />
-              <span>预览</span>
+              <span>{L("预览", "Preview")}</span>
             </button>
           )}
           <button
@@ -348,7 +363,7 @@ export const CodeBlock = memo(function CodeBlock({
             onClick={handleCopy}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? "已复制" : "复制"}</span>
+            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
           </button>
         </div>
       </div>
@@ -367,7 +382,11 @@ export const CodeBlock = memo(function CodeBlock({
           onClick={() => setExpanded((v) => !v)}
         >
           {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          <span>{expanded ? "收起代码" : `展开全部 ${lineCount} 行`}</span>
+          <span>
+            {expanded
+              ? L("收起代码", "Collapse code")
+              : L(`展开全部 ${lineCount} 行`, `Show all ${lineCount} lines`)}
+          </span>
         </button>
       )}
     </div>

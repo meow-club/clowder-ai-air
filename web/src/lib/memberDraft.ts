@@ -1,4 +1,5 @@
 import type { Agent } from "./api";
+import { tr } from "./i18n.ts";
 
 export interface MemberSavePayload {
   name?: string;
@@ -33,7 +34,7 @@ export function buildMemberUpdatePayload(
   const displayName = draft.displayName.trim();
   const rawName = draft.name.trim();
   if (!displayName && !rawName) {
-    return { ok: false, error: "请填写成员名称" };
+    return { ok: false, error: tr("请填写成员名称", "Please enter a member name") };
   }
   const name = rawName || deriveMentionHandle(displayName);
   const resolvedDisplay = displayName || name;

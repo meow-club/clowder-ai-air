@@ -4,6 +4,7 @@ import {
   api,
   STATUS_META,
   type Agent,
+  type Locale,
   type MessageSearchHit,
   type Project,
   type SearchResult,
@@ -11,6 +12,7 @@ import {
   type TopicSearchHit,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { formatLocaleTag, useI18n } from "../lib/i18n";
 import { WorkingIndicator } from "./WorkingIndicator";
 import "./SearchModal.css";
 
@@ -26,7 +28,7 @@ type FlatItem =
   | { kind: "topic"; key: string; hit: TopicSearchHit }
   | { kind: "message"; key: string; hit: MessageSearchHit };
 
-function formatShortTime(iso: string): string {
+function formatShortTime(iso: string, locale: Locale): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   const now = new Date();
@@ -34,10 +36,11 @@ function formatShortTime(iso: string): string {
     d.getFullYear() === now.getFullYear() &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate();
+  const tag = formatLocaleTag(locale);
   if (sameDay) {
-    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    return d.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit" });
   }
-  return d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+  return d.toLocaleDateString(tag, { month: "numeric", day: "numeric" });
 }
 
 function escapeRegExp(s: string): string {
@@ -71,6 +74,7 @@ export function SearchModal({
   onJump,
   onClose,
 }: SearchModalProps) {
+  const { L, resolvedLocale } = useI18n();
   const [query, setQuery] = useState(initialQuery);
   const [projectId, setProjectId] = useState("");
   const [archivedOnly, setArchivedOnly] = useState(false);
@@ -226,21 +230,26 @@ export function SearchModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="search-modal" role="dialog" aria-modal="true" aria-label="全局搜索猫咖话题与消息">
+      <div
+        className="search-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={L("全局搜索猫咖话题与消息", "Search Clowder topics and messages")}
+      >
         <div className="search-input-row">
           <Search size={15} className="search-input-icon" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索猫咖话题与消息内容…"
-            aria-label="搜索关键词"
+            placeholder={L("搜索猫咖话题与消息内容…", "Search topics and messages…")}
+            aria-label={L("搜索关键词", "Search query")}
           />
           {query && (
             <button
               type="button"
               className="sb-search-clear"
-              title="清空"
+              title={L("清空", "Clear")}
               onClick={() => {
                 setQuery("");
                 inputRef.current?.focus();
@@ -258,7 +267,7 @@ export function SearchModal({
             className={`search-chip is-scope${!archivedOnly ? " is-active" : ""}`}
             onClick={() => setArchivedOnly(false)}
           >
-            全部
+            {L("全部", "All")}
           </button>
           <button
             type="button"
@@ -266,7 +275,7 @@ export function SearchModal({
             onClick={() => setArchivedOnly((v) => !v)}
           >
             <Archive size={11.5} />
-            <span>已归档</span>
+            <span>{L("已归档", "Archived")}</span>
           </button>
           {projects.length > 1 && (
             <>
@@ -276,7 +285,7 @@ export function SearchModal({
                 className={`search-chip${projectId === "" ? " is-active" : ""}`}
                 onClick={() => setProjectId("")}
               >
-                全部项目
+                {L("全部项目", "All Projects")}
               </button>
               {projects.map((p) => (
                 <button
@@ -295,38 +304,49 @@ export function SearchModal({
         <div className="search-results">
           {!trimmed && !archivedOnly && (
             <div className="search-empty">
-              输入关键词实时检索全部话题与消息（含已归档），或点击上方「已归档」浏览历史
+              {L(
+                "输入关键词实时检索全部话题与消息（含已归档），或点击上方「已归档」浏览历史",
+                "Type to search all topics and messages (including archived), or click Archived above to browse history",
+              )}
             </div>
           )}
 
           {!trimmed && archivedOnly && loading && items.length === 0 && (
-            <div className="search-empty">加载已归档话题…</div>
+            <div className="search-empty">{L("加载已归档话题…", "Loading archived topics…")}</div>
           )}
 
           {!trimmed && archivedOnly && !loading && items.length === 0 && (
-            <div className="search-empty">暂无已归档的话题</div>
+            <div className="search-empty">{L("暂无已归档的话题", "No archived topics")}</div>
           )}
 
           {trimmed && loading && items.length === 0 && (
-            <div className="search-empty">搜索中…</div>
+            <div className="search-empty">{L("搜索中…", "Searching…")}</div>
           )}
 
           {trimmed && !loading && items.length === 0 && (
             <div className="search-empty">
-              没有找到与「{trimmed}」相关的{archivedOnly ? "已归档" : ""}话题或消息
+              {archivedOnly
+                ? L(
+                    `没有找到与「${trimmed}」相关的已归档话题或消息`,
+                    `No archived topics or messages matching "${trimmed}"`,
+                  )
+                : L(
+                    `没有找到与「${trimmed}」相关的话题或消息`,
+                    `No topics or messages matching "${trimmed}"`,
+                  )}
             </div>
           )}
 
           {displayTopics.length > 0 && (
             <div className="search-group">
               <div className="search-group-label">
-                {!trimmed && archivedOnly ? "已归档话题" : "话题"}
+                {!trimmed && archivedOnly ? L("已归档话题", "Archived Topics") : L("话题", "Topics")}
               </div>
               {displayTopics.map((t, idx) => {
                 const st = STATUS_META[t.status] ?? STATUS_META.idle;
                 const projLabel =
                   t.projects && t.projects.length > 1
-                    ? "跨仓"
+                    ? L("跨仓", "Multi-repo")
                     : t.projects && t.projects.length === 1
                       ? t.projects[0].name
                       : "";
@@ -356,10 +376,10 @@ export function SearchModal({
                       )}
                       <span className="search-row-title">{highlightText(t.title, trimmed)}</span>
                       {t.archived && !archivedOnly && (
-                        <span className="search-row-archived">已归档</span>
+                        <span className="search-row-archived">{L("已归档", "Archived")}</span>
                       )}
                       {projLabel && <span className="search-row-tag">{projLabel}</span>}
-                      <span className="search-row-time">{formatShortTime(t.updatedAt)}</span>
+                      <span className="search-row-time">{formatShortTime(t.updatedAt, resolvedLocale)}</span>
                     </div>
                   </button>
                 );
@@ -369,19 +389,19 @@ export function SearchModal({
 
           {result.messages.length > 0 && (
             <div className="search-group">
-              <div className="search-group-label">消息</div>
+              <div className="search-group-label">{L("消息", "Messages")}</div>
               {result.messages.map((m, idx) => {
                 const flatIdx = topicCount + idx;
                 const sender =
                   m.senderType === "user"
-                    ? "你"
+                    ? L("你", "You")
                     : m.senderType === "event"
-                      ? `事件 · ${m.senderName || "外部"}`
+                      ? L(`事件 · ${m.senderName || "外部"}`, `Event · ${m.senderName || "External"}`)
                       : m.senderType === "schedule"
-                        ? `定时 · ${m.senderName || "任务"}`
+                        ? L(`定时 · ${m.senderName || "任务"}`, `Schedule · ${m.senderName || "Job"}`)
                         : m.agentId
-                        ? agentMap.get(m.agentId)?.displayName ?? m.senderName ?? m.agentId
-                        : m.senderName || "系统";
+                          ? agentMap.get(m.agentId)?.displayName ?? m.senderName ?? m.agentId
+                          : m.senderName || L("系统", "System");
                 return (
                   <button
                     key={m.messageId}
@@ -397,13 +417,13 @@ export function SearchModal({
                       <MessageSquare size={12.5} className="search-row-icon" />
                       <span className="search-row-title">{m.topicTitle}</span>
                       {m.archived && !archivedOnly && (
-                        <span className="search-row-archived">已归档</span>
+                        <span className="search-row-archived">{L("已归档", "Archived")}</span>
                       )}
                       <span className="search-row-sender">
                         {sender}
-                        {m.channel === "dm" ? " · 私聊" : ""}
+                        {m.channel === "dm" ? L(" · 私聊", " · DM") : ""}
                       </span>
-                      <span className="search-row-time">{formatShortTime(m.createdAt)}</span>
+                      <span className="search-row-time">{formatShortTime(m.createdAt, resolvedLocale)}</span>
                     </div>
                     <div className="search-row-snippet">{highlightText(m.snippet, trimmed)}</div>
                   </button>
@@ -414,9 +434,9 @@ export function SearchModal({
         </div>
 
         <div className="search-footer">
-          <span>↑↓ 选择</span>
-          <span>Enter 跳转</span>
-          <span>Esc 关闭</span>
+          <span>{L("↑↓ 选择", "↑↓ Navigate")}</span>
+          <span>{L("Enter 跳转", "Enter Open")}</span>
+          <span>{L("Esc 关闭", "Esc Close")}</span>
         </div>
       </div>
     </div>

@@ -1,7 +1,8 @@
 import {
   ArrowUpRight, FileCode2, FileImage, FileSpreadsheet, FileText, Film, Music, Presentation,
 } from "lucide-react";
-import type { Work, WorkCardRef } from "../lib/api";
+import type { Locale, Work, WorkCardRef } from "../lib/api";
+import { getActiveLocale, tr, useI18n } from "../lib/i18n";
 import "./MessageWorkCard.css";
 
 export type OpenWork = (workId: string, version?: number, ref?: WorkCardRef) => void;
@@ -13,7 +14,7 @@ interface MessageWorkCardProps {
   onOpenWork: OpenWork;
 }
 
-function workFormat({ fileName, kind }: WorkCardRef) {
+function workFormat({ fileName, kind }: WorkCardRef, locale: Locale) {
   const ext = fileName.split(".").pop()?.toLowerCase();
   switch (ext) {
     case "doc": case "docx": return ["Word", FileText, "blue"] as const;
@@ -22,21 +23,31 @@ function workFormat({ fileName, kind }: WorkCardRef) {
     case "pdf": return ["PDF", FileText, "danger"] as const;
     case "html": case "htm": return ["HTML", FileCode2, "blue"] as const;
   }
-  if (kind === "image") return ["图片", FileImage, "green"] as const;
+  if (kind === "image") return [tr("图片", "Image", locale), FileImage, "green"] as const;
   if (kind === "media") return /\.(mp4|webm|mov|avi|mkv|m4v)$/i.test(fileName)
-    ? ["视频", Film, "amber"] as const : ["音频", Music, "blue"] as const;
-  return ["文档", FileText, "blue"] as const;
+    ? [tr("视频", "Video", locale), Film, "amber"] as const : [tr("音频", "Audio", locale), Music, "blue"] as const;
+  return [tr("文档", "Document", locale), FileText, "blue"] as const;
 }
 
 export function MessageWorkCard({ workRef, work, publisherName, onOpenWork }: MessageWorkCardProps) {
-  const [format, Icon, tone] = workFormat(workRef);
+  let resolvedLocale = getActiveLocale();
+  try {
+    resolvedLocale = useI18n().resolvedLocale;
+  } catch {
+    // Allow direct unit-test invocation outside React render.
+  }
+  const [format, Icon, tone] = workFormat(workRef, resolvedLocale);
   const title = work?.title || workRef.title || workRef.fileName;
   const detail = workRef.note || publisherName || (workRef.fileName !== title ? workRef.fileName : "");
   return (
     <button
       type="button"
       className="msg-work-card"
-      title={`打开「${title}」 v${workRef.version}${detail ? " · " + detail : ""}`}
+      title={tr(
+        `打开「${title}」 v${workRef.version}${detail ? " · " + detail : ""}`,
+        `Open “${title}” v${workRef.version}${detail ? " · " + detail : ""}`,
+        resolvedLocale,
+      )}
       onClick={() => onOpenWork(workRef.workId, workRef.version, workRef)}
     >
       <span className="msg-work-icon" style={{ color: `var(--${tone})` }}>

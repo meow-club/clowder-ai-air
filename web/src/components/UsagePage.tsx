@@ -15,6 +15,7 @@ import {
   api,
   subscribeGlobalEvents,
   usageRequestsCsvUrl,
+  type Locale,
   type UsageBucket,
   type UsageHeatmapDay,
   type UsageHeatmapResponse,
@@ -27,6 +28,7 @@ import {
   type UsageSettings,
   type UsageSummaryResponse,
 } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { TOOLTIP_ANCHOR_GAP_PX, TOOLTIP_VIEWPORT_PAD_PX } from "../lib/tooltip";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
@@ -97,16 +99,16 @@ function fmtDuration(ms: number): string {
   return `${h}h ${m % 60}m`;
 }
 
-function fmtResetCountdown(iso?: string, nowMs = Date.now()): string {
+function fmtResetCountdown(iso?: string, nowMs = Date.now(), locale?: Locale): string {
   if (!iso) return "";
   const diff = new Date(iso).getTime() - nowMs;
-  if (Number.isNaN(diff) || diff <= 0) return "即将重置";
+  if (Number.isNaN(diff) || diff <= 0) return tr("即将重置", "Resets soon", locale);
   const mins = Math.floor(diff / 60000);
-  if (mins < 60) return `${mins}m 后重置`;
+  if (mins < 60) return tr(`${mins}m 后重置`, `Resets in ${mins}m`, locale);
   const hrs = Math.floor(mins / 60);
-  if (hrs < 48) return `${hrs}h ${mins % 60}m 后重置`;
+  if (hrs < 48) return tr(`${hrs}h ${mins % 60}m 后重置`, `Resets in ${hrs}h ${mins % 60}m`, locale);
   const days = Math.floor(hrs / 24);
-  return `${days}d ${hrs % 24}h 后重置`;
+  return tr(`${days}d ${hrs % 24}h 后重置`, `Resets in ${days}d ${hrs % 24}h`, locale);
 }
 
 function maskAccount(s?: string): string {
@@ -198,6 +200,7 @@ function heatmapCacheKey(params: {
 }
 
 export function UsagePage({ onJumpToTopic }: UsagePageProps) {
+  const { L } = useI18n();
   const [tab, setTab] = useState<UsageTab>("overview");
   const [period, setPeriod] = useState<PeriodPreset>("30d");
   const [customFrom, setCustomFrom] = useState(() => {
@@ -511,12 +514,12 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
     <div className="usage-page">
       {/* Top Bar */}
       <header className="usage-topbar">
-        <div className="usage-segs" role="tablist" aria-label="用量视图">
+        <div className="usage-segs" role="tablist" aria-label={L("用量视图", "Usage views")}>
           {(
             [
-              ["overview", "概览"],
-              ["requests", "明细"],
-              ["topics", "话题"],
+              ["overview", L("概览", "Overview")],
+              ["requests", L("明细", "Requests")],
+              ["topics", L("话题", "Topics")],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -532,15 +535,15 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
           ))}
         </div>
 
-        <div className="usage-segs" role="group" aria-label="时间范围">
+        <div className="usage-segs" role="group" aria-label={L("时间范围", "Date range")}>
           {(
             [
-              ["today", "今天"],
+              ["today", L("今天", "Today")],
               ["24h", "24h"],
-              ["7d", "7 天"],
-              ["30d", "30 天"],
-              ["all", "全部"],
-              ["custom", "自定义"],
+              ["7d", L("7 天", "7d")],
+              ["30d", L("30 天", "30d")],
+              ["all", L("全部", "All")],
+              ["custom", L("自定义", "Custom")],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -565,7 +568,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
               className="usage-date-input"
               value={customFrom}
               onChange={(e) => setCustomFrom(e.target.value)}
-              aria-label="开始日期"
+              aria-label={L("开始日期", "Start date")}
             />
             <span>→</span>
             <input
@@ -573,7 +576,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
               className="usage-date-input"
               value={customTo}
               onChange={(e) => setCustomTo(e.target.value)}
-              aria-label="结束日期"
+              aria-label={L("结束日期", "End date")}
             />
           </div>
         )}
@@ -585,7 +588,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
             type="button"
             className="usage-pill-btn"
             onClick={() => void toggleCurrency()}
-            title="切换显示币种（USD / CNY）"
+            title={L("切换显示币种（USD / CNY）", "Switch currency (USD / CNY)")}
           >
             {currency === "USD" ? "$ USD" : "¥ CNY"}
           </button>
@@ -595,15 +598,15 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
             className="usage-pill-btn"
             onClick={handleRefreshAll}
             disabled={summaryLoading || refreshingAllQuotas}
-            title="刷新用量与本机额度"
+            title={L("刷新用量与本机额度", "Refresh usage and local quotas")}
           >
             <RefreshCw size={12.5} className={summaryLoading || refreshingAllQuotas ? "usage-spin" : ""} />
-            <span>刷新</span>
+            <span>{L("刷新", "Refresh")}</span>
           </button>
 
-          <div className="usage-cost-hero" title="按官方标价及自定义单价估算">
+          <div className="usage-cost-hero" title={L("按官方标价及自定义单价估算", "Estimated from list and custom token prices")}>
             <span className="usage-cost-val">≈ {heroCost}</span>
-            <span className="usage-cost-note">标价</span>
+            <span className="usage-cost-note">{L("标价", "Est.")}</span>
           </div>
         </div>
       </header>
@@ -793,6 +796,7 @@ function OverviewTab({
   onDrillModel,
   onDrillProject,
 }: OverviewTabProps) {
+  const { L } = useI18n();
   const totals = summary?.totals;
 
   const sortGroups = <T extends { totals: { totalTokens: number; costUsd: number; calls: number } }>(
@@ -831,14 +835,23 @@ function OverviewTab({
         <section>
           <div className="usage-sec-head" style={{ marginBottom: 10 }}>
             <span className="usage-sec-title" style={{ cursor: "default" }}>
-              本机订阅额度
+              {L("本机订阅额度", "Local Quotas")}
               <span className="usage-sec-count">{cards.length}</span>
-              <span className="usage-quota-legend" title="圆点滑块位置代表当前时间下按匀速消耗的预期比例">
-                圆点为匀速预期
+              <span
+                className="usage-quota-legend"
+                title={L(
+                  "圆点滑块位置代表当前时间下按匀速消耗的预期比例",
+                  "Dot marker shows expected linear pace at the current time",
+                )}
+              >
+                {L("圆点为匀速预期", "Dot = linear pace")}
               </span>
               {quotas?.refreshing && cards.length > 0 && (
-                <span className="usage-quota-legend" title="正在后台静默拉取最新订阅额度">
-                  · 后台更新中…
+                <span
+                  className="usage-quota-legend"
+                  title={L("正在后台静默拉取最新订阅额度", "Refreshing latest quotas in the background")}
+                >
+                  {L("· 后台更新中…", "· Updating…")}
                 </span>
               )}
             </span>
@@ -847,18 +860,18 @@ function OverviewTab({
                 type="button"
                 className="usage-pill-btn"
                 onClick={onToggleQuotaMode}
-                title="切换显示剩余比例或已用比例"
+                title={L("切换显示剩余比例或已用比例", "Toggle between remaining and used percentage")}
               >
-                {quotaShowRemaining ? "显示剩余" : "显示已用"}
+                {quotaShowRemaining ? L("显示剩余", "Remaining") : L("显示已用", "Used")}
               </button>
               <button
                 type="button"
                 className={`usage-pill-btn${maskAccounts ? " is-active" : ""}`}
                 onClick={onToggleMask}
-                title="截图前隐藏账号邮箱"
+                title={L("截图前隐藏账号邮箱", "Mask account emails before sharing screenshots")}
               >
                 {maskAccounts ? <EyeOff size={12.5} /> : <Eye size={12.5} />}
-                <span>{maskAccounts ? "已打码" : "隐藏账号"}</span>
+                <span>{maskAccounts ? L("已打码", "Masked") : L("隐藏账号", "Mask accounts")}</span>
               </button>
             </div>
           </div>
@@ -866,7 +879,10 @@ function OverviewTab({
           <div className="usage-quotas-grid">
             {cards.length === 0 && quotasLoading ? (
               <div className="usage-quota-card" style={{ color: "var(--ink-3)", fontSize: 12.5 }}>
-                正在读取本机 CLI 订阅额度（Codex / Antigravity / Claude）…
+                {L(
+                  "正在读取本机 CLI 订阅额度（Codex / Antigravity / Claude）…",
+                  "Loading local CLI quotas (Codex / Antigravity / Claude)…",
+                )}
               </div>
             ) : (
               cards.map((card) => (
@@ -886,20 +902,28 @@ function OverviewTab({
       )}
 
       {/* 4-column Magpie KPI strip */}
-      <section className="usage-kpi-strip" aria-label="核心用量指标">
+      <section className="usage-kpi-strip" aria-label={L("核心用量指标", "Key usage metrics")}>
         <div className="usage-kpi-cell">
           <div className="usage-kpi-val">{totals ? fmtNum(totals.totalTokens) : loading ? "…" : "0"}</div>
-          <div className="usage-kpi-label">TOKEN</div>
+          <div className="usage-kpi-label">{L("TOKEN", "TOKENS")}</div>
           <div className="usage-kpi-sub">
-            输入 {fmtNum(totals?.inputTokens ?? 0)} · 输出 {fmtNum(totals?.outputTokens ?? 0)}
+            {L(
+              `输入 ${fmtNum(totals?.inputTokens ?? 0)} · 输出 ${fmtNum(totals?.outputTokens ?? 0)}`,
+              `In ${fmtNum(totals?.inputTokens ?? 0)} · Out ${fmtNum(totals?.outputTokens ?? 0)}`,
+            )}
           </div>
         </div>
         <div className="usage-kpi-cell">
           <div className="usage-kpi-val">{totals ? fmtNum(totals.cacheReadTokens) : "0"}</div>
-          <div className="usage-kpi-label">缓存读取</div>
+          <div className="usage-kpi-label">{L("缓存读取", "CACHE READ")}</div>
           <div className="usage-kpi-sub">
-            命中率 {Math.round((totals?.cacheHitRate ?? 0) * 100)}%
-            {(totals?.cacheWriteTokens ?? 0) > 0 ? ` · 写入 ${fmtNum(totals?.cacheWriteTokens ?? 0)}` : ""}
+            {L(
+              `命中率 ${Math.round((totals?.cacheHitRate ?? 0) * 100)}%`,
+              `Hit rate ${Math.round((totals?.cacheHitRate ?? 0) * 100)}%`,
+            )}
+            {(totals?.cacheWriteTokens ?? 0) > 0
+              ? L(` · 写入 ${fmtNum(totals?.cacheWriteTokens ?? 0)}`, ` · Write ${fmtNum(totals?.cacheWriteTokens ?? 0)}`)
+              : ""}
           </div>
         </div>
         <div className="usage-kpi-cell">
@@ -911,20 +935,30 @@ function OverviewTab({
                 : "—"}
           </div>
           <div className="usage-kpi-label">
-            {totals && totals.reasoningTokens > 0 ? "推理 TOKEN" : "输出速度"}
+            {totals && totals.reasoningTokens > 0
+              ? L("推理 TOKEN", "REASONING")
+              : L("输出速度", "SPEED")}
           </div>
           <div className="usage-kpi-sub">
             {totals && totals.medianTps > 0
-              ? `中位 ${totals.medianTps} tok/s · 首字 ${fmtDuration(totals.medianTtftMs)}`
-              : `累计耗时 ${fmtDuration(totals?.durationMs ?? 0)}`}
+              ? L(
+                  `中位 ${totals.medianTps} tok/s · 首字 ${fmtDuration(totals.medianTtftMs)}`,
+                  `Median ${totals.medianTps} tok/s · TTFT ${fmtDuration(totals.medianTtftMs)}`,
+                )
+              : L(
+                  `累计耗时 ${fmtDuration(totals?.durationMs ?? 0)}`,
+                  `Total time ${fmtDuration(totals?.durationMs ?? 0)}`,
+                )}
           </div>
         </div>
         <div className="usage-kpi-cell">
           <div className="usage-kpi-val">{totals ? fmtExact(totals.calls) : "0"}</div>
-          <div className="usage-kpi-label">次调用</div>
+          <div className="usage-kpi-label">{L("次调用", "CALLS")}</div>
           <div className="usage-kpi-sub">
-            {summary?.activeTopics ?? 0} 个话题
-            {(totals?.errors ?? 0) > 0 ? ` · ${totals?.errors} 次异常` : ""}
+            {L(`${summary?.activeTopics ?? 0} 个话题`, `${summary?.activeTopics ?? 0} topics`)}
+            {(totals?.errors ?? 0) > 0
+              ? L(` · ${totals?.errors} 次异常`, ` · ${totals?.errors} errors`)
+              : ""}
           </div>
         </div>
       </section>
@@ -942,15 +976,22 @@ function OverviewTab({
       {summary && summary.unpricedModels.length > 0 && (
         <div className="usage-sec-head" style={{ fontSize: 12, color: "var(--amber)" }}>
           <span>
-            {summary.unpricedModels.length} 个模型暂无官方标价（{summary.unpricedModels.slice(0, 3).join("、")}
-            {summary.unpricedModels.length > 3 ? "…" : ""}），可在下方模型清单点击单价标签自定义价格。
+            {L(
+              `${summary.unpricedModels.length} 个模型暂无官方标价（${summary.unpricedModels.slice(0, 3).join("、")}${summary.unpricedModels.length > 3 ? "…" : ""}），可在下方模型清单点击单价标签自定义价格。`,
+              `${summary.unpricedModels.length} models have no list price (${summary.unpricedModels.slice(0, 3).join(", ")}${summary.unpricedModels.length > 3 ? "…" : ""}). Click a price tag below to set custom rates.`,
+            )}
           </span>
         </div>
       )}
 
       {/* Breakdown sort bar + collapsible sections */}
       {totals && totals.calls === 0 && !loading ? (
-        <div className="usage-empty">当前时间范围内还没有猫咖对话调用记录，试试切换到「全部」或先和成员聊几句。</div>
+        <div className="usage-empty">
+          {L(
+            "当前时间范围内还没有猫咖对话调用记录，试试切换到「全部」或先和成员聊几句。",
+            "No usage records in this range yet. Try switching to “All” or start a chat first.",
+          )}
+        </div>
       ) : (
         <>
           {/* Agents Breakdown */}
@@ -962,17 +1003,17 @@ function OverviewTab({
                 onClick={() => onToggleCollapse("agents")}
               >
                 {collapsed.agents ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                <span>成员</span>
+                <span>{L("成员", "Members")}</span>
                 <span className="usage-sec-count">{agents.length}</span>
               </button>
               <div className="usage-sec-actions">
                 <div className="usage-segs">
                   {(
                     [
-                      ["tokens", "Token"],
-                      ["cost", "花费"],
-                      ["calls", "调用"],
-                      ["name", "名称"],
+                      ["tokens", L("Token", "Tokens")],
+                      ["cost", L("花费", "Cost")],
+                      ["calls", L("调用", "Calls")],
+                      ["name", L("名称", "Name")],
                     ] as const
                   ).map(([k, lbl]) => (
                     <button
@@ -1001,7 +1042,7 @@ function OverviewTab({
                       key={ag.agentId}
                       className="usage-list-row is-clickable"
                       onClick={() => onDrillAgent(ag.agentId)}
-                      title="点击查看该成员的调用明细"
+                      title={L("点击查看该成员的调用明细", "View request details for this member")}
                     >
                       <div className="usage-row-who">
                         <span
@@ -1011,7 +1052,8 @@ function OverviewTab({
                         <div className="usage-row-text">
                           <span className="usage-row-name">{ag.name}</span>
                           <span className="usage-row-sub">
-                            {ag.adapter || "cli"} · 缓存命中 {Math.round(ag.totals.cacheHitRate * 100)}%
+                            {ag.adapter || "cli"} · {L("缓存命中", "Cache hit")}{" "}
+                            {Math.round(ag.totals.cacheHitRate * 100)}%
                             {ag.totals.medianTps > 0 ? ` · ${ag.totals.medianTps} tok/s` : ""}
                           </span>
                         </div>
@@ -1031,14 +1073,16 @@ function OverviewTab({
                       <div className="usage-row-metrics">
                         <div className="usage-row-metric">
                           <span className="usage-row-metric-main">{fmtNum(ag.totals.totalTokens)}</span>
-                          <span className="usage-row-metric-sub">{ag.totals.calls} 次</span>
+                          <span className="usage-row-metric-sub">
+                            {L(`${ag.totals.calls} 次`, `${ag.totals.calls} calls`)}
+                          </span>
                         </div>
                         <div className="usage-row-metric">
                           <span className="usage-row-metric-main">
                             {fmtMoney(ag.totals.costUsd, currency, usdToCny)}
                           </span>
                           <span className="usage-row-metric-sub">
-                            出 {fmtNum(ag.totals.outputTokens)}
+                            {L(`出 ${fmtNum(ag.totals.outputTokens)}`, `Out ${fmtNum(ag.totals.outputTokens)}`)}
                           </span>
                         </div>
                       </div>
@@ -1058,7 +1102,7 @@ function OverviewTab({
                 onClick={() => onToggleCollapse("models")}
               >
                 {collapsed.models ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                <span>模型</span>
+                <span>{L("模型", "Models")}</span>
                 <span className="usage-sec-count">{models.length}</span>
               </button>
             </div>
@@ -1073,27 +1117,30 @@ function OverviewTab({
                         : 0;
                   const priceLabel =
                     m.priceSource === "custom"
-                      ? "自定义价"
+                      ? L("自定义价", "Custom")
                       : m.priceSource === "unpriced"
-                        ? "设单价"
+                        ? L("设单价", "Set price")
                         : m.price
                           ? `$${m.price.input}/$${m.price.output}`
-                          : "单价";
+                          : L("单价", "Price");
                   return (
                     <div
                       key={m.model || "__unknown__"}
                       className="usage-list-row is-clickable"
                       onClick={() => onDrillModel(m.model || "__unknown__")}
-                      title="点击查看该模型的调用明细"
+                      title={L("点击查看该模型的调用明细", "View request details for this model")}
                     >
                       <div className="usage-row-who">
                         <div className="usage-row-text">
                           <span className="usage-row-name">
-                            {m.displayName || m.model || "未记录模型"}
+                            {m.displayName || m.model || L("未记录模型", "Unknown model")}
                           </span>
                           <span className="usage-row-sub">
                             {m.model && m.displayName && m.displayName !== m.model ? `${m.model} · ` : ""}
-                            {m.model ? (m.adapter || "model") : "早期历史记录未存模型名"} · 缓存命中 {Math.round(m.totals.cacheHitRate * 100)}%
+                            {m.model
+                              ? m.adapter || "model"
+                              : L("早期历史记录未存模型名", "Legacy record without model name")}{" "}
+                            · {L("缓存命中", "Cache hit")} {Math.round(m.totals.cacheHitRate * 100)}%
                           </span>
                         </div>
                       </div>
@@ -1121,7 +1168,10 @@ function OverviewTab({
                               e.stopPropagation();
                               onEditModelPrice(m);
                             }}
-                            title="自定义该模型的每百万 Token 单价（USD）"
+                            title={L(
+                              "自定义该模型的每百万 Token 单价（USD）",
+                              "Set custom USD / 1M token pricing for this model",
+                            )}
                           >
                             <Tag size={11} />
                             <span>{priceLabel}</span>
@@ -1129,14 +1179,16 @@ function OverviewTab({
                         )}
                         <div className="usage-row-metric">
                           <span className="usage-row-metric-main">{fmtNum(m.totals.totalTokens)}</span>
-                          <span className="usage-row-metric-sub">{m.totals.calls} 次</span>
+                          <span className="usage-row-metric-sub">
+                            {L(`${m.totals.calls} 次`, `${m.totals.calls} calls`)}
+                          </span>
                         </div>
                         <div className="usage-row-metric">
                           <span className="usage-row-metric-main">
                             {fmtMoney(m.totals.costUsd, currency, usdToCny)}
                           </span>
                           <span className="usage-row-metric-sub">
-                            出 {fmtNum(m.totals.outputTokens)}
+                            {L(`出 ${fmtNum(m.totals.outputTokens)}`, `Out ${fmtNum(m.totals.outputTokens)}`)}
                           </span>
                         </div>
                       </div>
@@ -1157,7 +1209,7 @@ function OverviewTab({
                   onClick={() => onToggleCollapse("projects")}
                 >
                   {collapsed.projects ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                  <span>项目</span>
+                  <span>{L("项目", "Projects")}</span>
                   <span className="usage-sec-count">{projects.length}</span>
                 </button>
               </div>
@@ -1175,13 +1227,16 @@ function OverviewTab({
                         key={p.projectId}
                         className="usage-list-row is-clickable"
                         onClick={() => onDrillProject(p.projectId)}
-                        title="点击查看该项目的调用明细"
+                        title={L("点击查看该项目的调用明细", "View request details for this project")}
                       >
                         <div className="usage-row-who">
                           <div className="usage-row-text">
                             <span className="usage-row-name">{p.name}</span>
                             <span className="usage-row-sub">
-                              缓存命中 {Math.round(p.totals.cacheHitRate * 100)}% · 工具调用 {p.totals.toolCalls} 次
+                              {L(
+                                `缓存命中 ${Math.round(p.totals.cacheHitRate * 100)}% · 工具调用 ${p.totals.toolCalls} 次`,
+                                `Cache hit ${Math.round(p.totals.cacheHitRate * 100)}% · ${p.totals.toolCalls} tool calls`,
+                              )}
                             </span>
                           </div>
                         </div>
@@ -1200,14 +1255,16 @@ function OverviewTab({
                         <div className="usage-row-metrics">
                           <div className="usage-row-metric">
                             <span className="usage-row-metric-main">{fmtNum(p.totals.totalTokens)}</span>
-                            <span className="usage-row-metric-sub">{p.totals.calls} 次</span>
+                            <span className="usage-row-metric-sub">
+                              {L(`${p.totals.calls} 次`, `${p.totals.calls} calls`)}
+                            </span>
                           </div>
                           <div className="usage-row-metric">
                             <span className="usage-row-metric-main">
                               {fmtMoney(p.totals.costUsd, currency, usdToCny)}
                             </span>
                             <span className="usage-row-metric-sub">
-                              出 {fmtNum(p.totals.outputTokens)}
+                              {L(`出 ${fmtNum(p.totals.outputTokens)}`, `Out ${fmtNum(p.totals.outputTokens)}`)}
                             </span>
                           </div>
                         </div>
@@ -1241,6 +1298,7 @@ function QuotaCardView({
   refreshing: boolean;
   onRefresh: () => void;
 }) {
+  const { L, resolvedLocale } = useI18n();
   // Group windows by optional group label (e.g. Antigravity's Gemini Models / Claude and GPT models)
   const grouped = useMemo(() => {
     const out: { group: string; windows: UsageQuotaCard["windows"] }[] = [];
@@ -1286,7 +1344,7 @@ function QuotaCardView({
             type="button"
             className="icon-btn"
             style={{ width: 26, height: 26 }}
-            title="立即刷新该订阅额度"
+            title={L("立即刷新该订阅额度", "Refresh this quota")}
             onClick={onRefresh}
             disabled={refreshing}
           >
@@ -1315,7 +1373,9 @@ function QuotaCardView({
                       <span className="usage-quota-win-name">{w.name}</span>
                       <span className="usage-quota-win-nums">
                         {w.resetsAt && (
-                          <span className="usage-quota-reset">{fmtResetCountdown(w.resetsAt, nowMs)}</span>
+                          <span className="usage-quota-reset">
+                            {fmtResetCountdown(w.resetsAt, nowMs, resolvedLocale)}
+                          </span>
                         )}
                         <span className="usage-quota-pct">
                           {w.display ? w.display : `${pctShown}%`}
@@ -1340,8 +1400,10 @@ function QuotaCardView({
 
       {card.readAt && (
         <div className="usage-quota-foot">
-          <span>更新于 {fmtTimeShort(card.readAt)}</span>
-          {card.until && <span>有效至 {card.until.slice(0, 10)}</span>}
+          <span>{L(`更新于 ${fmtTimeShort(card.readAt)}`, `Updated ${fmtTimeShort(card.readAt)}`)}</span>
+          {card.until && (
+            <span>{L(`有效至 ${card.until.slice(0, 10)}`, `Valid until ${card.until.slice(0, 10)}`)}</span>
+          )}
         </div>
       )}
     </div>
@@ -1363,6 +1425,7 @@ function OverviewBarChart({
   usdToCny: number;
   onSelectBucket: (key: string) => void;
 }) {
+  const { L } = useI18n();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const maxVal = useMemo(() => Math.max(1, ...buckets.map((b) => b.totalTokens)), [buckets]);
 
@@ -1389,12 +1452,15 @@ function OverviewBarChart({
       <div className="usage-chart-wrap" onMouseLeave={() => setHoverIdx(null)}>
         <div className="usage-chart-header">
           <div>
-            <span className="usage-chart-title">{hourly ? "按小时消耗" : "每日消耗"}</span>
+            <span className="usage-chart-title">
+              {hourly ? L("按小时消耗", "Hourly Usage") : L("每日消耗", "Daily Usage")}
+            </span>
             <span className="usage-chart-sub">
-              淡色：输入与缓存 · 深色帽：输出{!hourly ? " · 点击柱条下钻当天明细" : ""}
+              {L("淡色：输入与缓存 · 深色帽：输出", "Light: input & cache · Dark cap: output")}
+              {!hourly ? L(" · 点击柱条下钻当天明细", " · Click a bar to filter that day") : ""}
             </span>
           </div>
-          <span className="usage-chart-max">峰值 {fmtNum(maxVal)}</span>
+          <span className="usage-chart-max">{L(`峰值 ${fmtNum(maxVal)}`, `Peak ${fmtNum(maxVal)}`)}</span>
         </div>
 
         <svg className="usage-bars-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
@@ -1456,27 +1522,29 @@ function OverviewBarChart({
           >
             <div className="usage-tooltip-title">{hovered.key.replace("T", " ")}</div>
             <div className="usage-tooltip-row">
-              <span className="usage-tooltip-k">总 Token</span>
+              <span className="usage-tooltip-k">{L("总 Token", "Total Tokens")}</span>
               <span className="usage-tooltip-v">{fmtNum(hovered.totalTokens)}</span>
             </div>
             <div className="usage-tooltip-row">
-              <span className="usage-tooltip-k">输入 / 输出</span>
+              <span className="usage-tooltip-k">{L("输入 / 输出", "Input / Output")}</span>
               <span className="usage-tooltip-v">
                 {fmtNum(hovered.inputTokens)} / {fmtNum(hovered.outputTokens)}
               </span>
             </div>
             <div className="usage-tooltip-row">
-              <span className="usage-tooltip-k">缓存读 / 写</span>
+              <span className="usage-tooltip-k">{L("缓存读 / 写", "Cache Read / Write")}</span>
               <span className="usage-tooltip-v">
                 {fmtNum(hovered.cacheReadTokens)} / {fmtNum(hovered.cacheWriteTokens)}
               </span>
             </div>
             <div className="usage-tooltip-row">
-              <span className="usage-tooltip-k">调用次数</span>
-              <span className="usage-tooltip-v">{hovered.calls} 次</span>
+              <span className="usage-tooltip-k">{L("调用次数", "Calls")}</span>
+              <span className="usage-tooltip-v">
+                {L(`${hovered.calls} 次`, `${hovered.calls}`)}
+              </span>
             </div>
             <div className="usage-tooltip-row">
-              <span className="usage-tooltip-k">估算花费</span>
+              <span className="usage-tooltip-k">{L("估算花费", "Est. Cost")}</span>
               <span className="usage-tooltip-v">{fmtMoney(hovered.costUsd, currency, usdToCny)}</span>
             </div>
           </div>
@@ -1555,6 +1623,7 @@ function RequestsTab({
   usdToCny,
   onJumpToTopic,
 }: RequestsTabProps) {
+  const { L } = useI18n();
   const rows = ledger?.rows ?? [];
   const totalRows = ledger?.totalRows ?? 0;
   const limit = ledger?.limit ?? 50;
@@ -1566,10 +1635,10 @@ function RequestsTab({
         <SelectField
           variant="filter"
           defaultValue=""
-          ariaLabel="按成员筛选"
+          ariaLabel={L("按成员筛选", "Filter by member")}
           value={filterAgent}
           options={[
-            { value: "", label: "全部成员" },
+            { value: "", label: L("全部成员", "All Members") },
             ...(ledger?.agents ?? []).map((a) => ({
               value: a.id,
               label: a.label,
@@ -1582,10 +1651,10 @@ function RequestsTab({
         <SelectField
           variant="filter"
           defaultValue=""
-          ariaLabel="按模型筛选"
+          ariaLabel={L("按模型筛选", "Filter by model")}
           value={filterModel}
           options={[
-            { value: "", label: "全部模型" },
+            { value: "", label: L("全部模型", "All Models") },
             ...(ledger?.models ?? []).map((m) => ({
               value: m.id,
               label: m.label,
@@ -1598,10 +1667,10 @@ function RequestsTab({
         <SelectField
           variant="filter"
           defaultValue=""
-          ariaLabel="按项目筛选"
+          ariaLabel={L("按项目筛选", "Filter by project")}
           value={filterProject}
           options={[
-            { value: "", label: "全部项目" },
+            { value: "", label: L("全部项目", "All Projects") },
             ...(ledger?.projects ?? []).map((p) => ({
               value: p.id,
               label: p.label,
@@ -1614,9 +1683,9 @@ function RequestsTab({
         <div className="usage-segs">
           {(
             [
-              ["all", "全部"],
-              ["ok", "成功"],
-              ["error", "异常"],
+              ["all", L("全部", "All")],
+              ["ok", L("成功", "OK")],
+              ["error", L("异常", "Errors")],
             ] as const
           ).map(([id, lbl]) => (
             <button
@@ -1632,8 +1701,12 @@ function RequestsTab({
 
         {filterDay && (
           <span className="usage-day-chip">
-            <span>仅看 {filterDay}</span>
-            <button type="button" onClick={() => onChangeDay("")} title="清除日期筛选">
+            <span>{L(`仅看 ${filterDay}`, `Day: ${filterDay}`)}</span>
+            <button
+              type="button"
+              onClick={() => onChangeDay("")}
+              title={L("清除日期筛选", "Clear date filter")}
+            >
               <X size={12} />
             </button>
           </span>
@@ -1644,14 +1717,14 @@ function RequestsTab({
         <input
           type="search"
           className="usage-search-input"
-          placeholder="搜索话题、模型、成员…"
+          placeholder={L("搜索话题、模型、成员…", "Search topics, models, members…")}
           value={filterQ}
           onChange={(e) => onChangeQ(e.target.value)}
         />
 
         <a className="usage-pill-btn" href={csvUrl} download style={{ textDecoration: "none" }}>
           <Download size={12.5} />
-          <span>导出 CSV</span>
+          <span>{L("导出 CSV", "Export CSV")}</span>
         </a>
       </div>
 
@@ -1687,17 +1760,19 @@ function RequestsTab({
       {ledger && ledger.speeds.length > 0 && (
         <section className="usage-card" style={{ padding: 0, overflow: "hidden" }}>
           <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--hairline)" }}>
-            <span className="usage-chart-title">模型速度排行</span>
-            <span className="usage-chart-sub">输出 ≥ 20 tokens 的成功回合中位数</span>
+            <span className="usage-chart-title">{L("模型速度排行", "Model Speed")}</span>
+            <span className="usage-chart-sub">
+              {L("输出 ≥ 20 tokens 的成功回合中位数", "Median across completed turns with ≥ 20 output tokens")}
+            </span>
           </div>
           <table className="usage-table">
             <thead>
               <tr>
-                <th>模型</th>
-                <th className="is-num">输出速度</th>
-                <th className="is-num">首字延迟 (TTFT)</th>
-                <th className="is-num">平均输出</th>
-                <th className="is-num">样本</th>
+                <th>{L("模型", "Model")}</th>
+                <th className="is-num">{L("输出速度", "Speed")}</th>
+                <th className="is-num">{L("首字延迟 (TTFT)", "TTFT")}</th>
+                <th className="is-num">{L("平均输出", "Avg Out")}</th>
+                <th className="is-num">{L("样本", "Samples")}</th>
               </tr>
             </thead>
             <tbody>
@@ -1730,28 +1805,35 @@ function RequestsTab({
       <section>
         <div className="usage-pager" style={{ marginBottom: 6 }}>
           <span>
-            共 <strong>{fmtExact(totalRows)}</strong> 条调用
-            {ledger ? ` · 总 Token ${fmtNum(ledger.totals.totalTokens)} · 估算 ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}` : ""}
+            {L("共 ", "Total ")}
+            <strong>{fmtExact(totalRows)}</strong>
+            {L(" 条调用", " calls")}
+            {ledger
+              ? L(
+                  ` · 总 Token ${fmtNum(ledger.totals.totalTokens)} · 估算 ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
+                  ` · ${fmtNum(ledger.totals.totalTokens)} tokens · Est. ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
+                )
+              : ""}
           </span>
-          {loading && <span>加载中…</span>}
+          {loading && <span>{L("加载中…", "Loading…")}</span>}
         </div>
 
         {rows.length === 0 ? (
-          <div className="usage-empty">没有符合筛选条件的调用记录</div>
+          <div className="usage-empty">{L("没有符合筛选条件的调用记录", "No matching request records")}</div>
         ) : (
           <div className="usage-table-wrap">
             <table className="usage-table">
               <thead>
                 <tr>
-                  <th>时间</th>
-                  <th>话题</th>
-                  <th>成员</th>
-                  <th>模型</th>
-                  <th className="is-num">输入 / 缓存</th>
-                  <th className="is-num">输出</th>
-                  <th className="is-num">耗时 / 速度</th>
-                  <th className="is-num">花费</th>
-                  <th>状态</th>
+                  <th>{L("时间", "Time")}</th>
+                  <th>{L("话题", "Topic")}</th>
+                  <th>{L("成员", "Member")}</th>
+                  <th>{L("模型", "Model")}</th>
+                  <th className="is-num">{L("输入 / 缓存", "In / Cache")}</th>
+                  <th className="is-num">{L("输出", "Out")}</th>
+                  <th className="is-num">{L("耗时 / 速度", "Time / Speed")}</th>
+                  <th className="is-num">{L("花费", "Cost")}</th>
+                  <th>{L("状态", "Status")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1777,7 +1859,10 @@ function RequestsTab({
         {totalRows > limit && (
           <div className="usage-pager" style={{ marginTop: 10 }}>
             <span>
-              第 {offset + 1} – {Math.min(totalRows, offset + rows.length)} 条，共 {totalRows} 条
+              {L(
+                `第 ${offset + 1} – ${Math.min(totalRows, offset + rows.length)} 条，共 ${totalRows} 条`,
+                `Showing ${offset + 1}–${Math.min(totalRows, offset + rows.length)} of ${totalRows}`,
+              )}
             </span>
             <div style={{ display: "flex", gap: 6 }}>
               <button
@@ -1786,7 +1871,7 @@ function RequestsTab({
                 disabled={offset <= 0}
                 onClick={() => onChangeOffset(Math.max(0, offset - limit))}
               >
-                上一页
+                {L("上一页", "Previous")}
               </button>
               <button
                 type="button"
@@ -1794,7 +1879,7 @@ function RequestsTab({
                 disabled={offset + limit >= totalRows}
                 onClick={() => onChangeOffset(offset + limit)}
               >
-                下一页
+                {L("下一页", "Next")}
               </button>
             </div>
           </div>
@@ -1819,6 +1904,7 @@ function LedgerTableRow({
   onToggle: () => void;
   onJump: () => void;
 }) {
+  const { L } = useI18n();
   const isErr = row.status === "error" || row.status === "interrupted";
   return (
     <>
@@ -1832,13 +1918,15 @@ function LedgerTableRow({
               e.stopPropagation();
               onJump();
             }}
-            title={`跳转到话题「${row.topicTitle}」`}
+            title={L(`跳转到话题「${row.topicTitle}」`, `Open topic “${row.topicTitle}”`)}
           >
             {row.topicTitle}
           </button>
         </td>
         <td style={{ whiteSpace: "nowrap" }}>{row.agentName}</td>
-        <td style={{ whiteSpace: "nowrap", color: "var(--ink-2)" }}>{row.model || "未记录模型"}</td>
+        <td style={{ whiteSpace: "nowrap", color: "var(--ink-2)" }}>
+          {row.model || L("未记录模型", "Unknown model")}
+        </td>
         <td className="is-num">
           {fmtNum(row.inputTokens)}
           {row.cacheReadTokens > 0 && (
@@ -1855,7 +1943,11 @@ function LedgerTableRow({
         </td>
         <td>
           <span className={`usage-status-pill ${isErr ? "is-err" : "is-ok"}`}>
-            {row.status === "complete" ? "成功" : row.status === "interrupted" ? "中断" : "异常"}
+            {row.status === "complete"
+              ? L("成功", "OK")
+              : row.status === "interrupted"
+                ? L("中断", "Stopped")
+                : L("异常", "Error")}
           </span>
         </td>
       </tr>
@@ -1864,32 +1956,33 @@ function LedgerTableRow({
           <td colSpan={9} className="usage-detail-cell">
             <div className="usage-detail-grid">
               <div>
-                <div className="usage-detail-k">输入 / 缓存读 / 缓存写</div>
+                <div className="usage-detail-k">{L("输入 / 缓存读 / 缓存写", "Input / Cache Read / Write")}</div>
                 <div className="usage-detail-v">
                   {fmtExact(row.inputTokens)} / {fmtExact(row.cacheReadTokens)} / {fmtExact(row.cacheWriteTokens)}
                 </div>
               </div>
               <div>
-                <div className="usage-detail-k">输出 / 推理 Token</div>
+                <div className="usage-detail-k">{L("输出 / 推理 Token", "Output / Reasoning Tokens")}</div>
                 <div className="usage-detail-v">
                   {fmtExact(row.outputTokens)} / {fmtExact(row.reasoningTokens)}
                 </div>
               </div>
               <div>
-                <div className="usage-detail-k">首字延迟 / 工具调用</div>
+                <div className="usage-detail-k">{L("首字延迟 / 工具调用", "TTFT / Tool Calls")}</div>
                 <div className="usage-detail-v">
-                  {fmtDuration(row.ttftMs)} / {row.toolCalls} 次
+                  {fmtDuration(row.ttftMs)} / {L(`${row.toolCalls} 次`, `${row.toolCalls}`)}
                 </div>
               </div>
               <div>
-                <div className="usage-detail-k">项目 / 通道 / 计价来源</div>
+                <div className="usage-detail-k">{L("项目 / 通道 / 计价来源", "Project / Channel / Pricing")}</div>
                 <div className="usage-detail-v">
-                  {row.projectName || "无"} · {row.channel === "dm" ? "私聊" : "公屏"} · {row.priceSource}
+                  {row.projectName || L("无", "None")} ·{" "}
+                  {row.channel === "dm" ? L("私聊", "DM") : L("公屏", "Public")} · {row.priceSource}
                 </div>
               </div>
               {row.errorText && (
                 <div style={{ gridColumn: "1 / -1" }}>
-                  <div className="usage-detail-k">错误信息</div>
+                  <div className="usage-detail-k">{L("错误信息", "Error")}</div>
                   <div className="usage-detail-v" style={{ color: "var(--danger)" }}>
                     {row.errorText}
                   </div>
@@ -1905,15 +1998,35 @@ function LedgerTableRow({
 
 /* ==================== 53-WEEK HEATMAP ==================== */
 
-const HEAT_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-const HEAT_AXIS = [
-  { row: 1, label: "周日" },
-  { row: 3, label: "周二" },
-  { row: 5, label: "周四" },
-  { row: 7, label: "周六" },
-];
+const HEAT_WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const HEAT_MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function heatDayMeta(date: string): { dayNum: number; weekday: number; month: number; label: string } | null {
+function getHeatWeekdays(locale: Locale): string[] {
+  return [
+    tr("周日", HEAT_WEEKDAYS_EN[0], locale),
+    tr("周一", HEAT_WEEKDAYS_EN[1], locale),
+    tr("周二", HEAT_WEEKDAYS_EN[2], locale),
+    tr("周三", HEAT_WEEKDAYS_EN[3], locale),
+    tr("周四", HEAT_WEEKDAYS_EN[4], locale),
+    tr("周五", HEAT_WEEKDAYS_EN[5], locale),
+    tr("周六", HEAT_WEEKDAYS_EN[6], locale),
+  ];
+}
+
+function getHeatAxis(locale: Locale): { row: number; label: string }[] {
+  const wd = getHeatWeekdays(locale);
+  return [
+    { row: 1, label: wd[0] },
+    { row: 3, label: wd[2] },
+    { row: 5, label: wd[4] },
+    { row: 7, label: wd[6] },
+  ];
+}
+
+function heatDayMeta(
+  date: string,
+  locale: Locale,
+): { dayNum: number; weekday: number; month: number; label: string } | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   if (!match) return null;
   const year = Number(match[1]);
@@ -1924,11 +2037,16 @@ function heatDayMeta(date: string): { dayNum: number; weekday: number; month: nu
     return null;
   }
   const weekday = utc.getUTCDay();
+  const weekdays = getHeatWeekdays(locale);
   return {
     dayNum: Math.floor(utc.getTime() / 86_400_000),
     weekday,
     month,
-    label: `${year}年${month}月${day}日 ${HEAT_WEEKDAYS[weekday]}`,
+    label: tr(
+      `${year}年${month}月${day}日 ${weekdays[weekday]}`,
+      `${HEAT_MONTHS_EN[month - 1]} ${day}, ${year} (${HEAT_WEEKDAYS_EN[weekday]})`,
+      locale,
+    ),
   };
 }
 
@@ -1949,12 +2067,15 @@ function HeatmapSection({
   currency: "USD" | "CNY";
   usdToCny: number;
 }) {
+  const { L, resolvedLocale } = useI18n();
   const [tip, setTip] = useState<{ day: UsageHeatmapDay; label: string; el: HTMLElement } | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
 
+  const heatAxis = useMemo(() => getHeatAxis(resolvedLocale), [resolvedLocale]);
+
   const layout = useMemo(() => {
     const points = heatmap.days.flatMap((day) => {
-      const meta = heatDayMeta(day.date);
+      const meta = heatDayMeta(day.date, resolvedLocale);
       return meta ? [{ day, meta }] : [];
     });
     points.sort((a, b) => a.meta.dayNum - b.meta.dayNum);
@@ -1965,7 +2086,11 @@ function HeatmapSection({
     for (const { day, meta } of points) {
       const key = day.date.slice(0, 7);
       if (months.length > 0 && months[months.length - 1].key === key) continue;
-      months.push({ key, col: Math.floor((meta.dayNum - baseDay) / 7), label: `${meta.month}月` });
+      months.push({
+        key,
+        col: Math.floor((meta.dayNum - baseDay) / 7),
+        label: tr(`${meta.month}月`, HEAT_MONTHS_EN[meta.month - 1], resolvedLocale),
+      });
     }
     if (months.length > 1 && months[1].col - months[0].col < 3) months.shift();
     return {
@@ -1978,7 +2103,7 @@ function HeatmapSection({
         row: meta.weekday,
       })),
     };
-  }, [heatmap.days]);
+  }, [heatmap.days, resolvedLocale]);
 
   useEffect(() => {
     const hide = () => setTip(null);
@@ -2028,15 +2153,17 @@ function HeatmapSection({
     <section className="usage-card">
       <div className="usage-chart-header">
         <div>
-          <span className="usage-chart-title">用量热力图</span>
-          <span className="usage-chart-sub">过去 53 周每日记录 · 点击某天过滤明细</span>
+          <span className="usage-chart-title">{L("用量热力图", "Activity Heatmap")}</span>
+          <span className="usage-chart-sub">
+            {L("过去 53 周每日记录 · 点击某天过滤明细", "Past 53 weeks · Click a day to filter requests")}
+          </span>
         </div>
         <div className="usage-segs">
           {(
             [
-              ["tokens", "Token"],
-              ["calls", "调用"],
-              ["cost", "花费"],
+              ["tokens", L("Token", "Tokens")],
+              ["calls", L("调用", "Calls")],
+              ["cost", L("花费", "Cost")],
             ] as const
           ).map(([id, lbl]) => (
             <button
@@ -2053,8 +2180,8 @@ function HeatmapSection({
 
       <div className="usage-heat-body">
         <div className="usage-heat-weekdays" aria-hidden="true">
-          {HEAT_AXIS.map((item) => (
-            <span key={item.label} className="usage-heat-weekday" style={{ gridRow: item.row }}>
+          {heatAxis.map((item) => (
+            <span key={item.row} className="usage-heat-weekday" style={{ gridRow: item.row }}>
               {item.label}
             </span>
           ))}
@@ -2085,7 +2212,10 @@ function HeatmapSection({
                     onFocus={(e) => setTip({ day, label, el: e.currentTarget })}
                     onBlur={() => setTip(null)}
                     onClick={() => onSelectDay(day.date)}
-                    aria-label={`${label}：${fmtNum(day.tokens)} token · ${day.calls} 次调用 · ${fmtMoney(day.costUsd, currency, usdToCny)}`}
+                    aria-label={L(
+                      `${label}：${fmtNum(day.tokens)} token · ${day.calls} 次调用 · ${fmtMoney(day.costUsd, currency, usdToCny)}`,
+                      `${label}: ${fmtNum(day.tokens)} tokens · ${day.calls} calls · ${fmtMoney(day.costUsd, currency, usdToCny)}`,
+                    )}
                     aria-pressed={selectedDay === day.date}
                     aria-describedby={tip?.day.date === day.date ? "usage-heat-tooltip" : undefined}
                   />
@@ -2097,15 +2227,15 @@ function HeatmapSection({
       </div>
 
       <div className="usage-heat-foot">
-        <span>{`${heatmap.startDate} 至 ${heatmap.endDate}`}</span>
+        <span>{L(`${heatmap.startDate} 至 ${heatmap.endDate}`, `${heatmap.startDate} to ${heatmap.endDate}`)}</span>
         <span className="usage-heat-scale">
-          <span>少</span>
+          <span>{L("少", "Less")}</span>
           <span className="usage-heat-cell" />
           <span className="usage-heat-cell l1" />
           <span className="usage-heat-cell l2" />
           <span className="usage-heat-cell l3" />
           <span className="usage-heat-cell l4" />
-          <span>多</span>
+          <span>{L("多", "More")}</span>
         </span>
       </div>
 
@@ -2119,7 +2249,10 @@ function HeatmapSection({
           >
             <div className="clowder-tooltip-main usage-heat-tooltip-line">{tip.label}</div>
             <div className="clowder-tooltip-sub usage-heat-tooltip-line">
-              {`${fmtNum(tip.day.tokens)} token · ${tip.day.calls} 次调用 · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`}
+              {L(
+                `${fmtNum(tip.day.tokens)} token · ${tip.day.calls} 次调用 · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`,
+                `${fmtNum(tip.day.tokens)} tokens · ${tip.day.calls} calls · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`,
+              )}
             </div>
           </div>,
           document.body,
@@ -2151,6 +2284,7 @@ function SplitTrendSection({
   currency: "USD" | "CNY";
   usdToCny: number;
 }) {
+  const { L } = useI18n();
   const buckets = ledger.buckets;
   const topSeries = useMemo(() => ledger.series.slice(0, 7), [ledger.series]);
   const n = Math.max(1, buckets.length);
@@ -2190,9 +2324,9 @@ function SplitTrendSection({
           <div className="usage-segs">
             {(
               [
-                ["tokens", "Token"],
-                ["cost", "花费"],
-                ["calls", "调用"],
+                ["tokens", L("Token", "Tokens")],
+                ["cost", L("花费", "Cost")],
+                ["calls", L("调用", "Calls")],
               ] as const
             ).map(([id, lbl]) => (
               <button
@@ -2208,8 +2342,8 @@ function SplitTrendSection({
           <div className="usage-segs">
             {(
               [
-                ["bars", "柱状"],
-                ["line", "折线"],
+                ["bars", L("柱状", "Bars")],
+                ["line", L("折线", "Line")],
               ] as const
             ).map(([id, lbl]) => (
               <button
@@ -2225,13 +2359,13 @@ function SplitTrendSection({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontSize: 11.5, color: "var(--ink-3)" }}>拆分维度</span>
+          <span style={{ fontSize: 11.5, color: "var(--ink-3)" }}>{L("拆分维度", "Group by")}</span>
           <div className="usage-segs">
             {(
               [
-                ["model", "模型"],
-                ["agent", "成员"],
-                ["project", "项目"],
+                ["model", L("模型", "Model")],
+                ["agent", L("成员", "Member")],
+                ["project", L("项目", "Project")],
               ] as const
             ).map(([id, lbl]) => (
               <button
@@ -2319,7 +2453,7 @@ function SplitTrendSection({
                 {metric === "cost"
                   ? fmtMoney(s.costUsd, currency, usdToCny)
                   : metric === "calls"
-                    ? `${s.calls} 次`
+                    ? L(`${s.calls} 次`, `${s.calls}`)
                     : fmtNum(s.tokens)}
               </span>
             </div>
@@ -2353,6 +2487,7 @@ function TopicsTab({
   onChangeSort: (s: "tokens" | "cost" | "calls") => void;
   onJumpToTopic: (topicId: string) => void;
 }) {
+  const { L } = useI18n();
   const topics = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = (summary?.byTopic ?? []).filter(
@@ -2381,32 +2516,36 @@ function TopicsTab({
       <section className="usage-kpi-strip">
         <div className="usage-kpi-cell">
           <div className="usage-kpi-val">{summary?.activeTopics ?? 0}</div>
-          <div className="usage-kpi-label">活跃话题</div>
-          <div className="usage-kpi-sub">本周期内产生调用的话题</div>
+          <div className="usage-kpi-label">{L("活跃话题", "ACTIVE TOPICS")}</div>
+          <div className="usage-kpi-sub">{L("本周期内产生调用的话题", "Topics with activity in this range")}</div>
         </div>
         <div className="usage-kpi-cell">
           <div className="usage-kpi-val">{fmtExact(totals?.calls ?? 0)}</div>
-          <div className="usage-kpi-label">成员回合</div>
-          <div className="usage-kpi-sub">累计耗时 {fmtDuration(totals?.durationMs ?? 0)}</div>
+          <div className="usage-kpi-label">{L("成员回合", "TURNS")}</div>
+          <div className="usage-kpi-sub">
+            {L(`累计耗时 ${fmtDuration(totals?.durationMs ?? 0)}`, `Total time ${fmtDuration(totals?.durationMs ?? 0)}`)}
+          </div>
         </div>
         <div className="usage-kpi-cell">
           <div className="usage-kpi-val">{fmtExact(totals?.toolCalls ?? 0)}</div>
-          <div className="usage-kpi-label">工具调用</div>
-          <div className="usage-kpi-sub">读写文件、命令与检索总计</div>
+          <div className="usage-kpi-label">{L("工具调用", "TOOL CALLS")}</div>
+          <div className="usage-kpi-sub">{L("读写文件、命令与检索总计", "File ops, commands & search total")}</div>
         </div>
         <div className="usage-kpi-cell">
           <div className="usage-kpi-val">{fmtMoney(totals?.costUsd ?? 0, currency, usdToCny)}</div>
-          <div className="usage-kpi-label">估算花费</div>
-          <div className="usage-kpi-sub">总计 {fmtNum(totals?.totalTokens ?? 0)} tokens</div>
+          <div className="usage-kpi-label">{L("估算花费", "EST. COST")}</div>
+          <div className="usage-kpi-sub">
+            {L(`总计 ${fmtNum(totals?.totalTokens ?? 0)} tokens`, `${fmtNum(totals?.totalTokens ?? 0)} tokens total`)}
+          </div>
         </div>
       </section>
 
       <div className="usage-insight-grid">
         {/* Top Topics */}
         <section className="usage-card">
-          <div className="usage-chart-title">最耗话题 Top</div>
+          <div className="usage-chart-title">{L("最耗话题 Top", "Top Topics")}</div>
           {topTopics.length === 0 ? (
-            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>暂无数据</div>
+            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
           ) : (
             <div className="usage-mini-bars">
               {topTopics.map((t) => (
@@ -2437,8 +2576,10 @@ function TopicsTab({
         {/* 24-Hour Activity Distribution */}
         <section className="usage-card">
           <div className="usage-chart-header" style={{ marginBottom: 4 }}>
-            <span className="usage-chart-title">24 小时活跃分布</span>
-            <span className="usage-chart-max">峰值 {maxHourCalls} 次/时</span>
+            <span className="usage-chart-title">{L("24 小时活跃分布", "24-Hour Activity")}</span>
+            <span className="usage-chart-max">
+              {L(`峰值 ${maxHourCalls} 次/时`, `Peak ${maxHourCalls}/hr`)}
+            </span>
           </div>
           <svg className="usage-hours-svg" viewBox="0 0 480 110" preserveAspectRatio="none">
             {byHour.map((hb) => {
@@ -2455,7 +2596,12 @@ function TopicsTab({
                     fill={hb.calls > 0 ? "var(--blue)" : "var(--hairline)"}
                     opacity={hb.calls > 0 ? 0.8 : 1}
                   >
-                    <title>{`${String(hb.hour).padStart(2, "0")}:00 · ${hb.calls} 次调用 · ${fmtNum(hb.tokens)} tokens`}</title>
+                    <title>
+                      {L(
+                        `${String(hb.hour).padStart(2, "0")}:00 · ${hb.calls} 次调用 · ${fmtNum(hb.tokens)} tokens`,
+                        `${String(hb.hour).padStart(2, "0")}:00 · ${hb.calls} calls · ${fmtNum(hb.tokens)} tokens`,
+                      )}
+                    </title>
                   </rect>
                 </g>
               );
@@ -2472,9 +2618,9 @@ function TopicsTab({
 
         {/* Top Projects */}
         <section className="usage-card">
-          <div className="usage-chart-title">项目消耗分布</div>
+          <div className="usage-chart-title">{L("项目消耗分布", "Top Projects")}</div>
           {topProjects.length === 0 ? (
-            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>暂无数据</div>
+            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
           ) : (
             <div className="usage-mini-bars">
               {topProjects.map((p) => (
@@ -2502,9 +2648,9 @@ function TopicsTab({
 
         {/* Agent Share */}
         <section className="usage-card">
-          <div className="usage-chart-title">成员贡献分布</div>
+          <div className="usage-chart-title">{L("成员贡献分布", "Member Breakdown")}</div>
           {(summary?.byAgent ?? []).length === 0 ? (
-            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>暂无数据</div>
+            <div style={{ padding: "24px 0", fontSize: 12, color: "var(--ink-3)" }}>{L("暂无数据", "No data")}</div>
           ) : (
             <div className="usage-mini-bars">
               {(summary?.byAgent ?? []).slice(0, 6).map((a) => {
@@ -2514,7 +2660,7 @@ function TopicsTab({
                     <div className="usage-mini-bar-top">
                       <span className="usage-mini-bar-name">{a.name}</span>
                       <span className="usage-mini-bar-val">
-                        {a.totals.calls} 次 · {fmtNum(a.totals.totalTokens)}
+                        {L(`${a.totals.calls} 次`, `${a.totals.calls} calls`)} · {fmtNum(a.totals.totalTokens)}
                       </span>
                     </div>
                     <div className="usage-row-track">
@@ -2538,16 +2684,16 @@ function TopicsTab({
       <section>
         <div className="usage-sec-head" style={{ marginBottom: 10 }}>
           <span className="usage-sec-title" style={{ cursor: "default" }}>
-            话题消耗清单
+            {L("话题消耗清单", "Usage by Topic")}
             <span className="usage-sec-count">{topics.length}</span>
           </span>
           <div className="usage-sec-actions">
             <div className="usage-segs">
               {(
                 [
-                  ["tokens", "按 Token"],
-                  ["cost", "按花费"],
-                  ["calls", "按回合"],
+                  ["tokens", L("按 Token", "Tokens")],
+                  ["cost", L("按花费", "Cost")],
+                  ["calls", L("按回合", "Turns")],
                 ] as const
               ).map(([k, lbl]) => (
                 <button
@@ -2563,7 +2709,7 @@ function TopicsTab({
             <input
               type="search"
               className="usage-search-input"
-              placeholder="筛选话题或项目…"
+              placeholder={L("筛选话题或项目…", "Filter topics or projects…")}
               value={query}
               onChange={(e) => onChangeQuery(e.target.value)}
             />
@@ -2571,7 +2717,7 @@ function TopicsTab({
         </div>
 
         {topics.length === 0 && !loading ? (
-          <div className="usage-empty">没有匹配的话题消耗记录</div>
+          <div className="usage-empty">{L("没有匹配的话题消耗记录", "No matching topic usage records")}</div>
         ) : (
           <div className="usage-list">
             {topics.map((t) => {
@@ -2597,10 +2743,16 @@ function TopicsTab({
                         />
                       </span>
                       <span className="usage-row-sub">
-                        {t.projectName || "未关联项目"}
-                        {t.lastActiveAt ? ` · 最近活跃 ${fmtTimeShort(t.lastActiveAt)}` : ""}
-                        {t.totals.cacheHitRate > 0 ? ` · 缓存命中 ${Math.round(t.totals.cacheHitRate * 100)}%` : ""}
-                        {t.totals.toolCalls > 0 ? ` · ${t.totals.toolCalls} 次工具调用` : ""}
+                        {t.projectName || L("未关联项目", "No project")}
+                        {t.lastActiveAt
+                          ? L(` · 最近活跃 ${fmtTimeShort(t.lastActiveAt)}`, ` · Active ${fmtTimeShort(t.lastActiveAt)}`)
+                          : ""}
+                        {t.totals.cacheHitRate > 0
+                          ? L(` · 缓存命中 ${Math.round(t.totals.cacheHitRate * 100)}%`, ` · Cache hit ${Math.round(t.totals.cacheHitRate * 100)}%`)
+                          : ""}
+                        {t.totals.toolCalls > 0
+                          ? L(` · ${t.totals.toolCalls} 次工具调用`, ` · ${t.totals.toolCalls} tool calls`)
+                          : ""}
                       </span>
                     </div>
                   </div>
@@ -2618,7 +2770,9 @@ function TopicsTab({
                   <div className="usage-row-metrics">
                     <div className="usage-row-metric">
                       <span className="usage-row-metric-main">{fmtNum(t.totals.totalTokens)}</span>
-                      <span className="usage-row-metric-sub">{t.totals.calls} 回合</span>
+                      <span className="usage-row-metric-sub">
+                        {L(`${t.totals.calls} 回合`, `${t.totals.calls} turns`)}
+                      </span>
                     </div>
                     <div className="usage-row-metric">
                       <span className="usage-row-metric-main">
@@ -2648,6 +2802,7 @@ function ModelPriceModal({
   onClose: () => void;
   onSave: (price: UsageModelPrice | null) => void;
 }) {
+  const { L } = useI18n();
   const [input, setInput] = useState(String(model.price?.input ?? ""));
   const [output, setOutput] = useState(String(model.price?.output ?? ""));
   const [cacheRead, setCacheRead] = useState(String(model.price?.cacheRead ?? ""));
@@ -2662,63 +2817,68 @@ function ModelPriceModal({
     <div className="usage-modal-backdrop" onClick={onClose}>
       <div className="usage-modal" onClick={(e) => e.stopPropagation()}>
         <div className="usage-modal-head">
-          <span className="usage-modal-title">自定义模型单价</span>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
+          <span className="usage-modal-title">{L("自定义模型单价", "Custom Model Pricing")}</span>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={L("关闭", "Close")}>
             <X size={15} />
           </button>
         </div>
         <div className="usage-modal-sub">
-          为 <strong>{model.model}</strong> 设置每 100 万 Token 的美元价格（USD / 1M），保存后立即对全部历史记录生效。
+          {L("为 ", "Set USD per 1M token pricing for ")}
+          <strong>{model.model}</strong>
+          {L(
+            " 设置每 100 万 Token 的美元价格（USD / 1M），保存后立即对全部历史记录生效。",
+            ". Changes apply immediately to all historical records.",
+          )}
         </div>
         <div className="usage-form-grid">
           <div className="usage-field">
-            <label htmlFor="up-in">输入 (Input)</label>
+            <label htmlFor="up-in">{L("输入 (Input)", "Input")}</label>
             <NumberField
               id="up-in"
               prefix="$"
               step={0.01}
               min={0}
               fullWidth
-              placeholder="例如 3.00"
+              placeholder={L("例如 3.00", "e.g. 3.00")}
               value={input}
               onChange={setInput}
             />
           </div>
           <div className="usage-field">
-            <label htmlFor="up-out">输出 (Output)</label>
+            <label htmlFor="up-out">{L("输出 (Output)", "Output")}</label>
             <NumberField
               id="up-out"
               prefix="$"
               step={0.01}
               min={0}
               fullWidth
-              placeholder="例如 15.00"
+              placeholder={L("例如 15.00", "e.g. 15.00")}
               value={output}
               onChange={setOutput}
             />
           </div>
           <div className="usage-field">
-            <label htmlFor="up-cr">缓存读取 (Cache Read)</label>
+            <label htmlFor="up-cr">{L("缓存读取 (Cache Read)", "Cache Read")}</label>
             <NumberField
               id="up-cr"
               prefix="$"
               step={0.01}
               min={0}
               fullWidth
-              placeholder="留空默认输入 × 0.1"
+              placeholder={L("留空默认输入 × 0.1", "Default: Input × 0.1")}
               value={cacheRead}
               onChange={setCacheRead}
             />
           </div>
           <div className="usage-field">
-            <label htmlFor="up-cw">缓存写入 (Cache Write)</label>
+            <label htmlFor="up-cw">{L("缓存写入 (Cache Write)", "Cache Write")}</label>
             <NumberField
               id="up-cw"
               prefix="$"
               step={0.01}
               min={0}
               fullWidth
-              placeholder="留空默认输入 × 1.25"
+              placeholder={L("留空默认输入 × 1.25", "Default: Input × 1.25")}
               value={cacheWrite}
               onChange={setCacheWrite}
             />
@@ -2727,14 +2887,14 @@ function ModelPriceModal({
         <div className="usage-modal-foot">
           {model.priceSource === "custom" ? (
             <button type="button" className="usage-btn-ghost" onClick={() => onSave(null)}>
-              恢复默认标价
+              {L("恢复默认标价", "Reset to Default")}
             </button>
           ) : (
             <span />
           )}
           <div style={{ display: "flex", gap: 8 }}>
             <button type="button" className="usage-btn-ghost" onClick={onClose}>
-              取消
+              {L("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -2748,7 +2908,7 @@ function ModelPriceModal({
                 })
               }
             >
-              保存单价
+              {L("保存单价", "Save Pricing")}
             </button>
           </div>
         </div>

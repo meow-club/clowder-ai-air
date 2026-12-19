@@ -15,6 +15,7 @@ import {
 import { createContext, useContext, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { PreviewTab } from "../../lib/workbenchTabs";
 import { topicFileRawUrl, topicVisualUrl } from "../../lib/api";
+import { tr, useI18n } from "../../lib/i18n";
 import {
   buildVisualBridgeScript,
   formatVisualResourceNotice,
@@ -252,20 +253,23 @@ function VisualResourceNoticeBar({
   notice: VisualResourceNotice;
   onViewSource: () => void;
 }) {
+  const { L, resolvedLocale } = useI18n();
   return (
     <div className="md-visual-notice" role="status" aria-live="polite">
       <span className="md-visual-notice-icon" aria-hidden="true">
         <AlertTriangle size={12} />
       </span>
-      <span className="md-visual-notice-text">{formatVisualResourceNotice(notice)}</span>
+      <span className="md-visual-notice-text">
+        {formatVisualResourceNotice(notice, resolvedLocale)}
+      </span>
       <button
         type="button"
         className="md-head-btn md-visual-notice-btn"
         onClick={onViewSource}
-        title="查看安全源码"
+        title={L("查看安全源码", "View safe source")}
       >
         <Code2 size={12} />
-        <span>查看源码</span>
+        <span>{L("查看源码", "View source")}</span>
       </button>
     </div>
   );
@@ -282,6 +286,7 @@ export function HtmlVisualFrame({
   onSendPrompt,
   onToggleSource,
 }: HtmlVisualFrameProps) {
+  const { L } = useI18n();
   const openVisual = useContext(OpenVisualContext);
   const frameId = useId();
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -381,16 +386,18 @@ export function HtmlVisualFrame({
         setHeight(Math.max(36, Math.ceil(d.height)));
       } else if (d.type === "fill" && typeof d.text === "string" && d.text.trim()) {
         onFillComposer?.(d.text.trim());
-        setBridgeFeedback("已填入输入框");
-        window.setTimeout(() => setBridgeFeedback((curr) => (curr === "已填入输入框" ? null : curr)), 1800);
+        const filledMsg = tr("已填入输入框", "Inserted into composer");
+        setBridgeFeedback(filledMsg);
+        window.setTimeout(() => setBridgeFeedback((curr) => (curr === filledMsg ? null : curr)), 1800);
       } else if (d.type === "send" && typeof d.text === "string" && d.text.trim()) {
         const clean = d.text.trim();
         onFillComposer?.(clean);
         if (onSendPrompt) {
           setPendingSendText(clean);
         } else {
-          setBridgeFeedback("已填入输入框");
-          window.setTimeout(() => setBridgeFeedback((curr) => (curr === "已填入输入框" ? null : curr)), 1800);
+          const filledMsg = tr("已填入输入框", "Inserted into composer");
+          setBridgeFeedback(filledMsg);
+          window.setTimeout(() => setBridgeFeedback((curr) => (curr === filledMsg ? null : curr)), 1800);
         }
       }
     };
@@ -409,7 +416,7 @@ export function HtmlVisualFrame({
     return buildSandboxedSrcDoc(rewritten, frameId, theme);
   }, [loadedHtml, file, topicId, frameId, theme]);
 
-  const displayTitle = title || file || "交互式 HTML";
+  const displayTitle = title || file || L("交互式 HTML", "Interactive HTML");
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(loadedHtml);
@@ -457,19 +464,19 @@ export function HtmlVisualFrame({
               className="md-head-btn"
               onClick={() => setExpanded((v) => !v)}
               aria-expanded={expanded}
-              aria-label={expanded ? "收起" : "展开完整高度"}
-              title={expanded ? "收起" : "展开完整高度"}
+              aria-label={expanded ? L("收起", "Collapse") : L("展开完整高度", "Expand full height")}
+              title={expanded ? L("收起", "Collapse") : L("展开完整高度", "Expand full height")}
             >
               {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-              <span>{expanded ? "收起" : "展开"}</span>
+              <span>{expanded ? L("收起", "Collapse") : L("展开", "Expand")}</span>
             </button>
           )}
           {openVisual && !embedded && !streaming && !loading && !error && srcDoc && (
             <button
               type="button"
               className="md-head-btn"
-              title="在右侧分屏预览"
-              aria-label="在右侧分屏预览"
+              title={L("在右侧分屏预览", "Preview in right panel")}
+              aria-label={L("在右侧分屏预览", "Preview in right panel")}
               onClick={() => openVisual({
                 id: `visual:${file || frameId}`, kind: "visual", title: displayTitle,
                 ...(file ? { file } : { html: loadedHtml }),
@@ -483,27 +490,27 @@ export function HtmlVisualFrame({
               type="button"
               className="md-head-btn"
               onClick={handleSwitchToHostSource}
-              title="查看源码"
+              title={L("查看源码", "View source")}
             >
               <Code2 size={12} />
-              <span>源码</span>
+              <span>{L("源码", "Source")}</span>
             </button>
           ) : (
             <button
               type="button"
               className={`md-head-btn${showSource ? " is-active" : ""}`}
               onClick={toggleSourceView}
-              title={showSource ? "查看视图" : "查看源码"}
+              title={showSource ? L("查看视图", "View preview") : L("查看源码", "View source")}
             >
               {showSource ? <Eye size={12} /> : <Code2 size={12} />}
-              <span>{showSource ? "预览" : "源码"}</span>
+              <span>{showSource ? L("预览", "Preview") : L("源码", "Source")}</span>
             </button>
           )}
           <button
             type="button"
             className="md-head-btn"
             onClick={handleReload}
-            title="重新加载"
+            title={L("重新加载", "Reload")}
           >
             <RotateCw size={12} />
           </button>
@@ -511,7 +518,7 @@ export function HtmlVisualFrame({
             type="button"
             className="md-head-btn"
             onClick={() => setFullscreen(true)}
-            title="全屏查看"
+            title={L("全屏查看", "Fullscreen")}
           >
             <Maximize2 size={12} />
           </button>
@@ -521,7 +528,7 @@ export function HtmlVisualFrame({
               href={topicVisualUrl(topicId, file)}
               target="_blank"
               rel="noopener noreferrer"
-              title="在新标签页打开"
+              title={L("在新标签页打开", "Open in new tab")}
             >
               <ExternalLink size={12} />
             </a>
@@ -530,7 +537,7 @@ export function HtmlVisualFrame({
             type="button"
             className={`md-head-btn${copied ? " is-copied" : ""}`}
             onClick={handleCopy}
-            title={copied ? "已复制源码" : "复制源码"}
+            title={copied ? L("已复制源码", "Source copied") : L("复制源码", "Copy source")}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>
@@ -540,7 +547,10 @@ export function HtmlVisualFrame({
       {pendingSendText && onSendPrompt && (
         <div className="md-visual-confirm">
           <span className="md-visual-confirm-text" title={pendingSendText}>
-            已填入输入框：“{pendingSendText.length > 56 ? `${pendingSendText.slice(0, 56)}…` : pendingSendText}”
+            {L(
+              `已填入输入框：“${pendingSendText.length > 56 ? `${pendingSendText.slice(0, 56)}…` : pendingSendText}”`,
+              `Inserted into composer: “${pendingSendText.length > 56 ? `${pendingSendText.slice(0, 56)}…` : pendingSendText}”`,
+            )}
           </span>
           <div className="md-visual-confirm-btns">
             <button
@@ -553,14 +563,14 @@ export function HtmlVisualFrame({
               }}
             >
               <Send size={11} />
-              <span>立即发送</span>
+              <span>{L("立即发送", "Send now")}</span>
             </button>
             <button
               type="button"
               className="md-head-btn"
               onClick={() => setPendingSendText(null)}
             >
-              仅保留
+              {L("仅保留", "Keep draft")}
             </button>
           </div>
         </div>
@@ -571,9 +581,11 @@ export function HtmlVisualFrame({
       )}
 
       {loading ? (
-        <div className="md-visual-state">正在加载交互视图…</div>
+        <div className="md-visual-state">{L("正在加载交互视图…", "Loading interactive view…")}</div>
       ) : error ? (
-        <div className="md-visual-state is-error">无法加载交互视图（{file}）：{error}</div>
+        <div className="md-visual-state is-error">
+          {L(`无法加载交互视图（${file}）：${error}`, `Failed to load interactive view (${file}): ${error}`)}
+        </div>
       ) : showSource ? (
         <pre className="md-code-pre">
           <code>{loadedHtml}</code>
@@ -603,7 +615,7 @@ export function HtmlVisualFrame({
                 type="button"
                 className="md-head-btn"
                 onClick={handleReload}
-                title="重新加载"
+                title={L("重新加载", "Reload")}
               >
                 <RotateCw size={12} />
               </button>
@@ -612,20 +624,20 @@ export function HtmlVisualFrame({
                   type="button"
                   className="md-head-btn"
                   onClick={handleSwitchToHostSource}
-                  title="查看源码"
+                  title={L("查看源码", "View source")}
                 >
                   <Code2 size={12} />
-                  <span>源码</span>
+                  <span>{L("源码", "Source")}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   className={`md-head-btn${showSource ? " is-active" : ""}`}
                   onClick={toggleSourceView}
-                  title={showSource ? "查看视图" : "查看源码"}
+                  title={showSource ? L("查看视图", "View preview") : L("查看源码", "View source")}
                 >
                   {showSource ? <Eye size={12} /> : <Code2 size={12} />}
-                  <span>{showSource ? "预览" : "源码"}</span>
+                  <span>{showSource ? L("预览", "Preview") : L("源码", "Source")}</span>
                 </button>
               )}
               {file && topicId && (
@@ -636,7 +648,7 @@ export function HtmlVisualFrame({
                   rel="noopener noreferrer"
                 >
                   <ExternalLink size={12} />
-                  <span>新标签页</span>
+                  <span>{L("新标签页", "New tab")}</span>
                 </a>
               )}
             </>

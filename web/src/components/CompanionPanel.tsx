@@ -19,10 +19,11 @@ import {
   type CompanionMemory,
   type CompanionOpenLoop,
   type CompanionSnapshot,
+  type Locale,
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
-import { useI18n } from "../lib/i18n";
+import { tr, useI18n } from "../lib/i18n";
 import "./CompanionPanel.css";
 
 const ALL_TOKEN = "*";
@@ -33,7 +34,7 @@ interface LoopDueOption {
   dueISO: string;
 }
 
-function buildLoopDueOptions(now: Date, isEn: boolean): LoopDueOption[] {
+function buildLoopDueOptions(now: Date, locale: Locale): LoopDueOption[] {
   const y = now.getFullYear();
   const mo = now.getMonth();
   const d = now.getDate();
@@ -45,7 +46,7 @@ function buildLoopDueOptions(now: Date, isEn: boolean): LoopDueOption[] {
   if (todayAfternoon.getTime() > now.getTime()) {
     options.push({
       key: "soon",
-      label: isEn ? "Today 15:00" : "今天下午",
+      label: tr("今天下午", "Today 15:00", locale),
       dueISO: todayAfternoon.toISOString(),
     });
   } else {
@@ -55,7 +56,7 @@ function buildLoopDueOptions(now: Date, isEn: boolean): LoopDueOption[] {
       const mm = String(plus2h.getMinutes()).padStart(2, "0");
       options.push({
         key: "soon",
-        label: isEn ? `Today ${hh}:${mm}` : `2 小时后`,
+        label: tr("2 小时后", `Today ${hh}:${mm}`, locale),
         dueISO: plus2h.toISOString(),
       });
     }
@@ -64,14 +65,14 @@ function buildLoopDueOptions(now: Date, isEn: boolean): LoopDueOption[] {
   // Option 2: tomorrow morning 09:30 (always valid).
   options.push({
     key: "tomorrow",
-    label: isEn ? "Tomorrow 09:30" : "明天上午",
+    label: tr("明天上午", "Tomorrow 09:30", locale),
     dueISO: new Date(y, mo, d + 1, 9, 30, 0, 0).toISOString(),
   });
 
   // Option 3: in 3 days 10:00.
   options.push({
     key: "in3days",
-    label: isEn ? "In 3 days" : "3 天后",
+    label: tr("3 天后", "In 3 days", locale),
     dueISO: new Date(y, mo, d + 3, 10, 0, 0, 0).toISOString(),
   });
 
@@ -82,34 +83,34 @@ function buildLoopDueOptions(now: Date, isEn: boolean): LoopDueOption[] {
     if (satMorning.getTime() > now.getTime()) {
       options.push({
         key: "weekend",
-        label: isEn ? "Today 10:00" : "今天上午",
+        label: tr("今天上午", "Today 10:00", locale),
         dueISO: satMorning.toISOString(),
       });
     } else {
       options.push({
         key: "weekend",
-        label: isEn ? "Sun 10:00" : "明天周日",
+        label: tr("明天周日", "Sun 10:00", locale),
         dueISO: new Date(y, mo, d + 1, 10, 0, 0, 0).toISOString(),
       });
     }
   } else if (wd === 0) {
     options.push({
       key: "weekend",
-      label: isEn ? "Next Sat" : "下周六",
+      label: tr("下周六", "Next Sat", locale),
       dueISO: new Date(y, mo, d + 6, 10, 0, 0, 0).toISOString(),
     });
   } else {
     const delta = 6 - wd;
     options.push({
       key: "weekend",
-      label: isEn ? "This Sat" : "本周六",
+      label: tr("本周六", "This Sat", locale),
       dueISO: new Date(y, mo, d + delta, 10, 0, 0, 0).toISOString(),
     });
   }
   return options;
 }
 
-function formatLoopDueLabel(lp: CompanionOpenLoop, isEn: boolean): string {
+function formatLoopDueLabel(lp: CompanionOpenLoop, locale: Locale): string {
   if (lp.dueAt) {
     const dt = new Date(lp.dueAt);
     if (Number.isFinite(dt.getTime())) {
@@ -120,9 +121,9 @@ function formatLoopDueLabel(lp: CompanionOpenLoop, isEn: boolean): string {
       const hh = String(dt.getHours()).padStart(2, "0");
       const mm = String(dt.getMinutes()).padStart(2, "0");
       const hm = `${hh}:${mm}`;
-      if (dayDiff === 0) return isEn ? `Today ${hm}` : `今天 ${hm}`;
-      if (dayDiff === 1) return isEn ? `Tomorrow ${hm}` : `明天 ${hm}`;
-      if (dayDiff === 2) return isEn ? `In 2 days ${hm}` : `后天 ${hm}`;
+      if (dayDiff === 0) return tr(`今天 ${hm}`, `Today ${hm}`, locale);
+      if (dayDiff === 1) return tr(`明天 ${hm}`, `Tomorrow ${hm}`, locale);
+      if (dayDiff === 2) return tr(`后天 ${hm}`, `In 2 days ${hm}`, locale);
       const mon = String(dt.getMonth() + 1).padStart(2, "0");
       const day = String(dt.getDate()).padStart(2, "0");
       return `${mon}-${day} ${hm}`;
@@ -130,12 +131,15 @@ function formatLoopDueLabel(lp: CompanionOpenLoop, isEn: boolean): string {
   }
   return lp.whenLabel || "";
 }
-const MEMORY_MAX_CHARS_PRESETS = [
-  { value: 100, label: "100 字", sub: "精简" },
-  { value: 150, label: "150 字", sub: "标准" },
-  { value: 300, label: "300 字", sub: "详尽" },
-  { value: 600, label: "600 字", sub: "长文" },
-];
+
+function getMemoryMaxCharsPresets(locale: Locale) {
+  return [
+    { value: 100, label: tr("100 字", "100 chars", locale), sub: tr("精简", "Brief", locale) },
+    { value: 150, label: tr("150 字", "150 chars", locale), sub: tr("标准", "Standard", locale) },
+    { value: 300, label: tr("300 字", "300 chars", locale), sub: tr("详尽", "Detailed", locale) },
+    { value: 600, label: tr("600 字", "600 chars", locale), sub: tr("长文", "Long", locale) },
+  ];
+}
 
 interface CompanionPanelProps {
   snapshot: CompanionSnapshot;
@@ -148,15 +152,22 @@ interface CompanionPanelProps {
   onSendChatPrompt: (text: string) => void;
 }
 
-function formatRelativeTime(iso?: string): string {
-  if (!iso) return "尚未整理";
+function formatRelativeTime(iso: string | undefined, locale: Locale): string {
+  if (!iso) return tr("尚未整理", "Not organized yet", locale);
   const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return "尚未整理";
+  if (!Number.isFinite(ts)) return tr("尚未整理", "Not organized yet", locale);
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return `${Math.floor(diffSec / 86400)} 天前`;
+  if (diffSec < 60) return tr("刚刚", "Just now", locale);
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    return tr(`${mins} 分钟前`, `${mins}m ago`, locale);
+  }
+  if (diffSec < 86400) {
+    const hrs = Math.floor(diffSec / 3600);
+    return tr(`${hrs} 小时前`, `${hrs}h ago`, locale);
+  }
+  const days = Math.floor(diffSec / 86400);
+  return tr(`${days} 天前`, `${days}d ago`, locale);
 }
 
 function resolveVisibleIds(mem: CompanionMemory, agents: Agent[]): string[] {
@@ -181,7 +192,11 @@ export function CompanionPanel({
   onSnapshotChange,
   onSendChatPrompt,
 }: CompanionPanelProps) {
-  const { isEn } = useI18n();
+  const { L, resolvedLocale } = useI18n();
+  const memoryMaxCharsPresets = useMemo(
+    () => getMemoryMaxCharsPresets(resolvedLocale),
+    [resolvedLocale],
+  );
   const [tab, setTab] = useState<"memories" | "loops">("memories");
   const [catFilter, setCatFilter] = useState<string>("all");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -319,7 +334,12 @@ export function CompanionPanel({
       agents.length > 0 && nmCats.length === agents.length ? [ALL_TOKEN] : nmCats;
     const created = await api.createCompanionMemory({
       title,
-      prompt: nmPrompt.trim() || "从平时聊天中自然提炼关键规律，无依据时保持留空。",
+      prompt:
+        nmPrompt.trim() ||
+        L(
+          "从平时聊天中自然提炼关键规律，无依据时保持留空。",
+          "Distill key patterns naturally from chats; leave blank if there is no evidence.",
+        ),
       maxChars: Math.max(60, Math.min(1200, Number(nmMax) || 160)),
       visibleAgents,
       autoUpdate: true,
@@ -335,22 +355,22 @@ export function CompanionPanel({
   };
 
   const loopDueOptions = useMemo(
-    () => buildLoopDueOptions(new Date(), isEn),
+    () => buildLoopDueOptions(new Date(), resolvedLocale),
     // Recompute whenever opening the add-loop form or switching locale
-    [addingLoop, isEn],
+    [addingLoop, resolvedLocale],
   );
 
   const handleCreateLoop = async () => {
     const title = qlTitle.trim();
     if (!title) return;
-    const freshOptions = buildLoopDueOptions(new Date(), isEn);
+    const freshOptions = buildLoopDueOptions(new Date(), resolvedLocale);
     const picked =
       freshOptions.find((o) => o.key === qlPreset) ??
       freshOptions.find((o) => o.key === "tomorrow") ??
       freshOptions[0];
     const created = await api.createCompanionLoop({
       title,
-      desc: isEn ? "Manually noted for a timely follow-up" : "手动记下，到点顺嘴提醒并跟进",
+      desc: L("手动记下，到点顺嘴提醒并跟进", "Manually noted for a timely follow-up"),
       dueAt: picked.dueISO,
     });
     setQlTitle("");
@@ -400,8 +420,11 @@ export function CompanionPanel({
 
   const filterStatusLabel =
     catFilter === "all"
-      ? `全部 · ${snapshot.memories.length}`
-      : `${agentById.get(catFilter)?.displayName ?? catFilter}可见 ${filteredMemories.length} / ${snapshot.memories.length}`;
+      ? L(`全部 · ${snapshot.memories.length}`, `All · ${snapshot.memories.length}`)
+      : L(
+          `${agentById.get(catFilter)?.displayName ?? catFilter}可见 ${filteredMemories.length} / ${snapshot.memories.length}`,
+          `Visible to ${agentById.get(catFilter)?.displayName ?? catFilter}: ${filteredMemories.length} / ${snapshot.memories.length}`,
+        );
 
   const renderAvatarMultiPicker = (
     selectedIds: string[],
@@ -415,8 +438,16 @@ export function CompanionPanel({
             key={ag.id}
             type="button"
             className={`comp-ava-toggle${on ? "" : " is-off"}`}
-            title={`${ag.displayName}（${on ? "可见，点击取消" : "不可见，点击开放"}）`}
-            aria-label={`${ag.displayName}${on ? "可见" : "不可见"}`}
+            title={
+              on
+                ? L(`${ag.displayName}（可见，点击取消）`, `${ag.displayName} (Visible, click to hide)`)
+                : L(`${ag.displayName}（不可见，点击开放）`, `${ag.displayName} (Hidden, click to share)`)
+            }
+            aria-label={
+              on
+                ? L(`${ag.displayName}可见`, `Visible to ${ag.displayName}`)
+                : L(`${ag.displayName}不可见`, `Hidden from ${ag.displayName}`)
+            }
             aria-pressed={on}
             onClick={() => onToggle(ag.id)}
           >
@@ -437,7 +468,7 @@ export function CompanionPanel({
       ref={panelRef}
       className="comp-col"
       style={width ? { width: `${width}px` } : undefined}
-      aria-label="主猫记忆与挂念"
+      aria-label={L("主猫记忆与挂念", "Main Cat Living Memory & Follow-ups")}
     >
       {resizer}
 
@@ -450,7 +481,7 @@ export function CompanionPanel({
               onClick={() => setEditingId(null)}
             >
               <ChevronLeft size={15} />
-              <span>记忆 / {editingMem.title}</span>
+              <span>{L(`记忆 / ${editingMem.title}`, `Living Memory / ${editingMem.title}`)}</span>
             </button>
             <div style={{ display: "flex", gap: 2 }}>
               <button
@@ -461,13 +492,13 @@ export function CompanionPanel({
                   void handlePatchMemory(editingMem.id, { content: "" });
                 }}
               >
-                清空
+                {L("清空", "Clear")}
               </button>
               <button
                 type="button"
                 className="comp-tiny-btn is-danger"
-                title="删除这条记忆"
-                aria-label="删除这条记忆"
+                title={L("删除这条记忆", "Delete this memory")}
+                aria-label={L("删除这条记忆", "Delete this memory")}
                 onClick={() => void handleDeleteMemory(editingMem.id)}
               >
                 <Trash2 size={13} />
@@ -489,13 +520,16 @@ export function CompanionPanel({
                 }}
               />
               <div className="comp-sub-meta">
-                更新于 {formatRelativeTime(editingMem.updatedAt)}
+                {L(
+                  `更新于 ${formatRelativeTime(editingMem.updatedAt, resolvedLocale)}`,
+                  `Updated ${formatRelativeTime(editingMem.updatedAt, resolvedLocale)}`,
+                )}
               </div>
             </div>
 
             <div>
               <div className="comp-field-label">
-                <span>哪些猫可见</span>
+                <span>{L("哪些猫可见", "Visible to")}</span>
                 <div style={{ display: "flex", gap: 4 }}>
                   <button
                     type="button"
@@ -504,7 +538,7 @@ export function CompanionPanel({
                       void handlePatchMemory(editingMem.id, { visibleAgents: [ALL_TOKEN] })
                     }
                   >
-                    全猫
+                    {L("全猫", "All")}
                   </button>
                   {mainAgent && (
                     <button
@@ -516,7 +550,7 @@ export function CompanionPanel({
                         })
                       }
                     >
-                      仅主猫
+                      {L("仅主猫", "Main Cat only")}
                     </button>
                   )}
                 </div>
@@ -529,15 +563,21 @@ export function CompanionPanel({
 
             <div>
               <div className="comp-field-label">
-                <span>记忆内容</span>
+                <span>{L("记忆内容", "Memory content")}</span>
                 <span className="comp-char-stat">
-                  {Array.from(draftContent).length} / {draftMaxChars} 字
+                  {L(
+                    `${Array.from(draftContent).length} / ${draftMaxChars} 字`,
+                    `${Array.from(draftContent).length} / ${draftMaxChars} chars`,
+                  )}
                 </span>
               </div>
               <textarea
                 className="comp-textarea"
                 value={draftContent}
-                placeholder="暂无记录，等聊天中自然浮现"
+                placeholder={L(
+                  "暂无记录，等聊天中自然浮现",
+                  "No notes yet — will fill in naturally as you chat",
+                )}
                 onChange={(e) => setDraftContent(e.target.value)}
                 onBlur={() => {
                   if (draftContent !== editingMem.content) {
@@ -562,8 +602,8 @@ export function CompanionPanel({
 
             <div>
               <div className="comp-field-label">
-                <span>整理要求</span>
-                <span>字数上限</span>
+                <span>{L("整理要求", "Organize prompt")}</span>
+                <span>{L("字数上限", "Character limit")}</span>
               </div>
               <div style={{ display: "flex", gap: 7 }}>
                 <input
@@ -582,13 +622,13 @@ export function CompanionPanel({
                   min={60}
                   max={1200}
                   step={20}
-                  unit="字"
+                  unit={L("字", "chars")}
                   variant="card"
-                  popTitle="常用字数上限"
-                  rangeHint="60 – 1200 字"
-                  presets={MEMORY_MAX_CHARS_PRESETS}
+                  popTitle={L("常用字数上限", "Common length limits")}
+                  rangeHint={L("60 – 1200 字", "60 – 1200 chars")}
+                  presets={memoryMaxCharsPresets}
                   slider={{ min: 60, max: 800, step: 20 }}
-                  ariaLabel="字数上限"
+                  ariaLabel={L("字数上限", "Character limit")}
                   onChange={setDraftMaxChars}
                   onCommit={(next) => {
                     if (next !== editingMem.maxChars) {
@@ -602,8 +642,10 @@ export function CompanionPanel({
             <div className="comp-inset-group">
               <div className="comp-inset-row">
                 <div className="comp-inset-text">
-                  <span className="comp-inset-title">允许主猫自动更新</span>
-                  <span className="comp-inset-sub">关闭后仅手动编辑，主猫只读不改</span>
+                  <span className="comp-inset-title">{L("允许主猫自动更新", "Allow Main Cat auto-updates")}</span>
+                  <span className="comp-inset-sub">
+                    {L("关闭后仅手动编辑，主猫只读不改", "Manual edits only when off; Main Cat reads without modifying")}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -619,8 +661,10 @@ export function CompanionPanel({
               </div>
               <div className="comp-inset-row">
                 <div className="comp-inset-text">
-                  <span className="comp-inset-title">同步到外部 CLI</span>
-                  <span className="comp-inset-sub">经资源库同步给本机终端 CLI</span>
+                  <span className="comp-inset-title">{L("同步到外部 CLI", "Sync to external CLIs")}</span>
+                  <span className="comp-inset-sub">
+                    {L("经资源库同步给本机终端 CLI", "Syncs to local terminal CLIs via Library")}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -637,7 +681,7 @@ export function CompanionPanel({
             {editingMem.sources.length > 0 && (
               <div>
                 <div className="comp-field-label">
-                  <span>线索来源</span>
+                  <span>{L("线索来源", "Sources")}</span>
                 </div>
                 <div className="comp-ev-wrap">
                   {editingMem.sources.map((src) => (
@@ -666,7 +710,7 @@ export function CompanionPanel({
                   setVisPopMemId(null);
                 }}
               >
-                <span>记忆</span>
+                <span>{L("记忆", "Living Memory")}</span>
                 <span className="scene-tab-count">{snapshot.memories.length}</span>
               </button>
               <button
@@ -679,7 +723,7 @@ export function CompanionPanel({
                   setVisPopMemId(null);
                 }}
               >
-                <span>挂念</span>
+                <span>{L("挂念", "Follow-ups")}</span>
                 <span className="scene-tab-count">{pendingLoops.length}</span>
               </button>
             </div>
@@ -687,8 +731,8 @@ export function CompanionPanel({
               <button
                 type="button"
                 className="icon-btn"
-                title={snapshot.organizing ? "正在整理记忆…" : "立刻整理记忆"}
-                aria-label="立刻整理记忆"
+                title={snapshot.organizing ? L("正在整理记忆…", "Organizing Living Memory…") : L("立刻整理记忆", "Organize now")}
+                aria-label={L("立刻整理记忆", "Organize now")}
                 disabled={snapshot.organizing}
                 onClick={() => void handleOrganizeNow()}
               >
@@ -697,8 +741,8 @@ export function CompanionPanel({
               <button
                 type="button"
                 className={`icon-btn${rhythmOpen ? " is-active" : ""}`}
-                title="自动整理与主动节奏"
-                aria-label="自动整理与主动节奏"
+                title={L("自动整理与主动节奏", "Auto-organize & proactive rhythm")}
+                aria-label={L("自动整理与主动节奏", "Auto-organize & proactive rhythm")}
                 onClick={() => {
                   setVisPopMemId(null);
                   setRhythmOpen((v) => !v);
@@ -709,8 +753,8 @@ export function CompanionPanel({
               <button
                 type="button"
                 className="icon-btn"
-                title={tab === "memories" ? "新增记忆" : "记一条挂念"}
-                aria-label={tab === "memories" ? "新增记忆" : "记一条挂念"}
+                title={tab === "memories" ? L("新增记忆", "Add memory") : L("记一条挂念", "Add follow-up")}
+                aria-label={tab === "memories" ? L("新增记忆", "Add memory") : L("记一条挂念", "Add follow-up")}
                 onClick={() => {
                   if (tab === "memories") handleOpenNewMemory();
                   else setAddingLoop((v) => !v);
@@ -730,15 +774,15 @@ export function CompanionPanel({
                     className={`comp-all-pill${catFilter === "all" ? " is-active" : ""}`}
                     onClick={() => setCatFilter("all")}
                   >
-                    全部
+                    {L("全部", "All")}
                   </button>
                   {agents.map((ag) => (
                     <button
                       key={ag.id}
                       type="button"
                       className={`comp-cat-filter${catFilter === ag.id ? " is-active" : ""}`}
-                      title={`查看 ${ag.displayName} 可见的记忆`}
-                      aria-label={`查看 ${ag.displayName} 可见的记忆`}
+                      title={L(`查看 ${ag.displayName} 可见的记忆`, `Show memories visible to ${ag.displayName}`)}
+                      aria-label={L(`查看 ${ag.displayName} 可见的记忆`, `Show memories visible to ${ag.displayName}`)}
                       onClick={() => setCatFilter((prev) => (prev === ag.id ? "all" : ag.id))}
                     >
                       <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
@@ -753,7 +797,7 @@ export function CompanionPanel({
                       className="comp-tiny-btn"
                       onClick={() => setCatFilter("all")}
                     >
-                      重置
+                      {L("重置", "Reset")}
                     </button>
                   )}
                 </div>
@@ -787,14 +831,14 @@ export function CompanionPanel({
                       <div className="comp-mem-top">
                         <div className="comp-mem-left">
                           <span className="comp-mem-title">{mem.title}</span>
-                          {isFresh && <span className="comp-fresh-pill">刚更新</span>}
+                          {isFresh && <span className="comp-fresh-pill">{L("刚更新", "Updated")}</span>}
                           {mem.syncCli && (
-                            <span className="comp-meta-ico" title="已同步到外部 CLI">
+                            <span className="comp-meta-ico" title={L("已同步到外部 CLI", "Synced to external CLIs")}>
                               <Terminal size={11} />
                             </span>
                           )}
                           {!mem.autoUpdate && (
-                            <span className="comp-meta-ico" title="已锁定（主猫只读不改）">
+                            <span className="comp-meta-ico" title={L("已锁定（主猫只读不改）", "Locked (read-only for Main Cat)")}>
                               <Lock size={11} />
                             </span>
                           )}
@@ -809,7 +853,7 @@ export function CompanionPanel({
                           <button
                             type="button"
                             className="comp-ava-stack"
-                            title="点击调整可见成员"
+                            title={L("点击调整可见成员", "Click to adjust visible members")}
                             onClick={() => {
                               setRhythmOpen(false);
                               setVisPopMemId((prev) => (prev === mem.id ? null : mem.id));
@@ -826,13 +870,15 @@ export function CompanionPanel({
                             })}
                             {rest > 0 && <span className="comp-ava-more">+{rest}</span>}
                             {visIds.length === 0 && (
-                              <span className="comp-ava-more">未开放</span>
+                              <span className="comp-ava-more">{L("未开放", "Private")}</span>
                             )}
                           </button>
                         </div>
                       </div>
                       <div className={`comp-mem-preview${len === 0 ? " is-empty" : ""}`}>
-                        {len === 0 ? "暂无记录，等聊天中自然浮现" : mem.content}
+                        {len === 0
+                          ? L("暂无记录，等聊天中自然浮现", "No notes yet — will fill in naturally as you chat")
+                          : mem.content}
                       </div>
                     </div>
                   );
@@ -844,10 +890,13 @@ export function CompanionPanel({
               <div className="comp-reflect-strip">
                 <span>
                   {snapshot.config.lastOrganizeSummary
-                    ? `${formatRelativeTime(snapshot.config.lastOrganizedAt)} · ${snapshot.config.lastOrganizeSummary}`
+                    ? `${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)} · ${snapshot.config.lastOrganizeSummary}`
                     : snapshot.config.lastOrganizedAt
-                      ? `${formatRelativeTime(snapshot.config.lastOrganizedAt)}整理`
-                      : "尚未整理"}
+                      ? L(
+                          `${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)}整理`,
+                          `Organized ${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)}`,
+                        )
+                      : L("尚未整理", "Not organized yet")}
                 </span>
                 <button
                   type="button"
@@ -855,7 +904,7 @@ export function CompanionPanel({
                   onClick={() => setAddingLoop((v) => !v)}
                 >
                   <Plus size={12} />
-                  <span>记一条</span>
+                  <span>{L("记一条", "Add")}</span>
                 </button>
               </div>
 
@@ -865,7 +914,10 @@ export function CompanionPanel({
                     className="comp-input"
                     autoFocus
                     value={qlTitle}
-                    placeholder={`想让${mainAgent?.displayName ?? "主猫"}惦记什么？例如：周五问我体检报告`}
+                    placeholder={L(
+                      `想让${mainAgent?.displayName ?? "主猫"}惦记什么？例如：周五问我体检报告`,
+                      `What should ${mainAgent?.displayName ?? "Main Cat"} follow up on? e.g. Ask about checkup results Friday`,
+                    )}
                     onChange={(e) => setQlTitle(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
@@ -903,14 +955,14 @@ export function CompanionPanel({
                         className="comp-tiny-btn"
                         onClick={() => setAddingLoop(false)}
                       >
-                        取消
+                        {L("取消", "Cancel")}
                       </button>
                       <button
                         type="button"
                         className="comp-tiny-btn is-primary"
                         onClick={() => void handleCreateLoop()}
                       >
-                        记下
+                        {L("记下", "Save")}
                       </button>
                     </div>
                   </div>
@@ -920,8 +972,10 @@ export function CompanionPanel({
               <div className="comp-body">
                 {pendingLoops.length === 0 ? (
                   <div className="comp-empty-note">
-                    暂无待跟进的挂念。平时聊到身体不适、卡壳的目标或悬着的事，
-                    {mainAgent?.displayName ?? "主猫"}会自动记在这里并在合适时机回访。
+                    {L(
+                      `暂无待跟进的挂念。平时聊到身体不适、卡壳的目标或悬着的事，${mainAgent?.displayName ?? "主猫"}会自动记在这里并在合适时机回访。`,
+                      `No pending follow-ups. When you mention something unresolved or worth checking back on, ${mainAgent?.displayName ?? "Main Cat"} will track it here and follow up at the right time.`,
+                    )}
                   </div>
                 ) : (
                   pendingLoops.map((lp) => (
@@ -929,8 +983,8 @@ export function CompanionPanel({
                       <button
                         type="button"
                         className="comp-loop-check"
-                        title="标记已闭环"
-                        aria-label={`标记 ${lp.title} 已闭环`}
+                        title={L("标记已闭环", "Mark done")}
+                        aria-label={L(`标记 ${lp.title} 已闭环`, `Mark ${lp.title} as done`)}
                         onClick={() => void handlePatchLoop(lp, { status: "done" })}
                       >
                         <Check size={10} strokeWidth={3} />
@@ -938,8 +992,10 @@ export function CompanionPanel({
                       <div className="comp-loop-main">
                         <div className="comp-loop-top">
                           <span className="comp-loop-title">{lp.title}</span>
-                          {formatLoopDueLabel(lp, isEn) && (
-                            <span className="comp-loop-when">{formatLoopDueLabel(lp, isEn)}</span>
+                          {formatLoopDueLabel(lp, resolvedLocale) && (
+                            <span className="comp-loop-when">
+                              {formatLoopDueLabel(lp, resolvedLocale)}
+                            </span>
                           )}
                         </div>
                         {lp.desc && <div className="comp-loop-desc">{lp.desc}</div>}
@@ -949,14 +1005,15 @@ export function CompanionPanel({
                             className="comp-tiny-btn is-accent"
                             onClick={() =>
                               onSendChatPrompt(
-                                isEn
-                                  ? `Let's talk about "${lp.title}" now`
-                                  : `我们现在聊聊「${lp.title}」吧`,
+                                L(
+                                  `我们现在聊聊「${lp.title}」吧`,
+                                  `Let's talk about "${lp.title}" now`,
+                                ),
                               )
                             }
                           >
                             <MessageCircle size={11} />
-                            <span>{isEn ? "Chat now" : "现在聊"}</span>
+                            <span>{L("现在聊", "Chat now")}</span>
                           </button>
                           <button
                             type="button"
@@ -971,14 +1028,14 @@ export function CompanionPanel({
                               });
                             }}
                           >
-                            {isEn ? "Snooze" : "推迟"}
+                            {L("推迟", "Snooze")}
                           </button>
                           <button
                             type="button"
                             className="comp-tiny-btn is-danger"
                             onClick={() => void handleDeleteLoop(lp.id)}
                           >
-                            删除
+                            {L("删除", "Delete")}
                           </button>
                         </div>
                       </div>
@@ -988,13 +1045,15 @@ export function CompanionPanel({
 
                 {doneLoops.length > 0 && (
                   <>
-                    <div className="comp-done-head">已闭环 ({doneLoops.length})</div>
+                    <div className="comp-done-head">
+                      {L(`已闭环 (${doneLoops.length})`, `Done (${doneLoops.length})`)}
+                    </div>
                     {doneLoops.map((lp) => (
                       <div key={lp.id} className="comp-loop-row is-done">
                         <button
                           type="button"
                           className="comp-loop-check"
-                          title="恢复挂念"
+                          title={L("恢复挂念", "Reopen follow-up")}
                           onClick={() => void handlePatchLoop(lp, { status: "pending" })}
                         >
                           <Check size={10} strokeWidth={3} />
@@ -1015,8 +1074,8 @@ export function CompanionPanel({
       )}
 
       {rhythmOpen && (
-        <div className="comp-popover" role="dialog" aria-label="自动整理与主动节奏">
-          <div className="comp-pop-title">自动整理与主动节奏</div>
+        <div className="comp-popover" role="dialog" aria-label={L("自动整理与主动节奏", "Auto-organize & proactive rhythm")}>
+          <div className="comp-pop-title">{L("自动整理与主动节奏", "Auto-organize & proactive rhythm")}</div>
           <div
             style={{
               display: "flex",
@@ -1025,7 +1084,7 @@ export function CompanionPanel({
               gap: 8,
             }}
           >
-            <span style={{ fontSize: 12.5, color: "var(--ink)" }}>后台自动整理</span>
+            <span style={{ fontSize: 12.5, color: "var(--ink)" }}>{L("后台自动整理", "Auto-organize in background")}</span>
             <button
               type="button"
               role="switch"
@@ -1038,13 +1097,13 @@ export function CompanionPanel({
           </div>
           <div>
             <div className="comp-field-label">
-              <span>自动整理频率</span>
+              <span>{L("自动整理频率", "Organize frequency")}</span>
             </div>
             <div className="comp-seg">
               {[
-                { label: "每 2 小时", hours: 2 },
-                { label: "每 4 小时", hours: 4 },
-                { label: "每日 1 次", hours: 24 },
+                { label: L("每 2 小时", "Every 2h"), hours: 2 },
+                { label: L("每 4 小时", "Every 4h"), hours: 4 },
+                { label: L("每日 1 次", "Daily"), hours: 24 },
               ].map((opt) => (
                 <button
                   key={opt.hours}
@@ -1057,19 +1116,22 @@ export function CompanionPanel({
               ))}
             </div>
             <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 4 }}>
-              仅在有新对话或挂念到期时触发，无动静不耗额度。
+              {L(
+                "仅在有新对话或挂念到期时触发，无动静不耗额度。",
+                "Only runs when there are new chats or due follow-ups — zero idle quota usage.",
+              )}
             </div>
           </div>
           <div>
             <div className="comp-field-label">
-              <span>每日主动开口上限</span>
+              <span>{L("每日主动开口上限", "Daily proactive check-in limit")}</span>
             </div>
             <div className="comp-seg">
               {[
-                { label: "关闭", val: 0 },
-                { label: "1 次", val: 1 },
-                { label: "2 次", val: 2 },
-                { label: "3 次", val: 3 },
+                { label: L("关闭", "Off"), val: 0 },
+                { label: L("1 次", "1 / day"), val: 1 },
+                { label: L("2 次", "2 / day"), val: 2 },
+                { label: L("3 次", "3 / day"), val: 3 },
               ].map((opt) => (
                 <button
                   key={opt.val}
@@ -1082,7 +1144,10 @@ export function CompanionPanel({
               ))}
             </div>
             <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 4 }}>
-              默认安静，且两次主动开口至少间隔 {snapshot.config.proactiveCooldownHours} 小时。
+              {L(
+                `默认安静，且两次主动开口至少间隔 ${snapshot.config.proactiveCooldownHours} 小时。`,
+                `Quiet by default, with at least ${snapshot.config.proactiveCooldownHours}h between proactive check-ins.`,
+              )}
             </div>
           </div>
         </div>
@@ -1093,9 +1158,11 @@ export function CompanionPanel({
           className="comp-popover"
           style={{ top: 102 }}
           role="dialog"
-          aria-label="调整可见成员"
+          aria-label={L("调整可见成员", "Adjust visible members")}
         >
-          <div className="comp-pop-title">「{visPopMem.title}」哪些猫可见</div>
+          <div className="comp-pop-title">
+            {L(`「${visPopMem.title}」哪些猫可见`, `Who can see “${visPopMem.title}”`)}
+          </div>
           {renderAvatarMultiPicker(
             resolveVisibleIds(visPopMem, agents),
             (aid) => void handleToggleMemoryAgent(visPopMem, aid),
@@ -1108,7 +1175,7 @@ export function CompanionPanel({
                 void handlePatchMemory(visPopMem.id, { visibleAgents: [ALL_TOKEN] })
               }
             >
-              全猫可见
+              {L("全猫可见", "All")}
             </button>
             {mainAgent && (
               <button
@@ -1118,7 +1185,7 @@ export function CompanionPanel({
                   void handlePatchMemory(visPopMem.id, { visibleAgents: [mainAgent.id] })
                 }
               >
-                仅主猫
+                {L("仅主猫", "Main Cat only")}
               </button>
             )}
             <button
@@ -1127,7 +1194,7 @@ export function CompanionPanel({
               style={{ marginLeft: "auto" }}
               onClick={() => setVisPopMemId(null)}
             >
-              完成
+              {L("完成", "Done")}
             </button>
           </div>
         </div>
@@ -1141,13 +1208,13 @@ export function CompanionPanel({
               if (e.target === e.currentTarget) setNewMemOpen(false);
             }}
           >
-            <div className="comp-modal" role="dialog" aria-label="新增记忆主题">
+            <div className="comp-modal" role="dialog" aria-label={L("新增记忆主题", "New memory topic")}>
               <div className="comp-modal-head">
-                <span>新增记忆主题</span>
+                <span>{L("新增记忆主题", "New Memory Topic")}</span>
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label="关闭"
+                  aria-label={L("关闭", "Close")}
                   onClick={() => setNewMemOpen(false)}
                 >
                   <X size={15} />
@@ -1155,25 +1222,28 @@ export function CompanionPanel({
               </div>
               <div>
                 <div className="comp-field-label">
-                  <span>名称</span>
+                  <span>{L("名称", "Name")}</span>
                 </div>
                 <input
                   className="comp-input"
                   autoFocus
                   value={nmTitle}
-                  placeholder="例如：消费与财务观 / 亲子陪伴 / 咖啡习惯"
+                  placeholder={L("例如：消费与财务观 / 亲子陪伴 / 咖啡习惯", "e.g. Spending habits / Family time / Coffee preferences")}
                   onChange={(e) => setNmTitle(e.target.value)}
                 />
               </div>
               <div>
                 <div className="comp-field-label">
-                  <span>整理要求</span>
+                  <span>{L("整理要求", "Organize prompt")}</span>
                 </div>
                 <textarea
                   className="comp-textarea"
                   style={{ minHeight: 68 }}
                   value={nmPrompt}
-                  placeholder="告诉主猫平时聊天里重点帮你沉淀什么，无依据时留空。"
+                  placeholder={L(
+                    "告诉主猫平时聊天里重点帮你沉淀什么，无依据时留空。",
+                    "Tell Main Cat what to distill from everyday chats; leave blank when there's no evidence.",
+                  )}
                   onChange={(e) => setNmPrompt(e.target.value)}
                 />
               </div>
@@ -1187,7 +1257,7 @@ export function CompanionPanel({
               >
                 <div>
                   <div className="comp-field-label">
-                    <span>哪些猫可见</span>
+                    <span>{L("哪些猫可见", "Visible to")}</span>
                   </div>
                   {renderAvatarMultiPicker(nmCats, (aid) =>
                     setNmCats((prev) =>
@@ -1197,20 +1267,20 @@ export function CompanionPanel({
                 </div>
                 <div>
                   <div className="comp-field-label">
-                    <span>字数上限</span>
+                    <span>{L("字数上限", "Character limit")}</span>
                   </div>
                   <NumberField
                     value={nmMax}
                     min={60}
                     max={1200}
                     step={20}
-                    unit="字"
+                    unit={L("字", "chars")}
                     variant="card"
-                    popTitle="常用字数上限"
-                    rangeHint="60 – 1200 字"
-                    presets={MEMORY_MAX_CHARS_PRESETS}
+                    popTitle={L("常用字数上限", "Common length limits")}
+                    rangeHint={L("60 – 1200 字", "60 – 1200 chars")}
+                    presets={memoryMaxCharsPresets}
                     slider={{ min: 60, max: 800, step: 20 }}
-                    ariaLabel="字数上限"
+                    ariaLabel={L("字数上限", "Character limit")}
                     onChange={setNmMax}
                   />
                 </div>
@@ -1221,7 +1291,7 @@ export function CompanionPanel({
                   className="comp-btn-ghost"
                   onClick={() => setNewMemOpen(false)}
                 >
-                  取消
+                  {L("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -1229,7 +1299,7 @@ export function CompanionPanel({
                   disabled={!nmTitle.trim()}
                   onClick={() => void handleCreateMemory()}
                 >
-                  创建记忆
+                  {L("创建记忆", "Create Memory")}
                 </button>
               </div>
             </div>

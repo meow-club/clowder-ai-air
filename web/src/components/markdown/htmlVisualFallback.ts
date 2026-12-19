@@ -1,3 +1,6 @@
+import type { Locale } from "../../lib/api.ts";
+import { tr } from "../../lib/i18n.ts";
+
 export type VisualResourceKind = "script" | "style";
 export type VisualResourceStatus = "offline" | "failed" | "blocked" | "timeout";
 
@@ -32,18 +35,61 @@ export function parseVisualResourceNotice(
   return { status: msg.status, kind: msg.kind };
 }
 
-export function formatVisualResourceNotice(notice: VisualResourceNotice): string {
-  const target = notice.kind === "script" ? "外部脚本" : "外部样式";
+export function formatVisualResourceNotice(
+  notice: VisualResourceNotice,
+  locale?: Locale,
+): string {
+  const isScript = notice.kind === "script";
   if (notice.status === "offline") {
-    return `当前处于离线状态，${target}未能加载，预览可能不完整。`;
+    return isScript
+      ? tr(
+          "当前处于离线状态，外部脚本未能加载，预览可能不完整。",
+          "You're offline — external script could not load, so the preview may be incomplete.",
+          locale,
+        )
+      : tr(
+          "当前处于离线状态，外部样式未能加载，预览可能不完整。",
+          "You're offline — external stylesheet could not load, so the preview may be incomplete.",
+          locale,
+        );
   }
   if (notice.status === "blocked") {
-    return `${target}被安全策略拦截，预览可能不完整。`;
+    return isScript
+      ? tr(
+          "外部脚本被安全策略拦截，预览可能不完整。",
+          "External script was blocked by the security policy, so the preview may be incomplete.",
+          locale,
+        )
+      : tr(
+          "外部样式被安全策略拦截，预览可能不完整。",
+          "External stylesheet was blocked by the security policy, so the preview may be incomplete.",
+          locale,
+        );
   }
   if (notice.status === "timeout") {
-    return `${target}加载超时，预览可能不完整。`;
+    return isScript
+      ? tr(
+          "外部脚本加载超时，预览可能不完整。",
+          "External script timed out while loading, so the preview may be incomplete.",
+          locale,
+        )
+      : tr(
+          "外部样式加载超时，预览可能不完整。",
+          "External stylesheet timed out while loading, so the preview may be incomplete.",
+          locale,
+        );
   }
-  return `${target}加载失败，预览可能不完整。`;
+  return isScript
+    ? tr(
+        "外部脚本加载失败，预览可能不完整。",
+        "External script failed to load, so the preview may be incomplete.",
+        locale,
+      )
+    : tr(
+        "外部样式加载失败，预览可能不完整。",
+        "External stylesheet failed to load, so the preview may be incomplete.",
+        locale,
+      );
 }
 
 /**

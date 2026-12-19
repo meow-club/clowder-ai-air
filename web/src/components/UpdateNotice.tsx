@@ -22,6 +22,7 @@ import {
   startCLIUpdateMonitor,
   subscribeCLIUpdateState,
 } from "../lib/cliUpdate";
+import { useI18n } from "../lib/i18n";
 import { shouldShowAppCornerPill } from "../lib/titlebarUpdate";
 import { UpdateModal } from "./UpdateModal";
 import "./UpdateNotice.css";
@@ -39,6 +40,7 @@ interface UpdateNoticeProps {
 
 /** Quiet HeiNote-style bottom-right corner pills (app update + local CLI updates) + app changelog modal. */
 export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: UpdateNoticeProps) {
+  const { L } = useI18n();
   const update = useSyncExternalStore(
     subscribeAppUpdateState,
     getAppUpdateState,
@@ -81,33 +83,41 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
   const latestTag = formatTag(reloadNeeded ? reloadVersion : status.latestVersion);
   const isDesktop = status.runtimeKind === "desktop";
 
-  let label = "发现新版本";
+  let label = L("发现新版本", "Update available");
   if (reloadNeeded) {
-    label = latestTag ? `服务已更新至 ${latestTag}` : "服务已更新";
+    label = latestTag
+      ? L(`服务已更新至 ${latestTag}`, `Service updated to ${latestTag}`)
+      : L("服务已更新", "Service updated");
   } else if (status.state === "downloading" || status.state === "installing") {
-    label = latestTag ? `正在更新 ${latestTag}…` : "正在更新…";
+    label = latestTag ? L(`正在更新 ${latestTag}…`, `Updating to ${latestTag}…`) : L("正在更新…", "Updating…");
   } else if (status.state === "restarting") {
-    label = latestTag ? `正在重启切换 ${latestTag}…` : "正在重启…";
+    label = latestTag
+      ? L(`正在重启切换 ${latestTag}…`, `Restarting for ${latestTag}…`)
+      : L("正在重启…", "Restarting…");
   } else if (isWaitingIdle) {
-    label = latestTag ? `新版本 ${latestTag} 已就绪` : "新版本已就绪";
+    label = latestTag
+      ? L(`新版本 ${latestTag} 已就绪`, `${latestTag} is ready`)
+      : L("新版本已就绪", "Update ready");
   } else if (status.state === "error" && status.available) {
-    label = latestTag ? `更新 ${latestTag} 失败` : "更新失败";
+    label = latestTag
+      ? L(`更新 ${latestTag} 失败`, `Failed to update to ${latestTag}`)
+      : L("更新失败", "Update failed");
   } else if (latestTag) {
     const isBeta = Boolean(status.latestPrerelease) || isPrereleaseVersion(latestTag);
     label = isBeta
-      ? `发现 Beta 新版本 ${latestTag}`
+      ? L(`发现 Beta 新版本 ${latestTag}`, `Beta ${latestTag} available`)
       : isDesktop
-        ? `发现新版客户端 ${latestTag}`
-        : `发现新版本 ${latestTag}`;
+        ? L(`发现新版客户端 ${latestTag}`, `Desktop ${latestTag} available`)
+        : L(`发现新版本 ${latestTag}`, `Update ${latestTag} available`);
   }
 
   const actionLabel = reloadNeeded
-    ? "刷新页面"
+    ? L("刷新页面", "Reload")
     : isBusy
-      ? "查看进度"
+      ? L("查看进度", "Progress")
       : isWaitingIdle
-        ? "立即重启"
-        : "查看更新";
+        ? L("立即重启", "Restart now")
+        : L("查看更新", "View update");
 
   const onAction = () => {
     if (reloadNeeded) {
@@ -123,26 +133,45 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
   if (batchRunning && cliSnap.batch) {
     const total = Math.max(1, cliSnap.batch.total);
     if (busyCLIs.length > 1) {
-      cliLabel = `正在并行升级 ${busyCLIs.length} 个 CLI（${cliSnap.batch.done}/${total}）…`;
+      cliLabel = L(
+        `正在并行升级 ${busyCLIs.length} 个 CLI（${cliSnap.batch.done}/${total}）…`,
+        `Upgrading ${busyCLIs.length} CLIs (${cliSnap.batch.done}/${total})…`,
+      );
     } else {
       const idx = Math.min(cliSnap.batch.done + 1, total);
-      cliLabel = `正在升级 ${busyCLIs[0]?.label || cliSnap.batch.currentLabel || "CLI"} (${idx}/${total})…`;
+      const currentName = busyCLIs[0]?.label || cliSnap.batch.currentLabel || "CLI";
+      cliLabel = L(
+        `正在升级 ${currentName} (${idx}/${total})…`,
+        `Upgrading ${currentName} (${idx}/${total})…`,
+      );
     }
   } else if (busyCLIs.length > 1) {
-    cliLabel = `正在并行升级 ${busyCLIs.length} 个 CLI…`;
+    cliLabel = L(
+      `正在并行升级 ${busyCLIs.length} 个 CLI…`,
+      `Upgrading ${busyCLIs.length} CLIs…`,
+    );
   } else if (busyCLIs.length === 1) {
-    cliLabel = `正在升级 ${busyCLIs[0].label}…`;
+    cliLabel = L(`正在升级 ${busyCLIs[0].label}…`, `Upgrading ${busyCLIs[0].label}…`);
   } else if (noticeableCLIs.length === 1) {
     const only = noticeableCLIs[0];
-    cliLabel = only.latest ? `${only.label} 有新版本 ${only.latest}` : `${only.label} 有新版本`;
+    cliLabel = only.latest
+      ? L(`${only.label} 有新版本 ${only.latest}`, `${only.label} ${only.latest} available`)
+      : L(`${only.label} 有新版本`, `${only.label} update available`);
   } else if (noticeableCLIs.length > 1) {
-    cliLabel = `${noticeableCLIs.length} 个 CLI 有新版本`;
+    cliLabel = L(
+      `${noticeableCLIs.length} 个 CLI 有新版本`,
+      `${noticeableCLIs.length} CLI updates available`,
+    );
   }
 
   return (
     <>
       {(showConnPill || showAppPill || showCLIPill) && (
-        <div className="update-corner-stack" role="region" aria-label="状态与版本通知">
+        <div
+          className="update-corner-stack"
+          role="region"
+          aria-label={L("状态与版本通知", "Status and update notifications")}
+        >
           {showConnPill && (
             <div
               className={`update-pill${backendConn.status === "disconnected" ? " is-error" : ""}`}
@@ -157,9 +186,9 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
               <span className="update-pill__text">
                 {backendConn.status === "reconnecting"
                   ? backendConn.handoverInProgress
-                    ? "本地服务热切换中…"
-                    : "正在重连本地服务…"
-                  : "与本地服务失去连接"}
+                    ? L("本地服务热切换中…", "Switching local service…")
+                    : L("正在重连本地服务…", "Reconnecting to local service…")
+                  : L("与本地服务失去连接", "Disconnected from local service")}
               </span>
               {backendConn.status === "disconnected" && (
                 <button
@@ -168,7 +197,7 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
                   disabled={backendConn.checking}
                   onClick={() => void retryBackendConnection()}
                 >
-                  重试连接
+                  {L("重试连接", "Reconnect")}
                 </button>
               )}
             </div>
@@ -197,8 +226,8 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
                 <button
                   type="button"
                   className="update-pill__close"
-                  aria-label="暂不更新"
-                  title="暂不提醒此版本"
+                  aria-label={L("暂不更新", "Dismiss update")}
+                  title={L("暂不提醒此版本", "Don't remind for this version")}
                   onClick={() => dismissUpdateNotice()}
                 >
                   <X size={12} aria-hidden="true" />
@@ -221,15 +250,15 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
                   className="update-pill__action"
                   onClick={() => onOpenCLISettings()}
                 >
-                  {cliBusy ? "查看进度" : "查看升级"}
+                  {cliBusy ? L("查看进度", "Progress") : L("查看升级", "Upgrade")}
                 </button>
               )}
               {!cliBusy && (
                 <button
                   type="button"
                   className="update-pill__close"
-                  aria-label="暂不提醒 CLI 更新"
-                  title="不再提醒当前版本"
+                  aria-label={L("暂不提醒 CLI 更新", "Dismiss CLI updates")}
+                  title={L("不再提醒当前版本", "Don't remind for current versions")}
                   onClick={() => void dismissCLIUpdateNotice()}
                 >
                   <X size={12} aria-hidden="true" />

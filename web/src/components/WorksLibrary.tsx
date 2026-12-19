@@ -1,13 +1,14 @@
 import { Layers, LayoutGrid, List, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type Agent, type Work, type WorkKind, type WorkVersion } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { SelectField } from "./SelectField";
 import { WorkCard } from "./WorkCard";
 import {
-  WORK_KIND_LABELS,
   WorkPreviewSurface,
   formatRelativeWorkTime,
+  getWorkKindLabel,
 } from "./WorkPreviewSurface";
 
 interface WorksLibraryProps {
@@ -23,12 +24,12 @@ interface WorksLibraryProps {
   onWorkDeleted: (workId: string) => void;
 }
 
-const KIND_FILTERS: Array<{ key: "all" | WorkKind; label: string }> = [
-  { key: "all", label: "全部" },
-  { key: "html", label: "交互页" },
-  { key: "image", label: "图片" },
-  { key: "doc", label: "文档" },
-  { key: "media", label: "音视频" },
+const KIND_FILTER_KEYS: readonly ("all" | WorkKind)[] = [
+  "all",
+  "html",
+  "image",
+  "doc",
+  "media",
 ];
 
 export function WorksLibrary({
@@ -43,6 +44,7 @@ export function WorksLibrary({
   onWorkUpdated,
   onWorkDeleted,
 }: WorksLibraryProps) {
+  const { L, resolvedLocale } = useI18n();
   const [kindFilter, setKindFilter] = useState<"all" | WorkKind>("all");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -116,8 +118,10 @@ export function WorksLibrary({
     <section className="works-island">
       <header className="works-topbar">
         <div className="works-topbar-left">
-          <span className="works-topbar-title">作品</span>
-          <span className="works-topbar-count">{filtered.length} 件</span>
+          <span className="works-topbar-title">{L("作品", "Works")}</span>
+          <span className="works-topbar-count">
+            {L(`${filtered.length} 件`, filtered.length === 1 ? "1 item" : `${filtered.length} items`)}
+          </span>
         </div>
 
         <div className="works-topbar-right">
@@ -126,30 +130,30 @@ export function WorksLibrary({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜标题、话题、项目…"
-              aria-label="搜索作品"
+              placeholder={L("搜标题、话题、项目…", "Search title, topic, project…")}
+              aria-label={L("搜索作品", "Search works")}
             />
             {query && (
               <button
                 type="button"
                 className="sb-search-clear"
                 onClick={() => setQuery("")}
-                title="清空搜索"
+                title={L("清空搜索", "Clear search")}
               >
                 <X size={12} />
               </button>
             )}
           </div>
 
-          <div className="works-seg" role="tablist" aria-label="切换画廊或清单视图">
+          <div className="works-seg" role="tablist" aria-label={L("切换画廊或清单视图", "Switch grid or list view")}>
             <button
               type="button"
               role="tab"
               aria-selected={viewMode === "grid"}
               className={viewMode === "grid" ? "is-active" : ""}
               onClick={() => setViewMode("grid")}
-              title="画廊视图"
-              aria-label="画廊视图"
+              title={L("画廊视图", "Grid view")}
+              aria-label={L("画廊视图", "Grid view")}
             >
               <LayoutGrid size={14} />
             </button>
@@ -159,8 +163,8 @@ export function WorksLibrary({
               aria-selected={viewMode === "list"}
               className={viewMode === "list" ? "is-active" : ""}
               onClick={() => setViewMode("list")}
-              title="清单视图"
-              aria-label="清单视图"
+              title={L("清单视图", "List view")}
+              aria-label={L("清单视图", "List view")}
             >
               <List size={14} />
             </button>
@@ -169,18 +173,18 @@ export function WorksLibrary({
       </header>
 
       <div className="works-toolbar">
-        <div className="works-filter-pills" role="tablist" aria-label="按类型筛选">
-          {KIND_FILTERS.map((f) => (
+        <div className="works-filter-pills" role="tablist" aria-label={L("按类型筛选", "Filter by type")}>
+          {KIND_FILTER_KEYS.map((key) => (
             <button
-              key={f.key}
+              key={key}
               type="button"
               role="tab"
-              aria-selected={kindFilter === f.key}
-              className={`works-pill${kindFilter === f.key ? " is-active" : ""}`}
-              onClick={() => setKindFilter(f.key)}
+              aria-selected={kindFilter === key}
+              className={`works-pill${kindFilter === key ? " is-active" : ""}`}
+              onClick={() => setKindFilter(key)}
             >
-              <span>{f.label}</span>
-              <span className="works-pill-cnt">{counts[f.key]}</span>
+              <span>{key === "all" ? L("全部", "All") : getWorkKindLabel(key, resolvedLocale)}</span>
+              <span className="works-pill-cnt">{counts[key]}</span>
             </button>
           ))}
         </div>
@@ -190,10 +194,10 @@ export function WorksLibrary({
             variant="filter"
             align="right"
             defaultValue="all"
-            ariaLabel="按项目筛选"
+            ariaLabel={L("按项目筛选", "Filter by project")}
             value={projectFilter}
             options={[
-              { value: "all", label: "全部项目" },
+              { value: "all", label: L("全部项目", "All projects") },
               ...projectNames.map((p) => ({ value: p, label: p })),
             ]}
             onChange={setProjectFilter}
@@ -207,17 +211,26 @@ export function WorksLibrary({
             <span className="works-empty-ico">
               <Layers size={20} />
             </span>
-            <h3>还没有已发布的作品</h3>
+            <h3>{L("还没有已发布的作品", "No published works yet")}</h3>
             <p>
-              当成员完成交互原型、图表、报告或媒体成品后，运行{" "}
-              <code>clowder work publish &lt;文件&gt;</code>{" "}
-              即可收录到这里，同一标识会自动按 <code>v1 → v2</code> 叠版保存。
+              {L(
+                <>
+                  当成员完成交互原型、图表、报告或媒体成品后，运行{" "}
+                  <code>clowder work publish &lt;文件&gt;</code>{" "}
+                  即可收录到这里，同一标识会自动按 <code>v1 → v2</code> 叠版保存。
+                </>,
+                <>
+                  When a member finishes an interactive prototype, chart, report, or media asset, run{" "}
+                  <code>clowder work publish &lt;file&gt;</code>{" "}
+                  to save it here. Reusing the same slug automatically versions snapshots (<code>v1 → v2</code>).
+                </>,
+              )}
             </p>
           </div>
         ) : filtered.length === 0 ? (
           <div className="works-empty">
-            <h3>没有匹配的作品</h3>
-            <p>试试切换类型筛选或清空关键词。</p>
+            <h3>{L("没有匹配的作品", "No matching works")}</h3>
+            <p>{L("试试切换类型筛选或清空关键词。", "Try another filter or clear your search.")}</p>
           </div>
         ) : viewMode === "grid" ? (
           <div className="works-grid">
@@ -242,7 +255,7 @@ export function WorksLibrary({
                   onClick={() => onSelectWork(w.id, w.latestVersion)}
                 >
                   <span className={`work-kind-badge work-kind-${w.kind}`}>
-                    {WORK_KIND_LABELS[w.kind] ?? w.kind}
+                    {getWorkKindLabel(w.kind, resolvedLocale)}
                   </span>
                   <span className="works-list-title">{w.title}</span>
                   {w.latestVersion > 1 && (
@@ -253,7 +266,7 @@ export function WorksLibrary({
                   </span>
                   <AgentAvatar agent={ag} size={AVATAR_SIZE.compact} />
                   <span className="works-list-time">
-                    {formatRelativeWorkTime(w.updatedAt)}
+                    {formatRelativeWorkTime(w.updatedAt, resolvedLocale)}
                   </span>
                 </button>
               );

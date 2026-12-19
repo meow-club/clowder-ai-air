@@ -1,4 +1,5 @@
 import type { ActiveAgentState, Message } from "./api.ts";
+import { tr } from "./i18n.ts";
 
 export const AGENT_SILENT_THRESHOLD_MS = 2 * 60 * 1000;
 
@@ -48,11 +49,13 @@ export function formatAgentSilentHint(
   if (elapsed < thresholdMs) return "";
   const totalMins = Math.floor(elapsed / 60000);
   if (totalMins < 60) {
-    return `已 ${totalMins}m 无新输出`;
+    return tr(`已 ${totalMins}m 无新输出`, `No output for ${totalMins}m`);
   }
   const hrs = Math.floor(totalMins / 60);
   const rem = totalMins % 60;
-  return rem > 0 ? `已 ${hrs}h${rem}m 无新输出` : `已 ${hrs}h 无新输出`;
+  return rem > 0
+    ? tr(`已 ${hrs}h${rem}m 无新输出`, `No output for ${hrs}h ${rem}m`)
+    : tr(`已 ${hrs}h 无新输出`, `No output for ${hrs}h`);
 }
 
 /**

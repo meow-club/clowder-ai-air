@@ -159,11 +159,12 @@ import {
 } from "./lib/uiStyle";
 import {
   I18nContext,
-  createTranslator,
+  createI18nContextValue,
   normalizeLocalePref,
   normalizeResolvedLocale,
   readCachedLocale,
   syncDocumentLang,
+  tr,
   writeCachedLocale,
 } from "./lib/i18n";
 import {
@@ -585,12 +586,7 @@ export function App() {
   );
 
   const i18nCtxValue = useMemo(
-    () => ({
-      locale: localePref,
-      resolvedLocale,
-      isEn: resolvedLocale === "en",
-      t: createTranslator(resolvedLocale),
-    }),
+    () => createI18nContextValue(localePref, resolvedLocale),
     [localePref, resolvedLocale],
   );
 
@@ -1633,7 +1629,10 @@ export function App() {
                   topicId: ev.topicId,
                   agentId: ev.agentId,
                   agentName: ev.agentName,
-                  reason: `${ev.agentName || ev.adapter} 未登录或登录已过期`,
+                  reason: tr(
+                    `${ev.agentName || ev.adapter} 未登录或登录已过期`,
+                    `${ev.agentName || ev.adapter} is not signed in or the session expired`,
+                  ),
                 },
           );
         },
@@ -1858,7 +1857,7 @@ export function App() {
         }
         return null;
       } catch (e) {
-        return e instanceof Error ? e.message : "移除 worktree 失败";
+        return e instanceof Error ? e.message : tr("移除 worktree 失败", "Failed to remove worktree");
       }
     },
     [activeTopic, browseWorktree],
@@ -1995,12 +1994,18 @@ export function App() {
     }
     const extraCount = Math.max(0, archivedSet.size - 1);
     const skippedCount = res.skippedIds?.length ?? 0;
-    let label = `已归档「${topic.title}」`;
+    let label = tr(`已归档「${topic.title}」`, `Archived "${topic.title}"`);
     if (extraCount > 0) {
-      label = `已归档「${topic.title}」及 ${extraCount} 个子话题`;
+      label = tr(
+        `已归档「${topic.title}」及 ${extraCount} 个子话题`,
+        `Archived "${topic.title}" and ${extraCount} ${extraCount === 1 ? "subtopic" : "subtopics"}`,
+      );
     }
     if (skippedCount > 0) {
-      label += `（保留 ${skippedCount} 个跨线话题）`;
+      label += tr(
+        `（保留 ${skippedCount} 个跨线话题）`,
+        ` (kept ${skippedCount} ${skippedCount === 1 ? "cross-tagged topic" : "cross-tagged topics"})`,
+      );
     }
     showArchiveToast(Array.from(archivedSet), label);
     await refreshTopics();
@@ -2009,7 +2014,13 @@ export function App() {
   const handleArchiveTagBranch = async (tagPath: string) => {
     const res = await api.archiveTagBranch(tagPath);
     if (res.archivedIds.length === 0) {
-      showArchiveToast([], `「${tagPath}」下均为跨线话题，未归档`);
+      showArchiveToast(
+        [],
+        tr(
+          `「${tagPath}」下均为跨线话题，未归档`,
+          `All topics under "${tagPath}" are cross-tagged; nothing archived`,
+        ),
+      );
       return;
     }
     const archivedSet = new Set(res.archivedIds);
@@ -2019,9 +2030,15 @@ export function App() {
       setActiveTopicId(remaining[0]?.id ?? null);
     }
     const skippedCount = res.skippedIds?.length ?? 0;
-    let label = `已归档「${tagPath}」下 ${res.archivedIds.length} 个话题`;
+    let label = tr(
+      `已归档「${tagPath}」下 ${res.archivedIds.length} 个话题`,
+      `Archived ${res.archivedIds.length} ${res.archivedIds.length === 1 ? "topic" : "topics"} under "${tagPath}"`,
+    );
     if (skippedCount > 0) {
-      label += `（保留 ${skippedCount} 个跨线话题）`;
+      label += tr(
+        `（保留 ${skippedCount} 个跨线话题）`,
+        ` (kept ${skippedCount} ${skippedCount === 1 ? "cross-tagged topic" : "cross-tagged topics"})`,
+      );
     }
     showArchiveToast(res.archivedIds, label);
     await refreshTopics();
@@ -2057,7 +2074,9 @@ export function App() {
     sourceTopic: Topic,
     opts?: { title?: string; sourceMessageId?: string; tagPath?: string },
   ) => {
-    const title = opts?.title?.trim() || `${sourceTopic.title.slice(0, 12)} · 子话题`;
+    const title =
+      opts?.title?.trim() ||
+      tr(`${sourceTopic.title.slice(0, 12)} · 子话题`, `${sourceTopic.title.slice(0, 12)} · Subtopic`);
     const tags = opts?.tagPath ? [`${opts.tagPath}/${title.slice(0, 18)}`] : undefined;
     const res = await api.spawnSubtopic(sourceTopic.id, {
       title,
@@ -2075,7 +2094,7 @@ export function App() {
   const handleNewTopicWithTag = async (tagPath: string) => {
     const seg = tagPath.split("/").pop() || tagPath;
     const created = await api.createTopic({
-      title: `${seg} · 新话题`,
+      title: tr(`${seg} · 新话题`, `${seg} · New Topic`),
       tags: [tagPath],
     });
     updateKnownTopic(created);
@@ -2296,7 +2315,7 @@ export function App() {
         defaultWidth={SIDEBAR_WIDTH_SPEC.defaultWidth}
         minWidth={SIDEBAR_WIDTH_SPEC.minWidth}
         maxWidth={sidebarMaxWidth}
-        label="调整侧边栏宽度"
+        label={i18nCtxValue.L("调整侧边栏宽度", "Resize sidebar")}
         onChange={(next) => {
           setInboxOpen(false);
           setSidebarWidthPref(next);
@@ -2553,7 +2572,7 @@ export function App() {
                       defaultWidth={SCENE_WIDTH_SPEC.defaultWidth}
                       minWidth={SCENE_WIDTH_SPEC.minWidth}
                       maxWidth={sceneMaxWidth}
-                      label="调整右侧记忆与挂念面板宽度"
+                      label={i18nCtxValue.L("调整右侧记忆与挂念面板宽度", "Resize memory & follow-ups panel")}
                       onChange={(next) => {
                         const ratio = sceneWidthRatioFromWidth(next, viewportWidth);
                         applyTopicWorkbench(
@@ -2665,7 +2684,7 @@ export function App() {
                     }
                     minWidth={SCENE_WIDTH_SPEC.minWidth}
                     maxWidth={sceneMaxWidth}
-                    label="调整右侧工作台宽度"
+                    label={i18nCtxValue.L("调整右侧工作台宽度", "Resize workbench panel")}
                     onChange={(next) => {
                       const ratio = sceneWidthRatioFromWidth(next, viewportWidth);
                       applyTopicWorkbench(

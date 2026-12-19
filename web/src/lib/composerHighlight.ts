@@ -1,5 +1,6 @@
 import { parseCodePathRef, type CodePathRef } from "../components/markdown/preprocess.ts";
 import { isAgentReady, type Agent, type CatCafePreset, type Work } from "./api.ts";
+import { tr } from "./i18n.ts";
 import {
   formatTopicChipFallbackLabel,
   parseTopicDeepLink,
@@ -54,18 +55,18 @@ export const GROUP_MENTION_TOKENS = [
 export const MODE_TAG_TOKENS = ["critique", "execute", "ideate"] as const;
 
 export const GROUP_DISPLAY_LABELS: Record<string, string> = {
-  all: "全体成员",
-  全体: "全体成员",
-  topic: "本话题",
-  thread: "本话题",
-  本帖: "本话题",
-  本话题: "本话题",
+  get all() { return tr("全体成员", "All members"); },
+  get 全体() { return tr("全体成员", "All members"); },
+  get topic() { return tr("本话题", "This topic"); },
+  get thread() { return tr("本话题", "This topic"); },
+  get 本帖() { return tr("本话题", "This topic"); },
+  get 本话题() { return tr("本话题", "This topic"); },
 };
 
 export const MODE_DISPLAY_LABELS: Record<string, string> = {
-  ideate: "并行发散",
-  execute: "串行执行",
-  critique: "尖锐审校",
+  get ideate() { return tr("并行发散", "Ideate"); },
+  get execute() { return tr("串行执行", "Execute"); },
+  get critique() { return tr("尖锐审校", "Critique"); },
 };
 
 const RE_FENCED_CODE = /```[\s\S]*?```/g;

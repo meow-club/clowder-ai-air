@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+
 export type QuotaPaceStatus = "fast" | "slow" | "even";
 
 export interface QuotaPaceWindowInput {
@@ -98,21 +100,33 @@ export function computeQuotaPace(
 
   const label =
     status === "fast"
-      ? `快了 ${absDeltaPct}%`
+      ? tr(`快了 ${absDeltaPct}%`, `${absDeltaPct}% fast`)
       : status === "slow"
-        ? `慢了 ${absDeltaPct}%`
-        : "匀速";
+        ? tr(`慢了 ${absDeltaPct}%`, `${absDeltaPct}% slow`)
+        : tr("匀速", "On pace");
 
   const progressSummary = showRemaining
-    ? `时间剩余 ${Math.round(expectedRemainingPct)}% · 按匀速应剩 ${Math.round(expectedRemainingPct)}%，实际剩余 ${Math.round(remainingPct)}%`
-    : `时间已过 ${Math.round(elapsedPct)}% · 按匀速应用 ${Math.round(expectedUsedPct)}%，实际已用 ${Math.round(usedPct)}%`;
+    ? tr(
+        `时间剩余 ${Math.round(expectedRemainingPct)}% · 按匀速应剩 ${Math.round(expectedRemainingPct)}%，实际剩余 ${Math.round(remainingPct)}%`,
+        `Time left ${Math.round(expectedRemainingPct)}% · Expected ${Math.round(expectedRemainingPct)}% left, actual ${Math.round(remainingPct)}%`,
+      )
+    : tr(
+        `时间已过 ${Math.round(elapsedPct)}% · 按匀速应用 ${Math.round(expectedUsedPct)}%，实际已用 ${Math.round(usedPct)}%`,
+        `Time elapsed ${Math.round(elapsedPct)}% · Expected ${Math.round(expectedUsedPct)}% used, actual ${Math.round(usedPct)}%`,
+      );
 
   const paceDetail =
     status === "fast"
-      ? `比预期匀速快了 ${absDeltaPct}%：按当前速度会在重置前用完`
+      ? tr(
+          `比预期匀速快了 ${absDeltaPct}%：按当前速度会在重置前用完`,
+          `${absDeltaPct}% faster than even pace: will run out before reset at this rate`,
+        )
       : status === "slow"
-        ? `比预期匀速慢了 ${absDeltaPct}%：按当前速度可撑到重置`
-        : "当前使用速度与时间进度基本一致";
+        ? tr(
+            `比预期匀速慢了 ${absDeltaPct}%：按当前速度可撑到重置`,
+            `${absDeltaPct}% slower than even pace: on track to last until reset`,
+          )
+        : tr("当前使用速度与时间进度基本一致", "Current usage pace matches elapsed time");
 
   return {
     elapsedPct,

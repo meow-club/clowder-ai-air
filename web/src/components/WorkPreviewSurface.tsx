@@ -27,10 +27,12 @@ import {
   workHTMLPreviewUrl,
   workVersionRawUrl,
   type Agent,
+  type Locale,
   type Work,
   type WorkKind,
   type WorkVersion,
 } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { useRelayMediaUrl } from "./RelayImage";
 import { isDesktopApp } from "../lib/desktopBridge";
 import {
@@ -67,12 +69,20 @@ import { MarkdownContent } from "./markdown/MarkdownContent";
 import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
 import { SelectField } from "./SelectField";
 
-export const WORK_KIND_LABELS: Record<WorkKind, string> = {
-  html: "交互页",
-  image: "图片",
-  doc: "文档",
-  media: "音视频",
-};
+export function getWorkKindLabel(kind: WorkKind, locale?: Locale): string {
+  switch (kind) {
+    case "html":
+      return tr("交互页", "Interactive", locale);
+    case "image":
+      return tr("图片", "Image", locale);
+    case "doc":
+      return tr("文档", "Document", locale);
+    case "media":
+      return tr("音视频", "Media", locale);
+    default:
+      return kind;
+  }
+}
 
 export function formatWorkSize(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
@@ -81,16 +91,22 @@ export function formatWorkSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function formatRelativeWorkTime(iso: string): string {
+export function formatRelativeWorkTime(iso: string, locale?: Locale): string {
   if (!iso) return "";
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - t) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 60) return tr("刚刚", "Just now", locale);
+  if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    return tr(`${mins} 分钟前`, `${mins}m ago`, locale);
+  }
+  if (diffSec < 86400) {
+    const hrs = Math.floor(diffSec / 3600);
+    return tr(`${hrs} 小时前`, `${hrs}h ago`, locale);
+  }
   const days = Math.floor(diffSec / 86400);
-  if (days < 7) return `${days} 天前`;
+  if (days < 7) return tr(`${days} 天前`, `${days}d ago`, locale);
   const d = new Date(t);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
@@ -138,6 +154,7 @@ export function WorkPreviewSurface({
   onWorkDeleted,
   onOpenWork,
 }: WorkPreviewSurfaceProps) {
+  const { L, resolvedLocale } = useI18n();
   const seedWork = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
   const [work, setWork] = useState<Work | null>(seedWork);
   const [loading, setLoading] = useState(true);
@@ -464,7 +481,7 @@ export function WorkPreviewSurface({
     const url = media.resolvedUrl;
     void fetch(url)
       .then(async (res) => {
-        if (!res.ok) throw new Error(`加载失败 (${res.status})`);
+        if (!res.ok) throw new Error(tr(`加载失败 (${res.status})`, `Failed to load (${res.status})`));
         return res.text();
       })
       .then((txt) => {
@@ -476,10 +493,11 @@ export function WorkPreviewSurface({
       })
       .catch((e) => {
         if (!cancelled) {
+          const msg = e instanceof Error ? e.message : String(e);
           setTextContent(
             work.kind === "html" && htmlMode === "preview"
               ? null
-              : `加载内容失败：${e instanceof Error ? e.message : String(e)}`,
+              : tr(`加载内容失败：${msg}`, `Failed to load content: ${msg}`),
           );
         }
       })
@@ -535,16 +553,25 @@ export function WorkPreviewSurface({
         {onBack && (
           <header className="work-detail-head">
             <button type="button" className="work-crumb-back" onClick={onBack}>
-              <ChevronLeft size={15} />作品
+              <ChevronLeft size={15} />{L("作品", "Works")}
             </button>
           </header>
         )}
         <div className="works-empty" role="status">
-          {pending ? <p>正在加载作品…</p> : (
+          {pending ? <p>{L("正在加载作品…", "Loading work…")}</p> : (
             <>
-              <h3>无法打开作品</h3>
-              <p>{error || (media.failed ? "文件加载失败" : "作品不存在或已被删除")}</p>
-              {error && <button type="button" className="work-act-btn" onClick={() => setRetry(n => n + 1)}>重试</button>}
+              <h3>{L("无法打开作品", "Unable to open work")}</h3>
+              <p>
+                {error ||
+                  (media.failed
+                    ? L("文件加载失败", "Failed to load file")
+                    : L("作品不存在或已被删除", "This work does not exist or has been deleted"))}
+              </p>
+              {error && (
+                <button type="button" className="work-act-btn" onClick={() => setRetry(n => n + 1)}>
+                  {L("重试", "Retry")}
+                </button>
+              )}
             </>
           )}
         </div>
@@ -585,7 +612,7 @@ export function WorkPreviewSurface({
       ? agentMap.get(work.agentId)
       : undefined;
   const authorName =
-    authorAgent?.displayName || activeVer.agentName || work.agentName || "成员";
+    authorAgent?.displayName || activeVer.agentName || work.agentName || L("成员", "Member");
   const isVideo = activeVer.mimeType.startsWith("video/");
   const isHtmlPreview = work.kind === "html" && htmlMode === "preview";
   const isCompactEmbedded = Boolean(embedded && !windowExpanded);
@@ -597,11 +624,16 @@ export function WorkPreviewSurface({
   };
 
   const fitOptions: Array<{ mode: WorkPreviewFitMode; label: string; sub: string; sepAfter?: boolean }> = [
-    { mode: "auto", label: "自动适配宽度", sub: "推荐", sepAfter: true },
-    { mode: "fit1280", label: "适配桌面画布", sub: "1280px" },
-    { mode: "fit1024", label: "适配中等画布", sub: "1024px" },
-    { mode: "actual", label: "原始尺寸", sub: "100%" },
+    { mode: "auto", label: L("自动适配宽度", "Auto fit width"), sub: L("推荐", "Recommended"), sepAfter: true },
+    { mode: "fit1280", label: L("适配桌面画布", "Fit desktop canvas"), sub: "1280px" },
+    { mode: "fit1024", label: L("适配中等画布", "Fit medium canvas"), sub: "1024px" },
+    { mode: "actual", label: L("原始尺寸", "Actual size"), sub: "100%" },
   ];
+
+  const fitButtonLabel =
+    htmlFit.scaled && fitMode === "auto"
+      ? L(`适配 ${Math.round(htmlFit.scale * 100)}%`, `Fit ${Math.round(htmlFit.scale * 100)}%`)
+      : htmlFit.label;
 
   const surfaceClassName = windowExpanded
     ? "work-detail is-window-fullscreen"
@@ -614,17 +646,17 @@ export function WorkPreviewSurface({
       className={surfaceClassName}
       style={windowExpanded ? { top: desktopTopInset } : undefined}
       role={windowExpanded ? "dialog" : undefined}
-      aria-label={windowExpanded ? `${work.title} · 整窗预览` : undefined}
+      aria-label={windowExpanded ? L(`${work.title} · 整窗预览`, `${work.title} · Fullscreen`) : undefined}
     >
       <header className="work-detail-head">
         {!embedded && !windowExpanded && <div className="work-crumb">
           <button type="button" className="work-crumb-back" onClick={onBack}>
             <ChevronLeft size={15} />
-            <span>作品</span>
+            <span>{L("作品", "Works")}</span>
           </button>
           <span className="work-crumb-sep">/</span>
           <span className={`work-kind-badge work-kind-${work.kind}`}>
-            {WORK_KIND_LABELS[work.kind] ?? work.kind}
+            {getWorkKindLabel(work.kind, resolvedLocale)}
           </span>
           <input
             className="work-title-input"
@@ -641,15 +673,15 @@ export function WorkPreviewSurface({
                 (e.target as HTMLInputElement).blur();
               }
             }}
-            aria-label="作品标题"
-            title="点击重命名作品"
+            aria-label={L("作品标题", "Work title")}
+            title={L("点击重命名作品", "Click to rename")}
           />
         </div>}
 
         {windowExpanded && (
           <div className="work-crumb">
             <span className={`work-kind-badge work-kind-${work.kind}`}>
-              {WORK_KIND_LABELS[work.kind] ?? work.kind}
+              {getWorkKindLabel(work.kind, resolvedLocale)}
             </span>
             <span className="work-fullscreen-title" title={work.title}>
               {work.title}
@@ -661,7 +693,7 @@ export function WorkPreviewSurface({
           {isCompactEmbedded && versions.length > 1 ? (
             <SelectField
               variant="filter"
-              ariaLabel="切换版本"
+              ariaLabel={L("切换版本", "Switch version")}
               value={String(activeVer.version)}
               options={versions.map((v) => ({
                 value: String(v.version),
@@ -675,7 +707,7 @@ export function WorkPreviewSurface({
               }}
             />
           ) : versions.length > 1 ? (
-            <div className="works-seg" role="tablist" aria-label="切换版本">
+            <div className="works-seg" role="tablist" aria-label={L("切换版本", "Switch version")}>
               {versions.map((v) => (
                 <button
                   key={v.id}
@@ -687,7 +719,7 @@ export function WorkPreviewSurface({
                     setSelectedVersion(v.version);
                     onVersionChange?.(v.version);
                   }}
-                  title={v.note ? `v${v.version} · ${v.note}` : `版本 v${v.version}`}
+                  title={v.note ? `v${v.version} · ${v.note}` : L(`版本 v${v.version}`, `Version v${v.version}`)}
                 >
                   v{v.version}
                 </button>
@@ -698,26 +730,26 @@ export function WorkPreviewSurface({
           )}
 
           {work.kind === "html" && (
-            <div className="works-seg" role="tablist" aria-label="视图模式">
+            <div className="works-seg" role="tablist" aria-label={L("视图模式", "View mode")}>
               <button
                 type="button"
                 className={htmlMode === "preview" ? "is-active" : ""}
                 onClick={() => setHtmlMode("preview")}
-                aria-label="预览"
-                title="交互预览"
+                aria-label={L("预览", "Preview")}
+                title={L("交互预览", "Interactive preview")}
               >
                 <Eye size={13} />
-                <span>预览</span>
+                <span>{L("预览", "Preview")}</span>
               </button>
               <button
                 type="button"
                 className={htmlMode === "source" ? "is-active" : ""}
                 onClick={() => setHtmlMode("source")}
-                aria-label="源码"
-                title="查看源码"
+                aria-label={L("源码", "Source")}
+                title={L("查看源码", "View source")}
               >
                 <Code2 size={13} />
-                <span>源码</span>
+                <span>{L("源码", "Source")}</span>
               </button>
             </div>
           )}
@@ -732,11 +764,11 @@ export function WorkPreviewSurface({
               onClick={() => setFitMenuOpen((v) => !v)}
               aria-haspopup="menu"
               aria-expanded={fitMenuOpen}
-              aria-label={`预览宽度缩放：${htmlFit.label}`}
-              title="切换预览画布适配比例"
+              aria-label={L(`预览宽度缩放：${fitButtonLabel}`, `Preview width scale: ${fitButtonLabel}`)}
+              title={L("切换预览画布适配比例", "Switch preview canvas fit")}
             >
               <Scan size={13} />
-              <span className="work-fit-btn-label">{htmlFit.label}</span>
+              <span className="work-fit-btn-label">{fitButtonLabel}</span>
               <ChevronDown size={12} className="work-fit-btn-chev" />
             </button>
           )}
@@ -746,33 +778,37 @@ export function WorkPreviewSurface({
               type="button"
               className="work-act-btn"
               onClick={() => onJumpToTopic(work.topicId!, activeVer.messageId || undefined)}
-              title="跳回生成该作品的原话题"
+              title={L("跳回生成该作品的原话题", "Jump to original topic")}
             >
               <ExternalLink size={13} />
-              <span>回原话题</span>
+              <span>{L("回原话题", "Source topic")}</span>
             </button>
           )}
 
           <button
             type="button"
             className="work-act-btn is-primary"
-            aria-label="引用续聊"
+            aria-label={L("引用续聊", "Quote in chat")}
             onClick={() => {
               if (windowExpanded) setWindowExpanded(false);
               onQuoteWork(work, activeVer);
             }}
-            title={embedded ? "引用到当前对话，继续讨论或提出修改要求" : "带着这份作品回到聊天继续讨论或迭代"}
+            title={
+              embedded
+                ? L("引用到当前对话，继续讨论或提出修改要求", "Quote in current conversation to discuss or iterate")
+                : L("带着这份作品回到聊天继续讨论或迭代", "Continue discussing or iterating on this work in chat")
+            }
           >
             <MessageSquareQuote size={13} />
-            <span>引用续聊</span>
+            <span>{L("引用续聊", "Quote")}</span>
           </button>
 
           <button
             type="button"
             className={`icon-btn${windowExpanded ? " is-active" : ""}`}
             onClick={toggleWindowExpanded}
-            title={windowExpanded ? "退出整窗铺满（Esc）" : "铺满整个窗口预览"}
-            aria-label={windowExpanded ? "退出整窗铺满" : "铺满整个窗口预览"}
+            title={windowExpanded ? L("退出整窗铺满（Esc）", "Exit fullscreen (Esc)") : L("铺满整个窗口预览", "Fullscreen")}
+            aria-label={windowExpanded ? L("退出整窗铺满", "Exit fullscreen") : L("铺满整个窗口预览", "Fullscreen")}
             aria-pressed={windowExpanded}
           >
             {windowExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -783,8 +819,8 @@ export function WorkPreviewSurface({
               type="button"
               className="icon-btn"
               onClick={handleOpenDetached}
-              title={quickBrowserAvailable ? "在独立窗口打开" : "在新标签页打开"}
-              aria-label={quickBrowserAvailable ? "在独立窗口打开" : "在新标签页打开"}
+              title={quickBrowserAvailable ? L("在独立窗口打开", "Open in new window") : L("在新标签页打开", "Open in new tab")}
+              aria-label={quickBrowserAvailable ? L("在独立窗口打开", "Open in new window") : L("在新标签页打开", "Open in new tab")}
             >
               <ExternalLink size={14} />
             </button>
@@ -797,8 +833,8 @@ export function WorkPreviewSurface({
               onClick={handleDownloadClick}
               disabled={downloading}
               aria-busy={downloading}
-              title={downloading ? "正在保存…" : `下载 ${activeVer.fileName}`}
-              aria-label="下载作品"
+              title={downloading ? L("正在保存…", "Saving…") : L(`下载 ${activeVer.fileName}`, `Download ${activeVer.fileName}`)}
+              aria-label={L("下载作品", "Download work")}
             >
               {downloading ? (
                 <Loader2 size={14} className="is-spinning" />
@@ -811,16 +847,21 @@ export function WorkPreviewSurface({
               href={downloadUrl}
               download={activeVer.fileName}
               className="icon-btn"
-              title={`下载 ${activeVer.fileName}`}
-              aria-label="下载作品"
+              title={L(`下载 ${activeVer.fileName}`, `Download ${activeVer.fileName}`)}
+              aria-label={L("下载作品", "Download work")}
             >
               <Download size={14} />
             </a>
           )}
 
           {onOpenLibrary && !windowExpanded && (
-            <button type="button" className="icon-btn" title="在作品库查看" aria-label="在作品库查看"
-              onClick={() => onOpenLibrary(work.id, activeVer.version)}>
+            <button
+              type="button"
+              className="icon-btn"
+              title={L("在作品库查看", "View in Works")}
+              aria-label={L("在作品库查看", "View in Works")}
+              onClick={() => onOpenLibrary(work.id, activeVer.version)}
+            >
               <Library size={15} />
             </button>
           )}
@@ -829,10 +870,10 @@ export function WorkPreviewSurface({
             className="work-act-btn is-danger"
             onClick={() => void handleDelete()}
             onBlur={() => setConfirmDelete(false)}
-            title="删除作品及全部历史版本"
+            title={L("删除作品及全部历史版本", "Delete work and all versions")}
           >
             <Trash2 size={13} />
-            {confirmDelete && <span>确认删除</span>}
+            {confirmDelete && <span>{L("确认删除", "Confirm delete")}</span>}
           </button>}
         </div>
       </header>
@@ -843,7 +884,7 @@ export function WorkPreviewSurface({
             <div className="work-download-row">
               <Loader2 size={13} className="is-spinning work-download-ico" />
               <span className="work-download-text">
-                正在保存 {activeVer.fileName}…
+                {L(`正在保存 ${activeVer.fileName}…`, `Saving ${activeVer.fileName}…`)}
               </span>
             </div>
           )}
@@ -851,10 +892,13 @@ export function WorkPreviewSurface({
             <div className="work-download-row is-error">
               <AlertCircle size={13} className="work-download-ico" />
               <span className="work-download-text">
-                保存失败（{activeVer.fileName}）：{activeDownload.error}
+                {L(
+                  `保存失败（${activeVer.fileName}）：${activeDownload.error}`,
+                  `Failed to save (${activeVer.fileName}): ${activeDownload.error}`,
+                )}
               </span>
               <button type="button" className="work-act-btn" onClick={handleDownloadClick}>
-                <span>重试</span>
+                <span>{L("重试", "Retry")}</span>
               </button>
             </div>
           )}
@@ -862,7 +906,7 @@ export function WorkPreviewSurface({
             <div className="work-download-row is-saved">
               <Check size={13} className="work-download-ico" />
               <span className="work-download-text">
-                已保存到{" "}
+                {L("已保存到", "Saved to")}{" "}
                 <span className="work-download-path">{activeDownload.saved.path}</span>
               </span>
               <button
@@ -875,15 +919,18 @@ export function WorkPreviewSurface({
                 <FolderOpen size={13} />
                 <span>
                   {activeDownload.revealBusy
-                    ? "正在打开…"
+                    ? L("正在打开…", "Opening…")
                     : activeDownload.revealError
-                      ? "重试打开"
-                      : "打开所在目录"}
+                      ? L("重试打开", "Retry opening")
+                      : L("打开所在目录", "Show in folder")}
                 </span>
               </button>
               {activeDownload.revealError && (
                 <span className="work-download-text is-error">
-                  无法打开所在目录：{activeDownload.revealError}
+                  {L(
+                    `无法打开所在目录：${activeDownload.revealError}`,
+                    `Unable to open folder: ${activeDownload.revealError}`,
+                  )}
                 </span>
               )}
             </div>
@@ -906,7 +953,7 @@ export function WorkPreviewSurface({
           {work.topicTitle && (
             <>
               <span style={{ color: "var(--ink-3)" }}>·</span>
-              <span>来自「{work.topicTitle}」</span>
+              <span>{L(`来自「${work.topicTitle}」`, `From “${work.topicTitle}”`)}</span>
             </>
           )}
           {activeVer.note && (
@@ -917,13 +964,13 @@ export function WorkPreviewSurface({
           )}
         </div>
         <div className="work-meta-left">
-          <span className="work-meta-mono" title="续版 slug">
+          <span className="work-meta-mono" title={L("续版 slug", "Version slug")}>
             {work.slug}
           </span>
           <span style={{ color: "var(--ink-3)" }}>·</span>
           <span>{formatWorkSize(activeVer.sizeBytes)}</span>
           <span style={{ color: "var(--ink-3)" }}>·</span>
-          <span>{formatRelativeWorkTime(activeVer.createdAt)}</span>
+          <span>{formatRelativeWorkTime(activeVer.createdAt, resolvedLocale)}</span>
         </div>
       </div>}
 
@@ -935,7 +982,7 @@ export function WorkPreviewSurface({
           {isHtmlPreview && (
             shouldProbeHtml && textLoading && textContent === null ? (
               <div className="works-empty" role="status">
-                <p>正在加载作品…</p>
+                <p>{L("正在加载作品…", "Loading work…")}</p>
               </div>
             ) : (
               <div
@@ -976,7 +1023,7 @@ export function WorkPreviewSurface({
 
         {work.kind === "html" && htmlMode === "source" && (
           <pre className="work-detail-code">
-            {textLoading ? "正在读取源码…" : textContent ?? ""}
+            {textLoading ? L("正在读取源码…", "Loading source…") : textContent ?? ""}
           </pre>
         )}
 
@@ -985,7 +1032,7 @@ export function WorkPreviewSurface({
             <img
               src={rawUrl}
               alt={work.title}
-              title="点击放大查看"
+              title={L("点击放大查看", "Click to zoom")}
               onClick={() => setImageZoomOpen(true)}
             />
           </div>
@@ -1015,7 +1062,7 @@ export function WorkPreviewSurface({
         {(docKind === "text" || docKind === "markdown") && (
           textLoading ? (
             <div className="works-empty">
-              <p>正在读取文档内容…</p>
+              <p>{L("正在读取文档内容…", "Loading document…")}</p>
             </div>
           ) : docKind === "markdown" ? (
             <div className="work-detail-doc">
@@ -1033,9 +1080,12 @@ export function WorkPreviewSurface({
         {docKind === "unsupported" && (
           <div className="works-empty">
             <FileText size={24} />
-            <h3>暂不支持内嵌预览</h3>
+            <h3>{L("暂不支持内嵌预览", "Preview unavailable")}</h3>
             <p>
-              「{activeVer.fileName}」可下载后用本机应用打开。
+              {L(
+                `「${activeVer.fileName}」可下载后用本机应用打开。`,
+                `Download “${activeVer.fileName}” to open it locally.`,
+              )}
             </p>
             {onOpenPreviewPlugins && isOfficeDocument(activeVer.fileName) && (
               <button
@@ -1046,13 +1096,17 @@ export function WorkPreviewSurface({
                   onOpenPreviewPlugins(activeVer.fileName);
                 }}
               >
-                打开预览插件设置
+                {L("打开预览插件设置", "Preview plugin settings")}
               </button>
             )}
             {desktopApp ? (
-              <button type="button" className="work-act-btn" disabled={downloading} onClick={handleDownloadClick}>下载文件</button>
+              <button type="button" className="work-act-btn" disabled={downloading} onClick={handleDownloadClick}>
+                {L("下载文件", "Download")}
+              </button>
             ) : (
-              <a className="work-act-btn" href={downloadUrl} download={activeVer.fileName}>下载文件</a>
+              <a className="work-act-btn" href={downloadUrl} download={activeVer.fileName}>
+                {L("下载文件", "Download")}
+              </a>
             )}
           </div>
         )}
@@ -1086,7 +1140,12 @@ export function WorkPreviewSurface({
           work.kind !== "media" && (
             <div className="works-empty">
               <FileText size={24} />
-              <p>该文件类型暂不支持内嵌预览，请点击右上角下载查看。</p>
+              <p>
+                {L(
+                  "该文件类型暂不支持内嵌预览，请点击右上角下载查看。",
+                  "Inline preview isn't supported for this file type. Use Download in the top-right corner.",
+                )}
+              </p>
             </div>
           )}
         </div>
@@ -1095,8 +1154,11 @@ export function WorkPreviewSurface({
           <div className="work-fit-hint" role="status" aria-live="polite">
             <span className="work-fit-hint-text">
               {htmlFit.showQuietHint === "auto-scaled"
-                ? `已按 ${Math.round(htmlFit.scale * 100)}% 适配宽屏作品`
-                : "内容宽于当前栏宽"}
+                ? L(
+                    `已按 ${Math.round(htmlFit.scale * 100)}% 适配宽屏作品`,
+                    `Fitted wide preview to ${Math.round(htmlFit.scale * 100)}%`,
+                  )
+                : L("内容宽于当前栏宽", "Content is wider than this pane")}
             </span>
             {htmlFit.showQuietHint === "auto-scaled" ? (
               <>
@@ -1105,14 +1167,14 @@ export function WorkPreviewSurface({
                   className="work-fit-hint-btn is-accent"
                   onClick={toggleWindowExpanded}
                 >
-                  铺满整窗看 100%
+                  {L("铺满整窗看 100%", "Fullscreen at 100%")}
                 </button>
                 <button
                   type="button"
                   className="work-fit-hint-btn"
                   onClick={() => selectFitMode("actual")}
                 >
-                  切回 100%
+                  {L("切回 100%", "Actual size")}
                 </button>
               </>
             ) : (
@@ -1122,14 +1184,14 @@ export function WorkPreviewSurface({
                   className="work-fit-hint-btn is-accent"
                   onClick={() => selectFitMode("auto")}
                 >
-                  适配当前栏宽
+                  {L("适配当前栏宽", "Fit width")}
                 </button>
                 <button
                   type="button"
                   className="work-fit-hint-btn"
                   onClick={toggleWindowExpanded}
                 >
-                  铺满整窗
+                  {L("铺满整窗", "Fullscreen")}
                 </button>
               </>
             )}
@@ -1137,8 +1199,8 @@ export function WorkPreviewSurface({
               type="button"
               className="work-fit-hint-close"
               onClick={() => setFitHintDismissed(true)}
-              aria-label="收起适配提示"
-              title="收起提示"
+              aria-label={L("收起适配提示", "Dismiss fit notice")}
+              title={L("收起提示", "Dismiss")}
             >
               <X size={12} />
             </button>
@@ -1154,7 +1216,7 @@ export function WorkPreviewSurface({
             ref={fitMenuRef}
             className="work-fit-menu"
             role="menu"
-            aria-label="选择预览缩放比例"
+            aria-label={L("选择预览缩放比例", "Choose preview scale")}
             style={{ top: fitMenuPos.top, left: fitMenuPos.left }}
           >
             {fitOptions.map((opt) => (

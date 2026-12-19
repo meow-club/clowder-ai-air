@@ -33,6 +33,7 @@ import {
   type StructuredRelease,
 } from "../lib/changelogView";
 import { getDesktopPlatform, type ChangelogCategory } from "../lib/desktopBridge";
+import { useI18n } from "../lib/i18n";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "./UpdateModal.css";
 
@@ -60,6 +61,7 @@ function ChangelogItemText({ text }: { text: string }) {
 }
 
 export function UpdateModal({ update }: { update: AppUpdateViewState }) {
+  const { L } = useI18n();
   const { status, modalOpen, modalMode, channel, checking, actionError, reloadNeeded, reloadVersion } = update;
   const isHistory = modalMode === "history";
   const isBusy =
@@ -160,23 +162,26 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
   const latestTag = formatVersionTag(reloadNeeded ? reloadVersion : status.latestVersion);
 
   const title = isHistory
-    ? "更新日志"
+    ? L("更新日志", "Changelog")
     : reloadNeeded
-      ? `服务已更新至 ${latestTag || "最新版本"}`
+      ? L(
+          `服务已更新至 ${latestTag || "最新版本"}`,
+          `Service updated to ${latestTag || "latest"}`,
+        )
       : status.available && latestTag
-        ? `更新到 ${latestTag}`
-        : "版本与更新";
+        ? L(`更新到 ${latestTag}`, `Update to ${latestTag}`)
+        : L("版本与更新", "Version & Updates");
 
   const subtitle = isHistory
     ? currentTag
-      ? `当前版本 ${currentTag}`
+      ? L(`当前版本 ${currentTag}`, `Current version ${currentTag}`)
       : ""
     : status.available
       ? currentTag && currentTag !== latestTag
-        ? `自 ${currentTag} 以来的更新内容`
-        : "新版本更新内容"
+        ? L(`自 ${currentTag} 以来的更新内容`, `Changes since ${currentTag}`)
+        : L("新版本更新内容", "What's new in this release")
       : currentTag
-        ? `当前版本 ${currentTag}`
+        ? L(`当前版本 ${currentTag}`, `Current version ${currentTag}`)
         : "";
 
   const showBetaHeaderBadge =
@@ -188,36 +193,57 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
       ? status.supportsHotHandover
       : !(isDesktop && getDesktopPlatform() === "windows");
 
-  let busyLabel = "正在更新…";
-  let busyBannerText = "正在准备自动更新…";
+  let busyLabel = L("正在更新…", "Updating…");
+  let busyBannerText = L("正在准备自动更新…", "Preparing update…");
   if (status.state === "downloading") {
-    busyLabel = "正在下载更新…";
+    busyLabel = L("正在下载更新…", "Downloading…");
     busyBannerText = isDesktop
-      ? "正在从 GitHub Release 下载桌面端安装包并校验 SHA-256…"
-      : "正在下载更新包并校验 SHA-256…";
+      ? L(
+          "正在从 GitHub Release 下载桌面端安装包并校验 SHA-256…",
+          "Downloading desktop package from GitHub Releases and verifying SHA-256…",
+        )
+      : L(
+          "正在下载更新包并校验 SHA-256…",
+          "Downloading update package and verifying SHA-256…",
+        );
   } else if (status.state === "installing") {
-    busyLabel = "正在安装更新…";
-    busyBannerText = "校验通过，正在原子替换程序文件…";
+    busyLabel = L("正在安装更新…", "Installing…");
+    busyBannerText = L(
+      "校验通过，正在原子替换程序文件…",
+      "Checksum verified. Replacing binary atomically…",
+    );
   } else if (status.state === "restarting") {
-    busyLabel = "正在切换版本…";
+    busyLabel = L("正在切换版本…", "Switching version…");
     busyBannerText = isDesktop
       ? supportsHotHandover
-        ? "新版本已安装完成，正在通过无中断热切换重启客户端…"
-        : "新版本已安装完成，正在重启客户端…"
+        ? L(
+            "新版本已安装完成，正在通过无中断热切换重启客户端…",
+            "Update installed. Restarting desktop app via seamless handover…",
+          )
+        : L(
+            "新版本已安装完成，正在重启客户端…",
+            "Update installed. Restarting desktop app…",
+          )
       : supportsHotHandover
-        ? "新版本已安装完成，正在热交接重启并自动刷新页面…"
-        : "新版本已安装完成，正在重启服务并自动刷新页面…";
+        ? L(
+            "新版本已安装完成，正在热交接重启并自动刷新页面…",
+            "Update installed. Reloading service via seamless handover…",
+          )
+        : L(
+            "新版本已安装完成，正在重启服务并自动刷新页面…",
+            "Update installed. Restarting service and reloading page…",
+          );
   }
 
   const effectiveErr = actionError || (status.state === "error" ? status.error : "") || "";
 
   const confirmLabel = reloadNeeded
-    ? "刷新页面"
+    ? L("刷新页面", "Reload page")
     : status.state === "waiting_idle"
-      ? "立即重启"
+      ? L("立即重启", "Restart now")
       : status.error || actionError
-        ? "重试更新"
-        : "立即更新";
+        ? L("重试更新", "Retry update")
+        : L("立即更新", "Update now");
 
   return (
     <div
@@ -241,7 +267,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
           <button
             type="button"
             className="icon-btn"
-            aria-label={isHistory ? "关闭更新日志" : "关闭更新弹窗"}
+            aria-label={isHistory ? L("关闭更新日志", "Close changelog") : L("关闭更新弹窗", "Close update dialog")}
             onClick={() => closeUpdateModal()}
           >
             <X size={16} />
@@ -252,7 +278,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
           {!isHistory && checking && (
             <div className="update-banner" role="status">
               <LoaderCircle size={15} className="update-spin" />
-              <span>正在检查最新版本与更新日志…</span>
+              <span>{L("正在检查最新版本与更新日志…", "Checking for latest release and changelog…")}</span>
             </div>
           )}
 
@@ -267,10 +293,15 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
             <div className="update-banner is-warn" role="status">
               <Info size={15} />
               <span>
-                新版本 {latestTag} 已安装完成
                 {status.workingTopics && status.workingTopics.length > 0
-                  ? `，但当前有 ${status.workingTopics.length} 个话题正在干活中（${status.workingTopics.join("、")}）。可等空闲后再切换，或点击下方「立即重启」。`
-                  : "，点击下方「立即重启」或刷新页面即可切换到新版本。"}
+                  ? L(
+                      `新版本 ${latestTag} 已安装完成，但当前有 ${status.workingTopics.length} 个话题正在干活中（${status.workingTopics.join("、")}）。可等空闲后再切换，或点击下方「立即重启」。`,
+                      `${latestTag} is installed, but ${status.workingTopics.length} topic(s) are currently working (${status.workingTopics.join(", ")}). You can wait until idle or click Restart now below.`,
+                    )
+                  : L(
+                      `新版本 ${latestTag} 已安装完成，点击下方「立即重启」或刷新页面即可切换到新版本。`,
+                      `${latestTag} is installed. Click Restart now or reload to switch to the new version.`,
+                    )}
               </span>
             </div>
           )}
@@ -300,14 +331,19 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
             status.state === "up_to_date" && (
               <div className="update-banner is-muted" role="status">
                 <CheckCircle2 size={15} />
-                <span>当前已是最新版本 {latestTag || currentTag}。</span>
+                <span>
+                  {L(
+                    `当前已是最新版本 ${latestTag || currentTag}。`,
+                    `You're up to date (${latestTag || currentTag}).`,
+                  )}
+                </span>
               </div>
             )}
 
           {isHistory && historyLoading ? (
             <div className="update-modal__status" role="status">
               <LoaderCircle size={15} className="update-spin" aria-hidden="true" />
-              <span>正在读取更新日志…</span>
+              <span>{L("正在读取更新日志…", "Loading changelog…")}</span>
             </div>
           ) : isHistory && historyError ? (
             <div className="update-banner is-error" role="alert">
@@ -318,7 +354,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                 className="btn btn-sm update-modal__retry"
                 onClick={() => setReloadTick((v) => v + 1)}
               >
-                重试
+                {L("重试", "Retry")}
               </button>
             </div>
           ) : releases.length > 0 ? (
@@ -330,7 +366,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                     <div
                       className="theme-seg update-modal__seg"
                       role="radiogroup"
-                      aria-label="更新日志视图"
+                      aria-label={L("更新日志视图", "Changelog view")}
                     >
                       <button
                         type="button"
@@ -339,7 +375,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                         className={`theme-seg-btn${effectiveView === "category" ? " is-active" : ""}`}
                         onClick={() => setView("category")}
                       >
-                        按类别
+                        {L("按类别", "By category")}
                       </button>
                       <button
                         type="button"
@@ -348,7 +384,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                         className={`theme-seg-btn${effectiveView === "version" ? " is-active" : ""}`}
                         onClick={() => setView("version")}
                       >
-                        按版本
+                        {L("按版本", "By version")}
                       </button>
                     </div>
                   )}
@@ -414,7 +450,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                           </div>
                         ) : (
                           <p className="update-empty" style={{ margin: 0 }}>
-                            该版本未附带详细更新说明。
+                            {L("该版本未附带详细更新说明。", "No release notes provided for this version.")}
                           </p>
                         )}
                       </section>
@@ -424,16 +460,28 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
               )}
             </>
           ) : isHistory ? (
-            <p className="update-empty">暂无可显示的更新记录。</p>
+            <p className="update-empty">{L("暂无可显示的更新记录。", "No changelog entries available.")}</p>
           ) : !checking ? (
             <p className="update-empty">
               {reloadNeeded
-                ? "服务端已切换到新版本，刷新页面即可加载最新前端资源。"
+                ? L(
+                    "服务端已切换到新版本，刷新页面即可加载最新前端资源。",
+                    "The service is running the new version. Reload the page to load the latest UI.",
+                  )
                 : status.available
                   ? supportsHotHandover
-                    ? "点击下方按钮将自动下载并校验新版本，然后通过无中断热切换重启生效。"
-                    : "点击下方按钮将自动下载并校验新版本，然后重启客户端生效。"
-                  : "点击下方「检查更新」可拉取最新 Release 与更新日志。"}
+                    ? L(
+                        "点击下方按钮将自动下载并校验新版本，然后通过无中断热切换重启生效。",
+                        "Click below to download, verify, and switch to the new version seamlessly.",
+                      )
+                    : L(
+                        "点击下方按钮将自动下载并校验新版本，然后重启客户端生效。",
+                        "Click below to download, verify, and restart the app to apply the update.",
+                      )
+                  : L(
+                      "点击下方「检查更新」可拉取最新 Release 与更新日志。",
+                      "Click Check for updates below to fetch the latest release and changelog.",
+                    )}
             </p>
           ) : null}
         </div>
@@ -445,7 +493,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
               className="btn ghost btn-sm"
               onClick={() => void openUpdateReleasePage()}
             >
-              <span>在 GitHub 查看</span>
+              <span>{L("在 GitHub 查看", "View on GitHub")}</span>
               <ExternalLink size={12} />
             </button>
           ) : (
@@ -461,7 +509,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                     className="btn primary"
                     onClick={() => openUpdateModal()}
                   >
-                    <span>查看新版本 {latestTag}</span>
+                    <span>{L(`查看新版本 ${latestTag}`, `View ${latestTag}`)}</span>
                   </button>
                 ) : (
                   <button
@@ -471,7 +519,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                     onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
                   >
                     <RefreshCw size={13} className={checking ? "update-spin" : undefined} />
-                    <span>{checking ? "检查中…" : "检查更新"}</span>
+                    <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check for updates")}</span>
                   </button>
                 )}
                 <button
@@ -479,7 +527,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   className={status.available ? "btn" : "btn primary"}
                   onClick={() => closeUpdateModal()}
                 >
-                  关闭
+                  {L("关闭", "Close")}
                 </button>
               </>
             ) : status.available || reloadNeeded ? (
@@ -490,7 +538,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   disabled={isBusy}
                   onClick={() => dismissUpdateNotice()}
                 >
-                  稍后
+                  {L("稍后", "Later")}
                 </button>
                 {reloadNeeded || status.canSelfUpdate || status.state === "waiting_idle" ? (
                   <button
@@ -514,7 +562,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                     className="btn primary"
                     onClick={() => void openUpdateReleasePage()}
                   >
-                    <span>前往发布页</span>
+                    <span>{L("前往发布页", "Open release page")}</span>
                     <ExternalLink size={13} />
                   </button>
                 )}
@@ -528,14 +576,14 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   onClick={() => void checkForAppUpdate()}
                 >
                   <RefreshCw size={13} className={checking ? "update-spin" : undefined} />
-                  <span>{checking ? "检查中…" : "检查更新"}</span>
+                  <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check for updates")}</span>
                 </button>
                 <button
                   type="button"
                   className="btn primary"
                   onClick={() => closeUpdateModal()}
                 >
-                  关闭
+                  {L("关闭", "Close")}
                 </button>
               </>
             )}

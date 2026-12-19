@@ -158,11 +158,13 @@ function normalizePastedFile(file: File): File {
   });
 }
 
-const MODE_TAGS = [
-  { tag: "critique", label: "尖锐审校", sub: "直指漏洞与反例" },
-  { tag: "ideate", label: "并行发散", sub: "多成员同时出思路" },
-  { tag: "execute", label: "串行执行", sub: "按顺序逐步推进" },
-];
+function getModeTags(L: <T>(zh: T, en: T) => T) {
+  return [
+    { tag: "critique", label: L("尖锐审校", "Sharp critique"), sub: L("直指漏洞与反例", "Spot flaws and counterexamples") },
+    { tag: "ideate", label: L("并行发散", "Parallel ideate"), sub: L("多成员同时出思路", "Multiple members brainstorm in parallel") },
+    { tag: "execute", label: L("串行执行", "Serial execute"), sub: L("按顺序逐步推进", "Step through sequentially") },
+  ];
+}
 
 interface ComposerProps {
   variant?: "chat" | "draft";
@@ -226,7 +228,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 ) {
   const [draft, onDraftChange] = useTopicDraft(draftKey);
   const { uiStyle, presets } = useUIStyle();
-  const { resolvedLocale } = useI18n();
+  const { resolvedLocale, L } = useI18n();
   const topicLinkCtx = useTopicLinkContext();
   const effectiveTopicTitles = topicTitles ?? topicLinkCtx.topicTitles;
   const effectiveEnsureTopicTitles = onEnsureTopicTitles ?? topicLinkCtx.onEnsureTopicTitles;
@@ -451,13 +453,23 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       const existingCount = draftRef.current.attachments.length;
       const room = Math.max(0, MAX_ATTACHMENTS_PER_MSG - existingCount);
       if (room === 0) {
-        setSendError(`单条消息最多附加 ${MAX_ATTACHMENTS_PER_MSG} 个文件`);
+        setSendError(
+          L(
+            `单条消息最多附加 ${MAX_ATTACHMENTS_PER_MSG} 个文件`,
+            `Up to ${MAX_ATTACHMENTS_PER_MSG} files per message`,
+          ),
+        );
         return;
       }
 
       const accepted = rawFiles.slice(0, room);
       if (rawFiles.length > room) {
-        setSendError(`已截取前 ${room} 个文件（单条消息上限 ${MAX_ATTACHMENTS_PER_MSG} 个）`);
+        setSendError(
+          L(
+            `已截取前 ${room} 个文件（单条消息上限 ${MAX_ATTACHMENTS_PER_MSG} 个）`,
+            `Kept first ${room} files (limit ${MAX_ATTACHMENTS_PER_MSG} per message)`,
+          ),
+        );
       }
 
       for (const rawFile of accepted) {
@@ -475,14 +487,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               ...prev.attachments,
               {
                 localId,
-                name: file.name || "文件",
+                name: file.name || L("文件", "File"),
                 size: file.size,
                 mimeType: file.type || "application/octet-stream",
                 isImage,
                 isText,
                 lines,
                 status: "error",
-                error: "超过 32 MB（本地文件请复制后粘贴或点回形针选取路径，无需上传）",
+                error: L(
+                  "超过 32 MB（本地文件请复制后粘贴或点回形针选取路径，无需上传）",
+                  "Exceeds 32 MB (for local files, paste their path or use the paperclip button instead of uploading)",
+                ),
                 pastedText,
               },
             ],
@@ -497,7 +512,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             ...prev.attachments,
             {
               localId,
-              name: file.name || "文件",
+              name: file.name || L("文件", "File"),
               size: file.size,
               mimeType: file.type || "application/octet-stream",
               isImage,
@@ -797,11 +812,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     const specials =
       variant === "chat"
         ? [
-            { id: "__all__", handle: "all", label: "全体可用成员", sub: "并行响应", agent: undefined as Agent | undefined },
-            { id: "__topic__", handle: "topic", label: "本话题参与者", sub: "帖内协作", agent: undefined as Agent | undefined },
+            { id: "__all__", handle: "all", label: L("全体可用成员", "All available members"), sub: L("并行响应", "Parallel reply"), agent: undefined as Agent | undefined },
+            { id: "__topic__", handle: "topic", label: L("本话题参与者", "Topic participants"), sub: L("帖内协作", "In-topic collaboration"), agent: undefined as Agent | undefined },
           ]
         : [
-            { id: "__all__", handle: "all", label: "全体可用成员", sub: "并行响应", agent: undefined as Agent | undefined },
+            { id: "__all__", handle: "all", label: L("全体可用成员", "All available members"), sub: L("并行响应", "Parallel reply"), agent: undefined as Agent | undefined },
           ];
     const items = [
       ...availAgents.map((a) => {
@@ -901,13 +916,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     for (const hit of fileHits) {
       out.push({ kind: "file", id: `f:${hit.path}`, hit });
     }
-    for (const t of MODE_TAGS) {
-      if (!qLower || t.tag.includes(qLower) || t.label.includes(qLower)) {
+    for (const t of getModeTags(L)) {
+      if (!qLower || t.tag.includes(qLower) || t.label.toLowerCase().includes(qLower)) {
         out.push({ kind: "tag", id: `t:${t.tag}`, ...t });
       }
     }
     return out;
-  }, [hashQuery, fileHits, works, topicId]);
+  }, [hashQuery, fileHits, works, topicId, L]);
 
   const activeKind: CompletionKind | null =
     mentionCandidates.length > 0
@@ -1121,17 +1136,20 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const sendLabel =
     variant === "draft"
       ? sending
-        ? "创建中…"
-        : "发送"
+        ? L("创建中…", "Creating…")
+        : L("发送", "Send")
       : queueAwareBusy
-        ? "立刻插入"
-        : "发送";
+        ? L("立刻插入", "Steer now")
+        : L("发送", "Send");
 
   const placeholder =
     variant === "draft"
       ? styleCopy.composerDraftPlaceholder
       : queueAwareBusy
-        ? `回车立刻插入，${queueShortcutLabel} 排入队列…`
+        ? L(
+            `回车立刻插入，${queueShortcutLabel} 排入队列…`,
+            `Enter to steer now, ${queueShortcutLabel} to queue…`,
+          )
         : hasProjects
           ? styleCopy.composerProjectPlaceholder
           : styleCopy.composerDefaultPlaceholder;
@@ -1142,12 +1160,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         <kbd className="composer-placeholder-kbd">
           <ReturnKeyIcon size={11.5} />
         </kbd>
-        <span>立刻插入，</span>
+        <span>{L("立刻插入，", "Steer now, ")}</span>
         <kbd className="composer-placeholder-kbd">
           <span>{queueModifierLabel}</span>
           <ReturnKeyIcon size={11.5} />
         </kbd>
-        <span>排入队列…</span>
+        <span>{L("排入队列…", "to queue…")}</span>
       </>
     ) : undefined;
 
@@ -1175,7 +1193,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     <div className={boxClassName}>
       {showUnmatchedMentionHint && (
         <div ref={popoverRef} className={`${popClass} is-empty-hint`} role="status">
-          未匹配到可用成员，将作为普通文本发送
+          {L("未匹配到可用成员，将作为普通文本发送", "No matching available member; will be sent as plain text")}
         </div>
       )}
 
@@ -1274,7 +1292,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     </span>
                   </span>
                   <span className="hash-work-badge">
-                    作品 · v{cand.work.latestVersion}
+                    {L(`作品 · v${cand.work.latestVersion}`, `Work · v${cand.work.latestVersion}`)}
                   </span>
                 </button>
               );
@@ -1374,7 +1392,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 <button
                   type="button"
                   className="att-remove-btn"
-                  title="移除图片"
+                  title={L("移除图片", "Remove image")}
                   onClick={() => removeAttachment(att)}
                 >
                   <X size={11} />
@@ -1384,7 +1402,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               <div
                 key={att.localId}
                 className={`att-chip${att.status === "error" ? " is-error" : ""}`}
-                title={att.error ? `${att.name}：${att.error}` : `${att.name} (${formatSizeShort(att.size)})`}
+                title={att.error ? `${att.name}: ${att.error}` : `${att.name} (${formatSizeShort(att.size)})`}
               >
                 {att.status === "uploading" ? (
                   <Loader2 size={13} className="spin att-chip-ico" />
@@ -1396,14 +1414,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   {att.error
                     ? att.error
                     : att.lines && att.lines > 0
-                      ? `${att.lines} 行`
+                      ? L(`${att.lines} 行`, `${att.lines} lines`)
                       : formatSizeShort(att.size)}
                 </span>
                 {att.pastedText && (
                   <button
                     type="button"
                     className="att-chip-act"
-                    title="展开为正文"
+                    title={L("展开为正文", "Expand to text")}
                     onClick={() => expandPastedAttachment(att)}
                   >
                     <Maximize2 size={11} />
@@ -1412,7 +1430,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 <button
                   type="button"
                   className="att-chip-act"
-                  title="移除附件"
+                  title={L("移除附件", "Remove attachment")}
                   onClick={() => removeAttachment(att)}
                 >
                   <X size={11} />
@@ -1528,8 +1546,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           <button
             type="button"
             className="composer-tool-btn"
-            title="引用本地文件或添加图片（支持直接粘贴文件路径、截图或拖拽）"
-            aria-label="引用本地文件或添加图片"
+            title={L(
+              "引用本地文件或添加图片（支持直接粘贴文件路径、截图或拖拽）",
+              "Reference local files or attach images (paste paths, screenshots, or drag & drop)",
+            )}
+            aria-label={L("引用本地文件或添加图片", "Reference local files or attach images")}
             onClick={handlePickFilesClick}
           >
             <Paperclip size={14} />
@@ -1541,7 +1562,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               ))}
               {pluginSlots.map((slot) => openPluginKey === slot.key ? (
                 <div key={slot.key} className="plugin-popover" role="dialog" aria-label={slot.title}>
-                  <div className="plugin-popover-head"><span>{slot.title}</span><button type="button" className="plugin-popover-close" aria-label="关闭" title="关闭" onClick={() => closePlugin(true)}><X size={13} /></button></div>
+                  <div className="plugin-popover-head"><span>{slot.title}</span><button type="button" className="plugin-popover-close" aria-label={L("关闭", "Close")} title={L("关闭", "Close")} onClick={() => closePlugin(true)}><X size={13} /></button></div>
                   <PluginViewFrame mode="composer_toolbar" pluginId={slot.pluginId} entry={slot.entry} title={slot.title} className="plugin-popover-frame" onInsertText={(text) => editorRef.current?.insertTextAtSelection(text)} onClose={() => closePlugin(false)} />
                 </div>
               ) : null)}
@@ -1559,20 +1580,26 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             const showOnlyStop = hasRunning && !canSend && !sending && !hasUploading;
 
             const stopSingleTitle = endlessMode
-              ? "停止并关闭无穷模式（保留待发队列）"
+              ? L("停止并关闭无穷模式（保留待发队列）", "Stop and disable Endless mode (keep queue)")
               : activeAgentItems.length === 1
-                ? `停止 ${activeAgentItems[0].displayName} 当前回合（保留待发队列）`
-                : `停止当前运行回合 (${activeAgentItems.length})，保留待发队列`;
+                ? L(
+                    `停止 ${activeAgentItems[0].displayName} 当前回合（保留待发队列）`,
+                    `Stop ${activeAgentItems[0].displayName}'s current turn (keep queue)`,
+                  )
+                : L(
+                    `停止当前运行回合 (${activeAgentItems.length})，保留待发队列`,
+                    `Stop active turns (${activeAgentItems.length}), keep queue`,
+                  );
             const stopSingleAria = endlessMode
-              ? "停止并关闭无穷模式"
+              ? L("停止并关闭无穷模式", "Stop and disable Endless mode")
               : activeAgentItems.length === 1
-                ? `停止 ${activeAgentItems[0].displayName}`
-                : `停止 (${activeAgentItems.length})`;
+                ? L(`停止 ${activeAgentItems[0].displayName}`, `Stop ${activeAgentItems[0].displayName}`)
+                : L(`停止 (${activeAgentItems.length})`, `Stop (${activeAgentItems.length})`);
 
             const renderStopMenu = () =>
               stopMenuOpen ? (
                 <div className="composer-stop-menu" role="menu">
-                  <div className="composer-stop-menu-title">正在干活 · 点选单停</div>
+                  <div className="composer-stop-menu-title">{L("正在干活 · 点选单停", "Working · pick one to stop")}</div>
                   {activeAgentItems.map((ag) => (
                     <button
                       key={ag.id}
@@ -1590,7 +1617,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                       </span>
                       <span className="composer-stop-item-act">
                         <Square size={8.5} fill="currentColor" strokeWidth={0} />
-                        <span>停止</span>
+                        <span>{L("停止", "Stop")}</span>
                       </span>
                     </button>
                   ))}
@@ -1608,8 +1635,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                       <Square size={10} fill="currentColor" strokeWidth={0} />
                       <span className="composer-stop-item-name">
                         {endlessMode
-                          ? "停止全部并关闭无穷模式"
-                          : `全部停止（${activeAgentItems.length} 位）`}
+                          ? L("停止全部并关闭无穷模式", "Stop all & disable Endless mode")
+                          : L(`全部停止（${activeAgentItems.length} 位）`, `Stop all (${activeAgentItems.length})`)}
                       </span>
                     </span>
                   </button>
@@ -1623,9 +1650,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     <button
                       type="button"
                       className="composer-stop-count-btn"
-                      aria-label={`选择要停止的成员 (${activeAgentItems.length})`}
+                      aria-label={L(`选择要停止的成员 (${activeAgentItems.length})`, `Choose member to stop (${activeAgentItems.length})`)}
                       aria-expanded={stopMenuOpen}
-                      title="点选单停或全部停止（保留待发队列）"
+                      title={L("点选单停或全部停止（保留待发队列）", "Stop one or stop all (keep queue)")}
                       onClick={() => setStopMenuOpen((v) => !v)}
                     >
                       <Square size={10} fill="currentColor" strokeWidth={0} />
@@ -1656,9 +1683,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                       <button
                         type="button"
                         className="composer-stop-ghost-btn"
-                        aria-label={`选择要停止的成员 (${activeAgentItems.length})`}
+                        aria-label={L(`选择要停止的成员 (${activeAgentItems.length})`, `Choose member to stop (${activeAgentItems.length})`)}
                         aria-expanded={stopMenuOpen}
-                        title="点选单停或全部停止（保留待发队列）"
+                        title={L("点选单停或全部停止（保留待发队列）", "Stop one or stop all (keep queue)")}
                         onClick={() => setStopMenuOpen((v) => !v)}
                       >
                         <Square size={10} fill="currentColor" strokeWidth={0} />
@@ -1682,8 +1709,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     type="button"
                     className="composer-queue-icon-btn"
                     onClick={() => void handleSubmit("queue")}
-                    title={`排入队列 (${queueShortcutLabel} · 不打断当前回合)`}
-                    aria-label="排入队列"
+                    title={L(`排入队列 (${queueShortcutLabel} · 不打断当前回合)`, `Add to queue (${queueShortcutLabel} · don't interrupt)`)}
+                    aria-label={L("排入队列", "Add to queue")}
                   >
                     <ListPlus size={15} />
                   </button>
@@ -1695,12 +1722,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   onClick={() => void handleSubmit()}
                   title={
                     hasUploading
-                      ? "附件上传中…"
+                      ? L("附件上传中…", "Uploading attachments…")
                       : queueAwareBusy
-                        ? "立刻插入 (↵)"
+                        ? L("立刻插入 (↵)", "Steer now (↵)")
                         : sendLabel
                   }
-                  aria-label={hasUploading ? "附件上传中…" : sendLabel}
+                  aria-label={hasUploading ? L("附件上传中…", "Uploading attachments…") : sendLabel}
                 >
                   {sending || hasUploading ? (
                     <Loader2 size={14} className="spin" />

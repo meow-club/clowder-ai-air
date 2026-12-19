@@ -49,6 +49,7 @@ import {
   type DraftAttachment,
 } from "../lib/draftStore";
 import { isImeComposing } from "../lib/ime";
+import { useI18n } from "../lib/i18n";
 import { isStalePostSendEcho, isUncertainSendError } from "../lib/mobileSheet";
 import {
   computeDraftRoutingPreview,
@@ -207,6 +208,7 @@ export function MobileComposer({
   onOpenLightbox,
   externalFillRequest,
 }: MobileComposerProps) {
+  const { L } = useI18n();
   const { presets } = useUIStyle();
   const [draft, onDraftChange] = useTopicDraft(draftKey);
   const [sending, setSending] = useState(false);
@@ -370,14 +372,14 @@ export function MobileComposer({
         ? formatEffortShort(global)
         : effective
           ? formatEffortShort(effective)
-          : "默认";
+          : L("默认", "Default");
     return {
       label,
       overridden: Boolean(ov),
       tier,
       isPersistent: effective === "persistent",
     };
-  }, [primaryEffortAgent, agentEfforts, effortMetaById]);
+  }, [primaryEffortAgent, agentEfforts, effortMetaById, L]);
 
   const activeEffortAgent = useMemo(() => {
     if (effortCapableAgents.length === 0) return null;
@@ -431,14 +433,14 @@ export function MobileComposer({
       {
         id: "__all__",
         handle: "all",
-        label: "全体成员",
+        label: L("全体成员", "All members"),
         aliases: ["全体"],
         spec: null,
         agent: undefined as Agent | undefined,
       },
     ];
     return filterAndRankMentions(items, effectiveTrigger.query);
-  }, [effectiveTrigger, readyAgents, presets, harnesses, agentEfforts]);
+  }, [effectiveTrigger, readyAgents, presets, harnesses, agentEfforts, L]);
 
   const applyInlineMention = useCallback(
     (item: (typeof inlineMentionCandidates)[number]) => {
@@ -469,13 +471,18 @@ export function MobileComposer({
       const currentCount = draftRef.current.attachments.length;
       const room = Math.max(0, MAX_ATTACHMENTS_PER_MSG - currentCount);
       if (room <= 0) {
-        onToast(`单条消息最多附加 ${MAX_ATTACHMENTS_PER_MSG} 个文件`);
+        onToast(
+          L(
+            `单条消息最多附加 ${MAX_ATTACHMENTS_PER_MSG} 个文件`,
+            `Up to ${MAX_ATTACHMENTS_PER_MSG} attachments per message`,
+          ),
+        );
         return;
       }
       const picked = files.slice(0, room);
       for (const file of picked) {
         if (file.size > MAX_ATTACHMENT_BYTES) {
-          onToast(`${file.name} 超过 32MB 上限`);
+          onToast(L(`${file.name} 超过 32MB 上限`, `${file.name} exceeds the 32MB limit`));
           continue;
         }
         const localId = makeLocalId();
@@ -527,7 +534,7 @@ export function MobileComposer({
                   ? {
                       ...a,
                       status: "error",
-                      error: err instanceof Error ? err.message : "上传失败",
+                      error: err instanceof Error ? err.message : L("上传失败", "Upload failed"),
                     }
                   : a,
               ),
@@ -535,7 +542,7 @@ export function MobileComposer({
           });
       }
     },
-    [topicId, onDraftChange, onToast],
+    [topicId, onDraftChange, onToast, L],
   );
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -647,18 +654,25 @@ export function MobileComposer({
       try {
         const res = await onSend(raw, attIds, delivery);
         if (res.queued) {
-          onToast("已排入队列");
+          onToast(L("已排入队列", "Added to queue"));
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "发送失败";
+        const msg = err instanceof Error ? err.message : L("发送失败", "Failed to send");
         const isUncertainNetwork = isUncertainSendError(msg);
         setFailedRecoverDraft({ text: raw, attachments: attsSnapshot, reason: msg });
-        onToast(isUncertainNetwork ? "网络波动，如未发出可点上方恢复文字" : msg);
+        onToast(
+          isUncertainNetwork
+            ? L(
+                "网络波动，如未发出可点上方恢复文字",
+                "Network hiccup — tap Restore above if it wasn't delivered",
+              )
+            : msg,
+        );
       } finally {
         setSending(false);
       }
     },
-    [sending, hasUploading, hasErrorAttachment, onDraftChange, onFocusChange, onSend, onToast],
+    [sending, hasUploading, hasErrorAttachment, onDraftChange, onFocusChange, onSend, onToast, L],
   );
 
   // Mention sheet toggles (multi-select + @all + clear, synchronized with draft text)
@@ -724,11 +738,11 @@ export function MobileComposer({
       const updated = await api.setTopicQueuePaused(
         topicId,
         !queuePaused,
-        !queuePaused ? "已从手机端暂停队列" : "",
+        !queuePaused ? L("已从手机端暂停队列", "Queue paused from mobile") : "",
       );
       onQueueChange(updated);
     } catch (e) {
-      onToast(e instanceof Error ? e.message : "操作失败");
+      onToast(e instanceof Error ? e.message : L("操作失败", "Action failed"));
     } finally {
       setQueueBusy(false);
     }
@@ -740,9 +754,9 @@ export function MobileComposer({
     try {
       const updated = await api.clearTopicQueue(topicId);
       onQueueChange(updated);
-      onToast("已清空待发队列");
+      onToast(L("已清空待发队列", "Queue cleared"));
     } catch (e) {
-      onToast(e instanceof Error ? e.message : "清空失败");
+      onToast(e instanceof Error ? e.message : L("清空失败", "Failed to clear"));
     } finally {
       setQueueBusy(false);
     }
@@ -773,10 +787,10 @@ export function MobileComposer({
           text: prev.text ? `${prev.text}\n${res.recalled!.content}` : res.recalled!.content,
           attachments: [...prev.attachments, ...recalledAtts],
         }));
-        onToast("已撤回到输入框");
+        onToast(L("已撤回到输入框", "Recalled to composer"));
       }
     } catch (e) {
-      onToast(e instanceof Error ? e.message : "操作失败");
+      onToast(e instanceof Error ? e.message : L("操作失败", "Action failed"));
     } finally {
       setQueueBusy(false);
     }
@@ -793,13 +807,13 @@ export function MobileComposer({
   const stackAgents = displayTargetAgents.slice(0, 3);
   const stackOverflow = Math.max(0, displayTargetAgents.length - 3);
   const routingShortLabel = mentionedAll
-    ? "全员"
+    ? L("全员", "All")
     : explicitMentionedAgents.length === 1
       ? `@${explicitMentionedAgents[0].displayName}`
       : explicitMentionedAgents.length > 1
-        ? `${explicitMentionedAgents.length} 位`
+        ? L(`${explicitMentionedAgents.length} 位`, `${explicitMentionedAgents.length}`)
         : isWorking && activeAgentItems.length > 0
-          ? "插话"
+          ? L("插话", "Steer")
           : routingSummary.shortTag || "";
 
   return (
@@ -821,12 +835,12 @@ export function MobileComposer({
             }}
           >
             <RotateCcw size={12} />
-            <span>恢复文字</span>
+            <span>{L("恢复文字", "Restore")}</span>
           </button>
           <button
             type="button"
             className="icon-btn"
-            aria-label="关闭提示"
+            aria-label={L("关闭提示", "Dismiss")}
             onClick={() => setFailedRecoverDraft(null)}
           >
             <X size={13} />
@@ -846,7 +860,9 @@ export function MobileComposer({
             >
               {queueExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               <span className="m-queue-title">
-                {queuePaused ? "队列已暂停" : `待发队列 · ${queueItems.length}`}
+                {queuePaused
+                  ? L("队列已暂停", "Queue paused")
+                  : L(`待发队列 · ${queueItems.length}`, `Queue · ${queueItems.length}`)}
               </span>
               {queuePaused && queueItems.length > 0 && (
                 <span className="m-queue-cnt">{queueItems.length}</span>
@@ -860,7 +876,7 @@ export function MobileComposer({
                 onClick={() => void handleToggleQueuePause()}
               >
                 {queuePaused ? <Play size={11} /> : <Pause size={11} />}
-                <span>{queuePaused ? "继续" : "暂停"}</span>
+                <span>{queuePaused ? L("继续", "Resume") : L("暂停", "Pause")}</span>
               </button>
               {queueItems.length > 0 && (
                 <button
@@ -869,7 +885,7 @@ export function MobileComposer({
                   disabled={queueBusy}
                   onClick={() => void handleClearQueue()}
                 >
-                  清空
+                  {L("清空", "Clear")}
                 </button>
               )}
             </div>
@@ -880,13 +896,15 @@ export function MobileComposer({
               {queueItems.map((entry, idx) => (
                 <div key={entry.id} className="m-queue-item">
                   <span className="m-queue-idx">{idx + 1}</span>
-                  <span className="m-queue-txt">{entry.content || "[附件消息]"}</span>
+                  <span className="m-queue-txt">
+                    {entry.content || L("[附件消息]", "[Attachment]")}
+                  </span>
                   <button
                     type="button"
                     className="icon-btn"
                     disabled={queueBusy}
-                    title="撤回编辑"
-                    aria-label="撤回编辑"
+                    title={L("撤回编辑", "Recall to edit")}
+                    aria-label={L("撤回编辑", "Recall to edit")}
                     onClick={() => void handleDeleteOrRecallQueueItem(entry, true)}
                   >
                     <Undo2 size={13} />
@@ -895,8 +913,8 @@ export function MobileComposer({
                     type="button"
                     className="icon-btn"
                     disabled={queueBusy}
-                    title="移除"
-                    aria-label="移除"
+                    title={L("移除", "Remove")}
+                    aria-label={L("移除", "Remove")}
                     onClick={() => void handleDeleteOrRecallQueueItem(entry, false)}
                   >
                     <X size={13} />
@@ -910,7 +928,7 @@ export function MobileComposer({
 
       {/* Inline @ mention completion bar right above composer */}
       {effectiveTrigger && inlineMentionCandidates.length > 0 && (
-        <div className="m-inline-mentions" role="listbox" aria-label="快速点名">
+        <div className="m-inline-mentions" role="listbox" aria-label={L("快速点名", "Quick mention")}>
           {inlineMentionCandidates.map((item) => (
             <button
               key={item.id}
@@ -998,7 +1016,7 @@ export function MobileComposer({
                 <button
                   type="button"
                   className="m-att-rm"
-                  aria-label={`移除 ${att.name}`}
+                  aria-label={L(`移除 ${att.name}`, `Remove ${att.name}`)}
                   onClick={() => removeDraftAttachment(att)}
                 >
                   <X size={11} />
@@ -1014,7 +1032,11 @@ export function MobileComposer({
           className="m-composer-input"
           rows={1}
           enterKeyHint="send"
-          placeholder={queueAwareBusy ? "输入随时插话或排队…" : "输入消息，@ 点名，或语音听写…"}
+          placeholder={
+            queueAwareBusy
+              ? L("输入随时插话或排队…", "Steer live or add to queue…")
+              : L("输入消息，@ 点名，或语音听写…", "Message, @ mention, or dictate…")
+          }
           value={draft.text}
           onFocus={() => {
             if (inputEpoch !== inputEpochRef.current) return;
@@ -1110,8 +1132,8 @@ export function MobileComposer({
               type="button"
               className={`m-mention-trigger${hasExplicitMention ? " is-explicit" : ""}`}
               onClick={() => setActiveSheet("mention")}
-              title="选择呼叫成员"
-              aria-label="选择呼叫成员"
+              title={L("选择呼叫成员", "Choose members to call")}
+              aria-label={L("选择呼叫成员", "Choose members to call")}
             >
               {hasExplicitMention && (
                 mentionedAll ? (
@@ -1147,8 +1169,11 @@ export function MobileComposer({
                   setEffortTabId(primaryEffortAgent?.id ?? "");
                   setActiveSheet("effort");
                 }}
-                title="调整本话题思考强度"
-                aria-label={`本话题思考强度：${primaryEffortDisplay.label}`}
+                title={L("调整本话题思考强度", "Adjust reasoning effort for this topic")}
+                aria-label={L(
+                  `本话题思考强度：${primaryEffortDisplay.label}`,
+                  `Topic reasoning effort: ${primaryEffortDisplay.label}`,
+                )}
               >
                 {primaryEffortDisplay.isPersistent && <InfinityIcon size={12} />}
                 <span>{primaryEffortDisplay.label}</span>
@@ -1162,8 +1187,8 @@ export function MobileComposer({
               type="button"
               className="m-tool-btn"
               onClick={() => fileInputRef.current?.click()}
-              title="上传图片或文件"
-              aria-label="上传图片或文件"
+              title={L("上传图片或文件", "Upload image or file")}
+              aria-label={L("上传图片或文件", "Upload image or file")}
             >
               <Paperclip size={15} />
             </button>
@@ -1177,8 +1202,12 @@ export function MobileComposer({
                     type="button"
                     className={`m-stop-btn is-ghost${activeAgentItems.length > 1 ? " is-multi" : ""}`}
                     onClick={handleStopClick}
-                    title={activeAgentItems.length > 1 ? "选择停止成员" : "停止当前运行（保留队列）"}
-                    aria-label="停止当前运行"
+                    title={
+                      activeAgentItems.length > 1
+                        ? L("选择停止成员", "Choose member to stop")
+                        : L("停止当前运行（保留队列）", "Stop current run (keep queue)")
+                    }
+                    aria-label={L("停止当前运行", "Stop current run")}
                   >
                     <Square size={10} fill="currentColor" />
                     {activeAgentItems.length > 1 && (
@@ -1190,8 +1219,8 @@ export function MobileComposer({
                     className="m-queue-btn"
                     disabled={!canSend}
                     onClick={() => void handleSend("queue")}
-                    title="排入队列"
-                    aria-label="排入队列"
+                    title={L("排入队列", "Add to queue")}
+                    aria-label={L("排入队列", "Add to queue")}
                   >
                     <ListPlus size={15} />
                   </button>
@@ -1200,8 +1229,8 @@ export function MobileComposer({
                     className="m-send-btn"
                     disabled={!canSend}
                     onClick={() => void handleSend("steer")}
-                    title="立刻插话发送"
-                    aria-label="立刻插话发送"
+                    title={L("立刻插话发送", "Steer immediately")}
+                    aria-label={L("立刻插话发送", "Steer immediately")}
                   >
                     {sending || hasUploading ? (
                       <Loader2 size={14} className="spin" />
@@ -1217,12 +1246,12 @@ export function MobileComposer({
                   onClick={handleStopClick}
                   title={
                     endlessMode
-                      ? "停止并关闭无穷模式（保留队列）"
+                      ? L("停止并关闭无穷模式（保留队列）", "Stop & disable endless mode (keep queue)")
                       : activeAgentItems.length > 1
-                        ? "点选单停或全部停止"
-                        : "停止当前运行（保留队列）"
+                        ? L("点选单停或全部停止", "Stop one or all members")
+                        : L("停止当前运行（保留队列）", "Stop current run (keep queue)")
                   }
-                  aria-label="停止当前运行"
+                  aria-label={L("停止当前运行", "Stop current run")}
                 >
                   <Square size={11} fill="currentColor" />
                   {activeAgentItems.length > 1 && (
@@ -1236,8 +1265,8 @@ export function MobileComposer({
                 className="m-send-btn"
                 disabled={!canSend}
                 onClick={() => void handleSend()}
-                title="发送"
-                aria-label="发送"
+                title={L("发送", "Send")}
+                aria-label={L("发送", "Send")}
               >
                 {sending || hasUploading ? (
                   <Loader2 size={14} className="spin" />
@@ -1254,10 +1283,10 @@ export function MobileComposer({
       <MobileBottomSheet
         open={activeSheet === "mention"}
         onClose={() => setActiveSheet("none")}
-        ariaLabel="选择呼叫成员"
+        ariaLabel={L("选择呼叫成员", "Choose members to call")}
         header={
           <>
-            <h3>选择呼叫成员</h3>
+            <h3>{L("选择呼叫成员", "Choose members to call")}</h3>
             <div className="m-bs-head-right">
               {hasExplicitMention && (
                 <button
@@ -1265,14 +1294,14 @@ export function MobileComposer({
                   className="btn subtle btn-sm"
                   onClick={clearAllMentions}
                 >
-                  恢复自动
+                  {L("恢复自动", "Auto")}
                 </button>
               )}
               <button
                 type="button"
                 className="icon-btn"
                 onClick={() => setActiveSheet("none")}
-                aria-label="关闭"
+                aria-label={L("关闭", "Close")}
               >
                 <X size={16} />
               </button>
@@ -1293,11 +1322,17 @@ export function MobileComposer({
               <AtSign size={14} />
             </span>
             <span className="m-bs-row-main">
-              <span className="m-bs-row-title">自动路由（默认）</span>
+              <span className="m-bs-row-title">{L("自动路由（默认）", "Auto routing (default)")}</span>
               <span className="m-bs-row-sub">
                 {routingSummary.targets.length > 0 && !hasExplicitMention
-                  ? `当前将由 ${routingSummary.targets.map((a) => a.displayName).join("、")} 响应`
-                  : "按话题统筹或最近对话成员自动响应"}
+                  ? L(
+                      `当前将由 ${routingSummary.targets.map((a) => a.displayName).join("、")} 响应`,
+                      `Will route to ${routingSummary.targets.map((a) => a.displayName).join(", ")}`,
+                    )
+                  : L(
+                      "按话题统筹或最近对话成员自动响应",
+                      "Routes automatically to the topic lead or recent responder",
+                    )}
               </span>
             </span>
             {!hasExplicitMention && <Check size={14} className="m-check-ico" />}
@@ -1315,8 +1350,15 @@ export function MobileComposer({
                   <Users size={14} />
                 </span>
                 <span className="m-bs-row-main">
-                  <span className="m-bs-row-title">@all 全体可用成员</span>
-                  <span className="m-bs-row-sub">并行呼叫全部 {readyAgents.length} 位成员</span>
+                  <span className="m-bs-row-title">
+                    {L("@all 全体可用成员", "@all All available members")}
+                  </span>
+                  <span className="m-bs-row-sub">
+                    {L(
+                      `并行呼叫全部 ${readyAgents.length} 位成员`,
+                      `Call all ${readyAgents.length} members in parallel`,
+                    )}
+                  </span>
                 </span>
                 {mentionedAll && <Check size={14} className="m-check-ico" />}
               </button>
@@ -1325,8 +1367,8 @@ export function MobileComposer({
         </div>
 
         <div className="m-bs-sec">
-          <span>点选成员（支持多选）</span>
-          <span>{readyAgents.length} 位就绪</span>
+          <span>{L("点选成员（支持多选）", "Select members (multi-select)")}</span>
+          <span>{L(`${readyAgents.length} 位就绪`, `${readyAgents.length} ready`)}</span>
         </div>
 
         <div className="m-bs-group">
@@ -1371,15 +1413,15 @@ export function MobileComposer({
         open={activeSheet === "effort" && Boolean(activeEffortAgent)}
         onClose={() => setActiveSheet("none")}
         expandable={false}
-        ariaLabel="本话题思考强度"
+        ariaLabel={L("本话题思考强度", "Topic reasoning effort")}
         header={
           <>
-            <h3>本话题思考强度</h3>
+            <h3>{L("本话题思考强度", "Topic reasoning effort")}</h3>
             <button
               type="button"
               className="icon-btn"
               onClick={() => setActiveSheet("none")}
-              aria-label="关闭"
+              aria-label={L("关闭", "Close")}
             >
               <X size={16} />
             </button>
@@ -1403,8 +1445,8 @@ export function MobileComposer({
           const baseLabel = activeGlobal
             ? formatEffortShort(activeGlobal)
             : activeBase
-              ? `CLI默认·${formatEffortShort(activeBase)}`
-              : "CLI默认";
+              ? L(`CLI默认·${formatEffortShort(activeBase)}`, `CLI default · ${formatEffortShort(activeBase)}`)
+              : L("CLI默认", "CLI default");
           const pickEffort = (nextEffort: string) => {
             void onChangeAgentEfforts(
               computeNextAgentEfforts(agentEfforts, activeEffortAgent, nextEffort),
@@ -1414,7 +1456,7 @@ export function MobileComposer({
             <>
               {/* Avatar tabs for switching agent (strictly avatar-based, zero text-only pills) */}
               {effortCapableAgents.length > 1 && (
-                <div className="m-effort-agent-tabs" role="tablist" aria-label="切换成员">
+                <div className="m-effort-agent-tabs" role="tablist" aria-label={L("切换成员", "Switch member")}>
                   {effortCapableAgents.map((a) => {
                     const isAct = a.id === activeEffortAgent.id;
                     const ov = (agentEfforts[a.id] ?? "").trim();
@@ -1469,14 +1511,16 @@ export function MobileComposer({
                       className="btn subtle btn-sm"
                       onClick={() => pickEffort("")}
                     >
-                      恢复默认 ({baseLabel})
+                      {L(`恢复默认 (${baseLabel})`, `Reset (${baseLabel})`)}
                     </button>
                   ) : (
-                    <span className="m-effort-base-hint">默认 · {baseLabel}</span>
+                    <span className="m-effort-base-hint">
+                      {L(`默认 · ${baseLabel}`, `Default · ${baseLabel}`)}
+                    </span>
                   )}
                 </div>
 
-                <div className="m-effort-grid" role="radiogroup" aria-label="选择思考强度">
+                <div className="m-effort-grid" role="radiogroup" aria-label={L("选择思考强度", "Choose reasoning effort")}>
                   {meta.efforts.map((lv) => {
                     const isSelected = activeSelected === lv;
                     const tier = resolveEffortTier(lv, meta.efforts);
@@ -1497,7 +1541,10 @@ export function MobileComposer({
                   })}
                 </div>
                 <p className="m-effort-footnote">
-                  仅对当前话题生效，不改动电脑端全局成员设置。
+                  {L(
+                    "仅对当前话题生效，不改动电脑端全局成员设置。",
+                    "Applies to this topic only and does not change global desktop settings.",
+                  )}
                 </p>
               </div>
             </>
@@ -1510,15 +1557,15 @@ export function MobileComposer({
         open={activeSheet === "stop"}
         onClose={() => setActiveSheet("none")}
         expandable={false}
-        ariaLabel="停止运行中的成员"
+        ariaLabel={L("停止运行中的成员", "Stop running members")}
         header={
           <>
-            <h3>正在干活 · 点选单停</h3>
+            <h3>{L("正在干活 · 点选单停", "Working · Tap to stop")}</h3>
             <button
               type="button"
               className="icon-btn"
               onClick={() => setActiveSheet("none")}
-              aria-label="关闭"
+              aria-label={L("关闭", "Close")}
             >
               <X size={16} />
             </button>
@@ -1548,7 +1595,7 @@ export function MobileComposer({
                   </span>
                   <span className="m-stop-row-pill">
                     <Square size={9} fill="currentColor" />
-                    <span>停止</span>
+                    <span>{L("停止", "Stop")}</span>
                   </span>
                 </button>
               </div>
@@ -1569,10 +1616,10 @@ export function MobileComposer({
             <span className="m-bs-row-main">
               <span className="m-bs-row-title">
                 {endlessMode
-                  ? "停止全部并关闭无穷模式"
-                  : `全部停止（${activeAgentItems.length} 位）`}
+                  ? L("停止全部并关闭无穷模式", "Stop all & disable endless mode")
+                  : L(`全部停止（${activeAgentItems.length} 位）`, `Stop all (${activeAgentItems.length})`)}
               </span>
-              <span className="m-bs-row-sub">保留当前待发队列</span>
+              <span className="m-bs-row-sub">{L("保留当前待发队列", "Keep queued messages")}</span>
             </span>
           </button>
         </div>

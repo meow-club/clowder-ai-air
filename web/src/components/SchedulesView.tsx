@@ -13,6 +13,7 @@ import {
   api,
   isAgentReady,
   type Agent,
+  type Locale,
   type PaseoSchedulePreview,
   type Project,
   type Schedule,
@@ -21,6 +22,7 @@ import {
   type ScheduleTopicMode,
   type Topic,
 } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
 import { SelectField } from "./SelectField";
@@ -56,45 +58,52 @@ interface DraftState {
   enabled: boolean;
 }
 
-const CRON_PRESETS: { label: string; expr: string }[] = [
-  { label: "每天 03:00", expr: "0 3 * * *" },
-  { label: "每小时", expr: "0 * * * *" },
-  { label: "每 2 小时", expr: "0 */2 * * *" },
-  { label: "每周一 09:00", expr: "0 9 * * 1" },
-];
+function getCronPresets(locale?: Locale): { label: string; expr: string }[] {
+  return [
+    { label: tr("每天 03:00", "Daily 03:00", locale), expr: "0 3 * * *" },
+    { label: tr("每小时", "Hourly", locale), expr: "0 * * * *" },
+    { label: tr("每 2 小时", "Every 2h", locale), expr: "0 */2 * * *" },
+    { label: tr("每周一 09:00", "Mon 09:00", locale), expr: "0 9 * * 1" },
+  ];
+}
 
-export function humanizeCron(expr: string): string {
+const CRON_PRESET_EXPRS = new Set(["0 3 * * *", "0 * * * *", "0 */2 * * *", "0 9 * * 1"]);
+
+export function humanizeCron(expr: string, locale?: Locale): string {
   const s = expr.trim();
-  const preset = CRON_PRESETS.find((p) => p.expr === s);
+  const preset = getCronPresets(locale).find((p) => p.expr === s);
   if (preset) return preset.label;
   const parts = s.split(/\s+/);
   if (parts.length !== 5) return s;
   const [min, hour, dom, mon, dow] = parts;
   if (dom === "*" && mon === "*" && dow === "*") {
     if (/^\d+$/.test(min) && /^\d+$/.test(hour)) {
-      return `每天 ${hour.padStart(2, "0")}:${min.padStart(2, "0")}`;
+      const hm = `${hour.padStart(2, "0")}:${min.padStart(2, "0")}`;
+      return tr(`每天 ${hm}`, `Daily ${hm}`, locale);
     }
     if (min === "0" && hour.startsWith("*/")) {
-      return `每 ${hour.slice(2)} 小时`;
+      const n = hour.slice(2);
+      return tr(`每 ${n} 小时`, `Every ${n}h`, locale);
     }
     if (min.startsWith("*/") && hour === "*") {
-      return `每 ${min.slice(2)} 分钟`;
+      const n = min.slice(2);
+      return tr(`每 ${n} 分钟`, `Every ${n}m`, locale);
     }
   }
   return s;
 }
 
-function formatCountdown(iso?: string): string {
+function formatCountdown(iso?: string, locale?: Locale): string {
   if (!iso) return "";
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return "";
   const diffMin = Math.round((t - Date.now()) / 60000);
-  if (diffMin <= 0) return "即将触发";
-  if (diffMin < 60) return `${diffMin} 分钟后`;
+  if (diffMin <= 0) return tr("即将触发", "Due soon", locale);
+  if (diffMin < 60) return tr(`${diffMin} 分钟后`, `in ${diffMin}m`, locale);
   const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 48) return `${diffHr} 小时后`;
+  if (diffHr < 48) return tr(`${diffHr} 小时后`, `in ${diffHr}h`, locale);
   const diffDay = Math.round(diffHr / 24);
-  return `${diffDay} 天后`;
+  return tr(`${diffDay} 天后`, `in ${diffDay}d`, locale);
 }
 
 function formatDateTime(iso?: string): string {
@@ -161,6 +170,8 @@ export function SchedulesView({
   onRefresh,
   onJumpToTopic,
 }: SchedulesViewProps) {
+  const { L, resolvedLocale } = useI18n();
+  const cronPresets = useMemo(() => getCronPresets(resolvedLocale), [resolvedLocale]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [runs, setRuns] = useState<ScheduleRunSummary[]>([]);
@@ -229,7 +240,7 @@ export function SchedulesView({
     if (found && found.id !== selectedId) {
       setSelectedId(found.id);
       setDraft(scheduleToDraft(found));
-      setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === found.cronExpr.trim()));
+      setCustomCronOpen(!CRON_PRESET_EXPRS.has(found.cronExpr.trim()));
       setCheckSectionOpen(Boolean(found.checkCmd?.trim()));
       setTestResult(null);
       setTestResultFromRun(false);
@@ -238,7 +249,7 @@ export function SchedulesView({
       setSaveError("");
     } else if (found && !draft) {
       setDraft(scheduleToDraft(found));
-      setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === found.cronExpr.trim()));
+      setCustomCronOpen(!CRON_PRESET_EXPRS.has(found.cronExpr.trim()));
       setCheckSectionOpen(Boolean(found.checkCmd?.trim()));
     } else if (found && draft && draft.id === found.id && saveState !== "saving") {
       // Refresh server-managed topicId / enabled if updated externally (e.g. RunNow created topic).
@@ -289,12 +300,12 @@ export function SchedulesView({
       if (nextDraft.isNew) return;
       if (!nextDraft.name.trim()) {
         setSaveState("error");
-        setSaveError("任务名称不能为空");
+        setSaveError(L("任务名称不能为空", "Schedule name cannot be empty"));
         return;
       }
       if (!nextDraft.prompt.trim()) {
         setSaveState("error");
-        setSaveError("执行指令不能为空");
+        setSaveError(L("执行指令不能为空", "Prompt cannot be empty"));
         return;
       }
       setSaveState("saving");
@@ -318,10 +329,10 @@ export function SchedulesView({
         flashSaved();
       } catch (e) {
         setSaveState("error");
-        setSaveError(e instanceof Error ? e.message : "保存失败");
+        setSaveError(e instanceof Error ? e.message : L("保存失败", "Save failed"));
       }
     },
-    [onRefresh, flashSaved],
+    [onRefresh, flashSaved, L],
   );
 
   const updateDraftImmediate = useCallback(
@@ -373,12 +384,12 @@ export function SchedulesView({
     if (!draft || !draft.isNew) return;
     if (!draft.name.trim()) {
       setSaveState("error");
-      setSaveError("请填写任务名称");
+      setSaveError(L("请填写任务名称", "Please enter a schedule name"));
       return;
     }
     if (!draft.prompt.trim()) {
       setSaveState("error");
-      setSaveError("请填写执行指令");
+      setSaveError(L("请填写执行指令", "Please enter a prompt"));
       return;
     }
     setSaveState("saving");
@@ -404,7 +415,7 @@ export function SchedulesView({
       flashSaved();
     } catch (e) {
       setSaveState("error");
-      setSaveError(e instanceof Error ? e.message : "创建失败");
+      setSaveError(e instanceof Error ? e.message : L("创建失败", "Create failed"));
     }
   };
 
@@ -432,7 +443,7 @@ export function SchedulesView({
     }
     setSelectedId(s.id);
     setDraft(scheduleToDraft(s));
-    setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === s.cronExpr.trim()));
+    setCustomCronOpen(!CRON_PRESET_EXPRS.has(s.cronExpr.trim()));
     setCheckSectionOpen(Boolean(s.checkCmd?.trim()));
     setTestResult(null);
     setTestResultFromRun(false);
@@ -446,7 +457,7 @@ export function SchedulesView({
     const cmd = draft.checkCmd.trim();
     if (!cmd) {
       setSaveState("error");
-      setSaveError("请先填写前置条件脚本");
+      setSaveError(L("请先填写前置条件脚本", "Please enter a pre-flight check script first"));
       return;
     }
     setTestingCheck(true);
@@ -462,7 +473,7 @@ export function SchedulesView({
       setTestResult(res);
     } catch (e) {
       setSaveState("error");
-      setSaveError(e instanceof Error ? e.message : "试跑失败");
+      setSaveError(e instanceof Error ? e.message : L("试跑失败", "Test run failed"));
     } finally {
       setTestingCheck(false);
     }
@@ -491,7 +502,7 @@ export function SchedulesView({
       }
     } catch (e) {
       setSaveState("error");
-      setSaveError(e instanceof Error ? e.message : "触发失败");
+      setSaveError(e instanceof Error ? e.message : L("触发失败", "Run failed"));
     } finally {
       setRunningNow(false);
     }
@@ -518,7 +529,7 @@ export function SchedulesView({
       await onRefresh();
     } catch (e) {
       setSaveState("error");
-      setSaveError(e instanceof Error ? e.message : "删除失败");
+      setSaveError(e instanceof Error ? e.message : L("删除失败", "Delete failed"));
     }
   };
 
@@ -536,7 +547,7 @@ export function SchedulesView({
       }
     } catch (e) {
       setSaveState("error");
-      setSaveError(e instanceof Error ? e.message : "导入失败");
+      setSaveError(e instanceof Error ? e.message : L("导入失败", "Import failed"));
     } finally {
       setImporting(false);
     }
@@ -568,7 +579,7 @@ export function SchedulesView({
   };
 
   const boundTopicTitle = draft?.topicId
-    ? topicMap.get(draft.topicId)?.title || "绑定话题"
+    ? topicMap.get(draft.topicId)?.title || L("绑定话题", "Bound topic")
     : "";
 
   const subtitleIsError = Boolean(
@@ -578,54 +589,83 @@ export function SchedulesView({
 
   const subtitleText = useMemo(() => {
     if (!draft) return "";
-    if (draft.isNew) return "填写规则后点击创建 · 休眠错过自动跳过";
-    if (selectedSchedule?.lastStatus === "running") return "成员正在执行本次定时任务…";
+    if (draft.isNew) {
+      return L(
+        "填写规则后点击创建 · 休眠错过自动跳过",
+        "Configure rules and create · Missed runs while asleep are skipped",
+      );
+    }
+    if (selectedSchedule?.lastStatus === "running") {
+      return L("成员正在执行本次定时任务…", "Members are running this scheduled task…");
+    }
     if (selectedSchedule?.lastStatus === "error") {
-      return selectedSchedule.lastError || "上次执行出错，请进入对应话题查看";
+      return (
+        selectedSchedule.lastError ||
+        L("上次执行出错，请进入对应话题查看", "Last run failed — open the topic for details")
+      );
     }
     if (selectedSchedule?.lastCheckStatus === "error") {
       const at = selectedSchedule.lastCheckAt ? `${formatDateTime(selectedSchedule.lastCheckAt)} ` : "";
-      return `上次检查 ${at}异常 · ${selectedSchedule.lastCheckSummary || "请点击试跑检查排查脚本"}`;
+      const summary =
+        selectedSchedule.lastCheckSummary ||
+        L("请点击试跑检查排查脚本", "Click Test Check to debug the script");
+      return L(`上次检查 ${at}异常 · ${summary}`, `Last check ${at}error · ${summary}`);
     }
-    if (!draft.enabled) return "当前已暂停";
+    if (!draft.enabled) return L("当前已暂停", "Paused");
     const parts: string[] = [];
     const hasCheck = Boolean(draft.checkCmd.trim());
     if (hasCheck && selectedSchedule?.lastCheckAt) {
       const label =
         selectedSchedule.lastCheckStatus === "matched"
-          ? "已命中"
+          ? L("已命中", "matched")
           : selectedSchedule.lastCheckStatus === "skipped"
-            ? "未命中"
-            : "已检查";
-      parts.push(`上次检查 ${formatDateTime(selectedSchedule.lastCheckAt)}（${label}）`);
-    }
-    if (selectedSchedule?.lastRunAt && hasCheck) {
-      parts.push(`上次唤醒 ${formatDateTime(selectedSchedule.lastRunAt)}`);
-    }
-    if (selectedSchedule?.nextRunAt) {
+            ? L("未命中", "skipped")
+            : L("已检查", "checked");
       parts.push(
-        `下次${hasCheck ? "检查" : "触发"} ${formatDateTime(selectedSchedule.nextRunAt)}（${formatCountdown(selectedSchedule.nextRunAt)}）`,
+        L(
+          `上次检查 ${formatDateTime(selectedSchedule.lastCheckAt)}（${label}）`,
+          `Last check ${formatDateTime(selectedSchedule.lastCheckAt)} (${label})`,
+        ),
       );
     }
-    if (parts.length === 0) return "休眠错过自动跳过";
+    if (selectedSchedule?.lastRunAt && hasCheck) {
+      parts.push(
+        L(
+          `上次唤醒 ${formatDateTime(selectedSchedule.lastRunAt)}`,
+          `Last triggered ${formatDateTime(selectedSchedule.lastRunAt)}`,
+        ),
+      );
+    }
+    if (selectedSchedule?.nextRunAt) {
+      const nextAt = formatDateTime(selectedSchedule.nextRunAt);
+      const cd = formatCountdown(selectedSchedule.nextRunAt, resolvedLocale);
+      parts.push(
+        hasCheck
+          ? L(`下次检查 ${nextAt}（${cd}）`, `Next check ${nextAt} (${cd})`)
+          : L(`下次触发 ${nextAt}（${cd}）`, `Next run ${nextAt} (${cd})`),
+      );
+    }
+    if (parts.length === 0) return L("休眠错过自动跳过", "Missed runs while asleep are skipped");
     return parts.join(" · ");
-  }, [draft, selectedSchedule]);
+  }, [draft, selectedSchedule, L, resolvedLocale]);
 
   return (
-    <section className="sched-island" aria-label="定时任务">
+    <section className="sched-island" aria-label={L("定时任务", "Schedules")}>
       <header className="sched-topbar">
         <div className="sched-topbar-left">
-          <span className="sched-topbar-title">定时任务</span>
+          <span className="sched-topbar-title">{L("定时任务", "Schedules")}</span>
           <span className="sched-topbar-sub">
-            {schedules.length > 0 ? `${activeCount} / ${schedules.length} 项启用中` : "共 0 项"}
+            {schedules.length > 0
+              ? L(`${activeCount} / ${schedules.length} 项启用中`, `${activeCount} / ${schedules.length} active`)
+              : L("共 0 项", "0 schedules")}
           </span>
         </div>
         <div className="sched-topbar-actions">
-          {saveState === "saving" && <span className="sched-save-pill">保存中…</span>}
+          {saveState === "saving" && <span className="sched-save-pill">{L("保存中…", "Saving…")}</span>}
           {saveState === "saved" && (
             <span className="sched-save-pill is-ok">
               <Check size={12} />
-              <span>已自动保存</span>
+              <span>{L("已自动保存", "Saved")}</span>
             </span>
           )}
           {saveState === "error" && (
@@ -638,12 +678,12 @@ export function SchedulesView({
               disabled={importing}
               onClick={() => void handleImportPaseo()}
             >
-              导入 Paseo ({unimportedPaseoCount})
+              {L(`导入 Paseo (${unimportedPaseoCount})`, `Import Paseo (${unimportedPaseoCount})`)}
             </button>
           )}
           <button type="button" className="sched-btn is-primary" onClick={handleStartNew}>
             <Plus size={14} />
-            <span>新建定时任务</span>
+            <span>{L("新建定时任务", "New Schedule")}</span>
           </button>
         </div>
       </header>
@@ -655,16 +695,23 @@ export function SchedulesView({
               <div className="sched-rail-item is-selected">
                 <div className="sched-rail-top">
                   <span className="sched-dot is-enabled" />
-                  <span className="sched-rail-name">{draft.name.trim() || "未命名定时任务"}</span>
+                  <span className="sched-rail-name">
+                    {draft.name.trim() || L("未命名定时任务", "Untitled Schedule")}
+                  </span>
                 </div>
                 <div className="sched-rail-meta">
-                  <span>{humanizeCron(draft.cronExpr)} · 草稿</span>
+                  <span>
+                    {humanizeCron(draft.cronExpr, resolvedLocale)}
+                    {L(" · 草稿", " · Draft")}
+                  </span>
                 </div>
               </div>
             )}
             {schedules.map((s) => {
               const selected = !draft?.isNew && s.id === selectedId;
-              const countdown = s.enabled ? formatCountdown(s.nextRunAt) : "已暂停";
+              const countdown = s.enabled
+                ? formatCountdown(s.nextRunAt, resolvedLocale)
+                : L("已暂停", "Paused");
               return (
                 <div
                   key={s.id}
@@ -681,7 +728,7 @@ export function SchedulesView({
                   </div>
                   <div className="sched-rail-meta">
                     <span>
-                      {humanizeCron(s.cronExpr)}
+                      {humanizeCron(s.cronExpr, resolvedLocale)}
                       {countdown ? ` · ${countdown}` : ""}
                     </span>
                     <span className="sched-rail-avatars">
@@ -703,9 +750,12 @@ export function SchedulesView({
               <div className="sched-empty-icon">
                 <Clock size={20} />
               </div>
-              <div className="sched-empty-title">还没有定时任务</div>
+              <div className="sched-empty-title">{L("还没有定时任务", "No schedules yet")}</div>
               <div className="sched-empty-desc">
-                到点后会自动往对应话题发送指令并唤醒成员，运行中在左栏亮蓝点、完成后亮未读提醒。
+                {L(
+                  "到点后会自动往对应话题发送指令并唤醒成员，运行中在左栏亮蓝点、完成后亮未读提醒。",
+                  "Sends prompts and wakes members in the target topic on schedule — shows a live dot while running and an unread badge when done.",
+                )}
               </div>
               <div className="sched-inset-ctrl">
                 {unimportedPaseoCount > 0 && (
@@ -714,12 +764,12 @@ export function SchedulesView({
                     className="sched-btn"
                     onClick={() => void handleImportPaseo()}
                   >
-                    导入 Paseo ({unimportedPaseoCount})
+                    {L(`导入 Paseo (${unimportedPaseoCount})`, `Import Paseo (${unimportedPaseoCount})`)}
                   </button>
                 )}
                 <button type="button" className="sched-btn is-primary" onClick={handleStartNew}>
                   <Plus size={14} />
-                  <span>新建定时任务</span>
+                  <span>{L("新建定时任务", "New Schedule")}</span>
                 </button>
               </div>
             </div>
@@ -742,7 +792,10 @@ export function SchedulesView({
                     <input
                       className="sched-name-input"
                       value={draft.name}
-                      placeholder="输入定时任务名称（如：每日夜间教训复盘）"
+                      placeholder={L(
+                        "输入定时任务名称（如：每日夜间教训复盘）",
+                        "Schedule name (e.g. Nightly retrospective)",
+                      )}
                       onChange={(e) =>
                         updateDraftDebounced((prev) => ({ ...prev, name: e.target.value }))
                       }
@@ -765,13 +818,13 @@ export function SchedulesView({
                       onClick={() => void handleRunNow(false)}
                     >
                       <Play size={12} />
-                      <span>{runningNow ? "执行中…" : "立即跑一次"}</span>
+                      <span>{runningNow ? L("执行中…", "Running…") : L("立即跑一次", "Run Now")}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     className={`sched-switch${draft.enabled ? " is-on" : ""}`}
-                    aria-label={draft.enabled ? "暂停定时任务" : "启用定时任务"}
+                    aria-label={draft.enabled ? L("暂停定时任务", "Pause schedule") : L("启用定时任务", "Enable schedule")}
                     onClick={() =>
                       updateDraftImmediate((prev) => ({ ...prev, enabled: !prev.enabled }))
                     }
@@ -781,7 +834,13 @@ export function SchedulesView({
                     className={`sched-btn${confirmDelete ? " is-danger" : " is-ghost"}`}
                     onClick={() => void handleDelete()}
                   >
-                    <span>{draft.isNew ? "取消" : confirmDelete ? "确认删除" : "删除"}</span>
+                    <span>
+                      {draft.isNew
+                        ? L("取消", "Cancel")
+                        : confirmDelete
+                          ? L("确认删除", "Confirm Delete")
+                          : L("删除", "Delete")}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -789,9 +848,9 @@ export function SchedulesView({
               {/* Group 1: Inset Rules */}
               <div className="sched-inset-group">
                 <div className="sched-inset-row">
-                  <span className="sched-inset-label">执行周期</span>
+                  <span className="sched-inset-label">{L("执行周期", "Frequency")}</span>
                   <div className="sched-inset-ctrl">
-                    {CRON_PRESETS.map((p) => (
+                    {cronPresets.map((p) => (
                       <button
                         key={p.expr}
                         type="button"
@@ -808,7 +867,7 @@ export function SchedulesView({
                       className="sched-link"
                       onClick={() => setCustomCronOpen((v) => !v)}
                     >
-                      {customCronOpen ? "收起 Cron" : "自定义"}
+                      {customCronOpen ? L("收起 Cron", "Hide Cron") : L("自定义", "Custom")}
                     </button>
                   </div>
                 </div>
@@ -818,8 +877,8 @@ export function SchedulesView({
                     <div className="sched-inset-div" />
                     <div className="sched-inset-row">
                       <span className="sched-inset-label">
-                        Cron 与时区
-                        <span className="sched-inset-hint">分 时 日 月 周</span>
+                        {L("Cron 与时区", "Cron & Timezone")}
+                        <span className="sched-inset-hint">{L("分 时 日 月 周", "min hr dom mon dow")}</span>
                       </span>
                       <div className="sched-inset-ctrl">
                         <input
@@ -856,13 +915,15 @@ export function SchedulesView({
                 <div className="sched-inset-div" />
                 <div className="sched-inset-row">
                   <span className="sched-inset-label">
-                    执行成员
+                    {L("执行成员", "Members")}
                     {draft.agentIds.length === 0 && (
-                      <span className="sched-inset-hint">未指定时按话题默认成员</span>
+                      <span className="sched-inset-hint">
+                        {L("未指定时按话题默认成员", "Uses topic default when unset")}
+                      </span>
                     )}
                   </span>
                   <div className="sched-inset-ctrl">
-                    <div className="sched-av-grid" role="group" aria-label="选择执行成员">
+                    <div className="sched-av-grid" role="group" aria-label={L("选择执行成员", "Select members")}>
                       {availableAgents.map((a) => {
                         const active = draft.agentIds.includes(a.id);
                         const hasAny = draft.agentIds.length > 0;
@@ -874,8 +935,8 @@ export function SchedulesView({
                             aria-pressed={active}
                             title={
                               active
-                                ? `${a.displayName}（已选 · 点击取消）`
-                                : `${a.displayName}（点击加入）`
+                                ? L(`${a.displayName}（已选 · 点击取消）`, `${a.displayName} (Selected · Click to remove)`)
+                                : L(`${a.displayName}（点击加入）`, `${a.displayName} (Click to add)`)
                             }
                             onClick={() =>
                               updateDraftImmediate((prev) => ({
@@ -902,17 +963,17 @@ export function SchedulesView({
                 <div className="sched-inset-div" />
                 <div className="sched-inset-row">
                   <span className="sched-inset-label">
-                    目标话题
+                    {L("目标话题", "Target Topic")}
                     <span className="sched-inset-hint">
                       {draft.topicMode === "reuse"
                         ? draft.freshSession
-                          ? "每轮重置 CLI 会话"
-                          : "延续话题上下文"
-                        : "按日期新建话题"}
+                          ? L("每轮重置 CLI 会话", "Reset CLI session each run")
+                          : L("延续话题上下文", "Keep topic context")
+                        : L("按日期新建话题", "Create a new topic by date")}
                     </span>
                   </span>
                   <div className="sched-inset-ctrl">
-                    <div className="sched-seg" role="group" aria-label="目标话题模式">
+                    <div className="sched-seg" role="group" aria-label={L("目标话题模式", "Target topic mode")}>
                       <button
                         type="button"
                         className={draft.topicMode === "reuse" ? "is-on" : ""}
@@ -920,7 +981,7 @@ export function SchedulesView({
                           updateDraftImmediate((prev) => ({ ...prev, topicMode: "reuse" }))
                         }
                       >
-                        复用固定话题
+                        {L("复用固定话题", "Reuse Topic")}
                       </button>
                       <button
                         type="button"
@@ -929,7 +990,7 @@ export function SchedulesView({
                           updateDraftImmediate((prev) => ({ ...prev, topicMode: "new" }))
                         }
                       >
-                        每次新建话题
+                        {L("每次新建话题", "New Topic Each Run")}
                       </button>
                     </div>
                     {draft.topicMode === "reuse" && (
@@ -942,9 +1003,12 @@ export function SchedulesView({
                             freshSession: !prev.freshSession,
                           }))
                         }
-                        title="保留同一话题聊天时间线，但每轮清空 CLI --resume 防止上下文膨胀"
+                        title={L(
+                          "保留同一话题聊天时间线，但每轮清空 CLI --resume 防止上下文膨胀",
+                          "Keep the same topic timeline while resetting CLI --resume each run to prevent context bloat",
+                        )}
                       >
-                        {draft.freshSession ? "✓ 每轮新会话" : "延续会话"}
+                        {draft.freshSession ? L("✓ 每轮新会话", "✓ Fresh session") : L("延续会话", "Continue session")}
                       </button>
                     )}
                   </div>
@@ -954,17 +1018,25 @@ export function SchedulesView({
                   <>
                     <div className="sched-inset-div" />
                     <div className="sched-inset-row">
-                      <span className="sched-inset-label">指定到话题</span>
+                      <span className="sched-inset-label">{L("指定到话题", "Bound Topic")}</span>
                       <div className="sched-inset-ctrl">
                         <SelectField
                           variant="inset"
                           defaultValue=""
-                          ariaLabel="指定到话题"
+                          ariaLabel={L("指定到话题", "Bound Topic")}
                           value={draft.topicId}
                           options={[
-                            { value: "", label: "首次触发自动新建专属话题" },
+                            {
+                              value: "",
+                              label: L("首次触发自动新建专属话题", "Auto-create dedicated topic on first run"),
+                            },
                             ...(draft.topicId && !topicMap.has(draft.topicId)
-                              ? [{ value: draft.topicId, label: "当前绑定话题（已归档）" }]
+                              ? [
+                                  {
+                                    value: draft.topicId,
+                                    label: L("当前绑定话题（已归档）", "Bound topic (archived)"),
+                                  },
+                                ]
                               : []),
                             ...topics.map((t) => ({ value: t.id, label: t.title })),
                           ]}
@@ -981,7 +1053,7 @@ export function SchedulesView({
                             className="sched-link"
                             onClick={() => onJumpToTopic(draft.topicId)}
                           >
-                            <span>打开</span>
+                            <span>{L("打开", "Open")}</span>
                             <ArrowUpRight size={13} />
                           </button>
                         )}
@@ -992,7 +1064,7 @@ export function SchedulesView({
 
                 <div className="sched-inset-div" />
                 <div className="sched-inset-row">
-                  <span className="sched-inset-label">关联项目</span>
+                  <span className="sched-inset-label">{L("关联项目", "Projects")}</span>
                   <div className="sched-inset-ctrl">
                     {draft.projectPaths.map((p) => (
                       <span key={p} className="sched-path-tag" title={p}>
@@ -1000,7 +1072,7 @@ export function SchedulesView({
                         <button
                           type="button"
                           className="sched-path-del"
-                          aria-label={`移除 ${p}`}
+                          aria-label={L(`移除 ${p}`, `Remove ${p}`)}
                           onClick={() =>
                             updateDraftImmediate((prev) => ({
                               ...prev,
@@ -1015,8 +1087,8 @@ export function SchedulesView({
                     {projects.some((p) => !draft.projectPaths.includes(p.path)) && (
                       <SelectField
                         variant="action"
-                        placeholder="+ 工作区项目…"
-                        ariaLabel="添加工作区项目"
+                        placeholder={L("+ 工作区项目…", "+ Workspace project…")}
+                        ariaLabel={L("添加工作区项目", "Add workspace project")}
                         maxWidth={172}
                         value=""
                         options={projects
@@ -1038,7 +1110,7 @@ export function SchedulesView({
                       onClick={() => void handlePickProjectDir()}
                     >
                       <FolderPlus size={13} />
-                      <span>目录</span>
+                      <span>{L("目录", "Folder")}</span>
                     </button>
                   </div>
                 </div>
@@ -1048,8 +1120,10 @@ export function SchedulesView({
                     <div className="sched-inset-div" />
                     <div className="sched-inset-row">
                       <span className="sched-inset-label">
-                        前置条件
-                        <span className="sched-inset-hint">先跑脚本，命中条件再唤醒成员</span>
+                        {L("前置条件", "Pre-flight Check")}
+                        <span className="sched-inset-hint">
+                          {L("先跑脚本，命中条件再唤醒成员", "Run a script first; only wake members if matched")}
+                        </span>
                       </span>
                       <div className="sched-inset-ctrl">
                         <button
@@ -1058,7 +1132,7 @@ export function SchedulesView({
                           onClick={() => setCheckSectionOpen(true)}
                         >
                           <Terminal size={12} />
-                          <span>添加条件脚本</span>
+                          <span>{L("添加条件脚本", "Add Check Script")}</span>
                         </button>
                       </div>
                     </div>
@@ -1073,14 +1147,17 @@ export function SchedulesView({
                     <div className="sched-prompt-head">
                       <span className="sched-check-head-left">
                         <Terminal size={12} />
-                        <span>前置条件脚本</span>
+                        <span>{L("前置条件脚本", "Pre-flight Check Script")}</span>
                         <span className="sched-inset-hint">
-                          退出码 0 唤醒并附输出 · 1 静默跳过 · 其他报错
+                          {L(
+                            "退出码 0 唤醒并附输出 · 1 静默跳过 · 其他报错",
+                            "Exit 0 to trigger with output · 1 to skip silently · other = error",
+                          )}
                         </span>
                       </span>
                       <div className="sched-check-head-actions">
                         <div className="sched-timeout-field">
-                          <span>超时</span>
+                          <span>{L("超时", "Timeout")}</span>
                           <NumberField
                             value={draft.checkTimeoutSec}
                             onChange={(next: number) =>
@@ -1098,11 +1175,11 @@ export function SchedulesView({
                             min={1}
                             max={300}
                             unit="s"
-                            popTitle="脚本超时时间"
-                            rangeHint="1–300 秒"
+                            popTitle={L("脚本超时时间", "Script timeout")}
+                            rangeHint={L("1–300 秒", "1–300 sec")}
                             variant="inset"
                             size="sm"
-                            ariaLabel="脚本超时秒数"
+                            ariaLabel={L("脚本超时秒数", "Script timeout in seconds")}
                           />
                         </div>
                         <button
@@ -1112,7 +1189,7 @@ export function SchedulesView({
                           onClick={() => void handleTestCheck()}
                         >
                           <Play size={11} />
-                          <span>{testingCheck ? "试跑中…" : "试跑检查"}</span>
+                          <span>{testingCheck ? L("试跑中…", "Testing…") : L("试跑检查", "Test Check")}</span>
                         </button>
                         <button
                           type="button"
@@ -1126,7 +1203,7 @@ export function SchedulesView({
                             }
                           }}
                         >
-                          移除
+                          {L("移除", "Remove")}
                         </button>
                       </div>
                     </div>
@@ -1134,9 +1211,10 @@ export function SchedulesView({
                       className="sched-check-ta"
                       value={draft.checkCmd}
                       spellCheck={false}
-                      placeholder={
-                        "例：git fetch -q && git status -sb | grep -q behind\n命中后 stdout 会自动附给成员（也可在下方指令中用 {{check_output}} 指定位置）"
-                      }
+                      placeholder={L(
+                        "例：git fetch -q && git status -sb | grep -q behind\n命中后 stdout 会自动附给成员（也可在下方指令中用 {{check_output}} 指定位置）",
+                        "e.g. git fetch -q && git status -sb | grep -q behind\nOn match, stdout is passed to members (or use {{check_output}} in the prompt below)",
+                      )}
                       onChange={(e) =>
                         updateDraftDebounced((prev) => ({ ...prev, checkCmd: e.target.value }))
                       }
@@ -1164,12 +1242,12 @@ export function SchedulesView({
                             }`}
                           >
                             {testResult.status === "matched"
-                              ? "命中条件（将唤醒成员）"
+                              ? L("命中条件（将唤醒成员）", "Condition matched (will trigger)")
                               : testResult.status === "skipped"
-                                ? "未命中条件（静默跳过）"
+                                ? L("未命中条件（静默跳过）", "Not matched (skipped silently)")
                                 : testResult.timedOut
-                                  ? "检查超时（不唤醒）"
-                                  : "脚本异常（不唤醒）"}
+                                  ? L("检查超时（不唤醒）", "Check timed out (not triggered)")
+                                  : L("脚本异常（不唤醒）", "Script error (not triggered)")}
                           </span>
                           <span className="sched-check-result-meta">
                             exit {testResult.exitCode} · {testResult.durationMs}ms
@@ -1183,13 +1261,13 @@ export function SchedulesView({
                                 disabled={runningNow}
                                 onClick={() => void handleRunNow(true)}
                               >
-                                跳过条件直接唤醒
+                                {L("跳过条件直接唤醒", "Skip check & run")}
                               </button>
                             )}
                             <button
                               type="button"
                               className="sched-path-del"
-                              aria-label="关闭试跑结果"
+                              aria-label={L("关闭试跑结果", "Dismiss check result")}
                               onClick={() => {
                                 setTestResult(null);
                                 setTestResultFromRun(false);
@@ -1219,7 +1297,9 @@ export function SchedulesView({
                 <div className="sched-prompt-wrap">
                   <div className="sched-prompt-head">
                     <span>
-                      {draft.isNew ? "指令 Prompt" : "指令 Prompt（即时自动保存）"}
+                      {draft.isNew
+                        ? L("指令 Prompt", "Prompt")
+                        : L("指令 Prompt（即时自动保存）", "Prompt (auto-saved)")}
                     </span>
                     {draft.topicMode === "reuse" && draft.topicId && (
                       <button
@@ -1227,7 +1307,7 @@ export function SchedulesView({
                         className="sched-link"
                         onClick={() => onJumpToTopic(draft.topicId)}
                       >
-                        <span>打开「{boundTopicTitle}」</span>
+                        <span>{L(`打开「${boundTopicTitle}」`, `Open “${boundTopicTitle}”`)}</span>
                         <ArrowUpRight size={13} />
                       </button>
                     )}
@@ -1235,7 +1315,10 @@ export function SchedulesView({
                   <textarea
                     className="sched-prompt-ta"
                     value={draft.prompt}
-                    placeholder="定时到达时发给成员的执行指令（以主人一等指令执行）"
+                    placeholder={L(
+                      "定时到达时发给成员的执行指令（以主人一等指令执行）",
+                      "Prompt sent to members when triggered (runs as a direct user instruction)",
+                    )}
                     onChange={(e) =>
                       updateDraftDebounced((prev) => ({ ...prev, prompt: e.target.value }))
                     }
@@ -1251,7 +1334,7 @@ export function SchedulesView({
                     className="sched-btn"
                     onClick={() => void handleDelete()}
                   >
-                    取消
+                    {L("取消", "Cancel")}
                   </button>
                   <button
                     type="button"
@@ -1259,17 +1342,22 @@ export function SchedulesView({
                     disabled={saveState === "saving"}
                     onClick={() => void handleCreateNew()}
                   >
-                    {saveState === "saving" ? "创建中…" : "创建定时任务"}
+                    {saveState === "saving" ? L("创建中…", "Creating…") : L("创建定时任务", "Create Schedule")}
                   </button>
                 </div>
               )}
 
               {!draft.isNew && (
                 <div className="sched-runs">
-                  <div className="sched-runs-title">最近触发（结果留在话题中）</div>
+                  <div className="sched-runs-title">
+                    {L("最近触发（结果留在话题中）", "Recent Runs (output stays in topic)")}
+                  </div>
                   {runs.length === 0 ? (
                     <div className="sched-inset-hint">
-                      暂无触发记录，可点击右上角「立即跑一次」验证。
+                      {L(
+                        "暂无触发记录，可点击右上角「立即跑一次」验证。",
+                        "No runs yet. Click “Run Now” above to test.",
+                      )}
                     </div>
                   ) : (
                     runs.map((r) => (
@@ -1282,7 +1370,7 @@ export function SchedulesView({
                           />
                         )}
                         <span className="sched-run-time">{formatDateTime(r.triggeredAt)}</span>
-                        {r.manual && <span className="sched-chip">手动</span>}
+                        {r.manual && <span className="sched-chip">{L("手动", "Manual")}</span>}
                         <span className="sched-run-summary" title={r.summary}>
                           {r.summary}
                         </span>
@@ -1291,7 +1379,7 @@ export function SchedulesView({
                           className="sched-link"
                           onClick={() => onJumpToTopic(r.topicId, r.messageId)}
                         >
-                          <span>进话题</span>
+                          <span>{L("进话题", "Open Topic")}</span>
                           <ArrowUpRight size={13} />
                         </button>
                       </div>

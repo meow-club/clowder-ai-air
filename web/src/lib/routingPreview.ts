@@ -3,6 +3,7 @@ import {
   buildMentionAliasTable,
   findInlineTokensInText,
 } from "./composerHighlight.ts";
+import { tr } from "./i18n.ts";
 
 export interface RoutingPreviewSummary {
   kind: "explicit" | "steer" | "fallback" | "empty";
@@ -68,10 +69,10 @@ export function computeDraftRoutingPreview(
     const trimmedLead = leadAgentId.trim();
     if (trimmedLead && availSet.has(trimmedLead)) {
       targetAgentIds = [trimmedLead];
-      reason = "默认交给话题统筹";
+      reason = tr("默认交给话题统筹", "Default to topic lead");
     } else if (availOrder.length > 0) {
       targetAgentIds = [availOrder[0]];
-      reason = "默认交给可用成员";
+      reason = tr("默认交给可用成员", "Default to available member");
     } else {
       targetAgentIds = [];
     }
@@ -94,11 +95,28 @@ export function computeDraftRoutingPreview(
 
 function fallbackShortTag(reason: string | undefined, targetCount: number): string {
   const r = (reason ?? "").trim();
-  if (r.includes("统筹")) return "统筹";
-  if (r.includes("上次")) return "上次";
-  if (r.includes("最近")) return "最近";
-  if (r.includes("#ideate") || targetCount >= 2) return "并行";
-  return "默认";
+  if (r.includes("统筹") || /\blead\b/i.test(r)) return tr("统筹", "Lead");
+  if (r.includes("上次") || /\blast\b/i.test(r)) return tr("上次", "Last");
+  if (r.includes("最近") || /\brecent\b/i.test(r)) return tr("最近", "Recent");
+  if (r.includes("#ideate") || targetCount >= 2) return tr("并行", "Parallel");
+  return tr("默认", "Default");
+}
+
+function localizeRoutingReason(reason: string): string {
+  switch (reason) {
+    case "默认交给话题统筹":
+      return tr("默认交给话题统筹", "Default to topic lead");
+    case "沿用上次 @ 的首位成员":
+      return tr("沿用上次 @ 的首位成员", "Last @-mentioned member");
+    case "沿用最近回复的成员":
+      return tr("沿用最近回复的成员", "Most recent responder");
+    case "默认交给话题偏好成员":
+      return tr("默认交给话题偏好成员", "Preferred topic member");
+    case "默认交给可用成员":
+      return tr("默认交给可用成员", "First available member");
+    default:
+      return reason;
+  }
 }
 
 export function summarizeRoutingPreview(
@@ -113,7 +131,7 @@ export function summarizeRoutingPreview(
       allSelected: false,
       mode: "execute",
       shortTag: "",
-      tooltip: "选择要呼叫的成员",
+      tooltip: tr("选择要呼叫的成员", "Choose members to call"),
     };
   }
 
@@ -126,22 +144,23 @@ export function summarizeRoutingPreview(
   const mode: "execute" | "ideate" = preview.mode === "ideate" ? "ideate" : "execute";
   const allSelected =
     preview.explicit && availAgents.length > 1 && targets.length === availAgents.length;
-  const names = targets.map((a) => a.displayName).join("、");
+  const names = targets.map((a) => a.displayName).join(tr("、", ", "));
 
   if (preview.explicit && targets.length > 0) {
     let shortTag = "";
     if (steered) {
-      shortTag = "插话";
+      shortTag = tr("插话", "Steer");
     } else if (targets.length >= 2) {
-      shortTag = mode === "execute" ? "串行" : "并行";
+      shortTag = mode === "execute" ? tr("串行", "Serial") : tr("并行", "Parallel");
     }
+    const modeLabel = mode === "execute" ? tr("串行", "serial") : tr("并行", "parallel");
     const detail = steered
-      ? `将实时插话给 ${names}`
+      ? tr(`将实时插话给 ${names}`, `Will steer ${names} live`)
       : allSelected
-        ? `已呼叫全体成员（${mode === "execute" ? "串行" : "并行"}）`
+        ? tr(`已呼叫全体成员（${modeLabel}）`, `Calling all members (${modeLabel})`)
         : targets.length >= 2
-          ? `已呼叫 ${names}（${mode === "execute" ? "串行" : "并行"}）`
-          : `已呼叫 ${names}`;
+          ? tr(`已呼叫 ${names}（${modeLabel}）`, `Calling ${names} (${modeLabel})`)
+          : tr(`已呼叫 ${names}`, `Calling ${names}`);
     return {
       kind: "explicit",
       targets,
@@ -149,7 +168,7 @@ export function summarizeRoutingPreview(
       allSelected,
       mode,
       shortTag,
-      tooltip: `${detail} · 点击调整成员`,
+      tooltip: tr(`${detail} · 点击调整成员`, `${detail} · Click to adjust members`),
     };
   }
 
@@ -161,13 +180,19 @@ export function summarizeRoutingPreview(
       allSelected: false,
       mode,
       shortTag: "",
-      tooltip: `将实时插话给正在干活的 ${names} · 点击可改 @ 其他成员`,
+      tooltip: tr(
+        `将实时插话给正在干活的 ${names} · 点击可改 @ 其他成员`,
+        `Will steer active ${names} live · Click to @ other members`,
+      ),
     };
   }
 
   if (targets.length > 0) {
     const shortTag = fallbackShortTag(preview.reason, targets.length);
-    const baseReason = preview.reason?.trim() || `默认发给 ${names}`;
+    const rawReason = preview.reason?.trim() ?? "";
+    const baseReason = rawReason
+      ? localizeRoutingReason(rawReason)
+      : tr(`默认发给 ${names}`, `Default to ${names}`);
     return {
       kind: "fallback",
       targets,
@@ -175,7 +200,10 @@ export function summarizeRoutingPreview(
       allSelected: false,
       mode,
       shortTag,
-      tooltip: `将发给 ${names}（${baseReason}）· 点击切换或 @ 指定成员`,
+      tooltip: tr(
+        `将发给 ${names}（${baseReason}）· 点击切换或 @ 指定成员`,
+        `Sending to ${names} (${baseReason}) · Click to switch or @ mention`,
+      ),
     };
   }
 
@@ -186,6 +214,6 @@ export function summarizeRoutingPreview(
     allSelected: false,
     mode,
     shortTag: "",
-    tooltip: preview.reason || "选择要呼叫的成员",
+    tooltip: preview.reason ? localizeRoutingReason(preview.reason) : tr("选择要呼叫的成员", "Choose members to call"),
   };
 }

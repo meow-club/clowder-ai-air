@@ -16,6 +16,7 @@ import {
   type DesktopWindowState,
 } from "../lib/desktopBridge";
 import { projectTitlebarUpdate, type TitlebarUpdateTone } from "../lib/titlebarUpdate";
+import { useI18n } from "../lib/i18n";
 import "./DesktopTitlebar.css";
 
 interface DesktopTitlebarProps {
@@ -39,6 +40,7 @@ export function DesktopTitlebar({
   onOpenSearch,
   onOpenQuickBrowser,
 }: DesktopTitlebarProps) {
+  const { L } = useI18n();
   const isMac = platform === "darwin";
   const isWindows = platform === "windows";
   const update = useSyncExternalStore(subscribeAppUpdateState, getAppUpdateState, getAppUpdateState);
@@ -131,20 +133,20 @@ export function DesktopTitlebar({
         type="button"
         className="dt-search-pill"
         data-no-drag="true"
-        title={`全局搜索话题与消息（${shortcutLabel}）`}
-        aria-label={`全局搜索话题与消息（${shortcutLabel}）`}
+        title={L(`全局搜索话题与消息（${shortcutLabel}）`, `Search topics and messages (${shortcutLabel})`)}
+        aria-label={L(`全局搜索话题与消息（${shortcutLabel}）`, `Search topics and messages (${shortcutLabel})`)}
         onClick={onOpenSearch}
       >
         <span className="dt-search-pill-l">
           <Search size={12.5} strokeWidth={1.9} className="dt-search-ico" />
-          <span className="dt-search-placeholder">查找话题与消息…</span>
+          <span className="dt-search-placeholder">{L("查找话题与消息…", "Search topics and messages…")}</span>
         </span>
         <kbd className="dt-search-kbd">{shortcutLabel}</kbd>
       </button>
 
       <div className="dt-right">
         {view && (
-          <div className="dt-update" data-tone={view.tone} data-no-drag="true" role="group" aria-label="应用更新">
+          <div className="dt-update" data-tone={view.tone} data-no-drag="true" role="group" aria-label={L("应用更新", "App updates")}>
             <button
               type="button"
               className="dt-update-main"
@@ -160,8 +162,8 @@ export function DesktopTitlebar({
               <button
                 type="button"
                 className="dt-update-details"
-                title="查看更新日志"
-                aria-label="查看更新日志"
+                title={L("查看更新日志", "View release notes")}
+                aria-label={L("查看更新日志", "View release notes")}
                 onClick={() => openUpdateModal()}
               >
                 <FileText size={11.5} strokeWidth={2} aria-hidden="true" />
@@ -175,8 +177,8 @@ export function DesktopTitlebar({
             type="button"
             className="dt-tool-btn"
             data-no-drag="true"
-            title={`随手看网页（${quickBrowserShortcutLabel}）`}
-            aria-label={`随手看网页（${quickBrowserShortcutLabel}）`}
+            title={L(`随手看网页（${quickBrowserShortcutLabel}）`, `Quick browser (${quickBrowserShortcutLabel})`)}
+            aria-label={L(`随手看网页（${quickBrowserShortcutLabel}）`, `Quick browser (${quickBrowserShortcutLabel})`)}
             onClick={onOpenQuickBrowser}
           >
             <Globe size={14} />
@@ -189,10 +191,10 @@ export function DesktopTitlebar({
           data-no-drag="true"
           title={
             notificationsMuted
-              ? "提醒已静音 · 点击恢复桌面通知与提示音"
-              : "临时静音（暂停桌面通知与提示音）"
+              ? L("提醒已静音 · 点击恢复桌面通知与提示音", "Notifications muted · Click to unmute")
+              : L("临时静音（暂停桌面通知与提示音）", "Mute notifications and alert sound")
           }
-          aria-label={notificationsMuted ? "恢复提醒" : "临时静音"}
+          aria-label={notificationsMuted ? L("恢复提醒", "Unmute notifications") : L("临时静音", "Mute notifications")}
           aria-pressed={notificationsMuted}
           onClick={onToggleMute}
         >
@@ -200,12 +202,12 @@ export function DesktopTitlebar({
         </button>
 
         {isWindows && (
-          <div className="dt-win-controls" data-no-drag="true" role="group" aria-label="窗口控制">
+          <div className="dt-win-controls" data-no-drag="true" role="group" aria-label={L("窗口控制", "Window controls")}>
             <button
               type="button"
               className="dt-win-btn"
-              title="最小化"
-              aria-label="最小化"
+              title={L("最小化", "Minimize")}
+              aria-label={L("最小化", "Minimize")}
               onClick={() => void minimiseDesktopWindow()}
             >
               <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -215,8 +217,8 @@ export function DesktopTitlebar({
             <button
               type="button"
               className="dt-win-btn"
-              title={winState.maximised ? "还原" : "最大化"}
-              aria-label={winState.maximised ? "还原" : "最大化"}
+              title={winState.maximised ? L("还原", "Restore") : L("最大化", "Maximize")}
+              aria-label={winState.maximised ? L("还原", "Restore") : L("最大化", "Maximize")}
               onClick={() => void toggleMaximiseDesktopWindow()}
             >
               {winState.maximised ? (
@@ -256,8 +258,8 @@ export function DesktopTitlebar({
             <button
               type="button"
               className="dt-win-btn is-close"
-              title="关闭窗口（隐藏到系统托盘）"
-              aria-label="关闭窗口"
+              title={L("关闭窗口（隐藏到系统托盘）", "Close window (minimize to tray)")}
+              aria-label={L("关闭窗口", "Close window")}
               onClick={() => void closeDesktopWindow()}
             >
               <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">

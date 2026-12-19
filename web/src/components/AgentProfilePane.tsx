@@ -1,6 +1,7 @@
 import { Eye, Lock, RotateCcw, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, type Agent, type AgentProfile, type AgentProfilePatch } from "../lib/api";
+import { api, type Agent, type AgentProfile, type AgentProfilePatch, type Locale } from "../lib/api";
+import { useI18n, tr } from "../lib/i18n";
 import {
   AGENT_PROFILE_CAUTIONS_MAX as CAUTIONS_MAX,
   AGENT_PROFILE_MOMENTS_MAX as MOMENTS_MAX,
@@ -17,10 +18,10 @@ export { formatAgentProfilePromptPreview, hasAgentProfileContent, normalizeAgent
 
 const AUTOSAVE_DELAY_MS = 420;
 
-function formatProfileUpdatedAt(iso?: string): string {
-  if (!iso) return "暂无实证沉淀";
+function formatProfileUpdatedAt(iso?: string, locale?: Locale): string {
+  if (!iso) return tr("暂无实证沉淀", "No observations yet", locale);
   const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return "暂无实证沉淀";
+  if (!Number.isFinite(ts)) return tr("暂无实证沉淀", "No observations yet", locale);
   const d = new Date(ts);
   const now = new Date();
   const hh = String(d.getHours()).padStart(2, "0");
@@ -29,16 +30,16 @@ function formatProfileUpdatedAt(iso?: string): string {
     d.getFullYear() === now.getFullYear() &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate();
-  if (sameDay) return `更新于 今天 ${hh}:${mm}`;
+  if (sameDay) return tr(`更新于 今天 ${hh}:${mm}`, `Updated today ${hh}:${mm}`, locale);
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   const isYesterday =
     d.getFullYear() === yesterday.getFullYear() &&
     d.getMonth() === yesterday.getMonth() &&
     d.getDate() === yesterday.getDate();
-  if (isYesterday) return `更新于 昨天 ${hh}:${mm}`;
+  if (isYesterday) return tr(`更新于 昨天 ${hh}:${mm}`, `Updated yesterday ${hh}:${mm}`, locale);
   const mo = String(d.getMonth() + 1).padStart(2, "0");
   const da = String(d.getDate()).padStart(2, "0");
-  return `更新于 ${mo}-${da} ${hh}:${mm}`;
+  return tr(`更新于 ${mo}-${da} ${hh}:${mm}`, `Updated ${mo}-${da} ${hh}:${mm}`, locale);
 }
 
 export interface AgentProfileSaveFeedback {
@@ -54,6 +55,7 @@ interface AgentProfilePaneProps {
 }
 
 export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentProfilePaneProps) {
+  const { L, resolvedLocale } = useI18n();
   const initial = normalizeAgentProfile(agent.profile);
   const [summary, setSummary] = useState(initial.summary);
   const [strengths, setStrengths] = useState(initial.strengths);
@@ -185,7 +187,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
       moments: cur.moments,
     };
     savedTextRef.current = { ...cur };
-    void persistPatch(targetId, patch, "画像已保存");
+    void persistPatch(targetId, patch, tr("画像已保存", "Profile saved"));
   }, [cancelSaveTimer, persistPatch]);
 
   // Sync local state when switching agent or receiving fresh server updates.
@@ -277,7 +279,9 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
     void persistPatch(
       agent.id,
       { autoUpdate: next },
-      next ? "已开启自动更新" : "已锁定，主猫不再覆盖",
+      next
+        ? L("已开启自动更新", "Auto-update enabled")
+        : L("已锁定，主猫不再覆盖", "Locked — Main Cat won't overwrite"),
     );
   };
 
@@ -294,7 +298,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
     }
     setConfirmClear(false);
     cancelSaveTimer();
-    void persistPatch(agent.id, { clear: true }, "已清空画像");
+    void persistPatch(agent.id, { clear: true }, L("已清空画像", "Profile cleared"));
   };
 
   const currentProfile: AgentProfile = {
@@ -313,27 +317,27 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
   return (
     <div className="agent-profile-pane">
       <div className="agent-profile-toolbar">
-        <span className="agent-profile-meta">{formatProfileUpdatedAt(updatedAt)}</span>
+        <span className="agent-profile-meta">{formatProfileUpdatedAt(updatedAt, resolvedLocale)}</span>
         <div className="agent-profile-actions">
           {filled && (
             <>
               <button
                 type="button"
                 className={`agent-profile-pill${previewOpen ? " is-active" : ""}`}
-                title="查看协作提示词里实际注入的内容"
+                title={L("查看协作提示词里实际注入的内容", "Preview the exact snippet injected into collaboration prompts")}
                 onClick={() => setPreviewOpen((v) => !v)}
               >
                 <Eye size={12} />
-                <span>{previewOpen ? "收起预览" : "注入预览"}</span>
+                <span>{previewOpen ? L("收起预览", "Hide preview") : L("注入预览", "Prompt preview")}</span>
               </button>
               <button
                 type="button"
                 className={`agent-profile-pill${confirmClear ? " is-danger" : ""}`}
-                title={confirmClear ? "再次点击确认清空画像内容" : "清空画像内容"}
+                title={confirmClear ? L("再次点击确认清空画像内容", "Click again to confirm clearing profile") : L("清空画像内容", "Clear profile")}
                 onClick={handleClearClick}
               >
                 <RotateCcw size={11.5} />
-                <span>{confirmClear ? "确认清空" : "清空"}</span>
+                <span>{confirmClear ? L("确认清空", "Confirm clear") : L("清空", "Clear")}</span>
               </button>
             </>
           )}
@@ -342,13 +346,13 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
             className={`agent-profile-pill${autoUpdate ? "" : " is-locked"}`}
             title={
               autoUpdate
-                ? "已开启：主猫会在协作后自动提炼更新，点击锁定"
-                : "已锁定：仅你可修改，点击恢复自动更新"
+                ? L("已开启：主猫会在协作后自动提炼更新，点击锁定", "Enabled: Main Cat refines this after collaboration. Click to lock.")
+                : L("已锁定：仅你可修改，点击恢复自动更新", "Locked: only you can edit. Click to re-enable auto-update.")
             }
             onClick={handleToggleAutoUpdate}
           >
             {autoUpdate ? <Sparkles size={12} /> : <Lock size={12} />}
-            <span>{autoUpdate ? "自动更新" : "已锁定"}</span>
+            <span>{autoUpdate ? L("自动更新", "Auto-update") : L("已锁定", "Locked")}</span>
           </button>
         </div>
       </div>
@@ -358,7 +362,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
           <div className="agent-profile-field">
             <div className="agent-profile-field-head">
               <label htmlFor={`prof-sum-${agent.id}`} className="agent-profile-label">
-                一句话分工
+                {L("一句话分工", "Role summary")}
               </label>
               <span className="agent-profile-count">
                 {Array.from(summary).length}/{SUMMARY_MAX}
@@ -371,7 +375,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
               className="agent-profile-input"
               maxLength={SUMMARY_MAX}
               value={summary}
-              placeholder="例：前端交互原型与全栈快速落地主力"
+              placeholder={L("例：前端交互原型与全栈快速落地主力", "e.g., UI prototyping and rapid full-stack delivery")}
               onCompositionStart={() => {
                 isComposingRef.current = true;
               }}
@@ -400,7 +404,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
           <div className="agent-profile-field">
             <div className="agent-profile-field-head">
               <label htmlFor={`prof-str-${agent.id}`} className="agent-profile-label">
-                擅长方向
+                {L("擅长方向", "Strengths")}
               </label>
               <span className="agent-profile-count">
                 {Array.from(strengths).length}/{STRENGTHS_MAX}
@@ -413,7 +417,10 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
               maxLength={STRENGTHS_MAX}
               rows={2}
               value={strengths}
-              placeholder="记录真实协作里最稳的强项，供队友交接或拆分任务时参考"
+              placeholder={L(
+                "记录真实协作里最稳的强项，供队友交接或拆分任务时参考",
+                "Note proven strengths from real work so teammates can hand off or divide tasks effectively",
+              )}
               onCompositionStart={() => {
                 isComposingRef.current = true;
               }}
@@ -437,7 +444,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
           <div className="agent-profile-field">
             <div className="agent-profile-field-head">
               <label htmlFor={`prof-cau-${agent.id}`} className="agent-profile-label">
-                短板与避坑
+                {L("短板与避坑", "Cautions")}
               </label>
               <span className="agent-profile-count">
                 {Array.from(cautions).length}/{CAUTIONS_MAX}
@@ -450,7 +457,10 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
               maxLength={CAUTIONS_MAX}
               rows={2}
               value={cautions}
-              placeholder="容易踩什么坑、什么活更适合交给别的成员"
+              placeholder={L(
+                "容易踩什么坑、什么活更适合交给别的成员",
+                "Common pitfalls or tasks better handled by another member",
+              )}
               onCompositionStart={() => {
                 isComposingRef.current = true;
               }}
@@ -474,7 +484,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
           <div className="agent-profile-field">
             <div className="agent-profile-field-head">
               <label htmlFor={`prof-per-${agent.id}`} className="agent-profile-label">
-                性格与口吻
+                {L("性格与口吻", "Personality & voice")}
               </label>
               <span className="agent-profile-count">
                 {Array.from(personality).length}/{PERSONALITY_MAX}
@@ -487,7 +497,10 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
               maxLength={PERSONALITY_MAX}
               rows={2}
               value={personality}
-              placeholder="这只猫的性格底色、说话风格与称呼习惯（仅注入给它自己）"
+              placeholder={L(
+                "这只猫的性格底色、说话风格与称呼习惯（仅注入给它自己）",
+                "This member's personality, tone, and how it addresses you (injected only for itself)",
+              )}
               onCompositionStart={() => {
                 isComposingRef.current = true;
               }}
@@ -511,7 +524,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
           <div className="agent-profile-field">
             <div className="agent-profile-field-head">
               <label htmlFor={`prof-mom-${agent.id}`} className="agent-profile-label">
-                相处片段与共同梗
+                {L("相处片段与共同梗", "Shared moments & inside jokes")}
               </label>
               <span className="agent-profile-count">
                 {Array.from(moments).length}/{MOMENTS_MAX}
@@ -524,7 +537,10 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
               maxLength={MOMENTS_MAX}
               rows={2}
               value={moments}
-              placeholder="保留 2–3 条带原话体温的真实相处片段或共同梗，每行一条（仅注入给它自己）"
+              placeholder={L(
+                "保留 2–3 条带原话体温的真实相处片段或共同梗，每行一条（仅注入给它自己）",
+                "Keep 2–3 real shared moments or inside jokes, one per line (injected only for itself)",
+              )}
               onCompositionStart={() => {
                 isComposingRef.current = true;
               }}
@@ -546,9 +562,14 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
       ) : (
         <div className="inset-group">
           <div className="agent-profile-empty">
-            <div className="agent-profile-empty-title">还没有 {agent.displayName} 的协作画像</div>
+            <div className="agent-profile-empty-title">
+              {L(`还没有 ${agent.displayName} 的协作画像`, `No collaboration profile for ${agent.displayName} yet`)}
+            </div>
             <div className="agent-profile-empty-desc">
-              保持留空，不做猜测。等一起协作几次后，主猫会自动提炼它的擅长方向与避坑提醒；你也可以现在先写下分工预期。
+              {L(
+                "保持留空，不做猜测。等一起协作几次后，主猫会自动提炼它的擅长方向与避坑提醒；你也可以现在先写下分工预期。",
+                "Left blank instead of guessing. After a few collaborations, Main Cat will distill its strengths and cautions automatically — or you can write expectations now.",
+              )}
             </div>
             <button
               type="button"
@@ -558,7 +579,7 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
                 window.requestAnimationFrame(() => summaryInputRef.current?.focus());
               }}
             >
-              手动填写几句
+              {L("手动填写几句", "Write a few notes")}
             </button>
           </div>
         </div>
@@ -566,7 +587,9 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
 
       {previewOpen && filled && (
         <div className="inset-group agent-profile-preview-card">
-          <div className="agent-profile-preview-label">协作提示词实际注入片段</div>
+          <div className="agent-profile-preview-label">
+            {L("协作提示词实际注入片段", "Injected collaboration prompt snippet")}
+          </div>
           <pre className="agent-profile-preview-code">
             {formatAgentProfilePromptPreview(agent, currentProfile)}
           </pre>
@@ -574,7 +597,9 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
       )}
 
       {sources.length > 0 && (
-        <div className="agent-profile-sources">依据话题：{sources.join(" · ")}</div>
+        <div className="agent-profile-sources">
+          {L(`依据话题：${sources.join(" · ")}`, `Based on topics: ${sources.join(" · ")}`)}
+        </div>
       )}
     </div>
   );

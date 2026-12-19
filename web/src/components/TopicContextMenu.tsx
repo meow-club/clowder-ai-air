@@ -18,6 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import type { Topic } from "../lib/api";
 import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
+import { useI18n } from "../lib/i18n";
 import "./TopicContextMenu.css";
 
 export interface TopicContextMenuState {
@@ -85,6 +86,7 @@ export function TopicContextMenu({
   onDeleteTopic,
   onNotify,
 }: TopicContextMenuProps) {
+  const { L } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
   const copyTriggerRef = useRef<HTMLButtonElement>(null);
@@ -201,7 +203,7 @@ export function TopicContextMenu({
   const handleCopy = (text: string, okLabel: string) => {
     onClose();
     void copyPlainText(text).then((ok) => {
-      onNotify(ok ? okLabel : "复制失败", !ok);
+      onNotify(ok ? okLabel : L("复制失败", "Copy failed"), !ok);
     });
   };
 
@@ -211,7 +213,7 @@ export function TopicContextMenu({
         ref={menuRef}
         className="topic-ctx-menu"
         role="menu"
-        aria-label={`话题「${topic.title}」操作菜单`}
+        aria-label={L(`话题「${topic.title}」操作菜单`, `Actions for topic "${topic.title}"`)}
         style={{
           left: menuPos?.left ?? menu.x,
           top: menuPos?.top ?? menu.y,
@@ -236,7 +238,9 @@ export function TopicContextMenu({
                 fill={topic.pinned ? "currentColor" : "none"}
                 className="topic-ctx-ico"
               />
-              <span className="topic-ctx-label">{topic.pinned ? "取消置顶" : "置顶"}</span>
+              <span className="topic-ctx-label">
+                {topic.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+              </span>
             </button>
           )}
 
@@ -251,7 +255,7 @@ export function TopicContextMenu({
             }}
           >
             <Pencil size={14} className="topic-ctx-ico" />
-            <span className="topic-ctx-label">重命名</span>
+            <span className="topic-ctx-label">{L("重命名", "Rename")}</span>
           </button>
 
           {!topic.archived && onSpawnSubtopic && (
@@ -266,7 +270,7 @@ export function TopicContextMenu({
               }}
             >
               <Plus size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">在此下新建子话题</span>
+              <span className="topic-ctx-label">{L("在此下新建子话题", "New subtopic")}</span>
             </button>
           )}
         </div>
@@ -283,11 +287,11 @@ export function TopicContextMenu({
               onClick={() => {
                 onClose();
                 onInsertTopicRef(topic);
-                onNotify("已引用到当前输入框");
+                onNotify(L("已引用到当前输入框", "Referenced in composer"));
               }}
             >
               <MessageSquarePlus size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">引用到当前输入</span>
+              <span className="topic-ctx-label">{L("引用到当前输入", "Reference in composer")}</span>
             </button>
           )}
 
@@ -306,7 +310,7 @@ export function TopicContextMenu({
             }}
           >
             <Copy size={14} className="topic-ctx-ico" />
-            <span className="topic-ctx-label">复制</span>
+            <span className="topic-ctx-label">{L("复制", "Copy")}</span>
             <ChevronRight size={13} className="topic-ctx-chevron" />
           </button>
         </div>
@@ -324,10 +328,10 @@ export function TopicContextMenu({
                 onClose();
                 if (isUnread) {
                   onMarkTopicRead?.(topic);
-                  onNotify("已标记为已读");
+                  onNotify(L("已标记为已读", "Marked as read"));
                 } else {
                   onMarkTopicUnread?.(topic);
-                  onNotify("已标记为未读");
+                  onNotify(L("已标记为未读", "Marked as unread"));
                 }
               }}
             >
@@ -336,7 +340,9 @@ export function TopicContextMenu({
               ) : (
                 <EyeOff size={14} className="topic-ctx-ico" />
               )}
-              <span className="topic-ctx-label">{isUnread ? "标记为已读" : "标记为未读"}</span>
+              <span className="topic-ctx-label">
+                {isUnread ? L("标记为已读", "Mark as read") : L("标记为未读", "Mark as unread")}
+              </span>
             </button>
           )}
 
@@ -353,7 +359,7 @@ export function TopicContextMenu({
                 }}
               >
                 <ArchiveRestore size={14} className="topic-ctx-ico" />
-                <span className="topic-ctx-label">恢复到活跃话题</span>
+                <span className="topic-ctx-label">{L("恢复到活跃话题", "Restore topic")}</span>
               </button>
             )
           ) : (
@@ -368,7 +374,7 @@ export function TopicContextMenu({
               }}
             >
               <Archive size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">归档话题</span>
+              <span className="topic-ctx-label">{L("归档话题", "Archive topic")}</span>
             </button>
           )}
 
@@ -389,7 +395,7 @@ export function TopicContextMenu({
             >
               <Trash2 size={14} className="topic-ctx-ico" />
               <span className="topic-ctx-label">
-                {confirmDelete ? "再次点击确认彻底删除" : "彻底删除"}
+                {confirmDelete ? L("再次点击确认彻底删除", "Click again to delete permanently") : L("彻底删除", "Delete permanently")}
               </span>
             </button>
           )}
@@ -401,7 +407,7 @@ export function TopicContextMenu({
           ref={subRef}
           className="topic-ctx-submenu"
           role="menu"
-          aria-label="复制子菜单"
+          aria-label={L("复制子菜单", "Copy submenu")}
           style={{
             left: subPos?.left ?? menu.x + 190,
             top: subPos?.top ?? menu.y,
@@ -416,10 +422,10 @@ export function TopicContextMenu({
               type="button"
               role="menuitem"
               className="topic-ctx-item"
-              onClick={() => handleCopy(buildTopicDeepLink(topic.id), "已复制话题链接")}
+              onClick={() => handleCopy(buildTopicDeepLink(topic.id), L("已复制话题链接", "Topic link copied"))}
             >
               <Link2 size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">复制话题链接</span>
+              <span className="topic-ctx-label">{L("复制话题链接", "Copy topic link")}</span>
             </button>
 
             <button
@@ -427,11 +433,14 @@ export function TopicContextMenu({
               role="menuitem"
               className="topic-ctx-item"
               onClick={() =>
-                handleCopy(buildTopicMarkdownLink(topic.id, topic.title), "已复制 Markdown 链接")
+                handleCopy(
+                  buildTopicMarkdownLink(topic.id, topic.title),
+                  L("已复制 Markdown 链接", "Markdown link copied"),
+                )
               }
             >
               <FileCode2 size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">复制为 Markdown</span>
+              <span className="topic-ctx-label">{L("复制为 Markdown", "Copy as Markdown")}</span>
             </button>
 
             {primaryProjectPath && (
@@ -440,10 +449,10 @@ export function TopicContextMenu({
                 role="menuitem"
                 className="topic-ctx-item"
                 title={primaryProjectPath}
-                onClick={() => handleCopy(primaryProjectPath, "已复制工作目录")}
+                onClick={() => handleCopy(primaryProjectPath, L("已复制工作目录", "Working directory copied"))}
               >
                 <Folder size={14} className="topic-ctx-ico" />
-                <span className="topic-ctx-label">复制工作目录</span>
+                <span className="topic-ctx-label">{L("复制工作目录", "Copy directory path")}</span>
               </button>
             )}
           </div>

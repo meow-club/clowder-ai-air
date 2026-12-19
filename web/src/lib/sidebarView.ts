@@ -1,4 +1,5 @@
 import type { Topic } from "./api";
+import { formatLocaleTag, tr } from "./i18n.ts";
 import {
   compareActivityTimestampsDesc,
   getTopicActivityTimestamp,
@@ -142,7 +143,7 @@ export function buildSidebarProjectGroups(
     } else {
       const name =
         pid === NO_PROJECT_GROUP_ID
-          ? "未关联项目"
+          ? tr("未关联项目", "No Project")
           : (t.projects[0]?.name || pid);
       buckets.set(pid, { name, topics: [t] });
     }
@@ -223,7 +224,7 @@ export function buildSidebarProjectGroups(
 
     const actCmp = compareActivityTimestampsDesc(a.latestActivity, b.latestActivity);
     if (actCmp !== 0) return actCmp;
-    return a.name.localeCompare(b.name, "zh-CN");
+    return a.name.localeCompare(b.name, formatLocaleTag());
   });
 
   return groups;

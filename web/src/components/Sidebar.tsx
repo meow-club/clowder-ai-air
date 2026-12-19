@@ -61,7 +61,7 @@ import {
   type SidebarTopUnit,
 } from "../lib/topicTags";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { SidebarViewMenu, SORT_LABEL } from "./SidebarViewMenu";
+import { SidebarViewMenu, getSortLabel } from "./SidebarViewMenu";
 import {
   TopicContextMenu,
   TopicContextToast,
@@ -115,16 +115,23 @@ interface SidebarProps {
   width?: number;
 }
 
-const STATUS_CHIP_META: Record<
-  Exclude<TopicStatusFilter, "">,
-  { label: string; dot?: string; icon?: "pin" | "archive" }
-> = {
-  working: { label: "干活中", dot: "var(--blue)" },
-  unread: { label: "未读", dot: "var(--blue)" },
-  needs_reply: { label: "待我回复", dot: "var(--amber)" },
-  pinned: { label: "已置顶", icon: "pin" },
-  archived: { label: "已归档", icon: "archive" },
-};
+function getStatusChipMeta(
+  status: Exclude<TopicStatusFilter, "">,
+  L: <T>(zh: T, en: T) => T,
+): { label: string; dot?: string; icon?: "pin" | "archive" } {
+  switch (status) {
+    case "working":
+      return { label: L("干活中", "Working"), dot: "var(--blue)" };
+    case "unread":
+      return { label: L("未读", "Unread"), dot: "var(--blue)" };
+    case "needs_reply":
+      return { label: L("待我回复", "Needs reply"), dot: "var(--amber)" };
+    case "pinned":
+      return { label: L("已置顶", "Pinned"), icon: "pin" };
+    case "archived":
+      return { label: L("已归档", "Archived"), icon: "archive" };
+  }
+}
 
 export function Sidebar({
   topics,
@@ -168,7 +175,7 @@ export function Sidebar({
   width,
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
-  const { resolvedLocale, isEn, t } = useI18n();
+  const { resolvedLocale, isEn, t, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
@@ -352,10 +359,10 @@ export function Sidebar({
     ? companion.loops.filter((l) => l.status !== "done").length
     : 0;
   const companionSubText = companion?.organizing
-    ? "正在整理记忆…"
+    ? L("正在整理记忆…", "Organizing memories…")
     : companionPendingLoops > 0
-      ? `${companionPendingLoops} 条挂念待跟进`
-      : companion?.config.lastOrganizeSummary || "平时聊聊天，我来记住你";
+      ? L(`${companionPendingLoops} 条挂念待跟进`, `${companionPendingLoops} follow-ups pending`)
+      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
 
   const sortedFlatItems = useMemo(
     () => [...filteredItems].sort((a, b) => compareTopicsBySort(a, b, viewPrefs.sortBy)),
@@ -756,12 +763,12 @@ export function Sidebar({
 
   const mainSectionTitle =
     archivedOnly
-      ? "已归档话题"
+      ? L("已归档话题", "Archived topics")
       : filterActive
-        ? "筛选结果"
+        ? L("筛选结果", "Filtered")
         : useProjectGroups
-          ? "项目"
-          : "全部话题";
+          ? L("项目", "Projects")
+          : L("全部话题", "All topics");
   const mainSectionCount = filterActive
     ? `${mainList.length}/${pool.length}`
     : `${mainList.length}`;
@@ -782,7 +789,7 @@ export function Sidebar({
           type="text"
           className="topic-row-rename-input"
           value={renameDraft}
-          aria-label="重命名话题"
+          aria-label={L("重命名话题", "Rename topic")}
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.stopPropagation()}
@@ -850,16 +857,16 @@ export function Sidebar({
             <span className="dot" style={{ background: st.color }} />
             {renderTopicTitleContent(t)}
             {t.endlessMode && !t.archived && (
-              <InfinityIcon size={12} className="topic-row-endless" aria-label="无穷模式" />
+              <InfinityIcon size={12} className="topic-row-endless" aria-label={L("无穷模式", "Endless mode")} />
             )}
             {hasActiveSchedule && (
-              <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
+              <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
             )}
             {t.pinned && (
-              <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
+              <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
             )}
             {unread && (
-              <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+              <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
                 {t.unreadCount > 99 ? "99+" : t.unreadCount}
               </span>
             )}
@@ -867,8 +874,8 @@ export function Sidebar({
               <button
                 type="button"
                 className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-                title={t.pinned ? "取消置顶" : "置顶"}
-                aria-label={t.pinned ? "取消置顶" : "置顶"}
+                title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+                aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
                 aria-pressed={t.pinned}
                 onClick={() => onTogglePin(t)}
               >
@@ -877,8 +884,8 @@ export function Sidebar({
               <button
                 type="button"
                 className="icon-btn sb-row-act"
-                title="归档话题（隐藏但可搜索）"
-                aria-label="归档话题"
+                title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
+                aria-label={L("归档话题", "Archive topic")}
                 onClick={() => onArchiveTopic(t)}
               >
                 <Archive size={12} />
@@ -936,7 +943,10 @@ export function Sidebar({
           {extraProjectCount > 0 && (
             <span
               className="topic-row-multi-proj"
-              title={`关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`}
+              title={L(
+                `关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`,
+                `Linked to multiple projects (shown under primary): ${t.projects.map((p) => p.name).join(" + ")}`,
+              )}
             >
               +{extraProjectCount}
             </span>
@@ -945,33 +955,36 @@ export function Sidebar({
             <InfinityIcon
               size={12}
               className="topic-row-endless"
-              aria-label="无穷模式持续推进中"
+              aria-label={L("无穷模式持续推进中", "Endless mode active")}
             />
           )}
           {hasActiveSchedule && (
-            <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
+            <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
           )}
           {t.archived && (
-            <Archive size={11} className="topic-row-archived-ico" aria-label="已归档" />
+            <Archive size={11} className="topic-row-archived-ico" aria-label={L("已归档", "Archived")} />
           )}
           {t.pinned && !t.archived && (
-            <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
+            <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
           )}
           {!t.archived && (topicPendingCounts?.get(t.id) ?? 0) > 0 && (
             <span
               className="topic-row-pending"
-              title={`${topicPendingCounts?.get(t.id)} 项待审批/拍板`}
+              title={L(
+                `${topicPendingCounts?.get(t.id)} 项待审批/拍板`,
+                `${topicPendingCounts?.get(t.id)} pending approvals/decisions`,
+              )}
             >
               {topicPendingCounts?.get(t.id)}
             </span>
           )}
           {unread && (
-            <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+            <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
               {t.unreadCount > 99 ? "99+" : t.unreadCount}
             </span>
           )}
           {isWorking && (
-            <WorkingIndicator size={13} className="topic-row-status-trail" title="干活中" />
+            <WorkingIndicator size={13} className="topic-row-status-trail" title={L("干活中", "Working")} />
           )}
           {!isWorking && isUrgentStatus && (
             <span
@@ -986,8 +999,8 @@ export function Sidebar({
               <button
                 type="button"
                 className="icon-btn sb-row-act"
-                title="在此下新建子话题"
-                aria-label="在此下新建子话题"
+                title={L("在此下新建子话题", "New subtopic here")}
+                aria-label={L("在此下新建子话题", "New subtopic here")}
                 onClick={() => onSpawnSubtopic(t)}
               >
                 <Plus size={12} />
@@ -997,8 +1010,8 @@ export function Sidebar({
               <button
                 type="button"
                 className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-                title={t.pinned ? "取消置顶" : "置顶"}
-                aria-label={t.pinned ? "取消置顶" : "置顶"}
+                title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+                aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
                 aria-pressed={t.pinned}
                 onClick={() => onTogglePin(t)}
               >
@@ -1010,8 +1023,8 @@ export function Sidebar({
                 <button
                   type="button"
                   className="icon-btn sb-row-act"
-                  title="恢复到活跃话题"
-                  aria-label="取消归档"
+                  title={L("恢复到活跃话题", "Restore to active topics")}
+                  aria-label={L("取消归档", "Unarchive")}
                   onClick={() => onUnarchiveTopic(t)}
                 >
                   <ArchiveRestore size={12} />
@@ -1021,8 +1034,8 @@ export function Sidebar({
               <button
                 type="button"
                 className="icon-btn sb-row-act"
-                title="归档话题（隐藏但可搜索）"
-                aria-label="归档话题"
+                title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
+                aria-label={L("归档话题", "Archive topic")}
                 onClick={() => onArchiveTopic(t)}
               >
                 <Archive size={12} />
@@ -1102,7 +1115,7 @@ export function Sidebar({
                   <button
                     type="button"
                     className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
-                    aria-label={row.collapsed ? "展开分组" : "折叠分组"}
+                    aria-label={row.collapsed ? L("展开分组", "Expand group") : L("折叠分组", "Collapse group")}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleTagCollapsed(row.tagPath);
@@ -1115,12 +1128,12 @@ export function Sidebar({
                   </span>
                   <span className="sb-tag-group-meta">
                     {hasActiveCollapsed && (
-                      <span className="sb-collapsed-active-dot" title="当前会话在此分组内" />
+                      <span className="sb-collapsed-active-dot" title={L("当前会话在此分组内", "Active topic is inside this group")} />
                     )}
                     {row.collapsed && row.descendantUrgent ? (
                       <span className="dot" style={{ background: "var(--amber)" }} />
                     ) : row.collapsed && row.descendantWorking ? (
-                      <WorkingIndicator size={11} title="包含干活中话题" />
+                      <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
                     ) : null}
                     <span>{row.descendantCount}</span>
                   </span>
@@ -1129,8 +1142,8 @@ export function Sidebar({
                       <button
                         type="button"
                         className="icon-btn sb-row-act"
-                        title={`在「${row.groupName}」下新建话题`}
-                        aria-label="在此分组下新建话题"
+                        title={L(`在「${row.groupName}」下新建话题`, `New topic under "${row.groupName}"`)}
+                        aria-label={L("在此分组下新建话题", "New topic in this group")}
                         onClick={() => onNewTopicWithTag(row.tagPath)}
                       >
                         <Plus size={12} />
@@ -1140,8 +1153,8 @@ export function Sidebar({
                       <button
                         type="button"
                         className="icon-btn sb-row-act"
-                        title={`归档「${row.groupName}」下的话题`}
-                        aria-label="归档整个标签分组"
+                        title={L(`归档「${row.groupName}」下的话题`, `Archive topics under "${row.groupName}"`)}
+                        aria-label={L("归档整个标签分组", "Archive entire tag group")}
                         onClick={() => onArchiveTagBranch(row.tagPath)}
                       >
                         <Archive size={12} />
@@ -1196,8 +1209,8 @@ export function Sidebar({
                     <button
                       type="button"
                       className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
-                      title={row.collapsed ? "展开子话题" : "折叠子话题"}
-                      aria-label={row.collapsed ? "展开子话题" : "折叠子话题"}
+                      title={row.collapsed ? L("展开子话题", "Expand subtopics") : L("折叠子话题", "Collapse subtopics")}
+                      aria-label={row.collapsed ? L("展开子话题", "Expand subtopics") : L("折叠子话题", "Collapse subtopics")}
                       onClick={(e) => {
                         e.stopPropagation();
                         toggleTagCollapsed(row.tagPath);
@@ -1210,7 +1223,10 @@ export function Sidebar({
                   {extraProjectCount > 0 && (
                     <span
                       className="topic-row-multi-proj"
-                      title={`关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`}
+                      title={L(
+                        `关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`,
+                        `Linked to multiple projects (shown under primary): ${t.projects.map((p) => p.name).join(" + ")}`,
+                      )}
                     >
                       +{extraProjectCount}
                     </span>
@@ -1218,54 +1234,57 @@ export function Sidebar({
                   {hasActiveCollapsed && (
                     <span
                       className="sb-collapsed-active-dot topic-row-status-trail"
-                      title="当前会话在此子话题内"
+                      title={L("当前会话在此子话题内", "Active topic is inside this subtopic")}
                     />
                   )}
                   {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
                     <span
                       className="dot sb-tree-agg-dot topic-row-status-trail"
                       style={{ background: "var(--amber)" }}
-                      title="包含待回复子话题"
+                      title={L("包含待回复子话题", "Contains subtopics awaiting reply")}
                     />
                   )}
                   {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
                     <WorkingIndicator
                       size={11}
                       className="sb-tree-agg-dot topic-row-status-trail"
-                      title="包含干活中子话题"
+                      title={L("包含干活中子话题", "Contains working subtopics")}
                     />
                   )}
                   {t.endlessMode && !t.archived && (
                     <InfinityIcon
                       size={12}
                       className="topic-row-endless"
-                      aria-label="无穷模式持续推进中"
+                      aria-label={L("无穷模式持续推进中", "Endless mode active")}
                     />
                   )}
                   {hasActiveSchedule && (
-                    <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
+                    <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
                   )}
                   {t.archived && (
-                    <Archive size={11} className="topic-row-archived-ico" aria-label="已归档" />
+                    <Archive size={11} className="topic-row-archived-ico" aria-label={L("已归档", "Archived")} />
                   )}
                   {t.pinned && !t.archived && (
-                    <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
+                    <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
                   )}
                   {!t.archived && (topicPendingCounts?.get(t.id) ?? 0) > 0 && (
                     <span
                       className="topic-row-pending"
-                      title={`${topicPendingCounts?.get(t.id)} 项待审批/拍板`}
+                      title={L(
+                        `${topicPendingCounts?.get(t.id)} 项待审批/拍板`,
+                        `${topicPendingCounts?.get(t.id)} pending approvals/decisions`,
+                      )}
                     >
                       {topicPendingCounts?.get(t.id)}
                     </span>
                   )}
                   {unread && (
-                    <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+                    <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
                       {t.unreadCount > 99 ? "99+" : t.unreadCount}
                     </span>
                   )}
                   {isWorking && (
-            <WorkingIndicator size={13} className="topic-row-status-trail" title="干活中" />
+            <WorkingIndicator size={13} className="topic-row-status-trail" title={L("干活中", "Working")} />
           )}
                   {!isWorking && isUrgentStatus && (
                     <span
@@ -1280,8 +1299,8 @@ export function Sidebar({
                       <button
                         type="button"
                         className="icon-btn sb-row-act"
-                        title="在此下新建子话题"
-                        aria-label="在此下新建子话题"
+                        title={L("在此下新建子话题", "New subtopic here")}
+                        aria-label={L("在此下新建子话题", "New subtopic here")}
                         onClick={() => onSpawnSubtopic(t, row.tagPath)}
                       >
                         <Plus size={12} />
@@ -1291,8 +1310,8 @@ export function Sidebar({
                       <button
                         type="button"
                         className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-                        title={t.pinned ? "取消置顶" : "置顶"}
-                        aria-label={t.pinned ? "取消置顶" : "置顶"}
+                        title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+                        aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
                         aria-pressed={t.pinned}
                         onClick={() => onTogglePin(t)}
                       >
@@ -1304,8 +1323,8 @@ export function Sidebar({
                         <button
                           type="button"
                           className="icon-btn sb-row-act"
-                          title="恢复到活跃话题"
-                          aria-label="取消归档"
+                          title={L("恢复到活跃话题", "Restore to active topics")}
+                          aria-label={L("取消归档", "Unarchive")}
                           onClick={() => onUnarchiveTopic(t)}
                         >
                           <ArchiveRestore size={12} />
@@ -1317,10 +1336,10 @@ export function Sidebar({
                         className="icon-btn sb-row-act"
                         title={
                           row.hasChildren
-                            ? "归档本话题及子话题"
-                            : "归档话题（隐藏但可搜索）"
+                            ? L("归档本话题及子话题", "Archive topic and subtopics")
+                            : L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")
                         }
-                        aria-label="归档话题"
+                        aria-label={L("归档话题", "Archive topic")}
                         onClick={() => onArchiveTopic(t)}
                       >
                         <Archive size={12} />
@@ -1403,14 +1422,14 @@ export function Sidebar({
                   onOpenSearch(query.trim());
                 }
               }}
-              placeholder="查找话题..."
-              aria-label="查找话题"
+              placeholder={L("查找话题...", "Search topics...")}
+              aria-label={L("查找话题", "Search topics")}
             />
             {query ? (
               <button
                 type="button"
                 className="sb-search-clear"
-                title="清空搜索"
+                title={L("清空搜索", "Clear search")}
                 onClick={() => setQuery("")}
               >
                 <X size={12} />
@@ -1419,7 +1438,10 @@ export function Sidebar({
               <button
                 type="button"
                 className="sb-search-kbd"
-                title={`全局搜索消息（${isMacPlatform ? "⌘K" : "Ctrl+K"}）`}
+                title={L(
+                  `全局搜索消息（${isMacPlatform ? "⌘K" : "Ctrl+K"}）`,
+                  `Global message search (${isMacPlatform ? "⌘K" : "Ctrl+K"})`,
+                )}
                 onClick={() => onOpenSearch("")}
               >
                 {isMacPlatform ? "⌘K" : "Ctrl+K"}
@@ -1432,10 +1454,10 @@ export function Sidebar({
               className={`icon-btn sb-mute-btn${notificationsMuted ? " is-muted" : ""}`}
               title={
                 notificationsMuted
-                  ? "提醒已静音 · 点击恢复桌面通知与提示音"
-                  : "临时静音（暂停桌面通知与提示音）"
+                  ? L("提醒已静音 · 点击恢复桌面通知与提示音", "Notifications muted · click to unmute")
+                  : L("临时静音（暂停桌面通知与提示音）", "Mute temporarily (pause desktop alerts & sounds)")
               }
-              aria-label={notificationsMuted ? "恢复提醒" : "临时静音"}
+              aria-label={notificationsMuted ? L("恢复提醒", "Unmute alerts") : L("临时静音", "Mute alerts")}
               aria-pressed={notificationsMuted}
               onClick={onToggleMute}
             >
@@ -1518,7 +1540,7 @@ export function Sidebar({
       <div className="topic-list" ref={listRef}>
         {!hasAnyTopicsInWorkspace && !filterActive && (
           <div className="sb-empty">
-            {query.trim() ? "没有匹配的话题" : styleCopy.emptyTopicsLabel}
+            {query.trim() ? L("没有匹配的话题", "No matching topics") : styleCopy.emptyTopicsLabel}
           </div>
         )}
 
@@ -1528,7 +1550,7 @@ export function Sidebar({
               <span className="sb-section-head-left">
                 <span>{mainSectionTitle}</span>
                 {viewPrefs.sortBy !== "activity" && (
-                  <span className="sb-sort-hint">{SORT_LABEL[viewPrefs.sortBy]}</span>
+                  <span className="sb-sort-hint">{getSortLabel(viewPrefs.sortBy, resolvedLocale)}</span>
                 )}
               </span>
               <span className="sb-section-head-right">
@@ -1537,8 +1559,8 @@ export function Sidebar({
                   ref={filterBtnRef}
                   type="button"
                   className={`sb-filter-btn${filterOpen ? " is-open" : ""}${filterActive ? " has-filter" : ""}`}
-                  title="分组、排序与筛选"
-                  aria-label="分组、排序与筛选"
+                  title={L("分组、排序与筛选", "Group, sort & filter")}
+                  aria-label={L("分组、排序与筛选", "Group, sort & filter")}
                   aria-expanded={filterOpen}
                   aria-haspopup="dialog"
                   onClick={() => setFilterOpen((v) => !v)}
@@ -1551,12 +1573,12 @@ export function Sidebar({
             {filterActive && (
               <div className="sb-active-chips">
                 {filter.status && (() => {
-                  const m = STATUS_CHIP_META[filter.status];
+                  const m = getStatusChipMeta(filter.status, L);
                   return (
                     <button
                       type="button"
                       className="sb-filter-chip"
-                      title="点击移除状态筛选"
+                      title={L("点击移除状态筛选", "Click to remove status filter")}
                       onClick={() => toggleStatus(filter.status as Exclude<TopicStatusFilter, "">)}
                     >
                       {m.dot && (
@@ -1578,14 +1600,14 @@ export function Sidebar({
                 {filter.projectIds.map((pid) => {
                   const label =
                     pid === NO_PROJECT_FILTER
-                      ? "未关联项目"
+                      ? L("未关联项目", "No project")
                       : (projectNameById.get(pid) ?? pid);
                   return (
                     <button
                       key={pid}
                       type="button"
                       className="sb-filter-chip"
-                      title="点击移除项目筛选"
+                      title={L("点击移除项目筛选", "Click to remove project filter")}
                       onClick={() => toggleProject(pid)}
                     >
                       {pid === NO_PROJECT_FILTER ? (
@@ -1609,7 +1631,7 @@ export function Sidebar({
                       key={aid}
                       type="button"
                       className="sb-filter-chip"
-                      title="点击移除成员筛选"
+                      title={L("点击移除成员筛选", "Click to remove member filter")}
                       onClick={() => toggleAgent(aid)}
                     >
                       <AgentAvatar agent={ag} size={AVATAR_SIZE.chip} />
@@ -1626,7 +1648,7 @@ export function Sidebar({
                   className="sb-chips-clear"
                   onClick={resetFilters}
                 >
-                  清除
+                  {L("清除", "Clear")}
                 </button>
               </div>
             )}
@@ -1701,7 +1723,7 @@ export function Sidebar({
                         <button
                           type="button"
                           className={`sb-tree-twisty${group.collapsed ? "" : " is-open"}`}
-                          aria-label={group.collapsed ? "展开项目" : "折叠项目"}
+                          aria-label={group.collapsed ? L("展开项目", "Expand project") : L("折叠项目", "Collapse project")}
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleProjectCollapsed(group.id);
@@ -1719,12 +1741,12 @@ export function Sidebar({
                         </span>
                         <span className="sb-proj-group-meta">
                           {projHasActiveCollapsed && (
-                            <span className="sb-collapsed-active-dot" title="当前会话在此项目内" />
+                            <span className="sb-collapsed-active-dot" title={L("当前会话在此项目内", "Active topic is inside this project")} />
                           )}
                           {group.collapsed && group.hasUrgent ? (
                             <span className="dot" style={{ background: "var(--amber)" }} />
                           ) : group.collapsed && group.hasWorking ? (
-                            <WorkingIndicator size={11} title="包含干活中话题" />
+                            <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
                           ) : null}
                           <span>{group.count}</span>
                         </span>
@@ -1735,10 +1757,10 @@ export function Sidebar({
                               className="icon-btn sb-row-act"
                               title={
                                 isUnassigned
-                                  ? "新建无项目话题"
-                                  : `在「${group.name}」下新建话题`
+                                  ? L("新建无项目话题", "New topic without project")
+                                  : L(`在「${group.name}」下新建话题`, `New topic under "${group.name}"`)
                               }
-                              aria-label="在此项目下新建话题"
+                              aria-label={L("在此项目下新建话题", "New topic in this project")}
                               onClick={() =>
                                 onNewTopicWithProject(isUnassigned ? null : group.id)
                               }
@@ -1768,20 +1790,20 @@ export function Sidebar({
               mainList.map((t) => renderTopicRow(t, filterActive))
             ) : filterActive || query.trim() ? (
               <div className="sb-empty">
-                <span>当前条件下没有匹配的话题</span>
+                <span>{L("当前条件下没有匹配的话题", "No topics match current filters")}</span>
                 {filterActive && (
                   <button
                     type="button"
                     className="sb-empty-reset"
                     onClick={resetFilters}
                   >
-                    清空筛选
+                    {L("清空筛选", "Clear filters")}
                   </button>
                 )}
               </div>
             ) : (
               <div className="sb-empty">
-                <span>暂无活跃话题</span>
+                <span>{L("暂无活跃话题", "No active topics")}</span>
               </div>
             )}
           </div>
@@ -1798,7 +1820,7 @@ export function Sidebar({
             className="archive-toast-undo"
             onClick={() => onUndoArchive?.(archiveToast.topicIds)}
           >
-            撤销
+            {L("撤销", "Undo")}
           </button>
         </div>
       )}

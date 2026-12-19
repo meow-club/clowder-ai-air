@@ -1,4 +1,5 @@
 import type { CommonsCell, CommonsColumn } from "../lib/api";
+import { tr } from "../lib/i18n.ts";
 
 export type StatusTone = "green" | "amber" | "danger" | "neutral";
 
@@ -56,7 +57,7 @@ export function formatUpdatedTime(iso?: string): string {
     d.getFullYear() === now.getFullYear() &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate();
-  if (sameDay) return `今天 ${hh}:${mm}`;
+  if (sameDay) return tr(`今天 ${hh}:${mm}`, `Today ${hh}:${mm}`);
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${m}-${day} ${hh}:${mm}`;
@@ -124,7 +125,10 @@ export function summarizeTruncatedJsonCell(str: string): { kind: "array" | "obje
   const s = str.trim();
   if (s.startsWith("[")) {
     const matches = s.match(/"(?:\\.|[^"\\])*"/g);
-    const countLabel = matches && matches.length > 0 ? `${matches.length}+ 项` : "数组 […]";
+    const countLabel =
+      matches && matches.length > 0
+        ? tr(`${matches.length}+ 项`, `${matches.length}+ items`)
+        : tr("数组 […]", "Array […]");
     return { kind: "array", label: countLabel };
   }
   if (s.startsWith("{")) {

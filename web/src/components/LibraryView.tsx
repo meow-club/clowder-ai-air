@@ -37,6 +37,7 @@ import {
   type WebSearchStatus,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
   AgentBrandIcon,
@@ -53,25 +54,31 @@ import { SelectField, type SelectOption } from "./SelectField";
 import "./LibraryView.css";
 import "./LibraryModals.css";
 
-const MCP_TRANSPORT_OPTIONS: SelectOption<"stdio" | "http" | "sse">[] = [
-  { value: "stdio", label: "stdio", sub: "本地命令" },
-  { value: "http", label: "http", sub: "Streamable HTTP" },
-  { value: "sse", label: "sse", sub: "SSE" },
-];
+function getMcpTransportOptions(L: <T>(zh: T, en: T) => T): SelectOption<"stdio" | "http" | "sse">[] {
+  return [
+    { value: "stdio", label: "stdio", sub: L("本地命令", "Local command") },
+    { value: "http", label: "http", sub: "Streamable HTTP" },
+    { value: "sse", label: "sse", sub: "SSE" },
+  ];
+}
 
-const BROWSER_IDLE_MIN_PRESETS = [
-  { value: 0, label: "不关闭", sub: "常驻" },
-  { value: 5, label: "5 分钟", sub: "省内存" },
-  { value: 15, label: "15 分钟", sub: "推荐" },
-  { value: 30, label: "30 分钟", sub: "宽松" },
-];
+function getBrowserIdleMinPresets(L: <T>(zh: T, en: T) => T): { value: number; label: string; sub?: string }[] {
+  return [
+    { value: 0, label: L("不关闭", "Never"), sub: L("常驻", "Persistent") },
+    { value: 5, label: L("5 分钟", "5 min"), sub: L("省内存", "Low RAM") },
+    { value: 15, label: L("15 分钟", "15 min"), sub: L("推荐", "Recommended") },
+    { value: 30, label: L("30 分钟", "30 min"), sub: L("宽松", "Relaxed") },
+  ];
+}
 
-const BROWSER_MAX_TABS_PRESETS = [
-  { value: 5, label: "5 页", sub: "轻量" },
-  { value: 10, label: "10 页", sub: "标准" },
-  { value: 20, label: "20 页", sub: "多任务" },
-  { value: 50, label: "50 页", sub: "上限" },
-];
+function getBrowserMaxTabsPresets(L: <T>(zh: T, en: T) => T): { value: number; label: string; sub?: string }[] {
+  return [
+    { value: 5, label: L("5 页", "5 tabs"), sub: L("轻量", "Light") },
+    { value: 10, label: L("10 页", "10 tabs"), sub: L("标准", "Standard") },
+    { value: 20, label: L("20 页", "20 tabs"), sub: L("多任务", "Multitask") },
+    { value: 50, label: L("50 页", "50 tabs"), sub: L("上限", "Max") },
+  ];
+}
 
 type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 
@@ -135,6 +142,7 @@ function firstContentLine(text: string): string {
 }
 
 export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewProps) {
+  const { L } = useI18n();
   const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
   const cachedBrowserStatus = getCached<BrowserStatus>(VIEW_CACHE_KEYS.browserStatus) ?? null;
   const cachedWebSearchStatus = getCached<WebSearchStatus>(VIEW_CACHE_KEYS.webSearchStatus) ?? null;
@@ -369,7 +377,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       setWebSearchStatus(res.status);
       setNotice({
         kind: "ok",
-        text: `已启用 Clowder Web Search（主源：${res.status.activeBackend || "免 Key"}）并同步给所有 Agent`,
+        text: L(
+          `已启用 Clowder Web Search（主源：${res.status.activeBackend || "免 Key"}）并同步给所有 Agent`,
+          `Enabled Clowder Web Search (primary: ${res.status.activeBackend || "Keyless"}) and synced to all agents`,
+        ),
       });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
@@ -386,7 +397,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       applyView(res.view);
       setWebSearchStatus(res.status);
       setWebSearchOpen(false);
-      setNotice({ kind: "ok", text: "已卸载 Clowder Web Search 并从所有 Agent 配置撤回" });
+      setNotice({ kind: "ok", text: L("已卸载 Clowder Web Search 并从所有 Agent 配置撤回", "Uninstalled Clowder Web Search and removed it from all agents") });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -452,7 +463,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
         setSelectedBrowserId(res.status.detectedBrowsers[0].id);
       }
       if (res.status.connected) {
-        setNotice({ kind: "ok", text: "已启用 Clowder Browser 并同步给所有 Agent" });
+        setNotice({ kind: "ok", text: L("已启用 Clowder Browser 并同步给所有 Agent", "Enabled Clowder Browser and synced to all agents") });
       } else {
         setBrowserGuideOpen(true);
       }
@@ -500,10 +511,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       setBrowserStatus(res.status);
       setBrowserOpen(false);
       setBrowserGuideOpen(false);
-      const parts = ["已卸载 Clowder Browser 并从各 Agent 撤回"];
-      if (res.closedTabs > 0) parts.push(`关闭了 ${res.closedTabs} 个托管标签`);
-      if (res.folderRemoved) parts.push("删除了本地扩展目录");
-      setNotice({ kind: "ok", text: parts.join("，") });
+      const parts = [L("已卸载 Clowder Browser 并从各 Agent 撤回", "Uninstalled Clowder Browser and removed from all agents")];
+      if (res.closedTabs > 0) parts.push(L(`关闭了 ${res.closedTabs} 个托管标签`, `closed ${res.closedTabs} managed tab(s)`));
+      if (res.folderRemoved) parts.push(L("删除了本地扩展目录", "deleted local extension folder"));
+      setNotice({ kind: "ok", text: parts.join(L("，", ", ")) });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -524,7 +535,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
         applyView(res.view, opts?.resetDrafts);
         const probCount = res.view.problems?.length ?? res.sync?.problems?.length ?? 0;
         if (probCount > 0) {
-          setNotice({ kind: "warn", text: `已保存，但有 ${probCount} 项同步提示（详见下方）` });
+          setNotice({ kind: "warn", text: L(`已保存，但有 ${probCount} 项同步提示（详见下方）`, `Saved with ${probCount} sync warning(s) (see below)`) });
         } else if (okText) {
           setNotice({ kind: "ok", text: okText });
         }
@@ -589,9 +600,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
         applyView(lastView, true);
       }
       if (probCount > 0) {
-        setNotice({ kind: "warn", text: `已保存，但有 ${probCount} 项同步提示` });
+        setNotice({ kind: "warn", text: L(`已保存，但有 ${probCount} 项同步提示`, `Saved with ${probCount} sync warning(s)`) });
       } else {
-        setNotice({ kind: "ok", text: "指令集已保存并同步" });
+        setNotice({ kind: "ok", text: L("指令集已保存并同步", "Instruction sets saved and synced") });
       }
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
@@ -703,7 +714,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       note: mcpNote.trim() || undefined,
       local: mcpLocal,
     };
-    const res = await runMutation(() => api.upsertLibraryMCP(srv), `已保存 MCP「${srv.name}」并同步`);
+    const res = await runMutation(() => api.upsertLibraryMCP(srv), L(`已保存 MCP「${srv.name}」并同步`, `Saved and synced MCP "${srv.name}"`));
     if (res) setMcpFormOpen(false);
   };
 
@@ -731,7 +742,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       applyView(res.view, true);
       setNotice({
         kind: (res.view.problems?.length ?? 0) > 0 ? "warn" : "ok",
-        text: `已从 Magpie 导入：${res.result.setsImported} 套指令、${res.result.mcpImported} 个 MCP、${res.result.skillsImported} 个技能${takeover ? "，并完成接管同步" : ""}`,
+        text: L(
+          `已从 Magpie 导入：${res.result.setsImported} 套指令、${res.result.mcpImported} 个 MCP、${res.result.skillsImported} 个技能${takeover ? "，并完成接管同步" : ""}`,
+          `Imported from Magpie: ${res.result.setsImported} instruction set(s), ${res.result.mcpImported} MCP(s), ${res.result.skillsImported} skill(s)${takeover ? " and took over sync" : ""}`,
+        ),
       });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
@@ -742,8 +756,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
   const activeSetNames = useMemo(() => {
     if (!data) return [];
-    return data.instrSets.filter((s) => s.on).map((s) => s.name || "默认全局指令");
-  }, [data]);
+    return data.instrSets.filter((s) => s.on).map((s) => s.name || L("默认全局指令", "Default Global Instructions"));
+  }, [data, L]);
 
   const missingBuiltinTemplates = useMemo(() => {
     if (!data?.builtinInstrTemplates?.length) return [];
@@ -776,24 +790,24 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             <div className="lib-name-line">
               <span className="lib-name">{p.name}</span>
               {p.inGit && <span className="lib-tag is-green">.git/info/exclude</span>}
-              {!p.exists && <span className="lib-tag is-warn">目录不存在</span>}
+              {!p.exists && <span className="lib-tag is-warn">{L("目录不存在", "Folder missing")}</span>}
             </div>
             <div className="lib-sub is-mono">{tildePath(p.dir)}</div>
           </div>
           <div className="lib-tags">
             <span className="lib-tag">
-              指令 {instrCount} · Skills {skillCount} · MCP {mcpCount}
+              {L(`指令 ${instrCount} · Skills ${skillCount} · MCP ${mcpCount}`, `Instr ${instrCount} · Skills ${skillCount} · MCP ${mcpCount}`)}
             </span>
           </div>
           <div className="lib-rowacts" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               className="lib-icon-btn is-danger"
-              title="移除项目配置并安全清理已写入文件"
-              aria-label={`移除项目 ${p.name}`}
+              title={L("移除项目配置并安全清理已写入文件", "Remove project overrides and clean up synced files")}
+              aria-label={L(`移除项目 ${p.name}`, `Remove project ${p.name}`)}
               disabled={busy}
               onClick={() =>
-                void runMutation(() => api.deleteLibraryProject(p.dir), `已清理并移除项目「${p.name}」`)
+                void runMutation(() => api.deleteLibraryProject(p.dir), L(`已清理并移除项目「${p.name}」`, `Cleaned up and removed project "${p.name}"`))
               }
             >
               <Trash2 size={13} />
@@ -808,7 +822,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
             <div className="lib-detail-block">
               <div className="lib-detail-row-head">
-                <span className="lib-lab">项目专属指令（安全写回仓库 AGENTS.md / CLAUDE.md 标记块）</span>
+                <span className="lib-lab">{L("项目专属指令（安全写回仓库 AGENTS.md / CLAUDE.md 标记块）", "Project instructions (written inside marker blocks in AGENTS.md / CLAUDE.md)")}</span>
                 <AgentHandChips
                   targets={projInstrTargets}
                   selected={p.instrAgents}
@@ -822,7 +836,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 className="lib-textarea"
                 style={{ minHeight: 110 }}
                 value={draftInstr}
-                placeholder="只适用于这个项目的规则（保留仓库原有 AGENTS.md / CLAUDE.md 内容）..."
+                placeholder={L("只适用于这个项目的规则（保留仓库原有 AGENTS.md / CLAUDE.md 内容）...", "Rules for this project only (preserves existing AGENTS.md / CLAUDE.md content)...")}
                 onChange={(e) => setProjInstrDrafts((prev) => ({ ...prev, [p.dir]: e.target.value }))}
               />
               <div className="lib-detail-acts" style={{ justifyContent: "flex-end" }}>
@@ -833,17 +847,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   onClick={() =>
                     void runMutation(
                       () => api.setLibraryProjectInstr(p.dir, draftInstr, p.instrAgents),
-                      "已保存并同步项目指令",
+                      L("已保存并同步项目指令", "Saved and synced project instructions"),
                     )
                   }
                 >
-                  保存项目指令
+                  {L("保存项目指令", "Save project instructions")}
                 </button>
               </div>
             </div>
 
             <div className="lib-detail-block">
-              <span className="lib-lab">项目专属 Skills</span>
+              <span className="lib-lab">{L("项目专属 Skills", "Project Skills")}</span>
               {data && data.skills.length > 0 ? (
                 <div className="lib-subcard">
                   {data.skills.map((sk) => (
@@ -863,12 +877,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   ))}
                 </div>
               ) : (
-                <div className="lib-aside">先在 Skills 页导入技能，即可按项目分发。</div>
+                <div className="lib-aside">{L("先在 Skills 页导入技能，即可按项目分发。", "Import skills in the Skills tab first to assign them per project.")}</div>
               )}
             </div>
 
             <div className="lib-detail-block">
-              <span className="lib-lab">项目专属 MCP 服务器</span>
+              <span className="lib-lab">{L("项目专属 MCP 服务器", "Project MCP Servers")}</span>
               {data && data.mcp.length > 0 ? (
                 <div className="lib-subcard">
                   {data.mcp.map((srv) => (
@@ -888,7 +902,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   ))}
                 </div>
               ) : (
-                <div className="lib-aside">先在 MCP 页添加服务器，即可按项目分发。</div>
+                <div className="lib-aside">{L("先在 MCP 页添加服务器，即可按项目分发。", "Add servers in the MCP tab first to assign them per project.")}</div>
               )}
             </div>
           </div>
@@ -901,7 +915,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     <div className="lib-island">
       <div className="lib-topbar">
         <div className="lib-topbar-left">
-          <span className="lib-topbar-title">资源库</span>
+          <span className="lib-topbar-title">{L("资源库", "Library")}</span>
           <div className="lib-tabs" role="tablist">
             <button
               type="button"
@@ -911,7 +925,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               onClick={() => setTab("instructions")}
             >
               <BookOpen size={13} />
-              <span>指令集</span>
+              <span>{L("指令集", "Instructions")}</span>
               {data && <span className="lib-tab-count">{data.instrSets.length}</span>}
             </button>
             <button
@@ -944,7 +958,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               onClick={() => setTab("projects")}
             >
               <FolderGit2 size={13} />
-              <span>项目</span>
+              <span>{L("项目", "Projects")}</span>
               {data && <span className="lib-tab-count">{data.projects.length}</span>}
             </button>
           </div>
@@ -957,20 +971,20 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               className="lib-btn"
               disabled={busy}
               onClick={() => void handleOpenMagpieImport()}
-              title="从 ~/.config/magpie 导入指令集、MCP 与 Skills"
+              title={L("从 ~/.config/magpie 导入指令集、MCP 与 Skills", "Import instructions, MCPs, and Skills from ~/.config/magpie")}
             >
               <Download size={13} />
-              <span>从 Magpie 导入</span>
+              <span>{L("从 Magpie 导入", "Import from Magpie")}</span>
             </button>
           )}
           <button
             type="button"
             className="lib-btn is-primary"
             disabled={busy || loading}
-            onClick={() => void runMutation(() => api.syncLibrary(), "全量同步完成")}
+            onClick={() => void runMutation(() => api.syncLibrary(), L("全量同步完成", "Full sync complete"))}
           >
             <RefreshCw size={13} className={busy ? "spin" : undefined} />
-            <span>立即同步</span>
+            <span>{L("立即同步", "Sync now")}</span>
           </button>
         </div>
       </div>
@@ -980,7 +994,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           {notice && (
             <div className={`lib-banner is-${notice.kind}`}>
               <span>{notice.text}</span>
-              <button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">
+              <button type="button" onClick={() => setNotice(null)} aria-label={L("关闭提示", "Dismiss notice")}>
                 <X size={13} />
               </button>
             </div>
@@ -990,7 +1004,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             <div className="lib-banner is-warn is-stack">
               <div className="lib-banner-head">
                 <AlertTriangle size={14} />
-                <span>同步提醒（{data.problems.length}）</span>
+                <span>{L(`同步提醒（${data.problems.length}）`, `Sync warnings (${data.problems.length})`)}</span>
               </div>
               {data.problems.map((p, idx) => (
                 <div key={idx} className="lib-mono">
@@ -1002,16 +1016,19 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           )}
 
           {loading && !data ? (
-            <div className="lib-empty">正在读取本机 Agent 与资源库...</div>
+            <div className="lib-empty">{L("正在读取本机 Agent 与资源库...", "Loading local agents and library...")}</div>
           ) : !data ? (
-            <div className="lib-empty">无法加载资源库</div>
+            <div className="lib-empty">{L("无法加载资源库", "Unable to load library")}</div>
           ) : (
             <>
               {/* ============ TAB 1: INSTRUCTIONS ============ */}
               {tab === "instructions" && (
                 <>
                   <p className="lib-intro">
-                    写一次，开启中的指令在猫咖对话里默认生效；下方开启的 Agent 还会同步写入各自的全局指令文件（不会重复注入）。数据目录：
+                    {L(
+                      "写一次，开启中的指令在猫咖对话里默认生效；下方开启的 Agent 还会同步写入各自的全局指令文件（不会重复注入）。数据目录：",
+                      "Write once — enabled instructions apply in Clowder chats by default, and also sync to each enabled agent's global instruction file without duplicating. Data dir: ",
+                    )}
                     <span className="lib-mono">{tildePath(data.dir)}</span>
                   </p>
 
@@ -1021,7 +1038,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       <span className="lib-glyph">
                         <FileText size={14} />
                       </span>
-                      <span className="lib-cardhead-title">共享指令</span>
+                      <span className="lib-cardhead-title">{L("共享指令", "Shared Instructions")}</span>
                       <span className="lib-cardhead-note">Markdown · {isMac ? "⌘S" : "Ctrl+S"}</span>
                     </div>
 
@@ -1054,15 +1071,15 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             <div className="lib-row-main">
                               <div className="lib-who">
                                 <div className="lib-name-line">
-                                  <span className="lib-name">{s.name || "默认全局指令"}</span>
+                                  <span className="lib-name">{s.name || L("默认全局指令", "Default Global Instructions")}</span>
                                 </div>
-                                <div className="lib-sub">{summary || "空白"}</div>
+                                <div className="lib-sub">{summary || L("空白", "Empty")}</div>
                               </div>
 
                               <div className="lib-row-end">
                                 {dirty && (
                                   <div className="lib-tags">
-                                    <span className="lib-tag is-warn">未保存</span>
+                                    <span className="lib-tag is-warn">{L("未保存", "Unsaved")}</span>
                                   </div>
                                 )}
 
@@ -1070,7 +1087,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   type="button"
                                   role="switch"
                                   aria-checked={s.on}
-                                  aria-label={`开关 ${s.name || "默认全局指令"}`}
+                                  aria-label={L(`开关 ${s.name || "默认全局指令"}`, `Toggle ${s.name || "Default Global Instructions"}`)}
                                   className={`lib-switch${s.on ? " is-on" : ""}`}
                                   disabled={busy}
                                   onClick={(e) => {
@@ -1120,12 +1137,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         [s.id]: { ...draft, name: e.target.value },
                                       }))
                                     }
-                                    placeholder="指令集名称"
+                                    placeholder={L("指令集名称", "Instruction set name")}
                                   />
                                 ) : (
-                                  <span className="lib-lab">主指令集 · {s.lines} 行</span>
+                                  <span className="lib-lab">{L(`主指令集 · ${s.lines} 行`, `Main set · ${s.lines} lines`)}</span>
                                 )}
-                                {s.id !== "default" && <span className="lib-lab">{s.lines} 行</span>}
+                                {s.id !== "default" && <span className="lib-lab">{L(`${s.lines} 行`, `${s.lines} lines`)}</span>}
                               </div>
 
                               <textarea
@@ -1138,15 +1155,18 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                     [s.id]: { ...draft, text: e.target.value },
                                   }))
                                 }
-                                placeholder="写所有 Agent 共同遵守的规则、代码风格、工作流或人物画像..."
+                                placeholder={L("写所有 Agent 共同遵守的规则、代码风格、工作流或人物画像...", "Write shared rules, coding style, workflows, or persona for all agents...")}
                               />
 
                               {s.on && enabledInstrTargets.length > 0 && (
                                 <div className="lib-detail-row-head">
                                   <span className="lib-lab">
                                     {coversAllEnabled
-                                      ? "分发给下方全部已开启的 Agent"
-                                      : `仅分发给已点亮的 Agent（${given.length}/${enabledInstrTargets.length}）`}
+                                      ? L("分发给下方全部已开启的 Agent", "Synced to all enabled agents below")
+                                      : L(
+                                          `仅分发给已点亮的 Agent（${given.length}/${enabledInstrTargets.length}）`,
+                                          `Synced only to selected agents (${given.length}/${enabledInstrTargets.length})`,
+                                        )}
                                   </span>
                                   <AgentHandChips
                                     targets={enabledInstrTargets}
@@ -1179,19 +1199,19 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                             setConfirmResetSetId(null);
                                             void runMutation(
                                               () => api.restoreLibraryBuiltinInstrSet(s.id),
-                                              `已恢复「${s.name}」为默认模板`,
+                                              L(`已恢复「${s.name}」为默认模板`, `Restored "${s.name}" to default template`),
                                               { resetDrafts: true },
                                             );
                                           }}
                                         >
-                                          确认恢复默认模板
+                                          {L("确认恢复默认模板", "Confirm restore template")}
                                         </button>
                                         <button
                                           type="button"
                                           className="lib-btn is-ghost"
                                           onClick={() => setConfirmResetSetId(null)}
                                         >
-                                          取消
+                                          {L("取消", "Cancel")}
                                         </button>
                                       </>
                                     ) : (
@@ -1205,7 +1225,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         }}
                                       >
                                         <RotateCcw size={12} />
-                                        <span>恢复默认模板</span>
+                                        <span>{L("恢复默认模板", "Restore default template")}</span>
                                       </button>
                                     ))}
                                   {confirmRemoveSetId === s.id ? (
@@ -1220,19 +1240,19 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                           setOpenSetId(null);
                                           void runMutation(
                                             () => api.deleteLibraryInstrSet(s.id),
-                                            `已删除指令集「${s.name}」`,
+                                            L(`已删除指令集「${s.name}」`, `Deleted instruction set "${s.name}"`),
                                             { resetDrafts: true },
                                           );
                                         }}
                                       >
-                                        确认删除「{s.name}」及其正文
+                                        {L(`确认删除「${s.name}」及其正文`, `Confirm delete "${s.name}" and its content`)}
                                       </button>
                                       <button
                                         type="button"
                                         className="lib-btn is-ghost"
                                         onClick={() => setConfirmRemoveSetId(null)}
                                       >
-                                        取消
+                                        {L("取消", "Cancel")}
                                       </button>
                                     </>
                                   ) : (
@@ -1245,7 +1265,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         setConfirmRemoveSetId(s.id);
                                       }}
                                     >
-                                      删除指令集
+                                      {L("删除指令集", "Delete set")}
                                     </button>
                                   )}
                                 </div>
@@ -1272,7 +1292,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               const name = newSetName.trim();
                               const res = await runMutation(
                                 () => api.createLibraryInstrSet({ name, text: "", on: true }),
-                                `已创建指令集「${name}」`,
+                                L(`已创建指令集「${name}」`, `Created instruction set "${name}"`),
                               );
                               if (res) {
                                 const created = res.view.instrSets.find((x) => x.name === name);
@@ -1282,7 +1302,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               }
                             }
                           }}
-                          placeholder="输入名称，例如：代码风格、人物画像..."
+                          placeholder={L("输入名称，例如：代码风格、人物画像...", "Enter a name, e.g. Coding Style, Persona...")}
                         />
                         <button
                           type="button"
@@ -1292,7 +1312,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             setNewSetName("");
                           }}
                         >
-                          取消
+                          {L("取消", "Cancel")}
                         </button>
                         <button
                           type="button"
@@ -1302,7 +1322,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             const name = newSetName.trim();
                             const res = await runMutation(
                               () => api.createLibraryInstrSet({ name, text: "", on: true }),
-                              `已创建指令集「${name}」`,
+                              L(`已创建指令集「${name}」`, `Created instruction set "${name}"`),
                             );
                             if (res) {
                               const created = res.view.instrSets.find((x) => x.name === name);
@@ -1312,7 +1332,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             }
                           }}
                         >
-                          添加
+                          {L("添加", "Add")}
                         </button>
                       </div>
                     ) : (
@@ -1323,11 +1343,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           onClick={() => setAddingSet(true)}
                         >
                           <Plus size={13} />
-                          <span>新建指令集</span>
+                          <span>{L("新建指令集", "New instruction set")}</span>
                         </button>
                         {missingBuiltinTemplates.length > 0 && (
                           <div className="lib-setadd-presets">
-                            <span className="lib-setadd-presets-label">内置模板：</span>
+                            <span className="lib-setadd-presets-label">{L("内置模板：", "Built-in templates:")}</span>
                             {missingBuiltinTemplates.map((tpl) => (
                               <button
                                 key={tpl.id}
@@ -1338,7 +1358,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 onClick={async () => {
                                   const res = await runMutation(
                                     () => api.restoreLibraryBuiltinInstrSet(tpl.id),
-                                    `已添加内置指令集「${tpl.name}」`,
+                                    L(`已添加内置指令集「${tpl.name}」`, `Added built-in instruction set "${tpl.name}"`),
                                     { resetDrafts: true },
                                   );
                                   if (res) {
@@ -1361,16 +1381,16 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                     <span className="lib-group-label">Agents</span>
                     <span className="lib-group-note">
                       {activeSetNames.length > 0
-                        ? `正在读取 ${activeSetNames.join("、")}`
-                        : "当前所有指令集均已关闭"}
+                        ? L(`正在读取 ${activeSetNames.join("、")}`, `Reading ${activeSetNames.join(", ")}`)
+                        : L("当前所有指令集均已关闭", "All instruction sets are currently off")}
                     </span>
-                    <span className="lib-group-right">只写标记块之间，保留你手写的内容</span>
+                    <span className="lib-group-right">{L("只写标记块之间，保留你手写的内容", "Writes inside marker blocks only; preserves your edits")}</span>
                   </div>
 
                   {/* Card 2: Installed Agents list */}
                   <div className="lib-card">
                     {instrAgentGroups.length === 0 ? (
-                      <div className="lib-none">未检测到支持全局指令文件的本机 Agent。</div>
+                      <div className="lib-none">{L("未检测到支持全局指令文件的本机 Agent。", "No local agents supporting global instruction files detected.")}</div>
                     ) : (
                       instrAgentGroups.map((g) => {
                         const isOn = g.ids.some((id) => (data.instrAgents ?? []).includes(id));
@@ -1400,17 +1420,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 {g.overrideExists && (
                                   <span
                                     className="lib-tag is-warn"
-                                    title={`检测到 ${g.overridePath} 存在，会覆盖主指令文件`}
+                                    title={L(`检测到 ${g.overridePath} 存在，会覆盖主指令文件`, `Detected ${g.overridePath}, which overrides the main instruction file`)}
                                   >
-                                    存在覆盖文件
+                                    {L("存在覆盖文件", "Override file")}
                                   </span>
                                 )}
                                 {g.ownInstrLines > 0 && (
                                   <span
                                     className="lib-tag"
-                                    title="该文件含你自己的手写内容，猫咖会完整保留"
+                                    title={L("该文件含你自己的手写内容，猫咖会完整保留", "Contains your own handwritten notes; Clowder preserves them")}
                                   >
-                                    自有 {g.ownInstrLines} 行
+                                    {L(`自有 ${g.ownInstrLines} 行`, `${g.ownInstrLines} custom lines`)}
                                   </span>
                                 )}
                               </div>
@@ -1419,7 +1439,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 type="button"
                                 role="switch"
                                 aria-checked={isOn}
-                                aria-label={`${g.label} 同步指令`}
+                                aria-label={L(`${g.label} 同步指令`, `Sync instructions for ${g.label}`)}
                                 className={`lib-switch${isOn ? " is-on" : ""}`}
                                 disabled={busy}
                                 onClick={(e) => {
@@ -1436,21 +1456,23 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               <div className="lib-detail is-agent-detail" onClick={(e) => e.stopPropagation()}>
                                 {g.overrideExists && (
                                   <div className="lib-warn-box">
-                                    检测到 <span className="lib-mono">{tildePath(g.overridePath)}</span>{" "}
-                                    非空，{g.primary.name} 会优先读取该文件而忽略主文件。
+                                    {L(
+                                      <>检测到 <span className="lib-mono">{tildePath(g.overridePath)}</span> 非空，{g.primary.name} 会优先读取该文件而忽略主文件。</>,
+                                      <>Detected non-empty <span className="lib-mono">{tildePath(g.overridePath)}</span>; {g.primary.name} reads it instead of the main file.</>,
+                                    )}
                                   </div>
                                 )}
                                 <div className="lib-aside">
-                                  写入位置：<span className="lib-mono">{g.primary.instructionsPath}</span>
+                                  {L("写入位置：", "Target path: ")}<span className="lib-mono">{g.primary.instructionsPath}</span>
                                 </div>
                                 {g.ids.length > 1 && (
                                   <div className="lib-aside">
-                                    {g.label} 共用同一份全局指令文件，开关会自动保持同步。
+                                    {L(`${g.label} 共用同一份全局指令文件，开关会自动保持同步。`, `${g.label} share the same global instruction file and stay toggled together.`)}
                                   </div>
                                 )}
                                 {g.primary.id === "cursor" && (
                                   <div className="lib-aside">
-                                    Cursor 仅对位于用户主目录下的项目自动加载该规则文件。
+                                    {L("Cursor 仅对位于用户主目录下的项目自动加载该规则文件。", "Cursor only auto-loads this rule file for projects inside your home directory.")}
                                   </div>
                                 )}
                               </div>
@@ -1465,7 +1487,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   {dirtyInstrSets.length > 0 && (
                     <div className="lib-savebar">
                       <span className="lib-savebar-note">
-                        有 {dirtyInstrSets.length} 处未保存的指令修改
+                        {L(`有 ${dirtyInstrSets.length} 处未保存的指令修改`, `${dirtyInstrSets.length} unsaved instruction edit(s)`)}
                       </span>
                       <div className="lib-savebar-acts">
                         <button
@@ -1474,7 +1496,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           disabled={busy}
                           onClick={handleDiscardDirtyInstructions}
                         >
-                          放弃
+                          {L("放弃", "Discard")}
                         </button>
                         <button
                           type="button"
@@ -1482,7 +1504,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           disabled={busy}
                           onClick={() => void handleSaveDirtyInstructions()}
                         >
-                          保存并同步
+                          {L("保存并同步", "Save & sync")}
                         </button>
                       </div>
                     </div>
@@ -1494,7 +1516,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {tab === "skills" && (
                 <>
                   <p className="lib-intro">
-                    统一存放与分发技能目录，点击下方图标可快速切换每个 Agent 的启用状态。
+                    {L("统一存放与分发技能目录，点击下方图标可快速切换每个 Agent 的启用状态。", "Store and distribute skill directories in one place. Click agent icons below to toggle per-agent sync.")}
                   </p>
 
                   <div className="lib-toolbar">
@@ -1504,14 +1526,14 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         <input
                           value={skillQuery}
                           onChange={(e) => setSkillQuery(e.target.value)}
-                          placeholder="筛选技能..."
+                          placeholder={L("筛选技能...", "Filter skills...")}
                         />
                         {skillQuery && (
                           <button
                             type="button"
                             className="lib-search-clear"
                             onClick={() => setSkillQuery("")}
-                            aria-label="清空筛选"
+                            aria-label={L("清空筛选", "Clear filter")}
                           >
                             <X size={12} />
                           </button>
@@ -1520,13 +1542,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       <SelectField
                         variant="filter"
                         defaultValue="all"
-                        ariaLabel="按 Agent 筛选"
+                        ariaLabel={L("按 Agent 筛选", "Filter by agent")}
                         value={skillAgentFilter}
                         options={[
-                          { value: "all", label: "全部 Agent" },
+                          { value: "all", label: L("全部 Agent", "All Agents") },
                           ...skillTargets.map((t) => ({
                             value: t.id,
-                            label: `已分配给 ${t.name}`,
+                            label: L(`已分配给 ${t.name}`, `Assigned to ${t.name}`),
                           })),
                         ]}
                         onChange={setSkillAgentFilter}
@@ -1540,20 +1562,20 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           className={`lib-tab${data.skillMode !== "copy" ? " is-active" : ""}`}
                           disabled={busy}
                           onClick={() =>
-                            void runMutation(() => api.setLibrarySkillMode("link"), "已切换为软链分发")
+                            void runMutation(() => api.setLibrarySkillMode("link"), L("已切换为软链分发", "Switched to symlink distribution"))
                           }
                         >
-                          软链
+                          {L("软链", "Symlink")}
                         </button>
                         <button
                           type="button"
                           className={`lib-tab${data.skillMode === "copy" ? " is-active" : ""}`}
                           disabled={busy}
                           onClick={() =>
-                            void runMutation(() => api.setLibrarySkillMode("copy"), "已切换为复制分发")
+                            void runMutation(() => api.setLibrarySkillMode("copy"), L("已切换为复制分发", "Switched to copy distribution"))
                           }
                         >
-                          复制
+                          {L("复制", "Copy")}
                         </button>
                       </div>
                       <button
@@ -1562,7 +1584,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         onClick={() => setAddingSkill((v) => !v)}
                       >
                         <Plus size={13} />
-                        <span>导入技能</span>
+                        <span>{L("导入技能", "Import skill")}</span>
                       </button>
                     </div>
                   </div>
@@ -1575,7 +1597,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           autoFocus
                           value={skillSource}
                           onChange={(e) => setSkillSource(e.target.value)}
-                          placeholder="输入本地技能目录路径 或 GitHub 仓库（如 owner/repo）..."
+                          placeholder={L("输入本地技能目录路径 或 GitHub 仓库（如 owner/repo）...", "Enter a local skill directory or GitHub repo (e.g. owner/repo)...")}
                         />
                         <button
                           type="button"
@@ -1590,7 +1612,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           }}
                         >
                           <FolderPlus size={13} />
-                          <span>选目录</span>
+                          <span>{L("选目录", "Browse")}</span>
                         </button>
                         <button
                           type="button"
@@ -1603,7 +1625,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   skillSource.trim(),
                                   skillTargets.map((t) => t.id),
                                 ),
-                              "技能导入并同步完成",
+                              L("技能导入并同步完成", "Skill imported and synced"),
                             );
                             if (res) {
                               setSkillSource("");
@@ -1611,7 +1633,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             }
                           }}
                         >
-                          导入
+                          {L("导入", "Import")}
                         </button>
                       </div>
                     </div>
@@ -1619,11 +1641,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
                   {filteredSkills.length === 0 ? (
                     <div className="lib-empty">
-                      <b>{data.skills.length === 0 ? "还没有技能" : "没有匹配的技能"}</b>
+                      <b>{data.skills.length === 0 ? L("还没有技能", "No skills yet") : L("没有匹配的技能", "No matching skills")}</b>
                       <p>
                         {data.skills.length === 0
-                          ? "点击上方「导入技能」添加本地或 GitHub 技能，或直接从 Magpie 导入。"
-                          : "换个关键词或清空 Agent 筛选试试。"}
+                          ? L("点击上方「导入技能」添加本地或 GitHub 技能，或直接从 Magpie 导入。", "Click \"Import skill\" above to add local or GitHub skills, or import from Magpie.")
+                          : L("换个关键词或清空 Agent 筛选试试。", "Try another keyword or clear the agent filter.")}
                       </p>
                     </div>
                   ) : (
@@ -1645,7 +1667,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       const res = await api.getLibrarySkillContent(sk.name);
                                       setSkillPreview(res);
                                     } catch {
-                                      setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
+                                      setNotice({ kind: "warn", text: L(`技能 ${sk.name} 没有 SKILL.md`, `Skill ${sk.name} has no SKILL.md`) });
                                     }
                                   }}
                                 >
@@ -1663,13 +1685,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 <button
                                   type="button"
                                   className="lib-icon-btn"
-                                  title="查看 SKILL.md"
-                                  aria-label={`查看 ${sk.name} 的 SKILL.md`}
+                                  title={L("查看 SKILL.md", "View SKILL.md")}
+                                  aria-label={L(`查看 ${sk.name} 的 SKILL.md`, `View SKILL.md for ${sk.name}`)}
                                   onClick={async () => {
                                     try {
                                       setSkillPreview(await api.getLibrarySkillContent(sk.name));
                                     } catch {
-                                      setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
+                                      setNotice({ kind: "warn", text: L(`技能 ${sk.name} 没有 SKILL.md`, `Skill ${sk.name} has no SKILL.md`) });
                                     }
                                   }}
                                 >
@@ -1678,13 +1700,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 <button
                                   type="button"
                                   className="lib-icon-btn is-danger"
-                                  title="删除技能（自动备份）"
-                                  aria-label={`删除技能 ${sk.name}`}
+                                  title={L("删除技能（自动备份）", "Delete skill (auto-backed up)")}
+                                  aria-label={L(`删除技能 ${sk.name}`, `Delete skill ${sk.name}`)}
                                   disabled={busy}
                                   onClick={() =>
                                     void runMutation(
                                       () => api.deleteLibrarySkill(sk.name),
-                                      `已删除技能「${sk.name}」`,
+                                      L(`已删除技能「${sk.name}」`, `Deleted skill "${sk.name}"`),
                                     )
                                   }
                                 >
@@ -1715,23 +1737,26 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {tab === "mcp" && (
                 <>
                   <p className="lib-intro">
-                    添加一次，按各 Agent 原生格式安全写回（Claude JSON / Codex TOML / DSH YAML Patch 等），绝不覆盖自有配置。
+                    {L(
+                      "添加一次，按各 Agent 原生格式安全写回（Claude JSON / Codex TOML / DSH YAML Patch 等），绝不覆盖自有配置。",
+                      "Add once — safely synced in each agent's native format (Claude JSON, Codex TOML, DSH YAML Patch, etc.) without overwriting your own entries.",
+                    )}
                   </p>
 
                   <div className="lib-group-head" style={{ marginTop: 0 }}>
-                    <span className="lib-group-label">库内服务器</span>
+                    <span className="lib-group-label">{L("库内服务器", "Library Servers")}</span>
                     <span className="lib-group-right">
                       <button type="button" className="lib-btn" onClick={() => openNewMCPForm()}>
                         <Plus size={13} />
-                        <span>添加 MCP</span>
+                        <span>{L("添加 MCP", "Add MCP")}</span>
                       </button>
                     </span>
                   </div>
 
                   {data.mcp.length === 0 ? (
                     <div className="lib-empty">
-                      <b>还没有 MCP 服务器</b>
-                      <p>点击右上角「添加 MCP」，或从下方「猫咖内置 MCP」一键启用。</p>
+                      <b>{L("还没有 MCP 服务器", "No MCP servers yet")}</b>
+                      <p>{L("点击右上角「添加 MCP」，或从下方「猫咖内置 MCP」一键启用。", "Click \"Add MCP\" above, or enable a built-in Clowder MCP below.")}</p>
                     </div>
                   ) : (
                     <div className="lib-card">
@@ -1780,8 +1805,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       className={`lib-tag${browserStatus.connected ? " is-green" : " is-warn"}`}
                                     >
                                       {browserStatus.connected
-                                        ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "浏览器"}`
-                                        : "等待扩展连接"}
+                                        ? L(
+                                            `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "浏览器"}`,
+                                            `Connected ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "Browser"}`,
+                                          )
+                                        : L("等待扩展连接", "Waiting for extension")}
                                     </span>
                                   )}
                                   {isBuiltInSearch && webSearchStatus && (
@@ -1789,12 +1817,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       className={`lib-tag${webSearchStatus.ready ? " is-green" : " is-warn"}`}
                                     >
                                       {webSearchStatus.ready
-                                        ? `免 Key · ${webSearchStatus.activeBackend}`
-                                        : "无可用引擎"}
+                                        ? L(`免 Key · ${webSearchStatus.activeBackend}`, `Keyless · ${webSearchStatus.activeBackend}`)
+                                        : L("无可用引擎", "No active engine")}
                                     </span>
                                   )}
                                   {srv.local && !isBuiltInBrowser && !isBuiltInSearch && (
-                                    <span className="lib-tag">仅本机</span>
+                                    <span className="lib-tag">{L("仅本机", "Local only")}</span>
                                   )}
                                 </div>
                                 <div className="lib-sub is-mono" title={summary}>
@@ -1812,8 +1840,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   <button
                                     type="button"
                                     className="lib-icon-btn"
-                                    title="编辑"
-                                    aria-label={`编辑 ${srv.name}`}
+                                    title={L("编辑", "Edit")}
+                                    aria-label={L(`编辑 ${srv.name}`, `Edit ${srv.name}`)}
                                     onClick={() => openEditMCPForm(srv)}
                                   >
                                     <Pencil size={13} />
@@ -1823,12 +1851,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                     className="lib-icon-btn is-danger"
                                     title={
                                       isBuiltInBrowser
-                                        ? "卸载 Clowder Browser"
+                                        ? L("卸载 Clowder Browser", "Uninstall Clowder Browser")
                                         : isBuiltInSearch
-                                          ? "卸载 Clowder Web Search"
-                                          : "删除并从已分配 Agent 撤回"
+                                          ? L("卸载 Clowder Web Search", "Uninstall Clowder Web Search")
+                                          : L("删除并从已分配 Agent 撤回", "Delete and remove from assigned agents")
                                     }
-                                    aria-label={`删除 ${srv.name}`}
+                                    aria-label={L(`删除 ${srv.name}`, `Delete ${srv.name}`)}
                                     disabled={busy}
                                     onClick={() => {
                                       if (isBuiltInBrowser) {
@@ -1844,7 +1872,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       }
                                       void runMutation(
                                         () => api.deleteLibraryMCP(srv.name),
-                                        `已删除 MCP「${srv.name}」`,
+                                        L(`已删除 MCP「${srv.name}」`, `Deleted MCP "${srv.name}"`),
                                       );
                                     }}
                                   >
@@ -1856,7 +1884,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   type="button"
                                   role="switch"
                                   aria-checked={!srv.disabled}
-                                  aria-label={`开关 ${srv.name}`}
+                                  aria-label={L(`开关 ${srv.name}`, `Toggle ${srv.name}`)}
                                   className={`lib-switch${!srv.disabled ? " is-on" : ""}`}
                                   disabled={busy}
                                   onClick={() =>
@@ -1889,8 +1917,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   {data.discoveredMcp && data.discoveredMcp.length > 0 && (
                     <>
                       <div className="lib-group-head">
-                        <span className="lib-group-label">在本机 Agent 中发现</span>
-                        <span className="lib-group-right">未入库 · 猫咖绝不主动修改</span>
+                        <span className="lib-group-label">{L("在本机 Agent 中发现", "Discovered in Local Agents")}</span>
+                        <span className="lib-group-right">{L("未入库 · 猫咖绝不主动修改", "Not in library · untouched by Clowder")}</span>
                       </div>
                       <div className="lib-card">
                         {data.discoveredMcp.map((d) => (
@@ -1917,7 +1945,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               onClick={() => openNewMCPForm(d)}
                             >
                               <Plus size={12} />
-                              <span>收入库中</span>
+                              <span>{L("收入库中", "Add to library")}</span>
                             </button>
                           </div>
                         ))}
@@ -1927,8 +1955,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
                   {/* Built-in Clowder MCP Section (Install / Guide / Configure / Uninstall) */}
                   <div className="lib-group-head">
-                    <span className="lib-group-label">猫咖内置 MCP</span>
-                    <span className="lib-group-right">随猫咖自带 · 一键添加、引导安装与完整卸载</span>
+                    <span className="lib-group-label">{L("猫咖内置 MCP", "Built-in Clowder MCP")}</span>
+                    <span className="lib-group-right">{L("随猫咖自带 · 一键添加、引导安装与完整卸载", "Bundled with Clowder · one-click install, setup & removal")}</span>
                   </div>
                   {(() => {
                     const hasBrowserMCP = data.mcp.some((m) => m.name === "clowder-browser");
@@ -1938,10 +1966,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                     const idleMins = Math.round((browserStatus?.config?.idleTimeoutSec ?? 180) / 60);
                     const maxTabs = browserStatus?.config?.maxTabsPerSession ?? 6;
                     const connectedLabel = connected
-                      ? `已连接 ${(browserStatus?.browsers ?? []).map((b) => b.browser).join(" / ")}`
-                      : "等待扩展连接";
+                      ? L(
+                          `已连接 ${(browserStatus?.browsers ?? []).map((b) => b.browser).join(" / ")}`,
+                          `Connected ${(browserStatus?.browsers ?? []).map((b) => b.browser).join(" / ")}`,
+                        )
+                      : L("等待扩展连接", "Waiting for extension");
                     const wsReady = Boolean(webSearchStatus?.ready);
-                    const wsActive = webSearchStatus?.activeBackend || "免 Key";
+                    const wsActive = webSearchStatus?.activeBackend || L("免 Key", "Keyless");
                     return (
                       <div className="lib-card">
                         <div className="lib-group-item">
@@ -1961,18 +1992,20 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                     {connectedLabel}
                                   </span>
                                 ) : connected ? (
-                                  <span className="lib-tag is-green">扩展已连接</span>
+                                  <span className="lib-tag is-green">{L("扩展已连接", "Extension connected")}</span>
                                 ) : (
-                                  <span className="lib-tag">内置</span>
+                                  <span className="lib-tag">{L("内置", "Built-in")}</span>
                                 )}
                                 {managedCount > 0 && (
-                                  <span className="lib-tag">托管 {managedCount} 页</span>
+                                  <span className="lib-tag">{L(`托管 ${managedCount} 页`, `${managedCount} managed tab(s)`)}</span>
                                 )}
                               </div>
                               <div className="lib-sub">
-                                复用日常浏览器登录态 ·{" "}
-                                {idleMins > 0 ? `空闲 ${idleMins} 分钟自动关闭` : "已关闭空闲回收"}
-                                {maxTabs > 0 ? ` · 单会话上限 ${maxTabs} 页` : ""}
+                                {L("复用日常浏览器登录态 · ", "Reuse your browser sessions · ")}
+                                {idleMins > 0
+                                  ? L(`空闲 ${idleMins} 分钟自动关闭`, `Auto-close after ${idleMins}m idle`)
+                                  : L("已关闭空闲回收", "Idle auto-close off")}
+                                {maxTabs > 0 ? L(` · 单会话上限 ${maxTabs} 页`, ` · Max ${maxTabs} tabs/session`) : ""}
                               </div>
                             </div>
 
@@ -1992,7 +2025,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       setBrowserStatus(res.status);
                                       setNotice({
                                         kind: "ok",
-                                        text: `已关闭 ${res.closed} 个 Agent 标签页`,
+                                        text: L(`已关闭 ${res.closed} 个 Agent 标签页`, `Closed ${res.closed} agent tab(s)`),
                                       });
                                     } catch (e) {
                                       setNotice({
@@ -2004,7 +2037,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                     }
                                   }}
                                 >
-                                  清空标签
+                                  {L("清空标签", "Close tabs")}
                                 </button>
                               )}
                               {hasBrowserMCP ? (
@@ -2017,7 +2050,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       onClick={() => void handleOpenBrowserGuide()}
                                     >
                                       <ExternalLink size={12} />
-                                      <span>安装引导</span>
+                                      <span>{L("安装引导", "Setup guide")}</span>
                                     </button>
                                   )}
                                   <button
@@ -2031,7 +2064,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       })
                                     }
                                   >
-                                    卸载
+                                    {L("卸载", "Uninstall")}
                                   </button>
                                 </>
                               ) : (
@@ -2042,7 +2075,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   onClick={() => void handleAddBuiltInBrowser()}
                                 >
                                   <Plus size={13} />
-                                  <span>添加</span>
+                                  <span>{L("添加", "Add")}</span>
                                 </button>
                               )}
                             </div>
@@ -2055,7 +2088,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
                               <div className="lib-detail-row-head">
                                 <div className="lib-aside">
-                                  扩展目录：
+                                  {L("扩展目录：", "Extension dir: ")}
                                   <span className="lib-mono">{tildePath(browserStatus.extensionDir)}</span>
                                   {" · "}ID: <span className="lib-mono">{browserStatus.extensionId}</span>
                                 </div>
@@ -2068,50 +2101,52 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   >
                                     <FolderOpen size={12} />
                                     <span>
-                                      安装 / 打开{" "}
-                                      {browserStatus.detectedBrowsers?.[0]?.name || "浏览器"}
+                                      {L(
+                                        `安装 / 打开 ${browserStatus.detectedBrowsers?.[0]?.name || "浏览器"}`,
+                                        `Install / open ${browserStatus.detectedBrowsers?.[0]?.name || "Browser"}`,
+                                      )}
                                     </span>
                                   </button>
                                 </div>
                               </div>
                               <div className="lib-browser-cfg">
                                 <div className="lib-browser-cfg-item">
-                                  <span>空闲自动关闭</span>
+                                  <span>{L("空闲自动关闭", "Idle auto-close")}</span>
                                   <NumberField
                                     value={Math.max(0, Number(idleMinDraft) || 0)}
                                     min={0}
                                     max={60}
                                     step={5}
-                                    unit="分钟"
-                                    sentinel={{ value: 0, label: "不关闭" }}
+                                    unit={L("分钟", "min")}
+                                    sentinel={{ value: 0, label: L("不关闭", "Never") }}
                                     variant="recessed"
                                     size="sm"
-                                    popTitle="空闲自动关闭"
-                                    rangeHint="0 = 不关闭"
-                                    presets={BROWSER_IDLE_MIN_PRESETS}
+                                    popTitle={L("空闲自动关闭", "Idle auto-close")}
+                                    rangeHint={L("0 = 不关闭", "0 = never")}
+                                    presets={getBrowserIdleMinPresets(L)}
                                     slider={{ min: 5, max: 60, step: 5 }}
                                     disabled={busy}
-                                    ariaLabel="空闲自动关闭分钟数"
-                                    onChange={(next) => setIdleMinDraft(String(next))}
+                                    ariaLabel={L("空闲自动关闭分钟数", "Idle auto-close minutes")}
+                                    onChange={(next: number) => setIdleMinDraft(String(next))}
                                   />
                                 </div>
                                 <div className="lib-browser-cfg-item">
-                                  <span>单会话上限</span>
+                                  <span>{L("单会话上限", "Max tabs/session")}</span>
                                   <NumberField
                                     value={Math.max(0, Number(maxTabsDraft) || 0)}
                                     min={0}
                                     max={50}
                                     step={1}
-                                    unit="页"
+                                    unit={L("页", "tabs")}
                                     variant="recessed"
                                     size="sm"
-                                    popTitle="单会话标签页上限"
-                                    rangeHint="1 – 50 页"
-                                    presets={BROWSER_MAX_TABS_PRESETS}
+                                    popTitle={L("单会话标签页上限", "Max tabs per session")}
+                                    rangeHint={L("1 – 50 页", "1 – 50 tabs")}
+                                    presets={getBrowserMaxTabsPresets(L)}
                                     slider={{ min: 1, max: 30, step: 1 }}
                                     disabled={busy}
-                                    ariaLabel="单会话标签页上限"
-                                    onChange={(next) => setMaxTabsDraft(String(next))}
+                                    ariaLabel={L("单会话标签页上限", "Max tabs per session")}
+                                    onChange={(next: number) => setMaxTabsDraft(String(next))}
                                   />
                                 </div>
                                 <button
@@ -2128,7 +2163,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         maxTabsPerSession: cap,
                                       });
                                       setBrowserStatus(st);
-                                      setNotice({ kind: "ok", text: "已更新浏览器自动回收策略" });
+                                      setNotice({ kind: "ok", text: L("已更新浏览器自动回收策略", "Updated browser tab cleanup policy") });
                                     } catch (e) {
                                       setNotice({
                                         kind: "err",
@@ -2139,7 +2174,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                     }
                                   }}
                                 >
-                                  保存回收策略
+                                  {L("保存回收策略", "Save policy")}
                                 </button>
                               </div>
                             </div>
@@ -2152,8 +2187,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           const wsEnabled = wsSources.filter((s) => s.enabled);
                           const wsChainText =
                             wsEnabled.length > 0
-                              ? `降级链：${wsEnabled.map((s) => s.name).join(" → ")}`
-                              : "暂无启用的搜索引擎，点击右侧配置搜索源";
+                              ? L(
+                                  `降级链：${wsEnabled.map((s) => s.name).join(" → ")}`,
+                                  `Fallback chain: ${wsEnabled.map((s) => s.name).join(" → ")}`,
+                                )
+                              : L("暂无启用的搜索引擎，点击右侧配置搜索源", "No search engines enabled; click Configure on the right");
                           return (
                             <div className="lib-group-item">
                               <div
@@ -2171,13 +2209,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                     <span className="lib-name">Clowder Web Search</span>
                                     {wsReady ? (
                                       <span className="lib-tag is-green">
-                                        主源 · {wsActive}
+                                        {L(`主源 · ${wsActive}`, `Primary · ${wsActive}`)}
                                       </span>
                                     ) : (
-                                      <span className="lib-tag is-warn">未启用引擎</span>
+                                      <span className="lib-tag is-warn">{L("未启用引擎", "No active engine")}</span>
                                     )}
                                     <span className="lib-tag">
-                                      {wsEnabled.length} / {wsSources.length} 启用
+                                      {L(`${wsEnabled.length} / ${wsSources.length} 启用`, `${wsEnabled.length} / ${wsSources.length} enabled`)}
                                     </span>
                                   </div>
                                   <div className="lib-sub">{wsChainText}</div>
@@ -2194,7 +2232,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         className="lib-btn"
                                         onClick={() => setWebSearchOpen(true)}
                                       >
-                                        配置搜索源
+                                        {L("配置搜索源", "Configure")}
                                       </button>
                                       <button
                                         type="button"
@@ -2202,7 +2240,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         disabled={busy}
                                         onClick={() => void handleUninstallBuiltInWebSearch()}
                                       >
-                                        卸载
+                                        {L("卸载", "Uninstall")}
                                       </button>
                                     </>
                                   ) : (
@@ -2212,7 +2250,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         className="lib-btn is-ghost"
                                         onClick={() => setWebSearchOpen(true)}
                                       >
-                                        配置
+                                        {L("配置", "Configure")}
                                       </button>
                                       <button
                                         type="button"
@@ -2221,7 +2259,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         onClick={() => void handleEnableBuiltInWebSearch()}
                                       >
                                         <Plus size={13} />
-                                        <span>添加</span>
+                                        <span>{L("添加", "Add")}</span>
                                       </button>
                                     </>
                                   )}
@@ -2240,8 +2278,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {tab === "projects" && (
                 <>
                   <p className="lib-intro">
-                    为指定仓库配置项目级指令、Skills 与 MCP；新建的文件与链接自动写入{" "}
-                    <span className="lib-mono">.git/info/exclude</span>，绝不污染项目 Git 历史。
+                    {L(
+                      <>为指定仓库配置项目级指令、Skills 与 MCP；新建的文件与链接自动写入 <span className="lib-mono">.git/info/exclude</span>，绝不污染项目 Git 历史。</>,
+                      <>Configure per-repo instructions, Skills, and MCPs. Generated files and symlinks are added to <span className="lib-mono">.git/info/exclude</span> automatically without touching Git history.</>,
+                    )}
                   </p>
 
                   <div className="lib-card">
@@ -2250,7 +2290,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         className="lib-find-input"
                         value={projPathInput}
                         onChange={(e) => setProjPathInput(e.target.value)}
-                        placeholder="输入本机项目绝对路径..."
+                        placeholder={L("输入本机项目绝对路径...", "Enter absolute local project path...")}
                       />
                       <button
                         type="button"
@@ -2265,7 +2305,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         }}
                       >
                         <FolderPlus size={13} />
-                        <span>选目录</span>
+                        <span>{L("选目录", "Browse")}</span>
                       </button>
                       <button
                         type="button"
@@ -2273,21 +2313,21 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         disabled={busy || !projPathInput.trim()}
                         onClick={async () => {
                           const dir = projPathInput.trim();
-                          const res = await runMutation(() => api.addLibraryProject(dir), "已添加项目");
+                          const res = await runMutation(() => api.addLibraryProject(dir), L("已添加项目", "Project added"));
                           if (res) {
                             setOpenProjectDir(dir);
                             setProjPathInput("");
                           }
                         }}
                       >
-                        添加项目
+                        {L("添加项目", "Add project")}
                       </button>
                     </div>
 
                     {workspaceProjects.filter((wp) => !data.projects.some((lp) => lp.dir === wp.path))
                       .length > 0 && (
                       <div className="lib-quick-row">
-                        <span className="lib-lab">从猫咖项目快选：</span>
+                        <span className="lib-lab">{L("从猫咖项目快选：", "Quick add from Clowder projects:")}</span>
                         {workspaceProjects
                           .filter((wp) => !data.projects.some((lp) => lp.dir === wp.path))
                           .map((wp) => (
@@ -2299,7 +2339,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               onClick={async () => {
                                 const res = await runMutation(
                                   () => api.addLibraryProject(wp.path),
-                                  `已加入项目「${wp.name}」`,
+                                  L(`已加入项目「${wp.name}」`, `Added project "${wp.name}"`),
                                 );
                                 if (res) setOpenProjectDir(wp.path);
                               }}
@@ -2314,8 +2354,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
                   {data.projects.length === 0 ? (
                     <div className="lib-empty">
-                      <b>还没有配置项目级覆盖</b>
-                      <p>可从上方快选猫咖项目，或直接输入任意本机仓库目录。</p>
+                      <b>{L("还没有配置项目级覆盖", "No project overrides yet")}</b>
+                      <p>{L("可从上方快选猫咖项目，或直接输入任意本机仓库目录。", "Pick a Clowder project above or enter any local repo directory.")}</p>
                     </div>
                   ) : (
                     <div className="lib-card">{data.projects.map(renderProjectRow)}</div>
@@ -2333,7 +2373,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           <div className="lib-modal" onClick={(e) => e.stopPropagation()}>
             <div className="lib-modal-head">
               <span className="lib-modal-title">
-                {mcpEditingName ? `编辑 MCP · ${mcpEditingName}` : "添加 MCP 服务器"}
+                {mcpEditingName ? L(`编辑 MCP · ${mcpEditingName}`, `Edit MCP · ${mcpEditingName}`) : L("添加 MCP 服务器", "Add MCP Server")}
               </span>
               <button type="button" className="lib-icon-btn" onClick={() => setMcpFormOpen(false)}>
                 <X size={15} />
@@ -2342,22 +2382,22 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             <div className="lib-modal-body">
               <div className="lib-form-grid">
                 <div className="lib-field">
-                  <label>名称</label>
+                  <label>{L("名称", "Name")}</label>
                   <input
                     className="lib-input"
                     value={mcpName}
                     disabled={Boolean(mcpEditingName)}
                     onChange={(e) => setMcpName(e.target.value)}
-                    placeholder="例如：chrome-devtools"
+                    placeholder={L("例如：chrome-devtools", "e.g. chrome-devtools")}
                   />
                 </div>
                 <div className="lib-field">
-                  <label>传输方式</label>
+                  <label>{L("传输方式", "Transport")}</label>
                   <SelectField
                     variant="field"
-                    ariaLabel="传输方式"
+                    ariaLabel={L("传输方式", "Transport")}
                     value={mcpTransport}
-                    options={MCP_TRANSPORT_OPTIONS}
+                    options={getMcpTransportOptions(L)}
                     onChange={setMcpTransport}
                   />
                 </div>
@@ -2365,16 +2405,16 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 {mcpTransport === "stdio" ? (
                   <>
                     <div className="lib-field is-full">
-                      <label>命令（command）</label>
+                      <label>{L("命令（command）", "Command")}</label>
                       <input
                         className="lib-input is-mono-input"
                         value={mcpCommand}
                         onChange={(e) => setMcpCommand(e.target.value)}
-                        placeholder="npx 或 /usr/local/bin/obscura"
+                        placeholder={L("npx 或 /usr/local/bin/obscura", "npx or /usr/local/bin/obscura")}
                       />
                     </div>
                     <div className="lib-field">
-                      <label>参数（每行一个 arg）</label>
+                      <label>{L("参数（每行一个 arg）", "Arguments (one per line)")}</label>
                       <textarea
                         className="lib-textarea"
                         style={{ minHeight: 84 }}
@@ -2384,7 +2424,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       />
                     </div>
                     <div className="lib-field">
-                      <label>环境变量（每行 KEY=VALUE）</label>
+                      <label>{L("环境变量（每行 KEY=VALUE）", "Environment (KEY=VALUE per line)")}</label>
                       <textarea
                         className="lib-textarea"
                         style={{ minHeight: 84 }}
@@ -2397,7 +2437,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 ) : (
                   <>
                     <div className="lib-field is-full">
-                      <label>服务器 URL</label>
+                      <label>{L("服务器 URL", "Server URL")}</label>
                       <input
                         className="lib-input is-mono-input"
                         value={mcpURL}
@@ -2406,7 +2446,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       />
                     </div>
                     <div className="lib-field is-full">
-                      <label>请求头（每行 KEY=VALUE）</label>
+                      <label>{L("请求头（每行 KEY=VALUE）", "Headers (KEY=VALUE per line)")}</label>
                       <textarea
                         className="lib-textarea"
                         style={{ minHeight: 72 }}
@@ -2419,17 +2459,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 )}
 
                 <div className="lib-field is-full">
-                  <label>备注（可选）</label>
+                  <label>{L("备注（可选）", "Note (optional)")}</label>
                   <input
                     className="lib-input"
                     value={mcpNote}
                     onChange={(e) => setMcpNote(e.target.value)}
-                    placeholder="说明这个 MCP 用来做什么..."
+                    placeholder={L("说明这个 MCP 用来做什么...", "Describe what this MCP does...")}
                   />
                 </div>
 
                 <div className="lib-field is-full">
-                  <label>分发给哪些 Agent</label>
+                  <label>{L("分发给哪些 Agent", "Assign to agents")}</label>
                   <AgentHandChips
                     variant="bar"
                     targets={mcpTargets}
@@ -2446,11 +2486,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   checked={mcpLocal}
                   onChange={(e) => setMcpLocal(e.target.checked)}
                 />
-                <span>仅本机有效（local）</span>
+                <span>{L("仅本机有效（local）", "Local only")}</span>
               </label>
               <div className="lib-modal-foot-acts">
                 <button type="button" className="lib-btn is-ghost" onClick={() => setMcpFormOpen(false)}>
-                  取消
+                  {L("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -2458,7 +2498,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   disabled={busy || !mcpName.trim()}
                   onClick={() => void handleSaveMCP()}
                 >
-                  保存并同步
+                  {L("保存并同步", "Save & sync")}
                 </button>
               </div>
             </div>
@@ -2487,13 +2527,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       {browserGuideOpen &&
         (() => {
           const isMac = isMacPlatform();
-          const fileMgrName = isMac ? "访达" : "文件夹";
-          const shortcutOpenUrl = isMac ? "⌘L → ⌘V → 回车" : "Ctrl+L → Ctrl+V → 回车";
+          const fileMgrName = isMac ? L("访达", "Finder") : L("文件夹", "Folder");
+          const shortcutOpenUrl = isMac ? L("⌘L → ⌘V → 回车", "⌘L → ⌘V → Enter") : L("Ctrl+L → Ctrl+V → 回车", "Ctrl+L → Ctrl+V → Enter");
           const detected = browserStatus?.detectedBrowsers ?? [];
           const activeBrowser =
             detected.find((b) => b.id === selectedBrowserId) ?? detected[0] ?? null;
           const targetId = activeBrowser?.id || browserOpenResult?.browserId || "";
-          const targetName = activeBrowser?.name || browserOpenResult?.browserName || "浏览器";
+          const targetName = activeBrowser?.name || browserOpenResult?.browserName || L("浏览器", "Browser");
           const targetUrl =
             activeBrowser?.extensionsUrl ||
             browserOpenResult?.extensionsUrl ||
@@ -2552,7 +2592,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="lib-modal-head">
-                  <span className="lib-modal-title">安装 Clowder Browser 扩展</span>
+                  <span className="lib-modal-title">{L("安装 Clowder Browser 扩展", "Install Clowder Browser Extension")}</span>
                   <button
                     type="button"
                     className="lib-icon-btn"
@@ -2564,7 +2604,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 <div className="lib-modal-body lib-guide-steps">
                   {detected.length > 0 && (
                     <div className="lib-guide-browsers">
-                      <span className="lib-guide-browsers-label">目标浏览器</span>
+                      <span className="lib-guide-browsers-label">{L("目标浏览器", "Target browser")}</span>
                       <div className="lib-guide-browsers-list">
                         {detected.map((b) => {
                           const isSelected = activeBrowser?.id === b.id;
@@ -2582,7 +2622,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             >
                               {b.running && <span className="lib-guide-running-dot" />}
                               <span>{b.name}</span>
-                              {b.running && <span className="lib-guide-browser-meta">运行中</span>}
+                              {b.running && <span className="lib-guide-browser-meta">{L("运行中", "Running")}</span>}
                             </button>
                           );
                         })}
@@ -2595,10 +2635,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       <Check size={12} />
                     </span>
                     <div className="lib-guide-step-body">
-                      <div className="lib-guide-step-title">已释放扩展并写入各 Agent 的 MCP 配置</div>
+                      <div className="lib-guide-step-title">{L("已释放扩展并写入各 Agent 的 MCP 配置", "Extension extracted and MCP config synced to agents")}</div>
                       <div className="lib-guide-inline-row">
                         <span className="lib-aside">
-                          目录：
+                          {L("目录：", "Directory: ")}
                           <span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>
                         </span>
                         {browserStatus?.extensionDir && (
@@ -2610,12 +2650,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             {guideCopiedKey === "dir" ? (
                               <>
                                 <Check size={11} />
-                                <span>已复制路径</span>
+                                <span>{L("已复制路径", "Path copied")}</span>
                               </>
                             ) : (
                               <>
                                 <Copy size={11} />
-                                <span>复制路径</span>
+                                <span>{L("复制路径", "Copy path")}</span>
                               </>
                             )}
                           </button>
@@ -2631,16 +2671,25 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                     <div className="lib-guide-step-body">
                       <div className="lib-guide-step-title">
                         {openedDirectly
-                          ? `在 ${targetName} 扩展页拖入文件夹`
-                          : `在 ${targetName} 打开扩展页并拖入文件夹`}
+                          ? L(`在 ${targetName} 扩展页拖入文件夹`, `Drag the folder onto ${targetName}'s extensions page`)
+                          : L(`在 ${targetName} 打开扩展页并拖入文件夹`, `Open ${targetName}'s extensions page and drag the folder in`)}
                       </div>
                       {openedDirectly ? (
                         <div className="lib-aside">
-                          已在 {targetName} 打开{" "}
-                          <span className="lib-mono">{targetUrl}</span> 并弹出{fileMgrName}。
-                          开启右上角「开发者模式」，将{" "}
-                          <span className="lib-mono">Clowder Browser Extension</span>{" "}
-                          文件夹直接拖进浏览器窗口即可。
+                          {L(
+                            <>
+                              已在 {targetName} 打开{" "}
+                              <span className="lib-mono">{targetUrl}</span> 并弹出{fileMgrName}。
+                              开启右上角「开发者模式」，将{" "}
+                              <span className="lib-mono">Clowder Browser Extension</span>{" "}
+                              文件夹直接拖进浏览器窗口即可。
+                            </>,
+                            <>
+                              Opened <span className="lib-mono">{targetUrl}</span> in {targetName} and revealed {fileMgrName}.
+                              Enable Developer Mode in the top right, then drag the{" "}
+                              <span className="lib-mono">Clowder Browser Extension</span> folder into the browser window.
+                            </>,
+                          )}
                         </div>
                       ) : (
                         <>
@@ -2654,22 +2703,32 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               {guideCopiedKey === "url" || copiedAutomatically ? (
                                 <>
                                   <Check size={12} />
-                                  <span>{guideCopiedKey === "url" ? "已复制" : "已自动复制"}</span>
+                                  <span>{guideCopiedKey === "url" ? L("已复制", "Copied") : L("已自动复制", "Auto-copied")}</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy size={12} />
-                                  <span>复制地址</span>
+                                  <span>{L("复制地址", "Copy URL")}</span>
                                 </>
                               )}
                             </button>
                           </div>
                           <div className="lib-aside">
-                            点下方按钮打开文件夹并切到 {targetName}，地址栏粘贴回车（
-                            <span className="lib-mono">{shortcutOpenUrl}</span>
-                            ），开启右上角「开发者模式」，再把{" "}
-                            <span className="lib-mono">Clowder Browser Extension</span>{" "}
-                            文件夹拖进去即可。
+                            {L(
+                              <>
+                                点下方按钮打开文件夹并切到 {targetName}，地址栏粘贴回车（
+                                <span className="lib-mono">{shortcutOpenUrl}</span>
+                                ），开启右上角「开发者模式」，再把{" "}
+                                <span className="lib-mono">Clowder Browser Extension</span>{" "}
+                                文件夹拖进去即可。
+                              </>,
+                              <>
+                                Click below to open the folder and switch to {targetName}. Paste in the address bar (
+                                <span className="lib-mono">{shortcutOpenUrl}</span>
+                                ), enable Developer Mode in the top right, then drag the{" "}
+                                <span className="lib-mono">Clowder Browser Extension</span> folder into the page.
+                              </>,
+                            )}
                           </div>
                         </>
                       )}
@@ -2682,8 +2741,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           <ExternalLink size={12} />
                           <span>
                             {openedDirectly
-                              ? `再次打开 ${targetName} 与${fileMgrName}`
-                              : `切到 ${targetName} 并打开${fileMgrName}`}
+                              ? L(`再次打开 ${targetName} 与${fileMgrName}`, `Reopen ${targetName} & ${fileMgrName}`)
+                              : L(`切到 ${targetName} 并打开${fileMgrName}`, `Switch to ${targetName} & open ${fileMgrName}`)}
                           </span>
                         </button>
                         <button
@@ -2692,7 +2751,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           onClick={() => void revealFolderOnly()}
                         >
                           <FolderOpen size={12} />
-                          <span>仅打开文件夹</span>
+                          <span>{L("仅打开文件夹", "Open folder only")}</span>
                         </button>
                       </div>
                     </div>
@@ -2705,13 +2764,16 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                     <div className="lib-guide-step-body">
                       <div className="lib-guide-step-title">
                         {browserStatus?.connected
-                          ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")}，可以开始使用了`
-                          : "正在自动检测浏览器扩展连接…"}
+                          ? L(
+                              `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")}，可以开始使用了`,
+                              `Connected to ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")} — ready to use`,
+                            )
+                          : L("正在自动检测浏览器扩展连接…", "Waiting for browser extension connection…")}
                       </div>
                       <div className="lib-aside">
                         {browserStatus?.connected
-                          ? "Agent 打开的页面会自动归入 Clowder 标签组并在空闲或退出时自动关闭。"
-                          : "拖入完成后无需刷新，这里会自动亮绿灯。"}
+                          ? L("Agent 打开的页面会自动归入 Clowder 标签组并在空闲或退出时自动关闭。", "Tabs opened by agents stay in a Clowder tab group and close automatically when idle or done.")
+                          : L("拖入完成后无需刷新，这里会自动亮绿灯。", "Once dropped in, this indicator turns green automatically.")}
                       </div>
                     </div>
                   </div>
@@ -2722,7 +2784,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                     className={`lib-btn${browserStatus?.connected ? " is-primary" : ""}`}
                     onClick={() => setBrowserGuideOpen(false)}
                   >
-                    {browserStatus?.connected ? "完成" : "稍后再装"}
+                    {browserStatus?.connected ? L("完成", "Done") : L("稍后再装", "Install later")}
                   </button>
                 </div>
               </div>
@@ -2739,7 +2801,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             onClick={(e) => e.stopPropagation()}
           >
             <div className="lib-modal-head">
-              <span className="lib-modal-title">卸载 Clowder Browser</span>
+              <span className="lib-modal-title">{L("卸载 Clowder Browser", "Uninstall Clowder Browser")}</span>
               <button
                 type="button"
                 className="lib-icon-btn"
@@ -2750,8 +2812,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             </div>
             <div className="lib-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="lib-summary-box">
-                <div>• 关闭所有由 Agent 打开的托管标签页</div>
-                <div>• 从资源库及所有本机 Agent 配置中安全撤回 clowder-browser</div>
+                <div>{L("• 关闭所有由 Agent 打开的托管标签页", "• Close all managed tabs opened by agents")}</div>
+                <div>{L("• 从资源库及所有本机 Agent 配置中安全撤回 clowder-browser", "• Safely remove clowder-browser from Library and all local agent configs")}</div>
               </div>
               <label className="lib-check-label">
                 <input
@@ -2764,8 +2826,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   }
                 />
                 <span>
-                  同时删除本地扩展目录（
-                  <span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>）
+                  {L(
+                    <>同时删除本地扩展目录（<span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>）</>,
+                    <>Also delete local extension folder (<span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>)</>,
+                  )}
                 </span>
               </label>
               <label className="lib-check-label">
@@ -2778,7 +2842,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                     )
                   }
                 />
-                <span>在 Chrome 中定位该扩展详情页，方便点「移除」彻底清理</span>
+                <span>{L("在 Chrome 中定位该扩展详情页，方便点「移除」彻底清理", "Open the extension page in Chrome so you can click Remove")}</span>
               </label>
             </div>
             <div className="lib-modal-foot">
@@ -2787,7 +2851,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 className="lib-btn is-ghost"
                 onClick={() => setBrowserUninstallModal(null)}
               >
-                取消
+                {L("取消", "Cancel")}
               </button>
               <button
                 type="button"
@@ -2795,7 +2859,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 disabled={busy}
                 onClick={() => void handleConfirmUninstallBrowser()}
               >
-                确认卸载
+                {L("确认卸载", "Confirm uninstall")}
               </button>
             </div>
           </div>
@@ -2821,20 +2885,23 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             onClick={(e) => e.stopPropagation()}
           >
             <div className="lib-modal-head">
-              <span className="lib-modal-title">从 Magpie 导入并接管资源库</span>
+              <span className="lib-modal-title">{L("从 Magpie 导入并接管资源库", "Import & Take Over Library from Magpie")}</span>
               <button type="button" className="lib-icon-btn" onClick={() => setMagpieModal(null)}>
                 <X size={15} />
               </button>
             </div>
             <div className="lib-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ fontSize: 13 }}>
-                已扫描 <span className="lib-mono">{tildePath(magpieModal.preview?.sourceDir)}</span>：
+                {L(
+                  <>已扫描 <span className="lib-mono">{tildePath(magpieModal.preview?.sourceDir)}</span>：</>,
+                  <>Scanned <span className="lib-mono">{tildePath(magpieModal.preview?.sourceDir)}</span>:</>,
+                )}
               </div>
               <div className="lib-summary-box">
-                <div>• 指令集：{magpieModal.preview?.setsImported ?? 0} 套</div>
-                <div>• MCP 服务器：{magpieModal.preview?.mcpImported ?? 0} 个</div>
-                <div>• Skills：{magpieModal.preview?.skillsImported ?? 0} 个</div>
-                <div>• 项目配置：{magpieModal.preview?.projectsImported ?? 0} 个</div>
+                <div>{L(`• 指令集：${magpieModal.preview?.setsImported ?? 0} 套`, `• Instruction sets: ${magpieModal.preview?.setsImported ?? 0}`)}</div>
+                <div>{L(`• MCP 服务器：${magpieModal.preview?.mcpImported ?? 0} 个`, `• MCP servers: ${magpieModal.preview?.mcpImported ?? 0}`)}</div>
+                <div>{L(`• Skills：${magpieModal.preview?.skillsImported ?? 0} 个`, `• Skills: ${magpieModal.preview?.skillsImported ?? 0}`)}</div>
+                <div>{L(`• 项目配置：${magpieModal.preview?.projectsImported ?? 0} 个`, `• Project configs: ${magpieModal.preview?.projectsImported ?? 0}`)}</div>
               </div>
               <label className="lib-check-label" style={{ alignItems: "flex-start" }}>
                 <input
@@ -2846,20 +2913,23 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   }
                 />
                 <span>
-                  导入后立即执行一次接管同步（原地替换旧的 Magpie 标记块与软链，保留各 Agent 自有配置，修改前自动备份）
+                  {L(
+                    "导入后立即执行一次接管同步（原地替换旧的 Magpie 标记块与软链，保留各 Agent 自有配置，修改前自动备份）",
+                    "Run a takeover sync right after import (replaces old Magpie marker blocks and symlinks in place while preserving each agent's own settings, backed up first)",
+                  )}
                 </span>
               </label>
             </div>
             <div className="lib-modal-foot">
               <button type="button" className="lib-btn is-ghost" onClick={() => setMagpieModal(null)}>
-                取消
+                {L("取消", "Cancel")}
               </button>
               <button
                 type="button"
                 className="lib-btn is-primary"
                 onClick={() => void handleConfirmMagpieImport()}
               >
-                确认导入
+                {L("确认导入", "Confirm import")}
               </button>
             </div>
           </div>

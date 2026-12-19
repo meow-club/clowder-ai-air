@@ -9,6 +9,7 @@ import {
   type ActivePluginSlot,
 } from "../lib/activePlugins";
 import { api, subscribeGlobalEvents } from "../lib/api";
+import { tr, useI18n } from "../lib/i18n";
 import { handlePluginCopyText } from "../lib/pluginCopyText";
 import { handlePluginState } from "../lib/pluginState";
 import { useUIStyle } from "../lib/uiStyle";
@@ -46,28 +47,29 @@ export function useContentProvider(fileName?: string): ActivePluginSlot | null {
   return findContentProvider(useActivePlugins(), fileName);
 }
 async function digestHex(bytes: ArrayBuffer): Promise<string> {
-  if (!crypto?.subtle) throw new Error("当前环境不支持文件校验");
+  if (!crypto?.subtle) throw new Error(tr("当前环境不支持文件校验", "File checksum is unavailable in this environment"));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 // Only host-selected topic-file / work-snapshot endpoints are readable; plugin messages never supply URLs.
 async function fetchSource(src: ContentSource): Promise<{ bytes: ArrayBuffer; sha256: string }> {
-  if (!src.url.startsWith("/api/v1/") || /[\\\s]/.test(src.url)) throw new Error("文件地址无效");
+  if (!src.url.startsWith("/api/v1/") || /[\\\s]/.test(src.url)) throw new Error(tr("文件地址无效", "Invalid file URL"));
   const u = new URL(src.url, location.origin);
   const ok = u.origin === location.origin && !u.username && !u.password &&
     ((/^\/api\/v1\/topics\/[^/]+\/file$/.test(u.pathname) && Boolean(u.searchParams.get("path")) && (u.searchParams.get("download") === "1" || u.searchParams.get("raw") === "1")) ||
       (/^\/api\/v1\/works\/[^/]+\/versions\/\d+\/raw$/.test(u.pathname) && (!u.search || u.searchParams.get("download") === "1")));
-  if (!ok) throw new Error("文件地址无效");
-  if (typeof src.size === "number" && src.size > MAX_BYTES) throw new Error("文件超过 32 MiB");
+  if (!ok) throw new Error(tr("文件地址无效", "Invalid file URL"));
+  if (typeof src.size === "number" && src.size > MAX_BYTES) throw new Error(tr("文件超过 32 MiB", "File exceeds 32 MiB"));
   const res = await fetch(u.pathname + u.search, { cache: "no-store", credentials: "same-origin", redirect: "error" });
-  if (!res.ok) throw new Error(`无法读取文件 (${res.status})`);
-  if (Number(res.headers.get("content-length") || 0) > MAX_BYTES) throw new Error("文件超过 32 MiB");
+  if (!res.ok) throw new Error(tr(`无法读取文件 (${res.status})`, `Unable to read file (${res.status})`));
+  if (Number(res.headers.get("content-length") || 0) > MAX_BYTES) throw new Error(tr("文件超过 32 MiB", "File exceeds 32 MiB"));
   const bytes = await res.arrayBuffer();
-  if (bytes.byteLength > MAX_BYTES) throw new Error("文件超过 32 MiB");
+  if (bytes.byteLength > MAX_BYTES) throw new Error(tr("文件超过 32 MiB", "File exceeds 32 MiB"));
   return { bytes, sha256: await digestHex(bytes) };
 }
 interface PluginViewFrameProps { mode: "composer_toolbar" | "sidebar_nav" | "content_provider"; pluginId: string; entry: string; title: string; className?: string; source?: ContentSource | null; onInsertText?: (text: string) => void; onClose?: () => void; onOpenWork?: (workId: string, version?: number) => void }
 export function PluginViewFrame({ mode, pluginId, entry, title, className, source = null, onInsertText, onClose, onOpenWork }: PluginViewFrameProps) {
+  const { L } = useI18n();
   const { uiStyle } = useUIStyle();
   const [theme, setTheme] = useState<"light" | "dark">(() => (document.documentElement.dataset.theme === "dark" ? "dark" : "light"));
   useEffect(() => {
@@ -94,8 +96,8 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
       const run = async () => {
         const props = latest.current, s = props.source;
         if (intent === "insertComposerText") {
-          if (props.mode !== "composer_toolbar") return reply(false, "当前挂点不支持该操作");
-          if (typeof data.text !== "string" || !data.text || data.text.length > 8000) return reply(false, "文本无效或过长");
+          if (props.mode !== "composer_toolbar") return reply(false, tr("当前挂点不支持该操作", "This action isn't supported in this slot"));
+          if (typeof data.text !== "string" || !data.text || data.text.length > 8000) return reply(false, tr("文本无效或过长", "Invalid or overly long text"));
           reply(true, null); props.onInsertText?.(data.text); props.onClose?.(); return;
         }
         if (intent === "readPluginState" || intent === "writePluginState") {
@@ -111,40 +113,40 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
             return reply(true, { hostVersion: String(h.version ?? "").trim().slice(0, 64), os: String(h.os ?? "").trim().slice(0, 32) });
           }
           if (props.mode === "content_provider") {
-            if (!s?.url || !s.name) return reply(false, "未选择可读取的文件");
+            if (!s?.url || !s.name) return reply(false, tr("未选择可读取的文件", "No readable file selected"));
             const file = await fetchSource(s);
             if (!alive()) return;
             return reply(true, { file: { name: s.name, sha256: file.sha256, bytes: file.bytes } });
           }
-          return reply(false, "当前挂点不支持该操作");
+          return reply(false, tr("当前挂点不支持该操作", "This action isn't supported in this slot"));
         }
         if (intent === "openWork") {
-          if (props.mode !== "content_provider" || !s?.url || !s.name.toLowerCase().endsWith(".docx")) return reply(false, "仅支持正在查看的 DOCX 文档");
+          if (props.mode !== "content_provider" || !s?.url || !s.name.toLowerCase().endsWith(".docx")) return reply(false, tr("仅支持正在查看的 DOCX 文档", "Only supported for the currently viewed DOCX document"));
           const { sha256, bytes } = data;
-          if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || !(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) return reply(false, "修订文件无效或超过 32 MiB");
+          if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || !(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) return reply(false, tr("修订文件无效或超过 32 MiB", "Revised file is invalid or exceeds 32 MiB"));
           if (!alive()) return;
           const current = await fetchSource(s);
           if (!alive()) return;
-          if (current.sha256 !== sha256) return reply(false, "原件已变化，请重新打开文档");
-          if (!window.confirm(`将「${s.name}」的修订副本存入作品库？原文件不会被修改。`)) return reply(false, "已取消");
+          if (current.sha256 !== sha256) return reply(false, tr("原件已变化，请重新打开文档", "Original file changed — please reopen the document"));
+          if (!window.confirm(tr(`将「${s.name}」的修订副本存入作品库？原文件不会被修改。`, `Save a revised copy of “${s.name}” to Works? The original file will not be modified.`))) return reply(false, tr("已取消", "Cancelled"));
           if (!alive()) return;
           const stem = s.name.replace(/\.[^.]+$/, "") || "document", form = new FormData();
-          form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), `${stem}-修订.docx`);
+          form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), tr(`${stem}-修订.docx`, `${stem}-revised.docx`));
           form.append("slug", `doc-${sha256.slice(0, 12)}-${stem}`);
-          form.append("title", `${stem}（修订）`); form.append("note", "插件导出修订副本");
+          form.append("title", tr(`${stem}（修订）`, `${stem} (Revised)`)); form.append("note", tr("插件导出修订副本", "Revised copy exported by plugin"));
           const res = await fetch("/api/v1/works", { method: "POST", body: form });
-          if (!res.ok) throw new Error(`保存作品失败 (${res.status})`);
+          if (!res.ok) throw new Error(tr(`保存作品失败 (${res.status})`, `Failed to save work (${res.status})`));
           const out = (await res.json()) as { work?: { id?: string }; version?: { version?: number } };
           const workId = out.work?.id;
-          if (typeof workId !== "string" || !workId) throw new Error("没有收到作品编号");
+          if (typeof workId !== "string" || !workId) throw new Error(tr("没有收到作品编号", "Missing work ID in response"));
           if (!alive()) return;
           reply(true, { workId });
           window.setTimeout(() => { if (alive()) latest.current.onOpenWork?.(workId, out.version?.version); }, 1000);
           return;
         }
-        reply(false, "不支持的操作");
+        reply(false, tr("不支持的操作", "Unsupported action"));
       };
-      void run().catch((err) => reply(false, err instanceof Error ? err.message : "操作失败，请稍后重试"));
+      void run().catch((err) => reply(false, err instanceof Error ? err.message : tr("操作失败，请稍后重试", "Action failed. Please try again.")));
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -165,6 +167,6 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
   );
   if (mode !== "sidebar_nav") return frame;
   return (
-    <section className="plugin-panel"><header className="plugin-panel-head"><span className="plugin-panel-title">{title}</span><button type="button" className="plugin-panel-close" aria-label="关闭面板" title="关闭面板" onClick={onClose}><X size={14} /></button></header>{frame}</section>
+    <section className="plugin-panel"><header className="plugin-panel-head"><span className="plugin-panel-title">{title}</span><button type="button" className="plugin-panel-close" aria-label={L("关闭面板", "Close panel")} title={L("关闭面板", "Close panel")} onClick={onClose}><X size={14} /></button></header>{frame}</section>
   );
 }

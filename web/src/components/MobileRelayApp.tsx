@@ -73,12 +73,13 @@ import {
 } from "../lib/uiStyle";
 import {
   I18nContext,
-  createTranslator,
+  createI18nContextValue,
   detectBrowserLocale,
   normalizeLocalePref,
   normalizeResolvedLocale,
   readCachedLocale,
   syncDocumentLang,
+  tr,
   writeCachedLocale,
 } from "../lib/i18n";
 import {
@@ -189,13 +190,14 @@ function topicStatusLabel(
   status: Topic["status"] | undefined,
   online: boolean,
   statusKnown: boolean,
+  locale: Locale,
 ): string {
-  if (!statusKnown) return "连接中…";
-  if (!online) return "离线";
-  if (status === "working") return "干活中";
-  if (status === "needs_reply") return "等你回复";
-  if (status === "error") return "出错了";
-  return "在线";
+  if (!statusKnown) return tr("连接中…", "Connecting…", locale);
+  if (!online) return tr("离线", "Offline", locale);
+  if (status === "working") return tr("干活中", "Working", locale);
+  if (status === "needs_reply") return tr("等你回复", "Needs reply", locale);
+  if (status === "error") return tr("出错了", "Error", locale);
+  return tr("在线", "Online", locale);
 }
 
 export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
@@ -438,14 +440,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   }, [activeHostId]);
 
   const i18nCtxValue = useMemo(
-    () => ({
-      locale: localePref,
-      resolvedLocale,
-      isEn: resolvedLocale === "en",
-      t: createTranslator(resolvedLocale),
-    }),
+    () => createI18nContextValue(localePref, resolvedLocale),
     [localePref, resolvedLocale],
   );
+  const L = i18nCtxValue.L;
 
   const loadActiveHostData = useCallback(async () => {
     const reqHostId = activeHostId;
@@ -794,7 +792,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setOldestSeq(nextOldest);
     } catch {
       prependAnchorRef.current = null;
-      showToast("加载更早消息失败");
+      showToast(L("加载更早消息失败", "Failed to load earlier messages"));
     } finally {
       setLoadingOlder(false);
     }
@@ -810,6 +808,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     topicQueue,
     topicWorks,
     showToast,
+    L,
   ]);
 
   // Auto-load older messages when scrolling near top
@@ -964,7 +963,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
   const handleSendMessage = useCallback(
     async (content: string, attachmentIds: string[], delivery?: DeliveryMode) => {
-      if (!activeTopic) throw new Error("当前没有选中的话题");
+      if (!activeTopic) throw new Error(L("当前没有选中的话题", "No topic selected"));
       isPinnedBottomRef.current = true;
       const res = await api.postMessage(activeTopic.id, content, {
         attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
@@ -975,7 +974,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       }
       return { queued: Boolean(res.queued) };
     },
-    [activeTopic],
+    [activeTopic, L],
   );
 
   const handleCancelTopic = useCallback(
@@ -984,12 +983,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       try {
         const res = await api.cancelTopic(activeTopic.id, { keepQueue, agentId });
         if (res.queue) setTopicQueue(res.queue);
-        showToast(agentId ? "已停止该成员" : "已停止当前运行");
+        showToast(agentId ? L("已停止该成员", "Member stopped") : L("已停止当前运行", "Stopped"));
       } catch (e) {
-        showToast(e instanceof Error ? e.message : "停止失败");
+        showToast(e instanceof Error ? e.message : L("停止失败", "Failed to stop"));
       }
     },
-    [activeTopic, showToast],
+    [activeTopic, showToast, L],
   );
 
   const handleDismissStatus = useCallback(async () => {
@@ -997,12 +996,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     try {
       const updated = await api.dismissNeedsReply(activeTopic.id);
       setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast("已标为已知晓");
+      showToast(L("已标为已知晓", "Marked as acknowledged"));
       void refreshAllHostsInbox();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "操作失败");
+      showToast(e instanceof Error ? e.message : L("操作失败", "Action failed"));
     }
-  }, [activeTopic, showToast, refreshAllHostsInbox]);
+  }, [activeTopic, showToast, refreshAllHostsInbox, L]);
 
   const handleChangeAgentEfforts = useCallback(
     async (nextEfforts: Record<string, string>) => {
@@ -1011,10 +1010,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         const updated = await api.updateTopic(activeTopic.id, { agentEfforts: nextEfforts });
         setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
       } catch (e) {
-        showToast(e instanceof Error ? e.message : "调整思考强度失败");
+        showToast(
+          e instanceof Error ? e.message : L("调整思考强度失败", "Failed to update reasoning effort"),
+        );
       }
     },
-    [activeTopic, showToast],
+    [activeTopic, showToast, L],
   );
 
   const selectTopic = useCallback(
@@ -1077,9 +1078,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       selectTopic(created.id);
       setMessagesTopicId(created.id);
       setMessagesLoading(false);
-      showToast("已创建新话题");
+      showToast(L("已创建新话题", "Topic created"));
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "创建话题失败");
+      showToast(e instanceof Error ? e.message : L("创建话题失败", "Failed to create topic"));
     } finally {
       setCreatingTopic(false);
     }
@@ -1099,9 +1100,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       const nextLead = activeTopic.leadAgentId === agentId ? "" : agentId;
       const updated = await api.updateTopic(activeTopic.id, { leadAgentId: nextLead });
       setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(nextLead ? "已更新本话题统筹" : "已取消本话题统筹");
+      showToast(nextLead ? L("已更新本话题统筹", "Topic lead updated") : L("已取消本话题统筹", "Topic lead cleared"));
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "设置失败");
+      showToast(e instanceof Error ? e.message : L("设置失败", "Failed to update"));
     } finally {
       setTopicSettingsBusy(false);
     }
@@ -1114,9 +1115,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       const nextEnabled = !activeTopic.endlessMode;
       const updated = await api.updateTopic(activeTopic.id, { endlessMode: nextEnabled });
       setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(nextEnabled ? "已开启无穷模式" : "已关闭无穷模式");
+      showToast(nextEnabled ? L("已开启无穷模式", "Endless mode enabled") : L("已关闭无穷模式", "Endless mode disabled"));
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "切换失败");
+      showToast(e instanceof Error ? e.message : L("切换失败", "Failed to toggle"));
     } finally {
       setTopicSettingsBusy(false);
     }
@@ -1130,9 +1131,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         endlessGoal: endlessGoalDraft.trim(),
       });
       setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast("已保存无穷目标");
+      showToast(L("已保存无穷目标", "Endless goal saved"));
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "保存失败");
+      showToast(e instanceof Error ? e.message : L("保存失败", "Failed to save"));
     } finally {
       setTopicSettingsBusy(false);
     }
@@ -1145,9 +1146,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     try {
       const updated = await api.updateTopic(activeTopic.id, { title: clean });
       setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast("已更新标题");
+      showToast(L("已更新标题", "Title updated"));
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "更新标题失败");
+      showToast(e instanceof Error ? e.message : L("更新标题失败", "Failed to update title"));
     } finally {
       setTopicSettingsBusy(false);
     }
@@ -1159,9 +1160,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     try {
       const updated = await api.updateTopic(activeTopic.id, { pinned: !activeTopic.pinned });
       setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(updated.pinned ? "已置顶话题" : "已取消置顶");
+      showToast(updated.pinned ? L("已置顶话题", "Topic pinned") : L("已取消置顶", "Topic unpinned"));
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "操作失败");
+      showToast(e instanceof Error ? e.message : L("操作失败", "Action failed"));
     } finally {
       setTopicSettingsBusy(false);
     }
@@ -1180,9 +1181,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       } else {
         setActiveTopicId("");
       }
-      showToast("已归档话题");
+      showToast(L("已归档话题", "Topic archived"));
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "归档失败");
+      showToast(e instanceof Error ? e.message : L("归档失败", "Failed to archive"));
     } finally {
       setTopicSettingsBusy(false);
     }
@@ -1206,13 +1207,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           setFilePreviewData(data);
         })
         .catch((e) => {
-          setFilePreviewError(e instanceof Error ? e.message : "读取文件失败");
+          setFilePreviewError(e instanceof Error ? e.message : L("读取文件失败", "Failed to load file"));
         })
         .finally(() => {
           setFilePreviewLoading(false);
         });
     },
-    [activeTopic],
+    [activeTopic, L],
   );
 
   const handleResolveApproval = useCallback(
@@ -1222,27 +1223,32 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     ) => {
       const updated = await api.resolveApproval(approvalId, {
         ...body,
-        decidedBy: "手机端",
+        decidedBy: L("手机端", "Mobile"),
       });
       setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
-      showToast("已回执");
+      showToast(L("已回执", "Submitted"));
       void refreshAllHostsInbox();
     },
-    [refreshAllHostsInbox, showToast],
+    [refreshAllHostsInbox, showToast, L],
   );
 
   const handleResolveDecision = useCallback(
     async (msgId: string, option: string) => {
       if (!activeTopic) return;
       try {
-        const updated = await api.resolveDecision(activeTopic.id, msgId, option, "手机端");
+        const updated = await api.resolveDecision(
+          activeTopic.id,
+          msgId,
+          option,
+          L("手机端", "Mobile"),
+        );
         setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-        showToast(`已拍板：${option}`);
+        showToast(L(`已拍板：${option}`, `Decided: ${option}`));
       } catch (e) {
-        showToast(e instanceof Error ? e.message : "拍板失败");
+        showToast(e instanceof Error ? e.message : L("拍板失败", "Decision failed"));
       }
     },
-    [activeTopic, showToast],
+    [activeTopic, showToast, L],
   );
 
   const handleFillComposer = useCallback((text: string) => {
@@ -1257,7 +1263,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     if (!apr || resolvingAprId) return;
     setResolvingAprId(apr.id);
     try {
-      const payload = { ...body, decidedBy: "手机端" };
+      const payload = { ...body, decidedBy: L("手机端", "Mobile") };
       if (entry.hostId === activeHost?.deviceId) {
         const updated = await api.resolveApproval(apr.id, payload);
         setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
@@ -1274,11 +1280,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
       }
       showToast(
-        body.option ? `已选：${body.option}` : body.decision === "approve" ? "已批准" : "已拒绝",
+        body.option
+          ? L(`已选：${body.option}`, `Selected: ${body.option}`)
+          : body.decision === "approve"
+            ? L("已批准", "Approved")
+            : L("已拒绝", "Rejected"),
       );
       await refreshAllHostsInbox();
     } catch (e) {
-      showToast(e instanceof Error ? e.message : "操作失败");
+      showToast(e instanceof Error ? e.message : L("操作失败", "Action failed"));
     } finally {
       setResolvingAprId("");
     }
@@ -1293,7 +1303,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       const host = await relayClient.pairFromPayload(text);
       setPairInput("");
       setSheet("none");
-      showToast(`已加密配对：${host.deviceName}`);
+      showToast(L(`已加密配对：${host.deviceName}`, `Paired (E2EE): ${host.deviceName}`));
     } catch (e) {
       setPairError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1327,7 +1337,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       }
     ).BarcodeDetector;
     if (!DetectorCtor || !navigator.mediaDevices?.getUserMedia) {
-      setPairError("当前浏览器不支持网页直扫，请直接用手机系统相机扫二维码，或粘贴配对链接。");
+      setPairError(
+        L(
+          "当前浏览器不支持网页直扫，请直接用手机系统相机扫二维码，或粘贴配对链接。",
+          "In-browser QR scanning is not supported here. Scan the QR code with your phone's camera app or paste the pairing link.",
+        ),
+      );
       return;
     }
     try {
@@ -1368,7 +1383,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         void tick();
       }, 60);
     } catch {
-      setPairError("无法打开相机权限，请直接用手机系统相机扫描电脑端二维码。");
+      setPairError(
+        L(
+          "无法打开相机权限，请直接用手机系统相机扫描电脑端二维码。",
+          "Could not access camera. Scan the desktop QR code with your phone's camera app instead.",
+        ),
+      );
       setScanning(false);
     }
   };
@@ -1470,13 +1490,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           <span className="m-bs-row-main">
             <span className="m-bs-row-title-line">
               {t.pinned && <Pin size={11} className="m-topic-pin-ico" />}
-              <span className="m-bs-row-title">{t.title || "未命名话题"}</span>
+              <span className="m-bs-row-title">{t.title || L("未命名话题", "Untitled topic")}</span>
               {t.endlessMode && (
                 <InfinityIcon size={12} className="m-topic-endless-ico" />
               )}
             </span>
             <span className={`m-bs-row-sub${t.status === "error" ? " is-err" : ""}`}>
-              {primaryProj ? `${primaryProj.name}${t.needsReplyNote || t.statusNote ? ` · ${t.needsReplyNote || t.statusNote}` : ""}` : (t.needsReplyNote || t.statusNote || "纯讨论")}
+              {primaryProj
+                ? `${primaryProj.name}${t.needsReplyNote || t.statusNote ? ` · ${t.needsReplyNote || t.statusNote}` : ""}`
+                : (t.needsReplyNote || t.statusNote || L("纯讨论", "General"))}
             </span>
           </span>
           {t.unreadCount > 0 ? (
@@ -1507,11 +1529,11 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               type="button"
               className="m-head-txt"
               onClick={() => setSheet("topics")}
-              aria-label="切换话题或电脑"
+              aria-label={L("切换话题或电脑", "Switch topic or computer")}
             >
               <span className="m-head-title-line">
                 <span className="m-head-title">
-                  {activeTopic?.title || (hostLoadError ? "连接异常" : "暂无话题")}
+                  {activeTopic?.title || (hostLoadError ? L("连接异常", "Connection error") : L("暂无话题", "No topics"))}
                 </span>
                 {activeTopic?.endlessMode && (
                   <InfinityIcon size={13} className="m-head-endless-ico" />
@@ -1532,16 +1554,21 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 )}
                 <span className="m-head-sep">·</span>
                 <span>
-                  {topicStatusLabel(activeTopic?.status, activeHost.online, activeHost.statusKnown)}
+                  {topicStatusLabel(
+                    activeTopic?.status,
+                    activeHost.online,
+                    activeHost.statusKnown,
+                    resolvedLocale,
+                  )}
                 </span>
               </span>
             </button>
           ) : (
             <div className="m-head-txt">
-              <span className="m-head-title">猫咖远程工作台</span>
+              <span className="m-head-title">{L("猫咖远程工作台", "Clowder Remote")}</span>
               <span className="m-head-sub">
                 <Lock size={11} />
-                <span>端到端加密</span>
+                <span>{L("端到端加密", "End-to-end encrypted")}</span>
               </span>
             </div>
           )}
@@ -1552,10 +1579,14 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 type="button"
                 className={`m-inbox-pill${totalPendingCount === 0 ? " is-clear" : ""}`}
                 onClick={() => setSheet("inbox")}
-                aria-label={`收件箱，${totalPendingCount} 条待办`}
+                aria-label={L(`收件箱，${totalPendingCount} 条待办`, `Inbox, ${totalPendingCount} pending`)}
               >
                 <Inbox size={13} />
-                <span>{totalPendingCount > 0 ? `待办 ${totalPendingCount}` : "待办"}</span>
+                <span>
+                  {totalPendingCount > 0
+                    ? L(`待办 ${totalPendingCount}`, `Inbox ${totalPendingCount}`)
+                    : L("待办", "Inbox")}
+                </span>
               </button>
             )}
             {activeHost && activeTopic && (
@@ -1563,8 +1594,19 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 type="button"
                 className={`m-lead-btn${leadAgent ? " has-lead" : ""}`}
                 onClick={openTopicSettingsSheet}
-                title={leadAgent ? `统筹：${leadAgent.displayName}（点击调整话题设置）` : "设置本话题统筹与选项"}
-                aria-label={leadAgent ? `统筹：${leadAgent.displayName}` : "话题设置"}
+                title={
+                  leadAgent
+                    ? L(
+                        `统筹：${leadAgent.displayName}（点击调整话题设置）`,
+                        `Lead: ${leadAgent.displayName} (tap for topic settings)`,
+                      )
+                    : L("设置本话题统筹与选项", "Topic lead & settings")
+                }
+                aria-label={
+                  leadAgent
+                    ? L(`统筹：${leadAgent.displayName}`, `Lead: ${leadAgent.displayName}`)
+                    : L("话题设置", "Topic settings")
+                }
               >
                 {leadAgent ? (
                   <>
@@ -1591,9 +1633,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             )}
             <span className="m-conn-bar-txt">
               {hostConnecting
-                ? "正在重连中继…"
+                ? L("正在重连中继…", "Reconnecting to relay…")
                 : hostConfirmedOffline
-                  ? `${activeHost.deviceName} 暂时离线，重连后自动同步`
+                  ? L(
+                      `${activeHost.deviceName} 暂时离线，重连后自动同步`,
+                      `${activeHost.deviceName} is offline — will sync when back online`,
+                    )
                   : hostLoadError}
             </span>
             <button
@@ -1604,7 +1649,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 void loadActiveHostData();
               }}
             >
-              重试
+              {L("重试", "Retry")}
             </button>
           </div>
         )}
@@ -1616,14 +1661,16 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             <span className="m-status-bar-txt">
               {activeTopic.needsReplyNote ||
                 activeTopic.statusNote ||
-                (activeTopic.status === "error" ? "本话题运行出错" : "等待你的回复")}
+                (activeTopic.status === "error"
+                  ? L("本话题运行出错", "Error in this topic")
+                  : L("等待你的回复", "Waiting for your reply"))}
             </span>
             <button
               type="button"
               className="m-status-bar-btn"
               onClick={() => void handleDismissStatus()}
             >
-              已知晓
+              {L("已知晓", "Dismiss")}
             </button>
           </div>
         )}
@@ -1640,15 +1687,20 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 <div className="m-empty-ico">
                   <QrCode size={24} />
                 </div>
-                <h2>连接你的电脑猫咖</h2>
-                <p>所有通信经由端到端加密隧道直达本机，中继服务器仅盲转密文。</p>
+                <h2>{L("连接你的电脑猫咖", "Connect to your desktop Clowder")}</h2>
+                <p>
+                  {L(
+                    "所有通信经由端到端加密隧道直达本机，中继服务器仅盲转密文。",
+                    "All traffic flows through an end-to-end encrypted tunnel directly to your computer; the relay server only forwards ciphertext.",
+                  )}
+                </p>
                 <button
                   type="button"
                   className="btn primary"
                   onClick={() => setSheet("devices")}
                 >
                   <QrCode size={14} />
-                  <span>扫码配对电脑</span>
+                  <span>{L("扫码配对电脑", "Scan QR to pair")}</span>
                 </button>
               </div>
             ) : !hasLoadedContent && hostConnecting ? (
@@ -1656,16 +1708,26 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 <div className="m-empty-ico">
                   <Lock size={22} />
                 </div>
-                <h2>正在连接 {activeHost.deviceName}…</h2>
-                <p>端到端加密通道握手中，请稍候。</p>
+                <h2>{L(`正在连接 ${activeHost.deviceName}…`, `Connecting to ${activeHost.deviceName}…`)}</h2>
+                <p>{L("端到端加密通道握手中，请稍候。", "Completing end-to-end encrypted handshake…")}</p>
               </div>
             ) : !hasLoadedContent && (hostConfirmedOffline || hostLoadError) ? (
               <div className="m-empty-center">
                 <div className="m-empty-ico">
                   <Lock size={22} />
                 </div>
-                <h2>{hostConfirmedOffline ? `${activeHost.deviceName} 当前离线` : "连接暂时中断"}</h2>
-                <p>{hostLoadError || "确认目标电脑上的猫咖正在运行且已开启远程互联。"}</p>
+                <h2>
+                  {hostConfirmedOffline
+                    ? L(`${activeHost.deviceName} 当前离线`, `${activeHost.deviceName} is offline`)
+                    : L("连接暂时中断", "Connection interrupted")}
+                </h2>
+                <p>
+                  {hostLoadError ||
+                    L(
+                      "确认目标电脑上的猫咖正在运行且已开启远程互联。",
+                      "Make sure Clowder is running on your computer with remote access enabled.",
+                    )}
+                </p>
                 <div className="m-empty-btns">
                   <button
                     type="button"
@@ -1676,27 +1738,27 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     }}
                   >
                     <RefreshCw size={14} />
-                    <span>重试连接</span>
+                    <span>{L("重试连接", "Retry")}</span>
                   </button>
                   <button
                     type="button"
                     className="btn primary"
                     onClick={() => setSheet("devices")}
                   >
-                    管理设备
+                    {L("管理设备", "Manage devices")}
                   </button>
                 </div>
               </div>
             ) : messagesLoading && timelineItems.length === 0 ? (
               <div className="m-empty-center">
-                <p>正在解密同步话题…</p>
+                <p>{L("正在解密同步话题…", "Decrypting and syncing topic…")}</p>
               </div>
             ) : !activeTopic ? (
               <div className="m-empty-center">
-                <p>这台电脑还没有话题</p>
+                <p>{L("这台电脑还没有话题", "No topics on this computer yet")}</p>
                 <button type="button" className="btn primary" onClick={openNewTopicSheet}>
                   <Plus size={14} />
-                  <span>新建话题</span>
+                  <span>{L("新建话题", "New Topic")}</span>
                 </button>
               </div>
             ) : (
@@ -1709,14 +1771,19 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       disabled={loadingOlder}
                       onClick={() => void handleLoadOlderMessages()}
                     >
-                      {loadingOlder ? "正在加载更早消息…" : "加载更早消息"}
+                      {loadingOlder
+                        ? L("正在加载更早消息…", "Loading earlier messages…")
+                        : L("加载更早消息", "Load earlier messages")}
                     </button>
                   </div>
                 )}
 
                 {timelineItems.length === 0 && (
                   <div className="m-empty-topic-hint">
-                    直接输入需求，或点左下角头像呼叫成员开始对话。
+                    {L(
+                      "直接输入需求，或点左下角头像呼叫成员开始对话。",
+                      "Type a message below, or tap the avatar at bottom-left to call a member.",
+                    )}
                   </div>
                 )}
 
@@ -1771,11 +1838,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               type="button"
               className={`m-jump-bottom${hasUnreadBelow ? " has-new" : ""}`}
               onClick={() => jumpToBottom(true)}
-              aria-label={hasUnreadBelow ? "有新消息，点击回到底部" : "回到底部"}
+              aria-label={
+                hasUnreadBelow
+                  ? L("有新消息，点击回到底部", "New messages — jump to bottom")
+                  : L("回到底部", "Jump to bottom")
+              }
             >
               {hasUnreadBelow && <span className="m-jump-dot" />}
               <ArrowDown size={14} />
-              {hasUnreadBelow && <span>新消息</span>}
+              {hasUnreadBelow && <span>{L("新消息", "New")}</span>}
             </button>
           )}
         </div>
@@ -1791,7 +1862,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   onClick={() => setSheet("topics")}
                 >
                   <List size={13} />
-                  <span>话题</span>
+                  <span>{L("话题", "Topics")}</span>
                   {topics.filter((t) => !t.archived).length > 0 && (
                     <span className="m-chip-cnt">{topics.filter((t) => !t.archived).length}</span>
                   )}
@@ -1811,7 +1882,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   onClick={() => setSheet("inbox")}
                 >
                   <Inbox size={13} />
-                  <span>收件箱</span>
+                  <span>{L("收件箱", "Inbox")}</span>
                   {totalPendingCount > 0 && (
                     <span className="m-chip-cnt is-warn">{totalPendingCount}</span>
                   )}
@@ -1849,10 +1920,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         <MobileBottomSheet
           open={sheet === "topics"}
           onClose={closeSheet}
-          ariaLabel="话题与设备"
+          ariaLabel={L("话题与设备", "Topics & Devices")}
           header={
             <>
-              <h3>话题与设备</h3>
+              <h3>{L("话题与设备", "Topics & Devices")}</h3>
               <div className="m-bs-head-right">
                 <button
                   type="button"
@@ -1861,13 +1932,13 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   onClick={openNewTopicSheet}
                 >
                   <Plus size={13} />
-                  <span>新话题</span>
+                  <span>{L("新话题", "New Topic")}</span>
                 </button>
                 <button
                   type="button"
                   className="icon-btn"
                   onClick={closeSheet}
-                  aria-label="关闭"
+                  aria-label={L("关闭", "Close")}
                 >
                   <X size={16} />
                 </button>
@@ -1897,7 +1968,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               onClick={() => setSheet("devices")}
             >
               <Plus size={13} />
-              <span>配对</span>
+              <span>{L("配对", "Pair")}</span>
             </button>
           </div>
 
@@ -1906,7 +1977,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             <input
               type="text"
               enterKeyHint="search"
-              placeholder="搜索话题或项目…"
+              placeholder={L("搜索话题或项目…", "Search topics or projects…")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -1915,7 +1986,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 type="button"
                 className="icon-btn"
                 onClick={() => setSearchQuery("")}
-                aria-label="清除搜索"
+                aria-label={L("清除搜索", "Clear search")}
               >
                 <X size={13} />
               </button>
@@ -1925,11 +1996,11 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           <div className="m-filter-pills">
             {(
               [
-                { id: "all", label: "全部" },
-                { id: "active", label: "干活中" },
-                { id: "unread", label: "未读" },
-                { id: "needs_reply", label: "待处理" },
-                { id: "pinned", label: "置顶" },
+                { id: "all", label: L("全部", "All") },
+                { id: "active", label: L("干活中", "Working") },
+                { id: "unread", label: L("未读", "Unread") },
+                { id: "needs_reply", label: L("待处理", "Needs attention") },
+                { id: "pinned", label: L("置顶", "Pinned") },
               ] as const
             ).map((f) => (
               <button
@@ -1946,7 +2017,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           {activeAttentionTopics.length > 0 && (
             <>
               <div className="m-bs-sec">
-                <span>进行中与待处理</span>
+                <span>{L("进行中与待处理", "Active & Needs Attention")}</span>
                 <span>{activeAttentionTopics.length}</span>
               </div>
               <div className="m-bs-group">
@@ -1958,7 +2029,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           {recentIdleTopics.length > 0 && (
             <>
               <div className="m-bs-sec">
-                <span>最近话题</span>
+                <span>{L("最近话题", "Recent Topics")}</span>
                 <span>{recentIdleTopics.length}</span>
               </div>
               <div className="m-bs-group">
@@ -1968,7 +2039,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           )}
 
           {filteredTopics.length === 0 && (
-            <div className="m-bs-empty">没有匹配的话题</div>
+            <div className="m-bs-empty">{L("没有匹配的话题", "No matching topics")}</div>
           )}
         </MobileBottomSheet>
 
@@ -1977,15 +2048,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           open={sheet === "newTopic"}
           onClose={closeSheet}
           expandable={false}
-          ariaLabel="新建话题"
+          ariaLabel={L("新建话题", "New Topic")}
           header={
             <>
-              <h3>新建话题</h3>
+              <h3>{L("新建话题", "New Topic")}</h3>
               <button
                 type="button"
                 className="icon-btn"
                 onClick={closeSheet}
-                aria-label="关闭"
+                aria-label={L("关闭", "Close")}
               >
                 <X size={16} />
               </button>
@@ -1994,25 +2065,25 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         >
           <div className="m-bs-group m-form-card">
             <label className="m-form-field">
-              <span className="m-form-label">话题标题（可选）</span>
+              <span className="m-form-label">{L("话题标题（可选）", "Topic title (optional)")}</span>
               <input
                 type="text"
                 className="m-form-input"
-                placeholder="留空将在首条消息后自动命名…"
+                placeholder={L("留空将在首条消息后自动命名…", "Leave blank to auto-name after the first message…")}
                 value={newTopicTitle}
                 onChange={(e) => setNewTopicTitle(e.target.value)}
               />
             </label>
 
             <div className="m-form-field">
-              <span className="m-form-label">关联工作目录</span>
+              <span className="m-form-label">{L("关联工作目录", "Project directory")}</span>
               <div className="m-proj-pick-list">
                 <button
                   type="button"
                   className={`m-proj-pick-item${newTopicProjectId === "" ? " is-selected" : ""}`}
                   onClick={() => setNewTopicProjectId("")}
                 >
-                  <span className="m-proj-name">纯讨论（不挂目录）</span>
+                  <span className="m-proj-name">{L("纯讨论（不挂目录）", "General (no directory)")}</span>
                   {newTopicProjectId === "" && <Check size={14} className="m-check-ico" />}
                 </button>
                 {projects.map((p) => (
@@ -2037,7 +2108,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               onClick={() => void handleCreateTopicSubmit()}
             >
               <Plus size={14} />
-              <span>{creatingTopic ? "创建中…" : "创建并进入话题"}</span>
+              <span>{creatingTopic ? L("创建中…", "Creating…") : L("创建并进入话题", "Create & Open")}</span>
             </button>
           </div>
         </MobileBottomSheet>
@@ -2046,15 +2117,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         <MobileBottomSheet
           open={sheet === "topicSettings" && Boolean(activeTopic)}
           onClose={closeSheet}
-          ariaLabel="话题设置"
+          ariaLabel={L("话题设置", "Topic Settings")}
           header={
             <>
-              <h3>话题设置</h3>
+              <h3>{L("话题设置", "Topic Settings")}</h3>
               <button
                 type="button"
                 className="icon-btn"
                 onClick={closeSheet}
-                aria-label="关闭"
+                aria-label={L("关闭", "Close")}
               >
                 <X size={16} />
               </button>
@@ -2064,8 +2135,8 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           {activeTopic && (
             <>
               <div className="m-bs-sec">
-                <span>本话题统筹（点头像切换或取消）</span>
-                {leadAgent && <span>当前：{leadAgent.displayName}</span>}
+                <span>{L("本话题统筹（点头像切换或取消）", "Topic Lead (tap avatar to set or clear)")}</span>
+                {leadAgent && <span>{L(`当前：${leadAgent.displayName}`, `Current: ${leadAgent.displayName}`)}</span>}
               </div>
               <div className="m-bs-group m-lead-picker-card">
                 <div className="m-lead-avatar-grid">
@@ -2109,16 +2180,23 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               </div>
 
               <div className="m-bs-sec">
-                <span>无穷模式</span>
+                <span>{L("无穷模式", "Endless Mode")}</span>
                 {activeTopic.endlessMode && (
-                  <span>已跑 {activeTopic.endlessRounds ?? 0} 轮</span>
+                  <span>
+                    {L(
+                      `已跑 ${activeTopic.endlessRounds ?? 0} 轮`,
+                      `${activeTopic.endlessRounds ?? 0} ${(activeTopic.endlessRounds ?? 0) === 1 ? "round" : "rounds"}`,
+                    )}
+                  </span>
                 )}
               </div>
               <div className="m-bs-group">
                 <div className="m-dev-row">
                   <div className="m-bs-row-main">
-                    <span className="m-dev-label">持续自主推进</span>
-                    <span className="m-bs-row-sub">成员完成一轮后自动继续，直到达成目标</span>
+                    <span className="m-dev-label">{L("持续自主推进", "Autonomous continuation")}</span>
+                    <span className="m-bs-row-sub">
+                      {L("成员完成一轮后自动继续，直到达成目标", "Members keep iterating automatically until the goal is reached")}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -2127,7 +2205,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     onClick={() => void handleToggleEndless()}
                   >
                     <InfinityIcon size={13} />
-                    <span>{activeTopic.endlessMode ? "已开启" : "开启"}</span>
+                    <span>{activeTopic.endlessMode ? L("已开启", "On") : L("开启", "Enable")}</span>
                   </button>
                 </div>
                 {activeTopic.endlessMode && (
@@ -2137,7 +2215,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       <textarea
                         rows={2}
                         className="m-goal-input"
-                        placeholder="写明本话题的终态验收目标…"
+                        placeholder={L("写明本话题的终态验收目标…", "Describe the final acceptance goal for this topic…")}
                         value={endlessGoalDraft}
                         onChange={(e) => setEndlessGoalDraft(e.target.value)}
                       />
@@ -2147,7 +2225,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                         disabled={topicSettingsBusy}
                         onClick={() => void handleSaveEndlessGoal()}
                       >
-                        保存目标
+                        {L("保存目标", "Save goal")}
                       </button>
                     </div>
                   </>
@@ -2157,7 +2235,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               {activeTopic.projects.length > 0 && (
                 <>
                   <div className="m-bs-sec">
-                    <span>关联工作目录</span>
+                    <span>{L("关联工作目录", "Linked directories")}</span>
                     <span>{activeTopic.projects.length}</span>
                   </div>
                   <div className="m-bs-group">
@@ -2170,7 +2248,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                             <span className="m-bs-row-title">{p.name}</span>
                             <span className="m-bs-row-sub">{p.path}</span>
                           </div>
-                          {idx === 0 && <span className="m-role-pill">主目录</span>}
+                          {idx === 0 && <span className="m-role-pill">{L("主目录", "Primary")}</span>}
                         </div>
                       </div>
                     ))}
@@ -2179,7 +2257,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               )}
 
               <div className="m-bs-sec">
-                <span>标题与管理</span>
+                <span>{L("标题与管理", "Title & Management")}</span>
               </div>
               <div className="m-bs-group">
                 <div className="m-rename-row">
@@ -2188,7 +2266,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     className="m-form-input"
                     value={titleDraft}
                     onChange={(e) => setTitleDraft(e.target.value)}
-                    placeholder="输入话题标题…"
+                    placeholder={L("输入话题标题…", "Enter topic title…")}
                   />
                   <button
                     type="button"
@@ -2200,7 +2278,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     }
                     onClick={() => void handleSaveTopicTitle()}
                   >
-                    保存
+                    {L("保存", "Save")}
                   </button>
                 </div>
                 <div className="m-bs-div" />
@@ -2213,7 +2291,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   <Pin size={14} />
                   <span className="m-bs-row-main">
                     <span className="m-bs-row-title">
-                      {activeTopic.pinned ? "取消置顶" : "置顶此话题"}
+                      {activeTopic.pinned ? L("取消置顶", "Unpin topic") : L("置顶此话题", "Pin topic")}
                     </span>
                   </span>
                 </button>
@@ -2226,8 +2304,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 >
                   <Archive size={14} />
                   <span className="m-bs-row-main">
-                    <span className="m-bs-row-title">归档话题</span>
-                    <span className="m-bs-row-sub">隐藏于默认列表，可随时在电脑端恢复</span>
+                    <span className="m-bs-row-title">{L("归档话题", "Archive topic")}</span>
+                    <span className="m-bs-row-sub">
+                      {L("隐藏于默认列表，可随时在电脑端恢复", "Hides from the main list; can be restored anytime on desktop")}
+                    </span>
                   </span>
                 </button>
               </div>
@@ -2240,12 +2320,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           open={sheet === "filePreview"}
           onClose={closeSheet}
           initialExpanded
-          ariaLabel="文件预览"
+          ariaLabel={L("文件预览", "File Preview")}
           header={
             <>
               <div className="m-file-head-title">
                 <FileCode2 size={14} />
-                <h3>{filePreviewData?.name || filePreviewRef || "文件预览"}</h3>
+                <h3>{filePreviewData?.name || filePreviewRef || L("文件预览", "File Preview")}</h3>
               </div>
               <div className="m-bs-head-right">
                 {filePreviewRef && (
@@ -2254,19 +2334,19 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     className="btn subtle btn-sm"
                     onClick={() => {
                       void writeTextToClipboard(filePreviewRef).then((ok) =>
-                        showToast(ok ? "已复制路径" : "复制失败"),
+                        showToast(ok ? L("已复制路径", "Path copied") : L("复制失败", "Copy failed")),
                       );
                     }}
                   >
                     <Copy size={12} />
-                    <span>路径</span>
+                    <span>{L("路径", "Path")}</span>
                   </button>
                 )}
                 <button
                   type="button"
                   className="icon-btn"
                   onClick={closeSheet}
-                  aria-label="关闭"
+                  aria-label={L("关闭", "Close")}
                 >
                   <X size={16} />
                 </button>
@@ -2278,7 +2358,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             <div className="m-file-path-bar">{filePreviewData.relPath}</div>
           )}
           {filePreviewLoading ? (
-            <div className="m-bs-empty">正在读取文件…</div>
+            <div className="m-bs-empty">{L("正在读取文件…", "Loading file…")}</div>
           ) : filePreviewError ? (
             <div className="msg-error">{filePreviewError}</div>
           ) : filePreviewData?.isImage && filePreviewData.rawUrl ? (
@@ -2297,7 +2377,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               />
             </div>
           ) : filePreviewData?.isBinary ? (
-            <div className="m-bs-empty">二进制文件暂不支持文本预览</div>
+            <div className="m-bs-empty">{L("二进制文件暂不支持文本预览", "Binary file cannot be previewed as text")}</div>
           ) : filePreviewLines.length > 0 ? (
             <div className="m-file-code-card">
               <pre className="m-file-code">
@@ -2321,7 +2401,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               </pre>
             </div>
           ) : (
-            <div className="m-bs-empty">文件内容为空</div>
+            <div className="m-bs-empty">{L("文件内容为空", "File is empty")}</div>
           )}
         </MobileBottomSheet>
 
@@ -2329,10 +2409,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         <MobileBottomSheet
           open={sheet === "inbox"}
           onClose={closeSheet}
-          ariaLabel="收件箱"
+          ariaLabel={L("收件箱", "Inbox")}
           header={
             <>
-              <h3>收件箱</h3>
+              <h3>{L("收件箱", "Inbox")}</h3>
               <div className="m-bs-head-right">
                 <span className="m-seg">
                   <button
@@ -2340,21 +2420,21 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                     className={`m-seg-btn${inboxTab === "pending" ? " is-active" : ""}`}
                     onClick={() => setInboxTab("pending")}
                   >
-                    待办
+                    {L("待办", "Pending")}
                   </button>
                   <button
                     type="button"
                     className={`m-seg-btn${inboxTab === "history" ? " is-active" : ""}`}
                     onClick={() => setInboxTab("history")}
                   >
-                    历史
+                    {L("历史", "History")}
                   </button>
                 </span>
                 <button
                   type="button"
                   className="icon-btn"
                   onClick={closeSheet}
-                  aria-label="关闭"
+                  aria-label={L("关闭", "Close")}
                 >
                   <X size={16} />
                 </button>
@@ -2369,7 +2449,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 className={`m-dev-pill${inboxScope === "all" ? " is-active" : ""}`}
                 onClick={() => setInboxScope("all")}
               >
-                全部设备
+                {L("全部设备", "All devices")}
               </button>
               {activeHost && (
                 <button
@@ -2377,7 +2457,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   className={`m-dev-pill${inboxScope === "current" ? " is-active" : ""}`}
                   onClick={() => setInboxScope("current")}
                 >
-                  仅 {activeHost.deviceName}
+                  {L(`仅 ${activeHost.deviceName}`, `${activeHost.deviceName} only`)}
                 </button>
               )}
             </div>
@@ -2385,7 +2465,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
           {inboxTab === "pending" ? (
             visibleInboxEntries.length === 0 ? (
-              <div className="m-bs-empty">全部待办已清空</div>
+              <div className="m-bs-empty">{L("全部待办已清空", "All caught up")}</div>
             ) : (
               visibleInboxEntries.map((entry) => {
                 const apr = entry.approval;
@@ -2437,7 +2517,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                               }
                             >
                               <Check size={13} />
-                              <span>批准</span>
+                              <span>{L("批准", "Approve")}</span>
                             </button>
                             <button
                               type="button"
@@ -2447,7 +2527,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                                 void handleResolveInboxApproval(entry, { decision: "reject" })
                               }
                             >
-                              拒绝
+                              {L("拒绝", "Reject")}
                             </button>
                           </>
                         )}
@@ -2458,7 +2538,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               })
             )
           ) : handledApprovals.length === 0 ? (
-            <div className="m-bs-empty">暂无历史审批记录</div>
+            <div className="m-bs-empty">{L("暂无历史审批记录", "No approval history yet")}</div>
           ) : (
             <div className="m-bs-group">
               {handledApprovals.map((apr, idx) => (
@@ -2471,10 +2551,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                   >
                     <span className="m-bs-row-main">
                       <span className="m-bs-row-title">{apr.title}</span>
-                      <span className="m-bs-row-sub">{apr.topicTitle || "未命名话题"}</span>
+                      <span className="m-bs-row-sub">{apr.topicTitle || L("未命名话题", "Untitled topic")}</span>
                     </span>
                     <span className="m-inbox-kind is-done">
-                      {apr.chosenOption || (apr.status === "approved" ? "已通过" : apr.status)}
+                      {apr.chosenOption ||
+                        (apr.status === "approved"
+                          ? L("已通过", "Approved")
+                          : apr.status === "rejected"
+                            ? L("已拒绝", "Rejected")
+                            : apr.status)}
                     </span>
                   </button>
                 </div>
@@ -2488,16 +2573,16 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           open={sheet === "devices"}
           onClose={closeSheet}
           dismissible={snap.hosts.length > 0}
-          ariaLabel="设备与设置"
+          ariaLabel={L("设备与设置", "Devices & Settings")}
           header={
             <>
-              <h3>设备与设置</h3>
+              <h3>{L("设备与设置", "Devices & Settings")}</h3>
               {snap.hosts.length > 0 && (
                 <button
                   type="button"
                   className="icon-btn"
                   onClick={closeSheet}
-                  aria-label="关闭"
+                  aria-label={L("关闭", "Close")}
                 >
                   <X size={16} />
                 </button>
@@ -2514,7 +2599,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             onClick={() => (scanning ? stopCameraScan() : void startCameraScan())}
           >
             <QrCode size={15} />
-            <span>{scanning ? "停止扫码" : "扫描电脑端配对二维码"}</span>
+            <span>{scanning ? L("停止扫码", "Stop scanning") : L("扫描电脑端配对二维码", "Scan desktop pairing QR code")}</span>
           </button>
 
           {scanning && (
@@ -2526,7 +2611,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           <div className="m-paste-pair">
             <input
               type="text"
-              placeholder="或粘贴电脑端复制的配对链接（含 #pair=）…"
+              placeholder={L("或粘贴电脑端复制的配对链接（含 #pair=）…", "Or paste pairing link (with #pair=)…")}
               value={pairInput}
               onChange={(e) => setPairInput(e.target.value)}
             />
@@ -2536,15 +2621,15 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               disabled={!pairInput.trim() || pairBusy}
               onClick={() => void handlePairSubmit(pairInput)}
             >
-              {pairBusy ? "配对中…" : "绑定"}
+              {pairBusy ? L("配对中…", "Pairing…") : L("绑定", "Pair")}
             </button>
           </div>
 
           {snap.hosts.length > 0 && (
             <>
               <div className="m-bs-sec">
-                <span>已配对电脑</span>
-                <span>{snap.hosts.length} 台</span>
+                <span>{L("已配对电脑", "Paired computers")}</span>
+                <span>{L(`${snap.hosts.length} 台`, `${snap.hosts.length}`)}</span>
               </div>
               <div className="m-bs-group">
                 {snap.hosts.map((h, idx) => (
@@ -2581,12 +2666,12 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                               void relayClient.removeHost(h.deviceId);
                             }}
                           >
-                            确认移除
+                            {L("确认移除", "Remove")}
                           </button>
                           <button
                             type="button"
                             className="icon-btn"
-                            aria-label="取消移除"
+                            aria-label={L("取消移除", "Cancel removal")}
                             onClick={() => setConfirmRemoveHostId("")}
                           >
                             <X size={13} />
@@ -2596,8 +2681,8 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                         <button
                           type="button"
                           className="icon-btn m-dev-rm-btn"
-                          title="移除此电脑"
-                          aria-label={`移除 ${h.deviceName}`}
+                          title={L("移除此电脑", "Remove computer")}
+                          aria-label={L(`移除 ${h.deviceName}`, `Remove ${h.deviceName}`)}
                           onClick={() => setConfirmRemoveHostId(h.deviceId)}
                         >
                           <Trash2 size={14} />
@@ -2611,38 +2696,38 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           )}
 
           <div className="m-bs-sec">
-            <span>外观与安全</span>
+            <span>{L("外观与安全", "Appearance & Security")}</span>
           </div>
           <div className="m-bs-group">
             <div className="m-dev-row">
-              <span className="m-dev-label">外观主题</span>
+              <span className="m-dev-label">{L("外观主题", "Theme")}</span>
               <span className="m-seg">
                 <button
                   type="button"
                   className={`m-seg-btn${themeChoice === "system" ? " is-active" : ""}`}
                   onClick={() => setThemeChoice("system")}
                 >
-                  自动
+                  {L("自动", "Auto")}
                 </button>
                 <button
                   type="button"
                   className={`m-seg-btn${themeChoice === "light" ? " is-active" : ""}`}
                   onClick={() => setThemeChoice("light")}
                 >
-                  浅色
+                  {L("浅色", "Light")}
                 </button>
                 <button
                   type="button"
                   className={`m-seg-btn${themeChoice === "dark" ? " is-active" : ""}`}
                   onClick={() => setThemeChoice("dark")}
                 >
-                  深色
+                  {L("深色", "Dark")}
                 </button>
               </span>
             </div>
             <div className="m-bs-div" />
             <div className="m-dev-row">
-              <span className="m-dev-label">端到端加密</span>
+              <span className="m-dev-label">{L("端到端加密", "End-to-end encryption")}</span>
               <span className="m-dev-fp">ECDH P-256 · AES-GCM</span>
             </div>
           </div>

@@ -11,6 +11,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../lib/i18n";
 import {
   computeSelectPopoverPosition,
   filterSelectOptions,
@@ -69,8 +70,8 @@ export function SelectField<T extends string = string>({
   placeholder,
   align,
   searchable,
-  searchPlaceholder = "筛选选项…",
-  emptyText = "没有匹配项",
+  searchPlaceholder,
+  emptyText,
   fullWidth = false,
   maxWidth,
   disabled = false,
@@ -78,6 +79,9 @@ export function SelectField<T extends string = string>({
   title,
   className,
 }: SelectFieldProps<T>) {
+  const { L } = useI18n();
+  const resolvedSearchPlaceholder = searchPlaceholder ?? L("筛选选项…", "Filter options…");
+  const resolvedEmptyText = emptyText ?? L("没有匹配项", "No matching options");
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [kbIndex, setKbIndex] = useState(-1);
@@ -274,7 +278,7 @@ export function SelectField<T extends string = string>({
 
   const displayLabel =
     variant === "action"
-      ? placeholder || "选择…"
+      ? placeholder || L("选择…", "Select…")
       : selectedOption?.label ?? placeholder ?? String(value);
 
   const variantCls =
@@ -327,8 +331,8 @@ export function SelectField<T extends string = string>({
             className="sf-clear-btn"
             role="button"
             tabIndex={-1}
-            aria-label="清除筛选"
-            title="清除筛选"
+            aria-label={L("清除筛选", "Clear filter")}
+            title={L("清除筛选", "Clear filter")}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={handleClear}
           >
@@ -348,7 +352,7 @@ export function SelectField<T extends string = string>({
             id={listboxId}
             className="sf-pop"
             role="listbox"
-            aria-label={ariaLabel || "选择项"}
+            aria-label={ariaLabel || L("选择项", "Options")}
             style={{
               top: popPos.top,
               left: popPos.left,
@@ -365,8 +369,8 @@ export function SelectField<T extends string = string>({
                   type="text"
                   className="sf-search-input"
                   value={query}
-                  placeholder={searchPlaceholder}
-                  aria-label={searchPlaceholder}
+                  placeholder={resolvedSearchPlaceholder}
+                  aria-label={resolvedSearchPlaceholder}
                   onChange={(e) => {
                     setQuery(e.target.value);
                     setKbIndex(0);
@@ -376,7 +380,7 @@ export function SelectField<T extends string = string>({
                   <button
                     type="button"
                     className="sf-search-clear"
-                    aria-label="清空搜索"
+                    aria-label={L("清空搜索", "Clear search")}
                     onClick={() => {
                       setQuery("");
                       searchRef.current?.focus();
@@ -394,7 +398,7 @@ export function SelectField<T extends string = string>({
 
             <div ref={listRef} className="sf-list">
               {filteredOptions.length === 0 ? (
-                <div className="sf-empty">{emptyText}</div>
+                <div className="sf-empty">{resolvedEmptyText}</div>
               ) : (
                 filteredOptions.map((opt, idx) => {
                   const isSelected = variant !== "action" && opt.value === value;

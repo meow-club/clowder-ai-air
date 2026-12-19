@@ -17,6 +17,7 @@ import type {
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { shortenHomePath } from "./FolderPickerPopover";
 import { WorkingIndicator } from "./WorkingIndicator";
+import { useI18n } from "../lib/i18n";
 import "./WorktreePopover.css";
 
 export interface BrowsingWorktree {
@@ -76,6 +77,7 @@ export function WorktreePopover({
   onRemoveWorktrees,
   onJumpStreaming,
 }: WorktreePopoverProps) {
+  const { L } = useI18n();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<WorktreeFilter>("all");
   const [selectedRepoId, setSelectedRepoId] = useState<string>("");
@@ -136,7 +138,7 @@ export function WorktreePopover({
   const visibleWorkingAgents = workingAgents.slice(0, 3);
   const extraWorkingCount = Math.max(0, workingAgents.length - visibleWorkingAgents.length);
   const isTopicWorking = workingAgents.length > 0 || isRouting;
-  const workingNamesLabel = workingAgents.map((a) => a.displayName).join("、");
+  const workingNamesLabel = workingAgents.map((a) => a.displayName).join(L("、", ", "));
 
   // Non-git fallback: keep the exact 050 working-avatars pill when active, nothing when idle.
   if (!activeRepo) {
@@ -147,8 +149,8 @@ export function WorktreePopover({
           <button
             type="button"
             className="status-tag is-working-avatars is-clickable"
-            title={`${workingNamesLabel} 正在处理（点击定位）`}
-            aria-label={`${workingNamesLabel} 正在处理`}
+            title={L(`${workingNamesLabel} 正在处理（点击定位）`, `${workingNamesLabel} working (click to jump)`)}
+            aria-label={L(`${workingNamesLabel} 正在处理`, `${workingNamesLabel} working`)}
             onClick={onJumpStreaming}
           >
             <WorkingIndicator size={12} />
@@ -168,8 +170,8 @@ export function WorktreePopover({
       return (
         <span
           className="status-tag is-working-avatars"
-          title={`${workingNamesLabel} 正在处理`}
-          aria-label={`${workingNamesLabel} 正在处理`}
+          title={L(`${workingNamesLabel} 正在处理`, `${workingNamesLabel} working`)}
+          aria-label={L(`${workingNamesLabel} 正在处理`, `${workingNamesLabel} working`)}
         >
           <WorkingIndicator size={12} />
           <span className="working-avatar-stack">
@@ -188,8 +190,8 @@ export function WorktreePopover({
     return (
       <span
         className="status-tag is-working-routing"
-        title="正在分派成员"
-        aria-label="正在分派成员"
+        title={L("正在分派成员", "Assigning member")}
+        aria-label={L("正在分派成员", "Assigning member")}
       >
         <WorkingIndicator size={12} />
         <span className="working-routing-dots" aria-hidden="true">
@@ -265,11 +267,11 @@ export function WorktreePopover({
 
     let tagNode: React.ReactNode = null;
     if (wt.isMain) {
-      tagNode = <span className="wt-tag is-main">主仓</span>;
+      tagNode = <span className="wt-tag is-main">{L("主仓", "Main")}</span>;
     } else if (wt.lifecycle === "merged") {
-      tagNode = <span className="wt-tag is-merged">已合并</span>;
+      tagNode = <span className="wt-tag is-merged">{L("已合并", "Merged")}</span>;
     } else if (wt.lifecycle === "pending") {
-      tagNode = <span className="wt-tag is-pending">待合并</span>;
+      tagNode = <span className="wt-tag is-pending">{L("待合并", "Pending")}</span>;
     }
 
     const handleRowClick = () => {
@@ -317,8 +319,8 @@ export function WorktreePopover({
                 <button
                   type="button"
                   className="wt-ico-btn"
-                  title="在右侧文件树查看此目录"
-                  aria-label={`在文件树查看 ${wt.branch}`}
+                  title={L("在右侧文件树查看此目录", "Browse folder in files panel")}
+                  aria-label={L(`在文件树查看 ${wt.branch}`, `Browse ${wt.branch}`)}
                   onClick={(e) => {
                     e.stopPropagation();
                     setOpen(false);
@@ -336,8 +338,8 @@ export function WorktreePopover({
               <button
                 type="button"
                 className="wt-ico-btn"
-                title="引用路径到输入框"
-                aria-label={`引用 ${wt.branch} 路径`}
+                title={L("引用路径到输入框", "Quote path in composer")}
+                aria-label={L(`引用 ${wt.branch} 路径`, `Quote ${wt.branch} path`)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setOpen(false);
@@ -354,8 +356,8 @@ export function WorktreePopover({
                   type="button"
                   className="wt-ico-btn is-danger"
                   disabled={isBusy}
-                  title="移除已合并的 worktree"
-                  aria-label={`移除 ${wt.branch}`}
+                  title={L("移除已合并的 worktree", "Remove merged worktree")}
+                  aria-label={L(`移除 ${wt.branch}`, `Remove ${wt.branch}`)}
                   onClick={(e) => {
                     e.stopPropagation();
                     setConfirmCleanAll(false);
@@ -372,8 +374,8 @@ export function WorktreePopover({
                 type="button"
                 className="wt-orphan-btn"
                 disabled={isBusy}
-                title="移除已合并的 worktree"
-                aria-label={`移除 ${wt.branch}`}
+                title={L("移除已合并的 worktree", "Remove merged worktree")}
+                aria-label={L(`移除 ${wt.branch}`, `Remove ${wt.branch}`)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setConfirmCleanAll(false);
@@ -389,7 +391,10 @@ export function WorktreePopover({
                 {wt.agents.slice(0, 3).map((wa) => {
                   const ag = resolveAgent(agents, wa);
                   const tip = wa.working
-                    ? `${ag.displayName}（活跃）${wa.activity ? ` · ${wa.activity}` : ""}`
+                    ? L(
+                        `${ag.displayName}（活跃）${wa.activity ? ` · ${wa.activity}` : ""}`,
+                        `${ag.displayName} (active)${wa.activity ? ` · ${wa.activity}` : ""}`,
+                      )
                     : ag.displayName;
                   return (
                     <span
@@ -417,7 +422,7 @@ export function WorktreePopover({
               <WorkingIndicator size={11} />
               <span className="wt-sub-main">{wt.activity}</span>
               {isCurrent ? (
-                <span className="wt-sub-where is-here">当前话题</span>
+                <span className="wt-sub-where is-here">{L("当前话题", "This topic")}</span>
               ) : wt.topicTitle ? (
                 <span className="wt-sub-where">{wt.topicTitle}</span>
               ) : null}
@@ -427,7 +432,7 @@ export function WorktreePopover({
               <span className="wt-sub-main is-muted">
                 {wt.topicTitle || wt.dirName}
               </span>
-              {isCurrent && <span className="wt-sub-where is-here">当前话题</span>}
+              {isCurrent && <span className="wt-sub-where is-here">{L("当前话题", "This topic")}</span>}
             </>
           )}
         </div>
@@ -438,7 +443,9 @@ export function WorktreePopover({
             onClick={(e) => e.stopPropagation()}
           >
             <span className="wt-confirm-text">
-              移除 <code>{wt.dirName}</code>？
+              {L("移除 ", "Remove ")}
+              <code>{wt.dirName}</code>
+              {L("？", "?")}
             </span>
             <span className="wt-confirm-btns">
               <button
@@ -447,7 +454,7 @@ export function WorktreePopover({
                 disabled={isBusy}
                 onClick={() => void handleRemove([wt.path])}
               >
-                {isBusy ? "移除中…" : "移除"}
+                {isBusy ? L("移除中…", "Removing…") : L("移除", "Remove")}
               </button>
               <button
                 type="button"
@@ -455,7 +462,7 @@ export function WorktreePopover({
                 disabled={isBusy}
                 onClick={() => setConfirmPath(null)}
               >
-                取消
+                {L("取消", "Cancel")}
               </button>
             </span>
           </div>
@@ -473,8 +480,14 @@ export function WorktreePopover({
         aria-haspopup="dialog"
         title={
           isTopicWorking
-            ? `${workingNamesLabel || "成员"}活跃中 · 点击查看 Worktree`
-            : `查看 ${activeRepo.projectName} 的 Worktree 与成员分布`
+            ? L(
+                `${workingNamesLabel || "成员"}活跃中 · 点击查看 Worktree`,
+                `${workingNamesLabel || "Members"} active · View worktrees`,
+              )
+            : L(
+                `查看 ${activeRepo.projectName} 的 Worktree 与成员分布`,
+                `View worktrees and active members for ${activeRepo.projectName}`,
+              )
         }
         onClick={handleToggle}
       >
@@ -524,7 +537,10 @@ export function WorktreePopover({
                       <span
                         key={`${p.agent.id}:${p.branch}`}
                         className="wt-pill-peer-av"
-                        title={`${p.agent.displayName} 活跃于 ${p.branch}`}
+                        title={L(
+                          `${p.agent.displayName} 活跃于 ${p.branch}`,
+                          `${p.agent.displayName} active on ${p.branch}`,
+                        )}
                       >
                         <AgentAvatar agent={p.agent} size={AVATAR_SIZE.compact} />
                         <span className="wt-agent-working-dot is-sm" />
@@ -540,7 +556,7 @@ export function WorktreePopover({
       </button>
 
       {open && (
-        <div className="wt-popover" role="dialog" aria-label="Worktree 分布">
+        <div className="wt-popover" role="dialog" aria-label={L("Worktree 分布", "Worktrees")}>
           <div className="wt-pop-head">
             <span className="wt-pop-title">
               <GitFork size={13.5} strokeWidth={1.9} />
@@ -558,7 +574,7 @@ export function WorktreePopover({
                     className={`wt-filter-btn${filter === "all" ? " is-active" : ""}`}
                     onClick={() => setFilter("all")}
                   >
-                    全部 {derived.length}
+                    {L("全部", "All")} {derived.length}
                   </button>
                   <button
                     type="button"
@@ -567,7 +583,7 @@ export function WorktreePopover({
                     className={`wt-filter-btn${filter === "active" ? " is-active" : ""}`}
                     onClick={() => setFilter("active")}
                   >
-                    活跃{activeCount > 0 ? ` ${activeCount}` : ""}
+                    {L("活跃", "Active")}{activeCount > 0 ? ` ${activeCount}` : ""}
                   </button>
                   <button
                     type="button"
@@ -576,15 +592,15 @@ export function WorktreePopover({
                     className={`wt-filter-btn${filter === "removable" ? " is-active" : ""}`}
                     onClick={() => setFilter("removable")}
                   >
-                    可清理{removableCount > 0 ? ` ${removableCount}` : ""}
+                    {L("可清理", "Removable")}{removableCount > 0 ? ` ${removableCount}` : ""}
                   </button>
                 </div>
               )}
               <button
                 type="button"
                 className={`wt-ico-btn${loading ? " is-spinning" : ""}`}
-                title="刷新 Worktree"
-                aria-label="刷新 Worktree"
+                title={L("刷新 Worktree", "Refresh worktrees")}
+                aria-label={L("刷新 Worktree", "Refresh worktrees")}
                 onClick={() => void onRefresh()}
               >
                 <RefreshCw size={12.5} strokeWidth={1.9} />
@@ -619,13 +635,16 @@ export function WorktreePopover({
               <>
                 {mainWt && renderRow(mainWt)}
                 <div className="wt-pop-empty">
-                  暂无派生 Worktree，当前仅主仓 {activeRepo.mainBranch || "HEAD"}
+                  {L(
+                    `暂无派生 Worktree，当前仅主仓 ${activeRepo.mainBranch || "HEAD"}`,
+                    `No derived worktrees — only main (${activeRepo.mainBranch || "HEAD"})`,
+                  )}
                 </div>
               </>
             ) : (
               <>
                 {filteredDerived.length === 0 ? (
-                  <div className="wt-pop-empty">当前筛选下暂无 Worktree</div>
+                  <div className="wt-pop-empty">{L("当前筛选下暂无 Worktree", "No worktrees match this filter")}</div>
                 ) : (
                   filteredDerived.map(renderRow)
                 )}
@@ -643,7 +662,12 @@ export function WorktreePopover({
             <div className="wt-pop-foot">
               {confirmCleanAll ? (
                 <>
-                  <span>确认移除这 {removableCount} 棵已合并 worktree？</span>
+                  <span>
+                    {L(
+                      `确认移除这 ${removableCount} 棵已合并 worktree？`,
+                      `Remove ${removableCount} merged ${removableCount === 1 ? "worktree" : "worktrees"}?`,
+                    )}
+                  </span>
                   <span className="wt-confirm-btns">
                     <button
                       type="button"
@@ -653,7 +677,7 @@ export function WorktreePopover({
                         void handleRemove(removableList.map((w) => w.path))
                       }
                     >
-                      {busyPath === "__all__" ? "清理中…" : "确认清理"}
+                      {busyPath === "__all__" ? L("清理中…", "Cleaning…") : L("确认清理", "Clean up")}
                     </button>
                     <button
                       type="button"
@@ -661,13 +685,18 @@ export function WorktreePopover({
                       disabled={busyPath !== null}
                       onClick={() => setConfirmCleanAll(false)}
                     >
-                      取消
+                      {L("取消", "Cancel")}
                     </button>
                   </span>
                 </>
               ) : (
                 <>
-                  <span>{removableCount} 棵已合并可安全移除</span>
+                  <span>
+                    {L(
+                      `${removableCount} 棵已合并可安全移除`,
+                      `${removableCount} merged ${removableCount === 1 ? "worktree" : "worktrees"} safe to remove`,
+                    )}
+                  </span>
                   <button
                     type="button"
                     className="wt-clean-all"
@@ -677,7 +706,7 @@ export function WorktreePopover({
                       setConfirmCleanAll(true);
                     }}
                   >
-                    全部清理
+                    {L("全部清理", "Clean all")}
                   </button>
                 </>
               )}

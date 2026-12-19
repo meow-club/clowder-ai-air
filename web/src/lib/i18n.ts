@@ -3,6 +3,28 @@ import type { Locale, LocalePref } from "./api";
 
 export const LOCALE_STORAGE_PREFIX = "clowder-locale";
 
+let currentActiveLocale: Locale = "zh-CN";
+
+export function getActiveLocale(): Locale {
+  return currentActiveLocale;
+}
+
+export function setActiveLocale(loc: Locale): void {
+  currentActiveLocale = loc;
+}
+
+/**
+ * Picks zh or en based on the active resolved locale (or an explicit override).
+ * Intended for non-React utility modules (`web/src/lib/*.ts`) and module-level helpers.
+ */
+export function tr<T = string>(zh: T, en: T, locale: Locale = currentActiveLocale): T {
+  return locale === "en" ? en : zh;
+}
+
+export function formatLocaleTag(locale: Locale = currentActiveLocale): string {
+  return locale === "en" ? "en-US" : "zh-CN";
+}
+
 export function detectBrowserLocale(): Locale {
   if (typeof navigator === "undefined") return "zh-CN";
   const lang = (navigator.language || "").trim().toLowerCase();
@@ -64,6 +86,7 @@ export function writeCachedLocale(
 }
 
 export function syncDocumentLang(resolvedLocale: Locale): void {
+  currentActiveLocale = resolvedLocale;
   if (typeof document === "undefined") return;
   document.documentElement.lang = resolvedLocale;
 }
@@ -331,14 +354,26 @@ export interface I18nContextValue {
   resolvedLocale: Locale;
   isEn: boolean;
   t: TranslateFn;
+  /** Inline bilingual selector for component-specific copy: `L("中文", "English")`. */
+  L: <T = string>(zh: T, en: T) => T;
 }
 
-export const I18nContext = createContext<I18nContextValue>({
-  locale: "auto",
-  resolvedLocale: "zh-CN",
-  isEn: false,
-  t: createTranslator("zh-CN"),
-});
+export function createI18nContextValue(
+  locale: LocalePref,
+  resolvedLocale: Locale,
+): I18nContextValue {
+  return {
+    locale,
+    resolvedLocale,
+    isEn: resolvedLocale === "en",
+    t: createTranslator(resolvedLocale),
+    L: <T = string>(zh: T, en: T): T => (resolvedLocale === "en" ? en : zh),
+  };
+}
+
+export const I18nContext = createContext<I18nContextValue>(
+  createI18nContextValue("auto", "zh-CN"),
+);
 
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext);
