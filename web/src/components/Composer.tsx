@@ -1526,6 +1526,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           >
             <Paperclip size={14} />
           </button>
+        </div>
+
+        <div className="composer-right-tools">
           {pluginSlots.length > 0 && (
             <div ref={pluginWrapRef} className="plugin-tool-wrap" style={{ display: "contents" }}>
               {pluginSlots.map((slot) => (
@@ -1539,14 +1542,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               ) : null)}
             </div>
           )}
-        </div>
-
-        <div className="composer-right-tools">
           {(() => {
             const hasRunning =
               variant === "chat" &&
               (activeAgentItems.length > 0 || endlessMode) &&
               Boolean(onCancel);
+            const showPluginSep =
+              pluginSlots.length > 0 && (hasRunning || (queueAwareBusy && canSend));
             const isMultiRunning = activeAgentItems.length > 1;
             const showOnlyStop = hasRunning && !canSend && !sending && !hasUploading;
 
@@ -1611,37 +1613,44 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             if (showOnlyStop) {
               if (isMultiRunning) {
                 return (
-                  <div ref={stopMenuRef} className="composer-stop-anchor">
-                    <button
-                      type="button"
-                      className="composer-stop-count-btn"
-                      aria-label={`选择要停止的成员 (${activeAgentItems.length})`}
-                      aria-expanded={stopMenuOpen}
-                      title="点选单停或全部停止（保留待发队列）"
-                      onClick={() => setStopMenuOpen((v) => !v)}
-                    >
-                      <Square size={10} fill="currentColor" strokeWidth={0} />
-                      <span>{activeAgentItems.length}</span>
-                    </button>
-                    {renderStopMenu()}
-                  </div>
+                  <>
+                    {showPluginSep && <span className="composer-right-sep" aria-hidden="true" />}
+                    <div ref={stopMenuRef} className="composer-stop-anchor">
+                      <button
+                        type="button"
+                        className="composer-stop-count-btn"
+                        aria-label={`选择要停止的成员 (${activeAgentItems.length})`}
+                        aria-expanded={stopMenuOpen}
+                        title="点选单停或全部停止（保留待发队列）"
+                        onClick={() => setStopMenuOpen((v) => !v)}
+                      >
+                        <Square size={10} fill="currentColor" strokeWidth={0} />
+                        <span>{activeAgentItems.length}</span>
+                      </button>
+                      {renderStopMenu()}
+                    </div>
+                  </>
                 );
               }
               return (
-                <button
-                  type="button"
-                  className="composer-stop-icon-btn"
-                  onClick={() => void onCancel?.(true)}
-                  title={stopSingleTitle}
-                  aria-label={stopSingleAria}
-                >
-                  <Square size={10.5} fill="currentColor" strokeWidth={0} />
-                </button>
+                <>
+                  {showPluginSep && <span className="composer-right-sep" aria-hidden="true" />}
+                  <button
+                    type="button"
+                    className="composer-stop-icon-btn"
+                    onClick={() => void onCancel?.(true)}
+                    title={stopSingleTitle}
+                    aria-label={stopSingleAria}
+                  >
+                    <Square size={10.5} fill="currentColor" strokeWidth={0} />
+                  </button>
+                </>
               );
             }
 
             return (
               <>
+                {showPluginSep && <span className="composer-right-sep" aria-hidden="true" />}
                 {hasRunning &&
                   (isMultiRunning ? (
                     <div ref={stopMenuRef} className="composer-stop-anchor">
