@@ -183,15 +183,21 @@ func TestQuickBrowserOverlayAndStartPageTemplates(t *testing.T) {
 		t.Fatal("overlay must patch target=_blank navigation")
 	}
 
-	html := buildQuickBrowserStartPageHTML("tok_456")
-	if !strings.Contains(html, `"tok_456"`) || !strings.Contains(html, `action: "navigate"`) {
-		t.Fatal("start page must embed nonce and navigate action")
+	html := buildQuickBrowserStartPageHTML("tok_456", true, desktopWindowAppearance{Dark: false, BackgroundColor: "#f5f1ea"})
+	if !strings.Contains(html, `"tok_456"`) || !strings.Contains(html, `action: "navigate"`) || !strings.Contains(html, `#f5f1ea`) {
+		t.Fatal("start page must embed nonce, navigate action, and Clowder shell color")
+	}
+
+	syncJS := buildQuickBrowserThemeSyncJS(desktopWindowAppearance{Dark: true, BackgroundColor: "#1c1b19"})
+	if !strings.Contains(syncJS, `"dark":true`) || !strings.Contains(syncJS, `"#1c1b19"`) {
+		t.Fatalf("unexpected theme sync JS: %s", syncJS)
 	}
 }
 
 type stubQuickBrowserOpener struct {
-	opened []string
-	hidden int
+	opened     []string
+	hidden     int
+	appearance desktopWindowAppearance
 }
 
 func (s *stubQuickBrowserOpener) Open(rawURL string) error {
@@ -201,6 +207,10 @@ func (s *stubQuickBrowserOpener) Open(rawURL string) error {
 
 func (s *stubQuickBrowserOpener) Hide() {
 	s.hidden++
+}
+
+func (s *stubQuickBrowserOpener) SetAppearance(req desktopWindowAppearance) {
+	s.appearance = req
 }
 
 func TestDesktopBridgeQuickBrowserEndpoint(t *testing.T) {

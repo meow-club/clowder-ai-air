@@ -40,6 +40,7 @@ type quickBrowserDockedLayout struct {
 type quickBrowserOpener interface {
 	Open(rawURL string) error
 	Hide()
+	SetAppearance(req desktopWindowAppearance)
 }
 
 type quickBrowserRawMessage struct {
@@ -70,6 +71,7 @@ type quickBrowserController struct {
 
 	mu                sync.Mutex
 	win               *application.WebviewWindow
+	appearance        desktopWindowAppearance
 	closing           bool
 	visible           bool
 	docked            bool
@@ -104,7 +106,11 @@ func newQuickBrowserController(
 		openExternal: openExternal,
 		onSendToChat: onSendToChat,
 		nonce:        nonce,
-		overlayJS:    buildQuickBrowserOverlayJS(nonce, runtime.GOOS == "darwin"),
+		appearance: desktopWindowAppearance{
+			Dark:            false,
+			BackgroundColor: "#f5f1ea",
+		},
+		overlayJS: buildQuickBrowserOverlayJS(nonce, runtime.GOOS == "darwin"),
 	}
 	if mainWin != nil {
 		follow := func(_ *application.WindowEvent) {
@@ -519,8 +525,17 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 		c.dockAndShow(w, alreadyVisible)
 		return
 	}
+	appear := c.appearance
 	c.mu.Unlock()
 
+	bg := application.NewRGB(245, 241, 234)
+	if r, g, b, err := parseHexRGB(appear.BackgroundColor); err == nil {
+		bg = application.NewRGB(r, g, b)
+	} else if appear.Dark {
+		bg = application.NewRGB(28, 27, 25)
+	}
+
+	useUnifiedChrome := supportsCustomTitlebar()
 	opts := application.WebviewWindowOptions{
 		Name:             quickBrowserWindowName,
 		Title:            formatQuickBrowserTitle("", initialURL),
@@ -528,8 +543,17 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 		Height:           quickBrowserDefaultH,
 		MinWidth:         quickBrowserMinW,
 		MinHeight:        quickBrowserMinH,
-		BackgroundColour: application.NewRGB(250, 249, 246),
-		JS:               c.overlayJS,
+		Frameless:        useUnifiedChrome,
+		BackgroundColour: bg,
+		Mac: application.MacWindow{
+			CornerType: application.MacWindowCornerTypeRounded,
+		},
+		Windows: application.WindowsWindow{
+			Theme:                             application.SystemDefault,
+			DisableFramelessWindowDecorations: false,
+			NonClientRegionSupport:            true,
+		},
+		JS: c.overlayJS + "\n" + buildQuickBrowserThemeSyncJS(appear),
 		KeyBindings: map[string]func(window application.Window){
 			"CmdOrCtrl+W": func(_ application.Window) {
 				c.Hide()
@@ -562,15 +586,18 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	if initialURL != "" {
 		opts.URL = initialURL
 	} else {
-		opts.HTML = buildQuickBrowserStartPageHTML(c.nonce)
+		opts.HTML = buildQuickBrowserStartPageHTML(c.nonce, runtime.GOOS == "darwin", appear)
 	}
 
 	win := c.app.Window.NewWithOptions(opts)
 
-	// Re-inject the idempotent Closed Shadow DOM control capsule after every
+	// Re-inject the idempotent Closed Shadow DOM unified topbar after every
 	// navigation on both macOS and Windows so it survives cross-origin hops.
 	reinject := func(_ *application.WindowEvent) {
-		win.ExecJS(c.overlayJS)
+		c.mu.Lock()
+		curAppear := c.appearance
+		c.mu.Unlock()
+		win.ExecJS(c.overlayJS + "\n" + buildQuickBrowserThemeSyncJS(curAppear))
 	}
 	win.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, reinject)
 	win.OnWindowEvent(events.Windows.WebViewNavigationCompleted, reinject)
@@ -837,6 +864,54 @@ func (c *quickBrowserController) Hide() {
 	})
 }
 
+// SetAppearance mirrors the main Clowder window's active shell surface & dark
+// mode onto the Quick Browser backing colour and unified top rail.
+func (c *quickBrowserController) SetAppearance(req desktopWindowAppearance) {
+	if c == nil {
+		return
+	}
+	normalized := normalizeQuickBrowserAppearance(req)
+	c.mu.Lock()
+	c.appearance = normalized
+	w := c.win
+	c.mu.Unlock()
+	if w == nil {
+		return
+	}
+	syncJS := buildQuickBrowserThemeSyncJS(normalized)
+	r, g, b, err := parseHexRGB(normalized.BackgroundColor)
+	c.invokeUI(func() {
+		if err == nil {
+			w.SetBackgroundColour(application.NewRGB(r, g, b))
+		}
+		w.ExecJS(syncJS)
+	})
+}
+
+func normalizeQuickBrowserAppearance(req desktopWindowAppearance) desktopWindowAppearance {
+	bg := strings.TrimSpace(req.BackgroundColor)
+	if _, _, _, err := parseHexRGB(bg); err != nil {
+		if req.Dark {
+			bg = "#1c1b19"
+		} else {
+			bg = "#f5f1ea"
+		}
+	}
+	return desktopWindowAppearance{
+		Dark:            req.Dark,
+		BackgroundColor: bg,
+	}
+}
+
+func buildQuickBrowserThemeSyncJS(req desktopWindowAppearance) string {
+	norm := normalizeQuickBrowserAppearance(req)
+	payload, _ := json.Marshal(map[string]any{
+		"dark":  norm.Dark,
+		"shell": norm.BackgroundColor,
+	})
+	return "window.dispatchEvent(new CustomEvent('__clowder_qb_theme',{detail:" + string(payload) + "}));"
+}
+
 func (c *quickBrowserController) Close() {
 	if c == nil {
 		return
@@ -979,81 +1054,110 @@ func (c *quickBrowserController) HandleRawMessage(win application.Window, messag
 	return false
 }
 
-func buildQuickBrowserStartPageHTML(nonce string) string {
+func buildQuickBrowserStartPageHTML(nonce string, isMac bool, appear desktopWindowAppearance) string {
 	tokenJSON, _ := json.Marshal(nonce)
-	return `<!doctype html>
-<html lang="zh-CN">
+	norm := normalizeQuickBrowserAppearance(appear)
+	railH := 36
+	mod := "Ctrl+"
+	if isMac {
+		railH = 38
+		mod = "⌘"
+	}
+	darkAttr := ""
+	if norm.Dark {
+		darkAttr = ` data-theme="dark"`
+	}
+	return fmt.Sprintf(`<!doctype html>
+<html lang="zh-CN"%s>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>随手看网页 · Clowder AI</title>
 <style>
   :root {
-    color-scheme: light dark;
-    --bg: #f6f4ef;
-    --card: #ffffff;
-    --ink: #1f2328;
-    --muted: #656d76;
-    --line: rgba(15, 23, 42, 0.11);
-    --focus: #2563eb;
-    --shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+    --shell: %s;
+    --paper: #ffffff;
+    --ink: #2d2823;
+    --ink-2: #5a5147;
+    --ink-3: #8a7f73;
+    --line: rgba(55, 53, 47, 0.10);
+    --btn-hover: rgba(74, 56, 38, 0.075);
+    --focus: rgba(55, 53, 47, 0.28);
+    --shadow: 0 8px 24px rgba(45, 40, 35, 0.05);
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #17191d;
-      --card: #21242a;
-      --ink: #eef0f4;
-      --muted: #9aa3b2;
-      --line: rgba(255, 255, 255, 0.12);
-      --focus: #60a5fa;
-      --shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
-    }
+  :root[data-theme="dark"] {
+    --paper: #23211e;
+    --ink: #f2ede6;
+    --ink-2: #c4bdb4;
+    --ink-3: #928a80;
+    --line: rgba(255, 255, 255, 0.10);
+    --btn-hover: rgba(255, 244, 232, 0.09);
+    --focus: rgba(255, 244, 232, 0.28);
+    --shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
-    height: 100%;
-    background: var(--bg);
+    height: 100%%;
+    background: var(--shell);
     color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
+  .rail {
+    height: %dpx;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    user-select: none;
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+  .rail-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+    padding-left: 4px;
+  }
+  .rail-btn {
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+  .rail-btn:hover { background: var(--btn-hover); color: var(--ink); }
+  .rail-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   .wrap {
-    min-height: 100%;
+    min-height: calc(100%% - %dpx);
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 32px 24px 72px;
+    padding: 28px 24px 64px;
   }
-  .panel {
-    width: 100%;
-    max-width: 560px;
-  }
-  h1 {
-    margin: 0 0 8px;
-    font-size: 18px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-  p {
-    margin: 0 0 18px;
-    font-size: 13px;
-    color: var(--muted);
-    line-height: 1.5;
-  }
+  .panel { width: 100%%; max-width: 460px; }
+  h1 { margin: 0 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+  p { margin: 0 0 16px; font-size: 12.5px; color: var(--ink-3); line-height: 1.5; }
   form {
     display: flex;
     align-items: center;
     gap: 8px;
-    background: var(--card);
+    background: var(--paper);
     border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 6px 6px 6px 14px;
+    border-radius: 10px;
+    padding: 5px 5px 5px 12px;
     box-shadow: var(--shadow);
   }
-  form:focus-within {
-    border-color: var(--focus);
-  }
+  form:focus-within { border-color: var(--focus); }
   input {
     flex: 1;
     min-width: 0;
@@ -1061,55 +1165,69 @@ func buildQuickBrowserStartPageHTML(nonce string) string {
     outline: 0;
     background: transparent;
     color: var(--ink);
-    font-size: 14px;
+    font-size: 13.5px;
     line-height: 28px;
   }
-  button {
+  button[type="submit"] {
     border: 0;
-    border-radius: 8px;
-    padding: 0 14px;
-    height: 32px;
+    border-radius: 7px;
+    padding: 0 12px;
+    height: 28px;
     background: var(--ink);
-    color: var(--card);
-    font-size: 13px;
+    color: var(--paper);
+    font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
   }
-  button:hover { opacity: 0.88; }
-  .hint {
-    margin-top: 12px;
-    font-size: 12px;
-    color: var(--muted);
-  }
+  button[type="submit"]:hover { opacity: 0.88; }
+  .hint { margin-top: 10px; font-size: 11.5px; color: var(--ink-3); }
 </style>
 </head>
 <body>
+<header class="rail" id="rail">
+  <span class="rail-title">随手看网页</span>
+  <button type="button" class="rail-btn" id="close" title="收起窗口 (%sW)" aria-label="收起窗口">
+    <svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+  </button>
+</header>
 <div class="wrap">
   <div class="panel">
     <h1>随手看网页</h1>
-    <p>输入任意网址直接预览，关闭窗口会自动保留登录态与浏览位置。</p>
+    <p>输入任意网址在右侧并排预览，收起后会自动保留登录态与位置。</p>
     <form id="f">
       <input id="u" type="text" placeholder="github.com/... 或 localhost:3000" autocomplete="off" spellcheck="false" autofocus />
       <button type="submit">前往</button>
     </form>
-    <div class="hint">提示：按 Ctrl/Cmd+L 可随时切换网址，按 Ctrl/Cmd+W 收起窗口。</div>
+    <div class="hint">按 %sL 随时编辑网址 · 按 %sW 收起</div>
   </div>
 </div>
 <script>
 (function(){
-  const TOKEN = ` + string(tokenJSON) + `;
-  function post(payload) {
-    const raw = JSON.stringify(Object.assign({ __clowderQB: 1, token: TOKEN }, payload));
+  const TOKEN = %s;
+  const IS_MAC = %v;
+  function postRaw(msg) {
     try {
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.external) {
-        window.webkit.messageHandlers.external.postMessage(raw);
+        window.webkit.messageHandlers.external.postMessage(msg);
         return;
       }
       if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
-        window.chrome.webview.postMessage(raw);
+        window.chrome.webview.postMessage(msg);
       }
     } catch (_) {}
   }
+  function post(payload) {
+    postRaw(JSON.stringify(Object.assign({ __clowderQB: 1, token: TOKEN }, payload)));
+  }
+  const rail = document.getElementById("rail");
+  rail.addEventListener("mousedown", function(e) {
+    if (!IS_MAC || e.button !== 0 || e.detail !== 1) return;
+    if (e.target && e.target.closest && e.target.closest("button,input,a")) return;
+    postRaw("wails:drag");
+  });
+  document.getElementById("close").addEventListener("click", function() {
+    post({ action: "close" });
+  });
   const form = document.getElementById("f");
   const input = document.getElementById("u");
   form.addEventListener("submit", function(e) {
@@ -1122,39 +1240,58 @@ func buildQuickBrowserStartPageHTML(nonce string) string {
     input.focus();
     input.select();
   });
+  window.addEventListener("__clowder_qb_theme", function(e) {
+    const d = e && e.detail ? e.detail : null;
+    if (!d) return;
+    if (d.shell) document.documentElement.style.setProperty("--shell", d.shell);
+    if (d.dark) document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+  });
 })();
 </script>
 </body>
-</html>`
+</html>`, darkAttr, norm.BackgroundColor, railH, railH, mod, mod, mod, string(tokenJSON), isMac)
 }
 
 func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
 	tokenJSON, _ := json.Marshal(nonce)
 	mod := "Ctrl+"
+	railH := 36
 	if isMac {
 		mod = "⌘"
+		railH = 38
 	}
 	modJSON, _ := json.Marshal(mod)
+	isMacStr := "false"
+	if isMac {
+		isMacStr = "true"
+	}
+	railHStr := fmt.Sprintf("%d", railH)
 	return `(function(){
   if (!window.location || (window.location.protocol !== "http:" && window.location.protocol !== "https:")) return;
   if (document.getElementById("__clowder_qb_host")) return;
 
   const TOKEN = ` + string(tokenJSON) + `;
   const MOD = ` + string(modJSON) + `;
+  const IS_MAC = ` + isMacStr + `;
+  const RAIL_H = ` + railHStr + `;
 
-  function post(payload) {
-    const raw = JSON.stringify(Object.assign({ __clowderQB: 1, token: TOKEN }, payload));
+  function postRaw(msg) {
     try {
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.external) {
-        window.webkit.messageHandlers.external.postMessage(raw);
+        window.webkit.messageHandlers.external.postMessage(msg);
         return true;
       }
       if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
-        window.chrome.webview.postMessage(raw);
+        window.chrome.webview.postMessage(msg);
         return true;
       }
     } catch (_) {}
     return false;
+  }
+
+  function post(payload) {
+    return postRaw(JSON.stringify(Object.assign({ __clowderQB: 1, token: TOKEN }, payload)));
   }
 
   // Keep target="_blank" and window.open links working inside WKWebView instead of
@@ -1183,9 +1320,17 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
     };
   }
 
+  // Reserve exact top rail height so the page starts cleanly below Clowder's unified titlebar.
+  if (!document.getElementById("__clowder_qb_page_style")) {
+    const pageStyle = document.createElement("style");
+    pageStyle.id = "__clowder_qb_page_style";
+    pageStyle.textContent = "html{padding-top:" + RAIL_H + "px !important;scroll-padding-top:" + RAIL_H + "px !important;}";
+    (document.head || document.documentElement).appendChild(pageStyle);
+  }
+
   const host = document.createElement("div");
   host.id = "__clowder_qb_host";
-  host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
+  host.style.cssText = "all:initial;position:fixed;top:0;left:0;right:0;height:" + RAIL_H + "px;pointer-events:none;z-index:2147483647;";
   const shadow = host.attachShadow({ mode: "closed" });
 
   const style = document.createElement("style");
@@ -1193,128 +1338,132 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
     :host {
       all: initial;
       font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Segoe UI", sans-serif;
+      --qb-shell: #f5f1ea;
+      --qb-ink: #5a5147;
+      --qb-ink-strong: #2d2823;
+      --qb-pill-bg: rgba(74, 56, 38, 0.058);
+      --qb-pill-hover: rgba(74, 56, 38, 0.095);
+      --qb-btn-hover: rgba(74, 56, 38, 0.075);
+      --qb-btn-active: rgba(74, 56, 38, 0.12);
+      --qb-hairline: rgba(55, 53, 47, 0.09);
+      --qb-input-bg: #ffffff;
+      --qb-input-ring: rgba(55, 53, 47, 0.24);
+      --qb-ok: #16a34a;
     }
-    .bar {
+    .rail.is-dark {
+      --qb-shell: #1c1b19;
+      --qb-ink: #c4bdb4;
+      --qb-ink-strong: #f2ede6;
+      --qb-pill-bg: rgba(255, 244, 232, 0.065);
+      --qb-pill-hover: rgba(255, 244, 232, 0.11);
+      --qb-btn-hover: rgba(255, 244, 232, 0.09);
+      --qb-btn-active: rgba(255, 244, 232, 0.15);
+      --qb-hairline: rgba(255, 255, 255, 0.085);
+      --qb-input-bg: #262421;
+      --qb-input-ring: rgba(255, 244, 232, 0.26);
+      --qb-ok: #4ade80;
+    }
+    .rail {
       position: fixed;
-      left: 50%;
-      bottom: 14px;
-      transform: translateX(-50%);
-      display: flex;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: ` + railHStr + `px;
+      padding: 0 10px;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: 8px;
+      background: var(--qb-shell);
+      color: var(--qb-ink);
+      border-bottom: 1px solid var(--qb-hairline);
+      box-sizing: border-box;
+      user-select: none;
+      pointer-events: auto;
+      -webkit-app-region: drag;
+      app-region: drag;
+      -webkit-font-smoothing: antialiased;
+    }
+    .group {
+      display: inline-flex;
       align-items: center;
       gap: 2px;
-      height: 36px;
-      padding: 0 6px;
-      border-radius: 18px;
-      background: rgba(252, 251, 249, 0.92);
-      color: #1f2328;
-      border: 1px solid rgba(15, 23, 42, 0.11);
-      box-shadow: 0 8px 26px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.06);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      pointer-events: auto;
-      max-width: calc(100vw - 24px);
-      transition: opacity 140ms ease, transform 140ms ease;
+      min-width: 0;
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
     }
-    .bar.hidden { display: none; }
-    .mini {
-      position: fixed;
-      right: 16px;
-      bottom: 16px;
-      width: 34px;
-      height: 34px;
-      border-radius: 17px;
-      display: none;
+    .center {
+      display: flex;
       align-items: center;
       justify-content: center;
-      background: rgba(252, 251, 249, 0.90);
-      color: #1f2328;
-      border: 1px solid rgba(15, 23, 42, 0.12);
-      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      cursor: pointer;
-      pointer-events: auto;
-      padding: 0;
+      min-width: 0;
+      padding: 0 2px;
     }
-    .mini.visible { display: flex; }
-    .mini:hover { background: rgba(255, 255, 255, 0.98); }
     .btn {
-      width: 28px;
-      height: 28px;
+      width: 26px;
+      height: 26px;
       border: 0;
-      border-radius: 14px;
+      border-radius: 6px;
       background: transparent;
-      color: inherit;
+      color: var(--qb-ink);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       padding: 0;
       flex: 0 0 auto;
-      opacity: 0.78;
-      transition: background 110ms ease, opacity 110ms ease, color 110ms ease;
+      transition: background 110ms ease, color 110ms ease;
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
     }
-    .btn:hover { background: rgba(15, 23, 42, 0.07); opacity: 1; }
-    .btn:active { background: rgba(15, 23, 42, 0.12); }
-    .btn.ok { color: #16a34a; opacity: 1; }
+    .btn:hover { background: var(--qb-btn-hover); color: var(--qb-ink-strong); }
+    .btn:active { background: var(--qb-btn-active); }
+    .btn.ok { color: var(--qb-ok); }
     .sep {
       width: 1px;
-      height: 14px;
-      background: rgba(15, 23, 42, 0.11);
+      height: 13px;
+      background: var(--qb-hairline);
       margin: 0 3px;
       flex: 0 0 auto;
     }
     .url-btn {
       border: 0;
-      background: rgba(15, 23, 42, 0.04);
-      color: inherit;
-      height: 26px;
+      background: var(--qb-pill-bg);
+      color: var(--qb-ink);
+      height: 25px;
       padding: 0 10px;
-      border-radius: 13px;
+      border-radius: 7px;
       font-size: 12px;
-      line-height: 26px;
-      max-width: 280px;
-      min-width: 110px;
+      line-height: 25px;
+      width: min(100%, 340px);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
       cursor: text;
-      text-align: left;
+      text-align: center;
       font-family: inherit;
+      transition: background 120ms ease, color 120ms ease;
+      -webkit-app-region: no-drag;
+      app-region: no-drag;
     }
-    .url-btn:hover { background: rgba(15, 23, 42, 0.08); }
-    .url-form { display: none; align-items: center; }
+    .url-btn:hover { background: var(--qb-pill-hover); color: var(--qb-ink-strong); }
+    .url-form { display: none; align-items: center; width: min(100%, 380px); -webkit-app-region: no-drag; app-region: no-drag; }
     .url-form.editing { display: flex; }
     .url-btn.editing { display: none; }
     .url-input {
-      width: min(360px, 46vw);
-      height: 26px;
+      width: 100%;
+      height: 25px;
       padding: 0 10px;
-      border-radius: 13px;
-      border: 1px solid rgba(37, 99, 235, 0.55);
-      background: #ffffff;
-      color: #1f2328;
+      border-radius: 7px;
+      border: 1px solid var(--qb-input-ring);
+      background: var(--qb-input-bg);
+      color: var(--qb-ink-strong);
       font-size: 12px;
       outline: 0;
+      box-sizing: border-box;
       font-family: inherit;
     }
-    svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-    @media (prefers-color-scheme: dark) {
-      .bar, .mini {
-        background: rgba(28, 30, 35, 0.90);
-        color: #eef0f4;
-        border-color: rgba(255, 255, 255, 0.13);
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
-      }
-      .mini:hover { background: rgba(38, 41, 48, 0.96); }
-      .btn:hover { background: rgba(255, 255, 255, 0.10); }
-      .btn:active { background: rgba(255, 255, 255, 0.16); }
-      .btn.ok { color: #4ade80; }
-      .sep { background: rgba(255, 255, 255, 0.13); }
-      .url-btn { background: rgba(255, 255, 255, 0.07); }
-      .url-btn:hover { background: rgba(255, 255, 255, 0.12); }
-      .url-input { background: #16181d; color: #eef0f4; border-color: rgba(96, 165, 250, 0.65); }
-    }
+    svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   ` + "`" + `;
   shadow.appendChild(style);
 
@@ -1326,8 +1475,7 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
     check: '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>',
     chat: '<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
     ext: '<svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>',
-    fold: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
-    globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>'
+    close: '<svg viewBox="0 0 24 24"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>'
   };
 
   function makeBtn(icon, title, onClick) {
@@ -1351,22 +1499,31 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
     }, 1200);
   }
 
-  const bar = document.createElement("div");
-  bar.className = "bar";
+  const rail = document.createElement("header");
+  rail.className = "rail";
 
-  const mini = document.createElement("button");
-  mini.type = "button";
-  mini.className = "mini";
-  mini.title = "展开猫咖浏览控制条";
-  mini.setAttribute("aria-label", "展开猫咖浏览控制条");
-  mini.innerHTML = ICONS.globe;
+  rail.addEventListener("mousedown", function(e) {
+    if (!IS_MAC || e.button !== 0 || e.detail !== 1) return;
+    if (e.target && e.target.closest && e.target.closest("button,input,form,a")) return;
+    postRaw("wails:drag");
+  });
+  rail.addEventListener("dblclick", function(e) {
+    if (!IS_MAC || e.button !== 0) return;
+    if (e.target && e.target.closest && e.target.closest("button,input,form,a")) return;
+    postRaw("wails:drag:doubleclick");
+  });
 
+  const leftGroup = document.createElement("div");
+  leftGroup.className = "group";
   const btnBack = makeBtn(ICONS.back, "后退 (" + MOD + "[)", function() { window.history.back(); });
   const btnFwd = makeBtn(ICONS.fwd, "前进 (" + MOD + "])", function() { window.history.forward(); });
   const btnReload = makeBtn(ICONS.reload, "刷新 (" + MOD + "R)", function() { window.location.reload(); });
+  leftGroup.appendChild(btnBack);
+  leftGroup.appendChild(btnFwd);
+  leftGroup.appendChild(btnReload);
 
-  const sep1 = document.createElement("span");
-  sep1.className = "sep";
+  const center = document.createElement("div");
+  center.className = "center";
 
   const urlBtn = document.createElement("button");
   urlBtn.type = "button";
@@ -1382,8 +1539,11 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
   urlInput.spellcheck = false;
   urlForm.appendChild(urlInput);
 
-  const sep2 = document.createElement("span");
-  sep2.className = "sep";
+  center.appendChild(urlBtn);
+  center.appendChild(urlForm);
+
+  const rightGroup = document.createElement("div");
+  rightGroup.className = "group";
 
   const btnCopy = makeBtn(ICONS.copy, "复制当前链接", function() {
     const href = window.location.href;
@@ -1401,15 +1561,18 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
     post({ action: "open-external", url: window.location.href });
   });
 
-  const btnFold = makeBtn(ICONS.fold, "收起控制条", function() {
-    bar.classList.add("hidden");
-    mini.classList.add("visible");
+  const sep = document.createElement("span");
+  sep.className = "sep";
+
+  const btnClose = makeBtn(ICONS.close, "收起窗口 (" + MOD + "W)", function() {
+    post({ action: "close" });
   });
 
-  mini.addEventListener("click", function() {
-    mini.classList.remove("visible");
-    bar.classList.remove("hidden");
-  });
+  rightGroup.appendChild(btnCopy);
+  rightGroup.appendChild(btnChat);
+  rightGroup.appendChild(btnExt);
+  rightGroup.appendChild(sep);
+  rightGroup.appendChild(btnClose);
 
   function formatDisplayURL(raw) {
     try {
@@ -1422,8 +1585,6 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
   }
 
   function startEdit() {
-    mini.classList.remove("visible");
-    bar.classList.remove("hidden");
     urlInput.value = window.location.href;
     urlBtn.classList.add("editing");
     urlForm.classList.add("editing");
@@ -1454,21 +1615,18 @@ func buildQuickBrowserOverlayJS(nonce string, isMac bool) string {
   });
 
   window.addEventListener("__clowder_qb_focus_url", startEdit);
+  window.addEventListener("__clowder_qb_theme", function(e) {
+    const d = e && e.detail ? e.detail : null;
+    if (!d) return;
+    if (d.dark) rail.classList.add("is-dark");
+    else rail.classList.remove("is-dark");
+    if (d.shell) rail.style.setProperty("--qb-shell", d.shell);
+  });
 
-  bar.appendChild(btnBack);
-  bar.appendChild(btnFwd);
-  bar.appendChild(btnReload);
-  bar.appendChild(sep1);
-  bar.appendChild(urlBtn);
-  bar.appendChild(urlForm);
-  bar.appendChild(sep2);
-  bar.appendChild(btnCopy);
-  bar.appendChild(btnChat);
-  bar.appendChild(btnExt);
-  bar.appendChild(btnFold);
-
-  shadow.appendChild(bar);
-  shadow.appendChild(mini);
+  rail.appendChild(leftGroup);
+  rail.appendChild(center);
+  rail.appendChild(rightGroup);
+  shadow.appendChild(rail);
 
   let lastSynced = "";
   function syncState() {

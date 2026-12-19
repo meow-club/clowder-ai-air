@@ -1066,13 +1066,14 @@ func (b *desktopBridge) handleWindowAppearance(w http.ResponseWriter, r *http.Re
 		return
 	}
 	ctrl := b.getWindowController()
-	if ctrl == nil {
-		writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
+	if ctrl != nil {
+		if err := ctrl.SetAppearance(req); err != nil {
+			writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	}
-	if err := ctrl.SetAppearance(req); err != nil {
-		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
+	if qb := b.getQuickBrowser(); qb != nil {
+		qb.SetAppearance(req)
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
