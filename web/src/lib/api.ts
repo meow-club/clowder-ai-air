@@ -158,8 +158,19 @@ export interface ToolEvent {
 export interface Usage {
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
   costUsd?: number;
+  model?: string;
+  requestedModel?: string;
+  reasoningEffort?: string;
+  effortSource?: "turn" | "topic" | "agent" | "default" | string;
+  adapter?: string;
   account?: string;
+  durationMs?: number;
+  ttftMs?: number;
+  toolCalls?: number;
 }
 
 export interface AccountQuotaWindow {
@@ -3161,6 +3172,7 @@ export interface TopicSSEHandlers {
   }) => void;
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent; rev?: number }) => void;
   onMessageWorksUpdated?: (d: { messageId: string; workRefs: WorkCardRef[] }) => void;
+  onMessageUsageUpdated?: (d: { messageId: string; usage: Usage }) => void;
   onMessageDone?: (m: Message) => void;
   onMessageDeleted?: (d: { messageId: string }) => void;
   onTopicUpdated?: (t: Topic) => void;
@@ -3210,6 +3222,11 @@ export function subscribeTopicEvents(
           val as Parameters<NonNullable<TopicSSEHandlers["onMessageWorksUpdated"]>>[0],
         );
         break;
+      case "message_usage_updated":
+        h.onMessageUsageUpdated?.(
+          val as Parameters<NonNullable<TopicSSEHandlers["onMessageUsageUpdated"]>>[0],
+        );
+        break;
       case "message_done":
         h.onMessageDone?.(val as Message);
         break;
@@ -3251,6 +3268,7 @@ export function subscribeTopicEvents(
     "delta",
     "tool_event",
     "message_works_updated",
+    "message_usage_updated",
     "message_done",
     "message_deleted",
     "topic_updated",

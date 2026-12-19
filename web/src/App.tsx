@@ -1383,6 +1383,12 @@ export function App() {
             data: { messageId, workRefs },
           });
         },
+        onMessageUsageUpdated: ({ messageId, usage }) => {
+          dispatchStreamEvent({
+            type: "message_usage_updated",
+            data: { messageId, usage },
+          });
+        },
         onMessageDone: (done) => {
           dispatchStreamEvent({ type: "message_done", message: done });
           scheduleWorktreeRefresh(topicId);

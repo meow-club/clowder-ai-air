@@ -31,6 +31,7 @@ import {
   AgentAvatar,
   getHarnessInfo,
   resolveFormattedAgentRuntime,
+  resolveMessageRuntime,
 } from "./AgentAvatar";
 import "./ChatTimelineRow.css";
 import { useFileActions } from "./FileContextMenu";
@@ -757,15 +758,23 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const outTok = m.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(m.usage && (inTok || outTok));
   const fallbackRuntime = ag ? resolveFormattedAgentRuntime(ag) : null;
-  const resolvedModelLine = runtimeModelLine ?? fallbackRuntime?.fullText ?? "";
-  const resolvedModelBadge =
-    runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? "");
-  const resolvedEffortBadge = runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "";
-  const resolvedEffortTier =
-    runtimeEffortTier !== undefined ? runtimeEffortTier : (fallbackRuntime?.effortTier ?? null);
-  const modelLine = resolvedModelLine;
-  const drawerModelLine = resolvedModelLine;
-  const hasMetaInfo = Boolean(modelLine || hasUsage);
+  const msgRuntime = resolveMessageRuntime(m.usage, ag, undefined, {
+    line: runtimeModelLine ?? fallbackRuntime?.fullText ?? "",
+    modelBadge: runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? ""),
+    effortBadge: runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "",
+    effortTier:
+      runtimeEffortTier !== undefined ? runtimeEffortTier : (fallbackRuntime?.effortTier ?? null),
+    effortOverridden: Boolean(runtimeEffortOverridden),
+  });
+  const resolvedModelBadge = msgRuntime.modelBadge;
+  const resolvedEffortBadge = msgRuntime.effortBadge;
+  const resolvedEffortTier = msgRuntime.effortTier;
+  const resolvedEffortOverridden = msgRuntime.effortOverridden;
+  const modelLine = msgRuntime.line;
+  const drawerModelLine = msgRuntime.isRerouted
+    ? `${msgRuntime.line}（原请求 ${msgRuntime.requestedModelLabel}）`
+    : msgRuntime.line;
+  const hasMetaInfo = Boolean(modelLine || msgRuntime.isRerouted || hasUsage);
   const isSelfContinuation = Boolean(
     triggerMsg &&
       triggerMsg.senderType === "agent" &&
@@ -841,13 +850,16 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               </span>
             )}
             {resolvedModelBadge && (
-              <span className="runtime-model-kbd" title={modelLine || resolvedModelBadge}>
+              <span
+                className={`runtime-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
+                title={msgRuntime.modelTitle || resolvedModelBadge}
+              >
                 {resolvedModelBadge}
               </span>
             )}
             {resolvedEffortBadge && (
               <span
-                className={`runtime-effort-kbd is-compact${runtimeEffortOverridden ? " is-overridden" : ""}`}
+                className={`runtime-effort-kbd is-compact${resolvedEffortOverridden ? " is-overridden" : ""}`}
                 data-effort-tier={resolvedEffortTier ?? undefined}
                 title={modelLine || resolvedEffortBadge}
               >
@@ -878,6 +890,12 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   </button>
                   <span className="msg-info-pop" role="tooltip">
                     {modelLine && <span>{modelLine}</span>}
+                    {msgRuntime.isRerouted && (
+                      <span>
+                        服务端改模：请求 {msgRuntime.requestedModelLabel} → 实际{" "}
+                        {msgRuntime.actualModelLabel}
+                      </span>
+                    )}
                     {hasUsage && (
                       <span>
                         输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens

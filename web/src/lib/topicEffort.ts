@@ -1,4 +1,4 @@
-import type { Agent, DetectedHarness, ModelOption } from "./api";
+import type { Agent, DetectedHarness, ModelOption, Usage } from "./api";
 
 export const EFFORT_SHORT: Record<string, string> = {
   off: "关闭",
@@ -284,4 +284,173 @@ export function computeNextAgentEfforts(
     nextMap[agent.id] = clean;
   }
   return nextMap;
+}
+
+const DATE_SNAPSHOT_SUFFIX_RE = /-\d{8}$/;
+
+function normalizeModelSlug(modelId: string): string {
+  const trimmed = modelId.trim().toLowerCase();
+  if (!trimmed) return "";
+  const slashIdx = trimmed.lastIndexOf("/");
+  return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+}
+
+/**
+ * Reports whether two model IDs represent the same underlying model, tolerating
+ * provider prefixes (e.g. `openai/gpt-6.3-astra` vs `gpt-6.3-astra`) and dated
+ * snapshot suffixes (e.g. `claude-opus-4-6-20260514` vs `claude-opus-4-6`).
+ */
+export function areSameModelId(requested: string, actual: string): boolean {
+  const reqRaw = requested.trim().toLowerCase();
+  const actRaw = actual.trim().toLowerCase();
+  if (!reqRaw || !actRaw) return true;
+  if (reqRaw === actRaw) return true;
+  const reqSlug = normalizeModelSlug(reqRaw);
+  const actSlug = normalizeModelSlug(actRaw);
+  if (reqSlug === actSlug) return true;
+  const reqBase = reqSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
+  const actBase = actSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
+  return reqBase === actBase && (reqBase !== reqSlug || actBase !== actSlug);
+}
+
+export function resolveModelOptionById(
+  modelId: string,
+  harness?: DetectedHarness,
+): ModelOption | undefined {
+  const clean = modelId.trim();
+  if (!clean) return undefined;
+  const options = harness?.modelOptions ?? [];
+  const exact = options.find((o) => o.id === clean);
+  if (exact) return exact;
+  const lower = clean.toLowerCase();
+  const ci = options.find((o) => o.id.toLowerCase() === lower);
+  if (ci) return ci;
+  const targetSlug = normalizeModelSlug(clean);
+  if (!targetSlug) return undefined;
+  return options.find((o) => normalizeModelSlug(o.id) === targetSlug);
+}
+
+export function resolveModelLabel(
+  adapter: string,
+  modelId: string,
+  harness?: DetectedHarness,
+): { label: string; shortLabel: string } {
+  const clean = modelId.trim();
+  if (!clean) return { label: "", shortLabel: "" };
+  const matched = resolveModelOptionById(clean, harness);
+  const label = matched ? pickCleanModelLabel(adapter, matched) : clean;
+  return {
+    label,
+    shortLabel: shortenModelLabel(label),
+  };
+}
+
+export interface MessageRuntimeFallback {
+  line: string;
+  modelBadge: string;
+  effortBadge: string;
+  effortTier: EffortTier | null;
+  effortOverridden: boolean;
+}
+
+export interface ResolvedMessageRuntimeMeta {
+  line: string;
+  modelBadge: string;
+  modelTitle: string;
+  isRerouted: boolean;
+  requestedModelLabel: string;
+  actualModelLabel: string;
+  effortBadge: string;
+  effortTier: EffortTier | null;
+  effortOverridden: boolean;
+}
+
+/**
+ * Resolves the displayed model and reasoning effort for a single message bubble.
+ * Prefers the message's own recorded runtime snapshot (`usage.model`, `usage.requestedModel`,
+ * `usage.reasoningEffort`) over the agent's live config so server-side reroutes (e.g. Codex
+ * `model/rerouted`) and historical model/effort snapshots stay accurate per message.
+ */
+export function resolveMessageRuntimeMeta(params: {
+  usage?: Usage;
+  agent?: Pick<Agent, "adapter" | "model" | "reasoningEffort">;
+  harnesses: readonly DetectedHarness[];
+  harnessLabel?: string;
+  fallback?: MessageRuntimeFallback | null;
+}): ResolvedMessageRuntimeMeta {
+  const { usage, agent, harnesses, harnessLabel = "", fallback } = params;
+  const adapter = (usage?.adapter ?? agent?.adapter ?? "").trim();
+  const harness = harnesses.find((h) => h.id === adapter);
+
+  const actualModelId = (usage?.model ?? "").trim();
+  const requestedModelId = (usage?.requestedModel ?? "").trim();
+  const hasMessageModel = actualModelId !== "";
+
+  const actualResolved = hasMessageModel
+    ? resolveModelLabel(adapter, actualModelId, harness)
+    : null;
+  const isRerouted = Boolean(
+    actualModelId && requestedModelId && !areSameModelId(requestedModelId, actualModelId),
+  );
+  const requestedResolved = isRerouted
+    ? resolveModelLabel(adapter, requestedModelId, harness)
+    : null;
+
+  const modelBadge = hasMessageModel
+    ? actualResolved!.shortLabel || actualModelId
+    : (fallback?.modelBadge ?? "");
+  const actualModelLabel = hasMessageModel
+    ? actualResolved!.label || actualModelId
+    : modelBadge;
+  const requestedModelLabel = requestedResolved
+    ? requestedResolved.shortLabel || requestedModelId
+    : "";
+
+  const messageEffort = (usage?.reasoningEffort ?? "").trim();
+  const hasMessageEffort = messageEffort !== "";
+  let effortBadge = fallback?.effortBadge ?? "";
+  let effortTier = fallback?.effortTier ?? null;
+  let effortOverridden = Boolean(fallback?.effortOverridden);
+
+  if (hasMessageEffort) {
+    const optForEffort = resolveModelOptionById(actualModelId || requestedModelId, harness);
+    const availableEfforts =
+      optForEffort?.effortLevels && optForEffort.effortLevels.length > 0
+        ? optForEffort.effortLevels
+        : harness?.defaultEffortLevels;
+    effortBadge = formatEffortShort(messageEffort);
+    effortTier = resolveEffortTier(messageEffort, availableEfforts);
+    const src = (usage?.effortSource ?? "").trim().toLowerCase();
+    effortOverridden = src === "topic" || src === "turn";
+  }
+
+  let line = fallback?.line ?? "";
+  if (hasMessageModel || hasMessageEffort) {
+    const cleanHarness = harnessLabel.trim();
+    const modelLabelForLine = hasMessageModel ? actualModelLabel : modelBadge;
+    const modelPart = modelLabelForLine
+      ? cleanHarness
+        ? `${cleanHarness} × ${modelLabelForLine}`
+        : modelLabelForLine
+      : cleanHarness
+        ? `${cleanHarness} · 默认模型`
+        : "";
+    line = effortBadge ? (modelPart ? `${modelPart} · ${effortBadge}` : effortBadge) : modelPart;
+  }
+
+  const modelTitle = isRerouted
+    ? `服务端已改模：请求 ${requestedModelLabel} → 实际 ${modelBadge}`
+    : line || modelBadge;
+
+  return {
+    line,
+    modelBadge,
+    modelTitle,
+    isRerouted,
+    requestedModelLabel,
+    actualModelLabel: modelBadge,
+    effortBadge,
+    effortTier,
+    effortOverridden,
+  };
 }

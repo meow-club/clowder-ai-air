@@ -543,6 +543,11 @@
   white-space: nowrap;
 }
 
+.runtime-model-kbd.is-rerouted {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
 .runtime-effort-kbd {
   position: relative;
   display: inline-flex;

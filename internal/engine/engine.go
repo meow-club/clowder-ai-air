@@ -379,27 +379,30 @@ func (e *Engine) notifyTurnSuccess(agent store.Agent) {
 	}
 }
 
-func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort, turnOverride string) (string, string) {
+func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort, turnOverride string) (runEffort, recordedLastEffort, effectiveEffort, effortSource string) {
 	if ov := strings.TrimSpace(turnOverride); ov != "" {
-		return ov, ov
+		return ov, ov, ov, "turn"
 	}
 	if ov := strings.TrimSpace(tp.AgentEfforts[agent.ID]); ov != "" {
-		return ov, ov
+		return ov, ov, ov, "topic"
 	}
 	if global := strings.TrimSpace(agent.ReasoningEffort); global != "" {
-		return global, global
+		return global, global, global, "agent"
 	}
-	if cliSessID != "" && strings.TrimSpace(lastEffort) != "" && strings.EqualFold(strings.TrimSpace(agent.Adapter), "codex") {
-		e.mu.Lock()
-		lookup := e.defaultEffortFn
-		e.mu.Unlock()
-		if lookup != nil {
-			if def := strings.TrimSpace(lookup(ctx, agent.Adapter, agent.Model)); def != "" {
-				return def, ""
-			}
-		}
+	e.mu.Lock()
+	lookup := e.defaultEffortFn
+	e.mu.Unlock()
+	var def string
+	if lookup != nil {
+		def = strings.TrimSpace(lookup(ctx, agent.Adapter, agent.Model))
 	}
-	return "", ""
+	if cliSessID != "" && strings.TrimSpace(lastEffort) != "" && strings.EqualFold(strings.TrimSpace(agent.Adapter), "codex") && def != "" {
+		return def, "", def, "default"
+	}
+	if def != "" {
+		return "", "", def, "default"
+	}
+	return "", "", "", ""
 }
 
 func New(st *store.Store, runners *runtime.Registry) *Engine {
@@ -2377,7 +2380,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		newSessID              = requestedSessID
 		accUsage               store.Usage
 		hasAccUsage            bool
+		requestedModel         = strings.TrimSpace(agent.Model)
+		reroutedFromModel      string
+		modelRerouted          bool
 		observedModel          string
+		observedEffort         string
+		effectiveEffort        string
+		effortSource           string
+		lastPublishedUsageKey  string
 		turnStart              = time.Now()
 		firstContentAt         time.Time
 		toolUseCount           int
@@ -2410,6 +2420,42 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		if strings.TrimSpace(src.Model) != "" {
 			accUsage.Model = strings.TrimSpace(src.Model)
 		}
+	}
+
+	publishLiveUsage := func() {
+		liveModel := strings.TrimSpace(observedModel)
+		if liveModel == "" {
+			liveModel = requestedModel
+		}
+		liveRequested := strings.TrimSpace(reroutedFromModel)
+		if liveRequested == "" {
+			liveRequested = requestedModel
+		}
+		liveEffort := strings.TrimSpace(observedEffort)
+		if liveEffort == "" {
+			liveEffort = strings.TrimSpace(effectiveEffort)
+		}
+		liveEffortSource := effortSource
+		if liveEffort != "" && liveEffortSource == "" {
+			liveEffortSource = "default"
+		}
+		adapter := strings.TrimSpace(agent.Adapter)
+		if liveModel == "" && liveRequested == "" && liveEffort == "" && adapter == "" {
+			return
+		}
+		key := strings.Join([]string{adapter, executedAccount, liveModel, liveRequested, liveEffort, liveEffortSource}, "\x00")
+		if key == lastPublishedUsageKey {
+			return
+		}
+		lastPublishedUsageKey = key
+		seg.setUsage(&store.Usage{
+			Adapter:         adapter,
+			Account:         executedAccount,
+			Model:           liveModel,
+			RequestedModel:  liveRequested,
+			ReasoningEffort: liveEffort,
+			EffortSource:    liveEffortSource,
+		})
 	}
 
 	recordRecoveryStep := func(stepID, toolName, input, rawDetail string, delay time.Duration) bool {
@@ -2502,7 +2548,8 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		toolUses := map[string]toolUseRecord{}
 		runReqSessID := requestedSessID
 		var runEffort string
-		runEffort, recordedLastEffort = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort, task.effortOverride)
+		runEffort, recordedLastEffort, effectiveEffort, effortSource = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort, task.effortOverride)
+		publishLiveUsage()
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
 			AgentID:         agent.ID,
@@ -2577,9 +2624,30 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				if ev.SessionID != "" {
 					newSessID = ev.SessionID
 				}
-				if ev.Model != "" {
-					observedModel = ev.Model
+				if m := strings.TrimSpace(ev.Model); m != "" {
+					if requestedModel == "" {
+						requestedModel = m
+					}
+					if !modelRerouted {
+						observedModel = m
+					}
 				}
+				if eff := strings.TrimSpace(ev.ReasoningEffort); eff != "" && (effectiveEffort == "" || effortSource == "default") {
+					observedEffort = eff
+				}
+				publishLiveUsage()
+			case runtime.EventModelUpdate:
+				if fm := strings.TrimSpace(ev.FromModel); fm != "" {
+					reroutedFromModel = fm
+					modelRerouted = true
+				}
+				if m := strings.TrimSpace(ev.Model); m != "" {
+					observedModel = m
+				}
+				if eff := strings.TrimSpace(ev.ReasoningEffort); eff != "" {
+					observedEffort = eff
+				}
+				publishLiveUsage()
 			case runtime.EventTextDelta:
 				if ev.Text != "" {
 					if firstContentAt.IsZero() {
@@ -2722,8 +2790,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
 				})
 			case runtime.EventUsage:
-				if ev.Model != "" {
-					observedModel = ev.Model
+				usageModel := strings.TrimSpace(ev.Model)
+				if usageModel != "" && !modelRerouted {
+					observedModel = usageModel
+				}
+				if modelRerouted && strings.TrimSpace(observedModel) != "" {
+					usageModel = strings.TrimSpace(observedModel)
 				}
 				attemptUsage = &store.Usage{
 					InputTokens:      ev.InputTokens,
@@ -2732,9 +2804,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					CacheWriteTokens: ev.CacheWriteTokens,
 					ReasoningTokens:  ev.ReasoningTokens,
 					CostUSD:          ev.CostUSD,
-					Model:            ev.Model,
+					Model:            usageModel,
 					DurationMS:       ev.DurationMS,
 				}
+				publishLiveUsage()
 			case runtime.EventError:
 				errText = ev.Err
 			}
@@ -2956,6 +3029,18 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if resolvedModel == "" {
 		resolvedModel = strings.TrimSpace(agent.Model)
 	}
+	reqModel := strings.TrimSpace(reroutedFromModel)
+	if reqModel == "" {
+		reqModel = requestedModel
+	}
+	finalEffort := strings.TrimSpace(observedEffort)
+	if finalEffort == "" {
+		finalEffort = strings.TrimSpace(effectiveEffort)
+	}
+	finalEffortSource := effortSource
+	if finalEffort != "" && finalEffortSource == "" {
+		finalEffortSource = "default"
+	}
 	var usage *store.Usage
 	if hasAccUsage {
 		u := accUsage
@@ -2963,8 +3048,15 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	} else {
 		usage = &store.Usage{}
 	}
-	if usage.Model == "" {
+	if resolvedModel != "" {
 		usage.Model = resolvedModel
+	}
+	if reqModel != "" {
+		usage.RequestedModel = reqModel
+	}
+	if finalEffort != "" {
+		usage.ReasoningEffort = finalEffort
+		usage.EffortSource = finalEffortSource
 	}
 	if usage.Adapter == "" {
 		usage.Adapter = strings.TrimSpace(agent.Adapter)

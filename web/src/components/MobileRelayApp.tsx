@@ -588,6 +588,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           .then((r) => setTopicWorks(r.works ?? []))
           .catch(() => {});
       },
+      onMessageUsageUpdated: (d) => {
+        setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_usage_updated", data: d }));
+      },
       onMessageDone: (m) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_done", message: m }));
         if (m.seq > 0) void api.markTopicRead(tid, m.seq).catch(() => {});

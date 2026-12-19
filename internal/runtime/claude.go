@@ -453,8 +453,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		case "message_start":
 			if env.Event.Message != nil {
 				p.currentMsgID = env.Event.Message.ID
-				if model := normalizeStreamModel(env.Event.Message.Model); model != "" {
+				if model := normalizeStreamModel(env.Event.Message.Model); model != "" && model != p.model {
 					p.model = model
+					emit(Event{Kind: EventModelUpdate, Model: model})
 				}
 			}
 		case "content_block_delta":
@@ -482,8 +483,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		if env.Message == nil {
 			return false
 		}
-		if model := normalizeStreamModel(env.Message.Model); model != "" {
+		if model := normalizeStreamModel(env.Message.Model); model != "" && model != p.model {
 			p.model = model
+			emit(Event{Kind: EventModelUpdate, Model: model})
 		}
 		alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
 		alreadyStreamedThink := env.Message.ID != "" && p.streamedThinkIDs[env.Message.ID]

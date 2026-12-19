@@ -18,7 +18,12 @@ import { formatUserMessageCopyText, writeTextToClipboard } from "../lib/messageC
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import type { EffortTier } from "../lib/topicEffort";
 import { collectMessageWorkRefs, workQuote } from "../lib/works";
-import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
+import {
+  AVATAR_SIZE,
+  AgentAvatar,
+  resolveFormattedAgentRuntime,
+  resolveMessageRuntime,
+} from "./AgentAvatar";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import { LightboxShell } from "./markdown/MediaLightbox";
 import { WorkPreviewSurface } from "./WorkPreviewSurface";
@@ -404,16 +409,23 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   const timelineBlocks = buildMessageTimeline(msg);
   const isWaitingFirstToken = msg.status === "streaming" && timelineBlocks.length === 0;
   const fallbackRuntime = agent ? resolveFormattedAgentRuntime(agent) : null;
-  const modelLine = runtimeMeta?.line ?? fallbackRuntime?.fullText ?? "";
-  const modelBadge = runtimeMeta?.modelBadge ?? fallbackRuntime?.modelShortLabel ?? (agent?.model?.trim() ?? "");
-  const effortBadge = runtimeMeta?.effortBadge ?? fallbackRuntime?.effortPart ?? "";
-  const effortTier = runtimeMeta ? runtimeMeta.effortTier : (fallbackRuntime?.effortTier ?? null);
-  const effortOverridden = Boolean(runtimeMeta?.effortOverridden);
+  const msgRuntime = resolveMessageRuntime(msg.usage, agent, undefined, {
+    line: runtimeMeta?.line ?? fallbackRuntime?.fullText ?? "",
+    modelBadge: runtimeMeta?.modelBadge ?? fallbackRuntime?.modelShortLabel ?? (agent?.model?.trim() ?? ""),
+    effortBadge: runtimeMeta?.effortBadge ?? fallbackRuntime?.effortPart ?? "",
+    effortTier: runtimeMeta ? runtimeMeta.effortTier : (fallbackRuntime?.effortTier ?? null),
+    effortOverridden: Boolean(runtimeMeta?.effortOverridden),
+  });
+  const modelLine = msgRuntime.line;
+  const modelBadge = msgRuntime.modelBadge;
+  const effortBadge = msgRuntime.effortBadge;
+  const effortTier = msgRuntime.effortTier;
+  const effortOverridden = msgRuntime.effortOverridden;
 
   const inTok = msg.usage?.inputTokens ?? 0;
   const outTok = msg.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(msg.usage && (inTok || outTok));
-  const hasMetaInfo = Boolean(modelLine || hasUsage);
+  const hasMetaInfo = Boolean(modelLine || msgRuntime.isRerouted || hasUsage);
   const agentWorkRefs = collectMessageWorkRefs(msg);
 
   return (
@@ -434,7 +446,10 @@ export const MobileMessageItem = memo(function MobileMessageItem({
             </span>
           )}
           {modelBadge && (
-            <span className="runtime-model-kbd m-msg-model-kbd" title={modelLine || modelBadge}>
+            <span
+              className={`runtime-model-kbd m-msg-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
+              title={msgRuntime.modelTitle || modelBadge}
+            >
               {modelBadge}
             </span>
           )}
@@ -481,6 +496,11 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       {infoOpen && hasMetaInfo && (
         <div className="m-msg-info-strip">
           {modelLine && <span>{modelLine}</span>}
+          {msgRuntime.isRerouted && (
+            <span>
+              服务端改模：请求 {msgRuntime.requestedModelLabel} → 实际 {msgRuntime.actualModelLabel}
+            </span>
+          )}
           {hasUsage && (
             <span>
               输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens

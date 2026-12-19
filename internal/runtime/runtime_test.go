@@ -720,3 +720,69 @@ func TestACPUsageUpdateIgnoresContextOccupancyAndReadsAntigravityTurnUsage(t *te
 		t.Fatalf("unexpected top-level usage_update event: %#v", ev2)
 	}
 }
+
+func TestCodexAppServerModelReroutedAndSettingsUpdated(t *testing.T) {
+	p := &codexAppServerParser{streamedItems: map[string]bool{}}
+	var events []Event
+	emit := func(ev Event) { events = append(events, ev) }
+
+	// 1. Server reroutes requested Astra to actual Luna.
+	p.HandleNotification("model/rerouted", json.RawMessage(`{
+		"threadId": "th-1",
+		"turnId": "turn-1",
+		"fromModel": "gpt-6.3-astra",
+		"toModel": "gpt-6-luna",
+		"reason": "highRiskCyberActivity"
+	}`), emit)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 model_update event, got %d: %#v", len(events), events)
+	}
+	if events[0].Kind != EventModelUpdate || events[0].FromModel != "gpt-6.3-astra" || events[0].Model != "gpt-6-luna" {
+		t.Fatalf("unexpected reroute event: %#v", events[0])
+	}
+
+	// 2. Subsequent thread/settings/updated with configured model must NOT revert rerouted model,
+	//    but should still forward updated reasoning effort.
+	p.HandleNotification("thread/settings/updated", json.RawMessage(`{
+		"threadId": "th-1",
+		"threadSettings": {"model": "gpt-6.3-astra", "effort": "xhigh"}
+	}`), emit)
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events after settings update, got %d: %#v", len(events), events)
+	}
+	if events[1].Kind != EventModelUpdate || events[1].Model != "" || events[1].ReasoningEffort != "xhigh" {
+		t.Fatalf("unexpected settings update event: %#v", events[1])
+	}
+
+	// 3. Token usage emitted after reroute carries the actual rerouted model.
+	p.HandleNotification("thread/tokenUsage/updated", json.RawMessage(`{
+		"tokenUsage": {
+			"last": {"inputTokens": 1000, "cachedInputTokens": 200, "outputTokens": 120}
+		}
+	}`), emit)
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events after token usage, got %d: %#v", len(events), events)
+	}
+	if events[2].Kind != EventUsage || events[2].Model != "gpt-6-luna" || events[2].InputTokens != 800 || events[2].CacheReadTokens != 200 {
+		t.Fatalf("unexpected usage event after reroute: %#v", events[2])
+	}
+}
+
+func TestClaudeStreamEmitsLiveModelUpdate(t *testing.T) {
+	p := &claudeStreamParser{}
+	var events []Event
+	emit := func(ev Event) { events = append(events, ev) }
+
+	p.HandleLine([]byte(`{"type":"system","subtype":"init","session_id":"s-1","model":"claude-opus-4-6"}`), emit)
+	p.HandleLine([]byte(`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m-1","model":"claude-sonnet-4-6"}}}`), emit)
+
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events (init + model_update), got %d: %#v", len(events), events)
+	}
+	if events[0].Kind != EventSessionInit || events[0].Model != "claude-opus-4-6" {
+		t.Fatalf("unexpected init event: %#v", events[0])
+	}
+	if events[1].Kind != EventModelUpdate || events[1].Model != "claude-sonnet-4-6" {
+		t.Fatalf("unexpected model_update event: %#v", events[1])
+	}
+}

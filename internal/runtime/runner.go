@@ -29,6 +29,7 @@ type EventKind string
 
 const (
 	EventSessionInit   EventKind = "session_init"
+	EventModelUpdate   EventKind = "model_update"
 	EventTextDelta     EventKind = "text_delta"
 	EventThinkingDelta EventKind = "thinking_delta"
 	EventToolUse       EventKind = "tool_use"
@@ -50,6 +51,8 @@ type Event struct {
 	Kind             EventKind
 	SessionID        string
 	Model            string
+	FromModel        string
+	ReasoningEffort  string
 	Text             string
 	ToolUseID        string
 	ToolName         string

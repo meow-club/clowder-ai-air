@@ -20,6 +20,7 @@ type streamBuffer struct {
 	utf16Len       int
 	thinking       strings.Builder
 	toolEvents     []store.ToolEvent
+	usage          *store.Usage
 	activeThinkIdx int
 	thinkStart     time.Time
 	thinkSeq       int
@@ -63,6 +64,50 @@ func cloneToolEvents(src []store.ToolEvent) []store.ToolEvent {
 		out[i] = ev
 	}
 	return out
+}
+
+func cloneUsage(src *store.Usage) *store.Usage {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	return &cp
+}
+
+func runtimeMetaUsage(src *store.Usage) *store.Usage {
+	if src == nil {
+		return nil
+	}
+	if src.Adapter == "" && src.Account == "" && src.Model == "" && src.RequestedModel == "" && src.ReasoningEffort == "" && src.EffortSource == "" {
+		return nil
+	}
+	return &store.Usage{
+		Adapter:         src.Adapter,
+		Account:         src.Account,
+		Model:           src.Model,
+		RequestedModel:  src.RequestedModel,
+		ReasoningEffort: src.ReasoningEffort,
+		EffortSource:    src.EffortSource,
+	}
+}
+
+func (sb *streamBuffer) setUsage(u *store.Usage) {
+	if sb == nil {
+		return
+	}
+	sb.mu.Lock()
+	sb.usage = cloneUsage(u)
+	sb.mu.Unlock()
+}
+
+func (sb *streamBuffer) usageSnapshot() *store.Usage {
+	if sb == nil {
+		return nil
+	}
+	sb.mu.Lock()
+	u := cloneUsage(sb.usage)
+	sb.mu.Unlock()
+	return u
 }
 
 func (sb *streamBuffer) requestFlush() {
@@ -277,6 +322,9 @@ func (e *Engine) HydrateStreamingMessages(topicID string, msgs []store.Message) 
 		} else {
 			msgs[i].ToolEvents = []store.ToolEvent{}
 		}
+		if u := sb.usageSnapshot(); u != nil {
+			msgs[i].Usage = u
+		}
 		msgs[i].StreamRev = rev
 	}
 }
@@ -381,6 +429,7 @@ func (seg *runSegment) rotateLocked(triggerMsgID string) {
 		Status:           store.StatusStreaming,
 		TriggerMessageID: triggerMsgID,
 		HopDepth:         seg.hopDepth,
+		Usage:            runtimeMetaUsage(oldMsg.Usage),
 	}
 	if seg.channel == store.ChannelDM && seg.replyToTopicID != "" && seg.replyToTopicID != seg.topicID {
 		newRec.PeerTopicID = seg.replyToTopicID
@@ -395,6 +444,7 @@ func (seg *runSegment) rotateLocked(triggerMsgID string) {
 	seg.eng.unregisterStream(oldMsg.ID)
 	newSB := seg.eng.registerStream(seg.topicID, newMsg.ID)
 	newSB.flushCh = seg.flushCh
+	newSB.setUsage(newMsg.Usage)
 	seg.msg = newMsg
 	seg.sb = newSB
 	seg.hasProgress = false
@@ -570,6 +620,29 @@ func (seg *runSegment) clearWhitespaceOnlyContent() {
 		seg.sb.clearWhitespaceOnlyContent()
 	}
 	seg.mu.Unlock()
+}
+
+func (seg *runSegment) setUsage(u *store.Usage) {
+	if seg == nil || u == nil {
+		return
+	}
+	cloned := cloneUsage(u)
+	seg.mu.Lock()
+	if seg.closed {
+		seg.mu.Unlock()
+		return
+	}
+	seg.msg.Usage = cloned
+	if seg.sb != nil {
+		seg.sb.setUsage(cloned)
+	}
+	msgID := seg.msg.ID
+	topicID := seg.topicID
+	seg.mu.Unlock()
+	seg.eng.broker.Publish(topicID, SSEEvent{
+		Type: "message_usage_updated",
+		Data: map[string]any{"messageId": msgID, "usage": cloned},
+	})
 }
 
 func (seg *runSegment) flush() {

@@ -199,3 +199,31 @@ test("applyTopicStreamEvent preserves server timestamp and tracks durationMs on 
   assert.equal(items[0].toolEvents?.[0].durationMs, 4250);
   assert.equal(items[0].toolEvents?.[0].output, "第一步，第二步");
 });
+
+test("applyTopicStreamEvent merges live message_usage_updated reroute metadata onto streaming message", () => {
+  let items: Message[] = [
+    makeMsg({
+      id: "m1",
+      seq: 1,
+      status: "streaming",
+      usage: { model: "gpt-6.3-astra", requestedModel: "gpt-6.3-astra", reasoningEffort: "high" },
+    }),
+  ];
+
+  items = applyTopicStreamEvent(items, {
+    type: "message_usage_updated",
+    data: {
+      messageId: "m1",
+      usage: {
+        model: "gpt-6-luna",
+        requestedModel: "gpt-6.3-astra",
+        reasoningEffort: "high",
+        effortSource: "topic",
+      },
+    },
+  });
+
+  assert.equal(items[0].usage?.model, "gpt-6-luna");
+  assert.equal(items[0].usage?.requestedModel, "gpt-6.3-astra");
+  assert.equal(items[0].usage?.effortSource, "topic");
+});

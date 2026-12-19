@@ -374,6 +374,9 @@ type Usage struct {
 	ReasoningTokens  int     `json:"reasoningTokens,omitempty"`
 	CostUSD          float64 `json:"costUsd,omitempty"`
 	Model            string  `json:"model,omitempty"`
+	RequestedModel   string  `json:"requestedModel,omitempty"`
+	ReasoningEffort  string  `json:"reasoningEffort,omitempty"`
+	EffortSource     string  `json:"effortSource,omitempty"`
 	Adapter          string  `json:"adapter,omitempty"`
 	Account          string  `json:"account,omitempty"`
 	DurationMS       int64   `json:"durationMs,omitempty"`
