@@ -1,0 +1,281 @@
+package plugins
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type PluginUpdateResult struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	ChangeType     string `json:"changeType,omitempty"`
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion,omitempty"`
+	CurrentCommit  string `json:"currentCommit,omitempty"`
+	LatestCommit   string `json:"latestCommit,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+func pluginFiles(dir string) (map[string]string, error) {
+	files := map[string]string{}
+	err := walkPluginFiles(dir, func(path, rel string, d os.DirEntry) error {
+		if d.IsDir() {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err = io.Copy(h, f); err != nil {
+			return err
+		}
+		files[rel] = string(h.Sum(nil))
+		return nil
+	})
+	return files, err
+}
+
+type updateCandidate struct {
+	UpdateCheckItem
+	entry   RegistryEntry
+	failure error
+	name    string
+}
+
+func (c *updateCandidate) fail(err error) {
+	c.failure = err
+	c.Error = err.Error()
+}
+
+// CheckUpdates verifies each plugin against its source. Only identical trees
+// can advance the recorded commit without reinstalling or reloading.
+func (m *Manager) CheckUpdates(ctx context.Context, id string) []UpdateCheckItem {
+	items := m.runUpdates(ctx, id, false)
+	checks := make([]UpdateCheckItem, 0, len(items))
+	for _, item := range items {
+		checks = append(checks, item.UpdateCheckItem)
+	}
+	return checks
+}
+
+func (m *Manager) runUpdates(ctx context.Context, id string, apply bool) []*updateCandidate {
+	if apply {
+		m.opMu.Lock()
+		defer m.opMu.Unlock()
+	}
+	type sourceKey struct{ kind, source, ref string }
+	groups := map[sourceKey][]*updateCandidate{}
+	var items []*updateCandidate
+	m.mu.RLock()
+	for _, key := range m.order {
+		if id != "" && key != id {
+			continue
+		}
+		lp := m.loaded[key]
+		info := lp.toInfo()
+		e := lp.Entry
+		c := &updateCandidate{entry: e, name: info.Name, UpdateCheckItem: UpdateCheckItem{
+			ID: key, CurrentVersion: info.Version, CurrentCommit: info.Commit, SourceType: info.SourceType, Source: e.Source,
+			Checkable: e.Source != "" && (e.SourceType == "git" || e.SourceType == "local"), ChangeType: "none",
+		}}
+		if c.Checkable {
+			k := sourceKey{e.SourceType, e.Source, e.Ref}
+			groups[k] = append(groups[k], c)
+		} else if apply {
+			if id == "" {
+				continue
+			}
+			c.fail(fmt.Errorf("不支持自动更新，请重新安装"))
+		}
+		items = append(items, c)
+	}
+	m.mu.RUnlock()
+	for _, group := range groups {
+		if err := m.processSource(ctx, group, apply); err != nil {
+			for _, c := range group {
+				c.fail(err)
+			}
+		}
+	}
+	if apply {
+		for _, c := range items {
+			if c.UpdateAvailable && c.Error == "" {
+				m.Reload()
+				break
+			}
+		}
+	}
+	return items
+}
+
+func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, apply bool) error {
+	e := group[0].entry
+	root, commit := e.Source, ""
+	if e.SourceType == "git" {
+		ref := e.Ref
+		if !apply {
+			head, err := resolveRemoteGitHead(ctx, e.Source, e.Ref)
+			if err != nil {
+				return err
+			}
+			var pending []*updateCandidate
+			for _, c := range group {
+				if head != "" && c.entry.Commit == head {
+					c.LatestCommit = shortCommit(head)
+					c.LatestVersion = c.CurrentVersion
+				} else {
+					pending = append(pending, c)
+				}
+			}
+			group = pending
+			if len(group) == 0 {
+				return nil
+			}
+			if _, _, ok := parseGitHubHTTPSRepo(e.Source); ok && head != "" {
+				ref = head
+			}
+		}
+		tmp, err := os.MkdirTemp("", "clowder-plugin-update-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		root = filepath.Join(tmp, "repo")
+		commit, err = fetchGitSource(ctx, e.Source, ref, root)
+		if err != nil {
+			for _, c := range group {
+				c.fail(err)
+			}
+			return nil
+		}
+	}
+	for _, c := range group {
+		if err := m.comparePlugin(c, root, commit, apply); err != nil {
+			c.fail(err)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) comparePlugin(c *updateCandidate, root, commit string, apply bool) error {
+	c.LatestCommit = shortCommit(commit)
+	sub := c.entry.Subpath
+	if sub == "" {
+		sub = "."
+	}
+	plugins, err := discoverPluginsInDir(root, sub)
+	if err != nil {
+		return err
+	}
+	src := plugins[0]
+	if src.Manifest.ID != c.ID || builtinIDSet()[c.ID] {
+		return fmt.Errorf("无法更新插件 %q，来源标识为 %q", c.ID, src.Manifest.ID)
+	}
+	c.LatestVersion = src.Manifest.Version
+	source, err := pluginFiles(src.Dir)
+	if err != nil {
+		return err
+	}
+	installed, err := pluginFiles(filepath.Join(m.dir, c.ID))
+	if err != nil {
+		return err
+	}
+	c.UpdateAvailable = !maps.Equal(source, installed)
+	if c.UpdateAvailable {
+		c.ChangeType = "content"
+		if c.CurrentVersion != c.LatestVersion {
+			c.ChangeType = "version"
+		}
+		if !apply {
+			return nil
+		}
+	} else if commit == "" || commit == c.entry.Commit {
+		return nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	reg := m.readRegistryLocked()
+	entry, ok := reg.Plugins[c.ID]
+	if !ok || entry != c.entry {
+		return fmt.Errorf("插件 %q 登记已变化，请重试", c.ID)
+	}
+	if c.UpdateAvailable {
+		if err := installPluginDirAtomic(m.dir, c.ID, src.Dir); err != nil {
+			return err
+		}
+		entry.InstalledVersion = c.LatestVersion
+		entry.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	entry.Commit = commit
+	reg.Plugins[c.ID] = entry
+	if err := m.writeRegistryLocked(reg); err != nil {
+		return err
+	}
+	if lp := m.loaded[c.ID]; !c.UpdateAvailable && lp != nil {
+		lp.Entry = entry
+	}
+	return nil
+}
+
+func (c *updateCandidate) result() PluginUpdateResult {
+	status := "unchanged"
+	if c.Error != "" {
+		status = "failed"
+	} else if c.UpdateAvailable {
+		status = "updated"
+	}
+	return PluginUpdateResult{
+		ID: c.ID, Name: c.name, Status: status, ChangeType: c.ChangeType,
+		CurrentVersion: c.CurrentVersion, LatestVersion: c.LatestVersion,
+		CurrentCommit: c.CurrentCommit, LatestCommit: c.LatestCommit, Error: c.Error,
+	}
+}
+
+func (m *Manager) Update(ctx context.Context, id string) (PluginInfo, PluginUpdateResult, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" {
+		return PluginInfo{}, PluginUpdateResult{}, fmt.Errorf("缺少插件 ID")
+	}
+	for _, c := range m.runUpdates(ctx, id, true) {
+		result := c.result()
+		if c.Error != "" {
+			return PluginInfo{}, result, c.failure
+		}
+		for _, p := range m.List() {
+			if p.ID == id {
+				return p, result, nil
+			}
+		}
+	}
+	return PluginInfo{}, PluginUpdateResult{}, fmt.Errorf("未找到插件 %q", id)
+}
+
+func (m *Manager) UpdateAll(ctx context.Context) (updated []PluginInfo, errs []string, results []PluginUpdateResult) {
+	items := m.runUpdates(ctx, "", true)
+	byID := map[string]PluginInfo{}
+	for _, p := range m.List() {
+		byID[p.ID] = p
+	}
+	results = make([]PluginUpdateResult, 0, len(items))
+	for _, c := range items {
+		result := c.result()
+		results = append(results, result)
+		if result.Status == "failed" {
+			errs = append(errs, c.ID+": "+c.Error)
+		} else if result.Status == "updated" {
+			updated = append(updated, byID[c.ID])
+		}
+	}
+	return
+}

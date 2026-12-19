@@ -809,7 +809,21 @@ export interface PluginInstallResult {
   plugins: PluginInfo[];
 }
 
+export interface PluginUpdateResult {
+  id: string;
+  name: string;
+  status: "updated" | "unchanged" | "failed";
+  changeType?: "version" | "content" | "none";
+  currentVersion: string;
+  latestVersion?: string;
+  currentCommit?: string;
+  latestCommit?: string;
+  error?: string;
+}
+
 export interface PluginUpdateCheckItem {
+  checkable: boolean;
+  changeType: "version" | "content" | "none";
   id: string;
   currentVersion: string;
   currentCommit?: string;
@@ -1648,17 +1662,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  checkPluginUpdates: () =>
+  checkPluginUpdates: (id?: string) =>
     req<{ updates: PluginUpdateCheckItem[] }>("/api/v1/plugins/check-updates", {
+      body: id ? JSON.stringify({ id }) : undefined,
       method: "POST",
     }),
   updatePlugin: (id: string) =>
-    req<{ plugin: PluginInfo; plugins: PluginInfo[] }>(
+    req<{ result: PluginUpdateResult; plugin: PluginInfo; plugins: PluginInfo[] }>(
       `/api/v1/plugins/${encodeURIComponent(id)}/update`,
       { method: "POST" },
     ),
   updateAllPlugins: () =>
-    req<{ updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[] }>(
+    req<{ results: PluginUpdateResult[]; updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[] }>(
       "/api/v1/plugins/update-all",
       { method: "POST" },
     ),
