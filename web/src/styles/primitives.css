@@ -149,19 +149,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .dot.is-breathing,
-  .working-ring-svg,
-  .msg-wait-dots i,
-  .working-routing-dots i,
-  .msg-body.is-streaming > .md-root > :last-child::after,
-  .msg-body.is-streaming > .md-root > ul:last-child > li:last-child::after,
-  .msg-body.is-streaming > .md-root > ol:last-child > li:last-child::after,
-  .msg-body.is-streaming > .md-root > blockquote:last-child > p:last-child::after {
-    animation: none;
-  }
-}
-
 .msg-error {
   padding: 8px 12px;
   border-radius: 8px;
