@@ -38,6 +38,11 @@ type ACPRunner struct {
 	// session cache before and after a turn, used only when the ACP stream itself reports no
 	// non-zero token usage for the turn (e.g. DeepSeek DSH local projection snapshots).
 	TurnUsage func(sessionID string) (acpTokenTotals, string)
+	// ObserveTurnModel optionally inspects local runtime metadata for the actual
+	// backend response model of the current turn (e.g. Antigravity's local gen_metadata).
+	// Called once before session/prompt with init=true to snapshot a baseline cursor,
+	// and again on usage updates and turn completion with init=false.
+	ObserveTurnModel func(sessionID string, init bool) string
 	// InitTimeout optionally overrides the ACP initialize/session handshake timeout (default 30s).
 	InitTimeout time.Duration
 }
@@ -285,21 +290,70 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 	eventsCh := make(chan Event, 64)
 	var (
-		activeSessionID string
-		sessionMu       sync.RWMutex
-		readyForUpdates atomic.Bool
-		sawError        atomic.Bool
-		sawTokenUsage   atomic.Bool
-		sawPromptDone   atomic.Bool
-		connRef         atomic.Pointer[jsonrpcConn]
+		activeSessionID           string
+		sessionMu                 sync.RWMutex
+		readyForUpdates           atomic.Bool
+		sawError                  atomic.Bool
+		sawTokenUsage             atomic.Bool
+		sawPromptDone             atomic.Bool
+		connRef                   atomic.Pointer[jsonrpcConn]
+		obsMu                     sync.Mutex
+		obsSessionID              string
+		obsResolvedModel          string
+		lastObservedResponseModel string
+		observedActiveModel       string
 	)
 
-	emit := func(ev Event) {
+	syncObservedModel := func(emitFn func(Event)) string {
+		if r.ObserveTurnModel == nil {
+			return ""
+		}
+		obsMu.Lock()
+		sid := obsSessionID
+		reqM := obsResolvedModel
+		obsMu.Unlock()
+		if sid == "" {
+			return ""
+		}
+		actual := strings.TrimSpace(r.ObserveTurnModel(sid, false))
+		if actual == "" {
+			obsMu.Lock()
+			active := observedActiveModel
+			obsMu.Unlock()
+			return active
+		}
+		var updateEv *Event
+		obsMu.Lock()
+		if actual != lastObservedResponseModel {
+			lastObservedResponseModel = actual
+			if reqM == "" {
+				observedActiveModel = actual
+				updateEv = &Event{Kind: EventModelUpdate, Model: actual}
+			} else if !acpResponseModelMatchesRequested(reqM, actual) {
+				observedActiveModel = actual
+				updateEv = &Event{Kind: EventModelUpdate, FromModel: reqM, Model: actual}
+			}
+		}
+		active := observedActiveModel
+		obsMu.Unlock()
+		if updateEv != nil {
+			emitFn(*updateEv)
+		}
+		return active
+	}
+
+	var emit func(Event)
+	emit = func(ev Event) {
 		if ev.Kind == EventError {
 			sawError.Store(true)
 		}
-		if ev.Kind == EventUsage && (ev.InputTokens > 0 || ev.OutputTokens > 0 || ev.CacheReadTokens > 0 || ev.CacheWriteTokens > 0 || ev.ReasoningTokens > 0) {
-			sawTokenUsage.Store(true)
+		if ev.Kind == EventUsage {
+			if active := syncObservedModel(emit); active != "" {
+				ev.Model = active
+			}
+			if ev.InputTokens > 0 || ev.OutputTokens > 0 || ev.CacheReadTokens > 0 || ev.CacheWriteTokens > 0 || ev.ReasoningTokens > 0 {
+				sawTokenUsage.Store(true)
+			}
 		}
 		emitEventUnlessCanceled(ctx, eventsCh, ev)
 	}
@@ -494,6 +548,13 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	if r.TurnUsage != nil {
 		usageBaseline, usageModel = r.TurnUsage(meta.SessionID)
 	}
+	obsMu.Lock()
+	obsSessionID = meta.SessionID
+	obsResolvedModel = resolvedModel
+	obsMu.Unlock()
+	if r.ObserveTurnModel != nil {
+		_ = r.ObserveTurnModel(meta.SessionID, true)
+	}
 
 	// Emit session_init before streaming prompt output.
 	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
@@ -572,6 +633,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			handle.mu.Unlock()
 
 			if ctx.Err() != nil {
+				syncObservedModel(emitFinal)
 				emitTurnUsage()
 				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 				emitFinal(Event{Kind: EventDone})
@@ -584,6 +646,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 				}
 				emitFinal(Event{Kind: EventError, Err: msg})
 			}
+			syncObservedModel(emitFinal)
 			emitTurnUsage()
 			emitFinal(Event{Kind: EventDone})
 
@@ -605,6 +668,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 			sawPromptDone.Store(true)
 			abortConn()
+			syncObservedModel(emitFinal)
 			emitTurnUsage()
 			emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 			emitFinal(Event{Kind: EventDone})
@@ -947,6 +1011,74 @@ func resolveACPModelOption(opt *acpConfigOption, requested string) (model string
 		}
 	}
 	return requested, ""
+}
+
+var acpModelEffortSuffixes = []string{
+	"-persistent", "-minimal", "-medium", "-xhigh", "-ultra", "-high", "-none", "-low", "-max", "-off",
+}
+
+func normalizeACPModelSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.LastIndex(s, "/"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	return s
+}
+
+func stripACPModelDateSuffix(slug string) (string, bool) {
+	if len(slug) > 9 && slug[len(slug)-9] == '-' {
+		tail := slug[len(slug)-8:]
+		if tail[0] == '2' && tail[1] == '0' {
+			allDigits := true
+			for i := 2; i < 8; i++ {
+				if tail[i] < '0' || tail[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return slug[:len(slug)-9], true
+			}
+		}
+	}
+	return slug, false
+}
+
+func stripACPModelEffortSuffix(slug string) (string, bool) {
+	for _, suffix := range acpModelEffortSuffixes {
+		if len(slug) > len(suffix) && strings.HasSuffix(slug, suffix) {
+			return slug[:len(slug)-len(suffix)], true
+		}
+	}
+	return slug, false
+}
+
+// acpResponseModelMatchesRequested reports whether a backend-returned response model
+// represents the same underlying model as the requested model ID.
+// Tolerates provider prefixes, `-YYYYMMDD` date snapshot suffixes, and an effort suffix
+// present on one side only (e.g. requested `gemini-4-neon-high` vs response `gemini-4-neon`),
+// while still treating canary/variant suffixes (e.g. `gemini-4-neon-r`, `gemini-4-neon-d`,
+// `gemini-4-hydrogen-tiered-high`) and effort mismatches as distinct models.
+func acpResponseModelMatchesRequested(requested, actual string) bool {
+	reqSlug := normalizeACPModelSlug(requested)
+	actSlug := normalizeACPModelSlug(actual)
+	if reqSlug == "" || actSlug == "" {
+		return true
+	}
+	if reqSlug == actSlug {
+		return true
+	}
+	reqNoDate, reqHasDate := stripACPModelDateSuffix(reqSlug)
+	actNoDate, actHasDate := stripACPModelDateSuffix(actSlug)
+	if (reqHasDate || actHasDate) && reqNoDate == actNoDate {
+		return true
+	}
+	reqNoEffort, reqHasEffort := stripACPModelEffortSuffix(reqNoDate)
+	actNoEffort, actHasEffort := stripACPModelEffortSuffix(actNoDate)
+	if reqHasEffort != actHasEffort && reqNoEffort == actNoEffort {
+		return true
+	}
+	return false
 }
 
 func resolveACPEffortOption(opt *acpConfigOption, requested string) string {

@@ -287,6 +287,7 @@ export function computeNextAgentEfforts(
 }
 
 const DATE_SNAPSHOT_SUFFIX_RE = /-\d{8}$/;
+const EFFORT_SUFFIX_RE = /-(persistent|minimal|medium|xhigh|ultra|high|none|low|max|off)$/;
 
 function normalizeModelSlug(modelId: string): string {
   const trimmed = modelId.trim().toLowerCase();
@@ -297,8 +298,11 @@ function normalizeModelSlug(modelId: string): string {
 
 /**
  * Reports whether two model IDs represent the same underlying model, tolerating
- * provider prefixes (e.g. `openai/gpt-6.3-astra` vs `gpt-6.3-astra`) and dated
- * snapshot suffixes (e.g. `claude-opus-4-6-20260514` vs `claude-opus-4-6`).
+ * provider prefixes (e.g. `openai/gpt-6.3-astra` vs `gpt-6.3-astra`), dated
+ * snapshot suffixes (e.g. `claude-opus-4-6-20260514` vs `claude-opus-4-6`), and
+ * an effort suffix present on one side only (e.g. requested `gemini-4-neon-high`
+ * vs backend base `gemini-4-neon`), while still flagging canary/variant suffixes
+ * such as `gemini-4-neon-r`, `gemini-4-neon-d`, or `gemini-4-hydrogen-tiered-high`.
  */
 export function areSameModelId(requested: string, actual: string): boolean {
   const reqRaw = requested.trim().toLowerCase();
@@ -308,9 +312,16 @@ export function areSameModelId(requested: string, actual: string): boolean {
   const reqSlug = normalizeModelSlug(reqRaw);
   const actSlug = normalizeModelSlug(actRaw);
   if (reqSlug === actSlug) return true;
-  const reqBase = reqSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
-  const actBase = actSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
-  return reqBase === actBase && (reqBase !== reqSlug || actBase !== actSlug);
+  const reqNoDate = reqSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
+  const actNoDate = actSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
+  if (reqNoDate === actNoDate && (reqNoDate !== reqSlug || actNoDate !== actSlug)) {
+    return true;
+  }
+  const reqNoEffort = reqNoDate.replace(EFFORT_SUFFIX_RE, "");
+  const actNoEffort = actNoDate.replace(EFFORT_SUFFIX_RE, "");
+  const reqHasEffort = reqNoEffort !== reqNoDate;
+  const actHasEffort = actNoEffort !== actNoDate;
+  return reqHasEffort !== actHasEffort && reqNoEffort === actNoEffort;
 }
 
 export function resolveModelOptionById(

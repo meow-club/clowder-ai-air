@@ -2,7 +2,16 @@ package runtime
 
 import (
 	"context"
+	"database/sql"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	_ "modernc.org/sqlite"
 )
 
 var antigravityParentEnvStrip = []string{
@@ -45,9 +54,273 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 		bin = "agy"
 	}
 	acp := &ACPRunner{
-		Binary:    bin,
-		BuildArgs: buildAntigravityArgs,
-		EnvStrip:  antigravityParentEnvStrip,
+		Binary:           bin,
+		BuildArgs:        buildAntigravityArgs,
+		EnvStrip:         antigravityParentEnvStrip,
+		ObserveTurnModel: newAntigravityTurnModelObserver(req),
 	}
 	return acp.Run(ctx, req)
+}
+
+// newAntigravityTurnModelObserver reads the actual backend-returned model string
+// (`ChatModelMetadata.response_model`, protobuf field 1.19) from Antigravity's
+// local per-conversation SQLite store (`conversations/<sessionId>.db` -> `gen_metadata`).
+// Antigravity's ACP protocol does not currently expose backend canary/variant names
+// (e.g. `gemini-4-neon-r`, `gemini-4-neon-d`), while `gen_metadata` records them live
+// after every generation step.
+func newAntigravityTurnModelObserver(req RunRequest) func(sessionID string, init bool) string {
+	var (
+		mu          sync.Mutex
+		baselineIdx int64 = -1
+		inited      bool
+	)
+	return func(sessionID string, init bool) string {
+		dbPath, ok := antigravityConversationDBPath(req, sessionID)
+		if !ok {
+			return ""
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if init {
+			baselineIdx = readAntigravityGenMetaMaxIdx(dbPath)
+			inited = true
+			return ""
+		}
+		if !inited {
+			baselineIdx = -1
+			inited = true
+		}
+		_, model := readAntigravityLatestResponseModel(dbPath, baselineIdx)
+		return model
+	}
+}
+
+func antigravityConversationDBPath(req RunRequest, sessionID string) (string, bool) {
+	if sessionID == "" || sessionID != strings.TrimSpace(sessionID) ||
+		sessionID == "." || strings.Contains(sessionID, "..") ||
+		strings.HasSuffix(sessionID, ".") || strings.ContainsAny(sessionID, `/\:*?"<>|`) {
+		return "", false
+	}
+	for _, r := range sessionID {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	if appDir := strings.TrimSpace(req.Env["JETSKI_APP_DATA_DIR"]); appDir != "" {
+		return filepath.Join(appDir, "conversations", sessionID+".db"), true
+	}
+	home := strings.TrimSpace(req.Env["HOME"])
+	if home == "" {
+		home = strings.TrimSpace(req.Env["USERPROFILE"])
+	}
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = strings.TrimSpace(h)
+		}
+	}
+	if home == "" {
+		return "", false
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "conversations", sessionID+".db"), true
+}
+
+func antigravitySQLiteReadOnlyURI(p string) string {
+	slashed := filepath.ToSlash(p)
+	if strings.HasPrefix(slashed, `\\`) || (len(slashed) >= 3 &&
+		((slashed[0] >= 'A' && slashed[0] <= 'Z') || (slashed[0] >= 'a' && slashed[0] <= 'z')) &&
+		slashed[1] == ':' && slashed[2] == '\\') {
+		slashed = strings.ReplaceAll(slashed, `\`, "/")
+	}
+	var base string
+	if strings.HasPrefix(slashed, "//") {
+		rest := strings.TrimPrefix(slashed, "//")
+		host, restPath, _ := strings.Cut(rest, "/")
+		base = (&url.URL{Scheme: "file", Host: host, Path: "/" + restPath}).String()
+	} else {
+		if !strings.HasPrefix(slashed, "/") {
+			slashed = "/" + slashed
+		}
+		base = (&url.URL{Scheme: "file", Path: slashed}).String()
+	}
+	return base + "?mode=ro&_pragma=busy_timeout(200)&_pragma=query_only(ON)"
+}
+
+func readAntigravityGenMetaMaxIdx(dbPath string) int64 {
+	info, err := os.Stat(dbPath)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return -1
+	}
+	db, err := sql.Open("sqlite", antigravitySQLiteReadOnlyURI(dbPath))
+	if err != nil {
+		return -1
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	var maxIdx int64 = -1
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(idx), -1) FROM gen_metadata`).Scan(&maxIdx); err != nil {
+		return -1
+	}
+	return maxIdx
+}
+
+func readAntigravityLatestResponseModel(dbPath string, afterIdx int64) (int64, string) {
+	info, err := os.Stat(dbPath)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return -1, ""
+	}
+	db, err := sql.Open("sqlite", antigravitySQLiteReadOnlyURI(dbPath))
+	if err != nil {
+		return -1, ""
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	rows, err := db.QueryContext(ctx, `SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx DESC LIMIT 8`, afterIdx)
+	if err != nil {
+		return -1, ""
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			idx  int64
+			blob []byte
+		)
+		if err := rows.Scan(&idx, &blob); err != nil || len(blob) == 0 {
+			continue
+		}
+		if model := extractAntigravityResponseModel(blob); model != "" {
+			return idx, model
+		}
+	}
+	return -1, ""
+}
+
+// extractAntigravityResponseModel parses the protobuf wire format of an Antigravity
+// `gen_metadata.data` blob and extracts `ChatModelMetadata.response_model` (field 1 -> 19),
+// falling back to `response_model_full` (field 1 -> 22) when field 19 is absent.
+func extractAntigravityResponseModel(blob []byte) string {
+	var primary, full string
+	walkProtoFields(blob, func(fieldNum uint64, wireType uint8, payload []byte) bool {
+		if fieldNum != 1 || wireType != 2 {
+			return true
+		}
+		walkProtoFields(payload, func(subField uint64, subWire uint8, subPayload []byte) bool {
+			if subWire != 2 {
+				return true
+			}
+			switch subField {
+			case 19:
+				if s := sanitizeAntigravityModelString(subPayload); s != "" {
+					primary = s
+				}
+			case 22:
+				if s := sanitizeAntigravityModelString(subPayload); s != "" {
+					full = s
+				}
+			}
+			return true
+		})
+		return primary == ""
+	})
+	if primary != "" {
+		return primary
+	}
+	return full
+}
+
+func sanitizeAntigravityModelString(b []byte) string {
+	if len(b) == 0 || len(b) > 256 || !utf8.Valid(b) {
+		return ""
+	}
+	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x21 || r > 0x7e {
+			return ""
+		}
+	}
+	return s
+}
+
+func walkProtoFields(buf []byte, fn func(fieldNum uint64, wireType uint8, payload []byte) bool) {
+	i := 0
+	n := len(buf)
+	for i < n {
+		tag, consumed := readProtoVarint(buf[i:])
+		if consumed == 0 {
+			return
+		}
+		i += consumed
+		fieldNum := tag >> 3
+		wireType := uint8(tag & 0x7)
+		if fieldNum == 0 {
+			return
+		}
+		switch wireType {
+		case 0: // varint
+			_, c := readProtoVarint(buf[i:])
+			if c == 0 {
+				return
+			}
+			i += c
+			if !fn(fieldNum, wireType, nil) {
+				return
+			}
+		case 1: // 64-bit fixed
+			if i+8 > n {
+				return
+			}
+			payload := buf[i : i+8]
+			i += 8
+			if !fn(fieldNum, wireType, payload) {
+				return
+			}
+		case 2: // length-delimited
+			ln, c := readProtoVarint(buf[i:])
+			if c == 0 || ln > uint64(n-i-c) {
+				return
+			}
+			i += c
+			end := i + int(ln)
+			payload := buf[i:end]
+			i = end
+			if !fn(fieldNum, wireType, payload) {
+				return
+			}
+		case 5: // 32-bit fixed
+			if i+4 > n {
+				return
+			}
+			payload := buf[i : i+4]
+			i += 4
+			if !fn(fieldNum, wireType, payload) {
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
+func readProtoVarint(buf []byte) (uint64, int) {
+	var val uint64
+	for i := 0; i < len(buf) && i < 10; i++ {
+		b := buf[i]
+		if i == 9 && b > 1 {
+			return 0, 0
+		}
+		val |= uint64(b&0x7f) << (7 * i)
+		if b&0x80 == 0 {
+			return val, i + 1
+		}
+	}
+	return 0, 0
 }

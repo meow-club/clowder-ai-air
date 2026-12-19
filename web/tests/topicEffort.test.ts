@@ -374,4 +374,36 @@ test("resolveMessageRuntimeMeta shows actual rerouted model and preserves per-me
   assert.equal(legacy.isRerouted, false);
   assert.equal(legacy.modelBadge, "GPT-6.3 Astra");
   assert.equal(legacy.effortBadge, "中");
+
+  // Antigravity effort-suffixed request vs base response is same model; canary variants are flagged.
+  assert.equal(areSameModelId("gemini-4-neon-high", "gemini-4-neon"), true);
+  assert.equal(areSameModelId("gemini-4-neon-xhigh", "gemini-4-neon"), true);
+  assert.equal(areSameModelId("gemini-4-neon-xhigh", "gemini-4-neon-r"), false);
+  assert.equal(areSameModelId("gemini-4-neon-medium", "gemini-4-neon-d"), false);
+  assert.equal(areSameModelId("gemini-4-hydrogen-high", "gemini-4-hydrogen-tiered-high"), false);
+  assert.equal(areSameModelId("gemini-4-neon-xhigh", "gemini-4-neon-low"), false);
+
+  const agyVariant = resolveMessageRuntimeMeta({
+    usage: {
+      adapter: "antigravity",
+      model: "gemini-4-neon-r",
+      requestedModel: "gemini-4-neon-xhigh",
+      reasoningEffort: "xhigh",
+      effortSource: "agent",
+    },
+    harnesses: [
+      {
+        id: "antigravity",
+        label: "Antigravity",
+        binary: "agy",
+        installed: true,
+        models: ["gemini-4-neon-xhigh"],
+        modelOptions: [{ id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" }],
+      },
+    ],
+    harnessLabel: "Antigravity",
+  });
+  assert.equal(agyVariant.isRerouted, true);
+  assert.equal(agyVariant.modelBadge, "gemini-4-neon-r");
+  assert.match(agyVariant.modelTitle, /Gemini 4 Neon.*gemini-4-neon-r/);
 });
