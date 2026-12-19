@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   Check,
   ChevronRight,
   Clock,
@@ -46,6 +45,7 @@ import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { DEFAULT_REPLY_FOLD_MODE, isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
+import { HandoffNotice } from "./HandoffNotice";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export type TimelineItem =
@@ -1191,19 +1191,21 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           </div>
         )}
 
-        {m.action &&
-          (m.action.action === "handoff" || m.action.action === "parallel") &&
-          m.action.targets &&
-          m.action.targets.length > 0 && (
-            <div className="handoff-note">
-              <ArrowRight size={12} />
-              <span>
-                {L("已交给 ", "Handed off to ")}
-                {m.action.targets.map((id) => agentMap.get(id)?.displayName ?? id).join(L("、", ", "))}
-                {m.action.goal ? L(`：${m.action.goal}`, `: ${m.action.goal}`) : ""}
-              </span>
-            </div>
-          )}
+        {m.action && (
+          <HandoffNotice
+            action={m.action}
+            agentMap={agentMap}
+            topicId={topicId}
+            agents={agents}
+            works={works}
+            onOpenFile={onOpenFile}
+            onOpenWork={onOpenWork}
+            onFillComposer={onFillComposer}
+            onSendPrompt={onSendFromVisual}
+            onOpenLightbox={onOpenLightbox}
+            onToggle={onToggleBody}
+          />
+        )}
 
         {m.errorText && (
           <div className="msg-error">
