@@ -15,6 +15,10 @@ import (
 
 func configureProcessGroup(cmd *exec.Cmd) {
 	procutil.HideWindow(cmd)
+	// Replace CommandContext's root-only cancellation for login and probes.
+	if cmd.Cancel != nil {
+		cmd.Cancel = func() error { return procutil.KillProcessTree(cmd) }
+	}
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 }
 

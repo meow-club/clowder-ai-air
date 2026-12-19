@@ -41,14 +41,18 @@ func ticks(t windows.Filetime) uint64 {
 // ProcessCreation returns zero if the original handle cannot verify a live process.
 func ProcessCreation(h windows.Handle) uint64 {
 	var ct, exit, kernel, user windows.Filetime
-	if windows.GetProcessTimes(h, &ct, &exit, &kernel, &user) != nil || ticks(exit) != 0 {
+	if windows.GetProcessTimes(h, &ct, &exit, &kernel, &user) != nil {
+		return 0
+	}
+	state, err := windows.WaitForSingleObject(h, 0)
+	if err != nil || state != uint32(windows.WAIT_TIMEOUT) {
 		return 0
 	}
 	return ticks(ct)
 }
 
 func creationByPID(pid uint32) uint64 {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return 0
 	}
@@ -69,13 +73,14 @@ func (tree *ProcessTree) Snapshot(p *os.Process, root ProcessIdentity) {
 }
 
 func snapshot(root ProcessIdentity) ProcessTree {
+	// A PID can be recycled before the snapshot call even returns.
+	var cutoff windows.Filetime
+	windows.GetSystemTimePreciseAsFileTime(&cutoff)
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil
 	}
 	defer windows.CloseHandle(snap)
-	var cutoff windows.Filetime
-	windows.GetSystemTimePreciseAsFileTime(&cutoff)
 	parents := make(map[uint32]uint32)
 	var entry windows.ProcessEntry32
 	entry.Size = uint32(unsafe.Sizeof(entry))
@@ -157,21 +162,38 @@ func (tree *ProcessTree) merge(next ProcessTree) {
 }
 
 // Terminate checks identity on the same handle used to kill, leaves first.
-func (tree ProcessTree) Terminate() {
+func (tree ProcessTree) Terminate() error {
+	var failures error
 	for _, p := range tree {
-		p.terminate()
+		if err := p.terminate(); err != nil {
+			failures = errors.Join(failures, err)
+		}
 	}
+	return failures
 }
 
-func (p trackedProcess) terminate() {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, p.PID)
+func exited(h windows.Handle) bool {
+	state, err := windows.WaitForSingleObject(h, 0)
+	return err == nil && state == windows.WAIT_OBJECT_0
+}
+
+func (p trackedProcess) terminate() error {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, p.PID)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return nil
+	} // already gone
 	if err != nil {
-		return
+		return err
 	}
 	defer windows.CloseHandle(h)
-	if ProcessCreation(h) == p.Created {
-		_ = windows.TerminateProcess(h, 1)
+	if ProcessCreation(h) != p.Created {
+		return nil
 	}
+	err = windows.TerminateProcess(h, 1)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) && exited(h) {
+		return nil
+	}
+	return err
 }
 
 // KillProcessTree terminates verified descendants and the original root.
@@ -180,14 +202,28 @@ func KillProcessTree(cmd *exec.Cmd) error {
 		return nil
 	}
 	p := cmd.Process
-	_ = p.WithHandle(func(handle uintptr) {
-		if ct := ProcessCreation(windows.Handle(handle)); ct != 0 {
-			snapshot(ProcessIdentity{uint32(p.Pid), ct}).Terminate()
+	var treeErr, killErr error
+	handleErr := p.WithHandle(func(handle uintptr) {
+		h := windows.Handle(handle)
+		if ct := ProcessCreation(h); ct != 0 {
+			treeErr = snapshot(ProcessIdentity{uint32(p.Pid), ct}).Terminate()
+		}
+		if exited(h) {
+			return
+		}
+		killErr = p.Kill()
+		if errors.Is(killErr, windows.ERROR_ACCESS_DENIED) && exited(h) {
+			killErr = nil
 		}
 	})
-	err := p.Kill()
-	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.EINVAL) {
-		return nil
+	if handleErr != nil {
+		killErr = p.Kill()
 	}
-	return err
+	if errors.Is(killErr, os.ErrProcessDone) || errors.Is(killErr, syscall.EINVAL) {
+		killErr = nil
+	}
+	if treeErr == nil {
+		return killErr
+	}
+	return errors.Join(treeErr, killErr)
 }

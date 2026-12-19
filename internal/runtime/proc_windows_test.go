@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -43,7 +45,7 @@ func TestWindowsTreeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = sibling.Process.Kill(); _ = sibling.Wait() }()
-	for _, mode := range []string{"procutil", "guard", "no-job", "root-first", "concurrent"} {
+	for _, mode := range []string{"probe", "procutil", "guard", "no-job", "root-first", "concurrent"} {
 		t.Run(mode, func(t *testing.T) {
 			cmd := treeHelper("root")
 			r, w, err := os.Pipe()
@@ -53,15 +55,25 @@ func TestWindowsTreeIsolation(t *testing.T) {
 			defer r.Close()
 			defer w.Close()
 			cmd.Stdout = w
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if mode == "probe" {
+				cmd, _ = startProbeCmd(ctx, os.Args[0], "-test.run=^TestWindowsTreeHelper$")
+				cmd.Env = append(cmd.Env, "CLOWDER_TREE_TEST_ROLE=root")
+				// Force os/exec to copy stdout so Wait depends on the grandchild closing it.
+				cmd.Stdout = struct{ io.Writer }{w}
+			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-			w.Close()
+			if mode != "probe" {
+				w.Close()
+			}
 			var g *processGuard
 			if mode == "guard" {
 				g = attachProcessGuard(cmd)
-			} else if mode != "procutil" {
+			} else if mode != "procutil" && mode != "probe" {
 				g = &processGuard{}
 				if err := cmd.Process.WithHandle(func(h uintptr) {
 					g.root = procutil.ProcessIdentity{PID: uint32(cmd.Process.Pid), Created: procutil.ProcessCreation(windows.Handle(h))}
@@ -85,6 +97,18 @@ func TestWindowsTreeIsolation(t *testing.T) {
 				handles = append(handles, h)
 			}
 			switch mode {
+			case "probe":
+				done := make(chan error, 1)
+				go func() { done <- cmd.Wait() }()
+				cancel()
+				select {
+				case err := <-done:
+					if err == nil {
+						t.Fatal("probe succeeded after cancellation")
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("probe Wait blocked on inherited stdout")
+				}
 			case "procutil":
 				if err := procutil.KillProcessTree(cmd); err != nil {
 					t.Fatal(err)

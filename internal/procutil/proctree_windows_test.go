@@ -3,6 +3,8 @@ package procutil
 import (
 	"slices"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestSafeDescendants(t *testing.T) {
@@ -54,5 +56,23 @@ func TestMergeProcessTree(t *testing.T) {
 	tree.merge(ProcessTree{{a, 1}})
 	if !slices.Equal(tree, ProcessTree{{a, 3}, {c, 2}, {b, 1}}) {
 		t.Fatalf("merged tree: %v", tree)
+	}
+}
+func TestKillExitedBeforeWait(t *testing.T) {
+	cmd := Command("cmd.exe", "/d", "/c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	if err := cmd.Process.WithHandle(func(handle uintptr) {
+		state, err := windows.WaitForSingleObject(windows.Handle(handle), 5000)
+		if err != nil || state != windows.WAIT_OBJECT_0 {
+			t.Fatalf("wait for natural exit: %v %v", state, err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := KillProcessTree(cmd); err != nil {
+		t.Fatal(err)
 	}
 }
