@@ -959,6 +959,17 @@ export function Sidebar({
         onContextMenu={(e) => openTopicContextMenu(e, t)}
       >
         <div className="topic-row-top">
+          {isWorking && (
+            <WorkingIndicator size={13} title={L("干活中", "Working")} />
+          )}
+          {!isWorking && isUrgentStatus && (
+            <span
+              className="dot"
+              style={{ background: st.color }}
+              title={st.label}
+              aria-label={st.label}
+            />
+          )}
           {renderTopicTitleContent(t)}
           {extraProjectCount > 0 && (
             <span
@@ -1002,17 +1013,6 @@ export function Sidebar({
             <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
               {t.unreadCount > 99 ? "99+" : t.unreadCount}
             </span>
-          )}
-          {isWorking && (
-            <WorkingIndicator size={13} className="topic-row-status-trail" title={L("干活中", "Working")} />
-          )}
-          {!isWorking && isUrgentStatus && (
-            <span
-              className="dot topic-row-status-trail"
-              style={{ background: st.color }}
-              title={st.label}
-              aria-label={st.label}
-            />
           )}
           <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
             {!t.archived && onSpawnSubtopic && (
@@ -1239,6 +1239,17 @@ export function Sidebar({
                       <ChevronRight size={11} />
                     </button>
                   )}
+                  {isWorking && (
+                    <WorkingIndicator size={13} title={L("干活中", "Working")} />
+                  )}
+                  {!isWorking && isUrgentStatus && (
+                    <span
+                      className="dot"
+                      style={{ background: st.color }}
+                      title={st.label}
+                      aria-label={st.label}
+                    />
+                  )}
                   {renderTopicTitleContent(t)}
                   {extraProjectCount > 0 && (
                     <span
@@ -1302,17 +1313,6 @@ export function Sidebar({
                     <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
                       {t.unreadCount > 99 ? "99+" : t.unreadCount}
                     </span>
-                  )}
-                  {isWorking && (
-            <WorkingIndicator size={13} className="topic-row-status-trail" title={L("干活中", "Working")} />
-          )}
-                  {!isWorking && isUrgentStatus && (
-                    <span
-                      className="dot topic-row-status-trail"
-                      style={{ background: st.color }}
-                      title={st.label}
-                      aria-label={st.label}
-                    />
                   )}
                   <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
                     {!t.archived && onSpawnSubtopic && (
