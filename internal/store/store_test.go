@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -1399,5 +1400,212 @@ func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
 	sess2, err := s.GetAgentSession(ctx, tp.ID, "codex")
 	if err != nil || sess2.LastEffort != "" || sess2.LastSeenSeq != 2 {
 		t.Fatalf("expected cleared LastEffort and seq=2, got %+v err=%v", sess2, err)
+	}
+}
+
+func TestMessageUpdatedAtAndIncrementalPublicScan(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "companion-scan.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tpA, err := s.CreateTopic(ctx, Topic{Title: "话题 A", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpB, err := s.CreateTopic(ctx, Topic{Title: "话题 B", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Long-running streaming replies started BEFORE watermark, finalized AFTER watermark
+	// via UpdateMessage, FinalizeMessage, and SealMessageSegment.
+	streamUpdate, err := s.CreateMessage(ctx, Message{
+		TopicID: tpA.ID, SenderType: SenderAgent, AgentID: "codex", SenderName: "砚砚",
+		Content: "", Status: StatusStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamFinalize, err := s.CreateMessage(ctx, Message{
+		TopicID: tpA.ID, SenderType: SenderAgent, AgentID: "antigravity", SenderName: "斑斑",
+		Content: "半截输出", Status: StatusStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamSeal, err := s.CreateMessage(ctx, Message{
+		TopicID: tpB.ID, SenderType: SenderAgent, AgentID: "codex", SenderName: "砚砚",
+		Content: "分段内容", Status: StatusStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	userAnchor, err := s.CreateMessage(ctx, Message{
+		TopicID: tpB.ID, SenderType: SenderUser, SenderName: "用户",
+		Content: "基准用户消息", Status: StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watermark := userAnchor.CreatedAt
+
+	// Before finalizing, none of the streaming replies should be visible after watermark.
+	if cnt, err := s.CountCompletedPublicMessagesSince(ctx, watermark); err != nil || cnt != 0 {
+		t.Fatalf("expected 0 completed messages after watermark before finalize, got cnt=%d err=%v", cnt, err)
+	}
+
+	// Finalize all three after watermark so their updated_at > watermark while created_at < watermark.
+	time.Sleep(2 * time.Millisecond)
+	streamUpdate.Content = "UpdateMessage 完结回复"
+	streamUpdate.Status = StatusComplete
+	if err := s.UpdateMessage(ctx, streamUpdate); err != nil {
+		t.Fatalf("UpdateMessage: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	streamFinalize.Content = "FinalizeMessage 完结回复"
+	streamFinalize.Status = StatusComplete
+	if _, err := s.FinalizeMessage(ctx, streamFinalize); err != nil {
+		t.Fatalf("FinalizeMessage: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	streamSeal.Content = "SealMessageSegment 完结回复"
+	if _, err := s.SealMessageSegment(ctx, streamSeal); err != nil {
+		t.Fatalf("SealMessageSegment: %v", err)
+	}
+
+	for _, id := range []string{streamUpdate.ID, streamFinalize.ID, streamSeal.ID} {
+		reloaded, err := s.GetMessage(ctx, id)
+		if err != nil {
+			t.Fatalf("GetMessage(%s): %v", id, err)
+		}
+		if reloaded.UpdatedAt.IsZero() || !reloaded.UpdatedAt.After(watermark) {
+			t.Fatalf("expected message %s updated_at (%v) > watermark (%v)", id, reloaded.UpdatedAt, watermark)
+		}
+	}
+
+	if cnt, err := s.CountCompletedPublicMessagesSince(ctx, watermark); err != nil || cnt != 3 {
+		t.Fatalf("expected 3 newly finalized agent messages after watermark, got cnt=%d err=%v", cnt, err)
+	}
+	delta, err := s.ListRecentPublicMessagesSince(ctx, watermark, 10)
+	if err != nil {
+		t.Fatalf("ListRecentPublicMessagesSince: %v", err)
+	}
+	if len(delta) != 3 {
+		t.Fatalf("expected 3 finalized messages, got %d: %+v", len(delta), delta)
+	}
+	if delta[0].MessageID != streamUpdate.ID || delta[1].MessageID != streamFinalize.ID || delta[2].MessageID != streamSeal.ID {
+		t.Fatalf("expected chronological effective_ts order [update, finalize, seal], got [%s, %s, %s]",
+			delta[0].MessageID, delta[1].MessageID, delta[2].MessageID)
+	}
+
+	// 2. Non-zero since consumes oldest-first in batches without ever jumping over middle messages.
+	batchSince := delta[len(delta)-1].EffectiveAt
+	var expectedIDs []string
+	for i := 0; i < 12; i++ {
+		time.Sleep(1 * time.Millisecond)
+		tid := tpA.ID
+		if i%2 == 1 {
+			tid = tpB.ID
+		}
+		msg, err := s.CreateMessage(ctx, Message{
+			TopicID: tid, SenderType: SenderUser, SenderName: "用户",
+			Content: fmt.Sprintf("批消息-%02d", i), Status: StatusComplete,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectedIDs = append(expectedIDs, msg.ID)
+	}
+
+	var consumed []string
+	cursor := batchSince
+	for rounds := 0; rounds < 5; rounds++ {
+		page, err := s.ListRecentPublicMessagesSince(ctx, cursor, 5)
+		if err != nil {
+			t.Fatalf("page %d: %v", rounds, err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, item := range page {
+			consumed = append(consumed, item.MessageID)
+		}
+		cursor = page[len(page)-1].EffectiveAt
+	}
+	if len(consumed) != len(expectedIDs) {
+		t.Fatalf("expected %d messages consumed across batches, got %d", len(expectedIDs), len(consumed))
+	}
+	for i := range expectedIDs {
+		if consumed[i] != expectedIDs[i] {
+			t.Fatalf("batch order mismatch at %d: want %s, got %s", i, expectedIDs[i], consumed[i])
+		}
+	}
+
+	// Zero since still returns latest N messages in chronological order (for manual lookback).
+	latest4, err := s.ListRecentPublicMessagesSince(ctx, time.Time{}, 4)
+	if err != nil {
+		t.Fatalf("ListRecentPublicMessagesSince(zero): %v", err)
+	}
+	if len(latest4) != 4 {
+		t.Fatalf("expected 4 latest messages, got %d", len(latest4))
+	}
+	for i := 0; i < 4; i++ {
+		wantID := expectedIDs[len(expectedIDs)-4+i]
+		if latest4[i].MessageID != wantID {
+			t.Fatalf("zero-since lookback mismatch at %d: want %s, got %s", i, wantID, latest4[i].MessageID)
+		}
+	}
+
+	// 3. ListLatestPublicMessagesForTopic skips streaming & DM, returns latest 2 finalized oldest-first.
+	tpC, err := s.CreateTopic(ctx, Topic{Title: "来源话题 C", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID: tpC.ID, SenderType: SenderUser, Content: "第 1 条旧消息", Status: StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1 * time.Millisecond)
+	m2, err := s.CreateMessage(ctx, Message{
+		TopicID: tpC.ID, SenderType: SenderAgent, AgentID: "codex", SenderName: "砚砚",
+		Content: "第 2 条进展消息", Status: StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1 * time.Millisecond)
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID: tpC.ID, Channel: ChannelDM, SenderType: SenderAgent, AgentID: "codex",
+		RecipientAgentID: "antigravity", Content: "私聊不该暴露", Status: StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1 * time.Millisecond)
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID: tpC.ID, SenderType: SenderAgent, AgentID: "codex",
+		Content: "仍在流式输出中", Status: StatusStreaming,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1 * time.Millisecond)
+	m3, err := s.CreateMessage(ctx, Message{
+		TopicID: tpC.ID, SenderType: SenderAgent, AgentID: "antigravity", SenderName: "斑斑",
+		Content: "PR #71 已合入 main", Status: StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latestTopicMsgs, err := s.ListLatestPublicMessagesForTopic(ctx, tpC.ID, 2)
+	if err != nil {
+		t.Fatalf("ListLatestPublicMessagesForTopic: %v", err)
+	}
+	if len(latestTopicMsgs) != 2 || latestTopicMsgs[0].MessageID != m2.ID || latestTopicMsgs[1].MessageID != m3.ID {
+		t.Fatalf("expected [m2, m3], got %+v", latestTopicMsgs)
 	}
 }

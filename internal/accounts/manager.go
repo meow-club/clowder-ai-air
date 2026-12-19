@@ -34,7 +34,9 @@ type Manager struct {
 	mu                  sync.Mutex
 	quotas              map[string]AccountQuota
 	providerProbes      map[string]APIProviderKeyProbe
+	profileMu           sync.Mutex
 	profileActiveCount  map[string]int
+	profileLocks        map[string]*sync.Mutex
 	onSwitchFns         []func(adapter string)
 	liveSyncTTL         time.Duration
 	capsCacheTTL        time.Duration

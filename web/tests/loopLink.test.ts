@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   buildLoopDeepLink,
   buildLoopMarkdownLink,
@@ -100,4 +102,21 @@ test("findInlineTokensInText, markdownUrlTransform, and classifyMarkdownHref han
     kind: "loop",
     loopId: "loop_42",
   });
+});
+
+test("CompanionPanel wires lightweight source-topic jump link with bilingual copy", () => {
+  const panelSrc = readFileSync(
+    resolve(import.meta.dirname, "../src/components/CompanionPanel.tsx"),
+    "utf8",
+  );
+  const appSrc = readFileSync(resolve(import.meta.dirname, "../src/App.tsx"), "utf8");
+  const apiSrc = readFileSync(resolve(import.meta.dirname, "../src/lib/api.ts"), "utf8");
+
+  assert.match(apiSrc, /sourceTopicId\?:\s*string;/);
+  assert.match(apiSrc, /sourceTopicTitle\?:\s*string;/);
+  assert.match(panelSrc, /onOpenTopic\?:\s*\(topicId:\s*string\)\s*=>\s*void;/);
+  assert.match(panelSrc, /lp\.sourceTopicId\s*&&\s*onOpenTopic/);
+  assert.match(panelSrc, /className="comp-loop-source"/);
+  assert.match(panelSrc, /L\("来源话题",\s*"Source topic"\)/);
+  assert.match(appSrc, /onOpenTopic=\{\(topicId\)\s*=>/);
 });

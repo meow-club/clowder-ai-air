@@ -54,7 +54,11 @@ type Manager struct {
 	organizing          bool
 	runUpdatedID        map[string]bool
 	runUpdatedProfileID map[string]bool
+	runLoopsAdded       int
+	runLoopsUpdated     map[string]bool
+	runLoopsClosed      map[string]bool
 	runSentSay          bool
+	hasPendingBacklog   bool
 
 	loopMu  sync.Mutex
 	started bool
@@ -793,16 +797,25 @@ func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop,
 	}
 	dueAt := dueTime.UTC().Format(time.RFC3339)
 	nowStr := now.UTC().Format(time.RFC3339)
+	srcTopicID := strings.TrimSpace(in.SourceTopicID)
+	srcTopicTitle := strings.TrimSpace(in.SourceTopicTitle)
+	if srcTopicID != "" && srcTopicTitle == "" && m.store != nil {
+		if tp, err := m.store.GetTopic(ctx, srcTopicID); err == nil {
+			srcTopicTitle = strings.TrimSpace(tp.Title)
+		}
+	}
 	lp := OpenLoop{
-		ID:             shortID("loop_"),
-		Title:          title,
-		Desc:           strings.TrimSpace(in.Desc),
-		WhenLabel:      whenLabel,
-		DueAt:          dueAt,
-		Status:         "pending",
-		SourceMemoryID: strings.TrimSpace(in.SourceMemoryID),
-		CreatedAt:      nowStr,
-		UpdatedAt:      nowStr,
+		ID:               shortID("loop_"),
+		Title:            title,
+		Desc:             strings.TrimSpace(in.Desc),
+		WhenLabel:        whenLabel,
+		DueAt:            dueAt,
+		Status:           "pending",
+		SourceMemoryID:   strings.TrimSpace(in.SourceMemoryID),
+		SourceTopicID:    srcTopicID,
+		SourceTopicTitle: srcTopicTitle,
+		CreatedAt:        nowStr,
+		UpdatedAt:        nowStr,
 	}
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
@@ -810,6 +823,9 @@ func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop,
 		return OpenLoop{}, err
 	}
 	m.loops = append([]OpenLoop{lp}, m.loops...)
+	if m.organizing {
+		m.runLoopsAdded++
+	}
 	err := m.saveLoopsLocked()
 	m.mu.Unlock()
 	if err != nil {
@@ -822,6 +838,17 @@ func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop,
 // UpdateLoop modifies an open loop (mark done/pending, snooze, edit).
 func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput) (OpenLoop, error) {
 	id = strings.TrimSpace(id)
+	var resolvedTopicTitle string
+	var hasResolvedTopicTitle bool
+	if in.SourceTopicID != nil {
+		tid := strings.TrimSpace(*in.SourceTopicID)
+		if tid != "" && (in.SourceTopicTitle == nil || strings.TrimSpace(*in.SourceTopicTitle) == "") && m.store != nil {
+			if tp, err := m.store.GetTopic(ctx, tid); err == nil {
+				resolvedTopicTitle = strings.TrimSpace(tp.Title)
+				hasResolvedTopicTitle = true
+			}
+		}
+	}
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
 		m.mu.Unlock()
@@ -839,6 +866,7 @@ func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput)
 		return OpenLoop{}, ErrLoopNotFound
 	}
 	lp := m.loops[idx]
+	prevStatus := lp.Status
 	now := m.nowFn()
 	if in.Title != nil {
 		if t := strings.TrimSpace(*in.Title); t != "" {
@@ -860,6 +888,21 @@ func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput)
 		}
 		lp.DueAt = parsed.UTC().Format(time.RFC3339)
 	}
+	if in.SourceTopicID != nil {
+		tid := strings.TrimSpace(*in.SourceTopicID)
+		lp.SourceTopicID = tid
+		if tid == "" {
+			lp.SourceTopicTitle = ""
+		} else if in.SourceTopicTitle != nil {
+			lp.SourceTopicTitle = strings.TrimSpace(*in.SourceTopicTitle)
+		} else if hasResolvedTopicTitle {
+			lp.SourceTopicTitle = resolvedTopicTitle
+		} else {
+			lp.SourceTopicTitle = ""
+		}
+	} else if in.SourceTopicTitle != nil {
+		lp.SourceTopicTitle = strings.TrimSpace(*in.SourceTopicTitle)
+	}
 	if in.Status != nil {
 		st := strings.TrimSpace(*in.Status)
 		if st == "done" {
@@ -870,6 +913,20 @@ func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput)
 	}
 	lp.UpdatedAt = now.UTC().Format(time.RFC3339)
 	m.loops[idx] = lp
+	if m.organizing {
+		if lp.Status == "done" && prevStatus != "done" {
+			if m.runLoopsClosed == nil {
+				m.runLoopsClosed = map[string]bool{}
+			}
+			m.runLoopsClosed[lp.ID] = true
+			delete(m.runLoopsUpdated, lp.ID)
+		} else if !m.runLoopsClosed[lp.ID] {
+			if m.runLoopsUpdated == nil {
+				m.runLoopsUpdated = map[string]bool{}
+			}
+			m.runLoopsUpdated[lp.ID] = true
+		}
+	}
 	err := m.saveLoopsLocked()
 	m.mu.Unlock()
 	if err != nil {
@@ -1004,10 +1061,18 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 				b.WriteString("- Pending follow-ups:\n")
 				for _, lp := range pending {
 					dueTag := formatLoopDueForPrompt(lp)
+					topicTag := ""
+					if lp.SourceTopicID != "" {
+						if lp.SourceTopicTitle != "" {
+							topicTag = fmt.Sprintf(" (source topic: %q / topic:%s)", lp.SourceTopicTitle, lp.SourceTopicID)
+						} else {
+							topicTag = fmt.Sprintf(" (topic:%s)", lp.SourceTopicID)
+						}
+					}
 					if lp.Desc != "" {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s: %s\n", lp.ID, dueTag, lp.Title, lp.Desc)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s%s: %s\n", lp.ID, dueTag, lp.Title, topicTag, lp.Desc)
 					} else {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, dueTag, lp.Title)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s%s\n", lp.ID, dueTag, lp.Title, topicTag)
 					}
 				}
 			}
@@ -1015,7 +1080,7 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 			b.WriteString("  - List all memory slots: `\"$CLOWDER_BIN\" companion list`\n")
 			b.WriteString("  - Update a memory slot (stay within char limit; never fabricate): `\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"Topic1,Topic2\"]`\n")
 			b.WriteString("  - View/update member profiles (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--personality \"...\"] [--moments \"...\"] [--sources \"Topic1\"]`\n")
-			b.WriteString("  - Add/complete a follow-up (always pass structured `--due` RFC3339 or relative offset `2h`/`1d`/`3d`): `\"$CLOWDER_BIN\" companion loop add \"Title\" --due \"<RFC3339|24h|3d>\" [--desc \"Details\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
+			b.WriteString("  - Add/update/complete a follow-up (always pass structured `--due` RFC3339 or relative offset `2h`/`1d`/`3d`): `\"$CLOWDER_BIN\" companion loop add \"Title\" --due \"<RFC3339|24h|3d>\" [--desc \"Details\"] [--topic <topicId>]` / `\"$CLOWDER_BIN\" companion loop update <id> [--title \"...\"] [--desc \"...\"] [--due \"...\"] [--topic <topicId>]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
 		} else {
 			b.WriteString("# 主猫日常陪伴与挂念管理\n")
 			b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
@@ -1048,10 +1113,18 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 				b.WriteString("- 当前待跟进挂念：\n")
 				for _, lp := range pending {
 					dueTag := formatLoopDueForPrompt(lp)
+					topicTag := ""
+					if lp.SourceTopicID != "" {
+						if lp.SourceTopicTitle != "" {
+							topicTag = fmt.Sprintf("（来源话题：「%s」/ topic:%s）", lp.SourceTopicTitle, lp.SourceTopicID)
+						} else {
+							topicTag = fmt.Sprintf("（topic:%s）", lp.SourceTopicID)
+						}
+					}
 					if lp.Desc != "" {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s：%s\n", lp.ID, dueTag, lp.Title, lp.Desc)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s%s：%s\n", lp.ID, dueTag, lp.Title, topicTag, lp.Desc)
 					} else {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s\n", lp.ID, dueTag, lp.Title)
+						fmt.Fprintf(&b, "  - `%s` [%s] %s%s\n", lp.ID, dueTag, lp.Title, topicTag)
 					}
 				}
 			}
@@ -1059,7 +1132,7 @@ func (m *Manager) BuildPromptContext(agentID, topicID string) string {
 			b.WriteString("  - 查看全部记忆项：`\"$CLOWDER_BIN\" companion list`\n")
 			b.WriteString("  - 更新某条记忆（遵守字数上限，无依据勿编造）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"话题1,话题2\"]`\n")
 			b.WriteString("  - 查看/更新猫猫画像（仅限未锁定且有实证的成员）：`\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--personality \"...\"] [--moments \"...\"] [--sources \"话题1\"]`\n")
-			b.WriteString("  - 新增/闭环挂念（一律传结构化 `--due` RFC3339 时间戳或相对偏移 `2h`/`1d`/`3d`）：`\"$CLOWDER_BIN\" companion loop add \"标题\" --due \"<RFC3339|24h|3d>\" [--desc \"说明\"]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
+			b.WriteString("  - 新增/更新/闭环挂念（一律传结构化 `--due` RFC3339 时间戳或相对偏移 `2h`/`1d`/`3d`）：`\"$CLOWDER_BIN\" companion loop add \"标题\" --due \"<RFC3339|24h|3d>\" [--desc \"说明\"] [--topic <话题ID>]` / `\"$CLOWDER_BIN\" companion loop update <id> [--title \"...\"] [--desc \"...\"] [--due \"...\"] [--topic <话题ID>]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
 		}
 	}
 

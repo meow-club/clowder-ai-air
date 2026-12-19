@@ -448,41 +448,6 @@
   color: var(--ink-3);
 }
 
-.comp-switch {
-  width: 32px;
-  height: 18px;
-  border-radius: 999px;
-  background: rgba(55, 53, 47, 0.18);
-  position: relative;
-  flex-shrink: 0;
-  transition: background 140ms ease;
-}
-
-:root[data-theme="dark"] .comp-switch {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.comp-switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: transform 140ms ease;
-}
-
-.comp-switch.is-on {
-  background: var(--blue);
-}
-
-.comp-switch.is-on::after {
-  transform: translateX(14px);
-}
-
 .comp-ev-wrap {
   display: flex;
   flex-wrap: wrap;
@@ -610,6 +575,35 @@
   user-select: text;
   -webkit-user-select: text;
   cursor: auto;
+}
+
+.comp-loop-source {
+  margin-top: 4px;
+  padding: 1px 4px;
+  margin-left: -4px;
+  border-radius: 4px;
+  font-size: 0.82143rem;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% + 4px);
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.comp-loop-source svg {
+  flex-shrink: 0;
+}
+
+.comp-loop-source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comp-loop-source:hover {
+  background: var(--hover);
+  color: var(--blue);
 }
 
 .comp-loop-foot {

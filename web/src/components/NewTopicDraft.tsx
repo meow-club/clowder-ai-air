@@ -8,6 +8,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { LegacyMigration } from "./LegacyMigration";
 import { api, isAgentReady, type Agent, type DetectedHarness, type Project, type Topic, type Work } from "../lib/api";
 import {
   resolveInitialNewTopicLeadAgentId,
@@ -35,6 +36,7 @@ import { WorkCard } from "./WorkCard";
 import "./NewTopicDraft.css";
 
 interface NewTopicDraftProps {
+  onMigrationStarted: (topic: Topic) => void;
   projects: Project[];
   agents: Agent[];
   harnesses?: DetectedHarness[];
@@ -78,6 +80,7 @@ export function NewTopicDraft({
   presetProject = null,
   onRegisterProjectPath,
   onAgentsChanged,
+  onMigrationStarted,
   onOpenMemberSettings,
   onOpenWork,
   onOpenWorks,
@@ -243,6 +246,14 @@ export function NewTopicDraft({
       <div className="draft-stage">
         <div className="draft-stage-inner">
           <h1 className="draft-heading">{styleCopy.draftHeading}</h1>
+
+          <LegacyMigration
+            variant="banner"
+            agents={agents}
+            hideWhenNoReadyAgents
+            onStarted={onMigrationStarted}
+            onConfigure={onOpenMemberSettings}
+          />
 
           {readyAgents.length === 0 && (
             <div className="draft-no-agents-bar" role="status">

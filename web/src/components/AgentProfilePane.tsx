@@ -1,6 +1,12 @@
-import { Eye, Lock, RotateCcw, Sparkles } from "lucide-react";
+import { AlertCircle, Eye, Pencil, RefreshCw, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, type Agent, type AgentProfile, type AgentProfilePatch, type Locale } from "../lib/api";
+import {
+  api,
+  type Agent,
+  type AgentProfile,
+  type AgentProfilePatch,
+  type CompanionSnapshot,
+} from "../lib/api";
 import { useI18n, tr } from "../lib/i18n";
 import {
   AGENT_PROFILE_CAUTIONS_MAX as CAUTIONS_MAX,
@@ -9,38 +15,18 @@ import {
   AGENT_PROFILE_STRENGTHS_MAX as STRENGTHS_MAX,
   AGENT_PROFILE_SUMMARY_MAX as SUMMARY_MAX,
   formatAgentProfilePromptPreview,
+  formatAgentProfileUpdatedAt,
+  formatCompanionCadence,
+  formatCompanionLastOrganized,
   hasAgentProfileContent,
   normalizeAgentProfile,
+  resolveCompanionMainAgentName,
 } from "../lib/agentProfile";
 import "./AgentProfilePane.css";
 
 export { formatAgentProfilePromptPreview, hasAgentProfileContent, normalizeAgentProfile };
 
 const AUTOSAVE_DELAY_MS = 420;
-
-function formatProfileUpdatedAt(iso?: string, locale?: Locale): string {
-  if (!iso) return tr("暂无实证沉淀", "No observations yet", locale);
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return tr("暂无实证沉淀", "No observations yet", locale);
-  const d = new Date(ts);
-  const now = new Date();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) return tr(`更新于 今天 ${hh}:${mm}`, `Updated today ${hh}:${mm}`, locale);
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  const isYesterday =
-    d.getFullYear() === yesterday.getFullYear() &&
-    d.getMonth() === yesterday.getMonth() &&
-    d.getDate() === yesterday.getDate();
-  if (isYesterday) return tr(`更新于 昨天 ${hh}:${mm}`, `Updated yesterday ${hh}:${mm}`, locale);
-  const mo = String(d.getMonth() + 1).padStart(2, "0");
-  const da = String(d.getDate()).padStart(2, "0");
-  return tr(`更新于 ${mo}-${da} ${hh}:${mm}`, `Updated ${mo}-${da} ${hh}:${mm}`, locale);
-}
 
 export interface AgentProfileSaveFeedback {
   saving: boolean;
@@ -50,11 +36,25 @@ export interface AgentProfileSaveFeedback {
 
 interface AgentProfilePaneProps {
   agent: Agent;
+  agents?: Agent[];
+  companion?: CompanionSnapshot | null;
   onProfileSaved: (updated: Agent) => Promise<void> | void;
   onFeedback?: (fb: AgentProfileSaveFeedback) => void;
+  onOrganizeNow?: () => Promise<void> | void;
+  onEnableAutoOrganize?: () => Promise<void> | void;
+  onOpenCompanionSettings?: () => void;
 }
 
-export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentProfilePaneProps) {
+export function AgentProfilePane({
+  agent,
+  agents,
+  companion,
+  onProfileSaved,
+  onFeedback,
+  onOrganizeNow,
+  onEnableAutoOrganize,
+  onOpenCompanionSettings,
+}: AgentProfilePaneProps) {
   const { L, resolvedLocale } = useI18n();
   const initial = normalizeAgentProfile(agent.profile);
   const [summary, setSummary] = useState(initial.summary);
@@ -68,6 +68,10 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
   const [editingEmpty, setEditingEmpty] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [triggeringOrganize, setTriggeringOrganize] = useState(false);
+  const [enablingAuto, setEnablingAuto] = useState(false);
+  const pendingOrganizeRef = useRef<{ beforeAt: string; agentId: string } | null>(null);
+  const prevOrganizingRef = useRef(Boolean(companion?.organizing));
 
   const summaryInputRef = useRef<HTMLInputElement | null>(null);
   const strengthsRef = useRef<HTMLTextAreaElement | null>(null);
@@ -285,6 +289,55 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
     );
   };
 
+  const handleOrganizeNow = async () => {
+    if (!onOrganizeNow || organizing || triggeringOrganize) return;
+    setTriggeringOrganize(true);
+    pendingOrganizeRef.current = {
+      beforeAt: companion?.config.lastOrganizedAt ?? "",
+      agentId: agent.id,
+    };
+    onFeedbackRef.current?.({ saving: false, notice: "", error: "" });
+    try {
+      await onOrganizeNow();
+    } catch (e) {
+      pendingOrganizeRef.current = null;
+      if (mountedRef.current) {
+        onFeedbackRef.current?.({
+          saving: false,
+          notice: "",
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    } finally {
+      if (mountedRef.current) setTriggeringOrganize(false);
+    }
+  };
+
+  const handleEnableAutoOrganize = async () => {
+    if (!onEnableAutoOrganize || enablingAuto) return;
+    setEnablingAuto(true);
+    try {
+      await onEnableAutoOrganize();
+      if (mountedRef.current) {
+        onFeedbackRef.current?.({
+          saving: false,
+          notice: L("已开启主猫自动整理", "Auto-organize enabled"),
+          error: "",
+        });
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        onFeedbackRef.current?.({
+          saving: false,
+          notice: "",
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    } finally {
+      if (mountedRef.current) setEnablingAuto(false);
+    }
+  };
+
   const handleClearClick = () => {
     if (!confirmClear) {
       setConfirmClear(true);
@@ -314,48 +367,239 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
   const filled = hasAgentProfileContent(currentProfile);
   const showEditor = filled || editingEmpty;
 
+  const organizing = Boolean(companion?.organizing);
+  const globalAutoOrganize = companion ? companion.config.autoOrganize : true;
+  const lastOrganizedAt = companion?.config.lastOrganizedAt ?? "";
+  const lastOrganizeSummary = companion?.config.lastOrganizeSummary?.trim() ?? "";
+  const lastOrganizeError = companion?.config.lastOrganizeError?.trim() ?? "";
+  const mainCatName = resolveCompanionMainAgentName(
+    agents ?? [],
+    companion?.config.mainAgentId,
+    resolvedLocale,
+  );
+  const cadenceLabel = formatCompanionCadence(companion?.config.intervalHours, resolvedLocale);
+  const lastOrgLabel = formatCompanionLastOrganized(
+    companion?.config.lastOrganizedAt,
+    resolvedLocale,
+  );
+  const organizeDisabled = organizing || triggeringOrganize;
+
+  useEffect(() => {
+    const wasOrganizing = prevOrganizingRef.current;
+    prevOrganizingRef.current = organizing;
+    if (!wasOrganizing || organizing || !pendingOrganizeRef.current) return;
+    const pending = pendingOrganizeRef.current;
+    pendingOrganizeRef.current = null;
+    if (lastOrganizeError) return;
+    if (lastOrganizedAt === pending.beforeAt && !lastOrganizeSummary) {
+      onFeedbackRef.current?.({
+        saving: false,
+        notice: L("暂无可整理的对话记录", "No conversations to organize yet"),
+        error: "",
+      });
+      return;
+    }
+    if (!filled && pending.agentId === agent.id) {
+      onFeedbackRef.current?.({
+        saving: false,
+        notice: L(
+          `整理完成，暂无 ${agent.displayName} 的协作实证`,
+          `Organize finished — no evidence for ${agent.displayName} yet`,
+        ),
+        error: "",
+      });
+      return;
+    }
+    onFeedbackRef.current?.({
+      saving: false,
+      notice: L("整理完成", "Organize finished"),
+      error: "",
+    });
+  }, [
+    organizing,
+    lastOrganizedAt,
+    lastOrganizeError,
+    lastOrganizeSummary,
+    filled,
+    agent.id,
+    agent.displayName,
+    L,
+  ]);
+
+  let syncNotice: React.ReactNode = null;
+  if (autoUpdate) {
+    if (organizing) {
+      syncNotice = (
+        <div className="agent-profile-notice is-busy">
+          <span className="agent-profile-notice-text">
+            <RefreshCw size={12} className="is-spinning" />
+            <span>
+              {L(
+                `${mainCatName} 正在扫描近期跨话题对话并提炼画像…`,
+                `${mainCatName} is scanning recent conversations…`,
+              )}
+            </span>
+          </span>
+        </div>
+      );
+    } else if (lastOrganizeError) {
+      syncNotice = (
+        <div className="agent-profile-notice is-error">
+          <span className="agent-profile-notice-text">
+            <AlertCircle size={12.5} />
+            <span>
+              {L(
+                `上次整理失败：${lastOrganizeError}`,
+                `Last organize failed: ${lastOrganizeError}`,
+              )}
+            </span>
+          </span>
+          {onOrganizeNow && (
+            <button
+              type="button"
+              className="agent-profile-notice-action"
+              disabled={organizeDisabled}
+              onClick={() => void handleOrganizeNow()}
+            >
+              {L("重试", "Retry")}
+            </button>
+          )}
+        </div>
+      );
+    } else if (!globalAutoOrganize) {
+      syncNotice = (
+        <div className="agent-profile-notice is-warn">
+          <span className="agent-profile-notice-text">
+            <AlertCircle size={12.5} />
+            <span>
+              {L(
+                "主猫自动整理已暂停，不会定期提炼",
+                "Background auto-organize is paused",
+              )}
+            </span>
+          </span>
+          {onEnableAutoOrganize && (
+            <button
+              type="button"
+              className="agent-profile-notice-action"
+              disabled={enablingAuto}
+              onClick={() => void handleEnableAutoOrganize()}
+            >
+              {L("开启自动整理", "Turn on")}
+            </button>
+          )}
+        </div>
+      );
+    } else if (lastOrganizeSummary) {
+      syncNotice = (
+        <div className="agent-profile-notice">
+          <span className="agent-profile-sync-summary">
+            {lastOrganizeSummary}
+          </span>
+        </div>
+      );
+    }
+  }
+
   return (
     <div className="agent-profile-pane">
-      <div className="agent-profile-toolbar">
-        <span className="agent-profile-meta">{formatProfileUpdatedAt(updatedAt, resolvedLocale)}</span>
-        <div className="agent-profile-actions">
-          {filled && (
-            <>
-              <button
-                type="button"
-                className={`agent-profile-pill${previewOpen ? " is-active" : ""}`}
-                title={L("查看协作提示词里实际注入的内容", "Preview the exact snippet injected into collaboration prompts")}
-                onClick={() => setPreviewOpen((v) => !v)}
-              >
-                <Eye size={12} />
-                <span>{previewOpen ? L("收起预览", "Hide preview") : L("注入预览", "Prompt preview")}</span>
-              </button>
-              <button
-                type="button"
-                className={`agent-profile-pill${confirmClear ? " is-danger" : ""}`}
-                title={confirmClear ? L("再次点击确认清空画像内容", "Click again to confirm clearing profile") : L("清空画像内容", "Clear profile")}
-                onClick={handleClearClick}
-              >
-                <RotateCcw size={11.5} />
-                <span>{confirmClear ? L("确认清空", "Confirm clear") : L("清空", "Clear")}</span>
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            className={`agent-profile-pill${autoUpdate ? "" : " is-locked"}`}
-            title={
-              autoUpdate
-                ? L("已开启：主猫会在协作后自动提炼更新，点击锁定", "Enabled: Main Cat refines this after collaboration. Click to lock.")
-                : L("已锁定：仅你可修改，点击恢复自动更新", "Locked: only you can edit. Click to re-enable auto-update.")
-            }
-            onClick={handleToggleAutoUpdate}
-          >
-            {autoUpdate ? <Sparkles size={12} /> : <Lock size={12} />}
-            <span>{autoUpdate ? L("自动更新", "Auto-update") : L("已锁定", "Locked")}</span>
-          </button>
+      <div className="inset-group">
+        <div className="agent-profile-sync-card">
+          <div className="agent-profile-sync-row">
+            <div className="agent-profile-sync-left">
+              <div className="agent-profile-sync-title">
+                {L("允许主猫自动更新", "Allow Main Cat auto-updates")}
+              </div>
+              <div className="agent-profile-sync-sub">
+                {autoUpdate ? (
+                  <span>
+                    {companion ? (
+                      <>
+                        {`${mainCatName} · ${cadenceLabel} · `}
+                        <span style={{ whiteSpace: "nowrap" }}>{lastOrgLabel}</span>
+                      </>
+                    ) : (
+                      L("由主猫定期从跨话题对话提炼", "Distilled periodically by Main Cat")
+                    )}
+                  </span>
+                ) : (
+                  <span>
+                    {L("已锁定 · 仅手动维护", "Locked · manual edits only")}
+                  </span>
+                )}
+                {onOpenCompanionSettings && (
+                  <button
+                    type="button"
+                    className="agent-profile-inline-link"
+                    onClick={onOpenCompanionSettings}
+                  >
+                    {autoUpdate
+                      ? L("整理设置 →", "Settings →")
+                      : L("主猫设置 →", "Main Cat →")}
+                  </button>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoUpdate}
+              aria-label={L("允许主猫自动更新", "Allow Main Cat auto-updates")}
+              className={`toggle-switch${autoUpdate ? " is-on" : ""}`}
+              onClick={handleToggleAutoUpdate}
+            />
+          </div>
+          {syncNotice}
         </div>
       </div>
+
+      {showEditor && (
+        <div className="agent-profile-toolbar">
+          <span className="agent-profile-meta">
+            {filled
+              ? formatAgentProfileUpdatedAt(updatedAt, resolvedLocale)
+              : L("手动编辑中（失焦自动保存）", "Editing (auto-saves on blur)")}
+          </span>
+          <div className="agent-profile-actions">
+            {autoUpdate && onOrganizeNow && (
+              <button
+                type="button"
+                className="agent-profile-pill"
+                disabled={organizeDisabled}
+                title={L("立刻触发一次主猫整理", "Run a Main Cat organize pass now")}
+                onClick={() => void handleOrganizeNow()}
+              >
+                <RefreshCw size={11.5} className={organizing ? "is-spinning" : undefined} />
+                <span>
+                  {organizing ? L("整理中…", "Organizing…") : L("立即整理", "Organize now")}
+                </span>
+              </button>
+            )}
+            {filled && (
+              <>
+                <button
+                  type="button"
+                  className={`agent-profile-pill${previewOpen ? " is-active" : ""}`}
+                  title={L("查看协作提示词里实际注入的内容", "Preview the exact snippet injected into collaboration prompts")}
+                  onClick={() => setPreviewOpen((v) => !v)}
+                >
+                  <Eye size={12} />
+                  <span>{previewOpen ? L("收起预览", "Hide preview") : L("注入预览", "Prompt preview")}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`agent-profile-pill${confirmClear ? " is-danger" : ""}`}
+                  title={confirmClear ? L("再次点击确认清空画像内容", "Click again to confirm clearing profile") : L("清空画像内容", "Clear profile")}
+                  onClick={handleClearClick}
+                >
+                  <RotateCcw size={11.5} />
+                  <span>{confirmClear ? L("确认清空", "Confirm clear") : L("清空", "Clear")}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {showEditor ? (
         <div className="inset-group">
@@ -566,21 +810,44 @@ export function AgentProfilePane({ agent, onProfileSaved, onFeedback }: AgentPro
               {L(`还没有 ${agent.displayName} 的协作画像`, `No collaboration profile for ${agent.displayName} yet`)}
             </div>
             <div className="agent-profile-empty-desc">
-              {L(
-                "保持留空，不做猜测。等一起协作几次后，主猫会自动提炼它的擅长方向与避坑提醒；你也可以现在先写下分工预期。",
-                "Left blank instead of guessing. After a few collaborations, Main Cat will distill its strengths and cautions automatically — or you can write expectations now.",
-              )}
+              {autoUpdate
+                ? L(
+                    "保持留空，不做猜测。主猫整理跨话题对话时会自动提炼；也可以现在立刻整理一次，或先手动写下分工预期。",
+                    "Left blank instead of guessing. Main Cat distills it while organizing conversations — or organize once now, or write expectations manually.",
+                  )
+                : L(
+                    "你可以手动写下它的分工预期、擅长方向与注意事项。",
+                    "Write its expected role, strengths, and cautions manually.",
+                  )}
             </div>
-            <button
-              type="button"
-              className="agent-profile-empty-btn"
-              onClick={() => {
-                setEditingEmpty(true);
-                window.requestAnimationFrame(() => summaryInputRef.current?.focus());
-              }}
-            >
-              {L("手动填写几句", "Write a few notes")}
-            </button>
+            <div className="agent-profile-empty-actions">
+              {autoUpdate && onOrganizeNow && (
+                <button
+                  type="button"
+                  className="agent-profile-empty-btn-primary"
+                  disabled={organizeDisabled}
+                  onClick={() => void handleOrganizeNow()}
+                >
+                  <RefreshCw size={12} className={organizing ? "is-spinning" : undefined} />
+                  <span>
+                    {organizing
+                      ? L("正在整理…", "Organizing…")
+                      : L("立即整理一次", "Organize now")}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="agent-profile-empty-btn"
+                onClick={() => {
+                  setEditingEmpty(true);
+                  window.requestAnimationFrame(() => summaryInputRef.current?.focus());
+                }}
+              >
+                <Pencil size={12} />
+                <span>{L("手动填写", "Write notes")}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -48,7 +48,7 @@ func TestAgentProfileCLI(t *testing.T) {
 		"--personality", "严谨带点小毒舌",
 		"--moments", "管额度叫猫粮",
 		"--sources", "PR审查,测试回归",
-	}, "", &out); err != nil {
+	}, "", nil, &out); err != nil {
 		t.Fatalf("profile set by display name: %v", err)
 	}
 	if !strings.Contains(out.String(), "已更新 砚砚") {
@@ -56,7 +56,7 @@ func TestAgentProfileCLI(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runAgentCLI([]string{"profile", "list", "--api", ts.URL}, "", &out); err != nil {
+	if err := runAgentCLI([]string{"profile", "list", "--api", ts.URL}, "", nil, &out); err != nil {
 		t.Fatalf("profile list: %v", err)
 	}
 	for _, want := range []string{"砚砚", "审校把关手", "擅长边界检查", "防过度细化", "严谨带点小毒舌", "管额度叫猫粮", "PR审查、测试回归"} {
@@ -70,13 +70,13 @@ func TestAgentProfileCLI(t *testing.T) {
 	if _, err := st.UpdateAgentProfile(context.Background(), "codex", store.AgentProfilePatch{AutoUpdate: &locked}); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
-	if err := runAgentCLI([]string{"profile", "set", "codex", "--api", ts.URL, "--as-agent", "--summary", "非法改写"}, "", &out); err == nil {
+	if err := runAgentCLI([]string{"profile", "set", "codex", "--api", ts.URL, "--as-agent", "--summary", "非法改写"}, "", nil, &out); err == nil {
 		t.Fatalf("expected locked profile to reject --as-agent")
 	}
 
 	// Human clear succeeds.
 	out.Reset()
-	if err := runAgentCLI([]string{"profile", "clear", "codex", "--api", ts.URL}, "", &out); err != nil {
+	if err := runAgentCLI([]string{"profile", "clear", "codex", "--api", ts.URL}, "", nil, &out); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 	got, _ := st.GetAgent(context.Background(), "codex")

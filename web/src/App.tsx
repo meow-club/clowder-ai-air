@@ -241,6 +241,7 @@ export function App() {
   const [companion, setCompanion] = useState<CompanionSnapshot | null>(null);
   const [companionPanelOpen, setCompanionPanelOpen] = useState<boolean>(true);
   const [focusCompanionLoopId, setFocusCompanionLoopId] = useState<string | null>(null);
+  const [focusCompanionRhythm, setFocusCompanionRhythm] = useState<boolean>(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
@@ -879,6 +880,13 @@ export function App() {
     setActiveTopicId(id);
   }, []);
 
+  function handleMigrationStarted(topic: Topic) {
+    updateKnownTopic(topic);
+    setSettingsOpen(false);
+    openTopicById(topic.id);
+    void refreshTopics();
+  }
+
   const openWorkLibrary = useCallback((workId?: string | null, version?: number | null) => {
     setInboxOpen(false);
     setCreatingNewTopic(false);
@@ -1349,6 +1357,48 @@ export function App() {
     },
     [companion?.config.topicId, openTopicById],
   );
+
+  const handleOpenCompanionSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setCompanionPanelOpen(true);
+    setFocusCompanionRhythm(true);
+    void (async () => {
+      let snap = companion;
+      if (!snap || !snap.config.topicId) {
+        try {
+          snap = await api.getCompanion();
+          setCompanion(snap);
+        } catch {
+          return;
+        }
+      }
+      const tid = snap.config.topicId;
+      if (!tid) return;
+      if (!topicsRef.current.some((t) => t.id === tid)) {
+        await refreshTopics();
+      }
+      openTopicById(tid);
+    })();
+  }, [companion, refreshTopics, openTopicById]);
+
+  const handleOrganizeCompanion = useCallback(async () => {
+    if (companion?.organizing) return;
+    setCompanion((prev) => (prev ? { ...prev, organizing: true } : prev));
+    try {
+      await api.organizeCompanion(true);
+    } catch (e) {
+      api
+        .getCompanion()
+        .then((next) => setCompanion(next))
+        .catch(() => {});
+      throw e;
+    }
+  }, [companion?.organizing]);
+
+  const handleEnableCompanionAutoOrganize = useCallback(async () => {
+    const next = await api.updateCompanionConfig({ autoOrganize: true });
+    setCompanion(next);
+  }, []);
 
   const topicLinkCtxValue = useMemo(
     () => ({
@@ -2571,6 +2621,11 @@ export function App() {
                 const updated = await api.dismissNeedsReply(activeTopic.id);
                 updateKnownTopic(updated);
               }}
+              onMigrationStarted={handleMigrationStarted}
+              onOpenMemberSettings={(tab = "members") => {
+                setSettingsInitialTab(tab);
+                setSettingsOpen(true);
+              }}
               onUnarchiveTopic={async () => {
                 await handleUnarchiveTopic(activeTopic.id);
               }}
@@ -2662,9 +2717,18 @@ export function App() {
                   }
                   focusLoopId={focusCompanionLoopId}
                   onFocusLoopHandled={() => setFocusCompanionLoopId(null)}
+                  focusRhythm={focusCompanionRhythm}
+                  onFocusRhythmHandled={() => setFocusCompanionRhythm(false)}
+                  onOrganizeNow={handleOrganizeCompanion}
                   onSnapshotChange={(next) => setCompanion(next)}
                   onQuoteLoop={(lp) => {
                     quoteInlineInChat(buildLoopMarkdownLink(lp.id, lp.title));
+                    if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+                      setCompanionPanelOpen(false);
+                    }
+                  }}
+                  onOpenTopic={(topicId) => {
+                    openTopicById(topicId);
                     if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
                       setCompanionPanelOpen(false);
                     }
@@ -2822,6 +2886,7 @@ export function App() {
           </SaveWorkProvider>
         ) : (
           <NewTopicDraft
+            onMigrationStarted={handleMigrationStarted}
             projects={projects}
             agents={agents}
             harnesses={harnesses}
@@ -2882,8 +2947,10 @@ export function App() {
 
       {settingsOpen && (
         <SettingsModal
+          onMigrationStarted={handleMigrationStarted}
           agents={agents}
           projects={projects}
+          companion={companion}
           themePref={themePref}
           uiStyle={uiStyle}
           localePref={localePref}
@@ -2903,6 +2970,9 @@ export function App() {
           onAgentsChanged={refreshAgents}
           onHarnessesLoaded={setHarnesses}
           onRequestHarnessLogin={(req) => setLoginRequest(req)}
+          onOrganizeCompanion={handleOrganizeCompanion}
+          onEnableCompanionAutoOrganize={handleEnableCompanionAutoOrganize}
+          onOpenCompanionSettings={handleOpenCompanionSettings}
           onFeedbackOpenTopic={handleFeedbackOpenTopic}
           onFeedbackCreateAnalysisTopic={handleFeedbackCreateAnalysisTopic}
           onClose={() => setSettingsOpen(false)}

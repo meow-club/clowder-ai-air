@@ -78,6 +78,7 @@ import { ImageLightbox } from "./FilePreviewModal";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
 import { TableBlock } from "./TableBlock";
 import { parseCodePathRef, preprocessMarkdown } from "./preprocess";
+import { remarkAutolinkBoundary } from "./remarkAutolinkBoundary";
 
 export interface MarkdownContentProps {
   content: string;
@@ -425,7 +426,7 @@ interface MarkdownRenderContext {
 
 const InsideLinkContext = createContext(false);
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REMARK_PLUGINS = [remarkGfm, remarkAutolinkBoundary, remarkMath];
 const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
   rehypeRaw,
   rehypeNormalizeLocalFileHrefs,

@@ -29,7 +29,13 @@ func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *tes
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("CLOWDER_HOST_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, ".local", "share"))
 	t.Setenv("CODEX_HOME", filepath.Join(tmp, ".codex"))
+	t.Setenv("GROK_HOME", filepath.Join(tmp, ".grok"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, ".claude"))
 	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

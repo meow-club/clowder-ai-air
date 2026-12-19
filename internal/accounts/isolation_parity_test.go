@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 func TestAllIsolatedRuntimesPreserveLibraryAndProviderOverrides(t *testing.T) {
@@ -353,5 +355,312 @@ func TestLinkOrCopyFallbackRefreshesUpdatedFile(t *testing.T) {
 	got, _ := os.ReadFile(dstFile)
 	if string(got) != "v2-updated-rules" {
 		t.Fatalf("expected copy-fallback file refreshed to v2-updated-rules, got %q", string(got))
+	}
+}
+
+func TestLinkOrCopyPreventsSelfRecursiveDirectoryCopy(t *testing.T) {
+	root := t.TempDir()
+	srcDir := filepath.Join(root, ".clowder-l")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "marker.txt"), []byte("host-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	failSymlink := func(_, _ string) error { return errors.New("no symlink") }
+
+	// Case A: dst is nested inside src and does not exist yet while symlink fails.
+	dstMissing := filepath.Join(srcDir, "account-profiles", "antigravity", "acc-1", ".clowder-l")
+	if err := linkOrCopyIfMissing(srcDir, dstMissing, failSymlink); err != nil {
+		t.Fatalf("linkOrCopyIfMissing(missing nested): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstMissing, "marker.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected no recursive copy into missing nested dst, err=%v", err)
+	}
+
+	// Case B: dst is nested inside src and ALREADY exists as a real directory.
+	if err := os.MkdirAll(dstMissing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkOrCopyIfMissing(srcDir, dstMissing, failSymlink); err != nil {
+		t.Fatalf("linkOrCopyIfMissing(existing nested dir): %v", err)
+	}
+	if err := copyDirFallback(srcDir, dstMissing); err != nil {
+		t.Fatalf("copyDirFallback(existing nested dir): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstMissing, "marker.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected copyDirFallback to refuse self-overlapping src/dst, err=%v", err)
+	}
+
+	// Case C: non-overlapping directory with allowDirCopy=false must never copy on fallback or existing dir.
+	largeDir := filepath.Join(root, "go")
+	if err := os.MkdirAll(largeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(largeDir, "pkg.bin"), []byte("big"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dstLarge := filepath.Join(root, "profile", "go")
+	if err := os.MkdirAll(dstLarge, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkOrCopyIfMissingWithMode(largeDir, dstLarge, failSymlink, false); err != nil {
+		t.Fatalf("linkOrCopyIfMissingWithMode(noDirCopy): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstLarge, "pkg.bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected allowDirCopy=false not to copy directory contents, err=%v", err)
+	}
+}
+
+func TestAntigravityPrepareRuntimeSkipsRecursiveHomeDirAndWritesLegacyTokenFile(t *testing.T) {
+	ctx := context.Background()
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", fakeHome)
+	}
+
+	clowderDir := filepath.Join(fakeHome, ".clowder-l")
+	profileDir := filepath.Join(clowderDir, "account-profiles", "antigravity", "antigravity-test")
+	preexistingNested := filepath.Join(profileDir, ".clowder-l")
+	cliDir := filepath.Join(profileDir, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(preexistingNested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cliDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clowderDir, "host-secret.txt"), []byte("do-not-copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate stale unified token file left behind by prior versions.
+	if err := os.WriteFile(filepath.Join(cliDir, agyUnifiedTokenFileName), []byte(`{"stale":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(filepath.Join(clowderDir, "accounts.json"))
+	m.allowKeychain = false
+	unifiedRaw := []byte(`{"token":{"access_token":"uni-a","refresh_token":"uni-r"},"auth_method":"consumer","unified":true,"id_token_email":"uni@example.com"}`)
+	acc := Account{
+		ID:      "antigravity-test",
+		Adapter: AdapterAntigravity,
+		Email:   "uni@example.com",
+		Auth:    unifiedRaw,
+	}
+
+	_, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		t.Fatalf("PrepareRuntime: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(preexistingNested, "host-secret.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected preexisting profile .clowder-l directory not to copy host .clowder-l, err=%v", err)
+	}
+	gotLegacy, err := os.ReadFile(filepath.Join(cliDir, agyLegacyTokenFileName))
+	if err != nil {
+		t.Fatalf("expected legacy token file %s written: %v", agyLegacyTokenFileName, err)
+	}
+	if !strings.Contains(string(gotLegacy), "uni-a") {
+		t.Fatalf("expected unified payload written to %s, got %q", agyLegacyTokenFileName, string(gotLegacy))
+	}
+	if _, err := os.Stat(filepath.Join(cliDir, agyUnifiedTokenFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected stale %s removed, err=%v", agyUnifiedTokenFileName, err)
+	}
+}
+
+type slowTestDriver struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (slowTestDriver) ID() string { return "slowtest" }
+func (slowTestDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	return AdapterCapability{ID: "slowtest", Label: spec.Label, Installed: installed, Supported: true}
+}
+func (slowTestDriver) ReadLive(context.Context, *Manager) ([]Account, string) { return nil, "" }
+func (slowTestDriver) WriteLive(context.Context, *Manager, Account) error     { return nil }
+func (slowTestDriver) PrepareIsolatedLogin(*Manager) (string, map[string]string, []string, error) {
+	return "", nil, nil, errors.New("unused")
+}
+func (slowTestDriver) ImportFromIsolatedDir(context.Context, *Manager, string, string) (Account, error) {
+	return Account{}, errors.New("unused")
+}
+func (slowTestDriver) AddToken(context.Context, *Manager, string, string) (Account, error) {
+	return Account{}, errors.New("unused")
+}
+func (slowTestDriver) ImportMagpieEntry(magpieSavedLogin) (Account, bool) { return Account{}, false }
+func (slowTestDriver) ProbeQuota(context.Context, *Manager, Account, bool, time.Time) (AccountQuota, bool) {
+	return AccountQuota{}, false
+}
+func (d slowTestDriver) PrepareRuntime(_ context.Context, _ *Manager, _ Account, profileDir string) (
+	map[string]string, []string, func(context.Context) (json.RawMessage, json.RawMessage, bool), error,
+) {
+	close(d.started)
+	<-d.release
+	return map[string]string{"SLOW_HOME": profileDir}, nil, nil, nil
+}
+
+func TestPrepareAccountRuntimeDoesNotBlockGlobalManagerLock(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	hostGrok := filepath.Join(tmp, "host-grok")
+	if err := os.MkdirAll(hostGrok, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.allowKeychain = false
+	m.grokHomeFn = func() string { return hostGrok }
+	drv := slowTestDriver{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	m.drivers["slowtest"] = drv
+
+	grokAcc, err := m.AddTokenAccount(ctx, AdapterGrok, "xai-fast-key-123456", "FastGrok")
+	if err != nil {
+		t.Fatalf("AddTokenAccount grok: %v", err)
+	}
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	v.Accounts = append(v.Accounts, Account{
+		ID:       "slowtest-acc-1",
+		Adapter:  "slowtest",
+		User:     "slow@example.com",
+		Email:    "slow@example.com",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+	})
+	if err := m.writeVaultLocked(v); err != nil {
+		m.mu.Unlock()
+		t.Fatal(err)
+	}
+	m.mu.Unlock()
+
+	slowDone := make(chan struct{})
+	var slowPrep PreparedRuntime
+	var slowErr error
+	go func() {
+		defer close(slowDone)
+		slowPrep, slowErr = m.PrepareAccountRuntime(ctx, "slowtest", "slowtest-acc-1")
+	}()
+
+	select {
+	case <-drv.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow PrepareRuntime to start")
+	}
+
+	// While slowtest is blocked in PrepareRuntime, m.List and preparing another account MUST NOT block.
+	listDone := make(chan ListSnapshot, 1)
+	go func() {
+		listDone <- m.List(ctx)
+	}()
+	select {
+	case snap := <-listDone:
+		if len(snap.Accounts) == 0 {
+			t.Fatalf("expected non-empty account list while slowtest is preparing")
+		}
+	case <-time.After(1 * time.Second):
+		close(drv.release)
+		t.Fatal("m.List blocked by slow PrepareRuntime (global m.mu still held!)")
+	}
+
+	fastDone := make(chan error, 1)
+	var fastPrep PreparedRuntime
+	go func() {
+		var perr error
+		fastPrep, perr = m.PrepareAccountRuntime(ctx, AdapterGrok, grokAcc.ID)
+		fastDone <- perr
+	}()
+	select {
+	case perr := <-fastDone:
+		if perr != nil {
+			close(drv.release)
+			t.Fatalf("fast PrepareAccountRuntime failed: %v", perr)
+		}
+		if fastPrep.Cleanup != nil {
+			fastPrep.Cleanup()
+		}
+	case <-time.After(1 * time.Second):
+		close(drv.release)
+		t.Fatal("fast PrepareAccountRuntime blocked by slow PrepareRuntime")
+	}
+
+	close(drv.release)
+	<-slowDone
+	if slowErr != nil {
+		t.Fatalf("slow PrepareAccountRuntime failed: %v", slowErr)
+	}
+	if slowPrep.Cleanup != nil {
+		slowPrep.Cleanup()
+	}
+}
+
+func TestAntigravityPrepareRuntimePreservesHostDevCacheEnv(t *testing.T) {
+	ctx := context.Background()
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("LOCALAPPDATA", filepath.Join(fakeHome, "AppData", "Local"))
+	}
+	// Clear dev cache overrides so defaults are computed from realHome.
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOCACHE", "")
+	t.Setenv("PNPM_HOME", "")
+	t.Setenv("pnpm_config_store_dir", "")
+	t.Setenv("COREPACK_HOME", "")
+
+	profileDir := filepath.Join(fakeHome, ".clowder-l", "account-profiles", "antigravity", "antigravity-cache-test")
+	m := NewManager(filepath.Join(fakeHome, ".clowder-l", "accounts.json"))
+	m.allowKeychain = false
+	acc := Account{
+		ID:      "antigravity-cache-test",
+		Adapter: AdapterAntigravity,
+		Email:   "cache@example.com",
+		Auth:    []byte(`{"access_token":"tok","refresh_token":"ref"}`),
+	}
+
+	env, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		t.Fatalf("PrepareRuntime: %v", err)
+	}
+	wantGoPath := filepath.Join(fakeHome, "go")
+	if env["GOPATH"] != wantGoPath {
+		t.Fatalf("expected GOPATH=%q, got %q", wantGoPath, env["GOPATH"])
+	}
+	wantCacheDir, _ := os.UserCacheDir()
+	if wantCacheDir != "" {
+		wantGoCache := filepath.Join(wantCacheDir, "go-build")
+		if env["GOCACHE"] != wantGoCache {
+			t.Fatalf("expected GOCACHE=%q, got %q", wantGoCache, env["GOCACHE"])
+		}
+		wantCorepack := filepath.Join(wantCacheDir, "node", "corepack")
+		if env["COREPACK_HOME"] != wantCorepack {
+			t.Fatalf("expected COREPACK_HOME=%q, got %q", wantCorepack, env["COREPACK_HOME"])
+		}
+	}
+	wantPnpm := hostPnpmDataDir(fakeHome)
+	if env["PNPM_HOME"] != wantPnpm {
+		t.Fatalf("expected PNPM_HOME=%q, got %q", wantPnpm, env["PNPM_HOME"])
+	}
+	if env["pnpm_config_store_dir"] != filepath.Join(wantPnpm, "store") {
+		t.Fatalf("expected pnpm_config_store_dir=%q, got %q", filepath.Join(wantPnpm, "store"), env["pnpm_config_store_dir"])
+	}
+
+	// Verify explicit host overrides are respected (not overwritten).
+	t.Setenv("GOPATH", "/custom/gopath")
+	t.Setenv("GOCACHE", "/custom/gocache")
+	env2, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		t.Fatalf("PrepareRuntime (with overrides): %v", err)
+	}
+	if _, ok := env2["GOPATH"]; ok {
+		t.Fatalf("expected explicit host GOPATH not to be overridden, got %q", env2["GOPATH"])
+	}
+	if _, ok := env2["GOCACHE"]; ok {
+		t.Fatalf("expected explicit host GOCACHE not to be overridden, got %q", env2["GOCACHE"])
 	}
 }

@@ -19,6 +19,7 @@ func (s *Server) registerBuiltinApprovalHandlers() {
 	if s.engine == nil {
 		return
 	}
+	s.engine.RegisterApprovalHandler(providerImport{s})
 	s.engine.RegisterApprovalHandler(&scheduleCreateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleUpdateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleDeleteApprovalHandler{server: s})
@@ -113,6 +114,11 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if strings.TrimSpace(body.ActionType) == (providerImport{}).ActionType() {
+		body.Kind = store.ApprovalKindAction
+		body.Title, body.Summary, body.ActionLabel = "", "", ""
+		body.Preview, body.Options = nil, nil
+	}
 	created, err := s.engine.CreateApproval(r.Context(), engine.CreateApprovalInput{
 		TopicID:         body.TopicID,
 		SourceMessageID: body.SourceMessageID,
@@ -201,9 +207,11 @@ type scheduleCreateApprovalHandler struct {
 	server *Server
 }
 
-func (h *scheduleCreateApprovalHandler) ActionType() string                    { return "schedule.create" }
-func (h *scheduleCreateApprovalHandler) ActionLabel() string                   { return "定时任务" }
-func (h *scheduleCreateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePolicy { return store.ApprovalWakeOnReject }
+func (h *scheduleCreateApprovalHandler) ActionType() string  { return "schedule.create" }
+func (h *scheduleCreateApprovalHandler) ActionLabel() string { return "定时任务" }
+func (h *scheduleCreateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePolicy {
+	return store.ApprovalWakeOnReject
+}
 
 func (h *scheduleCreateApprovalHandler) Validate(_ context.Context, topic store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
 	var p scheduleCreatePayload
@@ -375,9 +383,11 @@ type scheduleUpdateApprovalHandler struct {
 	server *Server
 }
 
-func (h *scheduleUpdateApprovalHandler) ActionType() string                    { return "schedule.update" }
-func (h *scheduleUpdateApprovalHandler) ActionLabel() string                   { return "定时任务" }
-func (h *scheduleUpdateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePolicy { return store.ApprovalWakeOnReject }
+func (h *scheduleUpdateApprovalHandler) ActionType() string  { return "schedule.update" }
+func (h *scheduleUpdateApprovalHandler) ActionLabel() string { return "定时任务" }
+func (h *scheduleUpdateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePolicy {
+	return store.ApprovalWakeOnReject
+}
 
 func (h *scheduleUpdateApprovalHandler) Validate(ctx context.Context, _ store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
 	var p scheduleUpdatePayload
@@ -518,9 +528,11 @@ type scheduleDeleteApprovalHandler struct {
 	server *Server
 }
 
-func (h *scheduleDeleteApprovalHandler) ActionType() string                    { return "schedule.delete" }
-func (h *scheduleDeleteApprovalHandler) ActionLabel() string                   { return "定时任务" }
-func (h *scheduleDeleteApprovalHandler) DefaultWakePolicy() store.ApprovalWakePolicy { return store.ApprovalWakeOnReject }
+func (h *scheduleDeleteApprovalHandler) ActionType() string  { return "schedule.delete" }
+func (h *scheduleDeleteApprovalHandler) ActionLabel() string { return "定时任务" }
+func (h *scheduleDeleteApprovalHandler) DefaultWakePolicy() store.ApprovalWakePolicy {
+	return store.ApprovalWakeOnReject
+}
 
 func (h *scheduleDeleteApprovalHandler) Validate(ctx context.Context, _ store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
 	var p scheduleDeletePayload

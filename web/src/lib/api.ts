@@ -556,6 +556,8 @@ export interface CompanionOpenLoop {
   dueAt?: string;
   status: "pending" | "done";
   sourceMemoryId?: string;
+  sourceTopicId?: string;
+  sourceTopicTitle?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -575,6 +577,10 @@ export interface CompanionOrganizeResult {
   scannedMessages: number;
   updatedIds: string[];
   updatedProfileIds?: string[];
+  loopsAdded?: number;
+  loopsUpdated?: number;
+  loopsClosed?: number;
+  hasMore?: boolean;
   proactiveSent: boolean;
   summary: string;
   error?: string;
@@ -1358,7 +1364,44 @@ export interface HealthSnapshot {
   os?: string;
 }
 
+export interface LegacySource {
+  rootDir: string;
+  activeDir: string;
+  catCafeDir: string;
+  kind: string;
+  epoch: number;
+  counts: { cats: number; providers: number; skills: number; mcps?: number; memories: number; transcripts: number };
+  files: {
+    catCatalog: string;
+    accounts: string[];
+    userPreferences: string;
+    memoryDbs: string[];
+    skillsDirs: string[];
+    transcriptsDir: string;
+  };
+}
+
+export interface LegacyDetectResponse {
+  found: boolean;
+  dismissed: boolean;
+  lastTopicId?: string;
+  activeSource: LegacySource | null;
+  candidates: LegacySource[];
+}
+
+export interface StartLegacyMigrationResponse {
+  topic: Topic;
+  source: LegacySource;
+}
+
 export const api = {
+  detectLegacyMigration: (path?: string) =>
+    req<LegacyDetectResponse>("/api/v1/migration/legacy-detect" + (path ? "?path=" + encodeURIComponent(path) : "")),
+  dismissLegacyMigration: () =>
+    req<{ dismissed: boolean }>("/api/v1/migration/dismiss", { method: "POST" }),
+  startLegacyMigration: (opts: { sourceDir?: string; leadAgentId?: string }) =>
+    req<StartLegacyMigrationResponse>("/api/v1/migration/start", { method: "POST", body: JSON.stringify(opts) }),
+
   // Health & Updates
   getHealth: (opts?: { timeoutMs?: number }) =>
     req<HealthSnapshot>("/api/v1/health", { timeoutMs: opts?.timeoutMs ?? 5_000 }),
@@ -1961,6 +2004,8 @@ export const api = {
     whenLabel?: string;
     dueAt?: string;
     sourceMemoryId?: string;
+    sourceTopicId?: string;
+    sourceTopicTitle?: string;
   }) =>
     req<CompanionOpenLoop>("/api/v1/companion/loops", {
       method: "POST",
@@ -1974,6 +2019,8 @@ export const api = {
       whenLabel?: string;
       dueAt?: string;
       status?: "pending" | "done";
+      sourceTopicId?: string;
+      sourceTopicTitle?: string;
     },
   ) =>
     req<CompanionOpenLoop>(`/api/v1/companion/loops/${encodeURIComponent(id)}`, {
