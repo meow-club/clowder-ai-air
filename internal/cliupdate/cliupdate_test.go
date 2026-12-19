@@ -155,12 +155,25 @@ func TestDetectInstallPlan(t *testing.T) {
 		t.Fatalf("pi self plan = %#v", piPlan)
 	}
 
-	// 6. Antigravity custom binary -> nil plan (manual update only)
-	agyBin := filepath.Join(tmp, ".local", "bin", "agy")
-	mustWriteFile(t, agyBin, "#!/bin/sh\n")
-	_, agyPlan := DetectInstallPlan(context.Background(), defs["antigravity"], agyBin, "1.5.31")
-	if agyPlan != nil {
-		t.Fatalf("antigravity plan = %#v, want nil", agyPlan)
+	// 6. Antigravity official installer layouts (~/.local/bin/agy & %LOCALAPPDATA%\agy\bin\agy.exe)
+	//    support `agy update` self-upgrades, while unrelated custom paths remain manual.
+	agyUnixBin := filepath.Join(tmp, ".local", "bin", "agy")
+	mustWriteFile(t, agyUnixBin, "#!/bin/sh\n")
+	_, agyUnixPlan := DetectInstallPlan(context.Background(), defs["antigravity"], agyUnixBin, "1.6.1")
+	if agyUnixPlan == nil || agyUnixPlan.Via != "self" || agyUnixPlan.CommandString() != "agy update" || agyUnixPlan.LatestFn == nil {
+		t.Fatalf("antigravity unix self plan = %#v, want self `agy update` with LatestFn", agyUnixPlan)
+	}
+	agyWinBin := filepath.Join(tmp, "AppData", "Local", "agy", "bin", "agy.exe")
+	mustWriteFile(t, agyWinBin, "bin")
+	_, agyWinPlan := DetectInstallPlan(context.Background(), defs["antigravity"], agyWinBin, "1.6.1")
+	if agyWinPlan == nil || agyWinPlan.Via != "self" || agyWinPlan.CommandString() != "agy.exe update" || agyWinPlan.LatestFn == nil {
+		t.Fatalf("antigravity windows self plan = %#v, want self `agy.exe update` with LatestFn", agyWinPlan)
+	}
+	agyCustomBin := filepath.Join(tmp, "Applications", "Antigravity.app", "Contents", "Resources", "app", "bin", "agy")
+	mustWriteFile(t, agyCustomBin, "#!/bin/sh\n")
+	_, agyCustomPlan := DetectInstallPlan(context.Background(), defs["antigravity"], agyCustomBin, "1.6.1")
+	if agyCustomPlan != nil {
+		t.Fatalf("antigravity desktop/custom plan = %#v, want nil", agyCustomPlan)
 	}
 
 	// 7. Devin Windows official installer layout (%LOCALAPPDATA%\devin\cli\bin\devin.exe)
@@ -296,6 +309,79 @@ func TestFetchKimiLatest(t *testing.T) {
 		}
 		if !tc.ok && err == nil {
 			t.Fatalf("fetchKimiLatest(%q) = %q, want error", tc.body, got)
+		}
+	}
+}
+
+func TestFetchAntigravityLatest(t *testing.T) {
+	for _, tc := range []struct {
+		goos, goarch string
+		musl         bool
+		want         string
+		wantErr      bool
+	}{
+		{"windows", "amd64", false, "windows_amd64", false},
+		{"windows", "arm64", false, "windows_arm64", false},
+		{"darwin", "amd64", false, "darwin_amd64", false},
+		{"darwin", "arm64", false, "darwin_arm64", false},
+		{"linux", "amd64", false, "linux_amd64", false},
+		{"linux", "arm64", false, "linux_arm64", false},
+		{"linux", "amd64", true, "linux_amd64_musl", false},
+		{"linux", "arm64", true, "linux_arm64_musl", false},
+		{"linux", "386", false, "", true},
+		{"freebsd", "amd64", false, "", true},
+	} {
+		got, err := antigravityManifestPlatform(tc.goos, tc.goarch, tc.musl)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("antigravityManifestPlatform(%s,%s,%v) = %q, want error", tc.goos, tc.goarch, tc.musl, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Fatalf("antigravityManifestPlatform(%s,%s,%v) = %q, %v; want %q", tc.goos, tc.goarch, tc.musl, got, err, tc.want)
+		}
+	}
+
+	orig := antigravityManifestBase
+	t.Cleanup(func() { antigravityManifestBase = orig })
+
+	platform, err := antigravityManifestPlatform(goruntime.GOOS, goruntime.GOARCH, isLinuxMusl())
+	if err != nil {
+		t.Skipf("unsupported test platform: %v", err)
+	}
+
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{
+			http.StatusOK,
+			`{"version":"1.6.1","url":"https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1/windows-x64/cli_windows_x64.exe","sha512":"deadbeef"}`,
+			true,
+		},
+		{http.StatusOK, `{"version":""}`, false},
+		{http.StatusOK, `<html>bad gateway</html>`, false},
+		{http.StatusNotFound, `not found`, false},
+	} {
+		var gotPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		antigravityManifestBase = srv.URL
+		got, err := fetchAntigravityLatest(context.Background(), srv.Client())
+		srv.Close()
+		if gotPath != "/"+platform+".json" {
+			t.Fatalf("requested path = %q, want /%s.json", gotPath, platform)
+		}
+		if tc.ok && (err != nil || got != "1.6.1") {
+			t.Fatalf("fetchAntigravityLatest(%q) = %q, %v; want 1.6.1", tc.body, got, err)
+		}
+		if !tc.ok && err == nil {
+			t.Fatalf("fetchAntigravityLatest(%q) = %q, want error", tc.body, got)
 		}
 	}
 }

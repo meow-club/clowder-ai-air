@@ -188,11 +188,24 @@ func builtinSpecDefs() map[string]Spec {
 			},
 		},
 		"antigravity": {
-			// Antigravity CLI manages its own binary lifecycle outside npm/brew;
-			// surface installed version honestly and point users to the official download page.
-			InstallHint: "请通过 Antigravity 官方安装包安装 agy CLI",
-			InstallNote: "需通过 Antigravity 官方安装包安装 agy CLI",
+			// Antigravity CLI installs into %LOCALAPPDATA%/agy/bin/agy.exe (Windows)
+			// or ~/.local/bin/agy (Unix) and supports `agy update` self-upgrades.
+			InstallHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
 			InstallURL:  "https://antigravity.google/download",
+			InstallScript: &InstallScript{
+				Unix:    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+				Windows: "irm https://antigravity.google/cli/install.ps1 | iex",
+				Source:  "antigravity.google",
+			},
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.HasSuffix(lower, "/agy/bin/agy.exe") ||
+					strings.HasSuffix(lower, "/.local/bin/agy") {
+					return []string{bin, "update"}
+				}
+				return nil
+			},
+			LatestFunc: fetchAntigravityLatest,
 		},
 		"pi": {
 			NPM:         []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"},
@@ -814,9 +827,10 @@ var (
 		"https://x.ai/cli/",
 		"https://storage.googleapis.com/grok-build-public-artifacts/cli/",
 	}
-	npmDefaultRegistry = "https://registry.npmjs.org"
-	pypiBaseURL        = "https://pypi.org/pypi"
-	kimiLatestURL      = "https://code.kimi.com/kimi-code/latest"
+	npmDefaultRegistry      = "https://registry.npmjs.org"
+	pypiBaseURL             = "https://pypi.org/pypi"
+	kimiLatestURL           = "https://code.kimi.com/kimi-code/latest"
+	antigravityManifestBase = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
 )
 
 func fetchNPMLatest(ctx context.Context, client *http.Client, pkg string) (string, error) {
@@ -1055,6 +1069,61 @@ func fetchKimiLatest(ctx context.Context, client *http.Client) (string, error) {
 	v := ParseVersion(" " + raw)
 	if v == "" || v != raw {
 		return "", fmt.Errorf("kimi release channel returned non-version %q", raw)
+	}
+	return v, nil
+}
+
+func antigravityManifestPlatform(goos, goarch string, musl bool) (string, error) {
+	if goarch != "amd64" && goarch != "arm64" {
+		return "", fmt.Errorf("antigravity unsupported arch %s", goarch)
+	}
+	switch goos {
+	case "windows", "darwin":
+		return goos + "_" + goarch, nil
+	case "linux":
+		if musl {
+			return "linux_" + goarch + "_musl", nil
+		}
+		return "linux_" + goarch, nil
+	default:
+		return "", fmt.Errorf("antigravity unsupported os %s", goos)
+	}
+}
+
+func fetchAntigravityLatest(ctx context.Context, client *http.Client) (string, error) {
+	platform, err := antigravityManifestPlatform(goruntime.GOOS, goruntime.GOARCH, isLinuxMusl())
+	if err != nil {
+		return "", err
+	}
+	endpoint := fmt.Sprintf("%s/%s.json", strings.TrimRight(antigravityManifestBase, "/"), platform)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "clowder-ai")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("antigravity manifest returned %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", err
+	}
+	raw := strings.TrimSpace(payload.Version)
+	v := ParseVersion(" " + raw)
+	if v == "" {
+		return "", errors.New("antigravity manifest missing version")
 	}
 	return v, nil
 }

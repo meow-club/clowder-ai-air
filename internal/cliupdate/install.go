@@ -402,7 +402,7 @@ func resolveFreshInstallPlanContext(ctx context.Context, sp Spec, env installEnv
 		}
 	}
 
-	// Pure manual install (e.g. Antigravity, external plugins with prose-only installHint).
+	// Pure manual install (e.g. external plugins with prose-only installHint).
 	note := strings.TrimSpace(sp.InstallNote)
 	manualCmd := ""
 	manualTerm := ""

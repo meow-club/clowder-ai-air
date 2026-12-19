@@ -46,8 +46,8 @@ func TestResolveInstallPlanAcrossOS(t *testing.T) {
 		t.Fatalf("claude windows command must not require bash: %q", claudeWin.Cap.Command)
 	}
 
-	// 2. Windows without bash: Codex / Grok / Devin / Kimi all use PowerShell scripts cleanly.
-	for _, id := range []string{"codex", "grok", "devin", "kimi"} {
+	// 2. Windows without bash: Codex / Antigravity / Grok / Devin / Kimi all use PowerShell scripts cleanly.
+	for _, id := range []string{"codex", "antigravity", "grok", "devin", "kimi"} {
 		p := resolveFreshInstallPlan(defs[id], winNoBash)
 		if p == nil || !p.Cap.CanInstall || p.Cap.Method != "powershell" || p.Cap.TerminalLabel != "PowerShell" {
 			t.Fatalf("%s on windows = %#v, want powershell installer", id, p)
@@ -151,10 +151,34 @@ func TestResolveInstallPlanAcrossOS(t *testing.T) {
 		t.Fatalf("grok on mac = %#v, want native", grokMac)
 	}
 
-	// 6. Antigravity & prose-only plugin specs MUST NOT surface Chinese prose as copyable command.
-	agyWin := resolveFreshInstallPlan(defs["antigravity"], winNoBash)
-	if agyWin == nil || agyWin.Cap.CanInstall || agyWin.Cap.Command != "" || agyWin.Cap.URL == "" {
-		t.Fatalf("antigravity cap = %#v, want manual with URL and empty command", agyWin)
+	// 6. Antigravity uses official installer scripts across Windows / macOS / Linux,
+	//    while prose-only plugin specs MUST NOT surface Chinese prose as copyable command.
+	const (
+		agyUnixCommand    = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+		agyWindowsCommand = "irm https://antigravity.google/cli/install.ps1 | iex"
+	)
+	for _, tc := range []struct {
+		goos, goarch, method, term, script string
+	}{
+		{"windows", "amd64", "powershell", "PowerShell", agyWindowsCommand},
+		{"darwin", "arm64", "script", "终端 (bash)", agyUnixCommand},
+		{"linux", "amd64", "script", "终端 (bash)", agyUnixCommand},
+	} {
+		env := kimiEnv(tc.goos, tc.goarch, true)
+		plan := resolveFreshInstallPlan(defs["antigravity"], env)
+		if plan == nil || !plan.Cap.CanInstall || plan.Cap.Method != tc.method || plan.Cap.TerminalLabel != tc.term {
+			t.Fatalf("antigravity on %s = %#v, want %s (%s)", tc.goos, plan, tc.method, tc.term)
+		}
+		if plan.Cap.Command != tc.script || plan.Cap.Source != "antigravity.google" || plan.Cap.URL != "https://antigravity.google/download" {
+			t.Fatalf("antigravity on %s cap = %#v, want command %q from antigravity.google", tc.goos, plan.Cap, tc.script)
+		}
+		if hint := effectiveInstallHint(defs["antigravity"], &plan.Cap); hint != tc.script {
+			t.Fatalf("antigravity on %s UI hint = %q, want %q", tc.goos, hint, tc.script)
+		}
+	}
+	agyWinNoPS := resolveFreshInstallPlan(defs["antigravity"], kimiEnv("windows", "amd64", false))
+	if agyWinNoPS == nil || agyWinNoPS.Cap.CanInstall || agyWinNoPS.Cap.Command != agyWindowsCommand || agyWinNoPS.Cap.URL == "" {
+		t.Fatalf("antigravity windows without PowerShell = %#v, want manual with PowerShell command and URL", agyWinNoPS)
 	}
 	pluginProse := Spec{
 		ID:          "icode",
