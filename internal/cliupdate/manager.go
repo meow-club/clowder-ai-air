@@ -146,6 +146,7 @@ type Manager struct {
 	revision  uint64
 	items     map[string]CLIStatus
 	checking  bool
+	scanned   bool
 	checkedAt string
 	batch     *BatchStatus
 
@@ -403,11 +404,33 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Snapshot, bool) {
 	return m.Snapshot(ctx), true
 }
 
+// NeedsInitialProbe reports whether an initial background scan or upstream check is still needed.
+func (m *Manager) NeedsInitialProbe(checkLatest bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.checking {
+		return false
+	}
+	if checkLatest {
+		return m.checkedAt == ""
+	}
+	return !m.scanned && m.checkedAt == ""
+}
+
 // CheckAll concurrently inspects all built-in CLIs for installed versions, install methods,
 // and latest upstream versions. When force is true, cached registry responses are expired first.
 func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
+	return m.checkAll(ctx, force, true)
+}
+
+// ScanInstalled populates the CLI list without querying upstream versions.
+func (m *Manager) ScanInstalled(ctx context.Context) Snapshot {
+	return m.checkAll(ctx, false, false)
+}
+
+func (m *Manager) checkAll(ctx context.Context, force, checkLatest bool) Snapshot {
 	m.mu.Lock()
-	if m.checking {
+	if m.checking || (!checkLatest && (m.scanned || m.checkedAt != "")) {
 		snap := m.buildSnapshotLocked(nil)
 		m.mu.Unlock()
 		return snap
@@ -429,7 +452,7 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 		wg.Add(1)
 		go func(spec Spec) {
 			defer wg.Done()
-			next := m.inspectOne(ctx, spec, nowStr)
+			next := m.inspectOne(ctx, spec, nowStr, checkLatest)
 			m.mu.Lock()
 			cur := m.items[spec.ID]
 			// Never clobber an active install or upgrade in progress.
@@ -451,7 +474,10 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 
 	m.mu.Lock()
 	m.checking = false
-	m.checkedAt = nowStr
+	m.scanned = true
+	if checkLatest {
+		m.checkedAt = nowStr
+	}
 	m.revision++
 	m.mu.Unlock()
 
@@ -462,7 +488,7 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 	return snap
 }
 
-func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLIStatus {
+func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string, checkLatest bool) CLIStatus {
 	cap := resolveInstallCap(ctx, sp, m.getInstallEnv())
 	st := CLIStatus{
 		ID:          sp.ID,
@@ -473,7 +499,9 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 		InstallHint: effectiveInstallHint(sp, cap),
 		Install:     cap,
 		State:       "idle",
-		CheckedAt:   nowStr,
+	}
+	if checkLatest {
+		st.CheckedAt = nowStr
 	}
 
 	bin, ok := m.resolveBinFn(sp)
@@ -516,6 +544,9 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 	st.ViaLabel = plan.ViaLabel
 	st.Command = plan.CommandString()
 
+	if !checkLatest {
+		return st
+	}
 	st.Latest = m.readLatestVersion(ctx, sp, plan)
 	st.UpdateAvailable = st.Version != "" && st.Latest != "" && Newer(st.Latest, st.Version)
 	return st
@@ -750,7 +781,7 @@ func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) 
 		return finishCanceled(true)
 	}
 
-	after := m.inspectOne(opCtx, sp, nowStr)
+	after := m.inspectOne(opCtx, sp, nowStr, true)
 
 	// Even when a vendor installer script exits non-zero during trailing setup/PATH tweaks,
 	// treat the install as succeeded if the CLI binary is now genuinely detected.
@@ -1119,7 +1150,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	}
 
 	// Re-inspect the binary after upgrade.
-	after := m.inspectOne(opCtx, sp, nowStr)
+	after := m.inspectOne(opCtx, sp, nowStr, true)
 
 	// If npm install succeeded with exit 0 but binary fails --version (missing optional native pkg),
 	// retry once with --include=optional (same mend strategy as Magpie #2128).
@@ -1155,7 +1186,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 				if m.hydratePathFn != nil {
 					m.hydratePathFn(true)
 				}
-				after = m.inspectOne(opCtx, sp, nowStr)
+				after = m.inspectOne(opCtx, sp, nowStr, true)
 				broken = m.checkBrokenBinary(opCtx, after.Path, env)
 			}
 			if broken != "" {

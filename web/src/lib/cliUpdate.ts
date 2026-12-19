@@ -153,6 +153,10 @@ function applySnapshot(next: CLIUpdateSnapshot): void {
   });
 }
 
+export function getCLIUpdateNoticeCount(): number {
+  return state.snapshot.autoCheck ? state.noticeableCLIs.length : 0;
+}
+
 export function getCLIUpdateState(): CLIUpdateViewState {
   return state;
 }

@@ -86,7 +86,7 @@ import { syncDetectedHarnesses } from "./components/AgentAvatar";
 import { SettingsModal, type SettingsTab, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { UpdateNotice } from "./components/UpdateNotice";
-import { getCLIUpdateState, subscribeCLIUpdateState } from "./lib/cliUpdate";
+import { getCLIUpdateNoticeCount, subscribeCLIUpdateState } from "./lib/cliUpdate";
 import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
 import { type BrowsingWorktree } from "./components/WorktreePopover";
@@ -335,12 +335,11 @@ export function App() {
     setSettingsInitialTab("plugins");
     setSettingsOpen(true);
   };
-  const cliUpdateView = useSyncExternalStore(
+  const cliUpdatableCount = useSyncExternalStore(
     subscribeCLIUpdateState,
-    getCLIUpdateState,
-    getCLIUpdateState,
+    getCLIUpdateNoticeCount,
+    getCLIUpdateNoticeCount,
   );
-  const cliUpdatableCount = cliUpdateView.snapshot.updatableCount ?? 0;
   const [loginRequest, setLoginRequest] = useState<HarnessLoginRequest | null>(null);
   const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);

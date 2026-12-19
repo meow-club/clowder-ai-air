@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -504,5 +505,113 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 	}
 	if rawSetting != "" {
 		t.Fatalf("expected empty persisted setting after full prune, got %q", rawSetting)
+	}
+}
+
+func TestServerCLIUpdateAutoCheckOffSkipsUpstreamUntilReenabled(t *testing.T) {
+	srv := newUpdateTestServer(t)
+
+	tmp := t.TempDir()
+	pkgDir := filepath.Join(tmp, "lib", "node_modules", "@test", "codex")
+	binPath := filepath.Join(pkgDir, "bin.js")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"version":"1.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var latestCalls atomic.Int32
+	mockHTTP := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			latestCalls.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"version":"2.0.0"}`)),
+			}, nil
+		}),
+	}
+	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		HTTPClient: mockHTTP,
+		Specs: []cliupdate.Spec{
+			{
+				ID:               "codex",
+				Label:            "Codex",
+				Binary:           "codex",
+				NPM:              []string{"@test/codex"},
+				InstallHint:      "codex",
+				SkipVersionProbe: true,
+				ResolveBinary:    func() (string, bool) { return binPath, true },
+			},
+		},
+		OnChange: srv.publishCLIUpdateState,
+	})
+
+	// Persist autoCheck=false before the first GET, simulating restart with auto-check disabled.
+	if err := srv.store.SetSetting(context.Background(), cliUpdateAutoCheckKey, "false"); err != nil {
+		t.Fatal(err)
+	}
+
+	getSnap := func() cliUpdateSnapshotResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/cli-updates status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp cliUpdateSnapshotResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var localSnap cliUpdateSnapshotResponse
+	for {
+		localSnap = getSnap()
+		if len(localSnap.CLIs) == 1 && localSnap.CLIs[0].Installed && localSnap.CLIs[0].Version == "1.0.0" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for local scan: %+v", localSnap)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if localSnap.AutoCheck {
+		t.Fatalf("expected autoCheck=false, got true")
+	}
+	if localSnap.UpdatableCount != 0 || localSnap.CheckedAt != "" {
+		t.Fatalf("expected no upstream check while autoCheck=false, got %+v", localSnap)
+	}
+	if got := latestCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 upstream calls while autoCheck=false, got %d", got)
+	}
+
+	// Re-enabling autoCheck triggers the deferred upstream check immediately.
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/cli-updates/auto-check", strings.NewReader(`{"enabled":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT auto-check true status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	var remoteSnap cliUpdateSnapshotResponse
+	for {
+		remoteSnap = getSnap()
+		if remoteSnap.CheckedAt != "" && remoteSnap.UpdatableCount == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for upstream check after re-enabling autoCheck: %+v", remoteSnap)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if latestCalls.Load() == 0 {
+		t.Fatalf("expected upstream check after re-enabling autoCheck")
 	}
 }

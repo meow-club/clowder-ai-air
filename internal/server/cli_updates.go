@@ -349,12 +349,16 @@ func (s *Server) handleGetCLIUpdates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := mgr.Snapshot(r.Context())
-	// If never checked yet, trigger a non-blocking initial probe so cached data populates right away.
-	if snap.CheckedAt == "" && !snap.Checking {
+	// If never probed yet, trigger a non-blocking initial probe so cached data populates right away.
+	if mgr.NeedsInitialProbe(autoCheck) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			mgr.CheckAll(ctx, false)
+			if autoCheck {
+				mgr.CheckAll(ctx, false)
+			} else {
+				mgr.ScanInstalled(ctx)
+			}
 		}()
 	}
 	writeJSON(w, http.StatusOK, cliUpdateSnapshotResponse{
@@ -453,6 +457,15 @@ func (s *Server) handleSetCLIUpdateAutoCheck(w http.ResponseWriter, r *http.Requ
 			Type: "cli_update_auto_check",
 			Data: data,
 		})
+	}
+	if *body.Enabled {
+		if mgr := s.ensureCLIUpdateMgr(); mgr.NeedsInitialProbe(true) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel()
+				mgr.CheckAll(ctx, false)
+			}()
+		}
 	}
 	writeJSON(w, http.StatusOK, data)
 }

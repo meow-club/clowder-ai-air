@@ -5,6 +5,7 @@ import {
   checkCLIUpdatesNow,
   dismissCLIUpdateNotice,
   fetchCLIUpdatesOnce,
+  getCLIUpdateNoticeCount,
   getCLIUpdateState,
   installOneCLI,
   isVersionNewer,
@@ -47,6 +48,7 @@ test("cliUpdate persists per-CLI O(1) dismiss watermarks across restarts and par
   let latestClaude = "2.1.348";
   let codexUpdatable = true;
   let latestCodex = "0.50.0";
+  let autoCheck = true;
   const persistedDismissed: Record<string, string> = {};
   let lastDismissPayload: Record<string, string> | null = null;
 
@@ -74,7 +76,7 @@ test("cliUpdate persists per-CLI O(1) dismiss watermarks across restarts and par
       },
     ];
     return {
-      autoCheck: true,
+      autoCheck,
       checking: false,
       updatableCount: clis.filter((c) => c.updateAvailable).length,
       dismissedVersions: { ...persistedDismissed },
@@ -105,7 +107,9 @@ test("cliUpdate persists per-CLI O(1) dismiss watermarks across restarts and par
       });
     }
     if (url.includes("/api/v1/cli-updates/auto-check") && init?.method === "PUT") {
-      return new Response(JSON.stringify({ enabled: false }), {
+      const parsed = JSON.parse(String(init.body || "{}")) as { enabled?: boolean };
+      autoCheck = Boolean(parsed.enabled);
+      return new Response(JSON.stringify({ enabled: autoCheck }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -181,8 +185,18 @@ test("cliUpdate persists per-CLI O(1) dismiss watermarks across restarts and par
       ["claude", "codex"],
     );
 
+    assert.equal(getCLIUpdateNoticeCount(), 2);
+    await setCLIAutoCheck(false);
+    assert.equal(getCLIUpdateNoticeCount(), 0);
+    assert.equal(getCLIUpdateState().noticeableCLIs.length, 2);
+    await fetchCLIUpdatesOnce();
+    assert.equal(getCLIUpdateNoticeCount(), 0);
+    await setCLIAutoCheck(true);
+    assert.equal(getCLIUpdateNoticeCount(), 2);
+
     // Dismissing persists one watermark per CLI and hides the notice immediately.
     await dismissCLIUpdateNotice();
+    assert.equal(getCLIUpdateNoticeCount(), 0);
     assert.deepEqual(lastDismissPayload, { claude: "2.1.348", codex: "0.50.0" });
     assert.equal(getCLIUpdateState().dismissed, true);
     assert.equal(getCLIUpdateState().noticeableCLIs.length, 0);

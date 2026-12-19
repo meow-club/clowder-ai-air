@@ -727,3 +727,34 @@ func mustWriteFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestScanInstalledThenManualCheck(t *testing.T) {
+	mgr := NewManager(Options{Specs: []Spec{{ID: "codex", Binary: "codex"}}})
+	mgr.resolveBinFn = func(Spec) (string, bool) { return "/bin/codex", true }
+	mgr.detectPlanFn = func(_ context.Context, _ Spec, bin, _ string) (string, *InstallPlan) {
+		return bin, &InstallPlan{Via: "npm", Pkg: "@openai/codex"}
+	}
+	mgr.probeVersionFn = func(context.Context, string, []string) (string, int, error) { return "codex 1.0.0", 0, nil }
+	mgr.latestFn = func(context.Context, Spec, *InstallPlan) (string, error) {
+		t.Error("unexpected registry request")
+		return "", nil
+	}
+	ctx := context.Background()
+	if !mgr.NeedsInitialProbe(false) || !mgr.NeedsInitialProbe(true) {
+		t.Fatalf("expected initial probes needed before scan")
+	}
+	local := mgr.ScanInstalled(ctx)
+	if len(local.CLIs) != 1 || !local.CLIs[0].Installed || local.CLIs[0].Version != "1.0.0" || local.UpdatableCount != 0 || local.CheckedAt != "" {
+		t.Fatalf("local: %+v", local)
+	}
+	if mgr.NeedsInitialProbe(false) || !mgr.NeedsInitialProbe(true) {
+		t.Fatalf("expected local scan done but upstream probe still needed")
+	}
+	mgr.latestFn = func(context.Context, Spec, *InstallPlan) (string, error) { return "2.0.0", nil }
+	if snap := mgr.CheckAll(ctx, true); snap.UpdatableCount != 1 || snap.CheckedAt == "" {
+		t.Fatalf("manual: %+v", snap)
+	}
+	if mgr.NeedsInitialProbe(false) || mgr.NeedsInitialProbe(true) {
+		t.Fatalf("expected no initial probes needed after full check")
+	}
+}
