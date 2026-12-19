@@ -80,6 +80,7 @@ type loadedPlugin struct {
 // Manager owns external plugin discovery, lifecycle, asset serving, and synchronization
 // into Clowder's 6 core harness registries (runtime, accounts, library, usage, cliupdate, store).
 type Manager struct {
+	opMu     sync.Mutex // Serialize update snapshots and installation without blocking List.
 	dir      string
 	runners  *runtime.Registry
 	mu       sync.RWMutex
