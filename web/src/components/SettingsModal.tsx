@@ -113,6 +113,7 @@ export type SettingsTab =
   | "feedback";
 
 interface SettingsModalProps {
+  onMigrationStarted: (topic: import("../lib/api").Topic) => void;
   agents: Agent[];
   projects?: Project[];
   themePref: ThemePref;
@@ -158,6 +159,7 @@ const MEMBER_AUTOSAVE_DEBOUNCE_MS = 450;
 const MEMBER_SAVED_NOTICE_MS = 1800;
 
 export function SettingsModal({
+  onMigrationStarted,
   agents,
   projects = [],
   themePref,
@@ -2306,6 +2308,10 @@ export function SettingsModal({
               />
             ) : (
             <GeneralSettingsTab
+              migrationAgents={agents}
+              onMigrationStarted={onMigrationStarted}
+              onOpenMigrationTopic={onFeedbackOpenTopic}
+              onConfigureMembers={() => handleSelectTab("members")}
               themePref={themePref}
               uiStyle={uiStyle}
               localePref={localePref}

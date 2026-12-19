@@ -76,6 +76,8 @@ func main() {
 		err = runPeerCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "topic":
 		err = runTopicCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "migrate":
+		err = runMigrateCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "project", "projects":
 		err = runProjectCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "handoff":
@@ -107,7 +109,7 @@ func main() {
 	case "companion":
 		err = runCompanionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "agent", "agents":
-		err = runAgentCLI(os.Args[2:], defaultDB, os.Stdout)
+		err = runAgentCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "usage":
 		err = runUsageCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "quota", "quotas":

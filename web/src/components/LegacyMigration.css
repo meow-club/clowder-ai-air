@@ -1,0 +1,128 @@
+.legacy-migration-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  font-size: 0.92857rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.legacy-migration-banner strong {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.legacy-copy {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.legacy-summary {
+  font-size: 0.85714rem;
+  color: var(--ink-2);
+}
+
+.legacy-path-meta {
+  font-size: 0.82143rem;
+  color: var(--ink-3);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.legacy-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.legacy-lead-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.legacy-lead-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background: transparent;
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 0.14s ease, border-color 0.14s ease;
+}
+
+.legacy-lead-btn:hover {
+  opacity: 0.85;
+  background: var(--hover);
+}
+
+.legacy-lead-btn.is-active {
+  opacity: 1;
+  border-color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.legacy-lead-btn:disabled {
+  cursor: default;
+}
+
+.legacy-migration-scan-row {
+  flex-wrap: wrap;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.general-inset-row.legacy-migration-result-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.legacy-result-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.legacy-path-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 0.89286rem;
+  background: var(--paper);
+  color: var(--ink-strong);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-sm);
+}
+
+.legacy-candidate-ctrl {
+  flex: 1 1 200px;
+  min-width: 0;
+  justify-content: flex-end;
+}
+
+.legacy-error {
+  flex-basis: 100%;
+  font-size: 0.85714rem;
+  color: var(--danger);
+}

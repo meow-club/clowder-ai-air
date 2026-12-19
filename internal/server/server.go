@@ -94,14 +94,14 @@ type Server struct {
 	authFailureMu       sync.RWMutex
 	runtimeAuthFailures map[agentAuthFailureKey]string
 
-	draining    atomic.Bool
-	lifeMu      sync.Mutex
-	lifeCtx     context.Context
-	lifeCancel  context.CancelFunc
-	lifeClosed  bool
-	bgWG        sync.WaitGroup
-	sseStopOnce sync.Once
-	sseStopCh   chan struct{}
+	draining         atomic.Bool
+	lifeMu           sync.Mutex
+	lifeCtx          context.Context
+	lifeCancel       context.CancelFunc
+	lifeClosed       bool
+	bgWG             sync.WaitGroup
+	sseStopOnce      sync.Once
+	sseStopCh        chan struct{}
 	handoverMu       sync.RWMutex
 	handoverFn       func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
 	plannedRestartFn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
@@ -433,6 +433,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/relay/clients/{id}", s.handleRevokeRelayClient)
 
 	// Agents
+	s.registerMigration()
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/agents", s.handleCreateAgent)
 	s.mux.HandleFunc("POST /api/v1/agents/sync-detected", s.handleSyncDetectedAgents)

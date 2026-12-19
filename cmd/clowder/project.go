@@ -24,6 +24,8 @@ func runProjectCLI(args []string, defaultDB string, out io.Writer) error {
 		rest = args[1:]
 	}
 	switch sub {
+	case "add":
+		return addProjectCLI(rest, defaultDB, out)
 	case "list", "ls":
 		return runProjectListCLI(rest, defaultDB, out)
 	default:
@@ -34,7 +36,7 @@ func runProjectCLI(args []string, defaultDB string, out io.Writer) error {
 
 func printProjectUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  clowder project list [--api <url>] [--json]")
+	fmt.Fprintln(w, "  clowder project add <dir> [name]\n  clowder project list [--api <url>] [--json]")
 }
 
 func runProjectListCLI(args []string, defaultDB string, out io.Writer) error {
