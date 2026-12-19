@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
@@ -102,9 +104,15 @@ func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *tes
 		FetchedAt: now,
 	}
 
+	base.Days = usage.DefaultQuotaHistoryDays
+	base.Cards[0].Windows[0].History = []usage.QuotaPoint{{At: now, UsedPercent: 25}}
+	s.quotas.RecordCardSnapshots(ctx, base.Cards[1], now)
 	enriched := s.enrichQuotasWithAccounts(ctx, base, false)
 	if len(enriched.Cards) != 4 {
 		t.Fatalf("expected 4 quota cards (2 codex + 2 agy), got %d: %+v", len(enriched.Cards), enriched.Cards)
+	}
+	if len(enriched.Cards[0].Windows[0].History) != 1 || len(enriched.Cards[2].Windows[0].History) != 1 {
+		t.Fatal("enrichment dropped history")
 	}
 	if enriched.Cards[0].Provider != "codex" || enriched.Cards[0].AccountID != c1.ID || enriched.Cards[0].Alias != "" {
 		t.Fatalf("card[0] mismatch: %+v", enriched.Cards[0])
@@ -129,5 +137,48 @@ func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *tes
 	var got usage.QuotasResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode response: %v", err)
+	}
+}
+
+func TestQuotaHistorySSEAndDefaults(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now().UTC()
+	card := usage.QuotaCard{Provider: "opencode-go", Name: "OpenCode Go", Windows: []usage.QuotaWindow{{Name: "5 小时", UsedPercent: 25}}}
+	cache, err := json.Marshal(map[string]any{"lastSweepAt": now, "entries": map[string]any{card.Provider: map[string]any{"card": card, "cachedAt": now}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting(ctx, "usage_quotas_cache_v1", string(cache)); err != nil {
+		t.Fatal(err)
+	}
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	s := New(st, eng, reg)
+	defer s.Close()
+	s.quotas.RecordCardSnapshots(ctx, card, now.AddDate(0, 0, -20))
+	events, stop := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer stop()
+	s.publishEnrichedUsageQuotas(ctx)
+	select {
+	case e := <-events:
+		res, ok := e.Data.(usage.QuotasResponse)
+		if !ok || len(res.Cards) != 1 || len(res.Cards[0].Windows[0].History) != 1 {
+			t.Fatalf("SSE history missing: %+v", e)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing SSE")
+	}
+	for query, want := range map[string]int{"?provider=opencode_go": 1, "?provider=opencodego&days=0": 0} {
+		w := httptest.NewRecorder()
+		s.handleUsageQuotas(w, httptest.NewRequest("GET", "/"+query, nil))
+		var res usage.QuotasResponse
+		if json.Unmarshal(w.Body.Bytes(), &res) != nil || len(res.Cards) != 1 || len(res.Cards[0].Windows[0].History) != want {
+			t.Fatal(w.Body.String())
+		}
 	}
 }

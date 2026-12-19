@@ -36,6 +36,8 @@ import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewC
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
 import { ProviderGlyph } from "./ProviderGlyph";
+import { QuotaTrendChart } from "./QuotaTrendChart";
+import { mergeQuotasPreservingHistory } from "../lib/quotaTrend";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import { SelectField } from "./SelectField";
 import "./UsagePage.css";
@@ -238,6 +240,14 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
   const [summary, setSummary] = useState<UsageSummaryResponse | null>(initialSummary);
   const [summaryLoading, setSummaryLoading] = useState(!initialSummary);
   const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(initialQuotas);
+  const lastQuotas = useRef(initialQuotas);
+  const applyQuotas = useCallback((next: UsageQuotasResponse) => {
+    const merged = mergeQuotasPreservingHistory(lastQuotas.current, next);
+    lastQuotas.current = merged;
+    setCached(VIEW_CACHE_KEYS.usageQuotas, merged);
+    setQuotas(merged);
+    setNowMs(Date.now());
+  }, []);
   const [quotasInitialLoading, setQuotasInitialLoading] = useState(!initialQuotas);
   const [refreshingAllQuotas, setRefreshingAllQuotas] = useState(false);
   const [refreshingProviders, setRefreshingProviders] = useState<Record<string, boolean>>({});
@@ -336,13 +346,12 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
               api.refreshUsageQuotas({
                 provider: cleanProv || undefined,
                 accountId: cleanAccId || undefined,
-                days: 0,
+                days: 30,
               }),
             { force: true },
           )
-        : await fetchCached(VIEW_CACHE_KEYS.usageQuotas, () => api.getUsageQuotas({ days: 0 }));
-      setQuotas(res);
-      setNowMs(Date.now());
+        : await fetchCached(VIEW_CACHE_KEYS.usageQuotas, () => api.getUsageQuotas({ days: 30 }));
+      applyQuotas(res);
     } finally {
       if (refresh) {
         if (refreshKey) {
@@ -359,7 +368,7 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
         setQuotasInitialLoading(false);
       }
     }
-  }, []);
+  }, [applyQuotas]);
 
   const loadLedger = useCallback(async () => {
     const query = {
@@ -447,13 +456,9 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
 
   useEffect(() => {
     return subscribeGlobalEvents({
-      onUsageQuotasUpdated: (next) => {
-        setCached(VIEW_CACHE_KEYS.usageQuotas, next);
-        setQuotas(next);
-        setNowMs(Date.now());
-      },
+      onUsageQuotasUpdated: applyQuotas,
     });
-  }, []);
+  }, [applyQuotas]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -1493,6 +1498,7 @@ function QuotaCardView({
         </div>
       )}
 
+      <QuotaTrendChart card={card} nowMs={nowMs} showRemaining={showRemaining} />
       {card.readAt && (
         <div className="usage-quota-foot">
           <span>{L(`更新于 ${fmtTimeShort(card.readAt)}`, `Updated ${fmtTimeShort(card.readAt)}`)}</span>
