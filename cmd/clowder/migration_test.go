@@ -54,6 +54,15 @@ func TestMigrationCLI(t *testing.T) {
 		t.Fatalf("unexpected create JSON request: %+v", got)
 	}
 
+	for arg, want := range map[string]string{"inherit": "", "priority": "priority", "default": "default"} {
+		if err := runAgentCLI([]string{"update", "cat", "--codex-service-tier", arg}, "", nil, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		<-calls // existing member
+		if got := <-calls; got.body["codexServiceTier"] != want {
+			t.Fatal(got)
+		}
+	}
 	// agent create via flags defaults available=true and customName=true
 	if err := runAgentCLI([]string{"create", "--name", "mimi", "--adapter", "claude", "--model", "claude-opus-4-6"}, "", nil, io.Discard); err != nil {
 		t.Fatal(err)

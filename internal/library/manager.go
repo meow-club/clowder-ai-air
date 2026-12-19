@@ -268,7 +268,9 @@ func (m *Manager) View() (View, error) {
 	targetInfos := make([]TargetInfo, 0, len(allTargets))
 	for _, t := range allTargets {
 		if t.Installed {
-			targetInfos = append(targetInfos, t.ToInfo())
+			info := t.ToInfo()
+			info.AppliedMCP = lib.Applied[t.ID].MCP
+			targetInfos = append(targetInfos, info)
 		}
 	}
 

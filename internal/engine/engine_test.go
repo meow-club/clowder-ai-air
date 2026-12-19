@@ -1505,6 +1505,17 @@ func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
 	}
 }
 
+func TestRoutingIgnoresMixedCaseURLMentions(t *testing.T) {
+	agents := []store.Agent{
+		{ID: "claude", Name: "Claude", Adapter: "mock", Available: true},
+		{ID: "codex", Name: "Codex", Adapter: "mock", Available: true},
+	}
+	got := ResolveExplicitOrFallback("HTTPS://a.test/@claude?q=@all#ideate @codex", store.Topic{}, agents, nil, true)
+	if !got.Explicit || got.Mode != ModeExecute || len(got.TargetAgentIDs) != 1 || got.TargetAgentIDs[0] != "codex" {
+		t.Fatalf("expected only the standalone mention, got %+v", got)
+	}
+}
+
 func TestFallbackRoutingLeadFirstAndSingleTarget(t *testing.T) {
 	agents := []store.Agent{
 		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "mock", Available: true},
@@ -2830,5 +2841,62 @@ func TestHumanInterjectionInterruptsDuringStartupAndPreservesEndless(t *testing.
 	}
 	if !strings.Contains(prompts[1], "先开始") || !strings.Contains(prompts[1], "直接按 B 方案来") {
 		t.Fatalf("expected replacement prompt to retain unseen u1 and carry u2, got %q", prompts[1])
+	}
+}
+
+func TestFastNoticeOncePerSession(t *testing.T) {
+	observed := "priority"
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if req.CodexServiceTier != "priority" {
+			t.Error(req.CodexServiceTier)
+		}
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "thread", ServiceTier: &observed})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	})
+	ctx := t.Context()
+	a, err := st.GetAgent(ctx, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.CodexServiceTier = "priority"
+	if _, err := st.UpdateAgent(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "fast"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex hello"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	initial, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range initial {
+		if m.SenderType == store.SenderSystem {
+			t.Fatal("unexpected notice for active Fast")
+		}
+	}
+	observed = "default"
+	for range 2 {
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex hello"}); err != nil {
+			t.Fatal(err)
+		}
+		eng.Wait()
+	}
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices := 0
+	for _, m := range msgs {
+		if m.SenderType == store.SenderSystem {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("system notices: %d", notices)
 	}
 }

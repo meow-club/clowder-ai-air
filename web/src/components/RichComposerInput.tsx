@@ -16,6 +16,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -30,6 +31,7 @@ import type { Agent, CatCafePreset, Work } from "../lib/api";
 import {
   GROUP_DISPLAY_LABELS,
   MODE_DISPLAY_LABELS,
+  composerUrlRanges,
   tokenizeComposerHighlights,
   type HighlightKind,
   type HighlightSegment,
@@ -38,6 +40,7 @@ import { isImeComposing } from "../lib/ime";
 import { tr, useI18n } from "../lib/i18n";
 import {
   domChipsMatch,
+  findDomPointForOffset,
   findAdjacentChipRangeForDelete,
   getTextOffsetsFromSelection,
   serializeEditorDom,
@@ -246,6 +249,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
     ref,
   ) {
     const { resolvedLocale } = useI18n();
+    const urlHighlight = "composer-url-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
     const editorRef = useRef<HTMLDivElement>(null);
     const [pillHosts, setPillHosts] = useState<PillHost[]>([]);
     const [caretTick, setCaretTick] = useState(0);
@@ -501,6 +505,24 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       }
     }, [value, agents, presets, works, topicTitles, loopTitles, caretTick, onSelectionChange, resolvedLocale]);
 
+    // Run after both the in-place chip refresh and the DOM rebuild.
+    useLayoutEffect(() => {
+      const root = editorRef.current;
+      const registry = globalThis.CSS?.highlights;
+      if (!root || composingRef.current || !registry || typeof Highlight === "undefined") return;
+      const highlight = new Highlight();
+      for (const { start, end } of composerUrlRanges(value)) {
+        const from = findDomPointForOffset(root, start);
+        const to = findDomPointForOffset(root, end);
+        const range = document.createRange();
+        range.setStart(from.container, from.offset);
+        range.setEnd(to.container, to.offset);
+        highlight.add(range);
+      }
+      if (highlight.size) registry.set(urlHighlight, highlight);
+      return () => { registry.delete(urlHighlight); };
+    }, [urlHighlight, value, agents, presets, works, topicTitles, loopTitles, caretTick, onSelectionChange, resolvedLocale]);
+
     const handleInput = () => {
       const root = editorRef.current;
       if (!root) return;
@@ -545,6 +567,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
 
     return (
       <>
+        <style>{`::highlight(${urlHighlight}) { color: var(--blue-hover); }`}</style>
         <div className="rich-composer-field">
           <div
             ref={editorRef}
@@ -569,6 +592,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
           onCompositionStart={() => {
             focusedRef.current = true;
             composingRef.current = true;
+            globalThis.CSS?.highlights?.delete(urlHighlight);
             justEndedRef.current = false;
             onFocusChange(true);
             onCompositionStateChange(true, false);

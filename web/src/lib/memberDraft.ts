@@ -1,4 +1,4 @@
-import type { Agent } from "./api";
+import type { Agent, ModelOption } from "./api";
 import { tr } from "./i18n.ts";
 
 export interface MemberSavePayload {
@@ -11,6 +11,7 @@ export interface MemberSavePayload {
   accountId: string;
   model: string;
   reasoningEffort: string;
+  codexServiceTier: NonNullable<Agent["codexServiceTier"]>;
   aliases: string[];
   available: boolean;
 }
@@ -46,6 +47,7 @@ export function buildMemberUpdatePayload(
     accountId: (draft.accountId ?? "").trim(),
     model: draft.model,
     reasoningEffort: draft.reasoningEffort ?? "",
+    codexServiceTier: draft.adapter === "codex" ? draft.codexServiceTier ?? "" : "",
     aliases: parseMemberAliases(aliasesText),
     available: draft.available,
   };
@@ -88,6 +90,7 @@ export function hasMemberChanges(payload: MemberSavePayload, saved: Agent): bool
     payload.adapter !== saved.adapter ||
     payload.accountId !== (saved.accountId ?? "") ||
     payload.model !== saved.model ||
+    payload.codexServiceTier !== (saved.codexServiceTier ?? "") ||
     payload.reasoningEffort !== (saved.reasoningEffort ?? "") ||
     payload.available !== saved.available
   ) {
@@ -136,4 +139,8 @@ export function applyAgentOrder<T extends { id: string }>(
     }
   }
   return result;
+}
+
+export function supportsFast(model: ModelOption | null): boolean | undefined {
+  return model?.serviceTiers?.some((tier) => tier === "priority" || tier === "fast");
 }

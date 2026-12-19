@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -116,20 +117,35 @@ func init() {
 		var req struct {
 			ID     json.RawMessage
 			Method string
-			Params struct{ ThreadID, ExpectedTurnID string }
+			Params struct {
+				ThreadID, ExpectedTurnID string
+				ServiceTier              json.RawMessage
+			}
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			panic(err)
 		}
 		reply := func(result string) { fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", req.ID, result) }
+		if req.Method == "thread/start" || req.Method == "thread/resume" || req.Method == "turn/start" {
+			if string(req.Params.ServiceTier) != os.Getenv("WANT_TIER") {
+				panic(string(scanner.Bytes()))
+			}
+		}
 		switch req.Method {
 		case "initialize":
 			reply(`{"userAgent":"test"}`)
+		case "config/read":
+			config := os.Getenv("CONFIG_TIER")
+			if config == "error" {
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"cannot read config"}}`+"\n", req.ID)
+			} else {
+				reply(fmt.Sprintf(`{"config":{"service_tier":%s}}`, config))
+			}
 		case "thread/start", "thread/resume":
 			if req.Method == "thread/resume" {
 				notify("turn/completed", childTurn)
 			}
-			reply(`{"thread":{"id":"th-root"}}`)
+			reply(fmt.Sprintf(`{"thread":{"id":"th-root"},"serviceTier":%q}`, os.Getenv("RETURN_TIER")))
 		case "turn/start":
 			const turn = `{"id":"turn-root","items":[],"status":"inProgress"}`
 			reply(`{"turn":` + turn + `}`)
@@ -156,15 +172,29 @@ func init() {
 }
 
 func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
-	for name, session := range map[string]string{"start": "", "resume": "th-root"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct{ name, session, tier, config, want, observed string }{
+		{"start", "", "priority", "", `"priority"`, "priority"},
+		{"resume", "th-root", "default", "", `"default"`, "default"},
+		{"inherit", "", "", "", "", "default"},
+		{"resume-standard", "th-root", "", `"default"`, `"default"`, "default"},
+		{"resume-fast", "th-root", "", `"priority"`, `"priority"`, "priority"},
+		{"resume-unset", "th-root", "", "null", "null", "default"},
+		{"read-error", "th-root", "", "error", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			r := CodexRunner{Binary: os.Args[0]}
 			handle, err := r.Run(ctx, RunRequest{
-				Cwd: t.TempDir(), SessionID: session, Prompt: "hello",
-				Env: map[string]string{"GO_WANT_CODEX_ISOLATION_HELPER": "1"},
+				Cwd: t.TempDir(), SessionID: tc.session, Prompt: "hello", CodexServiceTier: tc.tier,
+				Env: map[string]string{"GO_WANT_CODEX_ISOLATION_HELPER": "1", "CONFIG_TIER": tc.config, "WANT_TIER": tc.want, "RETURN_TIER": tc.observed},
 			})
+			if tc.config == "error" {
+				if handle != nil || err == nil || !strings.Contains(err.Error(), "cannot read config") {
+					t.Fatalf("config failure: %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,7 +204,7 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 				switch e.Kind {
 				case EventSessionInit:
 					initCount++
-					if e.SessionID != "th-root" {
+					if e.SessionID != "th-root" || e.ServiceTier == nil || *e.ServiceTier != tc.observed {
 						t.Fatalf("session: %+v", e)
 					}
 				case EventTextDelta:
@@ -199,5 +229,29 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 				t.Fatalf("text=%q usage=%d done=%d init=%d", text, usage, done, initCount)
 			}
 		})
+	}
+}
+
+func TestCodexModelServiceTiers(t *testing.T) {
+	var items []codexModelPayload
+	if err := json.Unmarshal([]byte(`[
+ {"id":"gpt-6.3-astra","model":"gpt-6.3-astra","additionalSpeedTiers":["fast"],"serviceTiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"}],"defaultServiceTier":null},
+ {"id":"legacy","additionalSpeedTiers":["fast","fast"]},{"id":"unsupported","serviceTiers":[],"additionalSpeedTiers":["fast"]},{"id":"unknown"}
+ ]`), &items); err != nil {
+		t.Fatal(err)
+	}
+	res, ok := parseCodexModelsPayload(items)
+	if !ok || len(res.Options) != 4 {
+		t.Fatal(res)
+	}
+	for i, want := range []string{`["priority"]`, `["fast"]`, "[]", ""} {
+		raw, err := json.Marshal(res.Options[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || string(fields["serviceTiers"]) != want {
+			t.Fatalf("%s: %v", raw, err)
+		}
 	}
 }

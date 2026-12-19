@@ -216,6 +216,7 @@ type Agent struct {
 	AccountID                string       `json:"accountId"`
 	Model                    string       `json:"model"`
 	ReasoningEffort          string       `json:"reasoningEffort"`
+	CodexServiceTier         string       `json:"codexServiceTier,omitempty"`
 	Aliases                  []string     `json:"aliases"`
 	Profile                  AgentProfile `json:"profile"`
 	Available                bool         `json:"available"`

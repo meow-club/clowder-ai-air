@@ -32,7 +32,7 @@ type RoutingDecision struct {
 var (
 	reFencedCode = regexp.MustCompile("(?s)```.*?```")
 	reInlineCode = regexp.MustCompile("`[^`]+`")
-	reURL        = regexp.MustCompile(`https?://\S+`)
+	reURL        = regexp.MustCompile(`(?i)https?://\S+`)
 	reEmail      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 )
 

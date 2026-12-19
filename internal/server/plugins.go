@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -106,7 +107,14 @@ func (s *Server) handleCheckPluginUpdates(w http.ResponseWriter, r *http.Request
 	if pm == nil {
 		return
 	}
-	items := pm.CheckUpdates(r.Context())
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	items := pm.CheckUpdates(r.Context(), strings.TrimSpace(body.ID))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"updates": items,
 	})
@@ -118,12 +126,13 @@ func (s *Server) handleUpdatePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	info, err := pm.Update(r.Context(), id)
+	info, result, err := pm.Update(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"result":  result,
 		"plugin":  info,
 		"plugins": pm.List(),
 	})
@@ -134,8 +143,16 @@ func (s *Server) handleUpdateAllPlugins(w http.ResponseWriter, r *http.Request) 
 	if pm == nil {
 		return
 	}
-	updated, errs := pm.UpdateAll(r.Context())
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	updated, errs, results := pm.UpdateAll(r.Context(), body.IDs...)
 	writeJSON(w, http.StatusOK, map[string]any{
+		"results": results,
 		"updated": updated,
 		"errors":  errs,
 		"plugins": pm.List(),

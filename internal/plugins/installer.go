@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +44,8 @@ type InstallResult struct {
 
 // UpdateCheckItem reports remote update availability for one installed plugin.
 type UpdateCheckItem struct {
+	Checkable       bool   `json:"checkable"`
+	ChangeType      string `json:"changeType"`
 	ID              string `json:"id"`
 	CurrentVersion  string `json:"currentVersion"`
 	CurrentCommit   string `json:"currentCommit,omitempty"`
@@ -223,143 +224,6 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 		}
 	}
 	return InstallResult{Installed: out, Skipped: skipped}, nil
-}
-
-// CheckUpdates checks remote git/local sources for newer commits or versions without mutating installed files.
-func (m *Manager) CheckUpdates(ctx context.Context) []UpdateCheckItem {
-	m.mu.Lock()
-	reg := m.readRegistryLocked()
-	entries := make([]RegistryEntry, 0, len(reg.Plugins))
-	for _, e := range reg.Plugins {
-		entries = append(entries, e)
-	}
-	m.mu.Unlock()
-
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
-
-	// Cache ls-remote per (source, ref) so multi-plugin repos only hit git once.
-	type remoteKey struct{ src, ref string }
-	remoteCache := map[remoteKey]struct {
-		commit string
-		err    error
-	}{}
-
-	out := make([]UpdateCheckItem, 0, len(entries))
-	for _, e := range entries {
-		item := UpdateCheckItem{
-			ID:             e.ID,
-			CurrentVersion: e.InstalledVersion,
-			CurrentCommit:  shortCommit(e.Commit),
-			SourceType:     e.SourceType,
-			Source:         e.Source,
-		}
-		switch e.SourceType {
-		case "git":
-			k := remoteKey{src: e.Source, ref: e.Ref}
-			cached, ok := remoteCache[k]
-			if !ok {
-				c, err := resolveRemoteGitHead(ctx, e.Source, e.Ref)
-				cached = struct {
-					commit string
-					err    error
-				}{commit: c, err: err}
-				remoteCache[k] = cached
-			}
-			if cached.err != nil {
-				item.Error = cached.err.Error()
-			} else if cached.commit != "" {
-				item.LatestCommit = shortCommit(cached.commit)
-				item.UpdateAvailable = e.Commit == "" || !strings.EqualFold(e.Commit, cached.commit)
-			}
-		case "local":
-			srcDir := e.Source
-			if e.Subpath != "" {
-				srcDir = filepath.Join(srcDir, filepath.FromSlash(e.Subpath))
-			}
-			if mf, err := ParseManifest(srcDir); err == nil {
-				item.LatestVersion = mf.Version
-				item.UpdateAvailable = mf.Version != e.InstalledVersion
-			} else {
-				item.Error = err.Error()
-			}
-		case "archive":
-			item.UpdateAvailable = false
-		}
-		out = append(out, item)
-	}
-	return out
-}
-
-// Update upgrades a single installed plugin from its recorded source.
-func (m *Manager) Update(ctx context.Context, id string) (PluginInfo, error) {
-	id = strings.ToLower(strings.TrimSpace(id))
-	m.mu.Lock()
-	reg := m.readRegistryLocked()
-	entry, ok := reg.Plugins[id]
-	m.mu.Unlock()
-	if !ok {
-		return PluginInfo{}, fmt.Errorf("插件 %q 未在注册表中登记来源，请先通过 install 覆盖安装", id)
-	}
-	if strings.TrimSpace(entry.Source) == "" {
-		return PluginInfo{}, fmt.Errorf("插件 %q 缺少来源地址，无法自动更新", id)
-	}
-	res, err := m.Install(ctx, InstallRequest{
-		Source:  entry.Source,
-		Subpath: entry.Subpath,
-		Ref:     entry.Ref,
-		Only:    []string{id},
-	})
-	if err != nil {
-		return PluginInfo{}, err
-	}
-	if len(res.Installed) == 0 {
-		return PluginInfo{}, fmt.Errorf("更新后未找到插件 %q", id)
-	}
-	return res.Installed[0], nil
-}
-
-// UpdateAll upgrades all installed plugins that have a recorded source.
-func (m *Manager) UpdateAll(ctx context.Context) (updated []PluginInfo, errs []string) {
-	m.mu.Lock()
-	reg := m.readRegistryLocked()
-	// Group plugins sharing the same (sourceType, source, ref) to avoid cloning a collection repo repeatedly.
-	type groupKey struct {
-		srcType string
-		source  string
-		ref     string
-	}
-	groups := map[groupKey][]RegistryEntry{}
-	for _, e := range reg.Plugins {
-		if strings.TrimSpace(e.Source) == "" {
-			continue
-		}
-		k := groupKey{srcType: e.SourceType, source: e.Source, ref: e.Ref}
-		groups[k] = append(groups[k], e)
-	}
-	m.mu.Unlock()
-
-	for k, list := range groups {
-		ids := make([]string, 0, len(list))
-		subpath := ""
-		if len(list) == 1 {
-			subpath = list[0].Subpath
-		}
-		for _, e := range list {
-			ids = append(ids, e.ID)
-		}
-		res, err := m.Install(ctx, InstallRequest{
-			Source:  k.source,
-			Subpath: subpath,
-			Ref:     k.ref,
-			Only:    ids,
-		})
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", strings.Join(ids, ","), err))
-			continue
-		}
-		updated = append(updated, res.Installed...)
-	}
-	return updated, errs
 }
 
 func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
@@ -687,7 +551,8 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string,
 	tctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
-	args := []string{"clone", "--depth", "1"}
+	clone := []string{"clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf"}
+	args := append(clone, "--depth", "1")
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
@@ -700,7 +565,7 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string,
 		// Fallback when ref is a commit SHA (shallow --branch does not accept raw commit hash).
 		if ref != "" {
 			_ = os.RemoveAll(destDir)
-			c2 := procutil.CommandContext(tctx, "git", "clone", repoURL, destDir)
+			c2 := procutil.CommandContext(tctx, "git", append(clone, repoURL, destDir)...)
 			c2.Env = env
 			if out2, err2 := c2.CombinedOutput(); err2 != nil {
 				return "", fmt.Errorf("git clone 失败: %s", strings.TrimSpace(string(out2)))
@@ -952,7 +817,7 @@ func installPluginDirAtomic(pluginsDir, id, srcDir string) error {
 	return nil
 }
 
-func copyDirRecursive(src, dst string) error {
+func walkPluginFiles(src string, visit func(string, string, os.DirEntry) error) error {
 	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -972,13 +837,18 @@ func copyDirRecursive(src, dst string) error {
 			}
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		return visit(p, rel, d)
+	})
+}
+
+func copyDirRecursive(src, dst string) error {
+	return walkPluginFiles(src, func(p, rel string, d os.DirEntry) error {
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o755)
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			// Skip symlinks pointing outside source dir for safety.
-			return nil
 		}
 		info, err := d.Info()
 		if err != nil {

@@ -4,12 +4,22 @@ import type { Agent, CatCafePreset, Work } from "../src/lib/api.ts";
 import {
   appendInlineTokensToDraftText,
   buildMentionAliasTable,
+  composerUrlRanges,
   findInlineTokensInText,
+  stripNonMentionSegments,
   formatInlineTokensInsertText,
   formatLocalPathInsertText,
   tokenizeComposerHighlights,
 } from "../src/lib/composerHighlight.ts";
 import { formatWorkToken, parseWorkTokenRef, workQuote } from "../src/lib/works.ts";
+
+test("URL ranges preserve UTF-16 offsets, balanced parentheses and code boundaries", () => {
+  const text = "🐱看（HTTPS://a.test/Foo_(bar)）。http://b:8080/p?q=%20#f, \n" +
+    "`https://code` [link](https://c.test) ```\nhttps://hidden\n``` http://";
+  const urls = (s: string) => composerUrlRanges(s).map(r => s.slice(r.start, r.end));
+  assert.deepEqual(urls(text), ["HTTPS://a.test/Foo_(bar)", "http://b:8080/p?q=%20#f", "https://c.test"]);
+  for (const prefix of ["`", "```ts\n"]) assert.deepEqual(urls(prefix + "https://hidden"), []);
+});
 
 const AGENTS: Agent[] = [
   {
@@ -76,6 +86,16 @@ const PRESETS: CatCafePreset[] = [
     accentColor: "#0f7b6c",
   },
 ];
+
+test("URL masks cover non-ASCII paths while standalone mentions remain active", () => {
+  const text = "HTTPS://a.test/中文/@claude?q=@all#ideate @claude";
+  const segments = tokenizeComposerHighlights(text, AGENTS, PRESETS);
+  assert.equal(segments.map(s => s.text).join(""), text);
+  assert.deepEqual(segments.filter(s => s.isChip).map(s => s.text), ["@claude"]);
+  const hits = findInlineTokensInText(text, buildMentionAliasTable(AGENTS, PRESETS));
+  assert.deepEqual(hits.map(h => h.start), [text.lastIndexOf("@")]);
+  assert.equal(stripNonMentionSegments(text).trim(), "@claude");
+});
 
 test("tokenizeComposerHighlights: highlights valid @mentions, @groups, #modes, and file refs", () => {
   const input = "请 @宪宪 和 @砚砚2 看下 `web/src/components/Composer.tsx:10` @全体 #ideate";

@@ -19,11 +19,11 @@ import (
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
-func defaultPiAgentDir() string      { return clowderruntime.PiAgentDir() }
-func defaultKimiHome() string        { return clowderruntime.KimiHomeDir() }
-func defaultDSHHome() string         { return clowderruntime.DSHHomeDir() }
-func defaultDevinCredPath() string   { return clowderruntime.DevinCredPath() }
-func defaultGrokHome() string        { return clowderruntime.GrokHomeDir() }
+func defaultPiAgentDir() string    { return clowderruntime.PiAgentDir() }
+func defaultKimiHome() string      { return clowderruntime.KimiHomeDir() }
+func defaultDSHHome() string       { return clowderruntime.DSHHomeDir() }
+func defaultDevinCredPath() string { return clowderruntime.DevinCredPath() }
+func defaultGrokHome() string      { return clowderruntime.GrokHomeDir() }
 
 var agyStatusEmailRe = regexp.MustCompile(`(?i)signed in as\s+([^\s(]+)`)
 
@@ -32,7 +32,7 @@ func defaultAgyTokenPath() string { return clowderruntime.AgyTokenPath() }
 func (qs *QuotaService) probeAgyAccount(ctx context.Context, bin string) string {
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	stdout, stderr, err := qs.runCmdFn(tctx, "", nil, bin, "login", "--status")
+	stdout, stderr, err := qs.runCmdFn(tctx, "", clowderruntime.WithAgyAutoUpdateDisabled(nil), bin, "login", "--status")
 	if err != nil && len(stdout) == 0 && len(stderr) == 0 {
 		return ""
 	}
@@ -999,15 +999,15 @@ func parseGrokUsageJSON(raw []byte, now time.Time) (string, []QuotaWindow, bool)
 		Plan    string `json:"plan"`
 		Tier    string `json:"tier"`
 		Windows []struct {
-			Name              string  `json:"name"`
-			Label             string  `json:"label"`
-			UsedPercent       float64 `json:"used_percent"`
-			UsedPercentCamel  float64 `json:"usedPercent"`
+			Name              string   `json:"name"`
+			Label             string   `json:"label"`
+			UsedPercent       float64  `json:"used_percent"`
+			UsedPercentCamel  float64  `json:"usedPercent"`
 			RemainingPercent  *float64 `json:"remaining_percent"`
-			WindowSeconds     int64   `json:"window_seconds"`
-			ResetAt           string  `json:"reset_at"`
-			ResetsAt          string  `json:"resets_at"`
-			ResetAfterSeconds int64   `json:"reset_after_seconds"`
+			WindowSeconds     int64    `json:"window_seconds"`
+			ResetAt           string   `json:"reset_at"`
+			ResetsAt          string   `json:"resets_at"`
+			ResetAfterSeconds int64    `json:"reset_after_seconds"`
 		} `json:"windows"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Windows) == 0 {

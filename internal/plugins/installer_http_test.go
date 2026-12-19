@@ -132,13 +132,17 @@ func TestGitHubHTTPInstallCheckAndUpdateWithoutGitBinary(t *testing.T) {
 		}
 		colBytes, _ := json.Marshal(col)
 		return buildTestTarGz(t, "clowder-ai-air-plugin-"+ver, map[string]string{
-			CollectionFileName:                    string(colBytes),
+			CollectionFileName:                      string(colBytes),
 			"plugins/genoffice/" + ManifestFileName: string(mfBytes),
 		})
 	}
 
+	downloads := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
+		if strings.Contains(r.URL.Path, "/tar.gz/") {
+			downloads++
+		}
 		sha := currentSHA
 		ver := currentVer
 		mu.Unlock()
@@ -189,9 +193,25 @@ func TestGitHubHTTPInstallCheckAndUpdateWithoutGitBinary(t *testing.T) {
 	}
 
 	// Immediately checking updates should report up-to-date (no git needed).
-	checks := mgr.CheckUpdates(context.Background())
+	checks := mgr.CheckUpdates(context.Background(), "")
 	if len(checks) != 1 || checks[0].UpdateAvailable || checks[0].Error != "" {
 		t.Fatalf("expected clean up-to-date check, got %+v", checks)
+	}
+
+	mu.Lock()
+	currentSHA = "dddddddddddddddddddddddddddddddddddddddd"
+	mu.Unlock()
+	for i := 0; i < 2; i++ {
+		checks = mgr.CheckUpdates(context.Background(), "genoffice")
+		if len(checks) != 1 || checks[0].Error != "" || checks[0].UpdateAvailable {
+			t.Fatalf("unchanged: %+v", checks)
+		}
+	}
+	mu.Lock()
+	gotDownloads := downloads
+	mu.Unlock()
+	if gotDownloads != 2 {
+		t.Fatalf("expected install and one changed HEAD snapshot, got %d downloads", gotDownloads)
 	}
 
 	// Simulate upstream commit bump and verify CheckUpdates + Update without git.
@@ -200,12 +220,12 @@ func TestGitHubHTTPInstallCheckAndUpdateWithoutGitBinary(t *testing.T) {
 	currentVer = "1.1.0"
 	mu.Unlock()
 
-	checks = mgr.CheckUpdates(context.Background())
+	checks = mgr.CheckUpdates(context.Background(), "")
 	if len(checks) != 1 || !checks[0].UpdateAvailable || checks[0].LatestCommit != shaV2[:7] {
 		t.Fatalf("expected UpdateAvailable=true with latest=%s, got %+v", shaV2[:7], checks)
 	}
 
-	updated, err := mgr.Update(context.Background(), "genoffice")
+	updated, _, err := mgr.Update(context.Background(), "genoffice")
 	if err != nil {
 		t.Fatalf("Update via HTTP tarball without git failed: %v", err)
 	}

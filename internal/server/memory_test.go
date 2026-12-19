@@ -291,6 +291,8 @@ func TestMemoryEndpointsRejectRemoteRelayAndKeepLocalWebAccess(t *testing.T) {
 
 func TestMemoryHTTPLoopbackForwardedHeadersAndMCPToggleRoute(t *testing.T) {
 	srv, _ := newTestSecurityServer(t)
+	home := t.TempDir()
+	srv.SetLibraryManager(library.NewManager(filepath.Join(home, "library"), library.Options{HomeDir: home, DisablePATH: true}))
 	h := srv.Handler()
 	do := func(method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

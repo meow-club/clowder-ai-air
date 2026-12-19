@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	account_id TEXT NOT NULL DEFAULT '',
 	model TEXT NOT NULL DEFAULT '',
 	reasoning_effort TEXT NOT NULL DEFAULT '',
+	codex_service_tier TEXT NOT NULL DEFAULT '',
 	aliases_json TEXT NOT NULL DEFAULT '[]',
 	profile_json TEXT NOT NULL DEFAULT '',
 	available INTEGER NOT NULL DEFAULT 1,
@@ -413,6 +414,7 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN codex_service_tier TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agent_sessions ADD COLUMN last_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agent_sessions ADD COLUMN last_context_hash TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
@@ -996,7 +998,7 @@ func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []str
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
+		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort, codex_service_tier,
 		       aliases_json, profile_json, available, sort_order, created_at, updated_at
 		FROM agents ORDER BY sort_order ASC, created_at ASC, id ASC`)
 	if err != nil {
@@ -1017,7 +1019,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
+		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort, codex_service_tier,
 		       aliases_json, profile_json, available, sort_order, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
@@ -1060,12 +1062,13 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.AccountID = strings.TrimSpace(a.AccountID)
 	a.Model = strings.TrimSpace(a.Model)
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
+	a.CodexServiceTier = strings.TrimSpace(a.CodexServiceTier)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
-			id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
+			id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort, codex_service_tier,
 			aliases_json, profile_json, available, sort_order, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort, a.CodexServiceTier,
 		marshalJSON(a.Aliases, "[]"), marshalAgentProfile(a.Profile),
 		boolToInt(a.Available), a.SortOrder, formatSortableTimestamp(now), formatSortableTimestamp(now),
 	)
@@ -1096,12 +1099,13 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.AccountID = strings.TrimSpace(a.AccountID)
 	a.Model = strings.TrimSpace(a.Model)
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
+	a.CodexServiceTier = strings.TrimSpace(a.CodexServiceTier)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
-			name = ?, display_name = ?, custom_name = ?, avatar = ?, color = ?, adapter = ?, account_id = ?, model = ?, reasoning_effort = ?,
+			name = ?, display_name = ?, custom_name = ?, avatar = ?, color = ?, adapter = ?, account_id = ?, model = ?, reasoning_effort = ?, codex_service_tier = ?,
 			aliases_json = ?, profile_json = ?, available = ?, updated_at = ?
 		WHERE id = ?`,
-		a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
+		a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort, a.CodexServiceTier,
 		marshalJSON(a.Aliases, "[]"), marshalAgentProfile(a.Profile),
 		boolToInt(a.Available), formatSortableTimestamp(a.UpdatedAt), a.ID,
 	)
@@ -2916,7 +2920,7 @@ func scanAgent(r scanner) (Agent, error) {
 	var aliasesRaw, profileRaw, createdRaw, updatedRaw string
 	var customName, avail int
 	err := r.Scan(
-		&a.ID, &a.Name, &a.DisplayName, &customName, &a.Avatar, &a.Color, &a.Adapter, &a.AccountID, &a.Model, &a.ReasoningEffort,
+		&a.ID, &a.Name, &a.DisplayName, &customName, &a.Avatar, &a.Color, &a.Adapter, &a.AccountID, &a.Model, &a.ReasoningEffort, &a.CodexServiceTier,
 		&aliasesRaw, &profileRaw, &avail, &a.SortOrder, &createdRaw, &updatedRaw,
 	)
 	if err != nil {

@@ -1,6 +1,7 @@
 /* ModelPickerPopover — unified model & thinking effort popover */
 
 .model-pop-a {
+  max-height: calc(100dvh - 28px);
   position: fixed;
   border-radius: 13px;
   background: var(--elevated);
@@ -329,4 +330,20 @@
   background: var(--subtle);
   color: var(--ink-2);
   flex-shrink: 0;
+}
+
+.model-speed-note {
+  color: var(--ink-3);
+  font-size: 0.82143rem;
+  overflow-wrap: anywhere;
+}
+
+.model-speed-note button {
+  color: var(--blue);
+  overflow-wrap: anywhere;
+}
+
+.model-pop-a-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

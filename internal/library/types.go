@@ -145,6 +145,8 @@ type SyncResult struct {
 
 // TargetInfo is the public view of a locally detected agent target.
 type TargetInfo struct {
+	AppliedMCP []string `json:"appliedMcp,omitempty"`
+
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	IconURL          string   `json:"iconUrl,omitempty"`

@@ -55,6 +55,7 @@ type Event struct {
 	Model             string
 	FromModel         string
 	ReasoningEffort   string
+	ServiceTier       *string // nil for notifications without a thread response
 	Text              string
 	ToolUseID         string
 	ToolName          string
@@ -90,17 +91,18 @@ type Attachment struct {
 }
 
 type RunRequest struct {
-	AgentID         string
-	Model           string
-	ReasoningEffort string
-	Cwd             string
-	AdditionalDirs  []string
-	SessionID       string
-	SystemPrompt    string
-	Prompt          string
-	Attachments     []Attachment
-	Env             map[string]string
-	StripEnv        []string
+	AgentID          string
+	Model            string
+	ReasoningEffort  string
+	CodexServiceTier string
+	Cwd              string
+	AdditionalDirs   []string
+	SessionID        string
+	SystemPrompt     string
+	Prompt           string
+	Attachments      []Attachment
+	Env              map[string]string
+	StripEnv         []string
 }
 
 // RunHandle represents an active agent turn: callers consume normalized events from
@@ -522,7 +524,7 @@ func startManagedProcessWithStderr(
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	cmd.Env = env
+	cmd.Env = WithAgyAutoUpdateDisabledIfAgy(binary, env)
 	configureProcessGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()

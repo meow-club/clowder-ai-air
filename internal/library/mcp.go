@@ -546,6 +546,14 @@ func renderTOMLMCPBlock(format mcpFormat, s MCPServer) ([]string, error) {
 				}
 				plain[k] = v
 			}
+			if s.Local && (s.Name == "clowder-memory" || s.Name == "clowder-artifacts") {
+				for _, key := range []string{"CLOWDER_AGENT_ID", "CLOWDER_API_URL", "CLOWDER_DATA_PATH", "CLOWDER_TOPIC_ID"} {
+					delete(plain, key)
+					if !slices.Contains(envVars, key) {
+						envVars = append(envVars, key)
+					}
+				}
+			}
 			sort.Strings(envVars)
 			if len(plain) > 0 {
 				lines = append(lines, "env = "+renderTOMLInlineTable(plain))

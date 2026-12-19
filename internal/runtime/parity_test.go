@@ -72,6 +72,15 @@ func runParityHelper(mode string) {
 		runPiRecoveryHelper(strings.TrimPrefix(mode, "pi-recovery-"))
 		return
 	}
+	if mode == "agy-env" {
+		f, err := os.OpenFile(os.Getenv("PARITY_FILE"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			panic(err)
+		}
+		defer f.Close()
+		fmt.Fprintln(f, os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE"), strings.Join(os.Args[1:], " ")+os.Getenv(AntigravityGeminiDirEnv))
+		return
+	}
 	if mode == "argv" {
 		os.WriteFile(os.Getenv("PARITY_FILE"), []byte(strings.Join(os.Args, " ")), 0600)
 		if strings.Contains(strings.Join(os.Args, " "), "--session-id resume") {

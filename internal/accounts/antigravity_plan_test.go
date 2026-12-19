@@ -106,7 +106,11 @@ func TestAntigravityProbeQuotaPopulatesPlanActiveAndInactive(t *testing.T) {
 			// Simulate `agy usage --json` refreshing the access token in either the isolated HOME or host keyring.
 			var isoHome string
 			var forceFile string
+			var updates []string
 			for _, kv := range env {
+				if key, _, _ := strings.Cut(kv, "="); strings.EqualFold(key, "AGY_CLI_DISABLE_AUTO_UPDATE") {
+					updates = append(updates, kv)
+				}
 				if strings.HasPrefix(kv, "HOME=") {
 					isoHome = strings.TrimPrefix(kv, "HOME=")
 				}
@@ -114,7 +118,10 @@ func TestAntigravityProbeQuotaPopulatesPlanActiveAndInactive(t *testing.T) {
 					forceFile = strings.TrimPrefix(kv, agyForceFileTokenStorageEnv+"=")
 				}
 			}
-			if isoHome != "" {
+			if len(updates) != 1 || updates[0] != "AGY_CLI_DISABLE_AUTO_UPDATE=true" {
+				t.Errorf("update env = %v", updates)
+			}
+			if strings.HasPrefix(filepath.Base(isoHome), "clowder-agy-probe-") {
 				if forceFile != "1" {
 					t.Errorf("expected %s=1 for isolated inactive probe, got %q", agyForceFileTokenStorageEnv, forceFile)
 				}

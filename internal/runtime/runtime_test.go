@@ -599,8 +599,9 @@ done
 	defer cancel()
 
 	_, err := runner.Run(ctx, RunRequest{
-		SessionID: "stale-thread-id",
-		Prompt:    "hello",
+		SessionID:        "stale-thread-id",
+		CodexServiceTier: "default",
+		Prompt:           "hello",
 	})
 	if !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("expected ErrSessionExpired when thread/resume fails, got: %v", err)

@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -340,5 +342,277 @@ func TestBuildSystemPromptLeadCoordinatorAndTeammateEffort(t *testing.T) {
 		if !strings.Contains(peerPrompt, want) {
 			t.Errorf("peer prompt missing %q:\n%s", want, peerPrompt)
 		}
+	}
+}
+
+func historyTestNames() map[string]string {
+	return map[string]string{"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
+}
+
+func historyTestSelf() store.Agent {
+	return store.Agent{ID: "claude", Name: "claude", DisplayName: "Claude"}
+}
+
+func zhHistoryPrompt(t *testing.T, msgs []store.Message, trigger store.Message, hasSession bool, seen map[string]bool, budget, perMsg int) TurnPromptResult {
+	t.Helper()
+	return buildTurnPromptWithLimit(historyTestSelf(), historyTestNames(), msgs, seen, hasSession, trigger, false, "", budget, perMsg)
+}
+
+func enHistoryPrompt(t *testing.T, msgs []store.Message, trigger store.Message, hasSession bool, seen map[string]bool, budget, perMsg int) TurnPromptResult {
+	t.Helper()
+	return buildTurnPromptWithLimitAndLocale(historyTestSelf(), historyTestNames(), msgs, seen, hasSession, trigger, false, "", budget, perMsg, i18n.LocaleEn)
+}
+
+func historyHeaderLine(t *testing.T, prompt string, seq int) string {
+	t.Helper()
+	needle := fmt.Sprintf("[#%d · ", seq)
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.HasPrefix(line, needle) {
+			return line
+		}
+	}
+	t.Fatalf("header for #%d not found in prompt:\n%s", seq, prompt)
+	return ""
+}
+
+func containsID(ids []string, want string) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
+
+func countID(ids []string, want string) int {
+	n := 0
+	for _, id := range ids {
+		if id == want {
+			n++
+		}
+	}
+	return n
+}
+
+func TestHistoryPromptTerminalStatusAnnotationsBilingual(t *testing.T) {
+	const secret = "SECRET_STDERR_RAW_COMMAND sk-live-do-not-leak"
+	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "请接手", Status: store.StatusComplete}
+	drain := fmt.Sprintf("热重启排空超时（%s），已中断执行", formatDrainTimeout(90*time.Second))
+	mk := func(seq int64, id, content, errText string, status store.MessageStatus) store.Message {
+		return store.Message{ID: id, Seq: seq, SenderType: store.SenderAgent, AgentID: "codex", Content: content, ErrorText: errText, Status: status}
+	}
+	msgs := []store.Message{
+		mk(1, "empty-interrupted", "", "", store.StatusInterrupted),
+		mk(2, "partial-interrupted", "半截正文还没改完", "", store.StatusInterrupted),
+		mk(3, "planned-restart-en", "", plannedRestartCancelMessage(i18n.LocaleEn), store.StatusInterrupted),
+		mk(4, "drain-timeout", "", drain, store.StatusInterrupted),
+		mk(5, "unknown-interrupted", "", secret, store.StatusInterrupted),
+		mk(6, "auth-error", "", "HTTP 401 unauthorized token="+secret, store.StatusError),
+		mk(7, "rate-error", "部分输出", "HTTP 429 rate limit exceeded "+secret, store.StatusError),
+		mk(8, "unknown-error", "", "opaque failure "+secret, store.StatusError),
+		mk(9, "complete-handoff", "正常交接", "", store.StatusComplete),
+		mk(10, "interrupted-handoff", "", "", store.StatusInterrupted),
+		mk(11, "session-expired-error", "", "No conversation found with session ID: abc", store.StatusError),
+	}
+	handoff := &store.ActionIntent{Action: "handoff", Targets: []string{"codex"}}
+	msgs[8].Action = handoff
+	msgs[9].Action = handoff
+	all := append([]store.Message{trigger}, msgs...)
+
+	zh := zhHistoryPrompt(t, all, trigger, false, nil, maxHistoryRunes, maxPerMsgRunes)
+	if strings.Contains(zh.Prompt, secret) || strings.Contains(zh.Prompt, "sk-live") {
+		t.Fatalf("raw error text leaked into zh prompt:\n%s", zh.Prompt)
+	}
+	checks := map[int][]string{
+		1:  {"已中断，勿仅因中断重派"},
+		2:  {"已中断", "以下为未完成内容", "勿仅因中断重派"},
+		3:  {"已中断（计划重启）", "勿仅因中断重派"},
+		4:  {"已中断（排空超时）", "勿仅因中断重派"},
+		5:  {"已中断，勿仅因中断重派"},
+		6:  {"失败（登录或鉴权失效）"},
+		7:  {"失败（上游限流）"},
+		8:  {"失败"},
+		9:  {"交接→Codex"},
+		10: {"已中断，勿仅因中断重派"},
+		11: {"失败（会话已过期）"},
+	}
+	for seq, wants := range checks {
+		line := historyHeaderLine(t, zh.Prompt, seq)
+		for _, want := range wants {
+			if !strings.Contains(line, want) {
+				t.Errorf("zh header #%d missing %q: %s", seq, want, line)
+			}
+		}
+	}
+	if line := historyHeaderLine(t, zh.Prompt, 10); strings.Contains(line, "交接→") {
+		t.Errorf("interrupted message must hide unexecuted handoff arrow: %s", line)
+	}
+	if line := historyHeaderLine(t, zh.Prompt, 8); strings.Contains(line, "失败（") {
+		t.Errorf("unknown error should not render a guessed detail: %s", line)
+	}
+	if line := historyHeaderLine(t, zh.Prompt, 9); strings.Contains(line, "失败") || strings.Contains(line, "已中断") {
+		t.Errorf("complete handoff should not carry terminal status label: %s", line)
+	}
+	if !strings.Contains(zh.Prompt, "半截正文还没改完") {
+		t.Errorf("partial interrupted body missing from zh prompt")
+	}
+	for _, id := range []string{"empty-interrupted", "partial-interrupted", "planned-restart-en", "drain-timeout", "unknown-interrupted", "auth-error", "rate-error", "unknown-error", "complete-handoff", "interrupted-handoff", "session-expired-error", "trigger"} {
+		if !containsID(zh.DeliveredMessageIDs, id) {
+			t.Errorf("zh DeliveredMessageIDs missing %q: %v", id, zh.DeliveredMessageIDs)
+		}
+	}
+	if countID(zh.DeliveredMessageIDs, "trigger") != 1 {
+		t.Errorf("trigger ID must appear once: %v", zh.DeliveredMessageIDs)
+	}
+
+	en := enHistoryPrompt(t, all, trigger, false, nil, maxHistoryRunes, maxPerMsgRunes)
+	if strings.Contains(en.Prompt, secret) || strings.Contains(en.Prompt, "sk-live") {
+		t.Fatalf("raw error text leaked into en prompt:\n%s", en.Prompt)
+	}
+	enChecks := map[int][]string{
+		1:  {"Interrupted, do not reassign solely for this reason"},
+		2:  {"Interrupted", "partial reply", "do not reassign solely for this reason"},
+		3:  {"Interrupted (planned restart)", "do not reassign solely for this reason"},
+		4:  {"Interrupted (drain timeout)", "do not reassign solely for this reason"},
+		5:  {"Interrupted, do not reassign solely for this reason"},
+		6:  {"Failed (authentication)"},
+		7:  {"Failed (rate limit)"},
+		8:  {"Failed"},
+		9:  {"handoff→Codex"},
+		10: {"Interrupted, do not reassign solely for this reason"},
+		11: {"Failed (session expired)"},
+	}
+	for seq, wants := range enChecks {
+		line := historyHeaderLine(t, en.Prompt, seq)
+		for _, want := range wants {
+			if !strings.Contains(line, want) {
+				t.Errorf("en header #%d missing %q: %s", seq, want, line)
+			}
+		}
+	}
+	if line := historyHeaderLine(t, en.Prompt, 10); strings.Contains(line, "handoff→") {
+		t.Errorf("interrupted message must hide unexecuted handoff arrow: %s", line)
+	}
+	if line := historyHeaderLine(t, en.Prompt, 8); strings.Contains(line, "Failed (") {
+		t.Errorf("unknown error should not render a guessed detail: %s", line)
+	}
+	if !containsID(en.DeliveredMessageIDs, "empty-interrupted") || countID(en.DeliveredMessageIDs, "trigger") != 1 {
+		t.Errorf("en DeliveredMessageIDs mismatch: %v", en.DeliveredMessageIDs)
+	}
+}
+
+func TestHistoryPromptTerminalStatusRespectsFilters(t *testing.T) {
+	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "继续", Status: store.StatusComplete}
+	msgs := []store.Message{
+		{ID: "old-self", Seq: 1, SenderType: store.SenderAgent, AgentID: "claude", Status: store.StatusInterrupted},
+		{ID: "streaming", Seq: 2, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusStreaming, Content: "流式中"},
+		{ID: "dm-other", Seq: 3, Channel: store.ChannelDM, SenderType: store.SenderAgent, AgentID: "codex", RecipientAgentID: "gemini", Status: store.StatusInterrupted},
+		{ID: "dm-self", Seq: 4, Channel: store.ChannelDM, SenderType: store.SenderAgent, AgentID: "codex", RecipientAgentID: "claude", Status: store.StatusInterrupted},
+		{ID: "seen-msg", Seq: 5, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusInterrupted},
+		{ID: "user-empty", Seq: 6, SenderType: store.SenderUser, Status: store.StatusError},
+		{ID: "system-empty", Seq: 7, SenderType: store.SenderSystem, Status: store.StatusInterrupted},
+		trigger,
+	}
+	hot := zhHistoryPrompt(t, msgs, trigger, true, map[string]bool{"seen-msg": true}, maxHistoryRunes, maxPerMsgRunes)
+	if len(hot.DeliveredMessageIDs) != 2 || !containsID(hot.DeliveredMessageIDs, "dm-self") || !containsID(hot.DeliveredMessageIDs, "trigger") {
+		t.Fatalf("hot-session filtered IDs mismatch: %v", hot.DeliveredMessageIDs)
+	}
+	if countID(hot.DeliveredMessageIDs, "trigger") != 1 {
+		t.Fatalf("trigger ID duplicated: %v", hot.DeliveredMessageIDs)
+	}
+	if !strings.Contains(hot.Prompt, "私聊 Codex→Claude") || !strings.Contains(hot.Prompt, "已中断，勿仅因中断重派") {
+		t.Fatalf("visible DM interrupted message not annotated:\n%s", hot.Prompt)
+	}
+	for _, hidden := range []string{"流式中", "Claude（你之前的发言）"} {
+		if strings.Contains(hot.Prompt, hidden) {
+			t.Errorf("hot-session prompt leaked %q:\n%s", hidden, hot.Prompt)
+		}
+	}
+	for _, id := range []string{"old-self", "streaming", "dm-other", "seen-msg", "user-empty", "system-empty"} {
+		if containsID(hot.DeliveredMessageIDs, id) {
+			t.Errorf("filtered message %q leaked into DeliveredMessageIDs: %v", id, hot.DeliveredMessageIDs)
+		}
+	}
+
+	cold := zhHistoryPrompt(t, msgs, trigger, false, map[string]bool{"seen-msg": true}, maxHistoryRunes, maxPerMsgRunes)
+	if !containsID(cold.DeliveredMessageIDs, "old-self") || containsID(cold.DeliveredMessageIDs, "seen-msg") {
+		t.Fatalf("cold-session filtered IDs mismatch: %v", cold.DeliveredMessageIDs)
+	}
+	if line := historyHeaderLine(t, cold.Prompt, 1); !strings.Contains(line, "Claude（你之前的发言）") || !strings.Contains(line, "已中断，勿仅因中断重派") {
+		t.Errorf("cold-session self interrupted header mismatch: %s", line)
+	}
+	if strings.Contains(cold.Prompt, "gemini") || strings.Contains(cold.Prompt, "流式中") {
+		t.Errorf("cold-session prompt leaked filtered content:\n%s", cold.Prompt)
+	}
+}
+
+func TestHistoryPromptTerminalStatusBudgetAndOmission(t *testing.T) {
+	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "继续", Status: store.StatusComplete}
+	var msgs []store.Message
+	for i := 1; i <= 40; i++ {
+		m := store.Message{ID: fmt.Sprintf("m%02d", i), Seq: int64(i), SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusComplete, Content: strings.Repeat("长", 60)}
+		if i%5 == 0 {
+			m.Status = store.StatusInterrupted
+			m.Content = ""
+			m.ErrorText = "SECRET_BUDGET_RAW"
+		}
+		msgs = append(msgs, m)
+	}
+	res := zhHistoryPrompt(t, msgs, trigger, false, nil, 220, 40)
+	if res.OmittedHistoryCount <= 0 || !strings.Contains(res.Prompt, "另有") || !strings.Contains(res.Prompt, "条更早消息因篇幅未展开") {
+		t.Fatalf("expected omitted history notice, omitted=%d prompt:\n%s", res.OmittedHistoryCount, res.Prompt)
+	}
+	if strings.Contains(res.Prompt, "SECRET_BUDGET_RAW") {
+		t.Fatalf("raw error leaked under budget omission:\n%s", res.Prompt)
+	}
+	for _, m := range msgs {
+		if !containsID(res.DeliveredMessageIDs, m.ID) {
+			t.Errorf("DeliveredMessageIDs missing filtered message %q: %v", m.ID, res.DeliveredMessageIDs)
+		}
+	}
+	if !containsID(res.DeliveredMessageIDs, "trigger") || countID(res.DeliveredMessageIDs, "trigger") != 1 {
+		t.Errorf("trigger ID mismatch: %v", res.DeliveredMessageIDs)
+	}
+
+	single := []store.Message{{ID: "only-terminal", Seq: 7, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusInterrupted}}
+	tiny := zhHistoryPrompt(t, single, trigger, false, nil, 10, 10)
+	if line := historyHeaderLine(t, tiny.Prompt, 7); !strings.Contains(line, "已中断，勿仅因中断重派") {
+		t.Errorf("single terminal entry dropped under tiny budget: %s", line)
+	}
+	if !containsID(tiny.DeliveredMessageIDs, "only-terminal") {
+		t.Errorf("single terminal missing from DeliveredMessageIDs: %v", tiny.DeliveredMessageIDs)
+	}
+
+	enRes := enHistoryPrompt(t, msgs, trigger, false, nil, 220, 40)
+	if enRes.OmittedHistoryCount <= 0 || !strings.Contains(enRes.Prompt, "older omitted") {
+		t.Fatalf("expected en omitted notice, omitted=%d prompt:\n%s", enRes.OmittedHistoryCount, enRes.Prompt)
+	}
+	if !containsID(enRes.DeliveredMessageIDs, "m05") {
+		t.Errorf("en DeliveredMessageIDs missing empty terminal: %v", enRes.DeliveredMessageIDs)
+	}
+}
+
+func TestHistoryPromptEnglishErrorKindLabels(t *testing.T) {
+	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "继续", Status: store.StatusComplete}
+	msgs := []store.Message{
+		{ID: "e1", Seq: 1, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusError, ErrorText: "No conversation found with session ID: abc"},
+		{ID: "e2", Seq: 2, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusError, ErrorText: "HTTP 401 unauthorized"},
+		{ID: "e3", Seq: 3, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusError, ErrorText: "HTTP 429 rate limit exceeded"},
+		{ID: "e4", Seq: 4, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusError, ErrorText: "opaque failure SECRET_LOG_LINE"},
+	}
+	res := enHistoryPrompt(t, msgs, trigger, false, nil, maxHistoryRunes, maxPerMsgRunes)
+	wantHeaders := map[int]string{
+		1: "[#1 · Codex · Failed (session expired)]",
+		2: "[#2 · Codex · Failed (authentication)]",
+		3: "[#3 · Codex · Failed (rate limit)]",
+		4: "[#4 · Codex · Failed]",
+	}
+	for seq, want := range wantHeaders {
+		if got := historyHeaderLine(t, res.Prompt, seq); got != want {
+			t.Errorf("en error header #%d = %q, want %q", seq, got, want)
+		}
+	}
+	if strings.Contains(res.Prompt, "SECRET_LOG_LINE") || strings.Contains(res.Prompt, "opaque failure") {
+		t.Fatalf("raw error text leaked into en prompt:\n%s", res.Prompt)
 	}
 }

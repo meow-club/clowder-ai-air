@@ -367,7 +367,7 @@ func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 		}
 	}
 
-	// Build a real local git repository containing 2 plugins + 1 colliding builtin ID ("claude").
+	// Build a real local git repository containing 5 plugins + 1 colliding builtin ID ("claude").
 	repoDir := t.TempDir()
 	runGit(repoDir, "init")
 	writePlugin := func(subdir, id, version string) {
@@ -390,6 +390,9 @@ func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 	}
 	writePlugin("plugins/alpha", "alpha", "1.0.0")
 	writePlugin("plugins/beta", "beta", "1.0.0")
+	for _, id := range []string{"gamma", "delta", "epsilon"} {
+		writePlugin("plugins/"+id, id, "1.0.0")
+	}
 	writePlugin("plugins/claude", "claude", "1.0.0") // must be skipped!
 
 	col := CollectionManifest{
@@ -399,6 +402,7 @@ func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 			{ID: "alpha", Path: "plugins/alpha"},
 			{ID: "beta", Path: "plugins/beta"},
 			{ID: "claude", Path: "plugins/claude"},
+			{ID: "gamma", Path: "plugins/gamma"}, {ID: "delta", Path: "plugins/delta"}, {ID: "epsilon", Path: "plugins/epsilon"},
 		},
 	}
 	colBytes, _ := json.MarshalIndent(col, "", "  ")
@@ -418,39 +422,78 @@ func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Install from git collection failed: %v", err)
 	}
-	if len(res.Installed) != 2 || len(res.Skipped) != 1 {
-		t.Fatalf("expected 2 installed & 1 skipped (builtin collision), got installed=%d skipped=%v", len(res.Installed), res.Skipped)
+	if len(res.Installed) != 5 || len(res.Skipped) != 1 {
+		t.Fatalf("expected 5 installed & 1 skipped (builtin collision), got installed=%d skipped=%v", len(res.Installed), res.Skipped)
 	}
 
-	checks := mgr.CheckUpdates(context.Background())
-	for _, c := range checks {
-		if c.UpdateAvailable {
-			t.Fatalf("expected no update immediately after install, got %+v", c)
+	ctx := context.Background()
+	check := func(want int, kind string) {
+		t.Helper()
+		checks := mgr.CheckUpdates(ctx, "")
+		count := 0
+		for _, c := range checks {
+			if c.Error != "" || !c.Checkable {
+				t.Fatalf("unexpected check %+v", c)
+			}
+			if c.UpdateAvailable {
+				count++
+				if c.ChangeType != kind {
+					t.Fatalf("unexpected change %+v", c)
+				}
+			}
+		}
+		if len(checks) != 5 || count != want {
+			t.Fatalf("want %d changes: %+v", want, checks)
 		}
 	}
-
-	// Push v1.1.0 to the git repo and verify CheckUpdates + Update.
+	commit := func(msg string) { runGit(repoDir, "add", "."); runGit(repoDir, "commit", "-m", msg) }
+	check(0, "none")
+	before := mgr.List()[0]
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("docs"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	commit("docs only")
+	check(0, "none")
+	after := mgr.List()[0]
+	if before.Commit == after.Commit || before.UpdatedAt != after.UpdatedAt {
+		t.Fatalf("baseline: %+v -> %+v", before, after)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "plugins", "alpha", "hook.txt"), []byte("line\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	commit("same version revision")
+	check(1, "content")
+	updatedList, errs, results := mgr.UpdateAll(ctx)
+	if len(updatedList) != 1 || updatedList[0].ID != "alpha" || len(errs) != 0 || len(results) != 5 {
+		t.Fatalf("%+v %v", results, errs)
+	}
+	data, err := os.ReadFile(filepath.Join(pluginsDir, "alpha", "hook.txt"))
+	if err != nil || string(data) != "line\n" {
+		t.Fatalf("checkout: %q %v", data, err)
+	}
 	writePlugin("plugins/alpha", "alpha", "1.1.0")
-	runGit(repoDir, "add", ".")
-	runGit(repoDir, "commit", "-m", "bump alpha to v1.1.0")
-
-	checks = mgr.CheckUpdates(context.Background())
-	foundUpd := false
-	for _, c := range checks {
-		if c.ID == "alpha" && c.UpdateAvailable {
-			foundUpd = true
-		}
+	writePlugin("plugins/beta", "beta", "1.1.0")
+	commit("two version upgrades")
+	check(2, "version")
+	updatedList, errs, results = mgr.UpdateAll(ctx, " Alpha ", "alpha", "unknown")
+	if len(updatedList) != 1 || updatedList[0].ID != "alpha" || len(results) != 2 || len(errs) != 1 || results[1].ID != "unknown" || results[1].Status != "failed" {
+		t.Fatalf("scoped update: %+v %v", results, errs)
 	}
-	if !foundUpd {
-		t.Fatalf("expected alpha UpdateAvailable=true, got %+v", checks)
-	}
-
-	updated, err := mgr.Update(context.Background(), "alpha")
+	check(1, "version")
+	updated, _, err := mgr.Update(context.Background(), "alpha")
 	if err != nil {
 		t.Fatalf("Update alpha failed: %v", err)
 	}
 	if updated.Version != "1.1.0" {
 		t.Fatalf("expected alpha version 1.1.0 after update, got %q", updated.Version)
+	}
+	if err := os.Remove(filepath.Join(repoDir, "plugins", "gamma", ManifestFileName)); err != nil {
+		t.Fatal(err)
+	}
+	commit("broken sibling")
+	updatedList, errs, results = mgr.UpdateAll(ctx)
+	if len(updatedList) != 1 || updatedList[0].ID != "beta" || len(errs) != 1 || !strings.Contains(errs[0], "gamma") {
+		t.Fatalf("%+v %v", results, errs)
 	}
 }
 
@@ -511,5 +554,65 @@ func TestExtensionIcon(t *testing.T) {
 	m.Reload()
 	if _, err := m.ResolveAssetPath("qext", "other.png"); err == nil {
 		t.Fatal("served asset from a plugin with an invalid manifest")
+	}
+}
+
+func TestLocalContentAndUnsupportedUpdates(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	mf := []byte(`{"schemaVersion":1,"id":"sample","binary":{"name":"sample"},"runtime":{"protocol":"acp"},"version":"1.0.0","name":"Sample"}`)
+	if err := os.WriteFile(filepath.Join(src, ManifestFileName), mf, 0644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(t.TempDir(), nil)
+	resetPluginRegistries(t, mgr.runners)
+	if _, err := mgr.Install(ctx, InstallRequest{Source: src}); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(src, "sample.txt")
+	if err := os.WriteFile(hook, []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.CheckUpdates(ctx, "sample"); len(got) != 1 || got[0].ChangeType != "content" {
+		t.Fatalf("%+v", got)
+	}
+	results := make(chan PluginUpdateResult, 2)
+	for i := 0; i < 2; i++ {
+		go func() { _, r, _ := mgr.Update(ctx, "sample"); results <- r }()
+	}
+	a, b := <-results, <-results
+	if !(a.Status == "updated" && b.Status == "unchanged" || a.Status == "unchanged" && b.Status == "updated") {
+		t.Fatalf("%+v %+v", a, b)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.CheckUpdates(ctx, "sample"); got[0].ChangeType != "content" {
+		t.Fatalf("deletion: %+v", got)
+	}
+	reg := mgr.readRegistryLocked()
+	for _, kind := range []string{"archive", "manual"} {
+		e := reg.Plugins["sample"]
+		e.SourceType = kind
+		e.Source = "https://example.invalid/plugin.zip"
+		reg.Plugins["sample"] = e
+		if kind == "manual" {
+			delete(reg.Plugins, "sample")
+		}
+		if err := mgr.writeRegistryLocked(reg); err != nil {
+			t.Fatal(err)
+		}
+		mgr.Reload()
+		got := mgr.CheckUpdates(ctx, "sample")
+		if len(got) != 1 || got[0].Checkable || got[0].UpdateAvailable || got[0].ChangeType != "none" || got[0].Error != "" {
+			t.Fatalf("%+v", got)
+		}
+		_, errs, results := mgr.UpdateAll(ctx, "sample")
+		if len(errs) != 1 || len(results) != 1 || results[0].Status != "failed" {
+			t.Fatalf("%s: %+v %v", kind, results, errs)
+		}
+		if _, _, err := mgr.Update(ctx, "sample"); err == nil || !strings.Contains(err.Error(), "重新安装") {
+			t.Fatalf("%v", err)
+		}
 	}
 }

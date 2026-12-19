@@ -260,7 +260,7 @@ func runPluginCheckCLI(args []string, defaultDB string, out io.Writer) error {
 	} else {
 		pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
 		pm.Reload()
-		items = pm.CheckUpdates(context.Background())
+		items = pm.CheckUpdates(context.Background(), "")
 	}
 	if *asJSON {
 		b, _ := json.MarshalIndent(items, "", "  ")
@@ -275,6 +275,10 @@ func runPluginCheckCLI(args []string, defaultDB string, out io.Writer) error {
 		state := "已是最新"
 		if it.Error != "" {
 			state = "检查失败: " + it.Error
+		} else if !it.Checkable {
+			state = "无法自动检查，请重新安装"
+		} else if it.ChangeType == "content" {
+			state = "有内容更新"
 		} else if it.UpdateAvailable {
 			state = fmt.Sprintf("可更新 (%s → %s)", it.CurrentCommit, it.LatestCommit)
 			if it.LatestVersion != "" {
@@ -286,11 +290,27 @@ func runPluginCheckCLI(args []string, defaultDB string, out io.Writer) error {
 	return nil
 }
 
+func printPluginResult(out io.Writer, r plugins.PluginUpdateResult) {
+	switch {
+	case r.Status == "failed":
+		fmt.Fprintf(out, "✗ %s 更新失败：%s\n", r.ID, r.Error)
+	case r.Status == "unchanged":
+		fmt.Fprintf(out, "%s 已是最新\n", r.ID)
+	case r.ChangeType == "content":
+		fmt.Fprintf(out, "✓ %s 内容已更新 (v%s)\n", r.ID, r.CurrentVersion)
+	default:
+		fmt.Fprintf(out, "✓ 已更新 %s (v%s → v%s)\n", r.ID, r.CurrentVersion, r.LatestVersion)
+	}
+}
+
 func runPluginUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 	fs := flag.NewFlagSet("plugin update", flag.ContinueOnError)
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
 	all := fs.Bool("all", false, "update all installed plugins")
 	asJSON := fs.Bool("json", false, "output JSON")
+	if len(args) > 1 && !strings.HasPrefix(args[0], "-") {
+		args = append(args[1:], args[0])
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -300,8 +320,9 @@ func runPluginUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 
 	if *all {
 		var doc struct {
-			Updated []plugins.PluginInfo `json:"updated"`
-			Errors  []string             `json:"errors"`
+			Results []plugins.PluginUpdateResult `json:"results"`
+			Updated []plugins.PluginInfo         `json:"updated"`
+			Errors  []string                     `json:"errors"`
 		}
 		if base := runningPluginServerBase(*dataPath); base != "" {
 			if err := pluginHTTPJSON(http.MethodPost, base+"/api/v1/plugins/update-all", nil, &doc); err != nil {
@@ -310,40 +331,41 @@ func runPluginUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 		} else {
 			pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
 			pm.Reload()
-			doc.Updated, doc.Errors = pm.UpdateAll(context.Background())
+			doc.Updated, doc.Errors, doc.Results = pm.UpdateAll(context.Background())
 		}
 		if *asJSON {
 			b, _ := json.MarshalIndent(doc, "", "  ")
 			fmt.Fprintln(out, string(b))
 			return nil
 		}
-		for _, p := range doc.Updated {
-			fmt.Fprintf(out, "✓ 已更新 %s (v%s %s)\n", p.ID, p.Version, p.Commit)
+		for _, r := range doc.Results {
+			printPluginResult(out, r)
 		}
-		for _, e := range doc.Errors {
-			fmt.Fprintf(out, "✗ 更新失败：%s\n", e)
-		}
-		if len(doc.Updated) == 0 && len(doc.Errors) == 0 {
+		if len(doc.Results) == 0 {
 			fmt.Fprintln(out, "没有可更新的插件")
 		}
 		return nil
 	}
 
 	id := fs.Arg(0)
-	var info plugins.PluginInfo
+	var info struct {
+		plugins.PluginInfo
+		Result plugins.PluginUpdateResult `json:"result"`
+	}
 	if base := runningPluginServerBase(*dataPath); base != "" {
 		var doc struct {
-			Plugin plugins.PluginInfo `json:"plugin"`
+			Result plugins.PluginUpdateResult `json:"result"`
+			Plugin plugins.PluginInfo         `json:"plugin"`
 		}
 		if err := pluginHTTPJSON(http.MethodPost, base+"/api/v1/plugins/"+id+"/update", nil, &doc); err != nil {
 			return err
 		}
-		info = doc.Plugin
+		info.PluginInfo, info.Result = doc.Plugin, doc.Result
 	} else {
 		pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
 		pm.Reload()
 		var err error
-		info, err = pm.Update(context.Background(), id)
+		info.PluginInfo, info.Result, err = pm.Update(context.Background(), id)
 		if err != nil {
 			return err
 		}
@@ -353,7 +375,7 @@ func runPluginUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 		fmt.Fprintln(out, string(b))
 		return nil
 	}
-	fmt.Fprintf(out, "✓ 已更新 %s (%s v%s %s)\n", info.ID, info.Name, info.Version, info.Commit)
+	printPluginResult(out, info.Result)
 	return nil
 }
 

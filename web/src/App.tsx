@@ -2646,7 +2646,8 @@ export function App() {
             workspaceProjects={projects}
             onSummaryChange={setLibraryCount}
             onOpenMemory={openLibraryMemory}
-            onOpenCLISettings={() => {
+            onOpenWorks={() => openWorkLibrary()}
+            onOpenCLITools={() => {
               setSettingsFocusMemberAdd(false);
               setSettingsInitialTab("cli");
               setSettingsOpen(true);

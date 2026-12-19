@@ -196,9 +196,10 @@ type TurnAccountBinding struct {
 }
 
 type Engine struct {
-	store   *store.Store
-	runners *runtime.Registry
-	broker  *Broker
+	fastNotices sync.Map // [agent ID, CLI session ID]
+	store       *store.Store
+	runners     *runtime.Registry
+	broker      *Broker
 
 	cliMu      sync.RWMutex
 	cliAPIURL  string
@@ -2785,17 +2786,18 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		publishLiveUsage()
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
-			AgentID:         agent.ID,
-			Model:           agent.Model,
-			ReasoningEffort: runEffort,
-			Cwd:             cwd,
-			AdditionalDirs:  additionalDirs,
-			SessionID:       runReqSessID,
-			SystemPrompt:    sysPrompt,
-			Prompt:          currentPrompt,
-			Attachments:     currentAttachments,
-			Env:             runEnv,
-			StripEnv:        stripEnv,
+			AgentID:          agent.ID,
+			Model:            agent.Model,
+			ReasoningEffort:  runEffort,
+			CodexServiceTier: agent.CodexServiceTier,
+			Cwd:              cwd,
+			AdditionalDirs:   additionalDirs,
+			SessionID:        runReqSessID,
+			SystemPrompt:     sysPrompt,
+			Prompt:           currentPrompt,
+			Attachments:      currentAttachments,
+			Env:              runEnv,
+			StripEnv:         stripEnv,
 		})
 		if runErr != nil {
 			if ctx.Err() != nil {
@@ -2897,6 +2899,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		for ev := range handle.Events() {
 			switch ev.Kind {
 			case runtime.EventSessionInit:
+				if agent.CodexServiceTier == "priority" && ev.ServiceTier != nil && *ev.ServiceTier != "priority" {
+					if _, seen := e.fastNotices.LoadOrStore([2]string{agent.ID, ev.SessionID}, true); !seen {
+						e.publishSystemNotice(task.topicID, fmt.Sprintf("@%s 本轮未启用 Fast，任务继续运行", agent.Name))
+					}
+				}
 				now := time.Now().UTC()
 				if ev.SessionID != "" {
 					newSessID = ev.SessionID
