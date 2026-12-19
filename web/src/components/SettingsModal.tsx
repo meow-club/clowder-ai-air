@@ -28,6 +28,7 @@ import {
   isAgentReady,
   type AccountsSnapshot,
   type Agent,
+  type CompanionSnapshot,
   type DetectedHarness,
   type Locale,
   type LocalePref,
@@ -116,6 +117,7 @@ interface SettingsModalProps {
   onMigrationStarted: (topic: import("../lib/api").Topic) => void;
   agents: Agent[];
   projects?: Project[];
+  companion?: CompanionSnapshot | null;
   themePref: ThemePref;
   uiStyle: UIStyle;
   localePref: LocalePref;
@@ -135,6 +137,9 @@ interface SettingsModalProps {
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
   onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
+  onOrganizeCompanion?: () => Promise<void> | void;
+  onEnableCompanionAutoOrganize?: () => Promise<void> | void;
+  onOpenCompanionSettings?: () => void;
   onFeedbackOpenTopic: (topicId: string) => void;
   onFeedbackCreateAnalysisTopic: (input: {
     agentId: string;
@@ -162,6 +167,7 @@ export function SettingsModal({
   onMigrationStarted,
   agents,
   projects = [],
+  companion = null,
   themePref,
   uiStyle,
   localePref,
@@ -181,6 +187,9 @@ export function SettingsModal({
   onAgentsChanged,
   onHarnessesLoaded,
   onRequestHarnessLogin,
+  onOrganizeCompanion,
+  onEnableCompanionAutoOrganize,
+  onOpenCompanionSettings,
   onFeedbackOpenTopic,
   onFeedbackCreateAnalysisTopic,
   onClose,
@@ -1629,8 +1638,13 @@ export function SettingsModal({
                     {memberDetailTab === "profile" ? (
                       <AgentProfilePane
                         agent={selectedAgent ?? draft}
+                        agents={agents}
+                        companion={companion}
                         onProfileSaved={handleProfileSaved}
                         onFeedback={handleProfileFeedback}
+                        onOrganizeNow={onOrganizeCompanion}
+                        onEnableAutoOrganize={onEnableCompanionAutoOrganize}
+                        onOpenCompanionSettings={onOpenCompanionSettings}
                       />
                     ) : (
                       <>

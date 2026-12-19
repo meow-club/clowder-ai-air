@@ -1,4 +1,4 @@
-import type { Agent, AgentProfile } from "./api.ts";
+import type { Agent, AgentProfile, Locale } from "./api.ts";
 import { tr } from "./i18n.ts";
 
 export const AGENT_PROFILE_SUMMARY_MAX = 40;
@@ -29,6 +29,91 @@ export function hasAgentProfileContent(profile?: Partial<AgentProfile> | null): 
       profile.personality?.trim() ||
       profile.moments?.trim(),
   );
+}
+
+type CalendarDayTime =
+  | { kind: "today"; hm: string }
+  | { kind: "yesterday"; hm: string }
+  | { kind: "date"; md: string; hm: string };
+
+function parseCalendarDayTime(iso: string | undefined, now: Date): CalendarDayTime | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return null;
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const hm = `${hh}:${mm}`;
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return { kind: "today", hm };
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const isYesterday =
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate();
+  if (isYesterday) return { kind: "yesterday", hm };
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const da = String(d.getDate()).padStart(2, "0");
+  return { kind: "date", md: `${mo}-${da}`, hm };
+}
+
+export function formatAgentProfileUpdatedAt(
+  iso: string | undefined,
+  locale?: Locale,
+  now: Date = new Date(),
+): string {
+  const parsed = parseCalendarDayTime(iso, now);
+  if (!parsed) return tr("暂无实证沉淀", "No observations yet", locale);
+  if (parsed.kind === "today") {
+    return tr(`更新于 今天 ${parsed.hm}`, `Updated today ${parsed.hm}`, locale);
+  }
+  if (parsed.kind === "yesterday") {
+    return tr(`更新于 昨天 ${parsed.hm}`, `Updated yesterday ${parsed.hm}`, locale);
+  }
+  return tr(`更新于 ${parsed.md} ${parsed.hm}`, `Updated ${parsed.md} ${parsed.hm}`, locale);
+}
+
+export function formatCompanionCadence(
+  intervalHours: number | undefined,
+  locale?: Locale,
+): string {
+  if (intervalHours && intervalHours >= 24 && intervalHours % 24 === 0) {
+    const days = Math.round(intervalHours / 24);
+    return days === 1
+      ? tr("每日 1 次", "Daily", locale)
+      : tr(`每 ${days} 天`, `Every ${days}d`, locale);
+  }
+  const hours = Math.max(1, Math.round(intervalHours || 4));
+  return tr(`每 ${hours} 小时`, `Every ${hours}h`, locale);
+}
+
+export function formatCompanionLastOrganized(
+  iso: string | undefined,
+  locale?: Locale,
+  now: Date = new Date(),
+): string {
+  const parsed = parseCalendarDayTime(iso, now);
+  if (!parsed) return tr("尚未整理", "Not yet", locale);
+  if (parsed.kind === "today") return tr(`上次 ${parsed.hm}`, `Last ${parsed.hm}`, locale);
+  if (parsed.kind === "yesterday") {
+    return tr(`上次 昨天 ${parsed.hm}`, `Last yesterday ${parsed.hm}`, locale);
+  }
+  return tr(`上次 ${parsed.md} ${parsed.hm}`, `Last ${parsed.md} ${parsed.hm}`, locale);
+}
+
+export function resolveCompanionMainAgentName(
+  agents: Pick<Agent, "id" | "displayName">[],
+  mainAgentId: string | undefined,
+  locale?: Locale,
+): string {
+  if (mainAgentId) {
+    const match = agents.find((a) => a.id === mainAgentId);
+    if (match?.displayName?.trim()) return match.displayName;
+  }
+  return tr("主猫", "Main Cat", locale);
 }
 
 export function formatAgentProfilePromptPreview(
