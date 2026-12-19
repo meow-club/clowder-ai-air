@@ -282,7 +282,7 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 			WHERE m.sender_type = 'schedule'
 			  AND json_valid(m.schedule_meta_json)
 			  AND json_extract(m.schedule_meta_json, '$.scheduleId') = ?
-			ORDER BY m.created_at DESC, m.seq DESC
+			ORDER BY rtrim(m.created_at, 'Z') DESC, m.seq DESC
 			LIMIT ?
 		)
 		SELECT
@@ -344,7 +344,7 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 				LIMIT 1
 			), '') AS last_error_text
 		FROM target_runs tr
-		ORDER BY tr.created_at DESC, tr.seq DESC`, scheduleID, limit)
+		ORDER BY rtrim(tr.created_at, 'Z') DESC, tr.seq DESC`, scheduleID, limit)
 	if err != nil {
 		return nil, err
 	}

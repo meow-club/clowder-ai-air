@@ -225,3 +225,57 @@ func TestListScheduleRunsIsolatesHistoryInReusedTopic(t *testing.T) {
 		t.Fatalf("expected previous run4 to remain ok, got %+v", runsWithRun5[1])
 	}
 }
+
+func TestRFC3339NanoTrailingZeroOrdering(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	sc, err := st.CreateSchedule(ctx, Schedule{
+		Name:     "秒级排序回归",
+		CronExpr: "0 9 * * *",
+		Prompt:   "check",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, Topic{Title: "时间戳测试", ScheduleID: sc.ID, Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := &ScheduleMeta{ScheduleID: sc.ID, ScheduleName: sc.Name}
+	m0, err := st.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderSchedule, ScheduleMeta: meta, Content: "t0", Status: StatusComplete})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := st.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderSchedule, ScheduleMeta: meta, Content: "t1", Status: StatusComplete})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := st.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderSchedule, ScheduleMeta: meta, Content: "t2", Status: StatusComplete})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force RFC3339Nano strings with trimmed trailing zeros where raw ASCII order would invert ('Z' > '.' and 'Z' > '1').
+	for id, ts := range map[string]string{
+		m0.ID: "2026-12-19T12:03:30Z",
+		m1.ID: "2026-12-19T12:03:30.59Z",
+		m2.ID: "2026-12-19T12:03:30.591234Z",
+	} {
+		if _, err := st.db.ExecContext(ctx, `UPDATE messages SET created_at = ? WHERE id = ?`, ts, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runs, err := st.ListScheduleRuns(ctx, sc.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 3 || runs[0].MessageID != m2.ID || runs[1].MessageID != m1.ID || runs[2].MessageID != m0.ID {
+		t.Fatalf("expected newest-first [m2, m1, m0], got %+v", runs)
+	}
+}

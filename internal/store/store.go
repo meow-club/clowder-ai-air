@@ -2456,7 +2456,7 @@ func (s *Store) HasUserMessageSince(ctx context.Context, since time.Time) (bool,
 		err = s.db.QueryRowContext(ctx, `
 			SELECT COUNT(1) FROM messages m
 			WHERE m.sender_type = 'user' AND (m.channel = '' OR m.channel = 'public')
-			  AND TRIM(m.content) != '' AND `+publicMessageEffectiveTSExpr+` > ?`,
+			  AND TRIM(m.content) != '' AND rtrim(`+publicMessageEffectiveTSExpr+`, 'Z') > rtrim(?, 'Z')`,
 			sinceStr,
 		).Scan(&count)
 	}
@@ -2486,7 +2486,7 @@ func (s *Store) CountCompletedPublicMessagesSince(ctx context.Context, since tim
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			  AND `+publicMessageEffectiveTSExpr+` > ?`,
+			  AND rtrim(`+publicMessageEffectiveTSExpr+`, 'Z') > rtrim(?, 'Z')`,
 			since.UTC().Format(time.RFC3339Nano),
 		).Scan(&count)
 	}
@@ -2546,7 +2546,7 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			ORDER BY effective_ts DESC, m.id DESC
+			ORDER BY rtrim(effective_ts, 'Z') DESC, m.id DESC
 			LIMIT ?`, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
@@ -2558,8 +2558,8 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
 			  AND TRIM(m.content) != ''
-			  AND `+publicMessageEffectiveTSExpr+` > ?
-			ORDER BY effective_ts ASC, m.id ASC
+			  AND rtrim(`+publicMessageEffectiveTSExpr+`, 'Z') > rtrim(?, 'Z')
+			ORDER BY rtrim(effective_ts, 'Z') ASC, m.id ASC
 			LIMIT ?`, since.UTC().Format(time.RFC3339Nano), limit)
 	}
 	if err != nil {
@@ -2599,7 +2599,7 @@ func (s *Store) ListLatestPublicMessagesForTopic(ctx context.Context, topicID st
 		  AND m.status != 'streaming'
 		  AND m.sender_type IN ('user', 'agent')
 		  AND TRIM(m.content) != ''
-		ORDER BY effective_ts DESC, m.seq DESC
+		ORDER BY rtrim(effective_ts, 'Z') DESC, m.seq DESC
 		LIMIT ?`, topicID, limit)
 	if err != nil {
 		return nil, err
