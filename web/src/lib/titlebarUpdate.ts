@@ -65,8 +65,8 @@ export function projectTitlebarUpdate(update: AppUpdateViewState): TitlebarUpdat
       short: tr("就绪", "Ready"),
       apply: false,
       hint: tr(
-        `${latest ? `新版本 ${latest} ` : "新版本"}已就绪，点击查看正在干活的话题，按需重启`,
-        `${latest ? `Version ${latest}` : "New version"} is ready. Click to view active topics and restart when ready`,
+        `${latest ? `新版本 ${latest} ` : "新版本"}已就绪，点击查看运行中话题，可等空闲或立即重启（自动续接）`,
+        `${latest ? `Version ${latest}` : "New version"} is ready. Click to view active topics and wait until idle or restart now (auto-resume)`,
       ),
     };
   }

@@ -834,6 +834,8 @@ func buildTurnPromptWithLimitAndLocale(
 			}
 		} else if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
 			sender = trigger.SenderName
+		} else if trigger.SenderType == store.SenderSystem {
+			sender = "System"
 		} else if trigger.SenderType == store.SenderAgent {
 			if trigger.AgentID == self.ID {
 				sender = "Your previous milestone report"

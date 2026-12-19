@@ -168,6 +168,10 @@ func startDetachedServer(exePath, addr, dataPath string, out io.Writer) error {
 }
 
 func stopRunningServer(dataPath string, force bool, out io.Writer) (prevAddr string, wasRunning bool, err error) {
+	return stopRunningServerWithOptions(dataPath, force, "", out)
+}
+
+func stopRunningServerWithOptions(dataPath string, force bool, plannedRestartReason string, out io.Writer) (prevAddr string, wasRunning bool, err error) {
 	st, readErr := readServerState(dataPath)
 	if readErr != nil {
 		return "", false, nil
@@ -179,6 +183,16 @@ func stopRunningServer(dataPath string, force bool, out io.Writer) (prevAddr str
 	}
 	if err := checkWorkingGuard(st.Addr, force); err != nil {
 		return prevAddr, true, err
+	}
+	if strings.TrimSpace(plannedRestartReason) != "" && strings.TrimSpace(st.Addr) != "" {
+		prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		if res, prepErr := localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
+			Reason:       plannedRestartReason,
+			CancelActive: true,
+		}); prepErr == nil && res.CapturedTurns > 0 && out != nil {
+			fmt.Fprintf(out, "已安全保存 %d 个运行中回合，重启后将自动续接\n", res.CapturedTurns)
+		}
+		cancel()
 	}
 
 	if err := stopServerProcess(st.PID, force); err != nil {
@@ -331,6 +345,16 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 				return err
 			}
 			targetAddr = st.Addr
+			if strings.TrimSpace(st.Addr) != "" {
+				prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				if res, prepErr := localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
+					Reason:       "clowder restart",
+					CancelActive: true,
+				}); prepErr == nil && res.CapturedTurns > 0 && out != nil {
+					fmt.Fprintf(out, "已安全保存 %d 个运行中回合，重启后将自动续接\n", res.CapturedTurns)
+				}
+				cancel()
+			}
 		}
 		if strings.TrimSpace(*addr) != "" && *addr != svc.Addr {
 			// Address changed: reinstall service plist/unit with new addr.
@@ -339,7 +363,7 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 		return restartOSService(svc, targetAddr, out)
 	}
 
-	prevAddr, _, err := stopRunningServer(absData, *force, out)
+	prevAddr, _, err := stopRunningServerWithOptions(absData, *force, "clowder restart", out)
 	if err != nil {
 		return err
 	}

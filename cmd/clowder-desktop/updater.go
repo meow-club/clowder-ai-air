@@ -37,9 +37,11 @@ type desktopUpdater struct {
 	repo                string
 	apiBase             string
 	currentVersion      string
-	onStateChange       func(updater.UpdateStatus)
-	onOpenModal         func()
-	scheduleRelaunchFn  func(*updater.DesktopInstall, time.Duration) error
+	onStateChange          func(updater.UpdateStatus)
+	onOpenModal            func()
+	preparePlannedRestartFn func(ctx context.Context, reason string) error
+	clearPlannedRestartFn  func(ctx context.Context) error
+	scheduleRelaunchFn     func(*updater.DesktopInstall, time.Duration) error
 	quitAppFn           func()
 	forceExitFn         func(int)
 	quitWatchdogTimeout time.Duration
@@ -606,6 +608,7 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 	// 3. Fallback (Windows or handover failure): guard against interrupting active topics unless forced.
 	if !forceRestart {
 		if working, err := updater.QueryWorkingTopics(backendURL); err == nil && len(working) > 0 {
+			u.setMenuLabel(dt("已就绪 "+tag+" · 等待空闲或点击重启", "Ready "+tag+" · Waiting Idle or Restart"), true)
 			u.updateStatus(func(st *updater.UpdateStatus) {
 				st.State = updater.UpdateStateWaitingIdle
 				st.WorkingTopics = working
@@ -615,7 +618,20 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 		}
 	}
 
+	// Flush active streams and persist a one-shot short-TTL handover manifest BEFORE
+	// scheduling relaunch / entering quitForRelaunch() so even if the 8s quit watchdog
+	// force-exits, active topics are safely preserved and auto-resumed on next launch.
+	restartReason := "desktop update " + tag
+	prepCtx, prepCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if err := u.preparePlannedRestart(prepCtx, embedded, restartReason); err != nil {
+		log.Printf("warn: prepare planned restart before desktop relaunch: %v", err)
+	}
+	prepCancel()
+
 	if err := u.scheduleRelaunch(install, 1*time.Second); err != nil {
+		clearCtx, clearCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = u.clearPlannedRestart(clearCtx, embedded)
+		clearCancel()
 		u.updateStatus(func(st *updater.UpdateStatus) {
 			st.State = updater.UpdateStateError
 			st.Error = dt(
@@ -626,6 +642,27 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 		return
 	}
 	u.quitForRelaunch()
+}
+
+func (u *desktopUpdater) preparePlannedRestart(ctx context.Context, embedded *localserver.Instance, reason string) error {
+	if u.preparePlannedRestartFn != nil {
+		return u.preparePlannedRestartFn(ctx, reason)
+	}
+	if embedded != nil {
+		_, err := embedded.PreparePlannedRestart(ctx, reason, false)
+		return err
+	}
+	return nil
+}
+
+func (u *desktopUpdater) clearPlannedRestart(ctx context.Context, embedded *localserver.Instance) error {
+	if u.clearPlannedRestartFn != nil {
+		return u.clearPlannedRestartFn(ctx)
+	}
+	if embedded != nil {
+		return embedded.ClearPlannedRestart(ctx)
+	}
+	return nil
 }
 
 func (u *desktopUpdater) scheduleRelaunch(install *updater.DesktopInstall, delay time.Duration) error {

@@ -349,6 +349,17 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
 	}
 
+	// Atomically read and clear any one-shot planned-restart handover manifest.
+	// Expired manifests are discarded; crashes/kills/manual stops never write one.
+	var plannedManifest *engine.PlannedRestartManifest
+	if taken == nil {
+		if m, ok, mErr := engine.ConsumePlannedRestartManifest(ctx, st); mErr != nil {
+			log.Printf("warn: consume planned restart manifest: %v", mErr)
+		} else if ok {
+			plannedManifest = &m
+		}
+	}
+
 	runtime.HydrateProcessPATH(false)
 	reg := runtime.NewDefaultRegistry()
 	pluginMgr := plugins.NewManager(plugins.DefaultPluginsDir(absData), reg)
@@ -422,6 +433,8 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 			eng.AttachUpstreams(bridgeCtx, bridges)
 		}
 		eng.ResumePersistedQueues(ctx)
+	} else if plannedManifest != nil {
+		eng.ResumePersistedQueues(ctx)
 	} else {
 		if pausedIDs := eng.PausePendingQueuesOnStartup(ctx); len(pausedIDs) > 0 {
 			log.Printf("paused leftover pending queue(s) on %d topic(s) after restart", len(pausedIDs))
@@ -490,6 +503,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	if opts.Handover != nil {
 		srv.SetHandoverHandler(inst.Handover)
 	}
+	srv.SetPlannedRestartHandler(inst.handlePlannedRestart)
 
 	go func() {
 		log.Printf("Clowder AI %s listening on %s (db: %s)", ver, baseURL, absData)
@@ -510,8 +524,14 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 
 	srv.StartScheduler()
 
-	if resumed := eng.RecoverEndlessTopics(context.Background()); resumed > 0 {
-		log.Printf("resumed %d endless topic(s) from previous run", resumed)
+	endlessTopicIDs := eng.RecoverEndlessTopicsDetailed(context.Background())
+	if len(endlessTopicIDs) > 0 {
+		log.Printf("resumed %d endless topic(s) from previous run", len(endlessTopicIDs))
+	}
+	if plannedManifest != nil && len(plannedManifest.Turns) > 0 {
+		log.Printf("planned restart handover detected (%s): scheduling %d interrupted turn(s) for auto-resume",
+			plannedManifest.Reason, len(plannedManifest.Turns))
+		eng.RecoverPlannedRestartTurns(context.Background(), *plannedManifest, endlessTopicIDs)
 	}
 
 	return inst, nil
@@ -546,6 +566,71 @@ func (inst *Instance) HandedOff() bool { return inst != nil && inst.handedOff.Lo
 
 // Engine returns the underlying Engine (used in tests and host coordination).
 func (inst *Instance) Engine() *engine.Engine { return inst.eng }
+
+// PreparePlannedRestart flushes active streams and persists a one-shot short-TTL
+// handover manifest so the next startup automatically resumes interrupted public turns.
+// When cancelActive is true, active local turns are canceled immediately and awaited
+// briefly so FinalizeMessage persists the planned-restart reason before exit/kill.
+func (inst *Instance) PreparePlannedRestart(ctx context.Context, reason string, cancelActive bool) (engine.PlannedRestartManifest, error) {
+	if inst == nil || inst.eng == nil {
+		return engine.PlannedRestartManifest{}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	manifest, err := inst.eng.PreparePlannedRestart(ctx, reason)
+	if err != nil {
+		return engine.PlannedRestartManifest{}, err
+	}
+	if cancelActive {
+		inst.eng.CancelAllForPlannedRestart(reason)
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_ = inst.eng.WaitContext(waitCtx)
+		cancel()
+	}
+	return manifest, nil
+}
+
+// ClearPlannedRestart removes a pending planned-restart manifest (e.g. if relaunch scheduling fails).
+func (inst *Instance) ClearPlannedRestart(ctx context.Context) error {
+	if inst == nil || inst.eng == nil {
+		return nil
+	}
+	return inst.eng.ClearPlannedRestart(ctx)
+}
+
+// CloseForPlannedRestart prepares the planned-restart handover manifest and then closes the instance.
+func (inst *Instance) CloseForPlannedRestart(ctx context.Context, reason string) error {
+	if inst == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _ = inst.PreparePlannedRestart(ctx, reason, false)
+	return inst.Close(ctx)
+}
+
+func (inst *Instance) handlePlannedRestart(ctx context.Context, req server.PlannedRestartRequest) (server.PlannedRestartResult, error) {
+	manifest, err := inst.PreparePlannedRestart(ctx, req.Reason, req.CancelActive)
+	if err != nil {
+		return server.PlannedRestartResult{}, err
+	}
+	topicSeen := make(map[string]struct{}, len(manifest.Turns))
+	topicIDs := make([]string, 0, len(manifest.Turns))
+	for _, t := range manifest.Turns {
+		if _, ok := topicSeen[t.TopicID]; !ok {
+			topicSeen[t.TopicID] = struct{}{}
+			topicIDs = append(topicIDs, t.TopicID)
+		}
+	}
+	return server.PlannedRestartResult{
+		Status:        "prepared",
+		Reason:        manifest.Reason,
+		CapturedTurns: len(manifest.Turns),
+		TopicIDs:      topicIDs,
+	}, nil
+}
 
 // Close gracefully stops HTTP serving, cancels active engine work and background
 // loops within ctx's deadline, closes the server and store, and removes server.json

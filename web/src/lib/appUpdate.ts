@@ -1,4 +1,4 @@
-import { api, subscribeGlobalEvents, type UpdateChannel, type UpdateStatus } from "./api.ts";
+import { api, subscribeGlobalEvents, type Locale, type UpdateChannel, type UpdateStatus } from "./api.ts";
 import type { UpdateModalMode } from "./changelogView.ts";
 import { openWebLink } from "./openRouter.ts";
 import {
@@ -144,6 +144,82 @@ export function subscribeAppUpdateState(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+export function formatUpdateWaitingIdleBanner(
+  latestTag: string,
+  workingTopics?: string[],
+  supportsHotHandover = true,
+  locale?: Locale,
+): string {
+  const topics = (workingTopics || []).filter((t) => t.trim().length > 0);
+  if (topics.length > 0) {
+    if (!supportsHotHandover) {
+      return tr(
+        `新版本 ${latestTag} 已安装完成，当前有 ${topics.length} 个话题正在运行（${topics.join("、")}）。可等待空闲后再更新，或点击下方「立即重启」（将安全保存进度并在新版本启动后自动续接）。`,
+        `${latestTag} is installed, and ${topics.length} topic(s) are currently running (${topics.join(", ")}). You can wait until idle or click Restart now below (progress will be safely saved and resumed automatically after restart).`,
+        locale,
+      );
+    }
+    return tr(
+      `新版本 ${latestTag} 已安装完成，当前有 ${topics.length} 个话题正在运行（${topics.join("、")}）。可等待空闲后再切换，或点击下方「立即重启」（将安全保存进度并在新版本启动后自动续接）。`,
+      `${latestTag} is installed, and ${topics.length} topic(s) are currently running (${topics.join(", ")}). You can wait until idle or click Restart now below (progress will be safely saved and resumed automatically after restart).`,
+      locale,
+    );
+  }
+  return tr(
+    `新版本 ${latestTag} 已安装完成，点击下方「立即重启」或刷新页面即可切换到新版本。`,
+    `${latestTag} is installed. Click Restart now or reload to switch to the new version.`,
+    locale,
+  );
+}
+
+export function formatUpdateRestartingBanner(
+  isDesktop: boolean,
+  supportsHotHandover: boolean,
+  locale?: Locale,
+): string {
+  if (isDesktop) {
+    return supportsHotHandover
+      ? tr(
+          "新版本已安装完成，正在通过无中断热切换重启客户端…",
+          "Update installed. Restarting desktop app via seamless handover…",
+          locale,
+        )
+      : tr(
+          "新版本已安装完成，正在安全保存运行中进度并重启客户端（启动后将自动续接）…",
+          "Update installed. Safely saving active progress and restarting desktop app (will auto-resume after restart)…",
+          locale,
+        );
+  }
+  return supportsHotHandover
+    ? tr(
+        "新版本已安装完成，正在热交接重启并自动刷新页面…",
+        "Update installed. Reloading service via seamless handover…",
+        locale,
+      )
+    : tr(
+        "新版本已安装完成，正在重启服务并自动刷新页面…",
+        "Update installed. Restarting service and reloading page…",
+        locale,
+      );
+}
+
+export function formatUpdateAvailableEmptyHint(
+  supportsHotHandover: boolean,
+  locale?: Locale,
+): string {
+  return supportsHotHandover
+    ? tr(
+        "点击下方按钮将自动下载并校验新版本，然后通过无中断热切换重启生效。",
+        "Click below to download, verify, and switch to the new version seamlessly.",
+        locale,
+      )
+    : tr(
+        "点击下方按钮将自动下载并校验新版本，然后重启客户端生效（运行中话题将安全保存进度并在启动后自动续接）。",
+        "Click below to download, verify, and restart the app to apply the update (active topics will be safely saved and resumed automatically after restart).",
+        locale,
+      );
 }
 
 /** Test-only reset helper. */

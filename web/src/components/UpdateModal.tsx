@@ -14,6 +14,9 @@ import {
   checkForAppUpdate,
   closeUpdateModal,
   dismissUpdateNotice,
+  formatUpdateAvailableEmptyHint,
+  formatUpdateRestartingBanner,
+  formatUpdateWaitingIdleBanner,
   isPrereleaseVersion,
   openUpdateModal,
   openUpdateReleasePage,
@@ -61,7 +64,7 @@ function ChangelogItemText({ text }: { text: string }) {
 }
 
 export function UpdateModal({ update }: { update: AppUpdateViewState }) {
-  const { L } = useI18n();
+  const { L, resolvedLocale } = useI18n();
   const { status, modalOpen, modalMode, channel, checking, actionError, reloadNeeded, reloadVersion } = update;
   const isHistory = modalMode === "history";
   const isBusy =
@@ -214,25 +217,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
     );
   } else if (status.state === "restarting") {
     busyLabel = L("正在切换版本…", "Switching version…");
-    busyBannerText = isDesktop
-      ? supportsHotHandover
-        ? L(
-            "新版本已安装完成，正在通过无中断热切换重启客户端…",
-            "Update installed. Restarting desktop app via seamless handover…",
-          )
-        : L(
-            "新版本已安装完成，正在重启客户端…",
-            "Update installed. Restarting desktop app…",
-          )
-      : supportsHotHandover
-        ? L(
-            "新版本已安装完成，正在热交接重启并自动刷新页面…",
-            "Update installed. Reloading service via seamless handover…",
-          )
-        : L(
-            "新版本已安装完成，正在重启服务并自动刷新页面…",
-            "Update installed. Restarting service and reloading page…",
-          );
+    busyBannerText = formatUpdateRestartingBanner(isDesktop, supportsHotHandover, resolvedLocale);
   }
 
   const effectiveErr = actionError || (status.state === "error" ? status.error : "") || "";
@@ -293,15 +278,12 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
             <div className="update-banner is-warn" role="status">
               <Info size={15} />
               <span>
-                {status.workingTopics && status.workingTopics.length > 0
-                  ? L(
-                      `新版本 ${latestTag} 已安装完成，但当前有 ${status.workingTopics.length} 个话题正在干活中（${status.workingTopics.join("、")}）。可等空闲后再切换，或点击下方「立即重启」。`,
-                      `${latestTag} is installed, but ${status.workingTopics.length} topic(s) are currently working (${status.workingTopics.join(", ")}). You can wait until idle or click Restart now below.`,
-                    )
-                  : L(
-                      `新版本 ${latestTag} 已安装完成，点击下方「立即重启」或刷新页面即可切换到新版本。`,
-                      `${latestTag} is installed. Click Restart now or reload to switch to the new version.`,
-                    )}
+                {formatUpdateWaitingIdleBanner(
+                  latestTag,
+                  status.workingTopics,
+                  supportsHotHandover,
+                  resolvedLocale,
+                )}
               </span>
             </div>
           )}
@@ -469,15 +451,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                     "The service is running the new version. Reload the page to load the latest UI.",
                   )
                 : status.available
-                  ? supportsHotHandover
-                    ? L(
-                        "点击下方按钮将自动下载并校验新版本，然后通过无中断热切换重启生效。",
-                        "Click below to download, verify, and switch to the new version seamlessly.",
-                      )
-                    : L(
-                        "点击下方按钮将自动下载并校验新版本，然后重启客户端生效。",
-                        "Click below to download, verify, and restart the app to apply the update.",
-                      )
+                  ? formatUpdateAvailableEmptyHint(supportsHotHandover, resolvedLocale)
                   : L(
                       "点击下方「检查更新」可拉取最新 Release 与更新日志。",
                       "Click Check for updates below to fetch the latest release and changelog.",

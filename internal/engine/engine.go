@@ -166,6 +166,7 @@ type agentSlot struct {
 	activeChannel store.MessageChannel
 	activeMsgID   string
 	activeSeg     *runSegment
+	activeReturnTo string
 	dmSentTargets    map[slotKey]bool
 	pingReason       string
 	pendingAction    *store.ActionIntent
@@ -213,8 +214,12 @@ type Engine struct {
 	upstreams            []*upstreamBridge
 	nextUpstreamID       int
 	seenDelegates        map[string]struct{}
-	draining             bool
-	shuttingDown         bool
+	draining              bool
+	shuttingDown          bool
+	shutdownCh            chan struct{}
+	plannedRestartActive  bool
+	plannedRestartReason  string
+	plannedRestartStagger time.Duration
 	topicHooksMu         sync.RWMutex
 	topicHooks           []func(store.Topic)
 	onSlotDrained        func(topicID, agentID, msgID string)
@@ -433,10 +438,12 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		store:                st,
 		runners:              runners,
 		broker:               NewBroker(),
-		slots:                map[slotKey]*agentSlot{},
-		remoteSlots:          map[slotKey][]*remoteSlot{},
-		seenDelegates:        map[string]struct{}{},
-		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
+		slots:                 map[slotKey]*agentSlot{},
+		remoteSlots:           map[slotKey][]*remoteSlot{},
+		seenDelegates:         map[string]struct{}{},
+		shutdownCh:            make(chan struct{}),
+		plannedRestartStagger: defaultPlannedRestartStagger,
+		transientRetryDelays:  append([]time.Duration(nil), defaultTransientRetryDelays...),
 		endless:              defaultEndlessTuning(),
 		endlessTimers:        map[string]endlessTimerEntry{},
 		endlessCancelEpoch:   map[string]uint64{},
@@ -515,13 +522,43 @@ func (e *Engine) WaitContext(ctx context.Context) error {
 // pending endless-mode cooldown timers without altering persisted topic endless settings
 // (so RecoverEndlessTopics can resume them after restart).
 func (e *Engine) CancelAll() {
+	e.cancelAllWithReason(false, "")
+}
+
+// CancelAllForPlannedRestart stops all running local agent slots during a planned
+// update/restart, recording an explicit planned-restart interruption reason on active
+// turns instead of a generic cancellation.
+func (e *Engine) CancelAllForPlannedRestart(reason string) {
+	e.cancelAllWithReason(true, reason)
+}
+
+func (e *Engine) cancelAllWithReason(planned bool, _ string) {
+	var msgReason string
 	e.mu.Lock()
-	e.shuttingDown = true
+	isPlanned := planned || e.plannedRestartActive
+	e.mu.Unlock()
+	if isPlanned {
+		msgReason = plannedRestartCancelMessage(e.resolvedLocale(context.Background()))
+	}
+
+	e.mu.Lock()
+	if !e.shuttingDown {
+		e.shuttingDown = true
+		if e.shutdownCh != nil {
+			close(e.shutdownCh)
+		}
+	}
+	if planned {
+		e.plannedRestartActive = true
+	}
 	for _, s := range e.slots {
 		for _, pending := range s.queue {
 			pending.finish(store.StatusInterrupted)
 		}
 		s.queue = nil
+		if isPlanned && s.cancelReason == "" {
+			s.cancelReason = msgReason
+		}
 		if s.active != nil {
 			s.active()
 		}
@@ -2104,6 +2141,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			lastMsgID := s.activeMsgID
 			s.activeMsgID = ""
 			s.activeSeg = nil
+			s.activeReturnTo = ""
 			onDrained := e.onSlotDrained
 			delete(e.slots, key)
 			stillBusy := e.topicHasBusyLocked(key.topicID, "")
@@ -2130,6 +2168,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.activeChannel = task.replyChannel
 		s.activeMsgID = ""
 		s.activeSeg = nil
+		s.activeReturnTo = task.returnToAgentID
 		s.dmSentTargets = map[slotKey]bool{}
 		s.pingReason = ""
 		s.pendingAction = nil
@@ -2180,6 +2219,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			s.handleReady = nil
 		}
 		s.handle = nil
+		s.activeReturnTo = ""
 		s.dmSentTargets = nil
 		s.pingReason = ""
 		s.pendingAction = nil
@@ -2517,6 +2557,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	var (
 		initialRequestedSessID = requestedSessID
 		newSessID              = requestedSessID
+		persistedSessID        = sess.CLISessionID
 		accUsage               store.Usage
 		hasAccUsage            bool
 		requestedModel         = strings.TrimSpace(agent.Model)
@@ -2713,6 +2754,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 				requestedSessID = ""
 				newSessID = ""
+				persistedSessID = ""
 				sessLastEffort = ""
 				retriedFresh = true
 				promptRes, seenAtStart = preparePrompt("")
@@ -2806,6 +2848,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				now := time.Now().UTC()
 				if ev.SessionID != "" {
 					newSessID = ev.SessionID
+					if ev.SessionID != persistedSessID {
+						if err := e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+							TopicID:      task.topicID,
+							AgentID:      agent.ID,
+							CLISessionID: ev.SessionID,
+							LastSeenSeq:  sess.LastSeenSeq,
+							LastEffort:   sessLastEffort,
+						}); err == nil {
+							persistedSessID = ev.SessionID
+						}
+					}
 				}
 				if m := strings.TrimSpace(ev.Model); m != "" {
 					if requestedModel == "" {
@@ -3260,6 +3313,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 					requestedSessID = ""
 					newSessID = ""
+					persistedSessID = ""
 					promptRes, seenAtStart = preparePrompt("")
 					currentPrompt = promptRes.Prompt
 					currentAttachments = append([]runtime.Attachment(nil), baseTriggerAttachments...)
@@ -3281,6 +3335,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 			requestedSessID = ""
 			newSessID = ""
+			persistedSessID = ""
 			retriedFresh = true
 			promptRes, seenAtStart = preparePrompt("")
 			currentPrompt = promptRes.Prompt
@@ -3303,6 +3358,20 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					break
 				}
 				// Don't adopt a session ID from a zero-progress failed attempt.
+				if persistedSessID != runReqSessID {
+					if runReqSessID == "" {
+						_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
+					} else {
+						_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+							TopicID:      task.topicID,
+							AgentID:      agent.ID,
+							CLISessionID: runReqSessID,
+							LastSeenSeq:  sess.LastSeenSeq,
+							LastEffort:   sessLastEffort,
+						})
+					}
+					persistedSessID = runReqSessID
+				}
 				newSessID = runReqSessID
 				requestedSessID = runReqSessID
 				attempt++
@@ -3573,6 +3642,16 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			CLISessionID: newSessID,
 			LastSeenSeq:  preserveWatermark,
 			LastEffort:   recordedLastEffort,
+		})
+	} else if msg.Status == store.StatusError && !hasModelProgress && !finalCls.SessionExpired && initialRequestedSessID != "" && persistedSessID != initialRequestedSessID {
+		// Restore the previously known good CLI session ID if a zero-progress failed attempt
+		// emitted a different temporary session ID before failing.
+		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+			TopicID:      task.topicID,
+			AgentID:      agent.ID,
+			CLISessionID: initialRequestedSessID,
+			LastSeenSeq:  sess.LastSeenSeq,
+			LastEffort:   sessLastEffort,
 		})
 	}
 

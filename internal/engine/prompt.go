@@ -658,6 +658,8 @@ func buildTurnPromptWithLimit(
 			}
 		} else if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
 			sender = trigger.SenderName
+		} else if trigger.SenderType == store.SenderSystem {
+			sender = "系统"
 		} else if trigger.SenderType == store.SenderAgent {
 			if trigger.AgentID == self.ID {
 				sender = "你上一轮的阶段汇报"

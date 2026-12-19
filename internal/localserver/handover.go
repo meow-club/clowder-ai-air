@@ -328,3 +328,48 @@ func RequestHandover(ctx context.Context, addr string, req server.HandoverReques
 	}
 	return res, nil
 }
+
+// RequestPlannedRestart notifies a running local Clowder server at addr that a planned
+// cold restart/update is imminent so it can flush active streams, record a one-shot
+// short-TTL resume manifest, and cleanly finalize interrupted turns before exit.
+func RequestPlannedRestart(ctx context.Context, addr string, req server.PlannedRestartRequest) (server.PlannedRestartResult, error) {
+	base := strings.TrimRight(NormalizeLoopbackURL(addr), "/")
+	body, err := json.Marshal(req)
+	if err != nil {
+		return server.PlannedRestartResult{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/local/planned-restart", bytes.NewReader(body))
+	if err != nil {
+		return server.PlannedRestartResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return server.PlannedRestartResult{}, err
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		return server.PlannedRestartResult{}, ErrHandoverNotSupported
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errResp) == nil && errResp.Error != "" {
+			return server.PlannedRestartResult{}, errors.New(errResp.Error)
+		}
+		return server.PlannedRestartResult{}, fmt.Errorf("planned-restart HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	var res server.PlannedRestartResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return server.PlannedRestartResult{}, fmt.Errorf("decode planned-restart response: %w", err)
+	}
+	return res, nil
+}

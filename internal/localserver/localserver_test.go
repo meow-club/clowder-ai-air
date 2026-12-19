@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
+	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -173,5 +176,107 @@ func TestStartLeavesTeamEmptyWhenNoLocalCLIsDetected(t *testing.T) {
 	}
 	if len(out.Agents) != 0 {
 		t.Fatalf("expected 0 agents on blank machine without CLIs, got %+v", out.Agents)
+	}
+}
+
+func TestPlannedRestartEndpointAndStartupQueueResumeVsCrashPause(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLOWDER_HOST_HOME", t.TempDir())
+
+	dbPath := filepath.Join(t.TempDir(), "planned.db")
+	ctx := context.Background()
+
+	// 1. Start first instance, enqueue a pending item, and request planned restart over loopback HTTP.
+	inst1, err := Start(ctx, Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "v2.0.0",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("Start inst1: %v", err)
+	}
+
+	tp, err := inst1.st.CreateTopic(ctx, store.Topic{Title: "计划重启排队恢复"}, nil)
+	if err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	if _, _, err := inst1.st.EnqueueTopicEntry(ctx, store.QueueEntry{
+		TopicID:        tp.ID,
+		SourceType:     store.QueueSourceUser,
+		Content:        "重启后应恢复的排队消息",
+		PendingTargets: []string{"nonexistent-agent"},
+		Mode:           "execute",
+	}); err != nil {
+		t.Fatalf("EnqueueTopicEntry: %v", err)
+	}
+
+	prepCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	res, err := RequestPlannedRestart(prepCtx, inst1.Addr(), server.PlannedRestartRequest{
+		Reason:       "test update",
+		CancelActive: true,
+	})
+	cancel()
+	if err != nil {
+		t.Fatalf("RequestPlannedRestart: %v", err)
+	}
+	if res.Status != "prepared" {
+		t.Fatalf("unexpected planned restart result: %+v", res)
+	}
+	_ = inst1.Close(ctx)
+
+	// 2. Restarting with a valid planned-restart manifest must consume it atomically and NOT pause queues.
+	inst2, err := Start(ctx, Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "v2.0.1",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("Start inst2: %v", err)
+	}
+	qs, err := inst2.st.GetTopicQueueState(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopicQueueState after planned restart: %v", err)
+	}
+	if qs.Paused {
+		t.Fatalf("expected queue NOT paused after planned restart, got paused=true (%q)", qs.PauseReason)
+	}
+	// Manifest must already be cleared (one-shot).
+	if raw, _ := inst2.st.GetSetting(ctx, engine.PlannedRestartSettingKey); raw != "" {
+		t.Fatalf("expected planned restart setting consumed on startup, got %q", raw)
+	}
+
+	// Re-enqueue a pending item and simulate an unplanned crash/close WITHOUT planned restart.
+	if _, _, err := inst2.st.EnqueueTopicEntry(ctx, store.QueueEntry{
+		TopicID:        tp.ID,
+		SourceType:     store.QueueSourceUser,
+		Content:        "崩溃后应暂停的排队消息",
+		PendingTargets: []string{"nonexistent-agent"},
+		Mode:           "execute",
+	}); err != nil {
+		t.Fatalf("EnqueueTopicEntry 2: %v", err)
+	}
+	_ = inst2.Close(ctx)
+
+	// 3. Unplanned restart (no manifest) must pause leftover pending queues.
+	inst3, err := Start(ctx, Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "v2.0.1",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("Start inst3: %v", err)
+	}
+	defer func() { _ = inst3.Close(ctx) }()
+
+	qs3, err := inst3.st.GetTopicQueueState(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopicQueueState after crash: %v", err)
+	}
+	if !qs3.Paused {
+		t.Fatalf("expected leftover queue to be paused after unplanned restart, got %+v", qs3)
 	}
 }

@@ -102,8 +102,9 @@ type Server struct {
 	bgWG        sync.WaitGroup
 	sseStopOnce sync.Once
 	sseStopCh   chan struct{}
-	handoverMu  sync.RWMutex
-	handoverFn  func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
+	handoverMu       sync.RWMutex
+	handoverFn       func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
+	plannedRestartFn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
 
 	updateMu  sync.Mutex
 	updateMgr *serverUpdateManager
@@ -138,6 +139,21 @@ type HandoverResult struct {
 	Addr            string   `json:"addr"`
 	DrainingTopics  []string `json:"drainingTopics,omitempty"`
 	DesktopEmbedded bool     `json:"desktopEmbedded,omitempty"`
+}
+
+// PlannedRestartRequest configures a planned cold restart handover triggered via
+// POST /api/v1/local/planned-restart right before stopping the running server.
+type PlannedRestartRequest struct {
+	Reason       string `json:"reason,omitempty"`
+	CancelActive bool   `json:"cancelActive,omitempty"`
+}
+
+// PlannedRestartResult reports how many active public turns were captured for auto-resume.
+type PlannedRestartResult struct {
+	Status        string   `json:"status"`
+	Reason        string   `json:"reason,omitempty"`
+	CapturedTurns int      `json:"capturedTurns"`
+	TopicIDs      []string `json:"topicIds,omitempty"`
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
@@ -215,6 +231,13 @@ func (s *Server) SetVersion(v string) {
 func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverRequest) (HandoverResult, error)) {
 	s.handoverMu.Lock()
 	s.handoverFn = fn
+	s.handoverMu.Unlock()
+}
+
+// SetPlannedRestartHandler registers the callback invoked by POST /api/v1/local/planned-restart.
+func (s *Server) SetPlannedRestartHandler(fn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)) {
+	s.handoverMu.Lock()
+	s.plannedRestartFn = fn
 	s.handoverMu.Unlock()
 }
 
@@ -570,6 +593,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)
 	s.mux.HandleFunc("POST /api/v1/local/events", s.handleLocalEvent)
 	s.mux.HandleFunc("POST /api/v1/local/handover", s.handleLocalHandover)
+	s.mux.HandleFunc("POST /api/v1/local/planned-restart", s.handleLocalPlannedRestart)
 	s.mux.HandleFunc("POST /api/v1/local/open-url", s.handleLocalOpenURL)
 	s.mux.HandleFunc("GET /api/v1/ingress/sources", s.handleListIngressSources)
 	s.mux.HandleFunc("POST /api/v1/ingress/sources", s.handleCreateIngressSource)
@@ -2259,6 +2283,60 @@ func (s *Server) handleLocalHandover(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Connection", "close")
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleLocalPlannedRestart(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("local planned-restart endpoint only accepts direct loopback requests"))
+		return
+	}
+	var req PlannedRestartRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	s.handoverMu.RLock()
+	fn := s.plannedRestartFn
+	s.handoverMu.RUnlock()
+	if fn != nil {
+		res, err := fn(r.Context(), req)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		w.Header().Set("Connection", "close")
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	if s.engine == nil {
+		writeErr(w, http.StatusNotImplemented, errors.New("engine is not available"))
+		return
+	}
+	manifest, err := s.engine.PreparePlannedRestart(r.Context(), req.Reason)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if req.CancelActive {
+		s.engine.CancelAllForPlannedRestart(req.Reason)
+		waitCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		_ = s.engine.WaitContext(waitCtx)
+		cancel()
+	}
+	topicSeen := make(map[string]struct{}, len(manifest.Turns))
+	topicIDs := make([]string, 0, len(manifest.Turns))
+	for _, t := range manifest.Turns {
+		if _, ok := topicSeen[t.TopicID]; !ok {
+			topicSeen[t.TopicID] = struct{}{}
+			topicIDs = append(topicIDs, t.TopicID)
+		}
+	}
+	w.Header().Set("Connection", "close")
+	writeJSON(w, http.StatusOK, PlannedRestartResult{
+		Status:        "prepared",
+		Reason:        manifest.Reason,
+		CapturedTurns: len(manifest.Turns),
+		TopicIDs:      topicIDs,
+	})
 }
 
 // --- Filesystem directory browser ---

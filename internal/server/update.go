@@ -560,8 +560,21 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 	}
 
 	// No hot handover handler registered (e.g. non-Unix or test server): mark waiting_idle.
+	var working []string
+	if s.engine != nil {
+		for _, id := range s.engine.ActiveTopicIDs() {
+			if tp, tErr := s.store.GetTopic(context.Background(), id); tErr == nil {
+				title := strings.TrimSpace(tp.Title)
+				if title == "" {
+					title = "未命名话题"
+				}
+				working = append(working, title)
+			}
+		}
+	}
 	mgr.mu.Lock()
 	mgr.status.State = updater.UpdateStateWaitingIdle
+	mgr.status.WorkingTopics = working
 	mgr.status.Error = ""
 	snapWait := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()

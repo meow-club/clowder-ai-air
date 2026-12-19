@@ -5,6 +5,9 @@ import {
   checkForAppUpdate,
   closeUpdateModal,
   dismissUpdateNotice,
+  formatUpdateAvailableEmptyHint,
+  formatUpdateRestartingBanner,
+  formatUpdateWaitingIdleBanner,
   getAppUpdateState,
   isPrereleaseVersion,
   openUpdateModal,
@@ -303,4 +306,31 @@ test("update channel preference persists, clears stale status, and honors autoCh
     resetAppUpdateForTest();
     cleanup();
   }
+});
+
+test("Windows update modal copy explains waiting idle vs immediate restart with auto-resume in zh and en", () => {
+  const zhWaiting = formatUpdateWaitingIdleBanner("v2.0.30", ["话题A", "话题B"], false, "zh-CN");
+  assert.ok(zhWaiting.includes("2 个话题正在运行"));
+  assert.ok(zhWaiting.includes("话题A、话题B"));
+  assert.ok(zhWaiting.includes("等待空闲"));
+  assert.ok(zhWaiting.includes("立即重启"));
+  assert.ok(zhWaiting.includes("安全保存进度"));
+  assert.ok(zhWaiting.includes("自动续接"));
+
+  const enWaiting = formatUpdateWaitingIdleBanner("v2.0.30", ["Topic A", "Topic B"], false, "en");
+  assert.ok(enWaiting.includes("2 topic(s) are currently running"));
+  assert.ok(enWaiting.includes("Topic A, Topic B"));
+  assert.ok(enWaiting.includes("wait until idle"));
+  assert.ok(enWaiting.includes("Restart now"));
+  assert.ok(enWaiting.includes("resumed automatically after restart"));
+
+  const zhRestarting = formatUpdateRestartingBanner(true, false, "zh-CN");
+  assert.ok(zhRestarting.includes("安全保存") && zhRestarting.includes("自动续接"));
+  const enRestarting = formatUpdateRestartingBanner(true, false, "en");
+  assert.ok(enRestarting.includes("auto-resume after restart"));
+
+  const zhHint = formatUpdateAvailableEmptyHint(false, "zh-CN");
+  assert.ok(zhHint.includes("安全保存进度") && zhHint.includes("自动续接"));
+  const enHint = formatUpdateAvailableEmptyHint(false, "en");
+  assert.ok(enHint.includes("resumed automatically after restart"));
 });

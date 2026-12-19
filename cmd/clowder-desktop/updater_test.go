@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
@@ -123,5 +128,82 @@ func TestDesktopUpdateChannelSelection(t *testing.T) {
 	st = u.CheckSync(false)
 	if !st.Available || !st.LatestPrerelease || st.Channel != updater.ChannelBeta || st.LatestVersion != "v2.1.0-beta.1" {
 		t.Fatalf("expected beta update available, got %+v", st)
+	}
+}
+
+func TestDesktopTryRestartNowPreparesPlannedRestartBeforeRelaunchAndClearsOnFailure(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLOWDER_HOST_HOME", t.TempDir())
+
+	inst, err := localserver.Start(context.Background(), localserver.Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         filepath.Join(t.TempDir(), "desktop-updater.db"),
+		Version:          "v2.0.9",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("start embedded localserver: %v", err)
+	}
+	defer func() { _ = inst.Close(context.Background()) }()
+
+	// Case 1: Successful cold relaunch prepares planned restart BEFORE scheduling relaunch and quit.
+	var mu sync.Mutex
+	var order []string
+	var quitting atomic.Bool
+	u := newDesktopUpdater(nil, nil, inst.URL(), inst, &quitting, nil, "v2.0.9")
+	u.preparePlannedRestartFn = func(_ context.Context, reason string) error {
+		mu.Lock()
+		order = append(order, "prepare:"+reason)
+		mu.Unlock()
+		return nil
+	}
+	u.scheduleRelaunchFn = func(_ *updater.DesktopInstall, _ time.Duration) error {
+		mu.Lock()
+		order = append(order, "schedule")
+		mu.Unlock()
+		return nil
+	}
+	u.quitAppFn = func() {
+		mu.Lock()
+		order = append(order, "quit")
+		mu.Unlock()
+	}
+
+	u.tryRestartNow(&updater.DesktopInstall{
+		Kind: updater.DesktopKindWinDir,
+		Path: `C:\Users\test\ClowderAI\clowder-desktop.exe`,
+	}, "v2.0.10", true)
+
+	mu.Lock()
+	got := append([]string(nil), order...)
+	mu.Unlock()
+	want := []string{"prepare:desktop update v2.0.10", "schedule", "quit"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("unexpected restart sequence: got %v, want %v", got, want)
+	}
+
+	// Case 2: If scheduleRelaunch fails, planned restart manifest is cleared cleanly.
+	var cleared atomic.Bool
+	u2 := newDesktopUpdater(nil, nil, inst.URL(), inst, &quitting, nil, "v2.0.9")
+	u2.preparePlannedRestartFn = func(_ context.Context, _ string) error { return nil }
+	u2.clearPlannedRestartFn = func(_ context.Context) error {
+		cleared.Store(true)
+		return nil
+	}
+	u2.scheduleRelaunchFn = func(_ *updater.DesktopInstall, _ time.Duration) error {
+		return errors.New("relaunch spawn failed")
+	}
+
+	u2.tryRestartNow(&updater.DesktopInstall{
+		Kind: updater.DesktopKindWinDir,
+		Path: `C:\Users\test\ClowderAI\clowder-desktop.exe`,
+	}, "v2.0.10", true)
+
+	if !cleared.Load() {
+		t.Fatal("expected clearPlannedRestartFn to be called when scheduleRelaunch fails")
+	}
+	if u2.Status().State != updater.UpdateStateError {
+		t.Fatalf("expected error state on schedule failure, got %+v", u2.Status())
 	}
 }

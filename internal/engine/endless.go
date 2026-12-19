@@ -211,18 +211,24 @@ func (e *Engine) StartEndlessTopic(ctx context.Context, topicID string) (bool, e
 // RecoverEndlessTopics resumes all non-archived endless topics on cold start (excluding topics
 // already draining via hot handover or halted by non-recoverable auth/model/permission errors).
 func (e *Engine) RecoverEndlessTopics(ctx context.Context) int {
+	return len(e.RecoverEndlessTopicsDetailed(ctx))
+}
+
+// RecoverEndlessTopicsDetailed resumes all eligible endless topics on cold start and returns
+// the list of topic IDs taken over by endless mode.
+func (e *Engine) RecoverEndlessTopicsDetailed(ctx context.Context) []string {
 	topics, err := e.store.ListActiveEndlessTopics(ctx)
 	if err != nil {
-		return 0
+		return nil
 	}
-	resumed := 0
+	var resumed []string
 	for _, tp := range topics {
 		if tp.Status == store.TopicError && isEndlessFatalStatusNote(tp.StatusNote) {
 			continue
 		}
 		started, sErr := e.StartEndlessTopic(ctx, tp.ID)
 		if sErr == nil && started {
-			resumed++
+			resumed = append(resumed, tp.ID)
 		}
 	}
 	return resumed
