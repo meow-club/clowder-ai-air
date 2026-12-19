@@ -922,14 +922,6 @@ button.dm-peer-topic:hover {
   flex-wrap: wrap;
 }
 
-.handoff-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.85714rem;
-  color: var(--ink-3);
-}
-
 .ping-note {
   display: inline-flex;
   align-items: center;

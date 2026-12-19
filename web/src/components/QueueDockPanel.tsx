@@ -1,3 +1,4 @@
+import { buildHandoffPreview, formatTooltipExcerpt } from "../lib/handoffDisplay";
 import {
   ChevronDown,
   ChevronRight,
@@ -285,6 +286,9 @@ export function QueueDockPanel({
             const hasBusyTarget = rowTargets.some((aid) => activeSet.has(aid));
             const isBusyRow = busyEntryId === entry.id;
             const waitHint = formatWaitHint(entry);
+            const raw = entry.content || L("(附件消息)", "(Attachment)");
+            const summarize = entry.sourceType === "handoff" || raw.length > 160 || /[\r\n]/.test(raw);
+            const preview = summarize ? buildHandoffPreview(raw) : raw;
 
             return (
               <div
@@ -324,8 +328,8 @@ export function QueueDockPanel({
                   <span className="qdock-urgent-dot" title={L("高优先", "High priority")} />
                 )}
                 <span className={`qdock-src ${src.cls}`}>{src.label}</span>
-                <span className="qdock-text" title={entry.content || L("(附件消息)", "(Attachment)")}>
-                  {entry.content || L("(附件消息)", "(Attachment)")}
+                <span className="qdock-text" title={summarize ? formatTooltipExcerpt(raw) : raw}>
+                  {preview}
                 </span>
                 {(entry.attachments?.length ?? 0) > 0 && (
                   <span

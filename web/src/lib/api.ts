@@ -331,6 +331,8 @@ export interface ActionIntent {
   targets?: string[];
   goal?: string;
   thenNotify?: string;
+  effort?: string;
+  title?: string;
 }
 
 export interface DecisionCard {
