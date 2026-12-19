@@ -64,15 +64,20 @@ export function onExternalLinkFailure(listener: (failure: ExternalLinkFailure) =
   return () => { listeners.delete(listener); };
 }
 
+function isLocalPath(href: string): boolean {
+  return href.startsWith("/") && !href.startsWith("//") && !href.startsWith("/\\");
+}
+
 // Attachment and tool image URLs can be root-relative API paths.
 export function openWebLink(raw: string, opts?: { allowLocalPath?: boolean }): Promise<boolean> {
-  if (opts?.allowLocalPath && raw.startsWith("/") && typeof window !== "undefined") {
-    if (!downloadHrefFor({ kind: "url", url: raw })) return Promise.resolve(false);
+  if (/\p{Cc}/u.test(raw)) return Promise.resolve(false);
+  raw = raw.trim();
+  if (opts?.allowLocalPath && isLocalPath(raw) && typeof window !== "undefined") {
     raw = window.location.origin + raw;
   }
   const parsed = parseSafeExternalURL(raw);
   return parsed?.scheme === "http" || parsed?.scheme === "https"
-    ? openExternal(parsed)
+    ? openTarget({ kind: "url", url: parsed.url }, "external")
     : Promise.resolve(false);
 }
 
@@ -122,7 +127,7 @@ export function downloadHrefFor(target: URLTarget | FileTarget): string | undefi
     ? target.url
     : target.downloadUrl || (!target.isDir ? topicFileDownloadUrl(target.topicId, target.fileRef) : undefined);
   if (!href || /\p{Cc}/u.test(href)) return undefined;
-  if (href.startsWith("/") && !href.startsWith("//") && !href.startsWith("/\\")) return href;
+  if (isLocalPath(href)) return href;
   if (/^(blob:|data:image\/)/i.test(href)) return href;
   const parsed = parseSafeExternalURL(href);
   return parsed?.scheme === "http" || parsed?.scheme === "https" ? parsed.url : undefined;
@@ -166,6 +171,13 @@ export async function openTarget(
   }
 }
 
+// The caller owns the external fallback.
+export function tryQuickBrowser(url: string): Promise<boolean> {
+  return openTarget({ kind: "url", url }, "browser", {
+    browser: target => supportsDesktopQuickBrowser() && openDesktopQuickBrowser(target.url),
+  });
+}
+
 /**
  * Opens an http(s) URL inside the desktop Quick Browser preview window, falling back
  * to the OS default browser when unavailable. Passing an empty URL opens or reveals
@@ -176,16 +188,7 @@ export async function openQuickBrowserLink(rawHref?: string): Promise<boolean> {
   if (!trimmed) {
     return supportsDesktopQuickBrowser() ? openDesktopQuickBrowser("") : false;
   }
-  const parsed = parseSafeExternalURL(trimmed);
-  if (!parsed) return false;
-  if (
-    supportsDesktopQuickBrowser() &&
-    (parsed.scheme === "http" || parsed.scheme === "https")
-  ) {
-    const opened = await openDesktopQuickBrowser(parsed.url);
-    if (opened) return true;
-  }
-  return openExternalLink(parsed.url);
+  return (await tryQuickBrowser(trimmed)) || openExternalLink(trimmed);
 }
 
 export function openExternalLink(url: string, opts?: { silent?: boolean }): Promise<boolean> {

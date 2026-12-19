@@ -43,7 +43,7 @@ import {
   formatQuickBrowserQuote,
   installDesktopExternalLinkInterceptor,
 } from "./lib/externalLink";
-import { openQuickBrowserLink } from "./lib/openRouter";
+import { openQuickBrowserLink, tryQuickBrowser } from "./lib/openRouter";
 import { LibraryView } from "./components/LibraryView";
 import { NavRail } from "./components/NavRail";
 import { SchedulesView } from "./components/SchedulesView";
@@ -737,7 +737,7 @@ export function App() {
   }, []);
 
   useEffect(() => installAudioUnlocker(), []);
-  useEffect(() => installDesktopExternalLinkInterceptor(openQuickBrowserLink), []);
+  useEffect(() => installDesktopExternalLinkInterceptor(tryQuickBrowser), []);
 
   useEffect(() => {
     void api

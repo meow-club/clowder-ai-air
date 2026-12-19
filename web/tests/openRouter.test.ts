@@ -112,11 +112,14 @@ test("desktop launch failures retain their code and respect inline feedback", as
 
 test("only openRouter may call window.open", () => {
   const root = new URL("../src/", import.meta.url);
+  const violations: string[] = [];
   for (const entry of readdirSync(root, { recursive: true })) {
     const path = entry.replaceAll("\\", "/");
     if (!/\.tsx?$/.test(path) || path === "lib/openRouter.ts") continue;
-    assert.doesNotMatch(readFileSync(new URL(path, root), "utf8"), /\bwindow\s*\.\s*open\s*\(/, path);
+    const source = readFileSync(new URL(path, root), "utf8");
+    if (/\b(?:window|globalThis|self)\s*\.\s*open\s*\(/.test(source)) violations.push(path);
   }
+  assert.deepEqual(violations, []);
 });
 
 test("desktop anchors support a custom web route and default to external opening", async (t) => {
@@ -153,6 +156,18 @@ test("desktop anchors support a custom web route and default to external opening
   assert.equal(click(), false);
   dispose();
   assert.deepEqual(external, [link.url, link.url]);
+
+  for (const route of [
+    () => false, async () => false,
+    () => { throw new Error("offline"); }, async () => { throw new Error("offline"); },
+  ]) {
+    external.length = 0;
+    const uninstall = installDesktopExternalLinkInterceptor(route);
+    assert.equal(click(), false);
+    await new Promise(resolve => setImmediate(resolve));
+    uninstall();
+    assert.deepEqual(external, [link.url]);
+  }
 
   for (const url of ["mailto:a@b.com", "tel:123", "javascript:alert(1)", "//other.example"]) {
     assert.equal(await openWebLink(url, { allowLocalPath: true }), false);

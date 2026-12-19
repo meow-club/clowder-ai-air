@@ -84,7 +84,7 @@ export function shouldRouteClickToQuickBrowser(
 /**
  * Installs a document-level click interceptor inside the Wails desktop webview so every
  * external link (`https://`, `http://`, `mailto:`, `tel:`) opens cleanly: http(s) links
- * use the supplied route when available, while Cmd/Ctrl+click or
+ * fall back to external opening if the route returns false or throws. Cmd/Ctrl+click and
  * non-web schemes go straight to the OS default browser/app.
  */
 export function installDesktopExternalLinkInterceptor(
@@ -93,7 +93,7 @@ export function installDesktopExternalLinkInterceptor(
   if (typeof document === "undefined" || !isDesktopApp()) {
     return () => {};
   }
-  const onClick = (e: MouseEvent) => {
+  const onClick = async (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0) return;
     const target = e.target as Element | null;
     const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
@@ -110,14 +110,17 @@ export function installDesktopExternalLinkInterceptor(
     }
     e.preventDefault();
     if (
-      shouldRouteClickToQuickBrowser(rawHref, {
+      onOpenURL && shouldRouteClickToQuickBrowser(rawHref, {
         metaKey: e.metaKey,
         ctrlKey: e.ctrlKey,
-        quickBrowserSupported: Boolean(onOpenURL),
+        quickBrowserSupported: true,
       })
     ) {
-      void onOpenURL?.(rawHref);
-      return;
+      try {
+        if (await onOpenURL(rawHref)) return;
+      } catch {
+        // A failed route still needs the external fallback after preventDefault().
+      }
     }
     void openExternalLink(rawHref);
   };
