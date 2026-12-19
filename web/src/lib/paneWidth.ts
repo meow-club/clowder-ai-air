@@ -104,3 +104,15 @@ export function writeSavedPaneWidth(
   }
   return clamped;
 }
+
+export const CHAT_WIDTH_SPEC: PaneWidthSpec = {
+  storageKey: "clowder-chat-reading-width",
+  defaultWidth: 720,
+  minWidth: 480,
+  maxWidth: 2560,
+};
+
+export function paneDragWidth(start: number, dx: number, side: "left" | "right", centered: boolean) {
+  const delta = side === "left" ? dx : -dx;
+  return start + (centered ? -2 : 1) * delta;
+}
