@@ -1,5 +1,35 @@
 [
   {
+    "version": "2.0.30",
+    "date": "2026-12-19",
+    "items": [
+      {
+        "category": "improvement",
+        "text": "优化对话流阅读宽度拖拽体验：将调节手柄锚定在输入框两侧，采用克制的静态刻度线条与局部提示文案，并统一侧栏拖拽反馈。"
+      },
+      {
+        "category": "improvement",
+        "text": "重构 Antigravity 多账号隔离机制：改为通过 `agy acp --gemini-dir` 直接隔离认证与会话目录，不再改写子进程 `HOME`，从根源消除重复构建缓存、宿主机 `gh`/`git`/钥匙串失效与大量软链负担，并自动对齐 unified/legacy 凭证与会话标记文件。"
+      },
+      {
+        "category": "fix",
+        "text": "消除切换话题时底部输入框工具栏的抖动与闪烁，优化路由预览与会话状态缓存衔接。"
+      },
+      {
+        "category": "fix",
+        "text": "修复热更新无缝接管期间 macOS 后台排空旧实例在程序坞（Dock）残留第二个图标的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Codex 钥匙串门禁漏检导致的测试期弹窗与钥匙串残留污染，统一 macOS Keychain 受控调用入口并补齐 AST 门禁；同步统一 CLI 与桌面端宿主主目录解析（`CLOWDER_HOST_HOME`）。"
+      },
+      {
+        "category": "fix",
+        "text": "统一全部 SQLite 业务表时间戳为定宽 UTC 格式，彻底消除变长纳秒时间字符串排序与比较边界隐患。"
+      }
+    ]
+  },
+  {
     "version": "2.0.29",
     "date": "2026-12-19",
     "items": [
