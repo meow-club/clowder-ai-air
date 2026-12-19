@@ -226,6 +226,7 @@ export function SettingsModal({
   const [accountsSnap, setAccountsSnap] = useState<AccountsSnapshot | null>(
     () => getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null,
   );
+  const [cliFocusAdapter, setCliFocusAdapter] = useState<string>();
   const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
   const [scanning, setScanning] = useState(false);
   const [syncingDetected, setSyncingDetected] = useState(false);
@@ -441,7 +442,9 @@ export function SettingsModal({
 
   const handleSelectTab = useCallback(
     (nextTab: SettingsTab, focusAdapter?: string) => {
-      if (focusAdapter !== undefined) {
+      if (nextTab === "cli") {
+        setCliFocusAdapter(focusAdapter);
+      } else if (focusAdapter !== undefined) {
         setAccountsFocusAdapter(focusAdapter);
       } else if (nextTab === "accounts") {
         setAccountsFocusAdapter("");
@@ -1052,6 +1055,7 @@ export function SettingsModal({
             />
           ) : tab === "cli" ? (
             <CLIToolsSettingsTab
+              focusAdapter={cliFocusAdapter}
               agents={agents}
               onClose={handleCloseModal}
               onUpgraded={() => {
@@ -1060,6 +1064,7 @@ export function SettingsModal({
             />
           ) : tab === "accounts" ? (
             <AccountsSettingsTab
+              onOpenCLITools={(id) => handleSelectTab("cli", id)}
               agents={agents}
               initialAdapter={accountsFocusAdapter || undefined}
               onClose={handleCloseModal}

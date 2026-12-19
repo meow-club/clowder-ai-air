@@ -27,6 +27,7 @@ import { resetQuotaProbes, startQuotaProbes } from "../lib/accountQuotaProbe";
 import { tr, useI18n } from "../lib/i18n";
 import {
   hasInteractiveMenuCue,
+  missingLoginCLI,
   LOGIN_OUTPUT_STALL_MS,
   shouldAutoExpandLoginOutput,
   terminalLoginCommandForAdapter,
@@ -43,6 +44,7 @@ import "./HarnessLoginModal.css";
 interface AccountsSettingsTabProps {
   agents: Agent[];
   initialAdapter?: string;
+  onOpenCLITools: (id: string) => void;
   onClose: () => void;
   onAccountsChanged?: () => void;
 }
@@ -251,6 +253,7 @@ function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
 export function AccountsSettingsTab({
   agents,
   initialAdapter,
+  onOpenCLITools,
   onClose,
   onAccountsChanged,
 }: AccountsSettingsTabProps) {
@@ -756,7 +759,9 @@ export function AccountsSettingsTab({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [addOpen, closeAddModal]);
 
+  const installTarget = missingLoginCLI(addMode, addCap);
   const startIsolatedLogin = async (methodOverride?: string) => {
+    if (!addCap?.installed) return;
     await cancelAddFlow();
     setAddErr("");
     setAddBusy(true);
@@ -1703,7 +1708,7 @@ export function AccountsSettingsTab({
 
               {addMode === "oauth" && addCap?.canOAuthAdd && (
                 <div className="acct-flow-box">
-                  {(addCap.loginMethods?.length ?? 0) > 1 && !addFlow && (
+                  {!installTarget && (addCap.loginMethods?.length ?? 0) > 1 && !addFlow && (
                     <div className="acct-method-row">
                       {addCap.loginMethods!.map((m) => (
                         <button
@@ -1718,7 +1723,11 @@ export function AccountsSettingsTab({
                     </div>
                   )}
 
-                  {!addFlow ? (
+                  {installTarget ? (
+                    <div className="acct-flow-desc">
+                      {L(`未检测到 ${addCap.label} CLI，安装后即可使用官方登录。`, `Install the ${addCap.label} CLI to use official sign-in.`)}
+                    </div>
+                  ) : !addFlow ? (
                     <div className="acct-flow-desc">
                       {addCap.id === "devin"
                         ? L(
@@ -1946,7 +1955,11 @@ export function AccountsSettingsTab({
                 </button>
               ) : (
                 <>
-                  {addMode === "oauth" && !addFlow && (
+                  {installTarget ? (
+                    <button type="button" className="btn primary" onClick={() => onOpenCLITools(installTarget)}>
+                      {L("前往 CLI 工具安装", "Install in CLI Tools")}
+                    </button>
+                  ) : addMode === "oauth" && !addFlow && (
                     <button
                       type="button"
                       className="btn primary"

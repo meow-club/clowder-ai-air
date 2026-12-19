@@ -68,3 +68,7 @@ export function terminalLoginCommandForAdapter(adapter: string, binary?: string)
     }
   }
 }
+
+export function missingLoginCLI(mode: string, adapter?: { id: string; installed: boolean }) {
+  return mode === "oauth" && adapter && !adapter.installed ? adapter.id : undefined;
+}

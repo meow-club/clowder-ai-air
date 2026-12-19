@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   hasInteractiveMenuCue,
+  missingLoginCLI,
   shouldAutoExpandLoginOutput,
   terminalLoginCommandForAdapter,
 } from "../src/lib/loginFlowView.ts";
@@ -72,4 +73,14 @@ test("terminalLoginCommandForAdapter returns expected fallback commands", () => 
   assert.equal(terminalLoginCommandForAdapter("codex"), "codex login");
   assert.equal(terminalLoginCommandForAdapter("antigravity"), "agy login");
   assert.equal(terminalLoginCommandForAdapter("custom", "mycli"), "mycli login");
+});
+
+test("official sign-in routes missing CLIs to their install target only", () => {
+  for (const id of ["devin", "codex"]) {
+    const missing = { id, installed: false };
+    assert.equal(missingLoginCLI("oauth", missing), id);
+    assert.equal(missingLoginCLI("oauth", { id, installed: true }), undefined);
+    assert.equal(missingLoginCLI("token", missing), undefined);
+    assert.equal(missingLoginCLI("import", missing), undefined);
+  }
 });
