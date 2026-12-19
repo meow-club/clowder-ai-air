@@ -679,6 +679,9 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   color: var(--danger);
   font-size: 13px;
   line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 /* Bottom Record Detail Drawer */
@@ -785,7 +788,13 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   color: var(--ink-3);
 }
 
-.data-meta-v { color: var(--ink-strong); font-variant-numeric: tabular-nums; }
+.data-meta-v {
+  color: var(--ink-strong);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+}
 
 .data-drawer-grid {
   display: grid;
@@ -851,6 +860,9 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   line-height: 1.62;
   word-break: break-word;
   white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .data-field-md {
@@ -892,6 +904,12 @@ table.data-grid tbody td:last-child { padding-right: 16px; }
   border-bottom: 1px solid var(--hairline);
   text-align: left;
   vertical-align: top;
+}
+
+.data-metrics-table td {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .data-metrics-table tr:last-child th,

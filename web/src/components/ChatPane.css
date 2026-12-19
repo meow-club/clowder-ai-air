@@ -325,6 +325,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .msg-user-note {
@@ -466,6 +469,9 @@ button.dm-peer-topic:hover {
   background: var(--subtle);
   padding: 4px 12px;
   border-radius: 999px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .msg-event {
@@ -866,6 +872,9 @@ button.dm-peer-topic:hover {
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-strong);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .decision-opts {
@@ -894,6 +903,9 @@ button.dm-peer-topic:hover {
   font-size: 12px;
   line-height: 1.45;
   font-weight: 500;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 :root[data-theme="dark"] .ping-note {
@@ -1049,6 +1061,9 @@ button.dm-peer-topic:hover {
   background: var(--paper);
   box-shadow: 0 0 0 1px var(--hairline);
   overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
 }
 
 .msg-att-chip-main {

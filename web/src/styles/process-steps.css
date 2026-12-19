@@ -273,6 +273,9 @@
   line-height: 1.64;
   color: var(--ink-2);
   min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .ps-io-section {

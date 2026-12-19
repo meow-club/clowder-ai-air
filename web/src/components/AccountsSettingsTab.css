@@ -868,6 +868,9 @@
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--ink-strong);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .acct-auth-url {
@@ -882,6 +885,9 @@
   overflow-x: hidden;
   overflow-y: auto;
   border: 1px solid var(--hairline);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .acct-url-actions {
@@ -900,6 +906,9 @@
 .acct-submodal-err {
   font-size: 12px;
   color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .acct-submodal-foot {

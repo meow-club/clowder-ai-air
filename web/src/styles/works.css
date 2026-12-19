@@ -623,7 +623,6 @@
 }
 
 .work-detail.is-embedded {
-  user-select: text;
   container: work-preview / inline-size;
 }
 
@@ -714,6 +713,8 @@
   overflow-wrap: anywhere;
   word-break: break-all;
   user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 .work-act-btn {

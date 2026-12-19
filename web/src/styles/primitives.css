@@ -133,6 +133,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 @keyframes scene-spin {

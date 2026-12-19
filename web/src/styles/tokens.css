@@ -212,6 +212,9 @@ body,
   line-height: 1.58;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
 }
 
 button,
@@ -224,9 +227,21 @@ select {
 
 button {
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
   background: transparent;
   border: none;
   padding: 0;
+}
+
+/* Native desktop text selection: only editable controls and preformatted blocks opt in globally. */
+input,
+textarea,
+[contenteditable]:not([contenteditable="false"]),
+pre {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
 }
 
 /* Quiet floating scrollbars — transparent track, slim pill thumb, comfortable hit target.
