@@ -843,11 +843,66 @@ func (antigravityDriver) PrepareRuntime(_ context.Context, m *Manager, acc Accou
 	env := agyIsolatedHomeEnv(profileDir)
 	if realHome != "" {
 		env["CLOWDER_HOST_HOME"] = realHome
+		preserveHostDevCacheEnv(realHome, env)
 	}
 	return env,
 		[]string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 		syncBack,
 		nil
+}
+
+// preserveHostDevCacheEnv keeps Go, pnpm, and Corepack caches anchored to the real host
+// home directory when HOME is redirected to an isolated Antigravity profile directory.
+// Without this, each account profile duplicates multi-GB go-build/pnpm caches and causes
+// pnpm store-location mismatches across accounts.
+func preserveHostDevCacheEnv(realHome string, env map[string]string) {
+	if strings.TrimSpace(realHome) == "" || env == nil {
+		return
+	}
+	if strings.TrimSpace(os.Getenv("GOPATH")) == "" {
+		env["GOPATH"] = filepath.Join(realHome, "go")
+	}
+	hostCacheDir, _ := os.UserCacheDir()
+	if hostCacheDir != "" && strings.TrimSpace(os.Getenv("GOCACHE")) == "" {
+		env["GOCACHE"] = filepath.Join(hostCacheDir, "go-build")
+	}
+	hostPnpmDir := hostPnpmDataDir(realHome)
+	if hostPnpmDir != "" {
+		if strings.TrimSpace(os.Getenv("PNPM_HOME")) == "" {
+			env["PNPM_HOME"] = hostPnpmDir
+		}
+		if strings.TrimSpace(os.Getenv("pnpm_config_store_dir")) == "" {
+			env["pnpm_config_store_dir"] = filepath.Join(hostPnpmDir, "store")
+		}
+	}
+	if strings.TrimSpace(os.Getenv("COREPACK_HOME")) == "" && hostCacheDir != "" {
+		primary := filepath.Join(hostCacheDir, "node", "corepack")
+		legacy := filepath.Join(realHome, ".cache", "node", "corepack")
+		if _, err := os.Stat(primary); err == nil {
+			env["COREPACK_HOME"] = primary
+		} else if _, err := os.Stat(legacy); err == nil {
+			env["COREPACK_HOME"] = legacy
+		} else {
+			env["COREPACK_HOME"] = primary
+		}
+	}
+}
+
+func hostPnpmDataDir(realHome string) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(realHome, "Library", "pnpm")
+	case "windows":
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			return filepath.Join(local, "pnpm")
+		}
+		return filepath.Join(realHome, "AppData", "Local", "pnpm")
+	default:
+		if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+			return filepath.Join(xdg, "pnpm")
+		}
+		return filepath.Join(realHome, ".local", "share", "pnpm")
+	}
 }
 
 // --- 4. Grok (`grok`) ---

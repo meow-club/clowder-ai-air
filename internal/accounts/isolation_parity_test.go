@@ -597,3 +597,70 @@ func TestPrepareAccountRuntimeDoesNotBlockGlobalManagerLock(t *testing.T) {
 		slowPrep.Cleanup()
 	}
 }
+
+func TestAntigravityPrepareRuntimePreservesHostDevCacheEnv(t *testing.T) {
+	ctx := context.Background()
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("LOCALAPPDATA", filepath.Join(fakeHome, "AppData", "Local"))
+	}
+	// Clear dev cache overrides so defaults are computed from realHome.
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOCACHE", "")
+	t.Setenv("PNPM_HOME", "")
+	t.Setenv("pnpm_config_store_dir", "")
+	t.Setenv("COREPACK_HOME", "")
+
+	profileDir := filepath.Join(fakeHome, ".clowder-l", "account-profiles", "antigravity", "antigravity-cache-test")
+	m := NewManager(filepath.Join(fakeHome, ".clowder-l", "accounts.json"))
+	m.allowKeychain = false
+	acc := Account{
+		ID:      "antigravity-cache-test",
+		Adapter: AdapterAntigravity,
+		Email:   "cache@example.com",
+		Auth:    []byte(`{"access_token":"tok","refresh_token":"ref"}`),
+	}
+
+	env, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		t.Fatalf("PrepareRuntime: %v", err)
+	}
+	wantGoPath := filepath.Join(fakeHome, "go")
+	if env["GOPATH"] != wantGoPath {
+		t.Fatalf("expected GOPATH=%q, got %q", wantGoPath, env["GOPATH"])
+	}
+	wantCacheDir, _ := os.UserCacheDir()
+	if wantCacheDir != "" {
+		wantGoCache := filepath.Join(wantCacheDir, "go-build")
+		if env["GOCACHE"] != wantGoCache {
+			t.Fatalf("expected GOCACHE=%q, got %q", wantGoCache, env["GOCACHE"])
+		}
+		wantCorepack := filepath.Join(wantCacheDir, "node", "corepack")
+		if env["COREPACK_HOME"] != wantCorepack {
+			t.Fatalf("expected COREPACK_HOME=%q, got %q", wantCorepack, env["COREPACK_HOME"])
+		}
+	}
+	wantPnpm := hostPnpmDataDir(fakeHome)
+	if env["PNPM_HOME"] != wantPnpm {
+		t.Fatalf("expected PNPM_HOME=%q, got %q", wantPnpm, env["PNPM_HOME"])
+	}
+	if env["pnpm_config_store_dir"] != filepath.Join(wantPnpm, "store") {
+		t.Fatalf("expected pnpm_config_store_dir=%q, got %q", filepath.Join(wantPnpm, "store"), env["pnpm_config_store_dir"])
+	}
+
+	// Verify explicit host overrides are respected (not overwritten).
+	t.Setenv("GOPATH", "/custom/gopath")
+	t.Setenv("GOCACHE", "/custom/gocache")
+	env2, _, _, err := (antigravityDriver{}).PrepareRuntime(ctx, m, acc, profileDir)
+	if err != nil {
+		t.Fatalf("PrepareRuntime (with overrides): %v", err)
+	}
+	if _, ok := env2["GOPATH"]; ok {
+		t.Fatalf("expected explicit host GOPATH not to be overridden, got %q", env2["GOPATH"])
+	}
+	if _, ok := env2["GOCACHE"]; ok {
+		t.Fatalf("expected explicit host GOCACHE not to be overridden, got %q", env2["GOCACHE"])
+	}
+}
