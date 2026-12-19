@@ -544,6 +544,41 @@
   white-space: nowrap;
 }
 
+.msg-author-group,
+.msg-runtime-group {
+  display: inline-flex;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.msg-runtime-group:empty {
+  display: none;
+}
+
+.msg-runtime-group .runtime-model-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: min(240px, 100%);
+}
+
+.msg-runtime-group .runtime-model-kbd:has(+ .runtime-effort-kbd) {
+  flex-shrink: 1;
+}
+
+.msg-runtime-group .runtime-model-kbd svg {
+  flex-shrink: 0;
+}
+
+.msg-runtime-group .runtime-model-kbd > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .runtime-model-kbd.is-rerouted {
   background: var(--amber-tint);
   color: var(--amber);

@@ -21,6 +21,7 @@ const modelProbeTimeout = 12 * time.Second
 
 // ModelOption describes one selectable model returned by a CLI harness.
 type ModelOption struct {
+	ResolvedModel string   `json:"resolvedModel,omitempty"`
 	ID            string   `json:"id"`
 	Label         string   `json:"label,omitempty"`
 	Group         string   `json:"group,omitempty"`
@@ -307,11 +308,20 @@ func parseClaudeInitResponse(line []byte) (probedModelsResult, bool) {
 		}
 
 		res.Options = append(res.Options, ModelOption{
-			ID:           id,
-			Label:        label,
-			Description:  desc,
-			EffortLevels: efforts,
+			ID:            id,
+			ResolvedModel: resolved,
+			Label:         label,
+			Description:   desc,
+			EffortLevels:  efforts,
 		})
+	}
+	if res.DefaultModel != "" {
+		for _, opt := range res.Options {
+			if opt.ResolvedModel == res.DefaultModel {
+				res.DefaultModelLabel = opt.Label
+				break
+			}
+		}
 	}
 	if len(res.DefaultEffortLevels) == 0 {
 		for _, opt := range res.Options {

@@ -696,6 +696,7 @@ export interface RoutingDecision {
 }
 
 export interface ModelOption {
+  resolvedModel?: string;
   id: string;
   label?: string;
   group?: string;

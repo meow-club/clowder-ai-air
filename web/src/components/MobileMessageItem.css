@@ -138,6 +138,7 @@
 }
 
 .m-msg-agent-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -184,11 +185,12 @@
   flex-shrink: 0;
 }
 
-.m-msg-model-kbd {
-  max-width: 128px;
+.m-msg-agent-head .msg-runtime-group .m-msg-model-kbd {
+  max-width: min(180px, 100%);
 }
 
 .m-msg-agent-acts {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -229,6 +231,7 @@
 }
 
 .m-msg-info-strip {
+  overflow-wrap: anywhere;
   padding: 6px 10px;
   border-radius: 8px;
   background: var(--subtle);

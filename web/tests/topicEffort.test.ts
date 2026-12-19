@@ -10,6 +10,7 @@ import {
   resolveAgentRuntimeDisplay,
   resolveEffortTier,
   resolveMessageRuntimeMeta,
+  resolveModelOptionById,
   shortenModelLabel,
 } from "../src/lib/topicEffort.ts";
 
@@ -339,7 +340,7 @@ test("resolveMessageRuntimeMeta shows actual rerouted model and preserves per-me
   assert.equal(rerouted.requestedModelLabel, "GPT-6.3 Astra");
   assert.equal(rerouted.effortBadge, "极高");
   assert.equal(rerouted.effortOverridden, true);
-  assert.match(rerouted.modelTitle, /GPT-6\.3 Astra.*GPT-6 Luna/);
+  assert.match(rerouted.modelTitle, /gpt-6\.3-astra.*gpt-6-luna/s);
   assert.equal(rerouted.line, "Codex × GPT-6 Luna · 极高");
 
   // Same-model dated snapshot must NOT be flagged as rerouted.
@@ -405,5 +406,75 @@ test("resolveMessageRuntimeMeta shows actual rerouted model and preserves per-me
   });
   assert.equal(agyVariant.isRerouted, true);
   assert.equal(agyVariant.modelBadge, "gemini-4-neon-r");
-  assert.match(agyVariant.modelTitle, /Gemini 4 Neon.*gemini-4-neon-r/);
+  assert.match(agyVariant.modelTitle, /gemini-4-neon-xhigh.*gemini-4-neon-r/s);
+});
+
+test("message badges distinguish planner, worker and real variant", () => {
+  const adapter = "antigravity";
+  const planner = "gemini-pro-orchestrator-neon";
+  const worker = "gemini-flash-worker-agy";
+  const resolve = (model: string, requestedModel = planner) => resolveMessageRuntimeMeta({
+    usage: { adapter, requestedModel, model },
+    harnesses: [{ id: adapter, label: "Antigravity", binary: "agy", installed: true, models: [planner],
+      modelOptions: [{ id: planner, label: "Orchestrator (Neon)" }] }],
+  });
+  for (const id of [planner, worker]) {
+    const meta = resolve(id);
+    assert.equal(meta.modelBadge, "Orchestrator (Neon)");
+    assert.equal(meta.isRerouted, false);
+    assert.ok(meta.modelTitle.includes(id));
+    assert.ok(meta.modelTitle.includes(planner));
+  }
+  assert.ok(resolve(planner + "-r").isRerouted);
+  assert.ok(resolve(worker, "gemini-4-neon").isRerouted);
+});
+
+test("Claude resolves aliases before offline family fallback and preserves the route", () => {
+  const adapter = "claude";
+  const model = "kitcoding-claude/claude-opus-5-5";
+  const harness: DetectedHarness = {
+    id: adapter, label: "Claude", binary: adapter, installed: true, models: ["opus"], defaultModel: model,
+    modelOptions: [{ id: "opus", label: "Opus 5.5", resolvedModel: model }],
+  };
+  for (const requestedModel of ["opus", "default", model + "[1m]"]) {
+    const meta = resolveMessageRuntimeMeta({ usage: { adapter, requestedModel, model }, harnesses: [harness] });
+    assert.equal(meta.modelBadge, "Opus 5.5");
+    assert.equal(meta.isRerouted, false);
+    assert.equal(meta.modelProvider, "kitcoding-claude");
+    assert.ok(meta.modelTitle.includes(model));
+  }
+  const routed = { id: "auto/claude-opus-5-5[1m]", label: "Claude Opus 5.5 · routing group" };
+  harness.modelOptions?.push(routed);
+  assert.equal(resolveModelOptionById("auto/claude-opus-5-5", harness)?.id, routed.id);
+  assert.equal(resolveModelOptionById(model, harness)?.id, "opus");
+  assert.equal(areSameModelId("opus", "claude-sonnet-5", { adapter, harness }), false);
+  assert.equal(areSameModelId("opus", "claude-opus-4", { adapter, harness }), false);
+  for (const family of ["opus", "sonnet", "haiku", "fable"]) {
+    assert.ok(areSameModelId(family, "claude-" + family + "-5", { adapter }));
+  }
+});
+
+test("provider paths, JSON tuples, long fallback names and missing snapshots", () => {
+  for (const [adapter, requestedModel, model, label, provider] of [
+    ["pi", "google-ai-ultra/gemini-4-neon", "gemini-4-neon", "Gemini Neon", "google-ai-ultra"],
+    ["deepseek", '["magpie","opencode-go/deepseek-v4.1-flash"]', "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "magpie"],
+  ]) {
+    const meta = resolveMessageRuntimeMeta({
+      usage: { adapter, requestedModel, model },
+      harnesses: [{ id: adapter, label: adapter, binary: adapter, installed: true, models: [requestedModel],
+        modelOptions: [{ id: requestedModel, label }] }],
+    });
+    assert.equal(meta.modelBadge, label);
+    assert.equal(meta.modelProvider, provider);
+    assert.equal(meta.isRerouted, false);
+  }
+  const model = "route/gemini-4-hydrogen-experimental-tiered-high";
+  const long = resolveMessageRuntimeMeta({ usage: { model }, harnesses: [] });
+  assert.match(long.modelBadge, /^gemini-4-…-tiered-high$/);
+  assert.ok(long.modelTitle.includes(model));
+  const config = resolveMessageRuntimeMeta({ agent: makeAgent({ model }), harnesses: [] });
+  assert.equal(config.actualModelId, "");
+  assert.equal(config.isRerouted, false);
+  assert.ok(config.modelTitle.includes(model));
+  assert.ok(areSameModelId("a[200k]", "a"));
 });

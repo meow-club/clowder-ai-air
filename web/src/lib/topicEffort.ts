@@ -291,11 +291,35 @@ export function computeNextAgentEfforts(
 const DATE_SNAPSHOT_SUFFIX_RE = /-\d{8}$/;
 const EFFORT_SUFFIX_RE = /-(persistent|minimal|medium|xhigh|ultra|high|none|low|max|off)$/;
 
+const CONTEXT_SUFFIX_RE = /\[\d+[km]\]$/i;
+
+function modelParts(id: string) {
+  let model = id.trim();
+  let provider = "";
+  if (model.startsWith("[")) {
+    try {
+      const tuple = JSON.parse(model);
+      if (Array.isArray(tuple) && tuple.length === 2 && tuple.every((v) => typeof v === "string")) {
+        [provider, model] = tuple;
+      }
+    } catch {
+      // Keep opaque model IDs intact.
+    }
+  }
+  const slash = model.lastIndexOf("/");
+  return {
+    provider: provider || (slash < 0 ? "" : model.slice(0, slash)),
+    slug: model.slice(slash + 1).replace(CONTEXT_SUFFIX_RE, ""),
+  };
+}
+
 function normalizeModelSlug(modelId: string): string {
-  const trimmed = modelId.trim().toLowerCase();
-  if (!trimmed) return "";
-  const slashIdx = trimmed.lastIndexOf("/");
-  return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+  return modelParts(modelId).slug.toLowerCase();
+}
+
+function isOrchestratorWorker(adapter: string | undefined, requested: string, actual: string) {
+  return adapter === "antigravity" && /orchestrator/i.test(requested) &&
+    normalizeModelSlug(actual) === "gemini-flash-worker-agy";
 }
 
 /**
@@ -306,14 +330,26 @@ function normalizeModelSlug(modelId: string): string {
  * vs backend base `gemini-4-neon`), while still flagging canary/variant suffixes
  * such as `gemini-4-neon-r`, `gemini-4-neon-d`, or `gemini-4-hydrogen-tiered-high`.
  */
-export function areSameModelId(requested: string, actual: string): boolean {
+export function areSameModelId(
+  requested: string,
+  actual: string,
+  options?: { adapter?: string; harness?: DetectedHarness },
+): boolean {
   const reqRaw = requested.trim().toLowerCase();
   const actRaw = actual.trim().toLowerCase();
   if (!reqRaw || !actRaw) return true;
   if (reqRaw === actRaw) return true;
-  const reqSlug = normalizeModelSlug(reqRaw);
+  const { adapter, harness } = options ?? {};
+  if (isOrchestratorWorker(adapter, reqRaw, actRaw)) return true;
+  const resolved = reqRaw === "default"
+    ? harness?.defaultModel
+    : harness?.modelOptions?.find((o) => o.id.toLowerCase() === reqRaw)?.resolvedModel;
+  const reqSlug = normalizeModelSlug(resolved || reqRaw);
   const actSlug = normalizeModelSlug(actRaw);
   if (reqSlug === actSlug) return true;
+  if (!resolved && adapter === "claude" && /^(opus|sonnet|haiku|fable)$/.test(reqRaw)) {
+    return actSlug === "claude-" + reqRaw || actSlug.startsWith("claude-" + reqRaw + "-");
+  }
   const reqNoDate = reqSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
   const actNoDate = actSlug.replace(DATE_SNAPSHOT_SUFFIX_RE, "");
   if (reqNoDate === actNoDate && (reqNoDate !== reqSlug || actNoDate !== actSlug)) {
@@ -338,9 +374,13 @@ export function resolveModelOptionById(
   const lower = clean.toLowerCase();
   const ci = options.find((o) => o.id.toLowerCase() === lower);
   if (ci) return ci;
-  const targetSlug = normalizeModelSlug(clean);
-  if (!targetSlug) return undefined;
-  return options.find((o) => normalizeModelSlug(o.id) === targetSlug);
+  const base = lower.replace(CONTEXT_SUFFIX_RE, "");
+  const slug = normalizeModelSlug(clean);
+  return options.find((o) => o.id.toLowerCase().replace(CONTEXT_SUFFIX_RE, "") === base)
+    ?? options.find((o) => o.resolvedModel?.toLowerCase() === lower)
+    ?? options.find((o) => o.resolvedModel?.toLowerCase().replace(CONTEXT_SUFFIX_RE, "") === base)
+    ?? options.find((o) => normalizeModelSlug(o.id) === slug)
+    ?? options.find((o) => o.resolvedModel && normalizeModelSlug(o.resolvedModel) === slug);
 }
 
 export function resolveModelLabel(
@@ -351,10 +391,15 @@ export function resolveModelLabel(
   const clean = modelId.trim();
   if (!clean) return { label: "", shortLabel: "" };
   const matched = resolveModelOptionById(clean, harness);
-  const label = matched ? pickCleanModelLabel(adapter, matched) : clean;
+  const slug = modelParts(clean).slug;
+  const label = matched?.label && matched.label !== matched.id
+    ? pickCleanModelLabel(adapter, matched)
+    : slug;
   return {
     label,
-    shortLabel: shortenModelLabel(label),
+    shortLabel: label === slug && slug.length > 24
+      ? slug.slice(0, 9) + "…" + slug.slice(-12)
+      : shortenModelLabel(label),
   };
 }
 
@@ -370,6 +415,10 @@ export interface ResolvedMessageRuntimeMeta {
   line: string;
   modelBadge: string;
   modelTitle: string;
+  modelDetails: string[];
+  modelProvider: string;
+  actualModelId: string;
+  requestedModelId: string;
   isRerouted: boolean;
   requestedModelLabel: string;
   actualModelLabel: string;
@@ -399,19 +448,23 @@ export function resolveMessageRuntimeMeta(params: {
   const requestedModelId = (usage?.requestedModel ?? "").trim();
   const hasMessageModel = actualModelId !== "";
 
+  const worker = isOrchestratorWorker(adapter, requestedModelId, actualModelId);
   const actualResolved = hasMessageModel
-    ? resolveModelLabel(adapter, actualModelId, harness)
+    ? resolveModelLabel(adapter, worker ? requestedModelId : actualModelId, harness)
     : null;
   const isRerouted = Boolean(
-    actualModelId && requestedModelId && !areSameModelId(requestedModelId, actualModelId),
+    actualModelId && requestedModelId && !areSameModelId(requestedModelId, actualModelId, { adapter, harness }),
   );
   const requestedResolved = isRerouted
     ? resolveModelLabel(adapter, requestedModelId, harness)
     : null;
 
+  const configuredId = requestedModelId || agent?.model || harness?.defaultModel || "";
   const modelBadge = hasMessageModel
     ? actualResolved!.shortLabel || actualModelId
-    : (fallback?.modelBadge ?? "");
+    : fallback?.modelBadge && fallback.modelBadge !== configuredId
+      ? fallback.modelBadge
+      : resolveModelLabel(adapter, configuredId, harness).shortLabel;
   const actualModelLabel = hasMessageModel
     ? actualResolved!.label || actualModelId
     : modelBadge;
@@ -426,7 +479,7 @@ export function resolveMessageRuntimeMeta(params: {
   let effortOverridden = Boolean(fallback?.effortOverridden);
 
   if (hasMessageEffort) {
-    const optForEffort = resolveModelOptionById(actualModelId || requestedModelId, harness);
+    const optForEffort = resolveModelOptionById(worker ? requestedModelId : actualModelId || requestedModelId, harness);
     const availableEfforts =
       optForEffort?.effortLevels && optForEffort.effortLevels.length > 0
         ? optForEffort.effortLevels
@@ -451,17 +504,42 @@ export function resolveMessageRuntimeMeta(params: {
     line = effortBadge ? (modelPart ? `${modelPart} · ${effortBadge}` : effortBadge) : modelPart;
   }
 
-  const modelTitle = isRerouted
-    ? tr(
-        `服务端已改模：请求 ${requestedModelLabel} → 实际 ${modelBadge}`,
-        `Server rerouted model: requested ${requestedModelLabel} → actual ${modelBadge}`,
-      )
-    : line || modelBadge;
+  const modelProvider = modelParts(actualModelId).provider ||
+    modelParts(hasMessageModel ? requestedModelId : configuredId).provider;
+  const summary = [harnessLabel || harness?.label || adapter, modelBadge].filter(Boolean).join(" · ");
+  const modelDetails: string[] = [];
+  if (isRerouted) {
+    modelDetails.push(
+      tr("服务端更换了模型", "Server changed the model"),
+      tr("请求：", "Requested: ") + requestedModelId,
+      tr("实际：", "Actual: ") + actualModelId,
+    );
+  } else if (worker) {
+    modelDetails.push(
+      tr("主模型：", "Main model: ") + requestedModelId,
+      tr("执行模型：", "Worker model: ") + actualModelId,
+    );
+  } else if (modelBadge && (hasMessageModel || configuredId !== modelBadge)) {
+    modelDetails.push(summary);
+  }
+  if (modelProvider) modelDetails.push(tr("渠道：", "Provider: ") + modelProvider);
+  if (!isRerouted && !worker) {
+    if (hasMessageModel) modelDetails.push(tr("模型 ID：", "Model ID: ") + actualModelId);
+    else if (configuredId || modelBadge) {
+      modelDetails.push(tr("配置模型：", "Configured model: ") + (configuredId || modelBadge));
+    }
+  }
+  const modelTitle = modelDetails.join("\n");
+  if (effortBadge) modelDetails.push(tr("思考档位：", "Effort: ") + effortBadge);
 
   return {
     line,
     modelBadge,
     modelTitle,
+    modelDetails,
+    modelProvider,
+    requestedModelId,
+    actualModelId,
     isRerouted,
     requestedModelLabel,
     actualModelLabel: modelBadge,
