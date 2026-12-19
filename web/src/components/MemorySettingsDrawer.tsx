@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { AlertTriangle, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -80,7 +81,7 @@ export function MemorySettingsDrawer(props: Props) {
   const isDirty = isMemoryConfigDirty(draft, config);
   const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) =>
     { if (e.key === "Escape") { e.preventDefault(); close(); } };
-  return (
+  return createPortal(
     <div className="mem-drawer-layer">
       <div className="mem-drawer-scrim" onMouseDown={close}/>
       <aside id="memory-settings-drawer" className="mem-drawer" role="dialog" aria-modal="true"
@@ -179,6 +180,6 @@ export function MemorySettingsDrawer(props: Props) {
           )}
         </div>
       </aside>
-    </div>
+    </div>, document.body,
   );
 }

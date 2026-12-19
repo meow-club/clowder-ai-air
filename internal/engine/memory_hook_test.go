@@ -51,12 +51,13 @@ func TestSystemPromptIncludesBuiltinMemoryCommands(t *testing.T) {
 	topic := store.Topic{ID: "topic-1", Title: "记忆提示词"}
 	for _, goos := range []string{"windows", "linux"} {
 		prompt := buildSystemPromptForOS(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, goos)
+		english := buildSystemPromptForOSEn(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, goos)
 		cmd := `"$CLOWDER_BIN"`
 		if goos == "windows" {
 			cmd = `& "$env:CLOWDER_BIN"`
 		}
 		for _, sub := range []string{"memory search", "memory save", "memory forget", "memory list", "memory dream", "memory status"} {
-			memTestMust(t, strings.Contains(prompt, cmd+" "+sub), "%s prompt missing %s", goos, sub)
+			memTestMust(t, strings.Contains(prompt, cmd+" "+sub) && strings.Contains(english, "`"+cmd+" "+sub), "%s prompt missing %s", goos, sub)
 		}
 	}
 }

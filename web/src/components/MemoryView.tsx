@@ -30,11 +30,12 @@ function State(props: { error?: boolean; children: ReactNode }) {
 }
 
 interface ItemFormProps {
+  onOpenMemberSettings?: () => void;
   item?: MemoryItem; agents: Agent[]; projects: Project[];
   onSubmit: (body: MemoryCreateRequest) => Promise<void>; onCancel: () => void;
 }
 
-function ItemForm({ item, agents, projects, onSubmit, onCancel }: ItemFormProps) {
+function ItemForm({ onOpenMemberSettings, item, agents, projects, onSubmit, onCancel }: ItemFormProps) {
   const { L } = useI18n();
   const editing = Boolean(item);
   const [text, setText] = useState(item?.text ?? "");
@@ -45,8 +46,10 @@ function ItemForm({ item, agents, projects, onSubmit, onCancel }: ItemFormProps)
   const [agentId, setAgentId] = useState(item?.agentId ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const missingMembers = !editing && scope === "agent" && !agents.length;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (missingMembers) return;
     const value = text.trim();
     if (!value) return setErr(L("记忆内容不能为空", "Enter a memory"));
     if (!editing && scope === "project" && !projectId) return setErr(L("请选择项目", "Choose a project"));
@@ -75,7 +78,12 @@ function ItemForm({ item, agents, projects, onSubmit, onCancel }: ItemFormProps)
       </div>
       {!editing && scope === "agent" && (
         <div className="mem-avatar-pick" role="group" aria-label={L("选择成员", "Choose a member")}>
-          {agents.length === 0 ? <span className="mem-note">{L("暂无成员可选", "No members available")}</span> : agents.map((agent) => (
+          {missingMembers ? <>
+            <span className="mem-note">{L("暂无成员可选", "No members available")}</span>
+            <button type="button" className="btn btn-sm" onClick={onOpenMemberSettings}>
+              {L("前往设置 → 团队成员", "Open Settings → Team members")}
+            </button>
+          </> : agents.map((agent) => (
             <button key={agent.id} type="button" disabled={busy} title={agentName(agent)}
               className={`mem-avatar-btn${agentId === agent.id ? " is-selected" : ""}`}
               aria-label={agentName(agent)} aria-pressed={agentId === agent.id}
@@ -86,7 +94,7 @@ function ItemForm({ item, agents, projects, onSubmit, onCancel }: ItemFormProps)
       {err && <div className="mem-note is-err" role="alert">{err}</div>}
       <div className="mem-form-actions">
         <button type="button" className="btn btn-sm" disabled={busy} onClick={onCancel}>{L("取消", "Cancel")}</button>
-        <button type="submit" className="btn btn-sm primary" disabled={busy}>
+        <button type="submit" className="btn btn-sm primary" disabled={busy || missingMembers}>
           {busy ? L("保存中…", "Saving…") : editing ? L("保存修改", "Save changes") : L("保存记忆", "Save memory")}</button>
       </div>
     </form>
@@ -210,6 +218,9 @@ export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }
     selectView(next); window.setTimeout(() => document.getElementById(`mem-tab-${next}`)?.focus(), 0);
   };
   const visibleItems = withEditingMemoryItem(items, editingItem);
+  const staleError = view === "items"
+    ? visibleItems.length > 0 && itemsErr
+    : dreams.length > 0 && dreamsErr;
   return (
     <div className="data-island mem-island" id="data-panel-memory" role="tabpanel" aria-labelledby="data-tab-memory">
         <div className="data-topbar">
@@ -267,10 +278,18 @@ export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }
             <span>{notice.text}</span>
             <button type="button" className="btn btn-sm ghost" aria-label={L("关闭提示", "Dismiss")}
               onClick={() => setNotice(null)}><X size={12} /></button></div>)}
+        {staleError && (
+          <div className="mem-banner is-err" role="alert">
+            <span>{L("刷新失败，以下仍是上次的结果。", "Refresh failed. Showing previous results.")} {staleError}</span>
+            <button type="button" className="btn btn-sm" disabled={view === "items" ? itemsLoading : dreamsLoading}
+              onClick={() => void (view === "items" ? loadItems(debounced, scopeFilter) : loadDreams())}>
+              {L("重试", "Retry")}
+            </button>
+          </div>)}
         {view === "items" && (
           <div id="mem-panel-items" role="tabpanel" aria-labelledby="mem-tab-items" className="mem-panel">
             {creating && (
-              <ItemForm agents={agents} projects={projects} onSubmit={handleCreate}
+              <ItemForm onOpenMemberSettings={onOpenMemberSettings} agents={agents} projects={projects} onSubmit={handleCreate}
                 onCancel={() => setCreating(false)} />)}
             {itemsLoading && visibleItems.length === 0 ? (
               <State><RefreshCw size={17} className="is-spinning"/><span>{L("正在读取长尾记忆…", "Loading memories…")}</span></State>)

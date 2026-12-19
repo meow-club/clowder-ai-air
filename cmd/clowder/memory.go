@@ -194,6 +194,7 @@ func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 		method := http.MethodGet
 		if len(fs.Args()) > 0 && fs.Args()[0] == "run" {
 			method = http.MethodPost
+			client.Timeout = 5 * time.Minute
 		}
 		return emit(method, "/api/v1/memory/dreams", nil)
 	default:

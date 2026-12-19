@@ -26,22 +26,30 @@ func (s *Server) SetMemoryDir(dir string) {
 	dir = strings.TrimSpace(dir)
 	s.memoryMu.Lock()
 	defer s.memoryMu.Unlock()
+	if s.draining.Load() || s.memoryPaused {
+		return
+	}
 	s.memoryDir = dir
 	s.openMemoryLocked(dir)
 }
-func (s *Server) initMemory(requireExisting ...bool) {
+
+// ResumeMemory restores persisted automation after activation or handover rollback.
+func (s *Server) ResumeMemory() {
 	s.memoryMu.Lock()
 	defer s.memoryMu.Unlock()
-	s.initMemoryLocked(requireExisting...)
+	s.memoryPaused = false
+	if s.memory == nil && !s.draining.Load() {
+		s.initMemoryLocked(true)
+	}
 }
-func (s *Server) initMemoryLocked(requireExisting ...bool) {
+func (s *Server) initMemoryLocked(requireExisting bool) {
 	dir := strings.TrimSpace(s.memoryDir)
 	if dir == "" && s.store != nil {
 		if p := s.store.Path(); p != "" && p != ":memory:" {
 			dir = filepath.Dir(p)
 		}
 	}
-	if len(requireExisting) > 0 && requireExisting[0] {
+	if requireExisting {
 		if dir == "" {
 			return
 		}
@@ -73,10 +81,18 @@ func (s *Server) memoryService() *memory.Service {
 	}
 	s.memoryMu.Lock()
 	defer s.memoryMu.Unlock()
-	if s.memory == nil {
-		s.initMemoryLocked()
+	if s.memory == nil && !s.draining.Load() && !s.memoryPaused {
+		s.initMemoryLocked(false)
 	}
 	return s.memory
+}
+
+// PauseMemory stops the worker before the successor can accept requests.
+func (s *Server) PauseMemory() {
+	s.memoryMu.Lock()
+	defer s.memoryMu.Unlock()
+	s.memoryPaused = true
+	s.closeMemoryLocked()
 }
 func (s *Server) closeMemory() {
 	if s == nil {
@@ -84,6 +100,9 @@ func (s *Server) closeMemory() {
 	}
 	s.memoryMu.Lock()
 	defer s.memoryMu.Unlock()
+	s.closeMemoryLocked()
+}
+func (s *Server) closeMemoryLocked() {
 	if s.memory != nil {
 		_ = s.memory.Close()
 		s.memory = nil
@@ -199,9 +218,14 @@ func (s *Server) memoryProjectKey(r *http.Request, raw string) (string, error) {
 	}
 	return procutil.PathKey(raw), nil
 }
-func (s *Server) memoryRoute(fn func(*http.Request) (any, error)) http.HandlerFunc {
+func (s *Server) memoryRoute(fn func(*http.Request, *memory.Service) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		v, err := fn(r)
+		svc := s.memoryService()
+		if svc == nil {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("server draining"))
+			return
+		}
+		v, err := fn(r, svc)
 		if err != nil {
 			writeMemoryError(w, err)
 			return
@@ -213,7 +237,7 @@ func (s *Server) memoryRoute(fn func(*http.Request) (any, error)) http.HandlerFu
 	}
 }
 func (s *Server) registerMemoryRoutes() {
-	routes := map[string]func(*http.Request) (any, error){
+	routes := map[string]func(*http.Request, *memory.Service) (any, error){
 		"GET /api/v1/memory/status": s.memStatus, "PUT /api/v1/memory/config": s.memConfig,
 		"GET /api/v1/memory/items": s.memItems, "POST /api/v1/memory/items": s.memCreate,
 		"PUT /api/v1/memory/items/{id}": s.memUpdate, "DELETE /api/v1/memory/items/{id}": s.memDelete,
@@ -225,7 +249,12 @@ func (s *Server) registerMemoryRoutes() {
 		s.mux.HandleFunc(pattern, s.memoryRoute(h))
 	}
 	s.mux.HandleFunc("POST /api/v1/memory/mcp", func(w http.ResponseWriter, r *http.Request) {
-		s.memoryService().ServeMCP(w, r, s.memoryActor(r))
+		svc := s.memoryService()
+		if svc == nil {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("server draining"))
+			return
+		}
+		svc.ServeMCP(w, r, s.memoryActor(r))
 	})
 }
 func writeMemoryError(w http.ResponseWriter, err error) {
@@ -242,32 +271,32 @@ func writeMemoryError(w http.ResponseWriter, err error) {
 	}
 	writeJSON(w, status, map[string]string{"error": msg})
 }
-func (s *Server) memStatus(r *http.Request) (any, error) {
-	return s.memoryService().Status(r.Context())
+func (s *Server) memStatus(r *http.Request, svc *memory.Service) (any, error) {
+	return svc.Status(r.Context())
 }
-func (s *Server) memConfig(r *http.Request) (any, error) {
+func (s *Server) memConfig(r *http.Request, svc *memory.Service) (any, error) {
 	var cfg memory.Config
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, memory.ErrInvalid
 	}
-	saved, err := s.memoryService().SetConfig(r.Context(), cfg)
+	saved, err := svc.SetConfig(r.Context(), cfg)
 	return memory.Status{Config: saved}, err
 }
-func (s *Server) memItems(r *http.Request) (any, error) {
+func (s *Server) memItems(r *http.Request, svc *memory.Service) (any, error) {
 	q, scope := r.URL.Query().Get("q"), r.URL.Query().Get("scope")
 	actor := s.memoryActor(r)
 	var items []memory.ItemView
 	var err error
 	if strings.TrimSpace(r.Header.Get("X-Clowder-CLI")) == "1" || actor.Agent != "" || actor.Project != "" {
-		items, err = s.memoryService().ListVisibleItems(r.Context(), q, scope, actor)
+		items, err = svc.ListVisibleItems(r.Context(), q, scope, actor)
 	} else {
-		items, err = s.memoryService().ListItems(r.Context(), q, scope)
+		items, err = svc.ListItems(r.Context(), q, scope)
 	}
 	return map[string]any{"items": items}, err
 }
-func (s *Server) memCreate(r *http.Request) (any, error) {
+func (s *Server) memCreate(r *http.Request, svc *memory.Service) (any, error) {
 	var in struct {
 		Text      string `json:"text"`
 		Kind      string `json:"kind"`
@@ -288,10 +317,10 @@ func (s *Server) memCreate(r *http.Request) (any, error) {
 	} else if in.Scope == memory.ScopeAgent {
 		actor.Agent = in.AgentID
 	}
-	_, err := s.memoryService().Save(r.Context(), actor, memory.Input{Text: in.Text, Kind: in.Kind, Scope: in.Scope})
+	_, err := svc.Save(r.Context(), actor, memory.Input{Text: in.Text, Kind: in.Kind, Scope: in.Scope})
 	return nil, err
 }
-func (s *Server) memUpdate(r *http.Request) (any, error) {
+func (s *Server) memUpdate(r *http.Request, svc *memory.Service) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		return nil, memory.ErrInvalid
@@ -300,21 +329,21 @@ func (s *Server) memUpdate(r *http.Request) (any, error) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		return nil, memory.ErrInvalid
 	}
-	return nil, s.memoryService().UpdateItem(r.Context(), id, body.Text, body.Kind)
+	return nil, svc.UpdateItem(r.Context(), id, body.Text, body.Kind)
 }
-func (s *Server) memDelete(r *http.Request) (any, error) {
+func (s *Server) memDelete(r *http.Request, svc *memory.Service) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		return nil, memory.ErrInvalid
 	}
-	return nil, s.memoryService().DeleteItem(r.Context(), id)
+	return nil, svc.DeleteItem(r.Context(), id)
 }
-func (s *Server) memDreams(r *http.Request) (any, error) {
-	runs, err := s.memoryService().ListDreams(r.Context())
+func (s *Server) memDreams(r *http.Request, svc *memory.Service) (any, error) {
+	runs, err := svc.ListDreams(r.Context())
 	return map[string]any{"runs": runs}, err
 }
-func (s *Server) memDreamCreate(r *http.Request) (any, error) {
-	runs, err := s.memoryService().Dream(r.Context())
+func (s *Server) memDreamCreate(r *http.Request, svc *memory.Service) (any, error) {
+	runs, err := svc.Dream(r.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -324,14 +353,14 @@ func (s *Server) memDreamCreate(r *http.Request) (any, error) {
 	}
 	return resp, nil
 }
-func (s *Server) memRollback(r *http.Request) (any, error) {
+func (s *Server) memRollback(r *http.Request, svc *memory.Service) (any, error) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		return nil, memory.ErrInvalid
 	}
-	return nil, s.memoryService().RollbackDream(r.Context(), id)
+	return nil, svc.RollbackDream(r.Context(), id)
 }
-func (s *Server) memSetMCP(r *http.Request) (any, error) {
+func (s *Server) memSetMCP(r *http.Request, svc *memory.Service) (any, error) {
 	var in struct {
 		Enabled *bool `json:"enabled"`
 	}

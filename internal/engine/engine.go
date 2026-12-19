@@ -22,8 +22,8 @@ const (
 )
 
 var (
-	ErrQueueFull      = errors.New("agent queue is full")
-	ErrDMQuotaReached = errors.New("peer DM limit reached for this turn")
+	ErrQueueFull       = errors.New("agent queue is full")
+	ErrDMQuotaReached  = errors.New("peer DM limit reached for this turn")
 	errNotInActiveTurn = errors.New("当前成员不在运行回合中，无法登记交接")
 )
 
@@ -112,18 +112,18 @@ type slotKey struct {
 }
 
 type queuedTask struct {
-	topicID           string
-	agentID           string
-	trigger           store.Message
-	critique          bool
-	handoffGoal       string
-	effortOverride    string
-	returnToAgentID   string
-	routingNote       string
-	hopDepth          int
-	replyChannel      store.MessageChannel
-	replyToAgentID    string
-	replyToTopicID    string
+	topicID             string
+	agentID             string
+	trigger             store.Message
+	critique            bool
+	handoffGoal         string
+	effortOverride      string
+	returnToAgentID     string
+	routingNote         string
+	hopDepth            int
+	replyChannel        store.MessageChannel
+	replyToAgentID      string
+	replyToTopicID      string
 	replyToTopicTitle   string
 	endlessRound        int
 	endlessFreshSession bool
@@ -159,28 +159,28 @@ func formatParallelSummary(targets []string, statuses []store.MessageStatus) str
 }
 
 type agentSlot struct {
-	queue         []queuedTask
-	active        context.CancelFunc
-	handle        runtime.RunHandle
-	handleReady   chan struct{}
-	activeChannel store.MessageChannel
-	activeMsgID   string
-	activeSeg     *runSegment
-	activeReturnTo string
+	queue            []queuedTask
+	active           context.CancelFunc
+	handle           runtime.RunHandle
+	handleReady      chan struct{}
+	activeChannel    store.MessageChannel
+	activeMsgID      string
+	activeSeg        *runSegment
+	activeReturnTo   string
 	dmSentTargets    map[slotKey]bool
 	pingReason       string
 	pendingAction    *store.ActionIntent
 	proposedApproval bool
 	cancelReason     string
-	cancelTopicNote string
-	startedAt       time.Time
-	lastEventAt     time.Time
-	lastActivity    string
-	recentTools   []string
-	recentPaths   []string
-	liveTail      string
-	hopDepth      int
-	busy          bool
+	cancelTopicNote  string
+	startedAt        time.Time
+	lastEventAt      time.Time
+	lastActivity     string
+	recentTools      []string
+	recentPaths      []string
+	liveTail         string
+	hopDepth         int
+	busy             bool
 }
 
 // Engine is the single orchestrator for ADR 003 (explicit actions + deterministic local fallback),
@@ -205,31 +205,31 @@ type Engine struct {
 	cliBinPath string
 	dataPath   string
 
-	mu                   sync.Mutex
-	slots                map[slotKey]*agentSlot
-	remoteSlots          map[slotKey][]*remoteSlot
-	approvalHandlersMu   sync.RWMutex
-	approvalHandlers     map[string]ApprovalActionHandler
-	spawnUsed            map[string]int
-	upstreams            []*upstreamBridge
-	nextUpstreamID       int
-	seenDelegates        map[string]struct{}
-	draining              bool
-	shuttingDown          bool
-	shutdownCh            chan struct{}
-	plannedRestartActive  bool
-	plannedRestartReason  string
-	plannedRestartStagger time.Duration
-	topicHooksMu         sync.RWMutex
-	topicHooks           []func(store.Topic)
-	onSlotDrained        func(topicID, agentID, msgID string)
-	onDelegate           func(topicID, speakerID, replyMsgID string)
-	transientRetryDelays []time.Duration
-	endless              endlessTuning
-	endlessTimers        map[string]endlessTimerEntry
-	endlessCancelEpoch   map[string]uint64
-	endlessTimerSeq      uint64
-	topicStopEpoch       map[string]uint64
+	mu                     sync.Mutex
+	slots                  map[slotKey]*agentSlot
+	remoteSlots            map[slotKey][]*remoteSlot
+	approvalHandlersMu     sync.RWMutex
+	approvalHandlers       map[string]ApprovalActionHandler
+	spawnUsed              map[string]int
+	upstreams              []*upstreamBridge
+	nextUpstreamID         int
+	seenDelegates          map[string]struct{}
+	draining               bool
+	shuttingDown           bool
+	shutdownCh             chan struct{}
+	plannedRestartActive   bool
+	plannedRestartReason   string
+	plannedRestartStagger  time.Duration
+	topicHooksMu           sync.RWMutex
+	topicHooks             []func(store.Topic)
+	onSlotDrained          func(topicID, agentID, msgID string)
+	onDelegate             func(topicID, speakerID, replyMsgID string)
+	transientRetryDelays   []time.Duration
+	endless                endlessTuning
+	endlessTimers          map[string]endlessTimerEntry
+	endlessCancelEpoch     map[string]uint64
+	endlessTimerSeq        uint64
+	topicStopEpoch         map[string]uint64
 	beforeRunHook          func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	onQuotaExhaustedHook   func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
 	defaultEffortFn        func(ctx context.Context, adapter, model string) string
@@ -238,8 +238,8 @@ type Engine struct {
 	companionPromptFn      func(agentID, topicID string) string
 	onAuthFailure          func(agent store.Agent, reason string)
 	onTurnSuccess          func(agent store.Agent)
-	memoryCh             chan<- memoryEvent
-	wg                   sync.WaitGroup
+	memoryCh               chan<- memoryEvent
+	wg                     sync.WaitGroup
 
 	streamMu sync.RWMutex
 	streams  map[string]*streamBuffer
@@ -436,21 +436,21 @@ func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent st
 
 func New(st *store.Store, runners *runtime.Registry) *Engine {
 	return &Engine{
-		store:                st,
-		runners:              runners,
-		broker:               NewBroker(),
+		store:                 st,
+		runners:               runners,
+		broker:                NewBroker(),
 		slots:                 map[slotKey]*agentSlot{},
 		remoteSlots:           map[slotKey][]*remoteSlot{},
 		seenDelegates:         map[string]struct{}{},
 		shutdownCh:            make(chan struct{}),
 		plannedRestartStagger: defaultPlannedRestartStagger,
 		transientRetryDelays:  append([]time.Duration(nil), defaultTransientRetryDelays...),
-		endless:              defaultEndlessTuning(),
-		endlessTimers:        map[string]endlessTimerEntry{},
-		endlessCancelEpoch:   map[string]uint64{},
-		topicStopEpoch:       map[string]uint64{},
-		streams:              map[string]*streamBuffer{},
-		topicDrainLocks:      map[string]*sync.Mutex{},
+		endless:               defaultEndlessTuning(),
+		endlessTimers:         map[string]endlessTimerEntry{},
+		endlessCancelEpoch:    map[string]uint64{},
+		topicStopEpoch:        map[string]uint64{},
+		streams:               map[string]*streamBuffer{},
+		topicDrainLocks:       map[string]*sync.Mutex{},
 	}
 }
 

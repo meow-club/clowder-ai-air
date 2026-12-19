@@ -267,7 +267,9 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 
 		b.WriteString("\n# Long-tail memory (MCP / CLI)\n")
 		b.WriteString("- Main Cat’s Daily slots (clowder companion) are included in context by default. Use clowder db for structured cross-project tables. Atomic long-tail memories (clowder memory) use context only when retrieved. Enabled locally by default, scoped by global/project/agent, no MCP installation required.\n")
-		fmt.Fprintf(&b, "- Search: %s memory search <query> · Save: %s memory save --kind fact <text> · Forget: %s memory forget <id> · Never store private chats, credentials or personal secrets.\n", cliCmd, cliCmd, cliCmd)
+		fmt.Fprintf(&b, "- Search: `%s memory search <query>` · Save: `%s memory save --kind fact <text>` · Forget: `%s memory forget <id>`\n", cliCmd, cliCmd, cliCmd)
+		fmt.Fprintf(&b, "- List: `%s memory list [query]` · Organize: `%s memory dream [run]` · Status: `%s memory status`\n", cliCmd, cliCmd, cliCmd)
+		b.WriteString("- Never store private chats, credentials or personal secrets.\n")
 		b.WriteString("\n# Shared SQLite Workspace\n")
 		fmt.Fprintf(&b, "All projects, topics, and members share a dedicated SQLite database. Inspect schema with `%s db 'SELECT name, sql FROM sqlite_schema'`, or run any SQL.\n", cliCmd)
 		fmt.Fprintf(&b, "Read/write selectively for cross-project insights only. Take a snapshot before major edits with `%s db --snapshot`. Never store DMs, credentials, or secrets.\n", cliCmd)

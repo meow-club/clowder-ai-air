@@ -347,10 +347,10 @@ func TestDetectTargetsDesktopAndPluginSingleSourceOfTruth(t *testing.T) {
 	pluginInstalled := false
 	RegisterPluginTargets([]PluginTargetSpec{
 		{
-			ID:               "fakeplug",
-			Name:             "Fake Plugin",
-			Binaries:         []string{"fakeplug"},
-			ResolveBinary:    func() (string, bool) {
+			ID:       "fakeplug",
+			Name:     "Fake Plugin",
+			Binaries: []string{"fakeplug"},
+			ResolveBinary: func() (string, bool) {
 				if pluginInstalled {
 					return "/fake/bin/fakeplug", true
 				}

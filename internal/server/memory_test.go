@@ -510,3 +510,48 @@ func TestMemoryProjectKeySkipsProjectScanForAbsolutePathsAndPropagatesErrors(t *
 	_, err = srv.memoryProjectKey(req, "legacy-project-id")
 	memTestMust(t, err != nil, "store lookup error must be propagated")
 }
+
+func TestMemoryHandover(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	first := New(st, nil, nil)
+	defer first.Close()
+	svc := first.memoryService()
+	_, err = svc.SetConfig(context.Background(), memory.Config{Enabled: true, AgentID: "cat", DreamIntervalMinutes: 60})
+	if err != nil || !svc.WorkerRunning() {
+		t.Fatalf("enable worker: %v", err)
+	}
+	next := New(st, nil, nil)
+	defer next.Close()
+	if next.memory != nil && next.memory.WorkerRunning() {
+		t.Fatal("worker started before takeover")
+	}
+	first.PauseMemory()
+	if svc.WorkerRunning() || first.memoryService() != nil {
+		t.Fatal("worker still available during listener transfer")
+	}
+	first.ResumeMemory()
+	svc = first.memoryService()
+	if svc == nil || !svc.WorkerRunning() {
+		t.Fatal("worker did not resume on rollback")
+	}
+	first.SetDraining()
+	if svc.WorkerRunning() {
+		t.Fatal("worker survived drain")
+	}
+	r := httptest.NewRequest("GET", "/api/v1/memory/status", nil)
+	w := httptest.NewRecorder()
+	r.Host, r.RemoteAddr = "127.0.0.1:3030", "127.0.0.1:4321"
+	first.Handler().ServeHTTP(w, r)
+	if w.Code != 503 || first.memoryService() != nil {
+		t.Fatalf("drained service reopened: %d", w.Code)
+	}
+	next.StartScheduler()
+	if next.memory == nil || !next.memory.WorkerRunning() {
+		t.Fatal("persisted worker did not resume on takeover")
+	}
+}

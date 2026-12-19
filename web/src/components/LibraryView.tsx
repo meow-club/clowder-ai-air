@@ -209,6 +209,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
 
   // Built-in Clowder Browser MCP status, config & install/uninstall modals
   const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(cachedBrowserStatus);
+  const [memoryReady, setMemoryReady] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [idleMinDraft, setIdleMinDraft] = useState(() =>
     String(Math.round((cachedBrowserStatus?.config?.idleTimeoutSec ?? 180) / 60)),
@@ -369,6 +370,16 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
     const id = window.setInterval(() => void refreshBrowserStatus(false), intervalMs);
     return () => window.clearInterval(id);
   }, [tab, browserGuideOpen, refreshBrowserStatus, refreshWebSearchStatus]);
+
+  useEffect(() => {
+    if (tab !== "mcp") return;
+    let active = true;
+    void api.getMemoryStatus().then(
+      () => { if (active) setMemoryReady(true); },
+      () => { if (active) setMemoryReady(false); },
+    );
+    return () => { active = false; };
+  }, [tab]);
 
   const handleEnableBuiltInWebSearch = async () => {
     setBusy(true);
@@ -1778,14 +1789,20 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                         const isBuiltInBrowser = srv.name === "clowder-browser";
                         const isBuiltInMemory = srv.name === "clowder-memory";
                         const isBuiltInSearch = srv.name === "clowder-web-search";
+                        const manage = isBuiltInBrowser ? () => {
+                          setBrowserOpen(true);
+                          document.getElementById("lib-built-in-browser")?.scrollIntoView({ block: "start" });
+                        } : isBuiltInSearch ? () => setWebSearchOpen(true) : isBuiltInMemory ? onOpenMemory : undefined;
                         const summary = isRemote
                           ? srv.url
                           : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
                         return (
                           <div
                             key={srv.name}
-                            onClick={isBuiltInMemory ? (e) => { if (!(e.target as HTMLElement).closest("button, a, input, label")) onOpenMemory?.(); } : undefined}
-                            className={`lib-row is-stacked lib-mcp-row${srv.disabled ? " is-off" : ""}`}
+                            onClick={manage ? (e) => {
+                              if (!(e.target as Element).closest("button, a, input, label, .lib-row-foot")) manage();
+                            } : undefined}
+                            className={`lib-row is-stacked lib-mcp-row${manage ? " is-clickable" : ""}${srv.disabled ? " is-off" : ""}`}
                           >
                             <div className="lib-row-main">
                               <span
@@ -1798,6 +1815,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                                 ) : (
                                   <Terminal size={14} />
                                 )}
+                                {isBuiltInMemory && <span className={`lib-browser-dot${memoryReady ? " is-on" : ""}`} />}
                                 {isBuiltInBrowser && (
                                   <span
                                     className={`lib-browser-dot${browserStatus?.connected ? " is-on" : ""}`}
@@ -1852,8 +1870,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
 
                               <div className="lib-row-end">
                                 <div className="lib-rowacts">
-                                  {isBuiltInMemory ? (
-                                    <button type="button" className="lib-btn" onClick={onOpenMemory}>
+                                  {manage ? (
+                                    <button type="button" className="lib-btn" onClick={manage}>
                                       {L("管理", "Manage")}
                                     </button>
                                   ) : (
@@ -1999,7 +2017,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                     return (
                       <div className="lib-card">
                         <div className="lib-group-item">
-                          <div
+                          <div id="lib-built-in-browser"
                             className={`lib-row is-clickable${browserOpen ? " is-open" : ""}`}
                             onClick={() => setBrowserOpen((v) => !v)}
                           >
@@ -2308,11 +2326,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory }
                                   }
                                 }}>
                                 <span className="lib-glyph lib-browser-glyph"><Brain size={14} />
-                                  <span className="lib-browser-dot is-on" /></span>
+                                  <span className={`lib-browser-dot${memoryReady ? " is-on" : ""}`} /></span>
                                 <div className="lib-who">
                                   <div className="lib-name-line"><span className="lib-name">Clowder Memory</span>
                                     <span className="lib-tag">{L("内置", "Built-in")}</span>
-                                    {synced && <span className="lib-tag is-green">{L("外部已同步", "Synced externally")}</span>}</div>
+                                    <span className={memoryReady ? "lib-tag is-green" : "lib-tag"}>{memoryReady ? L("本机可用", "Available locally") : L("本机状态未知", "Local status unknown")}</span>
+                                    {synced && <span className="lib-tag">{L("外部已同步", "Synced externally")}</span>}</div>
                                   <div className="lib-sub">{L("主猫日常默认注入固定主题。长尾记忆按需检索，平时不占上下文。本机 CLI 默认可用，添加 MCP 后可供外部 CLI 共享。", "Daily slots load by default. Long-tail memories only use context when retrieved. Local CLI access is built in. Add MCP for external CLIs.")}</div>
                                 </div>
                                 <div className="lib-browser-acts" onClick={(e) => e.stopPropagation()}

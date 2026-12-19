@@ -55,6 +55,7 @@ type Server struct {
 	browser       *browser.Relay
 	webSearch     *websearch.Service
 	memoryMu      sync.RWMutex
+	memoryPaused  bool
 	memory        *memory.Service
 	memoryDir     string
 	relay         *relay.Manager
@@ -207,7 +208,6 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
-	s.initMemory(true)
 	s.cliUpdateLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
@@ -248,6 +248,7 @@ func (s *Server) SetPlannedRestartHandler(fn func(ctx context.Context, req Plann
 
 // StartScheduler begins evaluating recurring cron schedules and background auto-archive on the active server.
 func (s *Server) StartScheduler() {
+	s.ResumeMemory()
 	if s.scheduler != nil {
 		s.scheduler.Start()
 	}
@@ -291,6 +292,7 @@ func (s *Server) StopScheduler() {
 // and long-lived SSE / WebSocket streams disconnect cleanly to reconnect to the successor.
 func (s *Server) SetDraining() {
 	s.draining.Store(true)
+	s.closeMemory()
 	s.StopScheduler()
 	s.StopStreams()
 	if s.browser != nil {
