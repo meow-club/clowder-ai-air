@@ -11,13 +11,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func resolveRoot(p string) (string, error) { return filepath.EvalSymlinks(p) }
+
 func link(fi os.FileInfo) bool { return fi.Mode()&os.ModeSymlink != 0 }
 func device(_ string, fi os.FileInfo) string {
-	return strconv.FormatUint(uint64(fi.Sys().(*syscall.Stat_t).Dev), 10)
+	s, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || s == nil {
+		return ""
+	}
+	return strconv.FormatUint(uint64(s.Dev), 10)
 }
 
 func duplicate(fi os.FileInfo, seen map[uint64]bool) bool {
-	s := fi.Sys().(*syscall.Stat_t)
+	s, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || s == nil {
+		return false
+	}
 	if s.Nlink < 2 {
 		return false
 	}

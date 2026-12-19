@@ -59,12 +59,18 @@ func (w *walker) walk(e *Entry, p string, fi os.FileInfo, depth int) {
 	if w.stop() {
 		return
 	}
-	if link(fi) || device(p, fi) != w.dev || depth > 0 && w.roots[procutil.PathKey(p)] {
+	if depth > 0 && w.roots[procutil.PathKey(p)] {
+		return
+	}
+	if link(fi) || device(p, fi) != w.dev {
 		e.SkippedCount++
 		return
 	}
 	if !fi.IsDir() {
-		if !fi.Mode().IsRegular() || duplicate(fi, w.seen) {
+		if duplicate(fi, w.seen) {
+			return
+		}
+		if !fi.Mode().IsRegular() {
 			e.SkippedCount++
 			return
 		}

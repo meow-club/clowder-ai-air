@@ -5,15 +5,21 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
-var plugins struct {
-	sync.RWMutex
-	dirs map[string]string
+type PluginCLISpec struct {
+	ID, Label string
+	Dirs      []string
 }
 
-func RegisterPluginCLISpecs(dirs map[string]string) {
+var plugins struct {
+	sync.RWMutex
+	dirs []PluginCLISpec
+}
+
+func RegisterPluginCLISpecs(dirs []PluginCLISpec) {
 	plugins.Lock()
 	defer plugins.Unlock()
 	plugins.dirs = dirs
@@ -32,10 +38,28 @@ func builtinDirs() map[string][]string {
 		"opencode":    {filepath.Dir(runtime.OpenCodeAuthPath())},
 		"antigravity": {filepath.Dir(runtime.AgyTokenPath())},
 	}
+	home := runtime.ResolveHostHomeDir()
+	dirs["kimi"] = append(dirs["kimi"], filepath.Join(home, ".kimi-code"), filepath.Join(home, ".kimi"))
+	dirs["devin"] = append(dirs["devin"], filepath.Join(home, ".config", "devin"))
+	if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		dirs["devin"] = append(dirs["devin"], filepath.Join(local, "devin"))
+	}
+	dirs["opencode"] = append(dirs["opencode"], filepath.Join(home, ".config", "opencode"))
 	matches, _ := filepath.Glob(filepath.Join(runtime.GeminiConfigDir(), "antigravity*"))
 	for _, p := range matches {
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
 			dirs["antigravity"] = append(dirs["antigravity"], p)
+		}
+	}
+	for id, paths := range dirs {
+		seen := map[string]bool{}
+		dirs[id] = nil
+		for _, p := range paths {
+			key := procutil.PathKey(p)
+			if !seen[key] {
+				dirs[id] = append(dirs[id], p)
+				seen[key] = true
+			}
 		}
 	}
 	return dirs
@@ -50,8 +74,10 @@ func cliEntries() (out []Entry) {
 	}
 	plugins.RLock()
 	defer plugins.RUnlock()
-	for id, p := range plugins.dirs {
-		out = append(out, Entry{Group: "cli", Category: id, Name: id, Path: p})
+	for _, spec := range plugins.dirs {
+		for _, p := range spec.Dirs {
+			out = append(out, Entry{Group: "cli", Category: spec.ID, Name: spec.Label, Path: p})
+		}
 	}
 	return
 }

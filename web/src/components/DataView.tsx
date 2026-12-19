@@ -307,18 +307,25 @@ export function DataView({
       onMemoryFocusConsumed?.();
     }
   }, [memoryFocusTick, onMemoryFocusConsumed]);
-  const scopeTabs = <DataScopeTabs tab={tab} onChange={setTab} />;
+  const { L } = useI18n();
+  const storageButton = (
+    <button className="icon-btn" onClick={onOpenStorage} title={L("查看存储空间", "View storage")}
+      aria-label={L("查看存储空间", "View storage")}>
+      <HardDrive size={15} />
+    </button>
+  );
+  const scopeTabs = <><DataScopeTabs tab={tab} onChange={setTab} />{storageButton}</>;
   if (tab === "memory") return <MemoryView agents={agents} projects={projects} scopeTabs={scopeTabs}
     onOpenMemberSettings={onOpenMemberSettings} />;
   return (
     <div id="data-panel-commons" role="tabpanel" aria-labelledby="data-tab-commons" className="data-tabpanel">
-      <CommonsDataView onOpenStorage={onOpenStorage} refreshRevision={refreshRevision} justUpdated={justUpdated}
+      <CommonsDataView refreshRevision={refreshRevision} justUpdated={justUpdated}
         onTableCountChange={onTableCountChange} scopeTabs={scopeTabs} />
     </div>);
 }
 
-function CommonsDataView({ onOpenStorage, refreshRevision, justUpdated, onTableCountChange, scopeTabs }:
-  DataViewProps & { scopeTabs: ReactNode }) {
+function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, scopeTabs }:
+  Omit<DataViewProps, "onOpenStorage"> & { scopeTabs: ReactNode }) {
   const { L, resolvedLocale } = useI18n();
   const cachedOverview = getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview) ?? null;
   const initialTable = cachedOverview?.tables[0]?.name ?? "";
@@ -742,12 +749,6 @@ function CommonsDataView({ onOpenStorage, refreshRevision, justUpdated, onTableC
     };
   }, [overview, tableFilter]);
 
-  const storageButton = (
-    <button className="icon-btn" onClick={onOpenStorage} title={L("查看存储空间", "View storage")}
-      aria-label={L("查看存储空间", "View storage")}>
-      <HardDrive size={15} />
-    </button>
-  );
   const livePillText =
     localUpdatedLabel ?? (justUpdated ? L("刚更新", "Updated") : L("自动同步中", "Live sync"));
   const livePillActive = Boolean(localUpdatedLabel || justUpdated);
@@ -773,7 +774,6 @@ function CommonsDataView({ onOpenStorage, refreshRevision, justUpdated, onTableC
             {scopeTabs}
           </div>
           <div className="data-topbar-right">
-              {storageButton}
             <button
               type="button"
               className="icon-btn"
@@ -801,7 +801,6 @@ function CommonsDataView({ onOpenStorage, refreshRevision, justUpdated, onTableC
             <span className="data-meta">{L("共享 SQLite · 只读", "Shared SQLite · Read-only")}</span>
           </div>
           <div className="data-topbar-right">
-              {storageButton}
             <span
               className={`data-live-pill${livePillActive ? " is-updated" : ""}`}
               title={L("自动监听共享库文件变化", "Automatically watches Shared DB file changes")}
@@ -1075,7 +1074,6 @@ function CommonsDataView({ onOpenStorage, refreshRevision, justUpdated, onTableC
             </div>
 
             <div className="data-topbar-right">
-              {storageButton}
               {mode === "data" && (
                 <>
                   <div className="data-search-box">

@@ -159,7 +159,7 @@ func (m *Manager) Reload() []PluginInfo {
 		cliUpdSpecs []cliupdate.Spec
 	)
 
-	storageDirs := map[string]string{}
+	var storageDirs []storage.PluginCLISpec
 	for _, dirID := range ids {
 		dirPath := discoveredDirs[dirID]
 		entry, hasEntry := reg.Plugins[dirID]
@@ -201,7 +201,7 @@ func (m *Manager) Reload() []PluginInfo {
 		}
 
 		if d := lp.resolveAccountConfigDir(); d != "" {
-			storageDirs[lp.ID] = d
+			storageDirs = append(storageDirs, storage.PluginCLISpec{ID: lp.ID, Label: lp.Manifest.Name, Dirs: []string{d}})
 		}
 		rtSpecs = append(rtSpecs, lp.toRuntimeSpec())
 		catPresets = append(catPresets, lp.toCatCafePreset())

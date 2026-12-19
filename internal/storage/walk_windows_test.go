@@ -15,7 +15,7 @@ func TestJunction(t *testing.T) {
 		t.Fatal(string(out), err)
 	}
 	v := scanRoots(t.Context(), Sources{}, []Entry{{Path: root}, {Path: alias}}, 100, nil)
-	if v.Files != 1 || v.SkippedCount != 2 {
+	if v.Files != 1 || v.SkippedCount != 1 {
 		t.Fatal(v)
 	}
 }

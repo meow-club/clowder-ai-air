@@ -144,6 +144,7 @@ interface SettingsModalProps {
   onOrganizeCompanion?: () => Promise<void> | void;
   onEnableCompanionAutoOrganize?: () => Promise<void> | void;
   onOpenCompanionSettings?: () => void;
+  onRegisterProject: (path: string) => Promise<unknown>;
   onOpenWorks: () => void;
   onFeedbackOpenTopic: (topicId: string) => void;
   onFeedbackCreateAnalysisTopic: (input: {
@@ -197,6 +198,7 @@ export function SettingsModal({
   onOrganizeCompanion,
   onEnableCompanionAutoOrganize,
   onOpenCompanionSettings,
+  onRegisterProject,
   onOpenWorks,
   onFeedbackOpenTopic,
   onFeedbackCreateAnalysisTopic,
@@ -1061,7 +1063,7 @@ export function SettingsModal({
 
         <section className="settings-content">
           {tab === "storage" ? (
-            <StorageSettingsTab agents={agents} onClose={handleCloseModal} onWorks={onOpenWorks}
+            <StorageSettingsTab agents={agents} onRegisterProject={onRegisterProject} onClose={handleCloseModal} onWorks={onOpenWorks}
               onPlugins={() => handleSelectTab("plugins")} onTopic={onFeedbackOpenTopic} />
           ) : tab === "devices" ? (
             <DevicesSettingsTab onClose={handleCloseModal} />

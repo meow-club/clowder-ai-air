@@ -357,6 +357,10 @@ func (s *Server) Handler() http.Handler {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
 		}
+		if (r.URL.Path == "/api/v1/storage" || strings.HasPrefix(r.URL.Path, "/api/v1/storage/")) && !localStorageRequest(r) {
+			writeErr(w, http.StatusForbidden, errors.New("storage API is local-only"))
+			return
+		}
 		if (r.URL.Path == "/api/v1/memory" || strings.HasPrefix(r.URL.Path, "/api/v1/memory/")) &&
 			(relay.IsRemoteTunnel(r.Context()) || !isLoopbackRequest(r)) {
 			writeErr(w, http.StatusForbidden, errors.New("memory API is local-only"))
@@ -2299,6 +2303,9 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		case ev := <-ch:
+			if ev.Type == "storage_scan_updated" && !localStorageRequest(r) {
+				continue
+			}
 			payload, err := json.Marshal(ev.Data)
 			if err != nil {
 				continue

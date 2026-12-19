@@ -2968,6 +2968,7 @@ export function App() {
 
       {settingsOpen && (
         <SettingsModal
+          onRegisterProject={handleRegisterProjectPath}
           onOpenWorks={() => { setSettingsOpen(false); openWorkLibrary(); }}
           onMigrationStarted={handleMigrationStarted}
           agents={agents}

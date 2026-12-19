@@ -94,3 +94,40 @@
   .storage-detail { padding-left: 0; }
   .storage-line input { flex-basis: 100%; }
 }
+
+.storage-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 12px;
+  padding: 8px 10px;
+  color: var(--danger);
+  background: var(--card);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  max-height: 25%;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.storage-confirm {
+  margin: auto;
+  width: min(26rem, 90vw);
+  max-height: 84vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--elevated);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  padding: 20px;
+}
+.storage-confirm::backdrop { background: var(--scrim); }
+.storage-confirm h3 { margin: 0 0 12px; }
+.storage-confirm p { color: var(--ink-2); }
+.storage-confirm b, .storage-confirm button:last-child { color: var(--danger); }
+.storage-confirm .storage-line { margin-top: 18px; justify-content: flex-end; }
+.storage-picker { position: relative; margin: 0 10px; }
+.storage-picker .fp-pop { max-width: 100%; }
+.storage-empty progress { accent-color: var(--blue); max-width: 100%; }

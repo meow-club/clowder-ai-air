@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -31,11 +32,24 @@ func TestStorageEndpoints(t *testing.T) {
 		return w.Code
 	}
 	const local = "127.0.0.1"
+	for _, route := range []string{"snapshot", "scan", "scan/cancel", "clean", "reveal"} {
+		method := "POST"
+		if route == "snapshot" {
+			method = "GET"
+		}
+		r := httptest.NewRequest(method, "/api/v1/storage/"+route, nil)
+		r.RemoteAddr = "127.0.0.1:0"
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r.WithContext(relay.WithRemoteTunnel(r.Context())))
+		if w.Code != 403 {
+			t.Fatal(route, w.Code)
+		}
+	}
 	if request("GET", "snapshot", "", local) != 200 || s.storage.Snapshot().Status != "idle" {
 		t.Fatal()
 	}
 	for _, route := range []string{"clean", "reveal"} {
-		if request("POST", route, "{}", "192.0.2.3") != 403 || request("POST", route, `{"path":"outside"}`, local) != 400 {
+		if request("POST", route, "{}", "192.0.2.3") != 403 || request("POST", route, `{"path":"outside"}`, local) != 409 {
 			t.Fatal(route)
 		}
 	}
@@ -69,6 +83,10 @@ func TestStorageEndpoints(t *testing.T) {
 	if request("POST", "reveal", string(body), local) != 200 || !called {
 		t.Fatal(s.storage.Snapshot().Status)
 	}
+	s.revealFileFn = func(string) error { return os.ErrPermission }
+	if request("POST", "reveal", string(body), local) != 500 {
+		t.Fatal("OS error")
+	}
 	var target storage.Target
 	for _, entry := range s.storage.Snapshot().Entries {
 		if entry.Path == logPath {
@@ -76,7 +94,7 @@ func TestStorageEndpoints(t *testing.T) {
 		}
 	}
 	payload, _ := json.Marshal(target)
-	if request("POST", "clean", string(payload), local) != 200 || request("POST", "clean", string(payload), local) != 400 {
+	if request("POST", "clean", string(payload), local) != 200 || request("POST", "clean", string(payload), local) != 409 {
 		t.Fatal("expected one-shot cleanup")
 	}
 	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
@@ -100,6 +118,9 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 	}
 	defer st.Close()
 	if _, err := st.EnsureProject(ctx, "repo", repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureProject(ctx, "duplicate", tree); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{store: st}

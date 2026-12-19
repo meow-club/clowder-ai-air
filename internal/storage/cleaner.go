@@ -25,7 +25,7 @@ func unchanged(e Entry) bool {
 	if e.original == nil {
 		return false
 	}
-	p, err := filepath.EvalSymlinks(e.Path)
+	p, err := resolveRoot(e.Path)
 	if err != nil || !procutil.SamePath(p, e.Path) {
 		return false
 	}
@@ -36,6 +36,7 @@ func unchanged(e Entry) bool {
 // The client supplies only a capability from the last completed scan.
 // Derive every deletion path again from host settings and check live ownership.
 func (s Sources) clean(ctx context.Context, e Entry) error {
+	s.DataPath = anchored(s.DataPath)
 	if !unchanged(e) || procutil.HasPathPrefix(s.DataPath, e.Path) {
 		return ErrUnsafe
 	}
@@ -44,7 +45,7 @@ func (s Sources) clean(ctx context.Context, e Entry) error {
 		if !filepath.IsAbs(cli.Path) {
 			continue
 		}
-		p, err := filepath.EvalSymlinks(cli.Path)
+		p, err := resolveRoot(cli.Path)
 		if err == nil && (procutil.HasPathPrefix(p, e.Path) || procutil.HasPathPrefix(e.Path, p)) {
 			return ErrUnsafe
 		}

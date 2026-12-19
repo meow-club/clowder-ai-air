@@ -6,7 +6,9 @@ import (
 	"net/http"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -44,12 +46,18 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 		return nil, err
 	}
 	var entries []storage.Entry
+	seen := map[string]bool{}
 	for _, p := range projects {
 		if ctx.Err() != nil {
 			break
 		}
 		view := s.inspectProjectWorktrees(ctx, p, "")
 		for _, wt := range view.Worktrees {
+			key := canonicalPath(wt.Path)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			e := storage.Entry{Path: wt.Path, Name: p.Name + " · " + wt.Branch, Group: "worktrees", ProjectID: p.ID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
 			for _, ag := range wt.Agents {
 				if ag.Working {
@@ -108,8 +116,12 @@ func (s *Server) registerStorage() {
 	s.mux.HandleFunc("POST /api/v1/storage/clean", s.storageAction)
 }
 
+func localStorageRequest(r *http.Request) bool {
+	return !relay.IsRemoteTunnel(r.Context()) && isLoopbackRequest(r)
+}
+
 func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !localStorageRequest(r) {
 		writeErr(w, 403, storage.ErrUnsafe)
 		return
 	}
@@ -117,17 +129,29 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if r.URL.Path == "/api/v1/storage/reveal" {
 		var req struct{ Path string }
-		if err = decodeJSON(r, &req); err == nil {
-			err = s.storage.Reveal(req.Path, s.revealFileFn)
+		if err = decodeJSON(r, &req); err != nil {
+			writeErr(w, 400, err)
+			return
 		}
+		fn := s.revealFileFn
+		if fn == nil {
+			fn = opener.RevealPath
+		}
+		err = s.storage.Reveal(req.Path, fn)
 	} else {
 		var req storage.Target
-		if err = decodeJSON(r, &req); err == nil {
-			freed, err = s.storage.Clean(r.Context(), s.storageSources(), req)
+		if err = decodeJSON(r, &req); err != nil {
+			writeErr(w, 400, err)
+			return
 		}
+		freed, err = s.storage.Clean(r.Context(), s.storageSources(), req)
 	}
 	if err != nil {
-		writeErr(w, 400, err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, storage.ErrUnsafe) {
+			status = http.StatusConflict
+		}
+		writeErr(w, status, err)
 		return
 	}
 	writeJSON(w, 200, map[string]int64{"freedBytes": freed})

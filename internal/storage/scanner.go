@@ -15,15 +15,28 @@ import (
 
 var rotated = regexp.MustCompile(`^server\.log\.[0-9]+$`)
 
+// Resolve the configured parent, never a cleanup target itself.
+func anchored(p string) string {
+	if !filepath.IsAbs(p) {
+		return p
+	}
+	dir, err := resolveRoot(filepath.Dir(p))
+	if err != nil {
+		return p
+	}
+	return filepath.Join(dir, filepath.Base(p))
+}
+
 func cacheDir() string {
 	p, err := os.UserCacheDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(p, "clowder", "dsh-bridge")
+	return anchored(filepath.Join(p, "clowder", "dsh-bridge"))
 }
 
 func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
+	s.DataPath = anchored(s.DataPath)
 	db := filepath.Base(s.DataPath)
 	dir := filepath.Dir(s.DataPath)
 	items, err := os.ReadDir(dir)
@@ -59,6 +72,9 @@ func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
 			}
 		}
 		add(cat, filepath.Join(dir, name), kind)
+		if cat == "database" || cat == "accounts" || cat == "other" || cat == "logs" {
+			out[len(out)-1].Name = name
+		}
 	}
 	add("backups", filepath.Join(dir, "library", "backups"), "library_backup")
 	home := runtime.ResolveHostHomeDir()
@@ -85,7 +101,10 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 	if progress != nil {
 		progress(Snapshot{Status: "scanning", Current: "worktrees"})
 	}
-	trees, err := s.Worktrees(ctx)
+	var trees []Entry
+	if s.Worktrees != nil {
+		trees, err = s.Worktrees(ctx)
+	}
 	if err != nil && ctx.Err() == nil {
 		return Snapshot{}, err
 	}
@@ -102,7 +121,14 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 		if !filepath.IsAbs(e.Path) {
 			continue
 		}
-		p, err := filepath.EvalSymlinks(e.Path)
+		if e.Group == "clowder" {
+			if fi, err := os.Lstat(e.Path); err == nil && link(fi) {
+				e.SkippedCount++
+				w.finish(e)
+				continue
+			}
+		}
+		p, err := resolveRoot(e.Path)
 		if err != nil {
 			if !os.IsNotExist(err) {
 				e.UnreadableCount++
@@ -110,7 +136,7 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 			}
 			continue
 		}
-		if e.Group == "clowder" && !procutil.SamePath(p, e.Path) {
+		if e.Category == "backups" && !procutil.SamePath(p, e.Path) {
 			e.SkippedCount++
 			w.finish(e)
 			continue
@@ -119,11 +145,10 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 		if w.roots[key] {
 			// A shared root can only be accounted for once and must remain read-only.
 			for i := range roots {
-				if procutil.SamePath(roots[i].Path, p) {
+				if roots[i].Group != e.Group && procutil.SamePath(roots[i].Path, p) {
 					roots[i].CleanKind = ""
 				}
 			}
-			w.result.SkippedCount++
 			continue
 		}
 		w.roots[key] = true
@@ -164,10 +189,10 @@ func (w *walker) finish(e Entry) {
 	w.result.Dirs += e.Dirs
 	w.result.SkippedCount += e.SkippedCount
 	w.result.UnreadableCount += e.UnreadableCount
-	if e.UnreadableCount+e.SkippedCount > 0 || w.result.Truncated || e.original == nil {
+	if (e.CleanKind != "merged_worktree" && e.UnreadableCount+e.SkippedCount > 0) || w.result.Truncated || e.original == nil {
 		e.CleanKind = ""
 	}
-	if e.Bytes == 0 {
+	if e.Bytes == 0 && e.CleanKind != "merged_worktree" {
 		e.CleanKind = ""
 	}
 	if e.CleanKind != "" {

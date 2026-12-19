@@ -1,21 +1,23 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
+import { FolderPickerPopover } from "./FolderPickerPopover";
 import { SelectField } from "./SelectField";
 import "./StorageSettingsTab.css";
 
 interface Props {
   agents: Agent[];
+  onRegisterProject: (path: string) => Promise<unknown>;
   onClose: () => void;
   onWorks: () => void;
   onPlugins: () => void;
   onTopic: (id: string) => void;
 }
 
-export function StorageSettingsTab({ agents, onClose, onWorks, onPlugins, onTopic }: Props) {
+export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks, onPlugins, onTopic }: Props) {
   const { L, t } = useI18n();
   const [snapshot, setSnapshot] = useState<StorageSnapshot>();
   const [query, setQuery] = useState("");
@@ -26,16 +28,33 @@ export function StorageSettingsTab({ agents, onClose, onWorks, onPlugins, onTopi
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    let pending = true;
-    const unsubscribe = subscribeGlobalEvents({ onStorageScanUpdated: next => {
-      pending = false;
-      setSnapshot(next);
-    } });
-    api.storageSnapshot().then(next => { if (pending) setSnapshot(next); })
-      .catch(err => { if (pending) setError(String(err)); });
-    return () => { pending = false; unsubscribe(); };
+  const [target, setTarget] = useState<StorageEntry>();
+  const [picking, setPicking] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const revision = useRef(0);
+  const refresh = useCallback(async () => {
+    const request = ++revision.current;
+    try {
+      const next = await api.storageSnapshot();
+      if (request === revision.current) setSnapshot(next);
+    } catch (err) {
+      if (request === revision.current) setError(String(err));
+    }
   }, []);
+  useEffect(() => {
+    const unsubscribe = subscribeGlobalEvents({
+      onReconnect: refresh,
+      onStorageScanUpdated: next => {
+        revision.current++;
+        setSnapshot(next);
+      },
+    });
+    void refresh();
+    return () => { revision.current++; unsubscribe(); };
+  }, [refresh]);
+  useEffect(() => {
+    if (target) dialog.current?.showModal();
+  }, [target]);
   useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => setToast(""), 3800);
@@ -66,7 +85,7 @@ export function StorageSettingsTab({ agents, onClose, onWorks, onPlugins, onTopi
   const entries = (snapshot?.entries ?? []).map(e => ({
     ...e, name: e.cleanKind === "orphan_topic_dir"
       ? (e.category === "works" ? L("已删除作品的遗留目录", "Deleted work files") : L("已删除话题的遗留目录", "Deleted topic files"))
-      : e.name || labels[e.category] || e.category,
+      : e.group === "clowder" && e.name ? labels[e.category] + " · " + e.name : e.name || labels[e.category] || e.category,
   }));
   const groups = [
     { value: "clowder", label: L("猫咖数据", "Clowder"), color: "var(--blue)" },
@@ -89,17 +108,16 @@ export function StorageSettingsTab({ agents, onClose, onWorks, onPlugins, onTopi
     setExpanded([]);
     void run(async () => {
       await api.scanStorage();
-      setSnapshot(await api.storageSnapshot());
+      await refresh();
     });
   }
   function clean(e: StorageEntry) {
-    if (!window.confirm([L("确认清理", "Confirm cleanup"), e.name, size(e.bytes), e.path, warnings[e.cleanKind]].join("\n"))) return;
+    dialog.current?.close();
     void run(async () => {
       const result = await api.cleanStorage(e);
       setToast(L("已释放 ", "Freed ") + size(result.freedBytes));
-      const next = await api.storageSnapshot();
-      setSnapshot(next);
-      if (!next.cleanBytes) setOnly(false);
+      await refresh();
+      if (snapshot?.cleanBytes === e.bytes) setOnly(false);
     });
   }
   const scanButton = <button className={hasResults ? "btn" : "btn primary"} disabled={busy} onClick={scan}>
@@ -111,15 +129,37 @@ export function StorageSettingsTab({ agents, onClose, onWorks, onPlugins, onTopi
       <span>{t("settings.tab.storage")}</span>
       <button className="icon-btn" title={t("common.close")} onClick={onClose}><X size={16} /></button>
     </div>
+    {error && <div className="storage-error" role="alert">
+      <span>{L("操作失败", "Operation failed")} · {error}</span>
+      <button className="icon-btn" aria-label={t("common.close")} onClick={() => setError("")}><X size={14} /></button>
+    </div>}
+    {picking && <div className="storage-picker">
+      <FolderPickerPopover projects={[]} selectedPaths={[]} onSelectProject={() => setPicking(false)}
+        onSelectPath={async path => { await onRegisterProject(path); scan(); }} onClose={() => setPicking(false)} />
+    </div>}
+    <dialog className="storage-confirm" ref={dialog} onClose={() => setTarget(undefined)}
+      onKeyDown={e => e.stopPropagation()} aria-label={L("确认清理", "Confirm cleanup")}>
+      {target && <>
+        <h3>{L("确认清理", "Confirm cleanup")} · {target.name}</h3>
+        <strong>{size(target.bytes)}</strong>
+        <p>{target.path}</p>
+        <p>{warnings[target.cleanKind]}</p>
+        <b>{L("清理后无法撤销", "Cleanup cannot be undone")}</b>
+        <div className="storage-line">
+          <button className="btn" onClick={() => dialog.current?.close()}>{L("取消", "Cancel")}</button>
+          <button className="btn" disabled={busy} onClick={() => clean(target)}>{L("确认清理", "Confirm cleanup")}</button>
+        </div>
+      </>}
+    </dialog>
     <div className="settings-body storage-body">
       {toast && <div className="storage-toast" role="status">{toast}</div>}
-      {(error || snapshot?.error) && <div role="alert">{L("操作失败", "Operation failed")} · {error || snapshot?.error}</div>}
+      {snapshot?.error && <div role="alert">{L("操作失败", "Operation failed")} · {snapshot.error}</div>}
       {snapshot?.status === "canceled" && <small>{L("已取消扫描", "Scan canceled")}</small>}
       {scanning ? <div className="storage-empty" role="status">
-        <RefreshCw size={28} />
+        <progress aria-label={L("正在扫描", "Scanning")} />
         <strong>{L("正在扫描", "Scanning")} {groups.find(g => g.value === snapshot.current)?.label}</strong>
         <span>{snapshot.files.toLocaleString()} {L("个文件", "files")} · {size(snapshot.bytes)}</span>
-        <button className="btn" disabled={busy} onClick={() => void run(() => api.cancelStorage())}>{L("取消扫描", "Cancel scan")}</button>
+        <button className="btn" disabled={busy} onClick={() => void run(async () => { await api.cancelStorage(); await refresh(); })}>{L("取消扫描", "Cancel scan")}</button>
       </div> : !hasResults ? <div className="storage-empty">
         <HardDrive size={32} />
         <strong>{L("查看本机存储占用", "Check local storage")}</strong>
@@ -151,23 +191,28 @@ export function StorageSettingsTab({ agents, onClose, onWorks, onPlugins, onTopi
           if (group && group !== g.value) return null;
           const items = rows.filter(e => e.group === g.value);
           if (!items.length) return g.value === "worktrees" && !query && !only && !snapshot.truncated
-            ? <small key={g.value}>{L("暂无关联的 Git 项目", "No linked Git projects")}</small> : null;
+            ? <div className="storage-line" key={g.value}>
+                <small>{L("暂无关联的 Git 项目", "No linked Git projects")}</small>
+                <button className="storage-link" onClick={() => setPicking(true)}>{L("关联项目", "Link project")}</button>
+              </div> : null;
           return <section key={g.value}>
             <h4>{g.label} · {items.length}</h4>
+            {g.value === "cli" && <small>{L("CLI 目录可能包含历史记录和凭证，仅供查看。", "CLI folders may contain history and credentials. Read only.")}</small>}
             <div className="storage-list">{items.map(e => {
               const open = expanded.includes(e.path);
               return <div className="storage-item" key={e.path}>
                 <div className="storage-line">
                   <button className="storage-row" aria-expanded={open} onClick={() => setExpanded(open ? expanded.filter(p => p !== e.path) : [...expanded, e.path])}>
                     <ChevronRight size={14} />
-                    <span><b>{e.name}</b><small title={e.path}>{e.path}</small></span>
+                    <span><b>{e.name}{e.lifecycle && " · " + lifecycle[e.lifecycle]}</b><small title={e.path}>{e.path}</small></span>
                     {agents.filter(a => e.agentIds?.includes(a.id)).map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
                     <b>{size(e.bytes)}</b>
                   </button>
                   <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || !!e.unreadableCount && !e.dirs}
                     onClick={() => void run(() => api.revealStorage(e.path))}><FolderOpen size={15} /></button>
-                  {e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={() => clean(e)}>{L("清理", "Clean")}</button>}
+                  {e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={() => setTarget(e)}>{L("清理", "Clean")}</button>}
                 </div>
+                {e.topicId && <button className="storage-link" onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}
                 {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
                 {open && <div className="storage-detail">
                   <div>{e.path}</div>
@@ -176,7 +221,6 @@ export function StorageSettingsTab({ agents, onClose, onWorks, onPlugins, onTopi
                   <div className="storage-line">
                     {e.category === "works" && <button onClick={onWorks}>{L("前往作品库", "Open works")}</button>}
                     {e.category === "plugins" && <button onClick={onPlugins}>{L("前往插件设置", "Plugin settings")}</button>}
-                    {e.topicId && <button onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}
                   </div>
                 </div>}
               </div>;
