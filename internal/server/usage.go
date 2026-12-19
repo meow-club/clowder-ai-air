@@ -217,8 +217,12 @@ func accountViewToQuotaCard(acc accounts.AccountView, provider, fallbackName str
 		accountLabel = strings.TrimSpace(acc.User)
 	}
 	alias := strings.TrimSpace(acc.Alias)
-	if alias == accountLabel {
+	if alias == accountLabel || alias == strings.TrimSpace(acc.User) || alias == strings.TrimSpace(acc.Email) {
 		alias = ""
+	}
+	var until *time.Time
+	if acc.Until != nil && acc.Until.After(time.Now().UTC()) {
+		until = acc.Until
 	}
 	card := usage.QuotaCard{
 		Provider:  provider,
@@ -228,7 +232,7 @@ func accountViewToQuotaCard(acc accounts.AccountView, provider, fallbackName str
 		Alias:     alias,
 		Active:    &active,
 		Plan:      strings.TrimSpace(acc.Plan),
-		Until:     acc.Until,
+		Until:     until,
 		Windows:   []usage.QuotaWindow{},
 	}
 	if acc.Lapsed != "" {
@@ -468,20 +472,29 @@ func (s *Server) enrichQuotasWithAccounts(ctx context.Context, res usage.QuotasR
 					card.Account = strings.TrimSpace(acc.User)
 				}
 			}
-			if strings.TrimSpace(acc.Alias) != "" && strings.TrimSpace(acc.Alias) != strings.TrimSpace(card.Account) {
-				card.Alias = strings.TrimSpace(acc.Alias)
+			if accAlias := strings.TrimSpace(acc.Alias); accAlias != "" &&
+				accAlias != strings.TrimSpace(card.Account) &&
+				accAlias != strings.TrimSpace(acc.User) &&
+				accAlias != strings.TrimSpace(acc.Email) {
+				card.Alias = accAlias
 			}
-			if strings.TrimSpace(card.Plan) == "" {
-				if acc.Quota != nil && strings.TrimSpace(acc.Quota.Plan) != "" {
-					card.Plan = strings.TrimSpace(acc.Quota.Plan)
-				} else if strings.TrimSpace(acc.Plan) != "" {
-					card.Plan = strings.TrimSpace(acc.Plan)
+			vaultPlan := strings.TrimSpace(acc.Plan)
+			if acc.Quota != nil && strings.TrimSpace(acc.Quota.Plan) != "" {
+				vaultPlan = strings.TrimSpace(acc.Quota.Plan)
+			}
+			if vaultPlan != "" {
+				if strings.TrimSpace(card.Plan) == "" ||
+					strings.EqualFold(
+						strings.ReplaceAll(strings.TrimSpace(card.Plan), " ", ""),
+						strings.ReplaceAll(vaultPlan, " ", ""),
+					) {
+					card.Plan = vaultPlan
 				}
 			}
 			if card.Until == nil {
-				if acc.Quota != nil && acc.Quota.Until != nil {
+				if acc.Quota != nil && acc.Quota.Until != nil && acc.Quota.Until.After(now) {
 					card.Until = acc.Quota.Until
-				} else if acc.Until != nil {
+				} else if acc.Until != nil && acc.Until.After(now) {
 					card.Until = acc.Until
 				}
 			}

@@ -100,7 +100,7 @@ func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *tes
 	if len(enriched.Cards) != 4 {
 		t.Fatalf("expected 4 quota cards (2 codex + 2 agy), got %d: %+v", len(enriched.Cards), enriched.Cards)
 	}
-	if enriched.Cards[0].Provider != "codex" || enriched.Cards[0].AccountID != c1.ID {
+	if enriched.Cards[0].Provider != "codex" || enriched.Cards[0].AccountID != c1.ID || enriched.Cards[0].Alias != "" {
 		t.Fatalf("card[0] mismatch: %+v", enriched.Cards[0])
 	}
 	if enriched.Cards[1].Provider != "codex" || enriched.Cards[1].AccountID != c2.ID {
