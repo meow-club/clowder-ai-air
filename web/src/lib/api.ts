@@ -949,7 +949,7 @@ export interface WorktreeEntry {
   branch: string;
   head?: string;
   isMain: boolean;
-  lifecycle: "main" | "working" | "pending" | "merged";
+  lifecycle: "main" | "working" | "pending" | "merged" | "locked" | "check_failed";
   removable: boolean;
   prunable?: boolean;
   topicId?: string;
@@ -1490,6 +1490,18 @@ export interface StartLegacyMigrationResponse {
   source: LegacySource;
 }
 
+export interface WorktreeCleanupResult {
+  targetId: string;
+  removed: boolean;
+  reason?: string;
+  file?: string;
+  pid?: number;
+  process?: string;
+  probeUnavailable?: boolean;
+  topicId?: string;
+  agentIds?: string[];
+}
+
 export interface StorageEntry {
   group: "clowder" | "worktrees" | "cli";
   path: string;
@@ -1530,6 +1542,11 @@ export const api = {
   cancelStorage: () => req<StorageSnapshot>("/api/v1/storage/scan/cancel", { method: "POST" }),
   revealStorage: (path: string) => req<void>("/api/v1/storage/reveal", {
     method: "POST", body: JSON.stringify({ path }),
+  }),
+  cleanWorktrees: (entries: StorageEntry[]) => req<{ freedBytes: number; results: WorktreeCleanupResult[] }>("/api/v1/storage/clean-worktrees", {
+    method: "POST", body: JSON.stringify({ targets: entries.map(e => ({
+      kind: e.cleanKind, targetId: e.cleanTargetId, projectId: e.projectId,
+    })) }),
   }),
   cleanStorage: (entry: StorageEntry) => req<{ freedBytes: number }>("/api/v1/storage/clean", {
     method: "POST", body: JSON.stringify({

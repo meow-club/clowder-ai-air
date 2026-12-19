@@ -270,6 +270,8 @@ export function WorktreePopover({
       tagNode = <span className="wt-tag is-main">{L("主仓", "Main")}</span>;
     } else if (wt.lifecycle === "merged") {
       tagNode = <span className="wt-tag is-merged">{L("已合并", "Merged")}</span>;
+    } else if (wt.lifecycle === "locked" || wt.lifecycle === "check_failed") {
+      tagNode = <span className="wt-tag is-pending">{wt.lifecycle === "locked" ? L("Git 已锁定", "Git locked") : L("无法核实状态", "Check failed")}</span>;
     } else if (wt.lifecycle === "pending") {
       tagNode = <span className="wt-tag is-pending">{L("待合并", "Pending")}</span>;
     }

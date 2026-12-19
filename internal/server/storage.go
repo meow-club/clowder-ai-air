@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -82,7 +83,7 @@ func (s *Server) removeStorageWorktree(ctx context.Context, e storage.Entry) err
 		if p.ID != e.ProjectID {
 			continue
 		}
-		v := s.inspectProjectWorktrees(ctx, p, "")
+		v := s.inspectWorktrees(ctx, p, "", e.Path)
 		main := p.Path
 		for _, wt := range v.Worktrees {
 			if wt.IsMain {
@@ -90,9 +91,22 @@ func (s *Server) removeStorageWorktree(ctx context.Context, e storage.Entry) err
 			}
 		}
 		for _, wt := range v.Worktrees {
-			if procutil.SamePath(wt.Path, e.Path) && !wt.IsMain && wt.Removable && !wt.Prunable {
-				return removeWorktree(ctx, main, v.MainBranch, wt)
+			if !procutil.SamePath(wt.Path, e.Path) || wt.IsMain || wt.Prunable {
+				continue
 			}
+			if !wt.Removable {
+				r := storage.WorktreeResult{Reason: wt.Lifecycle, TopicID: wt.TopicID}
+				for _, a := range wt.Agents {
+					if a.Working {
+						r.AgentIDs = append(r.AgentIDs, a.AgentID)
+					}
+				}
+				return &storage.WorktreeError{WorktreeResult: r, Err: storage.ErrUnsafe}
+			}
+			if err := removeWorktree(ctx, main, v.MainBranch, wt); err != nil {
+				return storage.DiagnoseRemoval(ctx, e.Path, err)
+			}
+			return nil
 		}
 	}
 	return storage.ErrUnsafe
@@ -113,6 +127,7 @@ func (s *Server) registerStorage() {
 		writeJSON(w, 200, s.storage.Snapshot())
 	})
 	s.mux.HandleFunc("POST /api/v1/storage/reveal", s.storageAction)
+	s.mux.HandleFunc("POST /api/v1/storage/clean-worktrees", s.storageAction)
 	s.mux.HandleFunc("POST /api/v1/storage/clean", s.storageAction)
 }
 
@@ -123,6 +138,27 @@ func localStorageRequest(r *http.Request) bool {
 func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 	if !localStorageRequest(r) {
 		writeErr(w, 403, storage.ErrUnsafe)
+		return
+	}
+	if r.URL.Path == "/api/v1/storage/clean-worktrees" {
+		var req struct {
+			Targets []storage.Target `json:"targets"`
+		}
+		defer r.Body.Close()
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		result, err := s.storage.CleanWorktrees(r.Context(), s.storageSources(), req.Targets)
+		if errors.Is(err, storage.ErrInvalidTargets) {
+			writeErr(w, 400, err)
+		} else if err != nil {
+			writeErr(w, 409, err)
+		} else {
+			writeJSON(w, 200, result)
+		}
 		return
 	}
 	var freed int64

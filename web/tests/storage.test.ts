@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { storageRows, storageSize } from "../src/lib/storage.ts";
+import { mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import type { StorageEntry } from "../src/lib/api.ts";
+
+test("batch cleanup includes only visible worktrees with scan credentials", () => {
+  const row = { group: "worktrees", cleanKind: "merged_worktree", projectId: "project", cleanTargetId: "a",
+    category: "", path: "/repo/a", name: "feature" } as StorageEntry;
+  const entries = [row, { ...row, name: "hidden", cleanTargetId: "b" }, { ...row, cleanTargetId: "" }];
+  assert.deepEqual(mergedWorktrees(storageRows(entries, "", "feature", false)), [row]);
+  assert.deepEqual(mergedWorktrees(storageRows(entries, "cli", "", true)), []);
+});
 
 test("storage combines group, localized name, path and safe cleanup filters without reordering the snapshot", () => {
   const entries = [
