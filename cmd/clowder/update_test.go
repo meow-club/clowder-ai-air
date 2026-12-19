@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
@@ -126,6 +129,8 @@ func TestMaybeRestartAfterUpdateUsesCLOWDERAPIURLForHotHandover(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/health":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": "v2.0.27"})
+		case "/api/v1/agents", "/api/v1/accounts":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case "/api/v1/local/handover":
 			handoverCalled = true
 			_ = json.NewDecoder(r.Body).Decode(&gotReq)
@@ -150,7 +155,7 @@ func TestMaybeRestartAfterUpdateUsesCLOWDERAPIURLForHotHandover(t *testing.T) {
 	emptyDB := filepath.Join(t.TempDir(), "clowder.db")
 
 	var out bytes.Buffer
-	if err := maybeRestartAfterUpdate("/tmp/clowder-new", emptyDB, false, "v2.0.28", false, nil, false, &out); err != nil {
+	if err := maybeRestartAfterUpdate("/tmp/clowder-new", emptyDB, false, "v2.0.28", false, nil, false, "", &out); err != nil {
 		t.Fatalf("maybeRestartAfterUpdate: %v", err)
 	}
 	if !handoverCalled {
@@ -201,5 +206,109 @@ func TestRunRestartCLIUsesCLOWDERAPIURLForHotHandover(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "热重启完成") {
 		t.Fatalf("unexpected restart output: %q", out.String())
+	}
+}
+
+func TestProbeUpdatedServerHealthDetectsDeadlockedEndpoint(t *testing.T) {
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/health", "/api/v1/agents":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/v1/accounts":
+			select {
+			case <-unblock:
+			case <-r.Context().Done():
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	err := probeUpdatedServerHealth(srv.URL, 400*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected probeUpdatedServerHealth to fail when /api/v1/accounts hangs")
+	}
+	if !strings.Contains(err.Error(), "/api/v1/accounts") {
+		t.Fatalf("expected error to mention /api/v1/accounts, got %v", err)
+	}
+}
+
+func TestMaybeRestartAfterUpdateRollsBackOnHealthProbeFailure(t *testing.T) {
+	if !handoff.Supported() {
+		t.Skip("hot handover is Unix-only")
+	}
+	origTimeout := postUpdateProbeTimeout
+	postUpdateProbeTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { postUpdateProbeTimeout = origTimeout })
+
+	binDir := t.TempDir()
+	targetBin := filepath.Join(binDir, "clowder")
+	backupBin := targetBin + ".prev"
+	if err := os.WriteFile(targetBin, []byte("new-broken-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backupBin, []byte("old-good-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var handovers []server.HandoverRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		case "/api/v1/agents":
+			_ = json.NewEncoder(w).Encode(map[string]any{"agents": []any{}})
+		case "/api/v1/accounts":
+			http.Error(w, "deadlocked", http.StatusInternalServerError)
+		case "/api/v1/local/handover":
+			var req server.HandoverRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			handovers = append(handovers, req)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(server.HandoverResult{
+				Status:     "ok",
+				Addr:       r.Host,
+				OldPID:     101,
+				NewPID:     202,
+				OldVersion: "v2.0.28",
+				NewVersion: "v2.0.29",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("CLOWDER_API_URL", srv.URL)
+	emptyDB := filepath.Join(t.TempDir(), "clowder.db")
+
+	var out bytes.Buffer
+	err := maybeRestartAfterUpdate(targetBin, emptyDB, false, "v2.0.29", false, nil, false, backupBin, &out)
+	if err == nil {
+		t.Fatalf("expected error after health probe failure & rollback, output=%q", out.String())
+	}
+	if !strings.Contains(err.Error(), "已自动回滚") {
+		t.Fatalf("expected rollback message in error, got %v", err)
+	}
+	restored, readErr := os.ReadFile(targetBin)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(restored) != "old-good-bin" {
+		t.Fatalf("expected targetBin rolled back to old-good-bin, got %q", string(restored))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(handovers) != 2 {
+		t.Fatalf("expected 2 handover requests (update + rollback), got %d: %+v", len(handovers), handovers)
+	}
+	if handovers[0].Reason != "clowder update" || handovers[1].Reason != "clowder update rollback" {
+		t.Fatalf("unexpected handover reasons: %+v", handovers)
 	}
 }
