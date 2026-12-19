@@ -86,6 +86,9 @@ func TestEnglishSystemAndTurnPromptSecurityAndLanguageDirective(t *testing.T) {
 		"Name: Spots (@Spots, member ID: `antigravity`)",
 		"CLOWDER_LOCALE",
 		"handoff",
+		"must be saved to a file and published to Clowder's Global Works Gallery",
+		"Inline previews, external web pages, or MCP publish links cannot substitute for publishing",
+		"Verify the command output after publishing",
 		"Reply and name topics in English by default",
 	} {
 		if !strings.Contains(sysEn, want) {
