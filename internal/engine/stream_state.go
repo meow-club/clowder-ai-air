@@ -6,9 +6,131 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+const (
+	maxToolProgressPreviewBytes  = 4 * 1024
+	maxToolProgressPreviewLines  = 40
+	toolProgressSSEThrottle      = 250 * time.Millisecond
+	toolProgressEmptySSEThrottle = time.Second
+)
+
+// clipToolProgressTail normalizes CRLF and keeps at most the trailing maxLines
+// lines and maxBytes UTF-8-safe bytes so live tool previews stay strictly bounded.
+func clipToolProgressTail(s string, maxBytes, maxLines int) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if maxLines > 0 {
+		// Treat a single trailing newline as line terminator rather than an extra blank line.
+		trimmed := strings.TrimSuffix(s, "\n")
+		newlines := 0
+		for i := len(trimmed) - 1; i >= 0; i-- {
+			if trimmed[i] == '\n' {
+				newlines++
+				if newlines >= maxLines {
+					s = s[i+1:]
+					break
+				}
+			}
+		}
+	}
+	if maxBytes > 0 && len(s) > maxBytes {
+		start := len(s) - maxBytes
+		for start < len(s) && !utf8.RuneStart(s[start]) {
+			start++
+		}
+		s = s[start:]
+	}
+	return s
+}
+
+type toolProgressEmitter struct {
+	mu      sync.Mutex
+	closed  bool
+	publish func(payload map[string]any)
+	minGap  time.Duration
+	lastAt  map[string]time.Time
+	pending map[string]map[string]any
+	timer   *time.Timer
+}
+
+func newToolProgressEmitter(minGap time.Duration, publish func(payload map[string]any)) *toolProgressEmitter {
+	return &toolProgressEmitter{
+		publish: publish,
+		minGap:  minGap,
+		lastAt:  map[string]time.Time{},
+		pending: map[string]map[string]any{},
+	}
+}
+
+func (e *toolProgressEmitter) Emit(toolKey string, payload map[string]any, now time.Time) {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	if last, ok := e.lastAt[toolKey]; !ok || now.Sub(last) >= e.minGap {
+		e.lastAt[toolKey] = now
+		delete(e.pending, toolKey)
+		pub := e.publish
+		e.mu.Unlock()
+		if pub != nil {
+			pub(payload)
+		}
+		return
+	}
+	e.pending[toolKey] = payload
+	if e.timer == nil {
+		e.timer = time.AfterFunc(e.minGap, e.flushPending)
+	}
+	e.mu.Unlock()
+}
+
+func (e *toolProgressEmitter) Clear(toolKey string) {
+	e.mu.Lock()
+	delete(e.pending, toolKey)
+	delete(e.lastAt, toolKey)
+	e.mu.Unlock()
+}
+
+func (e *toolProgressEmitter) Stop() {
+	e.mu.Lock()
+	e.closed = true
+	if e.timer != nil {
+		e.timer.Stop()
+		e.timer = nil
+	}
+	e.pending = nil
+	e.mu.Unlock()
+}
+
+func (e *toolProgressEmitter) flushPending() {
+	e.mu.Lock()
+	e.timer = nil
+	if e.closed || len(e.pending) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	now := time.Now().UTC()
+	batch := make([]map[string]any, 0, len(e.pending))
+	for k, payload := range e.pending {
+		e.lastAt[k] = now
+		batch = append(batch, payload)
+		delete(e.pending, k)
+	}
+	pub := e.publish
+	e.mu.Unlock()
+	if pub != nil {
+		for _, payload := range batch {
+			pub(payload)
+		}
+	}
+}
 
 // streamBuffer holds the live in-memory output of a single streaming agent message
 // so topic switches and REST resyncs receive full intermediate steps and text immediately.
@@ -223,6 +345,20 @@ func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID strin
 
 func (sb *streamBuffer) appendToolEvent(ev store.ToolEvent) (int64, store.ToolEvent) {
 	sb.mu.Lock()
+	if ev.Type == "tool_result" {
+		// Clear transient live preview from the paired tool_use so persisted
+		// tool_use/tool_result pairs never duplicate output bytes.
+		for i := len(sb.toolEvents) - 1; i >= 0; i-- {
+			cand := &sb.toolEvents[i]
+			if cand.Type != "tool_use" {
+				continue
+			}
+			if (ev.ID != "" && cand.ID == ev.ID) || (ev.ID == "" && (ev.ToolName == "" || cand.ToolName == ev.ToolName)) {
+				cand.Output = ""
+				break
+			}
+		}
+	}
 	ev.TextOffset = sb.utf16Len
 	sb.toolEvents = append(sb.toolEvents, ev)
 	if sb.content.Len() > 0 {
@@ -233,6 +369,66 @@ func (sb *streamBuffer) appendToolEvent(ev store.ToolEvent) (int64, store.ToolEv
 	sb.dirty = true
 	sb.mu.Unlock()
 	return rev, ev
+}
+
+func (sb *streamBuffer) updateToolProgress(toolID, chunk string, replace bool) (rev int64, preview string, updated bool) {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	targetIdx := -1
+	if toolID != "" {
+		// Ignore progress if a matching tool_result already landed.
+		for i := len(sb.toolEvents) - 1; i >= 0; i-- {
+			ev := sb.toolEvents[i]
+			if ev.ID != toolID {
+				continue
+			}
+			if ev.Type == "tool_result" {
+				return sb.rev, "", false
+			}
+			if ev.Type == "tool_use" {
+				targetIdx = i
+				break
+			}
+		}
+	} else {
+		// Fallback when adapter omitted toolCallId: attach to the latest still-running tool_use.
+		completed := map[string]bool{}
+		for i := len(sb.toolEvents) - 1; i >= 0; i-- {
+			ev := sb.toolEvents[i]
+			if ev.Type == "tool_result" {
+				if ev.ID != "" {
+					completed[ev.ID] = true
+				} else {
+					break
+				}
+				continue
+			}
+			if ev.Type == "tool_use" {
+				if ev.ID != "" && completed[ev.ID] {
+					continue
+				}
+				targetIdx = i
+				break
+			}
+		}
+	}
+	if targetIdx < 0 {
+		return sb.rev, "", false
+	}
+
+	var next string
+	if replace {
+		next = clipToolProgressTail(chunk, maxToolProgressPreviewBytes, maxToolProgressPreviewLines)
+	} else {
+		next = clipToolProgressTail(sb.toolEvents[targetIdx].Output+chunk, maxToolProgressPreviewBytes, maxToolProgressPreviewLines)
+	}
+	if next == sb.toolEvents[targetIdx].Output {
+		return sb.rev, next, false
+	}
+	sb.toolEvents[targetIdx].Output = next
+	sb.rev++
+	sb.dirty = true
+	return sb.rev, next, true
 }
 
 func (sb *streamBuffer) hasProgress() bool {
@@ -453,18 +649,28 @@ func (seg *runSegment) rotateLocked(triggerMsgID string) {
 	seg.allMsgIDs = append(seg.allMsgIDs, newMsg.ID)
 	seg.toolUseIDs = map[string]bool{}
 
+	var startedAt, lastEventAt time.Time
 	if seg.slot != nil {
 		seg.eng.mu.Lock()
 		seg.slot.activeMsgID = newMsg.ID
 		seg.slot.liveTail = ""
+		startedAt = seg.slot.startedAt
+		lastEventAt = seg.slot.lastEventAt
 		seg.eng.mu.Unlock()
 	}
 
 	seg.eng.broker.Publish(seg.topicID, SSEEvent{Type: "message_done", Data: sealed})
 	seg.eng.broker.Publish(seg.topicID, SSEEvent{Type: "message_created", Data: newMsg})
+	statusData := map[string]any{"agentId": seg.agentID, "status": "working", "messageId": newMsg.ID}
+	if !startedAt.IsZero() {
+		statusData["startedAt"] = startedAt.Format(time.RFC3339Nano)
+	}
+	if !lastEventAt.IsZero() {
+		statusData["lastEventAt"] = lastEventAt.Format(time.RFC3339Nano)
+	}
 	seg.eng.broker.Publish(seg.topicID, SSEEvent{
 		Type: "agent_status",
-		Data: map[string]any{"agentId": seg.agentID, "status": "working", "messageId": newMsg.ID},
+		Data: statusData,
 	})
 }
 
@@ -570,6 +776,16 @@ func (seg *runSegment) appendToolUse(ev store.ToolEvent) (msgID string, rev int6
 	rev, stamped = seg.sb.appendToolEvent(ev)
 	seg.sb.requestFlush()
 	return seg.msg.ID, rev, stamped
+}
+
+func (seg *runSegment) updateToolProgress(toolID, chunk string, replace bool) (msgID string, rev int64, preview string, updated bool) {
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	if seg.closed || seg.sb == nil {
+		return "", 0, "", false
+	}
+	rev, preview, updated = seg.sb.updateToolProgress(toolID, chunk, replace)
+	return seg.msg.ID, rev, preview, updated
 }
 
 func (seg *runSegment) appendToolResult(ev store.ToolEvent) (msgID string, rev int64, stamped store.ToolEvent) {

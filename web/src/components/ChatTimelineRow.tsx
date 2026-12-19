@@ -17,7 +17,9 @@ import {
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { STATUS_META, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { resolveAgentLastEventMs } from "../lib/agentSilence";
+import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import {
   copyImageUrlToClipboard,
   getAttachmentCopyText,
@@ -259,6 +261,7 @@ interface TimelineMessageRowProps {
   runtimeEffortBadge?: string;
   runtimeEffortTier?: EffortTier | null;
   runtimeEffortOverridden?: boolean;
+  agentRuntimeState?: ActiveAgentState;
   works?: readonly Work[];
   worksById?: Map<string, Work>;
   triggerMsg?: Message;
@@ -299,6 +302,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   runtimeEffortBadge,
   runtimeEffortTier,
   runtimeEffortOverridden = false,
+  agentRuntimeState,
   works,
   worksById,
   triggerMsg,
@@ -327,6 +331,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const fileActions = useFileActions();
   const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
   const attCopyTimerRef = useRef<number | null>(null);
+  const isAgentStreaming = m.senderType === "agent" && m.status === "streaming";
+  const agentLastEventMs = isAgentStreaming
+    ? resolveAgentLastEventMs(agentRuntimeState, m)
+    : null;
+  const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
 
   useEffect(() => {
     return () => {
@@ -754,6 +763,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
   const timelineBlocks = buildMessageTimeline(m);
   const isWaitingFirstToken = m.status === "streaming" && timelineBlocks.length === 0;
+  const trailingBlock = timelineBlocks.length > 0 ? timelineBlocks[timelineBlocks.length - 1] : null;
+  const hasLiveTrailingSteps = Boolean(
+    m.status === "streaming" && trailingBlock && trailingBlock.kind === "steps",
+  );
   const inTok = m.usage?.inputTokens ?? 0;
   const outTok = m.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(m.usage && (inTok || outTok));
@@ -867,6 +880,10 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               </span>
             )}
             <span className="msg-meta">{formatTime(m.createdAt)}</span>
+            {m.status === "streaming" &&
+              !isWaitingFirstToken &&
+              !hasLiveTrailingSteps &&
+              silentHint && <span className="msg-meta msg-silent-meta">{silentHint}</span>}
             {m.routingNote?.startsWith("proactive") && (
               <span className="msg-proactive-pill">主动</span>
             )}
@@ -970,6 +987,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 hasBodyAfter={block.hasTrailingContent}
                 showFooterMeta={block.isLastSteps}
                 elapsedMs={block.elapsedMs}
+                silentHint={m.status === "streaming" && isTrailingBlock ? silentHint : undefined}
               />
             );
           }
@@ -1028,6 +1046,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             <i />
             <i />
             <i />
+            {silentHint && <span className="msg-wait-silent">{silentHint}</span>}
           </div>
         )}
 

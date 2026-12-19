@@ -98,6 +98,7 @@ import {
   getCLIUpdateState,
   subscribeCLIUpdateState,
 } from "./lib/cliUpdate";
+import { touchActiveAgentEvent } from "./lib/agentSilence";
 import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
 import { type BrowsingWorktree } from "./components/WorktreePopover";
@@ -106,6 +107,7 @@ import {
   api,
   subscribeGlobalEvents,
   subscribeTopicEvents,
+  type ActiveAgentState,
   type Agent,
   type Approval,
   type CatCafePreset,
@@ -281,6 +283,7 @@ export function App() {
     loaded: boolean;
   }>({ topicId: null, items: [], loaded: false });
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [activeAgentStates, setActiveAgentStates] = useState<Record<string, ActiveAgentState>>({});
   const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [workbenchByTopic, setWorkbenchByTopic] = useState<Record<string, TopicWorkbench>>(
@@ -1224,6 +1227,7 @@ export function App() {
     if (!activeTopicId) {
       setTopicMessages({ topicId: null, items: [], loaded: false });
       setActiveAgents([]);
+      setActiveAgentStates({});
       setTopicQueue(null);
       return;
     }
@@ -1237,7 +1241,11 @@ export function App() {
     };
 
     const topicCacheKey = `${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`;
-    const cachedTopic = getCached<{ items: Message[]; activeAgents: string[] }>(topicCacheKey);
+    const cachedTopic = getCached<{
+      items: Message[];
+      activeAgents: string[];
+      activeAgentStates?: Record<string, ActiveAgentState>;
+    }>(topicCacheKey);
     setTopicMessages((prev) => {
       if (prev.topicId === topicId) return prev;
       if (cachedTopic) {
@@ -1246,6 +1254,7 @@ export function App() {
       return { topicId, items: [], loaded: false };
     });
     setActiveAgents(cachedTopic ? cachedTopic.activeAgents : []);
+    setActiveAgentStates(cachedTopic?.activeAgentStates ?? {});
     setTopicQueue((prev) => (prev?.topicId === topicId ? prev : null));
 
     const syncMessagesSnapshot = async (): Promise<boolean> => {
@@ -1260,9 +1269,10 @@ export function App() {
           activeSync = null;
         }
         const items = reconcileTopicMessagesSnapshot(msgRes.messages, buffered);
+        const nextStates = msgRes.activeAgentStates ?? {};
         setCached(
           topicCacheKey,
-          { items, activeAgents: msgRes.activeAgents },
+          { items, activeAgents: msgRes.activeAgents, activeAgentStates: nextStates },
           { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
         );
         setTopicMessages({
@@ -1271,6 +1281,7 @@ export function App() {
           loaded: true,
         });
         setActiveAgents(msgRes.activeAgents);
+        setActiveAgentStates(nextStates);
         if (msgRes.queue) {
           setTopicQueue(msgRes.queue);
         }
@@ -1303,10 +1314,18 @@ export function App() {
         if (prev.topicId !== topicId) return prev;
         const nextItems = applyTopicStreamEvent(prev.items, ev);
         if (prev.loaded) {
-          const prevCached = getCached<{ items: Message[]; activeAgents: string[] }>(topicCacheKey);
+          const prevCached = getCached<{
+            items: Message[];
+            activeAgents: string[];
+            activeAgentStates?: Record<string, ActiveAgentState>;
+          }>(topicCacheKey);
           setCached(
             topicCacheKey,
-            { items: nextItems, activeAgents: prevCached?.activeAgents ?? [] },
+            {
+              items: nextItems,
+              activeAgents: prevCached?.activeAgents ?? [],
+              activeAgentStates: prevCached?.activeAgentStates,
+            },
             { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
           );
         }
@@ -1358,12 +1377,24 @@ export function App() {
         },
         onDelta: (d) => {
           dispatchStreamEvent({ type: "delta", delta: d });
+          setActiveAgentStates((prev) =>
+            touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
+          );
         },
         onToolEvent: (d) => {
           dispatchStreamEvent({ type: "tool_event", data: d });
+          setActiveAgentStates((prev) =>
+            touchActiveAgentEvent(prev, d.agentId, d.event.timestamp, d.messageId),
+          );
           if (d.event.type === "tool_use") {
             scheduleWorktreeRefresh(topicId);
           }
+        },
+        onToolProgress: (d) => {
+          dispatchStreamEvent({ type: "tool_progress", data: d });
+          setActiveAgentStates((prev) =>
+            touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
+          );
         },
         onMessageWorksUpdated: ({ messageId, workRefs }) => {
           dispatchStreamEvent({
@@ -1417,6 +1448,25 @@ export function App() {
             if (st.status === "working") set.add(st.agentId);
             else set.delete(st.agentId);
             return Array.from(set);
+          });
+          setActiveAgentStates((prev) => {
+            if (st.status !== "working") {
+              if (!(st.agentId in prev)) return prev;
+              const next = { ...prev };
+              delete next[st.agentId];
+              return next;
+            }
+            const cur = prev[st.agentId];
+            return {
+              ...prev,
+              [st.agentId]: {
+                agentId: st.agentId,
+                messageId: st.messageId ?? cur?.messageId,
+                activity: cur?.activity,
+                startedAt: st.startedAt ?? cur?.startedAt,
+                lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
+              },
+            };
           });
           scheduleWorktreeRefresh(topicId);
         },
@@ -2176,6 +2226,7 @@ export function App() {
               agents={agents}
               harnesses={harnesses}
               activeAgents={activeAgents}
+              activeAgentStates={activeAgentStates}
               queue={topicQueue}
               onQueueChange={(next) => setTopicQueue(next)}
               sceneOpen={

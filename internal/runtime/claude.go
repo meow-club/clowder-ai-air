@@ -350,9 +350,17 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		IsError    bool     `json:"is_error"`
 		Result     string   `json:"result"`
 		Errors     []string `json:"errors"`
-		TotalCost  float64  `json:"total_cost_usd"`
-		DurationMS int64    `json:"duration_ms"`
-		Usage      *struct {
+		TotalCost     float64         `json:"total_cost_usd"`
+		DurationMS    int64           `json:"duration_ms"`
+		Attempt       int             `json:"attempt"`
+		MaxRetries    int             `json:"max_retries"`
+		RetryDelayMS  int64           `json:"retry_delay_ms"`
+		Error         json.RawMessage `json:"error"`
+		ToolUseID     string          `json:"tool_use_id"`
+		ToolName      string          `json:"tool_name"`
+		Content       json.RawMessage `json:"content"`
+		Output        json.RawMessage `json:"output"`
+		Usage         *struct {
 			InputTokens              int `json:"input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			CacheReadTokens          int `json:"cache_read_tokens"`
@@ -444,7 +452,40 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		if env.Subtype == "init" && env.SessionID != "" {
 			p.emittedSessionInit = true
 			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: model})
+		} else if env.Subtype == "api_retry" {
+			errMsg, _ := extractToolResultTextAndImages(env.Error)
+			if errMsg == "" {
+				errMsg = compactJSONOrEmpty(env.Error)
+			}
+			emit(Event{
+				Kind:             EventRetry,
+				RetryPhase:       "start",
+				RetryAttempt:     env.Attempt,
+				RetryMaxAttempts: env.MaxRetries,
+				RetryDelayMS:     env.RetryDelayMS,
+				Err:              strings.TrimSpace(errMsg),
+			})
 		}
+	case "tool_progress":
+		rawOut := env.Content
+		if len(bytes.TrimSpace(rawOut)) == 0 {
+			rawOut = env.Output
+		}
+		out, _ := extractToolResultTextAndImages(rawOut)
+		if out == "" {
+			out = compactJSONOrEmpty(rawOut)
+		}
+		toolName := strings.TrimSpace(env.ToolName)
+		if toolName == "" && p.toolNames != nil {
+			toolName = p.toolNames[env.ToolUseID]
+		}
+		emit(Event{
+			Kind:              EventToolProgress,
+			ToolUseID:         env.ToolUseID,
+			ToolName:          toolName,
+			ToolOutput:        out,
+			ToolOutputReplace: true,
+		})
 	case "stream_event":
 		if env.Event == nil {
 			return false

@@ -544,6 +544,54 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 			}
 		}
 
+	case "item/commandExecution/outputDelta", "item/command_execution/output_delta":
+		var v struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		if json.Unmarshal(params, &v) == nil && (v.Delta != "" || v.ItemID != "") {
+			emit(Event{
+				Kind:              EventToolProgress,
+				ToolUseID:         v.ItemID,
+				ToolName:          "shell",
+				ToolOutput:        v.Delta,
+				ToolOutputReplace: false,
+			})
+		}
+
+	case "item/fileChange/outputDelta", "item/file_change/output_delta":
+		var v struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		if json.Unmarshal(params, &v) == nil && (v.Delta != "" || v.ItemID != "") {
+			emit(Event{
+				Kind:              EventToolProgress,
+				ToolUseID:         v.ItemID,
+				ToolName:          "file_change",
+				ToolOutput:        v.Delta,
+				ToolOutputReplace: false,
+			})
+		}
+
+	case "item/mcpToolCall/progress", "item/mcp_tool_call/progress":
+		var v struct {
+			ItemID  string `json:"itemId"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(params, &v) == nil && (v.Message != "" || v.ItemID != "") {
+			out := strings.TrimSpace(v.Message)
+			if out != "" {
+				out += "\n"
+			}
+			emit(Event{
+				Kind:              EventToolProgress,
+				ToolUseID:         v.ItemID,
+				ToolOutput:        out,
+				ToolOutputReplace: false,
+			})
+		}
+
 	case "item/completed":
 		var v struct {
 			Item struct {
@@ -740,6 +788,11 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 				msg = v.Error.Message
 			}
 			if strings.HasPrefix(msg, "Reconnecting...") {
+				emit(Event{
+					Kind:       EventRetry,
+					RetryPhase: "start",
+					Text:       msg,
+				})
 				return false
 			}
 			if msg == "" {

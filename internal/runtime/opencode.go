@@ -42,6 +42,7 @@ func (r *OpenCodeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 
 type opencodeStreamParser struct {
 	sessionEmitted bool
+	emittedToolIDs map[string]bool
 	model          string
 	accIn          int
 	accOut         int
@@ -132,22 +133,33 @@ func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 		if env.Part == nil {
 			return
 		}
+		if p.emittedToolIDs == nil {
+			p.emittedToolIDs = map[string]bool{}
+		}
 		name := strings.TrimSpace(env.Part.Tool)
 		if name == "" {
 			name = "tool"
 		}
 		var inputStr string
+		var st string
 		if env.Part.State != nil {
 			inputStr = compactJSONOrEmpty(env.Part.State.Input)
+			st = strings.ToLower(strings.TrimSpace(env.Part.State.Status))
 		}
-		emit(Event{
-			Kind:      EventToolUse,
-			ToolUseID: env.Part.CallID,
-			ToolName:  name,
-			ToolInput: inputStr,
-		})
+		callID := env.Part.CallID
+		alreadyEmitted := callID != "" && p.emittedToolIDs[callID]
+		if !alreadyEmitted {
+			if callID != "" {
+				p.emittedToolIDs[callID] = true
+			}
+			emit(Event{
+				Kind:      EventToolUse,
+				ToolUseID: callID,
+				ToolName:  name,
+				ToolInput: inputStr,
+			})
+		}
 		if env.Part.State != nil {
-			st := strings.ToLower(strings.TrimSpace(env.Part.State.Status))
 			if st == "completed" || st == "error" || st == "failed" {
 				toolStatus := "ok"
 				out := env.Part.State.Output
@@ -167,11 +179,19 @@ func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 				}
 				emit(Event{
 					Kind:       EventToolResult,
-					ToolUseID:  env.Part.CallID,
+					ToolUseID:  callID,
 					ToolName:   name,
 					ToolOutput: out,
 					ToolStatus: toolStatus,
 					ToolImages: imgs,
+				})
+			} else if alreadyEmitted || env.Part.State.Output != "" {
+				emit(Event{
+					Kind:              EventToolProgress,
+					ToolUseID:         callID,
+					ToolName:          name,
+					ToolOutput:        env.Part.State.Output,
+					ToolOutputReplace: true,
 				})
 			}
 		}

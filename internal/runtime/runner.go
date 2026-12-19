@@ -33,7 +33,9 @@ const (
 	EventTextDelta     EventKind = "text_delta"
 	EventThinkingDelta EventKind = "thinking_delta"
 	EventToolUse       EventKind = "tool_use"
+	EventToolProgress  EventKind = "tool_progress"
 	EventToolResult    EventKind = "tool_result"
+	EventRetry         EventKind = "retry"
 	EventUsage         EventKind = "usage"
 	EventError         EventKind = "error"
 	EventDone          EventKind = "done"
@@ -48,27 +50,33 @@ type ToolImage struct {
 }
 
 type Event struct {
-	Kind             EventKind
-	SessionID        string
-	Model            string
-	FromModel        string
-	ReasoningEffort  string
-	Text             string
-	ToolUseID        string
-	ToolName         string
-	ToolInput        string
-	ToolOutput       string
-	ToolStatus       string // ok | error
-	ToolExitCode     *int
-	ToolImages       []ToolImage
-	InputTokens      int
-	OutputTokens     int
-	CacheReadTokens  int
-	CacheWriteTokens int
-	ReasoningTokens  int
-	DurationMS       int64
-	CostUSD          float64
-	Err              string
+	Kind              EventKind
+	SessionID         string
+	Model             string
+	FromModel         string
+	ReasoningEffort   string
+	Text              string
+	ToolUseID         string
+	ToolName          string
+	ToolInput         string
+	ToolOutput        string
+	ToolOutputReplace bool   // true when EventToolProgress carries a cumulative snapshot instead of an append delta
+	ToolStatus        string // ok | error
+	ToolExitCode      *int
+	ToolImages        []ToolImage
+	RetryPhase        string // start | end (for EventRetry)
+	RetryAttempt      int
+	RetryMaxAttempts  int
+	RetryDelayMS      int64
+	RetrySuccess      bool
+	InputTokens       int
+	OutputTokens      int
+	CacheReadTokens   int
+	CacheWriteTokens  int
+	ReasoningTokens   int
+	DurationMS        int64
+	CostUSD           float64
+	Err               string
 }
 
 type Attachment struct {

@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { Agent, Message, ToolEvent, ToolImage } from "../lib/api";
+import { clipLivePreviewLines } from "../lib/agentSilence";
 import { formatStepDuration } from "../lib/messageTimeline";
 import { useFileActions } from "./FileContextMenu";
 import { RelayImage } from "./RelayImage";
@@ -363,7 +364,7 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
           const cand = items[j];
           if (
             cand.kind === "tool" &&
-            cand.rawOutput === "" &&
+            (cand.status === "running" || cand.rawOutput === "") &&
             (!ev.toolName || cand.toolName === ev.toolName)
           ) {
             matchIdx = j;
@@ -378,7 +379,7 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
       if (matchIdx !== undefined) {
         const target = items[matchIdx];
         if (target.kind === "tool") {
-          target.rawOutput = ev.output ?? target.rawOutput;
+          target.rawOutput = ev.output ?? "";
           if (ev.images && ev.images.length > 0) {
             target.images = target.images ? [...target.images, ...ev.images] : [...ev.images];
           }
@@ -580,6 +581,7 @@ interface ProcessStepRowProps {
   onToggle: () => void;
   topicId: string;
   agents: Agent[];
+  silentHint?: string;
   onOpenFile: (path: string) => void;
   onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
 }
@@ -689,6 +691,7 @@ function ProcessStepRow({
   onToggle,
   topicId,
   agents,
+  silentHint,
   onOpenFile,
   onOpenLightbox,
 }: ProcessStepRowProps) {
@@ -700,6 +703,7 @@ function ProcessStepRow({
   // Default to "output" when a step produced images; otherwise keep "input" compact.
   const defaultTab: IOTab = hasInput && itemImages.length === 0 ? "input" : hasOutput ? "output" : "input";
   const [tab, setTab] = useState<IOTab>(defaultTab);
+  const [tabTouched, setTabTouched] = useState(false);
 
   const formattedInput = useMemo(
     () => (item.kind === "tool" ? formatInputPayload(item.category, item.rawInput) : null),
@@ -736,7 +740,10 @@ function ProcessStepRow({
       : undefined;
 
   const outputTabLabel = outputDiff ? "Diff" : "输出";
-  const activeTab: IOTab = tab;
+  const activeTab: IOTab =
+    !tabTouched && item.kind === "tool" && item.status === "running" && hasTextOutput
+      ? "all"
+      : tab;
   const showInput = activeTab === "input" || activeTab === "all";
   const showOutput = activeTab === "output" || activeTab === "all";
 
@@ -771,6 +778,7 @@ function ProcessStepRow({
                 className={`ps-subtab${activeTab === "input" ? " is-active" : ""}`}
                 onClick={(e) => {
                   e.stopPropagation();
+                  setTabTouched(true);
                   setTab("input");
                 }}
               >
@@ -783,6 +791,7 @@ function ProcessStepRow({
                 className={`ps-subtab${activeTab === "output" ? " is-active" : ""}`}
                 onClick={(e) => {
                   e.stopPropagation();
+                  setTabTouched(true);
                   setTab("output");
                 }}
               >
@@ -795,6 +804,7 @@ function ProcessStepRow({
                 className={`ps-subtab${activeTab === "all" ? " is-active" : ""}`}
                 onClick={(e) => {
                   e.stopPropagation();
+                  setTabTouched(true);
                   setTab("all");
                 }}
               >
@@ -806,7 +816,8 @@ function ProcessStepRow({
           {item.kind === "tool" && item.status === "running" && (
             <span className="ps-status-run">
               <span className="ps-pulse" aria-hidden="true" />
-              执行中
+              <span>执行中</span>
+              {silentHint && <span className="ps-status-silent">· {silentHint}</span>}
             </span>
           )}
           {item.kind === "tool" && item.status === "error" && (
@@ -897,7 +908,9 @@ function ProcessStepRow({
                         ? "变更 Diff"
                         : item.status === "error"
                           ? "输出（含错误）"
-                          : "输出"}
+                          : item.status === "running" && hasTextOutput
+                            ? "实时输出（最新尾部）"
+                            : "输出"}
                     </span>
                     {hasTextOutput && <CopyTextButton text={item.rawOutput} />}
                   </div>
@@ -954,6 +967,7 @@ export interface ProcessStepsProps {
   hasBodyAfter?: boolean;
   showFooterMeta?: boolean;
   elapsedMs?: number;
+  silentHint?: string;
 }
 
 export const ProcessSteps = memo(function ProcessSteps({
@@ -969,6 +983,7 @@ export const ProcessSteps = memo(function ProcessSteps({
   hasBodyAfter,
   showFooterMeta = true,
   elapsedMs,
+  silentHint,
 }: ProcessStepsProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
@@ -1012,6 +1027,16 @@ export const ProcessSteps = memo(function ProcessSteps({
   const isStreaming = effectiveStatus === "streaming";
   const hasBodyContent = hasBodyAfter ?? message.content.trim().length > 0;
   const summary = summarizeProcessTimeline(items, isStreaming, hasBodyContent, elapsedMs);
+  let runningTool: Extract<ProcessItem, { kind: "tool" }> | null = null;
+  for (const item of items) {
+    if (item.kind === "tool" && item.status === "running") {
+      runningTool = item;
+    }
+  }
+  const collapsedLiveTail =
+    summary.live && !groupOpen && runningTool?.rawOutput
+      ? clipLivePreviewLines(runningTool.rawOutput)
+      : "";
 
   const inTok = message.usage?.inputTokens ?? 0;
   const outTok = message.usage?.outputTokens ?? 0;
@@ -1032,8 +1057,17 @@ export const ProcessSteps = memo(function ProcessSteps({
         <ChevronRight size={13} className={`ps-chev${groupOpen ? " is-open" : ""}`} />
         {summary.live && <span className="ps-pulse" aria-hidden="true" />}
         <span className="ps-summary-text">{summary.text}</span>
+        {summary.live && silentHint && (
+          <span className="ps-summary-silent">{silentHint}</span>
+        )}
         {summary.meta && <span className="ps-summary-meta">{summary.meta}</span>}
       </button>
+
+      {collapsedLiveTail && (
+        <pre className="ps-live-tail" aria-label="工具实时输出预览">
+          {collapsedLiveTail}
+        </pre>
+      )}
 
       {groupImages.length > 0 && (
         <ToolImageGrid images={groupImages} onOpenLightbox={onOpenLightbox} />
@@ -1049,6 +1083,9 @@ export const ProcessSteps = memo(function ProcessSteps({
               onToggle={() => toggleStep(item.id)}
               topicId={topicId}
               agents={agents}
+              silentHint={
+                summary.live && runningTool && item.id === runningTool.id ? silentHint : undefined
+              }
               onOpenFile={onOpenFile}
               onOpenLightbox={onOpenLightbox}
             />

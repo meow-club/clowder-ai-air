@@ -13,7 +13,9 @@ import {
   Webhook,
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
-import type { Agent, Approval, Attachment, Message, Work } from "../lib/api";
+import type { ActiveAgentState, Agent, Approval, Attachment, Message, Work } from "../lib/api";
+import { resolveAgentLastEventMs } from "../lib/agentSilence";
+import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import { formatUserMessageCopyText, writeTextToClipboard } from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import type { EffortTier } from "../lib/topicEffort";
@@ -90,6 +92,7 @@ export interface MobileMessageItemProps {
   agent?: Agent;
   isLead: boolean;
   runtimeMeta?: AgentRuntimeBadgeMeta;
+  agentRuntimeState?: ActiveAgentState;
   topicId: string;
   agents: Agent[];
   agentById: Map<string, Agent>;
@@ -111,6 +114,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   agent,
   isLead,
   runtimeMeta,
+  agentRuntimeState,
   topicId,
   agents,
   agentById,
@@ -126,6 +130,11 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [preview, setPreview] = useState<{ id: string; version?: number; title: string } | null>(null);
+  const isAgentStreaming = msg.senderType === "agent" && msg.status === "streaming";
+  const agentLastEventMs = isAgentStreaming
+    ? resolveAgentLastEventMs(agentRuntimeState, msg)
+    : null;
+  const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
   const worksList = useMemo(
     () => (worksById ? Array.from(worksById.values()) : undefined),
     [worksById],
@@ -408,6 +417,10 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   // --- Agent Message (Full Desktop Parity: Runtime Model/Effort Badges, Interleaved Timeline, Steer Breaks, Works, Copy, Usage) ---
   const timelineBlocks = buildMessageTimeline(msg);
   const isWaitingFirstToken = msg.status === "streaming" && timelineBlocks.length === 0;
+  const trailingBlock = timelineBlocks.length > 0 ? timelineBlocks[timelineBlocks.length - 1] : null;
+  const hasLiveTrailingSteps = Boolean(
+    msg.status === "streaming" && trailingBlock && trailingBlock.kind === "steps",
+  );
   const fallbackRuntime = agent ? resolveFormattedAgentRuntime(agent) : null;
   const msgRuntime = resolveMessageRuntime(msg.usage, agent, undefined, {
     line: runtimeMeta?.line ?? fallbackRuntime?.fullText ?? "",
@@ -466,6 +479,10 @@ export const MobileMessageItem = memo(function MobileMessageItem({
 
         <div className="m-msg-agent-acts">
           <span className="m-msg-agent-time">{formatMsgTime(msg.createdAt)}</span>
+          {msg.status === "streaming" &&
+            !isWaitingFirstToken &&
+            !hasLiveTrailingSteps &&
+            silentHint && <span className="m-msg-agent-time">{silentHint}</span>}
           {msg.status === "interrupted" && (
             <span className="m-msg-interrupted">已中断</span>
           )}
@@ -514,7 +531,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       {isWaitingFirstToken && (
         <div className="m-msg-thinking">
           <span className="m-dot is-working" />
-          <span>正在思考…</span>
+          <span>{silentHint ? `正在思考… · ${silentHint}` : "正在思考…"}</span>
         </div>
       )}
 
@@ -536,6 +553,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               hasBodyAfter={block.hasTrailingContent}
               showFooterMeta={block.isLastSteps}
               elapsedMs={block.elapsedMs}
+              silentHint={msg.status === "streaming" && isTrailingBlock ? silentHint : undefined}
             />
           );
         }

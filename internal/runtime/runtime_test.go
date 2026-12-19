@@ -89,9 +89,9 @@ func TestCodexAppServerParser(t *testing.T) {
 	if !done {
 		t.Fatalf("expected turn/completed to signal done")
 	}
-	// SessionInit, ToolUse, ToolResult, TextDelta("First "), TextDelta("para"), TextDelta("\n\nSecond para"), Usage.
-	if len(events) != 7 {
-		t.Fatalf("expected 7 events (deduped streamed m1 & ignored reconnect), got %d: %+v", len(events), events)
+	// SessionInit, ToolUse, ToolResult, TextDelta("First "), TextDelta("para"), TextDelta("\n\nSecond para"), Retry(Reconnecting), Usage.
+	if len(events) != 8 {
+		t.Fatalf("expected 8 events (deduped streamed m1 & reconnect mapped to EventRetry), got %d: %+v", len(events), events)
 	}
 	if events[0].SessionID != "th-99" {
 		t.Fatalf("unexpected session init: %+v", events[0])
@@ -102,8 +102,11 @@ func TestCodexAppServerParser(t *testing.T) {
 	if events[5].Text != "\n\nSecond para" {
 		t.Fatalf("expected paragraph separator, got %q", events[5].Text)
 	}
-	if events[6].InputTokens != 80 || events[6].CacheReadTokens != 20 || events[6].OutputTokens != 40 {
-		t.Fatalf("unexpected usage: %+v", events[6])
+	if events[6].Kind != EventRetry || events[6].RetryPhase != "start" || events[6].Text != "Reconnecting... 1/3" {
+		t.Fatalf("expected reconnect mapped to EventRetry, got %+v", events[6])
+	}
+	if events[7].InputTokens != 80 || events[7].CacheReadTokens != 20 || events[7].OutputTokens != 40 {
+		t.Fatalf("unexpected usage: %+v", events[7])
 	}
 }
 

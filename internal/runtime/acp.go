@@ -1153,11 +1153,13 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 				p.emittedInputs[u.ToolCallID] = append(json.RawMessage(nil), u.RawInput...)
 			}
 		}
+		emittedNewUse := false
 		if u.ToolCallID != "" && p.emittedTools[u.ToolCallID] == "" {
 			if name == "" {
 				name = "tool"
 			}
 			p.emittedTools[u.ToolCallID] = name
+			emittedNewUse = true
 			emit(Event{
 				Kind:      EventToolUse,
 				ToolUseID: u.ToolCallID,
@@ -1219,6 +1221,23 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 				ToolStatus: toolStatus,
 				ToolImages: imgs,
 			})
+		} else {
+			out, _ := extractToolResultTextAndImages(u.Content)
+			if out == "" && len(u.RawOutput) > 0 {
+				out, _ = extractToolResultTextAndImages(u.RawOutput)
+				if out == "" {
+					out = compactJSONOrEmpty(u.RawOutput)
+				}
+			}
+			if out != "" || !emittedNewUse {
+				emit(Event{
+					Kind:              EventToolProgress,
+					ToolUseID:         u.ToolCallID,
+					ToolName:          name,
+					ToolOutput:        out,
+					ToolOutputReplace: true,
+				})
+			}
 		}
 	case "usage_update":
 		// Skip subagent-scoped duplicate usage frames when parent context is reported separately.

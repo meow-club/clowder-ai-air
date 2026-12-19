@@ -227,3 +227,83 @@ test("applyTopicStreamEvent merges live message_usage_updated reroute metadata o
   assert.equal(items[0].usage?.requestedModel, "gpt-6.3-astra");
   assert.equal(items[0].usage?.effortSource, "topic");
 });
+
+test("applyTopicStreamEvent updates in-flight tool_use output on tool_progress and ignores post-result updates", () => {
+  let items: Message[] = [
+    makeMsg({
+      id: "m1",
+      seq: 1,
+      status: "streaming",
+      streamRev: 1,
+      toolEvents: [
+        {
+          id: "call-1",
+          type: "tool_use",
+          toolName: "bash",
+          input: `{"command":"npm test"}`,
+          status: "pending",
+          timestamp: "2026-12-19T12:00:00.000Z",
+        },
+      ],
+    }),
+  ];
+
+  // Progress replaces live preview on the matching tool_use without duplicating entries.
+  items = applyTopicStreamEvent(items, {
+    type: "tool_progress",
+    data: {
+      messageId: "m1",
+      agentId: "pi",
+      toolUseId: "call-1",
+      output: "running test 1\nrunning test 2",
+      rev: 2,
+      timestamp: "2026-12-19T12:00:03.000Z",
+    },
+  });
+  assert.equal(items[0].toolEvents?.length, 1);
+  assert.equal(items[0].toolEvents?.[0].output, "running test 1\nrunning test 2");
+  assert.equal(items[0].streamRev, 2);
+
+  // Stale rev is deduplicated.
+  items = applyTopicStreamEvent(items, {
+    type: "tool_progress",
+    data: {
+      messageId: "m1",
+      agentId: "pi",
+      toolUseId: "call-1",
+      output: "stale",
+      rev: 2,
+    },
+  });
+  assert.equal(items[0].toolEvents?.[0].output, "running test 1\nrunning test 2");
+
+  // Once tool_result arrives, subsequent tool_progress for the same call is ignored.
+  items = applyTopicStreamEvent(items, {
+    type: "tool_event",
+    data: {
+      messageId: "m1",
+      agentId: "pi",
+      rev: 3,
+      event: {
+        id: "call-1",
+        type: "tool_result",
+        toolName: "bash",
+        output: "all tests passed",
+        status: "ok",
+        timestamp: "2026-12-19T12:00:05.000Z",
+      },
+    },
+  });
+  items = applyTopicStreamEvent(items, {
+    type: "tool_progress",
+    data: {
+      messageId: "m1",
+      agentId: "pi",
+      toolUseId: "call-1",
+      output: "late chunk",
+      rev: 4,
+    },
+  });
+  assert.equal(items[0].toolEvents?.length, 2);
+  assert.equal(items[0].toolEvents?.[1].output, "all tests passed");
+});

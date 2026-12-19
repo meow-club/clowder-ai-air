@@ -1396,8 +1396,9 @@ func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"topic":        tp,
-		"activeAgents": s.engine.ActiveAgents(tp.ID),
+		"topic":             tp,
+		"activeAgents":      s.engine.ActiveAgents(tp.ID),
+		"activeAgentStates": s.engine.ActiveAgentStates(tp.ID),
 	})
 }
 
@@ -1701,9 +1702,10 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
 	resp := map[string]any{
-		"messages":     msgs,
-		"activeAgents": s.engine.ActiveAgents(topicID),
-		"queue":        queueSnap,
+		"messages":          msgs,
+		"activeAgents":      s.engine.ActiveAgents(topicID),
+		"activeAgentStates": s.engine.ActiveAgentStates(topicID),
+		"queue":             queueSnap,
 	}
 	if limit > 0 || beforeSeq > 0 || compact {
 		resp["hasMore"] = hasMore

@@ -38,6 +38,7 @@ import {
   reconnectGlobalEvents,
   subscribeGlobalEvents,
   subscribeTopicEvents,
+  type ActiveAgentState,
   type Agent,
   type Approval,
   type CatCafePreset,
@@ -52,6 +53,7 @@ import {
   type UIStyle,
   type Work,
 } from "../lib/api";
+import { touchActiveAgentEvent } from "../lib/agentSilence";
 import { buildInboxPendingEntries, type InboxPendingEntry } from "../lib/inbox";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import { parseFileRefRange } from "../lib/mobileSheet";
@@ -209,6 +211,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [messagesTopicId, setMessagesTopicId] = useState("");
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [activeAgentStates, setActiveAgentStates] = useState<Record<string, ActiveAgentState>>({});
   const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
   const [topicWorks, setTopicWorks] = useState<Work[]>([]);
   const [topicApprovals, setTopicApprovals] = useState<Record<string, Approval>>({});
@@ -495,6 +498,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setMessages([]);
       setMessagesTopicId("");
       setActiveAgents([]);
+      setActiveAgentStates({});
       setTopicQueue(null);
       setTopicWorks([]);
       setHasMoreMessages(false);
@@ -508,6 +512,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setMessagesTopicId(tid);
       setTopicApprovals(cached.approvals);
       setActiveAgents(cached.activeAgents);
+      setActiveAgentStates({});
       setTopicQueue(cached.queue);
       setTopicWorks(cached.works);
       setHasMoreMessages(cached.hasMore);
@@ -516,6 +521,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       setMessages([]);
       setMessagesTopicId("");
       setActiveAgents([]);
+      setActiveAgentStates({});
       setTopicQueue(null);
       setTopicWorks([]);
       setHasMoreMessages(false);
@@ -539,6 +545,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           aprMap[a.id] = a;
         }
         const nextActive = res.activeAgents ?? [];
+        const nextStates = res.activeAgentStates ?? {};
         const nextQueue = res.queue ?? null;
         const nextWorks = worksRes.works ?? [];
         const nextHasMore = Boolean(res.hasMore);
@@ -547,6 +554,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
         setMessagesTopicId(tid);
         setTopicApprovals(aprMap);
         setActiveAgents(nextActive);
+        setActiveAgentStates(nextStates);
         setTopicQueue(nextQueue);
         setTopicWorks(nextWorks);
         setHasMoreMessages(nextHasMore);
@@ -577,9 +585,21 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       },
       onDelta: (d) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "delta", delta: d }));
+        setActiveAgentStates((prev) =>
+          touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
+        );
       },
       onToolEvent: (ev) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_event", data: ev }));
+        setActiveAgentStates((prev) =>
+          touchActiveAgentEvent(prev, ev.agentId, ev.event.timestamp, ev.messageId),
+        );
+      },
+      onToolProgress: (ev) => {
+        setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_progress", data: ev }));
+        setActiveAgentStates((prev) =>
+          touchActiveAgentEvent(prev, ev.agentId, ev.timestamp, ev.messageId),
+        );
       },
       onMessageWorksUpdated: (d) => {
         setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_works_updated", data: d }));
@@ -598,12 +618,32 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
       onMessageDeleted: ({ messageId }) => {
         setMessages((prev) => prev.filter((m) => m.id !== messageId));
       },
-      onAgentStatus: ({ agentId, status }) => {
+      onAgentStatus: (st) => {
+        const { agentId, status } = st;
         setActiveAgents((prev) => {
           if (status === "working") {
             return prev.includes(agentId) ? prev : [...prev, agentId];
           }
           return prev.filter((id) => id !== agentId);
+        });
+        setActiveAgentStates((prev) => {
+          if (status !== "working") {
+            if (!(agentId in prev)) return prev;
+            const next = { ...prev };
+            delete next[agentId];
+            return next;
+          }
+          const cur = prev[agentId];
+          return {
+            ...prev,
+            [agentId]: {
+              agentId,
+              messageId: st.messageId ?? cur?.messageId,
+              activity: cur?.activity,
+              startedAt: st.startedAt ?? cur?.startedAt,
+              lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
+            },
+          };
         });
       },
       onQueueUpdated: (nextQueue) => {
@@ -900,6 +940,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           setMessagesTopicId(tid);
           setTopicApprovals(cached.approvals);
           setActiveAgents(cached.activeAgents);
+          setActiveAgentStates({});
           setTopicQueue(cached.queue);
           setTopicWorks(cached.works);
           setHasMoreMessages(cached.hasMore);
@@ -909,6 +950,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           setMessages([]);
           setMessagesTopicId("");
           setActiveAgents([]);
+          setActiveAgentStates({});
           setTopicQueue(null);
           setTopicWorks([]);
           setHasMoreMessages(false);
@@ -1595,6 +1637,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       agent={ag}
                       isLead={isLead}
                       runtimeMeta={msg.agentId ? agentRuntimeMetaById.get(msg.agentId) : undefined}
+                      agentRuntimeState={msg.agentId ? activeAgentStates[msg.agentId] : undefined}
                       topicId={activeTopic.id}
                       agents={agents}
                       agentById={agentById}

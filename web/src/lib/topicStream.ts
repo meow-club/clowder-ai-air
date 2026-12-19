@@ -24,6 +24,17 @@ export type TopicStreamEvent =
       };
     }
   | {
+      type: "tool_progress";
+      data: {
+        messageId: string;
+        agentId: string;
+        toolUseId: string;
+        output: string;
+        rev?: number;
+        timestamp?: string;
+      };
+    }
+  | {
       type: "message_works_updated";
       data: { messageId: string; workRefs: WorkCardRef[] };
     }
@@ -128,6 +139,54 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
         return {
           ...m,
           toolEvents: [...(m.toolEvents ?? []), d.event],
+          streamRev: typeof d.rev === "number" ? d.rev : m.streamRev,
+        };
+      });
+      return changed ? next : items;
+    }
+    case "tool_progress": {
+      const d = ev.data;
+      let changed = false;
+      const next = items.map((m) => {
+        if (m.id !== d.messageId) return m;
+        if (m.status !== "streaming") return m;
+        if (typeof d.rev === "number" && d.rev <= (m.streamRev ?? 0)) return m;
+        const existing = m.toolEvents ?? [];
+        let targetIdx = -1;
+        if (d.toolUseId) {
+          for (let i = existing.length - 1; i >= 0; i -= 1) {
+            const te = existing[i];
+            if (te.id !== d.toolUseId) continue;
+            if (te.type === "tool_result") return m;
+            if (te.type === "tool_use") {
+              targetIdx = i;
+              break;
+            }
+          }
+        } else {
+          const completed = new Set<string>();
+          for (let i = existing.length - 1; i >= 0; i -= 1) {
+            const te = existing[i];
+            if (te.type === "tool_result") {
+              if (te.id) completed.add(te.id);
+              else break;
+              continue;
+            }
+            if (te.type === "tool_use") {
+              if (te.id && completed.has(te.id)) continue;
+              targetIdx = i;
+              break;
+            }
+          }
+        }
+        if (targetIdx < 0) return m;
+        changed = true;
+        const nextEvents = existing.map((te, idx) =>
+          idx === targetIdx ? { ...te, output: d.output } : te,
+        );
+        return {
+          ...m,
+          toolEvents: nextEvents,
           streamRev: typeof d.rev === "number" ? d.rev : m.streamRev,
         };
       });

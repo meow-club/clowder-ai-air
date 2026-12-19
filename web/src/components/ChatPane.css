@@ -839,6 +839,19 @@ button.dm-peer-topic:hover {
   animation-delay: 0.32s;
 }
 
+.msg-wait-silent {
+  margin-left: 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.msg-silent-meta {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .msg-body {
   font-size: 14.5px;
   line-height: 1.66;

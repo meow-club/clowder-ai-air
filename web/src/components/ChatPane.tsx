@@ -24,6 +24,7 @@ import {
 import {
   STATUS_META,
   isAgentReady,
+  type ActiveAgentState,
   type Agent,
   type Approval,
   type CompanionSnapshot,
@@ -97,6 +98,7 @@ interface ChatPaneProps {
   agents: Agent[];
   harnesses?: DetectedHarness[];
   activeAgents: string[];
+  activeAgentStates?: Record<string, ActiveAgentState>;
   queue?: TopicQueueSnapshot | null;
   onQueueChange?: (next: TopicQueueSnapshot) => void;
   sceneOpen: boolean;
@@ -230,6 +232,7 @@ export function ChatPane({
   agents,
   harnesses = [],
   activeAgents,
+  activeAgentStates,
   queue = null,
   onQueueChange,
   sceneOpen,
@@ -1714,6 +1717,7 @@ export function ChatPane({
                 runtimeEffortOverridden={
                   m.agentId ? agentRuntimeMetaById.get(m.agentId)?.effortOverridden : false
                 }
+                agentRuntimeState={m.agentId ? activeAgentStates?.[m.agentId] : undefined}
                 workRefs={item.workRefs}
                 works={works}
                 worksById={item.workRefs ? worksById : undefined}
