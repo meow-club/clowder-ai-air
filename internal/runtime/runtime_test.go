@@ -789,3 +789,94 @@ func TestClaudeStreamEmitsLiveModelUpdate(t *testing.T) {
 		t.Fatalf("unexpected model_update event: %#v", events[1])
 	}
 }
+
+func TestClaudeStreamIgnoresSyntheticModel(t *testing.T) {
+	t.Run("preserves observed real model when synthetic API error frame arrives", func(t *testing.T) {
+		p := newClaudeStreamParser()
+		var events []Event
+		emit := func(ev Event) { events = append(events, ev) }
+
+		p.HandleLine([]byte(`{"type":"system","subtype":"init","session_id":"s-1","model":"kitcoding-claude/claude-opus-5-5"}`), emit)
+		p.HandleLine([]byte(`{"type":"assistant","isApiErrorMessage":true,"error":"max_output_tokens","message":{"id":"m-err","model":"<synthetic>","content":[{"type":"text","text":"API Error: Claude's response exceeded the 128000 output token maximum."}]}}`), emit)
+		p.HandleLine([]byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: Claude's response exceeded the 128000 output token maximum.","usage":{"input_tokens":4,"output_tokens":0},"modelUsage":{"<synthetic>":{"inputTokens":0},"kitcoding-claude/claude-opus-5-5":{"inputTokens":4}}}`), emit)
+
+		var sawUsage, sawErr bool
+		for _, ev := range events {
+			if ev.Kind == EventModelUpdate {
+				t.Fatalf("unexpected EventModelUpdate for <synthetic> frame: %#v", ev)
+			}
+			if ev.Kind == EventUsage {
+				sawUsage = true
+				if ev.Model != "kitcoding-claude/claude-opus-5-5" {
+					t.Fatalf("expected usage model to stay real model, got %q", ev.Model)
+				}
+			}
+			if ev.Kind == EventError {
+				sawErr = true
+			}
+		}
+		if !sawUsage || !sawErr {
+			t.Fatalf("expected both usage and error events, got %#v", events)
+		}
+	})
+
+	t.Run("filters synthetic placeholder from message_start and modelUsage fallback", func(t *testing.T) {
+		p := newClaudeStreamParser()
+		var events []Event
+		emit := func(ev Event) { events = append(events, ev) }
+
+		p.HandleLine([]byte(`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m-1","model":"<synthetic>"}}}`), emit)
+		p.HandleLine([]byte(`{"type":"result","subtype":"success","usage":{"input_tokens":10,"output_tokens":5},"modelUsage":{"<synthetic>":{"inputTokens":0},"claude-opus-5-5":{"inputTokens":10}}}`), emit)
+
+		var sawUsage bool
+		for _, ev := range events {
+			if ev.Kind == EventModelUpdate {
+				t.Fatalf("unexpected EventModelUpdate for <synthetic> message_start: %#v", ev)
+			}
+			if ev.Kind == EventUsage {
+				sawUsage = true
+				if ev.Model != "claude-opus-5-5" {
+					t.Fatalf("expected modelUsage fallback to skip <synthetic> and pick claude-opus-5-5, got %q", ev.Model)
+				}
+			}
+		}
+		if !sawUsage {
+			t.Fatalf("expected usage event, got %#v", events)
+		}
+	})
+
+	t.Run("emits empty model when only synthetic is present", func(t *testing.T) {
+		p := newClaudeStreamParser()
+		var events []Event
+		emit := func(ev Event) { events = append(events, ev) }
+
+		p.HandleLine([]byte(`{"type":"system","subtype":"init","session_id":"s-2","model":"<synthetic>"}`), emit)
+		p.HandleLine([]byte(`{"type":"assistant","message":{"id":"m-err","model":"<SYNTHETIC>","content":[{"type":"text","text":"API Error"}]}}`), emit)
+		p.HandleLine([]byte(`{"type":"result","subtype":"error","is_error":true,"result":"API Error","usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{"<synthetic>":{"inputTokens":0}}}`), emit)
+
+		var sawInit, sawUsage, sawErr bool
+		for _, ev := range events {
+			if ev.Kind == EventModelUpdate {
+				t.Fatalf("unexpected EventModelUpdate: %#v", ev)
+			}
+			if ev.Kind == EventSessionInit {
+				sawInit = true
+				if ev.Model != "" {
+					t.Fatalf("expected empty init model for <synthetic>, got %q", ev.Model)
+				}
+			}
+			if ev.Kind == EventUsage {
+				sawUsage = true
+				if ev.Model != "" {
+					t.Fatalf("expected empty usage model when only <synthetic> present, got %q", ev.Model)
+				}
+			}
+			if ev.Kind == EventError {
+				sawErr = true
+			}
+		}
+		if !sawInit || !sawUsage || !sawErr {
+			t.Fatalf("expected init, usage, and error events, got %#v", events)
+		}
+	})
+}
