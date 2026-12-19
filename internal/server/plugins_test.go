@@ -83,7 +83,9 @@ func TestPluginHTTPEndpointsAndAssetServing(t *testing.T) {
 		{"check-updates", "", `"checkable":true`},
 		{"check-updates", `{"id":"other"}`, `"updates":[]`},
 		{"samplecli/update", "", `"status":"unchanged"`},
-		{"update-all", "", `"results":[`},
+		{"update-all", "", `"status":"unchanged"`},
+		{"update-all", `{"ids":["other"]}`, `"status":"failed"`},
+		{"update-all", `{"ids":[]}`, `"results":[]`},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/plugins/"+tc.path, bytes.NewBufferString(tc.body)))

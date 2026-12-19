@@ -475,6 +475,11 @@ func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 	writePlugin("plugins/beta", "beta", "1.1.0")
 	commit("two version upgrades")
 	check(2, "version")
+	updatedList, errs, results = mgr.UpdateAll(ctx, " Alpha ", "alpha", "unknown")
+	if len(updatedList) != 1 || updatedList[0].ID != "alpha" || len(results) != 2 || len(errs) != 1 || results[1].ID != "unknown" || results[1].Status != "failed" {
+		t.Fatalf("scoped update: %+v %v", results, errs)
+	}
+	check(1, "version")
 	updated, _, err := mgr.Update(context.Background(), "alpha")
 	if err != nil {
 		t.Fatalf("Update alpha failed: %v", err)
@@ -601,6 +606,10 @@ func TestLocalContentAndUnsupportedUpdates(t *testing.T) {
 		got := mgr.CheckUpdates(ctx, "sample")
 		if len(got) != 1 || got[0].Checkable || got[0].UpdateAvailable || got[0].ChangeType != "none" || got[0].Error != "" {
 			t.Fatalf("%+v", got)
+		}
+		_, errs, results := mgr.UpdateAll(ctx, "sample")
+		if len(errs) != 1 || len(results) != 1 || results[0].Status != "failed" {
+			t.Fatalf("%s: %+v %v", kind, results, errs)
 		}
 		if _, _, err := mgr.Update(ctx, "sample"); err == nil || !strings.Contains(err.Error(), "重新安装") {
 			t.Fatalf("%v", err)

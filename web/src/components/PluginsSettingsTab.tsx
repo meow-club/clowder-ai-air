@@ -36,7 +36,7 @@ import {
 import { syncActivePlugins } from "../lib/activePlugins";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 import { SelectField, type SelectOption } from "./SelectField";
-import { checkNotice, updateNotice } from "../lib/pluginUpdates";
+import { availablePluginIds, checkNotice, updateNotice } from "../lib/pluginUpdates";
 import "./PluginsSettingsTab.css";
 
 interface PluginsSettingsTabProps {
@@ -266,10 +266,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
     [discoverData, installedIDSet, discoverKind, discoverOrigin, discoverUninstalledOnly, discoverQuery],
   );
 
-  const updatableCount = useMemo(
-    () => Object.values(updates).filter((u) => u.updateAvailable).length,
-    [updates],
-  );
+  const updatableIds = useMemo(() => availablePluginIds(updates), [updates]);
 
   const handleInstall = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -375,7 +372,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
     setUpdatingId(id ?? "__all__");
     setNotice(null);
     try {
-      const res = id ? await api.updatePlugin(id) : await api.updateAllPlugins();
+      const res = id ? await api.updatePlugin(id) : await api.updateAllPlugins(updatableIds);
       applyPlugins(res.plugins);
       const results = "result" in res ? [res.result] : res.results;
       setUpdates((prev) => {
@@ -494,7 +491,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         </div>
 
         <div className="plg-head-right">
-          {view === "installed" && updatableCount > 0 && (
+          {view === "installed" && updatableIds.length > 0 && (
             <button
               type="button"
               className="btn primary btn-sm"
@@ -505,7 +502,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
               <span>
                 {updatingId === "__all__"
                   ? L("更新中…", "Updating…")
-                  : L(`全部更新 (${updatableCount})`, `Update all (${updatableCount})`)}
+                  : L(`全部更新 (${updatableIds.length})`, `Update all (${updatableIds.length})`)}
               </span>
             </button>
           )}

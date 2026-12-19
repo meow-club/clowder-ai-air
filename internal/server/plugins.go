@@ -143,7 +143,14 @@ func (s *Server) handleUpdateAllPlugins(w http.ResponseWriter, r *http.Request) 
 	if pm == nil {
 		return
 	}
-	updated, errs, results := pm.UpdateAll(r.Context())
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	updated, errs, results := pm.UpdateAll(r.Context(), body.IDs...)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"results": results,
 		"updated": updated,

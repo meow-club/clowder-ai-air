@@ -2,6 +2,10 @@ import type { PluginUpdateCheckItem, PluginUpdateResult } from "./api";
 
 type Translate = (zh: string, en: string) => string;
 
+export function availablePluginIds(updates: Record<string, PluginUpdateCheckItem>) {
+  return Object.values(updates).filter((item) => item.updateAvailable).map((item) => item.id);
+}
+
 export function checkNotice(items: PluginUpdateCheckItem[], L: Translate) {
   const available = items.filter((i) => i.updateAvailable).length;
   const failed = items.filter((i) => i.error);

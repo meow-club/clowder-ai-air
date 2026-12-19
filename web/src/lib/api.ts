@@ -1672,10 +1672,10 @@ export const api = {
       `/api/v1/plugins/${encodeURIComponent(id)}/update`,
       { method: "POST" },
     ),
-  updateAllPlugins: () =>
+  updateAllPlugins: (ids: string[]) =>
     req<{ results: PluginUpdateResult[]; updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[] }>(
       "/api/v1/plugins/update-all",
-      { method: "POST" },
+      { method: "POST", body: JSON.stringify({ ids }) },
     ),
   togglePlugin: (id: string, enabled: boolean) =>
     req<{ plugin: PluginInfo; plugins: PluginInfo[] }>(

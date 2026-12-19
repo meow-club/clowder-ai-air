@@ -60,7 +60,11 @@ func (c *updateCandidate) fail(err error) {
 // CheckUpdates verifies each plugin against its source. Only identical trees
 // can advance the recorded commit without reinstalling or reloading.
 func (m *Manager) CheckUpdates(ctx context.Context, id string) []UpdateCheckItem {
-	items := m.runUpdates(ctx, id, false)
+	var ids []string
+	if id != "" {
+		ids = []string{id}
+	}
+	items := m.runUpdates(ctx, ids, false)
 	checks := make([]UpdateCheckItem, 0, len(items))
 	for _, item := range items {
 		checks = append(checks, item.UpdateCheckItem)
@@ -68,7 +72,7 @@ func (m *Manager) CheckUpdates(ctx context.Context, id string) []UpdateCheckItem
 	return checks
 }
 
-func (m *Manager) runUpdates(ctx context.Context, id string, apply bool) []*updateCandidate {
+func (m *Manager) runUpdates(ctx context.Context, ids []string, apply bool) []*updateCandidate {
 	if apply {
 		m.opMu.Lock()
 		defer m.opMu.Unlock()
@@ -77,11 +81,28 @@ func (m *Manager) runUpdates(ctx context.Context, id string, apply bool) []*upda
 	groups := map[sourceKey][]*updateCandidate{}
 	var items []*updateCandidate
 	m.mu.RLock()
-	for _, key := range m.order {
-		if id != "" && key != id {
+	keys := m.order
+	if ids != nil {
+		keys = make([]string, 0, len(ids))
+		seen := map[string]bool{}
+		for _, id := range ids {
+			key := strings.ToLower(strings.TrimSpace(id))
+			if !seen[key] {
+				keys = append(keys, key)
+				seen[key] = true
+			}
+		}
+	}
+	for _, key := range keys {
+		lp := m.loaded[key]
+		if lp == nil {
+			if apply {
+				c := &updateCandidate{name: key, UpdateCheckItem: UpdateCheckItem{ID: key, ChangeType: "none"}}
+				c.fail(fmt.Errorf("未找到插件 %q", key))
+				items = append(items, c)
+			}
 			continue
 		}
-		lp := m.loaded[key]
 		info := lp.toInfo()
 		e := lp.Entry
 		c := &updateCandidate{entry: e, name: info.Name, UpdateCheckItem: UpdateCheckItem{
@@ -92,7 +113,7 @@ func (m *Manager) runUpdates(ctx context.Context, id string, apply bool) []*upda
 			k := sourceKey{e.SourceType, e.Source, e.Ref}
 			groups[k] = append(groups[k], c)
 		} else if apply {
-			if id == "" {
+			if ids == nil {
 				continue
 			}
 			c.fail(fmt.Errorf("不支持自动更新，请重新安装"))
@@ -207,6 +228,14 @@ func (m *Manager) comparePlugin(c *updateCandidate, root, commit string, apply b
 	defer m.mu.Unlock()
 	reg := m.readRegistryLocked()
 	entry, ok := reg.Plugins[c.ID]
+	if ok && !c.UpdateAvailable {
+		// A concurrent check may already have advanced exactly this baseline.
+		verified := c.entry
+		verified.Commit = commit
+		if entry == verified {
+			return nil
+		}
+	}
 	if !ok || entry != c.entry {
 		return fmt.Errorf("插件 %q 登记已变化，请重试", c.ID)
 	}
@@ -247,7 +276,7 @@ func (m *Manager) Update(ctx context.Context, id string) (PluginInfo, PluginUpda
 	if id == "" {
 		return PluginInfo{}, PluginUpdateResult{}, fmt.Errorf("缺少插件 ID")
 	}
-	for _, c := range m.runUpdates(ctx, id, true) {
+	for _, c := range m.runUpdates(ctx, []string{id}, true) {
 		result := c.result()
 		if c.Error != "" {
 			return PluginInfo{}, result, c.failure
@@ -261,8 +290,10 @@ func (m *Manager) Update(ctx context.Context, id string) (PluginInfo, PluginUpda
 	return PluginInfo{}, PluginUpdateResult{}, fmt.Errorf("未找到插件 %q", id)
 }
 
-func (m *Manager) UpdateAll(ctx context.Context) (updated []PluginInfo, errs []string, results []PluginUpdateResult) {
-	items := m.runUpdates(ctx, "", true)
+// UpdateAll rechecks only the requested plugins. Omitting ids updates all
+// supported sources, while an explicit empty slice selects nothing.
+func (m *Manager) UpdateAll(ctx context.Context, ids ...string) (updated []PluginInfo, errs []string, results []PluginUpdateResult) {
+	items := m.runUpdates(ctx, ids, true)
 	byID := map[string]PluginInfo{}
 	for _, p := range m.List() {
 		byID[p.ID] = p
