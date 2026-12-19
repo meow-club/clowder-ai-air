@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 )
 
 const memoryHelp = `clowder memory — 猫咖内置长期记忆（无需安装 MCP）
@@ -53,7 +54,7 @@ func memoryRequest(client *http.Client, base, method, path string, body any, hea
 func memoryMCP(client *http.Client, base, tool string, args map[string]any) (string, error) {
 	raw, err := memoryRequest(client, base, http.MethodPost, "/api/v1/memory/mcp", map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args},
-	}, memory.ContextHeadersFromEnv())
+	}, mcpstdio.ContextHeadersFromEnv())
 	if err != nil {
 		return "", err
 	}
@@ -184,7 +185,7 @@ func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 		if enc := q.Encode(); enc != "" {
 			path += "?" + enc
 		}
-		headers := memory.ContextHeadersFromEnv()
+		headers := mcpstdio.ContextHeadersFromEnv()
 		headers.Set("X-Clowder-CLI", "1")
 		return emit(http.MethodGet, path, headers)
 	case "dream":

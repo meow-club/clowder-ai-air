@@ -355,6 +355,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "  `%s work publish <文件路径> [--slug <稳定标识>] [--title \"作品标题\"] [--note \"本次改动说明\"]`\n", cliCmd)
 		b.WriteString("- 交稿后核对命令结果。失败时说明原因并保留本地文件路径，不能声称已入库。已通过 `clowder work publish` 交付的 Word、PPT、Excel、PDF、HTML 等成品会自动显示作品卡。正文只需简述结果，禁止再用 `::clowder-visual` 或 ```` ```html preview ```` 重复预览同一作品。\n")
 		fmt.Fprintf(&b, "- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `%s work list [--topic]` 查看已有作品及其 `slug`。\n", cliCmd)
+		b.WriteString("- 已挂载 clowder-artifacts MCP 时，它与 clowder work publish 等价，交稿二选一，勿双发，叠版复用同一 slug。\n")
 		b.WriteString("\n# 子话题与多级标签（自主拆解并行支线）\n")
 		b.WriteString("- 当复杂任务适合拆出独立子话题并行推进（避免当前对话上下文过载）或需要到其他项目新开独立会话时，可调用本机 CLI 自主派生（同项目默认继承项目、统筹与多级标签；指定 `--project` 跨项目或 `--standalone` 时不污染源话题标签）：\n")
 		fmt.Fprintf(&b, "  - 派生子话题 / 跨项目开新会话：`%s topic spawn \"简短标题\" [--project <项目名或路径>] [--standalone] [--tag \"父/子路径\"] [--to <成员ID>] [--prompt \"明确任务目标\"]`\n", cliCmd)

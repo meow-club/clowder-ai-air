@@ -889,6 +889,7 @@ func isAllowedRemotePath(method, rawPath string) bool {
 	}
 	// Block local-only OS/host/handover/MCP endpoints from remote tunnel.
 	blockedPrefixes := []string{
+		"/api/v1/artifacts/",
 		"/api/v1/local/",
 		"/api/v1/memory",
 		"/api/v1/storage",

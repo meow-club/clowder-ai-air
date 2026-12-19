@@ -37,7 +37,8 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 			Command:   "echo",
 			Args:      []string{"hi"},
 		},
-		"clowder-memory": {
+		"clowder-artifacts": {Name: "clowder-artifacts", Transport: "stdio", Command: "clowder", Args: []string{"mcp", "artifacts"}, Local: true},
+		"clowder-memory": {Local: true,
 			Name:      "clowder-memory",
 			Transport: "stdio",
 			Command:   "clowder",
@@ -66,6 +67,20 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 			written, _, err := mgr.syncMCPFile(testFile, tg.MCPFormat, sampleDesired, map[string]bool{}, false)
 			if err != nil {
 				t.Errorf("CLI %q (%s) MCPFormat=%q 写入失败: %v", sp.ID, sp.Label, tg.MCPFormat, err)
+			}
+			if !slices.Contains(written, "clowder-artifacts") {
+				t.Errorf("%s missing clowder-artifacts", tid)
+			}
+			if tg.MCPFormat == fmtCodex {
+				content, err := os.ReadFile(testFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, k := range []string{"CLOWDER_TOPIC_ID", "CLOWDER_AGENT_ID", "CLOWDER_DATA_PATH", "CLOWDER_API_URL"} {
+					if strings.Count(string(content), k) != 2 || !strings.Contains(string(content), "env_vars") {
+						t.Errorf("expected both context servers to inherit %s: %s", k, content)
+					}
+				}
 			}
 			if !slices.Contains(written, "demo") {
 				t.Errorf("CLI %q (%s) MCPFormat=%q 未写入 demo MCP 条目: %v", sp.ID, sp.Label, tg.MCPFormat, written)

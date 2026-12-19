@@ -2737,6 +2737,11 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ enabled }),
     }),
+  setArtifactsMCP: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/artifacts/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
   listMemoryItems: (q?: string, scope?: MemoryScope | "") => {
     const params = new URLSearchParams(), query = (q ?? "").trim();
     if (query) params.set("q", query);

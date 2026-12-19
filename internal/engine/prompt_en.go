@@ -311,6 +311,7 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 		fmt.Fprintf(&b, "  `%s work publish <filepath> [--slug <stable-slug>] [--title \"Work Title\"] [--note \"Change note\"]`\n", cliCmd)
 		b.WriteString("- Verify the command output after publishing; if it fails, explain why, keep the local file path, and never claim it was published. Deliverables published via `clowder work publish` (Word, PPT, Excel, PDF, HTML, etc.) render a work card automatically—briefly summarize the result in prose and do not duplicate the same deliverable with `::clowder-visual` or ```` ```html preview ````.\n")
 		fmt.Fprintf(&b, "- Reuse the same `--slug` (or filename in the same topic) to stack immutable versions `v1 → v2 → v3`; inspect existing works with `%s work list [--topic]`.\n", cliCmd)
+		b.WriteString("- When available, clowder-artifacts MCP is equivalent to clowder work publish. Use only one per delivery and reuse the same slug for revisions.\n")
 		b.WriteString("\n# Subtopics & Multi-Level Tags\n")
 		b.WriteString("- Spawn a dedicated subtopic (or standalone topic in another project) to keep complex threads clean:\n")
 		fmt.Fprintf(&b, "  - Spawn: `%s topic spawn \"Short Title\" [--project <name-or-path>] [--standalone] [--tag \"parent/child\"] [--to <agentId>] [--prompt \"Clear goal\"]`\n", cliCmd)

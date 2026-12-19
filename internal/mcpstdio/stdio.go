@@ -5,14 +5,27 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"io"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
+
+func ContextHeadersFromEnv() http.Header {
+	h := http.Header{}
+	if v := strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID")); v != "" {
+		h.Set("X-Clowder-Topic-Id", v)
+	}
+	if v := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID")); v != "" {
+		h.Set("X-Clowder-Agent-Id", v)
+	}
+	return h
+}
 
 // Serve relays newline-delimited JSON-RPC messages from in to the local MCP
 // endpoint and writes the responses to out.
@@ -21,7 +34,7 @@ func Serve(in io.Reader, out io.Writer, endpoint string, headers http.Header) er
 	defer stop()
 	client := netproxy.NewHTTPClient(45 * time.Second)
 	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	sc.Buffer(make([]byte, 64*1024), 8<<20)
 	for ctx.Err() == nil && sc.Scan() {
 		if ctx.Err() != nil {
 			return ctx.Err()
