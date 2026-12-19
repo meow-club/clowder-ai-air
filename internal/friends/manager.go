@@ -426,7 +426,11 @@ func (m *Manager) installLANServer(gen uint64, srv *lanServer, errText string) {
 		m.lanSrv = srv
 		m.lanPort = srv.port
 		m.lanErr = ""
-		log.Printf("friends: LAN direct thin listener ready on 0.0.0.0:%d", srv.port)
+		host := srv.host
+		if host == "" {
+			host = "0.0.0.0"
+		}
+		log.Printf("friends: LAN direct thin listener ready on %s:%d", host, srv.port)
 	} else {
 		m.lanErr = errText
 		log.Printf("friends: failed to start LAN listener: %s", errText)
