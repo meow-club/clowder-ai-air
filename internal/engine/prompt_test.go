@@ -18,6 +18,8 @@ func TestBuildSystemPromptOSCLISyntax(t *testing.T) {
 
 	winPrompt := buildSystemPromptForOS(self, topic, []store.Agent{self, peer}, true, nil, "", TopicLineageContext{}, "windows")
 	for _, want := range []string{
+		"必须保存为文件",
+		"内嵌预览、外部页面或 MCP 发布链接不能代替交稿",
 		`& "$env:CLOWDER_BIN" ping`,
 		`& "$env:CLOWDER_BIN" handoff`,
 		`& "$env:CLOWDER_BIN" db`,
