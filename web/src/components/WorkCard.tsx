@@ -1,7 +1,8 @@
 import { FileText, Film, Globe, Music } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { computeHtmlThumbLayout } from "../lib/workThumbScale";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { RelayImage, useRelayMediaUrl } from "./RelayImage";
 import { formatRelativeWorkTime, formatWorkSize } from "./WorkPreviewSurface";
@@ -12,6 +13,7 @@ const AUDIO_WAVE_HEIGHTS = [16, 30, 42, 22, 38, 28, 18, 36, 44, 26, 20, 34, 24, 
 function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
+  const [measured, setMeasured] = useState(false);
   const { resolvedUrl } = useRelayMediaUrl(visible ? src : "");
   const effectiveSrc = resolvedUrl || src;
 
@@ -35,15 +37,45 @@ function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
     return () => obs.disconnect();
   }, [visible]);
 
+  useLayoutEffect(() => {
+    const el = hostRef.current;
+    if (!el || !visible) return;
+    let lastWidth = 0;
+    let lastHeight = 0;
+    const update = ({ width, height }: DOMRectReadOnly) => {
+      const w = Math.ceil(width);
+      const h = Math.ceil(height);
+      if (w === lastWidth && h === lastHeight) return;
+      const layout = computeHtmlThumbLayout(w, h);
+      if (!layout) return;
+      el.style.setProperty("--work-html-thumb-w", layout.frameWidth + "px");
+      el.style.setProperty("--work-html-thumb-h", layout.frameHeight + "px");
+      el.style.setProperty("--work-html-thumb-scale", String(layout.scale));
+      if (!lastWidth) setMeasured(true);
+      lastWidth = w;
+      lastHeight = h;
+    };
+    const measure = () => update(el.getBoundingClientRect());
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(([entry]) => update(entry.contentRect));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
   return (
-    <div ref={hostRef} style={{ width: "100%", height: "100%", position: "relative" }}>
-      {visible && effectiveSrc ? (
+    <div ref={hostRef} className="work-html-thumb-host">
+      {visible && measured && effectiveSrc ? (
         <iframe
           src={effectiveSrc}
           title={title}
           className="work-html-thumb-frame"
           sandbox="allow-scripts"
           loading="lazy"
+          scrolling="no"
           tabIndex={-1}
         />
       ) : (

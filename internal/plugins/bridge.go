@@ -33,6 +33,9 @@ func (p *loadedPlugin) iconURL() string {
 	if p.Manifest.Icon == "" {
 		return ""
 	}
+	if _, err := resolveAssetFile(p.Dir, p.Manifest.Icon, p.Manifest.Kind != "extension"); err != nil {
+		return ""
+	}
 	return pluginAssetURL(p.Manifest.ID, p.Manifest.Icon)
 }
 
@@ -167,6 +170,7 @@ func (p *loadedPlugin) toRuntimeSpec() runtime.AdapterSpec {
 		ResolveBinary:       p.resolvePrimaryBinary,
 		NewRunner: func() runtime.Runner {
 			return &pluginACPRunner{
+				steer:         m.Runtime.SupportsSteer,
 				resolveBin:    p.resolveRuntimeBinary,
 				fallbackBin:   firstNonEmpty(m.Runtime.Binary, m.Binary.Name),
 				args:          runArgs,
@@ -255,6 +259,7 @@ func (p *loadedPlugin) toRuntimeSpec() runtime.AdapterSpec {
 }
 
 type pluginACPRunner struct {
+	steer         bool
 	resolveBin    func() (string, bool)
 	fallbackBin   string
 	args          []string
@@ -271,11 +276,12 @@ func (r *pluginACPRunner) Run(ctx context.Context, req runtime.RunRequest) (runt
 		}
 	}
 	acp := &runtime.ACPRunner{
-		Binary:        bin,
-		Args:          append([]string(nil), r.args...),
-		Mode:          r.mode,
-		ConfigOptions: r.configOptions,
-		InitTimeout:   r.initTimeout,
+		AllowConcurrentPromptSteer: r.steer,
+		Binary:                     bin,
+		Args:                       append([]string(nil), r.args...),
+		Mode:                       r.mode,
+		ConfigOptions:              r.configOptions,
+		InitTimeout:                r.initTimeout,
 	}
 	return acp.Run(ctx, req)
 }

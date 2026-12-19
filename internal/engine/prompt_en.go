@@ -71,9 +71,9 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 		fmt.Fprintf(&b, "- Local CLI: Clowder adds its binary directory to `PATH` and injects context env vars (`CLOWDER_BIN`, `CLOWDER_API_URL`, `CLOWDER_TOPIC_ID`, `CLOWDER_AGENT_ID`, `CLOWDER_DATA_PATH`, `CLOWDER_LOCALE`). Run `clowder ...` (or `%s ...`)%s directly; check `clowder help` / `clowder <subcommand> --help` anytime.\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` quick reference:\n")
 		if topic.EndlessMode {
-			b.WriteString("  - Collaboration & memory: `handoff`, `peer` (same/cross-topic status & DM), `project`, `topic` (title/goal/spawn), `companion` (Main Cat living memory & follow-ups), `agent` (member profiles), `db` (shared SQLite), `session` (cross-session search), `work` (Works publishing)\n")
+			b.WriteString("  - Collaboration & memory: `handoff`, `peer` (same/cross-topic status & DM), `project`, `topic` (title/goal/spawn), `companion` (Main Cat living memory & follow-ups), `agent` (member profiles), `memory` (long-tail memory), `db` (shared SQLite), `session` (cross-session search), `work` (Works publishing)\n")
 		} else {
-			b.WriteString("  - Collaboration & memory: `handoff`, `ask` (structured decision card), `approve` (approval proposal), `ping` (@ human), `peer` (same/cross-topic status & DM), `project`, `topic` (title/goal/spawn), `schedule` (cron proposal), `companion` (Main Cat living memory & follow-ups), `agent` (member profiles), `db` (shared SQLite), `session` (cross-session search), `work` (Works publishing)\n")
+			b.WriteString("  - Collaboration & memory: `handoff`, `ask` (structured decision card), `approve` (approval proposal), `ping` (@ human), `peer` (same/cross-topic status & DM), `project`, `topic` (title/goal/spawn), `schedule` (cron proposal), `companion` (Main Cat living memory & follow-ups), `agent` (member profiles), `memory` (long-tail memory), `db` (shared SQLite), `session` (cross-session search), `work` (Works publishing)\n")
 		}
 		b.WriteString("  - Host & diagnostics: `status`, `usage` (usage & subscription quotas), `logs`, `reload` / `restart` (zero-downtime handover), `update`, `emit` (local event)\n")
 		b.WriteString("  - Library & tools: `library` (instructions/Skills/MCP), `accounts` (accounts & API providers), `cli` (built-in CLI versions/updates), `plugin`, `browser`, `search` (built-in web search)\n")
@@ -265,6 +265,11 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 			fmt.Fprintf(&b, "  `%s ping \"One-line reason why human input is needed\"`\n", cliCmd)
 		}
 
+		b.WriteString("\n# Long-tail memory (MCP / CLI)\n")
+		b.WriteString("- Main Cat’s Daily slots (clowder companion) are included in context by default. Use clowder db for structured cross-project tables. Atomic long-tail memories (clowder memory) use context only when retrieved. Enabled locally by default, scoped by global/project/agent, no MCP installation required.\n")
+		fmt.Fprintf(&b, "- Search: `%s memory search <query>` · Save: `%s memory save --kind fact <text>` · Forget: `%s memory forget <id>`\n", cliCmd, cliCmd, cliCmd)
+		fmt.Fprintf(&b, "- List: `%s memory list [query]` · Organize: `%s memory dream [run]` · Status: `%s memory status`\n", cliCmd, cliCmd, cliCmd)
+		b.WriteString("- Never store private chats, credentials or personal secrets.\n")
 		b.WriteString("\n# Shared SQLite Workspace\n")
 		fmt.Fprintf(&b, "All projects, topics, and members share a dedicated SQLite database. Inspect schema with `%s db 'SELECT name, sql FROM sqlite_schema'`, or run any SQL.\n", cliCmd)
 		fmt.Fprintf(&b, "Read/write selectively for cross-project insights only. Take a snapshot before major edits with `%s db --snapshot`. Never store DMs, credentials, or secrets.\n", cliCmd)

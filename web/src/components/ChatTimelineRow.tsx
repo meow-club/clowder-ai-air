@@ -1,5 +1,5 @@
 import {
-  ArrowRight,
+  ArrowLeftRight,
   Check,
   ChevronRight,
   Clock,
@@ -17,7 +17,7 @@ import {
   Users,
   Webhook,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
 import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
 import { openWebLink } from "../lib/openRouter";
@@ -47,6 +47,7 @@ import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { DEFAULT_REPLY_FOLD_MODE, isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
+import { HandoffNotice } from "./HandoffNotice";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export type TimelineItem =
@@ -277,6 +278,47 @@ export const TimelineDmGroupRow = memo(
     prev.onSelectTopic === next.onSelectTopic &&
     areDmMessagesEqual(prev.messages, next.messages),
 );
+
+function MessageInfo({ className, children }: { className: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const wrap = ref.current;
+    const pop = wrap?.querySelector<HTMLElement>(".msg-info-pop");
+    const timeline = wrap?.closest(".timeline");
+    if (!open || !wrap || !pop || !timeline) return;
+    const position = () => {
+      const bounds = timeline.getBoundingClientRect();
+      const anchor = wrap.getBoundingClientRect();
+      pop.style.maxWidth = Math.max(120, Math.min(380, bounds.width - 40)) + "px";
+      const left = Math.max(bounds.left + 20, Math.min(anchor.left, bounds.right - 20 - pop.offsetWidth));
+      pop.style.left = left - anchor.left + "px";
+      pop.classList.toggle("is-below", anchor.top - bounds.top < pop.offsetHeight + 10);
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(timeline);
+    observer.observe(pop);
+    timeline.addEventListener("scroll", position, { passive: true });
+    return () => {
+      observer.disconnect();
+      timeline.removeEventListener("scroll", position);
+    };
+  }, [open]);
+
+  return (
+    <span
+      ref={ref}
+      className={className}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={(e) => setOpen(e.currentTarget.matches(":focus-within"))}
+      onFocus={() => setOpen(true)}
+      onBlur={(e) => setOpen(e.currentTarget.matches(":hover"))}
+    >
+      {children}
+    </span>
+  );
+}
 
 interface TimelineMessageRowProps {
   replyFoldMode?: ReplyFoldMode;
@@ -844,7 +886,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         `${msgRuntime.line} (requested ${msgRuntime.requestedModelLabel})`,
       )
     : msgRuntime.line;
-  const hasMetaInfo = Boolean(modelLine || msgRuntime.isRerouted || hasUsage);
+  const hasMetaInfo = Boolean(msgRuntime.modelDetails.length || hasUsage);
   const isSelfContinuation = Boolean(
     triggerMsg &&
       triggerMsg.senderType === "agent" &&
@@ -937,7 +979,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         </button>
       )}
       {hasMetaInfo && (
-        <span className="msg-info-wrap">
+        <MessageInfo className="msg-info-wrap">
           <button
             type="button"
             className="msg-icon-btn"
@@ -946,15 +988,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             <Info size={13} />
           </button>
           <span className="msg-info-pop" role="tooltip">
-            {modelLine && <span>{modelLine}</span>}
-            {msgRuntime.isRerouted && (
-              <span>
-                {L(
-                  `服务端改模：请求 ${msgRuntime.requestedModelLabel} → 实际 ${msgRuntime.actualModelLabel}`,
-                  `Rerouted: requested ${msgRuntime.requestedModelLabel} → actual ${msgRuntime.actualModelLabel}`,
-                )}
-              </span>
-            )}
+            {msgRuntime.modelDetails.map((detail) => <span key={detail}>{detail}</span>)}
             {hasUsage && (
               <span>
                 {L(
@@ -964,7 +998,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               </span>
             )}
           </span>
-        </span>
+        </MessageInfo>
       )}
     </div>
   ) : null;
@@ -992,29 +1026,34 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
       <div className="msg-agent-col">
         <div className="msg-agent-head">
           <div className="msg-agent-head-left">
-            <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
-            {isLead && (
-              <span className="msg-lead-icon" title={L("本话题统筹", "Topic Lead")} aria-label={L("本话题统筹", "Topic Lead")}>
-                <Compass size={12} />
-              </span>
-            )}
-            {resolvedModelBadge && (
-              <span
-                className={`runtime-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
-                title={msgRuntime.modelTitle || resolvedModelBadge}
-              >
-                {resolvedModelBadge}
-              </span>
-            )}
-            {resolvedEffortBadge && (
-              <span
-                className={`runtime-effort-kbd is-compact${resolvedEffortOverridden ? " is-overridden" : ""}`}
-                data-effort-tier={resolvedEffortTier ?? undefined}
-                title={modelLine || resolvedEffortBadge}
-              >
-                {resolvedEffortBadge}
-              </span>
-            )}
+            <span className="msg-author-group">
+              <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
+              {isLead && (
+                <span className="msg-lead-icon" title={L("本话题统筹", "Topic Lead")} aria-label={L("本话题统筹", "Topic Lead")}>
+                  <Compass size={12} />
+                </span>
+              )}
+            </span>
+            <span className="msg-runtime-group">
+              {resolvedModelBadge && (
+                <span
+                  className={`runtime-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
+                  title={msgRuntime.modelTitle || resolvedModelBadge}
+                >
+                  {msgRuntime.isRerouted && <ArrowLeftRight size={11} aria-hidden="true" />}
+                  <span>{resolvedModelBadge}</span>
+                </span>
+              )}
+              {resolvedEffortBadge && (
+                <span
+                  className={`runtime-effort-kbd is-compact${resolvedEffortOverridden ? " is-overridden" : ""}`}
+                  data-effort-tier={resolvedEffortTier ?? undefined}
+                  title={modelLine || resolvedEffortBadge}
+                >
+                  {resolvedEffortBadge}
+                </span>
+              )}
+            </span>
             <span className="msg-meta">{formatTime(m.createdAt)}</span>
             {m.status === "streaming" &&
               !isWaitingFirstToken &&
@@ -1208,19 +1247,21 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           </div>
         )}
 
-        {m.action &&
-          (m.action.action === "handoff" || m.action.action === "parallel") &&
-          m.action.targets &&
-          m.action.targets.length > 0 && (
-            <div className="handoff-note">
-              <ArrowRight size={12} />
-              <span>
-                {L("已交给 ", "Handed off to ")}
-                {m.action.targets.map((id) => agentMap.get(id)?.displayName ?? id).join(L("、", ", "))}
-                {m.action.goal ? L(`：${m.action.goal}`, `: ${m.action.goal}`) : ""}
-              </span>
-            </div>
-          )}
+        {m.action && (
+          <HandoffNotice
+            action={m.action}
+            agentMap={agentMap}
+            topicId={topicId}
+            agents={agents}
+            works={works}
+            onOpenFile={onOpenFile}
+            onOpenWork={onOpenWork}
+            onFillComposer={onFillComposer}
+            onSendPrompt={onSendFromVisual}
+            onOpenLightbox={onOpenLightbox}
+            onToggle={onToggleBody}
+          />
+        )}
 
         {m.errorText && (
           <div className="msg-error">

@@ -107,8 +107,8 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 		t.Fatalf("expected claude detected with v2.9.1 and steer, got %+v", claude)
 	}
 	agy := byID["antigravity"]
-	if !agy.Installed || agy.Label != "Antigravity" || agy.Binary != "agy" || agy.Version != "v1.2.3" || agy.SupportsSteer {
-		t.Fatalf("expected antigravity detected via agy binary with v1.2.3 and SupportsSteer=false, got %+v", agy)
+	if !agy.Installed || agy.Label != "Antigravity" || agy.Binary != "agy" || agy.Version != "v1.2.3" || !agy.SupportsSteer {
+		t.Fatalf("expected antigravity detected via agy binary with v1.2.3 and SupportsSteer=true, got %+v", agy)
 	}
 	for _, h := range got {
 		if h.ID == "claude" || h.ID == "antigravity" {
@@ -543,5 +543,16 @@ func TestOfficialCLIInstallDirs(t *testing.T) {
 	}
 	if got, ok := ResolveCLIBinary("agy"); !ok || got != agy {
 		t.Fatalf("agy resolved to %q", got)
+	}
+}
+
+func TestParseClaudeInitResolvedAlias(t *testing.T) {
+	res, ok := parseClaudeInitResponse([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"clowder-probe-init","response":{"models":[
+ {"value":"default","displayName":"Default (recommended)","resolvedModel":"kitcoding-claude/claude-opus-5-5"},
+ {"value":"opus","displayName":"Opus 5.5","resolvedModel":"kitcoding-claude/claude-opus-5-5"},
+ {"value":"auto/claude-opus-5-5[1m]","displayName":"Claude Opus 5.5 · routing group","resolvedModel":"auto/claude-opus-5-5"}
+ ]}}}`))
+	if !ok || len(res.Options) != 2 || res.DefaultModelLabel != "Opus 5.5" || res.Options[0].ResolvedModel != "kitcoding-claude/claude-opus-5-5" || res.Options[1].ResolvedModel != "auto/claude-opus-5-5" {
+		t.Fatalf("unexpected alias mapping: %+v", res)
 	}
 }

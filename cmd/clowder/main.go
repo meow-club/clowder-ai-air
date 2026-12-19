@@ -78,6 +78,8 @@ func main() {
 		err = runFriendCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "topic":
 		err = runTopicCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "migrate":
+		err = runMigrateCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "project", "projects":
 		err = runProjectCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "handoff":
@@ -94,6 +96,8 @@ func main() {
 		err = runPluginCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "mcp":
 		err = runMCPCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "memory":
+		err = runMemoryCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "browser":
 		err = runBrowserCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "search":
@@ -109,7 +113,7 @@ func main() {
 	case "companion":
 		err = runCompanionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "agent", "agents":
-		err = runAgentCLI(os.Args[2:], defaultDB, os.Stdout)
+		err = runAgentCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "usage":
 		err = runUsageCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "quota", "quotas":
@@ -169,7 +173,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / accounts / usage / cli / plugin / browser / search / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
+  clowder library / accounts / usage / cli / plugin / browser / search / memory / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
 `, `%s
 
 Usage:
@@ -186,7 +190,7 @@ Usage:
   clowder version                                           Show current version
 
 Collaboration & Tooling Subcommands:
-  clowder library / accounts / usage / cli / plugin / browser / search / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
+  clowder library / accounts / usage / cli / plugin / browser / search / memory / mcp / db / session / peer / project / topic / handoff / work / ask / approve / schedule / companion / agent / emit / ping
 `), formatVersionString())
 }
 

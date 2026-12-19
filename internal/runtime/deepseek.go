@@ -42,6 +42,7 @@ func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 		plan.Args = []string{"--profile", "acp"}
 	}
 	acp := &ACPRunner{
+		PreferSessionLoad: true,
 		ResolveLaunch: func() (string, []string, map[string]string, error) {
 			return plan.Binary, plan.Args, plan.Env, nil
 		},

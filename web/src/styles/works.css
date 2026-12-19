@@ -221,12 +221,14 @@
 
 .works-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(242px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(242px, 100%), 1fr));
   gap: 14px;
 }
 
 /* Borderless surface card (no heavy stroke) */
 .work-card {
+  width: 100%;
+  min-width: 0;
   border-radius: 10px;
   background: var(--subtle);
   padding: 6px;
@@ -242,7 +244,12 @@
 }
 
 .work-card-thumb {
-  height: 144px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  min-height: 128px;
+  max-height: 200px;
+  isolation: isolate;
   border-radius: 7px;
   background: var(--paper);
   overflow: hidden;
@@ -252,22 +259,34 @@
   justify-content: center;
 }
 
-.work-card-thumb img {
+.work-card-thumb img,
+.work-card-thumb .m-img-skeleton,
+.work-card-thumb .m-img-fallback {
   width: 100%;
   height: 100%;
+}
+
+.work-card-thumb img {
   object-fit: cover;
   display: block;
 }
 
 /* Lazy scaled static HTML thumbnail */
+.work-html-thumb-host {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+}
+
 .work-html-thumb-frame {
   position: absolute;
   top: 0;
   left: 0;
-  width: 960px;
-  height: 576px;
+  width: var(--work-html-thumb-w, 960px);
+  height: var(--work-html-thumb-h, 540px);
   border: none;
-  transform: scale(0.27);
+  transform: scale(var(--work-html-thumb-scale, 0.25));
   transform-origin: top left;
   pointer-events: none;
   background: #ffffff;

@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -28,6 +29,11 @@ type remoteTunnelCtxKey struct{}
 func IsRemoteTunnel(ctx context.Context) bool {
 	v, _ := ctx.Value(remoteTunnelCtxKey{}).(bool)
 	return v
+}
+
+// WithRemoteTunnel marks ctx as originating from an authenticated relay tunnel.
+func WithRemoteTunnel(ctx context.Context) context.Context {
+	return context.WithValue(ctx, remoteTunnelCtxKey{}, true)
 }
 
 var (
@@ -47,7 +53,6 @@ type PeerRecvHandler func(ctx context.Context, fromDeviceID string, payload json
 
 // PeerStatusHandler observes real-time online/offline updates for watched peer device IDs.
 type PeerStatusHandler func(deviceID string, online bool, deviceName string)
-
 // Manager runs inside the local Clowder daemon, maintaining the outbound E2EE tunnel
 // to the official (or custom self-hosted) relay and handling pairing & remote dispatch.
 type Manager struct {
@@ -875,6 +880,9 @@ func isAllowedRemotePath(method, rawPath string) bool {
 	if idx := strings.IndexByte(p, '?'); idx >= 0 {
 		p = p[:idx]
 	}
+	if decoded, err := url.PathUnescape(p); err == nil {
+		p = decoded
+	}
 	clean := path.Clean("/" + p)
 	if !strings.HasPrefix(clean, "/api/v1/") && !strings.HasPrefix(clean, "/avatars/") {
 		return false
@@ -882,6 +890,8 @@ func isAllowedRemotePath(method, rawPath string) bool {
 	// Block local-only OS/host/handover/MCP endpoints from remote tunnel.
 	blockedPrefixes := []string{
 		"/api/v1/local/",
+		"/api/v1/memory",
+		"/api/v1/storage",
 		"/api/v1/browser/",
 		"/api/v1/web-search/mcp",
 		"/api/v1/fs/pick-",
@@ -943,7 +953,7 @@ func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *
 		body = bytes.NewReader(raw)
 	}
 
-	reqCtx := context.WithValue(ctx, remoteTunnelCtxKey{}, true)
+	reqCtx := WithRemoteTunnel(ctx)
 	req, err := http.NewRequestWithContext(reqCtx, method, "http://127.0.0.1"+tf.Path, body)
 	if err != nil {
 		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{
@@ -1011,7 +1021,7 @@ func (m *Manager) dispatchSSE(ctx context.Context, conn *websocket.Conn, sess *d
 		})
 		return
 	}
-	sseCtx, sseCancel := context.WithCancel(context.WithValue(ctx, remoteTunnelCtxKey{}, true))
+	sseCtx, sseCancel := context.WithCancel(WithRemoteTunnel(ctx))
 	sess.mu.Lock()
 	if sess.closed {
 		sess.mu.Unlock()

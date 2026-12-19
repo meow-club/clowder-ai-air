@@ -9,7 +9,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Agent, CLIUpdateStatus, CLIWorkingTopicRef } from "../lib/api";
 import {
   cancelOneCLI,
@@ -28,12 +28,14 @@ import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import "./CLIToolsSettingsTab.css";
 
 interface CLIToolsSettingsTabProps {
+  focusAdapter?: string;
   agents: Agent[];
   onClose: () => void;
   onUpgraded?: () => void;
 }
 
 export function CLIToolsSettingsTab({
+  focusAdapter,
   agents,
   onClose,
   onUpgraded,
@@ -47,8 +49,13 @@ export function CLIToolsSettingsTab({
   const { snapshot, loaded, actionError } = view;
   const clis = snapshot.clis ?? [];
 
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [showMissing, setShowMissing] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(focusAdapter ?? null);
+  const [showMissing, setShowMissing] = useState(Boolean(focusAdapter));
+  const focusRow = useCallback((row: HTMLDivElement | null) => {
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "center" });
+  }, []);
   const [savingAuto, setSavingAuto] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [installConfirmId, setInstallConfirmId] = useState<string | null>(null);
@@ -378,7 +385,12 @@ export function CLIToolsSettingsTab({
                       : c.path || "";
 
                   return (
-                    <div key={c.id} className="cli-row-wrap">
+                    <div
+                      key={c.id}
+                      className="cli-row-wrap"
+                      ref={focusAdapter === c.id ? focusRow : undefined}
+                      tabIndex={focusAdapter === c.id ? -1 : undefined}
+                    >
                       {idx > 0 && <div className="cli-inset-div" />}
                       <div
                         className="cli-row is-clickable"
@@ -627,7 +639,12 @@ export function CLIToolsSettingsTab({
                       const pct = typeof c.progress === "number" && c.progress > 0 ? Math.min(100, c.progress) : 0;
 
                       return (
-                        <div key={c.id} className="cli-row-wrap">
+                        <div
+                          key={c.id}
+                          className="cli-row-wrap"
+                          ref={focusAdapter === c.id ? focusRow : undefined}
+                          tabIndex={focusAdapter === c.id ? -1 : undefined}
+                        >
                           {idx > 0 && <div className="cli-inset-div" />}
                           <div className="cli-row">
                             <span className="cli-icon-box">

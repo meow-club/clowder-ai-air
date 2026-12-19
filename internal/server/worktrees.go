@@ -592,26 +592,15 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 
-		if wt.Prunable {
-			if !pruned {
-				if _, pErr := runGit(r.Context(), mainPath, "worktree", "prune"); pErr != nil {
-					failed = append(failed, removeFailure{Path: wt.Path, Error: "清理失效 worktree 失败"})
-					continue
-				}
-				pruned = true
-			}
+		if wt.Prunable && pruned {
 			removed = append(removed, wt.Path)
 			continue
 		}
-
-		if _, rErr := runGit(r.Context(), mainPath, "worktree", "remove", wt.Path); rErr != nil {
-			failed = append(failed, removeFailure{Path: wt.Path, Error: "git worktree remove 执行失败"})
+		if err := removeWorktree(r.Context(), mainPath, current.MainBranch, wt); err != nil {
+			failed = append(failed, removeFailure{Path: wt.Path, Error: err.Error()})
 			continue
 		}
-		// Best-effort safe local branch cleanup (lowercase -d refuses unmerged branches).
-		if wt.Branch != "" && wt.Branch != current.MainBranch && !strings.HasPrefix(wt.Branch, "HEAD") {
-			_, _ = runGit(r.Context(), mainPath, "branch", "-d", wt.Branch)
-		}
+		pruned = pruned || wt.Prunable
 		removed = append(removed, wt.Path)
 	}
 
@@ -626,4 +615,21 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 		"failed":  failed,
 		"repos":   repos,
 	})
+}
+
+func removeWorktree(ctx context.Context, mainPath, mainBranch string, wt worktreeEntryView) error {
+	if wt.IsMain || !wt.Removable {
+		return errors.New("worktree is not removable")
+	}
+	if wt.Prunable {
+		_, err := runGit(ctx, mainPath, "worktree", "prune")
+		return err
+	}
+	if _, err := runGit(ctx, mainPath, "worktree", "remove", wt.Path); err != nil {
+		return fmt.Errorf("git worktree remove: %w", err)
+	}
+	if wt.Branch != "" && wt.Branch != mainBranch && !strings.HasPrefix(wt.Branch, "HEAD") {
+		_, _ = runGit(ctx, mainPath, "branch", "-d", wt.Branch)
+	}
+	return nil
 }

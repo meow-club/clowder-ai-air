@@ -805,6 +805,9 @@ func TestClaudeStreamIgnoresSyntheticModel(t *testing.T) {
 			if ev.Kind == EventModelUpdate {
 				t.Fatalf("unexpected EventModelUpdate for <synthetic> frame: %#v", ev)
 			}
+			if ev.Kind == EventTextDelta {
+				t.Fatalf("unexpected EventTextDelta for synthetic API error frame: %#v", ev)
+			}
 			if ev.Kind == EventUsage {
 				sawUsage = true
 				if ev.Model != "kitcoding-claude/claude-opus-5-5" {
@@ -877,6 +880,95 @@ func TestClaudeStreamIgnoresSyntheticModel(t *testing.T) {
 		}
 		if !sawInit || !sawUsage || !sawErr {
 			t.Fatalf("expected init, usage, and error events, got %#v", events)
+		}
+	})
+}
+
+func TestClaudeStreamSuppressesSyntheticAPIErrorText(t *testing.T) {
+	t.Run("real stream-json snake_case API error emits single EventError without EventTextDelta", func(t *testing.T) {
+		p := newClaudeStreamParser()
+		var events []Event
+		emit := func(ev Event) { events = append(events, ev) }
+
+		p.HandleLine([]byte(`{"type":"assistant","message":{"id":"a2f51a8a","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"}]},"error":"server_error","is_api_error_message":true,"api_error":"connection_failed"}`), emit)
+		p.HandleLine([]byte(`{"type":"result","is_error":true,"subtype":"success","terminal_reason":"api_error","api_error":"connection_failed","result":"API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"}`), emit)
+
+		var errs []string
+		for _, ev := range events {
+			if ev.Kind == EventTextDelta {
+				t.Fatalf("unexpected EventTextDelta for synthetic API error: %#v", ev)
+			}
+			if ev.Kind == EventModelUpdate {
+				t.Fatalf("unexpected EventModelUpdate for <synthetic>: %#v", ev)
+			}
+			if ev.Kind == EventError {
+				errs = append(errs, ev.Err)
+			}
+		}
+		want := "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"
+		if len(errs) != 1 || errs[0] != want {
+			t.Fatalf("expected single EventError %q, got %#v", want, errs)
+		}
+	})
+
+	t.Run("falls back to buffered synthetic API error when result text is empty", func(t *testing.T) {
+		p := newClaudeStreamParser()
+		var events []Event
+		emit := func(ev Event) { events = append(events, ev) }
+
+		p.HandleLine([]byte(`{"type":"assistant","is_api_error_message":true,"message":{"id":"m-err","model":"<synthetic>","content":[{"type":"text","text":"API Error: rate limit exceeded"}]}}`), emit)
+		p.HandleLine([]byte(`{"type":"result","subtype":"error","is_error":true,"result":""}`), emit)
+
+		var errs []string
+		for _, ev := range events {
+			if ev.Kind == EventTextDelta {
+				t.Fatalf("unexpected EventTextDelta for synthetic API error: %#v", ev)
+			}
+			if ev.Kind == EventError {
+				errs = append(errs, ev.Err)
+			}
+		}
+		if len(errs) != 1 || errs[0] != "API Error: rate limit exceeded" {
+			t.Fatalf("expected buffered synthetic error fallback, got %#v", errs)
+		}
+	})
+
+	t.Run("keeps non-error synthetic message text such as No response requested", func(t *testing.T) {
+		p := newClaudeStreamParser()
+		var events []Event
+		emit := func(ev Event) { events = append(events, ev) }
+
+		p.HandleLine([]byte(`{"type":"assistant","isApiErrorMessage":false,"message":{"id":"dffca33f","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}`), emit)
+
+		var textParts []string
+		for _, ev := range events {
+			if ev.Kind == EventModelUpdate {
+				t.Fatalf("unexpected EventModelUpdate for <synthetic>: %#v", ev)
+			}
+			if ev.Kind == EventTextDelta {
+				textParts = append(textParts, ev.Text)
+			}
+		}
+		if got := strings.Join(textParts, ""); got != "No response requested." {
+			t.Fatalf("expected non-error synthetic text to pass through, got %q", got)
+		}
+	})
+
+	t.Run("keeps normal model text containing API Error prefix", func(t *testing.T) {
+		p := newClaudeStreamParser()
+		var events []Event
+		emit := func(ev Event) { events = append(events, ev) }
+
+		p.HandleLine([]byte(`{"type":"assistant","message":{"id":"m-ok","model":"kitcoding-claude/claude-opus-5-5","content":[{"type":"text","text":"API Error: example quote"}]}}`), emit)
+
+		var textParts []string
+		for _, ev := range events {
+			if ev.Kind == EventTextDelta {
+				textParts = append(textParts, ev.Text)
+			}
+		}
+		if got := strings.Join(textParts, ""); got != "API Error: example quote" {
+			t.Fatalf("expected normal model text to pass through, got %q", got)
 		}
 	})
 }

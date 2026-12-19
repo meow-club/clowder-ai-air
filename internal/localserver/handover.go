@@ -97,7 +97,11 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 	// so no event emitted between Give() and successor /events subscribe is ever missed.
 	inst.eng.EnterDrainMode(bridge)
 
+	memoryPaused := false
 	rollback := func(didBeforeGive bool) {
+		if memoryPaused {
+			inst.srv.ResumeMemory()
+		}
 		inst.eng.ExitDrainMode()
 		bridge.Close()
 		offer.Close()
@@ -130,6 +134,8 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 		return server.HandoverResult{}, fmt.Errorf("duplicate tcp listener fd: %w", err)
 	}
 
+	inst.srv.PauseMemory()
+	memoryPaused = true
 	didBeforeGive := false
 	if hooks.BeforeGive != nil {
 		hooks.BeforeGive()

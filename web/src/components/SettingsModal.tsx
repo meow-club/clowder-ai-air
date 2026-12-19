@@ -1,4 +1,5 @@
 import {
+  HardDrive,
   Camera,
   Cat,
   Check,
@@ -21,6 +22,7 @@ import {
   Webhook,
   X,
 } from "lucide-react";
+import { StorageSettingsTab } from "./StorageSettingsTab";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   api,
@@ -28,6 +30,7 @@ import {
   isAgentReady,
   type AccountsSnapshot,
   type Agent,
+  type CompanionSnapshot,
   type DetectedHarness,
   type Locale,
   type LocalePref,
@@ -110,11 +113,14 @@ export type SettingsTab =
   | "plugins"
   | "events"
   | "devices"
+  | "storage"
   | "feedback";
 
 interface SettingsModalProps {
+  onMigrationStarted: (topic: import("../lib/api").Topic) => void;
   agents: Agent[];
   projects?: Project[];
+  companion?: CompanionSnapshot | null;
   themePref: ThemePref;
   uiStyle: UIStyle;
   localePref: LocalePref;
@@ -124,6 +130,7 @@ interface SettingsModalProps {
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
   initialPluginId?: string;
+  initialFocusMemberAdd?: boolean;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
@@ -134,6 +141,11 @@ interface SettingsModalProps {
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
   onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
+  onOrganizeCompanion?: () => Promise<void> | void;
+  onEnableCompanionAutoOrganize?: () => Promise<void> | void;
+  onOpenCompanionSettings?: () => void;
+  onRegisterProject: (path: string) => Promise<unknown>;
+  onOpenWorks: () => void;
   onFeedbackOpenTopic: (topicId: string) => void;
   onFeedbackCreateAnalysisTopic: (input: {
     agentId: string;
@@ -151,6 +163,7 @@ const TAB_TITLE_KEYS: Record<SettingsTab, StaticMessageKey> = {
   plugins: "settings.tab.plugins",
   events: "settings.tab.events",
   devices: "settings.tab.devices",
+  storage: "settings.tab.storage",
   feedback: "settings.tab.feedback",
 };
 
@@ -158,8 +171,10 @@ const MEMBER_AUTOSAVE_DEBOUNCE_MS = 450;
 const MEMBER_SAVED_NOTICE_MS = 1800;
 
 export function SettingsModal({
+  onMigrationStarted,
   agents,
   projects = [],
+  companion = null,
   themePref,
   uiStyle,
   localePref,
@@ -169,6 +184,7 @@ export function SettingsModal({
   notificationPrefs,
   initialTab = "general",
   initialPluginId,
+  initialFocusMemberAdd = false,
   harnessesRefreshTick = 0,
   onChangeTheme,
   onChangeUIStyle,
@@ -179,6 +195,11 @@ export function SettingsModal({
   onAgentsChanged,
   onHarnessesLoaded,
   onRequestHarnessLogin,
+  onOrganizeCompanion,
+  onEnableCompanionAutoOrganize,
+  onOpenCompanionSettings,
+  onRegisterProject,
+  onOpenWorks,
   onFeedbackOpenTopic,
   onFeedbackCreateAnalysisTopic,
   onClose,
@@ -215,6 +236,7 @@ export function SettingsModal({
   const [accountsSnap, setAccountsSnap] = useState<AccountsSnapshot | null>(
     () => getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null,
   );
+  const [cliFocusAdapter, setCliFocusAdapter] = useState<string>();
   const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
   const [scanning, setScanning] = useState(false);
   const [syncingDetected, setSyncingDetected] = useState(false);
@@ -233,7 +255,13 @@ export function SettingsModal({
   const [memberNotice, setMemberNotice] = useState("");
   const [memberErr, setMemberErr] = useState("");
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const memberAddRef = useRef<HTMLButtonElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (initialTab === "members" && initialFocusMemberAdd) {
+      memberAddRef.current?.focus();
+    }
+  }, [initialTab, initialFocusMemberAdd]);
   const mountedRef = useRef(true);
   const draftRef = useRef<{ draft: Agent | null; aliasesText: string }>({
     draft: null,
@@ -430,7 +458,9 @@ export function SettingsModal({
 
   const handleSelectTab = useCallback(
     (nextTab: SettingsTab, focusAdapter?: string) => {
-      if (focusAdapter !== undefined) {
+      if (nextTab === "cli") {
+        setCliFocusAdapter(focusAdapter);
+      } else if (focusAdapter !== undefined) {
         setAccountsFocusAdapter(focusAdapter);
       } else if (nextTab === "accounts") {
         setAccountsFocusAdapter("");
@@ -1016,6 +1046,11 @@ export function SettingsModal({
             <Smartphone size={15} />
             <span>{t("settings.tab.devices")}</span>
           </button>
+          <button type="button" className={"settings-nav-item" + (tab === "storage" ? " is-active" : "")}
+            onClick={() => handleSelectTab("storage")}>
+            <HardDrive size={15} />
+            <span>{t("settings.tab.storage")}</span>
+          </button>
           <button
             type="button"
             className={`settings-nav-item${tab === "feedback" ? " is-active" : ""}`}
@@ -1027,7 +1062,10 @@ export function SettingsModal({
         </nav>
 
         <section className="settings-content">
-          {tab === "devices" ? (
+          {tab === "storage" ? (
+            <StorageSettingsTab agents={agents} onRegisterProject={onRegisterProject} onClose={handleCloseModal} onWorks={onOpenWorks}
+              onPlugins={() => handleSelectTab("plugins")} onTopic={onFeedbackOpenTopic} />
+          ) : tab === "devices" ? (
             <DevicesSettingsTab onClose={handleCloseModal} />
           ) : tab === "events" ? (
             <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
@@ -1041,6 +1079,7 @@ export function SettingsModal({
             />
           ) : tab === "cli" ? (
             <CLIToolsSettingsTab
+              focusAdapter={cliFocusAdapter}
               agents={agents}
               onClose={handleCloseModal}
               onUpgraded={() => {
@@ -1049,6 +1088,7 @@ export function SettingsModal({
             />
           ) : tab === "accounts" ? (
             <AccountsSettingsTab
+              onOpenCLITools={(id) => handleSelectTab("cli", id)}
               agents={agents}
               initialAdapter={accountsFocusAdapter || undefined}
               onClose={handleCloseModal}
@@ -1211,6 +1251,7 @@ export function SettingsModal({
 
                 <div className="settings-rail-foot" onClick={(e) => e.stopPropagation()}>
                   <button
+                    ref={memberAddRef}
                     type="button"
                     className={`settings-rail-add-btn${openPop === "add" ? " is-open" : ""}`}
                     aria-expanded={openPop === "add"}
@@ -1627,8 +1668,13 @@ export function SettingsModal({
                     {memberDetailTab === "profile" ? (
                       <AgentProfilePane
                         agent={selectedAgent ?? draft}
+                        agents={agents}
+                        companion={companion}
                         onProfileSaved={handleProfileSaved}
                         onFeedback={handleProfileFeedback}
+                        onOrganizeNow={onOrganizeCompanion}
+                        onEnableAutoOrganize={onEnableCompanionAutoOrganize}
+                        onOpenCompanionSettings={onOpenCompanionSettings}
                       />
                     ) : (
                       <>
@@ -2306,6 +2352,10 @@ export function SettingsModal({
               />
             ) : (
             <GeneralSettingsTab
+              migrationAgents={agents}
+              onMigrationStarted={onMigrationStarted}
+              onOpenMigrationTopic={onFeedbackOpenTopic}
+              onConfigureMembers={() => handleSelectTab("members")}
               themePref={themePref}
               uiStyle={uiStyle}
               localePref={localePref}

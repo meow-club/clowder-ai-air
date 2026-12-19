@@ -1,4 +1,5 @@
 import type { OpenWork } from "./MessageWorkCard";
+import { LegacyMigration } from "./LegacyMigration";
 import { WorkingIndicator } from "./WorkingIndicator";
 import {
   Archive,
@@ -159,6 +160,8 @@ interface ChatPaneProps {
   onSpawnSubtopic?: (opts?: { title?: string; sourceMessageId?: string }) => Promise<void>;
   companionSnapshot?: CompanionSnapshot | null;
   onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
+  onMigrationStarted?: (topic: Topic) => void;
+  onOpenMemberSettings?: (tab?: "members" | "cli") => void;
 }
 
 function groupTimelineItems(messages: Message[]) {
@@ -294,6 +297,8 @@ export function ChatPane({
   onSpawnSubtopic,
   companionSnapshot = null,
   onSwitchCompanionMainCat,
+  onMigrationStarted,
+  onOpenMemberSettings,
 }: ChatPaneProps) {
   const isCompanionTopic = Boolean(
     companionSnapshot && companionSnapshot.config.topicId === topic.id,
@@ -1720,6 +1725,22 @@ export function ChatPane({
                   ))}{" "}
                 {styleCopy.emptyTopicHintSuffix}
               </p>
+              {isCompanionTopic && onMigrationStarted && (() => {
+                const hasInstalledCLI = harnesses.some((h) => h.installed) || agents.length > 0;
+                return (
+                  <LegacyMigration
+                    variant="banner"
+                    agents={agents}
+                    configureLabel={hasInstalledCLI ? L("成员设置", "Members") : L("CLI 工具", "CLI Tools")}
+                    onStarted={onMigrationStarted}
+                    onConfigure={
+                      onOpenMemberSettings
+                        ? () => onOpenMemberSettings(hasInstalledCLI ? "members" : "cli")
+                        : undefined
+                    }
+                  />
+                );
+              })()}
             </div>
           )}
 

@@ -331,6 +331,8 @@ export interface ActionIntent {
   targets?: string[];
   goal?: string;
   thenNotify?: string;
+  effort?: string;
+  title?: string;
 }
 
 export interface DecisionCard {
@@ -694,6 +696,7 @@ export interface RoutingDecision {
 }
 
 export interface ModelOption {
+  resolvedModel?: string;
   id: string;
   label?: string;
   group?: string;
@@ -717,6 +720,7 @@ export interface LoginFlowSnapshot {
   methods?: AuthMethodSpec[];
   status: "starting" | "waiting" | "succeeded" | "failed" | "cancelled";
   authUrl?: string;
+  browserLaunched?: boolean;
   userCode?: string;
   acceptsInput?: boolean;
   account?: string;
@@ -1439,7 +1443,89 @@ export interface HealthSnapshot {
   os?: string;
 }
 
+export interface LegacySource {
+  rootDir: string;
+  activeDir: string;
+  catCafeDir: string;
+  kind: string;
+  epoch: number;
+  counts: { cats: number; providers: number; skills: number; mcps?: number; memories: number; transcripts: number };
+  files: {
+    catCatalog: string;
+    accounts: string[];
+    userPreferences: string;
+    memoryDbs: string[];
+    skillsDirs: string[];
+    transcriptsDir: string;
+  };
+}
+
+export interface LegacyDetectResponse {
+  found: boolean;
+  dismissed: boolean;
+  lastTopicId?: string;
+  activeSource: LegacySource | null;
+  candidates: LegacySource[];
+}
+
+export interface StartLegacyMigrationResponse {
+  topic: Topic;
+  source: LegacySource;
+}
+
+export interface StorageEntry {
+  group: "clowder" | "worktrees" | "cli";
+  path: string;
+  category: string;
+  name: string;
+  bytes: number;
+  files: number;
+  dirs: number;
+  unreadableCount: number;
+  skippedCount: number;
+  cleanKind: string;
+  cleanTargetId: string;
+  projectId: string;
+  lifecycle: string;
+  topicId: string;
+  agentIds: string[] | null;
+  topChildren: { name: string; bytes: number }[] | null;
+}
+
+export interface StorageSnapshot {
+  status: "idle" | "scanning" | "done" | "canceled" | "error";
+  current: string;
+  error: string;
+  bytes: number;
+  files: number;
+  dirs: number;
+  skippedCount: number;
+  unreadableCount: number;
+  truncated: boolean;
+  cleanBytes: number;
+  entries: StorageEntry[] | null;
+  volumes: { name: string; free: number; total: number }[] | null;
+}
+
 export const api = {
+  storageSnapshot: () => req<StorageSnapshot>("/api/v1/storage/snapshot"),
+  scanStorage: () => req<StorageSnapshot>("/api/v1/storage/scan", { method: "POST" }),
+  cancelStorage: () => req<StorageSnapshot>("/api/v1/storage/scan/cancel", { method: "POST" }),
+  revealStorage: (path: string) => req<void>("/api/v1/storage/reveal", {
+    method: "POST", body: JSON.stringify({ path }),
+  }),
+  cleanStorage: (entry: StorageEntry) => req<{ freedBytes: number }>("/api/v1/storage/clean", {
+    method: "POST", body: JSON.stringify({
+      kind: entry.cleanKind, targetId: entry.cleanTargetId, projectId: entry.projectId,
+    }),
+  }),
+  detectLegacyMigration: (path?: string) =>
+    req<LegacyDetectResponse>("/api/v1/migration/legacy-detect" + (path ? "?path=" + encodeURIComponent(path) : "")),
+  dismissLegacyMigration: () =>
+    req<{ dismissed: boolean }>("/api/v1/migration/dismiss", { method: "POST" }),
+  startLegacyMigration: (opts: { sourceDir?: string; leadAgentId?: string }) =>
+    req<StartLegacyMigrationResponse>("/api/v1/migration/start", { method: "POST", body: JSON.stringify(opts) }),
+
   // Health & Updates
   getHealth: (opts?: { timeoutMs?: number }) =>
     req<HealthSnapshot>("/api/v1/health", { timeoutMs: opts?.timeoutMs ?? 5_000 }),
@@ -2641,6 +2727,33 @@ export const api = {
       body: JSON.stringify({ resetConfig }),
     }),
 
+  // Built-in Clowder Memory
+  getMemoryStatus: () => req<MemoryStatus>("/api/v1/memory/status"),
+  updateMemoryConfig: (cfg: MemoryConfig) =>
+    req<MemoryStatus>("/api/v1/memory/config", { method: "PUT", body: JSON.stringify(cfg) }),
+  setMemoryMCP: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/memory/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  listMemoryItems: (q?: string, scope?: MemoryScope | "") => {
+    const params = new URLSearchParams(), query = (q ?? "").trim();
+    if (query) params.set("q", query);
+    if (scope) params.set("scope", scope);
+    return req<MemoryItemsResponse>(`/api/v1/memory/items${params.size ? `?${params}` : ""}`);
+  },
+  createMemoryItem: (body: MemoryCreateRequest) =>
+    req<{ ok: boolean }>("/api/v1/memory/items", { method: "POST", body: JSON.stringify(body) }),
+  updateMemoryItem: (id: string, body: { text: string; kind: MemoryKind }) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify(body) }),
+  deleteMemoryItem: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listMemoryDreams: () => req<MemoryDreamsResponse>("/api/v1/memory/dreams"),
+  runMemoryDream: () => req<{ ok: boolean }>("/api/v1/memory/dreams", { method: "POST" }),
+  rollbackMemoryDream: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+
   // Usage & Quotas
   getUsageSummary: (opts: { period?: string; from?: string; to?: string; tz?: string }) => {
     const qs = new URLSearchParams();
@@ -2946,6 +3059,30 @@ export interface WebSearchTestResult {
   elapsedMs: number;
   results: { title: string; url: string; snippet: string }[];
 }
+
+export type MemoryScope = "global" | "project" | "agent";
+export type MemoryKind =
+  | "profile" | "preference" | "rule" | "reference"
+  | "fact" | "procedure" | "episode";
+
+export interface MemoryConfig {
+  enabled: boolean;
+  dreamEnabled: boolean;
+  dreamIntervalMinutes: number;
+  agentId: string;
+}
+
+export interface MemoryStatus { config: MemoryConfig; }
+
+export interface MemoryItem { id: string; scope: string; kind: string; text: string; projectId: string; agentId: string; updatedAt: string; }
+
+export interface MemoryCreateRequest { text: string; kind: MemoryKind; scope: MemoryScope; projectId: string; agentId: string; }
+
+export interface MemoryItemsResponse { items: MemoryItem[]; }
+
+export interface MemoryDreamRun { id: string; createdAt: string; summary: string; rolledBack: boolean; }
+
+export interface MemoryDreamsResponse { runs: MemoryDreamRun[]; }
 
 export interface LibraryTargetInfo {
   id: string;
@@ -3577,6 +3714,7 @@ export interface GlobalSSEHandlers {
   onUpdateState?: (st: UpdateStatus) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
+  onStorageScanUpdated?: (snapshot: StorageSnapshot) => void;
   onUsageQuotasUpdated?: (q: UsageQuotasResponse) => void;
   onPluginsUpdated?: (d: { plugins: PluginInfo[]; presets?: CatCafePreset[] }) => void;
   onRelayStatusUpdated?: (st: RelayStatusView) => void;
@@ -3695,6 +3833,9 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
         (val as { enabled: boolean }).enabled,
       );
       break;
+    case "storage_scan_updated":
+      dispatchGlobal((s, d) => s.onStorageScanUpdated?.(d), val as StorageSnapshot);
+      break;
     case "usage_quotas_updated":
       dispatchGlobal((s, d) => s.onUsageQuotasUpdated?.(d), val as UsageQuotasResponse);
       break;
@@ -3763,6 +3904,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "update_state",
     "cli_update_state",
     "cli_update_auto_check",
+    "storage_scan_updated",
     "usage_quotas_updated",
     "plugins_updated",
     "relay_status_updated",

@@ -21,6 +21,7 @@ var ErrNotFound = errors.New("not found")
 // Store is the single owner of SQLite persistence.
 type Store struct {
 	db           *sql.DB
+	path         string
 	publicSeqMu  sync.Mutex
 	publicMaxSeq map[string]int64
 }
@@ -46,12 +47,20 @@ func Open(dbPath string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	s := &Store{db: db}
+	s := &Store{db: db, path: dbPath}
 	if err := s.migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// Path returns the underlying database path passed to Open.
+func (s *Store) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
 }
 
 func (s *Store) Close() error {
@@ -168,6 +177,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 	cli_session_id TEXT NOT NULL DEFAULT '',
 	last_seen_seq INTEGER NOT NULL DEFAULT 0,
 	last_effort TEXT NOT NULL DEFAULT '',
+	last_context_hash TEXT NOT NULL DEFAULT '',
 	updated_at TEXT NOT NULL,
 	PRIMARY KEY (topic_id, agent_id)
 );
@@ -404,6 +414,7 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agent_sessions ADD COLUMN last_effort TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agent_sessions ADD COLUMN last_context_hash TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN profile_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
@@ -2609,9 +2620,9 @@ func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (A
 	var sess AgentSession
 	var updatedRaw string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, updated_at
+		SELECT topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, last_context_hash, updated_at
 		FROM agent_sessions WHERE topic_id = ? AND agent_id = ?`, topicID, agentID,
-	).Scan(&sess.TopicID, &sess.AgentID, &sess.CLISessionID, &sess.LastSeenSeq, &sess.LastEffort, &updatedRaw)
+	).Scan(&sess.TopicID, &sess.AgentID, &sess.CLISessionID, &sess.LastSeenSeq, &sess.LastEffort, &sess.LastContextHash, &updatedRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentSession{TopicID: topicID, AgentID: agentID}, nil
 	}
@@ -2625,14 +2636,15 @@ func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (A
 func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO agent_sessions (topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO agent_sessions (topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, last_context_hash, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(topic_id, agent_id) DO UPDATE SET
 			cli_session_id = CASE WHEN excluded.cli_session_id != '' THEN excluded.cli_session_id ELSE agent_sessions.cli_session_id END,
 			last_seen_seq = MAX(agent_sessions.last_seen_seq, excluded.last_seen_seq),
 			last_effort = excluded.last_effort,
+			last_context_hash = CASE WHEN excluded.last_context_hash != '' THEN excluded.last_context_hash ELSE agent_sessions.last_context_hash END,
 			updated_at = excluded.updated_at`,
-		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, strings.TrimSpace(sess.LastEffort), now,
+		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, strings.TrimSpace(sess.LastEffort), sess.LastContextHash, now,
 	)
 	return err
 }

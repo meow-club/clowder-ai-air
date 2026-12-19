@@ -46,6 +46,35 @@ interface PluginsSettingsTabProps {
 
 type PluginsSubView = "installed" | "discover";
 
+type IconPlugin = PluginInfo | DiscoveredPlugin;
+
+function PluginIcon({ plugin }: { plugin: IconPlugin }) {
+  // A refreshed list supplies fresh records, even when the image URL is unchanged.
+  const [failed, setFailed] = useState<IconPlugin | null>(null);
+  return <div className="plg-icon-slot">{renderPluginIcon(plugin, failed, setFailed)}</div>;
+}
+
+export function renderPluginIcon(plugin: IconPlugin, failed: IconPlugin | null, onFailure: (p: IconPlugin) => void) {
+  if (!plugin.iconUrl || failed === plugin) {
+    return (
+      <span className="plg-icon-fallback" style={{ background: plugin.color || "#6b6962" }}>
+        {plugin.name.slice(0, 1).toUpperCase()}
+      </span>
+    );
+  }
+  return (
+    <img
+      key={plugin.version}
+      src={plugin.iconUrl}
+      alt=""
+      width={22}
+      height={22}
+      draggable={false}
+      onError={() => onFailure(plugin)}
+    />
+  );
+}
+
 function compactSourceLabel(p: PluginInfo, locale?: Locale): string {
   if (!p.source) return p.sourceType === "manual" ? tr("本机目录", "Local folder", locale) : p.sourceType;
   const cleaned = p.source
@@ -756,18 +785,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                             }
                           }}
                         >
-                          <div className="plg-icon-slot">
-                            {p.iconUrl ? (
-                              <img src={p.iconUrl} alt="" width={22} height={22} draggable={false} />
-                            ) : (
-                              <span
-                                className="plg-icon-fallback"
-                                style={{ background: p.color || "#6b6962" }}
-                              >
-                                {p.name.slice(0, 1).toUpperCase()}
-                              </span>
-                            )}
-                          </div>
+                          <PluginIcon plugin={p} />
 
                           <div className="plg-main">
                             <div className="plg-title-line">
@@ -1070,18 +1088,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                     return (
                       <div key={key} className="plg-row-wrap">
                         <div className="plg-row is-static">
-                          <div className="plg-icon-slot">
-                            {item.iconUrl ? (
-                              <img src={item.iconUrl} alt="" width={22} height={22} draggable={false} />
-                            ) : (
-                              <span
-                                className="plg-icon-fallback"
-                                style={{ background: item.color || "#6b6962" }}
-                              >
-                                {item.name.slice(0, 1).toUpperCase()}
-                              </span>
-                            )}
-                          </div>
+                          <PluginIcon plugin={item} />
 
                           <div className="plg-main">
                             <div className="plg-title-line">

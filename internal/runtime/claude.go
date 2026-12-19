@@ -96,7 +96,7 @@ func (h *claudeRunHandle) closeStdin() {
 	h.mu.Unlock()
 }
 
-func isClaudeInlineImageMIME(mimeType string) bool {
+func isSupportedInlineImageMIME(mimeType string) bool {
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 		return true
@@ -108,7 +108,7 @@ func isClaudeInlineImageMIME(mimeType string) bool {
 func marshalClaudeUserFrame(text string, attachments []Attachment) ([]byte, error) {
 	var blocks []map[string]any
 	for _, att := range attachments {
-		if !att.IsImage || att.Path == "" || !isClaudeInlineImageMIME(att.MimeType) {
+		if !att.IsImage || att.Path == "" || !isSupportedInlineImageMIME(att.MimeType) {
 			continue
 		}
 		info, err := os.Stat(att.Path)
@@ -278,12 +278,15 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 			return
 		}
 		if !sawError && (waitErr != nil || !sawResult) {
-			msg := "claude 进程未返回结果事件即提前退出"
-			if waitErr != nil {
-				msg = waitErr.Error()
-			}
-			if tail := proc.stderrTail.String(); tail != "" {
-				msg = fmt.Sprintf("%s: %s", msg, tail)
+			msg := strings.TrimSpace(parser.lastSyntheticAPIError)
+			if msg == "" {
+				msg = "claude 进程未返回结果事件即提前退出"
+				if waitErr != nil {
+					msg = waitErr.Error()
+				}
+				if tail := proc.stderrTail.String(); tail != "" {
+					msg = fmt.Sprintf("%s: %s", msg, tail)
+				}
 			}
 			emitTerminalEvent(ch, Event{Kind: EventError, Err: msg})
 		}
@@ -294,16 +297,17 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 }
 
 type claudeStreamParser struct {
-	currentMsgID        string
-	streamedMsgIDs      map[string]bool
-	streamedThinkIDs    map[string]bool
-	toolNames           map[string]string
-	activeParentTools   map[string]bool
-	subagentSteps       map[string][]string
-	model               string
-	defaultErrMsg       string
-	emittedSessionInit  bool
-	skipGlobalRateLimit bool
+	currentMsgID          string
+	streamedMsgIDs        map[string]bool
+	streamedThinkIDs      map[string]bool
+	toolNames             map[string]string
+	activeParentTools     map[string]bool
+	subagentSteps         map[string][]string
+	model                 string
+	defaultErrMsg         string
+	lastSyntheticAPIError string
+	emittedSessionInit    bool
+	skipGlobalRateLimit   bool
 }
 
 func newClaudeStreamParser() *claudeStreamParser {
@@ -324,9 +328,18 @@ func newClaudeStreamParserWithDefaultErr(defaultErrMsg string) *claudeStreamPars
 	}
 }
 
+func isSyntheticStreamModel(model string) bool {
+	return strings.EqualFold(strings.TrimSpace(model), "<synthetic>")
+}
+
+func hasNonEmptyJSONValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte(`""`))
+}
+
 func normalizeStreamModel(model string) string {
 	m := strings.TrimSpace(model)
-	if m == "" || strings.EqualFold(m, "unknown") || strings.EqualFold(m, "<synthetic>") {
+	if m == "" || strings.EqualFold(m, "unknown") || isSyntheticStreamModel(m) {
 		return ""
 	}
 	return m
@@ -352,29 +365,32 @@ func extractClaudeToolResultContent(raw json.RawMessage) (string, []ToolImage) {
 // HandleLine parses one Claude NDJSON line and returns true if this line is a terminal "result" event.
 func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 	var env struct {
-		Type            string          `json:"type"`
-		Subtype         string          `json:"subtype"`
-		SessionID       string          `json:"session_id"`
-		Model           string          `json:"model"`
-		IsError         bool            `json:"is_error"`
-		Result          string          `json:"result"`
-		Errors          []string        `json:"errors"`
-		TotalCost       float64         `json:"total_cost_usd"`
-		DurationMS      int64           `json:"duration_ms"`
-		Attempt         int             `json:"attempt"`
-		MaxRetries      int             `json:"max_retries"`
-		RetryDelayMS    int64           `json:"retry_delay_ms"`
-		Error           json.RawMessage `json:"error"`
-		ParentToolUseID string          `json:"parent_tool_use_id"`
-		ToolUseID       string          `json:"tool_use_id"`
-		ToolName        string          `json:"tool_name"`
-		Description     string          `json:"description"`
-		Summary         string          `json:"summary"`
-		LastToolName    string          `json:"last_tool_name"`
-		Status          string          `json:"status"`
-		Content         json.RawMessage `json:"content"`
-		Output          json.RawMessage `json:"output"`
-		Usage           *struct {
+		Type                   string          `json:"type"`
+		Subtype                string          `json:"subtype"`
+		SessionID              string          `json:"session_id"`
+		Model                  string          `json:"model"`
+		IsError                bool            `json:"is_error"`
+		Result                 string          `json:"result"`
+		Errors                 []string        `json:"errors"`
+		TotalCost              float64         `json:"total_cost_usd"`
+		DurationMS             int64           `json:"duration_ms"`
+		Attempt                int             `json:"attempt"`
+		MaxRetries             int             `json:"max_retries"`
+		RetryDelayMS           int64           `json:"retry_delay_ms"`
+		Error                  json.RawMessage `json:"error"`
+		IsAPIErrorMessage      bool            `json:"is_api_error_message"`
+		IsAPIErrorMessageCamel bool            `json:"isApiErrorMessage"`
+		APIError               string          `json:"api_error"`
+		ParentToolUseID        string          `json:"parent_tool_use_id"`
+		ToolUseID              string          `json:"tool_use_id"`
+		ToolName               string          `json:"tool_name"`
+		Description            string          `json:"description"`
+		Summary                string          `json:"summary"`
+		LastToolName           string          `json:"last_tool_name"`
+		Status                 string          `json:"status"`
+		Content                json.RawMessage `json:"content"`
+		Output                 json.RawMessage `json:"output"`
+		Usage                  *struct {
 			InputTokens              int `json:"input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			CacheReadTokens          int `json:"cache_read_tokens"`
@@ -540,6 +556,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			switch env.Event.Delta.Type {
 			case "text_delta":
 				if env.Event.Delta.Text != "" {
+					p.lastSyntheticAPIError = ""
 					if p.currentMsgID != "" {
 						p.streamedMsgIDs[p.currentMsgID] = true
 					}
@@ -570,6 +587,22 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			p.model = model
 			emit(Event{Kind: EventModelUpdate, Model: model})
 		}
+		isSyntheticAPIError := env.IsAPIErrorMessage || env.IsAPIErrorMessageCamel ||
+			(isSyntheticStreamModel(env.Message.Model) && (strings.TrimSpace(env.APIError) != "" || hasNonEmptyJSONValue(env.Error)))
+		if isSyntheticAPIError {
+			var parts []string
+			for _, blk := range env.Message.Content {
+				if blk.Type == "text" {
+					if t := strings.TrimSpace(blk.Text); t != "" {
+						parts = append(parts, t)
+					}
+				}
+			}
+			if errMsg := strings.Join(parts, "\n"); errMsg != "" {
+				p.lastSyntheticAPIError = errMsg
+			}
+			return false
+		}
 		alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
 		alreadyStreamedThink := env.Message.ID != "" && p.streamedThinkIDs[env.Message.ID]
 		for _, blk := range env.Message.Content {
@@ -596,6 +629,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 				})
 			case "text":
 				if !alreadyStreamed && blk.Text != "" {
+					p.lastSyntheticAPIError = ""
 					emit(Event{Kind: EventTextDelta, Text: blk.Text})
 				}
 			}
@@ -697,9 +731,12 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			})
 		}
 		if env.IsError || (env.Subtype != "" && env.Subtype != "success") {
-			msg := env.Result
+			msg := strings.TrimSpace(env.Result)
 			if msg == "" && len(env.Errors) > 0 {
 				msg = strings.Join(env.Errors, "; ")
+			}
+			if msg == "" && p.lastSyntheticAPIError != "" {
+				msg = p.lastSyntheticAPIError
 			}
 			if msg == "" {
 				msg = p.defaultErrMsg

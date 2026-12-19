@@ -1,0 +1,291 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+)
+
+func TestAllBuiltinHarnessesStorageParity(t *testing.T) {
+	dirs := builtinDirs()
+	for _, spec := range runtime.BuiltinSpecs() {
+		if len(dirs[spec.ID]) == 0 {
+			t.Error(spec.ID)
+		}
+		seen := map[string]bool{}
+		for _, p := range dirs[spec.ID] {
+			key := procutil.PathKey(p)
+			if !filepath.IsAbs(p) || seen[key] {
+				t.Errorf("%s invalid or repeated path: %q", spec.ID, p)
+			}
+			seen[key] = true
+		}
+		delete(dirs, spec.ID)
+	}
+	if len(dirs) > 0 {
+		t.Fatal(dirs)
+	}
+}
+
+func file(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRootsTopAndLimit(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(root, "nested")
+	for i := range 14 {
+		file(t, filepath.Join(root, fmt.Sprint(i)))
+	}
+	file(t, filepath.Join(child, "f"))
+	roots := []Entry{{Path: root}, {Path: child}, {Path: child}}
+	v := scanRoots(t.Context(), Sources{}, roots, 100, nil)
+	if v.Bytes != 45 || len(v.Entries) != 2 || v.Entries[0].Bytes != 42 || len(v.Entries[0].TopChildren) != 11 || v.Entries[0].TopChildren[10].Bytes != 12 {
+		t.Fatal(v)
+	}
+	v = scanRoots(t.Context(), Sources{}, roots, 3, nil)
+	if !v.Truncated || v.Files != 3 {
+		t.Fatal(v)
+	}
+}
+
+func TestLink(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file(t, filepath.Join(root, "f"))
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skip(err)
+	}
+	v := scanRoots(t.Context(), Sources{}, []Entry{{Path: alias}, {Path: root}}, 10, nil)
+	if v.Files != 1 || v.SkippedCount != 1 {
+		t.Fatal(v)
+	}
+}
+
+func TestCleaning(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "clowder.db")
+	idle := false
+	s := Sources{DataPath: db, DSHIdle: func(context.Context) bool { return idle }, Orphan: func(context.Context, string, string) bool { return idle }, RemoveWorktree: func(context.Context, Entry) error {
+		if !idle {
+			return ErrUnsafe
+		}
+		return nil
+	}}
+	t.Setenv("LOCALAPPDATA", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("HOME", dir)
+	for _, name := range []string{"clowder.db", "clowder.db-wal", "server.log", "server.log.bak", "memory.db", "clowder.db.commons/workspace.db"} {
+		p := filepath.Join(dir, name)
+		file(t, p)
+		fi, _ := os.Lstat(p)
+		for _, kind := range []string{"rotated_log", "library_backup", "orphan_topic_dir", "merged_worktree", "dsh_cache"} {
+			if s.clean(t.Context(), Entry{Group: "clowder", Path: p, CleanKind: kind, original: fi}) == nil {
+				t.Fatal(p)
+			}
+		}
+	}
+	for _, e := range []Entry{
+		{Group: "clowder", Path: filepath.Join(dir, "server.log.1"), CleanKind: "rotated_log"},
+		{Group: "clowder", Path: filepath.Join(dir, "library", "backups"), CleanKind: "library_backup"},
+		{Group: "clowder", Path: filepath.Join(db+".works", "wk_1180bc0d-0"), Category: "works", CleanKind: "orphan_topic_dir"},
+		{Group: "clowder", Path: cacheDir(), CleanKind: "dsh_cache"},
+		{Group: "worktrees", Path: filepath.Join(dir, "tree"), CleanKind: "merged_worktree"},
+	} {
+		if !procutil.HasPathPrefix(e.Path, dir) {
+			t.Fatal("test cache outside temporary directory")
+		}
+		if e.CleanKind == "rotated_log" {
+			file(t, e.Path)
+		} else {
+			file(t, filepath.Join(e.Path, "f"))
+		}
+		e.original, _ = os.Lstat(e.Path)
+		idle = false
+		if e.CleanKind != "rotated_log" && e.CleanKind != "library_backup" && s.clean(t.Context(), e) == nil {
+			t.Fatal(e)
+		}
+		idle = true
+		if err := s.clean(t.Context(), e); err != nil {
+			t.Fatal(e, err)
+		}
+	}
+}
+
+func TestCancel(t *testing.T) {
+	started := make(chan struct{}, 10)
+	m := New(func(ctx context.Context, _ func(Snapshot)) (Snapshot, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return Snapshot{}, ctx.Err()
+	}, func(Snapshot) {})
+	if m.Snapshot().Status != "idle" {
+		t.Fatal()
+	}
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() { m.StartScan() })
+	}
+	wg.Wait()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal()
+	}
+	m.CancelScan()
+	m.Close()
+	if len(started) > 0 || m.Snapshot().Status != "canceled" {
+		t.Fatal()
+	}
+}
+
+func directoryLink(t *testing.T, target, alias string) {
+	t.Helper()
+	if err := os.Symlink(target, alias); err != nil {
+		if goruntime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		if out, err := procutil.Command("cmd", "/c", "mklink", "/J", alias, target).CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+	}
+}
+
+func TestAliasedDataRootAndBackupReplacement(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("CLOWDER_HOST_HOME", base)
+	t.Setenv("LOCALAPPDATA", base)
+	t.Setenv("XDG_CACHE_HOME", base)
+	t.Setenv("HOME", base)
+	dir := filepath.Join(base, "data")
+	alias := filepath.Join(base, "alias")
+	backup := filepath.Join(dir, "library", "backups")
+	file(t, filepath.Join(backup, "old"))
+	file(t, filepath.Join(dir, "server.log.1"))
+	directoryLink(t, dir, alias)
+
+	s := Sources{DataPath: filepath.Join(alias, "clowder.db")}
+	ctx := t.Context()
+	roots, err := s.dataEntries(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected Entry
+	var deleted bool
+	for _, e := range scanRoots(ctx, s, roots, 500000, nil).Entries {
+		switch e.CleanKind {
+		case "rotated_log":
+			if err := s.clean(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			deleted = true
+		case "library_backup":
+			selected = e
+		}
+	}
+	if !deleted || selected.CleanTargetID == "" {
+		t.Fatal("linked ancestor suppressed cleanup")
+	}
+	outside := t.TempDir()
+	file(t, filepath.Join(outside, "keep"))
+	directoryLink(t, outside, filepath.Join(backup, "link"))
+	if !errors.Is(s.clean(ctx, selected), ErrUnsafe) {
+		t.Fatal("accepted linked child")
+	}
+	if err := os.Rename(backup, backup+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	directoryLink(t, outside, backup)
+	if !errors.Is(s.clean(ctx, selected), ErrUnsafe) {
+		t.Fatal("accepted replacement")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorktreeLinksAndNonblockingClean(t *testing.T) {
+	ctx := t.Context()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file(t, filepath.Join(root, "package"))
+	if err := os.Link(filepath.Join(root, "package"), filepath.Join(root, "copy")); err != nil {
+		t.Fatal(err)
+	}
+	directoryLink(t, t.TempDir(), filepath.Join(root, "node_modules"))
+	entry := Entry{Group: "worktrees", Path: root, CleanKind: "merged_worktree"}
+	v := scanRoots(ctx, Sources{}, []Entry{entry, entry}, 100, nil)
+	if len(v.Entries) != 1 || v.Entries[0].CleanTargetID == "" || v.SkippedCount != 1 {
+		t.Fatal(v)
+	}
+	target := Target{Kind: entry.CleanKind, TargetID: v.Entries[0].CleanTargetID}
+	m := &Manager{last: v, current: v}
+	m.notify = func(Snapshot) { m.Snapshot() }
+	s := Sources{DataPath: filepath.Join(root, "clowder.db"), RemoveWorktree: func(context.Context, Entry) error {
+		if m.Snapshot().Bytes == 0 {
+			t.Error("snapshot lost during delete")
+		}
+		if _, err := m.Clean(ctx, Sources{}, target); !errors.Is(err, ErrUnsafe) {
+			t.Error("parallel cleanup accepted")
+		}
+		return nil
+	}}
+	if _, err := m.Clean(ctx, s, target); !errors.Is(err, ErrUnsafe) {
+		t.Fatal("database ancestor allowed")
+	}
+	s.DataPath = filepath.Join(t.TempDir(), "clowder.db")
+	done := make(chan error, 1)
+	go func() { _, err := m.Clean(ctx, s, target); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup blocked snapshot or callback")
+	}
+}
+
+func TestAntigravityRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLOWDER_HOST_HOME", home)
+	t.Setenv("GEMINI_CLI_HOME", "")
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	file(t, filepath.Join(dir, "history"))
+	var entries []Entry
+	for _, e := range cliEntries() {
+		if e.Category == "antigravity" || e.Category == "gemini" {
+			entries = append(entries, e)
+		}
+	}
+	v := scanRoots(t.Context(), Sources{}, entries, 100, nil)
+	if v.SkippedCount != 0 || v.Files != 1 {
+		t.Fatal(v)
+	}
+}

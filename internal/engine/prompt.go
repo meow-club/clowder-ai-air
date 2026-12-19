@@ -111,9 +111,9 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "- 本机 CLI：猫咖已将当前二进制目录并入 `PATH` 并注入上下文环境变量（`CLOWDER_BIN`、`CLOWDER_API_URL`、`CLOWDER_TOPIC_ID`、`CLOWDER_AGENT_ID`、`CLOWDER_DATA_PATH`）；在终端中可直接运行 `clowder ...`（或 `%s ...`）%s，完整用法随时可查 `clowder help` / `clowder <子命令> --help`。\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` 能力速览：\n")
 		if topic.EndlessMode {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`project`（已注册项目）、`topic`（命名/目标/派生与跨项目开新话题）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`project`（已注册项目）、`topic`（命名/目标/派生与跨项目开新话题）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`memory`（长尾记忆）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		} else {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`project`（已注册项目）、`topic`（命名/目标/派生与跨项目开新话题）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`project`（已注册项目）、`topic`（命名/目标/派生与跨项目开新话题）、`schedule`（定时任务提案）、`companion`（主猫活记忆与挂念）、`agent`（猫猫画像）、`memory`（长尾记忆）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		}
 		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`usage`（用量与订阅额度）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
@@ -312,6 +312,14 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			b.WriteString(rendered)
 			b.WriteString("\n")
 		}
+
+		b.WriteString("\n# 长尾记忆（MCP / CLI）\n")
+		b.WriteString("- 主猫「日常」（`clowder companion`）的固定主题默认注入上下文。跨项目结构化公共表用 `clowder db`。原子长尾记忆用 `clowder memory` 按需检索，平时不占上下文，默认本机启用，无需安装 MCP，自动继承当前话题与成员身份，按 global/project/agent 隔离。\n")
+		fmt.Fprintf(&b, "  - 搜索：`%s memory search \"关键词\"`\n", cliCmd)
+		fmt.Fprintf(&b, "  - 保存：`%s memory save --kind fact \"值得长期记住的事实\"`\n", cliCmd)
+		fmt.Fprintf(&b, "  - 遗忘：`%s memory forget <id>`\n", cliCmd)
+		fmt.Fprintf(&b, "  - 列表：`%s memory list [关键词]` · 整理：`%s memory dream [run]` · 状态：`%s memory status`\n", cliCmd, cliCmd, cliCmd)
+		b.WriteString("- 按需检索、保存或遗忘；不要写入私聊、凭证、密钥或个人隐私。\n")
 
 		b.WriteString("\n# 跨会话检索（猫咖 + 本机各 CLI 历史）\n")
 		b.WriteString("- 需要查找过往讨论或本机其他 CLI（Claude / Codex / Antigravity / Gemini）的历史上下文时，两步按需检索（默认搜本机全量）：\n")

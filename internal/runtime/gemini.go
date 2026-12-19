@@ -26,10 +26,7 @@ func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		args = append(args, "--resume", req.SessionID)
 	}
 
-	fullPrompt := req.Prompt
-	if strings.TrimSpace(req.SystemPrompt) != "" && req.SessionID == "" {
-		fullPrompt = "<system>\n" + req.SystemPrompt + "\n</system>\n\n" + req.Prompt
-	}
+	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
 
 	env := sanitizeEnvForRequest(req)
 	return runStreamingCLI(ctx, bin, args, req.Cwd, env, fullPrompt, nil, parseGeminiLine)
@@ -37,18 +34,18 @@ func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 
 func parseGeminiLine(line []byte, emit func(Event)) {
 	var env struct {
-		Type      string `json:"type"`
-		SessionID string `json:"session_id"`
-		Model     string `json:"model"`
-		Role      string `json:"role"`
-		Content   string `json:"content"`
-		Delta     bool   `json:"delta"`
+		Type       string          `json:"type"`
+		SessionID  string          `json:"session_id"`
+		Model      string          `json:"model"`
+		Role       string          `json:"role"`
+		Content    string          `json:"content"`
+		Delta      bool            `json:"delta"`
 		ToolName   string          `json:"tool_name"`
 		ToolID     string          `json:"tool_id"`
 		Parameters json.RawMessage `json:"parameters"`
 		Status     string          `json:"status"`
 		Output     json.RawMessage `json:"output"`
-		Stats     *struct {
+		Stats      *struct {
 			InputTokens  int   `json:"input_tokens"`
 			OutputTokens int   `json:"output_tokens"`
 			Cached       int   `json:"cached"`
@@ -67,6 +64,10 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 	case "init":
 		if env.SessionID != "" {
 			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: env.Model})
+		}
+	case "thought", "thinking":
+		if env.Content != "" {
+			emit(Event{Kind: EventThinkingDelta, Text: env.Content})
 		}
 	case "message":
 		if env.Role == "assistant" && env.Content != "" {

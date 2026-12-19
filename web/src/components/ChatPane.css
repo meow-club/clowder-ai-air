@@ -618,6 +618,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-sender {
+  overflow-wrap: anywhere;
   font-size: 1rem;
   font-weight: 600;
   color: var(--ink-strong);
@@ -665,6 +666,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-info-pop {
+  overflow-wrap: anywhere;
   position: absolute;
   bottom: calc(100% + 6px);
   left: 0;
@@ -687,6 +689,11 @@ button.dm-peer-topic:hover {
   z-index: 30;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
   font-variant-numeric: tabular-nums;
+}
+
+.msg-info-pop.is-below {
+  top: calc(100% + 6px);
+  bottom: auto;
 }
 
 .msg-info-wrap:hover .msg-info-pop,
@@ -920,14 +927,6 @@ button.dm-peer-topic:hover {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.handoff-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.85714rem;
-  color: var(--ink-3);
 }
 
 .ping-note {

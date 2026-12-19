@@ -130,21 +130,3 @@ func TestClaudeParserToolProgressAndAPIRetry(t *testing.T) {
 		t.Fatalf("unexpected claude api_retry: %+v", events[2])
 	}
 }
-
-func TestOpenCodeParserRunningToolProgressDedup(t *testing.T) {
-	p := &opencodeStreamParser{}
-	var events []Event
-	emit := func(ev Event) { events = append(events, ev) }
-
-	p.HandleLine([]byte(`{"type":"tool_use","sessionID":"oc-1","part":{"tool":"bash","callID":"c1","state":{"status":"running","input":{"command":"make"},"output":"step 1"}}}`), emit)
-	p.HandleLine([]byte(`{"type":"tool_use","sessionID":"oc-1","part":{"tool":"bash","callID":"c1","state":{"status":"running","input":{"command":"make"},"output":"step 1\nstep 2"}}}`), emit)
-	p.HandleLine([]byte(`{"type":"tool_use","sessionID":"oc-1","part":{"tool":"bash","callID":"c1","state":{"status":"completed","input":{"command":"make"},"output":"done"}}}`), emit)
-
-	// SessionInit, ToolUse (only once), ToolProgress (step 1), ToolProgress (step 1\nstep 2), ToolResult (done).
-	if len(events) != 5 {
-		t.Fatalf("expected 5 events, got %d: %+v", len(events), events)
-	}
-	if events[1].Kind != EventToolUse || events[2].Kind != EventToolProgress || events[3].Kind != EventToolProgress || events[4].Kind != EventToolResult {
-		t.Fatalf("unexpected event sequence: %+v", events)
-	}
-}

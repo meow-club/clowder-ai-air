@@ -243,6 +243,7 @@ export function App() {
   const [companion, setCompanion] = useState<CompanionSnapshot | null>(null);
   const [companionPanelOpen, setCompanionPanelOpen] = useState<boolean>(true);
   const [focusCompanionLoopId, setFocusCompanionLoopId] = useState<string | null>(null);
+  const [focusCompanionRhythm, setFocusCompanionRhythm] = useState<boolean>(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
@@ -270,6 +271,7 @@ export function App() {
   const [commonsTableCount, setCommonsTableCount] = useState(0);
   const [commonsRevision, setCommonsRevision] = useState(0);
   const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
+  const [memoryFocusTick, setMemoryFocusTick] = useState(0);
   const commonsPulseTimerRef = useRef<number | null>(null);
   const commonsCountReqSeqRef = useRef(0);
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
@@ -391,6 +393,7 @@ export function App() {
     setSettingsInitialTab("plugins");
     setSettingsOpen(true);
   };
+  const [settingsFocusMemberAdd, setSettingsFocusMemberAdd] = useState(false);
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState,
     getCLIUpdateState,
@@ -887,6 +890,13 @@ export function App() {
     setActiveTopicId(id);
   }, []);
 
+  function handleMigrationStarted(topic: Topic) {
+    updateKnownTopic(topic);
+    setSettingsOpen(false);
+    openTopicById(topic.id);
+    void refreshTopics();
+  }
+
   const openWorkLibrary = useCallback((workId?: string | null, version?: number | null) => {
     setInboxOpen(false);
     setCreatingNewTopic(false);
@@ -935,6 +945,16 @@ export function App() {
     setSchedulesOpen(false);
     setFriendsOpen(false);
     setDataOpen(true);
+  }, []);
+  const consumeMemoryFocus = useCallback(() => setMemoryFocusTick(0), []);
+  const openLibraryMemory = useCallback(() => {
+    setMemoryFocusTick((n) => n + 1);
+    openDataView();
+  }, [openDataView]);
+  const openMemberSettings = useCallback(() => {
+    setSettingsInitialTab("members");
+    setSettingsFocusMemberAdd(true);
+    setSettingsOpen(true);
   }, []);
 
   const openSchedulesView = useCallback(() => {
@@ -1389,6 +1409,48 @@ export function App() {
     },
     [companion?.config.topicId, openTopicById],
   );
+
+  const handleOpenCompanionSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setCompanionPanelOpen(true);
+    setFocusCompanionRhythm(true);
+    void (async () => {
+      let snap = companion;
+      if (!snap || !snap.config.topicId) {
+        try {
+          snap = await api.getCompanion();
+          setCompanion(snap);
+        } catch {
+          return;
+        }
+      }
+      const tid = snap.config.topicId;
+      if (!tid) return;
+      if (!topicsRef.current.some((t) => t.id === tid)) {
+        await refreshTopics();
+      }
+      openTopicById(tid);
+    })();
+  }, [companion, refreshTopics, openTopicById]);
+
+  const handleOrganizeCompanion = useCallback(async () => {
+    if (companion?.organizing) return;
+    setCompanion((prev) => (prev ? { ...prev, organizing: true } : prev));
+    try {
+      await api.organizeCompanion(true);
+    } catch (e) {
+      api
+        .getCompanion()
+        .then((next) => setCompanion(next))
+        .catch(() => {});
+      throw e;
+    }
+  }, [companion?.organizing]);
+
+  const handleEnableCompanionAutoOrganize = useCallback(async () => {
+    const next = await api.updateCompanionConfig({ autoOrganize: true });
+    setCompanion(next);
+  }, []);
 
   const topicLinkCtxValue = useMemo(
     () => ({
@@ -2286,6 +2348,7 @@ export function App() {
           setPluginNavKey(slot.key);
         }}
         onOpenSettings={() => {
+          setSettingsFocusMemberAdd(false);
           setSettingsInitialTab("general");
           setSettingsOpen(true);
         }}
@@ -2473,9 +2536,15 @@ export function App() {
           />
         ) : dataOpen ? (
           <DataView
+            onOpenStorage={() => { setSettingsInitialTab("storage"); setSettingsOpen(true); }}
             refreshRevision={commonsRevision}
             justUpdated={commonsJustUpdated}
             onTableCountChange={setCommonsTableCount}
+            agents={agents}
+            projects={projects}
+            memoryFocusTick={memoryFocusTick}
+            onMemoryFocusConsumed={consumeMemoryFocus}
+            onOpenMemberSettings={openMemberSettings}
           />
         ) : usageOpen ? (
           <UsagePage
@@ -2490,6 +2559,7 @@ export function App() {
           <LibraryView
             workspaceProjects={projects}
             onSummaryChange={setLibraryCount}
+            onOpenMemory={openLibraryMemory}
           />
         ) : worksOpen ? (
           <WorksLibrary
@@ -2641,6 +2711,11 @@ export function App() {
                 const updated = await api.dismissNeedsReply(activeTopic.id);
                 updateKnownTopic(updated);
               }}
+              onMigrationStarted={handleMigrationStarted}
+              onOpenMemberSettings={(tab = "members") => {
+                setSettingsInitialTab(tab);
+                setSettingsOpen(true);
+              }}
               onUnarchiveTopic={async () => {
                 await handleUnarchiveTopic(activeTopic.id);
               }}
@@ -2732,6 +2807,9 @@ export function App() {
                   }
                   focusLoopId={focusCompanionLoopId}
                   onFocusLoopHandled={() => setFocusCompanionLoopId(null)}
+                  focusRhythm={focusCompanionRhythm}
+                  onFocusRhythmHandled={() => setFocusCompanionRhythm(false)}
+                  onOrganizeNow={handleOrganizeCompanion}
                   onSnapshotChange={(next) => setCompanion(next)}
                   onQuoteLoop={(lp) => {
                     quoteInlineInChat(buildLoopMarkdownLink(lp.id, lp.title));
@@ -2898,6 +2976,7 @@ export function App() {
           </SaveWorkProvider>
         ) : (
           <NewTopicDraft
+            onMigrationStarted={handleMigrationStarted}
             projects={projects}
             agents={agents}
             harnesses={harnesses}
@@ -2908,6 +2987,7 @@ export function App() {
             onRegisterProjectPath={handleRegisterProjectPath}
             onAgentsChanged={refreshAgents}
             onOpenMemberSettings={() => {
+              setSettingsFocusMemberAdd(false);
               setSettingsInitialTab("members");
               setSettingsOpen(true);
             }}
@@ -2958,8 +3038,12 @@ export function App() {
 
       {settingsOpen && (
         <SettingsModal
+          onRegisterProject={handleRegisterProjectPath}
+          onOpenWorks={() => { setSettingsOpen(false); openWorkLibrary(); }}
+          onMigrationStarted={handleMigrationStarted}
           agents={agents}
           projects={projects}
+          companion={companion}
           themePref={themePref}
           uiStyle={uiStyle}
           localePref={localePref}
@@ -2969,6 +3053,7 @@ export function App() {
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
           initialPluginId={settingsInitialTab === "plugins" ? settingsPluginId : undefined}
+          initialFocusMemberAdd={settingsFocusMemberAdd}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onChangeUIStyle={handleChangeUIStyle}
@@ -2979,9 +3064,12 @@ export function App() {
           onAgentsChanged={refreshAgents}
           onHarnessesLoaded={setHarnesses}
           onRequestHarnessLogin={(req) => setLoginRequest(req)}
+          onOrganizeCompanion={handleOrganizeCompanion}
+          onEnableCompanionAutoOrganize={handleEnableCompanionAutoOrganize}
+          onOpenCompanionSettings={handleOpenCompanionSettings}
           onFeedbackOpenTopic={handleFeedbackOpenTopic}
           onFeedbackCreateAnalysisTopic={handleFeedbackCreateAnalysisTopic}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => { setSettingsOpen(false); setSettingsFocusMemberAdd(false); }}
         />
       )}
 
@@ -3014,6 +3102,7 @@ export function App() {
       <UpdateNotice
         hideAppCornerPill={customDesktopTitlebar}
         onOpenCLISettings={() => {
+          setSettingsFocusMemberAdd(false);
           setSettingsInitialTab("cli");
           setSettingsOpen(true);
         }}

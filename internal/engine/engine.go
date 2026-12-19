@@ -22,8 +22,8 @@ const (
 )
 
 var (
-	ErrQueueFull      = errors.New("agent queue is full")
-	ErrDMQuotaReached = errors.New("peer DM limit reached for this turn")
+	ErrQueueFull       = errors.New("agent queue is full")
+	ErrDMQuotaReached  = errors.New("peer DM limit reached for this turn")
 	errNotInActiveTurn = errors.New("当前成员不在运行回合中，无法登记交接")
 )
 
@@ -112,18 +112,18 @@ type slotKey struct {
 }
 
 type queuedTask struct {
-	topicID           string
-	agentID           string
-	trigger           store.Message
-	critique          bool
-	handoffGoal       string
-	effortOverride    string
-	returnToAgentID   string
-	routingNote       string
-	hopDepth          int
-	replyChannel      store.MessageChannel
-	replyToAgentID    string
-	replyToTopicID    string
+	topicID             string
+	agentID             string
+	trigger             store.Message
+	critique            bool
+	handoffGoal         string
+	effortOverride      string
+	returnToAgentID     string
+	routingNote         string
+	hopDepth            int
+	replyChannel        store.MessageChannel
+	replyToAgentID      string
+	replyToTopicID      string
 	replyToTopicTitle   string
 	endlessRound        int
 	endlessFreshSession bool
@@ -159,28 +159,28 @@ func formatParallelSummary(targets []string, statuses []store.MessageStatus) str
 }
 
 type agentSlot struct {
-	queue         []queuedTask
-	active        context.CancelFunc
-	handle        runtime.RunHandle
-	handleReady   chan struct{}
-	activeChannel store.MessageChannel
-	activeMsgID   string
-	activeSeg     *runSegment
-	activeReturnTo string
+	queue            []queuedTask
+	active           context.CancelFunc
+	handle           runtime.RunHandle
+	handleReady      chan struct{}
+	activeChannel    store.MessageChannel
+	activeMsgID      string
+	activeSeg        *runSegment
+	activeReturnTo   string
 	dmSentTargets    map[slotKey]bool
 	pingReason       string
 	pendingAction    *store.ActionIntent
 	proposedApproval bool
 	cancelReason     string
-	cancelTopicNote string
-	startedAt       time.Time
-	lastEventAt     time.Time
-	lastActivity    string
-	recentTools   []string
-	recentPaths   []string
-	liveTail      string
-	hopDepth      int
-	busy          bool
+	cancelTopicNote  string
+	startedAt        time.Time
+	lastEventAt      time.Time
+	lastActivity     string
+	recentTools      []string
+	recentPaths      []string
+	liveTail         string
+	hopDepth         int
+	busy             bool
 }
 
 // Engine is the single orchestrator for ADR 003 (explicit actions + deterministic local fallback),
@@ -205,31 +205,31 @@ type Engine struct {
 	cliBinPath string
 	dataPath   string
 
-	mu                   sync.Mutex
-	slots                map[slotKey]*agentSlot
-	remoteSlots          map[slotKey][]*remoteSlot
-	approvalHandlersMu   sync.RWMutex
-	approvalHandlers     map[string]ApprovalActionHandler
-	spawnUsed            map[string]int
-	upstreams            []*upstreamBridge
-	nextUpstreamID       int
-	seenDelegates        map[string]struct{}
-	draining              bool
-	shuttingDown          bool
-	shutdownCh            chan struct{}
-	plannedRestartActive  bool
-	plannedRestartReason  string
-	plannedRestartStagger time.Duration
-	topicHooksMu         sync.RWMutex
-	topicHooks           []func(store.Topic)
-	onSlotDrained        func(topicID, agentID, msgID string)
-	onDelegate           func(topicID, speakerID, replyMsgID string)
-	transientRetryDelays []time.Duration
-	endless              endlessTuning
-	endlessTimers        map[string]endlessTimerEntry
-	endlessCancelEpoch   map[string]uint64
-	endlessTimerSeq      uint64
-	topicStopEpoch       map[string]uint64
+	mu                     sync.Mutex
+	slots                  map[slotKey]*agentSlot
+	remoteSlots            map[slotKey][]*remoteSlot
+	approvalHandlersMu     sync.RWMutex
+	approvalHandlers       map[string]ApprovalActionHandler
+	spawnUsed              map[string]int
+	upstreams              []*upstreamBridge
+	nextUpstreamID         int
+	seenDelegates          map[string]struct{}
+	draining               bool
+	shuttingDown           bool
+	shutdownCh             chan struct{}
+	plannedRestartActive   bool
+	plannedRestartReason   string
+	plannedRestartStagger  time.Duration
+	topicHooksMu           sync.RWMutex
+	topicHooks             []func(store.Topic)
+	onSlotDrained          func(topicID, agentID, msgID string)
+	onDelegate             func(topicID, speakerID, replyMsgID string)
+	transientRetryDelays   []time.Duration
+	endless                endlessTuning
+	endlessTimers          map[string]endlessTimerEntry
+	endlessCancelEpoch     map[string]uint64
+	endlessTimerSeq        uint64
+	topicStopEpoch         map[string]uint64
 	beforeRunHook          func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	onQuotaExhaustedHook   func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
 	defaultEffortFn        func(ctx context.Context, adapter, model string) string
@@ -239,7 +239,8 @@ type Engine struct {
 	friendsPromptFn        func(loc i18n.Locale) string
 	onAuthFailure          func(agent store.Agent, reason string)
 	onTurnSuccess          func(agent store.Agent)
-	wg                   sync.WaitGroup
+	memoryCh               chan<- memoryEvent
+	wg                     sync.WaitGroup
 
 	streamMu sync.RWMutex
 	streams  map[string]*streamBuffer
@@ -436,21 +437,21 @@ func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent st
 
 func New(st *store.Store, runners *runtime.Registry) *Engine {
 	return &Engine{
-		store:                st,
-		runners:              runners,
-		broker:               NewBroker(),
+		store:                 st,
+		runners:               runners,
+		broker:                NewBroker(),
 		slots:                 map[slotKey]*agentSlot{},
 		remoteSlots:           map[slotKey][]*remoteSlot{},
 		seenDelegates:         map[string]struct{}{},
 		shutdownCh:            make(chan struct{}),
 		plannedRestartStagger: defaultPlannedRestartStagger,
 		transientRetryDelays:  append([]time.Duration(nil), defaultTransientRetryDelays...),
-		endless:              defaultEndlessTuning(),
-		endlessTimers:        map[string]endlessTimerEntry{},
-		endlessCancelEpoch:   map[string]uint64{},
-		topicStopEpoch:       map[string]uint64{},
-		streams:              map[string]*streamBuffer{},
-		topicDrainLocks:      map[string]*sync.Mutex{},
+		endless:               defaultEndlessTuning(),
+		endlessTimers:         map[string]endlessTimerEntry{},
+		endlessCancelEpoch:    map[string]uint64{},
+		topicStopEpoch:        map[string]uint64{},
+		streams:               map[string]*streamBuffer{},
+		topicDrainLocks:       map[string]*sync.Mutex{},
 	}
 }
 
@@ -2290,8 +2291,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	turnLocale := e.resolvedLocale(ctx)
 	lineage := e.buildTopicLineage(ctx, tp)
 	sysPrompt := BuildSystemPromptWithLineageAndLocale(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage, turnLocale)
+	var compCtx string
 	if companionPromptFn != nil {
-		if compCtx := strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
+		if compCtx = strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
 			sysPrompt += "\n\n" + compCtx
 		}
 	}
@@ -2305,6 +2307,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
 	}
 
+	snapshot := BuildDynamicContextSnapshot(agent, tp, allAgents, compCtx, fallbackInstr)
+	sessLastContextHash := sess.LastContextHash
+	spec, _ := runtime.FindSpec(agent.Adapter)
 	preparePrompt := func(cliSessID string) (TurnPromptResult, int64) {
 		allMsgs, _ := e.store.ListMessages(ctx, task.topicID, 0)
 		var seenIDs map[string]bool
@@ -2369,6 +2374,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			} else {
 				res.Prompt = idAnchor
 			}
+		}
+		if cliSessID == "" {
+			sessLastContextHash = ""
+		} else {
+			res.Prompt = snapshot.forTurn(sessLastContextHash, turnLocale, spec.SystemPromptMode) + res.Prompt
 		}
 		return res, seenAtStart
 	}
@@ -3443,11 +3453,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				}
 				_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, agent.ID, seenBatch)
 				_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
-					TopicID:      task.topicID,
-					AgentID:      agent.ID,
-					CLISessionID: newSessID,
-					LastSeenSeq:  seenAtStart,
-					LastEffort:   recordedLastEffort,
+					TopicID:         task.topicID,
+					AgentID:         agent.ID,
+					CLISessionID:    newSessID,
+					LastSeenSeq:     seenAtStart,
+					LastEffort:      recordedLastEffort,
+					LastContextHash: snapshot.hash,
 				})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "message_deleted", Data: map[string]any{"messageId": msg.ID}})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
@@ -3582,6 +3593,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		msg.Status = store.StatusComplete
 		msg.ErrorText = ""
 		e.notifyTurnSuccess(agent)
+		if channel != store.ChannelDM {
+			e.notifyMemory(memoryEvent{Kind: "turn", TopicID: task.topicID, AgentID: agent.ID, Project: cwd, Channel: string(channel), MessageID: msg.ID, UserText: task.trigger.Content, AssistantText: msg.Content})
+		}
 		actName := ""
 		if act != nil {
 			actName = act.Action
@@ -3627,11 +3641,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 		_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, agent.ID, seenBatch)
 		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
-			TopicID:      task.topicID,
-			AgentID:      agent.ID,
-			CLISessionID: newSessID,
-			LastSeenSeq:  watermark,
-			LastEffort:   recordedLastEffort,
+			TopicID:         task.topicID,
+			AgentID:         agent.ID,
+			CLISessionID:    newSessID,
+			LastSeenSeq:     watermark,
+			LastEffort:      recordedLastEffort,
+			LastContextHash: snapshot.hash,
 		})
 	} else if hasModelProgress && newSessID != "" && !finalCls.SessionExpired {
 		// Preserve valid CLI session binding when a turn fails or is interrupted AFTER
@@ -3644,11 +3659,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			preserveWatermark = seenAtStart
 		}
 		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
-			TopicID:      task.topicID,
-			AgentID:      agent.ID,
-			CLISessionID: newSessID,
-			LastSeenSeq:  preserveWatermark,
-			LastEffort:   recordedLastEffort,
+			TopicID:         task.topicID,
+			AgentID:         agent.ID,
+			CLISessionID:    newSessID,
+			LastSeenSeq:     preserveWatermark,
+			LastEffort:      recordedLastEffort,
+			LastContextHash: snapshot.hash,
 		})
 	} else if msg.Status == store.StatusError && !hasModelProgress && !finalCls.SessionExpired && initialRequestedSessID != "" && persistedSessID != initialRequestedSessID {
 		// Restore the previously known good CLI session ID if a zero-progress failed attempt
