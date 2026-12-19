@@ -53,6 +53,7 @@ type PeerRecvHandler func(ctx context.Context, fromDeviceID string, payload json
 
 // PeerStatusHandler observes real-time online/offline updates for watched peer device IDs.
 type PeerStatusHandler func(deviceID string, online bool, deviceName string)
+
 // Manager runs inside the local Clowder daemon, maintaining the outbound E2EE tunnel
 // to the official (or custom self-hosted) relay and handling pairing & remote dispatch.
 type Manager struct {
