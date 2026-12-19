@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { Agent, Message, ToolEvent, ToolImage } from "../lib/api";
+import { openWebLink } from "../lib/openRouter";
 import { clipLivePreviewLines } from "../lib/agentSilence";
 import { formatStepDuration } from "../lib/messageTimeline";
 import { useFileActions } from "./FileContextMenu";
@@ -603,7 +604,7 @@ function ToolImageTile({
     if (onOpenLightbox) {
       onOpenLightbox({ src: img.url, alt: label, fileRef: img.path || undefined });
     } else {
-      window.open(img.url, "_blank", "noopener,noreferrer");
+      void openWebLink(img.url, { allowLocalPath: true });
     }
   };
   const tooltip = img.path ? `${img.path}（点击查看大图）` : `${label}（点击查看大图）`;

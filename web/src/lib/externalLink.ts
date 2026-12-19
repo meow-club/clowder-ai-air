@@ -1,12 +1,5 @@
-import {
-  isDesktopApp,
-  openDesktopQuickBrowser,
-  supportsDesktopQuickBrowser,
-} from "./desktopBridge.ts";
+import { isDesktopApp } from "./desktopBridge.ts";
 import { openExternalLink, parseSafeExternalURL } from "./openRouter.ts";
-
-export { openExternalLink, parseSafeExternalURL, supportsDesktopQuickBrowser };
-export type { ParsedExternalURL, SafeExternalScheme } from "./openRouter.ts";
 
 /**
  * Formats a concise human-readable label for link context menu headers.
@@ -62,28 +55,6 @@ export function shouldInterceptDesktopAnchorClick(
 }
 
 /**
- * Opens an http(s) URL inside the desktop Quick Browser preview window, falling back
- * to the OS default browser when unavailable. Passing an empty URL opens or reveals
- * the preview window on its last page (or built-in start page).
- */
-export async function openQuickBrowserLink(rawHref?: string): Promise<boolean> {
-  const trimmed = typeof rawHref === "string" ? rawHref.trim() : "";
-  if (!trimmed) {
-    return supportsDesktopQuickBrowser() ? openDesktopQuickBrowser("") : false;
-  }
-  const parsed = parseSafeExternalURL(trimmed);
-  if (!parsed) return false;
-  if (
-    supportsDesktopQuickBrowser() &&
-    (parsed.scheme === "http" || parsed.scheme === "https")
-  ) {
-    const opened = await openDesktopQuickBrowser(parsed.url);
-    if (opened) return true;
-  }
-  return openExternalLink(parsed.url);
-}
-
-/**
  * Formats a Markdown citation token when inserting a page link from Quick Browser
  * back into the active topic composer.
  */
@@ -113,10 +84,12 @@ export function shouldRouteClickToQuickBrowser(
 /**
  * Installs a document-level click interceptor inside the Wails desktop webview so every
  * external link (`https://`, `http://`, `mailto:`, `tel:`) opens cleanly: http(s) links
- * default to the lightweight Quick Browser preview window, while Cmd/Ctrl+click or
+ * use the supplied route when available, while Cmd/Ctrl+click or
  * non-web schemes go straight to the OS default browser/app.
  */
-export function installDesktopExternalLinkInterceptor(): () => void {
+export function installDesktopExternalLinkInterceptor(
+  onOpenURL?: (url: string) => boolean | Promise<boolean>,
+): () => void {
   if (typeof document === "undefined" || !isDesktopApp()) {
     return () => {};
   }
@@ -140,10 +113,10 @@ export function installDesktopExternalLinkInterceptor(): () => void {
       shouldRouteClickToQuickBrowser(rawHref, {
         metaKey: e.metaKey,
         ctrlKey: e.ctrlKey,
-        quickBrowserSupported: supportsDesktopQuickBrowser(),
+        quickBrowserSupported: Boolean(onOpenURL),
       })
     ) {
-      void openQuickBrowserLink(rawHref);
+      void onOpenURL?.(rawHref);
       return;
     }
     void openExternalLink(rawHref);

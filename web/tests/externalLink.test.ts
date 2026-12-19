@@ -3,12 +3,10 @@ import test from "node:test";
 import {
   formatLinkHeaderLabel,
   formatQuickBrowserQuote,
-  openExternalLink,
-  openQuickBrowserLink,
-  parseSafeExternalURL,
   shouldInterceptDesktopAnchorClick,
   shouldRouteClickToQuickBrowser,
 } from "../src/lib/externalLink.ts";
+import { openExternalLink, openQuickBrowserLink, parseSafeExternalURL } from "../src/lib/openRouter.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 
 test("parseSafeExternalURL allows safe external schemes and blocks XSS/local schemes", () => {

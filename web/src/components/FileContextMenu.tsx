@@ -24,13 +24,8 @@ import React, {
 import { createPortal } from "react-dom";
 import { topicFileRawUrl, type Project } from "../lib/api";
 import { copyImageUrlToClipboard } from "../lib/messageCopy";
-import {
-  formatLinkHeaderLabel,
-  openQuickBrowserLink,
-  parseSafeExternalURL,
-  supportsDesktopQuickBrowser,
-} from "../lib/externalLink";
-import { downloadHrefFor, openExternalLink, openTarget } from "../lib/openRouter";
+import { formatLinkHeaderLabel } from "../lib/externalLink";
+import { downloadHrefFor, openExternalLink, openQuickBrowserLink, openTarget, supportsDesktopQuickBrowser, parseSafeExternalURL } from "../lib/openRouter";
 import {
   classifyFileRefMediaKind,
   detectFallbackHostOS,

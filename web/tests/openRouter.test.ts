@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { installDesktopExternalLinkInterceptor } from "../src/lib/externalLink.ts";
 import test from "node:test";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
-import { onExternalLinkFailure, openExternalLink, downloadHrefFor, openTarget, type Target } from "../src/lib/openRouter.ts";
+import { onExternalLinkFailure, openWebLink, openExternalLink, downloadHrefFor, openTarget, type Target } from "../src/lib/openRouter.ts";
 
 const file = { kind: "file", topicId: "topic/1", fileRef: "docs/a b.md" } as const;
 const link = { kind: "url", url: "https://example.org/?one=1&two=2#topic" } as const;
@@ -106,4 +108,55 @@ test("desktop launch failures retain their code and respect inline feedback", as
   assert.equal(await openExternalLink(link.url), false);
   assert.equal(await openExternalLink(link.url, { silent: true }), false);
   assert.deepEqual(failures, ["browser_profile_in_use", "browser_launch_failed", "browser_launch_failed"]);
+});
+
+test("only openRouter may call window.open", () => {
+  const root = new URL("../src/", import.meta.url);
+  for (const entry of readdirSync(root, { recursive: true })) {
+    const path = entry.replaceAll("\\", "/");
+    if (!/\.tsx?$/.test(path) || path === "lib/openRouter.ts") continue;
+    assert.doesNotMatch(readFileSync(new URL(path, root), "utf8"), /\bwindow\s*\.\s*open\s*\(/, path);
+  }
+});
+
+test("desktop anchors support a custom web route and default to external opening", async (t) => {
+  const doc = Object.assign(new EventTarget(), { documentElement: { dataset: {} } });
+  const origin = "https://app.example";
+  Object.assign(globalThis, { document: doc, window: { location: { origin } } });
+  setDesktopBridgeForTest({
+    bridgeUrl: "http://127.0.0.1:4040", token: "test", platform: "windows", canOpenSettings: false,
+  });
+  t.after(() => {
+    setDesktopBridgeForTest(null);
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "document");
+  });
+  const external: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    external.push(JSON.parse(String(init.body)).url);
+    return Response.json({ ok: true });
+  });
+  const anchor = { getAttribute: (key: string) => key === "href" ? link.url : null, hasAttribute: () => false };
+  Object.assign(doc, { closest: () => anchor });
+  const click = (ctrlKey = false) => doc.dispatchEvent(Object.assign(
+    new Event("click", { cancelable: true }), { button: 0, ctrlKey },
+  ));
+  const routed: string[] = [];
+  const remove = installDesktopExternalLinkInterceptor(url => { routed.push(url); return true; });
+  assert.equal(click(), false);
+  assert.deepEqual(routed, [link.url]);
+  assert.deepEqual(external, []);
+  assert.equal(click(true), false);
+  remove();
+  assert.equal(click(), true);
+  const dispose = installDesktopExternalLinkInterceptor();
+  assert.equal(click(), false);
+  dispose();
+  assert.deepEqual(external, [link.url, link.url]);
+
+  for (const url of ["mailto:a@b.com", "tel:123", "javascript:alert(1)", "//other.example"]) {
+    assert.equal(await openWebLink(url, { allowLocalPath: true }), false);
+  }
+  assert.equal(await openWebLink("/api/v1/attachments/att-img-1", { allowLocalPath: true }), true);
+  assert.equal(external.at(-1), origin + "/api/v1/attachments/att-img-1");
 });

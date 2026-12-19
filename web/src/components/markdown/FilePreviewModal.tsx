@@ -23,7 +23,7 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { openExternalLink } from "../../lib/externalLink";
+import { openExternalLink } from "../../lib/openRouter";
 import { buildSafeDownloadHref } from "../../lib/mobileSheet";
 import type { LightboxImageItem } from "../../lib/topicImages";
 import { useFileActions } from "../FileContextMenu";

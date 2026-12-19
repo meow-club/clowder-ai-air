@@ -1,5 +1,7 @@
 import { ApiError, api, topicFileDownloadUrl } from "./api.ts";
-import { isDesktopApp, openDesktopExternalURL } from "./desktopBridge.ts";
+import { isDesktopApp, openDesktopExternalURL, openDesktopQuickBrowser, supportsDesktopQuickBrowser } from "./desktopBridge.ts";
+
+export { supportsDesktopQuickBrowser };
 
 export type Intent = "preview" | "external" | "download" | "reveal" | "browser";
 type URLTarget = { kind: "url"; url: string };
@@ -60,6 +62,18 @@ const listeners = new Set<(failure: ExternalLinkFailure) => void>();
 export function onExternalLinkFailure(listener: (failure: ExternalLinkFailure) => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
+}
+
+// Attachment and tool image URLs can be root-relative API paths.
+export function openWebLink(raw: string, opts?: { allowLocalPath?: boolean }): Promise<boolean> {
+  if (opts?.allowLocalPath && raw.startsWith("/") && typeof window !== "undefined") {
+    if (!downloadHrefFor({ kind: "url", url: raw })) return Promise.resolve(false);
+    raw = window.location.origin + raw;
+  }
+  const parsed = parseSafeExternalURL(raw);
+  return parsed?.scheme === "http" || parsed?.scheme === "https"
+    ? openExternal(parsed)
+    : Promise.resolve(false);
 }
 
 async function openExternal(parsed: ParsedExternalURL, silent = false): Promise<boolean> {
@@ -150,6 +164,28 @@ export async function openTarget(
     case "reveal": return (await api.revealTopicFile(topicId, fileRef)).ok;
     default: return false;
   }
+}
+
+/**
+ * Opens an http(s) URL inside the desktop Quick Browser preview window, falling back
+ * to the OS default browser when unavailable. Passing an empty URL opens or reveals
+ * the preview window on its last page (or built-in start page).
+ */
+export async function openQuickBrowserLink(rawHref?: string): Promise<boolean> {
+  const trimmed = typeof rawHref === "string" ? rawHref.trim() : "";
+  if (!trimmed) {
+    return supportsDesktopQuickBrowser() ? openDesktopQuickBrowser("") : false;
+  }
+  const parsed = parseSafeExternalURL(trimmed);
+  if (!parsed) return false;
+  if (
+    supportsDesktopQuickBrowser() &&
+    (parsed.scheme === "http" || parsed.scheme === "https")
+  ) {
+    const opened = await openDesktopQuickBrowser(parsed.url);
+    if (opened) return true;
+  }
+  return openExternalLink(parsed.url);
 }
 
 export function openExternalLink(url: string, opts?: { silent?: boolean }): Promise<boolean> {
