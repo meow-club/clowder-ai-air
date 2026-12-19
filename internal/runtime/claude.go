@@ -294,13 +294,13 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 }
 
 type claudeStreamParser struct {
-	currentMsgID       string
-	streamedMsgIDs     map[string]bool
-	streamedThinkIDs   map[string]bool
-	toolNames          map[string]string
-	activeParentTools  map[string]bool
-	subagentSteps      map[string][]string
-	model              string
+	currentMsgID        string
+	streamedMsgIDs      map[string]bool
+	streamedThinkIDs    map[string]bool
+	toolNames           map[string]string
+	activeParentTools   map[string]bool
+	subagentSteps       map[string][]string
+	model               string
 	defaultErrMsg       string
 	emittedSessionInit  bool
 	skipGlobalRateLimit bool
@@ -326,7 +326,7 @@ func newClaudeStreamParserWithDefaultErr(defaultErrMsg string) *claudeStreamPars
 
 func normalizeStreamModel(model string) string {
 	m := strings.TrimSpace(model)
-	if m == "" || strings.EqualFold(m, "unknown") {
+	if m == "" || strings.EqualFold(m, "unknown") || strings.EqualFold(m, "<synthetic>") {
 		return ""
 	}
 	return m
@@ -352,18 +352,18 @@ func extractClaudeToolResultContent(raw json.RawMessage) (string, []ToolImage) {
 // HandleLine parses one Claude NDJSON line and returns true if this line is a terminal "result" event.
 func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 	var env struct {
-		Type       string   `json:"type"`
-		Subtype    string   `json:"subtype"`
-		SessionID  string   `json:"session_id"`
-		Model      string   `json:"model"`
-		IsError    bool     `json:"is_error"`
-		Result     string   `json:"result"`
-		Errors     []string `json:"errors"`
-		TotalCost     float64         `json:"total_cost_usd"`
-		DurationMS    int64           `json:"duration_ms"`
-		Attempt       int             `json:"attempt"`
-		MaxRetries    int             `json:"max_retries"`
-		RetryDelayMS  int64           `json:"retry_delay_ms"`
+		Type            string          `json:"type"`
+		Subtype         string          `json:"subtype"`
+		SessionID       string          `json:"session_id"`
+		Model           string          `json:"model"`
+		IsError         bool            `json:"is_error"`
+		Result          string          `json:"result"`
+		Errors          []string        `json:"errors"`
+		TotalCost       float64         `json:"total_cost_usd"`
+		DurationMS      int64           `json:"duration_ms"`
+		Attempt         int             `json:"attempt"`
+		MaxRetries      int             `json:"max_retries"`
+		RetryDelayMS    int64           `json:"retry_delay_ms"`
 		Error           json.RawMessage `json:"error"`
 		ParentToolUseID string          `json:"parent_tool_use_id"`
 		ToolUseID       string          `json:"tool_use_id"`
@@ -374,7 +374,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		Status          string          `json:"status"`
 		Content         json.RawMessage `json:"content"`
 		Output          json.RawMessage `json:"output"`
-		Usage         *struct {
+		Usage           *struct {
 			InputTokens              int `json:"input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 			CacheReadTokens          int `json:"cache_read_tokens"`
@@ -671,9 +671,17 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			if model == "" {
 				model = normalizeStreamModel(env.Model)
 			}
-			if model == "" && len(env.ModelUsage) == 1 {
+			if model == "" && len(env.ModelUsage) > 0 {
+				var candidate string
+				validCount := 0
 				for m := range env.ModelUsage {
-					model = normalizeStreamModel(m)
+					if nm := normalizeStreamModel(m); nm != "" {
+						candidate = nm
+						validCount++
+					}
+				}
+				if validCount == 1 {
+					model = candidate
 				}
 			}
 			emit(Event{
