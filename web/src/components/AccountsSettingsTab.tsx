@@ -45,6 +45,7 @@ import "./HarnessLoginModal.css";
 
 interface AccountsSettingsTabProps {
   agents: Agent[];
+  initialProvider?: import("../lib/api").ProviderFocus;
   initialAdapter?: string;
   onOpenCLITools: (id: string) => void;
   onClose: () => void;
@@ -254,6 +255,7 @@ function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
 
 export function AccountsSettingsTab({
   agents,
+  initialProvider,
   initialAdapter,
   onOpenCLITools,
   onClose,
@@ -316,6 +318,8 @@ export function AccountsSettingsTab({
     setErrMsg("");
   }, []);
 
+  const pendingProvider = useRef(initialProvider);
+  const [addPreset, setAddPreset] = useState<string>();
   const loadAccounts = useCallback(
     async (preferAdapter?: string, forceRefresh = false) => {
       try {
@@ -325,7 +329,20 @@ export function AccountsSettingsTab({
           { force: forceRefresh },
         );
         setSnap(data);
-        setSelection((prev) => resolveRailSelection(data, prev, preferAdapter));
+        const focus = pendingProvider.current;
+        pendingProvider.current = undefined;
+        const provider = focus && (data.providers?.find((p) => p.id === focus.id)
+          ?? data.providers?.find((p) => p.preset === focus.preset));
+        if (provider) {
+          setSelection({ kind: "provider", id: provider.id });
+        } else {
+          setSelection((prev) => resolveRailSelection(data, prev, preferAdapter));
+          if (focus) {
+            setAddPreset(focus.preset);
+            setAddEntityKind("provider");
+            setAddOpen(true);
+          }
+        }
       } catch (e) {
         setErrMsg(e instanceof Error ? e.message : String(e));
       } finally {
@@ -745,6 +762,7 @@ export function AccountsSettingsTab({
   };
 
   const closeAddModal = useCallback(() => {
+    setAddPreset(undefined);
     void cancelAddFlow();
     setAddOpen(false);
     setAddFlow(null);
@@ -1649,6 +1667,7 @@ export function AccountsSettingsTab({
                 <>
                   {addErr && <div className="acct-submodal-err">{addErr}</div>}
                   <AddAPIProviderForm
+                    initialPreset={addPreset}
                     presets={providerPresets}
                     targets={providerTargets}
                     existingProvider={addKeyTargetProvider}

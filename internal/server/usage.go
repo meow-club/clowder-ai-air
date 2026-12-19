@@ -81,6 +81,8 @@ func normalizeUsageProviderQuery(raw string) string {
 		return ""
 	case accounts.AdapterAntigravity, "agy":
 		return "agy"
+	case "opencode-go", "opencode_go", "opencodego":
+		return "opencode-go"
 	case "dsh", accounts.AdapterDeepSeek:
 		return "deepseek"
 	case accounts.AdapterPi, "google_ai_ultra", "google-ai-ultra":
@@ -213,6 +215,8 @@ func usageProviderDisplayName(provider, fallback string) string {
 		return "Grok"
 	case "kimi":
 		return "Kimi Code"
+	case "opencode-go":
+		return "OpenCode Go"
 	case "deepseek":
 		return "DeepSeek"
 	case "gemini":

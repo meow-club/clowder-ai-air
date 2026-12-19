@@ -76,6 +76,8 @@ type Manager struct {
 	kimiHomeFn           func() string
 	geminiHomeFn         func() string
 	dshHomeFn            func() string
+	opencodeDBPathFn     func() string
+	onProviderChange     func(string)
 	opencodeAuthPathFn   func() string
 	piAgentDirFn         func() string
 	magpieLoginsPathFn   func() string

@@ -128,6 +128,7 @@ interface SettingsModalProps {
   newTopicButtonPosition: NewTopicButtonPosition;
   replyFoldMode: ReplyFoldMode;
   notificationPrefs: NotificationPrefs;
+  initialProvider?: import("../lib/api").ProviderFocus;
   initialTab?: SettingsTab;
   initialPluginId?: string;
   initialFocusMemberAdd?: boolean;
@@ -182,6 +183,7 @@ export function SettingsModal({
   newTopicButtonPosition,
   replyFoldMode,
   notificationPrefs,
+  initialProvider,
   initialTab = "general",
   initialPluginId,
   initialFocusMemberAdd = false,
@@ -1090,6 +1092,7 @@ export function SettingsModal({
             <AccountsSettingsTab
               onOpenCLITools={(id) => handleSelectTab("cli", id)}
               agents={agents}
+              initialProvider={accountsFocusAdapter ? undefined : initialProvider}
               initialAdapter={accountsFocusAdapter || undefined}
               onClose={handleCloseModal}
               onAccountsChanged={() => {
@@ -1763,7 +1766,8 @@ export function SettingsModal({
                           const adapterAccounts = (accountsSnap?.accounts ?? []).filter(
                             (a) => a.adapter === draft.adapter,
                           );
-                          const providerKeyOptions = isBYOK
+                          const unavailable = accountsSnap?.providerTargets?.find((t) => t.id === draft.adapter)?.unavailable;
+                          const providerKeyOptions = isBYOK && !unavailable
                             ? (accountsSnap?.providers ?? []).flatMap((p) =>
                                 p.keys.map((k) => ({
                                   id: k.bindingId,
@@ -1783,7 +1787,7 @@ export function SettingsModal({
                                 })),
                               )
                             : [];
-                          const syncedProviderCount = isBYOK
+                          const syncedProviderCount = isBYOK && !unavailable
                             ? (accountsSnap?.providers ?? []).filter(
                                 (p) => p.targets?.[draft.adapter],
                               ).length
@@ -1836,6 +1840,7 @@ export function SettingsModal({
 
                           return (
                             <>
+                              {unavailable && <div className="acct-quota-hint">{L("OpenCode 2.x 仅支持跟随本机配置，独立密钥请用 Pi 或 DSH。", "OpenCode 2.x uses local credentials. Use Pi or DSH for per-member keys.")}</div>}
                               <div
                                 className="inset-row"
                                 style={{ position: "relative" }}

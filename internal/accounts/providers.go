@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 // BuiltinProviderPresets returns the standard upstream API provider presets for BYOK CLIs.
@@ -28,6 +30,15 @@ func BuiltinProviderPresets() []APIProviderPreset {
 			DefaultBaseURL: "https://api.deepseek.com",
 			KeyPlaceholder: "sk-...",
 			DefaultModels:  []string{"deepseek-chat", "deepseek-reasoner"},
+			SupportsQuota:  true,
+		},
+		{
+			ID:             "opencode-go",
+			Name:           "OpenCode Go",
+			Protocol:       ProviderProtocolOpenAI,
+			DefaultBaseURL: "https://opencode.ai/inference/go/openai/v1",
+			KeyPlaceholder: "oc_sk_...",
+			DefaultModels:  []string{"deepseek-v4.1-flash", "glm-5.4", "kimi-k3", "minimax-m4", "claude-haiku-5-5", "gpt-6-luna"},
 			SupportsQuota:  true,
 		},
 		{
@@ -153,12 +164,18 @@ func (m *Manager) providerTargetsFromCaps(caps []AdapterCapability) []APIProvide
 		if s, ok := syncers[cap.ID]; ok {
 			hint = s.configHint
 		}
-		out = append(out, APIProviderTarget{
+		target := APIProviderTarget{
 			ID:         cap.ID,
 			Label:      cap.Label,
 			Installed:  cap.Installed,
 			ConfigHint: hint,
-		})
+		}
+		if cap.ID == AdapterOpenCode && m.openCodeV2() {
+			target.Unavailable = true
+			target.UnavailableReason = "OpenCode 2.x 暂不支持自动同步或成员独立 Key，复制命令后在终端运行"
+			target.UnavailableCommand = "opencode auth login opencode-go"
+		}
+		out = append(out, target)
 	}
 	return out
 }
@@ -173,6 +190,8 @@ func maskAPIKey(key string) string {
 	}
 	prefix := ""
 	switch {
+	case strings.HasPrefix(k, "oc_sk_"), strings.HasPrefix(k, "oc_sk-"):
+		prefix = k[:6]
 	case strings.HasPrefix(k, "sk-ant-"):
 		prefix = "sk-ant-"
 	case strings.HasPrefix(k, "sk-or-"):
@@ -449,7 +468,7 @@ func (m *Manager) seedProvidersFromHostLocked(v *VaultFile) bool {
 	}
 
 	// 3. Discover api entries from ~/.local/share/opencode/auth.json
-	if p := m.opencodeAuthPathFn(); p != "" {
+	if p := m.opencodeAuthPathFn(); p != "" && !m.openCodeV2() {
 		if raw, err := os.ReadFile(p); err == nil {
 			var entries map[string]map[string]any
 			if json.Unmarshal(bytes.TrimSpace(raw), &entries) == nil {
@@ -481,6 +500,9 @@ func (m *Manager) seedProvidersFromHostLocked(v *VaultFile) bool {
 func inferPresetFromHostKey(hostKey string) (preset, id, name, baseURL, protocol string) {
 	low := strings.ToLower(strings.TrimSpace(hostKey))
 	switch {
+	case low == "opencode-go" || low == "opencode_go" || low == "opencodego":
+		p, _ := findProviderPreset("opencode-go")
+		return p.ID, p.ID, p.Name, p.DefaultBaseURL, p.Protocol
 	case strings.Contains(low, "deepseek"):
 		p, _ := findProviderPreset("deepseek")
 		return "deepseek", "deepseek", p.Name, p.DefaultBaseURL, p.Protocol
@@ -541,7 +563,7 @@ func (m *Manager) CreateProvider(ctx context.Context, req CreateAPIProviderReque
 	if len(models) == 0 && hasPreset && len(preset.DefaultModels) > 0 {
 		models = append([]string{}, preset.DefaultModels...)
 	}
-	targets := normalizeTargetsMap(req.Targets)
+	targets := m.providerTargets(req.Targets)
 	keyAlias := strings.TrimSpace(req.KeyAlias)
 	if keyAlias == "" {
 		keyAlias = "默认 Key"
@@ -596,6 +618,7 @@ func (m *Manager) CreateProvider(ctx context.Context, req CreateAPIProviderReque
 	}
 	probes := m.copyProviderProbesLocked()
 	m.mu.Unlock()
+	m.notifyProviderChange(prov.Preset)
 
 	for targetID, on := range targets {
 		if on {
@@ -652,7 +675,7 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, req UpdateAPIPr
 		p.Models = normalizeModelsList(*req.Models)
 	}
 	if req.Targets != nil {
-		p.Targets = normalizeTargetsMap(req.Targets)
+		p.Targets = m.providerTargets(req.Targets)
 		for t, on := range p.Targets {
 			if on {
 				affected[t] = true
@@ -672,6 +695,7 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, req UpdateAPIPr
 	}
 	probes := m.copyProviderProbesLocked()
 	m.mu.Unlock()
+	m.notifyProviderChange(p.Preset)
 
 	for t := range affected {
 		m.notifySwitch(t)
@@ -718,6 +742,7 @@ func (m *Manager) DeleteProvider(ctx context.Context, id string) ([]string, erro
 		return nil, err
 	}
 	m.mu.Unlock()
+	m.notifyProviderChange(removed.Preset)
 
 	for t, on := range removed.Targets {
 		if on {
@@ -781,6 +806,7 @@ func (m *Manager) AddProviderKey(ctx context.Context, providerID string, req Add
 	}
 	probes := m.copyProviderProbesLocked()
 	m.mu.Unlock()
+	m.notifyProviderChange(p.Preset)
 
 	if makeActive {
 		for t, on := range p.Targets {
@@ -859,6 +885,7 @@ func (m *Manager) UpdateProviderKey(ctx context.Context, providerID, keyID strin
 	}
 	probes := m.copyProviderProbesLocked()
 	m.mu.Unlock()
+	m.notifyProviderChange(p.Preset)
 
 	if needSync {
 		for t, on := range p.Targets {
@@ -918,6 +945,7 @@ func (m *Manager) DeleteProviderKey(ctx context.Context, providerID, keyID strin
 	}
 	probes := m.copyProviderProbesLocked()
 	m.mu.Unlock()
+	m.notifyProviderChange(p.Preset)
 
 	if wasActive {
 		for t, on := range p.Targets {
@@ -986,6 +1014,20 @@ func (m *Manager) probeProviderKeyHTTP(ctx context.Context, prov APIProvider, ap
 
 	base := strings.TrimRight(strings.TrimSpace(prov.BaseURL), "/")
 
+	if prov.Preset == "opencode-go" && usage.IsOpenCodeGoURL(base) {
+		card, err := usage.ProbeOpenCodeGoUsage(reqCtx, m.httpClient, base, apiKey, now)
+		result := APIProviderKeyProbe{ReadAt: &now, LatencyMs: time.Since(start).Milliseconds()}
+		if err != nil {
+			result.Invalid = errors.Is(err, usage.ErrGoInvalidKey)
+			result.Error = usage.OpenCodeGoErrorMessage(err)
+			return result
+		}
+		result.Status = fmt.Sprintf("连通 · %dms", result.LatencyMs)
+		for _, w := range card.Windows {
+			result.Windows = append(result.Windows, QuotaWindow{Name: w.Name, UsedPercent: w.UsedPercent, SpanSeconds: w.SpanSeconds, ResetsAt: w.ResetsAt})
+		}
+		return result
+	}
 	// 1. DeepSeek official balance API
 	if prov.Preset == "deepseek" && isOfficialDeepSeekURL(base) {
 		dsBase := strings.TrimRight(m.deepseekBaseURL, "/")
@@ -1195,7 +1237,7 @@ func needsPiModelsEntry(p APIProvider) bool {
 	if !strings.EqualFold(strings.TrimRight(p.BaseURL, "/"), strings.TrimRight(pre.DefaultBaseURL, "/")) {
 		return true
 	}
-	return len(p.Models) > 0 && p.Preset != "anthropic" && p.Preset != "openai"
+	return len(p.Models) > 0 && p.Preset != "anthropic" && p.Preset != "openai" && p.Preset != "opencode-go"
 }
 
 // syncPiProviders incrementally updates ~/.pi/agent/auth.json and ~/.pi/agent/models.json
@@ -1227,7 +1269,8 @@ func syncPiProviders(m *Manager, providers []APIProvider, prevOwned []string) ([
 
 	authPath := filepath.Join(dir, "auth.json")
 	authDoc := readJSONObjectFile(authPath)
-	for _, old := range prevOwned {
+	for _, token := range prevOwned {
+		old := strings.TrimPrefix(token, "auth:")
 		if _, keep := desired[old]; !keep {
 			delete(authDoc, old)
 		}
@@ -1250,6 +1293,9 @@ func syncPiProviders(m *Manager, providers []APIProvider, prevOwned []string) ([
 	provMap, _ := modelsDoc["providers"].(map[string]any)
 	modelsChanged := false
 	for _, old := range prevOwned {
+		if strings.HasPrefix(old, "auth:") {
+			continue
+		}
 		if p, keep := desired[old]; !keep || !needsPiModelsEntry(p) {
 			if provMap != nil {
 				if _, exists := provMap[old]; exists {
@@ -1293,6 +1339,12 @@ func syncPiProviders(m *Manager, providers []APIProvider, prevOwned []string) ([
 		}
 	}
 
+	// Auth-only sync does not grant ownership of a user-written models.json entry.
+	for i, slug := range desiredKeys {
+		if p := desired[slug]; p.Preset == "opencode-go" && !needsPiModelsEntry(p) {
+			desiredKeys[i] = "auth:" + slug
+		}
+	}
 	return desiredKeys, nil
 }
 
@@ -1514,6 +1566,9 @@ func stripMarkerBlock(text, beginMarker, endMarker string) string {
 // syncOpenCodeProviders incrementally updates ~/.local/share/opencode/auth.json
 // without disturbing non-owned entries.
 func syncOpenCodeProviders(m *Manager, providers []APIProvider, prevOwned []string) ([]string, error) {
+	if m.openCodeV2() {
+		return nil, nil
+	}
 	p := m.opencodeAuthPathFn()
 	if p == "" {
 		return prevOwned, nil
@@ -1635,7 +1690,12 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 			modelsDoc = readJSONObjectFile(filepath.Join(hostDir, "models.json"))
 		}
 		provMap, _ := modelsDoc["providers"].(map[string]any)
-		if existing, ok := provMap[slug].(map[string]any); ok {
+		if prov.Preset == "opencode-go" && !needsPiModelsEntry(prov) {
+			delete(provMap, slug)
+			if len(provMap) == 0 {
+				delete(modelsDoc, "providers")
+			}
+		} else if existing, ok := provMap[slug].(map[string]any); ok {
 			existing["apiKey"] = key.APIKey
 			provMap[slug] = existing
 			modelsDoc["providers"] = provMap
@@ -1658,7 +1718,11 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 			provMap[slug] = entry
 			modelsDoc["providers"] = provMap
 		}
-		if len(modelsDoc) > 0 {
+		if len(modelsDoc) == 0 {
+			if err := os.Remove(modelsDst); err != nil && !os.IsNotExist(err) {
+				return PreparedRuntime{}, err
+			}
+		} else {
 			if err := writeJSONObjectFile(modelsDst, modelsDoc); err != nil {
 				return PreparedRuntime{}, err
 			}
@@ -1671,6 +1735,9 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 		}, nil
 
 	case AdapterOpenCode:
+		if m.openCodeV2() {
+			return PreparedRuntime{}, errors.New("OpenCode 2.x 暂不支持按成员独立 Key 隔离运行，请改用 Pi / DSH")
+		}
 		ocDir := filepath.Join(profileDir, "opencode")
 		if err := os.MkdirAll(ocDir, 0o700); err != nil {
 			return PreparedRuntime{}, err
@@ -1725,5 +1792,52 @@ func (m *Manager) removeProviderKeyProfileDirs(providerID, keyID string) {
 	}
 	for adp := range snapshotPluginProviderSyncers() {
 		_ = os.RemoveAll(m.accountProfileDir(adp, sub))
+	}
+}
+
+func (m *Manager) openCodeV2() bool {
+	var path string
+	if m.opencodeDBPathFn != nil {
+		path = m.opencodeDBPathFn()
+	} else if auth := m.opencodeAuthPathFn(); auth != "" {
+		path = filepath.Join(filepath.Dir(auth), "opencode.db")
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func (m *Manager) providerTargets(in map[string]bool) map[string]bool {
+	out := normalizeTargetsMap(in)
+	if out[AdapterOpenCode] && m.openCodeV2() {
+		delete(out, AdapterOpenCode)
+	}
+	return out
+}
+
+// ActiveAPIProviderKey is for in-process quota probes only. Never serialize its result.
+func (m *Manager) ActiveAPIProviderKey(preset string) (key, baseURL string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.readVaultLocked().Providers {
+		if p.Preset == preset {
+			if k, ok := p.activeKey(); ok {
+				return k.APIKey, p.BaseURL
+			}
+		}
+	}
+	return "", ""
+}
+
+func (m *Manager) OnProviderChange(fn func(string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onProviderChange = fn
+}
+func (m *Manager) notifyProviderChange(preset string) {
+	m.mu.Lock()
+	fn := m.onProviderChange
+	m.mu.Unlock()
+	if fn != nil {
+		fn(preset)
 	}
 }

@@ -12,6 +12,8 @@ import {
 } from "../lib/api";
 import { tr, useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
+import { computeQuotaPace, quotaNotStarted } from "../lib/quotaPace";
+import { QuotaBar } from "./QuotaBar";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { SelectField, type SelectOption } from "./SelectField";
 
@@ -25,6 +27,27 @@ function keyDotClass(k: APIProviderKeyView): string {
   if (k.probe?.invalid) return "is-danger";
   if (k.active) return "is-green";
   return "is-muted";
+}
+
+function SyncHint({ targets, preset }: { targets: APIProviderTarget[]; preset: string }) {
+  const { L } = useI18n();
+  const [result, setResult] = useState("");
+  const target = targets.find((t) => t.unavailable);
+  if (!target) return null;
+  const command = preset === "opencode-go" ? target.unavailableCommand : "opencode auth login";
+  return (
+    <div className="acct-quota-hint" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+      {L(target.unavailableReason ?? "", "OpenCode 2.x cannot sync or bind per-member keys. Run the copied command in a terminal.")}
+      {command && <button type="button" className="acct-sync-chip" style={{ maxWidth: "100%", height: "auto", minHeight: 25, overflowWrap: "anywhere" }} title={command} onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(command);
+          setResult(L("已复制", "Copied"));
+        } catch {
+          setResult(command);
+        }
+      }}>{result || L("复制登录命令", "Copy login command")}</button>}
+    </div>
+  );
 }
 
 interface APIProviderWorkspaceProps {
@@ -305,13 +328,13 @@ export function APIProviderWorkspace({
             </span>
             <div className="acct-sync-chips">
               {targets.map((t) => {
-                const on = Boolean(provider.targets?.[t.id]);
+                const on = !t.unavailable && Boolean(provider.targets?.[t.id]);
                 const busy = busySyncTarget === t.id;
                 return (
                   <button
                     key={t.id}
                     type="button"
-                    disabled={busySyncTarget !== ""}
+                    disabled={t.unavailable || busySyncTarget !== ""}
                     className={`acct-sync-chip${on ? " is-on" : ""}${!t.installed ? " is-uninstalled" : ""}`}
                     title={
                       t.configHint
@@ -340,6 +363,7 @@ export function APIProviderWorkspace({
       </div>
 
       <div className="acct-body">
+        <SyncHint targets={targets} preset={provider.preset} />
         {(notice || errMsg) && (
           <div className={`acct-banner${errMsg ? " is-err" : " is-ok"}`}>
             <span>{errMsg || notice}</span>
@@ -463,6 +487,16 @@ export function APIProviderWorkspace({
                       <span className="acct-q-pct">{probeDisplay}</span>
                     </div>
                   ) : null}
+
+                  {!isProbing && k.probe?.windows?.map((w) => (
+                    <div key={w.name} className="acct-q-win">
+                      <div className="acct-q-head">
+                        <span className="acct-q-name">{w.name}</span>
+                        <span className="acct-q-pct">{quotaNotStarted(w) ? L("尚未开始", "Not started") : L(`已用 ${w.usedPercent}%`, `${w.usedPercent}% used`)}</span>
+                      </div>
+                      <QuotaBar fillPct={w.usedPercent} tone={w.usedPercent >= 90 ? "danger" : w.usedPercent >= 75 ? "warn" : "ok"} pace={computeQuotaPace(w, false)} />
+                    </div>
+                  ))}
 
                   {provider.models && provider.models.length > 0 && k.active && (
                     <div className="acct-model-tags">
@@ -629,6 +663,7 @@ export function APIProviderWorkspace({
 }
 
 interface AddAPIProviderFormProps {
+  initialPreset?: string;
   presets: APIProviderPreset[];
   targets: APIProviderTarget[];
   /** When set, adds a new key into this existing provider instead of creating a new provider. */
@@ -640,6 +675,7 @@ interface AddAPIProviderFormProps {
 }
 
 export function AddAPIProviderForm({
+  initialPreset,
   presets,
   targets,
   existingProvider,
@@ -656,7 +692,7 @@ export function AddAPIProviderForm({
     ],
     [L],
   );
-  const firstPreset = presets[0];
+  const firstPreset = presets.find((p) => p.id === initialPreset) ?? presets[0];
   const [presetId, setPresetId] = useState(firstPreset?.id || "deepseek");
   const [name, setName] = useState(firstPreset?.name || "");
   const [protocol, setProtocol] = useState(firstPreset?.protocol || "openai-completions");
@@ -668,7 +704,7 @@ export function AddAPIProviderForm({
   const [selectedTargets, setSelectedTargets] = useState<Record<string, boolean>>(() => {
     const m: Record<string, boolean> = {};
     for (const t of targets) {
-      if (t.installed) m[t.id] = true;
+      if (t.installed && !t.unavailable) m[t.id] = true;
     }
     return m;
   });
@@ -888,6 +924,7 @@ export function AddAPIProviderForm({
                       key={t.id}
                       type="button"
                       className={`acct-sync-chip${on ? " is-on" : ""}${!t.installed ? " is-uninstalled" : ""}`}
+                      disabled={t.unavailable}
                       onClick={() => toggleTarget(t.id)}
                     >
                       <HarnessGlyph adapter={t.id} size={13} />
@@ -901,6 +938,7 @@ export function AddAPIProviderForm({
                   );
                 })}
               </div>
+              <SyncHint targets={targets} preset={presetId} />
             </div>
           )}
         </>

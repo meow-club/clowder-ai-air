@@ -87,11 +87,18 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			Probe:               (*QuotaService).probeKimi,
 		},
 		{
+			ProviderID:          "opencode-go",
+			Aliases:             []string{"opencode_go", "opencodego"},
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"opencode-go"},
+			Probe:               (*QuotaService).probeOpenCodeGo,
+		},
+		{
 			SpecID:              "deepseek",
 			ProviderID:          "deepseek",
 			Aliases:             []string{"dsh"},
 			Mode:                QuotaModeDirect,
-			InvalidateProviders: []string{"deepseek"},
+			InvalidateProviders: []string{"deepseek", "opencode-go"},
 			Probe:               (*QuotaService).probeDeepSeek,
 		},
 		{
@@ -119,13 +126,13 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			SpecID:              "pi",
 			Mode:                QuotaModeDelegated,
 			DelegatedNote:       "Pi 的 Google AI Ultra 和智谱 GLM 订阅分别展示额度",
-			InvalidateProviders: []string{"zai", "google-ai-ultra"},
+			InvalidateProviders: []string{"zai", "google-ai-ultra", "opencode-go"},
 		},
 		{
 			SpecID:              "opencode",
 			Mode:                QuotaModeDelegated,
-			DelegatedNote:       "OpenCode 是多供应商 BYOK CLI，无独立官方配额接口；具体模型额度归属其配置的上游供应商（Claude/Codex/DeepSeek/Kimi 等）",
-			InvalidateProviders: []string{"claude", "codex", "deepseek", "kimi", "zai"},
+			DelegatedNote:       "OpenCode 是多供应商 BYOK CLI，无独立官方配额接口；具体模型额度归属其配置的上游供应商（OpenCode Go/Claude/Codex/DeepSeek/Kimi 等）",
+			InvalidateProviders: []string{"claude", "codex", "deepseek", "kimi", "zai", "opencode-go"},
 		},
 	}
 }

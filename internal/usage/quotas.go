@@ -141,6 +141,8 @@ type QuotaService struct {
 	claudeHomeFn         func() string
 	agyTokenPathFn       func() string
 	agyAuthProvider      func(context.Context) []byte
+	apiProviderKey       func(string) (string, string)
+	openCodeAuthPathFn   func() string
 	piAgentDirFn         func() string
 	kimiHomeFn      func() string
 	dshHomeFn       func() string
@@ -179,6 +181,7 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		codexHomeFn:     defaultCodexHome,
 		claudeHomeFn:    defaultClaudeHome,
 		agyTokenPathFn:  defaultAgyTokenPath,
+		openCodeAuthPathFn: defaultOpenCodeAuthPath,
 		piAgentDirFn:    defaultPiAgentDir,
 		kimiHomeFn:      defaultKimiHome,
 		dshHomeFn:       defaultDSHHome,

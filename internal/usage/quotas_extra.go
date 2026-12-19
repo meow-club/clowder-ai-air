@@ -19,6 +19,7 @@ import (
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
+func defaultOpenCodeAuthPath() string { return clowderruntime.OpenCodeAuthPath() }
 func defaultPiAgentDir() string      { return clowderruntime.PiAgentDir() }
 func defaultKimiHome() string        { return clowderruntime.KimiHomeDir() }
 func defaultDSHHome() string         { return clowderruntime.DSHHomeDir() }

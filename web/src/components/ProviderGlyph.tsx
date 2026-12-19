@@ -4,6 +4,8 @@ import { HarnessGlyph } from "./AgentAvatar";
 /** Official brand SVG glyphs for shared upstream API providers. */
 export function ProviderGlyph({ preset, size = 15 }: { preset: string; size?: number }) {
   switch (preset) {
+    case "opencode-go":
+      return <HarnessGlyph adapter="opencode" size={size} />;
     case "deepseek":
       return <HarnessGlyph adapter="deepseek" size={size} />;
     case "openai":

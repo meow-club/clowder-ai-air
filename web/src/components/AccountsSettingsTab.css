@@ -1102,7 +1102,12 @@
   opacity: 0.86;
 }
 
-.acct-sync-chip:hover {
+.acct-sync-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.acct-sync-chip:not(:disabled):hover {
   opacity: 1;
   color: var(--ink-strong);
 }
