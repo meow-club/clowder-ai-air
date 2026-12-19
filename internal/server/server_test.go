@@ -1277,3 +1277,37 @@ func TestCreateTopicPinned(t *testing.T) {
 		}
 	}
 }
+
+func TestServerCloseCancelsAndReapsAsyncHarnessRefresh(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+
+	srv.triggerAsyncHarnessRefresh(true, 10*time.Second)
+	srv.WarmHarnesses(context.Background())
+
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Post-close refresh triggers must be no-ops and getHarnesses must fail fast with context.Canceled.
+	srv.triggerAsyncHarnessRefresh(true, 10*time.Second)
+	srv.WarmHarnesses(context.Background())
+	if _, err := srv.getHarnesses(context.Background(), true); err == nil {
+		t.Fatalf("expected getHarnesses after Close to fail with cancellation error")
+	}
+	srv.harnessesMu.Lock()
+	inFlight := srv.harnessesInFlight
+	srv.harnessesMu.Unlock()
+	if inFlight != nil {
+		t.Fatalf("expected harnessesInFlight to be cleared after Close")
+	}
+}

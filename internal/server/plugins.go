@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -40,11 +39,7 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 			})
 		}
 
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
-			_, _ = s.getHarnesses(ctx, true)
-		}()
+		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
 	})
 }
 

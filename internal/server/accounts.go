@@ -31,11 +31,7 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 			s.quotas.TriggerBackgroundRefresh(adapter, true)
 		}
 		s.publishAgentsChanged(context.Background(), nil)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
-			_, _ = s.getHarnesses(ctx, true)
-		}()
+		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
 	})
 	if s.webSearch != nil {
 		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)

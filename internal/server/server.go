@@ -91,6 +91,11 @@ type Server struct {
 	runtimeAuthFailures map[agentAuthFailureKey]string
 
 	draining    atomic.Bool
+	lifeMu      sync.Mutex
+	lifeCtx     context.Context
+	lifeCancel  context.CancelFunc
+	lifeClosed  bool
+	bgWG        sync.WaitGroup
 	sseStopOnce sync.Once
 	sseStopCh   chan struct{}
 	handoverMu  sync.RWMutex
@@ -132,6 +137,7 @@ type HandoverResult struct {
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	s := &Server{
 		store:                st,
 		engine:               eng,
@@ -152,6 +158,8 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		openFileFn:           opener.OpenFile,
 		openURLFn:            openExternalURLOS,
 		workDownloadsFn:      defaultWorkDownloadsDir,
+		lifeCtx:              lifeCtx,
+		lifeCancel:           lifeCancel,
 		sseStopCh:            make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
@@ -170,11 +178,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
-			_, _ = s.getHarnesses(ctx, true)
-		}()
+		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
 	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
@@ -274,6 +278,13 @@ func (s *Server) StopStreams() {
 }
 
 func (s *Server) Close() error {
+	s.lifeMu.Lock()
+	s.lifeClosed = true
+	cancel := s.lifeCancel
+	s.lifeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	s.StopScheduler()
 	if s.quotas != nil {
 		s.quotas.Close()
@@ -285,6 +296,7 @@ func (s *Server) Close() error {
 	if s.relay != nil {
 		s.relay.Close()
 	}
+	s.bgWG.Wait()
 	s.commonsMu.Lock()
 	cw := s.commonsWatcher
 	s.commonsWatcher = nil
@@ -615,9 +627,48 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// triggerAsyncHarnessRefresh schedules a tracked background harness refresh that is
+// cancelled and reaped when Server.Close() runs.
+func (s *Server) triggerAsyncHarnessRefresh(refresh bool, timeout time.Duration) {
+	s.lifeMu.Lock()
+	if s.lifeClosed {
+		s.lifeMu.Unlock()
+		return
+	}
+	parent := s.lifeCtx
+	s.bgWG.Add(1)
+	s.lifeMu.Unlock()
+
+	go func() {
+		defer s.bgWG.Done()
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		_, _ = s.getHarnesses(ctx, refresh)
+	}()
+}
+
 // WarmHarnesses asynchronously primes the local harness & model cache after startup.
 func (s *Server) WarmHarnesses(ctx context.Context) {
+	s.lifeMu.Lock()
+	if s.lifeClosed {
+		s.lifeMu.Unlock()
+		return
+	}
+	lifeCtx := s.lifeCtx
+	s.bgWG.Add(1)
+	s.lifeMu.Unlock()
+
 	go func() {
+		defer s.bgWG.Done()
+		if ctx == nil {
+			ctx = lifeCtx
+		} else {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			stop := context.AfterFunc(lifeCtx, cancel)
+			defer stop()
+			defer cancel()
+		}
 		_, _ = s.getHarnesses(ctx, false)
 	}()
 }
@@ -651,10 +702,29 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 				s.accounts.InvalidateCache()
 			}
 		}
-		// Use an independent bounded context so one cancelled HTTP tab does not abort shared warmup.
-		probeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		// Use a server-scoped bounded context so one cancelled HTTP tab does not abort shared warmup,
+		// while Server.Close() cancels and reaps in-flight CLI probe subprocesses promptly.
+		baseCtx := s.lifeCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		if err := baseCtx.Err(); err != nil {
+			s.harnessesMu.Lock()
+			s.harnessesInFlight = nil
+			close(ch)
+			s.harnessesMu.Unlock()
+			return nil, err
+		}
+		probeCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
 		detected := runtime.DetectLocalHarnesses(probeCtx)
 		cancel()
+		if err := baseCtx.Err(); err != nil {
+			s.harnessesMu.Lock()
+			s.harnessesInFlight = nil
+			close(ch)
+			s.harnessesMu.Unlock()
+			return nil, err
+		}
 
 		s.harnessesMu.Lock()
 		if len(s.harnessesCache) > 0 {

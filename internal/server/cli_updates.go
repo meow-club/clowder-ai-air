@@ -143,11 +143,7 @@ func (s *Server) ensureCLIUpdateMgr() *cliupdate.Manager {
 				s.harnessesMu.Lock()
 				s.harnessesCache = nil
 				s.harnessesMu.Unlock()
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					_, _ = s.getHarnesses(ctx, true)
-				}()
+				s.triggerAsyncHarnessRefresh(true, 15*time.Second)
 			},
 		})
 	}
