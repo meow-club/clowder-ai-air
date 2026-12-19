@@ -38,6 +38,7 @@ const DEFAULT_STATUS: UpdateStatus = {
 const BG_CHECK_DELAY_MS = 12_000;
 const BG_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const MIN_FOCUS_CHECK_MS = 10 * 60_000;
+const MODAL_REFRESH_STALE_MS = 30_000;
 const RELOAD_POLL_MS = 900;
 const RELOAD_TIMEOUT_MS = 45_000;
 const DISMISS_STORAGE_KEY = "clowder-update-dismissed-v1";
@@ -441,6 +442,34 @@ export async function checkForAppUpdate(options?: {
     });
     return null;
   }
+}
+
+/**
+ * Silently refreshes cached update metadata when opening the update modal,
+ * so consecutive releases (e.g. v2.0.27 -> v2.0.28) are picked up immediately
+ * without violating the auto-check opt-out or duplicating a recent check.
+ */
+export async function refreshAppUpdateIfStale(
+  maxAgeMs = MODAL_REFRESH_STALE_MS,
+): Promise<UpdateStatus | null> {
+  if (!state.autoCheck) return null;
+  if (
+    state.checking ||
+    state.reloadNeeded ||
+    isBusyState(state.status.state) ||
+    state.status.state === "waiting_idle"
+  ) {
+    return null;
+  }
+  const parsedCheckedAt = state.status.checkedAt ? Date.parse(state.status.checkedAt) : NaN;
+  const checkedAtMs = Math.max(
+    lastCheckedAtMs,
+    Number.isFinite(parsedCheckedAt) ? parsedCheckedAt : 0,
+  );
+  if (checkedAtMs > 0 && Date.now() - checkedAtMs < maxAgeMs) {
+    return null;
+  }
+  return checkForAppUpdate({ silent: true });
 }
 
 export async function applyAppUpdate(): Promise<void> {

@@ -12,6 +12,7 @@ import {
   isPrereleaseVersion,
   openUpdateModal,
   openUpdateReleasePage,
+  refreshAppUpdateIfStale,
   resetAppUpdateForTest,
   setAutoCheck,
   setUpdateChannel,
@@ -333,4 +334,92 @@ test("Windows update modal copy explains waiting idle vs immediate restart with 
   assert.ok(zhHint.includes("安全保存进度") && zhHint.includes("自动续接"));
   const enHint = formatUpdateAvailableEmptyHint(false, "en");
   assert.ok(enHint.includes("resumed automatically after restart"));
+});
+
+test("refreshAppUpdateIfStale refreshes stale cached releases and honors autoCheck, freshness, and busy guards", async () => {
+  const calls: string[] = [];
+  let latestTag = "v2.0.27";
+  let checkedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+  const cleanup = installMockGlobals(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/update/auto-check") {
+      return Response.json(JSON.parse(String(init?.body)));
+    }
+    if (url === "/api/v1/update/apply") {
+      return Response.json(
+        {
+          managed: true,
+          runtimeKind: "server",
+          currentVersion: "v2.0.25",
+          state: "downloading",
+          available: true,
+          latestVersion: latestTag,
+          canSelfUpdate: true,
+          checkedAt,
+        },
+        { status: 202 },
+      );
+    }
+    calls.push(url);
+    return Response.json({
+      managed: true,
+      runtimeKind: "server",
+      currentVersion: "v2.0.25",
+      state: "available",
+      available: true,
+      latestVersion: latestTag,
+      canSelfUpdate: true,
+      checkedAt,
+    });
+  });
+
+  try {
+    resetAppUpdateForTest();
+    setDesktopBridgeForTest(null);
+
+    // Seed an older available release (v2.0.27) with autoCheck disabled.
+    await setAutoCheck(false);
+    await checkForAppUpdate();
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.27");
+
+    // Stale refresh must NOT contact GitHub while autoCheck is disabled.
+    latestTag = "v2.0.28";
+    const skippedDisabled = await refreshAppUpdateIfStale(0);
+    assert.equal(skippedDisabled, null);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.27");
+
+    // Manual recheck still works when an older update is already cached and autoCheck is off.
+    await checkForAppUpdate();
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.28");
+
+    // With autoCheck enabled, a fresh check (< maxAgeMs) is not duplicated.
+    await setAutoCheck(true);
+    latestTag = "v2.0.29";
+    const skippedFresh = await refreshAppUpdateIfStale(60_000);
+    assert.equal(skippedFresh, null);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.28");
+
+    // Once stale (maxAgeMs = 0), refreshAppUpdateIfStale silently fetches the newer release.
+    checkedAt = new Date().toISOString();
+    const refreshed = await refreshAppUpdateIfStale(0);
+    assert.equal(refreshed?.latestVersion, "v2.0.29");
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.29");
+
+    // Never refreshes while an update is actively downloading.
+    await applyAppUpdate();
+    assert.equal(getAppUpdateState().status.state, "downloading");
+    latestTag = "v2.0.30";
+    const skippedBusy = await refreshAppUpdateIfStale(0);
+    assert.equal(skippedBusy, null);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.29");
+
+    assert.deepEqual(calls, [
+      "/api/v1/update/check",
+      "/api/v1/update/check",
+      "/api/v1/update/check?automatic=1",
+    ]);
+  } finally {
+    resetAppUpdateForTest();
+    cleanup();
+  }
 });
