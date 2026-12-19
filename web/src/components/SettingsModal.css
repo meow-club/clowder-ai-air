@@ -841,19 +841,91 @@ body.is-reordering-members * {
 
 /* Cat avatar preset picker & default name reset */
 .member-avatar-pop {
+  width: 268px;
+  max-width: calc(100vw - 48px);
   padding: 6px;
+}
+
+.member-avatar-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  margin: 2px 2px 6px;
+  border-radius: 8px;
+  background: var(--subtle);
+}
+
+:root[data-theme="dark"] .member-avatar-tabs {
+  background: rgba(0, 0, 0, 0.26);
+}
+
+.member-avatar-tab {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.member-avatar-tab:hover {
+  color: var(--ink-strong);
+}
+
+.member-avatar-tab.is-active {
+  background: var(--card);
+  color: var(--ink-strong);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.09), 0 0 0 0.5px var(--hairline);
+}
+
+:root[data-theme="dark"] .member-avatar-tab.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+.member-avatar-tab-count {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.member-avatar-body {
+  max-height: 244px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 2px 2px 4px;
+}
+
+.member-avatar-group + .member-avatar-group {
+  margin-top: 6px;
+}
+
+.member-avatar-subsec {
+  padding: 2px 6px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
 .member-cat-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
-  padding: 4px 6px 6px;
+  padding: 2px 4px 4px;
 }
 
 .member-cat-pick {
-  width: 36px;
-  height: 36px;
+  width: 100%;
+  aspect-ratio: 1;
   border-radius: 10px;
   overflow: hidden;
   padding: 0;
