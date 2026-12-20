@@ -194,17 +194,10 @@ func writeSystemProjectsAndLineage(b *strings.Builder, topic store.Topic, lineag
 			}
 		}
 	}
-	if len(topic.Tags) == 0 && strings.TrimSpace(topic.SourceTopicID) == "" && len(lineage.Relations) == 0 {
+	if strings.TrimSpace(topic.SourceTopicID) == "" && len(lineage.Relations) == 0 {
 		return
 	}
 	b.WriteString(c.lineageHeading)
-	if len(topic.Tags) > 0 {
-		formatted := make([]string, 0, len(topic.Tags))
-		for _, tg := range topic.Tags {
-			formatted = append(formatted, "`#"+tg+"`")
-		}
-		fmt.Fprintf(b, c.tagsFmt, strings.Join(formatted, c.tagSep))
-	}
 	if strings.TrimSpace(topic.SourceTopicID) != "" {
 		if strings.TrimSpace(lineage.SourceTopicTitle) != "" {
 			fmt.Fprintf(b, c.spawnWithTitleFmt, lineage.SourceTopicTitle, topic.SourceTopicID)
@@ -230,11 +223,7 @@ func writeSystemProjectsAndLineage(b *strings.Builder, topic store.Topic, lineag
 			case store.TopicRelChild:
 				roleLabel = c.roleChild
 			}
-			tagLabel := ""
-			if rel.Tag != "" {
-				tagLabel = "`#" + rel.Tag + "`"
-			}
-			fmt.Fprintf(b, "| %s | %s | `%s` | `%s` | %s |\n", roleLabel, strings.ReplaceAll(rel.Topic.Title, "|", "\\|"), rel.Topic.ID, rel.Topic.Status, tagLabel)
+			fmt.Fprintf(b, "| %s | %s | `%s` | `%s` |\n", roleLabel, strings.ReplaceAll(rel.Topic.Title, "|", "\\|"), rel.Topic.ID, rel.Topic.Status)
 		}
 	}
 	if cliEnabled {
@@ -417,7 +406,7 @@ func writeSystemRichContentAndFallback(b *strings.Builder, cliEnabled bool, fall
 		b.WriteString(c.subtopicHeading)
 		b.WriteString(c.subtopicIntro)
 		fmt.Fprintf(b, c.subtopicSpawnFmt, sv.cliCmd)
-		fmt.Fprintf(b, c.subtopicMetaFmt, sv.cliCmd, sv.cliCmd, sv.cliCmd)
+		fmt.Fprintf(b, c.subtopicMetaFmt, sv.cliCmd, sv.cliCmd)
 	}
 	if trimmed := strings.TrimSpace(fallbackInstructions); trimmed != "" {
 		if utf8.RuneCountInString(trimmed) > maxFallbackInstructionsRunes {

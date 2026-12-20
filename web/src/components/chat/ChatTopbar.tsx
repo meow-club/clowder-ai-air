@@ -20,7 +20,7 @@ import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { LeadRoster } from "../LeadRoster";
-import { TopicTagPopover } from "../TopicTagPopover";
+import { TopicLineagePopover } from "../TopicLineagePopover";
 import { WorkingIndicator } from "../WorkingIndicator";
 import { WorktreePopover, type BrowsingWorktree } from "../WorktreePopover";
 import { ChatTopbarRepoMenu } from "./ChatTopbarRepoMenu";
@@ -51,11 +51,10 @@ interface ChatTopbarProps {
   onToggleEndless?: (enabled: boolean) => Promise<void>;
   onSaveEndlessGoal?: (goal: string) => Promise<void>;
   onDismissStatus: () => Promise<void>;
-  allTopics: Topic[];
   topicRelations: TopicRelation[];
   parentRelation: TopicRelation | null;
-  onSetTopicTags?: (tags: string[]) => Promise<void>;
-  onSpawnSubtopic?: (opts?: { title?: string; sourceMessageId?: string }) => Promise<void>;
+  onSpawnSubtopic?: (opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string }) => Promise<void>;
+  onDetachTopic?: () => Promise<void>;
   onSelectTopic?: (topicId: string) => void;
   worktreeRepos: ProjectWorktrees[];
   worktreesLoading: boolean;
@@ -92,11 +91,10 @@ export function ChatTopbar({
   onToggleEndless,
   onSaveEndlessGoal,
   onDismissStatus,
-  allTopics,
   topicRelations,
   parentRelation,
-  onSetTopicTags,
   onSpawnSubtopic,
+  onDetachTopic,
   onSelectTopic,
   worktreeRepos,
   worktreesLoading,
@@ -297,6 +295,16 @@ export function ChatTopbar({
                 {topic.title}
               </button>
             )}
+
+            {!editingTitle && onSelectTopic && (
+              <TopicLineagePopover
+                topic={topic}
+                relations={topicRelations}
+                onSelectTopic={onSelectTopic}
+                onSpawnSubtopic={onSpawnSubtopic}
+                onDetachTopic={onDetachTopic}
+              />
+            )}
           </div>
         )}
       </div>
@@ -379,16 +387,6 @@ export function ChatTopbar({
               >
                 <Pin size={13.5} strokeWidth={1.8} fill={topic.pinned ? "currentColor" : "none"} />
               </button>
-            )}
-            {onSetTopicTags && onSpawnSubtopic && onSelectTopic && (
-              <TopicTagPopover
-                topic={topic}
-                allTopics={allTopics}
-                relations={topicRelations}
-                onSetTags={onSetTopicTags}
-                onSelectTopic={onSelectTopic}
-                onSpawnSubtopic={onSpawnSubtopic}
-              />
             )}
             <WorktreePopover
               topic={topic}

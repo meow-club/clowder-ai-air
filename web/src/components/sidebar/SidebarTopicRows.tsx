@@ -15,7 +15,7 @@ import {
   type SidebarViewPrefs,
 } from "../../lib/sidebarView";
 import { movePinnedUnit } from "../../lib/topicFilter";
-import type { SidebarTopUnit } from "../../lib/topicTags";
+import type { SidebarTopUnit } from "../../lib/topicTree";
 import { WorkingIndicator } from "../WorkingIndicator";
 import type { DragStateSnapshot, StartZoneDragOptions } from "./useSidebarDrag";
 
@@ -55,10 +55,8 @@ export interface SidebarRowContext {
   onTogglePin: (t: Topic) => void;
   onArchiveTopic: (t: Topic) => void;
   onUnarchiveTopic?: (t: Topic) => void;
-  onSpawnSubtopic?: (sourceTopic: Topic, tagPath?: string) => void;
-  onNewTopicWithTag?: (tagPath: string) => void;
-  onArchiveTagBranch?: (tagPath: string) => void;
-  onToggleTagCollapsed: (tagPath: string) => void;
+  onSpawnSubtopic?: (sourceTopic: Topic) => void;
+  onToggleParentCollapsed: (parentId: string) => void;
 }
 
 export function SidebarTopicRow({

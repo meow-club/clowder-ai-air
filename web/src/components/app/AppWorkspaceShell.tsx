@@ -217,13 +217,10 @@ export function AppWorkspaceShell({
         manuallyUnreadTopicId={workspace.manuallyUnreadTopicId}
         onReorderTopics={(ids) => void actions.handleReorderTopics(ids)}
         onArchiveTopic={(t) => void actions.handleArchiveTopic(t)}
-        onArchiveTagBranch={(tagPath) => void actions.handleArchiveTagBranch(tagPath)}
         onUnarchiveTopic={(t) => void actions.handleUnarchiveTopic(t.id)}
         onDeleteTopic={(t) => void actions.handleDeleteTopicPermanently(t.id)}
-        onSpawnSubtopic={(src, tagPath) =>
-          void actions.handleSpawnSubtopic(src, tagPath ? { tagPath } : undefined)
-        }
-        onNewTopicWithTag={(tagPath) => void actions.handleNewTopicWithTag(tagPath)}
+        onSpawnSubtopic={(src) => void actions.handleSpawnSubtopic(src)}
+        onDetachTopic={(t) => void actions.handleDetachTopic(t)}
         onNewTopicWithProject={(projectId) => nav.startNewTopic(projectId)}
         onOpenSearch={(q = "") => modals.openSearch(q)}
         archiveToast={actions.archiveToast}

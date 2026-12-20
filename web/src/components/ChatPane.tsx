@@ -33,7 +33,7 @@ import {
   resolveLightboxGallery,
   type LightboxOpenRequest,
 } from "../lib/topicImages";
-import { computeTopicRelations } from "../lib/topicTags";
+import { computeTopicRelations } from "../lib/topicTree";
 import { ChatArchivedBanner } from "./chat/ChatArchivedBanner";
 import {
   buildAgentRuntimeMetaMap,
@@ -107,8 +107,8 @@ interface ChatPaneProps {
   onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   allTopics?: Topic[];
-  onSetTopicTags?: (tags: string[]) => Promise<void>;
-  onSpawnSubtopic?: (opts?: { title?: string; sourceMessageId?: string }) => Promise<void>;
+  onSpawnSubtopic?: (opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string }) => Promise<void>;
+  onDetachTopic?: () => Promise<void>;
   companionSnapshot?: CompanionSnapshot | null;
   onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
   onMigrationStarted?: (topic: Topic) => void;
@@ -166,8 +166,8 @@ export function ChatPane({
   onRemoveWorktrees,
   onRequestHarnessLogin,
   allTopics = [],
-  onSetTopicTags,
   onSpawnSubtopic,
+  onDetachTopic,
   companionSnapshot = null,
   onSwitchCompanionMainCat,
   onMigrationStarted,
@@ -400,7 +400,7 @@ export function ChatPane({
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 16);
-      const title = snippet ? snippet : `${topic.title.slice(0, 10)} · ${L("子话题", "Subtopic")}`;
+      const title = snippet || L("新子话题", "New subtopic");
       void onSpawnSubtopic({ title, sourceMessageId: msg.id });
     },
     [onSpawnSubtopic, topic.title, L],
@@ -451,11 +451,10 @@ export function ChatPane({
         onToggleEndless={onToggleEndless}
         onSaveEndlessGoal={onSaveEndlessGoal}
         onDismissStatus={onDismissStatus}
-        allTopics={allTopics}
         topicRelations={topicRelations}
         parentRelation={parentRelation}
-        onSetTopicTags={onSetTopicTags}
         onSpawnSubtopic={onSpawnSubtopic}
+        onDetachTopic={onDetachTopic}
         onSelectTopic={onSelectTopic}
         worktreeRepos={worktreeRepos}
         worktreesLoading={worktreesLoading}

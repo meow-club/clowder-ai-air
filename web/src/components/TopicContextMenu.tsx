@@ -13,6 +13,7 @@ import {
   Pin,
   Plus,
   Trash2,
+  Unlink,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -36,6 +37,7 @@ interface TopicContextMenuProps {
   onTogglePin: (t: Topic) => void;
   onStartRename: (t: Topic) => void;
   onSpawnSubtopic?: (t: Topic) => void;
+  onDetachTopic?: (t: Topic) => void;
   onInsertTopicRef?: (t: Topic) => void;
   onMarkTopicUnread?: (t: Topic) => void;
   onMarkTopicRead?: (t: Topic) => void;
@@ -80,6 +82,7 @@ export function TopicContextMenu({
   onTogglePin,
   onStartRename,
   onSpawnSubtopic,
+  onDetachTopic,
   onInsertTopicRef,
   onMarkTopicUnread,
   onMarkTopicRead,
@@ -277,6 +280,23 @@ export function TopicContextMenu({
             >
               <Plus size={14} className="topic-ctx-ico" />
               <span className="topic-ctx-label">{L("在此下新建子话题", "New subtopic")}</span>
+            </button>
+          )}
+
+          {!topic.archived && topic.sourceTopicId && onDetachTopic && (
+            <button
+              type="button"
+              role="menuitem"
+              className="topic-ctx-item"
+              onMouseEnter={scheduleCloseSub}
+              onClick={() => {
+                onClose();
+                onDetachTopic(topic);
+                onNotify(L("已脱离为独立话题", "Detached as standalone topic"));
+              }}
+            >
+              <Unlink size={14} className="topic-ctx-ico" />
+              <span className="topic-ctx-label">{L("脱离为独立话题", "Detach as standalone")}</span>
             </button>
           )}
         </div>

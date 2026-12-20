@@ -90,7 +90,6 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		Pinned            bool              `json:"pinned"`
 		ProjectIDs        []string          `json:"projectIds"`
 		ProjectPaths      []string          `json:"projectPaths"`
-		Tags              []string          `json:"tags"`
 		SourceTopicID     string            `json:"sourceTopicId"`
 		SourceMessageID   string            `json:"sourceMessageId"`
 		PreferredAgentIDs []string          `json:"preferredAgentIds"`
@@ -142,7 +141,6 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessGoal:       endlessGoal,
 		EndlessGoalSource: endlessGoalSource,
 		Pinned:            body.Pinned,
-		Tags:              body.Tags,
 		SourceTopicID:     strings.TrimSpace(body.SourceTopicID),
 		SourceMessageID:   strings.TrimSpace(body.SourceMessageID),
 		PreferredAgentIDs: body.PreferredAgentIDs,
@@ -183,7 +181,6 @@ type topicUpdatePayload struct {
 	EndlessGoal       *string            `json:"endlessGoal"`
 	PreferredAgentIDs []string           `json:"preferredAgentIds"`
 	AgentEfforts      map[string]string  `json:"agentEfforts"`
-	Tags              *[]string          `json:"tags"`
 	Pinned            *bool              `json:"pinned"`
 	Archived          *bool              `json:"archived"`
 }
@@ -235,13 +232,6 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
-	}
-	if body.Tags != nil {
-		updated, err = s.store.SetTopicTags(r.Context(), updated.ID, *body.Tags)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
 	}
 	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
 	s.engine.Broker().Publish(updated.ID, ev)

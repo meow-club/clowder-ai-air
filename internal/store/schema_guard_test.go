@@ -33,7 +33,6 @@ var allowedBusinessTables = map[string]string{
 	"schedules":           "native cron schedules (ADR 015)",
 	"settings":            "key-value instance settings",
 	"topic_projects":      "M:N topic-project association (ADR 002)",
-	"topic_tags":          "multi-level topic tag paths",
 	"topics":              "conversation topics and lightweight lineage/status fields",
 	"work_versions":       "immutable version snapshots for published works (ADR 008)",
 	"works":               "explicitly published works library (ADR 008)",

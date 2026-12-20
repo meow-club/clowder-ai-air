@@ -25,11 +25,11 @@ import {
   type TopicStatusFilter,
 } from "../../lib/topicFilter";
 import {
-  ancestorTagPathsForTopic,
+  ancestorTopicIdsForTopic,
   buildSidebarTreeRows,
-  type SidebarTagRow,
   type SidebarTopUnit,
-} from "../../lib/topicTags";
+  type SidebarTreeRow,
+} from "../../lib/topicTree";
 
 export function useSidebarState({
   projects,
@@ -53,9 +53,9 @@ export function useSidebarState({
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Record<string, boolean>>(() =>
     readCollapsedProjectIds(),
   );
-  const [collapsedTagPaths, setCollapsedTagPaths] = useState<Record<string, boolean>>(() => {
+  const [collapsedParentIds, setCollapsedParentIds] = useState<Record<string, boolean>>(() => {
     try {
-      const raw = window.localStorage.getItem("clowder.collapsedTagPaths.v1");
+      const raw = window.localStorage.getItem("clowder.collapsedParentIds.v1");
       return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
     } catch {
       return {};
@@ -96,11 +96,11 @@ export function useSidebarState({
     });
   }, []);
 
-  const toggleTagCollapsed = useCallback((tagPath: string) => {
-    setCollapsedTagPaths((prev) => {
-      const next = { ...prev, [tagPath]: !prev[tagPath] };
+  const toggleParentCollapsed = useCallback((parentId: string) => {
+    setCollapsedParentIds((prev) => {
+      const next = { ...prev, [parentId]: !prev[parentId] };
       try {
-        window.localStorage.setItem("clowder.collapsedTagPaths.v1", JSON.stringify(next));
+        window.localStorage.setItem("clowder.collapsedParentIds.v1", JSON.stringify(next));
       } catch {
         // ignore storage quota errors
       }
@@ -134,7 +134,7 @@ export function useSidebarState({
       sortBy: viewPrefs.sortBy,
       projectOrder,
       collapsedProjectIds,
-      collapsedTagPaths,
+      collapsedParentIds,
       activeTopicId,
     });
   }, [
@@ -146,24 +146,23 @@ export function useSidebarState({
     viewPrefs.sortBy,
     projectOrder,
     collapsedProjectIds,
-    collapsedTagPaths,
+    collapsedParentIds,
     activeTopicId,
   ]);
 
-  const useTagTree = !useProjectGroups && !filterActive && !query.trim();
+  const useTopicTree = !useProjectGroups && !filterActive && !query.trim();
   const builtTree = useMemo(() => {
-    if (!useTagTree) {
+    if (!useTopicTree) {
       return {
-        hasTaggedTopics: false,
+        hasTreeBranches: false,
         units: [] as SidebarTopUnit[],
-        rows: [] as SidebarTagRow[],
-        untaggedTopics: mainList,
+        rows: [] as SidebarTreeRow[],
       };
     }
-    return buildSidebarTreeRows(filteredItems, collapsedTagPaths, activeTopicId, {
+    return buildSidebarTreeRows(filteredItems, collapsedParentIds, activeTopicId, {
       sortBy: viewPrefs.sortBy,
     });
-  }, [useTagTree, filteredItems, mainList, collapsedTagPaths, activeTopicId, viewPrefs.sortBy]);
+  }, [useTopicTree, filteredItems, collapsedParentIds, activeTopicId, viewPrefs.sortBy]);
 
   useEffect(() => {
     if (!activeTopicId) return;
@@ -183,21 +182,21 @@ export function useSidebarState({
       });
     }
 
-    if (!active.tags?.length) return;
-    const toExpand = ancestorTagPathsForTopic(active);
+    if (!active.sourceTopicId) return;
+    const toExpand = ancestorTopicIdsForTopic(active, topics);
     if (toExpand.length === 0) return;
-    setCollapsedTagPaths((prev) => {
+    setCollapsedParentIds((prev) => {
       let changed = false;
       const next = { ...prev };
-      for (const p of toExpand) {
-        if (next[p]) {
-          next[p] = false;
+      for (const id of toExpand) {
+        if (next[id]) {
+          next[id] = false;
           changed = true;
         }
       }
       if (!changed) return prev;
       try {
-        window.localStorage.setItem("clowder.collapsedTagPaths.v1", JSON.stringify(next));
+        window.localStorage.setItem("clowder.collapsedParentIds.v1", JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -272,12 +271,12 @@ export function useSidebarState({
     handleChangeSortBy,
     toggleProjectCollapsed,
     expandProjectSection,
-    toggleTagCollapsed,
+    toggleParentCollapsed,
     pool,
     mainList,
     useProjectGroups,
     projectGroups,
-    useTagTree,
+    useTopicTree,
     builtTree,
     draggableProjectIds,
     canDragProjectsNow,

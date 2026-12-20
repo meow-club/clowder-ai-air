@@ -47,18 +47,16 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 	eng.SetCLIEnv(ts.URL, "clowder", "")
 
 	proj, _ := st.EnsureProject(ctx, "clowder-ai", t.TempDir())
-	parent, _ := st.CreateTopic(ctx, store.Topic{Title: "重构账号系统", Tags: []string{"账号重构"}}, []string{proj.ID})
+	parent, _ := st.CreateTopic(ctx, store.Topic{Title: "重构账号系统"}, []string{proj.ID})
 
 	t.Setenv("CLOWDER_API_URL", ts.URL)
 	t.Setenv("CLOWDER_TOPIC_ID", parent.ID)
 	t.Setenv("CLOWDER_AGENT_ID", "claude")
 
-	// 1. Spawn a dual-mounted subtopic via CLI
+	// 1. Spawn a native child subtopic via CLI
 	var spawnOut bytes.Buffer
 	if err := runTopicCLI([]string{
 		"spawn", "Windows 路径修复",
-		"--tag", "账号重构/后端/win路径",
-		"--tag", "Windows治理/路径",
 		"--to", "codex",
 		"--prompt", "定位路径大小写问题",
 		"--json",
@@ -69,7 +67,7 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 	if err := json.Unmarshal(spawnOut.Bytes(), &spawned); err != nil {
 		t.Fatalf("decode spawn json: %v (raw: %s)", err, spawnOut.String())
 	}
-	if spawned.Topic.Title != "Windows 路径修复" || len(spawned.Topic.Tags) != 2 {
+	if spawned.Topic.Title != "Windows 路径修复" || spawned.Topic.SourceTopicID != parent.ID {
 		t.Fatalf("unexpected spawned topic: %#v", spawned.Topic)
 	}
 	if len(spawned.WokeTargets) != 1 || spawned.WokeTargets[0] != "codex" {
@@ -85,20 +83,17 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 		t.Fatalf("expected parent relation in output, got: %s", relOut.String())
 	}
 
-	// 3. Tag add & rm via CLI
-	var tagOut bytes.Buffer
-	if err := runTopicCLI([]string{"tag", "add", "#v0.9发版", "--topic", spawned.Topic.ID}, "", nil, &tagOut); err != nil {
-		t.Fatalf("tag add failed: %v", err)
+	// 3. Detach via CLI turns subtopic into standalone topic
+	var detachOut bytes.Buffer
+	if err := runTopicCLI([]string{"detach", "--topic", spawned.Topic.ID}, "", nil, &detachOut); err != nil {
+		t.Fatalf("topic detach failed: %v", err)
 	}
-	if !strings.Contains(tagOut.String(), "v0.9发版") {
-		t.Fatalf("expected v0.9发版 in tag add output: %s", tagOut.String())
+	if !strings.Contains(detachOut.String(), "脱离为独立话题") {
+		t.Fatalf("unexpected detach output: %s", detachOut.String())
 	}
-	tagOut.Reset()
-	if err := runTopicCLI([]string{"tag", "rm", "v0.9发版", "--topic", spawned.Topic.ID}, "", nil, &tagOut); err != nil {
-		t.Fatalf("tag rm failed: %v", err)
-	}
-	if strings.Contains(tagOut.String(), "v0.9发版") {
-		t.Fatalf("expected v0.9发版 removed: %s", tagOut.String())
+	detachedTopic, _ := st.GetTopic(ctx, spawned.Topic.ID)
+	if detachedTopic.SourceTopicID != "" || detachedTopic.SpawnDepth != 0 {
+		t.Fatalf("expected topic detached, got %+v", detachedTopic)
 	}
 
 	// 4. Agent topic title naming respects manual lock
@@ -214,12 +209,6 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 	var dailySpawned engine.SpawnSubtopicResult
 	if err := json.Unmarshal(dailySpawnOut.Bytes(), &dailySpawned); err != nil {
 		t.Fatalf("decode daily spawn json: %v", err)
-	}
-	if dailySpawned.SourceTopic != nil {
-		t.Fatalf("daily topic should not be auto-tagged")
-	}
-	if len(dailySpawned.Topic.Tags) != 0 {
-		t.Fatalf("expected empty tags on daily-spawned project topic, got %#v", dailySpawned.Topic.Tags)
 	}
 	if len(dailySpawned.Topic.Projects) != 1 || dailySpawned.Topic.Projects[0].ID != proj2.ID {
 		t.Fatalf("expected heinote project attached, got %#v", dailySpawned.Topic.Projects)

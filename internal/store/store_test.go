@@ -975,13 +975,13 @@ func TestTopicSortOrderAndReorder(t *testing.T) {
 		t.Fatalf("ReorderTopics mutated last_activity_at: got %v, want %v", afterP1.LastActivityAt, prevP1Activity)
 	}
 
-	// Non-interaction metadata edits (title, tags, projects, MarkTopicRead) must NOT float unpinned topics.
+	// Non-interaction metadata edits (title, parent, projects, MarkTopicRead) must NOT float unpinned topics.
 	time.Sleep(2 * time.Millisecond)
 	t1.Title = "话题1-改名不上浮"
 	if _, err := s.UpdateTopic(ctx, t1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetTopicTags(ctx, t1.ID, []string{"标签A"}); err != nil {
+	if _, err := s.SetTopicParent(ctx, t1.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	proj, err := s.EnsureProject(ctx, "demo", filepath.Join(t.TempDir(), "demo"))

@@ -16,7 +16,7 @@ import {
   collectReorderedTopicIdsForZone,
 } from "../../lib/sidebarView";
 import { movePinnedUnit } from "../../lib/topicFilter";
-import type { SidebarTopUnit } from "../../lib/topicTags";
+import type { SidebarTopUnit } from "../../lib/topicTree";
 import { WorkingIndicator } from "../WorkingIndicator";
 import {
   SidebarTopicRow,
@@ -26,13 +26,13 @@ import {
 
 export function SidebarUnitsList({
   units,
-  hasTaggedTopics,
+  hasTreeBranches,
   groupId,
   showMultiProjectHint,
   ctx,
 }: {
   units: SidebarTopUnit[];
-  hasTaggedTopics: boolean;
+  hasTreeBranches: boolean;
   groupId: string;
   showMultiProjectHint: boolean;
   ctx: SidebarRowContext;
@@ -72,7 +72,7 @@ export function SidebarUnitsList({
   };
 
   return (
-    <div className={hasTaggedTopics ? "sb-tag-tree" : "sb-unit-list"}>
+    <div className={hasTreeBranches ? "sb-tag-tree" : "sb-unit-list"}>
       {units.map((unit) => {
         const zoneUnits = unit.pinned ? pinnedZone : unpinnedZone;
         const zoneId = `unit:${groupId}:${unit.pinned ? "pin" : "unpin"}`;
@@ -106,87 +106,13 @@ export function SidebarUnitsList({
         }
 
         const renderedRows = unit.rows.map((row) => {
-          const padLeft = 8 + row.visualDepth * 13;
+          const padLeft = 8 + row.visualDepth * 14;
           const guides: number[] = [];
           for (let g = 1; g <= row.visualDepth; g++) {
-            guides.push(8 + (g - 1) * 13 + 6);
+            guides.push(8 + (g - 1) * 14 + 6);
           }
 
-          if (row.kind === "group") {
-            const hasActiveCollapsed =
-              row.collapsed && ctx.isTopicSelectionAllowed && row.descendantActive;
-            return (
-              <div
-                key={`${groupId}:${row.key}`}
-                className={`sb-tag-group-row${hasActiveCollapsed ? " has-active-collapsed" : ""}`}
-                style={{ paddingLeft: `${padLeft}px` }}
-                onClick={() => {
-                  if (ctx.suppressClickRef.current) {
-                    ctx.suppressClickRef.current = false;
-                    return;
-                  }
-                  ctx.onToggleTagCollapsed(row.tagPath);
-                }}
-              >
-                {guides.map((left) => (
-                  <span
-                    key={left}
-                    className="sb-tree-guide"
-                    style={{ left: `${left}px` }}
-                    aria-hidden="true"
-                  />
-                ))}
-                <button
-                  type="button"
-                  className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
-                  aria-label={row.collapsed ? L("展开分组", "Expand group") : L("折叠分组", "Collapse group")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    ctx.onToggleTagCollapsed(row.tagPath);
-                  }}
-                >
-                  <ChevronRight size={11} />
-                </button>
-                <span className="sb-tag-group-name" title={row.tagPath}>
-                  {row.groupName}
-                </span>
-                <span className="sb-tag-group-meta">
-                  {row.collapsed && row.descendantUrgent ? (
-                    <span className="dot" style={{ background: "var(--amber)" }} />
-                  ) : row.collapsed && row.descendantWorking ? (
-                    <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
-                  ) : null}
-                  <span>{row.descendantCount}</span>
-                </span>
-                <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-                  {ctx.onNewTopicWithTag && (
-                    <button
-                      type="button"
-                      className="icon-btn sb-row-act"
-                      title={L(`在「${row.groupName}」下新建话题`, `New topic under "${row.groupName}"`)}
-                      aria-label={L("在此分组下新建话题", "New topic in this group")}
-                      onClick={() => ctx.onNewTopicWithTag?.(row.tagPath)}
-                    >
-                      <Plus size={12} />
-                    </button>
-                  )}
-                  {ctx.onArchiveTagBranch && (
-                    <button
-                      type="button"
-                      className="icon-btn sb-row-act"
-                      title={L(`归档「${row.groupName}」下的话题`, `Archive topics under "${row.groupName}"`)}
-                      aria-label={L("归档整个标签分组", "Archive entire tag group")}
-                      onClick={() => ctx.onArchiveTagBranch?.(row.tagPath)}
-                    >
-                      <Archive size={12} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          }
-
-          const t = row.topic!;
+          const t = row.topic;
           const st = STATUS_META[t.status] ?? STATUS_META.idle;
           const isSelected = ctx.isTopicSelectionAllowed && t.id === ctx.activeTopicId;
           const unread =
@@ -233,7 +159,7 @@ export function SidebarUnitsList({
                     aria-label={row.collapsed ? L("展开子话题", "Expand subtopics") : L("折叠子话题", "Collapse subtopics")}
                     onClick={(e) => {
                       e.stopPropagation();
-                      ctx.onToggleTagCollapsed(row.tagPath);
+                      ctx.onToggleParentCollapsed(t.id);
                     }}
                   >
                     <ChevronRight size={11} />
@@ -268,6 +194,14 @@ export function SidebarUnitsList({
                     className="sb-tree-agg-dot topic-row-status-trail"
                     title={L("包含干活中子话题", "Contains working subtopics")}
                   />
+                )}
+                {row.collapsed && row.descendantCount > 0 && (
+                  <span
+                    className={`sb-tree-sub-count${row.descendantWorking ? " is-working" : ""}`}
+                    title={L(`已折叠 ${row.descendantCount} 个子话题`, `${row.descendantCount} collapsed subtopics`)}
+                  >
+                    {row.descendantCount}
+                  </span>
                 )}
                 {t.endlessMode && !t.archived && (
                   <InfinityIcon
@@ -308,7 +242,7 @@ export function SidebarUnitsList({
                       className="icon-btn sb-row-act"
                       title={L("在此下新建子话题", "New subtopic here")}
                       aria-label={L("在此下新建子话题", "New subtopic here")}
-                      onClick={() => ctx.onSpawnSubtopic?.(t, row.tagPath)}
+                      onClick={() => ctx.onSpawnSubtopic?.(t)}
                     >
                       <Plus size={12} />
                     </button>

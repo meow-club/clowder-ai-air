@@ -10,7 +10,7 @@ import {
   buildSidebarTreeRows,
   type BuiltSidebarTree,
   type SidebarTopUnit,
-} from "./topicTags.ts";
+} from "./topicTree.ts";
 
 export type TopicGroupBy = "none" | "project";
 
@@ -190,7 +190,7 @@ export interface BuildProjectGroupsOptions {
   projects?: Topic["projects"];
   hideEmpty?: boolean;
   collapsedProjectIds: Record<string, boolean>;
-  collapsedTagPaths: Record<string, boolean>;
+  collapsedParentIds: Record<string, boolean>;
   activeTopicId?: string | null;
 }
 
@@ -264,7 +264,7 @@ export function buildSidebarProjectGroups(
     })).filter(section => !opts.hideEmpty || section.topics.length);
     const tree = buildSidebarTreeRows(
       bucket.topics.filter(t => !t.groupName || !names.includes(t.groupName)),
-      opts.collapsedTagPaths,
+      opts.collapsedParentIds,
       opts.activeTopicId,
       {
         sortBy: opts.sortBy,

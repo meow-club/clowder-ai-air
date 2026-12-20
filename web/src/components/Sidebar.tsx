@@ -56,11 +56,10 @@ interface SidebarProps {
   manuallyUnreadTopicId?: string | null;
   onReorderTopics?: (orderedMainIds: string[]) => void;
   onArchiveTopic: (t: Topic) => void;
-  onArchiveTagBranch?: (tagPath: string) => void;
   onUnarchiveTopic?: (t: Topic) => void;
   onDeleteTopic?: (t: Topic) => void;
-  onSpawnSubtopic?: (sourceTopic: Topic, tagPath?: string) => void;
-  onNewTopicWithTag?: (tagPath: string) => void;
+  onSpawnSubtopic?: (sourceTopic: Topic) => void;
+  onDetachTopic?: (topic: Topic) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
   onOpenSearch: (initialQuery?: string) => void;
   archiveToast?: { topicIds: string[]; label: string } | null;
@@ -101,11 +100,10 @@ export function Sidebar({
   manuallyUnreadTopicId = null,
   onReorderTopics,
   onArchiveTopic,
-  onArchiveTagBranch,
   onUnarchiveTopic,
   onDeleteTopic,
   onSpawnSubtopic,
-  onNewTopicWithTag,
+  onDetachTopic,
   onNewTopicWithProject,
   onOpenSearch,
   archiveToast = null,
@@ -311,9 +309,7 @@ export function Sidebar({
     onArchiveTopic,
     onUnarchiveTopic,
     onSpawnSubtopic,
-    onNewTopicWithTag,
-    onArchiveTagBranch,
-    onToggleTagCollapsed: state.toggleTagCollapsed,
+    onToggleParentCollapsed: state.toggleParentCollapsed,
   };
 
   return (
@@ -463,10 +459,10 @@ export function Sidebar({
                     manual={manual}
                     rowCtx={rowCtx}
                   />
-                ) : state.useTagTree && state.builtTree.units.length > 0 ? (
+                ) : state.useTopicTree && state.builtTree.units.length > 0 ? (
                   <SidebarUnitsList
                     units={state.builtTree.units}
-                    hasTaggedTopics={state.builtTree.hasTaggedTopics}
+                    hasTreeBranches={state.builtTree.hasTreeBranches}
                     groupId="__all__"
                     showMultiProjectHint={false}
                     ctx={rowCtx}
@@ -563,6 +559,7 @@ export function Sidebar({
         onTogglePin={onTogglePin}
         onStartRename={startRenameTopic}
         onSpawnSubtopic={onSpawnSubtopic}
+        onDetachTopic={onDetachTopic}
         onInsertTopicRef={onInsertTopicRef}
         onMarkTopicUnread={onMarkTopicUnread}
         onMarkTopicRead={onMarkTopicRead}

@@ -46,67 +46,34 @@ func (s *Server) handleListTopicRelations(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"relations": rels})
 }
 
-func (s *Server) handleSetTopicTags(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSetTopicParent(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	var body struct {
-		Tags []string `json:"tags"`
+		ParentTopicID string `json:"parentTopicId"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	updated, err := s.store.SetTopicTags(r.Context(), topicID, body.Tags)
+	updated, err := s.engine.SetTopicParent(r.Context(), topicID, body.ParentTopicID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
-	s.engine.Broker().Publish(updated.ID, ev)
-	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
 	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleArchiveTopicSubtree(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
-	var body struct {
-		TagPrefix string `json:"tagPrefix"`
-	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := decodeJSON(r, &body); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-	}
-	res, err := s.engine.ArchiveTopicSubtree(r.Context(), topicID, body.TagPrefix)
+	res, err := s.engine.ArchiveTopicSubtree(r.Context(), topicID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleArchiveTagBranch(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		TagPrefix string `json:"tagPrefix"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	tagPrefix := store.NormalizeTagPath(body.TagPrefix)
-	if tagPrefix == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("tagPrefix is required"))
-		return
-	}
-	res, err := s.engine.ArchiveTopicSubtree(r.Context(), "", tagPrefix)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

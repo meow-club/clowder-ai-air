@@ -203,7 +203,6 @@ export function useTopicActions({
       setActiveTopicId(remaining[0]?.id ?? null);
     }
     const extraCount = Math.max(0, archivedSet.size - 1);
-    const skippedCount = res.skippedIds?.length ?? 0;
     let label = tr(`已归档「${topic.title}」`, `Archived "${topic.title}"`);
     if (extraCount > 0) {
       label = tr(
@@ -211,46 +210,7 @@ export function useTopicActions({
         `Archived "${topic.title}" and ${extraCount} ${extraCount === 1 ? "subtopic" : "subtopics"}`,
       );
     }
-    if (skippedCount > 0) {
-      label += tr(
-        `（保留 ${skippedCount} 个跨线话题）`,
-        ` (kept ${skippedCount} ${skippedCount === 1 ? "cross-tagged topic" : "cross-tagged topics"})`,
-      );
-    }
     showArchiveToast(Array.from(archivedSet), label);
-    await refreshTopics();
-  };
-
-  const handleArchiveTagBranch = async (tagPath: string) => {
-    const res = await api.archiveTagBranch(tagPath);
-    if (res.archivedIds.length === 0) {
-      showArchiveToast(
-        [],
-        tr(
-          `「${tagPath}」下均为跨线话题，未归档`,
-          `All topics under "${tagPath}" are cross-tagged; nothing archived`,
-        ),
-      );
-      return;
-    }
-    const archivedSet = new Set(res.archivedIds);
-    const remaining = topics.filter((t) => !archivedSet.has(t.id));
-    if (activeTopicId && archivedSet.has(activeTopicId)) {
-      setExternalTopic(null);
-      setActiveTopicId(remaining[0]?.id ?? null);
-    }
-    const skippedCount = res.skippedIds?.length ?? 0;
-    let label = tr(
-      `已归档「${tagPath}」下 ${res.archivedIds.length} 个话题`,
-      `Archived ${res.archivedIds.length} ${res.archivedIds.length === 1 ? "topic" : "topics"} under "${tagPath}"`,
-    );
-    if (skippedCount > 0) {
-      label += tr(
-        `（保留 ${skippedCount} 个跨线话题）`,
-        ` (kept ${skippedCount} ${skippedCount === 1 ? "cross-tagged topic" : "cross-tagged topics"})`,
-      );
-    }
-    showArchiveToast(res.archivedIds, label);
     await refreshTopics();
   };
 
@@ -282,34 +242,25 @@ export function useTopicActions({
 
   const handleSpawnSubtopic = async (
     sourceTopic: Topic,
-    opts?: { title?: string; sourceMessageId?: string; tagPath?: string },
+    opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string },
   ) => {
-    const title =
-      opts?.title?.trim() ||
-      tr(`${sourceTopic.title.slice(0, 12)} · 子话题`, `${sourceTopic.title.slice(0, 12)} · Subtopic`);
-    const tags = opts?.tagPath ? [`${opts.tagPath}/${title.slice(0, 18)}`] : undefined;
-    const res = await api.spawnSubtopic(sourceTopic.id, {
+    const parent = opts?.parentTopic ?? sourceTopic;
+    const explicitTitle = opts?.title?.trim() ?? "";
+    const title = explicitTitle || tr("新子话题", "New subtopic");
+    const res = await api.spawnSubtopic(parent.id, {
       title,
+      autoTitle: true,
       sourceMessageId: opts?.sourceMessageId,
-      tags,
     });
-    if (res.sourceTopic) {
-      updateKnownTopic(res.sourceTopic);
-    }
     updateKnownTopic(res.topic);
     await refreshTopics();
     openTopicById(res.topic.id);
   };
 
-  const handleNewTopicWithTag = async (tagPath: string) => {
-    const seg = tagPath.split("/").pop() || tagPath;
-    const created = await api.createTopic({
-      title: tr(`${seg} · 新话题`, `${seg} · New Topic`),
-      tags: [tagPath],
-    });
-    updateKnownTopic(created);
+  const handleDetachTopic = async (topic: Topic) => {
+    const updated = await api.setTopicParent(topic.id, "");
+    updateKnownTopic(updated);
     await refreshTopics();
-    openTopicById(created.id);
   };
 
   const handleDeleteTopicPermanently = async (topicId: string) => {
@@ -338,11 +289,10 @@ export function useTopicActions({
     handleRemoveProject,
     handleSetPrimaryProject,
     handleArchiveTopic,
-    handleArchiveTagBranch,
     handleUnarchiveTopic,
     handleUnarchiveTopicsBatch,
     handleSpawnSubtopic,
-    handleNewTopicWithTag,
+    handleDetachTopic,
     handleDeleteTopicPermanently,
   };
 }

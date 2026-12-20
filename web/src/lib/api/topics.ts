@@ -116,7 +116,6 @@ export interface Topic {
   endlessGoal?: string;
   endlessGoalSource?: "agent" | "manual" | "";
   projects: Project[];
-  tags?: string[];
   sourceTopicId?: string;
   sourceMessageId?: string;
   spawnDepth?: number;
@@ -136,26 +135,23 @@ export interface Topic {
 export interface TopicRelation {
   topic: Topic;
   role: "parent" | "child" | "sibling";
-  tag?: string;
 }
 
 export interface SpawnSubtopicRequest {
   sourceMessageId?: string;
   title?: string;
-  tags?: string[];
+  autoTitle?: boolean;
   targets?: string[];
   prompt?: string;
 }
 
 export interface SpawnSubtopicResult {
   topic: Topic;
-  sourceTopic?: Topic;
   wokeTargets?: string[];
 }
 
 export interface ArchiveSubtreeResult {
   archivedIds: string[];
-  skippedIds?: string[];
 }
 
 export interface ToolImage {
@@ -663,7 +659,6 @@ export const topicsApi = {
     pinned?: boolean;
     projectIds?: string[];
     projectPaths?: string[];
-    tags?: string[];
     sourceTopicId?: string;
     sourceMessageId?: string;
     preferredAgentIds?: string[];
@@ -671,10 +666,10 @@ export const topicsApi = {
   }) => req<Topic>("/api/v1/topics", { method: "POST", body: JSON.stringify(t) }),
   updateTopic: (id: string, patch: Partial<Topic>) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
-  setTopicTags: (id: string, tags: string[]) =>
-    req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/tags`, {
+  setTopicParent: (id: string, parentTopicId: string) =>
+    req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/parent`, {
       method: "PUT",
-      body: JSON.stringify({ tags }),
+      body: JSON.stringify({ parentTopicId }),
     }),
   listTopicRelations: (id: string) =>
     req<{ relations: TopicRelation[] }>(`/api/v1/topics/${encodeURIComponent(id)}/relations`).then(
@@ -685,15 +680,10 @@ export const topicsApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  archiveTopicSubtree: (id: string, tagPrefix?: string) =>
+  archiveTopicSubtree: (id: string) =>
     req<ArchiveSubtreeResult>(`/api/v1/topics/${encodeURIComponent(id)}/archive-subtree`, {
       method: "POST",
-      body: JSON.stringify(tagPrefix ? { tagPrefix } : {}),
-    }),
-  archiveTagBranch: (tagPrefix: string) =>
-    req<ArchiveSubtreeResult>("/api/v1/topics/archive-tag", {
-      method: "POST",
-      body: JSON.stringify({ tagPrefix }),
+      body: JSON.stringify({}),
     }),
   unarchiveTopicsBatch: (topicIds: string[]) =>
     req<{ topics: Topic[] }>("/api/v1/topics/unarchive-batch", {

@@ -186,7 +186,7 @@ export function SidebarProjectGroups({
                 })}
                 <SidebarUnitsList
                   units={group.tree.units}
-                  hasTaggedTopics={group.tree.hasTaggedTopics}
+                  hasTreeBranches={group.tree.hasTreeBranches}
                   groupId={group.id}
                   showMultiProjectHint
                   ctx={rowCtx}

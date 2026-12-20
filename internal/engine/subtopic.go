@@ -21,7 +21,7 @@ const (
 	maxLineageRelations   = 18
 )
 
-// TopicLineageContext carries lightweight semantic provenance and tag-family
+// TopicLineageContext carries lightweight native parent/child provenance and family
 // relations injected into the agent's L0 system prompt (no full parent history copy).
 type TopicLineageContext struct {
 	SourceTopicTitle string
@@ -30,13 +30,13 @@ type TopicLineageContext struct {
 	Relations        []store.TopicRelation
 }
 
-// SpawnSubtopicRequest describes creating a child/related topic from an existing source topic,
+// SpawnSubtopicRequest describes creating a child topic from an existing source topic,
 // or opening a clean cross-project / standalone topic (e.g. triaged from the daily companion topic).
 type SpawnSubtopicRequest struct {
 	SourceTopicID     string            `json:"sourceTopicId"`
 	SourceMessageID   string            `json:"sourceMessageId,omitempty"`
 	Title             string            `json:"title"`
-	Tags              []string          `json:"tags,omitempty"`
+	AutoTitle         bool              `json:"autoTitle,omitempty"`
 	Targets           []string          `json:"targets,omitempty"`
 	Prompt            string            `json:"prompt,omitempty"`
 	LeadAgentID       *string           `json:"leadAgentId,omitempty"`
@@ -48,19 +48,15 @@ type SpawnSubtopicRequest struct {
 	FromAgentID       string            `json:"fromAgentId,omitempty"`
 }
 
-// SpawnSubtopicResult returns the created subtopic, optionally updated source topic
-// (when auto-tagging an untagged source topic), and any initial awakened agents.
+// SpawnSubtopicResult returns the created subtopic and any initial awakened agents.
 type SpawnSubtopicResult struct {
-	Topic       store.Topic  `json:"topic"`
-	SourceTopic *store.Topic `json:"sourceTopic,omitempty"`
-	WokeTargets []string     `json:"wokeTargets,omitempty"`
+	Topic       store.Topic `json:"topic"`
+	WokeTargets []string    `json:"wokeTargets,omitempty"`
 }
 
-// ArchiveSubtreeResult reports topics archived together along with cross-line topics
-// safely skipped because they remain attached to other active tag lines.
+// ArchiveSubtreeResult reports topics archived together via native parent/child lineage.
 type ArchiveSubtreeResult struct {
 	ArchivedIDs []string `json:"archivedIds"`
-	SkippedIDs  []string `json:"skippedIds,omitempty"`
 }
 
 func (e *Engine) resetSpawnQuota(topicID string) {
@@ -118,7 +114,7 @@ func (e *Engine) buildTopicLineage(ctx context.Context, tp store.Topic) TopicLin
 	return out
 }
 
-// ListSubtopicRelations returns all active topics related to topicID via multi-level tags or spawn provenance.
+// ListSubtopicRelations returns active topics directly related to topicID via native parent/child lineage.
 func (e *Engine) ListSubtopicRelations(ctx context.Context, topicID string) ([]store.TopicRelation, error) {
 	tp, err := e.store.GetTopic(ctx, topicID)
 	if err != nil {
@@ -127,13 +123,23 @@ func (e *Engine) ListSubtopicRelations(ctx context.Context, topicID string) ([]s
 	return e.store.ListRelatedTopics(ctx, tp)
 }
 
-// SpawnSubtopic creates a subtopic inheriting workspace/lead/effort context from sourceTopic,
-// auto-extends the multi-level tag hierarchy when tags are omitted, enforces agent spawn guardrails,
-// broadcasts SSE updates, and optionally triggers an initial prompt on target agent(s).
+// SetTopicParent updates a topic's parent link (empty parentTopicID detaches it into a standalone topic)
+// and publishes an SSE update.
+func (e *Engine) SetTopicParent(ctx context.Context, topicID, parentTopicID string) (store.Topic, error) {
+	updated, err := e.store.SetTopicParent(ctx, topicID, parentTopicID)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, nil
+}
+
+// SpawnSubtopic creates a child topic inheriting workspace/lead/effort context from sourceTopic,
+// enforces agent spawn guardrails, broadcasts SSE updates, and optionally triggers an initial
+// prompt on target agent(s).
 //
 // When spawned from the daily companion topic, across different projects, or with Standalone=true,
-// it avoids auto-tagging the source topic or inventing parent/child tags so the new topic appears
-// cleanly under its target project group.
+// it opens a standalone topic cleanly under its target project group.
 func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (SpawnSubtopicResult, error) {
 	srcID := strings.TrimSpace(req.SourceTopicID)
 	if srcID == "" {
@@ -144,7 +150,9 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		return SpawnSubtopicResult{}, err
 	}
 
-	title := strings.TrimSpace(req.Title)
+	rawTitle := strings.TrimSpace(req.Title)
+	isAutoTitle := req.AutoTitle || rawTitle == ""
+	title := rawTitle
 	if title == "" {
 		title = "新子话题"
 	}
@@ -152,7 +160,7 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 	isDaily := strings.TrimSpace(src.ExternalKey) == store.CompanionTopicExternalKey
 
 	// Resolve explicit project references (accepting ID, name, or directory path) before
-	// mutating quota/tags so invalid project names fail fast and cleanly.
+	// mutating quota so invalid project names fail fast and cleanly.
 	var explicitPIDs []string
 	if len(req.ProjectIDs) > 0 {
 		var pErr error
@@ -165,6 +173,9 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 	detached := req.Standalone || isDaily
 
 	nextDepth := 0
+	if !detached && !isCrossProject {
+		nextDepth = src.SpawnDepth + 1
+	}
 	if req.FromAgent {
 		if !detached && src.SpawnDepth >= MaxAgentSpawnDepth {
 			return SpawnSubtopicResult{}, fmt.Errorf("已达猫自主派生嵌套深度上限（%d 层），请勿继续递归拆分", MaxAgentSpawnDepth)
@@ -172,13 +183,9 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		if _, qErr := e.consumeSpawnQuota(src.ID); qErr != nil {
 			return SpawnSubtopicResult{}, qErr
 		}
-		if !detached {
-			nextDepth = src.SpawnDepth + 1
-		}
 	}
 
-	tags, updatedSource := e.resolveSpawnTags(ctx, src, req.Tags, title, detached || isCrossProject)
-	topicSpec, pids := buildSpawnedTopicSpec(src, req, title, explicitPIDs, tags, detached, nextDepth)
+	topicSpec, pids := buildSpawnedTopicSpec(src, req, title, isAutoTitle, explicitPIDs, detached, nextDepth)
 	created, err := e.store.CreateTopic(ctx, topicSpec, pids)
 	if err != nil {
 		return SpawnSubtopicResult{}, err
@@ -186,8 +193,7 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 	e.publishTopicUpdated(created)
 
 	res := SpawnSubtopicResult{
-		Topic:       created,
-		SourceTopic: updatedSource,
+		Topic: created,
 	}
 
 	if strings.TrimSpace(req.Prompt) != "" {
@@ -201,44 +207,12 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 	return res, nil
 }
 
-func (e *Engine) resolveSpawnTags(
-	ctx context.Context,
-	src store.Topic,
-	rawTags []string,
-	title string,
-	skipAutoTag bool,
-) ([]string, *store.Topic) {
-	// Determine tags: explicit tags win; for same-project non-daily subtopics without explicit
-	// tags, extend source topic's primary tag (and auto-tag an untagged source topic so both form
-	// a clean tree). Daily/cross-project/standalone spawns never pollute the source topic's tags.
-	var updatedSource *store.Topic
-	tags := store.NormalizeTagPaths(rawTags)
-	if len(tags) > 0 || skipAutoTag {
-		return tags, nil
-	}
-	var baseTag string
-	if len(src.Tags) > 0 {
-		baseTag = src.Tags[0]
-	} else {
-		baseTag = store.SuggestChildTag("", src.Title)
-		if baseTag != "" {
-			if taggedSrc, tErr := e.store.AddTopicTag(ctx, src.ID, baseTag); tErr == nil {
-				updatedSource = &taggedSrc
-				e.publishTopicUpdated(taggedSrc)
-			}
-		}
-	}
-	if childTag := store.SuggestChildTag(baseTag, title); childTag != "" {
-		tags = []string{childTag}
-	}
-	return tags, updatedSource
-}
-
 func buildSpawnedTopicSpec(
 	src store.Topic,
 	req SpawnSubtopicRequest,
 	title string,
-	explicitPIDs, tags []string,
+	isAutoTitle bool,
+	explicitPIDs []string,
 	detached bool,
 	nextDepth int,
 ) (store.Topic, []string) {
@@ -278,7 +252,9 @@ func buildSpawnedTopicSpec(
 	}
 
 	titleSource := store.TitleSourceManual
-	if req.FromAgent {
+	if isAutoTitle {
+		titleSource = store.TitleSourceAuto
+	} else if req.FromAgent {
 		titleSource = store.TitleSourceAgent
 	}
 	return store.Topic{
@@ -286,7 +262,6 @@ func buildSpawnedTopicSpec(
 		TitleSource:       titleSource,
 		Status:            store.TopicIdle,
 		LeadAgentID:       leadID,
-		Tags:              tags,
 		SourceTopicID:     sourceTopicID,
 		SourceMessageID:   sourceMessageID,
 		SpawnDepth:        nextDepth,
@@ -566,11 +541,10 @@ func (e *Engine) resolveSpawnTargets(ctx context.Context, rawTargets []string, t
 	return out, nil
 }
 
-// ArchiveTopicSubtree archives rootTopicID (and/or explicitTagPrefix) together with all
-// exclusively-owned descendant topics using one shared ArchivedAt timestamp, skipping any
-// cross-mounted topic that remains attached to another unrelated active tag line.
-func (e *Engine) ArchiveTopicSubtree(ctx context.Context, rootTopicID, explicitTagPrefix string) (ArchiveSubtreeResult, error) {
-	archiveIDs, skippedIDs, err := e.store.ListSubtreeArchiveTargets(ctx, rootTopicID, explicitTagPrefix)
+// ArchiveTopicSubtree archives rootTopicID together with all active descendant topics
+// using one shared ArchivedAt timestamp.
+func (e *Engine) ArchiveTopicSubtree(ctx context.Context, rootTopicID string) (ArchiveSubtreeResult, error) {
+	archiveIDs, err := e.store.ListSubtreeArchiveTargets(ctx, rootTopicID)
 	if err != nil {
 		return ArchiveSubtreeResult{}, err
 	}
@@ -593,14 +567,13 @@ func (e *Engine) ArchiveTopicSubtree(ctx context.Context, rootTopicID, explicitT
 		tp.StatusNote = ""
 		updated, err := e.store.UpdateTopic(ctx, tp)
 		if err != nil {
-			return ArchiveSubtreeResult{ArchivedIDs: archived, SkippedIDs: skippedIDs}, err
+			return ArchiveSubtreeResult{ArchivedIDs: archived}, err
 		}
 		e.publishTopicUpdated(updated)
 		archived = append(archived, updated.ID)
 	}
 	return ArchiveSubtreeResult{
 		ArchivedIDs: archived,
-		SkippedIDs:  skippedIDs,
 	}, nil
 }
 

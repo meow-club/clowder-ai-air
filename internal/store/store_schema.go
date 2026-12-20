@@ -244,16 +244,6 @@ CREATE TABLE IF NOT EXISTS schedules (
 	updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS topic_tags (
-	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
-	tag_path TEXT NOT NULL,
-	position INTEGER NOT NULL DEFAULT 0,
-	created_at TEXT NOT NULL,
-	PRIMARY KEY (topic_id, tag_path)
-);
-
-CREATE INDEX IF NOT EXISTS idx_topic_tags_path ON topic_tags(tag_path);
-
 CREATE TABLE IF NOT EXISTS queue_entries (
 	id TEXT PRIMARY KEY,
 	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
@@ -331,7 +321,6 @@ var sortableTimestampColumns = []struct {
 	{"event_receipts", []string{"created_at"}},
 	{"quota_snapshots", []string{"resets_at", "recorded_at"}},
 	{"schedules", []string{"last_run_at", "last_check_at", "next_run_at", "created_at", "updated_at"}},
-	{"topic_tags", []string{"created_at"}},
 	{"queue_entries", []string{"created_at"}},
 	{"approvals", []string{"decided_at", "created_at", "updated_at"}},
 }

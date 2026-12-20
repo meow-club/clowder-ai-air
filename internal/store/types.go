@@ -249,12 +249,10 @@ const (
 	TopicRelChild   TopicRelationRole = "child"
 )
 
-// TopicRelation describes another active topic semantically related via multi-level tags
-// or explicit message spawn provenance.
+// TopicRelation describes another active topic related via native parent/child lineage.
 type TopicRelation struct {
 	Topic Topic             `json:"topic"`
 	Role  TopicRelationRole `json:"role"`
-	Tag   string            `json:"tag,omitempty"`
 }
 
 type Topic struct {
@@ -275,7 +273,6 @@ type Topic struct {
 	EndlessGoal         string            `json:"endlessGoal,omitempty"`
 	EndlessGoalSource   string            `json:"endlessGoalSource,omitempty"`
 	Projects            []Project         `json:"projects"`
-	Tags                []string          `json:"tags"`
 	SourceTopicID       string            `json:"sourceTopicId,omitempty"`
 	SourceMessageID     string            `json:"sourceMessageId,omitempty"`
 	SpawnDepth          int               `json:"spawnDepth,omitempty"`

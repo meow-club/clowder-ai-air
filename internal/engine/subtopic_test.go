@@ -40,7 +40,7 @@ func TestSpawnSubtopicInheritanceAutoTagAndGuardrails(t *testing.T) {
 		t.Fatalf("create src msg: %v", err)
 	}
 
-	// 1. Spawn from agent without explicit tags: auto-tags source & child, inherits project/lead.
+	// 1. Spawn from agent: inherits project/lead via native source_topic_id.
 	res, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
 		SourceTopicID:   src.ID,
 		SourceMessageID: srcMsg.ID,
@@ -51,12 +51,6 @@ func TestSpawnSubtopicInheritanceAutoTagAndGuardrails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn subtopic 1: %v", err)
 	}
-	if res.SourceTopic == nil || len(res.SourceTopic.Tags) != 1 || res.SourceTopic.Tags[0] != "账号系统重构" {
-		t.Fatalf("expected source topic auto-tagged with 账号系统重构, got %#v", res.SourceTopic)
-	}
-	if len(res.Topic.Tags) != 1 || res.Topic.Tags[0] != "账号系统重构/后端保险库" {
-		t.Fatalf("expected child tag 账号系统重构/后端保险库, got %#v", res.Topic.Tags)
-	}
 	if len(res.Topic.Projects) != 1 || res.Topic.Projects[0].ID != proj.ID {
 		t.Fatalf("expected child to inherit project, got %#v", res.Topic.Projects)
 	}
@@ -64,16 +58,29 @@ func TestSpawnSubtopicInheritanceAutoTagAndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected inherited metadata: %#v", res.Topic)
 	}
 
-	// 2. Verify L0 lineage injection includes parent, source excerpt, and tag family.
+	// AutoTitle placeholder allows agent auto-naming on first turn.
+	autoRes, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: src.ID,
+		Title:         "新子话题",
+		AutoTitle:     true,
+	})
+	if err != nil {
+		t.Fatalf("spawn auto-title subtopic: %v", err)
+	}
+	if autoRes.Topic.TitleSource != store.TitleSourceAuto {
+		t.Fatalf("expected auto title source for placeholder subtopic, got %q", autoRes.Topic.TitleSource)
+	}
+
+	// 2. Verify L0 lineage injection includes parent, source excerpt, and native family.
 	lineage := eng.buildTopicLineage(ctx, res.Topic)
 	self := store.Agent{ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Available: true}
 	sys := BuildSystemPromptWithLineage(self, res.Topic, []store.Agent{self}, true, nil, "", lineage)
 	for _, want := range []string{
-		"# 话题血缘与关联",
-		"`#账号系统重构/后端保险库`",
+		"# 话题父子关联",
 		"我们把后端同步拆出去并行做",
 		src.ID,
 		"topic spawn",
+		"topic detach",
 	} {
 		if !strings.Contains(sys, want) {
 			t.Fatalf("expected system prompt to contain %q\n---\n%s", want, sys)
@@ -119,27 +126,20 @@ func TestSpawnSubtopicInheritanceAutoTagAndGuardrails(t *testing.T) {
 		t.Fatalf("expected agent spawn beyond depth %d to be rejected", MaxAgentSpawnDepth)
 	}
 
-	// 5. Subtree archive + cross-line skip + batch unarchive.
-	dual, err := st.CreateTopic(ctx, store.Topic{
-		Title: "双挂任务",
-		Tags:  []string{"账号系统重构/后端保险库/win", "Windows治理/路径"},
-	}, nil)
-	if err != nil {
-		t.Fatalf("create dual: %v", err)
+	// 5. Detach + Subtree archive + batch unarchive.
+	if _, err := eng.SetTopicParent(ctx, autoRes.Topic.ID, ""); err != nil {
+		t.Fatalf("detach autoRes: %v", err)
 	}
-	archRes, err := eng.ArchiveTopicSubtree(ctx, src.ID, "")
+	archRes, err := eng.ArchiveTopicSubtree(ctx, src.ID)
 	if err != nil {
 		t.Fatalf("archive subtree: %v", err)
 	}
 	if len(archRes.ArchivedIDs) < 2 {
-		t.Fatalf("expected root and exclusive children archived, got %#v", archRes)
+		t.Fatalf("expected root and children archived, got %#v", archRes)
 	}
-	if len(archRes.SkippedIDs) != 1 || archRes.SkippedIDs[0] != dual.ID {
-		t.Fatalf("expected dual topic skipped during subtree archive, got %#v", archRes.SkippedIDs)
-	}
-	dualAfter, _ := st.GetTopic(ctx, dual.ID)
-	if dualAfter.Archived {
-		t.Fatalf("dual topic should remain active")
+	detachedAfter, _ := st.GetTopic(ctx, autoRes.Topic.ID)
+	if detachedAfter.Archived {
+		t.Fatalf("detached topic should remain active when former parent subtree is archived")
 	}
 
 	// Undo batch archive
@@ -211,16 +211,6 @@ func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("daily cross-project spawn failed: %v", err)
 	}
-	if res1.SourceTopic != nil {
-		t.Fatalf("daily topic must not be auto-tagged, got sourceTopic=%+v", res1.SourceTopic)
-	}
-	dailyAfter, _ := st.GetTopic(ctx, daily.ID)
-	if len(dailyAfter.Tags) != 0 {
-		t.Fatalf("daily topic tags polluted: %#v", dailyAfter.Tags)
-	}
-	if len(res1.Topic.Tags) != 0 {
-		t.Fatalf("expected no auto-generated tags on daily-spawned project topic, got %#v", res1.Topic.Tags)
-	}
 	if len(res1.Topic.Projects) != 1 || res1.Topic.Projects[0].ID != projA.ID {
 		t.Fatalf("expected project %s attached, got %#v", projA.ID, res1.Topic.Projects)
 	}
@@ -275,13 +265,6 @@ func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("cross-project spawn failed: %v", err)
-	}
-	if res3.SourceTopic != nil {
-		t.Fatalf("cross-project spawn must not auto-tag source topic, got %+v", res3.SourceTopic)
-	}
-	srcProjAfter, _ := st.GetTopic(ctx, srcProjTopic.ID)
-	if len(srcProjAfter.Tags) != 0 || len(res3.Topic.Tags) != 0 {
-		t.Fatalf("expected clean tags on cross-project spawn, src=%#v child=%#v", srcProjAfter.Tags, res3.Topic.Tags)
 	}
 	if len(res3.Topic.Projects) != 1 || res3.Topic.Projects[0].ID != projB.ID {
 		t.Fatalf("expected project B attached, got %#v", res3.Topic.Projects)

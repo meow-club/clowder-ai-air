@@ -151,21 +151,12 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	if err != nil {
 		return nil, err
 	}
-	tagsByTopic, err := s.listAllTopicTags(ctx)
-	if err != nil {
-		return nil, err
-	}
 	for i := range topics {
 		projs, err := s.listTopicProjects(ctx, topics[i].ID)
 		if err != nil {
 			return nil, err
 		}
 		topics[i].Projects = projs
-		if tg := tagsByTopic[topics[i].ID]; len(tg) > 0 {
-			topics[i].Tags = tg
-		} else {
-			topics[i].Tags = []string{}
-		}
 		topics[i].ParticipantAgentIDs = mergeTopicParticipantIDs(topics[i], participantsByTopic[topics[i].ID])
 	}
 	return topics, nil
@@ -185,11 +176,6 @@ func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
 		return Topic{}, err
 	}
 	t.Projects = projs
-	tags, err := s.listTopicTags(ctx, t.ID)
-	if err != nil {
-		return Topic{}, err
-	}
-	t.Tags = tags
 	msgAgents, err := s.listTopicMessageAgents(ctx, t.ID)
 	if err != nil {
 		return Topic{}, err
@@ -350,11 +336,6 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 	if err := insertTopicProjects(ctx, tx, t.ID, projectIDs, formatSortableTimestamp(now)); err != nil {
 		return Topic{}, err
 	}
-	if len(t.Tags) > 0 {
-		if err := replaceTopicTagsTx(ctx, tx, t.ID, NormalizeTagPaths(t.Tags), formatSortableTimestamp(now)); err != nil {
-			return Topic{}, err
-		}
-	}
 
 	if err := tx.Commit(); err != nil {
 		return Topic{}, err
@@ -489,7 +470,6 @@ func scanTopic(r scanner) (Topic, error) {
 	t.PreferredAgentIDs = []string{}
 	t.AgentEfforts = map[string]string{}
 	t.Projects = []Project{}
-	t.Tags = []string{}
 	unmarshalJSON(prefRaw, &t.PreferredAgentIDs)
 	unmarshalJSON(effortsRaw, &t.AgentEfforts)
 	t.AgentEfforts = normalizeAgentEfforts(t.AgentEfforts)

@@ -238,13 +238,11 @@ export function TopicWorkbenchPane({
               onRemoveWorktrees={worktrees.handleRemoveWorktrees}
               onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
               allTopics={workspace.topics}
-              onSetTopicTags={async (tags) => {
-                const updated = await api.setTopicTags(activeTopic.id, tags);
-                workspace.updateKnownTopic(updated);
-                await workspace.refreshTopics();
-              }}
               onSpawnSubtopic={async (opts) => {
                 await actions.handleSpawnSubtopic(activeTopic, opts);
+              }}
+              onDetachTopic={async () => {
+                await actions.handleDetachTopic(activeTopic);
               }}
               companionSnapshot={
                 extras.companion && extras.companion.config.topicId === activeTopic.id

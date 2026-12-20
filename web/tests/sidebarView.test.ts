@@ -14,7 +14,7 @@ import {
   SIDEBAR_VIEW_MENU_WIDTH,
 } from "../src/lib/sidebarView.ts";
 import { applyManualTopicOrder, compareTopicsBySort } from "../src/lib/topicFilter.ts";
-import { buildSidebarTreeRows } from "../src/lib/topicTags.ts";
+import { buildSidebarTreeRows } from "../src/lib/topicTree.ts";
 
 function makeTopic(overrides: Partial<Topic> & { id: string }): Topic {
   return {
@@ -25,7 +25,6 @@ function makeTopic(overrides: Partial<Topic> & { id: string }): Topic {
     unreadCount: overrides.unreadCount ?? 0,
     leadAgentId: overrides.leadAgentId ?? "",
     projects: overrides.projects ?? [],
-    tags: overrides.tags ?? [],
     preferredAgentIds: overrides.preferredAgentIds ?? [],
     pinned: overrides.pinned ?? false,
     sortOrder: overrides.sortOrder ?? 0,
@@ -64,7 +63,7 @@ test("primary project grouping places M:N topics once under projects[0] and unas
     sortBy: "activity",
     projectOrder: [],
     collapsedProjectIds: {},
-    collapsedTagPaths: {},
+    collapsedParentIds: {},
   });
 
   // Even though solo has the newest timestamp, unassigned bucket always stays last.
@@ -83,18 +82,24 @@ test("primary project grouping places M:N topics once under projects[0] and unas
   );
 });
 
-test("project groups keep pinned topics at the top of each project and cap nested tag depth at 1", () => {
+test("project groups keep pinned topics at the top of each project and cap nested tree depth at 1", () => {
   const root = makeTopic({
     id: "a-root",
     projects: [P_A],
-    tags: ["侧栏"],
     pinned: false,
     lastActivityAt: "2026-12-19T08:00:00Z",
+  });
+  const mid = makeTopic({
+    id: "a-mid",
+    projects: [P_A],
+    sourceTopicId: "a-root",
+    pinned: false,
+    lastActivityAt: "2026-12-19T08:10:00Z",
   });
   const deepChild = makeTopic({
     id: "a-deep",
     projects: [P_A],
-    tags: ["侧栏/分组/排序/边界"],
+    sourceTopicId: "a-mid",
     status: "working",
     pinned: false,
     lastActivityAt: "2026-12-19T08:30:00Z",
@@ -115,11 +120,11 @@ test("project groups keep pinned topics at the top of each project and cap neste
     lastActivityAt: "2026-12-17T00:00:00Z",
   });
 
-  const groups = buildSidebarProjectGroups([root, deepChild, pinnedInA, pinnedInB], {
+  const groups = buildSidebarProjectGroups([root, mid, deepChild, pinnedInA, pinnedInB], {
     sortBy: "activity",
     projectOrder: [],
     collapsedProjectIds: { "p-heinote": true },
-    collapsedTagPaths: {},
+    collapsedParentIds: {},
   });
 
   const groupA = groups.find((g) => g.id === "p-clowder")!;
@@ -130,8 +135,8 @@ test("project groups keep pinned topics at the top of each project and cap neste
   assert.equal(groupA.tree.units[1].kind, "branch");
   assert.equal(groupA.hasWorking, true);
 
-  // Visual depth inside project group is strictly capped at 1 even for 4-level tag path.
-  const deepRow = groupA.tree.rows.find((r) => r.topic?.id === "a-deep");
+  // Visual depth inside project group is strictly capped at 1 even for multi-level subtopics.
+  const deepRow = groupA.tree.rows.find((r) => r.topic.id === "a-deep");
   assert.ok(deepRow);
   assert.equal(deepRow.visualDepth, 1);
 
@@ -190,7 +195,7 @@ test("manual sort freezes unpinned topic order on new activity and honors projec
     sortBy: "manual",
     projectOrder: ["p-heinote", "p-clowder"],
     collapsedProjectIds: {},
-    collapsedTagPaths: {},
+    collapsedParentIds: {},
   });
   assert.deepEqual(
     groups.map((g) => g.id),
@@ -243,12 +248,12 @@ test("applyManualTopicOrder preserves manual order in other projects when reorde
   assert.deepEqual(fullOrder, ["a2", "a1", "b1", "b2"]);
 });
 
-test("collectReorderedTopicIdsForZone deduplicates multi-mounted tags and mergeReorderedProjectOrder preserves hidden projects", () => {
-  const dual = makeTopic({ id: "t-dual", tags: ["A", "B"], sortOrder: 1 });
-  const other = makeTopic({ id: "t-other", tags: ["B/sub"], sortOrder: 2 });
-  const tree = buildSidebarTreeRows([dual, other], {}, null, { sortBy: "manual" });
+test("collectReorderedTopicIdsForZone collects branch families cleanly and mergeReorderedProjectOrder preserves hidden projects", () => {
+  const root = makeTopic({ id: "t-root", sortOrder: 1 });
+  const child = makeTopic({ id: "t-child", sourceTopicId: "t-root", sortOrder: 2 });
+  const tree = buildSidebarTreeRows([root, child], {}, null, { sortBy: "manual" });
   const ids = collectReorderedTopicIdsForZone(tree.units, false);
-  assert.deepEqual(ids, ["t-dual", "t-other"]);
+  assert.deepEqual(ids, ["t-root", "t-child"]);
 
   const merged = mergeReorderedProjectOrder(
     ["p-hidden", "p-a", "p-b", "p-c"],
@@ -265,7 +270,7 @@ test("buildSidebarProjectGroups tracks hasActiveTopic for collapsed project indi
     sortBy: "activity",
     projectOrder: [],
     collapsedProjectIds: { [P_A.id]: true },
-    collapsedTagPaths: {},
+    collapsedParentIds: {},
     activeTopicId: "a1",
   });
   const groupA = withActive.find((g) => g.id === P_A.id);
@@ -278,7 +283,7 @@ test("buildSidebarProjectGroups tracks hasActiveTopic for collapsed project indi
     sortBy: "activity",
     projectOrder: [],
     collapsedProjectIds: {},
-    collapsedTagPaths: {},
+    collapsedParentIds: {},
     activeTopicId: null,
   });
   assert.equal(withoutActive.every((g) => !g.hasActiveTopic), true);
@@ -394,7 +399,7 @@ test("computeSidebarViewMenuPosition clamps vertical bounds and flips submenu on
 test("manual groups keep empty and single-topic sections without duplicating rows", () => {
   const project = {...P_A, topicGroups: ["Empty", "One"]};
   const topic = {...makeTopic({id:"t", projects:[project]}), groupName:"One"};
-  const opts = {sortBy:"activity" as const, projectOrder:[], collapsedProjectIds:{}, collapsedTagPaths:{}};
+  const opts = {sortBy:"activity" as const, projectOrder:[], collapsedProjectIds:{}, collapsedParentIds:{}};
   const [group] = buildSidebarProjectGroups([topic], opts);
   assert.deepEqual(group.sections.map(g=>[g.name,g.topics.length]), [["Empty",0],["One",1]]);
   assert.equal(group.tree.units.length,0);
@@ -405,7 +410,7 @@ test("manual groups keep empty and single-topic sections without duplicating row
 test("manual sections honor pinned topics and the selected sort",()=>{
  const project={...P_A,topicGroups:["A"]};
  const pool=["first","new","pin"].map((id,i)=>makeTopic({id,projects:[project],groupName:"A",pinned:i===2,sortOrder:i,createdAt:"2026-12-0"+(i+1)+"T00:00:00Z"}));
- const order=(sortBy:"manual"|"created")=>buildSidebarProjectGroups(pool,{sortBy,projectOrder:[],collapsedProjectIds:{},collapsedTagPaths:{}})[0].sections[0].topics.map(t=>t.id);
+ const order=(sortBy:"manual"|"created")=>buildSidebarProjectGroups(pool,{sortBy,projectOrder:[],collapsedProjectIds:{},collapsedParentIds:{}})[0].sections[0].topics.map(t=>t.id);
  assert.deepEqual(order("created"),["pin","new","first"]);
  assert.deepEqual(order("manual"),["pin","first","new"]);
 });
