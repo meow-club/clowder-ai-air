@@ -8,30 +8,32 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 const settingAgentsAutoSeeded = "agents_auto_seeded"
 
 func starterAgentCatalog() []Agent {
-	specs := runtime.AllSpecs()
-	catalog := make([]Agent, 0, len(specs))
-	for _, sp := range specs {
-		shortName := sp.Label
-		if parts := strings.Fields(sp.Label); len(parts) > 0 {
-			shortName = parts[0]
+	presets := AllCatCafePresets()
+	catalog := make([]Agent, 0, len(presets))
+	for _, pr := range presets {
+		shortName := strings.TrimSpace(pr.MinimalName)
+		if shortName == "" {
+			shortName = pr.Adapter
 		}
-		color := sp.Color
+		color := strings.TrimSpace(pr.BrandColor)
+		if color == "" {
+			color = strings.TrimSpace(pr.AccentColor)
+		}
 		if color == "" {
 			color = "#6b6962"
 		}
 		catalog = append(catalog, Agent{
-			ID:          sp.ID,
+			ID:          pr.Adapter,
 			Name:        shortName,
 			DisplayName: shortName,
 			Avatar:      "",
 			Color:       color,
-			Adapter:     sp.ID,
+			Adapter:     pr.Adapter,
 			Model:       "",
 			Aliases:     []string{},
 			Available:   true,

@@ -10,13 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/meow-club/clowder-ai-air/internal/accounts"
-	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
-	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
-	"github.com/meow-club/clowder-ai-air/internal/storage"
-	"github.com/meow-club/clowder-ai-air/internal/store"
-	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 // RegistryFile persists plugin installation provenance and enabled flags under <dataDir>/plugins/registry.json.
@@ -80,14 +74,15 @@ type loadedPlugin struct {
 // Manager owns external plugin discovery, lifecycle, asset serving, and synchronization
 // into Clowder's 6 core harness registries (runtime, accounts, library, usage, cliupdate, store).
 type Manager struct {
-	opMu     sync.Mutex // Serialize update snapshots and installation without blocking List.
-	dir      string
-	runners  *runtime.Registry
-	mu       sync.RWMutex
-	loaded   map[string]*loadedPlugin
-	order    []string
-	onReload []func()
-	discover *discoverState
+	opMu           sync.Mutex // Serialize update snapshots and installation without blocking List.
+	dir            string
+	runners        *runtime.Registry
+	mu             sync.RWMutex
+	loaded         map[string]*loadedPlugin
+	order          []string
+	registrySyncer func([]ActiveCLIPlugin)
+	onReload       []func()
+	discover       *discoverState
 }
 
 // DefaultPluginsDir returns `<dataDir>/plugins` next to the SQLite database path.
@@ -111,6 +106,38 @@ func NewManager(pluginsDir string, runners *runtime.Registry) *Manager {
 // Dir returns the root plugins storage directory.
 func (m *Manager) Dir() string { return m.dir }
 
+// SetRegistrySyncer registers the host-level bridge invoked on every Reload to synchronize
+// enabled CLI plugins into domain registries (store, library, accounts, usage, cliupdate, storage).
+func (m *Manager) SetRegistrySyncer(fn func([]ActiveCLIPlugin)) {
+	m.mu.Lock()
+	m.registrySyncer = fn
+	active := m.activeCLIPluginsLocked()
+	hasLoaded := len(m.order) > 0
+	m.mu.Unlock()
+	if fn != nil && hasLoaded {
+		fn(active)
+	}
+}
+
+// ActiveCLIPlugins returns read-only descriptors of all currently enabled, healthy CLI plugins.
+func (m *Manager) ActiveCLIPlugins() []ActiveCLIPlugin {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.activeCLIPluginsLocked()
+}
+
+func (m *Manager) activeCLIPluginsLocked() []ActiveCLIPlugin {
+	out := make([]ActiveCLIPlugin, 0, len(m.order))
+	for _, id := range m.order {
+		lp := m.loaded[id]
+		if lp == nil || lp.Err != "" || !lp.Enabled || lp.Manifest.Kind == "extension" {
+			continue
+		}
+		out = append(out, lp.toActiveCLIPlugin())
+	}
+	return out
+}
+
 // OnReload registers a callback triggered after plugin state changes and all registries are synchronized.
 func (m *Manager) OnReload(fn func()) {
 	if fn == nil {
@@ -122,28 +149,23 @@ func (m *Manager) OnReload(fn func()) {
 }
 
 type pluginRegistryBundle struct {
-	rtSpecs     []runtime.AdapterSpec
-	storageDirs []storage.PluginCLISpec
-	catPresets  []store.CatCafePreset
-	libTargets  []library.PluginTargetSpec
-	accDrivers  []accounts.AccountDriver
-	provSyncers map[string]accounts.PluginProviderSyncer
-	quotaSpecs  []usage.QuotaSpec
-	cliUpdSpecs []cliupdate.Spec
+	rtSpecs   []runtime.AdapterSpec
+	activeCLI []ActiveCLIPlugin
 }
 
-// Reload scans pluginsDir on disk, validates each plugin, atomically updates all 6 core registries,
-// and notifies listeners (e.g. HTTP server cache invalidation + SSE broadcast).
+// Reload scans pluginsDir on disk, validates each plugin, atomically updates runtime and
+// host-bridged registries, and notifies listeners (e.g. HTTP server cache invalidation + SSE broadcast).
 func (m *Manager) Reload() []PluginInfo {
 	m.mu.Lock()
 	reg := m.readRegistryLocked()
 	nextLoaded, order, bundle := scanInstalledPlugins(m.dir, reg)
 	m.loaded = nextLoaded
 	m.order = order
+	syncer := m.registrySyncer
 	callbacks := append([]func(){}, m.onReload...)
 	m.mu.Unlock()
 
-	m.syncPluginRegistries(bundle)
+	m.syncPluginRegistries(bundle, syncer)
 	for _, cb := range callbacks {
 		cb()
 	}
@@ -172,7 +194,7 @@ func scanInstalledPlugins(dir string, reg RegistryFile) (map[string]*loadedPlugi
 
 	nextLoaded := map[string]*loadedPlugin{}
 	var order []string
-	bundle := pluginRegistryBundle{provSyncers: map[string]accounts.PluginProviderSyncer{}}
+	bundle := pluginRegistryBundle{}
 
 	for _, dirID := range ids {
 		lp := loadSingleInstalledPlugin(dirID, discoveredDirs[dirID], reg, builtins)
@@ -181,7 +203,8 @@ func scanInstalledPlugins(dir string, reg RegistryFile) (map[string]*loadedPlugi
 		if lp.Err != "" || !lp.Enabled || lp.Manifest.Kind == "extension" {
 			continue
 		}
-		appendPluginToBundle(&bundle, lp)
+		bundle.rtSpecs = append(bundle.rtSpecs, lp.toRuntimeSpec())
+		bundle.activeCLI = append(bundle.activeCLI, lp.toActiveCLIPlugin())
 	}
 	return nextLoaded, order, bundle
 }
@@ -211,36 +234,14 @@ func loadSingleInstalledPlugin(dirID, dirPath string, reg RegistryFile, builtins
 	return lp
 }
 
-func appendPluginToBundle(bundle *pluginRegistryBundle, lp *loadedPlugin) {
-	if d := lp.resolveAccountConfigDir(); d != "" {
-		bundle.storageDirs = append(bundle.storageDirs, storage.PluginCLISpec{ID: lp.ID, Label: lp.Manifest.Name, Dirs: []string{d}})
-	}
-	bundle.rtSpecs = append(bundle.rtSpecs, lp.toRuntimeSpec())
-	bundle.catPresets = append(bundle.catPresets, lp.toCatCafePreset())
-	if lt, ok := lp.toLibraryTarget(); ok {
-		bundle.libTargets = append(bundle.libTargets, lt)
-	}
-	bundle.accDrivers = append(bundle.accDrivers, lp.toAccountDriver())
-	if ps, ok := lp.toProviderSyncer(); ok {
-		bundle.provSyncers[lp.Manifest.ID] = ps
-	}
-	bundle.quotaSpecs = append(bundle.quotaSpecs, lp.toQuotaSpec())
-	bundle.cliUpdSpecs = append(bundle.cliUpdSpecs, lp.toCLIUpdateSpec())
-}
-
-func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle) {
-	// Synchronize core registries in dependency order.
+func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle, syncer func([]ActiveCLIPlugin)) {
 	runtime.RegisterPluginSpecs(bundle.rtSpecs)
-	storage.RegisterPluginCLISpecs(bundle.storageDirs)
 	if m.runners != nil {
 		m.runners.SyncPluginRunners(bundle.rtSpecs)
 	}
-	store.RegisterPluginCatCafePresets(bundle.catPresets)
-	library.RegisterPluginTargets(bundle.libTargets)
-	accounts.RegisterPluginDrivers(bundle.accDrivers)
-	accounts.RegisterPluginProviderSyncers(bundle.provSyncers)
-	usage.RegisterPluginQuotaSpecs(bundle.quotaSpecs)
-	cliupdate.RegisterPluginSpecs(bundle.cliUpdSpecs)
+	if syncer != nil {
+		syncer(bundle.activeCLI)
+	}
 }
 
 // List returns public views of all installed plugins in sorted order.

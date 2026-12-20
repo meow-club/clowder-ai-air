@@ -14,12 +14,14 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-// SetPluginsManager attaches the external plugin manager and wires hot-reload cache invalidation + SSE.
+// SetPluginsManager attaches the external plugin manager and wires host registry sync,
+// hot-reload cache invalidation, and SSE notifications.
 func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 	s.plugins = pm
 	if pm == nil {
 		return
 	}
+	AttachPluginRegistries(pm)
 	pm.OnReload(func() {
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil

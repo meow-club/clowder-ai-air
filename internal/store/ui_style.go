@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
-	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // UIStyle controls the instance-wide presentation preset ("catcafe" default or "minimal").
@@ -38,9 +37,14 @@ type CatCafePreset struct {
 	MinimalName string `json:"minimalName"`
 	Avatar      string `json:"avatar"`
 	AccentColor string `json:"accentColor"`
+	// BrandColor holds the adapter's default starter color (matching runtime.AdapterSpec.Color).
+	BrandColor string `json:"-"`
 }
 
-type catCafePresetMeta struct {
+type builtinCatCafeMeta struct {
+	Adapter     string
+	MinimalName string
+	BrandColor  string
 	Nickname    string
 	NicknameEn  string
 	Breed       string
@@ -49,10 +53,14 @@ type catCafePresetMeta struct {
 	AccentColor string
 }
 
-// catCafePresetRegistry maps every built-in CLI in runtime.BuiltinSpecs() to its Cat Cafe identity.
-// Exhaustiveness and bilingual uniqueness are enforced by TestAllBuiltinHarnessesThemeParity.
-var catCafePresetRegistry = map[string]catCafePresetMeta{
-	"claude": {
+// builtinCatCafePresets lists every built-in CLI in canonical runtime.BuiltinSpecs() order.
+// Order, MinimalName, BrandColor, exhaustiveness, and bilingual uniqueness are enforced by
+// TestAllBuiltinHarnessesThemeParity in internal/server.
+var builtinCatCafePresets = []builtinCatCafeMeta{
+	{
+		Adapter:     "claude",
+		MinimalName: "Claude",
+		BrandColor:  "#D97757",
 		Nickname:    "宪宪",
 		NicknameEn:  "Clover",
 		Breed:       "布偶猫",
@@ -60,7 +68,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/claude.jpg",
 		AccentColor: "#9B7EBD",
 	},
-	"codex": {
+	{
+		Adapter:     "codex",
+		MinimalName: "Codex",
+		BrandColor:  "#171715",
 		Nickname:    "砚砚",
 		NicknameEn:  "Inky",
 		Breed:       "缅因猫",
@@ -68,7 +79,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/codex.jpg",
 		AccentColor: "#5B8C5A",
 	},
-	"antigravity": {
+	{
+		Adapter:     "antigravity",
+		MinimalName: "Antigravity",
+		BrandColor:  "#3186FF",
 		Nickname:    "斑斑",
 		NicknameEn:  "Spots",
 		Breed:       "孟加拉猫",
@@ -76,7 +90,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/antigravity.jpg",
 		AccentColor: "#D4853A",
 	},
-	"pi": {
+	{
+		Adapter:     "pi",
+		MinimalName: "Pi",
+		BrandColor:  "#10B981",
 		Nickname:    "派派",
 		NicknameEn:  "Pip",
 		Breed:       "橘白短毛猫",
@@ -84,7 +101,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/pi.jpg",
 		AccentColor: "#10B981",
 	},
-	"kimi": {
+	{
+		Adapter:     "kimi",
+		MinimalName: "Kimi",
+		BrandColor:  "#6B6F9E",
 		Nickname:    "墨墨",
 		NicknameEn:  "Smudge",
 		Breed:       "梵花猫",
@@ -92,7 +112,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/kimi.jpg",
 		AccentColor: "#6B6F9E",
 	},
-	"opencode": {
+	{
+		Adapter:     "opencode",
+		MinimalName: "OpenCode",
+		BrandColor:  "#C8A951",
 		Nickname:    "金哥",
 		NicknameEn:  "Goldie",
 		Breed:       "金渐层",
@@ -100,7 +123,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/opencode.jpg",
 		AccentColor: "#C8A951",
 	},
-	"deepseek": {
+	{
+		Adapter:     "deepseek",
+		MinimalName: "DeepSeek",
+		BrandColor:  "#4D6BFE",
 		Nickname:    "鲸鲸",
 		NicknameEn:  "Finn",
 		Breed:       "深海小鲸猫",
@@ -108,7 +134,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/deepseek.jpg",
 		AccentColor: "#3B7EA1",
 	},
-	"grok": {
+	{
+		Adapter:     "grok",
+		MinimalName: "Grok",
+		BrandColor:  "#171715",
 		Nickname:    "黑豆",
 		NicknameEn:  "Bean",
 		Breed:       "孟买黑猫",
@@ -116,7 +145,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/grok.jpg",
 		AccentColor: "#57534E",
 	},
-	"devin": {
+	{
+		Adapter:     "devin",
+		MinimalName: "Devin",
+		BrandColor:  "#21C19A",
 		Nickname:    "丁丁",
 		NicknameEn:  "Domino",
 		Breed:       "奶牛美短猫",
@@ -124,7 +156,10 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/devin.jpg",
 		AccentColor: "#21C19A",
 	},
-	"gemini": {
+	{
+		Adapter:     "gemini",
+		MinimalName: "Gemini",
+		BrandColor:  "#3186FF",
 		Nickname:    "烁烁",
 		NicknameEn:  "Lumi",
 		Breed:       "暹罗猫",
@@ -133,6 +168,14 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		AccentColor: "#5B9BD5",
 	},
 }
+
+var catCafePresetRegistry = func() map[string]builtinCatCafeMeta {
+	m := make(map[string]builtinCatCafeMeta, len(builtinCatCafePresets))
+	for _, meta := range builtinCatCafePresets {
+		m[meta.Adapter] = meta
+	}
+	return m
+}()
 
 // NormalizeUIStyle maps persisted/unknown values to a valid UIStyle (defaulting to Cat Cafe).
 func NormalizeUIStyle(raw string) UIStyle {
@@ -186,12 +229,17 @@ func RegisterPluginCatCafePresets(presets []CatCafePreset) {
 // MinimalAdapterName returns the canonical short name for a CLI adapter (built-in or plugin).
 func MinimalAdapterName(adapter string) string {
 	id := strings.ToLower(strings.TrimSpace(adapter))
-	for _, sp := range runtime.AllSpecs() {
-		if sp.ID == id {
-			if parts := strings.Fields(sp.Label); len(parts) > 0 {
-				return parts[0]
+	if meta, ok := catCafePresetRegistry[id]; ok {
+		return meta.MinimalName
+	}
+	pluginPresetsMu.RLock()
+	defer pluginPresetsMu.RUnlock()
+	for _, p := range pluginPresets {
+		if p.Adapter == id {
+			if strings.TrimSpace(p.MinimalName) != "" {
+				return p.MinimalName
 			}
-			return sp.Label
+			return p.Nickname
 		}
 	}
 	return ""
@@ -216,27 +264,19 @@ func BuiltinCatCafePresets() []CatCafePreset {
 
 // BuiltinCatCafePresetsForLocale returns all built-in Cat Cafe presets localized for loc.
 func BuiltinCatCafePresetsForLocale(loc i18n.Locale) []CatCafePreset {
-	specs := runtime.BuiltinSpecs()
-	out := make([]CatCafePreset, 0, len(specs))
-	for _, sp := range specs {
-		meta, ok := catCafePresetRegistry[sp.ID]
-		if !ok {
-			continue
-		}
-		minName := sp.Label
-		if parts := strings.Fields(sp.Label); len(parts) > 0 {
-			minName = parts[0]
-		}
+	out := make([]CatCafePreset, 0, len(builtinCatCafePresets))
+	for _, meta := range builtinCatCafePresets {
 		preset := CatCafePreset{
-			Adapter:     sp.ID,
+			Adapter:     meta.Adapter,
 			Nickname:    meta.Nickname,
 			NicknameZh:  meta.Nickname,
 			NicknameEn:  meta.NicknameEn,
 			Breed:       meta.Breed,
 			BreedEn:     meta.BreedEn,
-			MinimalName: minName,
+			MinimalName: meta.MinimalName,
 			Avatar:      meta.Avatar,
 			AccentColor: meta.AccentColor,
+			BrandColor:  meta.BrandColor,
 		}
 		out = append(out, resolvePresetForLocale(preset, loc))
 	}

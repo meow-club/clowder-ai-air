@@ -9,13 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/meow-club/clowder-ai-air/internal/accounts"
-	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
-	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
-	"github.com/meow-club/clowder-ai-air/internal/store"
-	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 func resetPluginRegistries(t *testing.T, runners *runtime.Registry) {
@@ -25,12 +20,6 @@ func resetPluginRegistries(t *testing.T, runners *runtime.Registry) {
 		if runners != nil {
 			runners.SyncPluginRunners(nil)
 		}
-		store.RegisterPluginCatCafePresets(nil)
-		library.RegisterPluginTargets(nil)
-		accounts.RegisterPluginDrivers(nil)
-		accounts.RegisterPluginProviderSyncers(nil)
-		usage.RegisterPluginQuotaSpecs(nil)
-		cliupdate.RegisterPluginSpecs(nil)
 	})
 }
 
@@ -116,6 +105,8 @@ func TestDeclarativePluginFullPipelineAndAssetSafety(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(brokenDir, ManifestFileName), []byte("{invalid"), 0o644)
 
 	mgr := NewManager(pluginsDir, runners)
+	var synced []ActiveCLIPlugin
+	mgr.SetRegistrySyncer(func(active []ActiveCLIPlugin) { synced = append([]ActiveCLIPlugin(nil), active...) })
 	reloads := 0
 	mgr.OnReload(func() { reloads++ })
 	list := mgr.Reload()
@@ -126,73 +117,15 @@ func TestDeclarativePluginFullPipelineAndAssetSafety(t *testing.T) {
 		t.Fatalf("expected 2 plugins listed (1 active + 1 error), got %d", len(list))
 	}
 
-	// Verify 6 subsystems received demoacp.
+	// Verify runtime spec, runner, and host registry syncer received demoacp.
 	if sp, ok := runtime.FindSpec("demoacp"); !ok || sp.IconURL != "/api/v1/plugins/demoacp/assets/icon.png" {
 		t.Fatalf("runtime spec missing or wrong iconURL: ok=%v spec=%+v", ok, sp)
 	}
 	if _, err := runners.Get("demoacp"); err != nil {
 		t.Fatalf("runner not registered: %v", err)
 	}
-	if pr, ok := store.CatCafePresetFor("demoacp"); !ok || pr.Nickname != "小试" || pr.Avatar != "/api/v1/plugins/demoacp/assets/cat.jpg" {
-		t.Fatalf("cat cafe preset mismatch: ok=%v preset=%+v", ok, pr)
-	}
-	targets := library.DetectTargets(t.TempDir(), false)
-	foundLib := false
-	for _, tg := range targets {
-		if tg.ID == "demoacp" {
-			foundLib = true
-			if tg.IconURL != "/api/v1/plugins/demoacp/assets/icon.png" {
-				t.Fatalf("library target iconUrl mismatch: %q", tg.IconURL)
-			}
-			info := tg.ToInfo()
-			if info.ProjectMCP != ".demoacp/mcp.json" || info.ProjectSkills != ".demoacp/skills" || info.ProjectInstr != "AGENTS.md" {
-				t.Fatalf("library project info mismatch: %+v", info)
-			}
-		}
-	}
-	if !foundLib {
-		t.Fatalf("demoacp missing from library.DetectTargets")
-	}
-
-	accMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
-	drv, ok := accMgr.Driver("demoacp")
-	if !ok {
-		t.Fatalf("demoacp account driver not registered")
-	}
-	acc, err := drv.AddToken(context.Background(), accMgr, `{"email":"tester@demo.dev","token":"tok-1"}`, "测试账号")
-	if err != nil {
-		t.Fatalf("declarative AddToken failed: %v", err)
-	}
-	if acc.User != "tester@demo.dev" {
-		t.Fatalf("unexpected user: %q", acc.User)
-	}
-	profDir := filepath.Join(t.TempDir(), "prof")
-	env, _, syncBack, err := drv.PrepareRuntime(context.Background(), accMgr, acc, profDir)
-	if err != nil {
-		t.Fatalf("declarative PrepareRuntime failed: %v", err)
-	}
-	if env["DEMOACP_HOME"] != profDir || syncBack == nil {
-		t.Fatalf("unexpected PrepareRuntime env=%v syncBack=%v", env, syncBack != nil)
-	}
-
-	foundQuota := false
-	for _, qs := range usage.AllQuotaSpecs() {
-		if qs.SpecID == "demoacp" {
-			foundQuota = true
-		}
-	}
-	if !foundQuota {
-		t.Fatalf("demoacp missing from usage.AllQuotaSpecs")
-	}
-
-	foundUpd := false
-	for _, cs := range cliupdate.AllSpecs() {
-		if cs.ID == "demoacp" && cs.InstallHint == "npm install -g demoacp-cli" {
-			foundUpd = true
-		}
-	}
-	if !foundUpd {
-		t.Fatalf("demoacp missing from cliupdate.AllSpecs")
+	if len(synced) != 1 || synced[0].ID != "demoacp" || synced[0].AvatarURL != "/api/v1/plugins/demoacp/assets/cat.jpg" {
+		t.Fatalf("unexpected synced active CLI plugins: %+v", synced)
 	}
 
 	// Verify asset path safety.
@@ -318,32 +251,6 @@ if (req.action === "check_auth") {
 	probed, ok := sp.ProbeModels(context.Background(), "")
 	if !ok || len(probed.Options) != 1 || probed.DefaultModel != "m1" {
 		t.Fatalf("unexpected hook probe_models result: ok=%v res=%+v", ok, probed)
-	}
-
-	accMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
-	targets := accMgr.ProviderTargets()
-	foundTarget := false
-	for _, tg := range targets {
-		if tg.ID == "hookedcli" {
-			foundTarget = true
-		}
-	}
-	if !foundTarget {
-		t.Fatalf("hookedcli missing from accounts.ProviderTargets()")
-	}
-	created, err := accMgr.CreateProvider(context.Background(), accounts.CreateAPIProviderRequest{
-		Preset:   "custom",
-		Name:     "Custom Test",
-		Protocol: accounts.ProviderProtocolOpenAI,
-		BaseURL:  "https://api.example.com/v1",
-		APIKey:   "sk-test-1234567890",
-		Targets:  map[string]bool{"hookedcli": true},
-	})
-	if err != nil {
-		t.Fatalf("CreateProvider targeting hookedcli failed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(cfgDir, "clowder-"+created.ID+".txt")); err != nil {
-		t.Fatalf("expected hook sync_providers to create file: %v", err)
 	}
 }
 
@@ -613,23 +520,6 @@ func TestLocalContentAndUnsupportedUpdates(t *testing.T) {
 		}
 		if _, _, err := mgr.Update(ctx, "sample"); err == nil || !strings.Contains(err.Error(), "重新安装") {
 			t.Fatalf("%v", err)
-		}
-	}
-}
-
-func TestPluginQuotaHookCapabilities(t *testing.T) {
-	for _, tc := range []struct {
-		actions         []string
-		account, direct bool
-	}{
-		{[]string{"probe_quota"}, true, false},
-		{[]string{"fetch_usage"}, false, true},
-		{[]string{"probe_quota", "fetch_usage"}, true, true},
-	} {
-		p := loadedPlugin{Manifest: Manifest{ID: "quota-plugin", Accounts: &AccountsSpec{SupportsQuota: true}, Usage: &UsageSpec{Mode: "direct"}, Hook: &HookSpec{Command: []string{"quota-plugin"}, Actions: tc.actions}}}
-		cap := p.toAccountDriver().Capability(runtime.AdapterSpec{ID: p.Manifest.ID}, true)
-		if cap.SupportsQuota != tc.account || (p.toQuotaSpec().Probe != nil) != tc.direct {
-			t.Errorf("unexpected quota capabilities for %v", tc.actions)
 		}
 	}
 }

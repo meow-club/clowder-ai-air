@@ -415,6 +415,7 @@ func bootstrapRuntimeAndAgents(ctx context.Context, st *store.Store, absData str
 	runtime.HydrateProcessPATH(false)
 	reg := runtime.NewDefaultRegistry()
 	pluginMgr := plugins.NewManager(plugins.DefaultPluginsDir(absData), reg)
+	server.AttachPluginRegistries(pluginMgr)
 	if loadedPlugins := pluginMgr.Reload(); len(loadedPlugins) > 0 {
 		log.Printf("loaded %d external plugin(s) from %s", len(loadedPlugins), pluginMgr.Dir())
 	}

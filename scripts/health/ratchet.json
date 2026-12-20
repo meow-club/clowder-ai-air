@@ -9,7 +9,8 @@
     "stateBuffer": 3,
     "agentsMdMaxKB": 14,
     "bootDocsMaxKB": 24,
-    "maxCouplingEdges": 13,
+    "maxCouplingEdges": 7,
+    "maxChainDepth": 7,
     "maxDebtMarkers": 40
   },
   "files": {
