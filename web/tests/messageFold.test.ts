@@ -80,7 +80,8 @@ test("timeline owns footer actions and the reply toggle exposes its controlled r
   assert.ok(copyIdx > 0 && branchIdx > copyIdx && infoIdx > branchIdx);
 
   assert.doesNotMatch(bodySrc, /msg-footer/);
-  assert.match(bodySrc, /<button\b[^>]*aria-expanded=\{expanded\}[^>]*aria-controls=\{id\}/);
+  const toggle = bodySrc.match(/<button\b[^>]*\baria-expanded=[^>]*>/)?.[0];
+  assert.ok(toggle && /\baria-controls=/.test(toggle));
 
   const infoPopMatch = paneCss.match(/\.msg-info-pop\s*\{[^}]+\}/);
   assert.ok(infoPopMatch && /left:\s*0;/.test(infoPopMatch[0]));

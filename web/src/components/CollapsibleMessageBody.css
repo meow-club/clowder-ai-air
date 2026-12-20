@@ -69,6 +69,7 @@
   align-items: center;
   gap: 4px;
   height: 25px;
+  white-space: nowrap;
   padding: 0 11px;
   border-radius: 999px;
   background: var(--elevated);
