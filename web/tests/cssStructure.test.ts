@@ -420,13 +420,18 @@ test("library MCP and Skill rows stack agent chips below titles without dead-air
     "LibraryAgentIcons.css must not reintroduce translate-stacked nowrap dead air",
   );
 
-  const libTsx = fs.readFileSync(
-    path.join(SRC_DIR, "components/LibraryView.tsx"),
+  const mcpTabTsx = fs.readFileSync(
+    path.join(SRC_DIR, "components/library/McpTab.tsx"),
     "utf8",
   );
-  assert.match(libTsx, /lib-row is-stacked lib-mcp-row/);
-  assert.match(libTsx, /lib-row is-stacked lib-skill-row/);
-  assert.match(libTsx, /className="lib-row-foot"/);
+  const skillsTabTsx = fs.readFileSync(
+    path.join(SRC_DIR, "components/library/SkillsTab.tsx"),
+    "utf8",
+  );
+  assert.match(mcpTabTsx, /lib-row is-stacked lib-mcp-row/);
+  assert.match(skillsTabTsx, /lib-row is-stacked lib-skill-row/);
+  assert.match(mcpTabTsx, /className="lib-row-foot"/);
+  assert.match(skillsTabTsx, /className="lib-row-foot"/);
 });
 
 const LEFT_ACCENT_STRIPE_CSS_RE =
