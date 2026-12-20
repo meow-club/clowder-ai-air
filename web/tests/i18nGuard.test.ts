@@ -14,8 +14,7 @@ const DICTIONARY_FILES = new Set(["lib/i18n.ts", "lib/uiStyle.tsx", "lib/avatarC
 const PROTOCOL_CJK_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   "components/ChatPane.tsx": new Set(["自动重试"]),
   "components/ChatTimelineRow.tsx": new Set(["登录或鉴权失效"]),
-  "components/MemberMentionPicker.tsx": new Set(["全体", "本帖", "本话题"]),
-  "components/MobileComposer.tsx": new Set(["全体", "本帖", "本话题"]),
+  "components/MobileComposer.tsx": new Set(["全体"]),
   "lib/changelogView.ts": new Set(["新功能", "改进", "优化", "修复"]),
   "lib/composerHighlight.ts": new Set(["全体", "本帖", "本话题"]),
   "lib/notifications.ts": new Set(["外部事件提醒：", "已暂停自动接力"]),

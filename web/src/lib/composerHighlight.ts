@@ -72,6 +72,8 @@ export const GROUP_MENTION_TOKENS = [
   "all",
 ] as const;
 
+export const ALL_GROUP_MENTION_TOKENS: ReadonlySet<string> = new Set(["all", "全体"]);
+
 export const MODE_TAG_TOKENS = ["critique", "execute", "ideate"] as const;
 
 export const GROUP_DISPLAY_LABELS: Record<string, string> = {

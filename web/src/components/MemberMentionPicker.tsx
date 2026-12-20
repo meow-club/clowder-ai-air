@@ -1,9 +1,14 @@
-import { stripNonMentionSegments } from "../lib/composerHighlight";
 import { AtSign, Check, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, CatCafePreset, DetectedHarness, RoutingDecision } from "../lib/api";
+import type { Agent, DetectedHarness, RoutingDecision } from "../lib/api";
+import {
+  clearMentionsInDraft,
+  inspectDraftMentions,
+  toggleAgentMentionInDraft,
+  toggleAllMentionInDraft,
+} from "../lib/mentionDraft";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
-import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
+import { useUIStyle } from "../lib/uiStyle";
 import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "./AgentAvatar";
 import "./MemberMentionPicker.css";
@@ -17,80 +22,6 @@ interface MemberMentionPickerProps {
   onFocusInput?: () => void;
   placement?: "up" | "down";
   routingPreview?: RoutingDecision | null;
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function mentionRegex(token: string, global = false): RegExp {
-  const escaped = escapeRegExp(token.trim().replace(/^@+/, ""));
-  // Matches the exact token boundary semantics of internal/engine/mention.go
-  return new RegExp(
-    `(?<![\\p{L}\\p{N}_.])@${escaped}(?![\\p{L}\\p{N}_-])`,
-    global ? "giu" : "iu",
-  );
-}
-
-function agentTokens(agent: Agent, presets: CatCafePreset[]): string[] {
-  const raw = [agent.name, agent.displayName, ...(agent.aliases ?? [])];
-  if (!agent.customName) {
-    const preset = findCatCafePreset(presets, agent.adapter);
-    if (preset) {
-      raw.push(
-        preset.nickname,
-        preset.nicknameZh ?? "",
-        preset.nicknameEn ?? "",
-        preset.minimalName,
-        preset.adapter,
-      );
-    }
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of raw) {
-    const clean = item.trim().replace(/^@+/, "");
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-  }
-  return out;
-}
-
-function hasTokenMention(draft: string, token: string): boolean {
-  if (!token.trim()) return false;
-  return mentionRegex(token).test(stripNonMentionSegments(draft));
-}
-
-function isAgentMentioned(draft: string, agent: Agent, presets: CatCafePreset[]): boolean {
-  const cleaned = stripNonMentionSegments(draft);
-  return agentTokens(agent, presets).some((tok) => mentionRegex(tok).test(cleaned));
-}
-
-function removeTokensFromDraft(draft: string, tokens: string[]): string {
-  let next = draft;
-  for (const tok of tokens) {
-    if (!tok.trim()) continue;
-    next = next.replace(mentionRegex(tok, true), "");
-  }
-  return next.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+/, "");
-}
-
-function insertHandleIntoDraft(draft: string, handle: string): string {
-  const cleanHandle = handle.trim().replace(/^@+/, "");
-  if (!cleanHandle) return draft;
-  if (!draft.trim()) {
-    return `@${cleanHandle} `;
-  }
-  const leading = draft.match(/^((?:@[^\s]+\s*)+)([\s\S]*)$/);
-  if (leading) {
-    const prefix = leading[1].trimEnd();
-    const rest = leading[2].replace(/^[ \t]+/, "");
-    return rest ? `${prefix} @${cleanHandle} ${rest}` : `${prefix} @${cleanHandle} `;
-  }
-  return `@${cleanHandle} ${draft.replace(/^[ \t]+/, "")}`;
 }
 
 export function MemberMentionPicker({
@@ -128,13 +59,14 @@ export function MemberMentionPicker({
     };
   }, [open]);
 
-  const mentionedAll = useMemo(
-    () => hasTokenMention(draft, "all") || hasTokenMention(draft, "全体"),
-    [draft],
+  const mentionState = useMemo(
+    () => inspectDraftMentions(draft, agents, presets),
+    [draft, agents, presets],
   );
+  const { mentionedAll, mentionedAgentIds } = mentionState;
   const selectedAgents = useMemo(
-    () => agents.filter((a) => isAgentMentioned(draft, a, presets)),
-    [agents, draft, presets],
+    () => agents.filter((a) => mentionedAgentIds.has(a.id)),
+    [agents, mentionedAgentIds],
   );
   const summary = useMemo(
     () => summarizeRoutingPreview(routingPreview, agents),
@@ -148,37 +80,17 @@ export function MemberMentionPicker({
   const maxVisibleStack = 4;
 
   const toggleAgent = (agent: Agent) => {
-    if (isAgentMentioned(draft, agent, presets)) {
-      onDraftChange(removeTokensFromDraft(draft, agentTokens(agent, presets)));
-    } else {
-      const base = mentionedAll ? removeTokensFromDraft(draft, ["all", "全体"]) : draft;
-      onDraftChange(insertHandleIntoDraft(base, agent.name));
-    }
+    onDraftChange(toggleAgentMentionInDraft(draft, agent, agents, presets));
     onFocusInput?.();
   };
 
   const toggleAll = () => {
-    if (mentionedAll) {
-      onDraftChange(removeTokensFromDraft(draft, ["all", "全体"]));
-    } else {
-      const allTokens = agents.flatMap((a) => agentTokens(a, presets));
-      const base = removeTokensFromDraft(draft, allTokens);
-      onDraftChange(insertHandleIntoDraft(base, "all"));
-    }
+    onDraftChange(toggleAllMentionInDraft(draft, agents, presets));
     onFocusInput?.();
   };
 
   const clearAll = () => {
-    const allTokens = [
-      "all",
-      "全体",
-      "topic",
-      "thread",
-      "本帖",
-      "本话题",
-      ...agents.flatMap((a) => agentTokens(a, presets)),
-    ];
-    onDraftChange(removeTokensFromDraft(draft, allTokens));
+    onDraftChange(clearMentionsInDraft(draft, agents, presets));
     onFocusInput?.();
   };
 
@@ -339,7 +251,7 @@ export function MemberMentionPicker({
 
           <div className="member-pop-list">
             {agents.map((a) => {
-              const sel = isAgentMentioned(draft, a, presets);
+              const sel = mentionedAgentIds.has(a.id);
               const isImplicitHit = !isExplicit && implicitTargetIds.has(a.id);
               const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
               return (

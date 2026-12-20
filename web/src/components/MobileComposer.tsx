@@ -1,4 +1,3 @@
-import { stripNonMentionSegments } from "../lib/composerHighlight";
 import {
   ArrowUp,
   AtSign,
@@ -32,7 +31,6 @@ import {
   isAgentReady,
   type Agent,
   type Attachment,
-  type CatCafePreset,
   type DeliveryMode,
   type DetectedHarness,
   type QueueEntry,
@@ -51,6 +49,12 @@ import {
 } from "../lib/draftStore";
 import { isImeComposing } from "../lib/ime";
 import { useI18n } from "../lib/i18n";
+import {
+  clearMentionsInDraft,
+  inspectDraftMentions,
+  toggleAgentMentionInDraft,
+  toggleAllMentionInDraft,
+} from "../lib/mentionDraft";
 import { isStalePostSendEcho, isUncertainSendError } from "../lib/mobileSheet";
 import {
   computeDraftRoutingPreview,
@@ -81,77 +85,6 @@ function makeLocalId(): string {
     return crypto.randomUUID();
   }
   return `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function mentionRegex(token: string, global = false): RegExp {
-  const escaped = escapeRegExp(token.trim().replace(/^@+/, ""));
-  return new RegExp(
-    `(?<![\\p{L}\\p{N}_.])@${escaped}(?![\\p{L}\\p{N}_-])`,
-    global ? "giu" : "iu",
-  );
-}
-
-function agentTokens(agent: Agent, presets: CatCafePreset[]): string[] {
-  const raw = [agent.name, agent.displayName, ...(agent.aliases ?? [])];
-  if (!agent.customName) {
-    const preset = findCatCafePreset(presets, agent.adapter);
-    if (preset) {
-      raw.push(
-        preset.nickname,
-        preset.nicknameZh ?? "",
-        preset.nicknameEn ?? "",
-        preset.minimalName,
-        preset.adapter,
-      );
-    }
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of raw) {
-    const clean = item.trim().replace(/^@+/, "");
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-  }
-  return out;
-}
-
-function hasTokenMention(draft: string, token: string): boolean {
-  if (!token.trim()) return false;
-  return mentionRegex(token).test(stripNonMentionSegments(draft));
-}
-
-function isAgentMentioned(draft: string, agent: Agent, presets: CatCafePreset[]): boolean {
-  const cleaned = stripNonMentionSegments(draft);
-  return agentTokens(agent, presets).some((tok) => mentionRegex(tok).test(cleaned));
-}
-
-function removeTokensFromDraft(draft: string, tokens: string[]): string {
-  let next = draft;
-  for (const tok of tokens) {
-    if (!tok.trim()) continue;
-    next = next.replace(mentionRegex(tok, true), "");
-  }
-  return next.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+/, "");
-}
-
-function insertHandleIntoDraft(draft: string, handle: string): string {
-  const cleanHandle = handle.trim().replace(/^@+/, "");
-  if (!cleanHandle) return draft;
-  if (!draft.trim()) return `@${cleanHandle} `;
-  const leading = draft.match(/^((?:@[^\s]+\s*)+)([\s\S]*)$/);
-  if (leading) {
-    const prefix = leading[1].trimEnd();
-    const rest = leading[2].replace(/^[ \t]+/, "");
-    return rest ? `${prefix} @${cleanHandle} ${rest}` : `${prefix} @${cleanHandle} `;
-  }
-  return `@${cleanHandle} ${draft.replace(/^[ \t]+/, "")}`;
 }
 
 export interface MobileComposerProps {
@@ -307,13 +240,14 @@ export function MobileComposer({
     [draftRouting, readyAgents],
   );
 
-  const mentionedAll = useMemo(
-    () => hasTokenMention(draft.text, "all") || hasTokenMention(draft.text, "全体"),
-    [draft.text],
+  const mentionState = useMemo(
+    () => inspectDraftMentions(draft.text, readyAgents, presets),
+    [draft.text, readyAgents, presets],
   );
+  const { mentionedAll, mentionedAgentIds } = mentionState;
   const explicitMentionedAgents = useMemo(
-    () => readyAgents.filter((a) => isAgentMentioned(draft.text, a, presets)),
-    [readyAgents, draft.text, presets],
+    () => readyAgents.filter((a) => mentionedAgentIds.has(a.id)),
+    [readyAgents, mentionedAgentIds],
   );
   const hasExplicitMention = mentionedAll || explicitMentionedAgents.length > 0;
 
@@ -670,51 +604,23 @@ export function MobileComposer({
 
   // Mention sheet toggles (multi-select + @all + clear, synchronized with draft text)
   const toggleMentionAgent = (agent: Agent) => {
-    const cur = draftRef.current.text;
-    if (isAgentMentioned(cur, agent, presets)) {
-      onDraftChange((prev) => ({
-        ...prev,
-        text: removeTokensFromDraft(prev.text, agentTokens(agent, presets)),
-      }));
-    } else {
-      const base = mentionedAll ? removeTokensFromDraft(cur, ["all", "全体"]) : cur;
-      onDraftChange((prev) => ({
-        ...prev,
-        text: insertHandleIntoDraft(base, agent.name),
-      }));
-    }
+    onDraftChange((prev) => ({
+      ...prev,
+      text: toggleAgentMentionInDraft(prev.text, agent, readyAgents, presets),
+    }));
   };
 
   const toggleMentionAll = () => {
-    const cur = draftRef.current.text;
-    if (mentionedAll) {
-      onDraftChange((prev) => ({
-        ...prev,
-        text: removeTokensFromDraft(prev.text, ["all", "全体"]),
-      }));
-    } else {
-      const allTokens = readyAgents.flatMap((a) => agentTokens(a, presets));
-      const base = removeTokensFromDraft(cur, allTokens);
-      onDraftChange((prev) => ({
-        ...prev,
-        text: insertHandleIntoDraft(base, "all"),
-      }));
-    }
+    onDraftChange((prev) => ({
+      ...prev,
+      text: toggleAllMentionInDraft(prev.text, readyAgents, presets),
+    }));
   };
 
   const clearAllMentions = () => {
-    const allTokens = [
-      "all",
-      "全体",
-      "topic",
-      "thread",
-      "本帖",
-      "本话题",
-      ...readyAgents.flatMap((a) => agentTokens(a, presets)),
-    ];
     onDraftChange((prev) => ({
       ...prev,
-      text: removeTokensFromDraft(prev.text, allTokens),
+      text: clearMentionsInDraft(prev.text, readyAgents, presets),
     }));
   };
 
@@ -1366,7 +1272,7 @@ export function MobileComposer({
 
         <div className="m-bs-group">
           {readyAgents.map((a, idx) => {
-            const selected = mentionedAll || isAgentMentioned(draft.text, a, presets);
+            const selected = mentionedAll || mentionedAgentIds.has(a.id);
             const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts[a.id]);
             return (
               <div key={a.id}>

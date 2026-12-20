@@ -57,6 +57,18 @@ func TestMentionAliasMatchesLongestAndPrefersAvailable(t *testing.T) {
 	if got := ParseUserMentions("@all", agents, nil); len(got) != 2 {
 		t.Fatalf("group expansion should include only available members, got %v", got)
 	}
+
+	// Prefix names separated by punctuation (e.g. middot "斑斑·丰" vs "斑斑") must match only the longer member.
+	middotAgents := []store.Agent{
+		{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity", Available: true},
+		{ID: "fb14f044", Name: "斑斑·丰", DisplayName: "斑斑·丰", CustomName: true, Adapter: "antigravity", Available: true},
+	}
+	if got := ParseUserMentions("@斑斑·丰 看看这个", middotAgents, nil); len(got) != 1 || got[0] != "fb14f044" {
+		t.Fatalf("expected only fb14f044 for @斑斑·丰, got %v", got)
+	}
+	if got := ParseUserMentions("@斑斑·丰 @斑斑 一起看", middotAgents, nil); len(got) != 2 || got[0] != "fb14f044" || got[1] != "antigravity" {
+		t.Fatalf("expected [fb14f044 antigravity], got %v", got)
+	}
 }
 
 func TestPostUserMessageRejectsUnavailableExplicitMentions(t *testing.T) {
