@@ -129,7 +129,7 @@ func (m *Manager) probeGoKey(ctx context.Context, p APIProvider, k APIProviderKe
 	f := &goKeyFlight{done: make(chan struct{})}
 	m.goKeyFlights[cacheKey] = f
 	m.mu.Unlock()
-	f.probe = m.probeProviderKeyHTTP(context.WithoutCancel(ctx), p, k.APIKey)
+	f.probe = m.probeProviderKeyHTTP(m.backgroundCtx(), p, k.APIKey)
 	m.mu.Lock()
 	// Both entry points publish this same result. A failed attempt has no new reading.
 	if prev := m.providerProbes[cacheKey]; f.probe.Error != "" && len(prev.Windows) > 0 {

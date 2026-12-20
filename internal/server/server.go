@@ -361,6 +361,9 @@ func (s *Server) Close() error {
 	if s.quotas != nil {
 		s.quotas.Close()
 	}
+	if s.accounts != nil {
+		s.accounts.Close()
+	}
 	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()

@@ -499,3 +499,94 @@ func TestBatchRetainsRawHistoryAndResetsElapsedViews(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerCloseCancelsDetachedQuotaProbeAndPreventsVaultRecreate(t *testing.T) {
+	tmp := t.TempDir()
+	vaultDir := filepath.Join(tmp, "vault")
+	vaultPath := filepath.Join(vaultDir, "accounts.json")
+
+	probeStarted := make(chan struct{}, 1)
+	probeCanceled := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case probeStarted <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+		select {
+		case probeCanceled <- struct{}{}:
+		default:
+		}
+	}))
+	defer srv.Close()
+
+	m := NewManager(vaultPath)
+	m.allowKeychain = false
+	m.claudeBaseURL = srv.URL
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	v.Accounts = []Account{{
+		ID:       "claude-bg",
+		Adapter:  AdapterClaude,
+		User:     "bg@example.com",
+		Email:    "bg@example.com",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Auth:     json.RawMessage(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-bg","refreshToken":"rt-bg"}}`),
+	}}
+	if err := m.writeVaultLocked(v); err != nil {
+		m.mu.Unlock()
+		t.Fatalf("seed vault: %v", err)
+	}
+	m.mu.Unlock()
+
+	reqCtx, reqCancel := context.WithCancel(context.Background())
+	reqDone := make(chan error, 1)
+	go func() {
+		_, err := m.ProbeQuota(reqCtx, "claude-bg")
+		reqDone <- err
+	}()
+
+	select {
+	case <-probeStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("quota probe never started")
+	}
+
+	// Simulate caller canceling its request before manager shutdown (e.g. QuotaService.Close).
+	reqCancel()
+	select {
+	case err := <-reqDone:
+		if err == nil {
+			t.Fatal("expected caller ProbeQuota to fail after request cancellation")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("caller ProbeQuota did not return on cancellation")
+	}
+
+	// Close must cancel the detached probe and wait for it to finish.
+	closeDone := make(chan struct{})
+	go func() {
+		m.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-probeCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manager.Close did not cancel detached quota probe")
+	}
+	select {
+	case <-closeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Manager.Close did not finish draining detached quota probe")
+	}
+
+	// Removing vaultDir afterwards must stay removed (no stray goroutine recreating accounts.json).
+	if err := os.RemoveAll(vaultDir); err != nil {
+		t.Fatalf("remove vaultDir: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := os.Stat(vaultDir); !os.IsNotExist(err) {
+		t.Fatalf("vaultDir unexpectedly recreated after Manager.Close: %v", err)
+	}
+}

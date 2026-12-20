@@ -37,6 +37,10 @@ type Manager struct {
 	goKeyFlights        map[string]*goKeyFlight
 
 	mu                  sync.Mutex
+	lifeCtx             context.Context
+	lifeCancel          context.CancelFunc
+	closed              bool
+	bgWG                sync.WaitGroup
 	quotas              map[string]AccountQuota
 	providerProbes      map[string]APIProviderKeyProbe
 	profileMu           sync.Mutex
@@ -138,8 +142,11 @@ func NewManager(vaultPath string) *Manager {
 		order[sp.ID] = idx
 	}
 
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	m := &Manager{
 		vaultPath:            vaultPath,
+		lifeCtx:              lifeCtx,
+		lifeCancel:           lifeCancel,
 		quotas:               map[string]AccountQuota{},
 		providerProbes:       map[string]APIProviderKeyProbe{},
 		liveSyncTTL:          8 * time.Second,
@@ -172,6 +179,29 @@ func NewManager(vaultPath string) *Manager {
 		return defaultClaudeProfilePath(m.claudeDirFn())
 	}
 	return m
+}
+
+// Close cancels in-flight background quota probes and waits for them to exit so
+// vault files cannot be written after shutdown or handover.
+func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.closed = true
+	cancel := m.lifeCancel
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.bgWG.Wait()
+}
+
+func (m *Manager) backgroundCtx() context.Context {
+	if m != nil && m.lifeCtx != nil {
+		return m.lifeCtx
+	}
+	return context.Background()
 }
 
 // Driver returns the registered AccountDriver for an adapter ID (built-in or plugin).

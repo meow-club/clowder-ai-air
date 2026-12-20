@@ -60,6 +60,10 @@ func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, t
 		return AccountView{}, err
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return AccountView{}, context.Canceled
+	}
 	v := m.readVaultLocked()
 	live, adapters, changed := m.syncLiveLocked(ctx, &v)
 	if changed {
@@ -97,6 +101,9 @@ func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, t
 		m.probeInFlight[acc.ID] = f
 		jobs = append(jobs, &quotaJob{quotaFlight: f, acc: acc, active: active, drv: drv})
 	}
+	if len(jobs) > 0 {
+		m.bgWG.Add(1)
+	}
 	m.mu.Unlock()
 	m.notifySwitchAdapters(adapters)
 	if len(jobs) > 0 {
@@ -116,9 +123,10 @@ func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, t
 	return view, err
 }
 
-// Each caller can leave independently. A shared probe has its own deadline.
+// Each caller can leave independently. A shared probe follows manager lifecycle with its own deadline.
 func (m *Manager) runQuotaJobs(parent context.Context, jobs []*quotaJob) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), time.Minute)
+	defer m.bgWG.Done()
+	ctx, cancel := context.WithTimeout(m.backgroundCtx(), time.Minute)
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, j := range jobs {
@@ -131,9 +139,13 @@ func (m *Manager) runQuotaJobs(parent context.Context, jobs []*quotaJob) {
 	wg.Wait()
 
 	m.mu.Lock()
-	if ctx.Err() != nil {
+	if m.closed || ctx.Err() != nil {
+		abortErr := ctx.Err()
+		if abortErr == nil {
+			abortErr = context.Canceled
+		}
 		for _, j := range jobs {
-			j.err = ctx.Err()
+			j.err = abortErr
 			delete(m.probeInFlight, j.acc.ID)
 			close(j.done)
 		}
@@ -141,10 +153,17 @@ func (m *Manager) runQuotaJobs(parent context.Context, jobs []*quotaJob) {
 		return
 	}
 	v := m.readVaultLocked()
+	applied := 0
 	for _, j := range jobs {
 		m.applyQuotaJobResultLocked(&v, j)
+		if j.err == nil {
+			applied++
+		}
 	}
-	writeErr := m.writeVaultLocked(v)
+	var writeErr error
+	if applied > 0 {
+		writeErr = m.writeVaultLocked(v)
+	}
 	observe := m.quotaObserver
 	for _, j := range jobs {
 		if j.err == nil {
@@ -266,6 +285,10 @@ func (m *Manager) MaybeAutoSwitchForModel(ctx context.Context, adapter, modelHin
 	}
 
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, false
+	}
 	v := m.readVaultLocked()
 	if !v.AutoSwitch[adp] {
 		m.mu.Unlock()
