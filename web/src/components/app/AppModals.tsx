@@ -1,0 +1,178 @@
+import type React from "react";
+import { HarnessLoginModal } from "../HarnessLoginModal";
+import { InboxDrawer } from "../InboxDrawer";
+import { SearchModal } from "../SearchModal";
+import { SettingsModal } from "../SettingsModal";
+import { UpdateNotice } from "../UpdateNotice";
+import type { useAppModals } from "../../hooks/useAppModals";
+import type { useAppPreferences } from "../../hooks/useAppPreferences";
+import type { useCompanionAndExtras } from "../../hooks/useCompanionAndExtras";
+import type { useDesktopWindowAndBadges } from "../../hooks/useDesktopWindowAndBadges";
+import type { useTopicActions } from "../../hooks/useTopicActions";
+import type { useTopicWorkbench } from "../../hooks/useTopicWorkbench";
+import type { useWorkspaceData } from "../../hooks/useWorkspaceData";
+import { api, type Topic } from "../../lib/api";
+import { SCENE_OVERLAY_BREAKPOINT_PX } from "../../lib/paneWidth";
+import { returnToApproval } from "../../lib/workbenchTabs";
+
+export interface AppModalsProps {
+  inboxOpen: boolean;
+  onCloseInbox: () => void;
+  activeTopicId: string | null;
+  activeInboxKey: string | null;
+  onSetActiveInboxKey: (key: string) => void;
+  inboxButtonRef: React.RefObject<HTMLButtonElement | null>;
+  customDesktopTitlebar: boolean;
+  openTopicById: (id: string) => void;
+  openUsageView: () => void;
+  openWorkLibrary: (workId?: string | null, version?: number | null) => void;
+  onMigrationStarted: (topic: Topic) => void;
+  workspace: ReturnType<typeof useWorkspaceData>;
+  prefs: ReturnType<typeof useAppPreferences>;
+  modals: ReturnType<typeof useAppModals>;
+  extras: ReturnType<typeof useCompanionAndExtras>;
+  workbench: ReturnType<typeof useTopicWorkbench>;
+  actions: ReturnType<typeof useTopicActions>;
+  windowState: ReturnType<typeof useDesktopWindowAndBadges>;
+}
+
+export function AppModals({
+  inboxOpen,
+  onCloseInbox,
+  activeTopicId,
+  activeInboxKey,
+  onSetActiveInboxKey,
+  inboxButtonRef,
+  customDesktopTitlebar,
+  openTopicById,
+  openUsageView,
+  openWorkLibrary,
+  onMigrationStarted,
+  workspace,
+  prefs,
+  modals,
+  extras,
+  workbench,
+  actions,
+  windowState,
+}: AppModalsProps) {
+  return (
+    <>
+      {inboxOpen && (
+        <InboxDrawer
+          pendingApprovals={workspace.pendingApprovals}
+          handledApprovals={workspace.handledApprovals}
+          topics={workspace.topics}
+          agents={workspace.agents}
+          activeTopicId={activeTopicId}
+          activeApprovalKey={activeInboxKey}
+          anchorRef={inboxButtonRef}
+          onSelectEntry={(entry) => {
+            onSetActiveInboxKey(entry.key);
+            openTopicById(entry.topicId);
+            if (prefs.viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+              workbench.applyTopicWorkbench(entry.topicId, (curr) => returnToApproval(curr, true));
+            }
+            workbench.setSceneExpanded(false);
+            if (entry.focusMessageId) {
+              workbench.setFocusMessageId(entry.focusMessageId);
+            }
+          }}
+          onDismissTopicAttention={async (topicId) => {
+            const updated = await api.dismissNeedsReply(topicId);
+            workspace.updateKnownTopic(updated);
+          }}
+          onClose={onCloseInbox}
+        />
+      )}
+
+      {modals.settingsOpen && (
+        <SettingsModal
+          onRegisterProject={actions.handleRegisterProjectPath}
+          onOpenTrend={(id) => {
+            modals.setSettingsOpen(false);
+            modals.setSettingsProvider(undefined);
+            modals.setQuotaTarget(id);
+            openUsageView();
+          }}
+          onOpenWorks={() => {
+            modals.setSettingsOpen(false);
+            openWorkLibrary();
+          }}
+          onMigrationStarted={onMigrationStarted}
+          agents={workspace.agents}
+          projects={workspace.projects}
+          companion={extras.companion}
+          themePref={prefs.themePref}
+          uiStyle={prefs.uiStyle}
+          localePref={prefs.localePref}
+          resolvedLocale={prefs.resolvedLocale}
+          newTopicButtonPosition={prefs.newTopicButtonPosition}
+          replyFoldMode={prefs.replyFoldMode}
+          onRetryBadge={windowState.badgeFailed ? windowState.retryBadge : undefined}
+          notificationPrefs={prefs.notificationPrefs}
+          initialTab={modals.settingsInitialTab}
+          initialProvider={
+            modals.settingsInitialTab === "accounts" ? modals.settingsProvider : undefined
+          }
+          initialPluginId={
+            modals.settingsInitialTab === "plugins" ? modals.settingsPluginId : undefined
+          }
+          initialMemberId={modals.settingsMemberId}
+          initialFocusMemberAdd={modals.settingsFocusMemberAdd}
+          harnessesRefreshTick={extras.harnessesRefreshTick}
+          onChangeTheme={prefs.setThemePref}
+          onChangeUIStyle={prefs.handleChangeUIStyle}
+          onChangeLocale={prefs.handleChangeLocale}
+          onChangeNewTopicButtonPosition={prefs.handleChangeNewTopicButtonPosition}
+          onChangeReplyFoldMode={prefs.handleChangeReplyFoldMode}
+          onChangeNotificationPrefs={prefs.setNotificationPrefs}
+          onAgentsChanged={workspace.refreshAgents}
+          onHarnessesLoaded={extras.setHarnesses}
+          onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
+          onOrganizeCompanion={extras.handleOrganizeCompanion}
+          onEnableCompanionAutoOrganize={extras.handleEnableCompanionAutoOrganize}
+          onOpenCompanionSettings={extras.handleOpenCompanionSettings}
+          onFeedbackOpenTopic={actions.handleFeedbackOpenTopic}
+          onFeedbackCreateAnalysisTopic={actions.handleFeedbackCreateAnalysisTopic}
+          onClose={modals.closeSettings}
+        />
+      )}
+
+      {modals.loginRequest && (
+        <HarnessLoginModal
+          request={modals.loginRequest}
+          onClose={() => modals.setLoginRequest(null)}
+          onLoginSucceeded={() => extras.setHarnessesRefreshTick((n) => n + 1)}
+          onRetryAgent={async (topicId, agentId) => {
+            await api.retryTopicAgent(topicId, agentId);
+          }}
+        />
+      )}
+
+      {modals.searchOpen && (
+        <SearchModal
+          initialQuery={modals.searchInitialQuery}
+          projects={workspace.projects}
+          agents={workspace.agents}
+          onJump={(topicId, msgId) => {
+            openTopicById(topicId);
+            workbench.setSceneExpanded(false);
+            modals.setSearchTarget(msgId ?? null);
+            workbench.setFocusMessageId(msgId ?? null);
+          }}
+          onClose={() => modals.setSearchOpen(false)}
+        />
+      )}
+
+      <UpdateNotice
+        hideAppCornerPill={customDesktopTitlebar}
+        onOpenCLISettings={() => {
+          modals.setSettingsFocusMemberAdd(false);
+          modals.setSettingsInitialTab("cli");
+          modals.setSettingsOpen(true);
+        }}
+      />
+    </>
+  );
+}
