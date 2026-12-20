@@ -1,0 +1,98 @@
+import { req } from "./client.ts";
+
+export type WorkKind = "html" | "image" | "doc" | "media";
+
+export interface WorkCardRef {
+  agentName?: string;
+  workId: string;
+  slug: string;
+  title: string;
+  kind: WorkKind;
+  version: number;
+  fileName: string;
+  note?: string;
+}
+
+export interface WorkVersion {
+  id: string;
+  workId: string;
+  version: number;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  note?: string;
+  excerpt?: string;
+  sourcePath?: string;
+  messageId?: string;
+  agentId?: string;
+  agentName?: string;
+  rawUrl?: string;
+  createdAt: string;
+}
+
+export interface Work {
+  id: string;
+  slug: string;
+  title: string;
+  kind: WorkKind;
+  topicId?: string;
+  topicTitle?: string;
+  projectName?: string;
+  agentId?: string;
+  agentName?: string;
+  latestVersion: number;
+  latest?: WorkVersion;
+  versions?: WorkVersion[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkDownloadResult {
+  ok: boolean;
+  path: string;
+  index: number;
+}
+
+export function workVersionRawUrl(workId: string, version: number, download = false): string {
+  const base = `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/raw`;
+  return download ? `${base}?download=1` : base;
+}
+
+// raw 响应带 immutable 缓存，HTML 预览用固定参数区分旧 CSP 缓存。
+export function workHTMLPreviewUrl(workId: string, version: number): string {
+  return `${workVersionRawUrl(workId, version)}?csp=2`;
+}
+
+export const worksApi = {
+  // Works (global versioned deliverable library)
+  listWorks: (opts?: { topicId?: string; kind?: WorkKind | ""; q?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (opts?.topicId) qs.set("topicId", opts.topicId);
+    if (opts?.kind) qs.set("kind", opts.kind);
+    if (opts?.q) qs.set("q", opts.q);
+    if (opts?.limit && opts.limit > 0) qs.set("limit", String(opts.limit));
+    const tail = qs.toString() ? `?${qs.toString()}` : "";
+    return req<{ works: Work[] }>(`/api/v1/works${tail}`);
+  },
+  getWork: (idOrSlug: string, hostId?: string) =>
+    req<Work>(`/api/v1/works/${encodeURIComponent(idOrSlug)}`, undefined, hostId),
+  updateWorkTitle: (id: string, title: string) =>
+    req<Work>(`/api/v1/works/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+  deleteWork: (id: string) =>
+    req<{ deleted: boolean; id: string }>(`/api/v1/works/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  downloadWorkVersion: (workId: string, version: number) =>
+    req<WorkDownloadResult>(
+      `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/download`,
+      { method: "POST" },
+    ),
+  revealWorkDownload: (workId: string, version: number, index: number) =>
+    req<{ ok: boolean }>(
+      `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/download/reveal`,
+      { method: "POST", body: JSON.stringify({ index }) },
+    ),
+};

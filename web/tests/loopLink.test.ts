@@ -110,7 +110,7 @@ test("CompanionPanel wires lightweight source-topic jump link with bilingual cop
     "utf8",
   );
   const appSrc = readFileSync(resolve(import.meta.dirname, "../src/App.tsx"), "utf8");
-  const apiSrc = readFileSync(resolve(import.meta.dirname, "../src/lib/api.ts"), "utf8");
+  const apiSrc = readFileSync(resolve(import.meta.dirname, "../src/lib/api/system.ts"), "utf8");
 
   assert.match(apiSrc, /sourceTopicId\?:\s*string;/);
   assert.match(apiSrc, /sourceTopicTitle\?:\s*string;/);

@@ -1,0 +1,501 @@
+import { req } from "./client.ts";
+
+export interface DetectedBrowserInfo {
+  id: string;
+  name: string;
+  extensionsUrl: string;
+  running: boolean;
+  isDefault: boolean;
+}
+
+export interface BrowserOpenResult {
+  browserId?: string;
+  browserName?: string;
+  extensionsUrl?: string;
+  openedExtensionsPage: boolean;
+  activatedBrowser: boolean;
+  copiedUrl: boolean;
+  revealedFolder: boolean;
+  fallbackReason?: string;
+}
+
+export interface BrowserStatus {
+  connected: boolean;
+  browsers: {
+    id: string;
+    browser: string;
+    version: string;
+    managedCount: number;
+    connectedAt: string;
+  }[];
+  detectedBrowsers?: DetectedBrowserInfo[];
+  managedCount: number;
+  activeSessions: number;
+  extensionId: string;
+  extensionVersion: string;
+  extensionDir: string;
+  extensionWritten: boolean;
+  config: {
+    idleTimeoutSec: number;
+    maxTabsPerSession: number;
+  };
+  binPath: string;
+  serverUrl: string;
+}
+
+export interface WebSearchAPIItem {
+  id?: string;
+  vendor: string;
+  key?: string;
+  url?: string;
+  off?: boolean;
+}
+
+export interface WebSearchConfig {
+  defaultCount: number;
+  codexEnabled: boolean;
+  contextDevEnabled: boolean;
+  youFreeEnabled: boolean;
+  apis: WebSearchAPIItem[];
+  order?: string[];
+}
+
+export interface WebSearchStatus {
+  ready: boolean;
+  activeBackend: string;
+  backends: string[];
+  codexDetected: boolean;
+  codexAccount?: string;
+  config: WebSearchConfig;
+  binPath: string;
+}
+
+export interface WebSearchTestResult {
+  query: string;
+  source: string;
+  elapsedMs: number;
+  results: { title: string; url: string; snippet: string }[];
+}
+
+export type MemoryScope = "global" | "project" | "agent";
+export type MemoryKind =
+  | "profile" | "preference" | "rule" | "reference"
+  | "fact" | "procedure" | "episode";
+
+export interface MemoryConfig {
+  enabled: boolean;
+  dreamEnabled: boolean;
+  dreamIntervalMinutes: number;
+  agentId: string;
+}
+
+export interface MemoryStatus { config: MemoryConfig; }
+
+export interface MemoryItem { id: string; scope: string; kind: string; text: string; projectId: string; agentId: string; updatedAt: string; }
+
+export interface MemoryCreateRequest { text: string; kind: MemoryKind; scope: MemoryScope; projectId: string; agentId: string; }
+
+export interface MemoryItemsResponse { items: MemoryItem[]; }
+
+export interface MemoryDreamRun { id: string; createdAt: string; summary: string; rolledBack: boolean; }
+
+export interface MemoryDreamsResponse { runs: MemoryDreamRun[]; }
+
+export interface LibraryTargetInfo {
+  appliedMcp?: string[];
+  id: string;
+  name: string;
+  iconUrl?: string;
+  installed: boolean;
+  instructionsPath?: string;
+  overridePath?: string;
+  overrideExists?: boolean;
+  mcpPath?: string;
+  mcpFormat?: string;
+  skillsDir?: string;
+  sameAs?: string[];
+  projectInstr?: string;
+  projectSkills?: string;
+  projectMcp?: string;
+  canInstructions: boolean;
+  canMcp: boolean;
+  canSkills: boolean;
+  ownInstrLines?: number;
+  managedInstr?: boolean;
+}
+
+export interface LibraryInstrSet {
+  id: string;
+  name: string;
+  on: boolean;
+  agents: string[];
+  picked: boolean;
+  text: string;
+  lines: number;
+  builtin?: boolean;
+}
+
+export interface LibraryBuiltinInstrTemplate {
+  id: string;
+  name: string;
+  summary: string;
+  defaultText: string;
+}
+
+export interface LibraryMCPServer {
+  allAgents?: boolean;
+  name: string;
+  transport: "stdio" | "http" | "sse" | string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  agents: string[];
+  startupTimeout?: number;
+  callTimeout?: number;
+  local?: boolean;
+  disabled?: boolean;
+  pausedAgents?: string[];
+  note?: string;
+  routeMode?: "router" | "direct" | string;
+}
+
+export interface LibraryMCPRouterServerInfo {
+  toolCount: number;
+  status?: "ready" | "error" | "idle" | string;
+  lastError?: string;
+  updatedAt?: string;
+}
+
+export interface LibraryMCPRouterView {
+  enabled: boolean;
+  entryName: string;
+  agents?: Record<string, "ondemand" | "passthrough" | "direct" | string>;
+  nativeLazy?: Record<string, boolean>;
+  serverTools?: Record<string, LibraryMCPRouterServerInfo>;
+}
+
+export interface LibraryDiscoveredMCP {
+  name: string;
+  agentId: string;
+  agentName: string;
+  transport: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
+export interface LibrarySkill {
+  allAgents?: boolean;
+  name: string;
+  description: string;
+  agents: string[];
+  source?: string;
+  path: string;
+  hasSkillMd: boolean;
+  updatedAt?: string;
+}
+
+export interface LibraryProject {
+  dir: string;
+  name: string;
+  exists: boolean;
+  inGit: boolean;
+  copy?: boolean;
+  instr: string;
+  instrAgents: string[];
+  skills: Record<string, string[]>;
+  servers: Record<string, string[]>;
+  placedCount: number;
+}
+
+export interface LibraryProblem {
+  scope: string;
+  kind: string;
+  item?: string;
+  error: string;
+}
+
+export interface LibrarySyncResult {
+  syncedAt: string;
+  changed: number;
+  problems?: LibraryProblem[];
+}
+
+export interface LibraryViewData {
+  dir: string;
+  skillMode: "link" | "copy" | string;
+  targets: LibraryTargetInfo[];
+  instrAgents: string[];
+  instrExtras?: Record<string, string>;
+  instrSets: LibraryInstrSet[];
+  builtinInstrTemplates?: LibraryBuiltinInstrTemplate[];
+  mcp: LibraryMCPServer[];
+  mcpRouter?: LibraryMCPRouterView;
+  discoveredMcp?: LibraryDiscoveredMCP[];
+  skills: LibrarySkill[];
+  projects: LibraryProject[];
+  magpieDir?: string;
+  magpieDetected: boolean;
+  problems?: LibraryProblem[];
+}
+
+export interface LibraryMutationResponse {
+  sync: LibrarySyncResult;
+  view: LibraryViewData;
+}
+
+export interface LibraryImportMagpieResult {
+  sourceDir: string;
+  dryRun: boolean;
+  setsImported: number;
+  mcpImported: number;
+  skillsImported: number;
+  projectsImported: number;
+  skipped?: string[];
+  sync?: LibrarySyncResult;
+}
+
+
+export const libraryApi = {
+  // Library (Instructions, Skills, MCP & Project-level Overrides)
+  getLibrary: () => req<LibraryViewData>("/api/v1/library"),
+  syncLibrary: () => req<LibraryMutationResponse>("/api/v1/library/sync", { method: "POST" }),
+  importMagpieLibrary: (body: { sourceDir?: string; dryRun?: boolean; takeover?: boolean }) =>
+    req<{ result: LibraryImportMagpieResult; view: LibraryViewData }>(
+      "/api/v1/library/import-magpie",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  setLibraryInstrAgents: (agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/instructions/agents", {
+      method: "PUT",
+      body: JSON.stringify({ agents }),
+    }),
+  createLibraryInstrSet: (body: { name: string; text: string; agents?: string[]; on?: boolean }) =>
+    req<LibraryMutationResponse & { set: LibraryInstrSet }>("/api/v1/library/instructions/sets", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateLibraryInstrSet: (
+    id: string,
+    body: { name?: string; text?: string; on?: boolean; agents?: string[]; picked?: boolean },
+  ) =>
+    req<LibraryMutationResponse>(`/api/v1/library/instructions/sets/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteLibraryInstrSet: (id: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/instructions/sets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  restoreLibraryBuiltinInstrSet: (id: string) =>
+    req<LibraryMutationResponse & { set: LibraryInstrSet }>(
+      `/api/v1/library/instructions/presets/${encodeURIComponent(id)}/restore`,
+      { method: "POST" },
+    ),
+  upsertLibraryMCP: (srv: LibraryMCPServer) =>
+    req<LibraryMutationResponse>("/api/v1/library/mcp", {
+      method: "POST",
+      body: JSON.stringify(srv),
+    }),
+  setLibraryMCPAgents: (name: string, agents: string[], allAgents = false) =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/agents`, {
+      method: "POST",
+      body: JSON.stringify({ agents, allAgents }),
+    }),
+  toggleLibraryMCP: (name: string, enabled: boolean) =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteLibraryMCP: (name: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+  setLibraryMCPRouter: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/library/mcp/router", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  setLibraryMCPRouteMode: (name: string, routeMode: "router" | "direct") =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/route`, {
+      method: "PUT",
+      body: JSON.stringify({ routeMode }),
+    }),
+  setLibraryMCPRouterAgentMode: (agentId: string, mode: "ondemand" | "passthrough" | "direct" | "") =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/router/agents/${encodeURIComponent(agentId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  resetLibraryMCPRouterAgents: () =>
+    req<LibraryMutationResponse>("/api/v1/library/mcp/router/agents/reset", {
+      method: "POST",
+    }),
+  refreshLibraryMCPRouter: () =>
+    req<{ view: LibraryViewData }>("/api/v1/library/mcp/router/refresh", {
+      method: "POST",
+    }),
+  importLibrarySkills: (source: string, agents: string[], allAgents = false) =>
+    req<LibraryMutationResponse & { imported: LibrarySkill[] }>("/api/v1/library/skills/import", {
+      method: "POST",
+      body: JSON.stringify({ source, agents, allAgents }),
+    }),
+  setLibrarySkillAgents: (name: string, agents: string[], allAgents = false) =>
+    req<LibraryMutationResponse>(`/api/v1/library/skills/${encodeURIComponent(name)}/agents`, {
+      method: "POST",
+      body: JSON.stringify({ agents, allAgents }),
+    }),
+  setLibrarySkillMode: (mode: "link" | "copy") =>
+    req<LibraryMutationResponse>("/api/v1/library/skills/mode", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  deleteLibrarySkill: (name: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/skills/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+  getLibrarySkillContent: (name: string) =>
+    req<{ name: string; content: string }>(
+      `/api/v1/library/skills/${encodeURIComponent(name)}/content`,
+    ),
+  addLibraryProject: (dir: string) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects", {
+      method: "POST",
+      body: JSON.stringify({ dir }),
+    }),
+  deleteLibraryProject: (dir: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/projects?dir=${encodeURIComponent(dir)}`, {
+      method: "DELETE",
+    }),
+  setLibraryProjectInstr: (dir: string, instr: string, agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects/instructions", {
+      method: "PUT",
+      body: JSON.stringify({ dir, instr, agents }),
+    }),
+  setLibraryProjectSkill: (dir: string, skill: string, agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects/skills", {
+      method: "PUT",
+      body: JSON.stringify({ dir, skill, agents }),
+    }),
+  setLibraryProjectMCP: (dir: string, server: string, agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ dir, server, agents }),
+    }),
+
+  // Built-in Clowder Browser MCP & Chrome extension
+  getBrowserStatus: () => req<BrowserStatus>("/api/v1/browser/status"),
+  installBrowserExtension: () =>
+    req<BrowserStatus>("/api/v1/browser/install", { method: "POST", body: JSON.stringify({}) }),
+  cleanBrowserTabs: () =>
+    req<{ closed: number; status: BrowserStatus }>("/api/v1/browser/clean", { method: "POST" }),
+  updateBrowserConfig: (cfg: { idleTimeoutSec: number; maxTabsPerSession: number }) =>
+    req<BrowserStatus>("/api/v1/browser/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  enableBrowserMCP: (
+    openGuide = true,
+    opts?: { browserId?: string; browserHint?: string },
+  ) =>
+    req<
+      LibraryMutationResponse & {
+        status: BrowserStatus;
+        launchedChrome?: boolean;
+        openResult?: BrowserOpenResult;
+      }
+    >("/api/v1/browser/enable-mcp", {
+      method: "POST",
+      body: JSON.stringify({ openGuide, ...(opts ?? {}) }),
+    }),
+  uninstallBrowserMCP: (opts: {
+    removeFolder: boolean;
+    openChrome: boolean;
+    browserId?: string;
+    browserHint?: string;
+  }) =>
+    req<
+      LibraryMutationResponse & {
+        status: BrowserStatus;
+        closedTabs: number;
+        folderRemoved: boolean;
+        launchedChrome: boolean;
+        openResult?: BrowserOpenResult;
+      }
+    >("/api/v1/browser/uninstall", {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
+  openBrowserChrome: (opts: {
+    focusExtension?: boolean;
+    revealFolder?: boolean;
+    openBrowser?: boolean;
+    activateOnFallback?: boolean;
+    browserId?: string;
+    browserHint?: string;
+  }) =>
+    req<{ ok: boolean; status: BrowserStatus; openResult?: BrowserOpenResult }>(
+      "/api/v1/browser/open-chrome",
+      {
+        method: "POST",
+        body: JSON.stringify(opts),
+      },
+    ),
+
+  // Built-in Clowder Web Search MCP (keyless Codex + Context.dev / You.com)
+  getWebSearchStatus: () => req<WebSearchStatus>("/api/v1/web-search/status"),
+  updateWebSearchConfig: (cfg: WebSearchConfig) =>
+    req<WebSearchStatus>("/api/v1/web-search/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  testWebSearch: (query: string, count = 3, sourceId?: string) =>
+    req<WebSearchTestResult>("/api/v1/web-search/test", {
+      method: "POST",
+      body: JSON.stringify({ query, count, ...(sourceId ? { sourceId } : {}) }),
+    }),
+  enableWebSearchMCP: () =>
+    req<LibraryMutationResponse & { status: WebSearchStatus }>("/api/v1/web-search/enable-mcp", {
+      method: "POST",
+    }),
+  uninstallWebSearchMCP: (resetConfig = false) =>
+    req<LibraryMutationResponse & { status: WebSearchStatus }>("/api/v1/web-search/uninstall", {
+      method: "POST",
+      body: JSON.stringify({ resetConfig }),
+    }),
+
+  // Built-in Clowder Memory
+  getMemoryStatus: () => req<MemoryStatus>("/api/v1/memory/status"),
+  updateMemoryConfig: (cfg: MemoryConfig) =>
+    req<MemoryStatus>("/api/v1/memory/config", { method: "PUT", body: JSON.stringify(cfg) }),
+  setMemoryMCP: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/memory/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  setArtifactsMCP: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/artifacts/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  listMemoryItems: (q?: string, scope?: MemoryScope | "") => {
+    const params = new URLSearchParams(), query = (q ?? "").trim();
+    if (query) params.set("q", query);
+    if (scope) params.set("scope", scope);
+    return req<MemoryItemsResponse>(`/api/v1/memory/items${params.size ? `?${params}` : ""}`);
+  },
+  createMemoryItem: (body: MemoryCreateRequest) =>
+    req<{ ok: boolean }>("/api/v1/memory/items", { method: "POST", body: JSON.stringify(body) }),
+  updateMemoryItem: (id: string, body: { text: string; kind: MemoryKind }) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify(body) }),
+  deleteMemoryItem: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listMemoryDreams: () => req<MemoryDreamsResponse>("/api/v1/memory/dreams"),
+  runMemoryDream: () => req<{ ok: boolean }>("/api/v1/memory/dreams", { method: "POST" }),
+  rollbackMemoryDream: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+};
