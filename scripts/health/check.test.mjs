@@ -179,3 +179,92 @@ test("buildHotspotReport filters accurately by directory and returns line ranges
     repo.cleanup();
   }
 });
+
+function loadAuthorRunPinHelpers() {
+  const tplPath = path.join(path.dirname(new URL(import.meta.url).pathname), "template.html");
+  const html = fs.readFileSync(tplPath, "utf8");
+  const startMarker = "// --- author-run-pins:start ---";
+  const endMarker = "// --- author-run-pins:end ---";
+  const s = html.indexOf(startMarker);
+  const e = html.indexOf(endMarker);
+  assert.ok(s >= 0 && e > s, "template.html must contain author-run-pins marker block");
+  const code = html.slice(s, e) + "\nreturn { buildAuthorRunPins, pinLabelForRun, layoutAvatarPins };";
+  return new Function(code)();
+}
+
+test("author run pins anchor at each run tail with cumulative batch delta and degrade overlapping pills to avatar dots", () => {
+  const { buildAuthorRunPins, pinLabelForRun, layoutAvatarPins } = loadAuthorRunPinHelpers();
+  const allCommits = [
+    { i: 1, a: "zd", total: 1000, complexity: 1.0, testSec: null },
+    { i: 2, a: "zd", total: 1500, complexity: 1.1, testSec: 60 },
+    { i: 3, a: "zd", total: 2200, complexity: 1.2, testSec: null },
+    { i: 4, a: "zf", total: 2500, complexity: 1.15, testSec: 50 },
+    { i: 5, a: "zf", total: 2000, complexity: 1.05, testSec: null },
+    { i: 6, a: "zd", total: 3500, complexity: 1.3, testSec: null },
+    { i: 7, a: "zd", total: 3500, complexity: 1.3, testSec: 70 },
+  ];
+  const totalMetric = {
+    key: "total",
+    higherIsWorse: false,
+    fmtShort: (v) => `${Math.round(v)}`,
+    fmtDelta: (d) => `${d > 0 ? "+" : ""}${d}`,
+  };
+  const authorMap = {
+    zd: { name: "政东", color: "#2383e2", initials: "政" },
+    zf: { name: "泽丰", color: "#0f7b6c", initials: "泽" },
+  };
+
+  // Window starting at #2 (localStart=0 should still use global #1 as baseline)
+  const list = allCommits.slice(1);
+  const xAt = (_c, idx) => 60 + idx * 140;
+  const pins = buildAuthorRunPins(list, allCommits, totalMetric, xAt, 2500, null);
+  assert.equal(pins.length, 3);
+  assert.deepEqual(
+    pins.map((p) => ({ author: p.authorId, end: p.c.i, count: p.count, delta: p.delta })),
+    [
+      { author: "zd", end: 3, count: 2, delta: 1200 },
+      { author: "zf", end: 5, count: 2, delta: -200 },
+      { author: "zd", end: 7, count: 2, delta: 1500 },
+    ]
+  );
+
+  // Cumulative batch label formatting and polarity
+  const l0 = pinLabelForRun(totalMetric, pins[0], authorMap.zd);
+  const l1 = pinLabelForRun(totalMetric, pins[1], authorMap.zf);
+  assert.equal(l0.text, "政东 +1.2k");
+  assert.equal(l0.isGood, false);
+  assert.equal(l1.text, "泽丰 -200");
+  assert.equal(l1.isGood, true);
+
+  // authorFilter keeps separate runs instead of merging across other authors
+  const zdOnly = buildAuthorRunPins(list, allCommits, totalMetric, xAt, 2500, "zd");
+  assert.equal(zdOnly.length, 2);
+  assert.deepEqual(zdOnly.map((p) => p.c.i), [3, 7]);
+
+  // Sparse metric anchors on last measured commit inside run and diffs against previous measured commit
+  const sparseMetric = {
+    key: "testSec",
+    sparse: true,
+    higherIsWorse: true,
+    fmtShort: (v) => `${v}s`,
+    fmtDelta: (d) => `${d > 0 ? "+" : ""}${d}s`,
+  };
+  const sparsePins = buildAuthorRunPins(list, allCommits, sparseMetric, xAt, 30, null);
+  assert.deepEqual(
+    sparsePins.map((p) => ({ author: p.authorId, end: p.c.i, delta: p.delta })),
+    [
+      { author: "zd", end: 2, delta: null },
+      { author: "zf", end: 4, delta: -10 },
+      { author: "zd", end: 7, delta: 20 },
+    ]
+  );
+
+  // Tight horizontal spacing degrades colliding lower-priority runs to avatar-only dots without dropping them
+  const tightXAt = (_c, idx) => 60 + idx * 12;
+  const tightPins = buildAuthorRunPins(list, allCommits, totalMetric, tightXAt, 2500, null);
+  const ptByLocal = list.map((c, idx) => ({ x: tightXAt(c, idx), y: 120, c }));
+  const laidOut = layoutAvatarPins(tightPins, ptByLocal, totalMetric, authorMap, 58, 220, 24, () => 88);
+  assert.equal(laidOut.length, 3);
+  assert.equal(laidOut.filter((x) => x.mode === "pill").length, 1);
+  assert.equal(laidOut.filter((x) => x.mode === "dot").length, 2);
+});

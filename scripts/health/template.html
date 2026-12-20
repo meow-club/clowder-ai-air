@@ -716,7 +716,7 @@ a:hover { text-decoration: underline; }
       </div>
       <div class="chart-controls">
         <span id="chartLegend" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;"></span>
-        <button class="pill-btn is-on" id="toggleAvatars">
+        <button class="pill-btn is-on" id="toggleAvatars" title="按换人分段在每批收尾显示头像与累计变化，撞车时自动缩为纯头像圆点">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
           节点头像
         </button>
@@ -1036,69 +1036,137 @@ function findPrevMeasured(list, localIdx, key) {
   return null;
 }
 
-function pinLabelFor(m, c, prev, a) {
-  if (m.sparse) return { text: `${a.name} ${fmtSec(c.testSec)}`, isGood: false };
-  if (m.key === "complexity" || m.key === "wFileLoc" || m.key === "longFuncs" || m.key === "coupling" || m.key === "bootKB") {
-    const d = prev ? Number((c[m.key] - prev[m.key]).toFixed(2)) : 0;
-    if (Math.abs(d) > 1e-6) {
-      return { text: `${a.name} ${m.fmtDelta(d)}`, isGood: d < 0 };
-    }
-    return { text: `${a.name} ${m.fmt(c[m.key])}`, isGood: c.net < -200 };
+// --- author-run-pins:start ---
+function findPrevMeasuredIn(commits, beforeIdx, key) {
+  for (let i = Math.min(beforeIdx, commits.length - 1); i >= 0; i--) {
+    const v = commits[i][key];
+    if (v !== null && v !== undefined) return commits[i];
   }
-  const netStr = Math.abs(c.net) >= 1000
-    ? (c.net > 0 ? "+" : "") + (c.net / 1000).toFixed(1) + "k"
-    : (c.net > 0 ? "+" : "") + c.net;
-  return { text: `${a.name} ${netStr}`, isGood: c.net < -250 };
+  return null;
 }
 
-function pickAvatarPins(list, metricKey, xAt, minDistPx = 64) {
-  const m = ALL_METRICS[metricKey];
-  const scored = [];
-  for (let i = 1; i < list.length; i++) {
-    const cur = list[i];
-    if (state.authorFilter && cur.a !== state.authorFilter) continue;
-    if (m.sparse) {
-      if (cur[metricKey] === null) continue;
-      const prevM = findPrevMeasured(list, i, metricKey);
-      const dm = prevM ? Math.abs(cur[metricKey] - prevM[metricKey]) : 30;
-      scored.push({ localIdx: i, c: cur, prev: prevM, score: dm * 20 + cur[metricKey] * 0.5, x: xAt(cur, i) });
-      continue;
-    }
-    const prev = list[i - 1];
-    const dMetric = Math.abs(cur[metricKey] - prev[metricKey]);
-    const absNet = Math.abs(cur.net);
-    let score = 0;
-    if (metricKey === "complexity") score = dMetric * 10000 + (cur[metricKey] < prev[metricKey] ? dMetric * 8000 : 0);
-    else if (metricKey === "wFileLoc") score = dMetric * 40 + (cur.wFileLoc < prev.wFileLoc ? dMetric * 30 : 0);
-    else if (metricKey === "longFuncs") score = dMetric * 600;
-    else if (metricKey === "coupling") score = dMetric * 800;
-    else if (metricKey === "bootKB") score = dMetric * 500;
-    else if (metricKey === "cogTokK") score = dMetric * 300;
-    else if (metricKey === "total") score = absNet;
-    else if (metricKey === "tests") score = dMetric * 80 + absNet * 0.02;
-    else if (metricKey === "bigFiles") score = dMetric * 2000 + absNet * 0.05;
-    else if (metricKey === "fixRate") score = dMetric * 150 + (cur.isFix ? 80 : 0);
-    if (cur.net < -250) score += 600;
-    if (score > 0) scored.push({ localIdx: i, c: cur, prev, score, x: xAt(cur, i) });
+function pinLabelForRun(m, item, a) {
+  const endVal = item.c[m.key];
+  let deltaText;
+  if (item.delta === null || item.delta === undefined) {
+    deltaText = m.fmtShort ? m.fmtShort(endVal) : String(endVal);
+  } else if (Math.abs(item.delta) < 1e-6) {
+    deltaText = "0";
+  } else if (m.key === "total") {
+    const d = item.delta;
+    deltaText = Math.abs(d) >= 1000
+      ? (d > 0 ? "+" : "") + (d / 1000).toFixed(1) + "k"
+      : (d > 0 ? "+" : "") + Math.round(d);
+  } else {
+    deltaText = m.fmtDelta(item.delta);
   }
-  for (let i = list.length - 1; i >= 0; i--) {
-    const c = list[i];
-    if (state.authorFilter && c.a !== state.authorFilter) continue;
-    if (c[metricKey] === null) continue;
-    const prev = i > 0 ? list[i - 1] : null;
-    scored.push({ localIdx: i, c, prev, score: 999999, x: xAt(c, i) });
-    break;
+
+  let isGood = false;
+  if (item.delta !== null && item.delta !== undefined && Math.abs(item.delta) > 1e-6) {
+    if (m.higherIsWorse) isGood = item.delta < 0;
+    else if (m.higherIsGood) isGood = item.delta > 0;
+    else isGood = item.delta < 0;
   }
-  scored.sort((a, b) => b.score - a.score);
-  const picked = [];
-  for (const item of scored) {
-    if (picked.every(p => Math.abs(p.x - item.x) >= minDistPx)) {
-      picked.push(item);
-    }
-    if (picked.length >= 12) break;
-  }
-  return picked;
+  return { text: `${a.name} ${deltaText}`, deltaText, isGood };
 }
+
+function buildAuthorRunPins(list, allCommits, m, xAt, ySpan, authorFilter = null) {
+  if (!list || list.length === 0) return [];
+  const runs = [];
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i].a;
+    if (runs.length === 0 || runs[runs.length - 1].authorId !== a) {
+      runs.push({ authorId: a, localStart: i, localEnd: i, count: 1 });
+    } else {
+      runs[runs.length - 1].localEnd = i;
+      runs[runs.length - 1].count++;
+    }
+  }
+
+  const span = Math.max(1e-6, ySpan || 1);
+  const pins = [];
+  for (const run of runs) {
+    if (authorFilter && run.authorId !== authorFilter) continue;
+    let anchorLocalIdx = -1;
+    for (let j = run.localEnd; j >= run.localStart; j--) {
+      const v = list[j][m.key];
+      if (v !== null && v !== undefined) {
+        anchorLocalIdx = j;
+        break;
+      }
+    }
+    if (anchorLocalIdx < 0) continue;
+
+    const endCommit = list[anchorLocalIdx];
+    const startGlobalIdx = list[run.localStart].i - 1;
+    const baseGlobalIdx = startGlobalIdx > 0 ? startGlobalIdx - 1 : -1;
+    let baseCommit = null;
+    if (m.sparse) {
+      baseCommit = baseGlobalIdx >= 0 ? findPrevMeasuredIn(allCommits, baseGlobalIdx, m.key) : null;
+    } else if (baseGlobalIdx >= 0 && baseGlobalIdx < allCommits.length) {
+      baseCommit = allCommits[baseGlobalIdx];
+    }
+
+    const endVal = endCommit[m.key];
+    const baseVal = baseCommit ? baseCommit[m.key] : null;
+    const delta = (baseVal !== null && baseVal !== undefined && endVal !== null && endVal !== undefined)
+      ? Number((endVal - baseVal).toFixed(2))
+      : null;
+
+    const mag = delta !== null ? Math.abs(delta) / span : 0.35;
+    const sizeBoost = (run.count / Math.max(1, list.length)) * 0.4;
+    const tailBoost = run.localEnd === list.length - 1 ? 0.08 : 0;
+
+    pins.push({
+      authorId: run.authorId,
+      localStart: run.localStart,
+      localEnd: run.localEnd,
+      anchorLocalIdx,
+      count: run.count,
+      c: endCommit,
+      startCommit: list[run.localStart],
+      baseCommit,
+      baseGlobalIdx,
+      endGlobalIdx: endCommit.i - 1,
+      delta,
+      score: mag + sizeBoost + tailBoost,
+      x: xAt(endCommit, anchorLocalIdx),
+    });
+  }
+  return pins;
+}
+
+function layoutAvatarPins(pins, ptByLocal, m, authorMap, padL, W, padR, measureFn) {
+  const candidates = [];
+  for (const p of pins) {
+    const pt = ptByLocal[p.anchorLocalIdx];
+    if (!pt || pt.y === null || pt.y === undefined) continue;
+    const a = authorMap[p.authorId] || { name: p.authorId, color: "#666", initials: "?", avatar: "" };
+    const { text: valLabel, deltaText, isGood } = pinLabelForRun(m, p, a);
+    const pillW = Math.max(76, measureFn(valLabel));
+    let pillX = pt.x - pillW / 2;
+    if (pillX < padL + 2) pillX = padL + 2;
+    if (pillX + pillW > W - padR - 2) pillX = W - padR - 2 - pillW;
+    candidates.push({ p, a, pt, valLabel, deltaText, isGood, pillW, pillX, mode: "dot" });
+  }
+
+  const placedPills = [];
+  const byPriority = [...candidates].sort((u, v) => v.p.score - u.p.score || v.p.anchorLocalIdx - u.p.anchorLocalIdx);
+  for (const item of byPriority) {
+    const canFitWidth = item.pillW <= Math.max(0, W - padL - padR - 4);
+    const x0 = item.pillX - 4;
+    const x1 = item.pillX + item.pillW + 4;
+    if (canFitWidth && !placedPills.some(([b0, b1]) => !(x1 < b0 || x0 > b1))) {
+      item.mode = "pill";
+      placedPills.push([x0, x1]);
+    } else {
+      item.mode = "dot";
+    }
+  }
+  candidates.sort((u, v) => u.p.anchorLocalIdx - v.p.anchorLocalIdx);
+  return candidates;
+}
+// --- author-run-pins:end ---
 
 function renderHeader() {
   const meta = document.getElementById("brandMeta");
@@ -1367,35 +1435,58 @@ function drawHeroChart(list, m1, m2) {
     </linearGradient>
   `;
   let pinsHtml = "";
-  if (state.showAvatars && W >= 480) {
-    const pins = pickAvatarPins(list, m1.key, xAt, 56);
-    const placedBoxes = [];
-    const byPriority = [...pins].sort((a, b) => b.score - a.score);
-    const accepted = [];
-    for (const p of byPriority) {
-      const a = AUTHOR_MAP[p.c.a] || { name: p.c.a, color: "#666", initials: "?", avatar: "" };
-      const pt = ptByLocal[p.localIdx];
-      if (pt.y === null) continue;
-      const { text: valLabel, isGood } = pinLabelFor(m1, p.c, p.prev, a);
-      const pillW = Math.max(78, measurePillWidth(valLabel));
-      let pillX = pt.x - pillW / 2;
-      if (pillX < padL + 2) pillX = padL + 2;
-      if (pillX + pillW > W - padR - 2) pillX = W - padR - 2 - pillW;
-      const x0 = pillX - 6, x1 = pillX + pillW + 6;
-      if (placedBoxes.some(([b0, b1]) => !(x1 < b0 || x0 > b1))) continue;
-      placedBoxes.push([x0, x1]);
-      accepted.push({ p, a, pt, valLabel, isGood, pillW, pillX });
-    }
-    accepted.sort((u, v) => u.p.localIdx - v.p.localIdx);
-    accepted.forEach(({ p, a, pt, valLabel, isGood, pillW, pillX }, k) => {
+  if (state.showAvatars) {
+    const pins = buildAuthorRunPins(list, DATA.commits, m1, xAt, max1 - min1, state.authorFilter);
+    const laidOut = layoutAvatarPins(pins, ptByLocal, m1, AUTHOR_MAP, padL, W, padR, measurePillWidth);
+    const dotItems = laidOut.filter(it => it.mode === "dot");
+    const pillItems = laidOut.filter(it => it.mode === "pill");
+    let clipSeq = 0;
+
+    const buildRunMeta = ({ p, a, deltaText }) => {
+      const spanText = p.count > 1 ? `#${p.startCommit.i}–#${p.c.i}（${p.count} 笔）` : `#${p.c.i}（1 笔）`;
+      const summary = `${a.name} · 本批 ${spanText} · ${m1.name} ${deltaText}`;
+      return {
+        summary,
+        attrs: `data-gidx="${p.endGlobalIdx}" data-base-gidx="${p.baseGlobalIdx}" data-count="${p.count}" data-run-summary="${escapeHtml(summary)}"`,
+      };
+    };
+
+    // Draw compact avatar-only dots first (on curve), then full pills above so text is never obscured.
+    for (const item of dotItems) {
+      const { p, a, pt, isGood } = item;
       const px = pt.x, py = pt.y;
-      const pinY = Math.max(19, Math.min(py - 28, padT + innerH - 36));
+      const ringColor = isGood ? "#0f7b6c" : a.color;
+      const clipId = `clip-a-${clipSeq++}`;
+      const { summary, attrs } = buildRunMeta(item);
+      defsHtml += `<clipPath id="${clipId}"><circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="8" /></clipPath>`;
+      pinsHtml += `
+        <g class="pin-node pin-dot" ${attrs} style="cursor:pointer">
+          <title>${escapeHtml(summary)}</title>
+          <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="10.2" fill="${pinBg}" stroke="${ringColor}" stroke-width="1.5" />
+          <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="8" fill="${a.color}" />
+          <text x="${px.toFixed(1)}" y="${(py + 3).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="8.2" font-weight="600">${escapeHtml(a.initials)}</text>
+          ${a.avatar ? `<image href="${a.avatar}" x="${(px - 8).toFixed(1)}" y="${(py - 8).toFixed(1)}" width="16" height="16" clip-path="url(#${clipId})" preserveAspectRatio="xMidYMid slice" />` : ""}
+        </g>
+      `;
+    }
+
+    for (const item of pillItems) {
+      const { p, a, pt, valLabel, isGood, pillW, pillX } = item;
+      const px = pt.x, py = pt.y;
+      let pinY = Math.max(19, Math.min(py - 28, padT + innerH - 36));
+      for (const d of dotItems) {
+        if (d.pt.x >= pillX - 10 && d.pt.x <= pillX + pillW + 10 && Math.abs(pinY - d.pt.y) < 22) {
+          pinY = Math.max(14, Math.min(pinY, d.pt.y - 24));
+        }
+      }
       const ringColor = isGood ? "#0f7b6c" : a.color;
       const avCx = pillX + 12;
-      const clipId = `clip-a-${k}`;
+      const clipId = `clip-a-${clipSeq++}`;
+      const { summary, attrs } = buildRunMeta(item);
       defsHtml += `<clipPath id="${clipId}"><circle cx="${avCx.toFixed(1)}" cy="${pinY.toFixed(1)}" r="9" /></clipPath>`;
       pinsHtml += `
-        <g class="pin-node" data-gidx="${p.c.i - 1}" style="cursor:pointer">
+        <g class="pin-node pin-pill" ${attrs} style="cursor:pointer">
+          <title>${escapeHtml(summary)}</title>
           <line x1="${px.toFixed(1)}" y1="${(pinY + 12).toFixed(1)}" x2="${px.toFixed(1)}" y2="${py.toFixed(1)}" stroke="${ringColor}" stroke-width="1" stroke-dasharray="2,2" opacity="0.55" />
           <circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.6" fill="${ringColor}" stroke="${pinBg}" stroke-width="1.5" />
           <rect x="${pillX.toFixed(1)}" y="${(pinY - 12).toFixed(1)}" width="${pillW.toFixed(1)}" height="24" rx="12" fill="${pinBg}" stroke="${pinBorder}" stroke-width="1" />
@@ -1405,7 +1496,7 @@ function drawHeroChart(list, m1, m2) {
           <text x="${(pillX + 25).toFixed(1)}" y="${(pinY + 3.6).toFixed(1)}" fill="${isGood ? greenInk : inkStrong}" font-size="10.5" font-weight="600" class="num">${escapeHtml(valLabel)}</text>
         </g>
       `;
-    });
+    }
   }
 
   let brushHtml = "";
@@ -1437,20 +1528,27 @@ function drawHeroChart(list, m1, m2) {
     ${linePath2 ? `<path d="${linePath2}" fill="none" stroke="${m2.color}" stroke-width="1.8" stroke-dasharray="4,3" stroke-linejoin="round" opacity="0.88" />` : ""}
     ${dotsHtml}
     ${selMarker}
-    ${pinsHtml}
-    <g id="hoverLayer" style="display:none">
+    <g id="hoverLayer" style="display:none;pointer-events:none">
       <line id="hoverLine" y1="${padT}" y2="${padT + innerH}" stroke="${crossInk}" stroke-width="1" stroke-dasharray="3,2" />
       <circle id="hoverDot" r="5" fill="${m1.color}" stroke="${pinBg}" stroke-width="2" />
     </g>
-    <rect id="dragRect" y="${padT}" height="${innerH}" fill="rgba(35,131,226,0.12)" stroke="rgba(35,131,226,0.5)" stroke-width="1" style="display:none" />
+    <rect id="dragRect" y="${padT}" height="${innerH}" fill="rgba(35,131,226,0.12)" stroke="rgba(35,131,226,0.5)" stroke-width="1" style="display:none;pointer-events:none" />
     <rect id="hitRect" x="${padL}" y="${padT - 20}" width="${innerW}" height="${innerH + 24}" fill="transparent" style="cursor:crosshair" />
+    ${pinsHtml}
   `;
 
   svg.querySelectorAll(".pin-node").forEach(g => {
     g.addEventListener("click", (e) => {
       e.stopPropagation();
-      state.brush = null;
-      state.selectedIdx = parseInt(g.dataset.gidx, 10);
+      const endG = parseInt(g.dataset.gidx, 10);
+      const baseG = parseInt(g.dataset.baseGidx, 10);
+      const cnt = parseInt(g.dataset.count, 10);
+      if (cnt > 1 && baseG >= 0) {
+        state.brush = { startGlobalIdx: baseG, endGlobalIdx: endG };
+      } else {
+        state.brush = null;
+      }
+      state.selectedIdx = endG;
       renderAll();
     });
   });
@@ -1497,8 +1595,18 @@ function drawHeroChart(list, m1, m2) {
     }, { once: true });
   });
 
-  hit.addEventListener("mousemove", (e) => {
-    const { localIdx } = findNearest(e.clientX);
+  svg.onmousemove = (e) => {
+    const pinEl = e.target && e.target.closest ? e.target.closest(".pin-node") : null;
+    const rectSvg = svg.getBoundingClientRect();
+    const mx = ((e.clientX - rectSvg.left) / rectSvg.width) * W;
+    if (!pinEl && (mx < padL - 10 || mx > W - padR + 10)) {
+      hoverLayer.style.display = "none";
+      tooltip.classList.remove("is-show");
+      return;
+    }
+    const localIdx = pinEl
+      ? Math.max(0, Math.min(list.length - 1, parseInt(pinEl.dataset.gidx, 10) - (list[0].i - 1)))
+      : findNearest(e.clientX).localIdx;
     const c = list[localIdx];
     const prev = m1.sparse ? findPrevMeasured(list, localIdx, m1.key) : list[Math.max(0, localIdx - 1)];
     const pt = ptByLocal[localIdx];
@@ -1547,6 +1655,10 @@ function drawHeroChart(list, m1, m2) {
       `;
     }
 
+    const runSummaryRow = pinEl && pinEl.dataset.runSummary
+      ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border);font-size:11.5px;color:var(--ink-2);">${escapeHtml(pinEl.dataset.runSummary)}</div>`
+      : "";
+
     tooltip.innerHTML = `
       <div class="tt-top">
         ${avatarHtml(c.a, "av-sm")}
@@ -1555,6 +1667,7 @@ function drawHeroChart(list, m1, m2) {
       </div>
       <div class="tt-subj">${escapeHtml(c.s)}</div>
       <div class="tt-grid">${extraRows}</div>
+      ${runSummaryRow}
     `;
     tooltip.classList.add("is-show");
     const rect = stage.getBoundingClientRect();
@@ -1564,12 +1677,12 @@ function drawHeroChart(list, m1, m2) {
     tooltip.style.left = Math.max(8, left) + "px";
     const anchorY = pt.y !== null ? pt.y : padT + innerH / 2;
     tooltip.style.top = Math.max(6, Math.min(anchorY - 24, H - 150)) + "px";
-  });
+  };
 
-  hit.addEventListener("mouseleave", () => {
+  svg.onmouseleave = () => {
     hoverLayer.style.display = "none";
     tooltip.classList.remove("is-show");
-  });
+  };
 }
 
 function renderInspector(list) {
