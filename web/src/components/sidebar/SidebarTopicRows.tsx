@@ -66,6 +66,29 @@ export interface PinnedOriginMeta {
   showSubtitle: boolean;
 }
 
+function MultiProjBadge({
+  topic,
+  count,
+  L,
+}: {
+  topic: Topic;
+  count: number;
+  L: (zh: string, en: string) => string;
+}) {
+  if (count <= 0) return null;
+  return (
+    <span
+      className="topic-row-multi-proj"
+      title={L(
+        `关联多个项目（归属主项目下显示）：${topic.projects.map((p) => p.name).join(" + ")}`,
+        `Linked to multiple projects (shown under primary): ${topic.projects.map((p) => p.name).join(" + ")}`,
+      )}
+    >
+      +{count}
+    </span>
+  );
+}
+
 function PinnedOriginSub({ origin }: { origin?: PinnedOriginMeta }) {
   if (!origin?.showSubtitle) return null;
   return (
@@ -164,6 +187,7 @@ export function SidebarTopicRow({
         <div className="topic-row-top">
           <span className="dot" style={{ background: st.color }} />
           {renderTopicTitleContent(t)}
+          <MultiProjBadge topic={t} count={extraProjectCount} L={L} />
           {t.endlessMode && !t.archived && (
             <InfinityIcon size={12} className="topic-row-endless" aria-label={L("无穷模式", "Endless mode")} />
           )}
@@ -252,17 +276,7 @@ export function SidebarTopicRow({
           <span className="dot" style={{ background: st.color }} title={st.label} aria-label={st.label} />
         )}
         {renderTopicTitleContent(t)}
-        {extraProjectCount > 0 && (
-          <span
-            className="topic-row-multi-proj"
-            title={L(
-              `关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`,
-              `Linked to multiple projects (shown under primary): ${t.projects.map((p) => p.name).join(" + ")}`,
-            )}
-          >
-            +{extraProjectCount}
-          </span>
-        )}
+        <MultiProjBadge topic={t} count={extraProjectCount} L={L} />
         {t.endlessMode && !t.archived && (
           <InfinityIcon
             size={12}

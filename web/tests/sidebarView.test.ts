@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Topic } from "../src/lib/api.ts";
 import {
+  beginReorderAttempt,
   buildSidebarProjectGroups,
   selectedGroupTopics,
   canDragProjectGroups,
   canDragUnitInZone,
   collectReorderedTopicIdsForZone,
   computeSidebarViewMenuPosition,
+  createReorderRollbackTracker,
   formatPinnedOriginInfo,
   getPrimaryProjectId,
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
   restoreTopicSortOrders,
+  settleReorderFailure,
+  settleReorderSuccess,
   shouldShowPinnedOriginHint,
   SIDEBAR_VIEW_MENU_WIDTH,
   splitPinnedTopics,
@@ -539,6 +543,54 @@ test("restoreTopicSortOrders reverts only sortOrder and preserves concurrent SSE
   assert.equal(reverted.find((t) => t.id === "p2")?.title, "Renamed via SSE");
   assert.equal(reverted.find((t) => t.id === "p2")?.status, "working");
   assert.equal(reverted.find((t) => t.id === "p1")?.unreadCount, 5);
+});
+
+test("reorder rollback tracker reverts consecutive failures to last confirmed order", () => {
+  const initial = [
+    makeTopic({ id: "A", pinned: true, sortOrder: 1 }),
+    makeTopic({ id: "B", pinned: true, sortOrder: 2 }),
+    makeTopic({ id: "C", pinned: true, sortOrder: 3 }),
+  ];
+  const bac = [
+    makeTopic({ id: "B", pinned: true, sortOrder: 1 }),
+    makeTopic({ id: "A", pinned: true, sortOrder: 2 }),
+    makeTopic({ id: "C", pinned: true, sortOrder: 3 }),
+  ];
+  const bca = [
+    makeTopic({ id: "B", pinned: true, sortOrder: 1 }),
+    makeTopic({ id: "C", pinned: true, sortOrder: 2 }),
+    makeTopic({ id: "A", pinned: true, sortOrder: 3 }),
+  ];
+
+  // Case 1: ABC -> BAC -> BCA, both fail => rollback to ABC.
+  const t1 = createReorderRollbackTracker();
+  const s1 = beginReorderAttempt(t1, initial);
+  const s2 = beginReorderAttempt(t1, bac);
+  assert.equal(settleReorderFailure(t1, s1), null);
+  const rollback1 = settleReorderFailure(t1, s2)!;
+  assert.deepEqual(
+    restoreTopicSortOrders(bca, rollback1).map((t) => t.id),
+    ["A", "B", "C"],
+  );
+
+  // Case 2: ABC -> BAC (succeeds) -> BCA (fails) => rollback to confirmed BAC.
+  const t2 = createReorderRollbackTracker();
+  const a1 = beginReorderAttempt(t2, initial);
+  const a2 = beginReorderAttempt(t2, bac);
+  assert.equal(settleReorderSuccess(t2, a1, bac), false);
+  const rollback2 = settleReorderFailure(t2, a2)!;
+  assert.deepEqual(
+    restoreTopicSortOrders(bca, rollback2).map((t) => t.id),
+    ["B", "A", "C"],
+  );
+
+  // Case 3: ABC -> BAC (fails) -> BCA (succeeds) => keep BCA.
+  const t3 = createReorderRollbackTracker();
+  const b1 = beginReorderAttempt(t3, initial);
+  const b2 = beginReorderAttempt(t3, bac);
+  assert.equal(settleReorderFailure(t3, b1), null);
+  assert.equal(settleReorderSuccess(t3, b2, bca), true);
+  assert.equal(t3.baseline, null);
 });
 
 test("native parent-child tree degrades cleanly when parent or child is extracted as pinned", () => {

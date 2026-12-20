@@ -242,6 +242,65 @@ export function restoreTopicSortOrders(
     .sort((a, b) => compareTopicsBySort(a, b, "activity"));
 }
 
+export interface ReorderRollbackTracker {
+  inFlight: number;
+  latestSeq: number;
+  baseline: Map<string, number> | null;
+}
+
+export function createReorderRollbackTracker(): ReorderRollbackTracker {
+  return { inFlight: 0, latestSeq: 0, baseline: null };
+}
+
+export function beginReorderAttempt(
+  tracker: ReorderRollbackTracker,
+  currentTopics: Topic[],
+): number {
+  const seq = ++tracker.latestSeq;
+  tracker.inFlight += 1;
+  if (!tracker.baseline) {
+    tracker.baseline = new Map(currentTopics.map((t) => [t.id, t.sortOrder ?? 0]));
+  } else {
+    for (const t of currentTopics) {
+      if (!tracker.baseline.has(t.id)) {
+        tracker.baseline.set(t.id, t.sortOrder ?? 0);
+      }
+    }
+  }
+  return seq;
+}
+
+export function settleReorderSuccess(
+  tracker: ReorderRollbackTracker,
+  seq: number,
+  savedTopics: Topic[],
+): boolean {
+  tracker.inFlight = Math.max(0, tracker.inFlight - 1);
+  if (seq === tracker.latestSeq) {
+    tracker.baseline = null;
+    return true;
+  }
+  if (tracker.baseline) {
+    for (const t of savedTopics) {
+      tracker.baseline.set(t.id, t.sortOrder ?? 0);
+    }
+  }
+  return false;
+}
+
+export function settleReorderFailure(
+  tracker: ReorderRollbackTracker,
+  seq: number,
+): Map<string, number> | null {
+  tracker.inFlight = Math.max(0, tracker.inFlight - 1);
+  if (seq !== tracker.latestSeq) {
+    return null;
+  }
+  const rollback = tracker.baseline;
+  tracker.baseline = null;
+  return rollback;
+}
+
 /**
  * Smart on-demand origin hint policy for the global Pinned section:
  * - Stay quiet single-line when every pinned topic belongs to the same primary project
