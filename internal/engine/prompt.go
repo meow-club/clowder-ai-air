@@ -58,23 +58,20 @@ func cliCommandForOS(goos string) string {
 }
 
 type systemPromptShellVars struct {
-	cliCmd             string
-	visualDirVar       string
-	legacyVisualDirVar string
-	selfTopicRef       string
-	winShellNote       string
+	cliCmd       string
+	visualDirVar string
+	selfTopicRef string
+	winShellNote string
 }
 
 func newSystemPromptShellVars(goos string, english bool) systemPromptShellVars {
 	v := systemPromptShellVars{
-		cliCmd:             cliCommandForOS(goos),
-		visualDirVar:       "$CLOWDER_VISUAL_DIR",
-		legacyVisualDirVar: "$ORCA_CHAT_SCRATCH_DIR",
-		selfTopicRef:       `"clowder:$CLOWDER_TOPIC_ID"`,
+		cliCmd:       cliCommandForOS(goos),
+		visualDirVar: "$CLOWDER_VISUAL_DIR",
+		selfTopicRef: `"clowder:$CLOWDER_TOPIC_ID"`,
 	}
 	if goos == "windows" {
 		v.visualDirVar = "$env:CLOWDER_VISUAL_DIR"
-		v.legacyVisualDirVar = "$env:ORCA_CHAT_SCRATCH_DIR"
 		v.selfTopicRef = `"clowder:$($env:CLOWDER_TOPIC_ID)"`
 		if english {
 			v.winShellNote = " (Windows PowerShell syntax; in Git Bash use `\"$CLOWDER_BIN\"`)"
@@ -408,7 +405,7 @@ func writeSystemRichContentAndFallback(b *strings.Builder, cliEnabled bool, fall
 	b.WriteString(c.richNative)
 	if cliEnabled {
 		b.WriteString(c.richInlineIntro)
-		fmt.Fprintf(b, c.richInlineOpt1Fmt, sv.visualDirVar, sv.legacyVisualDirVar)
+		fmt.Fprintf(b, c.richInlineOpt1Fmt, sv.visualDirVar)
 		b.WriteString(c.richInlineOpt2)
 		b.WriteString(c.richThemeVars)
 		b.WriteString(c.worksHeading)
@@ -421,8 +418,6 @@ func writeSystemRichContentAndFallback(b *strings.Builder, cliEnabled bool, fall
 		b.WriteString(c.subtopicIntro)
 		fmt.Fprintf(b, c.subtopicSpawnFmt, sv.cliCmd)
 		fmt.Fprintf(b, c.subtopicMetaFmt, sv.cliCmd, sv.cliCmd, sv.cliCmd)
-		b.WriteString(c.reloadHeading)
-		fmt.Fprintf(b, c.reloadCmdFmt, sv.cliCmd, sv.cliCmd)
 	}
 	if trimmed := strings.TrimSpace(fallbackInstructions); trimmed != "" {
 		if utf8.RuneCountInString(trimmed) > maxFallbackInstructionsRunes {
@@ -559,59 +554,6 @@ func truncateHeadTailForLocale(s string, maxRunes int, loc i18n.Locale) string {
 	return string(runes[:headLen]) + fmt.Sprintf(c.truncateOmittedFmt, dropped) + string(runes[len(runes)-tailLen:])
 }
 
-func formatCommonsSchema(ddls []string, maxRunes int) string {
-	return formatCommonsSchemaForLocale(ddls, maxRunes, i18n.LocaleZhCN)
-}
-
-func formatCommonsSchemaForLocale(ddls []string, maxRunes int, loc i18n.Locale) string {
-	var cleaned []string
-	for _, ddl := range ddls {
-		if s := strings.TrimSpace(ddl); s != "" {
-			cleaned = append(cleaned, s)
-		}
-	}
-	if len(cleaned) == 0 || maxRunes <= 0 {
-		return ""
-	}
-	var kept []string
-	used := 0
-	for i, ddl := range cleaned {
-		n := utf8.RuneCountInString(ddl)
-		sep := 0
-		if len(kept) > 0 {
-			sep = 1
-		}
-		if used+sep+n > maxRunes {
-			if len(kept) == 0 {
-				kept = append(kept, truncateRunes(ddl, maxRunes))
-				return wrapCommonsSchemaForLocale(kept, len(cleaned)-1, true, loc)
-			}
-			return wrapCommonsSchemaForLocale(kept, len(cleaned)-i, false, loc)
-		}
-		kept = append(kept, ddl)
-		used += sep + n
-	}
-	return wrapCommonsSchemaForLocale(kept, 0, false, loc)
-}
-
-func wrapCommonsSchemaForLocale(kept []string, omitted int, truncatedFirst bool, loc i18n.Locale) string {
-	c := systemCopyForLocale(loc)
-	body := strings.Join(kept, "\n")
-	fence := markdownFence(body)
-	var b strings.Builder
-	b.WriteString(fence)
-	b.WriteString("sql\n")
-	b.WriteString(body)
-	b.WriteString("\n")
-	b.WriteString(fence)
-	if omitted > 0 {
-		fmt.Fprintf(&b, c.schemaOmittedFmt, omitted)
-	} else if truncatedFirst {
-		b.WriteString(c.schemaTruncatedNote)
-	}
-	return b.String()
-}
-
 func truncateRunes(s string, maxRunes int) string {
 	runes := []rune(s)
 	if len(runes) <= maxRunes {
@@ -621,22 +563,4 @@ func truncateRunes(s string, maxRunes int) string {
 		return string(runes[:maxRunes])
 	}
 	return string(runes[:maxRunes-3]) + "..."
-}
-
-func markdownFence(body string) string {
-	longest, cur := 0, 0
-	for _, r := range body {
-		if r == '`' {
-			cur++
-			if cur > longest {
-				longest = cur
-			}
-		} else {
-			cur = 0
-		}
-	}
-	if longest < 3 {
-		return "```"
-	}
-	return strings.Repeat("`", longest+1)
 }

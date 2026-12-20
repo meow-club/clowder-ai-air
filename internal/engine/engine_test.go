@@ -632,12 +632,31 @@ func TestFormatCommonsSchema(t *testing.T) {
 	}
 
 	normal := formatCommonsSchema([]string{
-		"CREATE TABLE user_profile (key TEXT PRIMARY KEY, value TEXT)",
+		`CREATE TABLE user_profile (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d', 'now', 'localtime')), -- inline comment
+			tags TEXT CHECK (json_valid(tags)),
+			FOREIGN KEY (key) REFERENCES other(id),
+			CONSTRAINT uniq_key UNIQUE (key)
+		)`,
 		"CREATE VIEW brief AS SELECT * FROM user_profile",
+		"CREATE VIEW named_view(a, b) AS SELECT key, value FROM user_profile",
+		"CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)",
 	}, maxCommonsSchemaChars)
-	if !strings.HasPrefix(normal, "```sql\n") || !strings.HasSuffix(normal, "\n```") ||
-		!strings.Contains(normal, "CREATE TABLE user_profile") || !strings.Contains(normal, "CREATE VIEW brief") {
-		t.Fatalf("unexpected normal schema formatting:\n%s", normal)
+	for _, want := range []string{
+		"- `user_profile`(key, value, tags)",
+		"- view `brief`",
+		"- view `named_view`(a, b)",
+		"- CREATE VIRTUAL TABLE docs_fts USING fts5(title, body)",
+	} {
+		if !strings.Contains(normal, want) {
+			t.Fatalf("unexpected normal schema formatting (missing %q):\n%s", want, normal)
+		}
+	}
+	for _, unwanted := range []string{"PRIMARY KEY", "FOREIGN KEY", "CONSTRAINT", "strftime"} {
+		if strings.Contains(normal, unwanted) {
+			t.Fatalf("expected DDL constraint %q stripped from compact summary:\n%s", unwanted, normal)
+		}
 	}
 
 	// Budget overflow after first table reports remaining count.
@@ -646,23 +665,23 @@ func TestFormatCommonsSchema(t *testing.T) {
 		"CREATE TABLE t2 (id INT, note TEXT)",
 		"CREATE TABLE t3 (id INT, body TEXT)",
 	}
-	truncated := formatCommonsSchema(ddls, 30)
-	if !strings.Contains(truncated, "CREATE TABLE t1") || strings.Contains(truncated, "CREATE TABLE t2") ||
+	truncated := formatCommonsSchema(ddls, 16)
+	if !strings.Contains(truncated, "`t1`(id)") || strings.Contains(truncated, "`t2`") ||
 		!strings.Contains(truncated, "还有 2 项结构未展开") {
 		t.Fatalf("unexpected truncated schema formatting:\n%s", truncated)
 	}
 
-	// Single oversized UTF-8 DDL truncates safely on rune boundaries.
-	giant := "CREATE TABLE 用户画像 (偏好 TEXT, 说明 TEXT -- " + strings.Repeat("甲乙丙丁", 20) + ")"
-	giantOut := formatCommonsSchema([]string{giant}, 32)
+	// Single oversized UTF-8 table summary truncates safely on rune boundaries.
+	giant := "CREATE TABLE 用户画像 (" + strings.Repeat("甲乙丙丁", 10) + " TEXT, 说明 TEXT)"
+	giantOut := formatCommonsSchema([]string{giant}, 24)
 	if !utf8.ValidString(giantOut) || !strings.Contains(giantOut, "...") || !strings.Contains(giantOut, "部分结构已截断") {
 		t.Fatalf("unexpected giant DDL formatting:\n%s", giantOut)
 	}
 
-	// Triple backticks inside DDL trigger a wider fence.
-	withTicks := formatCommonsSchema([]string{"CREATE TABLE notes (body TEXT -- ```fence```)"}, maxCommonsSchemaChars)
-	if !strings.HasPrefix(withTicks, "````sql\n") || !strings.HasSuffix(withTicks, "\n````") {
-		t.Fatalf("expected 4-backtick fence, got:\n%s", withTicks)
+	// Quoted identifiers with spaces or SQL keywords are preserved cleanly.
+	quoted := formatCommonsSchema([]string{`CREATE TABLE "my table" ("check" TEXT, [primary] INT, ` + "`note`" + ` TEXT)`}, maxCommonsSchemaChars)
+	if quoted != "- `my table`(check, primary, note)" {
+		t.Fatalf("unexpected quoted identifier summary: %q", quoted)
 	}
 }
 
@@ -740,8 +759,8 @@ func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 	eng.Wait()
 	select {
 	case req := <-runs:
-		if !strings.Contains(req.SystemPrompt, "当前共享库表清单") ||
-			!strings.Contains(req.SystemPrompt, "CREATE TABLE user_profile (key TEXT PRIMARY KEY, value TEXT)") {
+		if !strings.Contains(req.SystemPrompt, "当前已有表") ||
+			!strings.Contains(req.SystemPrompt, "- `user_profile`(key, value)") {
 			t.Fatalf("expected shared workspace schema in system prompt, got:\n%s", req.SystemPrompt)
 		}
 	default:

@@ -688,3 +688,52 @@ func TestHistoryPromptEnglishErrorKindLabels(t *testing.T) {
 		t.Fatalf("raw error text leaked into en prompt:\n%s", res.Prompt)
 	}
 }
+
+func TestBuildSystemPromptReasonableBudgetAndNoLegacyVars(t *testing.T) {
+	lead := store.Agent{
+		ID:          "antigravity",
+		Name:        "斑斑",
+		DisplayName: "斑斑",
+		Adapter:     "antigravity",
+		Model:       "gemini-4-neon",
+		Available:   true,
+	}
+	peer := store.Agent{
+		ID:          "codex",
+		Name:        "砚砚",
+		DisplayName: "砚砚",
+		Adapter:     "codex",
+		Model:       "gpt-6.3-astra",
+		Available:   true,
+	}
+	topic := store.Topic{
+		ID:          "t-budget",
+		Title:       "L0 体积预算验证",
+		LeadAgentID: "antigravity",
+	}
+	sampleDDLs := []string{
+		`CREATE TABLE lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, logged_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime')), agent_name TEXT NOT NULL, situation TEXT NOT NULL, did TEXT NOT NULL, should TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)))`,
+		`CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)`,
+	}
+
+	zh := buildSystemPromptForOS(lead, topic, []store.Agent{lead, peer}, true, sampleDDLs, "", TopicLineageContext{}, "darwin")
+	en := buildSystemPromptForOSEn(lead, topic, []store.Agent{lead, peer}, true, sampleDDLs, "", TopicLineageContext{}, "darwin")
+
+	if strings.Contains(zh, "ORCA_CHAT_SCRATCH_DIR") || strings.Contains(en, "ORCA_CHAT_SCRATCH_DIR") {
+		t.Fatalf("expected legacy ORCA_CHAT_SCRATCH_DIR removed from L0 prompt")
+	}
+	if !strings.Contains(zh, "- `lessons`(id, logged_at, agent_name, situation, did, should, tags)") {
+		t.Fatalf("expected compact shared table summary in zh prompt:\n%s", zh)
+	}
+	if !strings.Contains(en, "- `notes`(id, author, content, created_at)") {
+		t.Fatalf("expected compact shared table summary in en prompt:\n%s", en)
+	}
+	// Anti-bloat budget ceiling (preserves full fluency while preventing unbounded growth).
+	const maxCoreBytes = 14000
+	if len(zh) > maxCoreBytes {
+		t.Errorf("zh core L0 prompt grew too large: %d bytes (limit %d)", len(zh), maxCoreBytes)
+	}
+	if len(en) > maxCoreBytes {
+		t.Errorf("en core L0 prompt grew too large: %d bytes (limit %d)", len(en), maxCoreBytes)
+	}
+}
