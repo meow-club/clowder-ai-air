@@ -24,18 +24,26 @@ func retiredDirForApp(appPath string) string {
 	return filepath.Join(filepath.Dir(appPath), retiredDirName)
 }
 
-// RetireMacAppBundle moves an existing macOS .app bundle into a sibling `.clowder-old/<slot>`
-// directory on the same volume instead of deleting it immediately. On macOS, deleting a
-// running app bundle's binary causes syspolicyd to reject child processes spawned by that
-// running instance (breaking in-flight agents and `open -n` during hot handover).
+// RetireMacAppBundle moves an existing macOS .app bundle into a sibling
+// `.clowder-old/<slot>/<AppName>.app` path on the same volume instead of deleting
+// it immediately. Preserving the `.app` bundle directory name and extension lets
+// macOS TCC/LaunchServices continue attributing any draining process inside the
+// retired bundle to "Clowder AI" instead of a bare slot number like "1".
+// Keeping the running bundle on disk also prevents syspolicyd from rejecting
+// child processes spawned during hot handover.
 func RetireMacAppBundle(appPath string) (string, error) {
 	RemoveRetiredMacApps(appPath)
 	dir := retiredDirForApp(appPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	dst := pickRetiredSlot(dir)
+	slotDir := pickRetiredSlot(dir)
+	if err := os.MkdirAll(slotDir, 0o755); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(slotDir, filepath.Base(appPath))
 	if err := os.Rename(appPath, dst); err != nil {
+		_ = os.Remove(slotDir)
 		return "", err
 	}
 	return dst, nil
@@ -144,11 +152,36 @@ func RemoveRetiredMacApps(appPath string) {
 			continue
 		}
 		p := filepath.Join(dir, e.Name())
-		if !macAppBundleInUse(p) {
+		if !retiredMacSlotInUse(p) {
 			_ = os.RemoveAll(p)
 		}
 	}
 	_ = os.Remove(dir) // succeeds only when empty
+}
+
+// retiredMacSlotInUse checks whether a retired slot directory contains a running
+// app bundle, supporting both the current nested layout (`.clowder-old/<slot>/<App>.app`)
+// and legacy flat slots (`.clowder-old/<slot>/Contents/MacOS/...`).
+func retiredMacSlotInUse(slotPath string) bool {
+	if info, err := os.Stat(filepath.Join(slotPath, "Contents", "MacOS")); err == nil && info.IsDir() {
+		return macAppBundleInUse(slotPath)
+	}
+	entries, err := os.ReadDir(slotPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if macAppBundleInUse(filepath.Join(slotPath, e.Name())) {
+			return true
+		}
+	}
+	return false
 }
 
 // macAppBundleInUse reports whether any live process has an executable open inside

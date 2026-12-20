@@ -681,6 +681,7 @@ func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
 	if err := os.Rename(stagedNew, targetAppPath); err != nil {
 		if retiredOld != "" {
 			_ = os.Rename(retiredOld, targetAppPath)
+			_ = os.Remove(filepath.Dir(retiredOld)) // succeeds only when slot dir is empty
 		}
 		return fmt.Errorf("install new app bundle: %w", err)
 	}

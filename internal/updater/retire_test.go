@@ -24,12 +24,19 @@ func TestRetireMacAppBundleKeepsInUseAndCleansUnused(t *testing.T) {
 
 	origInUse := macAppBundleInUse
 	inUse := true
-	macAppBundleInUse = func(string) bool { return inUse }
+	var checkedPaths []string
+	macAppBundleInUse = func(p string) bool {
+		checkedPaths = append(checkedPaths, p)
+		return inUse
+	}
 	defer func() { macAppBundleInUse = origInUse }()
 
 	retired, err := RetireMacAppBundle(appPath)
 	if err != nil {
 		t.Fatalf("RetireMacAppBundle: %v", err)
+	}
+	if filepath.Base(retired) != MacAppName {
+		t.Fatalf("retired bundle must preserve .app bundle name %q, got %q", MacAppName, retired)
 	}
 	if _, err := os.Stat(appPath); !os.IsNotExist(err) {
 		t.Fatalf("expected original app path to be moved aside")
@@ -38,17 +45,38 @@ func TestRetireMacAppBundleKeepsInUseAndCleansUnused(t *testing.T) {
 		t.Fatalf("expected retired bundle at %s: %v", retired, err)
 	}
 
-	// While still in use, RemoveRetiredMacApps must keep it intact.
+	// While still in use, RemoveRetiredMacApps must keep it intact and inspect the nested .app path.
+	checkedPaths = nil
 	RemoveRetiredMacApps(appPath)
 	if _, err := os.Stat(retired); err != nil {
 		t.Fatalf("expected in-use retired bundle to be kept: %v", err)
 	}
+	if len(checkedPaths) != 1 || checkedPaths[0] != retired {
+		t.Fatalf("expected macAppBundleInUse to inspect %q, got %v", retired, checkedPaths)
+	}
 
-	// Once the old process exits, RemoveRetiredMacApps deletes the slot and empty .clowder-old dir.
+	// Seed a legacy flat slot (`.clowder-old/legacy/Contents/MacOS/clowder-desktop`) to ensure
+	// backward-compatible detection and cleanup alongside the new nested layout.
+	legacySlot := filepath.Join(retiredDirForApp(appPath), "legacy")
+	if err := os.MkdirAll(filepath.Join(legacySlot, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacySlot, "Contents", "MacOS", "clowder-desktop"), []byte("legacy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	RemoveRetiredMacApps(appPath)
+	if _, err := os.Stat(legacySlot); err != nil {
+		t.Fatalf("expected in-use legacy flat slot to be kept: %v", err)
+	}
+
+	// Once the old processes exit, RemoveRetiredMacApps deletes both slots and empty .clowder-old dir.
 	inUse = false
 	RemoveRetiredMacApps(appPath)
 	if _, err := os.Stat(retired); !os.IsNotExist(err) {
 		t.Fatalf("expected unused retired bundle to be deleted")
+	}
+	if _, err := os.Stat(legacySlot); !os.IsNotExist(err) {
+		t.Fatalf("expected unused legacy flat slot to be deleted")
 	}
 	if _, err := os.Stat(retiredDirForApp(appPath)); !os.IsNotExist(err) {
 		t.Fatalf("expected empty retired dir to be deleted")
