@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { queuePreview, buildHandoffPreview, formatTooltipExcerpt, hasHandoffGoal, resolveVisibleThenNotify } from "../src/lib/handoffDisplay.ts";
 
@@ -36,4 +38,23 @@ test("queue summary keeps short user text and attachment labels, cleans handoffs
     assert.equal(result.text, "Review a.ts " + "x".repeat(200));
     assert.equal(result.title, result.text.slice(0, 159) + "…");
   }
+});
+
+test("HandoffNotice uses zero-box editorial disclosure with top/bottom hairline rules", () => {
+  const css = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/components/HandoffNotice.css"),
+    "utf8",
+  );
+  assert.doesNotMatch(css, /\.handoff-panel\b/, "expanded handoff must not wrap body in a boxed .handoff-panel");
+  const headMatch = css.match(/\.handoff-head\s*\{([\s\S]*?)\}/);
+  assert.ok(headMatch, "HandoffNotice.css must define .handoff-head");
+  assert.match(headMatch[1], /justify-content:\s*space-between\b/);
+
+  const bodyMatch = css.match(/\.handoff-body\s*\{([\s\S]*?)\}/);
+  assert.ok(bodyMatch, "HandoffNotice.css must define .handoff-body");
+  assert.doesNotMatch(bodyMatch[1], /\bbackground\s*:/, ".handoff-body must stay transparent on paper without gray box fill");
+  assert.match(bodyMatch[1], /border-top:\s*1px solid var\(--hairline\)/);
+  assert.match(bodyMatch[1], /border-bottom:\s*1px solid var\(--hairline\)/);
+  assert.match(bodyMatch[1], /overflow-x:\s*hidden\b/);
+  assert.match(bodyMatch[1], /overflow-y:\s*auto\b/);
 });
