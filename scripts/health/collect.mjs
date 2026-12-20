@@ -20,17 +20,18 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  BOOT_DOCS,
+  COMPLEXITY_BASE,
+  analyzeSourceBuffer,
+  classifyFile,
+  computeComplexityIndex,
+  isComplexityTracked,
+  topModule,
+} from "./analyzer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
-
-const BOOT_DOCS = new Set(["AGENTS.md", "DESIGN.md", "CONTRIBUTING.md"]);
-const COMPLEXITY_BASE = {
-  wFileLoc: 600,
-  longFuncs: 80,
-  coupling: 60,
-  bootKB: 24,
-};
 
 function parseArgs(argv) {
   const args = {
@@ -110,34 +111,6 @@ function normAuthor(name, email) {
   return name || "unknown";
 }
 
-function classifyFile(filePath) {
-  if (filePath.endsWith("_test.go")) return { cat: "go_test", isCode: true };
-  if (filePath.endsWith(".go")) return { cat: "go_biz", isCode: true };
-  if (filePath.startsWith("web/")) {
-    if ((/(\.test\.|\.spec\.|\/tests\/)/.test(filePath)) && /\.(ts|tsx|js|jsx)$/.test(filePath)) {
-      return { cat: "web_test", isCode: true };
-    }
-    if (filePath.startsWith("web/src/") && /\.(ts|tsx|css)$/.test(filePath)) {
-      return { cat: "web_biz", isCode: true };
-    }
-  }
-  return { cat: "other", isCode: false };
-}
-
-function isComplexityTracked(filePath) {
-  if (BOOT_DOCS.has(filePath)) return true;
-  const { cat } = classifyFile(filePath);
-  return cat === "go_biz" || (cat === "web_biz" && !filePath.endsWith(".css"));
-}
-
-function topModule(filePath) {
-  const parts = filePath.split("/");
-  if (parts.length >= 2 && (parts[0] === "internal" || parts[0] === "cmd" || parts[0] === "web")) {
-    return `${parts[0]}/${parts[1]}`;
-  }
-  return parts[0];
-}
-
 function parseRename(rawPath) {
   if (!rawPath.includes(" => ")) return [null, rawPath];
   const m = rawPath.match(/^(.*)\{(.*) => (.*)\}(.*)$/);
@@ -189,72 +162,6 @@ function batchReadGitBlobs(specs) {
     offset += size + 1; // skip trailing \n
   }
   return result;
-}
-
-/**
- * Analyze a single source file buffer for AI complexity signals.
- */
-function analyzeBlob(filePath, buf) {
-  if (!buf) return null;
-  const bytes = buf.length;
-  if (BOOT_DOCS.has(filePath)) {
-    return { bytes, longFuncs: 0, edges: [], states: 0, effects: 0, goFuncDetails: [] };
-  }
-  const text = buf.toString("utf8");
-  const lines = text.split("\n");
-  let longFuncs = 0;
-  const edges = [];
-  const goFuncDetails = [];
-  let states = 0;
-  let effects = 0;
-
-  if (filePath.endsWith(".go") && !filePath.endsWith("_test.go")) {
-    // 1. Go long functions >= 100 lines
-    const starts = [];
-    for (let i = 0; i < lines.length; i++) {
-      if (/^func\s+/.test(lines[i])) starts.push(i);
-    }
-    for (let k = 0; k < starts.length; k++) {
-      const st = starts[k];
-      const en = k + 1 < starts.length ? starts[k + 1] : lines.length;
-      const flen = en - st;
-      if (flen >= 100) {
-        longFuncs++;
-        const sig = lines[st].replace(/^func\s+/, "").replace(/\{.*$/, "").trim();
-        const mName = sig.match(/^(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)/);
-        goFuncDetails.push({
-          name: mName ? mName[1] : sig.slice(0, 32),
-          line: st + 1,
-          loc: flen,
-        });
-      }
-    }
-
-    // 2. Go internal/* cross-package imports
-    if (filePath.startsWith("internal/")) {
-      const srcPkg = filePath.split("/").slice(0, 2).join("/");
-      const reImp = /"[^"]+\/internal\/([^"/]+)/g;
-      let m;
-      const seen = new Set();
-      while ((m = reImp.exec(text)) !== null) {
-        const dstPkg = `internal/${m[1]}`;
-        if (dstPkg !== srcPkg) {
-          const key = `${srcPkg}->${dstPkg}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            edges.push(key);
-          }
-        }
-      }
-    }
-  } else if (filePath.endsWith(".ts") || filePath.endsWith(".tsx")) {
-    const mState = text.match(/\buseState\b/g);
-    const mEff = text.match(/\buseEffect\b/g);
-    states = mState ? mState.length : 0;
-    effects = mEff ? mEff.length : 0;
-  }
-
-  return { bytes, longFuncs, edges, states, effects, goFuncDetails };
 }
 
 function countGoDeps(hash) {
@@ -502,7 +409,7 @@ function main() {
         if (!buf) {
           fileAnalysis.delete(newP);
         } else {
-          const info = analyzeBlob(newP, buf);
+          const info = analyzeSourceBuffer(newP, buf);
           fileAnalysis.set(newP, info);
           if (!BOOT_DOCS.has(newP)) {
             commitWorksetBytes += info.bytes;
@@ -578,12 +485,7 @@ function main() {
     const coupling = edgeSet.size;
     const bootKB = Number((bootBytes / 1024).toFixed(1));
 
-    // Dimensionless geometric mean relative to healthy baseline (1.00x)
-    const rWFile = Math.max(0.2, wFileLoc / COMPLEXITY_BASE.wFileLoc);
-    const rFuncs = Math.max(0.2, Math.max(1, totalLongFuncs) / COMPLEXITY_BASE.longFuncs);
-    const rEdges = Math.max(0.2, Math.max(1, coupling) / COMPLEXITY_BASE.coupling);
-    const rBoot = Math.max(0.2, Math.max(1, bootKB) / COMPLEXITY_BASE.bootKB);
-    const complexity = Number(Math.pow(rWFile * rFuncs * rEdges * rBoot, 0.25).toFixed(2));
+    const complexity = computeComplexityIndex({ wFileLoc, longFuncs: totalLongFuncs, coupling, bootKB });
 
     // Rolling 20-commit working set cognitive load estimate (k tokens)
     if (commitWorksetBytes > 0) {
