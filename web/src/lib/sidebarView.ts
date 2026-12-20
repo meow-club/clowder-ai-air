@@ -243,13 +243,13 @@ export function restoreTopicSortOrders(
 }
 
 export interface ReorderRollbackTracker {
-  inFlight: number;
   latestSeq: number;
+  confirmedSeq: number;
   baseline: Map<string, number> | null;
 }
 
 export function createReorderRollbackTracker(): ReorderRollbackTracker {
-  return { inFlight: 0, latestSeq: 0, baseline: null };
+  return { latestSeq: 0, confirmedSeq: 0, baseline: null };
 }
 
 export function beginReorderAttempt(
@@ -257,7 +257,6 @@ export function beginReorderAttempt(
   currentTopics: Topic[],
 ): number {
   const seq = ++tracker.latestSeq;
-  tracker.inFlight += 1;
   if (!tracker.baseline) {
     tracker.baseline = new Map(currentTopics.map((t) => [t.id, t.sortOrder ?? 0]));
   } else {
@@ -275,7 +274,10 @@ export function settleReorderSuccess(
   seq: number,
   savedTopics: Topic[],
 ): boolean {
-  tracker.inFlight = Math.max(0, tracker.inFlight - 1);
+  if (seq <= tracker.confirmedSeq) {
+    return false;
+  }
+  tracker.confirmedSeq = seq;
   if (seq === tracker.latestSeq) {
     tracker.baseline = null;
     return true;
@@ -292,7 +294,6 @@ export function settleReorderFailure(
   tracker: ReorderRollbackTracker,
   seq: number,
 ): Map<string, number> | null {
-  tracker.inFlight = Math.max(0, tracker.inFlight - 1);
   if (seq !== tracker.latestSeq) {
     return null;
   }

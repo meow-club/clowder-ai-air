@@ -591,6 +591,24 @@ test("reorder rollback tracker reverts consecutive failures to last confirmed or
   assert.equal(settleReorderFailure(t3, b1), null);
   assert.equal(settleReorderSuccess(t3, b2, bca), true);
   assert.equal(t3.baseline, null);
+
+  // Case 4: req2 confirms BCA -> req3 starts -> late req1 success ignored -> req3 fails => rollback to BCA.
+  const cba = [
+    makeTopic({ id: "C", pinned: true, sortOrder: 1 }),
+    makeTopic({ id: "B", pinned: true, sortOrder: 2 }),
+    makeTopic({ id: "A", pinned: true, sortOrder: 3 }),
+  ];
+  const t4 = createReorderRollbackTracker();
+  const c1 = beginReorderAttempt(t4, initial);
+  const c2 = beginReorderAttempt(t4, bac);
+  assert.equal(settleReorderSuccess(t4, c2, bca), true);
+  const c3 = beginReorderAttempt(t4, bca);
+  assert.equal(settleReorderSuccess(t4, c1, bac), false);
+  const rollback4 = settleReorderFailure(t4, c3)!;
+  assert.deepEqual(
+    restoreTopicSortOrders(cba, rollback4).map((t) => t.id),
+    ["B", "C", "A"],
+  );
 });
 
 test("native parent-child tree degrades cleanly when parent or child is extracted as pinned", () => {
