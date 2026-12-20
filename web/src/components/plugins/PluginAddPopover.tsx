@@ -41,6 +41,8 @@ export function PluginAddPopover({
   const popoverRef = useRef<HTMLDivElement>(null);
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const appliedPrefillKeyRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!prefill || prefill.key === appliedPrefillKeyRef.current) return;
@@ -53,17 +55,22 @@ export function PluginAddPopover({
 
   useEffect(() => {
     if (!open) return;
-    requestAnimationFrame(() => sourceInputRef.current?.focus());
+    const raf = requestAnimationFrame(() => sourceInputRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (popoverRef.current?.contains(target) || addBtnRef.current?.contains(target)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -72,7 +79,7 @@ export function PluginAddPopover({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open, addBtnRef, onClose]);
+  }, [open, addBtnRef]);
 
   if (!open) return null;
 

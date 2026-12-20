@@ -149,6 +149,8 @@ export function AccountsSettingsTab({
     [setSelection, state.setNotice, state.setErrMsg],
   );
 
+  const handleCloseAddModal = useCallback(() => setAddModal(null), []);
+
   return (
     <div className="acct-wrap">
       <SettingsHeader
@@ -288,7 +290,7 @@ export function AccountsSettingsTab({
           addableAdapters={addableAdapters}
           providerPresets={providerPresets}
           providerTargets={providerTargets}
-          onClose={() => setAddModal(null)}
+          onClose={handleCloseAddModal}
           onOpenCLITools={onOpenCLITools}
           onApplySnap={state.applySnap}
           onSelectAdapter={(adapterId) => setSelection({ kind: "adapter", id: adapterId })}

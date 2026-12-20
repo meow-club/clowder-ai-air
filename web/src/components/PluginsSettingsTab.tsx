@@ -85,6 +85,8 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
     setAddOpen(true);
   }, []);
 
+  const handleCloseAddPopover = useCallback(() => setAddOpen(false), []);
+
   return (
     <div className="plg-tab-wrap">
       <SettingsHeader
@@ -183,7 +185,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         view={view}
         installing={actions.installing}
         updateBusy={actions.updateBusy}
-        onClose={() => setAddOpen(false)}
+        onClose={handleCloseAddPopover}
         onGoDiscover={() => {
           setAddOpen(false);
           setView("discover");

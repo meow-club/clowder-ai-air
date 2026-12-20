@@ -23,6 +23,7 @@ import {
   type WorkDownloadState,
 } from "../../lib/workDownload";
 import { resolveWorkFileKind } from "../../lib/workFileKind";
+import { buildWorkSyncKey, resolveWorkLiveSyncState } from "../../lib/workPreviewSync";
 import { useContentProvider } from "../PluginViewFrame";
 import { useRelayMediaUrl } from "../RelayImage";
 import { workDetailCacheKey, workTextCacheKey } from "./workFormat";
@@ -74,25 +75,43 @@ export function useWorkPreviewData({
   const downloadControllerRef = useRef<ReturnType<typeof createWorkDownloadController> | null>(null);
   const loadEpochRef = useRef(0);
   const textEpochRef = useRef(0);
+  const prevScopeKeyRef = useRef("");
+  const workRef = useRef<Work | null>(work);
+  workRef.current = work;
+  const selectedVersionRef = useRef<number | null>(selectedVersion);
+  selectedVersionRef.current = selectedVersion;
+  const titleDraftRef = useRef(titleDraft);
+  titleDraftRef.current = titleDraft;
+
+  const scopeKey = `${workId}:${initialVersion ?? ""}:${hostId ?? ""}:${fallbackRef?.workId ?? ""}:${fallbackRef?.version ?? ""}:${retry}`;
+  const initialWorkSyncKey = buildWorkSyncKey(initialWork);
 
   useEffect(() => {
     const epoch = ++loadEpochRef.current;
     let cancelled = false;
     const pinned = fallbackRefRef.current;
-    const cached = pinned
-      ? null
-      : getCached<Work>(workDetailCacheKey(workId, hostId)) ?? initialWorkRef.current ?? null;
-    if (cached) {
-      setWork(cached);
-      setTitleDraft(cached.title);
-      setSelectedVersion(initialVersion ?? cached.latestVersion);
-    } else {
-      setWork(null);
+    const isScopeChange = prevScopeKeyRef.current !== scopeKey;
+    prevScopeKeyRef.current = scopeKey;
+
+    if (isScopeChange) {
+      const cached = pinned
+        ? null
+        : getCached<Work>(workDetailCacheKey(workId, hostId)) ?? initialWorkRef.current ?? null;
+      if (cached) {
+        setWork(cached);
+        setTitleDraft(cached.title);
+        setSelectedVersion(initialVersion ?? cached.latestVersion);
+      } else {
+        setWork(null);
+      }
+      setLoading(true);
+      setError(null);
+    } else if (!workRef.current) {
+      setLoading(true);
     }
-    setLoading(true);
-    setError(null);
+
     void fetchCached(workDetailCacheKey(workId, hostId), () => api.getWork(workId, hostId), {
-      force: Boolean(pinned || retry),
+      force: Boolean(pinned || retry || !isScopeChange),
       bucketPrefix: VIEW_CACHE_KEYS.workDetailPrefix,
       maxBucketEntries: 24,
     })
@@ -103,16 +122,21 @@ export function useWorkPreviewData({
           setError(tr("原版本已失效", "Pinned version unavailable"));
           return;
         }
+        const resolved = resolveWorkLiveSyncState({
+          isScopeChange,
+          prevWork: workRef.current,
+          nextWork: res,
+          curSelectedVersion: selectedVersionRef.current,
+          curTitleDraft: titleDraftRef.current,
+          initialVersion,
+        });
         setWork(res);
-        setTitleDraft(res.title);
-        if (initialVersion && res.versions?.some((v) => v.version === initialVersion)) {
-          setSelectedVersion(initialVersion);
-        } else {
-          setSelectedVersion(res.latestVersion);
-        }
+        setError(null);
+        setTitleDraft(resolved.nextTitleDraft);
+        setSelectedVersion(resolved.nextSelectedVersion);
       })
       .catch((e) => {
-        if (!cancelled && loadEpochRef.current === epoch) {
+        if (!cancelled && loadEpochRef.current === epoch && (isScopeChange || !workRef.current)) {
           setError(e instanceof Error ? e.message : String(e));
         }
       })
@@ -124,7 +148,7 @@ export function useWorkPreviewData({
     return () => {
       cancelled = true;
     };
-  }, [workId, initialVersion, retry, hostId, fallbackRef?.workId, fallbackRef?.version]);
+  }, [workId, initialVersion, retry, hostId, scopeKey, initialWorkSyncKey]);
 
   const versions = fallbackRef
     ? work?.versions?.filter((v) => v.version === initialVersion) ?? []

@@ -78,12 +78,16 @@ export function AddAccountModal({
   const [showAddOutput, setShowAddOutput] = useState(false);
 
   const activeFlowIdRef = useRef("");
+  const flowSessionRef = useRef(0);
+  const mountedRef = useRef(true);
+  const handledTerminalFlowIdRef = useRef("");
   const userToggledAddOutputRef = useRef(false);
 
   const addCap = adapterMap.get(addAdapter) ?? addableAdapters[0];
   const adapterLabel = useCallback((id: string) => adapterMap.get(id)?.label || id, [adapterMap]);
 
   const cancelAddFlow = useCallback(async () => {
+    flowSessionRef.current += 1;
     const fid = activeFlowIdRef.current;
     if (!fid) return;
     activeFlowIdRef.current = "";
@@ -99,20 +103,43 @@ export function AddAccountModal({
     onClose();
   }, [cancelAddFlow, onClose]);
 
+  const latestFlowRef = useRef<LoginFlowSnapshot | null>(addFlow);
+  latestFlowRef.current = addFlow;
+  const addAdapterRef = useRef(addAdapter);
+  addAdapterRef.current = addAdapter;
+  const callbacksRef = useRef({
+    adapterLabel,
+    onReloadAccounts,
+    onNotice,
+    onAccountsChanged,
+    handleClose,
+    L,
+  });
+  callbacksRef.current = {
+    adapterLabel,
+    onReloadAccounts,
+    onNotice,
+    onAccountsChanged,
+    handleClose,
+    L,
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        handleClose();
+        callbacksRef.current.handleClose();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [handleClose]);
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       void cancelAddFlow();
     };
   }, [cancelAddFlow]);
@@ -146,6 +173,8 @@ export function AddAccountModal({
   const startIsolatedLogin = async (methodOverride?: string) => {
     if (!addCap?.installed) return;
     await cancelAddFlow();
+    const session = flowSessionRef.current;
+    if (!mountedRef.current) return;
     setAddErr("");
     setAddBusy(true);
     setLastAddOutput("");
@@ -154,48 +183,34 @@ export function AddAccountModal({
     try {
       const m = methodOverride ?? addMethod;
       const flow = await api.startAddAccount(addAdapter, addAlias.trim(), m);
+      if (!mountedRef.current || flowSessionRef.current !== session) {
+        void api.cancelHarnessLogin(flow.flowId).catch(() => {});
+        return;
+      }
       activeFlowIdRef.current = flow.flowId;
       setAddFlow(flow);
     } catch (e) {
-      setAddErr(e instanceof Error ? e.message : String(e));
+      if (mountedRef.current && flowSessionRef.current === session) {
+        setAddErr(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setAddBusy(false);
+      if (mountedRef.current && flowSessionRef.current === session) {
+        setAddBusy(false);
+      }
     }
   };
 
-  useEffect(() => {
-    if (!addFlow) return;
-    if (addFlow.status !== "starting" && addFlow.status !== "waiting") {
-      if (addFlow.status === "succeeded") {
-        activeFlowIdRef.current = "";
-        void onReloadAccounts(addAdapter, true).then(() => {
-          onNotice(
-            L(
-              `已添加 ${adapterLabel(addAdapter)} 账号${addFlow.account ? `「${addFlow.account}」` : ""}`,
-              `Added ${adapterLabel(addAdapter)} account${addFlow.account ? ` "${addFlow.account}"` : ""}`,
-            ),
-          );
-          onAccountsChanged?.();
-          handleClose();
-        });
-      } else {
-        activeFlowIdRef.current = "";
-        setLastAddOutput(addFlow.output?.trim() || "");
-        if (addFlow.output?.trim() && !userToggledAddOutputRef.current) {
-          setShowAddOutput(true);
-        }
-        setAddErr(
-          addFlow.error || L("授权登录未完成，请重新尝试", "Authorization did not complete. Please try again."),
-        );
-        setAddFlow(null);
-      }
-      return;
-    }
+  const flowId = addFlow?.flowId ?? "";
+  const flowStatus = addFlow?.status ?? "";
+  const isFlowActive = flowStatus === "starting" || flowStatus === "waiting";
 
+  useEffect(() => {
+    if (!flowId || !isFlowActive) return;
     const timer = window.setInterval(() => {
       api
-        .getHarnessLogin(addFlow.flowId)
+        .getHarnessLogin(flowId)
         .then((next) => {
+          if (!mountedRef.current || activeFlowIdRef.current !== flowId) return;
           setAddFlow((prev) => (prev && prev.flowId === next.flowId ? next : prev));
         })
         .catch(() => {
@@ -203,7 +218,45 @@ export function AddAccountModal({
         });
     }, 650);
     return () => window.clearInterval(timer);
-  }, [addFlow, addAdapter, adapterLabel, onReloadAccounts, onNotice, onAccountsChanged, handleClose, L]);
+  }, [flowId, isFlowActive]);
+
+  useEffect(() => {
+    if (!flowId || isFlowActive) return;
+    if (handledTerminalFlowIdRef.current === flowId) return;
+    handledTerminalFlowIdRef.current = flowId;
+    activeFlowIdRef.current = "";
+
+    const flow = latestFlowRef.current;
+    if (flowStatus === "succeeded") {
+      const session = flowSessionRef.current;
+      const adapter = addAdapterRef.current;
+      const accountName = flow?.account;
+      void callbacksRef.current.onReloadAccounts(adapter, true).then(() => {
+        if (!mountedRef.current || flowSessionRef.current !== session) return;
+        const cb = callbacksRef.current;
+        cb.onNotice(
+          cb.L(
+            `已添加 ${cb.adapterLabel(adapter)} 账号${accountName ? `「${accountName}」` : ""}`,
+            `Added ${cb.adapterLabel(adapter)} account${accountName ? ` "${accountName}"` : ""}`,
+          ),
+        );
+        cb.onAccountsChanged?.();
+        cb.handleClose();
+      });
+      return;
+    }
+
+    const out = flow?.output?.trim() || "";
+    setLastAddOutput(out);
+    if (out && !userToggledAddOutputRef.current) {
+      setShowAddOutput(true);
+    }
+    setAddErr(
+      flow?.error ||
+        callbacksRef.current.L("授权登录未完成，请重新尝试", "Authorization did not complete. Please try again."),
+    );
+    setAddFlow(null);
+  }, [flowId, flowStatus, isFlowActive]);
 
   const handleSaveTokenAccount = async () => {
     if (!addToken.trim()) {
