@@ -6,6 +6,16 @@ const (
 	// DefaultSetID is the built-in primary instruction set stored in instructions.md.
 	DefaultSetID = "default"
 
+	// RouterEntryName is the managed MCP server entry written to agents when MCP Router is active.
+	RouterEntryName = "clowder-router"
+
+	RouteModeRouter = "router"
+	RouteModeDirect = "direct"
+
+	AgentRouterModeOnDemand    = "ondemand"
+	AgentRouterModePassthrough = "passthrough"
+	AgentRouterModeDirect      = "direct"
+
 	// BlockBegin and BlockEnd delimit Clowder-managed instruction blocks.
 	BlockBegin = "<!-- clowder:begin · written by clowder from its Library -->"
 	BlockEnd   = "<!-- clowder:end -->"
@@ -17,13 +27,15 @@ const (
 
 // Library is the persisted metadata source of truth stored at <libraryDir>/library.json.
 type Library struct {
-	Version      int                `json:"version,omitempty"`
-	Instructions Instructions       `json:"instructions"`
-	MCP          []MCPServer        `json:"mcp"`
-	Skills       []Skill            `json:"skills"`
-	SkillMode    string             `json:"skillMode,omitempty"` // "link" (default) | "copy"
-	Projects     []*Project         `json:"projects,omitempty"`
-	Applied      map[string]Applied `json:"applied,omitempty"`
+	Version         int                `json:"version,omitempty"`
+	Instructions    Instructions       `json:"instructions"`
+	MCP             []MCPServer        `json:"mcp"`
+	MCPRouter       bool               `json:"mcpRouter,omitempty"`
+	MCPRouterAgents map[string]string  `json:"mcpRouterAgents,omitempty"`
+	Skills          []Skill            `json:"skills"`
+	SkillMode       string             `json:"skillMode,omitempty"` // "link" (default) | "copy"
+	Projects        []*Project         `json:"projects,omitempty"`
+	Applied         map[string]Applied `json:"applied,omitempty"`
 }
 
 // Instructions controls multi-set markdown instructions distributed to agents.
@@ -77,6 +89,7 @@ type MCPServer struct {
 	Disabled       bool              `json:"disabled,omitempty"`
 	PausedAgents   []string          `json:"pausedAgents,omitempty"`
 	Note           string            `json:"note,omitempty"`
+	RouteMode      string            `json:"routeMode,omitempty"` // "" (default) | "router" | "direct"
 }
 
 // Remote reports whether the MCP server connects via HTTP or SSE URL.
@@ -219,6 +232,23 @@ type ProjectView struct {
 	PlacedCount int                 `json:"placedCount"`
 }
 
+// MCPRouterServerInfo reports cached tool count and probe health for one library MCP server.
+type MCPRouterServerInfo struct {
+	ToolCount int    `json:"toolCount"`
+	Status    string `json:"status,omitempty"` // "ready" | "error" | "idle"
+	LastError string `json:"lastError,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// MCPRouterView describes the live MCP Router configuration and cached catalog stats.
+type MCPRouterView struct {
+	Enabled     bool                           `json:"enabled"`
+	EntryName   string                         `json:"entryName"`
+	Agents      map[string]string              `json:"agents,omitempty"`
+	NativeLazy  map[string]bool                `json:"nativeLazy,omitempty"`
+	ServerTools map[string]MCPRouterServerInfo `json:"serverTools,omitempty"`
+}
+
 // View is the full snapshot returned by GET /api/v1/library and `clowder library status --json`.
 type View struct {
 	Dir                   string                 `json:"dir"`
@@ -229,6 +259,7 @@ type View struct {
 	InstrSets             []InstrSetView         `json:"instrSets"`
 	BuiltinInstrTemplates []BuiltinInstrTemplate `json:"builtinInstrTemplates,omitempty"`
 	MCP                   []MCPServer            `json:"mcp"`
+	MCPRouter             MCPRouterView          `json:"mcpRouter"`
 	DiscoveredMCP         []DiscoveredMCP        `json:"discoveredMcp,omitempty"`
 	Skills                []SkillView            `json:"skills"`
 	Projects              []ProjectView          `json:"projects"`

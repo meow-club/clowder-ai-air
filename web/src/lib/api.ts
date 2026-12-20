@@ -2673,6 +2673,29 @@ export const api = {
     req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
+  setLibraryMCPRouter: (enabled: boolean) =>
+    req<LibraryMutationResponse>("/api/v1/library/mcp/router", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  setLibraryMCPRouteMode: (name: string, routeMode: "router" | "direct") =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/route`, {
+      method: "PUT",
+      body: JSON.stringify({ routeMode }),
+    }),
+  setLibraryMCPRouterAgentMode: (agentId: string, mode: "ondemand" | "passthrough" | "direct" | "") =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/router/agents/${encodeURIComponent(agentId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  resetLibraryMCPRouterAgents: () =>
+    req<LibraryMutationResponse>("/api/v1/library/mcp/router/agents/reset", {
+      method: "POST",
+    }),
+  refreshLibraryMCPRouter: () =>
+    req<{ view: LibraryViewData }>("/api/v1/library/mcp/router/refresh", {
+      method: "POST",
+    }),
   importLibrarySkills: (source: string, agents: string[], allAgents = false) =>
     req<LibraryMutationResponse & { imported: LibrarySkill[] }>("/api/v1/library/skills/import", {
       method: "POST",
@@ -3221,6 +3244,22 @@ export interface LibraryMCPServer {
   disabled?: boolean;
   pausedAgents?: string[];
   note?: string;
+  routeMode?: "router" | "direct" | string;
+}
+
+export interface LibraryMCPRouterServerInfo {
+  toolCount: number;
+  status?: "ready" | "error" | "idle" | string;
+  lastError?: string;
+  updatedAt?: string;
+}
+
+export interface LibraryMCPRouterView {
+  enabled: boolean;
+  entryName: string;
+  agents?: Record<string, "ondemand" | "passthrough" | "direct" | string>;
+  nativeLazy?: Record<string, boolean>;
+  serverTools?: Record<string, LibraryMCPRouterServerInfo>;
 }
 
 export interface LibraryDiscoveredMCP {
@@ -3281,6 +3320,7 @@ export interface LibraryViewData {
   instrSets: LibraryInstrSet[];
   builtinInstrTemplates?: LibraryBuiltinInstrTemplate[];
   mcp: LibraryMCPServer[];
+  mcpRouter?: LibraryMCPRouterView;
   discoveredMcp?: LibraryDiscoveredMCP[];
   skills: LibrarySkill[];
   projects: LibraryProject[];

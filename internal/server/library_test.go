@@ -115,6 +115,31 @@ func TestLibraryHTTPWorkflow(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unknown preset, got %d %s", rec.Code, rec.Body.String())
 	}
+
+	// 8. MCP Router HTTP endpoints: toggle on, switch per-server route, switch per-agent mode, reset, MCP initialize
+	rec = doReq(http.MethodPut, "/api/v1/library/mcp/router", map[string]any{"enabled": true})
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"enabled":true`)) {
+		t.Fatalf("PUT library/mcp/router: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPut, "/api/v1/library/mcp/demo-mcp/route", map[string]any{"routeMode": "direct"})
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"routeMode":"direct"`)) {
+		t.Fatalf("PUT library/mcp/demo-mcp/route: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPut, "/api/v1/library/mcp/router/agents/claude", map[string]any{"mode": "direct"})
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"claude":"direct"`)) {
+		t.Fatalf("PUT library/mcp/router/agents/claude: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/library/mcp/router/agents/reset", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST library/mcp/router/agents/reset: %d %s", rec.Code, rec.Body.String())
+	}
+	mcpReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3030/api/v1/mcp/router/codex", bytes.NewReader([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`)))
+	mcpReq.RemoteAddr = "127.0.0.1:43210"
+	mcpRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusOK || !bytes.Contains(mcpRec.Body.Bytes(), []byte(`"clowder-router"`)) {
+		t.Fatalf("POST /api/v1/mcp/router/codex initialize: %d %s", mcpRec.Code, mcpRec.Body.String())
+	}
 }
 
 func TestLibraryDetectionBeforeInjection(t *testing.T) {

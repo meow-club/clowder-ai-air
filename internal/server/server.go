@@ -31,6 +31,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/mcprouter"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
@@ -52,6 +53,8 @@ type Server struct {
 	engine        *engine.Engine
 	runners       *runtime.Registry
 	library       *library.Manager
+	mcpRouterMu   sync.Mutex
+	mcpRouter     *mcprouter.Service
 	companion     *companion.Manager
 	accounts      *accounts.Manager
 	plugins       *plugins.Manager
@@ -302,6 +305,7 @@ func (s *Server) SetDraining() {
 	if s.browser != nil {
 		s.browser.Close()
 	}
+	s.closeMCPRouter()
 	if s.friends != nil {
 		s.friends.Close()
 	}
@@ -339,6 +343,7 @@ func (s *Server) Close() error {
 	if s.browser != nil {
 		s.browser.Close()
 	}
+	s.closeMCPRouter()
 	if s.friends != nil {
 		s.friends.Close()
 	}
@@ -601,10 +606,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/library/instructions/sets/{id}", s.handleDeleteLibraryInstrSet)
 	s.mux.HandleFunc("POST /api/v1/library/instructions/presets/{id}/restore", s.handleRestoreLibraryBuiltinInstrSet)
 	s.mux.HandleFunc("POST /api/v1/library/mcp", s.handleUpsertLibraryMCP)
+	s.mux.HandleFunc("PUT /api/v1/library/mcp/router", s.handleSetLibraryMCPRouter)
+	s.mux.HandleFunc("PUT /api/v1/library/mcp/router/agents/{agent}", s.handleSetLibraryMCPRouterAgent)
+	s.mux.HandleFunc("POST /api/v1/library/mcp/router/agents/reset", s.handleResetLibraryMCPRouterAgents)
+	s.mux.HandleFunc("POST /api/v1/library/mcp/router/refresh", s.handleRefreshLibraryMCPRouter)
 	s.mux.HandleFunc("PUT /api/v1/library/mcp/{name}", s.handleUpsertLibraryMCP)
+	s.mux.HandleFunc("PUT /api/v1/library/mcp/{name}/route", s.handleSetLibraryMCPRouteMode)
 	s.mux.HandleFunc("POST /api/v1/library/mcp/{name}/agents", s.handleSetLibraryMCPAgents)
 	s.mux.HandleFunc("POST /api/v1/library/mcp/{name}/toggle", s.handleToggleLibraryMCP)
 	s.mux.HandleFunc("DELETE /api/v1/library/mcp/{name}", s.handleDeleteLibraryMCP)
+	s.mux.HandleFunc("POST /api/v1/mcp/router", s.handleMCPRouter)
+	s.mux.HandleFunc("POST /api/v1/mcp/router/{agent}", s.handleMCPRouter)
 	s.mux.HandleFunc("POST /api/v1/library/skills/import", s.handleImportLibrarySkills)
 	s.mux.HandleFunc("POST /api/v1/library/skills/{name}/agents", s.handleSetLibrarySkillAgents)
 	s.mux.HandleFunc("PUT /api/v1/library/skills/mode", s.handleSetLibrarySkillMode)

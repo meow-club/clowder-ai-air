@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/browser"
+	"github.com/meow-club/clowder-ai-air/internal/mcprouter"
 	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
@@ -38,8 +39,8 @@ func resolveBrowserAPIURL(explicit, defaultDB string) string {
 func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(out, cliT(
-			"用法:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]\n  clowder mcp memory     [--api http://127.0.0.1:3030]\n  clowder mcp artifacts  [--api http://127.0.0.1:3030]",
-			"Usage:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]\n  clowder mcp memory     [--api http://127.0.0.1:3030]\n  clowder mcp artifacts  [--api http://127.0.0.1:3030]",
+			"用法:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]\n  clowder mcp memory     [--api http://127.0.0.1:3030]\n  clowder mcp artifacts  [--api http://127.0.0.1:3030]\n  clowder mcp router     [--agent <id>] [--api http://127.0.0.1:3030]",
+			"Usage:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]\n  clowder mcp memory     [--api http://127.0.0.1:3030]\n  clowder mcp artifacts  [--api http://127.0.0.1:3030]\n  clowder mcp router     [--agent <id>] [--api http://127.0.0.1:3030]",
 		))
 		return nil
 	}
@@ -76,8 +77,17 @@ func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) err
 			return fmt.Errorf("artifacts MCP requires a loopback API URL")
 		}
 		return mcpstdio.Serve(in, out, base+"/api/v1/artifacts/mcp", mcpstdio.ContextHeadersFromEnv())
+	case "router":
+		fs := flag.NewFlagSet("mcp router", flag.ContinueOnError)
+		agentID := fs.String("agent", "", "Target CLI agent ID")
+		apiURL := fs.String("api", "", "Clowder server base URL")
+		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return mcprouter.ServeStdio(in, out, resolveBrowserAPIURL(*apiURL, *dataPath), *agentID)
 	default:
-		return fmt.Errorf(cliT("未知 MCP 服务 %q（支持 browser, web-search, memory, artifacts）", "unknown mcp server %q (supported: browser, web-search, memory, artifacts)"), args[0])
+		return fmt.Errorf(cliT("未知 MCP 服务 %q（支持 browser, web-search, memory, artifacts, router）", "unknown mcp server %q (supported: browser, web-search, memory, artifacts, router)"), args[0])
 	}
 }
 

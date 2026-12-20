@@ -27,6 +27,9 @@ func validateServerName(name string) error {
 	if !mcpNameRe.MatchString(name) {
 		return fmt.Errorf("invalid MCP server name %q (use letters, digits, ., _, -; max 64 chars)", name)
 	}
+	if strings.EqualFold(name, RouterEntryName) {
+		return fmt.Errorf("MCP server name %q is reserved for Clowder MCP Router", RouterEntryName)
+	}
 	return nil
 }
 
@@ -59,16 +62,42 @@ func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 
 	for _, g := range groups {
 		t := g.primary
+		memberIDs := make([]string, 0, len(g.members))
+		for _, member := range g.members {
+			memberIDs = append(memberIDs, member.ID)
+		}
+		agentMode := EffectiveAgentRouterMode(lib, t.ID, memberIDs...)
+		useRouter := lib.MCPRouter && agentMode != AgentRouterModeDirect
+
 		desired := map[string]MCPServer{}
+		hasRouted := false
 		for _, srv := range lib.MCP {
 			if srv.Disabled {
 				continue
 			}
+			assigned := false
 			for _, member := range g.members {
 				if srv.AllAgents || slices.Contains(srv.Agents, member.ID) {
-					desired[srv.Name] = srv
+					assigned = true
 					break
 				}
+			}
+			if !assigned {
+				continue
+			}
+			if useRouter && srv.EffectiveRouteMode() == RouteModeRouter {
+				hasRouted = true
+				continue
+			}
+			desired[srv.Name] = srv
+		}
+		if hasRouted {
+			desired[RouterEntryName] = MCPServer{
+				Name:      RouterEntryName,
+				Transport: "stdio",
+				Command:   m.resolvedClowderBin(),
+				Args:      []string{"mcp", "router", "--agent", t.ID},
+				Local:     true,
 			}
 		}
 
@@ -973,7 +1002,7 @@ func (m *Manager) discoverUnmanagedMCP(lib *Library, targets []*Target) []Discov
 
 		found := readAgentMCPServers(t.MCPPath, t.MCPFormat)
 		for _, srv := range found {
-			if known[srv.Name] {
+			if known[srv.Name] || strings.EqualFold(srv.Name, RouterEntryName) {
 				continue
 			}
 			// Skip Codex internal synthetic entries

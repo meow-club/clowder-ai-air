@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookOpen,
   Brain,
   Check,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Download,
@@ -12,11 +14,13 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  Layers,
   Pencil,
   Plug,
   Plus,
   RefreshCw,
   RotateCcw,
+  Router,
   Search,
   Sparkles,
   Terminal,
@@ -58,6 +62,7 @@ import { NumberField } from "./NumberField";
 import { SearchField } from "./SearchField";
 import { SelectField, type SelectOption } from "./SelectField";
 import "./LibraryView.css";
+import "./LibraryRouter.css";
 import "./LibraryModals.css";
 
 function getMcpTransportOptions(L: <T>(zh: T, en: T) => T): SelectOption<"stdio" | "http" | "sse">[] {
@@ -186,6 +191,8 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
   const [skillPreview, setSkillPreview] = useState<{ name: string; content: string } | null>(null);
 
   // MCP state
+  const [routerSubpage, setRouterSubpage] = useState(false);
+  const [routerRefreshing, setRouterRefreshing] = useState(false);
   const [mcpFormOpen, setMcpFormOpen] = useState(false);
   const [mcpEditingName, setMcpEditingName] = useState<string | null>(null);
   const [mcpName, setMcpName] = useState("");
@@ -592,8 +599,33 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
     [applyView],
   );
 
+  const effectiveRouteMode = useCallback((srv: LibraryMCPServer): "router" | "direct" => {
+    if (srv.routeMode === "direct") return "direct";
+    if (srv.routeMode === "router") return "router";
+    return srv.name === "clowder-browser" ? "direct" : "router";
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "mcp") setRouterSubpage(false);
+  }, [tab]);
+
+  const handleRefreshRouterCatalog = useCallback(async () => {
+    setRouterRefreshing(true);
+    setNotice(null);
+    try {
+      const res = await api.refreshLibraryMCPRouter();
+      applyView(res.view, false);
+      setNotice({ kind: "ok", text: L("已刷新聚合路由工具目录", "Refreshed MCP router tool catalog") });
+    } catch (e) {
+      setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setRouterRefreshing(false);
+    }
+  }, [applyView, L]);
+
   const instrTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canInstructions), [data]);
   const mcpTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canMcp), [data]);
+  const mcpTargetGroups = useMemo(() => groupTwinTargets(mcpTargets), [mcpTargets]);
   const memoryServer = data?.mcp.find((m) => m.name === "clowder-memory");
   const summaryStatus = memorySummary(memoryConfig, agents);
   const memoryIssue = data?.problems?.find((p) => p.kind === "mcp" &&
@@ -805,6 +837,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
       headers: mcpTransport !== "stdio" ? parseKVLines(mcpHeadersText) : undefined,
       ...mcpScope,
       disabled: data?.mcp.find((m) => m.name === mcpEditingName)?.disabled,
+      routeMode: data?.mcp.find((m) => m.name === mcpEditingName)?.routeMode,
       note: mcpNote.trim() || undefined,
       local: mcpLocal,
     };
@@ -1824,7 +1857,148 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
               )}
 
               {/* ============ TAB 3: MCP SERVERS ============ */}
-              {tab === "mcp" && (
+              {tab === "mcp" && (() => {
+                const routerView = data.mcpRouter;
+                const routerEnabled = Boolean(routerView?.enabled);
+                const routerAgents = routerView?.agents ?? {};
+                const nativeLazy = routerView?.nativeLazy ?? {};
+                const serverTools = routerView?.serverTools ?? {};
+                const activeServers = data.mcp.filter((m) => !m.disabled);
+                const routedServers = activeServers.filter((m) => effectiveRouteMode(m) === "router");
+                const directServers = activeServers.filter((m) => effectiveRouteMode(m) === "direct");
+                const cachedRoutedTools = routedServers.reduce(
+                  (sum, m) => sum + (serverTools[m.name]?.toolCount ?? 0),
+                  0,
+                );
+                const onDemandGroupCount = mcpTargetGroups.filter(
+                  (g) => (routerAgents[g.primary.id] ?? "ondemand") === "ondemand",
+                ).length;
+
+                if (routerSubpage && routerEnabled) {
+                  return (
+                    <>
+                      <div className="lib-subpage-head">
+                        <button
+                          type="button"
+                          className="lib-subpage-back"
+                          onClick={() => setRouterSubpage(false)}
+                        >
+                          <ChevronLeft size={14} />
+                          <span>MCP</span>
+                        </button>
+                        <span className="lib-subpage-crumb">/</span>
+                        <span className="lib-subpage-title">{L("按端路由策略", "Per-Agent Routing")}</span>
+                        <span className="lib-group-right">
+                          <button
+                            type="button"
+                            className="lib-btn is-ghost"
+                            disabled={busy}
+                            onClick={() =>
+                              void runMutation(
+                                () => api.resetLibraryMCPRouterAgents(),
+                                L("已恢复推荐默认策略", "Reset agent routing to defaults"),
+                              )
+                            }
+                          >
+                            {L("恢复推荐默认", "Reset defaults")}
+                          </button>
+                        </span>
+                      </div>
+
+                      <p className="lib-intro" style={{ marginTop: 0 }}>
+                        {L(
+                          "决定每个本机 CLI 如何接收库内 MCP：无原生懒加载的端推荐「按需搜索」，只暴露 find_tools + call_tool；自带懒加载的端可选「聚合透传」或「全部直连」。",
+                          "Choose how each local CLI receives library MCPs: CLIs without native lazy loading work best with On-Demand (find_tools + call_tool); lazy-loading CLIs can use Passthrough or Direct.",
+                        )}
+                      </p>
+
+                      <div className="lib-card">
+                        {mcpTargetGroups.length === 0 ? (
+                          <div className="lib-empty">
+                            <b>{L("未检测到支持 MCP 的本机 CLI", "No MCP-capable local CLIs detected")}</b>
+                          </div>
+                        ) : (
+                          mcpTargetGroups.map((g) => {
+                            const id = g.primary.id;
+                            const mode = (routerAgents[id] as "ondemand" | "passthrough" | "direct" | undefined) ??
+                              (nativeLazy[id] ? "passthrough" : "ondemand");
+                            const isLazy = Boolean(nativeLazy[id]);
+                            const assigned = activeServers.filter(
+                              (s) => s.allAgents || g.ids.some((gid) => s.agents.includes(gid)),
+                            );
+                            const routedForAgent = mode === "direct" ? [] : assigned.filter((s) => effectiveRouteMode(s) === "router");
+                            const directForAgent = mode === "direct" ? assigned : assigned.filter((s) => effectiveRouteMode(s) === "direct");
+                            const configEntries = directForAgent.length + (routedForAgent.length > 0 ? 1 : 0);
+                            const knownTools = routedForAgent.reduce((sum, s) => sum + (serverTools[s.name]?.toolCount ?? 0), 0);
+
+                            return (
+                              <div key={g.key} className="lib-row">
+                                <span className="lib-glyph" style={{ background: "transparent" }}>
+                                  <AgentBrandIcon
+                                    id={id}
+                                    name={g.primary.name}
+                                    iconUrl={g.primary.iconUrl}
+                                    size={18}
+                                  />
+                                </span>
+                                <div className="lib-who">
+                                  <div className="lib-name-line">
+                                    <span className="lib-name">{g.label}</span>
+                                    <span className="lib-tag">
+                                      {isLazy
+                                        ? L("原生懒加载", "Native lazy-load")
+                                        : L("全量注入工具定义", "Full schema injection")}
+                                    </span>
+                                  </div>
+                                  <div className="lib-sub">
+                                    {mode === "direct"
+                                      ? L(
+                                          `写入 ${configEntries} 条直连配置`,
+                                          `Writes ${configEntries} direct entry(s)`,
+                                        )
+                                      : L(
+                                          `写入 ${configEntries} 条配置 · 聚合 ${routedForAgent.length} 服务${knownTools > 0 ? `（${knownTools} 工具）` : ""}${directForAgent.length > 0 ? ` · 直连 ${directForAgent.length} 服务` : ""}`,
+                                          `Writes ${configEntries} entry(s) · ${routedForAgent.length} routed${knownTools > 0 ? ` (${knownTools} tools)` : ""}${directForAgent.length > 0 ? ` · ${directForAgent.length} direct` : ""}`,
+                                        )}
+                                  </div>
+                                </div>
+                                <div className="lib-row-end">
+                                  <div
+                                    className="lib-mode-seg"
+                                    role="radiogroup"
+                                    aria-label={L(`${g.label} 路由策略`, `${g.label} routing mode`)}
+                                  >
+                                    {(
+                                      [
+                                        { id: "ondemand", label: L("按需搜索", "On-demand") },
+                                        { id: "passthrough", label: L("聚合透传", "Passthrough") },
+                                        { id: "direct", label: L("全部直连", "Direct") },
+                                      ] as const
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        disabled={busy}
+                                        className={`lib-mode-seg-btn${mode === opt.id ? " is-active" : ""}`}
+                                        onClick={() =>
+                                          void runMutation(() => api.setLibraryMCPRouterAgentMode(id, opt.id))
+                                        }
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  );
+                }
+
+                return (
                 <>
                   <p className="lib-intro">
                     {L(
@@ -1833,9 +2007,120 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                     )}
                   </p>
 
-                  <div className="lib-group-head" style={{ marginTop: 0 }}>
+                  {/* MCP Router top compact card (Plan A) */}
+                  <div className="lib-card">
+                    <div className="lib-router-row">
+                      <span className={`lib-glyph${routerEnabled ? " is-router-on" : ""}`}>
+                        <Router size={14} />
+                      </span>
+                      <div className="lib-who">
+                        <div className="lib-name-line">
+                          <span className="lib-name">{L("MCP 聚合路由", "MCP Router")}</span>
+                          {routerEnabled ? (
+                            <span className="lib-tag is-green">
+                              {cachedRoutedTools > 0
+                                ? L(
+                                    `已收拢 ${routedServers.length} 服务 · ${cachedRoutedTools} 工具`,
+                                    `${routedServers.length} routed · ${cachedRoutedTools} tools`,
+                                  )
+                                : L(
+                                    `已收拢 ${routedServers.length} 服务`,
+                                    `${routedServers.length} routed`,
+                                  )}
+                            </span>
+                          ) : (
+                            <span className="lib-tag">{L("已关闭 · 全员直连", "Off · All direct")}</span>
+                          )}
+                        </div>
+                        <div className="lib-sub">
+                          {routerEnabled
+                            ? L(
+                                `共享进程池按需拉起；${onDemandGroupCount} 个端按需检索（find_tools），${directServers.length} 个服务保持直连`,
+                                `Shared process pool on demand; ${onDemandGroupCount} agent(s) search via find_tools, ${directServers.length} server(s) kept direct`,
+                              )
+                            : L(
+                                "开启后将多个 MCP 收进单入口并支持按需检索，避免无懒加载端上下文膨胀",
+                                "Collapse multiple MCP servers behind one router with on-demand tool search to save context",
+                              )}
+                        </div>
+                      </div>
+                      <div className="lib-row-end">
+                        {routerEnabled && (
+                          <>
+                            <div
+                              className="lib-router-dots"
+                              title={L("点亮图标为走聚合路由的端，灰显为全部直连", "Lit icons use MCP Router; dimmed icons stay direct")}
+                            >
+                              {mcpTargetGroups.map((g) => {
+                                const agMode = routerAgents[g.primary.id] ?? (nativeLazy[g.primary.id] ? "passthrough" : "ondemand");
+                                return (
+                                  <span
+                                    key={g.key}
+                                    className={`lib-router-dot${agMode === "direct" ? " is-direct" : ""}`}
+                                    title={`${g.label}: ${agMode}`}
+                                  >
+                                    <AgentBrandIcon
+                                      id={g.primary.id}
+                                      name={g.primary.name}
+                                      iconUrl={g.primary.iconUrl}
+                                      size={14}
+                                    />
+                                  </span>
+                                );
+                              })}
+                            </div>
+                            <button
+                              type="button"
+                              className="lib-btn"
+                              onClick={() => setRouterSubpage(true)}
+                            >
+                              <span>{L("按端配置", "Per-agent")}</span>
+                              <ChevronRight size={13} />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={routerEnabled}
+                          aria-label={L("开关 MCP 聚合路由", "Toggle MCP Router")}
+                          className={`lib-switch${routerEnabled ? " is-on" : ""}`}
+                          disabled={busy}
+                          onClick={() => {
+                            const next = !routerEnabled;
+                            if (!next) setRouterSubpage(false);
+                            void runMutation(
+                              () => api.setLibraryMCPRouter(next),
+                              next
+                                ? L("已开启 MCP 聚合路由并同步至本机端", "Enabled MCP Router and synced")
+                                : L("已关闭 MCP 聚合路由并恢复直连配置", "Disabled MCP Router and restored direct entries"),
+                            );
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="lib-group-head">
                     <span className="lib-group-label">{L("库内服务器", "Library Servers")}</span>
+                    {routerEnabled && (
+                      <span className="lib-group-note">
+                        {L("点击行尾标签可一键切换「进路由 / 直连」", "Click a row pill to switch between Router and Direct")}
+                      </span>
+                    )}
                     <span className="lib-group-right">
+                      {routerEnabled && (
+                        <button
+                          type="button"
+                          className="lib-btn is-ghost"
+                          disabled={busy || routerRefreshing}
+                          title={L("重新探测已收进路由的服务工具目录", "Re-probe tool catalog for routed servers")}
+                          onClick={() => void handleRefreshRouterCatalog()}
+                        >
+                          <RefreshCw size={12} className={routerRefreshing ? "spin" : undefined} />
+                          <span>{routerRefreshing ? L("刷新中…", "Refreshing…") : L("刷新目录", "Refresh catalog")}</span>
+                        </button>
+                      )}
                       <button type="button" className="lib-btn" onClick={() => openNewMCPForm()}>
                         <Plus size={13} />
                         <span>{L("添加 MCP", "Add MCP")}</span>
@@ -1856,6 +2141,8 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         const isArtifacts = srv === artifacts;
                         const isBuiltInMemory = srv.name === "clowder-memory";
                         const isBuiltInSearch = srv.name === "clowder-web-search";
+                        const routeMode = effectiveRouteMode(srv);
+                        const toolInfo = serverTools[srv.name];
                         const manage = isBuiltInBrowser ? () => {
                           setBrowserOpen(true);
                           document.getElementById("lib-built-in-browser")?.scrollIntoView({ block: "start" });
@@ -1902,6 +2189,16 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                     {srv.name}
                                   </span>
                                   <span className="lib-tag">{srv.transport}</span>
+                                  {routerEnabled && routeMode === "router" && toolInfo && toolInfo.toolCount > 0 && (
+                                    <span className="lib-tag">
+                                      {L(`${toolInfo.toolCount} 工具`, `${toolInfo.toolCount} tools`)}
+                                    </span>
+                                  )}
+                                  {routerEnabled && routeMode === "router" && toolInfo?.status === "error" && (
+                                    <span className="lib-tag is-warn" title={toolInfo.lastError || L("探测失败", "Probe failed")}>
+                                      {L("目录探测失败", "Probe failed")}
+                                    </span>
+                                  )}
                                   {isBuiltInMemory && memoryTags}
                                   {isBuiltInBrowser && browserStatus && (
                                     <span
@@ -1993,6 +2290,30 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                     <Trash2 size={13} />
                                   </button>
                                 </div>
+
+                                {routerEnabled && !srv.disabled && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    className={`lib-route-pill${routeMode === "router" ? " is-router" : " is-direct"}`}
+                                    title={
+                                      routeMode === "router"
+                                        ? L("已收进聚合路由 · 点击改为直连暴露", "Routed via MCP Router · Click to switch to Direct")
+                                        : L("直连写入各端配置 · 点击收进聚合路由", "Written directly to agents · Click to fold into Router")
+                                    }
+                                    onClick={() =>
+                                      void runMutation(() =>
+                                        api.setLibraryMCPRouteMode(
+                                          srv.name,
+                                          routeMode === "router" ? "direct" : "router",
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    {routeMode === "router" ? <Layers size={12} /> : <ArrowUpRight size={12} />}
+                                    <span>{routeMode === "router" ? L("进路由", "Routed") : L("直连", "Direct")}</span>
+                                  </button>
+                                )}
 
                                 <button
                                   type="button"
@@ -2459,7 +2780,8 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                     );
                   })()}
                 </>
-              )}
+                );
+              })()}
 
               {/* ============ TAB 4: PROJECTS ============ */}
               {tab === "projects" && (

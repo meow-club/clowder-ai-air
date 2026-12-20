@@ -517,6 +517,8 @@ func runLibraryInstructions(mgr *library.Manager, args []string, in io.Reader, o
 		}
 		fmt.Fprintf(out, "已恢复内置指令集: %s (%s)\n", restored.Name, restored.ID)
 		return printSyncResult(out, res, false)
+	case "router":
+		return runLibraryMCPRouter(mgr, rest, out)
 	case "rm", "delete":
 		if len(rest) < 1 {
 			return fmt.Errorf("usage: clowder library instructions rm <id>")
@@ -550,7 +552,11 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 			return err
 		}
 		for _, s := range view.MCP {
-			fmt.Fprintf(out, "%-20s %-6s agents=[%s]\n", s.Name, s.Transport, resourceScope(s.Agents, s.AllAgents))
+			if view.MCPRouter.Enabled {
+				fmt.Fprintf(out, "%-20s %-6s %-7s agents=[%s]\n", s.Name, s.Transport, s.EffectiveRouteMode(), resourceScope(s.Agents, s.AllAgents))
+			} else {
+				fmt.Fprintf(out, "%-20s %-6s agents=[%s]\n", s.Name, s.Transport, resourceScope(s.Agents, s.AllAgents))
+			}
 		}
 		return nil
 	}
@@ -660,6 +666,8 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 			return err
 		}
 		return printSyncResult(out, res, false)
+	case "router":
+		return runLibraryMCPRouter(mgr, rest, out)
 	case "rm", "delete":
 		if len(rest) < 1 {
 			return fmt.Errorf("usage: clowder library mcp rm <name>")
@@ -671,6 +679,61 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 		return printSyncResult(out, res, false)
 	default:
 		return fmt.Errorf("unknown mcp subcommand %q", sub)
+	}
+}
+
+func runLibraryMCPRouter(mgr *library.Manager, args []string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "status" {
+		view, err := mgr.View()
+		if err != nil {
+			return err
+		}
+		state := "off"
+		if view.MCPRouter.Enabled {
+			state = "on"
+		}
+		fmt.Fprintf(out, "MCP Router: %s (entry: %s)\n", state, view.MCPRouter.EntryName)
+		for _, t := range view.Targets {
+			if !t.Installed || !t.CanMCP {
+				continue
+			}
+			fmt.Fprintf(out, "  agent %-12s mode=%s\n", t.ID, view.MCPRouter.Agents[t.ID])
+		}
+		return nil
+	}
+	switch args[0] {
+	case "on", "off":
+		res, err := mgr.SetMCPRouter(args[0] == "on")
+		if err != nil {
+			return err
+		}
+		return printSyncResult(out, res, false)
+	case "server":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: clowder library mcp router server <name> <router|direct>")
+		}
+		res, err := mgr.SetMCPRouterServerMode(args[1], args[2])
+		if err != nil {
+			return err
+		}
+		return printSyncResult(out, res, false)
+	case "agent":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: clowder library mcp router agent <agentId> <ondemand|passthrough|direct|default>")
+		}
+		res, err := mgr.SetMCPRouterAgentMode(args[1], args[2])
+		if err != nil {
+			return err
+		}
+		return printSyncResult(out, res, false)
+	case "reset":
+		res, err := mgr.ResetMCPRouterAgentModes()
+		if err != nil {
+			return err
+		}
+		return printSyncResult(out, res, false)
+	default:
+		return fmt.Errorf("usage: clowder library mcp router [status|on|off|server <name> <router|direct>|agent <id> <ondemand|passthrough|direct|default>|reset]")
 	}
 }
 
@@ -728,6 +791,8 @@ func runLibrarySkill(mgr *library.Manager, args []string, out io.Writer) error {
 			return err
 		}
 		return printSyncResult(out, res, false)
+	case "router":
+		return runLibraryMCPRouter(mgr, rest, out)
 	case "rm", "delete":
 		fs := flag.NewFlagSet("library skill rm", flag.ContinueOnError)
 		noBackup := fs.Bool("no-backup", false, "Delete without backup")

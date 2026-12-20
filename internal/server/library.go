@@ -8,6 +8,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/mcprouter"
 )
 
 func writeLibError(w http.ResponseWriter, status int, msg string) {
@@ -16,24 +17,48 @@ func writeLibError(w http.ResponseWriter, status int, msg string) {
 
 func (s *Server) SetLibraryManager(mgr *library.Manager) {
 	if mgr != nil {
+		s.closeMCPRouter()
 		s.library = mgr
+		mgr.SetClowderBin(s.browserBinPath())
 		if s.engine != nil {
 			s.engine.SetFallbackInstructionsResolver(mgr.FallbackInstructionsForRuntime)
 		}
 		if s.companion != nil {
 			s.companion.SetLibraryManager(mgr)
 		}
+		_ = s.routerSvc()
 	}
 }
 
 func (s *Server) libMgr() *library.Manager {
 	if s.library == nil {
 		s.library = library.NewManager(library.DefaultDirForDB(""))
+		s.library.SetClowderBin(s.browserBinPath())
 	}
 	return s.library
 }
 
+func (s *Server) routerSvc() *mcprouter.Service {
+	s.mcpRouterMu.Lock()
+	defer s.mcpRouterMu.Unlock()
+	if s.mcpRouter == nil {
+		s.mcpRouter = mcprouter.NewService(s.libMgr())
+	}
+	return s.mcpRouter
+}
+
+func (s *Server) closeMCPRouter() {
+	s.mcpRouterMu.Lock()
+	r := s.mcpRouter
+	s.mcpRouter = nil
+	s.mcpRouterMu.Unlock()
+	if r != nil {
+		r.Close()
+	}
+}
+
 func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
+	_ = s.routerSvc()
 	view, err := s.libMgr().View()
 	if err != nil {
 		writeLibError(w, http.StatusInternalServerError, err.Error())
@@ -258,6 +283,86 @@ func (s *Server) handleDeleteLibraryMCP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibraryMCPRouter(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	_ = s.routerSvc()
+	res, err := s.libMgr().SetMCPRouter(body.Enabled)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibraryMCPRouteMode(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		RouteMode string `json:"routeMode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	_ = s.routerSvc()
+	res, err := s.libMgr().SetMCPRouterServerMode(name, body.RouteMode)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibraryMCPRouterAgent(w http.ResponseWriter, r *http.Request) {
+	agentID := r.PathValue("agent")
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	_ = s.routerSvc()
+	res, err := s.libMgr().SetMCPRouterAgentMode(agentID, body.Mode)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleResetLibraryMCPRouterAgents(w http.ResponseWriter, r *http.Request) {
+	_ = s.routerSvc()
+	res, err := s.libMgr().ResetMCPRouterAgentModes()
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleRefreshLibraryMCPRouter(w http.ResponseWriter, r *http.Request) {
+	if err := s.routerSvc().Refresh(r.Context()); err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"view": view})
+}
+
+func (s *Server) handleMCPRouter(w http.ResponseWriter, r *http.Request) {
+	s.routerSvc().ServeMCP(w, r)
 }
 
 // ============================================================================

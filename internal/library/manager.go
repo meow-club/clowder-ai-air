@@ -20,12 +20,31 @@ import (
 
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.
 type Manager struct {
-	mu        sync.Mutex
-	problems  []Problem
-	dir       string // e.g. ~/.clowder-l/library
-	homeDir   string // user home dir (overridable in tests)
-	magpieDir string // default ~/.config/magpie (overridable in tests)
-	usePATH   bool   // whether DetectTargets checks PATH (false in isolated tests)
+	mu             sync.Mutex
+	problems       []Problem
+	dir            string // e.g. ~/.clowder-l/library
+	homeDir        string // user home dir (overridable in tests)
+	magpieDir      string // default ~/.config/magpie (overridable in tests)
+	usePATH        bool   // whether DetectTargets checks PATH (false in isolated tests)
+	clowderBin     string
+	onRouterChange func()
+	routerStatsFn  func() map[string]MCPRouterServerInfo
+}
+
+// SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
+func (m *Manager) SetClowderBin(bin string) {
+	m.mu.Lock()
+	m.clowderBin = strings.TrimSpace(bin)
+	m.mu.Unlock()
+}
+
+// SetRouterHooks registers callbacks so the MCP router runtime stays synchronized with library mutations
+// and can report cached server tool counts into View().
+func (m *Manager) SetRouterHooks(onChange func(), statsFn func() map[string]MCPRouterServerInfo) {
+	m.mu.Lock()
+	m.onRouterChange = onChange
+	m.routerStatsFn = statsFn
+	m.mu.Unlock()
 }
 
 // Options customizes Manager paths (mostly for testing).
@@ -357,6 +376,7 @@ func (m *Manager) View() (View, error) {
 		InstrSets:             sets,
 		BuiltinInstrTemplates: BuiltinInstructionTemplates(),
 		MCP:                   mcpList,
+		MCPRouter:             m.buildRouterViewLocked(lib, allTargets),
 		DiscoveredMCP:         m.discoverUnmanagedMCP(lib, allTargets),
 		Skills:                skills,
 		Projects:              projects,
@@ -618,15 +638,23 @@ func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 		srv.URL = ""
 		srv.Headers = nil
 	}
+	if normRoute, err := NormalizeRouteMode(srv.RouteMode); err != nil {
+		return SyncResult{}, err
+	} else {
+		srv.RouteMode = normRoute
+	}
 	srv.Agents = resourceAgents(srv.Agents, srv.AllAgents)
 
-	return m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(func(lib *Library) error {
 		for i, existing := range lib.MCP {
 			if existing.Name == srv.Name {
 				if builtin {
 					srv.AllAgents, srv.Agents = existing.AllAgents, existing.Agents
 					if !srv.AllAgents && existing.Disabled && len(srv.Agents) == 0 {
 						srv.Agents = existing.PausedAgents
+					}
+					if srv.RouteMode == "" {
+						srv.RouteMode = existing.RouteMode
 					}
 				}
 				lib.MCP[i] = srv
@@ -636,11 +664,15 @@ func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 		lib.MCP = append(lib.MCP, srv)
 		return nil
 	})
+	if err == nil {
+		m.notifyRouterChanged()
+	}
+	return res, err
 }
 
 func (m *Manager) SetMCPAgents(name string, agents []string, all bool) (SyncResult, error) {
 	cleaned := resourceAgents(agents, all)
-	return m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(func(lib *Library) error {
 		for i := range lib.MCP {
 			if lib.MCP[i].Name == name {
 				lib.MCP[i].AllAgents = all
@@ -654,10 +686,14 @@ func (m *Manager) SetMCPAgents(name string, agents []string, all bool) (SyncResu
 		}
 		return fmt.Errorf("MCP server %q not found", name)
 	})
+	if err == nil {
+		m.notifyRouterChanged()
+	}
+	return res, err
 }
 
 func (m *Manager) ToggleMCP(name string, enabled bool) (SyncResult, error) {
-	return m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(func(lib *Library) error {
 		for i := range lib.MCP {
 			if lib.MCP[i].Name != name {
 				continue
@@ -679,10 +715,14 @@ func (m *Manager) ToggleMCP(name string, enabled bool) (SyncResult, error) {
 		}
 		return fmt.Errorf("MCP server %q not found", name)
 	})
+	if err == nil {
+		m.notifyRouterChanged()
+	}
+	return res, err
 }
 
 func (m *Manager) DeleteMCP(name string) (SyncResult, error) {
-	return m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(func(lib *Library) error {
 		idx := -1
 		for i, s := range lib.MCP {
 			if s.Name == name {
@@ -699,6 +739,10 @@ func (m *Manager) DeleteMCP(name string) (SyncResult, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		m.notifyRouterChanged()
+	}
+	return res, err
 }
 
 // ============================================================================
