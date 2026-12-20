@@ -1,0 +1,459 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn bool) {
+	e := tr.e
+	task := tr.task
+
+	tr.stopFlusher()
+	msg, initialSeq, rawReply, finalThinking, finalTools, segHasProgress, didSplit, allSegMsgIDs := tr.seg.finish()
+	cleanReply := strings.TrimSpace(rawReply)
+
+	e.mu.Lock()
+	turnPingReason := tr.slot.pingReason
+	turnProposedApproval := tr.slot.proposedApproval
+	act := tr.slot.pendingAction
+	explicit := act != nil && (act.Action == "handoff" || act.Action == "parallel")
+	suppressReturn = turnProposedApproval || turnPingReason != "" || explicit
+	tr.slot.pendingAction = nil
+	cancelReason := tr.slot.cancelReason
+	cancelTopicNote := tr.slot.cancelTopicNote
+	tr.slot.cancelReason = ""
+	tr.slot.cancelTopicNote = ""
+	e.mu.Unlock()
+
+	if didSplit && !segHasProgress && tr.errText == "" && tr.ctx.Err() == nil {
+		if tr.tryDiscardEmptySplitTail(msg, allSegMsgIDs, act, explicit, turnProposedApproval) {
+			return store.StatusComplete, suppressReturn
+		}
+	}
+
+	wallMS, ttftMS, resolvedModel, usage := tr.buildFinalUsage()
+
+	msg.Content = cleanReply
+	msg.Thinking = finalThinking
+	msg.ToolEvents = finalTools
+	msg.Action = act
+	msg.PingReason = turnPingReason
+	msg.Usage = usage
+	msg.PreserveSeq = segHasProgress
+
+	totalRetries := tr.transientRetries + tr.emptyReplyRetries
+	tr.applyFinalStatus(&msg, cancelReason, resolvedModel, wallMS, ttftMS, totalRetries, act, turnPingReason)
+	status = msg.Status
+
+	if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
+		msg = finalized
+	} else {
+		_ = e.store.UpdateMessage(context.Background(), msg)
+	}
+	e.unregisterStream(msg.ID)
+
+	tr.persistSessionBinding(msg, initialSeq, didSplit, allSegMsgIDs)
+
+	e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
+	e.mu.Lock()
+	hasQueued := len(tr.slot.queue) > 0
+	e.mu.Unlock()
+	if !(msg.Status == store.StatusInterrupted && hasQueued) {
+		e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": tr.agent.ID, "status": "idle"}})
+	}
+
+	// Failure bubbles directly to human ("出错了").
+	if msg.Status == store.StatusError {
+		e.updateTopicStatus(task.topicID, store.TopicError, formatTopicErrorNote(tr.agent.DisplayName, tr.errPhase, tr.finalCls, tr.errText, totalRetries))
+		if tr.finalCls.Kind == ErrorKindAuth {
+			e.broker.Publish(task.topicID, SSEEvent{
+				Type: "auth_required",
+				Data: map[string]any{
+					"topicId":   task.topicID,
+					"messageId": msg.ID,
+					"agentId":   tr.agent.ID,
+					"agentName": tr.agent.DisplayName,
+					"adapter":   tr.agent.Adapter,
+					"error":     msg.ErrorText,
+				},
+			})
+		}
+		return status, suppressReturn
+	}
+	if msg.Status == store.StatusInterrupted && cancelTopicNote != "" && tr.channel != store.ChannelDM {
+		ctxBg := context.Background()
+		if curTopic, tErr := e.store.GetTopic(ctxBg, task.topicID); tErr == nil && !curTopic.Archived {
+			if updated, uErr := e.store.UpdateTopicStatus(ctxBg, task.topicID, store.TopicNeedsReply, cancelTopicNote, cancelTopicNote); uErr == nil {
+				e.publishTopicUpdated(updated)
+			}
+		}
+	}
+	if msg.Status != store.StatusComplete || tr.ctx.Err() != nil {
+		return status, suppressReturn
+	}
+
+	if tr.channel == store.ChannelDM {
+		tr.mirrorQuietDMReply(msg)
+		e.settleTopicWhenIdle(task.topicID, tr.agent.ID, "")
+		return status, suppressReturn
+	}
+
+	if act != nil && act.Title != "" {
+		e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
+	}
+
+	// Post-completion trigger chain: explicit action -> optional single-handoff return -> quiet idle.
+	if task.parallel == nil || explicit {
+		e.handlePostCompletionWithReturn(task.topicID, tr.agent, msg, tr.allAgents, task.returnToAgentID, turnProposedApproval)
+	}
+	return status, suppressReturn
+}
+
+// tryDiscardEmptySplitTail cleans up an empty trailing segment created when a
+// mid-turn steer opened a fresh segment right as the runtime exited cleanly.
+func (tr *turnRunner) tryDiscardEmptySplitTail(
+	msg store.Message,
+	allSegMsgIDs []string,
+	act *store.ActionIntent,
+	explicit bool,
+	turnProposedApproval bool,
+) bool {
+	e := tr.e
+	task := tr.task
+
+	freshTail, gErr := e.store.GetMessage(context.Background(), msg.ID)
+	if gErr != nil || len(freshTail.WorkRefs) > 0 {
+		return false
+	}
+	if dErr := e.store.DeleteMessage(context.Background(), msg.ID); dErr != nil {
+		return false
+	}
+
+	e.unregisterStream(msg.ID)
+	if !tr.retriedFresh && tr.initialRequestedSessID != "" && tr.newSessID != "" && tr.newSessID != tr.initialRequestedSessID {
+		_ = e.store.ClearAgentSession(context.Background(), task.topicID, tr.agent.ID)
+	}
+	seenBatch := make([]string, 0, len(tr.promptRes.DeliveredMessageIDs)+len(allSegMsgIDs))
+	seenBatch = append(seenBatch, tr.promptRes.DeliveredMessageIDs...)
+	for _, id := range allSegMsgIDs {
+		if id != "" && id != msg.ID {
+			seenBatch = append(seenBatch, id)
+		}
+	}
+	_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, tr.agent.ID, seenBatch)
+	_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+		TopicID:         task.topicID,
+		AgentID:         tr.agent.ID,
+		CLISessionID:    tr.newSessID,
+		LastSeenSeq:     tr.seenAtStart,
+		LastEffort:      tr.recordedLastEffort,
+		LastContextHash: tr.snapshot.hash,
+	})
+	e.broker.Publish(task.topicID, SSEEvent{Type: "message_deleted", Data: map[string]any{"messageId": msg.ID}})
+	e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": tr.agent.ID, "status": "idle"}})
+	if tr.channel == store.ChannelPublic && act != nil {
+		if act.Title != "" {
+			e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
+		}
+		var prevMsg store.Message
+		for i := len(allSegMsgIDs) - 1; i >= 0; i-- {
+			pid := allSegMsgIDs[i]
+			if pid == "" || pid == msg.ID {
+				continue
+			}
+			if loaded, lErr := e.store.GetMessage(context.Background(), pid); lErr == nil {
+				prevMsg = loaded
+				break
+			}
+		}
+		if prevMsg.ID != "" {
+			prevMsg.Action = act
+			_ = e.store.UpdateMessage(context.Background(), prevMsg)
+			e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: prevMsg})
+			if task.parallel == nil || explicit {
+				e.handlePostCompletionWithReturn(task.topicID, tr.agent, prevMsg, tr.allAgents, task.returnToAgentID, turnProposedApproval)
+			}
+			return true
+		}
+	}
+	e.settleTopicWhenIdle(task.topicID, tr.agent.ID, "")
+	return true
+}
+
+func (tr *turnRunner) buildFinalUsage() (wallMS int64, ttftMS int64, resolvedModel string, usage *store.Usage) {
+	wallMS = time.Since(tr.turnStart).Milliseconds()
+	if wallMS < 0 {
+		wallMS = 0
+	}
+	if !tr.firstContentAt.IsZero() && !tr.firstContentAt.Before(tr.turnStart) {
+		ttftMS = tr.firstContentAt.Sub(tr.turnStart).Milliseconds()
+	}
+	resolvedModel = strings.TrimSpace(tr.observedModel)
+	if resolvedModel == "" {
+		resolvedModel = strings.TrimSpace(tr.agent.Model)
+	}
+	reqModel := strings.TrimSpace(tr.reroutedFromModel)
+	if reqModel == "" {
+		reqModel = tr.requestedModel
+	}
+	finalEffort := strings.TrimSpace(tr.observedEffort)
+	if finalEffort == "" {
+		finalEffort = strings.TrimSpace(tr.effectiveEffort)
+	}
+	finalEffortSource := tr.effortSource
+	if finalEffort != "" && finalEffortSource == "" {
+		finalEffortSource = "default"
+	}
+	if tr.hasAccUsage {
+		u := tr.accUsage
+		usage = &u
+	} else {
+		usage = &store.Usage{}
+	}
+	if resolvedModel != "" {
+		usage.Model = resolvedModel
+	}
+	if reqModel != "" {
+		usage.RequestedModel = reqModel
+	}
+	if finalEffort != "" {
+		usage.ReasoningEffort = finalEffort
+		usage.EffortSource = finalEffortSource
+	}
+	if usage.Adapter == "" {
+		usage.Adapter = strings.TrimSpace(tr.agent.Adapter)
+	}
+	if usage.Account == "" && tr.executedAccount != "" {
+		usage.Account = tr.executedAccount
+	}
+	if usage.DurationMS <= 0 {
+		usage.DurationMS = wallMS
+	}
+	if usage.TTFTMS <= 0 && ttftMS > 0 {
+		usage.TTFTMS = ttftMS
+	}
+	usage.ToolCalls = tr.toolUseCount
+	return wallMS, ttftMS, resolvedModel, usage
+}
+
+func (tr *turnRunner) applyFinalStatus(
+	msg *store.Message,
+	cancelReason, resolvedModel string,
+	wallMS, ttftMS int64,
+	totalRetries int,
+	act *store.ActionIntent,
+	turnPingReason string,
+) {
+	switch {
+	case tr.ctx.Err() != nil:
+		msg.Status = store.StatusInterrupted
+		if cancelReason != "" {
+			msg.ErrorText = cancelReason
+		} else {
+			msg.ErrorText = tr.errText
+		}
+		applog.Info("engine", "turn.interrupted",
+			"topic", applog.ShortID(tr.task.topicID),
+			"agent", tr.agent.ID,
+			"adapter", tr.agent.Adapter,
+			"dur", time.Duration(wallMS)*time.Millisecond,
+			"tools", tr.toolUseCount,
+			"reason", msg.ErrorText,
+		)
+	case tr.errText != "":
+		msg.Status = store.StatusError
+		msg.ErrorText = formatErrorForUser(tr.finalCls, tr.errText, totalRetries)
+		if tr.finalCls.Kind == ErrorKindAuth {
+			tr.e.notifyAuthFailure(tr.agent, tr.finalCls.Summary)
+		}
+		applog.Error("engine", "turn.fail",
+			"topic", applog.ShortID(tr.task.topicID),
+			"agent", tr.agent.ID,
+			"adapter", tr.agent.Adapter,
+			"model", resolvedModel,
+			"phase", tr.errPhase,
+			"kind", tr.finalCls.Kind,
+			"retries", totalRetries,
+			"dur", time.Duration(wallMS)*time.Millisecond,
+			"tools", tr.toolUseCount,
+			"err", tr.errText,
+		)
+	default:
+		msg.Status = store.StatusComplete
+		msg.ErrorText = ""
+		tr.e.notifyTurnSuccess(tr.agent)
+		if tr.channel != store.ChannelDM {
+			tr.e.notifyMemory(memoryEvent{
+				Kind:          "turn",
+				TopicID:       tr.task.topicID,
+				AgentID:       tr.agent.ID,
+				Project:       tr.cwd,
+				Channel:       string(tr.channel),
+				MessageID:     msg.ID,
+				UserText:      tr.task.trigger.Content,
+				AssistantText: msg.Content,
+			})
+		}
+		actName := ""
+		if act != nil {
+			actName = act.Action
+		}
+		applog.Info("engine", "turn.done",
+			"topic", applog.ShortID(tr.task.topicID),
+			"agent", tr.agent.ID,
+			"adapter", tr.agent.Adapter,
+			"model", resolvedModel,
+			"dur", time.Duration(wallMS)*time.Millisecond,
+			"ttft", time.Duration(ttftMS)*time.Millisecond,
+			"tools", tr.toolUseCount,
+			"retries", totalRetries,
+			"action", actName,
+			"ping", turnPingReason != "",
+		)
+	}
+}
+
+func (tr *turnRunner) persistSessionBinding(msg store.Message, initialSeq int64, didSplit bool, allSegMsgIDs []string) {
+	e := tr.e
+	task := tr.task
+
+	watermark := tr.seenAtStart
+	if !didSplit && msg.Seq == initialSeq && msg.Seq > watermark {
+		watermark = msg.Seq
+	}
+	if msg.Status == store.StatusComplete {
+		// If the CLI silently replaced the session ID mid-flight instead of resuming,
+		// drop stale seen markers so the new CLI session recovers prior topic history next turn.
+		if !tr.retriedFresh && tr.initialRequestedSessID != "" && tr.newSessID != "" && tr.newSessID != tr.initialRequestedSessID {
+			_ = e.store.ClearAgentSession(context.Background(), task.topicID, tr.agent.ID)
+		}
+		seenBatch := make([]string, 0, len(tr.promptRes.DeliveredMessageIDs)+len(allSegMsgIDs))
+		seenBatch = append(seenBatch, tr.promptRes.DeliveredMessageIDs...)
+		for _, id := range allSegMsgIDs {
+			if id != "" {
+				seenBatch = append(seenBatch, id)
+			}
+		}
+		_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, tr.agent.ID, seenBatch)
+		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+			TopicID:         task.topicID,
+			AgentID:         tr.agent.ID,
+			CLISessionID:    tr.newSessID,
+			LastSeenSeq:     watermark,
+			LastEffort:      tr.recordedLastEffort,
+			LastContextHash: tr.snapshot.hash,
+		})
+	} else if tr.hasModelProgress && tr.newSessID != "" && !tr.finalCls.SessionExpired {
+		// Preserve valid CLI session binding when a turn fails or is interrupted AFTER
+		// making progress, so a human follow-up ("继续") resumes instead of starting blank.
+		if len(tr.promptRes.DeliveredMessageIDs) > 0 {
+			_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, tr.agent.ID, tr.promptRes.DeliveredMessageIDs)
+		}
+		preserveWatermark := tr.sess.LastSeenSeq
+		if tr.seenAtStart > preserveWatermark {
+			preserveWatermark = tr.seenAtStart
+		}
+		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+			TopicID:         task.topicID,
+			AgentID:         tr.agent.ID,
+			CLISessionID:    tr.newSessID,
+			LastSeenSeq:     preserveWatermark,
+			LastEffort:      tr.recordedLastEffort,
+			LastContextHash: tr.snapshot.hash,
+		})
+	} else if msg.Status == store.StatusError && !tr.hasModelProgress && !tr.finalCls.SessionExpired && tr.initialRequestedSessID != "" && tr.persistedSessID != tr.initialRequestedSessID {
+		// Restore the previously known good CLI session ID if a zero-progress failed attempt
+		// emitted a different temporary session ID before failing.
+		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+			TopicID:      task.topicID,
+			AgentID:      tr.agent.ID,
+			CLISessionID: tr.initialRequestedSessID,
+			LastSeenSeq:  tr.sess.LastSeenSeq,
+			LastEffort:   tr.sessLastEffort,
+		})
+	}
+}
+
+// mirrorQuietDMReply handles quiet DM turn completion: if the original peer is
+// still running and we haven't already called `peer send` to them, steer our
+// reply straight back (and mirror cross-topic replies into the origin topic).
+func (tr *turnRunner) mirrorQuietDMReply(msg store.Message) {
+	e := tr.e
+	task := tr.task
+
+	if task.replyToAgentID == "" || strings.TrimSpace(msg.Content) == "" {
+		return
+	}
+	replyTopicID := task.topicID
+	isCrossReply := false
+	if task.replyToTopicID != "" && task.replyToTopicID != task.topicID {
+		replyTopicID = task.replyToTopicID
+		isCrossReply = true
+	}
+	e.mu.Lock()
+	alreadySent := tr.slot.dmSentTargets[slotKey{topicID: replyTopicID, agentID: task.replyToAgentID}]
+	e.mu.Unlock()
+	if alreadySent {
+		return
+	}
+
+	replyBody := strings.TrimSpace(msg.Content)
+	if isCrossReply {
+		backMsg, backErr := e.store.CreateMessage(context.Background(), store.Message{
+			TopicID:          replyTopicID,
+			Channel:          store.ChannelDM,
+			SenderType:       store.SenderAgent,
+			SenderName:       tr.agent.DisplayName,
+			AgentID:          tr.agent.ID,
+			RecipientAgentID: task.replyToAgentID,
+			PeerTopicID:      task.topicID,
+			PeerTopicTitle:   tr.tp.Title,
+			PeerDirection:    store.PeerDirIn,
+			Content:          replyBody,
+			Status:           store.StatusComplete,
+			HopDepth:         task.hopDepth,
+		})
+		if backErr == nil {
+			e.broker.Publish(replyTopicID, SSEEvent{Type: "message_created", Data: backMsg})
+			if e.isAgentActive(replyTopicID, task.replyToAgentID) {
+				var replySteer string
+				if i18n.IsEnglish(tr.turnLocale) {
+					replySteer = fmt.Sprintf(
+						"[Cross-topic DM Reply · from %s (@%s) in topic \"%s\" (%s)]\n%s",
+						tr.agent.DisplayName, tr.agent.ID, tr.tp.Title, task.topicID, replyBody,
+					)
+				} else {
+					replySteer = fmt.Sprintf(
+						"[跨话题私聊回复 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s",
+						tr.tp.Title, task.topicID, tr.agent.DisplayName, tr.agent.ID, replyBody,
+					)
+				}
+				_, _ = e.trySteerActive(replyTopicID, task.replyToAgentID, replySteer, backMsg.ID, nil)
+			}
+		}
+		return
+	}
+
+	if e.isAgentActive(task.topicID, task.replyToAgentID) {
+		var replySteer string
+		if i18n.IsEnglish(tr.turnLocale) {
+			replySteer = fmt.Sprintf(
+				"[Peer DM Reply · from %s (@%s)]\n%s",
+				tr.agent.DisplayName, tr.agent.ID, replyBody,
+			)
+		} else {
+			replySteer = fmt.Sprintf(
+				"[同伴私聊回复 · 来自 %s (@%s)]\n%s",
+				tr.agent.DisplayName, tr.agent.ID, replyBody,
+			)
+		}
+		_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.ID, nil)
+	}
+}

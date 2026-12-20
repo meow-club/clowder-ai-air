@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -610,3 +612,254 @@ func lastNonEmptyLine(s string) string {
 	}
 	return ""
 }
+
+func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, error) {
+	content := strings.TrimSpace(in.Content)
+	if content == "" {
+		return PeerDMResult{}, errors.New("DM content cannot be empty")
+	}
+
+	targetTopicID := strings.TrimSpace(in.TopicID)
+	fromTopicID := strings.TrimSpace(in.FromTopicID)
+	if fromTopicID == "" {
+		fromTopicID = targetTopicID
+	}
+	isCrossTopic := fromTopicID != targetTopicID
+
+	toTopic, err := e.store.GetTopic(ctx, targetTopicID)
+	if err != nil {
+		return PeerDMResult{}, err
+	}
+	if toTopic.Archived {
+		return PeerDMResult{}, errors.New("目标话题已归档，无法发送私聊（如需查阅请使用 clowder peer peek）")
+	}
+	var fromTopic store.Topic
+	if isCrossTopic {
+		fromTopic, err = e.store.GetTopic(ctx, fromTopicID)
+		if err != nil {
+			return PeerDMResult{}, err
+		}
+	} else {
+		fromTopic = toTopic
+	}
+
+	agents, err := e.listResolvedAgents(ctx)
+	if err != nil {
+		return PeerDMResult{}, err
+	}
+
+	fromID := resolveSingleAgent(in.FromAgentID, agents)
+	if fromID == "" {
+		return PeerDMResult{}, fmt.Errorf("unknown sender agent %q", in.FromAgentID)
+	}
+	toID := resolveSingleAgent(in.ToAgentID, agents)
+	if toID == "" {
+		return PeerDMResult{}, fmt.Errorf("unknown target agent %q", in.ToAgentID)
+	}
+	if !isCrossTopic && fromID == toID {
+		return PeerDMResult{}, errors.New("cannot send a peer DM to yourself in the same topic")
+	}
+
+	if fromTopic.DMCountUsed >= MaxDMsPerTurn {
+		return PeerDMResult{}, fmt.Errorf("%w（单轮最多 %d 条，请回到主对话汇报或使用 \"$CLOWDER_BIN\" ping 主动 @ 人类）", ErrDMQuotaReached, MaxDMsPerTurn)
+	}
+	if isCrossTopic && toTopic.DMCountUsed >= MaxDMsPerTurn {
+		return PeerDMResult{}, fmt.Errorf("%w（目标话题本轮私聊配额已达上限 %d 条，请稍后再试或回到主对话汇报）", ErrDMQuotaReached, MaxDMsPerTurn)
+	}
+
+	// Cross-topic hop fuse: prevent unbounded A <-> B ping-pong across topics.
+	senderHop := 0
+	e.mu.Lock()
+	if s := e.slots[slotKey{topicID: fromTopic.ID, agentID: fromID}]; s != nil && s.busy {
+		senderHop = s.hopDepth
+	}
+	e.mu.Unlock()
+	nextHop := 0
+	if isCrossTopic {
+		if senderHop >= MaxCrossTopicDMHops {
+			return PeerDMResult{}, fmt.Errorf("%w（跨话题自动接力已达 %d 跳上限，请回到主对话汇报或联系人类）", ErrDMQuotaReached, MaxCrossTopicDMHops)
+		}
+		nextHop = senderHop + 1
+	}
+
+	fromTopic.DMCountUsed++
+	if _, err := e.store.UpdateTopic(ctx, fromTopic); err != nil {
+		return PeerDMResult{}, err
+	}
+	if isCrossTopic {
+		toTopic.DMCountUsed++
+		if _, err := e.store.UpdateTopic(ctx, toTopic); err != nil {
+			return PeerDMResult{}, err
+		}
+	}
+
+	var fromAgent, toAgent store.Agent
+	for _, a := range agents {
+		if a.ID == fromID {
+			fromAgent = a
+		}
+		if a.ID == toID {
+			toAgent = a
+		}
+	}
+
+	// Record that the sender actively sent a DM to (toTopic, toID) during this turn so we don't duplicate on turn end.
+	e.mu.Lock()
+	if s := e.slots[slotKey{topicID: fromTopic.ID, agentID: fromID}]; s != nil && s.busy {
+		if s.dmSentTargets == nil {
+			s.dmSentTargets = map[slotKey]bool{}
+		}
+		s.dmSentTargets[slotKey{topicID: toTopic.ID, agentID: toID}] = true
+	}
+	e.mu.Unlock()
+
+	var outMsg *store.Message
+	if isCrossTopic {
+		createdOut, err := e.store.CreateMessage(ctx, store.Message{
+			TopicID:          fromTopic.ID,
+			Channel:          store.ChannelDM,
+			SenderType:       store.SenderAgent,
+			SenderName:       fromAgent.DisplayName,
+			AgentID:          fromID,
+			RecipientAgentID: toID,
+			PeerTopicID:      toTopic.ID,
+			PeerTopicTitle:   toTopic.Title,
+			PeerDirection:    store.PeerDirOut,
+			Content:          content,
+			Status:           store.StatusComplete,
+			HopDepth:         nextHop,
+		})
+		if err != nil {
+			return PeerDMResult{}, err
+		}
+		e.broker.Publish(fromTopic.ID, SSEEvent{Type: "message_created", Data: createdOut})
+		outMsg = &createdOut
+	}
+
+	inRecord := store.Message{
+		TopicID:          toTopic.ID,
+		Channel:          store.ChannelDM,
+		SenderType:       store.SenderAgent,
+		SenderName:       fromAgent.DisplayName,
+		AgentID:          fromID,
+		RecipientAgentID: toID,
+		Content:          content,
+		Status:           store.StatusComplete,
+		HopDepth:         nextHop,
+	}
+	if isCrossTopic {
+		inRecord.PeerTopicID = fromTopic.ID
+		inRecord.PeerTopicTitle = fromTopic.Title
+		inRecord.PeerDirection = store.PeerDirIn
+	}
+	dmMsg, err := e.store.CreateMessage(ctx, inRecord)
+	if err != nil {
+		return PeerDMResult{}, err
+	}
+	e.broker.Publish(toTopic.ID, SSEEvent{Type: "message_created", Data: dmMsg})
+
+	dmLoc := e.resolvedLocale(ctx)
+	var steerText string
+	if isCrossTopic {
+		if i18n.IsEnglish(dmLoc) {
+			steerText = fmt.Sprintf(
+				"[Cross-topic DM · from %s (@%s) in topic \"%s\" (%s)]\n%s\n\n(To reply without cluttering either main chat, run: \"$CLOWDER_BIN\" peer send %s --topic %s \"your reply\")",
+				fromAgent.DisplayName, fromAgent.ID, fromTopic.Title, fromTopic.ID, content, fromAgent.ID, fromTopic.ID,
+			)
+		} else {
+			steerText = fmt.Sprintf(
+				"[跨话题私聊 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s\n\n（如需回复且不刷屏两边主对话，请运行：\"$CLOWDER_BIN\" peer send %s --topic %s \"你的回复\"）",
+				fromTopic.Title, fromTopic.ID, fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID, fromTopic.ID,
+			)
+		}
+	} else {
+		if i18n.IsEnglish(dmLoc) {
+			steerText = fmt.Sprintf(
+				"[Peer DM · from %s (@%s)]\n%s\n\n(To reply briefly without cluttering main chat, run: \"$CLOWDER_BIN\" peer send %s \"your reply\")",
+				fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID,
+			)
+		} else {
+			steerText = fmt.Sprintf(
+				"[同伴私聊 · 来自 %s (@%s)]\n%s\n\n（如需简短回复且不刷屏主对话，请运行：\"$CLOWDER_BIN\" peer send %s \"你的回复\"）",
+				fromAgent.DisplayName, fromAgent.ID, content, fromAgent.ID,
+			)
+		}
+	}
+
+	replyToTopicID := ""
+	replyToTopicTitle := ""
+	if isCrossTopic {
+		replyToTopicID = fromTopic.ID
+		replyToTopicTitle = fromTopic.Title
+	}
+
+	if e.isAgentActive(toTopic.ID, toID) {
+		if ok, _ := e.trySteerActive(toTopic.ID, toID, steerText, dmMsg.ID, nil); ok {
+			return PeerDMResult{
+				Message:    dmMsg,
+				OutMessage: outMsg,
+				Delivered:  "steered",
+				ToAgentID:  toAgent.ID,
+				CrossTopic: isCrossTopic,
+			}, nil
+		}
+		// Adapter does not support Steer or turn just closed -> enqueue quiet DM follow-up.
+		if err := e.enqueue(queuedTask{
+			topicID:           toTopic.ID,
+			agentID:           toID,
+			trigger:           dmMsg,
+			hopDepth:          nextHop,
+			replyChannel:      store.ChannelDM,
+			replyToAgentID:    fromID,
+			replyToTopicID:    replyToTopicID,
+			replyToTopicTitle: replyToTopicTitle,
+		}); err != nil {
+			return PeerDMResult{}, err
+		}
+		return PeerDMResult{
+			Message:    dmMsg,
+			OutMessage: outMsg,
+			Delivered:  "queued",
+			ToAgentID:  toAgent.ID,
+			CrossTopic: isCrossTopic,
+		}, nil
+	}
+
+	if err := e.enqueue(queuedTask{
+		topicID:           toTopic.ID,
+		agentID:           toID,
+		trigger:           dmMsg,
+		hopDepth:          nextHop,
+		replyChannel:      store.ChannelDM,
+		replyToAgentID:    fromID,
+		replyToTopicID:    replyToTopicID,
+		replyToTopicTitle: replyToTopicTitle,
+	}); err != nil {
+		return PeerDMResult{}, err
+	}
+	return PeerDMResult{
+		Message:    dmMsg,
+		OutMessage: outMsg,
+		Delivered:  "woken",
+		ToAgentID:  toAgent.ID,
+		CrossTopic: isCrossTopic,
+	}, nil
+}
+
+// PingHuman lets an agent explicitly @ the human via `$CLOWDER_BIN ping "<reason>"`,
+// actively moving the topic into `needs_reply` ("待我回复").
+// Normal agent replies without PingHuman stay in `idle` with an unread badge.
+
+func (e *Engine) isAgentInActiveDMTurn(topicID, agentID string) bool {
+	if strings.TrimSpace(agentID) == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.slots[slotKey{topicID: topicID, agentID: strings.TrimSpace(agentID)}]
+	return s != nil && s.busy && s.activeChannel == store.ChannelDM
+}
+
+// SetTopicTitle updates a topic title on behalf of an agent (when fromAgentID != "")
+// or manually (when fromAgentID == ""). Agent updates never overwrite a manually set
+// title, returning applied=false in that case.
