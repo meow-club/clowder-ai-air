@@ -1,5 +1,79 @@
 [
   {
+    "version": "2.0.32",
+    "date": "2026-12-20",
+    "items": [
+      {
+        "category": "feature",
+        "text": "新增 OpenCode Go 服务商，可查看三个时间窗口的订阅额度。订阅额度图表还会根据历史采样估算额度用尽时间。"
+      },
+      {
+        "category": "feature",
+        "text": "内置 Clowder Artifacts MCP，成员可直接将成品交到作品库。"
+      },
+      {
+        "category": "feature",
+        "text": "Codex 成员可单独选择快速（Fast）、标准或跟随 CLI 的速度模式。"
+      },
+      {
+        "category": "feature",
+        "text": "存储页支持批量清理已合入的工作树，移除失败时可查看原因。"
+      },
+      {
+        "category": "feature",
+        "text": "Windows 任务栏未读角标重新绘制，可在设置中关闭桌面未读计数。"
+      },
+      {
+        "category": "improvement",
+        "text": "设置窗口扩大至 1120×820，减少滚动。Windows 桌面端停用持续播放的状态动画，降低渲染开销。"
+      },
+      {
+        "category": "improvement",
+        "text": "资源库选择「全部」后会自动包含新增的 CLI，也可固定选择或停用。"
+      },
+      {
+        "category": "improvement",
+        "text": "对话中高亮 HTTP 链接，历史记录会标出中断或失败的回合。"
+      },
+      {
+        "category": "improvement",
+        "text": "减少流式回复期间的数据库重复写入。"
+      },
+      {
+        "category": "fix",
+        "text": "修复侧栏项目话题计数和已归档列表错误包含日常话题的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Windows 任务栏角标刷新时可能导致主窗口卡顿的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "修复长期记忆用多个中文、日文或韩文关键词搜索时漏掉结果的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Codex 单轮 Token 用量偏低、流式回复片段重复显示的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Pi 断流后的自动续跑和重试问题，补齐冷启动时遗漏的会话。"
+      },
+      {
+        "category": "fix",
+        "text": "修复同一仓库的插件误报更新、批量更新计数不准的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Windows 下 Antigravity 后台更新时终端闪现，以及进程编号复用导致误关其他进程的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "修复协议名为大写或混合大小写（如 HTTPS、Https）的网址误触发成员提及的问题，改进 OpenCode 错误提示和 CLI 安装引导。"
+      }
+    ]
+  },
+  {
     "version": "2.0.31",
     "date": "2026-12-19",
     "items": [
