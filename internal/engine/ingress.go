@@ -121,100 +121,74 @@ func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
 	}
 	seen := map[string]bool{}
 	var out []string
-	addIfCallable := func(a store.Agent) {
-		if !a.IsCallable() || seen[a.ID] {
-			return
-		}
-		seen[a.ID] = true
-		out = append(out, a.ID)
-	}
 	for _, raw := range rawTargets {
 		tok := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "@")))
 		if tok == "" {
 			continue
 		}
-		// Priority 1: exact agent ID match (if matched to an offline agent, do not fall through to another agent).
-		idMatched := false
-		for _, a := range agents {
-			if strings.ToLower(strings.TrimSpace(a.ID)) == tok {
-				idMatched = true
-				addIfCallable(a)
-				break
-			}
-		}
-		if idMatched {
-			continue
-		}
-		// Priority 2: explicit custom name or explicit alias (prefer callable over offline if duplicates exist).
-		explicitMatched := false
-		for _, passCallable := range []bool{true, false} {
-			for _, a := range agents {
-				if a.IsCallable() != passCallable {
-					continue
-				}
-				matched := false
-				if a.CustomName {
-					if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
-						strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
-						matched = true
-					}
-				}
-				if !matched {
-					for _, al := range a.Aliases {
-						if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(al, "@"))) == tok {
-							matched = true
-							break
-						}
-					}
-				}
-				if matched {
-					explicitMatched = true
-					addIfCallable(a)
-					break
-				}
-			}
-			if explicitMatched {
-				break
-			}
-		}
-		if explicitMatched {
-			continue
-		}
-		// Priority 3: active default Name/DisplayName for non-custom agents.
-		activeDefaultMatched := false
-		for _, a := range agents {
-			if a.CustomName || !a.IsCallable() {
-				continue
-			}
-			if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
-				strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
-				activeDefaultMatched = true
-				addIfCallable(a)
-				break
-			}
-		}
-		if activeDefaultMatched {
-			continue
-		}
-		// Priority 4: cross-style / cross-locale implicit preset aliases for non-custom agents.
-		for _, a := range agents {
-			if a.CustomName || !a.IsCallable() {
-				continue
-			}
-			matched := false
-			for _, c := range store.ImplicitMentionAliases(a) {
-				if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c, "@"))) == tok {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				addIfCallable(a)
-				break
-			}
+		if a, ok := matchNamedTarget(tok, agents); ok && a.IsCallable() && !seen[a.ID] {
+			seen[a.ID] = true
+			out = append(out, a.ID)
 		}
 	}
 	return out
+}
+
+func matchNamedTarget(tok string, agents []store.Agent) (store.Agent, bool) {
+	// Priority 1: exact agent ID match (if matched to an offline agent, do not fall through to another agent).
+	for _, a := range agents {
+		if strings.ToLower(strings.TrimSpace(a.ID)) == tok {
+			return a, true
+		}
+	}
+	// Priority 2: explicit custom name or explicit alias (prefer callable over offline if duplicates exist).
+	for _, passCallable := range []bool{true, false} {
+		for _, a := range agents {
+			if a.IsCallable() != passCallable {
+				continue
+			}
+			if matchesExplicitNameOrAlias(tok, a) {
+				return a, true
+			}
+		}
+	}
+	// Priority 3: active default Name/DisplayName for non-custom agents.
+	for _, a := range agents {
+		if a.CustomName || !a.IsCallable() {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
+			strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
+			return a, true
+		}
+	}
+	// Priority 4: cross-style / cross-locale implicit preset aliases for non-custom agents.
+	for _, a := range agents {
+		if a.CustomName || !a.IsCallable() {
+			continue
+		}
+		for _, c := range store.ImplicitMentionAliases(a) {
+			if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c, "@"))) == tok {
+				return a, true
+			}
+		}
+	}
+	return store.Agent{}, false
+}
+
+func matchesExplicitNameOrAlias(tok string, a store.Agent) bool {
+	if a.CustomName {
+		if strings.ToLower(strings.TrimSpace(a.Name)) == tok ||
+			strings.ToLower(strings.TrimSpace(a.DisplayName)) == tok {
+			return true
+		}
+	}
+	for _, al := range a.Aliases {
+		if strings.ToLower(strings.TrimSpace(strings.TrimPrefix(al, "@"))) == tok {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, error) {

@@ -12,6 +12,31 @@ type GeminiRunner struct {
 	Binary string // defaults to "gemini"
 }
 
+type geminiStreamEnvelope struct {
+	Type       string          `json:"type"`
+	SessionID  string          `json:"session_id"`
+	Model      string          `json:"model"`
+	Role       string          `json:"role"`
+	Content    string          `json:"content"`
+	Delta      bool            `json:"delta"`
+	ToolName   string          `json:"tool_name"`
+	ToolID     string          `json:"tool_id"`
+	Parameters json.RawMessage `json:"parameters"`
+	Status     string          `json:"status"`
+	Output     json.RawMessage `json:"output"`
+	Stats      *struct {
+		InputTokens  int   `json:"input_tokens"`
+		OutputTokens int   `json:"output_tokens"`
+		Cached       int   `json:"cached"`
+		Thoughts     int   `json:"thoughts"`
+		DurationMS   int64 `json:"duration_ms"`
+	} `json:"stats"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	Message string `json:"message"`
+}
+
 func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	bin := r.Binary
 	if bin == "" {
@@ -33,30 +58,7 @@ func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 }
 
 func parseGeminiLine(line []byte, emit func(Event)) {
-	var env struct {
-		Type       string          `json:"type"`
-		SessionID  string          `json:"session_id"`
-		Model      string          `json:"model"`
-		Role       string          `json:"role"`
-		Content    string          `json:"content"`
-		Delta      bool            `json:"delta"`
-		ToolName   string          `json:"tool_name"`
-		ToolID     string          `json:"tool_id"`
-		Parameters json.RawMessage `json:"parameters"`
-		Status     string          `json:"status"`
-		Output     json.RawMessage `json:"output"`
-		Stats      *struct {
-			InputTokens  int   `json:"input_tokens"`
-			OutputTokens int   `json:"output_tokens"`
-			Cached       int   `json:"cached"`
-			Thoughts     int   `json:"thoughts"`
-			DurationMS   int64 `json:"duration_ms"`
-		} `json:"stats"`
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Message string `json:"message"`
-	}
+	var env geminiStreamEnvelope
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
 	}
@@ -114,21 +116,19 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 			})
 		}
 		if st := strings.ToLower(strings.TrimSpace(env.Status)); st == "error" || st == "failed" {
-			msg := "gemini execution failed"
-			if env.Error != nil && strings.TrimSpace(env.Error.Message) != "" {
-				msg = strings.TrimSpace(env.Error.Message)
-			} else if strings.TrimSpace(env.Message) != "" {
-				msg = strings.TrimSpace(env.Message)
-			}
-			emit(Event{Kind: EventError, Err: msg})
+			emit(Event{Kind: EventError, Err: geminiErrorMessage(&env)})
 		}
 	case "error":
-		msg := "gemini execution failed"
-		if env.Error != nil && strings.TrimSpace(env.Error.Message) != "" {
-			msg = strings.TrimSpace(env.Error.Message)
-		} else if strings.TrimSpace(env.Message) != "" {
-			msg = strings.TrimSpace(env.Message)
-		}
-		emit(Event{Kind: EventError, Err: msg})
+		emit(Event{Kind: EventError, Err: geminiErrorMessage(&env)})
 	}
+}
+
+func geminiErrorMessage(env *geminiStreamEnvelope) string {
+	if env.Error != nil && strings.TrimSpace(env.Error.Message) != "" {
+		return strings.TrimSpace(env.Error.Message)
+	}
+	if strings.TrimSpace(env.Message) != "" {
+		return strings.TrimSpace(env.Message)
+	}
+	return "gemini execution failed"
 }

@@ -179,75 +179,19 @@ func (e *Engine) dispatchTargetsWithOptions(
 	)
 
 	if mode == ModeExecute && len(targets) > 1 {
-		e.wg.Add(1)
-		go func() {
-			defer e.wg.Done()
-			for _, agentID := range targets {
-				done := make(chan store.MessageStatus, 1)
-				if err := e.enqueue(queuedTask{
-					topicID:        topicID,
-					agentID:        agentID,
-					trigger:        trigger,
-					critique:       critique,
-					handoffGoal:    handoffGoal,
-					effortOverride: effortOverride,
-					routingNote:    routingNote,
-					hopDepth:       hopDepth,
-					prioritize:     prioritizeIDs[agentID],
-					done:           done,
-				}); err != nil {
-					e.publishSystemNotice(topicID, fmt.Sprintf("@%s 队列已满，未入队", agentID))
-					continue
-				}
-				<-done
-			}
-		}()
+		e.dispatchSequentialTargets(topicID, targets, trigger, critique, handoffGoal, effortOverride, routingNote, hopDepth, prioritizeIDs)
 		return nil
 	}
 
 	if len(targets) > 1 && thenNotify != "" {
-		unique := make([]string, 0, len(targets))
-		seen := map[string]bool{}
-		for _, id := range targets {
-			if !seen[id] {
-				unique = append(unique, id)
-				seen[id] = true
-			}
+		unique := dedupeTargetIDs(targets)
+		if len(unique) > 1 {
+			e.dispatchParallelGroupTargets(topicID, unique, trigger, critique, handoffGoal, effortOverride, routingNote, hopDepth, thenNotify, prioritizeIDs)
+			return nil
 		}
 		targets = unique
 	}
-	if len(targets) > 1 && thenNotify != "" {
-		e.mu.Lock()
-		g := &parallelGroup{
-			topicID:    topicID,
-			thenNotify: thenNotify,
-			hopDepth:   hopDepth,
-			targets:    targets,
-			outcomes:   map[string]store.MessageStatus{},
-			stopEpoch:  e.topicStopEpoch[topicID],
-		}
-		e.mu.Unlock()
-		for _, id := range targets {
-			task := queuedTask{
-				topicID:        topicID,
-				agentID:        id,
-				trigger:        trigger,
-				critique:       critique,
-				handoffGoal:    handoffGoal,
-				effortOverride: effortOverride,
-				routingNote:    routingNote,
-				hopDepth:       hopDepth,
-				prioritize:     prioritizeIDs[id],
-				parallel:       g,
-			}
-			if err := e.enqueue(task); err != nil {
-				e.mu.Lock()
-				e.finishLocked(task, store.StatusError, false)
-				e.mu.Unlock()
-			}
-		}
-		return nil
-	}
+
 	singleReturnTo := ""
 	if len(targets) == 1 && thenNotify != "" && !strings.EqualFold(thenNotify, "human") && thenNotify != targets[0] {
 		singleReturnTo = thenNotify
@@ -269,6 +213,93 @@ func (e *Engine) dispatchTargetsWithOptions(
 		}
 	}
 	return nil
+}
+
+func dedupeTargetIDs(targets []string) []string {
+	unique := make([]string, 0, len(targets))
+	seen := map[string]bool{}
+	for _, id := range targets {
+		if !seen[id] {
+			unique = append(unique, id)
+			seen[id] = true
+		}
+	}
+	return unique
+}
+
+func (e *Engine) dispatchSequentialTargets(
+	topicID string,
+	targets []string,
+	trigger store.Message,
+	critique bool,
+	handoffGoal, effortOverride, routingNote string,
+	hopDepth int,
+	prioritizeIDs map[string]bool,
+) {
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		for _, agentID := range targets {
+			done := make(chan store.MessageStatus, 1)
+			if err := e.enqueue(queuedTask{
+				topicID:        topicID,
+				agentID:        agentID,
+				trigger:        trigger,
+				critique:       critique,
+				handoffGoal:    handoffGoal,
+				effortOverride: effortOverride,
+				routingNote:    routingNote,
+				hopDepth:       hopDepth,
+				prioritize:     prioritizeIDs[agentID],
+				done:           done,
+			}); err != nil {
+				e.publishSystemNotice(topicID, fmt.Sprintf("@%s 队列已满，未入队", agentID))
+				continue
+			}
+			<-done
+		}
+	}()
+}
+
+func (e *Engine) dispatchParallelGroupTargets(
+	topicID string,
+	targets []string,
+	trigger store.Message,
+	critique bool,
+	handoffGoal, effortOverride, routingNote string,
+	hopDepth int,
+	thenNotify string,
+	prioritizeIDs map[string]bool,
+) {
+	e.mu.Lock()
+	g := &parallelGroup{
+		topicID:    topicID,
+		thenNotify: thenNotify,
+		hopDepth:   hopDepth,
+		targets:    targets,
+		outcomes:   map[string]store.MessageStatus{},
+		stopEpoch:  e.topicStopEpoch[topicID],
+	}
+	e.mu.Unlock()
+	for _, id := range targets {
+		task := queuedTask{
+			topicID:        topicID,
+			agentID:        id,
+			trigger:        trigger,
+			critique:       critique,
+			handoffGoal:    handoffGoal,
+			effortOverride: effortOverride,
+			routingNote:    routingNote,
+			hopDepth:       hopDepth,
+			prioritize:     prioritizeIDs[id],
+			parallel:       g,
+		}
+		if err := e.enqueue(task); err != nil {
+			e.mu.Lock()
+			e.finishLocked(task, store.StatusError, false)
+			e.mu.Unlock()
+		}
+	}
 }
 
 // Reserve the topic until the summary and any follow-up have been dispatched.
@@ -411,104 +442,115 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 	defer e.wg.Done()
 
 	for {
-		e.mu.Lock()
-		if len(s.queue) == 0 {
-			s.busy = false
-			s.active = nil
-			lastMsgID := s.activeMsgID
-			s.activeMsgID = ""
-			s.activeSeg = nil
-			s.activeReturnTo = ""
-			onDrained := e.onSlotDrained
-			delete(e.slots, key)
-			stillBusy := e.topicHasBusyLocked(key.topicID, "")
-			skipSettle := e.draining || e.shuttingDown || e.pendingParallelFinals[key.topicID] > 0
-			e.mu.Unlock()
-			if !stillBusy && !skipSettle {
-				e.settleWorkingTopicIfIdle(key.topicID)
-			}
-			if onDrained != nil {
-				onDrained(key.topicID, key.agentID, lastMsgID)
-			}
-			if !skipSettle {
-				e.tryDrainTopic(key.topicID)
-			}
+		task, runCtx, cancel, ok := e.dequeueSlotTask(key, s)
+		if !ok {
 			return
 		}
-		task := s.queue[0]
-		s.queue = s.queue[1:]
-		runCtx, cancel := context.WithCancel(context.Background())
-		readyCh := make(chan struct{})
-		s.active = cancel
-		s.handle = nil
-		s.handleReady = readyCh
-		s.activeChannel = task.replyChannel
-		s.activeMsgID = ""
-		s.activeSeg = nil
-		s.activeParallel = task.parallel
-		s.activeReturnTo = task.returnToAgentID
-		s.dmSentTargets = map[slotKey]bool{}
-		s.pingReason = ""
-		s.pendingAction = nil
-		s.proposedApproval = false
-		s.cancelReason = ""
-		s.cancelTopicNote = ""
-		s.startedAt = time.Now().UTC()
-		s.lastEventAt = time.Time{}
-		s.lastActivity = "启动中"
-		s.recentTools = nil
-		s.recentPaths = nil
-		s.liveTail = ""
-		s.hopDepth = task.hopDepth
-		e.mu.Unlock()
 
 		// If any predecessor instance is still draining this (topic, agent) slot,
 		// wait until all upstream turns for it finish before starting a new local CLI session.
-		aborted := false
-		for {
-			waitCh := e.remoteSlotDone(key)
-			if waitCh == nil {
-				break
-			}
-			select {
-			case <-waitCh:
-			case <-runCtx.Done():
-				cancel()
-				aborted = true
-			}
-			if aborted {
-				break
-			}
-		}
+		aborted := e.waitForPredecessorSlots(runCtx, key)
 		status, suppress := store.StatusInterrupted, false
 		if !aborted {
 			status, suppress = e.executeTask(runCtx, s, task)
 		}
 		cancel()
-		e.mu.Lock()
-		if s.handleReady != nil {
-			select {
-			case <-s.handleReady:
-			default:
-				close(s.handleReady)
-			}
-			s.handleReady = nil
-		}
-		e.finishLocked(task, status, suppress)
-		s.active = nil
-		s.activeParallel = nil
-		s.handle = nil
-		s.activeReturnTo = ""
-		s.dmSentTargets = nil
-		s.pingReason = ""
-		s.pendingAction = nil
-		s.proposedApproval = false
-		s.lastEventAt = time.Time{}
-		s.lastActivity = ""
-		s.recentTools = nil
-		s.recentPaths = nil
-		s.liveTail = ""
-		s.hopDepth = 0
-		e.mu.Unlock()
+		e.resetSlotAfterTurn(s, task, status, suppress)
 	}
+}
+
+func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context.Context, context.CancelFunc, bool) {
+	e.mu.Lock()
+	if len(s.queue) == 0 {
+		s.busy = false
+		s.active = nil
+		lastMsgID := s.activeMsgID
+		s.activeMsgID = ""
+		s.activeSeg = nil
+		s.activeReturnTo = ""
+		onDrained := e.onSlotDrained
+		delete(e.slots, key)
+		stillBusy := e.topicHasBusyLocked(key.topicID, "")
+		skipSettle := e.draining || e.shuttingDown || e.pendingParallelFinals[key.topicID] > 0
+		e.mu.Unlock()
+		if !stillBusy && !skipSettle {
+			e.settleWorkingTopicIfIdle(key.topicID)
+		}
+		if onDrained != nil {
+			onDrained(key.topicID, key.agentID, lastMsgID)
+		}
+		if !skipSettle {
+			e.tryDrainTopic(key.topicID)
+		}
+		return queuedTask{}, nil, nil, false
+	}
+
+	task := s.queue[0]
+	s.queue = s.queue[1:]
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.active = cancel
+	s.handle = nil
+	s.handleReady = make(chan struct{})
+	s.activeChannel = task.replyChannel
+	s.activeMsgID = ""
+	s.activeSeg = nil
+	s.activeParallel = task.parallel
+	s.activeReturnTo = task.returnToAgentID
+	s.dmSentTargets = map[slotKey]bool{}
+	s.pingReason = ""
+	s.pendingAction = nil
+	s.proposedApproval = false
+	s.cancelReason = ""
+	s.cancelTopicNote = ""
+	s.startedAt = time.Now().UTC()
+	s.lastEventAt = time.Time{}
+	s.lastActivity = "启动中"
+	s.recentTools = nil
+	s.recentPaths = nil
+	s.liveTail = ""
+	s.hopDepth = task.hopDepth
+	e.mu.Unlock()
+	return task, runCtx, cancel, true
+}
+
+func (e *Engine) waitForPredecessorSlots(runCtx context.Context, key slotKey) bool {
+	for {
+		waitCh := e.remoteSlotDone(key)
+		if waitCh == nil {
+			return false
+		}
+		select {
+		case <-waitCh:
+		case <-runCtx.Done():
+			return true
+		}
+	}
+}
+
+func (e *Engine) resetSlotAfterTurn(s *agentSlot, task queuedTask, status store.MessageStatus, suppress bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if s.handleReady != nil {
+		select {
+		case <-s.handleReady:
+		default:
+			close(s.handleReady)
+		}
+		s.handleReady = nil
+	}
+	e.finishLocked(task, status, suppress)
+	s.active = nil
+	s.activeParallel = nil
+	s.handle = nil
+	s.activeReturnTo = ""
+	s.dmSentTargets = nil
+	s.pingReason = ""
+	s.pendingAction = nil
+	s.proposedApproval = false
+	s.lastEventAt = time.Time{}
+	s.lastActivity = ""
+	s.recentTools = nil
+	s.recentPaths = nil
+	s.liveTail = ""
+	s.hopDepth = 0
 }

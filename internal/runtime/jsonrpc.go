@@ -49,6 +49,18 @@ type jsonrpcConn struct {
 	readerDone chan struct{}
 }
 
+type jsonrpcEnvelope struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	} `json:"error"`
+}
+
 func startJSONRPCConn(
 	ctx context.Context,
 	binary string,
@@ -70,83 +82,80 @@ func startJSONRPCConn(
 		readerDone: make(chan struct{}),
 	}
 
-	go func() {
-		defer close(c.readerDone)
-		defer c.Close()
-
-		scanner := bufio.NewScanner(proc.stdout)
-		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
-
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-
-			var env struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Params json.RawMessage `json:"params"`
-				Result json.RawMessage `json:"result"`
-				Error  *struct {
-					Code    int             `json:"code"`
-					Message string          `json:"message"`
-					Data    json.RawMessage `json:"data"`
-				} `json:"error"`
-			}
-			if err := json.Unmarshal(line, &env); err != nil {
-				continue
-			}
-
-			// 1. Response to one of our outgoing JSON-RPC requests.
-			if len(env.ID) > 0 && env.Method == "" {
-				var id int64
-				if err := json.Unmarshal(env.ID, &id); err == nil {
-					c.pendingMu.Lock()
-					ch, ok := c.pending[id]
-					if ok {
-						delete(c.pending, id)
-					}
-					c.pendingMu.Unlock()
-					if ok {
-						res := rpcResponse{Result: env.Result}
-						if env.Error != nil {
-							res.Err = formatJSONRPCError(env.Error.Code, env.Error.Message, env.Error.Data)
-						}
-						if ch.observe != nil {
-							ch.observe(&res)
-						}
-						ch.ch <- res
-					}
-				}
-				continue
-			}
-
-			// 2. Server-initiated request (has both id and method).
-			if len(env.ID) > 0 && env.Method != "" {
-				if handlers.OnServerRequest != nil {
-					handlers.OnServerRequest(env.ID, env.Method, env.Params)
-				}
-				continue
-			}
-
-			// 3. Server notification (method without id).
-			if env.Method != "" && handlers.OnNotification != nil {
-				if handlers.OnNotification(env.Method, env.Params) {
-					c.Close()
-					break
-				}
-			}
-		}
-
-		waitErr := proc.waitAndFinish()
-		c.Close()
-		if handlers.OnExit != nil {
-			handlers.OnExit(waitErr)
-		}
-	}()
-
+	go c.readLoop(handlers)
 	return c, nil
+}
+
+func (c *jsonrpcConn) readLoop(handlers jsonrpcHandlers) {
+	defer close(c.readerDone)
+	defer c.Close()
+
+	scanner := bufio.NewScanner(c.proc.stdout)
+	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
+
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if c.dispatchLine(line, handlers) {
+			break
+		}
+	}
+
+	waitErr := c.proc.waitAndFinish()
+	c.Close()
+	if handlers.OnExit != nil {
+		handlers.OnExit(waitErr)
+	}
+}
+
+func (c *jsonrpcConn) dispatchLine(line []byte, handlers jsonrpcHandlers) bool {
+	var env jsonrpcEnvelope
+	if err := json.Unmarshal(line, &env); err != nil {
+		return false
+	}
+
+	// 1. Response to one of our outgoing JSON-RPC requests.
+	if len(env.ID) > 0 && env.Method == "" {
+		var id int64
+		if err := json.Unmarshal(env.ID, &id); err == nil {
+			c.pendingMu.Lock()
+			ch, ok := c.pending[id]
+			if ok {
+				delete(c.pending, id)
+			}
+			c.pendingMu.Unlock()
+			if ok {
+				res := rpcResponse{Result: env.Result}
+				if env.Error != nil {
+					res.Err = formatJSONRPCError(env.Error.Code, env.Error.Message, env.Error.Data)
+				}
+				if ch.observe != nil {
+					ch.observe(&res)
+				}
+				ch.ch <- res
+			}
+		}
+		return false
+	}
+
+	// 2. Server-initiated request (has both id and method).
+	if len(env.ID) > 0 && env.Method != "" {
+		if handlers.OnServerRequest != nil {
+			handlers.OnServerRequest(env.ID, env.Method, env.Params)
+		}
+		return false
+	}
+
+	// 3. Server notification (method without id).
+	if env.Method != "" && handlers.OnNotification != nil {
+		if handlers.OnNotification(env.Method, env.Params) {
+			c.Close()
+			return true
+		}
+	}
+	return false
 }
 
 func (c *jsonrpcConn) writeJSON(v any) error {

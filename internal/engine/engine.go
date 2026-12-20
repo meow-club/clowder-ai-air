@@ -25,26 +25,6 @@ var (
 	errNotInActiveTurn = errors.New("当前成员不在运行回合中，无法登记交接")
 )
 
-func normalizeChannel(ch store.MessageChannel) store.MessageChannel {
-	if ch == store.ChannelDM {
-		return store.ChannelDM
-	}
-	return store.ChannelPublic
-}
-
-func formatDrainTimeout(d time.Duration) string {
-	if d <= 0 {
-		return "0s"
-	}
-	if d%time.Hour == 0 {
-		return fmt.Sprintf("%dh", int(d/time.Hour))
-	}
-	if d%time.Minute == 0 {
-		return fmt.Sprintf("%dm", int(d/time.Minute))
-	}
-	return d.String()
-}
-
 type PostInput struct {
 	TopicID     string             `json:"topicId"`
 	SenderName  string             `json:"senderName,omitempty"`
@@ -168,6 +148,26 @@ type Engine struct {
 	topicDrainLocks map[string]*sync.Mutex
 
 	autoArchiveMu sync.Mutex
+}
+
+func normalizeChannel(ch store.MessageChannel) store.MessageChannel {
+	if ch == store.ChannelDM {
+		return store.ChannelDM
+	}
+	return store.ChannelPublic
+}
+
+func formatDrainTimeout(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	return d.String()
 }
 
 // SetBeforeRunHook registers an optional callback invoked right before launching an agent turn

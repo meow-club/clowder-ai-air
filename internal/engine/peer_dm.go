@@ -20,50 +20,94 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 		return PeerDMResult{}, errors.New("DM content cannot be empty")
 	}
 
+	fromTopic, toTopic, fromAgent, toAgent, isCrossTopic, err := e.resolvePeerDMContext(ctx, in)
+	if err != nil {
+		return PeerDMResult{}, err
+	}
+
+	nextHop, err := e.checkAndConsumePeerDMQuota(ctx, &fromTopic, &toTopic, fromAgent.ID, isCrossTopic)
+	if err != nil {
+		return PeerDMResult{}, err
+	}
+
+	// Record that the sender actively sent a DM to (toTopic, toID) during this turn so we don't duplicate on turn end.
+	e.mu.Lock()
+	if s := e.slots[slotKey{topicID: fromTopic.ID, agentID: fromAgent.ID}]; s != nil && s.busy {
+		if s.dmSentTargets == nil {
+			s.dmSentTargets = map[slotKey]bool{}
+		}
+		s.dmSentTargets[slotKey{topicID: toTopic.ID, agentID: toAgent.ID}] = true
+	}
+	e.mu.Unlock()
+
+	return e.deliverPeerDM(ctx, fromTopic, toTopic, fromAgent, toAgent, content, nextHop, isCrossTopic)
+}
+
+func (e *Engine) resolvePeerDMContext(
+	ctx context.Context,
+	in PeerDMInput,
+) (fromTopic, toTopic store.Topic, fromAgent, toAgent store.Agent, isCrossTopic bool, err error) {
 	targetTopicID := strings.TrimSpace(in.TopicID)
 	fromTopicID := strings.TrimSpace(in.FromTopicID)
 	if fromTopicID == "" {
 		fromTopicID = targetTopicID
 	}
-	isCrossTopic := fromTopicID != targetTopicID
+	isCrossTopic = fromTopicID != targetTopicID
 
-	toTopic, err := e.store.GetTopic(ctx, targetTopicID)
+	toTopic, err = e.store.GetTopic(ctx, targetTopicID)
 	if err != nil {
-		return PeerDMResult{}, err
+		return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, err
 	}
 	if toTopic.Archived {
-		return PeerDMResult{}, errors.New("目标话题已归档，无法发送私聊（如需查阅请使用 clowder peer peek）")
+		return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, errors.New("目标话题已归档，无法发送私聊（如需查阅请使用 clowder peer peek）")
 	}
-	fromTopic := toTopic
+	fromTopic = toTopic
 	if isCrossTopic {
 		fromTopic, err = e.store.GetTopic(ctx, fromTopicID)
 		if err != nil {
-			return PeerDMResult{}, err
+			return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, err
 		}
 	}
 
 	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
-		return PeerDMResult{}, err
+		return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, err
 	}
 
 	fromID := resolveSingleAgent(in.FromAgentID, agents)
 	if fromID == "" {
-		return PeerDMResult{}, fmt.Errorf("unknown sender agent %q", in.FromAgentID)
+		return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, fmt.Errorf("unknown sender agent %q", in.FromAgentID)
 	}
 	toID := resolveSingleAgent(in.ToAgentID, agents)
 	if toID == "" {
-		return PeerDMResult{}, fmt.Errorf("unknown target agent %q", in.ToAgentID)
+		return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, fmt.Errorf("unknown target agent %q", in.ToAgentID)
 	}
 	if !isCrossTopic && fromID == toID {
-		return PeerDMResult{}, errors.New("cannot send a peer DM to yourself in the same topic")
+		return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, errors.New("cannot send a peer DM to yourself in the same topic")
 	}
 
+	for _, a := range agents {
+		if a.ID == fromID {
+			fromAgent = a
+		}
+		if a.ID == toID {
+			toAgent = a
+		}
+	}
+	return fromTopic, toTopic, fromAgent, toAgent, isCrossTopic, nil
+}
+
+func (e *Engine) checkAndConsumePeerDMQuota(
+	ctx context.Context,
+	fromTopic, toTopic *store.Topic,
+	fromID string,
+	isCrossTopic bool,
+) (int, error) {
 	if fromTopic.DMCountUsed >= MaxDMsPerTurn {
-		return PeerDMResult{}, fmt.Errorf("%w（单轮最多 %d 条，请回到主对话汇报或使用 \"$CLOWDER_BIN\" ping 主动 @ 人类）", ErrDMQuotaReached, MaxDMsPerTurn)
+		return 0, fmt.Errorf("%w（单轮最多 %d 条，请回到主对话汇报或使用 \"$CLOWDER_BIN\" ping 主动 @ 人类）", ErrDMQuotaReached, MaxDMsPerTurn)
 	}
 	if isCrossTopic && toTopic.DMCountUsed >= MaxDMsPerTurn {
-		return PeerDMResult{}, fmt.Errorf("%w（目标话题本轮私聊配额已达上限 %d 条，请稍后再试或回到主对话汇报）", ErrDMQuotaReached, MaxDMsPerTurn)
+		return 0, fmt.Errorf("%w（目标话题本轮私聊配额已达上限 %d 条，请稍后再试或回到主对话汇报）", ErrDMQuotaReached, MaxDMsPerTurn)
 	}
 
 	// Cross-topic hop fuse: prevent unbounded A <-> B ping-pong across topics.
@@ -76,43 +120,22 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	nextHop := 0
 	if isCrossTopic {
 		if senderHop >= MaxCrossTopicDMHops {
-			return PeerDMResult{}, fmt.Errorf("%w（跨话题自动接力已达 %d 跳上限，请回到主对话汇报或联系人类）", ErrDMQuotaReached, MaxCrossTopicDMHops)
+			return 0, fmt.Errorf("%w（跨话题自动接力已达 %d 跳上限，请回到主对话汇报或联系人类）", ErrDMQuotaReached, MaxCrossTopicDMHops)
 		}
 		nextHop = senderHop + 1
 	}
 
 	fromTopic.DMCountUsed++
-	if _, err := e.store.UpdateTopic(ctx, fromTopic); err != nil {
-		return PeerDMResult{}, err
+	if _, err := e.store.UpdateTopic(ctx, *fromTopic); err != nil {
+		return 0, err
 	}
 	if isCrossTopic {
 		toTopic.DMCountUsed++
-		if _, err := e.store.UpdateTopic(ctx, toTopic); err != nil {
-			return PeerDMResult{}, err
+		if _, err := e.store.UpdateTopic(ctx, *toTopic); err != nil {
+			return 0, err
 		}
 	}
-
-	var fromAgent, toAgent store.Agent
-	for _, a := range agents {
-		if a.ID == fromID {
-			fromAgent = a
-		}
-		if a.ID == toID {
-			toAgent = a
-		}
-	}
-
-	// Record that the sender actively sent a DM to (toTopic, toID) during this turn so we don't duplicate on turn end.
-	e.mu.Lock()
-	if s := e.slots[slotKey{topicID: fromTopic.ID, agentID: fromID}]; s != nil && s.busy {
-		if s.dmSentTargets == nil {
-			s.dmSentTargets = map[slotKey]bool{}
-		}
-		s.dmSentTargets[slotKey{topicID: toTopic.ID, agentID: toID}] = true
-	}
-	e.mu.Unlock()
-
-	return e.deliverPeerDM(ctx, fromTopic, toTopic, fromAgent, toAgent, content, nextHop, isCrossTopic)
+	return nextHop, nil
 }
 
 func (e *Engine) deliverPeerDM(
@@ -123,6 +146,50 @@ func (e *Engine) deliverPeerDM(
 	nextHop int,
 	isCrossTopic bool,
 ) (PeerDMResult, error) {
+	dmMsg, outMsg, err := e.persistPeerDMMessages(ctx, fromTopic, toTopic, fromAgent, toAgent, content, nextHop, isCrossTopic)
+	if err != nil {
+		return PeerDMResult{}, err
+	}
+
+	steerText := formatPeerDMSteerText(e.resolvedLocale(ctx), fromAgent, fromTopic, content, isCrossTopic)
+	replyToTopicID := ""
+	replyToTopicTitle := ""
+	if isCrossTopic {
+		replyToTopicID = fromTopic.ID
+		replyToTopicTitle = fromTopic.Title
+	}
+
+	task := queuedTask{
+		topicID:           toTopic.ID,
+		agentID:           toAgent.ID,
+		trigger:           dmMsg,
+		hopDepth:          nextHop,
+		replyChannel:      store.ChannelDM,
+		replyToAgentID:    fromAgent.ID,
+		replyToTopicID:    replyToTopicID,
+		replyToTopicTitle: replyToTopicTitle,
+	}
+	delivered, err := e.dispatchPeerDMTask(task, steerText, dmMsg.ID)
+	if err != nil {
+		return PeerDMResult{}, err
+	}
+	return PeerDMResult{
+		Message:    dmMsg,
+		OutMessage: outMsg,
+		Delivered:  delivered,
+		ToAgentID:  toAgent.ID,
+		CrossTopic: isCrossTopic,
+	}, nil
+}
+
+func (e *Engine) persistPeerDMMessages(
+	ctx context.Context,
+	fromTopic, toTopic store.Topic,
+	fromAgent, toAgent store.Agent,
+	content string,
+	nextHop int,
+	isCrossTopic bool,
+) (store.Message, *store.Message, error) {
 	var outMsg *store.Message
 	if isCrossTopic {
 		createdOut, err := e.store.CreateMessage(ctx, store.Message{
@@ -140,7 +207,7 @@ func (e *Engine) deliverPeerDM(
 			HopDepth:         nextHop,
 		})
 		if err != nil {
-			return PeerDMResult{}, err
+			return store.Message{}, nil, err
 		}
 		e.broker.Publish(fromTopic.ID, SSEEvent{Type: "message_created", Data: createdOut})
 		outMsg = &createdOut
@@ -164,61 +231,28 @@ func (e *Engine) deliverPeerDM(
 	}
 	dmMsg, err := e.store.CreateMessage(ctx, inRecord)
 	if err != nil {
-		return PeerDMResult{}, err
+		return store.Message{}, nil, err
 	}
 	e.broker.Publish(toTopic.ID, SSEEvent{Type: "message_created", Data: dmMsg})
+	return dmMsg, outMsg, nil
+}
 
-	steerText := formatPeerDMSteerText(e.resolvedLocale(ctx), fromAgent, fromTopic, content, isCrossTopic)
-	replyToTopicID := ""
-	replyToTopicTitle := ""
-	if isCrossTopic {
-		replyToTopicID = fromTopic.ID
-		replyToTopicTitle = fromTopic.Title
-	}
-
-	task := queuedTask{
-		topicID:           toTopic.ID,
-		agentID:           toAgent.ID,
-		trigger:           dmMsg,
-		hopDepth:          nextHop,
-		replyChannel:      store.ChannelDM,
-		replyToAgentID:    fromAgent.ID,
-		replyToTopicID:    replyToTopicID,
-		replyToTopicTitle: replyToTopicTitle,
-	}
-	if e.isAgentActive(toTopic.ID, toAgent.ID) {
-		if ok, _ := e.trySteerActive(toTopic.ID, toAgent.ID, steerText, dmMsg.ID, nil); ok {
-			return PeerDMResult{
-				Message:    dmMsg,
-				OutMessage: outMsg,
-				Delivered:  "steered",
-				ToAgentID:  toAgent.ID,
-				CrossTopic: isCrossTopic,
-			}, nil
+func (e *Engine) dispatchPeerDMTask(task queuedTask, steerText, dmMsgID string) (string, error) {
+	if e.isAgentActive(task.topicID, task.agentID) {
+		if ok, _ := e.trySteerActive(task.topicID, task.agentID, steerText, dmMsgID, nil); ok {
+			return "steered", nil
 		}
 		// Adapter does not support Steer or turn just closed -> enqueue quiet DM follow-up.
 		if err := e.enqueue(task); err != nil {
-			return PeerDMResult{}, err
+			return "", err
 		}
-		return PeerDMResult{
-			Message:    dmMsg,
-			OutMessage: outMsg,
-			Delivered:  "queued",
-			ToAgentID:  toAgent.ID,
-			CrossTopic: isCrossTopic,
-		}, nil
+		return "queued", nil
 	}
 
 	if err := e.enqueue(task); err != nil {
-		return PeerDMResult{}, err
+		return "", err
 	}
-	return PeerDMResult{
-		Message:    dmMsg,
-		OutMessage: outMsg,
-		Delivered:  "woken",
-		ToAgentID:  toAgent.ID,
-		CrossTopic: isCrossTopic,
-	}, nil
+	return "woken", nil
 }
 
 func formatPeerDMSteerText(loc i18n.Locale, fromAgent store.Agent, fromTopic store.Topic, content string, isCrossTopic bool) string {

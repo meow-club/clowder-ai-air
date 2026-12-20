@@ -131,6 +131,14 @@ func AdapterSupportsSteer(adapterID string) bool {
 
 // BuiltinSpecs returns all supported built-in CLI harness specs in display order.
 func BuiltinSpecs() []AdapterSpec {
+	specs := make([]AdapterSpec, 0, 10)
+	specs = append(specs, builtinPrimaryAdapterSpecs()...)
+	specs = append(specs, builtinSecondaryAdapterSpecs()...)
+	specs = append(specs, builtinAdditionalAdapterSpecs()...)
+	return specs
+}
+
+func builtinPrimaryAdapterSpecs() []AdapterSpec {
 	return []AdapterSpec{
 		{
 			ID:                  "claude",
@@ -189,6 +197,11 @@ func BuiltinSpecs() []AdapterSpec {
 			},
 			NewRunner: func() Runner { return &AntigravityRunner{} },
 		},
+	}
+}
+
+func builtinSecondaryAdapterSpecs() []AdapterSpec {
+	return []AdapterSpec{
 		{
 			ID:                  "pi",
 			SystemPromptMode:    SystemPromptNativeMutable,
@@ -255,6 +268,11 @@ func BuiltinSpecs() []AdapterSpec {
 			},
 			NewRunner: func() Runner { return &DeepSeekRunner{} },
 		},
+	}
+}
+
+func builtinAdditionalAdapterSpecs() []AdapterSpec {
+	return []AdapterSpec{
 		{
 			ID:                  "grok",
 			SystemPromptMode:    SystemPromptUserPrepend,

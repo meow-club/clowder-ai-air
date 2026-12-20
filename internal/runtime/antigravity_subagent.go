@@ -289,6 +289,32 @@ func (t *antigravitySubagentTracker) pollOnce(emitFn func(Event)) bool {
 		}
 	}
 
+	t.bindDiscoveredSubagentsLocked()
+
+	// 2. Inspect each active bound child's transcript incrementally.
+	stillActive := t.active[:0]
+	for _, sub := range t.active {
+		if sub.completed {
+			continue
+		}
+		subAdvanced, done := t.pollSubagentLocked(sub, &toEmit)
+		if subAdvanced {
+			advanced = true
+		}
+		if !done {
+			stillActive = append(stillActive, sub)
+		}
+	}
+	t.active = stillActive
+	t.mu.Unlock()
+
+	for _, ev := range toEmit {
+		emitFn(ev)
+	}
+	return advanced
+}
+
+func (t *antigravitySubagentTracker) bindDiscoveredSubagentsLocked() {
 	// Bind any discovered child IDs in FIFO order to still-unbound subagents.
 	for _, sub := range t.active {
 		if sub.completed || sub.childID != "" {
@@ -310,71 +336,58 @@ func (t *antigravitySubagentTracker) pollOnce(emitFn func(Event)) bool {
 			break
 		}
 	}
+}
 
-	// 2. Inspect each active bound child's transcript incrementally.
-	stillActive := t.active[:0]
-	for _, sub := range t.active {
-		if sub.completed {
-			continue
+func (t *antigravitySubagentTracker) pollSubagentLocked(sub *agyTrackedSubagent, toEmit *[]Event) (advanced, completed bool) {
+	if sub.childID != "" {
+		if msg, ok := t.reportsByChild[sub.childID]; ok {
+			sub.reported = true
+			sub.reportContent = msg
+			delete(t.reportsByChild, sub.childID)
 		}
-		if sub.childID != "" {
-			if msg, ok := t.reportsByChild[sub.childID]; ok {
-				sub.reported = true
-				sub.reportContent = msg
-				delete(t.reportsByChild, sub.childID)
+		if childPath, ok := antigravityTranscriptPath(t.appDir, sub.childID); ok {
+			lines, nextOff := readJSONLLinesFromOffset(childPath, sub.childOffset)
+			if nextOff != sub.childOffset {
+				advanced = true
 			}
-			childPath, ok := antigravityTranscriptPath(t.appDir, sub.childID)
-			if ok {
-				lines, nextOff := readJSONLLinesFromOffset(childPath, sub.childOffset)
-				if nextOff != sub.childOffset {
-					advanced = true
+			sub.childOffset = nextOff
+			if len(lines) > 0 {
+				sub.donePolls = 0
+				for _, raw := range lines {
+					ingestChildTranscriptLine(sub, raw)
 				}
-				sub.childOffset = nextOff
-				if len(lines) > 0 {
-					sub.donePolls = 0
-					for _, raw := range lines {
-						ingestChildTranscriptLine(sub, raw)
-					}
-				} else if sub.doneCandidate {
-					sub.donePolls++
-				}
+			} else if sub.doneCandidate {
+				sub.donePolls++
 			}
 		}
-
-		// Authoritative completion: parent received child's SYSTEM_MESSAGE report,
-		// OR child emitted a final tool-less PLANNER_RESPONSE and remained idle for 2 polls.
-		if sub.reported || (sub.doneCandidate && sub.donePolls >= 2) {
-			sub.completed = true
-			toEmit = append(toEmit, Event{
-				Kind:       EventToolResult,
-				ToolUseID:  sub.toolUseID,
-				ToolName:   sub.toolName,
-				ToolOutput: formatAntigravitySubagentFinal(sub, false),
-				ToolStatus: "ok",
-			})
-			continue
-		}
-
-		progress := formatAntigravitySubagentProgress(sub)
-		if progress != "" && progress != sub.lastProgressSent {
-			sub.lastProgressSent = progress
-			toEmit = append(toEmit, Event{
-				Kind:              EventToolProgress,
-				ToolUseID:         sub.toolUseID,
-				ToolName:          sub.toolName,
-				ToolOutput:        progress,
-				ToolOutputReplace: true,
-			})
-		}
-		stillActive = append(stillActive, sub)
 	}
-	t.active = stillActive
-	t.mu.Unlock()
 
-	for _, ev := range toEmit {
-		emitFn(ev)
+	// Authoritative completion: parent received child's SYSTEM_MESSAGE report,
+	// OR child emitted a final tool-less PLANNER_RESPONSE and remained idle for 2 polls.
+	if sub.reported || (sub.doneCandidate && sub.donePolls >= 2) {
+		sub.completed = true
+		*toEmit = append(*toEmit, Event{
+			Kind:       EventToolResult,
+			ToolUseID:  sub.toolUseID,
+			ToolName:   sub.toolName,
+			ToolOutput: formatAntigravitySubagentFinal(sub, false),
+			ToolStatus: "ok",
+		})
+		return advanced, true
 	}
-	return advanced
+
+	progress := formatAntigravitySubagentProgress(sub)
+	if progress != "" && progress != sub.lastProgressSent {
+		sub.lastProgressSent = progress
+		*toEmit = append(*toEmit, Event{
+			Kind:              EventToolProgress,
+			ToolUseID:         sub.toolUseID,
+			ToolName:          sub.toolName,
+			ToolOutput:        progress,
+			ToolOutputReplace: true,
+		})
+	}
+	return advanced, false
 }
 
 func (t *antigravitySubagentTracker) ingestParentTranscriptLineLocked(raw []byte) {

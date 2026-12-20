@@ -23,14 +23,6 @@ type GrokCredential struct {
 	ExpiresAt *time.Time
 }
 
-// NeedsRefresh reports whether the Grok token is expired or within 5 minutes of expiring.
-func (c GrokCredential) NeedsRefresh(now time.Time) bool {
-	if c.ExpiresAt == nil || c.ExpiresAt.IsZero() {
-		return false
-	}
-	return now.Add(5 * time.Minute).After(*c.ExpiresAt)
-}
-
 // GrokQuotaWindow represents one parsed billing/credit window from Grok billing API.
 type GrokQuotaWindow struct {
 	Name        string
@@ -44,6 +36,34 @@ type GrokQuotaWindow struct {
 type GrokBillingStatus struct {
 	Plan    string
 	Windows []GrokQuotaWindow
+}
+
+type grokBillingConfig struct {
+	CurrentPeriod *struct {
+		Type  string `json:"type"`
+		Start string `json:"start"`
+		End   string `json:"end"`
+	} `json:"currentPeriod"`
+	CreditUsagePercent float64 `json:"creditUsagePercent"`
+	BillingPeriodStart string  `json:"billingPeriodStart"`
+	BillingPeriodEnd   string  `json:"billingPeriodEnd"`
+	OnDemandCap        *struct {
+		Val float64 `json:"val"`
+	} `json:"onDemandCap"`
+	OnDemandUsed *struct {
+		Val float64 `json:"val"`
+	} `json:"onDemandUsed"`
+	PlanName string `json:"planName"`
+	Plan     string `json:"plan"`
+	Tier     string `json:"tier"`
+}
+
+// NeedsRefresh reports whether the Grok token is expired or within 5 minutes of expiring.
+func (c GrokCredential) NeedsRefresh(now time.Time) bool {
+	if c.ExpiresAt == nil || c.ExpiresAt.IsZero() {
+		return false
+	}
+	return now.Add(5 * time.Minute).After(*c.ExpiresAt)
 }
 
 // ParseGrokAuthJSON parses both flat and keyed-map Grok CLI auth.json formats.
@@ -147,25 +167,7 @@ func FetchGrokBilling(ctx context.Context, client *http.Client, baseURL, key str
 // ParseGrokBillingJSON parses the JSON body of GET /billing?format=credits.
 func ParseGrokBillingJSON(body []byte) (GrokBillingStatus, error) {
 	var payload struct {
-		Config *struct {
-			CurrentPeriod *struct {
-				Type  string `json:"type"`
-				Start string `json:"start"`
-				End   string `json:"end"`
-			} `json:"currentPeriod"`
-			CreditUsagePercent float64 `json:"creditUsagePercent"`
-			BillingPeriodStart string  `json:"billingPeriodStart"`
-			BillingPeriodEnd   string  `json:"billingPeriodEnd"`
-			OnDemandCap        *struct {
-				Val float64 `json:"val"`
-			} `json:"onDemandCap"`
-			OnDemandUsed *struct {
-				Val float64 `json:"val"`
-			} `json:"onDemandUsed"`
-			PlanName string `json:"planName"`
-			Plan     string `json:"plan"`
-			Tier     string `json:"tier"`
-		} `json:"config"`
+		Config *grokBillingConfig `json:"config"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(body), &payload); err != nil {
 		return GrokBillingStatus{}, err
@@ -174,9 +176,39 @@ func ParseGrokBillingJSON(body []byte) (GrokBillingStatus, error) {
 		return GrokBillingStatus{}, fmt.Errorf("missing config in grok billing response")
 	}
 	cfg := payload.Config
+	name, span, resetsAt := parseGrokBillingPeriod(cfg)
 
-	name := "周期额度"
-	var span int64
+	ws := []GrokQuotaWindow{
+		{
+			Name:        name,
+			UsedPercent: clampGrokPercent(cfg.CreditUsagePercent),
+			SpanSeconds: span,
+			ResetsAt:    resetsAt,
+		},
+	}
+
+	if cfg.OnDemandCap != nil && cfg.OnDemandCap.Val > 0 {
+		used := 0.0
+		if cfg.OnDemandUsed != nil && cfg.OnDemandUsed.Val > 0 {
+			used = cfg.OnDemandUsed.Val
+		}
+		ws = append(ws, GrokQuotaWindow{
+			Name:        "按需额度",
+			UsedPercent: clampGrokPercent((used / cfg.OnDemandCap.Val) * 100),
+			SpanSeconds: span,
+			ResetsAt:    resetsAt,
+		})
+	}
+
+	plan := firstNonEmptyStr(cfg.PlanName, cfg.Plan, cfg.Tier)
+	return GrokBillingStatus{
+		Plan:    plan,
+		Windows: ws,
+	}, nil
+}
+
+func parseGrokBillingPeriod(cfg *grokBillingConfig) (name string, span int64, resetsAt *time.Time) {
+	name = "周期额度"
 	startStr := strings.TrimSpace(cfg.BillingPeriodStart)
 	endStr := strings.TrimSpace(cfg.BillingPeriodEnd)
 
@@ -201,7 +233,7 @@ func ParseGrokBillingJSON(body []byte) (GrokBillingStatus, error) {
 		}
 	}
 
-	var startAt, resetsAt *time.Time
+	var startAt *time.Time
 	if startStr != "" {
 		if t, err := time.Parse(time.RFC3339Nano, startStr); err == nil {
 			utc := t.UTC()
@@ -218,48 +250,14 @@ func ParseGrokBillingJSON(body []byte) (GrokBillingStatus, error) {
 		span = int64(resetsAt.Sub(*startAt).Seconds())
 		name = formatGrokSpan(span)
 	}
+	return name, span, resetsAt
+}
 
-	clampPct := func(v float64) float64 {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return 0
-		}
-		return math.Min(100, math.Max(0, math.Round(v*10)/10))
+func clampGrokPercent(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
 	}
-
-	ws := []GrokQuotaWindow{
-		{
-			Name:        name,
-			UsedPercent: clampPct(cfg.CreditUsagePercent),
-			SpanSeconds: span,
-			ResetsAt:    resetsAt,
-		},
-	}
-
-	if cfg.OnDemandCap != nil && cfg.OnDemandCap.Val > 0 {
-		used := 0.0
-		if cfg.OnDemandUsed != nil && cfg.OnDemandUsed.Val > 0 {
-			used = cfg.OnDemandUsed.Val
-		}
-		ws = append(ws, GrokQuotaWindow{
-			Name:        "按需额度",
-			UsedPercent: clampPct((used / cfg.OnDemandCap.Val) * 100),
-			SpanSeconds: span,
-			ResetsAt:    resetsAt,
-		})
-	}
-
-	plan := strings.TrimSpace(cfg.PlanName)
-	if plan == "" {
-		plan = strings.TrimSpace(cfg.Plan)
-	}
-	if plan == "" {
-		plan = strings.TrimSpace(cfg.Tier)
-	}
-
-	return GrokBillingStatus{
-		Plan:    plan,
-		Windows: ws,
-	}, nil
+	return math.Min(100, math.Max(0, math.Round(v*10)/10))
 }
 
 func formatGrokSpan(secs int64) string {

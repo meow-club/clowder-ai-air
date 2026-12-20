@@ -177,32 +177,71 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		}
 	}
 
+	tags, updatedSource := e.resolveSpawnTags(ctx, src, req.Tags, title, detached || isCrossProject)
+	topicSpec, pids := buildSpawnedTopicSpec(src, req, title, explicitPIDs, tags, detached, nextDepth)
+	created, err := e.store.CreateTopic(ctx, topicSpec, pids)
+	if err != nil {
+		return SpawnSubtopicResult{}, err
+	}
+	e.publishTopicUpdated(created)
+
+	res := SpawnSubtopicResult{
+		Topic:       created,
+		SourceTopic: updatedSource,
+	}
+
+	if strings.TrimSpace(req.Prompt) != "" {
+		refreshed, wokeTargets, tErr := e.triggerSpawnedTopicPrompt(ctx, created, req, isDaily, isCrossProject)
+		res.Topic = refreshed
+		res.WokeTargets = wokeTargets
+		if tErr != nil {
+			return res, tErr
+		}
+	}
+	return res, nil
+}
+
+func (e *Engine) resolveSpawnTags(
+	ctx context.Context,
+	src store.Topic,
+	rawTags []string,
+	title string,
+	skipAutoTag bool,
+) ([]string, *store.Topic) {
 	// Determine tags: explicit tags win; for same-project non-daily subtopics without explicit
 	// tags, extend source topic's primary tag (and auto-tag an untagged source topic so both form
 	// a clean tree). Daily/cross-project/standalone spawns never pollute the source topic's tags.
 	var updatedSource *store.Topic
-	tags := store.NormalizeTagPaths(req.Tags)
-	skipAutoTag := detached || isCrossProject
-	if len(tags) == 0 && !skipAutoTag {
-		var baseTag string
-		if len(src.Tags) > 0 {
-			baseTag = src.Tags[0]
-		} else {
-			baseTag = store.SuggestChildTag("", src.Title)
-			if baseTag != "" {
-				if taggedSrc, tErr := e.store.AddTopicTag(ctx, src.ID, baseTag); tErr == nil {
-					src = taggedSrc
-					updatedSource = &taggedSrc
-					e.publishTopicUpdated(taggedSrc)
-				}
+	tags := store.NormalizeTagPaths(rawTags)
+	if len(tags) > 0 || skipAutoTag {
+		return tags, nil
+	}
+	var baseTag string
+	if len(src.Tags) > 0 {
+		baseTag = src.Tags[0]
+	} else {
+		baseTag = store.SuggestChildTag("", src.Title)
+		if baseTag != "" {
+			if taggedSrc, tErr := e.store.AddTopicTag(ctx, src.ID, baseTag); tErr == nil {
+				updatedSource = &taggedSrc
+				e.publishTopicUpdated(taggedSrc)
 			}
 		}
-		childTag := store.SuggestChildTag(baseTag, title)
-		if childTag != "" {
-			tags = []string{childTag}
-		}
 	}
+	if childTag := store.SuggestChildTag(baseTag, title); childTag != "" {
+		tags = []string{childTag}
+	}
+	return tags, updatedSource
+}
 
+func buildSpawnedTopicSpec(
+	src store.Topic,
+	req SpawnSubtopicRequest,
+	title string,
+	explicitPIDs, tags []string,
+	detached bool,
+	nextDepth int,
+) (store.Topic, []string) {
 	// Inherit projects, lead, preferred agents, and efforts unless explicitly specified or detached.
 	pids := explicitPIDs
 	if len(pids) == 0 && !req.Standalone && len(src.Projects) > 0 {
@@ -242,7 +281,7 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 	if req.FromAgent {
 		titleSource = store.TitleSourceAgent
 	}
-	created, err := e.store.CreateTopic(ctx, store.Topic{
+	return store.Topic{
 		Title:             title,
 		TitleSource:       titleSource,
 		Status:            store.TopicIdle,
@@ -253,74 +292,71 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		SpawnDepth:        nextDepth,
 		PreferredAgentIDs: prefIDs,
 		AgentEfforts:      efforts,
-	}, pids)
-	if err != nil {
-		return SpawnSubtopicResult{}, err
-	}
-	e.publishTopicUpdated(created)
+	}, pids
+}
 
-	res := SpawnSubtopicResult{
-		Topic:       created,
-		SourceTopic: updatedSource,
-	}
-
-	// Optionally trigger initial execution in the newly spawned subtopic.
+func (e *Engine) triggerSpawnedTopicPrompt(
+	ctx context.Context,
+	created store.Topic,
+	req SpawnSubtopicRequest,
+	isDaily, isCrossProject bool,
+) (store.Topic, []string, error) {
 	promptText := strings.TrimSpace(req.Prompt)
-	if promptText != "" {
-		resolvedTargets, tErr := e.resolveSpawnTargets(ctx, req.Targets, created, req.FromAgentID)
-		if tErr != nil {
-			return res, tErr
+	resolvedTargets, tErr := e.resolveSpawnTargets(ctx, req.Targets, created, req.FromAgentID)
+	if tErr != nil {
+		return created, nil, tErr
+	}
+	if len(resolvedTargets) == 0 {
+		return created, nil, nil
+	}
+
+	senderName := "你"
+	if req.FromAgent && strings.TrimSpace(req.FromAgentID) != "" {
+		suffix := "（派生任务）"
+		if isDaily {
+			suffix = "（日常转派）"
+		} else if req.Standalone || isCrossProject {
+			suffix = "（转派任务）"
 		}
-		if len(resolvedTargets) > 0 {
-			senderName := "你"
-			if req.FromAgent && strings.TrimSpace(req.FromAgentID) != "" {
-				suffix := "（派生任务）"
-				if isDaily {
-					suffix = "（日常转派）"
-				} else if req.Standalone || isCrossProject {
-					suffix = "（转派任务）"
-				}
-				if a, aErr := e.store.GetAgent(ctx, strings.TrimSpace(req.FromAgentID)); aErr == nil && a.DisplayName != "" {
-					senderName = a.DisplayName + suffix
-				} else {
-					senderName = strings.TrimSpace(req.FromAgentID) + suffix
-				}
-			}
-			msg, mErr := e.store.CreateMessage(ctx, store.Message{
-				TopicID:    created.ID,
-				SenderType: store.SenderUser,
-				SenderName: senderName,
-				Content:    promptText,
-				Status:     store.StatusComplete,
-			})
-			if mErr != nil {
-				return res, mErr
-			}
-			e.broker.Publish(created.ID, SSEEvent{Type: "message_created", Data: msg})
-			routingNote := "子话题初始化"
-			if req.FromAgent {
-				switch {
-				case isDaily:
-					routingNote = "由日常对话转派"
-				case req.Standalone || isCrossProject:
-					routingNote = "跨项目转派新会话"
-				default:
-					routingNote = "由父话题自主派生"
-				}
-			}
-			mode := ModeExecute
-			if len(resolvedTargets) > 1 {
-				mode = ModeIdeate
-			}
-			_ = e.dispatchTargets(created.ID, resolvedTargets, mode, msg, false, "", routingNote, 0, "")
-			if refreshed, gErr := e.store.GetTopic(ctx, created.ID); gErr == nil {
-				res.Topic = refreshed
-				e.publishTopicUpdated(refreshed)
-			}
-			res.WokeTargets = resolvedTargets
+		if a, aErr := e.store.GetAgent(ctx, strings.TrimSpace(req.FromAgentID)); aErr == nil && a.DisplayName != "" {
+			senderName = a.DisplayName + suffix
+		} else {
+			senderName = strings.TrimSpace(req.FromAgentID) + suffix
 		}
 	}
-	return res, nil
+	msg, mErr := e.store.CreateMessage(ctx, store.Message{
+		TopicID:    created.ID,
+		SenderType: store.SenderUser,
+		SenderName: senderName,
+		Content:    promptText,
+		Status:     store.StatusComplete,
+	})
+	if mErr != nil {
+		return created, nil, mErr
+	}
+	e.broker.Publish(created.ID, SSEEvent{Type: "message_created", Data: msg})
+
+	routingNote := "子话题初始化"
+	if req.FromAgent {
+		switch {
+		case isDaily:
+			routingNote = "由日常对话转派"
+		case req.Standalone || isCrossProject:
+			routingNote = "跨项目转派新会话"
+		default:
+			routingNote = "由父话题自主派生"
+		}
+	}
+	mode := ModeExecute
+	if len(resolvedTargets) > 1 {
+		mode = ModeIdeate
+	}
+	_ = e.dispatchTargets(created.ID, resolvedTargets, mode, msg, false, "", routingNote, 0, "")
+	if refreshed, gErr := e.store.GetTopic(ctx, created.ID); gErr == nil {
+		created = refreshed
+		e.publishTopicUpdated(refreshed)
+	}
+	return created, resolvedTargets, nil
 }
 
 func (e *Engine) resolveSpawnProjectIDs(ctx context.Context, rawRefs []string) ([]string, error) {

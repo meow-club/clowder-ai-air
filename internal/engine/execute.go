@@ -202,37 +202,9 @@ func (tr *turnRunner) prepare() bool {
 	tr.apiURL = apiURL
 	tr.binPath = binPath
 	tr.dataPath = dataPath
-	var commonsSchema []string
-	if apiURL != "" && dataPath != "" {
-		schemaCtx, cancelSchema := context.WithTimeout(ctx, 2*time.Second)
-		commonsSchema, _ = store.CommonsSchema(schemaCtx, dataPath)
-		cancelSchema()
-	}
 
-	e.mu.Lock()
-	fallbackInstrFn := e.fallbackInstructionsFn
-	companionPromptFn := e.companionPromptFn
-	friendsPromptFn := e.friendsPromptFn
-	e.mu.Unlock()
-
-	var fallbackInstr string
-	if fallbackInstrFn != nil {
-		fallbackInstr = fallbackInstrFn(agent.Adapter)
-	}
 	turnLocale := e.resolvedLocale(ctx)
-	lineage := e.buildTopicLineage(ctx, tp)
-	sysPrompt := BuildSystemPromptWithLineageAndLocale(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage, turnLocale)
-	var compCtx string
-	if companionPromptFn != nil {
-		if compCtx = strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
-			sysPrompt += "\n\n" + compCtx
-		}
-	}
-	if apiURL != "" && friendsPromptFn != nil {
-		if frCtx := strings.TrimSpace(friendsPromptFn(turnLocale)); frCtx != "" {
-			sysPrompt += "\n\n" + frCtx
-		}
-	}
+	sysPrompt, compCtx, fallbackInstr := tr.buildTurnSystemPrompt(agent, tp, allAgents, apiURL, dataPath, turnLocale)
 	var concurrentPeers []ConcurrentPeerHint
 	if apiURL != "" {
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
@@ -274,6 +246,47 @@ func (tr *turnRunner) prepare() bool {
 		tr.channel = store.ChannelPublic
 	}
 	return true
+}
+
+func (tr *turnRunner) buildTurnSystemPrompt(
+	agent store.Agent,
+	tp store.Topic,
+	allAgents []store.Agent,
+	apiURL, dataPath string,
+	turnLocale i18n.Locale,
+) (sysPrompt, compCtx, fallbackInstr string) {
+	e := tr.e
+	ctx := tr.ctx
+
+	var commonsSchema []string
+	if apiURL != "" && dataPath != "" {
+		schemaCtx, cancelSchema := context.WithTimeout(ctx, 2*time.Second)
+		commonsSchema, _ = store.CommonsSchema(schemaCtx, dataPath)
+		cancelSchema()
+	}
+
+	e.mu.Lock()
+	fallbackInstrFn := e.fallbackInstructionsFn
+	companionPromptFn := e.companionPromptFn
+	friendsPromptFn := e.friendsPromptFn
+	e.mu.Unlock()
+
+	if fallbackInstrFn != nil {
+		fallbackInstr = fallbackInstrFn(agent.Adapter)
+	}
+	lineage := e.buildTopicLineage(ctx, tp)
+	sysPrompt = BuildSystemPromptWithLineageAndLocale(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage, turnLocale)
+	if companionPromptFn != nil {
+		if compCtx = strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
+			sysPrompt += "\n\n" + compCtx
+		}
+	}
+	if apiURL != "" && friendsPromptFn != nil {
+		if frCtx := strings.TrimSpace(friendsPromptFn(turnLocale)); frCtx != "" {
+			sysPrompt += "\n\n" + frCtx
+		}
+	}
+	return sysPrompt, compCtx, fallbackInstr
 }
 
 func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) {

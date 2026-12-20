@@ -21,32 +21,19 @@ const (
 	DeliveryInterrupt DeliveryMode = "interrupt"
 )
 
-func normalizeDeliveryMode(m DeliveryMode) DeliveryMode {
-	switch DeliveryMode(strings.ToLower(strings.TrimSpace(string(m)))) {
-	case DeliveryQueue:
-		return DeliveryQueue
-	case DeliverySteer:
-		return DeliverySteer
-	case DeliveryInterrupt:
-		return DeliveryInterrupt
-	default:
-		return DeliveryAuto
-	}
-}
-
 type QueueEntryView struct {
 	store.QueueEntry
 	CanRecall bool `json:"canRecall"`
 }
 
 type TopicQueueSnapshot struct {
-	TopicID          string           `json:"topicId"`
-	Revision         int64            `json:"revision"`
-	Paused           bool             `json:"paused"`
-	PauseReason      string           `json:"pauseReason,omitempty"`
-	Items            []QueueEntryView `json:"items"`
-	ActiveAgentIDs   []string         `json:"activeAgentIds"`
-	SteerableAgents  map[string]bool  `json:"steerableAgents,omitempty"`
+	TopicID         string           `json:"topicId"`
+	Revision        int64            `json:"revision"`
+	Paused          bool             `json:"paused"`
+	PauseReason     string           `json:"pauseReason,omitempty"`
+	Items           []QueueEntryView `json:"items"`
+	ActiveAgentIDs  []string         `json:"activeAgentIds"`
+	SteerableAgents map[string]bool  `json:"steerableAgents,omitempty"`
 }
 
 type DispatchTargetMode string
@@ -61,6 +48,29 @@ const (
 type DispatchTargetAction struct {
 	AgentID string             `json:"agentId"`
 	Mode    DispatchTargetMode `json:"mode"`
+}
+
+type queueDispatchState struct {
+	triggerMsg     store.Message
+	materialized   bool
+	steeredIDs     []string
+	interruptedIDs []string
+	startedIDs     []string
+	skippedIDs     []string
+	consumedIDs    []string
+}
+
+func normalizeDeliveryMode(m DeliveryMode) DeliveryMode {
+	switch DeliveryMode(strings.ToLower(strings.TrimSpace(string(m)))) {
+	case DeliveryQueue:
+		return DeliveryQueue
+	case DeliverySteer:
+		return DeliverySteer
+	case DeliveryInterrupt:
+		return DeliveryInterrupt
+	default:
+		return DeliveryAuto
+	}
 }
 
 type DispatchQueueInput struct {
@@ -328,40 +338,13 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 		agentMap[a.ID] = a
 	}
 
-	var actionTargets []DispatchTargetAction
-	for _, act := range in.Targets {
-		id := strings.TrimSpace(act.AgentID)
-		if id == "" || act.Mode == DispatchModeKeep {
-			continue
-		}
-		if _, ok := agentMap[id]; !ok {
-			return DispatchQueueResult{}, fmt.Errorf("unknown agent %q", id)
-		}
-		if act.Mode != DispatchModeNow && act.Mode != DispatchModeSteer && act.Mode != DispatchModeInterrupt {
-			return DispatchQueueResult{}, fmt.Errorf("invalid dispatch mode %q", act.Mode)
-		}
-		actionTargets = append(actionTargets, DispatchTargetAction{AgentID: id, Mode: act.Mode})
+	actionTargets, err := validateDispatchTargets(in.Targets, agentMap)
+	if err != nil {
+		return DispatchQueueResult{}, err
 	}
 	if len(actionTargets) == 0 {
 		snap, sErr := e.buildQueueSnapshot(ctx, topicID)
 		return DispatchQueueResult{Queue: snap}, sErr
-	}
-
-	// Defer message materialization until at least one target is actually ready to accept
-	// (or for immediate interrupt/start) so an all-skipped steer never leaves an orphan message.
-	var triggerMsg store.Message
-	materialized := false
-	ensureMaterialized := func() (store.Message, error) {
-		if materialized {
-			return triggerMsg, nil
-		}
-		m, mErr := e.materializeQueueMessage(ctx, entry)
-		if mErr != nil {
-			return store.Message{}, mErr
-		}
-		triggerMsg = m
-		materialized = true
-		return triggerMsg, nil
 	}
 
 	senderLabel := strings.TrimSpace(entry.SenderName)
@@ -372,152 +355,15 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 	refTopics := e.resolveReferencedTopicHints(ctx, topicID, entry.Content)
 	steerPayload, rtAttachments, steerMeta := buildSteerArgsForLocale(senderLabel, entry.Content, entry.Attachments, loc, refTopics...)
 
-	var steeredIDs, interruptedIDs, startedIDs, skippedIDs, consumedIDs []string
+	state := &queueDispatchState{}
 	for _, act := range actionTargets {
-		busy := e.isAgentActive(topicID, act.AgentID)
-		switch act.Mode {
-		case DispatchModeNow:
-			if busy {
-				if ok, _ := e.trySteerActive(topicID, act.AgentID, steerPayload, "", steerMeta, rtAttachments...); ok {
-					msg, mErr := ensureMaterialized()
-					if mErr != nil {
-						return DispatchQueueResult{}, mErr
-					}
-					_ = e.store.MarkMessagesSeen(ctx, topicID, act.AgentID, []string{msg.ID})
-					e.commitSteerSegment(topicID, act.AgentID, msg.ID)
-					steeredIDs = append(steeredIDs, act.AgentID)
-					consumedIDs = append(consumedIDs, act.AgentID)
-					continue
-				}
-			}
-			msg, mErr := ensureMaterialized()
-			if mErr != nil {
-				return DispatchQueueResult{}, mErr
-			}
-			if busy {
-				if e.interruptSlotForReplace(topicID, act.AgentID) {
-					interruptedIDs = append(interruptedIDs, act.AgentID)
-				}
-			} else {
-				startedIDs = append(startedIDs, act.AgentID)
-			}
-			effortOv, returnTo := handoffMetaFromTrigger(entry.SourceType, msg, act.AgentID)
-			if err := e.enqueue(queuedTask{
-				topicID:         topicID,
-				agentID:         act.AgentID,
-				trigger:         msg,
-				critique:        entry.Critique,
-				handoffGoal:     entry.HandoffGoal,
-				effortOverride:  effortOv,
-				returnToAgentID: returnTo,
-				routingNote:     entry.RoutingNote,
-				hopDepth:        entry.HopDepth,
-				prioritize:      true,
-			}); err == nil {
-				consumedIDs = append(consumedIDs, act.AgentID)
-			}
-		case DispatchModeSteer:
-			if busy {
-				// Probe live handle directly rather than short-circuiting on static adapter table,
-				// so mock runners and plugin adapters that implement Steer work seamlessly.
-				if ok, _ := e.trySteerActive(topicID, act.AgentID, steerPayload, "", steerMeta, rtAttachments...); ok {
-					msg, mErr := ensureMaterialized()
-					if mErr != nil {
-						return DispatchQueueResult{}, mErr
-					}
-					_ = e.store.MarkMessagesSeen(ctx, topicID, act.AgentID, []string{msg.ID})
-					e.commitSteerSegment(topicID, act.AgentID, msg.ID)
-					steeredIDs = append(steeredIDs, act.AgentID)
-					consumedIDs = append(consumedIDs, act.AgentID)
-					continue
-				}
-				skippedIDs = append(skippedIDs, act.AgentID)
-			} else {
-				msg, mErr := ensureMaterialized()
-				if mErr != nil {
-					return DispatchQueueResult{}, mErr
-				}
-				effortOv, returnTo := handoffMetaFromTrigger(entry.SourceType, msg, act.AgentID)
-				if err := e.enqueue(queuedTask{
-					topicID:         topicID,
-					agentID:         act.AgentID,
-					trigger:         msg,
-					critique:        entry.Critique,
-					handoffGoal:     entry.HandoffGoal,
-					effortOverride:  effortOv,
-					returnToAgentID: returnTo,
-					routingNote:     entry.RoutingNote,
-					hopDepth:        entry.HopDepth,
-					prioritize:      true,
-				}); err == nil {
-					startedIDs = append(startedIDs, act.AgentID)
-					consumedIDs = append(consumedIDs, act.AgentID)
-				}
-			}
-		case DispatchModeInterrupt:
-			msg, mErr := ensureMaterialized()
-			if mErr != nil {
-				return DispatchQueueResult{}, mErr
-			}
-			if busy {
-				if e.interruptSlotForReplace(topicID, act.AgentID) {
-					interruptedIDs = append(interruptedIDs, act.AgentID)
-				}
-			} else {
-				startedIDs = append(startedIDs, act.AgentID)
-			}
-			effortOv, returnTo := handoffMetaFromTrigger(entry.SourceType, msg, act.AgentID)
-			if err := e.enqueue(queuedTask{
-				topicID:         topicID,
-				agentID:         act.AgentID,
-				trigger:         msg,
-				critique:        entry.Critique,
-				handoffGoal:     entry.HandoffGoal,
-				effortOverride:  effortOv,
-				returnToAgentID: returnTo,
-				routingNote:     entry.RoutingNote,
-				hopDepth:        entry.HopDepth,
-				prioritize:      true,
-			}); err == nil {
-				consumedIDs = append(consumedIDs, act.AgentID)
-			}
+		if err := e.dispatchSingleQueueTarget(ctx, topicID, entry, act, steerPayload, rtAttachments, steerMeta, state); err != nil {
+			return DispatchQueueResult{}, err
 		}
 	}
 
-	if len(consumedIDs) > 0 {
-		if _, _, _, err := e.store.ClaimQueueEntryTargets(ctx, topicID, entry.ID, consumedIDs, triggerMsg.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return DispatchQueueResult{}, err
-		}
-		if len(interruptedIDs) > 0 || len(startedIDs) > 0 {
-			working := append(append([]string{}, interruptedIDs...), startedIDs...)
-			e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(working, "、")))
-		}
-		formatNames := func(ids []string) string {
-			names := make([]string, 0, len(ids))
-			for _, id := range ids {
-				if a, ok := agentMap[id]; ok && a.DisplayName != "" {
-					names = append(names, a.DisplayName)
-				} else {
-					names = append(names, id)
-				}
-			}
-			return strings.Join(names, "、")
-		}
-		var parts []string
-		if len(steeredIDs) > 0 {
-			parts = append(parts, fmt.Sprintf("已实时引导 %s", formatNames(steeredIDs)))
-		}
-		if len(interruptedIDs) > 0 {
-			parts = append(parts, fmt.Sprintf("已打断 %s 并立即执行", formatNames(interruptedIDs)))
-		}
-		if len(startedIDs) > 0 {
-			parts = append(parts, fmt.Sprintf("已立即启动 %s", formatNames(startedIDs)))
-		}
-		if len(parts) > 0 {
-			triggerMsg.RoutingNote = strings.Join(parts, "；")
-			_ = e.store.UpdateMessage(context.Background(), triggerMsg)
-			e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: triggerMsg})
-		}
+	if err := e.finalizeDispatchedQueueEntry(ctx, topicID, entry, agentMap, state); err != nil {
+		return DispatchQueueResult{}, err
 	}
 
 	e.publishQueueUpdated(topicID)
@@ -526,17 +372,167 @@ func (e *Engine) DispatchTopicQueueEntry(ctx context.Context, topicID, entryID s
 		return DispatchQueueResult{}, err
 	}
 	var msgPtr *store.Message
-	if materialized {
-		msgPtr = &triggerMsg
+	if state.materialized {
+		msgPtr = &state.triggerMsg
 	}
 	return DispatchQueueResult{
 		Queue:          snap,
 		Message:        msgPtr,
-		SteeredIDs:     steeredIDs,
-		InterruptedIDs: interruptedIDs,
-		StartedIDs:     startedIDs,
-		SkippedIDs:     skippedIDs,
+		SteeredIDs:     state.steeredIDs,
+		InterruptedIDs: state.interruptedIDs,
+		StartedIDs:     state.startedIDs,
+		SkippedIDs:     state.skippedIDs,
 	}, nil
+}
+
+func validateDispatchTargets(targets []DispatchTargetAction, agentMap map[string]store.Agent) ([]DispatchTargetAction, error) {
+	var actionTargets []DispatchTargetAction
+	for _, act := range targets {
+		id := strings.TrimSpace(act.AgentID)
+		if id == "" || act.Mode == DispatchModeKeep {
+			continue
+		}
+		if _, ok := agentMap[id]; !ok {
+			return nil, fmt.Errorf("unknown agent %q", id)
+		}
+		if act.Mode != DispatchModeNow && act.Mode != DispatchModeSteer && act.Mode != DispatchModeInterrupt {
+			return nil, fmt.Errorf("invalid dispatch mode %q", act.Mode)
+		}
+		actionTargets = append(actionTargets, DispatchTargetAction{AgentID: id, Mode: act.Mode})
+	}
+	return actionTargets, nil
+}
+
+func (e *Engine) ensureQueueMessageMaterialized(ctx context.Context, entry store.QueueEntry, state *queueDispatchState) (store.Message, error) {
+	if state.materialized {
+		return state.triggerMsg, nil
+	}
+	m, err := e.materializeQueueMessage(ctx, entry)
+	if err != nil {
+		return store.Message{}, err
+	}
+	state.triggerMsg = m
+	state.materialized = true
+	return state.triggerMsg, nil
+}
+
+func (e *Engine) enqueuePriorityQueueTarget(topicID, agentID string, entry store.QueueEntry, msg store.Message) error {
+	effortOv, returnTo := handoffMetaFromTrigger(entry.SourceType, msg, agentID)
+	return e.enqueue(queuedTask{
+		topicID:         topicID,
+		agentID:         agentID,
+		trigger:         msg,
+		critique:        entry.Critique,
+		handoffGoal:     entry.HandoffGoal,
+		effortOverride:  effortOv,
+		returnToAgentID: returnTo,
+		routingNote:     entry.RoutingNote,
+		hopDepth:        entry.HopDepth,
+		prioritize:      true,
+	})
+}
+
+func (e *Engine) dispatchSingleQueueTarget(
+	ctx context.Context,
+	topicID string,
+	entry store.QueueEntry,
+	act DispatchTargetAction,
+	steerPayload string,
+	rtAttachments []runtime.Attachment,
+	steerMeta *steerContext,
+	state *queueDispatchState,
+) error {
+	busy := e.isAgentActive(topicID, act.AgentID)
+
+	if busy && (act.Mode == DispatchModeNow || act.Mode == DispatchModeSteer) {
+		// Probe live handle directly rather than short-circuiting on static adapter table,
+		// so mock runners and plugin adapters that implement Steer work seamlessly.
+		if ok, _ := e.trySteerActive(topicID, act.AgentID, steerPayload, "", steerMeta, rtAttachments...); ok {
+			msg, mErr := e.ensureQueueMessageMaterialized(ctx, entry, state)
+			if mErr != nil {
+				return mErr
+			}
+			_ = e.store.MarkMessagesSeen(ctx, topicID, act.AgentID, []string{msg.ID})
+			e.commitSteerSegment(topicID, act.AgentID, msg.ID)
+			state.steeredIDs = append(state.steeredIDs, act.AgentID)
+			state.consumedIDs = append(state.consumedIDs, act.AgentID)
+			return nil
+		}
+		if act.Mode == DispatchModeSteer {
+			state.skippedIDs = append(state.skippedIDs, act.AgentID)
+			return nil
+		}
+	}
+
+	msg, mErr := e.ensureQueueMessageMaterialized(ctx, entry, state)
+	if mErr != nil {
+		return mErr
+	}
+	if act.Mode == DispatchModeSteer {
+		if err := e.enqueuePriorityQueueTarget(topicID, act.AgentID, entry, msg); err == nil {
+			state.startedIDs = append(state.startedIDs, act.AgentID)
+			state.consumedIDs = append(state.consumedIDs, act.AgentID)
+		}
+		return nil
+	}
+
+	if busy {
+		if e.interruptSlotForReplace(topicID, act.AgentID) {
+			state.interruptedIDs = append(state.interruptedIDs, act.AgentID)
+		}
+	} else {
+		state.startedIDs = append(state.startedIDs, act.AgentID)
+	}
+	if err := e.enqueuePriorityQueueTarget(topicID, act.AgentID, entry, msg); err == nil {
+		state.consumedIDs = append(state.consumedIDs, act.AgentID)
+	}
+	return nil
+}
+
+func (e *Engine) finalizeDispatchedQueueEntry(
+	ctx context.Context,
+	topicID string,
+	entry store.QueueEntry,
+	agentMap map[string]store.Agent,
+	state *queueDispatchState,
+) error {
+	if len(state.consumedIDs) == 0 {
+		return nil
+	}
+	if _, _, _, err := e.store.ClaimQueueEntryTargets(ctx, topicID, entry.ID, state.consumedIDs, state.triggerMsg.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if len(state.interruptedIDs) > 0 || len(state.startedIDs) > 0 {
+		working := append(append([]string{}, state.interruptedIDs...), state.startedIDs...)
+		e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(working, "、")))
+	}
+	formatNames := func(ids []string) string {
+		names := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if a, ok := agentMap[id]; ok && a.DisplayName != "" {
+				names = append(names, a.DisplayName)
+			} else {
+				names = append(names, id)
+			}
+		}
+		return strings.Join(names, "、")
+	}
+	var parts []string
+	if len(state.steeredIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("已实时引导 %s", formatNames(state.steeredIDs)))
+	}
+	if len(state.interruptedIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("已打断 %s 并立即执行", formatNames(state.interruptedIDs)))
+	}
+	if len(state.startedIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("已立即启动 %s", formatNames(state.startedIDs)))
+	}
+	if len(parts) > 0 {
+		state.triggerMsg.RoutingNote = strings.Join(parts, "；")
+		_ = e.store.UpdateMessage(context.Background(), state.triggerMsg)
+		e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: state.triggerMsg})
+	}
+	return nil
 }
 
 // tryDrainTopic scans persisted queue_entries for topicID in canonical order and launches
