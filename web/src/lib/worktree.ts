@@ -7,3 +7,7 @@ export function selectedRepository(repos: ProjectWorktrees[], path: string) {
 export function canBrowseWorktree(tree: Pick<WorktreeEntry, "prunable" | "browsable">) {
   return !tree.prunable && tree.browsable !== false;
 }
+
+export function verifiedHeads(rows: WorktreeEntry[]) {
+  return Object.fromEntries(rows.flatMap(w => w.prNumber && w.head ? [[w.path, w.head]] : []));
+}

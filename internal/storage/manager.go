@@ -12,7 +12,7 @@ import (
 
 type Manager struct {
 	mu               sync.Mutex
-	scan             func(context.Context, string, func(Snapshot)) (Snapshot, error)
+	scan             func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
 	notify           func(Snapshot)
 	last, current    Snapshot
 	cancel           context.CancelFunc
@@ -20,7 +20,7 @@ type Manager struct {
 	wg               sync.WaitGroup
 }
 
-func New(scan func(context.Context, string, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
+func New(scan func(context.Context, string, bool, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
 	return &Manager{scan: scan, notify: notify, current: Snapshot{Status: "idle"}}
 }
 
@@ -30,7 +30,7 @@ func (m *Manager) Snapshot() Snapshot {
 	return m.current
 }
 
-func (m *Manager) StartScan(priority string) Snapshot {
+func (m *Manager) StartScan(priority string, local bool) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cancel != nil || m.closed || m.cleaning {
@@ -43,7 +43,7 @@ func (m *Manager) StartScan(priority string) Snapshot {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		result, err := m.scan(ctx, priority, func(p Snapshot) {
+		result, err := m.scan(ctx, priority, local, func(p Snapshot) {
 			m.mu.Lock()
 			entries := m.current.Entries
 			m.current = p
@@ -103,6 +103,7 @@ func (m *Manager) Reveal(p string, fn func(string) error) error {
 }
 
 type WorktreeResult struct {
+	BranchResult
 	TargetID         string   `json:"targetId"`
 	Removed          bool     `json:"removed"`
 	Reason           string   `json:"reason,omitempty"`
@@ -166,15 +167,30 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 			entries[Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: e.ProjectID}] = e
 		}
 	}
+	var keys []PRKey
+	for _, t := range targets {
+		if e := entries[t]; e != nil && e.PRNumber > 0 {
+			keys = append(keys, e.PRKey)
+		}
+	}
+	if len(keys) > 0 && s.Verify != nil {
+		verified := s.Verify(ctx, keys)
+		for _, t := range targets {
+			if e := entries[t]; e != nil && e.PRNumber > 0 {
+				e.MergeOID = verified.Proofs[e.PRKey].MergeOID
+			}
+		}
+	}
 	removed := map[string]bool{}
 	v.Volumes = slices.Clone(v.Volumes)
 	var singleErr error
 	changed := false
 	for _, t := range targets {
 		e, ok := entries[t]
+		var branch BranchResult
 		err := ErrUnsafe
 		if ok && ctx.Err() == nil {
-			err = s.clean(ctx, *e)
+			err = s.cleanWithResult(ctx, *e, &branch)
 		}
 		if err != nil {
 			if !batch {
@@ -190,6 +206,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 				changed = true
 				v.CleanBytes -= e.Bytes
 				e.CleanTargetID, e.CleanKind = "", ""
+				e.PRNumber = 0
 				e.Lifecycle, e.TopicID, e.AgentIDs = r.Reason, r.TopicID, r.AgentIDs
 			}
 			r.TargetID = t.TargetID
@@ -198,7 +215,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		}
 		changed = true
 		removed[t.TargetID] = true
-		result.Results = append(result.Results, WorktreeResult{TargetID: t.TargetID, Removed: true})
+		result.Results = append(result.Results, WorktreeResult{TargetID: t.TargetID, Removed: true, BranchResult: branch})
 		result.FreedBytes += e.Bytes
 		v.Bytes -= e.Bytes
 		v.CleanBytes -= e.Bytes

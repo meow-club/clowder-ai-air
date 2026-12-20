@@ -183,6 +183,13 @@ func (inspection repoInspection) views(ctx context.Context, currentTopicID strin
 		entries = filtered
 		sortWorktreeEntries(entries)
 		res.Worktrees = entries
+		for _, wt := range entries {
+			if wt.Lifecycle == "unmerged" && res.MainBranch != "" && !mainWT.Detached {
+				res.owner = githubOrigin(ctx, r.path)
+				res.GitHub = res.owner != ""
+				break
+			}
+		}
 		views = append(views, res)
 	}
 	return views

@@ -23,7 +23,7 @@ import { LeadRoster } from "../LeadRoster";
 import { TopicLineagePopover } from "../TopicLineagePopover";
 import { TopicContextToast } from "../TopicContextMenu";
 import { WorkingIndicator } from "../WorkingIndicator";
-import { WorktreePopover, type BrowsingWorktree } from "../WorktreePopover";
+import { WorktreePopover, type BrowsingWorktree, type RemoveWorktrees } from "../WorktreePopover";
 import { ChatTopbarRepoMenu } from "./ChatTopbarRepoMenu";
 
 interface ChatTopbarProps {
@@ -62,7 +62,7 @@ interface ChatTopbarProps {
   onRefreshWorktrees: () => void | Promise<void>;
   onBrowseWorktree: (wt: BrowsingWorktree) => void;
   onQuoteFile: (refText: string) => void;
-  onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
+  onRemoveWorktrees: RemoveWorktrees;
   onJumpStreaming?: () => void;
 }
 

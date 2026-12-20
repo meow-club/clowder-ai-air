@@ -84,23 +84,14 @@ export function useTopicWorktrees({
   }, [activeTopic?.id, activeProjectPathsKey, creatingNewTopic, fsReconnectTick, loadWorktrees]);
 
   const handleRemoveWorktrees = useCallback(
-    async (projectId: string, paths: string[]): Promise<string | null> => {
-      if (!activeTopic) return null;
-      try {
-        const res = await api.removeTopicWorktrees(activeTopic.id, { projectId, paths });
+    async (projectId: string, paths: string[], verifiedHeads?: Record<string, string>) => {
+      if (!activeTopic) throw new Error(tr("话题已关闭", "Topic closed"));
+      const res = await api.removeTopicWorktrees(activeTopic.id, { projectId, paths, verifiedHeads });
+      if (worktreeTopicRef.current === activeTopic.id) {
         setWorktreeRepos(res.repos);
-        if (browseWorktree && res.removed.includes(browseWorktree.path)) {
-          setBrowseWorktree(null);
-        }
-        if (res.failed && res.failed.length > 0) {
-          return res.failed.map((f) => f.error).join("；");
-        }
-        return null;
-      } catch (e) {
-        return e instanceof Error
-          ? e.message
-          : tr("移除 worktree 失败", "Failed to remove worktree");
+        if (browseWorktree && res.removed.includes(browseWorktree.path)) setBrowseWorktree(null);
       }
+      return res;
     },
     [activeTopic, browseWorktree],
   );

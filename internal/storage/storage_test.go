@@ -90,7 +90,7 @@ func TestCleaning(t *testing.T) {
 	}
 	db := filepath.Join(dir, "clowder.db")
 	idle := false
-	s := Sources{DataPath: db, DSHIdle: func(context.Context) bool { return idle }, Orphan: func(context.Context, string, string) bool { return idle }, RemoveWorktree: func(context.Context, Entry) error {
+	s := Sources{DataPath: db, DSHIdle: func(context.Context) bool { return idle }, Orphan: func(context.Context, string, string) bool { return idle }, RemoveWorktree: func(context.Context, Entry, *BranchResult) error {
 		if !idle {
 			return ErrUnsafe
 		}
@@ -138,7 +138,7 @@ func TestCleaning(t *testing.T) {
 
 func TestCancel(t *testing.T) {
 	started := make(chan struct{}, 10)
-	m := New(func(ctx context.Context, _ string, _ func(Snapshot)) (Snapshot, error) {
+	m := New(func(ctx context.Context, _ string, _ bool, _ func(Snapshot)) (Snapshot, error) {
 		started <- struct{}{}
 		<-ctx.Done()
 		return Snapshot{}, ctx.Err()
@@ -148,7 +148,7 @@ func TestCancel(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 10 {
-		wg.Go(func() { m.StartScan("") })
+		wg.Go(func() { m.StartScan("", false) })
 	}
 	wg.Wait()
 	select {
@@ -247,7 +247,7 @@ func TestWorktreeLinksAndNonblockingClean(t *testing.T) {
 	target := Target{Kind: entry.CleanKind, TargetID: v.Entries[0].CleanTargetID}
 	m := &Manager{last: v, current: v}
 	m.notify = func(Snapshot) { m.Snapshot() }
-	s := Sources{DataPath: filepath.Join(root, "clowder.db"), RemoveWorktree: func(context.Context, Entry) error {
+	s := Sources{DataPath: filepath.Join(root, "clowder.db"), RemoveWorktree: func(context.Context, Entry, *BranchResult) error {
 		if m.Snapshot().Bytes == 0 {
 			t.Error("snapshot lost during delete")
 		}
@@ -286,7 +286,7 @@ func TestCleanWorktreesPartialSnapshot(t *testing.T) {
 	}
 	var published Snapshot
 	m := &Manager{last: v, current: v, notify: func(s Snapshot) { published = s }}
-	s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(_ context.Context, e Entry) error {
+	s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(_ context.Context, e Entry, _ *BranchResult) error {
 		if _, err := m.CleanWorktrees(ctx, Sources{}, targets); !errors.Is(err, ErrUnsafe) {
 			t.Fatal("parallel cleanup accepted")
 		}
@@ -354,14 +354,14 @@ func TestInventorySurvivesBudget(t *testing.T) {
 
 func TestProgressKeepsInventory(t *testing.T) {
 	ready := make(chan struct{})
-	m := New(func(ctx context.Context, _ string, emit func(Snapshot)) (Snapshot, error) {
+	m := New(func(ctx context.Context, _ string, _ bool, emit func(Snapshot)) (Snapshot, error) {
 		emit(Snapshot{Status: "scanning", Entries: []Entry{{Path: "repo"}}})
 		emit(Snapshot{Status: "scanning", Counts: Counts{Files: 1}})
 		close(ready)
 		<-ctx.Done()
 		return Snapshot{}, ctx.Err()
 	}, func(Snapshot) {})
-	m.StartScan("")
+	m.StartScan("", false)
 	defer m.Close()
 	<-ready
 	if v := m.Snapshot(); v.Files != 1 || len(v.Entries) != 1 {
@@ -399,5 +399,67 @@ func TestOrphanSizeAndCleanupEligibility(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorktreePRScanAndRecheck(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	for _, key := range []string{"CLOWDER_HOST_HOME", "HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CACHE_HOME"} {
+		t.Setenv(key, home)
+	}
+	tree := t.TempDir()
+	file(t, filepath.Join(tree, "content"))
+	key := PRKey{Repo: "repo", Owner: "meow-club/clowder-ai-air", Base: "main", Head: "ab6c32a30b1537a1b982d8bfe12970737d8935b4"}
+	src := Sources{DataPath: filepath.Join(t.TempDir(), "db"), Worktrees: func(context.Context) ([]Entry, error) {
+		return []Entry{{Path: tree, Group: "worktrees", ProjectID: "p", PRKey: key, Lifecycle: "unmerged"}}, nil
+	}}
+	scan := func() Snapshot {
+		v, err := src.Scan(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	find := func(v Snapshot) Entry {
+		for _, e := range v.Entries {
+			if e.Group == "worktrees" {
+				return e
+			}
+		}
+		t.Fatal(v)
+		return Entry{}
+	}
+	if e := find(scan()); e.CleanTargetID != "" || e.Lifecycle != "unmerged" {
+		t.Fatal(e)
+	}
+	src.Verify = func(context.Context, []PRKey) Verification {
+		return Verification{Proofs: map[PRKey]Proof{key: {129, "06abeaf23d40e826f86a007d78f5e54a2b51a4bc"}}}
+	}
+	v := scan()
+	e := find(v)
+	if e.PRNumber != 129 || e.CleanTargetID == "" || e.Lifecycle != "merged" {
+		t.Fatal(e)
+	}
+	target := Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: "p"}
+	src.RemoveWorktree = func(_ context.Context, _ Entry, b *BranchResult) error {
+		b.BranchStatus = "kept"
+		b.BranchReason = "in_use"
+		return nil
+	}
+	clean := func() WorktreeResult {
+		m := Manager{last: v, current: v, notify: func(Snapshot) {}}
+		result, err := m.CleanWorktrees(ctx, src, []Target{target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Results[0]
+	}
+	if r := clean(); !r.Removed || r.BranchStatus != "kept" || r.BranchReason != "in_use" {
+		t.Fatal(r)
+	}
+	src.Verify = func(context.Context, []PRKey) Verification { return Verification{} }
+	if r := clean(); r.Removed {
+		t.Fatal(r)
 	}
 }

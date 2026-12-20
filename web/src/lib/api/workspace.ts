@@ -1,3 +1,4 @@
+import type { BranchResult, PRHint } from "./system.ts";
 import { req } from "./client.ts";
 
 export interface DirListing {
@@ -40,6 +41,7 @@ export interface WorktreeAgent {
 }
 
 export interface WorktreeEntry {
+  prNumber?: number;
   browsable?: boolean;
   path: string;
   dirName: string;
@@ -57,6 +59,7 @@ export interface WorktreeEntry {
 }
 
 export interface ProjectWorktrees {
+  github?: boolean;
   repoPath: string;
   repoName: string;
   projectId: string;
@@ -69,6 +72,7 @@ export interface ProjectWorktrees {
 }
 
 export interface RemoveWorktreesResult {
+  results?: (BranchResult & { path: string })[];
   removed: string[];
   failed: { path: string; error: string }[];
   repos: ProjectWorktrees[];
@@ -215,9 +219,14 @@ export const workspaceApi = {
     req<{ repos: ProjectWorktrees[] }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/worktrees`,
     ).then((r) => r.repos),
+  verifyTopicWorktrees: (topicId: string, projectId: string, repoPath: string, signal: AbortSignal) =>
+    req<PRHint & { repos: ProjectWorktrees[] }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/worktrees/verify`,
+      { method: "POST", body: JSON.stringify({ projectId, repoPath }), signal },
+    ),
   removeTopicWorktrees: (
     topicId: string,
-    body: { projectId?: string; path?: string; paths?: string[] },
+    body: { projectId?: string; path?: string; paths?: string[]; verifiedHeads?: Record<string, string> },
   ) =>
     req<RemoveWorktreesResult>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/worktrees/remove`,

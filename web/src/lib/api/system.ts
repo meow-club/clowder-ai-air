@@ -370,7 +370,15 @@ export interface StartLegacyMigrationResponse {
   source: LegacySource;
 }
 
-export interface WorktreeCleanupResult {
+export interface BranchResult {
+  branchStatus?: "kept" | "deleted";
+  branchReason?: "in_use" | "protected" | "changed_or_failed";
+}
+export interface PRHint {
+  prVerifyHint?: "gh_missing" | "auth_required" | "unavailable";
+  prUnverifiedCount?: number;
+}
+export interface WorktreeCleanupResult extends BranchResult {
   targetId: string;
   removed: boolean;
   reason?: string;
@@ -384,6 +392,7 @@ export interface WorktreeCleanupResult {
 
 export type StorageSizeState = "complete" | "partial" | "unmeasured";
 export interface StorageEntry {
+  prNumber?: number;
   sizeState?: StorageSizeState;
   orphan?: boolean;
   repoName?: string;
@@ -406,7 +415,7 @@ export interface StorageEntry {
   topChildren: { name: string; bytes: number }[] | null;
 }
 
-export interface StorageSnapshot {
+export interface StorageSnapshot extends PRHint {
   worktreeCheckFailed?: boolean;
   status: "idle" | "scanning" | "done" | "canceled" | "error";
   current: string;

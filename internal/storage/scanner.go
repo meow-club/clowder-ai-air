@@ -104,7 +104,33 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 	if s.Worktrees != nil {
 		trees, err = s.Worktrees(ctx)
 	}
+	var keys []PRKey
+	for _, e := range trees {
+		if e.PRKey.Owner != "" {
+			keys = append(keys, e.PRKey)
+		}
+	}
+	var done chan Verification
+	if len(keys) > 0 && s.Verify != nil {
+		done = make(chan Verification, 1)
+		go func() { done <- s.Verify(ctx, keys) }()
+	}
 	result := scanRoots(ctx, s, append(append(entries, trees...), cliEntries()...), 500000, progress)
+	if done != nil {
+		v := <-done
+		result.PRHint = v.PRHint
+		for i := range result.Entries {
+			e := &result.Entries[i]
+			if proof, ok := v.Proofs[e.PRKey]; ok && proof.Number > 0 && proof.MergeOID != "" && e.Lifecycle == "unmerged" {
+				e.Lifecycle = "merged"
+				e.PRNumber = proof.Number
+				if e.SizeState == SizeComplete && e.original != nil && e.original.IsDir() {
+					e.CleanKind = "merged_worktree"
+					result.grantCleanup(e)
+				}
+			}
+		}
+	}
 	result.WorktreeCheckFailed = err != nil
 	return result, nil
 }
@@ -161,6 +187,7 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 			for i := range roots {
 				if roots[i].Group != e.Group && procutil.SamePath(roots[i].Path, p) {
 					roots[i].CleanKind = ""
+					roots[i].PRKey = PRKey{}
 				}
 			}
 			continue
@@ -244,8 +271,12 @@ func (w *walker) finish(e Entry) {
 		e.CleanKind = ""
 	}
 	if e.CleanKind != "" {
-		e.CleanTargetID = rand.Text()
-		w.result.CleanBytes += e.Bytes
+		w.result.grantCleanup(&e)
 	}
 	w.result.Entries = append(w.result.Entries, e)
+}
+
+func (s *Snapshot) grantCleanup(e *Entry) {
+	e.CleanTargetID = rand.Text()
+	s.CleanBytes += e.Bytes
 }

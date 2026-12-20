@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
-import { selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
-import type { ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
+import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
+import type { WorktreeEntry, ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
 
 test("batch cleanup includes only visible worktrees with scan credentials", () => {
   const row = { group: "worktrees", cleanKind: "merged_worktree", projectId: "project", cleanTargetId: "a",
@@ -73,4 +73,9 @@ test("truncated orphan folders cannot be prioritized independently of their scan
     assert.equal(canPrioritize(root), true);
     assert.equal(canPrioritize({ ...root, orphan: true }), false);
   }
+});
+
+test("only PR-confirmed worktrees carry an expected HEAD to removal", () => {
+  const rows = [{ path: "/a", head: "abc", prNumber: 129 }, { path: "/b", head: "def" }] as WorktreeEntry[];
+  assert.deepEqual(verifiedHeads(rows), { "/a": "abc" });
 });
