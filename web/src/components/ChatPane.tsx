@@ -49,7 +49,7 @@ import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import type { OpenWork } from "./MessageWorkCard";
 import { ReadingHandles } from "./ReadingHandles";
-import type { BrowsingWorktree } from "./WorktreePopover";
+import type { BrowsingWorktree, RemoveWorktrees } from "./WorktreePopover";
 import "./ChatPane.css";
 import "./CompanionPanel.css";
 
@@ -104,7 +104,7 @@ interface ChatPaneProps {
   worktreesLoading: boolean;
   onRefreshWorktrees: () => void | Promise<void>;
   onBrowseWorktree: (wt: BrowsingWorktree) => void;
-  onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
+  onRemoveWorktrees: RemoveWorktrees;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   allTopics?: Topic[];
   onSpawnSubtopic?: (opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string }) => Promise<void>;

@@ -56,13 +56,13 @@ func TestStorageWorktreeSharingViolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
-		err = s.storageRemover()(ctx, target)
+		err = s.storageRemover()(ctx, target, &storage.BranchResult{})
 		var failure *storage.WorktreeError
 		if !errors.As(err, &failure) || failure.Reason != "in_use" || filepath.Base(failure.File) != ".git" {
 			t.Fatalf("removal: %#v, %v", failure, err)
 		}
 	}()
-	if err := s.storageRemover()(ctx, target); err != nil {
+	if err := s.storageRemover()(ctx, target, &storage.BranchResult{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(tree); !os.IsNotExist(err) {

@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Server) storageSources() storage.Sources {
-	return storage.Sources{DataPath: s.commonsDataPath(), Worktrees: s.storageWorktrees, RemoveWorktree: s.storageRemover(),
+	return storage.Sources{Verify: verifyPRs, DataPath: s.commonsDataPath(), Worktrees: s.storageWorktrees, RemoveWorktree: s.storageRemover(),
 		Orphan: func(ctx context.Context, cat, id string) bool {
 			if s.engine == nil || s.engine.IsTopicBusy(id) {
 				return false
@@ -50,7 +50,7 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 	inspection, err := s.prepareRepos(ctx, projects, "")
 	for _, view := range inspection.views(ctx, "", nil) {
 		for _, wt := range view.Worktrees {
-			e := storage.Entry{Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
+			e := storage.Entry{PRKey: view.prKey(wt), Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
 			for _, ag := range wt.Agents {
 				if ag.Working {
 					e.AgentIDs = append(e.AgentIDs, ag.AgentID)
@@ -67,9 +67,9 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 
 // Each Sources instance belongs to one request. Prepare only after the first
 // validated worktree target reaches the removal callback.
-func (s *Server) storageRemover() func(context.Context, storage.Entry) error {
+func (s *Server) storageRemover() func(context.Context, storage.Entry, *storage.BranchResult) error {
 	var batch *repoInspection
-	return func(ctx context.Context, e storage.Entry) error {
+	return func(ctx context.Context, e storage.Entry, branch *storage.BranchResult) error {
 		if batch == nil {
 			projects, err := s.store.ListProjects(ctx)
 			if err != nil {
@@ -89,6 +89,9 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry) error {
 				if wt.IsMain || wt.Prunable || removalPathKey(wt.Path) != removalPathKey(e.Path) {
 					continue
 				}
+				if e.PRNumber > 0 && (wt.Branch != e.Name || !applyProof(ctx, v, &wt, e.PRKey, storage.Proof{Number: e.PRNumber, MergeOID: e.MergeOID})) {
+					return storage.ErrUnsafe
+				}
 				if !wt.Removable {
 					r := storage.WorktreeResult{Reason: wt.Lifecycle, TopicID: wt.TopicID}
 					for _, a := range wt.Agents {
@@ -98,7 +101,7 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry) error {
 					}
 					return &storage.WorktreeError{WorktreeResult: r, Err: storage.ErrUnsafe}
 				}
-				if err := removeWorktree(ctx, main, v.MainBranch, wt); err != nil {
+				if err := removeWorktree(ctx, main, v.MainBranch, wt, branch); err != nil {
 					return storage.DiagnoseRemoval(ctx, e.Path, err)
 				}
 				return nil
@@ -109,9 +112,12 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry) error {
 }
 
 func (s *Server) registerStorage() {
-	s.storage = storage.New(func(ctx context.Context, priority string, progress func(storage.Snapshot)) (storage.Snapshot, error) {
+	s.storage = storage.New(func(ctx context.Context, priority string, local bool, progress func(storage.Snapshot)) (storage.Snapshot, error) {
 		src := s.storageSources()
 		src.PriorityPath = priority
+		if !local {
+			src.Verify = nil
+		}
 		return src.Scan(ctx, progress)
 	}, func(v storage.Snapshot) {
 		if s.engine != nil {
@@ -127,7 +133,7 @@ func (s *Server) registerStorage() {
 			writeErr(w, 400, err)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, s.storage.StartScan(req.PriorityPath))
+		writeJSON(w, http.StatusAccepted, s.storage.StartScan(req.PriorityPath, localStorageRequest(r)))
 	})
 	s.mux.HandleFunc("POST /api/v1/storage/scan/cancel", func(w http.ResponseWriter, r *http.Request) {
 		s.storage.CancelScan()

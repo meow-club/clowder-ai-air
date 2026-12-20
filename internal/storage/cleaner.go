@@ -36,6 +36,9 @@ func unchanged(e Entry) bool {
 // The client supplies only a capability from the last completed scan.
 // Derive every deletion path again from host settings and check live ownership.
 func (s Sources) clean(ctx context.Context, e Entry) error {
+	return s.cleanWithResult(ctx, e, &BranchResult{})
+}
+func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchResult) error {
 	s.DataPath = anchored(s.DataPath)
 	if !unchanged(e) || procutil.HasPathPrefix(s.DataPath, e.Path) {
 		return ErrUnsafe
@@ -51,7 +54,10 @@ func (s Sources) clean(ctx context.Context, e Entry) error {
 		}
 	}
 	if e.Group == "worktrees" && e.CleanKind == "merged_worktree" && s.RemoveWorktree != nil {
-		return s.RemoveWorktree(ctx, e)
+		if e.PRNumber > 0 && e.MergeOID == "" {
+			return ErrUnsafe
+		}
+		return s.RemoveWorktree(ctx, e, branch)
 	}
 	if e.Group != "clowder" {
 		return ErrUnsafe

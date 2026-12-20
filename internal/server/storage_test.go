@@ -156,13 +156,13 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 	s.engine = engine.New(broken, runtime.NewDefaultRegistry())
 	broken.Close()
 	var failure *storage.WorktreeError
-	if err := s.storageRemover()(ctx, target); !errors.As(err, &failure) || failure.Reason != "check_failed" {
+	if err := s.storageRemover()(ctx, target, &storage.BranchResult{}); !errors.As(err, &failure) || failure.Reason != "check_failed" {
 		t.Fatalf("signal failure: %v", err)
 	}
 	s.engine = nil
 	remove := s.storageRemover()
 	mustRunGit(t, repo, "worktree", "lock", "--reason", "testing", tree)
-	if err := remove(ctx, target); !errors.As(err, &failure) || failure.Reason != "locked" {
+	if err := remove(ctx, target, &storage.BranchResult{}); !errors.As(err, &failure) || failure.Reason != "locked" {
 		t.Fatalf("locked: %v", err)
 	}
 	mustRunGit(t, repo, "worktree", "unlock", tree)
@@ -171,13 +171,13 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 	if err := os.WriteFile(draft, []byte("draft"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := remove(ctx, target); !errors.As(err, &failure) || failure.Reason != "dirty" {
+	if err := remove(ctx, target, &storage.BranchResult{}); !errors.As(err, &failure) || failure.Reason != "dirty" {
 		t.Fatal("removed dirty worktree")
 	}
 	if err := os.Remove(draft); err != nil {
 		t.Fatal(err)
 	}
-	if err := remove(ctx, target); err != nil {
+	if err := remove(ctx, target, &storage.BranchResult{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(tree); !os.IsNotExist(err) {

@@ -1,4 +1,6 @@
-import { canBrowseWorktree, selectedRepository } from "../lib/worktree";
+import { api, ApiError, type PRHint, type RemoveWorktreesResult } from "../lib/api";
+import { branchReceipt, WorktreePRHint } from "./WorktreePRHint";
+import { canBrowseWorktree, selectedRepository, verifiedHeads } from "../lib/worktree";
 import {
   FolderOpen,
   GitBranch,
@@ -6,7 +8,7 @@ import {
   MessageSquareQuote,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   Agent,
   ProjectWorktrees,
@@ -29,6 +31,8 @@ export interface BrowsingWorktree {
 
 type WorktreeFilter = "all" | "active" | "removable";
 
+export type RemoveWorktrees = (projectId: string, paths: string[], verifiedHeads?: Record<string, string>) => Promise<RemoveWorktreesResult>;
+
 interface WorktreePopoverProps {
   topic: Topic;
   agents: Agent[];
@@ -40,7 +44,7 @@ interface WorktreePopoverProps {
   onSelectTopic: (topicId: string) => void;
   onBrowseWorktree: (wt: BrowsingWorktree) => void;
   onQuotePath: (refText: string) => void;
-  onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
+  onRemoveWorktrees: RemoveWorktrees;
   onJumpStreaming?: () => void;
 }
 
@@ -61,6 +65,48 @@ function resolveAgent(agents: Agent[], wa: WorktreeAgent): Agent {
     createdAt: "",
     updatedAt: "",
   };
+}
+
+function usePopoverAlignment(open: boolean, popRef: React.RefObject<HTMLDivElement | null>, selected: ProjectWorktrees | null) {
+  useLayoutEffect(() => {
+    const panel = popRef.current;
+    if (!open || !panel) return;
+    const align = () => {
+      panel.style.right = "";
+      const { left, right } = panel.getBoundingClientRect();
+      panel.style.right = Math.min(left - 12, Math.max(0, right + 12 - window.innerWidth)) + "px";
+    };
+    align();
+    window.addEventListener("resize", align);
+    return () => window.removeEventListener("resize", align);
+  }, [open, selected]);
+}
+
+function usePRVerification(open: boolean, topic: Topic, selected: ProjectWorktrees | null,
+  setBusyPath: (value: string | null) => void, setRemoveErr: (value: string | null) => void) {
+  const { L } = useI18n();
+  const request = useRef<AbortController | null>(null);
+  const [verified, setVerified] = useState<{ source: ProjectWorktrees; repo: ProjectWorktrees; hint: PRHint }>();
+  const activeRepo = verified && verified.source === selected ? verified.repo : selected;
+  useEffect(() => () => { request.current?.abort(); }, [open, selected, topic.id]);
+
+  async function verify() {
+    if (!selected || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusyPath("__verify__");
+    setRemoveErr(null);
+    try {
+      const result = await api.verifyTopicWorktrees(topic.id, selected.projectId, selected.repoPath, controller.signal);
+      const repo = selectedRepository(result.repos, selected.repoPath);
+      if (!controller.signal.aborted && repo?.repoPath === selected.repoPath) setVerified({ source: selected, repo, hint: { prVerifyHint: result.prVerifyHint, prUnverifiedCount: result.prUnverifiedCount } });
+    } catch (err) {
+      if (!controller.signal.aborted) setRemoveErr(err instanceof ApiError && err.status === 403
+        ? L("仅本机支持核验", "Verify on the local desktop") : String(err));
+    } finally { request.current = null; setBusyPath(null); }
+  }
+
+  return { activeRepo, hint: verified?.source === selected ? verified?.hint : undefined, verify, resetVerification: () => setVerified(undefined) };
 }
 
 export function WorktreePopover({
@@ -85,6 +131,8 @@ export function WorktreePopover({
   const [confirmCleanAll, setConfirmCleanAll] = useState(false);
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [removeErr, setRemoveErr] = useState<string | null>(null);
+  const [kept, setKept] = useState<string[]>([]);
+  const popRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const gitRepos = useMemo(
@@ -92,7 +140,9 @@ export function WorktreePopover({
     [repos],
   );
 
-  const activeRepo = selectedRepository(gitRepos, selectedRepoId);
+  const selected = selectedRepository(gitRepos, selectedRepoId);
+  const { activeRepo, hint, verify, resetVerification } = usePRVerification(open, topic, selected, setBusyPath, setRemoveErr);
+  usePopoverAlignment(open, popRef, selected);
 
   // Reset transient popover states when switching topics.
   useEffect(() => {
@@ -194,6 +244,7 @@ export function WorktreePopover({
 
   const mainWt = activeRepo.worktrees.find((w) => w.isMain) ?? activeRepo.worktrees[0];
   const derived = activeRepo.worktrees.filter((w) => !w.isMain);
+  const candidates = activeRepo.github ? derived.filter(w => w.lifecycle === "unmerged").length : 0;
   const currentTopicWt =
     derived.find((w) => w.isCurrentTopic) ?? mainWt;
 
@@ -223,6 +274,8 @@ export function WorktreePopover({
   const handleToggle = () => {
     const next = !open;
     setOpen(next);
+    setKept([]);
+    resetVerification();
     setConfirmPath(null);
     setConfirmCleanAll(false);
     setRemoveErr(null);
@@ -236,13 +289,13 @@ export function WorktreePopover({
     setBusyPath(paths.length === 1 ? paths[0] : "__all__");
     setRemoveErr(null);
     try {
-      const errMsg = await onRemoveWorktrees(activeRepo.projectId, paths);
-      if (errMsg) {
-        setRemoveErr(errMsg);
-      } else {
-        setConfirmPath(null);
-        setConfirmCleanAll(false);
-      }
+      const result = await onRemoveWorktrees(activeRepo.projectId, paths, verifiedHeads(derived));
+      setKept((result.results ?? []).filter(r => r.branchStatus === "kept").map(r => r.path + " · " + branchReceipt(r)));
+      setRemoveErr(result.failed.map(f => f.error).join("；") || null);
+      setConfirmPath(null);
+      setConfirmCleanAll(false);
+    } catch (err) {
+      setRemoveErr(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyPath(null);
     }
@@ -258,7 +311,7 @@ export function WorktreePopover({
     if (wt.isMain) {
       tagNode = <span className="wt-tag is-main">{L("主仓", "Main")}</span>;
     } else if (wt.lifecycle === "merged") {
-      tagNode = <span className="wt-tag is-merged">{L("已合并", "Merged")}</span>;
+      tagNode = <span className="wt-tag is-merged">{wt.prNumber ? L("已合入 #", "Merged #") + wt.prNumber : L("已合并", "Merged")}</span>;
     } else if (wt.lifecycle === "locked" || wt.lifecycle === "check_failed") {
       tagNode = <span className="wt-tag is-pending">{wt.lifecycle === "locked" ? L("Git 已锁定", "Git locked") : L("无法核实状态", "Check failed")}</span>;
     } else if (["pending", "dirty", "unmerged"].includes(wt.lifecycle)) {
@@ -543,7 +596,7 @@ export function WorktreePopover({
       </button>
 
       {open && (
-        <div className="wt-popover" role="dialog" aria-label={L("Worktree 分布", "Worktrees")}>
+        <div ref={popRef} className="wt-popover" role="dialog" aria-label={L("Worktree 分布", "Worktrees")}>
           <div className="wt-pop-head">
             <span className="wt-pop-title">
               <GitFork size={13.5} strokeWidth={1.9} />
@@ -595,15 +648,17 @@ export function WorktreePopover({
             </div>
           </div>
 
-          {gitRepos.length > 1 && (
+          {(gitRepos.length > 1 || candidates > 0) && (
             <div className="wt-repo-tabs">
-              {gitRepos.map((r) => (
+              {gitRepos.length > 1 && gitRepos.map((r) => (
                 <button
                   key={r.repoPath}
                   type="button"
                   className={`wt-filter-btn${r.repoPath === activeRepo.repoPath ? " is-active" : ""}`}
                   onClick={() => {
                     setSelectedRepoId(r.repoPath);
+                    setRemoveErr(null);
+                    setKept([]);
                     setFilter("all");
                     setConfirmPath(null);
                     setConfirmCleanAll(false);
@@ -612,9 +667,14 @@ export function WorktreePopover({
                   {r.repoName}
                 </button>
               ))}
+              {candidates > 0 && <button className="wt-filter-btn wt-verify" disabled={!!busyPath || loading} onClick={() => void verify()}>
+                {busyPath === "__verify__" ? L("核验中…", "Verifying…") : L("核验 PR", "Verify PRs") + " (" + candidates + ")"}
+              </button>}
             </div>
           )}
-
+          {hint?.prVerifyHint && <div className="wt-repo-tabs"><WorktreePRHint hint={hint} /></div>}
+          {hint && !hint.prVerifyHint && candidates > 0 && !derived.some(w => w.prNumber) && <div className="wt-receipt" role="status">{L("未找到可确认合入的 PR", "No verified merges found")}</div>}
+          {kept.length > 0 && <div className="wt-receipt" role="status">{kept.join("；")}</div>}
           {removeErr && <div className="wt-pop-error">{removeErr}</div>}
 
           <div className="wt-pop-body">

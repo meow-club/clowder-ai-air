@@ -1,3 +1,4 @@
+import { branchReceipt, WorktreePRHint } from "./WorktreePRHint";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
@@ -18,6 +19,16 @@ function ScanProgress({ snapshot, update }: {
   const [progress, setProgress] = useState(snapshot);
   useImperativeHandle(update, () => setProgress, []);
   return <span>{progress.files.toLocaleString()} {L("个文件", "files")} · {size(progress.bytes)}</span>;
+}
+
+function cleanupReceipt(targets: StorageEntry[], results: WorktreeCleanupResult[]) {
+  const names = new Map(targets.map(e => [e.cleanTargetId, e.name]));
+  const kept = results.filter(r => r.removed && r.branchStatus === "kept")
+    .map(r => names.get(r.targetId) + " · " + branchReceipt(r));
+  const skipped = results.filter(r => !r.removed).map(r => ({
+    ...r, name: names.get(r.targetId) ?? "",
+  }));
+  return { removed: results.length - skipped.length, skipped, kept };
 }
 
 interface Props {
@@ -43,7 +54,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   const busy = !!operation;
 
   const [targets, setTargets] = useState<StorageEntry[]>([]);
-  const [receipt, setReceipt] = useState<{ removed: number; skipped: (WorktreeCleanupResult & { name: string })[] }>();
+  const [receipt, setReceipt] = useState<ReturnType<typeof cleanupReceipt>>();
   const target = targets[0];
   const [picking, setPicking] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -153,11 +164,9 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     void run(async () => {
       if (target.cleanKind === "merged_worktree") {
         const result = await api.cleanWorktrees(targets);
-        const skipped = result.results.filter(r => !r.removed).map(r => ({
-          ...r, name: targets.find(e => e.cleanTargetId === r.targetId)?.name ?? "",
-        }));
-        setReceipt({ removed: result.results.length - skipped.length, skipped });
-        if (skipped.length || snapshot?.cleanBytes === result.freedBytes) setOnly(false);
+        const receipt = cleanupReceipt(targets, result.results);
+        setReceipt(receipt);
+        if (receipt.skipped.length || snapshot?.cleanBytes === result.freedBytes) setOnly(false);
         await refresh();
         return;
       }
@@ -202,6 +211,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
           <strong>{L("已移除 ", "Removed ") + receipt.removed + L(" 项，跳过 ", ", skipped ") + receipt.skipped.length + L(" 项", "")}</strong>
           {!!receipt.skipped.length && <button className="storage-link" disabled={busy || scanning} onClick={() => scan()}>{L("重新扫描", "Rescan")}</button>}
         </div>
+        {receipt.kept.map((line, i) => <div key={i}>{line}</div>)}
         {receipt.skipped.map(r => <div key={r.targetId}>
           {r.name} · {reasons[r.reason ?? ""] ?? reasons.check_failed} {r.file} {r.process} {r.pid}
           {r.probeUnavailable && L("（未安装 lsof）", " (lsof unavailable)")}
@@ -284,6 +294,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
                 {L("清理已合入项（" + merged.length + "）", "Clean merged (" + merged.length + ")")}
               </button>}
             </div>
+            {g.value === "worktrees" && <WorktreePRHint hint={snapshot} retry={() => scan()} />}
             {g.value === "cli" && <small>{L("CLI 目录可能包含历史记录和凭证，仅供查看。", "CLI folders may contain history and credentials. Read only.")}</small>}
             <div className="storage-list">{Array.from(storageRepos(items), ([path, list]) => <div key={path}>
               {path && <h4 title={path}><GitBranch size={14} /> {list[0].repoName} · {list.length}</h4>}
@@ -294,7 +305,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
                 <div className="storage-line storage-main">
                   <button className="storage-row" aria-expanded={open} onClick={() => setExpanded(open ? expanded.filter(p => p !== e.path) : [...expanded, e.path])}>
                     <ChevronRight size={14} />
-                    <span><b>{e.name}{e.lifecycle && <span className={"is-" + e.lifecycle}> · {reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
+                    <span><b className={e.prNumber ? "storage-pr" : undefined}>{e.prNumber ? <strong title={e.name}>{e.name}</strong> : e.name}{e.lifecycle && <span className={"is-" + e.lifecycle}> · {e.prNumber ? L("已合入 #", "Merged #") + e.prNumber : reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
                     <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
                   </button>
                   <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !!e.unreadableCount && !e.dirs}

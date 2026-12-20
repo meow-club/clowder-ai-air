@@ -191,6 +191,7 @@ func (s *Server) registerTopicInteractionRoutes() {
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/git/diff", s.handleTopicGitDiff)
 	s.registerStorage()
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/worktrees", s.handleTopicWorktrees)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/worktrees/verify", s.handleVerifyWorktrees)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/worktrees/remove", s.handleRemoveTopicWorktrees)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/visuals/{name}", s.handleGetTopicVisual)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/file", s.handleGetTopicFile)
