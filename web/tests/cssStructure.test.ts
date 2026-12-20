@@ -796,6 +796,22 @@ test("settings/accounts flex scroll panes keep flex-shrink: 0, valid button clas
     assert.doesNotMatch(tsx, /className="[^"]*\bbtn(?:\s+(?:primary|ghost))?\s+sm\b/, `${rel} must use 'btn-sm' instead of 'sm'`);
   }
 
+  const primitivesCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "styles/primitives.css"), "utf8"));
+  const btnRule = primitivesCss.match(/(?:^|\n)\.btn\s*\{([\s\S]*?)\}/);
+  assert.ok(btnRule, "primitives.css must define .btn");
+  assert.match(btnRule[1], /\bline-height\s*:\s*1\b/, ".btn must set line-height: 1 so CJK labels stay vertically centered with icons");
+
+  const settingsModalCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "components/SettingsModal.css"), "utf8"));
+  assert.doesNotMatch(
+    settingsModalCss,
+    /\.settings-content\s+\.btn:not\(\.xs\)\s*\{/,
+    "SettingsModal.css must not let .settings-content .btn:not(.xs) override .btn.btn-sm height/font without excluding .btn-sm",
+  );
+  const settingsBtnSmRule = settingsModalCss.match(/\.settings-content\s+\.btn\.btn-sm\s*\{([\s\S]*?)\}/);
+  assert.ok(settingsBtnSmRule, "SettingsModal.css must define .settings-content .btn.btn-sm");
+  assert.match(settingsBtnSmRule[1], /\bmin-height\s*:\s*28px\b/);
+  assert.match(settingsBtnSmRule[1], /\bpadding\s*:\s*0\s+11px\b/);
+
   const codexSvg = fs.readFileSync(path.join(SRC_DIR, "assets/agent-icons/codex-color.svg"), "utf8");
   assert.doesNotMatch(codexSvg, /fill="#fff"/i, "codex-color.svg must not embed an opaque white background box");
 });

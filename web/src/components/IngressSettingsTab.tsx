@@ -757,8 +757,8 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
         onClose={onClose}
         actions={
           sources.length > 0 ? (
-            <button type="button" className="btn primary" onClick={openNew}>
-              <Plus size={14} />
+            <button type="button" className="btn primary btn-sm" onClick={openNew}>
+              <Plus size={13} />
               <span>{L("新建收件口", "New ingress")}</span>
             </button>
           ) : undefined

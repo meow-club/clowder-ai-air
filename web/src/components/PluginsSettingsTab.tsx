@@ -500,7 +500,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                 disabled={updateBusy}
                 onClick={() => void handleUpdate()}
               >
-                <ArrowUp size={12} />
+                <ArrowUp size={13} />
                 <span>
                   {updatingId === "__all__"
                     ? L("更新中…", "Updating…")
@@ -544,7 +544,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
               aria-expanded={addOpen}
               onClick={() => setAddOpen((v) => !v)}
             >
-              <Plus size={12} />
+              <Plus size={13} />
               <span>{L("添加", "Add")}</span>
             </button>
           </>
@@ -788,7 +788,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                 disabled={isBusy}
                                 onClick={() => void handleUpdate(p.id)}
                               >
-                                <ArrowUp size={12} />
+                                <ArrowUp size={13} />
                                 <span>{updatingId === p.id ? L("更新中…", "Updating…") : L("更新", "Update")}</span>
                               </button>
                             )}
