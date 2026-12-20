@@ -304,12 +304,37 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		channel = updater.ChannelStable
 	}
 
-	mgr.mu.Lock()
-	if mgr.busy {
-		snap := copyUpdateStatus(mgr.status)
-		mgr.mu.Unlock()
+	curVer, snap, started := s.beginUpdateCheck(mgr, channel)
+	if !started {
 		writeJSON(w, http.StatusOK, snap)
 		return
+	}
+	s.publishUpdateState(snap)
+	defer func() {
+		mgr.mu.Lock()
+		mgr.busy = false
+		mgr.mu.Unlock()
+	}()
+
+	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
+	rel, err := updater.FetchReleaseForChannel(apiBase, repo, "", curVer, channel)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	if err != nil {
+		snap = s.recordUpdateCheckError(mgr, nowStr, err)
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
+
+	loc := s.store.GetResolvedLocale(r.Context())
+	snap = s.recordUpdateCheckSuccess(mgr, loc, apiBase, repo, curVer, channel, nowStr, rel)
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) beginUpdateCheck(mgr *serverUpdateManager, channel updater.ReleaseChannel) (string, updater.UpdateStatus, bool) {
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	if mgr.busy {
+		return "", copyUpdateStatus(mgr.status), false
 	}
 	mgr.busy = true
 	curVer := strings.TrimSpace(s.version)
@@ -320,102 +345,47 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	mgr.status.Channel = channel
 	mgr.status.State = updater.UpdateStateChecking
 	mgr.status.Error = ""
-	snapChecking := copyUpdateStatus(mgr.status)
-	mgr.mu.Unlock()
+	return curVer, copyUpdateStatus(mgr.status), true
+}
 
-	s.publishUpdateState(snapChecking)
-
-	defer func() {
-		mgr.mu.Lock()
-		mgr.busy = false
-		mgr.mu.Unlock()
-	}()
-
-	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
-	rel, err := updater.FetchReleaseForChannel(apiBase, repo, "", curVer, channel)
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-
-	if err != nil {
-		mgr.mu.Lock()
-		mgr.status.CheckedAt = nowStr
-		if mgr.status.Available {
-			mgr.status.State = updater.UpdateStateAvailable
-		} else {
-			mgr.status.State = updater.UpdateStateError
-		}
-		mgr.status.Error = err.Error()
-		snap := copyUpdateStatus(mgr.status)
-		mgr.mu.Unlock()
-		s.publishUpdateState(snap)
-		writeJSON(w, http.StatusOK, snap)
-		return
+func (s *Server) recordUpdateCheckError(mgr *serverUpdateManager, nowStr string, err error) updater.UpdateStatus {
+	mgr.mu.Lock()
+	mgr.status.CheckedAt = nowStr
+	if mgr.status.Available {
+		mgr.status.State = updater.UpdateStateAvailable
+	} else {
+		mgr.status.State = updater.UpdateStateError
 	}
+	mgr.status.Error = err.Error()
+	snap := copyUpdateStatus(mgr.status)
+	mgr.mu.Unlock()
+	s.publishUpdateState(snap)
+	return snap
+}
 
+func (s *Server) recordUpdateCheckSuccess(
+	mgr *serverUpdateManager,
+	loc i18n.Locale,
+	apiBase, repo, curVer string,
+	channel updater.ReleaseChannel,
+	nowStr string,
+	rel *updater.Release,
+) updater.UpdateStatus {
 	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
 	hasUpdate := updater.IsNewerVersion(curVer, rel.TagName)
-	if !hasUpdate {
-		releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(apiBase, repo, curVer, rel, channel, false)
-		mgr.mu.Lock()
-		mgr.status.CheckedAt = nowStr
-		mgr.status.Channel = channel
-		mgr.status.State = updater.UpdateStateUpToDate
-		mgr.status.Available = false
-		mgr.status.LatestVersion = rel.TagName
-		mgr.status.LatestPrerelease = isPre
-		mgr.status.ReleaseName = strings.TrimSpace(rel.Name)
-		mgr.status.ReleaseBody = releaseBody
-		mgr.status.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
-		mgr.status.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-		mgr.status.Releases = releaseNotes
-		mgr.status.CanSelfUpdate = false
-		mgr.status.UnsupportedReason = ""
-		mgr.status.Error = ""
-		snap := copyUpdateStatus(mgr.status)
-		mgr.mu.Unlock()
-		s.publishUpdateState(snap)
-		writeJSON(w, http.StatusOK, snap)
-		return
-	}
-
-	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(apiBase, repo, curVer, rel, channel, true)
-
-	assetName := updater.ReleaseAssetName(rel.TagName, goruntime.GOOS, goruntime.GOARCH)
-	hasAsset := rel.FindAsset(assetName) != nil && rel.FindAsset("checksums.txt") != nil
-	exePath, exeErr := mgr.exePathFn()
-	isGoRun := exeErr != nil || exePath == "" || strings.Contains(exePath, string(filepath.Separator)+"go-build")
-	forceSelfUpdate := strings.TrimSpace(os.Getenv("CLOWDER_FORCE_SELF_UPDATE")) == "1"
-
-	loc := s.store.GetResolvedLocale(r.Context())
-	canSelfUpdate := false
-	unsupportedReason := ""
-	switch {
-	case !forceSelfUpdate && !updater.IsReleaseSemver(curVer):
-		unsupportedReason = i18n.Pick(
-			loc,
-			"当前为源码或非发布版本，请在仓库执行 `clowder update --from-source` 或前往发布页下载。",
-			"Running a source or dev build. Run `clowder update --from-source` in the repo or download a release binary.",
-		)
-	case isGoRun:
-		unsupportedReason = i18n.Pick(
-			loc,
-			"当前通过 `go run` 临时构建运行，无法原地替换二进制，请执行 `clowder update --from-source`。",
-			"Running via temporary `go run` build; cannot replace binary in place. Run `clowder update --from-source`.",
-		)
-	case !hasAsset:
-		unsupportedReason = i18n.Pick(
-			loc,
-			fmt.Sprintf("Release %s 未包含当前平台的安装包（%s）或 checksums.txt。", rel.TagName, assetName),
-			fmt.Sprintf("Release %s does not contain an asset for this platform (%s) or checksums.txt.", rel.TagName, assetName),
-		)
-	default:
-		canSelfUpdate = true
+	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(apiBase, repo, curVer, rel, channel, hasUpdate)
+	canSelfUpdate, unsupportedReason := false, ""
+	state := updater.UpdateStateUpToDate
+	if hasUpdate {
+		state = updater.UpdateStateAvailable
+		canSelfUpdate, unsupportedReason = evaluateSelfUpdateEligibility(mgr, loc, curVer, rel)
 	}
 
 	mgr.mu.Lock()
 	mgr.status.CheckedAt = nowStr
 	mgr.status.Channel = channel
-	mgr.status.State = updater.UpdateStateAvailable
-	mgr.status.Available = true
+	mgr.status.State = state
+	mgr.status.Available = hasUpdate
 	mgr.status.LatestVersion = rel.TagName
 	mgr.status.LatestPrerelease = isPre
 	mgr.status.ReleaseName = strings.TrimSpace(rel.Name)
@@ -430,7 +400,38 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	mgr.mu.Unlock()
 
 	s.publishUpdateState(snap)
-	writeJSON(w, http.StatusOK, snap)
+	return snap
+}
+
+func evaluateSelfUpdateEligibility(mgr *serverUpdateManager, loc i18n.Locale, curVer string, rel *updater.Release) (bool, string) {
+	assetName := updater.ReleaseAssetName(rel.TagName, goruntime.GOOS, goruntime.GOARCH)
+	hasAsset := rel.FindAsset(assetName) != nil && rel.FindAsset("checksums.txt") != nil
+	exePath, exeErr := mgr.exePathFn()
+	isGoRun := exeErr != nil || exePath == "" || strings.Contains(exePath, string(filepath.Separator)+"go-build")
+	forceSelfUpdate := strings.TrimSpace(os.Getenv("CLOWDER_FORCE_SELF_UPDATE")) == "1"
+
+	switch {
+	case !forceSelfUpdate && !updater.IsReleaseSemver(curVer):
+		return false, i18n.Pick(
+			loc,
+			"当前为源码或非发布版本，请在仓库执行 `clowder update --from-source` 或前往发布页下载。",
+			"Running a source or dev build. Run `clowder update --from-source` in the repo or download a release binary.",
+		)
+	case isGoRun:
+		return false, i18n.Pick(
+			loc,
+			"当前通过 `go run` 临时构建运行，无法原地替换二进制，请执行 `clowder update --from-source`。",
+			"Running via temporary `go run` build; cannot replace binary in place. Run `clowder update --from-source`.",
+		)
+	case !hasAsset:
+		return false, i18n.Pick(
+			loc,
+			fmt.Sprintf("Release %s 未包含当前平台的安装包（%s）或 checksums.txt。", rel.TagName, assetName),
+			fmt.Sprintf("Release %s does not contain an asset for this platform (%s) or checksums.txt.", rel.TagName, assetName),
+		)
+	default:
+		return true, ""
+	}
 }
 
 func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
@@ -531,16 +532,16 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 	if desktopUpdated && desktopInst != nil && updater.IsDesktopRunning() {
 		_ = updater.RestartDesktopApp(desktopInst)
 	}
+	s.finishSelfUpdateHandover(mgr, exePath, tag)
+}
 
+func (s *Server) finishSelfUpdateHandover(mgr *serverUpdateManager, exePath, tag string) {
 	s.handoverMu.RLock()
 	hoFn := s.handoverFn
 	s.handoverMu.RUnlock()
 	if hoFn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		_, hoErr := hoFn(ctx, HandoverRequest{
-			ExePath: exePath,
-			Reason:  "web ui update " + tag,
-		})
+		_, hoErr := hoFn(ctx, HandoverRequest{ExePath: exePath, Reason: "web ui update " + tag})
 		cancel()
 		if hoErr == nil {
 			return

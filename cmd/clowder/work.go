@@ -55,16 +55,11 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 	asJSON := fs.Bool("json", false, "Output JSON")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
-		"-api": true, "--api": true,
-		"-slug": true, "--slug": true,
-		"-title": true, "--title": true,
-		"-note": true, "--note": true,
-		"-topic": true, "--topic": true,
-		"-agent": true, "--agent": true,
+		"-api": true, "--api": true, "-slug": true, "--slug": true,
+		"-title": true, "--title": true, "-note": true, "--note": true,
+		"-topic": true, "--topic": true, "-agent": true, "--agent": true,
 	}, map[string]bool{
-		"-silent": true, "--silent": true,
-		"-json": true, "--json": true,
-		"-h": true, "--help": true,
+		"-silent": true, "--silent": true, "-json": true, "--json": true, "-h": true, "--help": true,
 	})
 	if err := fs.Parse(reordered); err != nil {
 		return err
@@ -73,30 +68,49 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 		return fmt.Errorf("usage: clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"]")
 	}
 
-	rawPath := strings.TrimSpace(fs.Arg(0))
-	absPath, err := filepath.Abs(rawPath)
+	absPath, f, err := openPublishWorkFile(strings.TrimSpace(fs.Arg(0)))
 	if err != nil {
-		return fmt.Errorf("resolve file path: %w", err)
-	}
-	f, err := os.Open(absPath)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", rawPath, err)
+		return err
 	}
 	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", rawPath, err)
-	}
-	if info.IsDir() {
-		return fmt.Errorf("%s is a directory; pass a single file to publish", rawPath)
-	}
 
 	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
 	if apiURL == "" {
 		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
 	}
+	fields := map[string]string{
+		"slug": *slug, "title": *title, "note": *note,
+		"topicId": *topicID, "agentId": *agentID, "sourcePath": absPath,
+	}
+	body, err := uploadWorkMultipart(apiURL, absPath, f, fields, *silent)
+	if err != nil {
+		return err
+	}
+	return writeWorkPublishResult(body, *asJSON, out)
+}
 
+func openPublishWorkFile(rawPath string) (string, *os.File, error) {
+	absPath, err := filepath.Abs(rawPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve file path: %w", err)
+	}
+	f, err := os.Open(absPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("open %s: %w", rawPath, err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return "", nil, fmt.Errorf("stat %s: %w", rawPath, err)
+	}
+	if info.IsDir() {
+		_ = f.Close()
+		return "", nil, fmt.Errorf("%s is a directory; pass a single file to publish", rawPath)
+	}
+	return absPath, f, nil
+}
+
+func uploadWorkMultipart(apiURL, absPath string, f *os.File, fields map[string]string, silent bool) ([]byte, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
@@ -109,27 +123,16 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 				_ = pw.Close()
 			}
 		}()
-
-		writeField := func(k, v string) bool {
+		for k, v := range fields {
 			if strings.TrimSpace(v) == "" {
-				return true
+				continue
 			}
 			if err := mw.WriteField(k, strings.TrimSpace(v)); err != nil {
 				wErr = err
-				return false
+				return
 			}
-			return true
 		}
-
-		if !writeField("slug", *slug) ||
-			!writeField("title", *title) ||
-			!writeField("note", *note) ||
-			!writeField("topicId", *topicID) ||
-			!writeField("agentId", *agentID) ||
-			!writeField("sourcePath", absPath) {
-			return
-		}
-		if *silent {
+		if silent {
 			if err := mw.WriteField("silent", "1"); err != nil {
 				wErr = err
 				return
@@ -142,28 +145,28 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		if _, err := io.Copy(part, f); err != nil {
 			wErr = err
-			return
 		}
 	}()
 
 	req, err := http.NewRequest(http.MethodPost, apiURL+"/api/v1/works", pr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
 	if err != nil {
-		return fmt.Errorf("publish work: %w", err)
+		return nil, fmt.Errorf("publish work: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return parsePeerHTTPError("work publish", resp.StatusCode, body)
+		return nil, parsePeerHTTPError("work publish", resp.StatusCode, body)
 	}
+	return body, nil
+}
 
+func writeWorkPublishResult(body []byte, asJSON bool, out io.Writer) error {
 	var payload struct {
 		Work      store.Work        `json:"work"`
 		Version   store.WorkVersion `json:"version"`
@@ -172,15 +175,13 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return fmt.Errorf("decode publish response: %w", err)
 	}
-
-	if *asJSON {
+	if asJSON {
 		var pretty bytes.Buffer
 		_ = json.Indent(&pretty, body, "", "  ")
 		_, _ = out.Write(pretty.Bytes())
 		fmt.Fprintln(out)
 		return nil
 	}
-
 	fmt.Fprintf(out, "已发布作品：%s（slug=%s, v%d, kind=%s, id=%s）\n",
 		payload.Work.Title, payload.Work.Slug, payload.Version.Version, payload.Work.Kind, payload.Work.ID)
 	return nil

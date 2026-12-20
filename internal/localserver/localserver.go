@@ -274,7 +274,77 @@ func ResolveExecutablePath() (string, error) {
 // and begins serving HTTP in a background goroutine.
 func Start(ctx context.Context, opts Options) (*Instance, error) {
 	netproxy.InstallDefaultTransport()
-	addr := strings.TrimSpace(opts.Addr)
+	addr, absData, ver, logCloser, err := resolveStartConfig(opts)
+	if err != nil {
+		return nil, err
+	}
+	closeLogOnErr := func() {
+		if logCloser != nil {
+			_ = logCloser()
+		}
+	}
+
+	taken := tryTakeHandover(opts, absData, ver)
+	cleanupTaken := func() {
+		if taken != nil {
+			taken.Close()
+			_ = taken.Listener.Close()
+		}
+	}
+
+	st, err := store.Open(absData)
+	if err != nil {
+		cleanupTaken()
+		closeLogOnErr()
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+
+	allTakenSlots, plannedManifest := recoverStoreOnStart(ctx, st, taken)
+
+	reg, pluginMgr, err := bootstrapRuntimeAndAgents(ctx, st, absData, opts.SeedCwdProject)
+	if err != nil {
+		cleanupTaken()
+		_ = st.Close()
+		closeLogOnErr()
+		return nil, err
+	}
+
+	ln, actualAddr, err := resolveStartListener(addr, taken)
+	if err != nil {
+		_ = st.Close()
+		closeLogOnErr()
+		return nil, fmt.Errorf("listen %s: %w", addr, err)
+	}
+	baseURL := NormalizeLoopbackURL(actualAddr)
+	cliBin := resolveStartCLIBin(opts.CLIBinPath)
+
+	eng, bridgeCancel := initStartEngine(ctx, st, reg, baseURL, cliBin, absData, taken, plannedManifest)
+	srv, startedAt := wireStartServer(ctx, st, eng, reg, pluginMgr, absData, baseURL, cliBin, ver)
+
+	pid := os.Getpid()
+	if err := WriteState(absData, State{
+		PID:       pid,
+		Addr:      actualAddr,
+		DataPath:  absData,
+		Version:   ver,
+		StartedAt: startedAt.Format(time.RFC3339),
+		LogPath:   LogPath(absData),
+	}); err != nil {
+		log.Printf("warn: write server state: %v", err)
+	}
+
+	httpSrv := &http.Server{
+		Addr:              actualAddr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	inst := newStartInstance(actualAddr, baseURL, absData, ver, pid, ln, st, eng, srv, httpSrv, bridgeCancel, logCloser, opts.Handover, taken)
+	launchStartInstance(inst, taken, allTakenSlots, plannedManifest)
+	return inst, nil
+}
+
+func resolveStartConfig(opts Options) (addr, absData, ver string, logCloser func() error, err error) {
+	addr = strings.TrimSpace(opts.Addr)
 	if addr == "" {
 		addr = DefaultListenAddr
 	}
@@ -282,47 +352,35 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	if dataPath == "" {
 		dataPath = DefaultDBPath()
 	}
-	absData, err := filepath.Abs(dataPath)
+	absData, err = filepath.Abs(dataPath)
 	if err != nil {
-		return nil, err
+		return "", "", "", nil, err
 	}
-	logCloser, logErr := applog.InitFile(LogPath(absData))
-	if logErr != nil {
-		logCloser = nil
+	if lc, logErr := applog.InitFile(LogPath(absData)); logErr == nil {
+		logCloser = lc
 	}
-	closeLogOnErr := func() {
-		if logCloser != nil {
-			_ = logCloser()
-		}
-	}
-	ver := strings.TrimSpace(opts.Version)
+	ver = strings.TrimSpace(opts.Version)
 	if ver == "" {
 		ver = "dev"
 	}
+	return addr, absData, ver, logCloser, nil
+}
 
-	// Attempt to take over a live TCP listener offered by a predecessor instance.
-	var taken *handoff.Taken
-	if !opts.SkipHandoverTake && handoff.Supported() {
-		var takeErr error
-		taken, takeErr = handoff.Take(filepath.Dir(absData), absData, handoff.Hello{
-			PID:     os.Getpid(),
-			Version: ver,
-		}, 20*time.Second)
-		if takeErr != nil {
-			log.Printf("warn: hot handover take failed (falling back to normal listen): %v", takeErr)
-		}
+func tryTakeHandover(opts Options, absData, ver string) *handoff.Taken {
+	if opts.SkipHandoverTake || !handoff.Supported() {
+		return nil
 	}
-
-	st, err := store.Open(absData)
-	if err != nil {
-		if taken != nil {
-			taken.Close()
-			_ = taken.Listener.Close()
-		}
-		closeLogOnErr()
-		return nil, fmt.Errorf("open store: %w", err)
+	taken, takeErr := handoff.Take(filepath.Dir(absData), absData, handoff.Hello{
+		PID:     os.Getpid(),
+		Version: ver,
+	}, 20*time.Second)
+	if takeErr != nil {
+		log.Printf("warn: hot handover take failed (falling back to normal listen): %v", takeErr)
 	}
+	return taken
+}
 
+func recoverStoreOnStart(ctx context.Context, st *store.Store, taken *handoff.Taken) ([]handoff.ActiveSlot, *engine.PlannedRestartManifest) {
 	var keepTopicIDs, keepMsgIDs []string
 	var allTakenSlots []handoff.ActiveSlot
 	if taken != nil {
@@ -348,15 +406,17 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 
 	// Atomically read and clear any one-shot planned-restart handover manifest.
 	// Expired manifests are discarded; crashes/kills/manual stops never write one.
-	var plannedManifest *engine.PlannedRestartManifest
 	if taken == nil {
 		if m, ok, mErr := engine.ConsumePlannedRestartManifest(ctx, st); mErr != nil {
 			log.Printf("warn: consume planned restart manifest: %v", mErr)
 		} else if ok {
-			plannedManifest = &m
+			return allTakenSlots, &m
 		}
 	}
+	return allTakenSlots, nil
+}
 
+func bootstrapRuntimeAndAgents(ctx context.Context, st *store.Store, absData string, seedCwd bool) (*runtime.Registry, *plugins.Manager, error) {
 	runtime.HydrateProcessPATH(false)
 	reg := runtime.NewDefaultRegistry()
 	pluginMgr := plugins.NewManager(plugins.DefaultPluginsDir(absData), reg)
@@ -368,13 +428,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	readyAdapters, _, skippedUnauth := runtime.DetectReadyAdapters(autoCtx)
 	autoCancel()
 	if seeded, err := st.AutoProvisionAgents(ctx, readyAdapters); err != nil {
-		if taken != nil {
-			taken.Close()
-			_ = taken.Listener.Close()
-		}
-		_ = st.Close()
-		closeLogOnErr()
-		return nil, fmt.Errorf("auto-provision agents: %w", err)
+		return nil, nil, fmt.Errorf("auto-provision agents: %w", err)
 	} else if len(seeded) > 0 {
 		names := make([]string, 0, len(seeded))
 		for _, a := range seeded {
@@ -389,38 +443,43 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		log.Printf("skipped auto-provisioning %d unauthenticated local CLI(s): %s", len(skippedUnauth), strings.Join(skippedUnauth, ", "))
 	}
 
-	if opts.SeedCwdProject {
+	if seedCwd {
 		if projs, err := st.ListProjects(ctx); err == nil && len(projs) == 0 {
 			if wd, err := os.Getwd(); err == nil && wd != "" && filepath.Dir(wd) != wd {
 				_, _ = st.EnsureProject(ctx, "", wd)
 			}
 		}
 	}
+	return reg, pluginMgr, nil
+}
 
-	var ln net.Listener
-	actualAddr := addr
-	if taken != nil {
-		ln = taken.Listener
-		if strings.TrimSpace(taken.Meta.Addr) != "" {
-			actualAddr = taken.Meta.Addr
-		} else {
-			actualAddr = ln.Addr().String()
-		}
-	} else {
-		ln, actualAddr, err = listenLocal(addr)
-		if err != nil {
-			_ = st.Close()
-			closeLogOnErr()
-			return nil, fmt.Errorf("listen %s: %w", addr, err)
-		}
+func resolveStartListener(addr string, taken *handoff.Taken) (net.Listener, string, error) {
+	if taken == nil {
+		return listenLocal(addr)
 	}
-	baseURL := NormalizeLoopbackURL(actualAddr)
+	actualAddr := strings.TrimSpace(taken.Meta.Addr)
+	if actualAddr == "" {
+		actualAddr = taken.Listener.Addr().String()
+	}
+	return taken.Listener, actualAddr, nil
+}
 
-	cliBin := strings.TrimSpace(opts.CLIBinPath)
+func resolveStartCLIBin(override string) string {
+	cliBin := strings.TrimSpace(override)
 	if cliBin == "" {
 		cliBin, _ = ResolveExecutablePath()
 	}
+	return cliBin
+}
 
+func initStartEngine(
+	ctx context.Context,
+	st *store.Store,
+	reg *runtime.Registry,
+	baseURL, cliBin, absData string,
+	taken *handoff.Taken,
+	plannedManifest *engine.PlannedRestartManifest,
+) (*engine.Engine, context.CancelFunc) {
 	eng := engine.New(st, reg)
 	eng.SetCLIEnv(baseURL, cliBin, absData)
 
@@ -432,12 +491,20 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		eng.ResumePersistedQueues(ctx)
 	} else if plannedManifest != nil {
 		eng.ResumePersistedQueues(ctx)
-	} else {
-		if pausedIDs := eng.PausePendingQueuesOnStartup(ctx); len(pausedIDs) > 0 {
-			log.Printf("paused leftover pending queue(s) on %d topic(s) after restart", len(pausedIDs))
-		}
+	} else if pausedIDs := eng.PausePendingQueuesOnStartup(ctx); len(pausedIDs) > 0 {
+		log.Printf("paused leftover pending queue(s) on %d topic(s) after restart", len(pausedIDs))
 	}
+	return eng, bridgeCancel
+}
 
+func wireStartServer(
+	ctx context.Context,
+	st *store.Store,
+	eng *engine.Engine,
+	reg *runtime.Registry,
+	pluginMgr *plugins.Manager,
+	absData, baseURL, cliBin, ver string,
+) (*server.Server, time.Time) {
 	srv := server.New(st, eng, reg)
 	srv.SetFeedbackDataPath(absData)
 	srv.SetPluginsManager(pluginMgr)
@@ -463,26 +530,22 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	srv.SetBrowserEnv(baseURL, cliBin)
 	srv.SetVersion(ver)
 	srv.WarmHarnesses(ctx)
+	return srv, startedAt
+}
 
-	pid := os.Getpid()
-	if err := WriteState(absData, State{
-		PID:       pid,
-		Addr:      actualAddr,
-		DataPath:  absData,
-		Version:   ver,
-		StartedAt: startedAt.Format(time.RFC3339),
-		LogPath:   LogPath(absData),
-	}); err != nil {
-		log.Printf("warn: write server state: %v", err)
-	}
-
-	httpSrv := &http.Server{
-		Addr:              actualAddr,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	serveCh := make(chan error, 1)
+func newStartInstance(
+	actualAddr, baseURL, absData, ver string,
+	pid int,
+	ln net.Listener,
+	st *store.Store,
+	eng *engine.Engine,
+	srv *server.Server,
+	httpSrv *http.Server,
+	bridgeCancel context.CancelFunc,
+	logCloser func() error,
+	hooks *HandoverHooks,
+	taken *handoff.Taken,
+) *Instance {
 	inst := &Instance{
 		addr:          actualAddr,
 		url:           baseURL,
@@ -494,27 +557,30 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		eng:           eng,
 		srv:           srv,
 		httpSrv:       httpSrv,
-		serveCh:       serveCh,
+		serveCh:       make(chan error, 1),
 		drainedCh:     make(chan struct{}),
 		bridgeCancel:  bridgeCancel,
 		logCloser:     logCloser,
-		handoverHooks: opts.Handover,
+		handoverHooks: hooks,
 	}
 	if taken != nil {
 		inst.tookOver = true
 		inst.predecessorPID = taken.Meta.PID
 	}
-	if opts.Handover != nil {
+	if hooks != nil {
 		srv.SetHandoverHandler(inst.Handover)
 	}
 	srv.SetPlannedRestartHandler(inst.handlePlannedRestart)
+	return inst
+}
 
+func launchStartInstance(inst *Instance, taken *handoff.Taken, allTakenSlots []handoff.ActiveSlot, plannedManifest *engine.PlannedRestartManifest) {
 	go func() {
-		log.Printf("Clowder AI %s listening on %s (db: %s)", ver, baseURL, absData)
-		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed && !inst.handedOff.Load() {
-			serveCh <- err
+		log.Printf("Clowder AI %s listening on %s (db: %s)", inst.version, inst.url, inst.dataPath)
+		if err := inst.httpSrv.Serve(inst.ln); err != nil && err != http.ErrServerClosed && !inst.handedOff.Load() {
+			inst.serveCh <- err
 		}
-		close(serveCh)
+		close(inst.serveCh)
 	}()
 
 	if taken != nil {
@@ -522,13 +588,13 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 			log.Printf("warn: handover ack failed: %v", ackErr)
 		} else {
 			log.Printf("hot handover complete: took over %s from pid %d (%d draining slot(s))",
-				actualAddr, taken.Meta.PID, len(allTakenSlots))
+				inst.addr, taken.Meta.PID, len(allTakenSlots))
 		}
 	}
 
-	srv.StartScheduler()
+	inst.srv.StartScheduler()
 
-	endlessTopicIDs := eng.RecoverStartupTopics(context.Background(), plannedManifest)
+	endlessTopicIDs := inst.eng.RecoverStartupTopics(context.Background(), plannedManifest)
 	if len(endlessTopicIDs) > 0 {
 		log.Printf("resumed %d endless topic(s) from previous run", len(endlessTopicIDs))
 	}
@@ -536,8 +602,6 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		log.Printf("planned restart handover detected (%s): scheduling %d interrupted turn(s) for auto-resume",
 			plannedManifest.Reason, len(plannedManifest.Turns))
 	}
-
-	return inst, nil
 }
 
 // Addr returns the listening address (host:port).

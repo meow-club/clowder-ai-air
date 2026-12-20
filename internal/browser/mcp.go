@@ -185,13 +185,7 @@ func (r *Relay) ServeMCP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	sessionID := strings.TrimSpace(req.Header.Get(SessionHeader))
-	if sessionID == "" {
-		sessionID = strings.TrimSpace(req.Header.Get("Mcp-Session-Id"))
-	}
-	if sessionID == "" {
-		sessionID = "http-default"
-	}
+	sessionID := resolveMCPSessionID(req)
 
 	// JSON-RPC notifications (no id) return 202 Accepted
 	if len(rpc.ID) == 0 || string(rpc.ID) == "null" {
@@ -208,56 +202,17 @@ func (r *Relay) ServeMCP(w http.ResponseWriter, req *http.Request) {
 			ID:      rpc.ID,
 			Result: map[string]any{
 				"protocolVersion": mcpProtocolVersion,
-				"capabilities": map[string]any{
-					"tools": map[string]any{},
-				},
-				"serverInfo": map[string]any{
-					"name":    "clowder-browser",
-					"version": ExtensionVersion(),
-				},
-				"instructions": mcpServerInstructions,
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "clowder-browser", "version": ExtensionVersion()},
+				"instructions":    mcpServerInstructions,
 			},
 		})
 	case "ping":
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{}})
 	case "tools/list":
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result:  map[string]any{"tools": Tools()},
-		})
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{"tools": Tools()}})
 	case "tools/call":
-		var params struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Name == "" {
-			writeRPC(w, rpcResponse{
-				JSONRPC: "2.0",
-				ID:      rpc.ID,
-				Error:   &rpcError{Code: -32602, Message: "invalid tools/call params"},
-			})
-			return
-		}
-		raw, err := r.Call(req.Context(), sessionID, params.Name, params.Arguments)
-		if err != nil {
-			writeRPC(w, rpcResponse{
-				JSONRPC: "2.0",
-				ID:      rpc.ID,
-				Result: map[string]any{
-					"isError": true,
-					"content": []map[string]any{{"type": "text", "text": err.Error()}},
-				},
-			})
-			return
-		}
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result: map[string]any{
-				"content": formatMCPContent(raw),
-			},
-		})
+		r.serveMCPToolCall(w, req, sessionID, rpc)
 	default:
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
@@ -265,6 +220,49 @@ func (r *Relay) ServeMCP(w http.ResponseWriter, req *http.Request) {
 			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", rpc.Method)},
 		})
 	}
+}
+
+func resolveMCPSessionID(req *http.Request) string {
+	sessionID := strings.TrimSpace(req.Header.Get(SessionHeader))
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(req.Header.Get("Mcp-Session-Id"))
+	}
+	if sessionID == "" {
+		sessionID = "http-default"
+	}
+	return sessionID
+}
+
+func (r *Relay) serveMCPToolCall(w http.ResponseWriter, req *http.Request, sessionID string, rpc rpcRequest) {
+	var params struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Name == "" {
+		writeRPC(w, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      rpc.ID,
+			Error:   &rpcError{Code: -32602, Message: "invalid tools/call params"},
+		})
+		return
+	}
+	raw, err := r.Call(req.Context(), sessionID, params.Name, params.Arguments)
+	if err != nil {
+		writeRPC(w, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      rpc.ID,
+			Result: map[string]any{
+				"isError": true,
+				"content": []map[string]any{{"type": "text", "text": err.Error()}},
+			},
+		})
+		return
+	}
+	writeRPC(w, rpcResponse{
+		JSONRPC: "2.0",
+		ID:      rpc.ID,
+		Result:  map[string]any{"content": formatMCPContent(raw)},
+	})
 }
 
 func formatMCPContent(raw json.RawMessage) []map[string]any {

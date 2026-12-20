@@ -42,102 +42,97 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 	if s.webSearch != nil {
 		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)
 	}
-	if s.quotas != nil {
-		s.quotas.SetBoundOpenCodeGo(mgr.ProbeBoundOpenCodeGo)
-		mgr.OnProviderChange(s.refreshProviderQuota)
-		mgr.SetDirectQuotaObserver(func(card usage.QuotaCard) { s.quotas.SeedDirectCard(card, time.Now().UTC()) })
-		s.quotas.SetAccountQuotaSource(accountQuotaSource{mgr})
-		runtime.SetClaudeRateLimitObserver(mgr.BindClaudeRateLimit)
-		mgr.SetQuotaObserver(func(ctx context.Context, views []accounts.AccountView) {
-			cards := make([]usage.QuotaCard, 0, len(views))
-			for _, view := range views {
-				cards = append(cards, accountViewToQuotaCard(view, adapterToUsageProvider(view.Adapter), ""))
-			}
-			s.quotas.RecordAccountCards(ctx, cards)
-		})
-	}
+	s.wireAccountQuotaObservers(mgr)
 	if s.engine != nil {
 		s.engine.SetBeforeRunHook(func(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, error) {
-			if strings.TrimSpace(agent.AccountID) != "" {
-				prep, err := mgr.PrepareAccountRuntime(ctx, agent.Adapter, agent.AccountID)
-				if err != nil {
-					return engine.TurnAccountBinding{}, err
-				}
-				return engine.TurnAccountBinding{
-					AccountLabel: prep.AccountAlias,
-					ExtraEnv:     prep.ExtraEnv,
-					StripEnv:     prep.StripEnv,
-					Cleanup:      prep.Cleanup,
-				}, nil
-			}
-			var preferredID string
-			var accountLabel string
-			var stripAPIKeyEnv bool
-			var switchedNow bool
-			if switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, false); ok && switched != nil {
-				preferredID = switched.ID
-				accountLabel = switched.Alias
-				stripAPIKeyEnv = true
-				switchedNow = true
-			} else if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
-				preferredID = active.ID
-				accountLabel = active.Alias
-			}
-			// Always isolate Codex CODEX_HOME even for unbound members so Clowder
-			// turns never pollute the host ~/.codex session list.
-			if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
-				if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, preferredID, stripAPIKeyEnv); err == nil {
-					label := strings.TrimSpace(prep.AccountAlias)
-					if label == "" {
-						label = accountLabel
-					}
-					return engine.TurnAccountBinding{
-						AccountLabel: label,
-						ExtraEnv:     prep.ExtraEnv,
-						StripEnv:     prep.StripEnv,
-						ResetSession: switchedNow,
-						Cleanup:      prep.Cleanup,
-					}, nil
-				}
-			}
-			if accountLabel != "" || switchedNow {
-				return engine.TurnAccountBinding{
-					AccountLabel: accountLabel,
-					ResetSession: switchedNow,
-				}, nil
-			}
-			return engine.TurnAccountBinding{}, nil
+			return prepareTurnAccountBinding(ctx, mgr, agent)
 		})
 		s.engine.SetOnQuotaExhaustedHook(func(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, bool) {
-			// Only auto-switch unbound agents (dedicated account_id bindings stay pinned).
-			if strings.TrimSpace(agent.AccountID) != "" {
-				return engine.TurnAccountBinding{}, false
-			}
-			switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, true)
-			if !ok || switched == nil {
-				return engine.TurnAccountBinding{}, false
-			}
-			if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
-				if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, switched.ID, true); err == nil {
-					label := strings.TrimSpace(prep.AccountAlias)
-					if label == "" {
-						label = switched.Alias
-					}
-					return engine.TurnAccountBinding{
-						AccountLabel: label,
-						ExtraEnv:     prep.ExtraEnv,
-						StripEnv:     prep.StripEnv,
-						ResetSession: true,
-						Cleanup:      prep.Cleanup,
-					}, true
-				}
-			}
-			return engine.TurnAccountBinding{
-				AccountLabel: switched.Alias,
-				ResetSession: true,
-			}, true
+			return handleTurnQuotaExhausted(ctx, mgr, agent)
 		})
 	}
+}
+
+func (s *Server) wireAccountQuotaObservers(mgr *accounts.Manager) {
+	if s.quotas == nil {
+		return
+	}
+	s.quotas.SetBoundOpenCodeGo(mgr.ProbeBoundOpenCodeGo)
+	mgr.OnProviderChange(s.refreshProviderQuota)
+	mgr.SetDirectQuotaObserver(func(card usage.QuotaCard) { s.quotas.SeedDirectCard(card, time.Now().UTC()) })
+	s.quotas.SetAccountQuotaSource(accountQuotaSource{mgr})
+	runtime.SetClaudeRateLimitObserver(mgr.BindClaudeRateLimit)
+	mgr.SetQuotaObserver(func(ctx context.Context, views []accounts.AccountView) {
+		cards := make([]usage.QuotaCard, 0, len(views))
+		for _, view := range views {
+			cards = append(cards, accountViewToQuotaCard(view, adapterToUsageProvider(view.Adapter), ""))
+		}
+		s.quotas.RecordAccountCards(ctx, cards)
+	})
+}
+
+func prepareTurnAccountBinding(ctx context.Context, mgr *accounts.Manager, agent store.Agent) (engine.TurnAccountBinding, error) {
+	if strings.TrimSpace(agent.AccountID) != "" {
+		prep, err := mgr.PrepareAccountRuntime(ctx, agent.Adapter, agent.AccountID)
+		if err != nil {
+			return engine.TurnAccountBinding{}, err
+		}
+		return engine.TurnAccountBinding{
+			AccountLabel: prep.AccountAlias,
+			ExtraEnv:     prep.ExtraEnv,
+			StripEnv:     prep.StripEnv,
+			Cleanup:      prep.Cleanup,
+		}, nil
+	}
+	var preferredID, accountLabel string
+	var stripAPIKeyEnv, switchedNow bool
+	if switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, false); ok && switched != nil {
+		preferredID, accountLabel, stripAPIKeyEnv, switchedNow = switched.ID, switched.Alias, true, true
+	} else if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
+		preferredID, accountLabel = active.ID, active.Alias
+	}
+	// Always isolate Codex CODEX_HOME even for unbound members so Clowder
+	// turns never pollute the host ~/.codex session list.
+	if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
+		if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, preferredID, stripAPIKeyEnv); err == nil {
+			label := strings.TrimSpace(prep.AccountAlias)
+			if label == "" {
+				label = accountLabel
+			}
+			return engine.TurnAccountBinding{
+				AccountLabel: label, ExtraEnv: prep.ExtraEnv, StripEnv: prep.StripEnv,
+				ResetSession: switchedNow, Cleanup: prep.Cleanup,
+			}, nil
+		}
+	}
+	if accountLabel != "" || switchedNow {
+		return engine.TurnAccountBinding{AccountLabel: accountLabel, ResetSession: switchedNow}, nil
+	}
+	return engine.TurnAccountBinding{}, nil
+}
+
+func handleTurnQuotaExhausted(ctx context.Context, mgr *accounts.Manager, agent store.Agent) (engine.TurnAccountBinding, bool) {
+	// Only auto-switch unbound agents (dedicated account_id bindings stay pinned).
+	if strings.TrimSpace(agent.AccountID) != "" {
+		return engine.TurnAccountBinding{}, false
+	}
+	switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, true)
+	if !ok || switched == nil {
+		return engine.TurnAccountBinding{}, false
+	}
+	if strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
+		if prep, err := mgr.PrepareDefaultCodexRuntime(ctx, switched.ID, true); err == nil {
+			label := strings.TrimSpace(prep.AccountAlias)
+			if label == "" {
+				label = switched.Alias
+			}
+			return engine.TurnAccountBinding{
+				AccountLabel: label, ExtraEnv: prep.ExtraEnv, StripEnv: prep.StripEnv,
+				ResetSession: true, Cleanup: prep.Cleanup,
+			}, true
+		}
+	}
+	return engine.TurnAccountBinding{AccountLabel: switched.Alias, ResetSession: true}, true
 }
 
 func (s *Server) requireAccounts(w http.ResponseWriter) *accounts.Manager {

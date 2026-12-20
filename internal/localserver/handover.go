@@ -55,22 +55,10 @@ func HasHandoverOffer(dataPath string) bool {
 // Handover initiates zero-downtime TCP listener handoff to a newly spawned successor,
 // then drains all in-flight Agent turns silently in the background before signalling Drained().
 func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) (server.HandoverResult, error) {
-	if !handoff.Supported() {
-		return server.HandoverResult{}, handoff.ErrUnsupported
+	hooks, err := inst.beginHandover()
+	if err != nil {
+		return server.HandoverResult{}, err
 	}
-	hooks := inst.handoverHooks
-	if hooks == nil || hooks.LaunchSuccessor == nil {
-		return server.HandoverResult{}, errors.New("hot handover launcher is not configured")
-	}
-
-	inst.handoverMu.Lock()
-	if inst.handoverActive || inst.handedOff.Load() {
-		inst.handoverMu.Unlock()
-		return server.HandoverResult{}, errors.New("hot handover is already in progress")
-	}
-	inst.handoverActive = true
-	inst.handoverMu.Unlock()
-
 	success := false
 	defer func() {
 		if !success {
@@ -80,23 +68,68 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 		}
 	}()
 
-	dataDir := filepath.Dir(inst.dataPath)
-	offer, err := handoff.Open(dataDir, inst.dataPath)
+	offer, bridge, err := inst.openHandoverBridge()
 	if err != nil {
-		return server.HandoverResult{}, fmt.Errorf("open handover offer: %w", err)
+		return server.HandoverResult{}, err
 	}
 
+	conn, meta, err := inst.transferListenerToSuccessor(ctx, hooks, offer, bridge, req)
+	if err != nil {
+		return server.HandoverResult{}, err
+	}
+	defer conn.Close()
+
+	// Handover succeeded: successor is now serving on the shared TCP socket.
+	// Close our own listener copy synchronously BEFORE returning HTTP 200 so that
+	// the moment the caller receives 200 OK, 100% of new TCP connections are
+	// accepted by the successor (existing accepted connections like this HTTP
+	// response remain open until flushed).
+	success = true
+	res := inst.commitHandoverState(hooks, offer, bridge, conn, meta)
+	return res, nil
+}
+
+func (inst *Instance) beginHandover() (*HandoverHooks, error) {
+	if !handoff.Supported() {
+		return nil, handoff.ErrUnsupported
+	}
+	hooks := inst.handoverHooks
+	if hooks == nil || hooks.LaunchSuccessor == nil {
+		return nil, errors.New("hot handover launcher is not configured")
+	}
+	inst.handoverMu.Lock()
+	defer inst.handoverMu.Unlock()
+	if inst.handoverActive || inst.handedOff.Load() {
+		return nil, errors.New("hot handover is already in progress")
+	}
+	inst.handoverActive = true
+	return hooks, nil
+}
+
+func (inst *Instance) openHandoverBridge() (*handoff.Offer, *handoff.BridgeServer, error) {
+	offer, err := handoff.Open(filepath.Dir(inst.dataPath), inst.dataPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open handover offer: %w", err)
+	}
 	bridgeSock := filepath.Join(offer.Dir(), "b")
 	bridge, err := handoff.StartBridgeServer(bridgeSock, inst.eng.NewDrainBridgeHandler())
 	if err != nil {
 		offer.Close()
-		return server.HandoverResult{}, fmt.Errorf("start drain bridge: %w", err)
+		return nil, nil, fmt.Errorf("start drain bridge: %w", err)
 	}
-
 	// Start mirroring SSE + drain events into bridge backlog BEFORE launching the successor
 	// so no event emitted between Give() and successor /events subscribe is ever missed.
 	inst.eng.EnterDrainMode(bridge)
+	return offer, bridge, nil
+}
 
+func (inst *Instance) transferListenerToSuccessor(
+	ctx context.Context,
+	hooks *HandoverHooks,
+	offer *handoff.Offer,
+	bridge *handoff.BridgeServer,
+	req server.HandoverRequest,
+) (*handoff.Conn, handoff.Meta, error) {
 	memoryPaused := false
 	rollback := func(didBeforeGive bool) {
 		if memoryPaused {
@@ -112,9 +145,8 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 
 	if err := hooks.LaunchSuccessor(strings.TrimSpace(req.ExePath), inst.addr, inst.dataPath); err != nil {
 		rollback(false)
-		return server.HandoverResult{}, fmt.Errorf("launch successor: %w", err)
+		return nil, handoff.Meta{}, fmt.Errorf("launch successor: %w", err)
 	}
-
 	hsTimeout := hooks.HandshakeTimeout
 	if hsTimeout <= 0 {
 		hsTimeout = 30 * time.Second
@@ -124,14 +156,14 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 	cancelAccept()
 	if err != nil {
 		rollback(false)
-		return server.HandoverResult{}, fmt.Errorf("wait for successor to connect: %w", err)
+		return nil, handoff.Meta{}, fmt.Errorf("wait for successor to connect: %w", err)
 	}
-	defer conn.Close()
 
 	tcpFile, err := inst.listenerFile()
 	if err != nil {
+		conn.Close()
 		rollback(false)
-		return server.HandoverResult{}, fmt.Errorf("duplicate tcp listener fd: %w", err)
+		return nil, handoff.Meta{}, fmt.Errorf("duplicate tcp listener fd: %w", err)
 	}
 
 	inst.srv.PauseMemory()
@@ -156,23 +188,27 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 	giveErr := conn.Give(tcpFile, meta)
 	_ = tcpFile.Close()
 	if giveErr != nil {
+		conn.Close()
 		inst.srv.ResumeFriendsLAN()
 		rollback(didBeforeGive)
-		return server.HandoverResult{}, fmt.Errorf("transfer listener fd: %w", giveErr)
+		return nil, handoff.Meta{}, fmt.Errorf("transfer listener fd: %w", giveErr)
 	}
-
 	if err := conn.AwaitAck(hsTimeout); err != nil {
+		conn.Close()
 		inst.srv.ResumeFriendsLAN()
 		rollback(didBeforeGive)
-		return server.HandoverResult{}, fmt.Errorf("wait for successor ready ack: %w", err)
+		return nil, handoff.Meta{}, fmt.Errorf("wait for successor ready ack: %w", err)
 	}
+	return conn, meta, nil
+}
 
-	// Handover succeeded: successor is now serving on the shared TCP socket.
-	// Close our own listener copy synchronously BEFORE returning HTTP 200 so that
-	// the moment the caller receives 200 OK, 100% of new TCP connections are
-	// accepted by the successor (existing accepted connections like this HTTP
-	// response remain open until flushed).
-	success = true
+func (inst *Instance) commitHandoverState(
+	hooks *HandoverHooks,
+	offer *handoff.Offer,
+	bridge *handoff.BridgeServer,
+	conn *handoff.Conn,
+	meta handoff.Meta,
+) server.HandoverResult {
 	offer.Withdraw()
 	inst.handedOff.Store(true)
 	if inst.ln != nil {
@@ -181,7 +217,6 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 	inst.httpSrv.SetKeepAlivesEnabled(false)
 	inst.srv.SetDraining()
 
-	drainingTopics := uniqueTopicIDs(meta.AllActiveSlots())
 	res := server.HandoverResult{
 		Status:          "handed_over",
 		OldPID:          inst.pid,
@@ -189,17 +224,15 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 		NewPID:          conn.Hello.PID,
 		NewVersion:      conn.Hello.Version,
 		Addr:            inst.addr,
-		DrainingTopics:  drainingTopics,
+		DrainingTopics:  uniqueTopicIDs(meta.AllActiveSlots()),
 		DesktopEmbedded: hooks.DesktopEmbedded,
 	}
-
 	drainTimeout := hooks.DrainTimeout
 	if drainTimeout <= 0 {
 		drainTimeout = defaultDrainTimeout
 	}
-
 	go inst.finishHandoverDrain(res, offer, bridge, drainTimeout)
-	return res, nil
+	return res
 }
 
 func (inst *Instance) finishHandoverDrain(

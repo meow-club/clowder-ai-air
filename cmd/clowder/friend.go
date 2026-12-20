@@ -120,57 +120,74 @@ func runFriendListCLI(args []string, defaultDB string, out io.Writer) error {
 	return nil
 }
 
-func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer) error {
-	// Allow flags interleaved with positional arguments (e.g. `friend send 泽丰 --cat 砚砚 "hi"`).
-	var apiFlag, targetCat, threadID, topicID, agentID string
-	var asJSON bool
-	topicID = strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID"))
-	agentID = strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
+type friendSendArgs struct {
+	apiFlag   string
+	targetCat string
+	threadID  string
+	topicID   string
+	agentID   string
+	asJSON    bool
+	showHelp  bool
+	pos       []string
+}
 
-	var pos []string
+func parseFriendSendArgs(args []string) friendSendArgs {
+	out := friendSendArgs{
+		topicID: strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID")),
+		agentID: strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID")),
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--api" && i+1 < len(args):
 			i++
-			apiFlag = args[i]
+			out.apiFlag = args[i]
 		case strings.HasPrefix(a, "--api="):
-			apiFlag = strings.TrimPrefix(a, "--api=")
+			out.apiFlag = strings.TrimPrefix(a, "--api=")
 		case a == "--cat" && i+1 < len(args):
 			i++
-			targetCat = args[i]
+			out.targetCat = args[i]
 		case strings.HasPrefix(a, "--cat="):
-			targetCat = strings.TrimPrefix(a, "--cat=")
+			out.targetCat = strings.TrimPrefix(a, "--cat=")
 		case a == "--thread" && i+1 < len(args):
 			i++
-			threadID = args[i]
+			out.threadID = args[i]
 		case strings.HasPrefix(a, "--thread="):
-			threadID = strings.TrimPrefix(a, "--thread=")
+			out.threadID = strings.TrimPrefix(a, "--thread=")
 		case a == "--topic" && i+1 < len(args):
 			i++
-			topicID = args[i]
+			out.topicID = args[i]
 		case strings.HasPrefix(a, "--topic="):
-			topicID = strings.TrimPrefix(a, "--topic=")
+			out.topicID = strings.TrimPrefix(a, "--topic=")
 		case a == "--agent" && i+1 < len(args):
 			i++
-			agentID = args[i]
+			out.agentID = args[i]
 		case strings.HasPrefix(a, "--agent="):
-			agentID = strings.TrimPrefix(a, "--agent=")
+			out.agentID = strings.TrimPrefix(a, "--agent=")
 		case a == "--json":
-			asJSON = true
+			out.asJSON = true
 		case a == "-h" || a == "--help":
-			printFriendUsage(out)
-			return nil
+			out.showHelp = true
+			return out
 		default:
-			pos = append(pos, a)
+			out.pos = append(out.pos, a)
 		}
 	}
-	if len(pos) < 1 {
+	return out
+}
+
+func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer) error {
+	// Allow flags interleaved with positional arguments (e.g. `friend send 泽丰 --cat 砚砚 "hi"`).
+	parsed := parseFriendSendArgs(args)
+	if parsed.showHelp {
+		printFriendUsage(out)
+		return nil
+	}
+	if len(parsed.pos) < 1 {
 		printFriendUsage(out)
 		return errors.New("missing friend name or device ID")
 	}
-	friendQuery := strings.TrimSpace(pos[0])
-	text := strings.TrimSpace(strings.Join(pos[1:], " "))
+	text := strings.TrimSpace(strings.Join(parsed.pos[1:], " "))
 	if text == "" && stdin != nil {
 		if fi, err := os.Stdin.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
 			if b, rerr := io.ReadAll(stdin); rerr == nil {
@@ -182,27 +199,22 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 		return errors.New("消息内容不能为空")
 	}
 
-	apiURL := resolvePeerAPIURL(apiFlag, defaultDB)
+	apiURL := resolvePeerAPIURL(parsed.apiFlag, defaultDB)
 	if apiURL == "" {
 		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
 	}
 	body, _ := json.Marshal(map[string]any{
-		"friend":   friendQuery,
-		"cat":      targetCat,
-		"text":     text,
-		"threadId": threadID,
-		"topicId":  topicID,
-		"agentId":  agentID,
+		"friend": strings.TrimSpace(parsed.pos[0]), "cat": parsed.targetCat,
+		"text": text, "threadId": parsed.threadID, "topicId": parsed.topicID, "agentId": parsed.agentID,
 	})
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Post(apiURL+"/api/v1/friends/send", "application/json", bytes.NewReader(body))
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Post(apiURL+"/api/v1/friends/send", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 
-	if asJSON {
+	if parsed.asJSON {
 		_, _ = out.Write(raw)
 		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 			_, _ = fmt.Fprintln(out)

@@ -91,35 +91,39 @@ func addProjectCLI(args []string, db string, out io.Writer) error {
 
 func parseAgentWriteArgs(args []string, in io.Reader) (id string, body map[string]any, apiFlag string, err error) {
 	isUpdate := args[0] == "update"
-	rest := args[1:]
+	flags, pos, apiFlag, err := parseAgentWriteFlags(args[1:])
+	if err != nil {
+		return "", nil, "", err
+	}
+	id, jsonArg, err := resolveAgentWritePositional(isUpdate, pos)
+	if err != nil {
+		return "", nil, "", err
+	}
+	body, err = decodeAgentWriteJSON(jsonArg, in)
+	if err != nil {
+		return "", nil, "", err
+	}
+	maps.Copy(body, flags)
+	if len(body) == 0 {
+		return "", nil, "", fmt.Errorf("no fields provided for agent %s", args[0])
+	}
+	return id, body, apiFlag, nil
+}
+
+func parseAgentWriteFlags(rest []string) (map[string]any, []string, string, error) {
 	flags := map[string]any{}
 	var pos []string
-
+	var apiFlag string
 	stringKeys := map[string]string{
-		"--name":               "name",
-		"-name":                "name",
-		"--display-name":       "displayName",
-		"-display-name":        "displayName",
-		"--adapter":            "adapter",
-		"-adapter":             "adapter",
-		"--model":              "model",
-		"-model":               "model",
-		"--codex-service-tier": "codexServiceTier",
-		"-codex-service-tier":  "codexServiceTier",
-		"--effort":             "reasoningEffort",
-		"-effort":              "reasoningEffort",
-		"--color":              "color",
-		"-color":               "color",
-		"--avatar":             "avatar",
-		"-avatar":              "avatar",
-		"--account":            "accountId",
-		"-account":             "accountId",
+		"--name": "name", "-name": "name", "--display-name": "displayName", "-display-name": "displayName",
+		"--adapter": "adapter", "-adapter": "adapter", "--model": "model", "-model": "model",
+		"--codex-service-tier": "codexServiceTier", "-codex-service-tier": "codexServiceTier",
+		"--effort": "reasoningEffort", "-effort": "reasoningEffort", "--color": "color", "-color": "color",
+		"--avatar": "avatar", "-avatar": "avatar", "--account": "accountId", "-account": "accountId",
 	}
 	boolKeys := map[string]string{
-		"--available":   "available",
-		"-available":    "available",
-		"--custom-name": "customName",
-		"-custom-name":  "customName",
+		"--available": "available", "-available": "available",
+		"--custom-name": "customName", "-custom-name": "customName",
 	}
 
 	for i := 0; i < len(rest); i++ {
@@ -133,95 +137,107 @@ func parseAgentWriteArgs(args []string, in io.Reader) (id string, body map[strin
 		}
 		name, val, hasEq := strings.Cut(tok, "=")
 		if name == "--api" || name == "-api" {
-			if hasEq {
-				apiFlag = val
-			} else if i+1 < len(rest) {
-				i++
-				apiFlag = rest[i]
-			} else {
-				return "", nil, "", fmt.Errorf("missing value for %s", name)
+			v, nextIdx, err := consumeFlagValue(rest, i, name, val, hasEq)
+			if err != nil {
+				return nil, nil, "", err
 			}
+			apiFlag, i = v, nextIdx
 			continue
 		}
 		if field, ok := stringKeys[name]; ok {
-			if hasEq {
-				flags[field] = val
-			} else if i+1 < len(rest) {
-				i++
-				flags[field] = rest[i]
-			} else {
-				return "", nil, "", fmt.Errorf("missing value for %s", name)
+			v, nextIdx, err := consumeFlagValue(rest, i, name, val, hasEq)
+			if err != nil {
+				return nil, nil, "", err
 			}
-			if field == "codexServiceTier" && flags[field] == "inherit" {
-				flags[field] = ""
+			if field == "codexServiceTier" && v == "inherit" {
+				v = ""
 			}
+			flags[field], i = v, nextIdx
 			continue
 		}
 		if field, ok := boolKeys[name]; ok {
-			if hasEq {
-				b, parseErr := strconv.ParseBool(val)
-				if parseErr != nil {
-					return "", nil, "", fmt.Errorf("invalid boolean for %s: %q", name, val)
-				}
-				flags[field] = b
-			} else if i+1 < len(rest) && (rest[i+1] == "true" || rest[i+1] == "false") {
-				i++
-				flags[field] = rest[i] == "true"
-			} else {
-				flags[field] = true
+			b, nextIdx, err := consumeBoolFlagValue(rest, i, name, val, hasEq)
+			if err != nil {
+				return nil, nil, "", err
 			}
+			flags[field], i = b, nextIdx
 			continue
 		}
 		pos = append(pos, tok)
 	}
+	return flags, pos, apiFlag, nil
+}
 
-	var jsonArg string
+func consumeFlagValue(rest []string, i int, name, val string, hasEq bool) (string, int, error) {
+	if hasEq {
+		return val, i, nil
+	}
+	if i+1 >= len(rest) {
+		return "", i, fmt.Errorf("missing value for %s", name)
+	}
+	return rest[i+1], i + 1, nil
+}
+
+func consumeBoolFlagValue(rest []string, i int, name, val string, hasEq bool) (bool, int, error) {
+	if hasEq {
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return false, i, fmt.Errorf("invalid boolean for %s: %q", name, val)
+		}
+		return b, i, nil
+	}
+	if i+1 < len(rest) && (rest[i+1] == "true" || rest[i+1] == "false") {
+		return rest[i+1] == "true", i + 1, nil
+	}
+	return true, i, nil
+}
+
+func resolveAgentWritePositional(isUpdate bool, pos []string) (string, string, error) {
 	if isUpdate {
-		if len(pos) < 1 || strings.TrimSpace(pos[0]) == "" {
-			return "", nil, "", fmt.Errorf("usage: clowder agent update <id> [flags] [<json>|-]")
+		if len(pos) < 1 || strings.TrimSpace(pos[0]) == "" || len(pos) > 2 {
+			return "", "", fmt.Errorf("usage: clowder agent update <id> [flags] [<json>|-]")
 		}
-		id = strings.TrimSpace(pos[0])
-		if len(pos) > 2 {
-			return "", nil, "", fmt.Errorf("usage: clowder agent update <id> [flags] [<json>|-]")
-		}
+		jsonArg := ""
 		if len(pos) == 2 {
 			jsonArg = pos[1]
 		}
-	} else {
-		if len(pos) > 1 {
-			return "", nil, "", fmt.Errorf("usage: clowder agent create [flags] [<json>|-]")
-		}
-		if len(pos) == 1 {
-			jsonArg = pos[0]
-		}
+		return strings.TrimSpace(pos[0]), jsonArg, nil
 	}
+	if len(pos) > 1 {
+		return "", "", fmt.Errorf("usage: clowder agent create [flags] [<json>|-]")
+	}
+	jsonArg := ""
+	if len(pos) == 1 {
+		jsonArg = pos[0]
+	}
+	return "", jsonArg, nil
+}
 
-	body = map[string]any{}
-	if jsonArg != "" {
-		var raw []byte
-		if jsonArg == "-" {
-			if in == nil {
-				return "", nil, "", fmt.Errorf("stdin reader unavailable")
-			}
-			raw, err = io.ReadAll(in)
-			if err != nil {
-				return "", nil, "", err
-			}
-		} else {
-			raw = []byte(jsonArg)
-		}
-		if err := json.Unmarshal(raw, &body); err != nil {
-			return "", nil, "", fmt.Errorf("invalid JSON payload: %w", err)
-		}
-		if body == nil {
-			body = map[string]any{}
-		}
+func decodeAgentWriteJSON(jsonArg string, in io.Reader) (map[string]any, error) {
+	body := map[string]any{}
+	if jsonArg == "" {
+		return body, nil
 	}
-	maps.Copy(body, flags)
-	if len(body) == 0 {
-		return "", nil, "", fmt.Errorf("no fields provided for agent %s", args[0])
+	var raw []byte
+	var err error
+	if jsonArg == "-" {
+		if in == nil {
+			return nil, fmt.Errorf("stdin reader unavailable")
+		}
+		raw, err = io.ReadAll(in)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		raw = []byte(jsonArg)
 	}
-	return id, body, apiFlag, nil
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, fmt.Errorf("invalid JSON payload: %w", err)
+	}
+	if body == nil {
+		body = map[string]any{}
+	}
+	return body, nil
 }
 
 func writeAgentCLI(args []string, db string, in io.Reader, out io.Writer) error {

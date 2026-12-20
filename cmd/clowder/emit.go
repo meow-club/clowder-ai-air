@@ -16,12 +16,32 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+type emitCLIArgs struct {
+	apiURL   string
+	token    string
+	sourceID string
+	dedup    string
+	asJSON   bool
+	payload  map[string]any
+}
+
 func runEmitCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printEmitUsage(out)
 		return nil
 	}
+	parsed, err := parseEmitCLIArgs(args, defaultDB, stdin, out)
+	if err != nil {
+		return err
+	}
+	result, err := postEmitEvent(parsed)
+	if err != nil {
+		return err
+	}
+	return writeEmitCLIResult(result, parsed.asJSON, out)
+}
 
+func parseEmitCLIArgs(args []string, defaultDB string, stdin io.Reader, out io.Writer) (emitCLIArgs, error) {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
 	fs.SetOutput(out)
 	apiFlag := fs.String("api", "", "Clowder API base URL")
@@ -41,135 +61,130 @@ func runEmitCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer)
 	asJSON := fs.Bool("json", false, "Output raw JSON response")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
-		"-api": true, "--api": true,
-		"-token": true, "--token": true,
-		"-source": true, "--source": true,
-		"-name": true, "--name": true,
-		"-topic": true, "--topic": true,
-		"-key": true, "--key": true,
-		"-project": true, "--project": true,
-		"-title": true, "--title": true,
-		"-type": true, "--type": true,
-		"-url": true, "--url": true,
-		"-targets": true, "--targets": true,
-		"-wake": true, "--wake": true,
-		"-mode": true, "--mode": true,
-		"-dedup": true, "--dedup": true,
-	}, map[string]bool{
-		"-json": true, "--json": true,
-		"-h": true, "--help": true,
-	})
+		"-api": true, "--api": true, "-token": true, "--token": true,
+		"-source": true, "--source": true, "-name": true, "--name": true,
+		"-topic": true, "--topic": true, "-key": true, "--key": true,
+		"-project": true, "--project": true, "-title": true, "--title": true,
+		"-type": true, "--type": true, "-url": true, "--url": true,
+		"-targets": true, "--targets": true, "-wake": true, "--wake": true,
+		"-mode": true, "--mode": true, "-dedup": true, "--dedup": true,
+	}, map[string]bool{"-json": true, "--json": true, "-h": true, "--help": true})
 	if err := fs.Parse(reordered); err != nil {
-		return err
+		return emitCLIArgs{}, err
 	}
 
-	rest := fs.Args()
-	var body string
-	if len(rest) == 1 && rest[0] == "-" {
-		b, err := io.ReadAll(io.LimitReader(stdin, 256*1024))
-		if err != nil {
-			return fmt.Errorf("read event body from stdin: %w", err)
-		}
-		body = strings.TrimSpace(string(b))
-	} else if len(rest) > 0 {
-		body = strings.TrimSpace(strings.Join(rest, " "))
+	body, err := readEmitBody(fs.Args(), stdin)
+	if err != nil {
+		return emitCLIArgs{}, err
 	}
-
 	title := strings.TrimSpace(*titleFlag)
 	if title == "" && body == "" {
-		return fmt.Errorf("event title or body is required (run `clowder emit --help` for usage)")
+		return emitCLIArgs{}, fmt.Errorf("event title or body is required (run `clowder emit --help` for usage)")
 	}
-
 	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
 	if apiURL == "" {
-		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+		return emitCLIArgs{}, fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
 	}
-
 	sourceID, err := store.NormalizeIngressSourceID(*sourceFlag)
 	if err != nil {
-		return err
+		return emitCLIArgs{}, err
 	}
-
-	rawTargets := strings.TrimSpace(*targetsFlag)
-	if rawTargets == "" {
-		rawTargets = strings.TrimSpace(*wakeFlag)
-	}
-	var targets []string
-	if rawTargets != "" {
-		for _, part := range strings.Split(rawTargets, ",") {
-			if t := strings.TrimSpace(part); t != "" {
-				targets = append(targets, t)
-			}
-		}
-	}
-
+	targets := parseCommaTargets(*targetsFlag, *wakeFlag)
 	projectPath := strings.TrimSpace(*projectFlag)
 	if projectPath != "" {
 		if abs, aErr := filepath.Abs(projectPath); aErr == nil {
 			projectPath = abs
 		}
 	}
+	dedup := strings.TrimSpace(*dedupFlag)
+	return emitCLIArgs{
+		apiURL:   apiURL,
+		token:    strings.TrimSpace(*tokenFlag),
+		sourceID: sourceID,
+		dedup:    dedup,
+		asJSON:   *asJSON,
+		payload: map[string]any{
+			"source": sourceID, "sourceName": strings.TrimSpace(*sourceNameFlag),
+			"topicId": strings.TrimSpace(*topicIDFlag), "topicKey": strings.TrimSpace(*topicKeyFlag),
+			"projectPath": projectPath, "eventType": strings.TrimSpace(*eventTypeFlag),
+			"title": title, "body": body, "url": strings.TrimSpace(*urlFlag),
+			"idempotencyKey": dedup, "targets": targets, "mode": strings.TrimSpace(*modeFlag),
+		},
+	}, nil
+}
 
-	payload := map[string]any{
-		"source":         sourceID,
-		"sourceName":     strings.TrimSpace(*sourceNameFlag),
-		"topicId":        strings.TrimSpace(*topicIDFlag),
-		"topicKey":       strings.TrimSpace(*topicKeyFlag),
-		"projectPath":    projectPath,
-		"eventType":      strings.TrimSpace(*eventTypeFlag),
-		"title":          title,
-		"body":           body,
-		"url":            strings.TrimSpace(*urlFlag),
-		"idempotencyKey": strings.TrimSpace(*dedupFlag),
-		"targets":        targets,
-		"mode":           strings.TrimSpace(*modeFlag),
+func readEmitBody(rest []string, stdin io.Reader) (string, error) {
+	if len(rest) == 1 && rest[0] == "-" {
+		b, err := io.ReadAll(io.LimitReader(stdin, 256*1024))
+		if err != nil {
+			return "", fmt.Errorf("read event body from stdin: %w", err)
+		}
+		return strings.TrimSpace(string(b)), nil
 	}
-	rawJSON, err := json.Marshal(payload)
+	if len(rest) > 0 {
+		return strings.TrimSpace(strings.Join(rest, " ")), nil
+	}
+	return "", nil
+}
+
+func parseCommaTargets(primary, fallback string) []string {
+	raw := strings.TrimSpace(primary)
+	if raw == "" {
+		raw = strings.TrimSpace(fallback)
+	}
+	var targets []string
+	if raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				targets = append(targets, t)
+			}
+		}
+	}
+	return targets
+}
+
+func postEmitEvent(a emitCLIArgs) (engine.EventResult, error) {
+	rawJSON, err := json.Marshal(a.payload)
 	if err != nil {
-		return err
+		return engine.EventResult{}, err
 	}
-
-	token := strings.TrimSpace(*tokenFlag)
-	endpoint := apiURL + "/api/v1/local/events"
-	if token != "" {
-		endpoint = apiURL + "/api/v1/ingest/" + url.PathEscape(sourceID)
+	endpoint := a.apiURL + "/api/v1/local/events"
+	if a.token != "" {
+		endpoint = a.apiURL + "/api/v1/ingest/" + url.PathEscape(a.sourceID)
 	}
-
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(rawJSON))
 	if err != nil {
-		return err
+		return engine.EventResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if d := strings.TrimSpace(*dedupFlag); d != "" {
-		req.Header.Set("Idempotency-Key", d)
+	if a.dedup != "" {
+		req.Header.Set("Idempotency-Key", a.dedup)
 	}
-
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
-		return fmt.Errorf("emit event: %w", err)
+		return engine.EventResult{}, fmt.Errorf("emit event: %w", err)
 	}
 	defer resp.Body.Close()
-
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return parsePeerHTTPError("emit", resp.StatusCode, respBody)
+		return engine.EventResult{}, parsePeerHTTPError("emit", resp.StatusCode, respBody)
 	}
-
 	var result engine.EventResult
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return fmt.Errorf("decode emit response: %w", err)
+		return engine.EventResult{}, fmt.Errorf("decode emit response: %w", err)
 	}
+	return result, nil
+}
 
-	if *asJSON {
+func writeEmitCLIResult(result engine.EventResult, asJSON bool, out io.Writer) error {
+	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(result)
 	}
-
 	if result.Deduplicated {
 		fmt.Fprintf(out, "已去重（重复事件）→ 话题 %s（消息 %s）\n", result.TopicID, result.MessageID)
 		return nil

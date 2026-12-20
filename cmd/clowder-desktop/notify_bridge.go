@@ -220,33 +220,6 @@ func (s *safeNotificationService) OpenSettings() error {
 	return openOSNotificationSettings()
 }
 
-func clickEventFromUserInfo(info map[string]any) notificationClickEvent {
-	var ev notificationClickEvent
-	if info == nil {
-		return ev
-	}
-	if v, ok := info["kind"].(string); ok {
-		ev.Kind = v
-	}
-	if v, ok := info["topicId"].(string); ok {
-		ev.TopicID = v
-	}
-	if v, ok := info["workId"].(string); ok {
-		ev.WorkID = v
-	}
-	switch v := info["workVersion"].(type) {
-	case float64:
-		ev.WorkVersion = int(v)
-	case int:
-		ev.WorkVersion = v
-	case string:
-		if n, err := strconv.Atoi(v); err == nil {
-			ev.WorkVersion = n
-		}
-	}
-	return ev
-}
-
 // desktopBridge exposes native desktop notification & auto-update capabilities
 // to the web UI running inside the Wails webview via an authenticated loopback HTTP server.
 type desktopUpdateHandler interface {
@@ -321,6 +294,33 @@ type desktopBridgeBootstrap struct {
 	SupportsEmbeddedBrowser bool   `json:"supportsEmbeddedBrowser"`
 	SupportsQuickBrowser    bool   `json:"supportsQuickBrowser"`
 	CustomTitlebar          bool   `json:"customTitlebar"`
+}
+
+func clickEventFromUserInfo(info map[string]any) notificationClickEvent {
+	var ev notificationClickEvent
+	if info == nil {
+		return ev
+	}
+	if v, ok := info["kind"].(string); ok {
+		ev.Kind = v
+	}
+	if v, ok := info["topicId"].(string); ok {
+		ev.TopicID = v
+	}
+	if v, ok := info["workId"].(string); ok {
+		ev.WorkID = v
+	}
+	switch v := info["workVersion"].(type) {
+	case float64:
+		ev.WorkVersion = int(v)
+	case int:
+		ev.WorkVersion = v
+	case string:
+		if n, err := strconv.Atoi(v); err == nil {
+			ev.WorkVersion = n
+		}
+	}
+	return ev
 }
 
 func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func()) (*desktopBridge, error) {

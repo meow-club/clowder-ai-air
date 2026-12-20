@@ -122,46 +122,15 @@ func resolveCheckWorkingDir(projectPaths []string) string {
 func RunCheck(ctx context.Context, sc store.Schedule) CheckResult {
 	script := strings.TrimSpace(sc.CheckCmd)
 	if script == "" {
-		return CheckResult{
-			Status:  CheckStatusMatched,
-			Summary: "未配置前置条件",
-		}
+		return CheckResult{Status: CheckStatusMatched, Summary: "未配置前置条件"}
 	}
 
 	clowderruntime.HydrateProcessPATH(false)
-
 	timeoutSec := NormalizeCheckTimeout(sc.CheckTimeoutSec)
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	var cmd *exec.Cmd
-	if goruntime.GOOS == "windows" {
-		psScript := "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + script
-		cmd = procutil.CommandContextTree(runCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript)
-	} else {
-		cmd = procutil.CommandContextTree(runCtx, "/bin/sh", "-c", script)
-	}
-
-	wd := resolveCheckWorkingDir(sc.ProjectPaths)
-	if wd != "" {
-		cmd.Dir = wd
-	}
-
-	env := append([]string(nil), os.Environ()...)
-	if sc.ID != "" {
-		env = append(env, "CLOWDER_SCHEDULE_ID="+sc.ID)
-	}
-	if strings.TrimSpace(sc.Name) != "" {
-		env = append(env, "CLOWDER_SCHEDULE_NAME="+strings.TrimSpace(sc.Name))
-	}
-	if strings.TrimSpace(sc.TopicID) != "" {
-		env = append(env, "CLOWDER_SCHEDULE_TOPIC_ID="+strings.TrimSpace(sc.TopicID))
-	}
-	if sc.LastRunAt != nil && !sc.LastRunAt.IsZero() {
-		env = append(env, "CLOWDER_SCHEDULE_LAST_RUN="+sc.LastRunAt.UTC().Format(time.RFC3339))
-	}
-	cmd.Env = env
-
+	cmd, wd := buildScheduleCheckCmd(runCtx, sc, script)
 	stdout := &limitedBuffer{limit: maxCheckStdoutBytes}
 	stderr := &limitedBuffer{limit: maxCheckStderrBytes}
 	cmd.Stdout = stdout
@@ -176,42 +145,69 @@ func RunCheck(ctx context.Context, sc store.Schedule) CheckResult {
 	if stdout.truncated && outStr != "" {
 		outStr += "\n…（输出超过 16KB 已截断）"
 	}
-
 	res := CheckResult{
-		Stdout:     outStr,
-		Stderr:     errStr,
-		DurationMS: durMS,
-		Truncated:  stdout.truncated || stderr.truncated,
-		WorkingDir: wd,
+		Stdout: outStr, Stderr: errStr, DurationMS: durMS,
+		Truncated: stdout.truncated || stderr.truncated, WorkingDir: wd,
 	}
+	return classifyCheckResult(res, runCtx.Err(), err, timeoutSec)
+}
 
-	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+func buildScheduleCheckCmd(runCtx context.Context, sc store.Schedule, script string) (*exec.Cmd, string) {
+	var cmd *exec.Cmd
+	if goruntime.GOOS == "windows" {
+		psScript := "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + script
+		cmd = procutil.CommandContextTree(runCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript)
+	} else {
+		cmd = procutil.CommandContextTree(runCtx, "/bin/sh", "-c", script)
+	}
+	wd := resolveCheckWorkingDir(sc.ProjectPaths)
+	if wd != "" {
+		cmd.Dir = wd
+	}
+	env := append([]string(nil), os.Environ()...)
+	if sc.ID != "" {
+		env = append(env, "CLOWDER_SCHEDULE_ID="+sc.ID)
+	}
+	if strings.TrimSpace(sc.Name) != "" {
+		env = append(env, "CLOWDER_SCHEDULE_NAME="+strings.TrimSpace(sc.Name))
+	}
+	if strings.TrimSpace(sc.TopicID) != "" {
+		env = append(env, "CLOWDER_SCHEDULE_TOPIC_ID="+strings.TrimSpace(sc.TopicID))
+	}
+	if sc.LastRunAt != nil && !sc.LastRunAt.IsZero() {
+		env = append(env, "CLOWDER_SCHEDULE_LAST_RUN="+sc.LastRunAt.UTC().Format(time.RFC3339))
+	}
+	cmd.Env = env
+	return cmd, wd
+}
+
+func classifyCheckResult(res CheckResult, ctxErr, runErr error, timeoutSec int) CheckResult {
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
 		res.Status = CheckStatusError
 		res.ExitCode = 124
 		res.TimedOut = true
 		res.Summary = fmt.Sprintf("检查脚本超时（%ds）", timeoutSec)
 		return res
 	}
-	if err == nil {
+	if runErr == nil {
 		res.Status = CheckStatusMatched
 		res.ExitCode = 0
-		if line := firstCheckLine(outStr, 120); line != "" {
+		if line := firstCheckLine(res.Stdout, 120); line != "" {
 			res.Summary = line
 		} else {
 			res.Summary = "条件命中（退出码 0）"
 		}
 		return res
 	}
-
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if errors.As(runErr, &exitErr) {
 		code := exitErr.ExitCode()
 		res.ExitCode = code
 		if code == 1 {
 			res.Status = CheckStatusSkipped
-			if line := firstCheckLine(outStr, 120); line != "" {
+			if line := firstCheckLine(res.Stdout, 120); line != "" {
 				res.Summary = line
-			} else if line := firstCheckLine(errStr, 120); line != "" {
+			} else if line := firstCheckLine(res.Stderr, 120); line != "" {
 				res.Summary = line
 			} else {
 				res.Summary = "未命中（退出码 1）"
@@ -219,9 +215,9 @@ func RunCheck(ctx context.Context, sc store.Schedule) CheckResult {
 			return res
 		}
 		res.Status = CheckStatusError
-		detail := firstCheckLine(errStr, 120)
+		detail := firstCheckLine(res.Stderr, 120)
 		if detail == "" {
-			detail = firstCheckLine(outStr, 120)
+			detail = firstCheckLine(res.Stdout, 120)
 		}
 		if detail != "" {
 			res.Summary = fmt.Sprintf("脚本异常（退出码 %d）：%s", code, detail)
@@ -230,10 +226,9 @@ func RunCheck(ctx context.Context, sc store.Schedule) CheckResult {
 		}
 		return res
 	}
-
 	res.Status = CheckStatusError
 	res.ExitCode = -1
-	res.Summary = fmt.Sprintf("启动检查脚本失败：%s", firstCheckLine(err.Error(), 120))
+	res.Summary = fmt.Sprintf("启动检查脚本失败：%s", firstCheckLine(runErr.Error(), 120))
 	return res
 }
 

@@ -121,125 +121,126 @@ func (m *Manager) OnReload(fn func()) {
 	m.mu.Unlock()
 }
 
+type pluginRegistryBundle struct {
+	rtSpecs     []runtime.AdapterSpec
+	storageDirs []storage.PluginCLISpec
+	catPresets  []store.CatCafePreset
+	libTargets  []library.PluginTargetSpec
+	accDrivers  []accounts.AccountDriver
+	provSyncers map[string]accounts.PluginProviderSyncer
+	quotaSpecs  []usage.QuotaSpec
+	cliUpdSpecs []cliupdate.Spec
+}
+
 // Reload scans pluginsDir on disk, validates each plugin, atomically updates all 6 core registries,
 // and notifies listeners (e.g. HTTP server cache invalidation + SSE broadcast).
 func (m *Manager) Reload() []PluginInfo {
 	m.mu.Lock()
 	reg := m.readRegistryLocked()
-	builtins := builtinIDSet()
+	nextLoaded, order, bundle := scanInstalledPlugins(m.dir, reg)
+	m.loaded = nextLoaded
+	m.order = order
+	callbacks := append([]func(){}, m.onReload...)
+	m.mu.Unlock()
 
+	m.syncPluginRegistries(bundle)
+	for _, cb := range callbacks {
+		cb()
+	}
+	return m.List()
+}
+
+func scanInstalledPlugins(dir string, reg RegistryFile) (map[string]*loadedPlugin, []string, pluginRegistryBundle) {
+	builtins := builtinIDSet()
 	discoveredDirs := map[string]string{}
-	if entries, err := os.ReadDir(m.dir); err == nil {
+	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			id := strings.ToLower(strings.TrimSpace(e.Name()))
-			if id == "" {
-				continue
+			if id := strings.ToLower(strings.TrimSpace(e.Name())); id != "" {
+				discoveredDirs[id] = filepath.Join(dir, e.Name())
 			}
-			discoveredDirs[id] = filepath.Join(m.dir, e.Name())
 		}
 	}
 
-	nextLoaded := map[string]*loadedPlugin{}
-	var order []string
 	ids := make([]string, 0, len(discoveredDirs))
 	for id := range discoveredDirs {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 
-	var (
-		rtSpecs     []runtime.AdapterSpec
-		catPresets  []store.CatCafePreset
-		libTargets  []library.PluginTargetSpec
-		accDrivers  []accounts.AccountDriver
-		provSyncers = map[string]accounts.PluginProviderSyncer{}
-		quotaSpecs  []usage.QuotaSpec
-		cliUpdSpecs []cliupdate.Spec
-	)
+	nextLoaded := map[string]*loadedPlugin{}
+	var order []string
+	bundle := pluginRegistryBundle{provSyncers: map[string]accounts.PluginProviderSyncer{}}
 
-	var storageDirs []storage.PluginCLISpec
 	for _, dirID := range ids {
-		dirPath := discoveredDirs[dirID]
-		entry, hasEntry := reg.Plugins[dirID]
-		enabled := true
-		if hasEntry {
-			enabled = entry.Enabled
-		} else {
-			entry = RegistryEntry{
-				ID:         dirID,
-				Enabled:    true,
-				SourceType: "manual",
-			}
-		}
-
-		lp := &loadedPlugin{
-			ID:      dirID,
-			Dir:     dirPath,
-			Entry:   entry,
-			Enabled: enabled,
-		}
-		mf, err := ParseManifest(dirPath)
-		if err != nil {
-			lp.Err = err.Error()
-		} else if mf.ID != dirID {
-			lp.Manifest = mf
-			lp.Err = fmt.Sprintf("目录名 %q 与清单 id %q 不一致", dirID, mf.ID)
-		} else if builtins[mf.ID] {
-			lp.Manifest = mf
-			lp.Err = fmt.Sprintf("插件 id %q 与内置 CLI 冲突，已禁用加载", mf.ID)
-		} else {
-			lp.Manifest = mf
-		}
-
+		lp := loadSingleInstalledPlugin(dirID, discoveredDirs[dirID], reg, builtins)
 		nextLoaded[dirID] = lp
 		order = append(order, dirID)
-
 		if lp.Err != "" || !lp.Enabled || lp.Manifest.Kind == "extension" {
 			continue
 		}
-
-		if d := lp.resolveAccountConfigDir(); d != "" {
-			storageDirs = append(storageDirs, storage.PluginCLISpec{ID: lp.ID, Label: lp.Manifest.Name, Dirs: []string{d}})
-		}
-		rtSpecs = append(rtSpecs, lp.toRuntimeSpec())
-		catPresets = append(catPresets, lp.toCatCafePreset())
-		if lt, ok := lp.toLibraryTarget(); ok {
-			libTargets = append(libTargets, lt)
-		}
-		accDrivers = append(accDrivers, lp.toAccountDriver())
-		if ps, ok := lp.toProviderSyncer(); ok {
-			provSyncers[lp.Manifest.ID] = ps
-		}
-		quotaSpecs = append(quotaSpecs, lp.toQuotaSpec())
-		cliUpdSpecs = append(cliUpdSpecs, lp.toCLIUpdateSpec())
+		appendPluginToBundle(&bundle, lp)
 	}
+	return nextLoaded, order, bundle
+}
 
-	m.loaded = nextLoaded
-	m.order = order
-	callbacks := append([]func(){}, m.onReload...)
-	m.mu.Unlock()
+func loadSingleInstalledPlugin(dirID, dirPath string, reg RegistryFile, builtins map[string]bool) *loadedPlugin {
+	entry, hasEntry := reg.Plugins[dirID]
+	enabled := true
+	if hasEntry {
+		enabled = entry.Enabled
+	} else {
+		entry = RegistryEntry{ID: dirID, Enabled: true, SourceType: "manual"}
+	}
+	lp := &loadedPlugin{ID: dirID, Dir: dirPath, Entry: entry, Enabled: enabled}
+	mf, err := ParseManifest(dirPath)
+	switch {
+	case err != nil:
+		lp.Err = err.Error()
+	case mf.ID != dirID:
+		lp.Manifest = mf
+		lp.Err = fmt.Sprintf("目录名 %q 与清单 id %q 不一致", dirID, mf.ID)
+	case builtins[mf.ID]:
+		lp.Manifest = mf
+		lp.Err = fmt.Sprintf("插件 id %q 与内置 CLI 冲突，已禁用加载", mf.ID)
+	default:
+		lp.Manifest = mf
+	}
+	return lp
+}
 
+func appendPluginToBundle(bundle *pluginRegistryBundle, lp *loadedPlugin) {
+	if d := lp.resolveAccountConfigDir(); d != "" {
+		bundle.storageDirs = append(bundle.storageDirs, storage.PluginCLISpec{ID: lp.ID, Label: lp.Manifest.Name, Dirs: []string{d}})
+	}
+	bundle.rtSpecs = append(bundle.rtSpecs, lp.toRuntimeSpec())
+	bundle.catPresets = append(bundle.catPresets, lp.toCatCafePreset())
+	if lt, ok := lp.toLibraryTarget(); ok {
+		bundle.libTargets = append(bundle.libTargets, lt)
+	}
+	bundle.accDrivers = append(bundle.accDrivers, lp.toAccountDriver())
+	if ps, ok := lp.toProviderSyncer(); ok {
+		bundle.provSyncers[lp.Manifest.ID] = ps
+	}
+	bundle.quotaSpecs = append(bundle.quotaSpecs, lp.toQuotaSpec())
+	bundle.cliUpdSpecs = append(bundle.cliUpdSpecs, lp.toCLIUpdateSpec())
+}
+
+func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle) {
 	// Synchronize core registries in dependency order.
-	runtime.RegisterPluginSpecs(rtSpecs)
-	storage.RegisterPluginCLISpecs(storageDirs)
+	runtime.RegisterPluginSpecs(bundle.rtSpecs)
+	storage.RegisterPluginCLISpecs(bundle.storageDirs)
 	if m.runners != nil {
-		m.runners.SyncPluginRunners(rtSpecs)
+		m.runners.SyncPluginRunners(bundle.rtSpecs)
 	}
-	store.RegisterPluginCatCafePresets(catPresets)
-	library.RegisterPluginTargets(libTargets)
-	accounts.RegisterPluginDrivers(accDrivers)
-	accounts.RegisterPluginProviderSyncers(provSyncers)
-	usage.RegisterPluginQuotaSpecs(quotaSpecs)
-	cliupdate.RegisterPluginSpecs(cliUpdSpecs)
-
-	for _, cb := range callbacks {
-		cb()
-	}
-
-	return m.List()
+	store.RegisterPluginCatCafePresets(bundle.catPresets)
+	library.RegisterPluginTargets(bundle.libTargets)
+	accounts.RegisterPluginDrivers(bundle.accDrivers)
+	accounts.RegisterPluginProviderSyncers(bundle.provSyncers)
+	usage.RegisterPluginQuotaSpecs(bundle.quotaSpecs)
+	cliupdate.RegisterPluginSpecs(bundle.cliUpdSpecs)
 }
 
 // List returns public views of all installed plugins in sorted order.

@@ -305,8 +305,45 @@ func (s *Store) hasAttachmentsColumn(ctx context.Context) bool {
 }
 
 func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchOptions, limit int) ([]MessageSearchHit, error) {
-	var ftsTerms []string
-	var likeTerms []string
+	hasAttCol := s.hasAttachmentsColumn(ctx)
+	hasArchived := s.hasTopicArchivedColumn(ctx)
+	if !hasArchived && opts.Archived == "only" {
+		return []MessageSearchHit{}, nil
+	}
+
+	where, args := s.buildMessageSearchPredicates(ctx, terms, opts, hasAttCol, hasArchived)
+	attSelect := `'[]'`
+	if hasAttCol {
+		attSelect = `m.attachments_json`
+	}
+	archivedSelect := `''`
+	if hasArchived {
+		archivedSelect = `t.archived_at`
+	}
+	sqlQuery := `SELECT m.topic_id, t.title, ` + archivedSelect + `, m.id, m.seq, m.channel, m.sender_type, m.sender_name,
+		m.agent_id, m.recipient_agent_id, m.content, ` + attSelect + `, m.created_at
+		FROM messages m
+		JOIN topics t ON t.id = m.topic_id` +
+		` WHERE ` + strings.Join(where, " AND ") +
+		` ORDER BY m.created_at DESC, m.seq DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	hits, err := scanMessageSearchHits(rows, terms)
+	if err != nil {
+		return nil, err
+	}
+	s.hydrateSearchHitProjects(ctx, hits)
+	return hits, nil
+}
+
+func (s *Store) buildMessageSearchPredicates(ctx context.Context, terms []string, opts SearchOptions, hasAttCol, hasArchived bool) ([]string, []any) {
+	var ftsTerms, likeTerms []string
 	for _, t := range terms {
 		if utf8.RuneCountInString(t) >= 3 {
 			ftsTerms = append(ftsTerms, t)
@@ -314,16 +351,7 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 			likeTerms = append(likeTerms, t)
 		}
 	}
-
 	useFTS := len(ftsTerms) > 0 && s.hasMessagesFTS(ctx)
-	hasAttCol := s.hasAttachmentsColumn(ctx)
-	hasArchived := s.hasTopicArchivedColumn(ctx)
-	if !hasArchived && opts.Archived == "only" {
-		return []MessageSearchHit{}, nil
-	}
-
-	var where []string
-	var args []any
 
 	var contentConds []string
 	var contentArgs []any
@@ -341,10 +369,11 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 		}
 	}
 
+	var where []string
+	var args []any
 	if hasAttCol {
-		var attConds []string
+		attConds := []string{`m.attachments_json != '' AND m.attachments_json != '[]'`}
 		var attArgs []any
-		attConds = append(attConds, `m.attachments_json != '' AND m.attachments_json != '[]'`)
 		for _, t := range terms {
 			attConds = append(attConds, `LOWER(m.attachments_json) LIKE ? ESCAPE '\'`)
 			attArgs = append(attArgs, "%"+escapeLike(strings.ToLower(t))+"%")
@@ -358,7 +387,10 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 		args = append(args, contentArgs...)
 		where = append(where, `m.content != ''`)
 	}
+	return appendMessageSearchFilters(where, args, opts, hasArchived)
+}
 
+func appendMessageSearchFilters(where []string, args []any, opts SearchOptions, hasArchived bool) ([]string, []any) {
 	if opts.TopicID != "" {
 		where = append(where, `m.topic_id = ?`)
 		args = append(args, opts.TopicID)
@@ -391,32 +423,11 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 			where = append(where, `t.archived_at = ''`)
 		}
 	}
+	return where, args
+}
 
-	orderBy := ` ORDER BY m.created_at DESC, m.seq DESC`
-	attSelect := `'[]'`
-	if hasAttCol {
-		attSelect = `m.attachments_json`
-	}
-	archivedSelect := `''`
-	if hasArchived {
-		archivedSelect = `t.archived_at`
-	}
-	sqlQuery := `SELECT m.topic_id, t.title, ` + archivedSelect + `, m.id, m.seq, m.channel, m.sender_type, m.sender_name,
-		m.agent_id, m.recipient_agent_id, m.content, ` + attSelect + `, m.created_at
-		FROM messages m
-		JOIN topics t ON t.id = m.topic_id` +
-		` WHERE ` + strings.Join(where, " AND ") +
-		orderBy + ` LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
+func scanMessageSearchHits(rows *sql.Rows, terms []string) ([]MessageSearchHit, error) {
 	hits := []MessageSearchHit{}
-	projectCache := make(map[string][]Project)
 	for rows.Next() {
 		var h MessageSearchHit
 		var archivedRaw, ch, st, content, attRaw, created string
@@ -433,34 +444,36 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 		h.Channel = MessageChannel(ch)
 		h.SenderType = SenderType(st)
 		h.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-		snippetSource := content
-		if attRaw != "" && attRaw != "[]" {
-			var atts []Attachment
-			unmarshalJSON(attRaw, &atts)
-			if len(atts) > 0 {
-				names := make([]string, 0, len(atts))
-				for _, a := range atts {
-					if a.Name != "" {
-						names = append(names, a.Name)
-					}
-				}
-				if len(names) > 0 {
-					attSummary := "[附件: " + strings.Join(names, ", ") + "]"
-					if strings.TrimSpace(snippetSource) == "" {
-						snippetSource = attSummary
-					} else {
-						snippetSource = snippetSource + " " + attSummary
-					}
-				}
-			}
-		}
-		h.Snippet = BuildSearchSnippet(snippetSource, terms, 140)
+		h.Snippet = BuildSearchSnippet(formatSearchSnippetSource(content, attRaw), terms, 140)
 		hits = append(hits, h)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+	return hits, rows.Err()
+}
 
+func formatSearchSnippetSource(content, attRaw string) string {
+	if attRaw == "" || attRaw == "[]" {
+		return content
+	}
+	var atts []Attachment
+	unmarshalJSON(attRaw, &atts)
+	names := make([]string, 0, len(atts))
+	for _, a := range atts {
+		if a.Name != "" {
+			names = append(names, a.Name)
+		}
+	}
+	if len(names) == 0 {
+		return content
+	}
+	attSummary := "[附件: " + strings.Join(names, ", ") + "]"
+	if strings.TrimSpace(content) == "" {
+		return attSummary
+	}
+	return content + " " + attSummary
+}
+
+func (s *Store) hydrateSearchHitProjects(ctx context.Context, hits []MessageSearchHit) {
+	projectCache := make(map[string][]Project)
 	for i := range hits {
 		tid := hits[i].TopicID
 		projs, ok := projectCache[tid]
@@ -472,7 +485,6 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 		}
 		hits[i].Projects = projs
 	}
-	return hits, nil
 }
 
 func splitSearchTerms(q string) []string {

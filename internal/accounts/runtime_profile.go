@@ -126,30 +126,10 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 		return PreparedRuntime{}, fmt.Errorf("CLI %q 暂不支持独立绑定账号", adapter)
 	}
 
-	m.mu.Lock()
-	v := m.readVaultLocked()
-	liveIDs, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
-	if changed {
-		_ = m.writeVaultLocked(v)
+	acc, profileDir, err := m.resolveRuntimeAccount(ctx, adp, accountID)
+	if err != nil {
+		return PreparedRuntime{}, err
 	}
-	idx := findAccountIndex(v.Accounts, accountID, adp)
-	if idx < 0 {
-		m.mu.Unlock()
-		m.notifySwitchAdapters(changedAdapters)
-		return PreparedRuntime{}, fmt.Errorf("成员绑定的账号 %q 不存在或已移除，请在「设置 → 团队成员」重新选择账号", accountID)
-	}
-	acc := v.Accounts[idx]
-	wasHostActive := liveIDs[acc.Adapter] == acc.ID
-	if acc.Lapsed != "" {
-		m.mu.Unlock()
-		m.notifySwitchAdapters(changedAdapters)
-		return PreparedRuntime{}, fmt.Errorf("成员绑定的账号「%s」已失效（%s），请先在「设置 → 账号」重新登录", acc.DisplayAlias(), acc.Lapsed)
-	}
-
-	profileDir := m.accountProfileDir(adp, acc.ID)
-	_ = wasHostActive
-	m.mu.Unlock()
-	m.notifySwitchAdapters(changedAdapters)
 
 	pmu := m.profileLock(profileDir)
 	pmu.Lock()
@@ -164,49 +144,71 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 
 	var releaseOnce sync.Once
 	cleanup := func() {
-		defer releaseOnce.Do(func() {
-			m.releaseProfileTurn(profileDir)
-		})
-		if syncBack == nil {
-			return
-		}
-		syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		newAuth, newProf, updated := syncBack(syncCtx)
-		if !updated || len(bytes.TrimSpace(newAuth)) == 0 {
-			return
-		}
-		m.mu.Lock()
-		v2 := m.readVaultLocked()
-		j := findAccountIndex(v2.Accounts, acc.ID, adp)
-		if j >= 0 {
-			v2.Accounts[j].Auth = cloneRaw(newAuth)
-			if len(bytes.TrimSpace(newProf)) > 0 {
-				v2.Accounts[j].Profile = cloneRaw(newProf)
-			}
-			v2.Accounts[j].UpdatedAt = time.Now().UTC()
-			_ = m.writeVaultLocked(v2)
-			// Re-verify whether this account is STILL the host's currently active account
-			// right now (avoid reverting a manual host switch performed while this turn ran).
-			latest := v2.Accounts[j]
-			m.mu.Unlock()
-			_, curLiveID := drv.ReadLive(syncCtx, m)
-			if curLiveID == acc.ID {
-				_ = drv.WriteLive(syncCtx, m, latest)
-			}
-			return
-		}
-		m.mu.Unlock()
+		defer releaseOnce.Do(func() { m.releaseProfileTurn(profileDir) })
+		m.syncBackRuntimeAccount(drv, adp, acc.ID, syncBack)
 	}
-
 	return PreparedRuntime{
-		AccountID:    acc.ID,
-		AccountAlias: acc.DisplayAlias(),
-		ProfileDir:   profileDir,
-		ExtraEnv:     extraEnv,
-		StripEnv:     stripEnv,
-		Cleanup:      cleanup,
+		AccountID: acc.ID, AccountAlias: acc.DisplayAlias(), ProfileDir: profileDir,
+		ExtraEnv: extraEnv, StripEnv: stripEnv, Cleanup: cleanup,
 	}, nil
+}
+
+func (m *Manager) resolveRuntimeAccount(ctx context.Context, adp, accountID string) (Account, string, error) {
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	_, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
+	if changed {
+		_ = m.writeVaultLocked(v)
+	}
+	idx := findAccountIndex(v.Accounts, accountID, adp)
+	if idx < 0 {
+		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
+		return Account{}, "", fmt.Errorf("成员绑定的账号 %q 不存在或已移除，请在「设置 → 团队成员」重新选择账号", accountID)
+	}
+	acc := v.Accounts[idx]
+	if acc.Lapsed != "" {
+		m.mu.Unlock()
+		m.notifySwitchAdapters(changedAdapters)
+		return Account{}, "", fmt.Errorf("成员绑定的账号「%s」已失效（%s），请先在「设置 → 账号」重新登录", acc.DisplayAlias(), acc.Lapsed)
+	}
+	profileDir := m.accountProfileDir(adp, acc.ID)
+	m.mu.Unlock()
+	m.notifySwitchAdapters(changedAdapters)
+	return acc, profileDir, nil
+}
+
+func (m *Manager) syncBackRuntimeAccount(drv AccountDriver, adp, accID string, syncBack func(context.Context) (json.RawMessage, json.RawMessage, bool)) {
+	if syncBack == nil {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	newAuth, newProf, updated := syncBack(syncCtx)
+	if !updated || len(bytes.TrimSpace(newAuth)) == 0 {
+		return
+	}
+	m.mu.Lock()
+	v2 := m.readVaultLocked()
+	j := findAccountIndex(v2.Accounts, accID, adp)
+	if j < 0 {
+		m.mu.Unlock()
+		return
+	}
+	v2.Accounts[j].Auth = cloneRaw(newAuth)
+	if len(bytes.TrimSpace(newProf)) > 0 {
+		v2.Accounts[j].Profile = cloneRaw(newProf)
+	}
+	v2.Accounts[j].UpdatedAt = time.Now().UTC()
+	_ = m.writeVaultLocked(v2)
+	// Re-verify whether this account is STILL the host's currently active account
+	// right now (avoid reverting a manual host switch performed while this turn ran).
+	latest := v2.Accounts[j]
+	m.mu.Unlock()
+	_, curLiveID := drv.ReadLive(syncCtx, m)
+	if curLiveID == accID {
+		_ = drv.WriteLive(syncCtx, m, latest)
+	}
 }
 
 // PrepareDefaultCodexRuntime materializes an isolated CODEX_HOME for Codex turns

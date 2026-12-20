@@ -304,63 +304,13 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 
 	// Default on Unix: try zero-downtime hot handover first whenever the listen address is unchanged.
 	if !*cold && handoff.Supported() {
-		wantAddr := strings.TrimSpace(*addr)
-		handoverAddr := ""
-		if st, readErr := readServerState(absData); readErr == nil && isProcessAlive(st.PID) && strings.TrimSpace(st.Addr) != "" {
-			if wantAddr == "" || wantAddr == st.Addr {
-				handoverAddr = st.Addr
-			}
-		} else if !explicitData && wantAddr == "" {
-			if envURL := strings.TrimSpace(os.Getenv("CLOWDER_API_URL")); envURL != "" {
-				if _, ok := queryServerHealth(envURL); ok {
-					handoverAddr = envURL
-				}
-			}
-		}
-		if handoverAddr != "" {
-			exe, _ := resolveExecutablePath()
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-			res, hoErr := localserver.RequestHandover(ctx, handoverAddr, server.HandoverRequest{
-				ExePath: exe,
-				Reason:  "clowder restart",
-			})
-			cancel()
-			if hoErr == nil {
-				printHandoverSummary(out, res)
-				return nil
-			}
-			if !errors.Is(hoErr, localserver.ErrHandoverNotSupported) {
-				fmt.Fprintf(out, "提示：热交接未成功（%v），回退到常规重启…\n", hoErr)
-			}
+		if tryRestartHotHandover(absData, strings.TrimSpace(*addr), explicitData, out) {
+			return nil
 		}
 	}
 
 	if svc, ok := detectInstalledOSService(); ok && sameCleanPath(svc.DataPath, absData) {
-		targetAddr := svc.Addr
-		if targetAddr == "" {
-			targetAddr = defaultListenAddr
-		}
-		if st, err := readServerState(absData); err == nil && isProcessAlive(st.PID) {
-			if err := checkWorkingGuard(st.Addr, *force); err != nil {
-				return err
-			}
-			targetAddr = st.Addr
-			if strings.TrimSpace(st.Addr) != "" {
-				prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-				if res, prepErr := localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
-					Reason:       "clowder restart",
-					CancelActive: true,
-				}); prepErr == nil && res.CapturedTurns > 0 && out != nil {
-					fmt.Fprintf(out, "已安全保存 %d 个运行中回合，重启后将自动续接\n", res.CapturedTurns)
-				}
-				cancel()
-			}
-		}
-		if strings.TrimSpace(*addr) != "" && *addr != svc.Addr {
-			// Address changed: reinstall service plist/unit with new addr.
-			return installOSService(*addr, absData, out)
-		}
-		return restartOSService(svc, targetAddr, out)
+		return restartManagedOSService(svc, absData, strings.TrimSpace(*addr), *force, out)
 	}
 
 	prevAddr, _, err := stopRunningServerWithOptions(absData, *force, "clowder restart", out)
@@ -380,6 +330,62 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 		return err
 	}
 	return startDetachedServer(exe, targetAddr, absData, out)
+}
+
+func tryRestartHotHandover(absData, wantAddr string, explicitData bool, out io.Writer) bool {
+	handoverAddr := ""
+	if st, readErr := readServerState(absData); readErr == nil && isProcessAlive(st.PID) && strings.TrimSpace(st.Addr) != "" {
+		if wantAddr == "" || wantAddr == st.Addr {
+			handoverAddr = st.Addr
+		}
+	} else if !explicitData && wantAddr == "" {
+		if envURL := strings.TrimSpace(os.Getenv("CLOWDER_API_URL")); envURL != "" {
+			if _, ok := queryServerHealth(envURL); ok {
+				handoverAddr = envURL
+			}
+		}
+	}
+	if handoverAddr == "" {
+		return false
+	}
+	exe, _ := resolveExecutablePath()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	res, hoErr := localserver.RequestHandover(ctx, handoverAddr, server.HandoverRequest{ExePath: exe, Reason: "clowder restart"})
+	cancel()
+	if hoErr == nil {
+		printHandoverSummary(out, res)
+		return true
+	}
+	if !errors.Is(hoErr, localserver.ErrHandoverNotSupported) {
+		fmt.Fprintf(out, "提示：热交接未成功（%v），回退到常规重启…\n", hoErr)
+	}
+	return false
+}
+
+func restartManagedOSService(svc installedOSService, absData, wantAddr string, force bool, out io.Writer) error {
+	targetAddr := svc.Addr
+	if targetAddr == "" {
+		targetAddr = defaultListenAddr
+	}
+	if st, err := readServerState(absData); err == nil && isProcessAlive(st.PID) {
+		if err := checkWorkingGuard(st.Addr, force); err != nil {
+			return err
+		}
+		targetAddr = st.Addr
+		if strings.TrimSpace(st.Addr) != "" {
+			prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			if res, prepErr := localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
+				Reason: "clowder restart", CancelActive: true,
+			}); prepErr == nil && res.CapturedTurns > 0 && out != nil {
+				fmt.Fprintf(out, "已安全保存 %d 个运行中回合，重启后将自动续接\n", res.CapturedTurns)
+			}
+			cancel()
+		}
+	}
+	if wantAddr != "" && wantAddr != svc.Addr {
+		return installOSService(wantAddr, absData, out)
+	}
+	return restartOSService(svc, targetAddr, out)
 }
 
 func runStatusCLI(args []string, defaultDB string, out io.Writer) error {

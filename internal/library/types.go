@@ -56,22 +56,6 @@ type InstrSet struct {
 	Picked bool `json:"picked,omitempty"`
 }
 
-// Gives reports whether this set applies to the given agent ID.
-func (s InstrSet) Gives(agentID string) bool {
-	if !s.On {
-		return false
-	}
-	if !s.Picked && len(s.Agents) == 0 {
-		return true
-	}
-	for _, a := range s.Agents {
-		if a == agentID {
-			return true
-		}
-	}
-	return false
-}
-
 // MCPServer defines one MCP server managed by the library.
 type MCPServer struct {
 	AllAgents      bool              `json:"allAgents,omitempty"`
@@ -90,11 +74,6 @@ type MCPServer struct {
 	PausedAgents   []string          `json:"pausedAgents,omitempty"`
 	Note           string            `json:"note,omitempty"`
 	RouteMode      string            `json:"routeMode,omitempty"` // "" (default) | "router" | "direct"
-}
-
-// Remote reports whether the MCP server connects via HTTP or SSE URL.
-func (s MCPServer) Remote() bool {
-	return s.Transport == "http" || s.Transport == "sse"
 }
 
 // Skill defines one skill folder kept under <libraryDir>/skills/<Name>.
@@ -278,4 +257,25 @@ type ImportMagpieResult struct {
 	ProjectsImported int        `json:"projectsImported"`
 	Skipped          []string   `json:"skipped,omitempty"`
 	Sync             SyncResult `json:"sync,omitempty"`
+}
+
+// Gives reports whether this set applies to the given agent ID.
+func (s InstrSet) Gives(agentID string) bool {
+	if !s.On {
+		return false
+	}
+	if !s.Picked && len(s.Agents) == 0 {
+		return true
+	}
+	for _, a := range s.Agents {
+		if a == agentID {
+			return true
+		}
+	}
+	return false
+}
+
+// Remote reports whether the MCP server connects via HTTP or SSE URL.
+func (s MCPServer) Remote() bool {
+	return s.Transport == "http" || s.Transport == "sse"
 }

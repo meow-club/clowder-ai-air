@@ -7,6 +7,43 @@ import (
 	"time"
 )
 
+const usageRowsSelectPrefix = `
+	SELECT
+		m.id,
+		m.topic_id,
+		COALESCE(t.title, ''),
+		m.channel,
+		m.agent_id,
+		COALESCE(NULLIF(a.display_name, ''), NULLIF(m.sender_name, ''), m.agent_id),
+		COALESCE(a.avatar, ''),
+		COALESCE(a.color, ''),
+		COALESCE(a.adapter, ''),
+		COALESCE(a.model, ''),
+		COALESCE((
+			SELECT p.id
+			FROM topic_projects tp
+			JOIN projects p ON p.id = tp.project_id
+			WHERE tp.topic_id = m.topic_id
+			ORDER BY tp.position ASC, tp.added_at ASC
+			LIMIT 1
+		), ''),
+		COALESCE((
+			SELECT p.name
+			FROM topic_projects tp
+			JOIN projects p ON p.id = tp.project_id
+			WHERE tp.topic_id = m.topic_id
+			ORDER BY tp.position ASC, tp.added_at ASC
+			LIMIT 1
+		), ''),
+		m.status,
+		m.error_text,
+		m.usage_json,
+		m.created_at
+	FROM messages m
+	LEFT JOIN topics t ON t.id = m.topic_id
+	LEFT JOIN agents a ON a.id = m.agent_id
+	WHERE `
+
 func parseStoredTime(raw string) time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -24,10 +61,8 @@ func parseStoredTime(raw string) time.Time {
 // ListUsageRows returns finished agent messages (and errors/interruptions) joined with
 // topic, agent, and primary project metadata. Both since and until are optional (zero = unbounded).
 func (s *Store) ListUsageRows(ctx context.Context, since, until time.Time) ([]UsageCallRow, error) {
-	var where []string
+	where := []string{`m.sender_type = 'agent'`, `m.status != 'streaming'`}
 	var args []any
-
-	where = append(where, `m.sender_type = 'agent'`, `m.status != 'streaming'`)
 	if !since.IsZero() {
 		where = append(where, `m.created_at >= ?`)
 		args = append(args, formatSortableTimestamp(since))
@@ -37,44 +72,7 @@ func (s *Store) ListUsageRows(ctx context.Context, since, until time.Time) ([]Us
 		args = append(args, formatSortableTimestamp(until))
 	}
 
-	query := `
-		SELECT
-			m.id,
-			m.topic_id,
-			COALESCE(t.title, ''),
-			m.channel,
-			m.agent_id,
-			COALESCE(NULLIF(a.display_name, ''), NULLIF(m.sender_name, ''), m.agent_id),
-			COALESCE(a.avatar, ''),
-			COALESCE(a.color, ''),
-			COALESCE(a.adapter, ''),
-			COALESCE(a.model, ''),
-			COALESCE((
-				SELECT p.id
-				FROM topic_projects tp
-				JOIN projects p ON p.id = tp.project_id
-				WHERE tp.topic_id = m.topic_id
-				ORDER BY tp.position ASC, tp.added_at ASC
-				LIMIT 1
-			), ''),
-			COALESCE((
-				SELECT p.name
-				FROM topic_projects tp
-				JOIN projects p ON p.id = tp.project_id
-				WHERE tp.topic_id = m.topic_id
-				ORDER BY tp.position ASC, tp.added_at ASC
-				LIMIT 1
-			), ''),
-			m.status,
-			m.error_text,
-			m.usage_json,
-			m.created_at
-		FROM messages m
-		LEFT JOIN topics t ON t.id = m.topic_id
-		LEFT JOIN agents a ON a.id = m.agent_id
-		WHERE ` + strings.Join(where, " AND ") + `
-		ORDER BY m.created_at ASC, m.seq ASC`
-
+	query := usageRowsSelectPrefix + strings.Join(where, " AND ") + ` ORDER BY m.created_at ASC, m.seq ASC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -83,48 +81,43 @@ func (s *Store) ListUsageRows(ctx context.Context, since, until time.Time) ([]Us
 
 	out := make([]UsageCallRow, 0, 128)
 	for rows.Next() {
-		var (
-			r          UsageCallRow
-			channelRaw string
-			statusRaw  string
-			usageRaw   string
-			createdRaw string
-		)
-		if err := rows.Scan(
-			&r.MessageID,
-			&r.TopicID,
-			&r.TopicTitle,
-			&channelRaw,
-			&r.AgentID,
-			&r.AgentName,
-			&r.AgentAvatar,
-			&r.AgentColor,
-			&r.AgentAdapter,
-			&r.AgentModel,
-			&r.ProjectID,
-			&r.ProjectName,
-			&statusRaw,
-			&r.ErrorText,
-			&usageRaw,
-			&createdRaw,
-		); err != nil {
+		r, err := scanUsageCallRow(rows)
+		if err != nil {
 			return nil, err
-		}
-		if channelRaw == "" {
-			r.Channel = ChannelPublic
-		} else {
-			r.Channel = MessageChannel(channelRaw)
-		}
-		r.Status = MessageStatus(statusRaw)
-		r.CreatedAt = parseStoredTime(createdRaw)
-		if strings.TrimSpace(usageRaw) != "" {
-			var u Usage
-			unmarshalJSON(usageRaw, &u)
-			r.Usage = &u
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func scanUsageCallRow(rows *sql.Rows) (UsageCallRow, error) {
+	var (
+		r          UsageCallRow
+		channelRaw string
+		statusRaw  string
+		usageRaw   string
+		createdRaw string
+	)
+	if err := rows.Scan(
+		&r.MessageID, &r.TopicID, &r.TopicTitle, &channelRaw,
+		&r.AgentID, &r.AgentName, &r.AgentAvatar, &r.AgentColor, &r.AgentAdapter, &r.AgentModel,
+		&r.ProjectID, &r.ProjectName, &statusRaw, &r.ErrorText, &usageRaw, &createdRaw,
+	); err != nil {
+		return UsageCallRow{}, err
+	}
+	if channelRaw == "" {
+		r.Channel = ChannelPublic
+	} else {
+		r.Channel = MessageChannel(channelRaw)
+	}
+	r.Status = MessageStatus(statusRaw)
+	r.CreatedAt = parseStoredTime(createdRaw)
+	if strings.TrimSpace(usageRaw) != "" {
+		var u Usage
+		unmarshalJSON(usageRaw, &u)
+		r.Usage = &u
+	}
+	return r, nil
 }
 
 // InsertQuotaSnapshot appends a quota window reading if it differs meaningfully from the

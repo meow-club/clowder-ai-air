@@ -47,84 +47,12 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 
 	var errs []string
 	for _, id := range cfg.Order {
-		switch id {
-		case SourceIDCodex:
-			if !cfg.CodexEnabled {
-				continue
-			}
-			if ok, _ := s.probeCodexAuth(); !ok {
-				continue
-			}
-			res, err := s.searchCodex(ctx, req, count)
-			if err == nil && len(res) > 0 {
-				return SearchResponse{
-					Query:     req.Query,
-					Source:    "Codex 订阅搜索",
-					ElapsedMs: time.Since(start).Milliseconds(),
-					Results:   res,
-				}, nil
-			}
-			if err != nil {
-				errs = append(errs, "Codex: "+err.Error())
-			}
-
-		case SourceIDContext:
-			if !cfg.ContextDevEnabled {
-				continue
-			}
-			res, err := s.searchContextDev(ctx, scopedQuery, count)
-			if err == nil && len(res) > 0 {
-				return SearchResponse{
-					Query:     req.Query,
-					Source:    "Context.dev (免 Key)",
-					ElapsedMs: time.Since(start).Milliseconds(),
-					Results:   res,
-				}, nil
-			}
-			if err != nil {
-				errs = append(errs, "Context.dev: "+err.Error())
-			}
-
-		case SourceIDYou:
-			if !cfg.YouFreeEnabled {
-				continue
-			}
-			res, err := s.searchYouFree(ctx, scopedQuery, count)
-			if err == nil && len(res) > 0 {
-				return SearchResponse{
-					Query:     req.Query,
-					Source:    "You.com (免 Key)",
-					ElapsedMs: time.Since(start).Milliseconds(),
-					Results:   res,
-				}, nil
-			}
-			if err != nil {
-				errs = append(errs, "You.com: "+err.Error())
-			}
-
-		default:
-			apiCfg, ok := apiByID[id]
-			if !ok || apiCfg.Off {
-				continue
-			}
-			if apiCfg.Vendor != "searxng" && apiCfg.Key == "" {
-				continue
-			}
-			if apiCfg.Vendor == "searxng" && apiCfg.URL == "" {
-				continue
-			}
-			res, err := s.searchCustomAPI(ctx, apiCfg, scopedQuery, count)
-			if err == nil && len(res) > 0 {
-				return SearchResponse{
-					Query:     req.Query,
-					Source:    vendorLabel(apiCfg.Vendor),
-					ElapsedMs: time.Since(start).Milliseconds(),
-					Results:   res,
-				}, nil
-			}
-			if err != nil {
-				errs = append(errs, vendorLabel(apiCfg.Vendor)+": "+err.Error())
-			}
+		resp, errMsg, ok := s.tryOrderedSource(ctx, id, cfg, apiByID, req, scopedQuery, count, start)
+		if ok {
+			return resp, nil
+		}
+		if errMsg != "" {
+			errs = append(errs, errMsg)
 		}
 	}
 
@@ -134,6 +62,73 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 	combined := strings.Join(errs, "; ")
 	applog.Warn("websearch", "search.failed", "query", applog.Clip(req.Query, 80), "dur", time.Since(start), "err", combined)
 	return SearchResponse{}, fmt.Errorf("all web search backends failed: %s", combined)
+}
+
+func (s *Service) tryOrderedSource(
+	ctx context.Context,
+	id string,
+	cfg Config,
+	apiByID map[string]SearchAPI,
+	req SearchRequest,
+	scopedQuery string,
+	count int,
+	start time.Time,
+) (SearchResponse, string, bool) {
+	var (
+		sourceLabel string
+		errPrefix   string
+		res         []SearchResult
+		err         error
+	)
+	switch id {
+	case SourceIDCodex:
+		if !cfg.CodexEnabled {
+			return SearchResponse{}, "", false
+		}
+		if ok, _ := s.probeCodexAuth(); !ok {
+			return SearchResponse{}, "", false
+		}
+		sourceLabel, errPrefix = "Codex 订阅搜索", "Codex"
+		res, err = s.searchCodex(ctx, req, count)
+	case SourceIDContext:
+		if !cfg.ContextDevEnabled {
+			return SearchResponse{}, "", false
+		}
+		sourceLabel, errPrefix = "Context.dev (免 Key)", "Context.dev"
+		res, err = s.searchContextDev(ctx, scopedQuery, count)
+	case SourceIDYou:
+		if !cfg.YouFreeEnabled {
+			return SearchResponse{}, "", false
+		}
+		sourceLabel, errPrefix = "You.com (免 Key)", "You.com"
+		res, err = s.searchYouFree(ctx, scopedQuery, count)
+	default:
+		apiCfg, ok := apiByID[id]
+		if !ok || apiCfg.Off {
+			return SearchResponse{}, "", false
+		}
+		if apiCfg.Vendor != "searxng" && apiCfg.Key == "" {
+			return SearchResponse{}, "", false
+		}
+		if apiCfg.Vendor == "searxng" && apiCfg.URL == "" {
+			return SearchResponse{}, "", false
+		}
+		sourceLabel = vendorLabel(apiCfg.Vendor)
+		errPrefix = sourceLabel
+		res, err = s.searchCustomAPI(ctx, apiCfg, scopedQuery, count)
+	}
+	if err == nil && len(res) > 0 {
+		return SearchResponse{
+			Query:     req.Query,
+			Source:    sourceLabel,
+			ElapsedMs: time.Since(start).Milliseconds(),
+			Results:   res,
+		}, "", true
+	}
+	if err != nil {
+		return SearchResponse{}, errPrefix + ": " + err.Error(), false
+	}
+	return SearchResponse{}, "", false
 }
 
 func (s *Service) searchSingleSource(
@@ -348,221 +343,235 @@ func (s *Service) searchYouFree(ctx context.Context, query string, count int) ([
 func (s *Service) searchCustomAPI(ctx context.Context, a SearchAPI, query string, count int) ([]SearchResult, error) {
 	switch a.Vendor {
 	case "searxng":
-		base := strings.TrimRight(a.URL, "/")
-		endpoint := base
-		if !strings.HasSuffix(endpoint, "/search") {
-			endpoint += "/search"
-		}
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, err
-		}
-		q := u.Query()
-		q.Set("q", query)
-		q.Set("format", "json")
-		u.RawQuery = q.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Accept", "application/json")
-		if a.Key != "" {
-			req.Header.Set("Authorization", "Bearer "+a.Key)
-		}
-		body, err := s.execJSON(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		var out struct {
-			Results []struct {
-				Title   string `json:"title"`
-				URL     string `json:"url"`
-				Content string `json:"content"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, err
-		}
-		var res []SearchResult
-		for _, item := range out.Results {
-			if item.URL == "" {
-				continue
-			}
-			res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Content), maxSnippetRunes)})
-			if len(res) >= count {
-				break
-			}
-		}
-		return res, nil
-
+		return s.searchSearXNG(ctx, a, query, count)
 	case "tavily":
-		endpoint := strings.TrimRight(a.URL, "/")
-		if endpoint == "" {
-			endpoint = "https://api.tavily.com/search"
-		} else if !strings.HasSuffix(endpoint, "/search") {
-			endpoint += "/search"
-		}
-		payload, _ := json.Marshal(map[string]any{"query": query, "max_results": count})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+a.Key)
-		body, err := s.execJSON(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		var out struct {
-			Results []struct {
-				Title   string `json:"title"`
-				URL     string `json:"url"`
-				Content string `json:"content"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, err
-		}
-		var res []SearchResult
-		for _, item := range out.Results {
-			if item.URL == "" {
-				continue
-			}
-			res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Content), maxSnippetRunes)})
-			if len(res) >= count {
-				break
-			}
-		}
-		return res, nil
-
+		return s.searchTavily(ctx, a, query, count)
 	case "brave":
-		endpoint := strings.TrimRight(a.URL, "/")
-		if endpoint == "" {
-			endpoint = "https://api.search.brave.com/res/v1/web/search"
-		}
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, err
-		}
-		q := u.Query()
-		q.Set("q", query)
-		q.Set("count", fmt.Sprint(count))
-		u.RawQuery = q.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("X-Subscription-Token", a.Key)
-		body, err := s.execJSON(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		var out struct {
-			Web struct {
-				Results []struct {
-					Title       string `json:"title"`
-					URL         string `json:"url"`
-					Description string `json:"description"`
-				} `json:"results"`
-			} `json:"web"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, err
-		}
-		var res []SearchResult
-		for _, item := range out.Web.Results {
-			if item.URL == "" {
-				continue
-			}
-			res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Description), maxSnippetRunes)})
-			if len(res) >= count {
-				break
-			}
-		}
-		return res, nil
-
+		return s.searchBrave(ctx, a, query, count)
 	case "exa":
-		endpoint := strings.TrimRight(a.URL, "/")
-		if endpoint == "" {
-			endpoint = "https://api.exa.ai/search"
-		}
-		payload, _ := json.Marshal(map[string]any{"query": query, "numResults": count, "contents": map[string]any{"text": map[string]any{"maxCharacters": 800}}})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-api-key", a.Key)
-		body, err := s.execJSON(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		var out struct {
-			Results []struct {
-				Title string `json:"title"`
-				URL   string `json:"url"`
-				Text  string `json:"text"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, err
-		}
-		var res []SearchResult
-		for _, item := range out.Results {
-			if item.URL == "" {
-				continue
-			}
-			res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Text), maxSnippetRunes)})
-			if len(res) >= count {
-				break
-			}
-		}
-		return res, nil
-
+		return s.searchExa(ctx, a, query, count)
 	case "jina":
-		endpoint := strings.TrimRight(a.URL, "/")
-		if endpoint == "" {
-			endpoint = "https://s.jina.ai/"
-		}
-		payload, _ := json.Marshal(map[string]any{"q": query, "num": count})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("X-Respond-With", "no-content")
-		req.Header.Set("Authorization", "Bearer "+a.Key)
-		body, err := s.execJSON(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		var out struct {
-			Data []struct {
-				Title       string `json:"title"`
-				URL         string `json:"url"`
-				Description string `json:"description"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, err
-		}
-		var res []SearchResult
-		for _, item := range out.Data {
-			if item.URL == "" {
-				continue
-			}
-			res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Description), maxSnippetRunes)})
-			if len(res) >= count {
-				break
-			}
-		}
-		return res, nil
-
+		return s.searchJina(ctx, a, query, count)
 	default:
 		return nil, fmt.Errorf("unsupported search vendor %q", a.Vendor)
 	}
+}
+
+func (s *Service) searchSearXNG(ctx context.Context, a SearchAPI, query string, count int) ([]SearchResult, error) {
+	endpoint := strings.TrimRight(a.URL, "/")
+	if !strings.HasSuffix(endpoint, "/search") {
+		endpoint += "/search"
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("q", query)
+	q.Set("format", "json")
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if a.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+a.Key)
+	}
+	body, err := s.execJSON(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Results []struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Content string `json:"content"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	var res []SearchResult
+	for _, item := range out.Results {
+		if item.URL == "" {
+			continue
+		}
+		res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Content), maxSnippetRunes)})
+		if len(res) >= count {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) searchTavily(ctx context.Context, a SearchAPI, query string, count int) ([]SearchResult, error) {
+	endpoint := strings.TrimRight(a.URL, "/")
+	if endpoint == "" {
+		endpoint = "https://api.tavily.com/search"
+	} else if !strings.HasSuffix(endpoint, "/search") {
+		endpoint += "/search"
+	}
+	payload, _ := json.Marshal(map[string]any{"query": query, "max_results": count})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+a.Key)
+	body, err := s.execJSON(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Results []struct {
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Content string `json:"content"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	var res []SearchResult
+	for _, item := range out.Results {
+		if item.URL == "" {
+			continue
+		}
+		res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Content), maxSnippetRunes)})
+		if len(res) >= count {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) searchBrave(ctx context.Context, a SearchAPI, query string, count int) ([]SearchResult, error) {
+	endpoint := strings.TrimRight(a.URL, "/")
+	if endpoint == "" {
+		endpoint = "https://api.search.brave.com/res/v1/web/search"
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("q", query)
+	q.Set("count", fmt.Sprint(count))
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Subscription-Token", a.Key)
+	body, err := s.execJSON(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Web struct {
+			Results []struct {
+				Title       string `json:"title"`
+				URL         string `json:"url"`
+				Description string `json:"description"`
+			} `json:"results"`
+		} `json:"web"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	var res []SearchResult
+	for _, item := range out.Web.Results {
+		if item.URL == "" {
+			continue
+		}
+		res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Description), maxSnippetRunes)})
+		if len(res) >= count {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) searchExa(ctx context.Context, a SearchAPI, query string, count int) ([]SearchResult, error) {
+	endpoint := strings.TrimRight(a.URL, "/")
+	if endpoint == "" {
+		endpoint = "https://api.exa.ai/search"
+	}
+	payload, _ := json.Marshal(map[string]any{"query": query, "numResults": count, "contents": map[string]any{"text": map[string]any{"maxCharacters": 800}}})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", a.Key)
+	body, err := s.execJSON(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Results []struct {
+			Title string `json:"title"`
+			URL   string `json:"url"`
+			Text  string `json:"text"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	var res []SearchResult
+	for _, item := range out.Results {
+		if item.URL == "" {
+			continue
+		}
+		res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Text), maxSnippetRunes)})
+		if len(res) >= count {
+			break
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) searchJina(ctx context.Context, a SearchAPI, query string, count int) ([]SearchResult, error) {
+	endpoint := strings.TrimRight(a.URL, "/")
+	if endpoint == "" {
+		endpoint = "https://s.jina.ai/"
+	}
+	payload, _ := json.Marshal(map[string]any{"q": query, "num": count})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Respond-With", "no-content")
+	req.Header.Set("Authorization", "Bearer "+a.Key)
+	body, err := s.execJSON(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Data []struct {
+			Title       string `json:"title"`
+			URL         string `json:"url"`
+			Description string `json:"description"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	var res []SearchResult
+	for _, item := range out.Data {
+		if item.URL == "" {
+			continue
+		}
+		res = append(res, SearchResult{Title: cleanPlain(item.Title), URL: item.URL, Snippet: clipRunes(cleanPlain(item.Description), maxSnippetRunes)})
+		if len(res) >= count {
+			break
+		}
+	}
+	return res, nil
 }
 
 func (s *Service) execJSON(ctx context.Context, req *http.Request) ([]byte, error) {

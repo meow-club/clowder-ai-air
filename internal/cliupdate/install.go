@@ -333,86 +333,105 @@ func tryOSPackageInstallPlan(sp Spec, env installEnv, urlLabel string) *freshIns
 
 func fallbackManualInstallPlan(sp Spec, env installEnv, copyCmd, copyTerm, urlLabel string) *freshInstallPlan {
 	if len(sp.NPM) > 0 {
-		npmWord := "npm"
-		if env.goos == "windows" {
-			npmWord = "npm.cmd"
-		}
-		fallbackCmd := firstNonEmptyStr(copyCmd, fmt.Sprintf("%s install -g %s", npmWord, sp.NPM[0]))
-		term := firstNonEmptyStr(copyTerm, terminalLabelForOS(env.goos, false))
-		note := firstNonEmptyStr(sp.InstallNote, "需先安装 Node.js（含 npm），安装后可点击「重新检测」或一键安装")
-		return &freshInstallPlan{
-			Kind: "manual",
-			Cap: InstallCapability{
-				CanInstall:    false,
-				Method:        "manual",
-				MethodLabel:   "缺少 Node.js",
-				Source:        "npmjs.org",
-				Command:       fallbackCmd,
-				TerminalLabel: term,
-				URL:           sp.InstallURL,
-				URLLabel:      urlLabel,
-				MissingPrereq: "Node.js",
-				PrereqURL:     "https://nodejs.org",
-				Note:          note,
-			},
-		}
+		return manualPlanMissingNode(sp, env, copyCmd, copyTerm, urlLabel)
 	}
 	if sp.PyPI != "" && sp.InstallScript == nil {
+		return manualPlanMissingUV(sp, env, urlLabel)
+	}
+	if plan := manualPlanMissingScriptShell(sp, env, urlLabel); plan != nil {
+		return plan
+	}
+	return manualPlanGenericHint(sp, env, urlLabel)
+}
+
+func manualPlanMissingNode(sp Spec, env installEnv, copyCmd, copyTerm, urlLabel string) *freshInstallPlan {
+	npmWord := "npm"
+	if env.goos == "windows" {
+		npmWord = "npm.cmd"
+	}
+	fallbackCmd := firstNonEmptyStr(copyCmd, fmt.Sprintf("%s install -g %s", npmWord, sp.NPM[0]))
+	term := firstNonEmptyStr(copyTerm, terminalLabelForOS(env.goos, false))
+	note := firstNonEmptyStr(sp.InstallNote, "需先安装 Node.js（含 npm），安装后可点击「重新检测」或一键安装")
+	return &freshInstallPlan{
+		Kind: "manual",
+		Cap: InstallCapability{
+			CanInstall:    false,
+			Method:        "manual",
+			MethodLabel:   "缺少 Node.js",
+			Source:        "npmjs.org",
+			Command:       fallbackCmd,
+			TerminalLabel: term,
+			URL:           sp.InstallURL,
+			URLLabel:      urlLabel,
+			MissingPrereq: "Node.js",
+			PrereqURL:     "https://nodejs.org",
+			Note:          note,
+		},
+	}
+}
+
+func manualPlanMissingUV(sp Spec, env installEnv, urlLabel string) *freshInstallPlan {
+	return &freshInstallPlan{
+		Kind: "manual",
+		Cap: InstallCapability{
+			CanInstall:    false,
+			Method:        "manual",
+			MethodLabel:   "缺少 uv",
+			Source:        "pypi.org",
+			Command:       "uv tool install " + sp.PyPI,
+			TerminalLabel: terminalLabelForOS(env.goos, false),
+			URL:           sp.InstallURL,
+			URLLabel:      urlLabel,
+			MissingPrereq: "uv",
+			PrereqURL:     "https://docs.astral.sh/uv/getting-started/installation/",
+			Note:          firstNonEmptyStr(sp.InstallNote, "需先安装 Python 工具管理器 uv（或 pipx），安装后即可一键安装"),
+		},
+	}
+}
+
+func manualPlanMissingScriptShell(sp Spec, env installEnv, urlLabel string) *freshInstallPlan {
+	if sp.InstallScript == nil {
+		return nil
+	}
+	if env.goos == "windows" && strings.TrimSpace(sp.InstallScript.Windows) != "" {
 		return &freshInstallPlan{
 			Kind: "manual",
 			Cap: InstallCapability{
 				CanInstall:    false,
 				Method:        "manual",
-				MethodLabel:   "缺少 uv",
-				Source:        "pypi.org",
-				Command:       "uv tool install " + sp.PyPI,
-				TerminalLabel: terminalLabelForOS(env.goos, false),
+				MethodLabel:   "缺少 PowerShell",
+				Source:        sp.InstallScript.Source,
+				Command:       sp.InstallScript.Windows,
+				TerminalLabel: "PowerShell",
 				URL:           sp.InstallURL,
 				URLLabel:      urlLabel,
-				MissingPrereq: "uv",
-				PrereqURL:     "https://docs.astral.sh/uv/getting-started/installation/",
-				Note:          firstNonEmptyStr(sp.InstallNote, "需先安装 Python 工具管理器 uv（或 pipx），安装后即可一键安装"),
+				MissingPrereq: "PowerShell",
+				PrereqURL:     "https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows",
+				Note:          "未检测到 PowerShell，请安装 PowerShell 后重试或打开官方下载页",
 			},
 		}
 	}
-	if sp.InstallScript != nil {
-		if env.goos == "windows" && strings.TrimSpace(sp.InstallScript.Windows) != "" {
-			return &freshInstallPlan{
-				Kind: "manual",
-				Cap: InstallCapability{
-					CanInstall:    false,
-					Method:        "manual",
-					MethodLabel:   "缺少 PowerShell",
-					Source:        sp.InstallScript.Source,
-					Command:       sp.InstallScript.Windows,
-					TerminalLabel: "PowerShell",
-					URL:           sp.InstallURL,
-					URLLabel:      urlLabel,
-					MissingPrereq: "PowerShell",
-					PrereqURL:     "https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows",
-					Note:          "未检测到 PowerShell，请安装 PowerShell 后重试或打开官方下载页",
-				},
-			}
-		}
-		if env.goos != "windows" && strings.TrimSpace(sp.InstallScript.Unix) != "" {
-			return &freshInstallPlan{
-				Kind: "manual",
-				Cap: InstallCapability{
-					CanInstall:    false,
-					Method:        "manual",
-					MethodLabel:   "缺少 bash / curl",
-					Source:        sp.InstallScript.Source,
-					Command:       sp.InstallScript.Unix,
-					TerminalLabel: "终端 (bash)",
-					URL:           sp.InstallURL,
-					URLLabel:      urlLabel,
-					MissingPrereq: "bash / curl",
-					Note:          "当前环境缺少 bash 或 curl，无法执行官方安装脚本",
-				},
-			}
+	if env.goos != "windows" && strings.TrimSpace(sp.InstallScript.Unix) != "" {
+		return &freshInstallPlan{
+			Kind: "manual",
+			Cap: InstallCapability{
+				CanInstall:    false,
+				Method:        "manual",
+				MethodLabel:   "缺少 bash / curl",
+				Source:        sp.InstallScript.Source,
+				Command:       sp.InstallScript.Unix,
+				TerminalLabel: "终端 (bash)",
+				URL:           sp.InstallURL,
+				URLLabel:      urlLabel,
+				MissingPrereq: "bash / curl",
+				Note:          "当前环境缺少 bash 或 curl，无法执行官方安装脚本",
+			},
 		}
 	}
+	return nil
+}
 
+func manualPlanGenericHint(sp Spec, env installEnv, urlLabel string) *freshInstallPlan {
 	note := strings.TrimSpace(sp.InstallNote)
 	manualCmd := ""
 	manualTerm := ""

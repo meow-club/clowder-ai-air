@@ -57,6 +57,7 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 		return out, err
 	}
 	defer tx.Rollback()
+
 	p := &out.Project
 	var created string
 	if err = tx.QueryRowContext(ctx, "SELECT id,name,path,created_at,topic_groups_json FROM projects WHERE id=?", id).Scan(&p.ID, &p.Name, &p.Path, &created, groupList{&p.TopicGroups}); err != nil {
@@ -66,17 +67,43 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 		return out, err
 	}
 	p.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+
 	before := slices.Clone(p.TopicGroups)
+	noop, err := applyGroupListOperation(p, &op, &out.Previous, before)
+	if err != nil {
+		return out, err
+	}
+	if noop {
+		out.Updated = []Assignment{}
+		return out, nil
+	}
+
+	current, err := loadProjectTopicGroupsTx(ctx, tx, id, &op)
+	if err != nil {
+		return out, err
+	}
+	updated, err := resolveGroupAssignments(p.TopicGroups, op, current, &out.Previous)
+	if err != nil {
+		return out, err
+	}
+	out.Updated = updated
+
+	if err = persistGroupChangesTx(ctx, tx, id, before, p.TopicGroups, out.Updated); err != nil {
+		return out, err
+	}
+	return out, tx.Commit()
+}
+
+func applyGroupListOperation(p *Project, op *GroupOperation, prev *GroupChanges, before []string) (bool, error) {
 	if op.ExpectedOrder != nil && !slices.Equal(before, *op.ExpectedOrder) {
-		return out, ErrGroupConflict
+		return false, ErrGroupConflict
 	}
 	if op.ReplaceGroup != "" {
 		if op.ReplaceGroup == op.Replacement {
 			if !slices.Contains(before, op.ReplaceGroup) {
-				return out, ErrGroupConflict
+				return false, ErrGroupConflict
 			}
-			out.Updated = []Assignment{}
-			return out, nil
+			return true, nil
 		}
 		op.Remove = []string{op.ReplaceGroup}
 		if op.Replacement != "" {
@@ -90,47 +117,51 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 	for _, name := range op.Remove {
 		i := slices.Index(p.TopicGroups, name)
 		if i < 0 {
-			return out, ErrGroupConflict
+			return false, ErrGroupConflict
 		}
 		p.TopicGroups = slices.Delete(p.TopicGroups, i, i+1)
-		out.Previous.Add = append(out.Previous.Add, name)
+		prev.Add = append(prev.Add, name)
 	}
 	for _, raw := range op.Add {
 		name := strings.TrimSpace(raw)
 		if name == "" || utf8.RuneCountInString(name) > 60 {
-			return out, ErrInvalidGroupName
+			return false, ErrInvalidGroupName
 		}
 		if slices.Contains(p.TopicGroups, name) {
-			return out, ErrGroupConflict
+			return false, ErrGroupConflict
 		}
 		p.TopicGroups = append(p.TopicGroups, name)
-		out.Previous.Remove = append(out.Previous.Remove, name)
+		prev.Remove = append(prev.Remove, name)
 	}
 	if op.Order != nil {
 		if len(op.Order) != len(p.TopicGroups) {
-			return out, ErrGroupConflict
+			return false, ErrGroupConflict
 		}
 		for _, n := range p.TopicGroups {
 			if !slices.Contains(op.Order, n) {
-				return out, ErrGroupConflict
+				return false, ErrGroupConflict
 			}
 		}
 		p.TopicGroups = op.Order
 	}
 	if !slices.Equal(before, p.TopicGroups) {
-		out.Previous.Order = before
-		out.Previous.ExpectedOrder = &p.TopicGroups
+		prev.Order = before
+		prev.ExpectedOrder = &p.TopicGroups
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id,group_name,external_key FROM topics WHERE "+primaryProject+"=?", id)
+	return false, nil
+}
+
+func loadProjectTopicGroupsTx(ctx context.Context, tx *sql.Tx, projectID string, op *GroupOperation) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT id,group_name,external_key FROM topics WHERE "+primaryProject+"=?", projectID)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	defer rows.Close()
 	current := map[string]string{}
 	for rows.Next() {
 		var tid, name, key string
 		if err = rows.Scan(&tid, &name, &key); err != nil {
-			return out, err
+			return nil, err
 		}
 		if key == CompanionTopicExternalKey {
 			continue
@@ -140,45 +171,50 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 			op.Assignments = append(op.Assignments, Assignment{TopicID: tid, GroupName: op.Replacement})
 		}
 	}
-	if err = rows.Err(); err != nil {
-		return out, err
-	}
-	out.Updated = []Assignment{}
+	return current, rows.Err()
+}
+
+func resolveGroupAssignments(validGroups []string, op GroupOperation, current map[string]string, prev *GroupChanges) ([]Assignment, error) {
+	updated := []Assignment{}
 	for _, a := range op.Assignments {
 		old, ok := current[a.TopicID]
 		if !ok || a.Expected != nil && old != *a.Expected {
-			return out, ErrGroupConflict
+			return nil, ErrGroupConflict
 		}
 		delete(current, a.TopicID)
 		a.GroupName = strings.TrimSpace(a.GroupName)
-		if a.GroupName != "" && !slices.Contains(p.TopicGroups, a.GroupName) {
-			return out, ErrGroupConflict
+		if a.GroupName != "" && !slices.Contains(validGroups, a.GroupName) {
+			return nil, ErrGroupConflict
 		}
 		if old == a.GroupName {
 			continue
 		}
-		out.Previous.Assignments = append(out.Previous.Assignments, Assignment{a.TopicID, old, &a.GroupName})
+		prev.Assignments = append(prev.Assignments, Assignment{a.TopicID, old, &a.GroupName})
 		a.Expected = nil
-		out.Updated = append(out.Updated, a)
+		updated = append(updated, a)
 	}
 	for _, n := range current {
 		if slices.Contains(op.Remove, n) {
-			return out, ErrGroupConflict
+			return nil, ErrGroupConflict
 		}
 	}
-	if !slices.Equal(before, p.TopicGroups) {
-		data, err := json.Marshal(p.TopicGroups)
+	return updated, nil
+}
+
+func persistGroupChangesTx(ctx context.Context, tx *sql.Tx, projectID string, before, after []string, updated []Assignment) error {
+	if !slices.Equal(before, after) {
+		data, err := json.Marshal(after)
 		if err != nil {
-			return out, err
+			return err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE projects SET topic_groups_json=? WHERE id=?", string(data), id); err != nil {
-			return out, err
-		}
-	}
-	for _, a := range out.Updated {
-		if _, err = tx.ExecContext(ctx, "UPDATE topics SET group_name=? WHERE id=?", a.GroupName, a.TopicID); err != nil {
-			return out, err
+		if _, err = tx.ExecContext(ctx, "UPDATE projects SET topic_groups_json=? WHERE id=?", string(data), projectID); err != nil {
+			return err
 		}
 	}
-	return out, tx.Commit()
+	for _, a := range updated {
+		if _, err := tx.ExecContext(ctx, "UPDATE topics SET group_name=? WHERE id=?", a.GroupName, a.TopicID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

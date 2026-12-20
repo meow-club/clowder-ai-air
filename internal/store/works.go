@@ -92,26 +92,9 @@ func (s *Store) PublishWork(
 	p PublishWorkParams,
 	writeSnapshot func(workID string, version int) (storageRelPath string, sizeBytes int64, err error),
 ) (Work, WorkVersion, error) {
-	p.Slug = strings.TrimSpace(p.Slug)
-	p.Title = strings.TrimSpace(p.Title)
-	p.FileName = strings.TrimSpace(p.FileName)
-	p.MimeType = strings.TrimSpace(p.MimeType)
-	if p.Slug == "" {
-		return Work{}, WorkVersion{}, errors.New("work slug is required")
+	if err := normalizePublishWorkParams(&p); err != nil {
+		return Work{}, WorkVersion{}, err
 	}
-	if p.Title == "" {
-		p.Title = p.FileName
-	}
-	if p.FileName == "" {
-		return Work{}, WorkVersion{}, errors.New("work fileName is required")
-	}
-	if p.Kind == "" {
-		p.Kind = WorkKindDoc
-	}
-	if p.MimeType == "" {
-		p.MimeType = "application/octet-stream"
-	}
-
 	now := time.Now().UTC()
 	nowStr := formatSortableTimestamp(now)
 
@@ -121,62 +104,9 @@ func (s *Store) PublishWork(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var w Work
-	var createdRaw, updatedRaw, kindRaw string
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, slug, title, kind, topic_id, topic_title, project_name, agent_id, agent_name, latest_version, created_at, updated_at
-		FROM works WHERE slug = ?`, p.Slug,
-	).Scan(
-		&w.ID, &w.Slug, &w.Title, &kindRaw, &w.TopicID, &w.TopicTitle,
-		&w.ProjectName, &w.AgentID, &w.AgentName, &w.LatestVersion, &createdRaw, &updatedRaw,
-	)
-
-	isNew := false
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		isNew = true
-		w = Work{
-			ID:            "wk_" + uuid.NewString()[:10],
-			Slug:          p.Slug,
-			Title:         p.Title,
-			Kind:          p.Kind,
-			TopicID:       strings.TrimSpace(p.TopicID),
-			TopicTitle:    strings.TrimSpace(p.TopicTitle),
-			ProjectName:   strings.TrimSpace(p.ProjectName),
-			AgentID:       strings.TrimSpace(p.AgentID),
-			AgentName:     strings.TrimSpace(p.AgentName),
-			LatestVersion: 1,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		}
-	case err != nil:
+	w, isNew, err := resolvePublishedWorkTx(ctx, tx, p, now)
+	if err != nil {
 		return Work{}, WorkVersion{}, err
-	default:
-		w.Kind = WorkKind(kindRaw)
-		w.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
-		w.LatestVersion++
-		w.UpdatedAt = now
-		if p.Title != "" {
-			w.Title = p.Title
-		}
-		if p.Kind != "" {
-			w.Kind = p.Kind
-		}
-		if strings.TrimSpace(p.TopicID) != "" {
-			w.TopicID = strings.TrimSpace(p.TopicID)
-		}
-		if strings.TrimSpace(p.TopicTitle) != "" {
-			w.TopicTitle = strings.TrimSpace(p.TopicTitle)
-		}
-		if strings.TrimSpace(p.ProjectName) != "" {
-			w.ProjectName = strings.TrimSpace(p.ProjectName)
-		}
-		if strings.TrimSpace(p.AgentID) != "" {
-			w.AgentID = strings.TrimSpace(p.AgentID)
-		}
-		if strings.TrimSpace(p.AgentName) != "" {
-			w.AgentName = strings.TrimSpace(p.AgentName)
-		}
 	}
 
 	var storageRelPath string
@@ -188,26 +118,7 @@ func (s *Store) PublishWork(
 		}
 	}
 
-	if isNew {
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO works (
-				id, slug, title, kind, topic_id, topic_title, project_name,
-				agent_id, agent_name, latest_version, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			w.ID, w.Slug, w.Title, string(w.Kind), w.TopicID, w.TopicTitle, w.ProjectName,
-			w.AgentID, w.AgentName, w.LatestVersion, nowStr, nowStr,
-		)
-	} else {
-		_, err = tx.ExecContext(ctx, `
-			UPDATE works SET
-				title = ?, kind = ?, topic_id = ?, topic_title = ?, project_name = ?,
-				agent_id = ?, agent_name = ?, latest_version = ?, updated_at = ?
-			WHERE id = ?`,
-			w.Title, string(w.Kind), w.TopicID, w.TopicTitle, w.ProjectName,
-			w.AgentID, w.AgentName, w.LatestVersion, nowStr, w.ID,
-		)
-	}
-	if err != nil {
+	if err := upsertWorkTx(ctx, tx, w, isNew, nowStr); err != nil {
 		return Work{}, WorkVersion{}, err
 	}
 
@@ -227,19 +138,9 @@ func (s *Store) PublishWork(
 		AgentName:      strings.TrimSpace(p.AgentName),
 		CreatedAt:      now,
 	}
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO work_versions (
-			id, work_id, version, file_name, mime_type, size_bytes, note, excerpt,
-			source_path, storage_rel_path, message_id, agent_id, agent_name, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ver.ID, ver.WorkID, ver.Version, ver.FileName, ver.MimeType, ver.SizeBytes, ver.Note, ver.Excerpt,
-		ver.SourcePath, ver.StorageRelPath, ver.MessageID, ver.AgentID, ver.AgentName, nowStr,
-	)
-	if err != nil {
+	if err := insertWorkVersionTx(ctx, tx, ver, nowStr); err != nil {
 		return Work{}, WorkVersion{}, err
 	}
-
 	if err := tx.Commit(); err != nil {
 		return Work{}, WorkVersion{}, err
 	}
@@ -247,6 +148,121 @@ func (s *Store) PublishWork(
 	vCopy := ver
 	w.Latest = &vCopy
 	return w, ver, nil
+}
+
+func normalizePublishWorkParams(p *PublishWorkParams) error {
+	p.Slug = strings.TrimSpace(p.Slug)
+	p.Title = strings.TrimSpace(p.Title)
+	p.FileName = strings.TrimSpace(p.FileName)
+	p.MimeType = strings.TrimSpace(p.MimeType)
+	if p.Slug == "" {
+		return errors.New("work slug is required")
+	}
+	if p.Title == "" {
+		p.Title = p.FileName
+	}
+	if p.FileName == "" {
+		return errors.New("work fileName is required")
+	}
+	if p.Kind == "" {
+		p.Kind = WorkKindDoc
+	}
+	if p.MimeType == "" {
+		p.MimeType = "application/octet-stream"
+	}
+	return nil
+}
+
+func resolvePublishedWorkTx(ctx context.Context, tx *sql.Tx, p PublishWorkParams, now time.Time) (Work, bool, error) {
+	var w Work
+	var createdRaw, updatedRaw, kindRaw string
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, slug, title, kind, topic_id, topic_title, project_name, agent_id, agent_name, latest_version, created_at, updated_at
+		FROM works WHERE slug = ?`, p.Slug,
+	).Scan(
+		&w.ID, &w.Slug, &w.Title, &kindRaw, &w.TopicID, &w.TopicTitle,
+		&w.ProjectName, &w.AgentID, &w.AgentName, &w.LatestVersion, &createdRaw, &updatedRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Work{
+			ID:            "wk_" + uuid.NewString()[:10],
+			Slug:          p.Slug,
+			Title:         p.Title,
+			Kind:          p.Kind,
+			TopicID:       strings.TrimSpace(p.TopicID),
+			TopicTitle:    strings.TrimSpace(p.TopicTitle),
+			ProjectName:   strings.TrimSpace(p.ProjectName),
+			AgentID:       strings.TrimSpace(p.AgentID),
+			AgentName:     strings.TrimSpace(p.AgentName),
+			LatestVersion: 1,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}, true, nil
+	}
+	if err != nil {
+		return Work{}, false, err
+	}
+	w.Kind = WorkKind(kindRaw)
+	w.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	w.LatestVersion++
+	w.UpdatedAt = now
+	if p.Title != "" {
+		w.Title = p.Title
+	}
+	if p.Kind != "" {
+		w.Kind = p.Kind
+	}
+	if v := strings.TrimSpace(p.TopicID); v != "" {
+		w.TopicID = v
+	}
+	if v := strings.TrimSpace(p.TopicTitle); v != "" {
+		w.TopicTitle = v
+	}
+	if v := strings.TrimSpace(p.ProjectName); v != "" {
+		w.ProjectName = v
+	}
+	if v := strings.TrimSpace(p.AgentID); v != "" {
+		w.AgentID = v
+	}
+	if v := strings.TrimSpace(p.AgentName); v != "" {
+		w.AgentName = v
+	}
+	return w, false, nil
+}
+
+func upsertWorkTx(ctx context.Context, tx *sql.Tx, w Work, isNew bool, nowStr string) error {
+	if isNew {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO works (
+				id, slug, title, kind, topic_id, topic_title, project_name,
+				agent_id, agent_name, latest_version, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			w.ID, w.Slug, w.Title, string(w.Kind), w.TopicID, w.TopicTitle, w.ProjectName,
+			w.AgentID, w.AgentName, w.LatestVersion, nowStr, nowStr,
+		)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE works SET
+			title = ?, kind = ?, topic_id = ?, topic_title = ?, project_name = ?,
+			agent_id = ?, agent_name = ?, latest_version = ?, updated_at = ?
+		WHERE id = ?`,
+		w.Title, string(w.Kind), w.TopicID, w.TopicTitle, w.ProjectName,
+		w.AgentID, w.AgentName, w.LatestVersion, nowStr, w.ID,
+	)
+	return err
+}
+
+func insertWorkVersionTx(ctx context.Context, tx *sql.Tx, ver WorkVersion, nowStr string) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO work_versions (
+			id, work_id, version, file_name, mime_type, size_bytes, note, excerpt,
+			source_path, storage_rel_path, message_id, agent_id, agent_name, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ver.ID, ver.WorkID, ver.Version, ver.FileName, ver.MimeType, ver.SizeBytes, ver.Note, ver.Excerpt,
+		ver.SourcePath, ver.StorageRelPath, ver.MessageID, ver.AgentID, ver.AgentName, nowStr,
+	)
+	return err
 }
 
 // NewWorkCardRef builds the compact work pointer pinned to a specific published

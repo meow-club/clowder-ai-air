@@ -383,149 +383,33 @@ func ReadCommonsTableRows(ctx context.Context, dataPath, tableName string, opts 
 	if !ok {
 		return nil, ErrNotFound
 	}
-
 	cols, err := readCommonsColumns(ctx, db, tableName)
 	if err != nil {
 		return nil, err
 	}
 	hasRowID := tableHasRowID(ctx, db, tableName, objType)
+	limit, offset := normalizeCommonsPaging(opts)
 
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = commonsDefaultLimit
-	}
-	if limit > commonsMaxLimit {
-		limit = commonsMaxLimit
-	}
-	offset := opts.Offset
-	if offset < 0 {
-		offset = 0
-	}
-
-	colSet := make(map[string]struct{}, len(cols))
-	for _, c := range cols {
-		colSet[c.Name] = struct{}{}
-	}
-
-	// Build optional search predicate using whitelisted column names and parameterized bindings.
-	whereClause := ""
-	var args []any
-	q := strings.TrimSpace(opts.Query)
-	if q != "" && len(cols) > 0 {
-		pat := escapeLikePattern(q)
-		parts := make([]string, 0, len(cols))
-		for _, c := range cols {
-			qc := quoteIdent(c.Name)
-			parts = append(parts, fmt.Sprintf("(typeof(%s) != 'blob' AND CAST(%s AS TEXT) LIKE ? ESCAPE '\\')", qc, qc))
-			args = append(args, pat)
-		}
-		whereClause = " WHERE " + strings.Join(parts, " OR ")
-	}
-
+	whereClause, args := buildCommonsSearchClause(cols, opts.Query)
 	qt := quoteIdent(tableName)
-	var tableRows int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+qt).Scan(&tableRows); err != nil {
-		return nil, err
-	}
-
-	totalRows := tableRows
-	if whereClause != "" {
-		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+qt+whereClause, args...).Scan(&totalRows); err != nil {
-			return nil, err
-		}
-	}
-
-	// Build SELECT column list and ORDER BY with strict column whitelist.
-	selectParts := make([]string, 0, len(cols)+1)
-	if hasRowID {
-		selectParts = append(selectParts, "_rowid_")
-	}
-	for _, c := range cols {
-		selectParts = append(selectParts, quoteIdent(c.Name))
-	}
-	if len(selectParts) == 0 {
-		return &CommonsRowsPage{
-			Table:     tableName,
-			Type:      objType,
-			HasRowID:  hasRowID,
-			Columns:   cols,
-			Rows:      []CommonsRow{},
-			TotalRows: totalRows,
-			TableRows: tableRows,
-			Limit:     limit,
-			Offset:    offset,
-		}, nil
-	}
-
-	orderClause := ""
-	if sortCol := strings.TrimSpace(opts.SortCol); sortCol != "" {
-		if _, valid := colSet[sortCol]; valid {
-			dir := "ASC"
-			if strings.EqualFold(strings.TrimSpace(opts.SortDir), "desc") {
-				dir = "DESC"
-			}
-			orderClause = " ORDER BY " + quoteIdent(sortCol) + " " + dir
-			if hasRowID {
-				orderClause += ", _rowid_ " + dir
-			}
-		}
-	} else if hasRowID {
-		orderClause = " ORDER BY _rowid_ ASC"
-	}
-
-	querySQL := "SELECT " + strings.Join(selectParts, ", ") + " FROM " + qt + whereClause + orderClause + " LIMIT ? OFFSET ?"
-	queryArgs := append(append([]any{}, args...), limit, offset)
-
-	sqlRows, err := db.QueryContext(ctx, querySQL, queryArgs...)
+	tableRows, totalRows, err := countCommonsTableRows(ctx, db, qt, whereClause, args)
 	if err != nil {
 		return nil, err
 	}
-	defer sqlRows.Close()
 
-	previewCap := commonsPreviewRunes
-	if !hasRowID {
-		previewCap = commonsNoRowIDMaxRunes
+	selectParts := buildCommonsSelectParts(cols, hasRowID)
+	if len(selectParts) == 0 {
+		return &CommonsRowsPage{
+			Table: tableName, Type: objType, HasRowID: hasRowID, Columns: cols,
+			Rows: []CommonsRow{}, TotalRows: totalRows, TableRows: tableRows, Limit: limit, Offset: offset,
+		}, nil
 	}
 
-	colCount := len(cols)
-	scanCount := colCount
-	if hasRowID {
-		scanCount++
-	}
-	outRows := []CommonsRow{}
-	rowIdx := 0
-	for sqlRows.Next() {
-		vals := make([]any, scanCount)
-		dest := make([]any, scanCount)
-		for i := range vals {
-			dest[i] = &vals[i]
-		}
-		if err := sqlRows.Scan(dest...); err != nil {
-			return nil, err
-		}
-		rowKey := ""
-		start := 0
-		if hasRowID {
-			if id, ok := vals[0].(int64); ok {
-				rowKey = strconv.FormatInt(id, 10)
-			} else if vals[0] != nil {
-				rowKey = fmt.Sprint(vals[0])
-			}
-			start = 1
-		} else {
-			rowKey = fmt.Sprintf("offset:%d", offset+rowIdx)
-		}
-		cells := make([]CommonsCell, colCount)
-		for i := 0; i < colCount; i++ {
-			cells[i] = convertRawCell(vals[start+i], previewCap)
-		}
-		outRows = append(outRows, CommonsRow{
-			RowKey: rowKey,
-			Cells:  cells,
-		})
-		rowIdx++
-	}
-	if err := sqlRows.Err(); err != nil {
+	orderClause := buildCommonsOrderClause(cols, hasRowID, opts.SortCol, opts.SortDir)
+	querySQL := "SELECT " + strings.Join(selectParts, ", ") + " FROM " + qt + whereClause + orderClause + " LIMIT ? OFFSET ?"
+	queryArgs := append(append([]any{}, args...), limit, offset)
+	outRows, err := scanCommonsTableRows(ctx, db, querySQL, queryArgs, len(cols), hasRowID, offset)
+	if err != nil {
 		return nil, err
 	}
 
@@ -540,6 +424,132 @@ func ReadCommonsTableRows(ctx context.Context, dataPath, tableName string, opts 
 		Limit:     limit,
 		Offset:    offset,
 	}, nil
+}
+
+func normalizeCommonsPaging(opts CommonsRowsOptions) (int, int) {
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = commonsDefaultLimit
+	}
+	if limit > commonsMaxLimit {
+		limit = commonsMaxLimit
+	}
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+func buildCommonsSearchClause(cols []CommonsColumn, query string) (string, []any) {
+	q := strings.TrimSpace(query)
+	if q == "" || len(cols) == 0 {
+		return "", nil
+	}
+	pat := escapeLikePattern(q)
+	parts := make([]string, 0, len(cols))
+	args := make([]any, 0, len(cols))
+	for _, c := range cols {
+		qc := quoteIdent(c.Name)
+		parts = append(parts, fmt.Sprintf("(typeof(%s) != 'blob' AND CAST(%s AS TEXT) LIKE ? ESCAPE '\\')", qc, qc))
+		args = append(args, pat)
+	}
+	return " WHERE " + strings.Join(parts, " OR "), args
+}
+
+func countCommonsTableRows(ctx context.Context, db *sql.DB, quotedTable, whereClause string, args []any) (int64, int64, error) {
+	var tableRows int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quotedTable).Scan(&tableRows); err != nil {
+		return 0, 0, err
+	}
+	totalRows := tableRows
+	if whereClause != "" {
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quotedTable+whereClause, args...).Scan(&totalRows); err != nil {
+			return 0, 0, err
+		}
+	}
+	return tableRows, totalRows, nil
+}
+
+func buildCommonsSelectParts(cols []CommonsColumn, hasRowID bool) []string {
+	selectParts := make([]string, 0, len(cols)+1)
+	if hasRowID {
+		selectParts = append(selectParts, "_rowid_")
+	}
+	for _, c := range cols {
+		selectParts = append(selectParts, quoteIdent(c.Name))
+	}
+	return selectParts
+}
+
+func buildCommonsOrderClause(cols []CommonsColumn, hasRowID bool, sortCol, sortDir string) string {
+	colSet := make(map[string]struct{}, len(cols))
+	for _, c := range cols {
+		colSet[c.Name] = struct{}{}
+	}
+	if sc := strings.TrimSpace(sortCol); sc != "" {
+		if _, valid := colSet[sc]; valid {
+			dir := "ASC"
+			if strings.EqualFold(strings.TrimSpace(sortDir), "desc") {
+				dir = "DESC"
+			}
+			order := " ORDER BY " + quoteIdent(sc) + " " + dir
+			if hasRowID {
+				order += ", _rowid_ " + dir
+			}
+			return order
+		}
+		return ""
+	}
+	if hasRowID {
+		return " ORDER BY _rowid_ ASC"
+	}
+	return ""
+}
+
+func scanCommonsTableRows(ctx context.Context, db *sql.DB, querySQL string, queryArgs []any, colCount int, hasRowID bool, offset int) ([]CommonsRow, error) {
+	sqlRows, err := db.QueryContext(ctx, querySQL, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer sqlRows.Close()
+
+	previewCap := commonsPreviewRunes
+	if !hasRowID {
+		previewCap = commonsNoRowIDMaxRunes
+	}
+	scanCount := colCount
+	if hasRowID {
+		scanCount++
+	}
+	outRows := []CommonsRow{}
+	for rowIdx := 0; sqlRows.Next(); rowIdx++ {
+		vals := make([]any, scanCount)
+		dest := make([]any, scanCount)
+		for i := range vals {
+			dest[i] = &vals[i]
+		}
+		if err := sqlRows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		rowKey := fmt.Sprintf("offset:%d", offset+rowIdx)
+		start := 0
+		if hasRowID {
+			rowKey = ""
+			if id, ok := vals[0].(int64); ok {
+				rowKey = strconv.FormatInt(id, 10)
+			} else if vals[0] != nil {
+				rowKey = fmt.Sprint(vals[0])
+			}
+			start = 1
+		}
+		cells := make([]CommonsCell, colCount)
+		for i := 0; i < colCount; i++ {
+			cells[i] = convertRawCell(vals[start+i], previewCap)
+		}
+		outRows = append(outRows, CommonsRow{RowKey: rowKey, Cells: cells})
+	}
+	return outRows, sqlRows.Err()
 }
 
 // ReadCommonsTableRow fetches the untruncated values of one row by SQLite _rowid_.

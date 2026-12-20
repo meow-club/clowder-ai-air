@@ -183,15 +183,6 @@ type AgentProfile struct {
 	UpdatedAt   string   `json:"updatedAt,omitempty"`
 }
 
-// HasContent reports whether any descriptive text field in the profile is populated.
-func (p AgentProfile) HasContent() bool {
-	return strings.TrimSpace(p.Summary) != "" ||
-		strings.TrimSpace(p.Strengths) != "" ||
-		strings.TrimSpace(p.Cautions) != "" ||
-		strings.TrimSpace(p.Personality) != "" ||
-		strings.TrimSpace(p.Moments) != ""
-}
-
 // AgentProfilePatch selectively updates a member's collaboration & personality profile.
 type AgentProfilePatch struct {
 	Summary     *string   `json:"summary,omitempty"`
@@ -227,12 +218,6 @@ type Agent struct {
 	UpdatedAt                time.Time    `json:"updatedAt"`
 }
 
-// IsCallable reports whether this member is both enabled by the user and ready at runtime
-// (CLI installed and credentials/subscription not known to be missing or invalid).
-func (a Agent) IsCallable() bool {
-	return a.Available && !a.RuntimeUnavailable
-}
-
 type Project struct {
 	TopicGroups []string  `json:"topicGroups"`
 	ID          string    `json:"id"`
@@ -255,16 +240,6 @@ const (
 	// FriendTopicExternalKeyPrefix namespaces per-friend dedicated conversation topics.
 	FriendTopicExternalKeyPrefix = "clowder:friend:"
 )
-
-// FriendTopicExternalKey returns the canonical external key for a friend's dedicated topic.
-func FriendTopicExternalKey(deviceID string) string {
-	return FriendTopicExternalKeyPrefix + strings.TrimSpace(deviceID)
-}
-
-// IsFriendTopicExternalKey reports whether externalKey belongs to a cat-friend dedicated topic.
-func IsFriendTopicExternalKey(externalKey string) bool {
-	return strings.HasPrefix(strings.TrimSpace(externalKey), FriendTopicExternalKeyPrefix)
-}
 
 type TopicRelationRole string
 
@@ -351,12 +326,6 @@ type QueueEntry struct {
 	Priority        int             `json:"priority"` // 0 = normal, 1 = urgent
 	ManualPosition  *int            `json:"manualPosition,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
-}
-
-// CanRecall reports whether the entry has not yet been materialized into the public
-// message timeline and can therefore be cleanly recalled back into the composer.
-func (e QueueEntry) CanRecall() bool {
-	return e.SourceType == QueueSourceUser && e.SourceMessageID == ""
 }
 
 // TopicQueueState is the authoritative snapshot of a topic's pending queue.
@@ -667,6 +636,37 @@ type ApprovalFilter struct {
 	Status  string // "", "pending", "handled", or an exact ApprovalStatus
 	Kind    ApprovalKind
 	Limit   int
+}
+
+// HasContent reports whether any descriptive text field in the profile is populated.
+func (p AgentProfile) HasContent() bool {
+	return strings.TrimSpace(p.Summary) != "" ||
+		strings.TrimSpace(p.Strengths) != "" ||
+		strings.TrimSpace(p.Cautions) != "" ||
+		strings.TrimSpace(p.Personality) != "" ||
+		strings.TrimSpace(p.Moments) != ""
+}
+
+// IsCallable reports whether this member is both enabled by the user and ready at runtime
+// (CLI installed and credentials/subscription not known to be missing or invalid).
+func (a Agent) IsCallable() bool {
+	return a.Available && !a.RuntimeUnavailable
+}
+
+// FriendTopicExternalKey returns the canonical external key for a friend's dedicated topic.
+func FriendTopicExternalKey(deviceID string) string {
+	return FriendTopicExternalKeyPrefix + strings.TrimSpace(deviceID)
+}
+
+// IsFriendTopicExternalKey reports whether externalKey belongs to a cat-friend dedicated topic.
+func IsFriendTopicExternalKey(externalKey string) bool {
+	return strings.HasPrefix(strings.TrimSpace(externalKey), FriendTopicExternalKeyPrefix)
+}
+
+// CanRecall reports whether the entry has not yet been materialized into the public
+// message timeline and can therefore be cleanly recalled back into the composer.
+func (e QueueEntry) CanRecall() bool {
+	return e.SourceType == QueueSourceUser && e.SourceMessageID == ""
 }
 
 func marshalJSON(v any, fallback string) string {

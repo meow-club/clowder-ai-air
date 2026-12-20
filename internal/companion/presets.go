@@ -90,6 +90,26 @@ func LocalizedMemoryDisplay(mem Memory, loc i18n.Locale) (string, string) {
 	return title, prompt
 }
 
+type presetMemorySpec struct {
+	id        string
+	title     string
+	prompt    string
+	maxChars  int
+	allAgents bool
+}
+
+var defaultPresetMemorySpecs = []presetMemorySpec{
+	{"persona", "人物画像", "提炼性格底色、思维与决策风格、审美和沟通偏好，原地重写不堆过程。", 200, true},
+	{"projects", "近期项目与看法", "记录当前活跃主线、进度以及聊天中流露的真实评价与纠结点。", 250, true},
+	{"northstar", "跨项目北极星", "穿透多个项目与历次推倒重来，提炼共通的终极期待与不可妥协的红线。", 200, true},
+	{"boundary", "相处边界", "记录偏好的沟通节奏、反感的催促或说教口吻以及明确不想被管的事。", 150, true},
+	{"life-goals", "生活目标与念想", "记录工作之外长期想做成的生活目标、习惯改善与真实进展。", 150, false},
+	{"body", "身体与精力线索", "追踪作息波动、饮食与运动线索、近期不适（如头疼）及交叉印证的潜在诱因。", 180, false},
+	{"hypotheses", "行为模式与猜想", "捕捉言行落差、反复出现的借口与隐性诱因，标明证据来源与下次待求证的问题。", 220, false},
+	{"people", "关键人物与关系", "记录聊天里反复出现的重要人物、协作角色与近期交集。", 150, false},
+	{"radar", "关注领域与兴趣", "记录长期关注的前沿生态、产品参考与生活兴趣。", 150, false},
+}
+
 // defaultPresetMemories returns the 9 starter living memory definitions.
 // All contents intentionally start empty: never fabricate facts before real conversations.
 func defaultPresetMemories(mainAgentID string) []Memory {
@@ -98,114 +118,24 @@ func defaultPresetMemories(mainAgentID string) []Memory {
 		mainOnly = []string{mainAgentID}
 	}
 	all := []string{AllAgentsToken}
-	return []Memory{
-		{
-			ID:            "persona",
-			Title:         "人物画像",
-			Prompt:        "提炼性格底色、思维与决策风格、审美和沟通偏好，原地重写不堆过程。",
-			MaxChars:      200,
-			VisibleAgents: append([]string{}, all...),
+	out := make([]Memory, 0, len(defaultPresetMemorySpecs))
+	for i, spec := range defaultPresetMemorySpecs {
+		vis := append([]string{}, mainOnly...)
+		if spec.allAgents {
+			vis = append([]string{}, all...)
+		}
+		out = append(out, Memory{
+			ID:            spec.id,
+			Title:         spec.title,
+			Prompt:        spec.prompt,
+			MaxChars:      spec.maxChars,
+			VisibleAgents: vis,
 			AutoUpdate:    true,
 			SyncCLI:       false,
 			Content:       "",
 			Sources:       []string{},
-			SortOrder:     1,
-		},
-		{
-			ID:            "projects",
-			Title:         "近期项目与看法",
-			Prompt:        "记录当前活跃主线、进度以及聊天中流露的真实评价与纠结点。",
-			MaxChars:      250,
-			VisibleAgents: append([]string{}, all...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     2,
-		},
-		{
-			ID:            "northstar",
-			Title:         "跨项目北极星",
-			Prompt:        "穿透多个项目与历次推倒重来，提炼共通的终极期待与不可妥协的红线。",
-			MaxChars:      200,
-			VisibleAgents: append([]string{}, all...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     3,
-		},
-		{
-			ID:            "boundary",
-			Title:         "相处边界",
-			Prompt:        "记录偏好的沟通节奏、反感的催促或说教口吻以及明确不想被管的事。",
-			MaxChars:      150,
-			VisibleAgents: append([]string{}, all...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     4,
-		},
-		{
-			ID:            "life-goals",
-			Title:         "生活目标与念想",
-			Prompt:        "记录工作之外长期想做成的生活目标、习惯改善与真实进展。",
-			MaxChars:      150,
-			VisibleAgents: append([]string{}, mainOnly...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     5,
-		},
-		{
-			ID:            "body",
-			Title:         "身体与精力线索",
-			Prompt:        "追踪作息波动、饮食与运动线索、近期不适（如头疼）及交叉印证的潜在诱因。",
-			MaxChars:      180,
-			VisibleAgents: append([]string{}, mainOnly...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     6,
-		},
-		{
-			ID:            "hypotheses",
-			Title:         "行为模式与猜想",
-			Prompt:        "捕捉言行落差、反复出现的借口与隐性诱因，标明证据来源与下次待求证的问题。",
-			MaxChars:      220,
-			VisibleAgents: append([]string{}, mainOnly...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     7,
-		},
-		{
-			ID:            "people",
-			Title:         "关键人物与关系",
-			Prompt:        "记录聊天里反复出现的重要人物、协作角色与近期交集。",
-			MaxChars:      150,
-			VisibleAgents: append([]string{}, mainOnly...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     8,
-		},
-		{
-			ID:            "radar",
-			Title:         "关注领域与兴趣",
-			Prompt:        "记录长期关注的前沿生态、产品参考与生活兴趣。",
-			MaxChars:      150,
-			VisibleAgents: append([]string{}, mainOnly...),
-			AutoUpdate:    true,
-			SyncCLI:       false,
-			Content:       "",
-			Sources:       []string{},
-			SortOrder:     9,
-		},
+			SortOrder:     i + 1,
+		})
 	}
+	return out
 }

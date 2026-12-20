@@ -75,20 +75,14 @@ func runPeerListCLI(args []string, defaultDB string, out io.Writer) error {
 	asJSON := fs.Bool("json", false, "Output JSON")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
-		"-api": true, "--api": true,
-		"-current-topic": true, "--current-topic": true,
-		"-limit": true, "--limit": true,
+		"-api": true, "--api": true, "-current-topic": true, "--current-topic": true, "-limit": true, "--limit": true,
 	}, map[string]bool{
-		"-active": true, "--active": true,
-		"-same-project": true, "--same-project": true,
-		"-include-current": true, "--include-current": true,
-		"-json": true, "--json": true,
-		"-h": true, "--help": true,
+		"-active": true, "--active": true, "-same-project": true, "--same-project": true,
+		"-include-current": true, "--include-current": true, "-json": true, "--json": true, "-h": true, "--help": true,
 	})
 	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
-
 	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
 	if apiURL == "" {
 		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
@@ -110,44 +104,41 @@ func runPeerListCLI(args []string, defaultDB string, out io.Writer) error {
 	if *limit > 0 {
 		q.Set("limit", strconv.Itoa(*limit))
 	}
-
 	endpoint := apiURL + "/api/v1/peers/topics"
 	if enc := q.Encode(); enc != "" {
 		endpoint += "?" + enc
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(endpoint)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(endpoint)
 	if err != nil {
 		return fmt.Errorf("list peer topics: %w", err)
 	}
 	defer resp.Body.Close()
-
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return parsePeerHTTPError("peer list", resp.StatusCode, body)
 	}
-
 	var payload struct {
 		Topics []engine.PeerTopicSummary `json:"topics"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return fmt.Errorf("decode peer topics: %w", err)
 	}
+	return writePeerTopicList(payload.Topics, *asJSON, out)
+}
 
-	if *asJSON {
+func writePeerTopicList(topics []engine.PeerTopicSummary, asJSON bool, out io.Writer) error {
+	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(payload)
+		return enc.Encode(map[string]any{"topics": topics})
 	}
-
-	if len(payload.Topics) == 0 {
+	if len(topics) == 0 {
 		fmt.Fprintln(out, "暂无符合条件的其他话题。")
 		return nil
 	}
-
-	fmt.Fprintf(out, "话题列表（共 %d 个，同项目与干活中优先）：\n", len(payload.Topics))
-	for _, t := range payload.Topics {
+	fmt.Fprintf(out, "话题列表（共 %d 个，同项目与干活中优先）：\n", len(topics))
+	for _, t := range topics {
 		var tags []string
 		if t.IsCurrent {
 			tags = append(tags, "当前")
@@ -198,24 +189,17 @@ func runPeerPeekCLI(args []string, defaultDB string, out io.Writer) error {
 	asJSON := fs.Bool("json", false, "Output JSON")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
-		"-api": true, "--api": true,
-		"-viewer": true, "--viewer": true,
-		"-from-topic": true, "--from-topic": true,
-		"-limit": true, "--limit": true,
-	}, map[string]bool{
-		"-json": true, "--json": true,
-		"-h": true, "--help": true,
-	})
+		"-api": true, "--api": true, "-viewer": true, "--viewer": true,
+		"-from-topic": true, "--from-topic": true, "-limit": true, "--limit": true,
+	}, map[string]bool{"-json": true, "--json": true, "-h": true, "--help": true})
 	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
-
 	rest := fs.Args()
 	if len(rest) < 1 || strings.TrimSpace(rest[0]) == "" {
 		return fmt.Errorf("usage: clowder peer peek <topicId> [--limit 8] [--json]")
 	}
 	targetTopicID := strings.TrimSpace(rest[0])
-
 	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
 	if apiURL == "" {
 		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
@@ -231,35 +215,33 @@ func runPeerPeekCLI(args []string, defaultDB string, out io.Writer) error {
 	if strings.TrimSpace(*viewerTopic) != "" {
 		q.Set("viewerTopicId", strings.TrimSpace(*viewerTopic))
 	}
-
 	endpoint := apiURL + "/api/v1/peers/topics/" + url.PathEscape(targetTopicID)
 	if enc := q.Encode(); enc != "" {
 		endpoint += "?" + enc
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(endpoint)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(endpoint)
 	if err != nil {
 		return fmt.Errorf("peek peer topic: %w", err)
 	}
 	defer resp.Body.Close()
-
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return parsePeerHTTPError("peer peek", resp.StatusCode, body)
 	}
-
 	var peek engine.TopicPeek
 	if err := json.Unmarshal(body, &peek); err != nil {
 		return fmt.Errorf("decode peer topic peek: %w", err)
 	}
+	return writePeerTopicPeek(peek, *asJSON, out)
+}
 
-	if *asJSON {
+func writePeerTopicPeek(peek engine.TopicPeek, asJSON bool, out io.Writer) error {
+	if asJSON {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(peek)
 	}
-
 	title := strings.TrimSpace(peek.Title)
 	if title == "" {
 		title = "未命名话题"
@@ -271,7 +253,6 @@ func runPeerPeekCLI(args []string, defaultDB string, out io.Writer) error {
 	if peek.StatusNote != "" {
 		fmt.Fprintf(out, "状态说明: %s\n", peek.StatusNote)
 	}
-
 	if len(peek.ActiveAgents) > 0 {
 		fmt.Fprintln(out, "\n[当前正在干活]")
 		now := time.Now().UTC()
@@ -292,12 +273,10 @@ func runPeerPeekCLI(args []string, defaultDB string, out io.Writer) error {
 			}
 		}
 	}
-
 	if len(peek.RecentMessages) == 0 {
 		fmt.Fprintln(out, "\n[最近消息] 暂无消息。")
 		return nil
 	}
-
 	fmt.Fprintf(out, "\n[最近 %d 条消息]\n", len(peek.RecentMessages))
 	for _, m := range peek.RecentMessages {
 		label := m.Sender
@@ -322,40 +301,21 @@ func runPeerSendCLI(args []string, defaultDB string, stdin io.Reader, out io.Wri
 	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Sender agent ID")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
-		"-api": true, "--api": true,
-		"-topic": true, "--topic": true,
-		"-from-topic": true, "--from-topic": true,
-		"-from": true, "--from": true,
-	}, map[string]bool{
-		"-h": true, "--help": true,
-	})
+		"-api": true, "--api": true, "-topic": true, "--topic": true,
+		"-from-topic": true, "--from-topic": true, "-from": true, "--from": true,
+	}, map[string]bool{"-h": true, "--help": true})
 	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
-
 	rest := fs.Args()
 	if len(rest) < 1 {
 		return fmt.Errorf("usage: clowder peer send <toAgent> [--topic <targetTopicId>] <message>")
 	}
 	toAgent := strings.TrimSpace(rest[0])
-	var content string
-	if len(rest) >= 2 && rest[1] != "-" {
-		content = strings.Join(rest[1:], " ")
-	} else {
-		if stdin == nil {
-			stdin = os.Stdin
-		}
-		b, err := io.ReadAll(io.LimitReader(stdin, 256*1024))
-		if err != nil {
-			return fmt.Errorf("read message from stdin: %w", err)
-		}
-		content = string(b)
+	content, err := readPeerSendContent(rest[1:], stdin)
+	if err != nil {
+		return err
 	}
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return fmt.Errorf("message content cannot be empty")
-	}
-
 	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
 	targetTopic := strings.TrimSpace(*topicID)
 	originTopic := strings.TrimSpace(*fromTopicID)
@@ -363,12 +323,32 @@ func runPeerSendCLI(args []string, defaultDB string, stdin io.Reader, out io.Wri
 	if apiURL == "" || targetTopic == "" || sender == "" {
 		return fmt.Errorf("missing CLOWDER_API_URL, CLOWDER_TOPIC_ID (or --topic), or CLOWDER_AGENT_ID environment variables")
 	}
+	return postPeerDM(apiURL, targetTopic, originTopic, sender, toAgent, content, out)
+}
 
-	reqBody := map[string]string{
-		"fromAgentId": sender,
-		"toAgentId":   toAgent,
-		"content":     content,
+func readPeerSendContent(args []string, stdin io.Reader) (string, error) {
+	var content string
+	if len(args) >= 1 && args[0] != "-" {
+		content = strings.Join(args, " ")
+	} else {
+		if stdin == nil {
+			stdin = os.Stdin
+		}
+		b, err := io.ReadAll(io.LimitReader(stdin, 256*1024))
+		if err != nil {
+			return "", fmt.Errorf("read message from stdin: %w", err)
+		}
+		content = string(b)
 	}
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return "", fmt.Errorf("message content cannot be empty")
+	}
+	return content, nil
+}
+
+func postPeerDM(apiURL, targetTopic, originTopic, sender, toAgent, content string, out io.Writer) error {
+	reqBody := map[string]string{"fromAgentId": sender, "toAgentId": toAgent, "content": content}
 	if originTopic != "" && originTopic != targetTopic {
 		reqBody["fromTopicId"] = originTopic
 	}
@@ -376,27 +356,21 @@ func runPeerSendCLI(args []string, defaultDB string, stdin io.Reader, out io.Wri
 	if err != nil {
 		return err
 	}
-
-	endpoint := apiURL + "/api/v1/topics/" + url.PathEscape(targetTopic) + "/dm"
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload))
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(apiURL+"/api/v1/topics/"+url.PathEscape(targetTopic)+"/dm", "application/json", bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("send peer DM: %w", err)
 	}
 	defer resp.Body.Close()
-
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return parsePeerHTTPError("peer DM", resp.StatusCode, body)
 	}
-
 	var res struct {
 		Delivered  string `json:"delivered"`
 		ToAgentID  string `json:"toAgentId"`
 		CrossTopic bool   `json:"crossTopic"`
 	}
 	_ = json.Unmarshal(body, &res)
-
 	targetLabel := "@" + res.ToAgentID
 	if res.ToAgentID == "" {
 		targetLabel = "@" + toAgent

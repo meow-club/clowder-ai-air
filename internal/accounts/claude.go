@@ -445,11 +445,11 @@ func (m *Manager) probeClaudeAccountQuota(ctx context.Context, acc Account, now 
 	if !ok || token == "" {
 		return AccountQuota{Error: "凭据缺失或格式无效", ReadAt: &now}, true
 	}
-
 	var profile claudeProfilePayload
 	if json.Unmarshal(acc.Profile, &profile) == nil && (profile.SeatTier == "enterprise_usage_based" || profile.BillingType == "usage_based") {
 		return AccountQuota{Plan: plan, Windows: []QuotaWindow{{Name: "限额", Display: "按量计费（无固定窗口）"}}, ReadAt: &now}, false
 	}
+
 	var cred claudeCredentialsPayload
 	_ = json.Unmarshal(bytes.TrimSpace(acc.Auth), &cred)
 	refreshTok := ""
@@ -457,81 +457,79 @@ func (m *Manager) probeClaudeAccountQuota(ctx context.Context, acc Account, now 
 		refreshTok = strings.TrimSpace(cred.ClaudeAiOauth.RefreshToken)
 	}
 
-	fetchUsage := func(accessTok string) (int, []byte, error) {
-		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		endpoint := strings.TrimRight(m.claudeBaseURL, "/") + "/api/oauth/usage"
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+accessTok)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("anthropic-beta", "oauth-2025-04-20")
-		req.Header.Set("User-Agent", "claude-code/2.1.0")
-
-		resp, err := m.httpClient.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-		return resp.StatusCode, body, nil
+	body, updatedAuth, errQuota, markLapsed := m.fetchClaudeUsageWithRefresh(ctx, acc.Auth, plan, token, refreshTok, now)
+	if errQuota != nil {
+		return *errQuota, markLapsed
 	}
-
-	status, body, err := fetchUsage(token)
-	if err != nil {
-		return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
-	}
-
-	var updatedAuth []byte
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		if refreshTok != "" {
-			newRaw, newAccess, permErr, refErr := m.refreshClaudeOAuthToken(ctx, acc.Auth, refreshTok)
-			if refErr == nil && newAccess != "" {
-				updatedAuth = newRaw
-				status, body, err = fetchUsage(newAccess)
-				if err != nil {
-					return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now, UpdatedAuth: updatedAuth}, false
-				}
-			} else if permErr {
-				return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
-			} else {
-				// Access token expired on a standby account with an unverified refresh token:
-				// surface error without permanently poisoning the account as Lapsed.
-				return AccountQuota{Plan: plan, Error: "访问令牌暂需刷新，请稍后重试", ReadAt: &now}, false
-			}
-		}
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
-		}
-	}
-	if status == http.StatusTooManyRequests {
-		return AccountQuota{Plan: plan, Error: "额度查询限流，请稍后再试", ReadAt: &now, UpdatedAuth: updatedAuth}, false
-	}
-	if status < 200 || status >= 300 {
-		return AccountQuota{Plan: plan, Error: fmt.Sprintf("上游返回 HTTP %d", status), ReadAt: &now, UpdatedAuth: updatedAuth}, false
-	}
-
 	var data claudeOAuthUsageResp
 	if err := json.Unmarshal(body, &data); err != nil {
 		return AccountQuota{Plan: plan, Error: "无法解析 Claude 额度响应", ReadAt: &now, UpdatedAuth: updatedAuth}, false
 	}
+	return buildClaudeQuotaResult(plan, data, updatedAuth, now), false
+}
 
-	q := AccountQuota{
-		Plan:        plan,
-		Windows:     []QuotaWindow{},
-		ReadAt:      &now,
-		UpdatedAuth: updatedAuth,
+func (m *Manager) fetchClaudeUsageRaw(ctx context.Context, accessTok string) (int, []byte, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	endpoint := strings.TrimRight(m.claudeBaseURL, "/") + "/api/oauth/usage"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, nil, err
 	}
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	req.Header.Set("User-Agent", "claude-code/2.1.0")
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	return resp.StatusCode, body, nil
+}
+
+func (m *Manager) fetchClaudeUsageWithRefresh(ctx context.Context, rawAuth json.RawMessage, plan, token, refreshTok string, now time.Time) ([]byte, []byte, *AccountQuota, bool) {
+	status, body, err := m.fetchClaudeUsageRaw(ctx, token)
+	if err != nil {
+		return nil, nil, &AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
+	}
+	var updatedAuth []byte
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		if refreshTok != "" {
+			newRaw, newAccess, permErr, refErr := m.refreshClaudeOAuthToken(ctx, rawAuth, refreshTok)
+			if refErr == nil && newAccess != "" {
+				updatedAuth = newRaw
+				status, body, err = m.fetchClaudeUsageRaw(ctx, newAccess)
+				if err != nil {
+					return nil, nil, &AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now, UpdatedAuth: updatedAuth}, false
+				}
+			} else if permErr {
+				return nil, nil, &AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+			} else {
+				return nil, nil, &AccountQuota{Plan: plan, Error: "访问令牌暂需刷新，请稍后重试", ReadAt: &now}, false
+			}
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, nil, &AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+		}
+	}
+	if status == http.StatusTooManyRequests {
+		return nil, nil, &AccountQuota{Plan: plan, Error: "额度查询限流，请稍后再试", ReadAt: &now, UpdatedAuth: updatedAuth}, false
+	}
+	if status < 200 || status >= 300 {
+		return nil, nil, &AccountQuota{Plan: plan, Error: fmt.Sprintf("上游返回 HTTP %d", status), ReadAt: &now, UpdatedAuth: updatedAuth}, false
+	}
+	return body, updatedAuth, nil, false
+}
+
+func buildClaudeQuotaResult(plan string, data claudeOAuthUsageResp, updatedAuth []byte, now time.Time) AccountQuota {
+	q := AccountQuota{Plan: plan, Windows: []QuotaWindow{}, ReadAt: &now, UpdatedAuth: updatedAuth}
 	// Anthropic's `/api/oauth/usage` returns utilization directly on a 0..100 percentage scale
 	// (e.g. 1.0 == 1%, NOT 100%). Do NOT multiply values <= 1.0 by 100.
 	addWin := func(name string, span int64, util float64, resetStr string) {
-		w := QuotaWindow{
-			Name:        name,
-			UsedPercent: math.Min(100, math.Max(0, math.Round(util*10)/10)),
-			SpanSeconds: span,
-		}
+		w := QuotaWindow{Name: name, UsedPercent: math.Min(100, math.Max(0, math.Round(util*10)/10)), SpanSeconds: span}
 		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(resetStr)); err == nil {
 			utc := t.UTC()
 			w.ResetsAt = &utc
@@ -562,7 +560,7 @@ func (m *Manager) probeClaudeAccountQuota(ctx context.Context, acc Account, now 
 			Display:     fmt.Sprintf("%.2f / %.2f %s", data.ExtraUsage.UsedCredits/100, data.ExtraUsage.MonthlyLimit/100, cur),
 		})
 	}
-	return q, false
+	return q
 }
 
 // --- Claude Code AccountDriver ---

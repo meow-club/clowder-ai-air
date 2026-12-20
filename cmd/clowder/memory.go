@@ -111,7 +111,12 @@ func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 		return nil
 	}
 	sub, rest := rest[0], rest[1:]
-	base, client := resolveBrowserAPIURL(*apiURL, *dataPath), &http.Client{Timeout: 30 * time.Second}
+	base := resolveBrowserAPIURL(*apiURL, *dataPath)
+	return dispatchMemorySubcommand(sub, rest, base, out)
+}
+
+func dispatchMemorySubcommand(sub string, rest []string, base string, out io.Writer) error {
+	client := &http.Client{Timeout: 30 * time.Second}
 	emit := func(method, path string, headers http.Header) error {
 		raw, err := memoryRequest(client, base, method, path, nil, headers)
 		if err == nil {

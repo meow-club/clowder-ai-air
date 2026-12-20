@@ -403,59 +403,14 @@ func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, new
 	if err != nil {
 		return err
 	}
-	st, stateErr := readServerState(absData)
-	svc, svcInstalled := detectInstalledOSService()
-	svcMatches := svcInstalled && sameCleanPath(svc.DataPath, absData)
-
-	running := stateErr == nil && isProcessAlive(st.PID)
-	addr := defaultListenAddr
-	if stateErr == nil && st.Addr != "" {
-		addr = st.Addr
-	} else if svcMatches && svc.Addr != "" {
-		addr = svc.Addr
-	}
-	if !running && !explicitData {
-		if envURL := strings.TrimSpace(os.Getenv("CLOWDER_API_URL")); envURL != "" {
-			if _, ok := queryServerHealth(envURL); ok {
-				running = true
-				addr = envURL
-			}
-		}
-	}
+	running, svcMatches, addr := detectUpdateTargetServer(absData, explicitData)
 
 	// Prefer zero-downtime hot handover on Unix so updating while topics are working
 	// (including a cat updating clowder-ai itself!) never interrupts active sessions.
 	if running && handoff.Supported() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		res, hoErr := localserver.RequestHandover(ctx, addr, server.HandoverRequest{
-			ExePath: newBinPath,
-			Reason:  "clowder update",
-		})
-		cancel()
-		if hoErr == nil {
-			printHandoverSummary(out, res)
-			if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
-				if backupBin != "" {
-					fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
-					if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, true, out); rerr != nil {
-						return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
-					}
-					return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
-				}
-				return fmt.Errorf("新版本健康检查失败: %w", perr)
-			}
-			// If the server is external (not embedded inside desktop) and desktop was updated while running,
-			// relaunching the thin desktop shell interrupts zero agents.
-			if !res.DesktopEmbedded && restartDesktop && desktopInst != nil {
-				fmt.Fprintf(out, "正在重启桌面版（%s）...\n", desktopInst.Path)
-				if err := updater.RestartDesktopApp(desktopInst); err != nil {
-					fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
-				}
-			}
-			return nil
-		}
-		if !errors.Is(hoErr, localserver.ErrHandoverNotSupported) {
-			fmt.Fprintf(out, "提示：热交接未完成（%v），回退到空闲检查重启…\n", hoErr)
+		handled, hoErr := tryHotHandoverAfterUpdate(newBinPath, addr, absData, desktopInst, restartDesktop, backupBin, out)
+		if handled {
+			return hoErr
 		}
 	}
 
@@ -469,31 +424,8 @@ func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, new
 
 	if !running && !svcMatches {
 		fmt.Fprintf(out, "后台服务当前未运行，随时可执行 `clowder start` 启动 %s。\n", newVer)
-	} else {
-		cmd := exec.Command(newBinPath, "restart", "--data", absData, "--force")
-		procutil.HideWindow(cmd)
-		cmd.Stdout = out
-		cmd.Stderr = out
-		if err := cmd.Run(); err != nil {
-			if backupBin != "" {
-				fmt.Fprintf(out, "警告：新版本重启失败（%v），正在自动回滚至上一版本...\n", err)
-				if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, false, out); rerr != nil {
-					return fmt.Errorf("二进制已更新但重启服务失败（%v），且自动回滚失败: %w", err, rerr)
-				}
-				return fmt.Errorf("新版本重启失败，已自动回滚到上一版本: %w", err)
-			}
-			return fmt.Errorf("二进制已更新，但重启服务失败: %w", err)
-		}
-		if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
-			if backupBin != "" {
-				fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
-				if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, false, out); rerr != nil {
-					return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
-				}
-				return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
-			}
-			return fmt.Errorf("新版本健康检查失败: %w", perr)
-		}
+	} else if err := restartUpdatedServerCold(newBinPath, absData, addr, backupBin, out); err != nil {
+		return err
 	}
 
 	if restartDesktop && desktopInst != nil {
@@ -501,6 +433,86 @@ func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, new
 		if err := updater.RestartDesktopApp(desktopInst); err != nil {
 			fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
 		}
+	}
+	return nil
+}
+
+func detectUpdateTargetServer(absData string, explicitData bool) (running, svcMatches bool, addr string) {
+	st, stateErr := readServerState(absData)
+	svc, svcInstalled := detectInstalledOSService()
+	svcMatches = svcInstalled && sameCleanPath(svc.DataPath, absData)
+	running = stateErr == nil && isProcessAlive(st.PID)
+	addr = defaultListenAddr
+	if stateErr == nil && st.Addr != "" {
+		addr = st.Addr
+	} else if svcMatches && svc.Addr != "" {
+		addr = svc.Addr
+	}
+	if !running && !explicitData {
+		if envURL := strings.TrimSpace(os.Getenv("CLOWDER_API_URL")); envURL != "" {
+			if _, ok := queryServerHealth(envURL); ok {
+				running = true
+				addr = envURL
+			}
+		}
+	}
+	return running, svcMatches, addr
+}
+
+func tryHotHandoverAfterUpdate(newBinPath, addr, absData string, desktopInst *updater.DesktopInstall, restartDesktop bool, backupBin string, out io.Writer) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	res, hoErr := localserver.RequestHandover(ctx, addr, server.HandoverRequest{ExePath: newBinPath, Reason: "clowder update"})
+	cancel()
+	if hoErr != nil {
+		if !errors.Is(hoErr, localserver.ErrHandoverNotSupported) {
+			fmt.Fprintf(out, "提示：热交接未完成（%v），回退到空闲检查重启…\n", hoErr)
+		}
+		return false, nil
+	}
+	printHandoverSummary(out, res)
+	if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
+		if backupBin != "" {
+			fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
+			if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, true, out); rerr != nil {
+				return true, fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
+			}
+			return true, fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
+		}
+		return true, fmt.Errorf("新版本健康检查失败: %w", perr)
+	}
+	if !res.DesktopEmbedded && restartDesktop && desktopInst != nil {
+		fmt.Fprintf(out, "正在重启桌面版（%s）...\n", desktopInst.Path)
+		if err := updater.RestartDesktopApp(desktopInst); err != nil {
+			fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
+		}
+	}
+	return true, nil
+}
+
+func restartUpdatedServerCold(newBinPath, absData, addr, backupBin string, out io.Writer) error {
+	cmd := exec.Command(newBinPath, "restart", "--data", absData, "--force")
+	procutil.HideWindow(cmd)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Run(); err != nil {
+		if backupBin != "" {
+			fmt.Fprintf(out, "警告：新版本重启失败（%v），正在自动回滚至上一版本...\n", err)
+			if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, false, out); rerr != nil {
+				return fmt.Errorf("二进制已更新但重启服务失败（%v），且自动回滚失败: %w", err, rerr)
+			}
+			return fmt.Errorf("新版本重启失败，已自动回滚到上一版本: %w", err)
+		}
+		return fmt.Errorf("二进制已更新，但重启服务失败: %w", err)
+	}
+	if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
+		if backupBin != "" {
+			fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
+			if rerr := rollbackUpdatedBinary(newBinPath, backupBin, addr, absData, false, out); rerr != nil {
+				return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
+			}
+			return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
+		}
+		return fmt.Errorf("新版本健康检查失败: %w", perr)
 	}
 	return nil
 }

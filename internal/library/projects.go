@@ -339,13 +339,38 @@ func (m *Manager) syncProjectInstructions(p *Project, res *SyncResult) {
 	p.InstrFiles = nextRecs
 }
 
+type wantProjectSkill struct {
+	name      string
+	forceCopy bool
+}
+
 func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
-	// Map relPath (e.g. ".agents/skills/lesson") -> {skillName, forceCopy}
-	type wantSkill struct {
-		name      string
-		forceCopy bool
+	wanted := collectWantedProjectSkills(lib, p)
+
+	for _, oldRel := range p.Placed {
+		if _, still := wanted[oldRel]; still {
+			continue
+		}
+		abs := filepath.Join(p.Dir, filepath.FromSlash(oldRel))
+		if !insideProject(p.Dir, abs) {
+			continue
+		}
+		if err := os.RemoveAll(abs); err == nil {
+			res.Changed++
+		}
 	}
-	wanted := map[string]wantSkill{}
+
+	madeSet := map[string]bool{}
+	for _, d := range p.MadeDirs {
+		madeSet[d] = true
+	}
+	nextPlaced := m.placeProjectSkills(p.Dir, wanted, madeSet, res)
+	p.Placed = nextPlaced
+	p.MadeDirs = tidyEmptyProjectSkillDirs(p.Dir, madeSet)
+}
+
+func collectWantedProjectSkills(lib *Library, p *Project) map[string]wantProjectSkill {
+	wanted := map[string]wantProjectSkill{}
 	for skillName, agentIDs := range p.Skills {
 		for _, agentID := range agentIDs {
 			dirRel := lookupProjectSkillsDir(agentID)
@@ -362,60 +387,36 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 			wanted[rel] = cur
 		}
 	}
+	return wanted
+}
 
-	// Remove previously placed skills no longer wanted
-	for _, oldRel := range p.Placed {
-		if _, still := wanted[oldRel]; still {
-			continue
-		}
-		abs := filepath.Join(p.Dir, filepath.FromSlash(oldRel))
-		if !insideProject(p.Dir, abs) {
-			continue
-		}
-		if err := os.RemoveAll(abs); err == nil {
-			res.Changed++
-		}
-	}
-
-	var nextPlaced []string
-	madeSet := map[string]bool{}
-	for _, d := range p.MadeDirs {
-		madeSet[d] = true
-	}
-
+func (m *Manager) placeProjectSkills(projectDir string, wanted map[string]wantProjectSkill, madeSet map[string]bool, res *SyncResult) []string {
 	rels := make([]string, 0, len(wanted))
 	for rel := range wanted {
 		rels = append(rels, rel)
 	}
 	sort.Strings(rels)
 
+	var nextPlaced []string
 	for _, rel := range rels {
 		w := wanted[rel]
 		src := m.skillPath(w.name)
 		if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
-			res.Problems = append(res.Problems, Problem{
-				Scope: p.Dir, Kind: "project", Item: rel, Error: "skill missing from library",
-			})
+			res.Problems = append(res.Problems, Problem{Scope: projectDir, Kind: "project", Item: rel, Error: "skill missing from library"})
 			continue
 		}
-		abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
-		if !insideProject(p.Dir, abs) {
-			res.Problems = append(res.Problems, Problem{
-				Scope: p.Dir, Kind: "project", Item: rel, Error: "path escapes project root",
-			})
+		abs := filepath.Join(projectDir, filepath.FromSlash(rel))
+		if !insideProject(projectDir, abs) {
+			res.Problems = append(res.Problems, Problem{Scope: projectDir, Kind: "project", Item: rel, Error: "path escapes project root"})
 			continue
 		}
-		// Track dirs we create so we can tidy them when empty
 		parentRel := filepath.ToSlash(filepath.Dir(rel))
-		if _, err := os.Stat(filepath.Join(p.Dir, filepath.FromSlash(parentRel))); os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(projectDir, filepath.FromSlash(parentRel))); os.IsNotExist(err) {
 			madeSet[parentRel] = true
 		}
-
 		changed, err := m.placeSkill(src, abs, w.name, w.forceCopy)
 		if err != nil {
-			res.Problems = append(res.Problems, Problem{
-				Scope: p.Dir, Kind: "project", Item: rel, Error: err.Error(),
-			})
+			res.Problems = append(res.Problems, Problem{Scope: projectDir, Kind: "project", Item: rel, Error: err.Error()})
 			continue
 		}
 		if changed {
@@ -423,8 +424,10 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 		}
 		nextPlaced = append(nextPlaced, rel)
 	}
+	return nextPlaced
+}
 
-	// Tidy empty directories we created
+func tidyEmptyProjectSkillDirs(projectDir string, madeSet map[string]bool) []string {
 	var remainingMade []string
 	madeList := make([]string, 0, len(madeSet))
 	for d := range madeSet {
@@ -432,13 +435,12 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 	}
 	sort.Slice(madeList, func(i, j int) bool { return len(madeList[i]) > len(madeList[j]) })
 	for _, d := range madeList {
-		abs := filepath.Join(p.Dir, filepath.FromSlash(d))
+		abs := filepath.Join(projectDir, filepath.FromSlash(d))
 		entries, err := os.ReadDir(abs)
 		if err == nil && len(entries) == 0 {
 			_ = os.Remove(abs)
-			// Also tidy parent hidden dir (.agents / .claude) if now empty
 			parent := filepath.Dir(abs)
-			if parent != filepath.Clean(p.Dir) {
+			if parent != filepath.Clean(projectDir) {
 				if pe, perr := os.ReadDir(parent); perr == nil && len(pe) == 0 {
 					_ = os.Remove(parent)
 				}
@@ -447,52 +449,16 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 			remainingMade = append(remainingMade, d)
 		}
 	}
-	p.Placed = nextPlaced
-	p.MadeDirs = remainingMade
+	return remainingMade
+}
+
+type projectMCPFileTarget struct {
+	format  mcpFormat
+	desired map[string]MCPServer
 }
 
 func (m *Manager) syncProjectMCP(lib *Library, p *Project, res *SyncResult) {
-	serverByName := map[string]MCPServer{}
-	for _, s := range lib.MCP {
-		if !s.Disabled {
-			serverByName[s.Name] = s
-		}
-	}
-
-	// Group desired servers by project MCP relative file
-	type fileTarget struct {
-		format  mcpFormat
-		desired map[string]MCPServer
-	}
-	byRel := map[string]*fileTarget{}
-	for srvName, agentIDs := range p.Servers {
-		srv, ok := serverByName[srvName]
-		if !ok {
-			continue
-		}
-		for _, agentID := range agentIDs {
-			spec, ok := lookupProjectMCPFile(agentID)
-			if !ok {
-				continue
-			}
-			ft, exists := byRel[spec.Rel]
-			if !exists {
-				ft = &fileTarget{format: spec.Format, desired: map[string]MCPServer{}}
-				byRel[spec.Rel] = ft
-			}
-			ft.desired[srvName] = srv
-		}
-	}
-
-	// Include previously written files so removed servers get cleaned up
-	for rel := range p.WroteMCP {
-		if _, ok := byRel[rel]; !ok {
-			// Infer format from known specs
-			fmtKind := inferProjectMCPFormat(rel)
-			byRel[rel] = &fileTarget{format: fmtKind, desired: map[string]MCPServer{}}
-		}
-	}
-
+	byRel := collectProjectMCPTargets(lib, p)
 	if p.WroteMCP == nil {
 		p.WroteMCP = map[string][]string{}
 	}
@@ -511,24 +477,18 @@ func (m *Manager) syncProjectMCP(lib *Library, p *Project, res *SyncResult) {
 		ft := byRel[rel]
 		abs := filepath.Join(p.Dir, filepath.FromSlash(rel))
 		if !insideProject(p.Dir, abs) {
-			res.Problems = append(res.Problems, Problem{
-				Scope: p.Dir, Kind: "project", Item: rel, Error: "path escapes project root",
-			})
+			res.Problems = append(res.Problems, Problem{Scope: p.Dir, Kind: "project", Item: rel, Error: "path escapes project root"})
 			continue
 		}
 		_, statErr := os.Stat(abs)
 		existed := statErr == nil
-
 		owned := map[string]bool{}
 		for _, n := range p.WroteMCP[rel] {
 			owned[n] = true
 		}
-
 		written, changed, err := m.syncMCPFile(abs, ft.format, ft.desired, owned, false)
 		if err != nil {
-			res.Problems = append(res.Problems, Problem{
-				Scope: p.Dir, Kind: "project", Item: rel, Error: err.Error(),
-			})
+			res.Problems = append(res.Problems, Problem{Scope: p.Dir, Kind: "project", Item: rel, Error: err.Error()})
 			continue
 		}
 		if changed {
@@ -554,6 +514,40 @@ func (m *Manager) syncProjectMCP(lib *Library, p *Project, res *SyncResult) {
 	}
 	sort.Strings(nextMade)
 	p.MadeFiles = nextMade
+}
+
+func collectProjectMCPTargets(lib *Library, p *Project) map[string]*projectMCPFileTarget {
+	serverByName := map[string]MCPServer{}
+	for _, s := range lib.MCP {
+		if !s.Disabled {
+			serverByName[s.Name] = s
+		}
+	}
+	byRel := map[string]*projectMCPFileTarget{}
+	for srvName, agentIDs := range p.Servers {
+		srv, ok := serverByName[srvName]
+		if !ok {
+			continue
+		}
+		for _, agentID := range agentIDs {
+			spec, ok := lookupProjectMCPFile(agentID)
+			if !ok {
+				continue
+			}
+			ft, exists := byRel[spec.Rel]
+			if !exists {
+				ft = &projectMCPFileTarget{format: spec.Format, desired: map[string]MCPServer{}}
+				byRel[spec.Rel] = ft
+			}
+			ft.desired[srvName] = srv
+		}
+	}
+	for rel := range p.WroteMCP {
+		if _, ok := byRel[rel]; !ok {
+			byRel[rel] = &projectMCPFileTarget{format: inferProjectMCPFormat(rel), desired: map[string]MCPServer{}}
+		}
+	}
+	return byRel
 }
 
 func inferProjectMCPFormat(rel string) mcpFormat {
