@@ -239,7 +239,7 @@ function ApprovalCard({ approval, agents, onResolve }: Props) {
       {isPending ? (
         approval.kind === "decision" ? (
           <div className="inline-apr-foot">
-            <span className="inline-apr-gate-hint" aria-live="polite">
+            <span className={`inline-apr-gate-hint${excess > 0 ? " is-over" : ""}`} aria-live="polite">
               {excess > 0
                 ? L(`已超出 ${excess} 字（上限 500 字）`, `${excess} over the 500 character limit`)
                 : count > 0 && L("跳过不发送草稿", "Skipping discards the draft")}

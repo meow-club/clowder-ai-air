@@ -19,9 +19,13 @@
 
 .inline-apr-head-left {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
+}
+
+.inline-apr-head-left > .agent-avatar-wrap {
+  margin-top: max(0px, calc(0.7rem - 8px));
 }
 
 .inline-apr-title {
@@ -283,6 +287,7 @@
   color: var(--blue);
 }
 
+.inline-apr-gate-hint.is-over,
 .inline-apr-note-box.is-over .inline-apr-note-ico {
   color: var(--danger);
 }

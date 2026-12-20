@@ -1294,7 +1294,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           : body.decision === "approve"
             ? L("已批准", "Approved")
             : apr.kind === "decision"
-              ? body.reason?.trim() ? L("已回复", "Replied") : L("已跳过", "Skipped")
+              ? body.reason?.trim() ? L("已回复", "Responded") : L("已跳过", "Skipped")
               : L("已拒绝", "Rejected"),
       );
       await refreshAllHostsInbox();
@@ -2489,7 +2489,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       <span className="m-inbox-host">
                         {entry.hostName} · {entry.topicTitle}
                       </span>
-                      <span className={`m-inbox-kind${entry.kind === "error" ? " is-err" : ""}`}>
+                      <span className={pending ? "m-inbox-topic-link" : `m-inbox-kind${entry.kind === "error" ? " is-err" : ""}`}>
                         {pending ? L("进入话题 ›", "Open topic ›") : entry.badgeLabel}
                       </span>
                     </button>

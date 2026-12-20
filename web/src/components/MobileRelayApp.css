@@ -871,8 +871,13 @@
 }
 
 .m-inbox-card > .inline-apr-card {
-  background: transparent;
-  padding: 0;
+  padding: 11px;
+}
+
+.m-inbox-topic-link {
+  color: var(--blue);
+  font-size: 0.82143rem;
+  flex-shrink: 0;
 }
 
 /* Pairing & Device Rows */
