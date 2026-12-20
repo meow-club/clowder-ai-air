@@ -28,6 +28,29 @@
   margin-bottom: 0;
 }
 
+.md-root::after {
+  content: "";
+  display: table;
+  clear: both;
+}
+
+/* HTML align attribute parity (e.g. <p align="center">, <div align="center">, <h1 align="center">) */
+.md-root [align="center"] {
+  text-align: center;
+}
+
+.md-root [align="right"] {
+  text-align: right;
+}
+
+.md-root [align="left"] {
+  text-align: left;
+}
+
+.md-root [id] {
+  scroll-margin-top: 16px;
+}
+
 /* Headings */
 .md-root h1,
 .md-root h2,
@@ -126,19 +149,58 @@
   border-bottom-color: var(--blue-hover);
 }
 
-:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:is([href^="http://" i], [href^="https://" i]) {
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:not(.md-link-media):is([href^="http://" i], [href^="https://" i]) {
   color: var(--blue-hover);
   overflow-wrap: anywhere;
   border-bottom-color: color-mix(in srgb, currentColor 55%, transparent);
 }
 
-:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:is([href^="http://" i], [href^="https://" i]):hover {
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:not(.md-link-media):is([href^="http://" i], [href^="https://" i]):hover {
   border-bottom-color: currentColor;
 }
 
 :is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:is([href^="http://" i], [href^="https://" i]):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
+}
+
+.md-root a.md-link-media {
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 0;
+  border-bottom: none;
+  text-decoration: none;
+}
+
+.md-root a.md-link-media:hover {
+  border-bottom: none;
+}
+
+/* Screen-reader-only utility (e.g. GFM footnotes heading) & footnotes section */
+.md-root .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.md-root section.footnotes {
+  margin-top: 1.4em;
+  padding-top: 0.75em;
+  border-top: 1px solid var(--hairline);
+  font-size: 0.9em;
+  color: var(--ink-2);
+}
+
+.md-root a[data-footnote-ref],
+.md-root a[data-footnote-backref] {
+  border-bottom: none;
+  text-decoration: none;
 }
 
 /* Lists & GFM task lists */
@@ -548,16 +610,39 @@ button.md-loop-ref:hover {
   text-overflow: ellipsis;
 }
 
-/* Images */
+/* Images: inline-block by default (GitHub parity for badges, <p align="center">, and explicit width/height) */
 .md-img {
-  display: block;
+  display: inline-block;
+  vertical-align: middle;
   max-width: 100%;
-  max-height: 440px;
-  margin: 0.65em 0;
-  border-radius: 8px;
+  height: auto;
   object-fit: contain;
   cursor: zoom-in;
-  background: var(--subtle);
+  margin: 2px 0;
+}
+
+.md-root p > .md-img:only-child,
+.md-root p > picture:only-child .md-img {
+  border-radius: 6px;
+}
+
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root .md-img:not([width]):not([height]) {
+  max-height: 440px;
+}
+
+.md-img.is-linked,
+.md-root a .md-img {
+  cursor: inherit;
+}
+
+.md-img[align="left"] {
+  float: left;
+  margin: 0.25em 1em 0.75em 0;
+}
+
+.md-img[align="right"] {
+  float: right;
+  margin: 0.25em 0 0.75em 1em;
 }
 
 /* KaTeX math tuning */
@@ -1084,111 +1169,4 @@ button.md-loop-ref:hover {
   font-size: 0.82143rem;
   color: var(--ink-3);
   border-top: 1px solid var(--hairline);
-}
-
-/* Syntax Highlighting (highlight.js) — Quiet Paper Light & Notion Dark */
-.hljs {
-  color: var(--ink-strong);
-}
-
-.hljs-comment,
-.hljs-quote {
-  color: #8b8982;
-  font-style: italic;
-}
-
-.hljs-keyword,
-.hljs-selector-tag,
-.hljs-subst,
-.hljs-meta .hljs-keyword {
-  color: #9e3262;
-}
-
-.hljs-string,
-.hljs-doctag,
-.hljs-regexp,
-.hljs-addition {
-  color: #0f7b6c;
-}
-
-.hljs-number,
-.hljs-literal,
-.hljs-variable,
-.hljs-template-variable,
-.hljs-tag .hljs-attr {
-  color: #b45309;
-}
-
-.hljs-title,
-.hljs-section,
-.hljs-selector-id,
-.hljs-function .hljs-title,
-.hljs-title.function_ {
-  color: #1d64b8;
-}
-
-.hljs-type,
-.hljs-class .hljs-title,
-.hljs-title.class_,
-.hljs-built_in {
-  color: #6b4fbb;
-}
-
-.hljs-attr,
-.hljs-attribute,
-.hljs-name,
-.hljs-property {
-  color: #2b5c8f;
-}
-
-.hljs-deletion {
-  color: #c63636;
-}
-
-:root[data-theme="dark"] .hljs-comment,
-:root[data-theme="dark"] .hljs-quote {
-  color: #7c7a74;
-}
-
-:root[data-theme="dark"] .hljs-keyword,
-:root[data-theme="dark"] .hljs-selector-tag,
-:root[data-theme="dark"] .hljs-subst {
-  color: #e07ca4;
-}
-
-:root[data-theme="dark"] .hljs-string,
-:root[data-theme="dark"] .hljs-doctag,
-:root[data-theme="dark"] .hljs-regexp,
-:root[data-theme="dark"] .hljs-addition {
-  color: #64c4b2;
-}
-
-:root[data-theme="dark"] .hljs-number,
-:root[data-theme="dark"] .hljs-literal,
-:root[data-theme="dark"] .hljs-variable,
-:root[data-theme="dark"] .hljs-template-variable {
-  color: #e8b05c;
-}
-
-:root[data-theme="dark"] .hljs-title,
-:root[data-theme="dark"] .hljs-section,
-:root[data-theme="dark"] .hljs-title.function_ {
-  color: #72b4f5;
-}
-
-:root[data-theme="dark"] .hljs-type,
-:root[data-theme="dark"] .hljs-title.class_,
-:root[data-theme="dark"] .hljs-built_in {
-  color: #b59cf5;
-}
-
-:root[data-theme="dark"] .hljs-attr,
-:root[data-theme="dark"] .hljs-attribute,
-:root[data-theme="dark"] .hljs-name,
-:root[data-theme="dark"] .hljs-property {
-  color: #8cc4f0;
-}
-
-:root[data-theme="dark"] .hljs-deletion {
-  color: #ff8a80;
 }

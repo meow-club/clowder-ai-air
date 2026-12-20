@@ -73,8 +73,16 @@ import { useFileActions, type FileActionsContextValue } from "../FileContextMenu
 import { useTopicLinkContext } from "../TopicLinkContext";
 import type { OpenWork } from "../MessageWorkCard";
 import { RelayImage } from "../RelayImage";
+import { relayClient } from "../../lib/relayClient";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
+import {
+  findAnchorTargetInRoot,
+  isMediaOnlyHastElement,
+  rehypeGithubHeadingSlugs,
+  resolveImageSrcSet,
+  type HastLikeNode,
+} from "./githubCompat";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
 import { TableBlock } from "./TableBlock";
 import { parseCodePathRef, preprocessMarkdown } from "./preprocess";
@@ -97,8 +105,11 @@ export interface MarkdownContentProps {
 
 // Allow safe rich HTML elements (details/summary/kbd/mark/sub/sup/task checkbox) and math classes
 // before rehype-katex transforms math nodes into KaTeX DOM.
+// `clobberPrefix: ""` prevents double-prefixing GFM footnote IDs (`user-content-user-content-fn-*`)
+// since remark-rehype already prefixes footnote IDs and anchor lookups are scoped to `.md-root`.
 const sanitizeSchema = {
   ...defaultSchema,
+  clobberPrefix: "",
   tagNames: [
     ...(defaultSchema.tagNames ?? []),
     "details",
@@ -422,6 +433,7 @@ interface MarkdownRenderContext {
   fileActions: FileActionsContextValue | null;
   onOpenLightbox?: (img: LightboxImageItem) => void;
   setLightboxImg: (img: LightboxImageItem | null) => void;
+  rootRef: MutableRefObject<HTMLDivElement | null>;
 }
 
 const InsideLinkContext = createContext(false);
@@ -431,6 +443,7 @@ const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"
   rehypeRaw,
   rehypeNormalizeLocalFileHrefs,
   [rehypeSanitize, sanitizeSchema],
+  rehypeGithubHeadingSlugs,
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];
 
@@ -546,19 +559,19 @@ function createMarkdownComponents(
       );
     },
 
-    p({ children }) {
-      return <p>{decorateMentions(children, ctxRef.current)}</p>;
+    p({ node: _node, children, ...rest }) {
+      return <p {...rest}>{decorateMentions(children, ctxRef.current)}</p>;
     },
 
-    li({ children, className }) {
+    li({ node: _node, children, ...rest }) {
       return (
-        <li className={className}>
+        <li {...rest}>
           {decorateMentions(children, ctxRef.current)}
         </li>
       );
     },
 
-    blockquote({ children }) {
+    blockquote({ node: _node, children, ...rest }) {
       const alert = extractGitHubAlert(children);
       if (alert) {
         const Icon = ALERT_ICONS[alert.kind];
@@ -573,16 +586,21 @@ function createMarkdownComponents(
           </div>
         );
       }
-      return <blockquote>{children}</blockquote>;
+      return <blockquote {...rest}>{children}</blockquote>;
     },
 
     table({ children }) {
       return <TableBlock>{children}</TableBlock>;
     },
 
-    a({ href, children, title }) {
+    a({ node, href, children, title, className, ...rest }) {
       const ctx = ctxRef.current;
       const classified = classifyMarkdownHref(href);
+      const mediaOnly = isMediaOnlyHastElement(node as HastLikeNode | undefined);
+      const mergedClass = [className, mediaOnly ? "md-link-media" : ""]
+        .filter(Boolean)
+        .join(" ") || undefined;
+
       if (classified.kind === "topic") {
         return (
           <InsideLinkContext.Provider value={true}>
@@ -603,18 +621,43 @@ function createMarkdownComponents(
           : classified.fileRef;
         const parsed = parseLocalFileRef(fileRef);
         const mediaKind = classifyFileRefMediaKind(fileRef);
+        const fileTitle =
+          title ||
+          ctx.L(
+            `点击打开 ${parsed.displayPath}（右键更多操作）`,
+            `Open ${parsed.displayPath} (right-click for more)`,
+          );
+        if (mediaOnly) {
+          return (
+            <InsideLinkContext.Provider value={true}>
+              <a
+                {...rest}
+                href={href}
+                className={mergedClass}
+                title={fileTitle}
+                onClick={(e) => {
+                  e.preventDefault();
+                  ctx.onOpenFile?.(fileRef);
+                }}
+                onContextMenu={(e) => {
+                  ctx.fileActions?.openContextMenu(e, {
+                    fileRef,
+                    label: extractText(children) || parsed.basename,
+                    isDir: mediaKind === "dir",
+                  });
+                }}
+              >
+                {children}
+              </a>
+            </InsideLinkContext.Provider>
+          );
+        }
         return (
           <InsideLinkContext.Provider value={true}>
             <button
               type="button"
               className="md-file-ref is-link"
-              title={
-                title ||
-                ctx.L(
-                  `点击打开 ${parsed.displayPath}（右键更多操作）`,
-                  `Open ${parsed.displayPath} (right-click for more)`,
-                )
-              }
+              title={fileTitle}
               onClick={() => ctx.onOpenFile?.(fileRef)}
               onContextMenu={(e) => {
                 ctx.fileActions?.openContextMenu(e, {
@@ -633,7 +676,19 @@ function createMarkdownComponents(
       if (classified.kind === "anchor") {
         return (
           <InsideLinkContext.Provider value={true}>
-            <a href={href} title={title}>
+            <a
+              {...rest}
+              href={href}
+              className={mergedClass}
+              title={title}
+              onClick={(e) => {
+                const target = findAnchorTargetInRoot(ctx.rootRef.current, href);
+                if (target) {
+                  e.preventDefault();
+                  target.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
+              }}
+            >
               {children}
             </a>
           </InsideLinkContext.Provider>
@@ -642,7 +697,9 @@ function createMarkdownComponents(
       return (
         <InsideLinkContext.Provider value={true}>
           <a
+            {...rest}
             href={href}
+            className={mergedClass}
             title={
               title ||
               (href ? ctx.L(`${href}（右键更多操作）`, `${href} (right-click for more)`) : undefined)
@@ -663,7 +720,20 @@ function createMarkdownComponents(
       );
     },
 
-    img({ src, alt, title }) {
+    source({ node: _node, srcSet, ...rest }) {
+      const ctx = ctxRef.current;
+      const resolvedSrcSet = resolveImageSrcSet(
+        srcSet,
+        ctx.topicId,
+        ctx.basePath,
+        relayClient.isRemoteMode(),
+      );
+      if (!resolvedSrcSet) return null;
+      return <source {...rest} srcSet={resolvedSrcSet} />;
+    },
+
+    img({ node: _node, src, alt, title, width, height, className, ...rest }) {
+      const insideLink = useContext(InsideLinkContext);
       const ctx = ctxRef.current;
       const resolved = resolveMarkdownImageSrc(src, ctx.topicId, ctx.basePath);
       if (!resolved) return null;
@@ -680,19 +750,25 @@ function createMarkdownComponents(
           ctx.setLightboxImg(payload);
         }
       };
+      const imgClass = ["md-img", insideLink ? "is-linked" : "", className]
+        .filter(Boolean)
+        .join(" ");
       return (
         <RelayImage
+          {...rest}
           src={resolved.url}
           alt={alt ?? ""}
+          width={width}
+          height={height}
           title={
             title ||
-            (resolved.localFileRef || isRemoteImg
+            (!insideLink && (resolved.localFileRef || isRemoteImg)
               ? ctx.L("点击放大预览（右键更多操作）", "Click to zoom (right-click for more)")
               : undefined)
           }
           loading="lazy"
-          className="md-img"
-          onClick={openLightbox}
+          className={imgClass}
+          onClick={insideLink ? undefined : openLightbox}
           onContextMenu={(e) => {
             if (resolved.localFileRef) {
               ctx.fileActions?.openContextMenu(e, {
@@ -732,6 +808,7 @@ function MarkdownContentInner({
 }: MarkdownContentProps) {
   const { L, isEn, resolvedLocale } = useI18n();
   const [lightboxImg, setLightboxImg] = useState<LightboxImageItem | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const fileActions = useFileActions();
   const topicLinkCtx = useTopicLinkContext();
 
@@ -782,6 +859,7 @@ function MarkdownContentInner({
     fileActions,
     onOpenLightbox,
     setLightboxImg,
+    rootRef,
   });
   ctxRef.current = {
     topicId,
@@ -802,6 +880,7 @@ function MarkdownContentInner({
     fileActions,
     onOpenLightbox,
     setLightboxImg,
+    rootRef,
   };
 
   const components = useMemo(
@@ -815,7 +894,7 @@ function MarkdownContentInner({
   if (preprocessed.segments.length === 0) return null;
 
   return (
-    <div className={`md-root${compact ? " is-compact" : ""}`}>
+    <div ref={rootRef} className={`md-root${compact ? " is-compact" : ""}`}>
       {preprocessed.segments.map((seg, idx) => {
         if (seg.kind === "visual") {
           return (
