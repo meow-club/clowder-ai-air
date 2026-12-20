@@ -752,7 +752,7 @@ export function GeneralSettingsTab({
       )}
 
       <div className="inset-group">
-        <FontSettingsGroup uiStyle={uiStyle} fonts={fonts} />
+        <FontSettingsGroup fonts={fonts} />
 
         <div className="inset-div" />
 
@@ -1479,14 +1479,11 @@ export function GeneralSettingsTab({
 }
 
 function FontSettingsGroup({
-  uiStyle,
   fonts,
 }: {
-  uiStyle: UIStyle;
   fonts: typeof defaultFonts;
 }) {
   const { L } = useI18n();
-  const codeSize = Math.max(11, fonts.content - 2);
   const rows: Array<{
     field: "ui" | "content";
     title: string;
@@ -1522,33 +1519,6 @@ function FontSettingsGroup({
 
   return (
     <>
-      <div className="font-preview-wrap">
-        <div className="font-preview-stage">
-          <div className="font-preview-av" aria-hidden="true">
-            {uiStyle === "catcafe" ? (
-              <Cat size={12} strokeWidth={2.2} />
-            ) : (
-              <Terminal size={12} strokeWidth={2.2} />
-            )}
-          </div>
-          <div className="font-preview-body">
-            <div className="font-preview-meta">
-              <span className="font-preview-author">
-                {uiStyle === "catcafe" ? L("斑斑", "Banban") : "Antigravity"}
-              </span>
-              <span className="font-preview-badge">
-                {L(`正文 ${fonts.content}px · 代码 ${codeSize}px`, `Body ${fonts.content}px · Code ${codeSize}px`)}
-              </span>
-            </div>
-            <div className="font-preview-text">
-              {L("字号修改即时生效，行内代码 ", "Changes apply immediately, and inline code ")}
-              <code className="font-preview-code">x = 42</code>
-              {L(" 随正文自动缩放。", " scales with body text.")}
-            </div>
-          </div>
-        </div>
-      </div>
-
       {rows.map((row, idx) => {
         const value = fonts[row.field];
         const pct = ((value - row.min) / (row.max - row.min)) * 100;
