@@ -38,6 +38,7 @@ type Hub struct {
 	daemons  map[string]*hubDaemon
 	clients  map[*hubClient]struct{}
 	sessions map[string]*hubSession // sessionId -> route
+	invites  *blindInviteStore
 }
 
 type hubDaemon struct {
@@ -73,6 +74,7 @@ func NewHub(token string, webFS fs.FS, version string) *Hub {
 		daemons:  make(map[string]*hubDaemon),
 		clients:  make(map[*hubClient]struct{}),
 		sessions: make(map[string]*hubSession),
+		invites:  newBlindInviteStore(),
 	}
 }
 
@@ -83,6 +85,9 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/health", h.handleHealth)
 	mux.HandleFunc("GET /relay/daemon", h.handleDaemonWS)
 	mux.HandleFunc("GET /relay/client", h.handleClientWS)
+	mux.HandleFunc("PUT /relay/invites/{id}", h.handlePutBlindInvite)
+	mux.HandleFunc("GET /relay/invites/{id}", h.handleGetBlindInvite)
+	mux.HandleFunc("DELETE /relay/invites/{id}", h.handleDeleteBlindInvite)
 	if h.webFS != nil {
 		mux.Handle("/", h.staticWebHandler())
 	} else {

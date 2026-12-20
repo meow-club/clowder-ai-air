@@ -2,9 +2,11 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  PawPrint,
   Plus,
   QrCode,
   RefreshCw,
+  Share2,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,6 +31,31 @@ interface FriendsViewProps {
 }
 
 const ME_SELECTION = "__me__";
+
+const RE_SHORT_INVITE =
+  /(?:^|[^A-Z0-9])CAT[\s\-·–—]?([23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4})[\s\-·–—]?([23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4})(?:$|[^A-Z0-9])/i;
+const RE_COMPACT_INVITE = /clowder-f2:\/\/([A-Za-z0-9_-]+)/i;
+const RE_LEGACY_INVITE = /clowder-friend:\/\/v1\?d=([A-Za-z0-9_-]+)/i;
+
+function detectInviteInput(raw: string): {
+  kind: "empty" | "short" | "compact" | "legacy" | "unknown";
+  normalized: string;
+} {
+  const s = raw.trim();
+  if (!s) return { kind: "empty", normalized: "" };
+  const compactMatch = s.match(RE_COMPACT_INVITE);
+  if (compactMatch) return { kind: "compact", normalized: `clowder-f2://${compactMatch[1]}` };
+  const legacyMatch = s.match(RE_LEGACY_INVITE);
+  if (legacyMatch) return { kind: "legacy", normalized: `clowder-friend://v1?d=${legacyMatch[1]}` };
+  const shortMatch = s.match(RE_SHORT_INVITE);
+  if (shortMatch) {
+    return {
+      kind: "short",
+      normalized: `CAT-${shortMatch[1].toUpperCase()}-${shortMatch[2].toUpperCase()}`,
+    };
+  }
+  return { kind: "unknown", normalized: s };
+}
 
 function shellQuote(raw: string): string {
   return "'" + raw.replace(/'/g, "'\\''") + "'";
@@ -87,6 +114,8 @@ export function FriendsView({
 
   // Invite & Add dialogs
   const [inviteModal, setInviteModal] = useState<FriendActiveInvite | null>(null);
+  const [inviteViewMode, setInviteViewMode] = useState<"short" | "offline">("short");
+  const [inviteCopied, setInviteCopied] = useState(false);
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addCode, setAddCode] = useState("");
@@ -232,12 +261,46 @@ export function FriendsView({
     try {
       const inv = await api.createFriendInvite();
       setInviteModal(inv);
+      setInviteViewMode(inv.mode === "short" && inv.shortCode ? "short" : "offline");
+      setInviteCopied(false);
     } catch (err) {
       flashNotice(err instanceof Error ? err.message : L("生成邀请码失败", "Failed to create invite"), true);
     } finally {
       setCreatingInvite(false);
     }
   }, [flashNotice, L]);
+
+  useEffect(() => {
+    if (!inviteCopied) return;
+    const timer = window.setTimeout(() => setInviteCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [inviteCopied]);
+
+  const activeInviteDisplay = useMemo(() => {
+    if (!inviteModal) return null;
+    const hasShort = Boolean(inviteModal.shortCode);
+    const showingShort = hasShort && inviteViewMode === "short";
+    const code = showingShort
+      ? inviteModal.shortCode!
+      : inviteModal.offlineCode || inviteModal.code;
+    const rawSvg = showingShort
+      ? inviteModal.qrSvg || ""
+      : inviteModal.offlineQrSvg || inviteModal.qrSvg || "";
+    const qrDataUrl = rawSvg
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`
+      : "";
+    const showCenterBadge = showingShort && Boolean(inviteModal.qrHasCenter);
+    const hasOfflineAlternative = hasShort && Boolean(inviteModal.offlineCode);
+    return {
+      showingShort,
+      code,
+      qrDataUrl,
+      showCenterBadge,
+      hasOfflineAlternative,
+    };
+  }, [inviteModal, inviteViewMode]);
+
+  const detectedAddInvite = useMemo(() => detectInviteInput(addCode), [addCode]);
 
   const handleCopyText = useCallback(
     async (text: string, okText: string) => {
@@ -978,12 +1041,19 @@ export function FriendsView({
         </div>
       </section>
 
-      {/* One-time Invite Code Dialog */}
-      {inviteModal && (
+      {/* One-time Invite Pass Ticket Dialog (C3) */}
+      {inviteModal && activeInviteDisplay && (
         <div className="friends-modal-scrim" onClick={() => setInviteModal(null)}>
-          <div className="friends-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="friends-modal friends-modal-pass" onClick={(e) => e.stopPropagation()}>
             <div className="friends-modal-head">
-              <h3 className="friends-modal-title">{L("一次性好友邀请码", "One-Time Friend Invite")}</h3>
+              <div className="friends-modal-title-wrap">
+                <span className="friends-brand-emblem" aria-hidden="true">
+                  <img src="/icon-192.png" alt="" />
+                </span>
+                <h3 className="friends-modal-title">
+                  {L("猫咖好友通行证", "Clowder Friend Pass")}
+                </h3>
+              </div>
               <button
                 type="button"
                 className="friends-btn friends-btn-ghost"
@@ -994,52 +1064,180 @@ export function FriendsView({
               </button>
             </div>
             <div className="friends-modal-body">
-              <p className="friends-modal-desc">
-                {L(
-                  "发给朋友粘贴添加即可完成双向加密握手；24 小时后或使用一次自动失效。",
-                  "Share with your friend to complete an E2EE handshake. Expires in 24h or after one use.",
-                )}
-              </p>
-              <div className="friends-code-box">{inviteModal.code}</div>
-              <div className="friends-sec-label">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  {L("对方可见：", "Exposed:")}
-                  <span className="friends-cat-stack">
-                    {inviteModal.exposedCats.map((c) => (
-                      <span key={c.id || c.name} title={c.name}>
-                        <AgentAvatar agent={friendCatToAgent(c)} size={AVATAR_SIZE.compact} />
-                      </span>
-                    ))}
+              <div className="friends-pass-ticket">
+                <div className="friends-pass-main">
+                  <span className="friends-pass-watermark" aria-hidden="true">
+                    <PawPrint size={38} strokeWidth={1.5} />
                   </span>
-                </span>
-                <span>
-                  {inviteModal.lanAddrs.length > 0
-                    ? L("含内网地址 + 官方中继", "LAN + Relay included")
-                    : L("通过官方中继握手", "Handshake via relay")}
-                </span>
+
+                  <div className="friends-pass-top">
+                    <span className="friends-pass-brand">
+                      <PawPrint size={12.5} strokeWidth={2.1} />
+                      <span>CLOWDER PASS</span>
+                    </span>
+                    <span
+                      className={`friends-link-pill ${
+                        activeInviteDisplay.showingShort ? "is-lan" : "is-offline"
+                      }`}
+                    >
+                      <span className="friends-link-pill-dot" />
+                      <span>
+                        {activeInviteDisplay.showingShort
+                          ? inviteModal.lanAddrs.length > 0
+                            ? L("内网 + 中继", "LAN + Relay")
+                            : L("官方中继", "Blind Relay")
+                          : L("离线码", "Offline Code")}
+                      </span>
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="friends-pass-code-btn"
+                    title={L("点击复制邀请码", "Click to copy invite code")}
+                    onClick={() => {
+                      setInviteCopied(true);
+                      void handleCopyText(
+                        activeInviteDisplay.code,
+                        L("一次性邀请码已复制（24h 有效）", "Invite code copied (valid 24h)"),
+                      );
+                    }}
+                  >
+                    <div
+                      className={`friends-pass-code-text${
+                        activeInviteDisplay.showingShort ? "" : " is-offline"
+                      }`}
+                    >
+                      {activeInviteDisplay.code}
+                    </div>
+                    <div className={`friends-pass-code-hint${inviteCopied ? " is-copied" : ""}`}>
+                      {inviteCopied ? (
+                        <>
+                          <Check size={12} strokeWidth={2.3} />
+                          <span>{L("已复制到剪贴板", "Copied to clipboard")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={12} strokeWidth={1.9} />
+                          <span>{L("点击复制短码 · 24h 一次有效", "Click to copy · 24h single-use")}</span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="friends-pass-bottom">
+                    <span className="friends-pass-host">
+                      <span className="friends-cat-stack">
+                        {inviteModal.exposedCats.slice(0, 4).map((c) => (
+                          <span key={c.id || c.name} title={c.name}>
+                            <AgentAvatar agent={friendCatToAgent(c)} size={AVATAR_SIZE.compact} />
+                          </span>
+                        ))}
+                      </span>
+                      <span className="friends-pass-host-name">
+                        {inviteModal.displayName}
+                        {inviteModal.exposedCats.length > 0
+                          ? L(` · ${inviteModal.exposedCats.length} 只猫`, ` · ${inviteModal.exposedCats.length} cats`)
+                          : ""}
+                      </span>
+                    </span>
+                    <span className="friends-pass-e2ee">E2EE</span>
+                  </div>
+                </div>
+
+                {activeInviteDisplay.qrDataUrl && (
+                  <div className="friends-pass-stub">
+                    <div className="friends-pass-qr-box">
+                      <img
+                        src={activeInviteDisplay.qrDataUrl}
+                        alt={L("好友邀请二维码", "Friend invite QR code")}
+                        className="friends-pass-qr-img"
+                      />
+                      {activeInviteDisplay.showCenterBadge && (
+                        <span className="friends-pass-qr-center" aria-hidden="true">
+                          <img src="/icon-192.png" alt="" />
+                        </span>
+                      )}
+                    </div>
+                    <span className="friends-pass-qr-cap">{L("当面扫码", "Scan in person")}</span>
+                  </div>
+                )}
               </div>
-              <div className="friends-modal-foot">
-                <button
-                  type="button"
-                  className="friends-btn friends-btn-ghost"
-                  onClick={() => setInviteModal(null)}
-                >
-                  {L("关闭", "Close")}
-                </button>
-                <button
-                  type="button"
-                  className="friends-btn friends-btn-primary"
-                  onClick={() => {
-                    void handleCopyText(
-                      inviteModal.code,
-                      L("一次性邀请码已复制（24h 有效）", "Invite code copied (valid 24h)"),
-                    );
-                    setInviteModal(null);
-                  }}
-                >
-                  <Copy size={13} strokeWidth={1.85} />
-                  <span>{L("复制邀请码", "Copy Invite")}</span>
-                </button>
+
+              <div className="friends-modal-foot friends-pass-foot">
+                <div className="friends-pass-foot-left">
+                  <button
+                    type="button"
+                    className="friends-btn friends-btn-ghost"
+                    disabled={creatingInvite}
+                    onClick={() => void handleOpenInvite()}
+                  >
+                    <RefreshCw
+                      size={12.5}
+                      strokeWidth={1.9}
+                      className={creatingInvite ? "is-spinning" : undefined}
+                    />
+                    <span>{creatingInvite ? L("生成中…", "Rotating…") : L("换一个", "Rotate")}</span>
+                  </button>
+                  {activeInviteDisplay.hasOfflineAlternative && (
+                    <button
+                      type="button"
+                      className="friends-pass-mode-link"
+                      onClick={() => {
+                        setInviteCopied(false);
+                        setInviteViewMode((m) => (m === "short" ? "offline" : "short"));
+                      }}
+                    >
+                      {activeInviteDisplay.showingShort
+                        ? L("离线码", "Offline")
+                        : L("切短码", "Short code")}
+                    </button>
+                  )}
+                </div>
+                <div className="friends-pass-foot-right">
+                  <button
+                    type="button"
+                    className="friends-btn friends-btn-soft"
+                    onClick={() => {
+                      const msg = L(
+                        `来我的猫咖串门，在「好友 → 添加」粘贴邀请码：${activeInviteDisplay.code}`,
+                        `Join my Clowder! Paste this invite in Friends → Add: ${activeInviteDisplay.code}`,
+                      );
+                      setInviteCopied(true);
+                      void handleCopyText(
+                        msg,
+                        L("已复制带邀请语的消息，直接发微信/飞书即可", "Invite message copied"),
+                      );
+                    }}
+                  >
+                    <Share2 size={12.5} strokeWidth={1.9} />
+                    <span>{L("带邀请语", "With Note")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="friends-btn friends-btn-primary"
+                    onClick={() => {
+                      setInviteCopied(true);
+                      void handleCopyText(
+                        activeInviteDisplay.code,
+                        L("一次性邀请码已复制（24h 有效）", "Invite code copied (valid 24h)"),
+                      );
+                    }}
+                  >
+                    {inviteCopied ? (
+                      <Check size={13} strokeWidth={2.2} />
+                    ) : (
+                      <Copy size={13} strokeWidth={1.85} />
+                    )}
+                    <span>
+                      {inviteCopied
+                        ? L("已复制", "Copied")
+                        : activeInviteDisplay.showingShort
+                          ? L("复制短码", "Copy Code")
+                          : L("复制离线码", "Copy Offline")}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1064,16 +1262,63 @@ export function FriendsView({
             <div className="friends-modal-body">
               <p className="friends-modal-desc">
                 {L(
-                  "粘贴朋友发来的一次性邀请码，自动按「内网优先 → 腾讯云中继」完成双向公钥握手。",
-                  "Paste your friend's invite code to complete an E2EE handshake (LAN first, relay fallback).",
+                  "输入短码或直接粘贴朋友发来的整段邀请消息，自动按「内网优先 → 官方中继」完成双向加密握手。",
+                  "Enter a short code or paste the invite message to complete an E2EE handshake (LAN first, relay fallback).",
                 )}
               </p>
-              <textarea
-                className="friends-textarea"
-                value={addCode}
-                onChange={(e) => setAddCode(e.target.value)}
-                placeholder="clowder-friend://v1?d=..."
-              />
+              <div className="friends-add-code-card">
+                <textarea
+                  className={`friends-add-input${
+                    detectedAddInvite.kind === "short" ? " is-short" : ""
+                  }`}
+                  rows={detectedAddInvite.kind === "compact" || detectedAddInvite.kind === "legacy" ? 3 : 2}
+                  value={addCode}
+                  onChange={(e) => setAddCode(e.target.value)}
+                  placeholder={L("CAT-7K9P-X3M2，或粘贴整段邀请消息", "CAT-7K9P-X3M2 or paste invite message")}
+                  spellCheck={false}
+                />
+                <div
+                  className={`friends-add-detect${
+                    detectedAddInvite.kind === "short" ||
+                    detectedAddInvite.kind === "compact" ||
+                    detectedAddInvite.kind === "legacy"
+                      ? " is-ok"
+                      : ""
+                  }`}
+                >
+                  {detectedAddInvite.kind === "short" && (
+                    <>
+                      <Check size={12} strokeWidth={2.2} />
+                      <span>
+                        {L(
+                          `已识别猫咖短码：${detectedAddInvite.normalized}`,
+                          `Detected short code: ${detectedAddInvite.normalized}`,
+                        )}
+                      </span>
+                    </>
+                  )}
+                  {detectedAddInvite.kind === "compact" && (
+                    <>
+                      <Check size={12} strokeWidth={2.2} />
+                      <span>{L("已识别精简离线邀请码", "Detected compact offline invite")}</span>
+                    </>
+                  )}
+                  {detectedAddInvite.kind === "legacy" && (
+                    <>
+                      <Check size={12} strokeWidth={2.2} />
+                      <span>{L("已兼容旧版邀请码", "Detected legacy invite code")}</span>
+                    </>
+                  )}
+                  {(detectedAddInvite.kind === "empty" || detectedAddInvite.kind === "unknown") && (
+                    <span>
+                      {L(
+                        "支持短码（CAT-XXXX-XXXX）、离线码及整段微信/飞书消息自动提取",
+                        "Supports CAT-XXXX-XXXX short codes, offline codes, or pasted chat messages",
+                      )}
+                    </span>
+                  )}
+                </div>
+              </div>
               <input
                 className="friends-alias-input"
                 value={addAlias}

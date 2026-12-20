@@ -586,6 +586,10 @@
   overflow: hidden;
 }
 
+.friends-modal-pass {
+  width: 492px;
+}
+
 .friends-modal-head {
   padding: 13px 16px;
   background: var(--paper);
@@ -593,6 +597,29 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.friends-modal-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.friends-brand-emblem {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.friends-brand-emblem img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
 }
 
 .friends-modal-title {
@@ -616,34 +643,292 @@
   line-height: 1.5;
 }
 
-.friends-code-box {
+/* C3 Cat Cafe Boarding Pass Ticket */
+.friends-pass-ticket {
+  --pass-cat: #c97246;
+  --pass-watermark: rgba(168, 92, 52, 0.06);
+  --pass-stub-bg: #f7f6f2;
+  display: grid;
+  grid-template-columns: 1fr 146px;
   background: var(--card);
-  border-radius: 9px;
+  border-radius: 12px;
   box-shadow: var(--card-shadow);
-  padding: 10px 12px;
-  font-family: var(--font-code);
-  font-size: 0.82143rem;
-  line-height: 1.5;
-  color: var(--ink);
-  word-break: break-all;
-  user-select: all;
-  -webkit-user-select: all;
-  cursor: auto;
+  position: relative;
+  overflow: hidden;
 }
 
-.friends-textarea {
-  width: 100%;
-  min-height: 82px;
-  background: var(--card);
-  border: none;
+:root[data-theme="dark"] .friends-pass-ticket {
+  --pass-cat: #e08b5c;
+  --pass-watermark: rgba(224, 139, 92, 0.08);
+  --pass-stub-bg: #2a2926;
+}
+
+.friends-pass-main {
+  padding: 15px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 11px;
+  min-width: 0;
+  position: relative;
+}
+
+.friends-pass-watermark {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  color: var(--pass-watermark);
+  transform: rotate(18deg);
+  pointer-events: none;
+  line-height: 0;
+}
+
+.friends-pass-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.friends-pass-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78571rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--pass-cat);
+}
+
+.friends-pass-code-btn {
+  position: relative;
+  text-align: left;
+  padding: 8px 10px;
+  margin: 0 -10px;
   border-radius: 9px;
+  transition: background 0.14s ease;
+}
+
+.friends-pass-code-btn:hover {
+  background: var(--hover);
+}
+
+.friends-pass-code-text {
+  font-family: var(--font-code);
+  font-size: 1.42857rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  color: var(--ink-strong);
+  line-height: 1.25;
+}
+
+.friends-pass-code-text.is-offline {
+  font-size: 0.8rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  word-break: break-all;
+  line-height: 1.45;
+}
+
+.friends-pass-code-hint {
+  margin-top: 4px;
+  font-size: 0.78571rem;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.friends-pass-code-hint.is-copied {
+  color: var(--green);
+  font-weight: 500;
+}
+
+.friends-pass-bottom {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--hairline);
+  font-size: 0.8rem;
+  color: var(--ink-3);
+}
+
+.friends-pass-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.friends-pass-host-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.friends-pass-e2ee {
+  font-family: var(--font-code);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.friends-pass-stub {
+  position: relative;
+  padding: 14px 14px 12px 16px;
+  border-left: 1px dashed var(--hairline-strong);
+  background: var(--pass-stub-bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.friends-pass-stub::before,
+.friends-pass-stub::after {
+  content: "";
+  position: absolute;
+  left: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--canvas);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.friends-pass-stub::before {
+  top: -7px;
+}
+
+.friends-pass-stub::after {
+  bottom: -7px;
+}
+
+.friends-pass-qr-box {
+  position: relative;
+  width: 108px;
+  height: 108px;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 6px;
+  box-shadow: 0 1px 3px rgba(15, 15, 15, 0.06), 0 0 0 1px rgba(25, 25, 23, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.friends-pass-qr-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.friends-pass-qr-center {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: #ffffff;
+  padding: 2px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.friends-pass-qr-center img {
+  width: 100%;
+  height: 100%;
+  border-radius: 3.5px;
+  display: block;
+}
+
+.friends-pass-qr-cap {
+  font-size: 0.78571rem;
+  color: var(--ink-3);
+  margin-top: 6px;
+}
+
+.friends-pass-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.friends-pass-foot-left,
+.friends-pass-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.friends-pass-mode-link {
+  font-size: 0.82143rem;
+  color: var(--ink-3);
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+
+.friends-pass-mode-link:hover {
+  color: var(--ink-strong);
+  background: var(--hover);
+}
+
+/* Add friend smart code input card */
+.friends-add-code-card {
+  background: var(--card);
+  border-radius: 10px;
   box-shadow: var(--card-shadow);
   padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.friends-add-input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
   font-family: var(--font-code);
-  font-size: 0.85714rem;
+  font-size: 0.92857rem;
   color: var(--ink-strong);
-  resize: vertical;
+  resize: none;
   outline: none;
+  line-height: 1.45;
+}
+
+.friends-add-input.is-short {
+  font-size: 1.14286rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.friends-add-input::placeholder {
+  color: var(--ink-3);
+  font-weight: 400;
+  font-size: 0.89286rem;
+  letter-spacing: normal;
+}
+
+.friends-add-detect {
+  font-size: 0.8rem;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.friends-add-detect.is-ok {
+  color: var(--green);
+  font-weight: 500;
 }
 
 .friends-alias-input {
@@ -683,5 +968,19 @@
   }
   .friends-detail-pane {
     padding: 16px;
+  }
+}
+
+@media (max-width: 520px) {
+  .friends-pass-ticket {
+    grid-template-columns: 1fr;
+  }
+  .friends-pass-stub {
+    border-left: none;
+    border-top: 1px dashed var(--hairline-strong);
+  }
+  .friends-pass-stub::before,
+  .friends-pass-stub::after {
+    display: none;
   }
 }

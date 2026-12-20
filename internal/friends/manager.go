@@ -2,6 +2,8 @@ package friends
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -730,7 +732,9 @@ func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaul
 	return snap, nil
 }
 
-// CreateInvite generates a 24h single-use invite code and ensures relay connectivity for incoming handshakes.
+// CreateInvite generates a 24h single-use invite code (preferring a 13-char CAT-XXXX-XXXX
+// blind-encrypted relay short code with automatic fallback to a compact clowder-f2:// offline code)
+// and ensures relay connectivity for incoming handshakes.
 func (m *Manager) CreateInvite(ctx context.Context) (ActiveInvite, error) {
 	id, err := m.identity()
 	if err != nil {
@@ -741,8 +745,6 @@ func (m *Manager) CreateInvite(ctx context.Context) (ActiveInvite, error) {
 		return ActiveInvite{}, err
 	}
 	secretCode := relay.B64U(randBytes)
-	exp := m.store.setInviteTicket(secretCode, DefaultInviteTTL)
-	m.reconcileRelayDemand()
 
 	st := m.store.snapshot()
 	cats, _ := m.LocalExposedCats(ctx)
@@ -760,10 +762,56 @@ func (m *Manager) CreateInvite(ctx context.Context) (ActiveInvite, error) {
 		Code:       secretCode,
 		Cats:       cats,
 	}
-	encoded, err := EncodeInviteCode(payload)
+	offlineCode, err := EncodeCompactInviteCode(payload)
 	if err != nil {
 		return ActiveInvite{}, err
 	}
+
+	// Prefer short CAT-XXXX-XXXX blind envelope on the relay; fall back cleanly to compact offline code.
+	var (
+		shortCode   string
+		relayID     string
+		deleteToken string
+		mode        = "offline"
+		primaryCode = offlineCode
+	)
+	if relayURL != "" {
+		if cand, gerr := GenerateShortInviteCode(); gerr == nil {
+			if lid, blob, serr := SealInviteEnvelope(cand, payload); serr == nil {
+				if delBytes, derr := relay.RandomBytes(16); derr == nil {
+					delTok := relay.B64U(delBytes)
+					delSum := sha256.Sum256([]byte(delTok))
+					delHash := hex.EncodeToString(delSum[:])
+					if perr := m.relayMgr.PutBlindInvite(ctx, lid, blob, delHash, DefaultInviteTTL); perr == nil {
+						shortCode = cand
+						relayID = lid
+						deleteToken = delTok
+						mode = "short"
+						primaryCode = cand
+					} else {
+						log.Printf("friends: blind short invite unavailable, falling back to compact offline code: %v", perr)
+					}
+				}
+			}
+		}
+	}
+
+	exp, prevRelayID, prevDeleteToken := m.store.setInviteTicket(secretCode, DefaultInviteTTL, relayID, deleteToken)
+	m.reconcileRelayDemand()
+	if prevRelayID != "" && prevDeleteToken != "" && prevRelayID != relayID {
+		go func(rid, rtok string) {
+			_ = m.relayMgr.DeleteBlindInvite(context.Background(), rid, rtok)
+		}(prevRelayID, prevDeleteToken)
+	}
+
+	qrSVG, qrHasCenter, _ := relay.RenderRoundedQRSVG(primaryCode, mode == "short")
+	var offlineQRSVG string
+	if mode == "short" {
+		offlineQRSVG, _, _ = relay.RenderRoundedQRSVG(offlineCode, false)
+	} else {
+		offlineQRSVG = qrSVG
+	}
+
 	if lanAddrs == nil {
 		lanAddrs = []string{}
 	}
@@ -771,15 +819,50 @@ func (m *Manager) CreateInvite(ctx context.Context) (ActiveInvite, error) {
 		cats = []FriendCat{}
 	}
 	return ActiveInvite{
-		Code:        encoded,
-		ExpiresAt:   exp.UTC().Format(time.RFC3339),
-		DeviceID:    id.DeviceID(),
-		Fingerprint: relay.FormatFingerprint(id.DeviceID()),
-		DisplayName: st.Profile.DisplayName,
-		LANAddrs:    lanAddrs,
-		RelayURL:    relayURL,
-		ExposedCats: cats,
+		Code:         primaryCode,
+		ShortCode:    shortCode,
+		OfflineCode:  offlineCode,
+		Mode:         mode,
+		QRSVG:        qrSVG,
+		QRHasCenter:  qrHasCenter,
+		OfflineQRSVG: offlineQRSVG,
+		ExpiresAt:    exp.UTC().Format(time.RFC3339),
+		DeviceID:     id.DeviceID(),
+		Fingerprint:  relay.FormatFingerprint(id.DeviceID()),
+		DisplayName:  st.Profile.DisplayName,
+		LANAddrs:     lanAddrs,
+		RelayURL:     relayURL,
+		ExposedCats:  cats,
 	}, nil
+}
+
+func (m *Manager) resolveInvitePayload(ctx context.Context, rawCode string) (InvitePayload, error) {
+	s := strings.TrimSpace(rawCode)
+	if s == "" {
+		return InvitePayload{}, errors.New("邀请码不能为空")
+	}
+	if kind, extracted, ok := ExtractInviteInput(s); ok && kind == InviteInputShort {
+		if m.relayMgr == nil {
+			return InvitePayload{}, ErrRelayNotReady
+		}
+		lookupID, err := DeriveShortInviteLookupID(extracted)
+		if err != nil {
+			return InvitePayload{}, err
+		}
+		blob, err := m.relayMgr.GetBlindInvite(ctx, lookupID)
+		if err != nil {
+			switch {
+			case errors.Is(err, relay.ErrInviteNotFound):
+				return InvitePayload{}, errors.New("邀请码不存在、已过期或已被使用")
+			case errors.Is(err, relay.ErrInviteRateLimited):
+				return InvitePayload{}, errors.New("邀请码查询过于频繁，请稍后再试")
+			default:
+				return InvitePayload{}, fmt.Errorf("无法从中继解析短邀请码（请检查网络或改用离线码）: %w", err)
+			}
+		}
+		return OpenInviteEnvelope(extracted, blob)
+	}
+	return ParseInviteCode(s)
 }
 
 func newReqID(prefix string) (string, error) {
@@ -790,14 +873,15 @@ func newReqID(prefix string) (string, error) {
 	return prefix + relay.B64U(b), nil
 }
 
-// AddByInvite parses a peer's single-use invite code, completes a signed E2EE handshake
-// (LAN direct first when local LAN is enabled, blind relay fallback), and stores the friend locally.
+// AddByInvite parses a peer's single-use invite code (CAT-XXXX-XXXX short code, compact clowder-f2://,
+// or legacy clowder-friend://v1), completes a signed E2EE handshake (LAN direct first when local LAN
+// is enabled, blind relay fallback), and stores the friend locally.
 func (m *Manager) AddByInvite(ctx context.Context, rawCode string, alias string) (FriendView, TransportVia, error) {
 	id, err := m.identity()
 	if err != nil {
 		return FriendView{}, ViaOffline, err
 	}
-	inv, err := ParseInviteCode(rawCode)
+	inv, err := m.resolveInvitePayload(ctx, rawCode)
 	if err != nil {
 		return FriendView{}, ViaOffline, err
 	}
@@ -1543,8 +1627,14 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 	if err := json.Unmarshal(opened.Plaintext, &req); err != nil {
 		return nil, errors.New("invalid handshake payload")
 	}
-	if !m.store.consumeInviteCode(req.Code) {
+	consumed, relayID, deleteToken := m.store.consumeInviteCode(req.Code)
+	if !consumed {
 		return nil, errors.New("邀请码无效、已过期或已被使用")
+	}
+	if relayID != "" && deleteToken != "" && m.relayMgr != nil {
+		go func(rid, rtok string) {
+			_ = m.relayMgr.DeleteBlindInvite(context.Background(), rid, rtok)
+		}(relayID, deleteToken)
 	}
 
 	name := sanitizeDisplayLabel(req.Name, 48)

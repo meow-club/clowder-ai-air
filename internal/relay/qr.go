@@ -40,18 +40,45 @@ var qrSpecsL = []qrSpec{
 	{20, 28, 3, 107, 5, 108, []int{6, 34, 62, 90}},
 }
 
+// ISO/IEC 18004 Error Correction Level H specifications for Versions 1..10 (up to 119 bytes, ~30% recovery).
+var qrSpecsH = []qrSpec{
+	{1, 17, 1, 9, 0, 0, nil},
+	{2, 28, 1, 16, 0, 0, []int{6, 18}},
+	{3, 22, 2, 13, 0, 0, []int{6, 22}},
+	{4, 16, 4, 9, 0, 0, []int{6, 26}},
+	{5, 22, 2, 11, 2, 12, []int{6, 30}},
+	{6, 28, 4, 15, 0, 0, []int{6, 34}},
+	{7, 26, 4, 13, 1, 14, []int{6, 22, 38}},
+	{8, 26, 4, 14, 2, 15, []int{6, 24, 42}},
+	{9, 24, 4, 12, 4, 13, []int{6, 26, 46}},
+	{10, 28, 6, 15, 2, 16, []int{6, 28, 50}},
+}
+
 func (s qrSpec) totalDataBytes() int {
 	return s.g1Blocks*s.g1Data + s.g2Blocks*s.g2Data
 }
 
 // EncodeQR encodes raw bytes into an ISO/IEC 18004 QR Code matrix (Byte mode, ECC Level L).
 func EncodeQR(data []byte) ([][]bool, error) {
+	return encodeQRWithSpecs(data, qrSpecsL, 1, 1)
+}
+
+// EncodeQRHigh encodes raw bytes using ECC Level H (~30% error correction, suitable for center emblem overlay).
+// minVersion can be set to 2 to guarantee at least a 25x25 matrix for clean center emblem clearance.
+func EncodeQRHigh(data []byte, minVersion int) ([][]bool, error) {
+	return encodeQRWithSpecs(data, qrSpecsH, 2, minVersion) // ECC Level H format bits = 10 (2)
+}
+
+func encodeQRWithSpecs(data []byte, specs []qrSpec, eccFormatBits int, minVersion int) ([][]bool, error) {
 	if len(data) == 0 {
 		return nil, errors.New("empty qr payload")
 	}
 	var spec *qrSpec
-	for i := range qrSpecsL {
-		s := &qrSpecsL[i]
+	for i := range specs {
+		s := &specs[i]
+		if s.version < minVersion {
+			continue
+		}
 		countBits := 8
 		if s.version >= 10 {
 			countBits = 16
@@ -86,7 +113,7 @@ func EncodeQR(data []byte) ([][]bool, error) {
 	for mask := 0; mask < 8; mask++ {
 		cand := cloneGrid(baseMod)
 		applyMask(cand, isFunc, mask)
-		drawFormatBits(cand, 1, mask) // ECC Level L format bits = 01
+		drawFormatBits(cand, eccFormatBits, mask)
 		if spec.version >= 7 {
 			drawVersionBits(cand, spec.version)
 		}
@@ -122,6 +149,75 @@ func RenderQRSVG(text string) (string, error) {
 		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" shape-rendering="crispEdges"><rect width="100%%" height="100%%" fill="#ffffff"/><path d="%s" fill="#171715"/></svg>`,
 		total, total, path.String(),
 	), nil
+}
+
+// RenderRoundedQRSVG renders a refined rounded-module QR SVG suitable for invite pass cards.
+// When reserveCenter is true and the payload fits within ECC Level H (~30% error recovery),
+// a small quiet square is cleared in the center so the UI can safely place a mini brand emblem.
+// If the payload exceeds Level H capacity, it transparently falls back to Level L with hasCenter=false.
+func RenderRoundedQRSVG(text string, reserveCenter bool) (svg string, hasCenter bool, err error) {
+	var grid [][]bool
+	if reserveCenter {
+		if g, herr := EncodeQRHigh([]byte(text), 2); herr == nil {
+			grid = g
+			hasCenter = true
+		}
+	}
+	if grid == nil {
+		g, lerr := EncodeQR([]byte(text))
+		if lerr != nil {
+			return "", false, lerr
+		}
+		grid = g
+		hasCenter = false
+	}
+
+	n := len(grid)
+	quiet := 2
+	total := n + quiet*2
+
+	// Determine conservative center quiet window (<= ~7-10% of modules, well under 30% ECC H budget).
+	cMin, cMax := -1, -1
+	if hasCenter && n >= 25 {
+		half := 2 // 5x5 window for 25x25..29x29
+		if n >= 33 {
+			half = 3 // 7x7 window for 33x33+
+		}
+		mid := n / 2
+		cMin = mid - half
+		cMax = mid + half
+	} else {
+		hasCenter = false
+	}
+
+	inFinder := func(x, y int) bool {
+		return (x < 7 && y < 7) || (x >= n-7 && y < 7) || (x < 7 && y >= n-7)
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d"><rect width="100%%" height="100%%" fill="#ffffff"/>`, total, total)
+
+	// Draw 3 rounded finder patterns cleanly.
+	for _, pos := range [][2]int{{0, 0}, {n - 7, 0}, {0, n - 7}} {
+		ox, oy := pos[0]+quiet, pos[1]+quiet
+		fmt.Fprintf(&sb, `<rect x="%d" y="%d" width="7" height="7" rx="1.5" fill="#171715"/>`, ox, oy)
+		fmt.Fprintf(&sb, `<rect x="%d" y="%d" width="5" height="5" rx="0.9" fill="#ffffff"/>`, ox+1, oy+1)
+		fmt.Fprintf(&sb, `<rect x="%d" y="%d" width="3" height="3" rx="0.6" fill="#171715"/>`, ox+2, oy+2)
+	}
+
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			if !grid[y][x] || inFinder(x, y) {
+				continue
+			}
+			if hasCenter && x >= cMin && x <= cMax && y >= cMin && y <= cMax {
+				continue
+			}
+			fmt.Fprintf(&sb, `<rect x="%d.08" y="%d.08" width="0.84" height="0.84" rx="0.26" fill="#171715"/>`, x+quiet, y+quiet)
+		}
+	}
+	sb.WriteString(`</svg>`)
+	return sb.String(), hasCenter, nil
 }
 
 // RenderQRUnicode renders text as compact UTF-8 half-block art for terminal output.

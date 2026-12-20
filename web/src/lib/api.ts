@@ -1353,6 +1353,12 @@ export interface FriendsSnapshot {
 
 export interface FriendActiveInvite {
   code: string;
+  shortCode?: string;
+  offlineCode?: string;
+  mode?: "short" | "offline";
+  qrSvg?: string;
+  qrHasCenter?: boolean;
+  offlineQrSvg?: string;
   expiresAt: string;
   deviceId: string;
   fingerprint: string;

@@ -265,7 +265,11 @@ func runFriendInviteCLI(args []string, defaultDB string, out io.Writer) error {
 	if err := json.Unmarshal(raw, &inv); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "一次性好友邀请码（24h 内有效）：\n%s\n", inv.Code)
+	if inv.Mode == "short" {
+		fmt.Fprintf(out, "一次性猫咖邀请码（24h 内有效）：\n%s\n", inv.Code)
+	} else {
+		fmt.Fprintf(out, "一次性猫咖离线邀请码（24h 内有效，中继暂不可达已自动切换紧凑离线码）：\n%s\n", inv.Code)
+	}
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package friends
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,14 +94,20 @@ type InvitePayload struct {
 
 // ActiveInvite is returned to the UI/CLI when generating a 24h single-use invite.
 type ActiveInvite struct {
-	Code        string      `json:"code"`
-	ExpiresAt   string      `json:"expiresAt"`
-	DeviceID    string      `json:"deviceId"`
-	Fingerprint string      `json:"fingerprint"`
-	DisplayName string      `json:"displayName"`
-	LANAddrs    []string    `json:"lanAddrs"`
-	RelayURL    string      `json:"relayUrl"`
-	ExposedCats []FriendCat `json:"exposedCats"`
+	Code         string      `json:"code"`
+	ShortCode    string      `json:"shortCode,omitempty"`
+	OfflineCode  string      `json:"offlineCode,omitempty"`
+	Mode         string      `json:"mode,omitempty"` // "short" | "offline"
+	QRSVG        string      `json:"qrSvg,omitempty"`
+	QRHasCenter  bool        `json:"qrHasCenter,omitempty"`
+	OfflineQRSVG string      `json:"offlineQrSvg,omitempty"`
+	ExpiresAt    string      `json:"expiresAt"`
+	DeviceID     string      `json:"deviceId"`
+	Fingerprint  string      `json:"fingerprint"`
+	DisplayName  string      `json:"displayName"`
+	LANAddrs     []string    `json:"lanAddrs"`
+	RelayURL     string      `json:"relayUrl"`
+	ExposedCats  []FriendCat `json:"exposedCats"`
 }
 
 // EncodeInviteCode encodes an InvitePayload into a compact clowder-friend://v1?d=<b64u> string.
@@ -113,11 +120,22 @@ func EncodeInviteCode(p InvitePayload) (string, error) {
 	return InviteSchemePrefix + "?d=" + relay.B64U(raw), nil
 }
 
-// ParseInviteCode decodes a clowder-friend://v1?d=<b64u> invite code (or raw base64url payload).
+// ParseInviteCode decodes a clowder-f2:// compact code, clowder-friend://v1?d=<b64u> invite code,
+// or raw base64url v1 payload (even when embedded inside a pasted chat message).
 func ParseInviteCode(raw string) (InvitePayload, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return InvitePayload{}, errors.New("邀请码不能为空")
+	}
+	if kind, extracted, ok := ExtractInviteInput(s); ok {
+		switch kind {
+		case InviteInputCompact:
+			return ParseCompactInviteCode(extracted)
+		case InviteInputLegacy:
+			s = extracted
+		case InviteInputShort:
+			return InvitePayload{}, errors.New("短邀请码需要先从中继解析盲信封")
+		}
 	}
 	encoded := s
 	if strings.HasPrefix(strings.ToLower(s), "clowder-friend://") {
@@ -214,8 +232,10 @@ func normalizeLANAddr(raw string) string {
 }
 
 type inviteTicket struct {
-	code      string
-	expiresAt time.Time
+	code             string
+	expiresAt        time.Time
+	relayInviteID    string
+	relayDeleteToken string
 }
 
 type fileStore struct {
@@ -306,12 +326,22 @@ func (fs *fileStore) snapshot() FileState {
 	return cp
 }
 
-func (fs *fileStore) setInviteTicket(code string, ttl time.Duration) time.Time {
+func (fs *fileStore) setInviteTicket(code string, ttl time.Duration, relayInviteID, relayDeleteToken string) (time.Time, string, string) {
 	exp := time.Now().Add(ttl)
 	fs.mu.Lock()
-	fs.ticket = &inviteTicket{code: code, expiresAt: exp}
+	var prevID, prevDel string
+	if fs.ticket != nil {
+		prevID = fs.ticket.relayInviteID
+		prevDel = fs.ticket.relayDeleteToken
+	}
+	fs.ticket = &inviteTicket{
+		code:             code,
+		expiresAt:        exp,
+		relayInviteID:    relayInviteID,
+		relayDeleteToken: relayDeleteToken,
+	}
 	fs.mu.Unlock()
-	return exp
+	return exp, prevID, prevDel
 }
 
 func (fs *fileStore) hasValidInvite() bool {
@@ -320,18 +350,21 @@ func (fs *fileStore) hasValidInvite() bool {
 	return fs.ticket != nil && time.Now().Before(fs.ticket.expiresAt)
 }
 
-func (fs *fileStore) consumeInviteCode(code string) bool {
+func (fs *fileStore) consumeInviteCode(code string) (bool, string, string) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if fs.ticket == nil || time.Now().After(fs.ticket.expiresAt) {
 		fs.ticket = nil
-		return false
+		return false, "", ""
 	}
-	if fs.ticket.code != strings.TrimSpace(code) {
-		return false
+	got := strings.TrimSpace(code)
+	if len(got) != len(fs.ticket.code) || subtle.ConstantTimeCompare([]byte(fs.ticket.code), []byte(got)) != 1 {
+		return false, "", ""
 	}
+	rid := fs.ticket.relayInviteID
+	rdel := fs.ticket.relayDeleteToken
 	fs.ticket = nil
-	return true
+	return true, rid, rdel
 }
 
 func (fs *fileStore) getFriend(deviceID string) (Friend, bool) {
