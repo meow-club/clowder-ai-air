@@ -146,7 +146,10 @@ func TestOpenCodeGoProbeSharesReading(t *testing.T) {
 	}
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		if requests.Add(1) > 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		if r.URL.Path != "/inference/go/v1/usage" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
@@ -155,7 +158,17 @@ func TestOpenCodeGoProbeSharesReading(t *testing.T) {
 	defer srv.Close()
 	m.httpClient = &http.Client{Transport: goProbeRedirect{srv.URL}}
 	var card usage.QuotaCard
-	m.SetDirectQuotaObserver(func(c usage.QuotaCard) { card = c })
+	qs := usage.NewQuotaService(nil)
+	defer qs.Close()
+	qs.SetBoundOpenCodeGo(m.ProbeBoundOpenCodeGo)
+	qs.SetOnUpdated(func(res usage.QuotasResponse) {
+		for _, c := range res.Cards {
+			if c.Provider == "opencode-go" {
+				card = c
+			}
+		}
+	})
+	m.SetDirectQuotaObserver(func(c usage.QuotaCard) { qs.SeedDirectCard(c, time.Now().UTC()) })
 	view, err := m.ProbeProviderKey(ctx, p.ID, p.Keys[0].ID)
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +176,26 @@ func TestOpenCodeGoProbeSharesReading(t *testing.T) {
 	probe := view.Keys[0].Probe
 	if requests.Load() != 1 || card.Provider != "opencode-go" || len(card.Windows) != 3 || card.Windows[0].UsedPercent != 31 || probe == nil || !card.ReadAt.Equal(*probe.ReadAt) {
 		t.Fatalf("requests=%d card=%+v probe=%+v", requests.Load(), card, probe)
+	}
+
+	for _, origin := range []string{"settings", "usage"} {
+		card = usage.QuotaCard{}
+		if origin == "settings" {
+			if _, err := m.ProbeProviderKey(ctx, p.ID, p.Keys[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			qs.GetQuotas(ctx, true, "opencode-go", 0)
+		}
+		var failed *APIProviderKeyProbe
+		for _, provider := range m.Snapshot().Providers {
+			if provider.ID == p.ID {
+				failed = provider.Keys[0].Probe
+			}
+		}
+		if failed == nil || failed.Error == "" || failed.Error != card.Error || len(failed.Windows) != 3 || len(card.Windows) != 3 || failed.Windows[0].UsedPercent != 31 || card.Windows[0].UsedPercent != 31 || failed.ReadAt == nil || card.ReadAt == nil || !failed.ReadAt.Equal(*probe.ReadAt) || !card.ReadAt.Equal(*probe.ReadAt) {
+			t.Fatalf("%s 429: settings=%+v usage=%+v", origin, failed, card)
+		}
 	}
 }
 

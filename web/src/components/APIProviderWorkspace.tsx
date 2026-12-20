@@ -13,6 +13,7 @@ import {
 import { tr, useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { computeQuotaPace, quotaNotStarted } from "../lib/quotaPace";
+import { quotaTime, quotaTone, useQuotaDisplay } from "../lib/quotaDisplay";
 import { QuotaBar } from "./QuotaBar";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { SelectField, type SelectOption } from "./SelectField";
@@ -82,6 +83,7 @@ export function APIProviderWorkspace({
   onAccountsChanged,
 }: APIProviderWorkspaceProps) {
   const { L, resolvedLocale } = useI18n();
+  const remaining = useQuotaDisplay();
   const [expandedKeyId, setExpandedKeyId] = useState("");
   const [aliasDraft, setAliasDraft] = useState("");
   const [rotateKeyDraft, setRotateKeyDraft] = useState("");
@@ -404,6 +406,7 @@ export function APIProviderWorkspace({
             const boundAgents = boundAgentsByBindingId.get(k.bindingId) ?? [];
             const probeDisplay = k.probe?.balance || k.probe?.status || "";
             const isProbing = busyProbeKeyIds.has(k.id);
+            const hasWindows = !!k.probe?.windows?.length;
 
             return (
               <div key={k.id} className="acct-card">
@@ -482,7 +485,7 @@ export function APIProviderWorkspace({
                     </div>
                   </div>
 
-                  {k.probe?.error ? (
+                  {hasWindows && (isProbing || k.probe?.error) ? null : k.probe?.error ? (
                     <div className="acct-quota-hint is-err">{k.probe.error}</div>
                   ) : isProbing ? (
                     <div className="acct-quota-hint">{L("正在检测连通性与余额...", "Checking connection and balance…")}</div>
@@ -495,15 +498,29 @@ export function APIProviderWorkspace({
                     </div>
                   ) : null}
 
-                  {!isProbing && k.probe?.windows?.map((w) => (
-                    <div key={w.name} className="acct-q-win">
-                      <div className="acct-q-head">
-                        <span className="acct-q-name">{w.name}</span>
-                        <span className="acct-q-pct">{quotaNotStarted(w) ? L("尚未开始", "Not started") : L(`已用 ${w.usedPercent}%`, `${w.usedPercent}% used`)}</span>
+                  {k.probe?.windows?.map((w) => {
+                    const fill = remaining ? 100 - w.usedPercent : w.usedPercent;
+                    const pace = computeQuotaPace(w, remaining);
+                    const pct = (remaining ? L("剩余 ", "Remaining ") : L("已用 ", "Used ")) + Math.round(fill * 10) / 10 + "%";
+                    return (
+                      <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
+                        <div className="acct-q-head">
+                          <span className="acct-q-name">{w.name}</span>
+                          <span className="acct-q-pct">{quotaNotStarted(w) ? L("尚未开始", "Not started") : pct}</span>
+                        </div>
+                        <QuotaBar fillPct={fill} tone={quotaTone(w.usedPercent)} pace={pace} />
                       </div>
-                      <QuotaBar fillPct={w.usedPercent} tone={w.usedPercent >= 90 ? "danger" : w.usedPercent >= 75 ? "warn" : "ok"} pace={computeQuotaPace(w, false)} />
+                    );
+                  })}
+                  {hasWindows && (
+                    <div className="acct-quota-footer">
+                      {k.probe?.readAt && <span>{L("更新于 ", "Updated ")}{quotaTime(k.probe.readAt)}</span>}
+                      {isProbing ? L("更新中…", "Updating…") : k.probe?.error && <>
+                        <span title={k.probe.error}>{k.probe.invalid ? k.probe.error : L("网络异常，保留旧值", "Refresh failed, showing previous values")}</span>
+                        <button type="button" onClick={() => void handleProbeKey(k)}>{L("重试", "Retry")}</button>
+                      </>}
                     </div>
-                  ))}
+                  )}
 
                   {provider.models && provider.models.length > 0 && k.active && (
                     <div className="acct-model-tags">

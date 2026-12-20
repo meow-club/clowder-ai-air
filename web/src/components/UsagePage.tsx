@@ -243,6 +243,7 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
   const [summary, setSummary] = useState<UsageSummaryResponse | null>(initialSummary);
   const [summaryLoading, setSummaryLoading] = useState(!initialSummary);
   const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(initialQuotas);
+  const quotaRequest = useRef(0);
   const lastQuotas = useRef(initialQuotas);
   const applyQuotas = useCallback((next: UsageQuotasResponse) => {
     const merged = mergeQuotasPreservingHistory(lastQuotas.current, next);
@@ -347,19 +348,15 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
       setQuotasInitialLoading(true);
     }
     try {
+      const request = ++quotaRequest.current;
       const res = refresh
-        ? await fetchCached(
-            VIEW_CACHE_KEYS.usageQuotas,
-            () =>
-              api.refreshUsageQuotas({
-                provider: cleanProv || undefined,
-                accountId: cleanAccId || undefined,
-                days: 30,
-              }),
-            { force: true },
-          )
-        : await fetchCached(VIEW_CACHE_KEYS.usageQuotas, () => api.getUsageQuotas({ days: 30 }));
-      applyQuotas(res);
+        ? await api.refreshUsageQuotas({
+            provider: cleanProv || undefined,
+            accountId: cleanAccId || undefined,
+            days: 30,
+          })
+        : await api.getUsageQuotas({ days: 30 });
+      if (request === quotaRequest.current) applyQuotas(res);
     } finally {
       if (refresh) {
         if (refreshKey) {
@@ -464,7 +461,7 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
 
   useEffect(() => {
     return subscribeGlobalEvents({
-      onUsageQuotasUpdated: applyQuotas,
+      onUsageQuotasUpdated: next => { quotaRequest.current++; applyQuotas(next); },
     });
   }, [applyQuotas]);
 

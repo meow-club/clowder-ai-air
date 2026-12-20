@@ -112,3 +112,36 @@ test("delayed REST readings cannot replace fresher SSE readings on either page",
   assert.equal(mergeQuotasPreservingHistory(current, usage(iso(0), "offline")).cards[0].error, "offline");
   assert.equal(mergeAccountReadings(accounts, settings(iso(0), "offline")).accounts[0].quota?.error, "offline");
 });
+
+test("a delayed same-time success cannot erase a retained failure on accounts, keys or usage cards", async () => {
+  const { mergeAccountReadings } = await import("../src/lib/quotaTrend.ts");
+  const snapshot = (readAt: string, usedPercent: number, error = "") => {
+    const probe = { readAt, error, windows: [{ ...win, usedPercent }] };
+    return {
+      adapters: [], autoSwitch: {}, magpieAvailable: false, magpieImportCount: 0,
+      accounts: [{ id: "A", adapter: "codex", user: "A", alias: "", active: true, inPool: true,
+        authKind: "oauth", seenAt: readAt, updatedAt: readAt, quota: probe }],
+      providers: [{ id: "p", preset: "opencode-go", name: "Go", protocol: "openai-completions",
+        baseUrl: "", models: [], targets: {}, createdAt: readAt, updatedAt: readAt,
+        keys: [{ id: "k", bindingId: "b", alias: "", maskedKey: "sk-***", active: true,
+          createdAt: readAt, updatedAt: readAt, probe }] }],
+    };
+  };
+  const success = snapshot(iso(0), 31);
+  const stale = snapshot(iso(-1), 10);
+  const failed = snapshot(iso(0), 31, "offline");
+  const merged = mergeAccountReadings(success, stale);
+  assert.equal(merged.providers?.[0].keys[0].probe?.windows?.[0].usedPercent, 31);
+  const replayed = mergeAccountReadings(mergeAccountReadings(success, failed), success);
+  assert.equal(replayed.accounts[0].quota?.error, "offline");
+  assert.equal(replayed.providers?.[0].keys[0].probe?.error, "offline");
+  const recovered = mergeAccountReadings(replayed, snapshot(iso(1), 32));
+  assert.equal(recovered.providers?.[0].keys[0].probe?.error, "");
+  const usage = (error: string, readAt = iso(0)) => ({
+    cards: [{ provider: "opencode-go", name: "Go", readAt, error, windows: [win] }],
+    days: 1, fetchedAt: readAt,
+  });
+  const replay = mergeQuotasPreservingHistory(usage("offline"), usage(""));
+  assert.equal(replay.cards[0].error, "offline");
+  assert.equal(mergeQuotasPreservingHistory(replay, usage("", iso(1))).cards[0].error, "");
+});

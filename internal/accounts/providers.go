@@ -1073,12 +1073,17 @@ func (m *Manager) probeGoKey(ctx context.Context, p APIProvider, k APIProviderKe
 	m.mu.Unlock()
 	f.probe = m.probeProviderKeyHTTP(context.WithoutCancel(ctx), p, k.APIKey)
 	m.mu.Lock()
+	// Both entry points publish this same result. A failed attempt has no new reading.
+	if prev := m.providerProbes[cacheKey]; f.probe.Error != "" && len(prev.Windows) > 0 {
+		f.probe.Windows = prev.Windows
+		f.probe.ReadAt = prev.ReadAt
+	}
 	m.providerProbes[cacheKey] = f.probe
 	notify := m.directQuotaObserver
 	delete(m.goKeyFlights, cacheKey)
 	close(f.done)
 	m.mu.Unlock()
-	if fromSettings && notify != nil && f.probe.Error == "" {
+	if fromSettings && notify != nil {
 		if active, base := m.ActiveAPIProviderKey(p.Preset); active == k.APIKey && usage.IsOpenCodeGoURL(base) {
 			notify(goKeyCard(f.probe))
 		}

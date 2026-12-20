@@ -309,6 +309,7 @@ export function AccountsSettingsTab({
   const autoOpenedFlowKeyRef = useRef("");
   const userToggledAddOutputRef = useRef(false);
 
+  const snapshotRequest = useRef(0);
   const latestSnap = useRef(cachedSnap);
   const applySnap = useCallback((incoming: AccountsSnapshot) => {
     const next = mergeAccountReadings(latestSnap.current, incoming);
@@ -327,8 +328,9 @@ export function AccountsSettingsTab({
   const loadAccounts = useCallback(
     async (preferAdapter?: string, forceRefresh = false) => {
       try {
+        const request = ++snapshotRequest.current;
         const data = await api.listAccounts(forceRefresh);
-        applySnap(data);
+        if (request === snapshotRequest.current) applySnap(data);
         const focus = pendingProvider.current;
         pendingProvider.current = undefined;
         if (focus?.kind === "add") {
@@ -483,19 +485,18 @@ export function AccountsSettingsTab({
   }, [platformAccounts]);
 
   useEffect(() => {
-    let request = 0;
     const unsubscribe = subscribeGlobalEvents({
       onUsageQuotasUpdated: async () => {
-        const current = ++request;
+        const current = ++snapshotRequest.current;
         try {
           const next = await api.listAccounts(false, true);
-          if (current === request) applySnap(next);
+          if (current === snapshotRequest.current) applySnap(next);
         } catch (error) {
-          if (current === request) setErrMsg(String(error));
+          if (current === snapshotRequest.current) setErrMsg(String(error));
         }
       },
     });
-    return () => { request++; unsubscribe(); };
+    return () => { snapshotRequest.current++; unsubscribe(); };
   }, [applySnap]);
 
   const followingAgents = useMemo(() => {
@@ -613,8 +614,9 @@ export function AccountsSettingsTab({
     });
     setErrMsg("");
     try {
+      const request = ++snapshotRequest.current;
       const res = await api.refreshAccountQuota(id);
-      applySnap(res.snapshot);
+      if (request === snapshotRequest.current) applySnap(res.snapshot);
       if (res.account.quota?.error) {
         setErrMsg(res.account.quota.error);
       } else {
@@ -637,8 +639,9 @@ export function AccountsSettingsTab({
     setBusyRefreshAll(true);
     setErrMsg("");
     try {
+      const request = ++snapshotRequest.current;
       const next = await api.refreshAllAccountsQuota();
-      applySnap(next);
+      if (request === snapshotRequest.current) applySnap(next);
       showNotice(L("已刷新全部账号额度", "Refreshed all account quotas"));
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
