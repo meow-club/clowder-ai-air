@@ -628,14 +628,16 @@
 }
 
 .comp-tiny-btn {
-  height: 22px;
-  padding: 0 6px;
+  min-height: 22px;
+  padding: 2px 6px;
   border-radius: 5px;
   font-size: 0.82143rem;
   color: var(--ink-2);
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .comp-tiny-btn:hover {

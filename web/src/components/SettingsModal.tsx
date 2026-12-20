@@ -1296,8 +1296,8 @@ export function SettingsModal({
                             onClick={() => void handleAddFromHarness(h)}
                           >
                             <HarnessGlyph adapter={h.id} size={15} />
-                            <span style={{ flex: 1 }}>{h.label}</span>
-                            {h.version && <span className="member-ver">{h.version}</span>}
+                            <span className="custom-pop-label">{h.label}</span>
+                            {h.version && <span className="custom-pop-meta">{h.version}</span>}
                           </button>
                         ))
                       ) : (
@@ -1326,8 +1326,8 @@ export function SettingsModal({
                               onClick={() => void handleAddFromHarness(h)}
                             >
                               <HarnessGlyph adapter={h.id} size={15} />
-                              <span style={{ flex: 1, opacity: 0.72 }}>{h.label}</span>
-                              <span className="member-ver">{h.authDetail || L("未登录", "Not signed in")}</span>
+                              <span className="custom-pop-label" style={{ opacity: 0.72 }}>{h.label}</span>
+                              <span className="custom-pop-meta">{h.authDetail || L("未登录", "Not signed in")}</span>
                             </button>
                           ))}
                         </>
@@ -1340,8 +1340,8 @@ export function SettingsModal({
                           {missingHarnesses.map((h) => (
                             <div key={h.id} className="custom-pop-item is-disabled">
                               <HarnessGlyph adapter={h.id} size={15} />
-                              <span style={{ flex: 1 }}>{h.label}</span>
-                              <span className="member-ver">{L("未安装", "Not installed")}</span>
+                              <span className="custom-pop-label">{h.label}</span>
+                              <span className="custom-pop-meta">{L("未安装", "Not installed")}</span>
                             </div>
                           ))}
                         </>
@@ -1354,7 +1354,7 @@ export function SettingsModal({
                         onClick={() => void loadHarnesses(true)}
                       >
                         <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
-                        <span>{L("重新扫描本机 CLI", "Rescan local CLIs")}</span>
+                        <span className="custom-pop-label">{L("重新扫描本机 CLI", "Rescan local CLIs")}</span>
                       </button>
                     </div>
                   )}
@@ -1549,7 +1549,7 @@ export function SettingsModal({
                               }}
                             >
                               <ImagePlus size={14} />
-                              <span>{L("上传自定义图片…", "Upload custom image…")}</span>
+                              <span className="custom-pop-label">{L("上传自定义图片…", "Upload custom image…")}</span>
                             </button>
                             {draft.avatar.trim() !== "" && (
                               <button
@@ -1561,7 +1561,7 @@ export function SettingsModal({
                                 }}
                               >
                                 <RotateCcw size={13} />
-                                <span>{L("恢复风格默认头像", "Restore default style avatar")}</span>
+                                <span className="custom-pop-label">{L("恢复风格默认头像", "Restore default style avatar")}</span>
                               </button>
                             )}
                             {uiStyle === "catcafe" && draft.avatar !== AVATAR_GLYPH_SENTINEL && (
@@ -1578,7 +1578,7 @@ export function SettingsModal({
                                 }}
                               >
                                 <HarnessGlyph adapter={draft.adapter} size={14} />
-                                <span>{L("固定使用官方图标", "Always use official icon")}</span>
+                                <span className="custom-pop-label">{L("固定使用官方图标", "Always use official icon")}</span>
                               </button>
                             )}
                           </div>
@@ -1717,10 +1717,7 @@ export function SettingsModal({
                         </button>
 
                         {openPop === "harness" && (
-                          <div
-                            className="custom-pop"
-                            style={{ width: 224, top: "calc(100% + 2px)", right: 10 }}
-                          >
+                          <div className="custom-pop member-harness-pop">
                             {installedHarnesses.length > 0 && (
                               <>
                                 <div className="custom-pop-sec">{L("本机已安装", "Installed locally")}</div>
@@ -1746,11 +1743,11 @@ export function SettingsModal({
                                     }}
                                   >
                                     <HarnessGlyph adapter={h.id} size={14} />
-                                    <span style={{ flex: 1 }}>{h.label}</span>
+                                    <span className="custom-pop-label">{h.label}</span>
                                     {draft.adapter === h.id ? (
                                       <Check size={13} color="var(--blue)" />
                                     ) : (
-                                      h.version && <span className="member-ver">{h.version}</span>
+                                      h.version && <span className="custom-pop-meta">{h.version}</span>
                                     )}
                                   </button>
                                 ))}
@@ -1763,8 +1760,8 @@ export function SettingsModal({
                                 {missingHarnesses.map((h) => (
                                   <div key={h.id} className="custom-pop-item is-disabled">
                                     <HarnessGlyph adapter={h.id} size={14} />
-                                    <span style={{ flex: 1 }}>{h.label}</span>
-                                    <span className="member-ver">{L("未安装", "Not installed")}</span>
+                                    <span className="custom-pop-label">{h.label}</span>
+                                    <span className="custom-pop-meta">{L("未安装", "Not installed")}</span>
                                   </div>
                                 ))}
                               </>
@@ -1893,10 +1890,7 @@ export function SettingsModal({
                                 </button>
 
                                 {openPop === "account" && (
-                                  <div
-                                    className="custom-pop member-acct-pop"
-                                    style={{ width: 272, top: "calc(100% + 2px)", right: 10 }}
-                                  >
+                                  <div className="custom-pop member-acct-pop">
                                     <button
                                       type="button"
                                       className="custom-pop-item member-acct-opt"
@@ -2065,7 +2059,7 @@ export function SettingsModal({
                                           }}
                                         >
                                           <LogIn size={13} />
-                                          <span style={{ flex: 1 }}>
+                                          <span className="custom-pop-label">
                                             {L(`立即登录 ${currentHarness.label}`, `Sign in to ${currentHarness.label}`)}
                                           </span>
                                         </button>
@@ -2078,7 +2072,7 @@ export function SettingsModal({
                                       }}
                                     >
                                       <Plus size={13} />
-                                      <span style={{ flex: 1 }}>
+                                      <span className="custom-pop-label">
                                         {L(`添加 / 管理 ${currentHarness.label} 账号`, `Add / manage ${currentHarness.label} accounts`)}
                                       </span>
                                       <ChevronRight size={13} style={{ color: "var(--ink-3)" }} />

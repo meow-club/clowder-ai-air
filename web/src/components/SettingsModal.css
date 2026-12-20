@@ -209,13 +209,15 @@
 
 .settings-rail-add-btn {
   width: 100%;
-  height: 36px;
-  padding: 0 12px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 12px;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
   font-size: 0.92857rem;
   font-weight: 500;
   background: var(--paper);
@@ -224,6 +226,16 @@
     0 1px 2px rgba(15, 15, 15, 0.06),
     inset 0 0 0 1px var(--hairline);
   transition: background 120ms ease, color 120ms ease;
+}
+
+.settings-rail-add-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-rail-add-btn > svg {
+  flex-shrink: 0;
 }
 
 .settings-rail-add-btn:hover:not(:disabled) {
@@ -253,10 +265,24 @@
 }
 
 .member-add-pop {
-  width: 236px;
+  min-width: 236px;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
   left: 8px;
   bottom: calc(100% + 4px);
   max-height: 380px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.member-harness-pop {
+  min-width: 236px;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  top: calc(100% + 2px);
+  right: 10px;
+  max-height: 320px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -429,13 +455,6 @@ body.is-reordering-members * {
 
 :root[data-theme="dark"] .member-list-item.is-active .member-row-effort[data-effort-tier="0"] {
   background: var(--elevated);
-}
-
-.member-ver {
-  font-family: var(--font-code);
-  font-size: 0.89286rem;
-  color: var(--ink-3);
-  font-weight: 400;
 }
 
 .member-row-unready {
@@ -677,6 +696,11 @@ body.is-reordering-members * {
 }
 
 .member-acct-pop {
+  min-width: 272px;
+  width: max-content;
+  max-width: min(340px, calc(100vw - 16px));
+  top: calc(100% + 2px);
+  right: 10px;
   max-height: 300px;
   overflow-x: hidden;
   overflow-y: auto;

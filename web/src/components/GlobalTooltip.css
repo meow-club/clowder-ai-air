@@ -4,7 +4,7 @@
   left: 0;
   z-index: var(--z-tooltip);
   pointer-events: none;
-  max-width: 296px;
+  max-width: min(296px, calc(100vw - 16px));
   font-family: var(--font-body);
   opacity: 0;
   visibility: hidden;
