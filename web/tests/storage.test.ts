@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { storageRepos, incompleteSize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
 
@@ -48,7 +48,7 @@ test("same-project repositories stay separate and incomplete roots can be priori
   })) as StorageEntry[];
   const repos = storageRepos(rows);
   assert.deepEqual(repos.get("/a"), [rows[0], rows[2]]);
-  assert.deepEqual(rows.filter(incompleteSize), repos.get("/a"));
+  assert.deepEqual(rows.filter(canPrioritize), repos.get("/a"));
 });
 
 test("storage actions share a grid with aligned sizes", () => {
@@ -65,4 +65,12 @@ test("switching siblings uses repository paths and respects file access", () => 
   assert.equal(canBrowseWorktree({ browsable: false }), false);
   assert.equal(canBrowseWorktree({ browsable: true, prunable: true }), false);
   assert.equal(canBrowseWorktree({}), true);
+});
+
+test("truncated orphan folders cannot be prioritized independently of their scan root", () => {
+  for (const category of ["works", "attachments", "visuals"]) {
+    const root = { group: "clowder", category, sizeState: "partial", cleanKind: "", cleanTargetId: "" } as StorageEntry;
+    assert.equal(canPrioritize(root), true);
+    assert.equal(canPrioritize({ ...root, orphan: true }), false);
+  }
 });

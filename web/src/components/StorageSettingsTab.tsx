@@ -2,7 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "r
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { storageRepos, incompleteSize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { SearchField } from "./SearchField";
@@ -118,7 +118,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     merged_worktree: L("将移除所列工作树（包括 Git 忽略的文件），并尝试删除已合入的本地分支。", "Removes the listed worktrees, including Git-ignored files, and attempts to delete merged local branches."),
   };
   const entries = (snapshot?.entries ?? []).map(e => ({
-    ...e, name: e.cleanKind === "orphan_topic_dir"
+    ...e, name: e.orphan || e.cleanKind === "orphan_topic_dir"
       ? (e.category === "works" ? L("已删除作品的遗留目录", "Deleted work files") : L("已删除话题的遗留目录", "Deleted topic files"))
       : e.group === "clowder" && e.name ? labels[e.category] + " · " + e.name : e.name || labels[e.category] || e.category,
   }));
@@ -299,7 +299,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
                   </button>
                   <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !!e.unreadableCount && !e.dirs}
                     onClick={() => void run(() => api.revealStorage(e.path))}><FolderOpen size={15} /></button>
-                  {!scanning && incompleteSize(e) ? <button className="storage-link" disabled={busy} onClick={() => scan(e.path)}>{L("优先统计", "Prioritize")}</button> : e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={() => setTargets([e])}>{L("清理", "Clean")}</button>}
+                  {!scanning && canPrioritize(e) ? <button className="storage-link" disabled={busy} onClick={() => scan(e.path)}>{L("优先统计", "Prioritize")}</button> : e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={() => setTargets([e])}>{L("清理", "Clean")}</button>}
                 </div>
                 {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
                 {open && <div className="storage-detail">

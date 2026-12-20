@@ -32,6 +32,6 @@ export function storageRepos(items: StorageEntry[]) {
   return repos;
 }
 
-export function incompleteSize(e: StorageEntry) {
-  return e.sizeState === "unmeasured" || e.sizeState === "partial";
+export function canPrioritize(e: StorageEntry) {
+  return !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
 }

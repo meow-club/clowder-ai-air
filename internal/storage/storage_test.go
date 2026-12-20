@@ -380,8 +380,11 @@ func TestOrphanSizeAndCleanupEligibility(t *testing.T) {
 					t.Fatal(v)
 				}
 				child := v.Entries[0]
+				if !child.Orphan || v.Entries[1].Orphan {
+					t.Fatal(v.Entries)
+				}
 				if limit == 1 {
-					if child.SizeState != SizePartial || child.CleanTargetID != "" {
+					if child.SizeState != SizePartial || child.CleanKind != "" || child.CleanTargetID != "" {
 						t.Fatal(child)
 					}
 				} else if child.SizeState != SizeComplete || child.CleanTargetID == "" || child.CleanKind != "orphan_topic_dir" {

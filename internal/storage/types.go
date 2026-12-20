@@ -43,6 +43,7 @@ const (
 )
 
 type Entry struct {
+	Orphan        bool     `json:"orphan,omitempty"`
 	RepoName      string   `json:"repoName,omitempty"`
 	RepoPath      string   `json:"repoPath,omitempty"`
 	SizeState     string   `json:"sizeState"`

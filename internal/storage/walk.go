@@ -100,7 +100,7 @@ func (w *walker) walk(e *Entry, p string, fi os.FileInfo, depth int) {
 				continue
 			}
 			if depth == 0 && e.Group == "clowder" && e.CleanKind == "" && info.IsDir() && !link(info) && device(path, info) == w.dev && !w.roots[procutil.PathKey(path)] && w.orphan(e.Category, item.Name()) {
-				child := Entry{Group: "clowder", Category: e.Category, Path: path, CleanKind: "orphan_topic_dir", original: info}
+				child := Entry{Orphan: true, Group: "clowder", Category: e.Category, Path: path, CleanKind: "orphan_topic_dir", original: info}
 				w.measure(child)
 				continue
 			}

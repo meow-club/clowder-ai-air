@@ -385,6 +385,7 @@ export interface WorktreeCleanupResult {
 export type StorageSizeState = "complete" | "partial" | "unmeasured";
 export interface StorageEntry {
   sizeState?: StorageSizeState;
+  orphan?: boolean;
   repoName?: string;
   repoPath?: string;
   group: "clowder" | "worktrees" | "cli";
