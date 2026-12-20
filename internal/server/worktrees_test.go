@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -174,10 +176,19 @@ func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
 		t.Fatalf("expected 200 previewing worktree file, got %d", fileResp.StatusCode)
 	}
 
+	alias := filepath.Join(t.TempDir(), "repo-alias")
+	if err := os.Symlink(mainRepo, alias); err != nil {
+		if goruntime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		if out, err := procutil.Command("cmd", "/c", "mklink", "/J", alias, mainRepo).CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+	}
 	// Attempt to remove main, dirty, and merged in one call: only merged should be removed!
 	reqBody, _ := json.Marshal(map[string]any{
 		"projectId": proj.ID,
-		"paths":     []string{mainRepo, wtDirty, wtMerged},
+		"paths":     []string{alias, wtDirty, wtMerged},
 	})
 	rmResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/worktrees/remove", "application/json", bytes.NewReader(reqBody))
 	if err != nil {

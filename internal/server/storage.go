@@ -9,7 +9,6 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
-	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -87,7 +86,7 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry) error {
 				}
 			}
 			for _, wt := range v.Worktrees {
-				if !procutil.SamePath(wt.Path, e.Path) || wt.IsMain || wt.Prunable {
+				if wt.IsMain || wt.Prunable || removalPathKey(wt.Path) != removalPathKey(e.Path) {
 					continue
 				}
 				if !wt.Removable {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -519,10 +520,11 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Re-inspect live state on server before removing anything.
+	requested := removalPathKey(reqPaths[0])
 	var current projectWorktreesView
 	for _, repo := range s.inspectRepos(r.Context(), []store.Project{*targetProj}, tp.ID) {
 		for _, wt := range repo.Worktrees {
-			if procutil.SamePath(wt.Path, reqPaths[0]) {
+			if removalPathKey(wt.Path) == requested {
 				current = repo
 				break
 			}
@@ -566,6 +568,14 @@ func findTopicProject(projects []store.Project, projectID string) *store.Project
 	return nil
 }
 
+// Missing (prunable) worktrees still need parent-based matching.
+func removalPathKey(path string) string {
+	if key := storage.RootKey(path); key != "" {
+		return key
+	}
+	return canonicalPath(path)
+}
+
 func removeTopicWorktreeBatch(ctx context.Context, fallbackMain string, current projectWorktreesView, reqPaths []string) ([]string, []worktreeRemoveFailure) {
 	mainPath := fallbackMain
 	byCanon := map[string]worktreeEntryView{}
@@ -573,14 +583,14 @@ func removeTopicWorktreeBatch(ctx context.Context, fallbackMain string, current 
 		if wt.IsMain {
 			mainPath = wt.Path
 		}
-		byCanon[canonicalPath(wt.Path)] = wt
+		byCanon[removalPathKey(wt.Path)] = wt
 	}
 
 	removed := []string{}
 	failed := []worktreeRemoveFailure{}
 	pruned := false
 	for _, rawPath := range reqPaths {
-		wt, ok := byCanon[canonicalPath(rawPath)]
+		wt, ok := byCanon[removalPathKey(rawPath)]
 		if !ok {
 			failed = append(failed, worktreeRemoveFailure{Path: rawPath, Error: "未找到该 worktree"})
 			continue

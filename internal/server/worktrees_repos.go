@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
-	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -129,12 +128,12 @@ func (inspection repoInspection) views(ctx context.Context, currentTopicID strin
 	for _, r := range inspection.repos {
 		onlyPath := ""
 		if target != nil {
-			if target.ProjectID != r.project.ID || !procutil.SamePath(target.RepoPath, r.path) {
+			if target.ProjectID != r.project.ID || removalPathKey(target.RepoPath) != removalPathKey(r.path) {
 				continue
 			}
-			onlyPath = target.Path
+			onlyPath = removalPathKey(target.Path)
 			_, fresh, err := listProjectGitWorktrees(ctx, r.path)
-			if err != nil || len(fresh) == 0 || !procutil.SamePath(fresh[0].Path, r.path) {
+			if err != nil || len(fresh) == 0 || removalPathKey(fresh[0].Path) != removalPathKey(r.path) {
 				continue
 			}
 			r.list = fresh
@@ -155,7 +154,7 @@ func (inspection repoInspection) views(ctx context.Context, currentTopicID strin
 		var wg sync.WaitGroup
 		slots := make(chan struct{}, 4)
 		for i, w := range rawList {
-			if onlyPath != "" && !w.IsMain && !procutil.SamePath(w.Path, onlyPath) {
+			if onlyPath != "" && !w.IsMain && removalPathKey(w.Path) != onlyPath {
 				continue
 			}
 			slots <- struct{}{}

@@ -90,8 +90,12 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) Reveal(p string, fn func(string) error) error {
+	key := RootKey(p)
+	if key == "" {
+		return ErrUnsafe
+	}
 	for _, e := range m.Snapshot().Entries {
-		if procutil.SamePath(p, e.Path) && unchanged(e) {
+		if key == procutil.PathKey(e.Path) && unchanged(e) {
 			return fn(e.Path)
 		}
 	}

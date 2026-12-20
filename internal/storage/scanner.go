@@ -109,6 +109,22 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 	return result, nil
 }
 
+// RootKey resolves aliases for matching only. Never add a caller-supplied path to the inventory.
+func RootKey(p string) string {
+	if !filepath.IsAbs(p) {
+		return ""
+	}
+	fi, err := os.Stat(p)
+	if err != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+		return ""
+	}
+	resolved, err := resolveRoot(p)
+	if err != nil {
+		return ""
+	}
+	return procutil.PathKey(resolved)
+}
+
 func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progress func(Snapshot)) Snapshot {
 	w := walker{ctx: ctx, sources: s, limit: limit, progress: progress, roots: map[string]bool{}, volumes: map[string]bool{}}
 	var roots []Entry
@@ -164,8 +180,9 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 		e.SizeState = SizeUnmeasured
 		roots = append(roots, e)
 	}
+	priority := RootKey(s.PriorityPath)
 	rank := func(e Entry) int {
-		if s.PriorityPath != "" && procutil.SamePath(e.Path, s.PriorityPath) {
+		if priority != "" && procutil.PathKey(e.Path) == priority {
 			return 0
 		}
 		switch e.Group {

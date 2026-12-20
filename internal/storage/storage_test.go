@@ -335,12 +335,19 @@ func TestInventorySurvivesBudget(t *testing.T) {
 	if !v.Truncated || len(v.Entries) != 3 || v.Entries[0].CleanTargetID == "" || v.Entries[1].SizeState != SizePartial || v.Entries[2].SizeState != SizeUnmeasured || v.Entries[2].CleanTargetID != "" {
 		t.Fatal(v)
 	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	directoryLink(t, tree, alias)
 	m := Manager{current: v}
-	if err := m.Reveal(tree, func(string) error { return nil }); err != nil {
+	if err := m.Reveal(alias, func(path string) error {
+		if path != v.Entries[2].Path {
+			t.Fatalf("revealed %q instead of snapshot path", path)
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	v = scanRoots(t.Context(), Sources{PriorityPath: tree}, entries, 1, nil)
-	if !procutil.SamePath(v.Entries[0].Path, tree) || v.Entries[0].Files != 1 {
+	v = scanRoots(t.Context(), Sources{PriorityPath: alias}, entries, 1, nil)
+	if v.Entries[0].Group != "worktrees" || v.Entries[0].Files != 1 {
 		t.Fatal(v)
 	}
 }
