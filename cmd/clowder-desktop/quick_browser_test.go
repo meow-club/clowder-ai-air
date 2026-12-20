@@ -210,6 +210,33 @@ func TestQuickBrowserOverlayAndStartPageTemplates(t *testing.T) {
 	if !strings.Contains(syncJS, `"dark":true`) || !strings.Contains(syncJS, `"#1c1b19"`) {
 		t.Fatalf("unexpected theme sync JS: %s", syncJS)
 	}
+
+	// Ensure embedded templates replace all placeholders across macOS/non-macOS and dark/light variants.
+	for _, isMac := range []bool{true, false} {
+		for _, dark := range []bool{false, true} {
+			appear := desktopWindowAppearance{Dark: dark, BackgroundColor: "#f5f1ea"}
+			if dark {
+				appear.BackgroundColor = "#1c1b19"
+			}
+			for _, includeRail := range []bool{true, false} {
+				out := buildQuickBrowserStartPageHTML("tok_check", isMac, appear, includeRail)
+				if out == "" || strings.Contains(out, "{{") {
+					t.Fatalf("start page template has unreplaced placeholder (isMac=%v dark=%v rail=%v)", isMac, dark, includeRail)
+				}
+			}
+			chromeOut := buildQuickBrowserChromeBarHTML(isMac, appear, "https://example.com")
+			if chromeOut == "" || strings.Contains(chromeOut, "{{") {
+				t.Fatalf("chrome bar template has unreplaced placeholder (isMac=%v dark=%v)", isMac, dark)
+			}
+			overlayOut := buildQuickBrowserOverlayJS("tok_check", isMac)
+			if overlayOut == "" || strings.Contains(overlayOut, "{{") {
+				t.Fatalf("overlay JS template has unreplaced placeholder (isMac=%v)", isMac)
+			}
+		}
+	}
+	if strings.Contains(helperJS, "{{") {
+		t.Fatal("page helper JS template has unreplaced placeholder")
+	}
 }
 
 type stubQuickBrowserOpener struct {
