@@ -312,7 +312,19 @@ func TestRecoverPlannedRestartTurnsSkipsAndResumes(t *testing.T) {
 		},
 	}
 
-	eng.RecoverPlannedRestartTurns(ctx, manifest, []string{tpEndless.ID})
+	// Round-trip a v1 handover with no parallel metadata through the real setting.
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting(ctx, PlannedRestartSettingKey, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	legacy, ok, err := ConsumePlannedRestartManifest(ctx, st)
+	if err != nil || !ok {
+		t.Fatalf("consume legacy manifest: %v %v", ok, err)
+	}
+	eng.RecoverPlannedRestartTurns(ctx, legacy, []string{tpEndless.ID})
 	eng.Wait()
 
 	mu.Lock()
@@ -437,5 +449,251 @@ func TestPlannedRestartPreservesThenReturnChain(t *testing.T) {
 
 	if !claudeReviewCalled.Load() {
 		t.Fatal("expected codex completion after restart resume to automatically return to claude (--then chain)")
+	}
+}
+
+func TestPlannedRestartParallel(t *testing.T) {
+	for _, scenario := range []string{"reverse", "stagger", "human", "paused", "invalid", "late", "backfill", "summarized", "ping", "approval", "handoff", "missing", "user", "archive", "cancel", "stop", "clear", "endless"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			started := make(chan string, 4)
+			releases := map[string]chan struct{}{"codex": make(chan struct{}), "gemini": make(chan struct{}), "extra": make(chan struct{})}
+			var reviews atomic.Int32
+			old, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+				if req.AgentID == "claude" {
+					reviews.Add(1)
+				} else {
+					started <- req.AgentID
+					select {
+					case <-ctx.Done():
+						return
+					case <-releases[req.AgentID]:
+					}
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+			})
+			defer func() { old.CancelAll(); old.Wait() }()
+			if _, err := st.CreateAgent(ctx, store.Agent{ID: "extra", Name: "extra", DisplayName: "Extra", Adapter: "mock", Available: true}); err != nil {
+				t.Fatal(err)
+			}
+			tp, err := st.CreateTopic(ctx, store.Topic{Title: scenario, LeadAgentID: "claude"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			trigger, err := st.CreateMessage(ctx, store.Message{TopicID: tp.ID, SenderType: store.SenderUser, Content: "review", Status: store.StatusComplete})
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets := []string{"gemini", "codex"}
+			if scenario == "stagger" {
+				targets = append(targets, "extra")
+			}
+			then := "claude"
+			if scenario == "human" {
+				then = "human"
+			}
+			if err := old.dispatchTargets(tp.ID, targets, ModeIdeate, trigger, false, "review", "", 2, then); err != nil {
+				t.Fatal(err)
+			}
+			for range targets {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("workers did not start")
+				}
+			}
+			finishCodex := func() {
+				close(releases["codex"])
+				waitUntil(t, 5*time.Second, func() bool { return !old.isAgentActive(tp.ID, "codex") }, "codex completion")
+			}
+			switch scenario {
+			case "reverse":
+				finishCodex()
+			case "ping":
+				if _, err := old.PingHuman(ctx, PingHumanInput{TopicID: tp.ID, FromAgentID: "codex", Reason: "review"}); err != nil {
+					t.Fatal(err)
+				}
+			case "approval":
+				if _, err := old.CreateApproval(ctx, CreateApprovalInput{TopicID: tp.ID, FromAgentID: "codex", Title: "review?"}); err != nil {
+					t.Fatal(err)
+				}
+			case "handoff":
+				if _, err := old.QueueHandoff(ctx, QueueHandoffInput{TopicID: tp.ID, FromAgentID: "codex", Targets: []string{"extra"}, Goal: "review"}); err != nil {
+					t.Fatal(err)
+				}
+				close(releases["extra"])
+				finishCodex()
+				waitUntil(t, 5*time.Second, func() bool { return !old.isAgentActive(tp.ID, "extra") }, "explicit handoff")
+			}
+			if _, err := old.PreparePlannedRestart(ctx, "update"); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "late":
+				finishCodex()
+			case "clear", "summarized", "backfill":
+				if scenario == "clear" {
+					if err := old.ClearPlannedRestart(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Let the workers finalize naturally while the old engine cannot dispatch a summary.
+				if scenario == "backfill" {
+					old.EnterDrainMode(nil)
+				}
+				close(releases["codex"])
+				close(releases["gemini"])
+				old.Wait()
+			}
+			old.CancelAllForPlannedRestart("update")
+			old.Wait()
+			manifest, ok, err := ConsumePlannedRestartManifest(ctx, st)
+			if err != nil || ok != (scenario != "clear") {
+				t.Fatalf("consume: %v %v", ok, err)
+			}
+			if _, again, err := ConsumePlannedRestartManifest(ctx, st); err != nil || again {
+				t.Fatalf("repeat consume: %v %v", again, err)
+			}
+			var workers atomic.Int32
+			mock := runtime.NewMockRunner()
+			mock.Handler = func(run context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+				if req.AgentID == "claude" {
+					reviews.Add(1)
+					if scenario == "endless" {
+						msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+						if !strings.Contains(msgs[len(msgs)-2].Content, "@gemini") {
+							t.Error("lead ran before summary")
+						}
+						cur, _ := st.GetTopic(ctx, tp.ID)
+						cur.EndlessMode = false
+						if _, err := st.UpdateTopic(ctx, cur); err != nil {
+							t.Error(err)
+						}
+					}
+				} else {
+					workers.Add(1)
+					if scenario == "cancel" || scenario == "stop" {
+						<-run.Done()
+						return
+					}
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+			}
+			reg := runtime.NewDefaultRegistry()
+			reg.Register("mock", mock)
+			next := New(st, reg)
+			defer next.CancelAll()
+			next.SetPlannedRestartStagger(0)
+			switch scenario {
+			case "stagger":
+				next.SetPlannedRestartStagger(150 * time.Millisecond)
+			case "invalid", "missing":
+				id := "claude"
+				if scenario == "missing" {
+					id = "gemini"
+				}
+				a, err := st.GetAgent(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Available = false
+				if _, err := st.UpdateAgent(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+			case "paused":
+				if _, err := next.SetTopicQueuePaused(ctx, tp.ID, true, "test"); err != nil {
+					t.Fatal(err)
+				}
+			case "user":
+				if _, err := st.CreateMessage(ctx, store.Message{TopicID: tp.ID, SenderType: store.SenderUser, Content: "stop", Status: store.StatusComplete}); err != nil {
+					t.Fatal(err)
+				}
+			case "archive", "endless":
+				if scenario == "endless" {
+					next.SetPlannedRestartStagger(150 * time.Millisecond)
+				}
+				cur, _ := st.GetTopic(ctx, tp.ID)
+				cur.Archived = scenario == "archive"
+				cur.EndlessMode = scenario == "endless"
+				if _, err := st.UpdateTopic(ctx, cur); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ok {
+				next.RecoverPlannedRestartTurns(ctx, manifest, nil)
+			}
+			if scenario == "cancel" || scenario == "stop" {
+				waitUntil(t, 5*time.Second, func() bool { return workers.Load() == 2 }, "resumed workers")
+				if scenario == "stop" {
+					next.CancelRunningKeepQueue(tp.ID, "")
+				} else {
+					for _, id := range targets {
+						next.CancelRunningKeepQueue(tp.ID, id)
+					}
+				}
+			}
+			next.Wait()
+			wantWorkers, wantReviews, wantSummary := len(targets), 1, 1
+			switch scenario {
+			case "clear", "backfill", "summarized":
+				wantWorkers = 0
+			case "late", "reverse":
+				wantWorkers = 1
+			case "handoff", "missing":
+				wantWorkers = 1
+				wantReviews = 0
+			case "archive", "user":
+				wantWorkers = 0
+				wantReviews = 0
+			case "stop", "human", "paused", "invalid", "ping", "approval":
+				wantReviews = 0
+			}
+			switch scenario {
+			case "missing", "archive", "user", "stop":
+				wantSummary = 0
+			}
+			msgs, err := st.ListMessages(ctx, tp.ID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			summaries := 0
+			for _, m := range msgs {
+				if m.SenderType != store.SenderSystem || !strings.Contains(m.Content, "@gemini") || !strings.Contains(m.Content, "@codex") {
+					continue
+				}
+				summaries++
+				if strings.Index(m.Content, "@gemini") > strings.Index(m.Content, "@codex") {
+					t.Errorf("order: %s", m.Content)
+				}
+				if wantReviews == 1 || scenario == "paused" {
+					if m.HopDepth != 3 {
+						t.Errorf("hop=%d", m.HopDepth)
+					}
+				} else if strings.Contains(m.Content, "@claude") {
+					t.Errorf("unexpected return: %s", m.Content)
+				}
+			}
+			if int(workers.Load()) != wantWorkers || int(reviews.Load()) != wantReviews || summaries != wantSummary {
+				t.Fatalf("workers/reviews/summaries = %d/%d/%d, want %d/%d/%d", workers.Load(), reviews.Load(), summaries, wantWorkers, wantReviews, wantSummary)
+			}
+			if scenario == "paused" {
+				qs, err := st.GetTopicQueueState(ctx, tp.ID)
+				if err != nil || len(qs.Items) != 1 || qs.Items[0].PendingTargets[0] != "claude" {
+					t.Fatalf("queue=%+v err=%v", qs, err)
+				}
+			}
+			if scenario == "ping" {
+				cur, err := st.GetTopic(ctx, tp.ID)
+				if err != nil || cur.Status != store.TopicNeedsReply || cur.NeedsReplyNote == "" {
+					t.Errorf("ping lost: status=%s err=%v", cur.Status, err)
+				}
+			}
+			if scenario == "missing" || scenario == "invalid" {
+				cur, _ := st.GetTopic(ctx, tp.ID)
+				if cur.Status != store.TopicIdle {
+					t.Errorf("status=%s", cur.Status)
+				}
+			}
+		})
 	}
 }
