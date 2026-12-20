@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Topic } from "../src/lib/api.ts";
 import {
   buildSidebarProjectGroups,
+  selectedGroupTopics,
   canDragProjectGroups,
   canDragUnitInZone,
   collectReorderedTopicIdsForZone,
@@ -388,4 +389,27 @@ test("computeSidebarViewMenuPosition clamps vertical bounds and flips submenu on
   assert.equal(rightEdgePos.left, 378);
   assert.equal(rightEdgePos.flipSubLeft, true);
   assert.equal(rightEdgePos.subBelow, false);
+});
+
+test("manual groups keep empty and single-topic sections without duplicating rows", () => {
+  const project = {...P_A, topicGroups: ["Empty", "One"]};
+  const topic = {...makeTopic({id:"t", projects:[project]}), groupName:"One"};
+  const opts = {sortBy:"activity" as const, projectOrder:[], collapsedProjectIds:{}, collapsedTagPaths:{}};
+  const [group] = buildSidebarProjectGroups([topic], opts);
+  assert.deepEqual(group.sections.map(g=>[g.name,g.topics.length]), [["Empty",0],["One",1]]);
+  assert.equal(group.tree.units.length,0);
+  assert.equal(group.count,1);
+  assert.equal(buildSidebarProjectGroups([topic], {...opts,hideEmpty:true})[0].sections.length,1);
+});
+
+test("manual sections honor pinned topics and the selected sort",()=>{
+ const project={...P_A,topicGroups:["A"]};
+ const pool=["first","new","pin"].map((id,i)=>makeTopic({id,projects:[project],groupName:"A",pinned:i===2,sortOrder:i,createdAt:"2026-12-0"+(i+1)+"T00:00:00Z"}));
+ const order=(sortBy:"manual"|"created")=>buildSidebarProjectGroups(pool,{sortBy,projectOrder:[],collapsedProjectIds:{},collapsedTagPaths:{}})[0].sections[0].topics.map(t=>t.id);
+ assert.deepEqual(order("created"),["pin","new","first"]);
+ assert.deepEqual(order("manual"),["pin","first","new"]);
+});
+test("batch moves include selections hidden by search and exclude other projects",()=>{
+ const a=makeTopic({id:"a",projects:[P_A]}),b=makeTopic({id:"b",projects:[P_A]}),other=makeTopic({id:"c",projects:[P_B]});
+ assert.deepEqual(selectedGroupTopics([a,b,other],P_A.id,["a","b","c"]),[a,b]);
 });

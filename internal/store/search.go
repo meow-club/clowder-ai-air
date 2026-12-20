@@ -223,7 +223,7 @@ func (s *Store) searchTopics(ctx context.Context, terms []string, opts SearchOpt
 	var args []any
 
 	for _, term := range terms {
-		where = append(where, `LOWER(t.title) LIKE ? ESCAPE '\'`)
+		where = append(where, `LOWER(t.title || char(10) || t.group_name) LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
 	}
 	if opts.ProjectID != "" {

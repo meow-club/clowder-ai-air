@@ -294,3 +294,11 @@ test("unassigned counts and results exclude the companion in both scopes", () =>
     }
   }
 });
+
+test("group search respects archive scope and companion exclusion", () => {
+  const topic = {...makeTopic({id:"t"}),groupName:"Release"};
+  const daily = {...topic,id:"daily"};
+  assert.deepEqual(filterTopics([topic,daily], [], "release", EMPTY_TOPIC_FILTER, "daily").items, [topic]);
+  const archived = {...topic,archived:true};
+  assert.deepEqual(filterTopics([], [archived], "release", {...EMPTY_TOPIC_FILTER,status:"archived"}).items, [archived]);
+});

@@ -93,10 +93,12 @@ CREATE TABLE IF NOT EXISTS projects (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	path TEXT NOT NULL UNIQUE,
+	topic_groups_json TEXT NOT NULL DEFAULT '[]',
 	created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS topics (
+	group_name TEXT NOT NULL DEFAULT '',
 	id TEXT PRIMARY KEY,
 	title TEXT NOT NULL,
 	title_source TEXT NOT NULL DEFAULT '',
@@ -431,6 +433,8 @@ CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN event_meta_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN approval_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE projects ADD COLUMN topic_groups_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN check_cmd TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE schedules ADD COLUMN check_timeout_sec INTEGER NOT NULL DEFAULT 30`)
@@ -1240,7 +1244,7 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 // --- Projects ---
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, path, created_at FROM projects ORDER BY name ASC, created_at ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, path, created_at, topic_groups_json FROM projects ORDER BY name ASC, created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1249,7 +1253,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	for rows.Next() {
 		var p Project
 		var createdRaw string
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &createdRaw); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &createdRaw, groupList{&p.TopicGroups}); err != nil {
 			return nil, err
 		}
 		p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
@@ -1266,8 +1270,8 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 
 	var existing Project
 	var createdRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, path, created_at FROM projects WHERE path = ?`, cleanPath).
-		Scan(&existing.ID, &existing.Name, &existing.Path, &createdRaw)
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, path, created_at, topic_groups_json FROM projects WHERE path = ?`, cleanPath).
+		Scan(&existing.ID, &existing.Name, &existing.Path, &createdRaw, groupList{&existing.TopicGroups})
 	if err == nil {
 		existing.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 		return existing, nil
@@ -1279,7 +1283,7 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 	if strings.TrimSpace(name) == "" {
 		name = filepath.Base(cleanPath)
 	}
-	p := Project{
+	p := Project{TopicGroups: []string{},
 		ID:        uuid.NewString()[:8],
 		Name:      name,
 		Path:      cleanPath,
@@ -1296,7 +1300,15 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 }
 
 func (s *Store) DeleteProject(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE topics SET group_name='' WHERE group_name<>'' AND `+primaryProject+`=?`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -1304,13 +1316,13 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- Topics (M:N with Projects) ---
 
 const topicSelectCols = `
-	t.id, t.title, t.title_source, t.external_key, t.schedule_id, t.status, t.status_note, t.needs_reply_note, t.last_read_seq,
+	t.group_name, t.id, t.title, t.title_source, t.external_key, t.schedule_id, t.status, t.status_note, t.needs_reply_note, t.last_read_seq,
 	MAX(
 		(SELECT COUNT(*) FROM messages m
 		 WHERE m.topic_id = t.id
@@ -1491,7 +1503,7 @@ func mergeTopicParticipantIDs(t Topic, msgAgents []string) []string {
 
 func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Project, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT p.id, p.name, p.path, p.created_at
+		SELECT p.id, p.name, p.path, p.created_at, p.topic_groups_json
 		FROM projects p
 		JOIN topic_projects tp ON tp.project_id = p.id
 		WHERE tp.topic_id = ?
@@ -1504,7 +1516,7 @@ func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Projec
 	for rows.Next() {
 		var p Project
 		var createdRaw string
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &createdRaw); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &createdRaw, groupList{&p.TopicGroups}); err != nil {
 			return nil, err
 		}
 		p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
@@ -1905,6 +1917,16 @@ func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	first := ""
+	for _, id := range projectIDs {
+		first = strings.TrimSpace(id)
+		if first != "" {
+			break
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE topics SET group_name='' WHERE id=? AND `+primaryProject+` IS NOT ?`, topicID, first); err != nil {
+		return Topic{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE topic_id = ?`, topicID); err != nil {
 		return Topic{}, err
 	}
@@ -2959,7 +2981,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var statusRaw, prefRaw, effortsRaw, archivedRaw, createdRaw, updatedRaw, lastActivityRaw string
 	var endlessMode, pinned int
 	err := r.Scan(
-		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
+		&t.GroupName, &t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
 		&t.LeadAgentID, &endlessMode, &t.EndlessRounds, &t.EndlessGoal, &t.EndlessGoalSource, &t.SourceTopicID, &t.SourceMessageID, &t.SpawnDepth, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw, &lastActivityRaw,
 	)
 	if err != nil {

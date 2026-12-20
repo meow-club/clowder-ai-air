@@ -1,3 +1,4 @@
+import { useTopicGroups } from "./TopicGroups";
 import {
   Archive,
   ArchiveRestore,
@@ -77,6 +78,8 @@ const isMacPlatform =
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
 interface SidebarProps {
+  onGroupsChanged: (result: import("../lib/api").Project | import("../lib/api").GroupResult) => void;
+  projects?: import("../lib/api").Project[];
   topics: Topic[];
   archivedTopics?: Topic[];
   agents?: Agent[];
@@ -137,6 +140,8 @@ function getStatusChipMeta(
 }
 
 export function Sidebar({
+  onGroupsChanged,
+  projects = [],
   topics,
   archivedTopics = [],
   agents = [],
@@ -369,10 +374,18 @@ export function Sidebar({
   );
   const mainList = sortedFlatItems;
 
+  const manual = useTopicGroups(mainList, pool, projects, onGroupsChanged, id => onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic(), (id, name) => {
+    setCollapsedProjectIds(prev => {
+      const next = {...prev, [id]: false, [id+"::"+name]: false};
+      writeCollapsedProjectIds(next);
+      return next;
+    });
+  });
   const useProjectGroups = viewPrefs.groupBy === "project";
   const projectGroups = useMemo(() => {
     if (!useProjectGroups) return [];
     return buildSidebarProjectGroups(filteredItems, {
+      projects, hideEmpty: filterActive || !!query.trim(),
       sortBy: viewPrefs.sortBy,
       projectOrder,
       collapsedProjectIds,
@@ -380,7 +393,7 @@ export function Sidebar({
       activeTopicId,
     });
   }, [
-    useProjectGroups,
+    useProjectGroups, projects, filterActive, query,
     filteredItems,
     viewPrefs.sortBy,
     projectOrder,
@@ -407,14 +420,15 @@ export function Sidebar({
   // Auto-expand ancestor tags and primary project when activeTopicId changes.
   useEffect(() => {
     if (!activeTopicId) return;
-    const active = topics.find((t) => t.id === activeTopicId);
+    const active = topics.find((t) => t.id === activeTopicId) ?? archivedTopics.find(t => t.id === activeTopicId);
     if (!active) return;
 
     if (useProjectGroups) {
       const pid = getPrimaryProjectId(active);
       setCollapsedProjectIds((prev) => {
-        if (!prev[pid]) return prev;
-        const next = { ...prev, [pid]: false };
+        const key = pid + "::" + (active.groupName ?? "");
+        if (!prev[pid] && !prev[key]) return prev;
+        const next = { ...prev, [pid]: false, [key]: false };
         writeCollapsedProjectIds(next);
         return next;
       });
@@ -440,7 +454,7 @@ export function Sidebar({
       }
       return next;
     });
-  }, [activeTopicId, useProjectGroups, topics]);
+  }, [activeTopicId, useProjectGroups, topics, archivedTopics]);
 
   // Keep the selected topic row visible inside the sidebar scroll viewport when switching topics.
   useEffect(() => {
@@ -771,10 +785,10 @@ export function Sidebar({
 
   const showMainSection =
     filterActive ||
-    mainList.length > 0 ||
+    projectGroups.length > 0 || mainList.length > 0 ||
     topics.length > 0 ||
     archivedTopics.length > 0;
-  const hasAnyTopicsInWorkspace = topics.length > 0 || archivedTopics.length > 0;
+  const hasAnyTopicsInWorkspace = projectGroups.length > 0 || topics.length > 0 || archivedTopics.length > 0;
 
   const mainSectionTitle =
     archivedOnly
@@ -1552,6 +1566,8 @@ export function Sidebar({
       </div>
 
       <div className="sb-topic-list-wrap">
+      {manual.overlay}
+      {manual.batchList || (
       <div className="topic-list" ref={listRef}>
         {!hasAnyTopicsInWorkspace && !filterActive && (
           <div className="sb-empty">
@@ -1784,9 +1800,15 @@ export function Sidebar({
                             </button>
                           </div>
                         )}
+                        {group.project && manual.actions(group.project)}
                       </div>
                       {!group.collapsed && (
                         <div className="sb-proj-group-body">
+                          {group.sections.map(({name, topics}) => {
+                            const key = group.id+"::"+name;
+                            return manual.section(group.project!,name,topics,!!collapsedProjectIds[key],
+                              () => toggleProjectCollapsed(key),topics.map(t=>renderTopicRow(t,filterActive)));
+                          })}
                           {renderUnitsList(
                             group.tree.units,
                             group.tree.hasTaggedTopics,
@@ -1823,7 +1845,7 @@ export function Sidebar({
             )}
           </div>
         )}
-      </div>
+      </div>)}
 
       {archiveToast && (
         <div className="archive-toast" role="status" aria-live="polite">
@@ -1876,6 +1898,7 @@ export function Sidebar({
         />
       )}
       <TopicContextMenu
+        onGroup={manual.context}
         menu={ctxMenu}
         canInsertToComposer={Boolean(
           onInsertTopicRef &&

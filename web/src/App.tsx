@@ -631,6 +631,17 @@ export function App() {
     setAgents(await api.listAgents());
   }, []);
 
+  const applyGroups = useCallback((result: Project | import("./lib/api").GroupResult) => {
+    const project = "project" in result ? result.project : result;
+    const changes = new Map(("updatedTopics" in result ? result.updatedTopics : []).map(t => [t.topicId, t.groupName]));
+    setProjects(prev => prev.map(p => p.id === project.id ? project : p));
+    const update = (list: Topic[]) => list.map(t => t.projects[0]?.id === project.id
+      ? {...t, projects: [project, ...t.projects.slice(1)], groupName: changes.get(t.id) ?? t.groupName}
+      : t);
+    setTopics(update);
+    setArchivedTopics(update);
+  }, []);
+
   const refreshProjects = useCallback(async () => {
     setProjects(await api.listProjects());
   }, []);
@@ -1206,6 +1217,7 @@ export function App() {
       onFriendsUpdated: (snap) => {
         setFriendsSnapshot(snap);
       },
+      onGroupsChanged: applyGroups,
       onAgentsChanged: ({ agents: nextAgents }) => {
         if (nextAgents) {
           setAgents(nextAgents);
@@ -2452,6 +2464,8 @@ export function App() {
       />
 
       <Sidebar
+        onGroupsChanged={applyGroups}
+        projects={projects}
         width={effectiveSidebarWidth}
         topics={topics}
         archivedTopics={archivedTopics}

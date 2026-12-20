@@ -234,10 +234,11 @@ func (a Agent) IsCallable() bool {
 }
 
 type Project struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Path      string    `json:"path"`
-	CreatedAt time.Time `json:"createdAt"`
+	TopicGroups []string  `json:"topicGroups"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Path        string    `json:"path"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 const (
@@ -282,6 +283,7 @@ type TopicRelation struct {
 }
 
 type Topic struct {
+	GroupName           string            `json:"groupName"`
 	ID                  string            `json:"id"`
 	Title               string            `json:"title"`
 	TitleSource         string            `json:"titleSource,omitempty"`

@@ -28,6 +28,7 @@ export interface TopicContextMenuState {
 }
 
 interface TopicContextMenuProps {
+  onGroup: (topic: Topic, organize: boolean) => void;
   menu: TopicContextMenuState | null;
   canInsertToComposer: boolean;
   isManuallyUnread?: boolean;
@@ -71,6 +72,7 @@ async function copyPlainText(text: string): Promise<boolean> {
 }
 
 export function TopicContextMenu({
+  onGroup,
   menu,
   canInsertToComposer,
   isManuallyUnread = false,
@@ -222,6 +224,10 @@ export function TopicContextMenu({
         onContextMenu={(e) => e.preventDefault()}
       >
         <div className="topic-ctx-group">
+          {topic.projects.length > 0 && <>
+            <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic,false); }}>{L("移动到分组", "Move to group")}</button>
+            <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic,true); }}>{L("整理会话", "Organize topics")}</button>
+          </>}
           {!topic.archived && (
             <button
               type="button"
