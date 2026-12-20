@@ -225,7 +225,11 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {scanButton}
       </div> : <>
         {!scanning && <>
-        <div className="storage-line"><small>{L("按文件大小统计，实际占用以磁盘为准", "File sizes may differ from disk usage")}</small>{scanButton}</div>
+        <div className="storage-line"><small>{L("按文件大小统计，实际占用以磁盘为准", "File sizes may differ from disk usage")}</small>{!snapshot.worktreeCheckFailed && scanButton}</div>
+        {snapshot.worktreeCheckFailed && <div className="storage-line" role="alert">
+          <span>{L("部分项目或 Git 仓库无法读取，工作树清单可能不完整。", "Some projects or Git repositories could not be read. The worktree list may be incomplete.")}</span>
+          <button className="storage-link" disabled={busy} onClick={() => scan()}>{L("重新扫描", "Rescan")}</button>
+        </div>}
         {snapshot.truncated && <div role="alert">{L("大小统计已达上限，可优先统计未完成的项目。", "Partial results. Reached 500,000 files or 30 seconds.")}</div>}
         {!!snapshot.unreadableCount && <div role="alert">{L("无法读取的项目", "Unreadable items")} · {snapshot.unreadableCount}</div>}
         <div className="storage-card">
@@ -267,7 +271,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {groups.map(g => {
           if (group && group !== g.value) return null;
           const items = rows.filter(e => e.group === g.value);
-          if (!items.length) return g.value === "worktrees" && !query && !only && !scanning
+          if (!items.length) return g.value === "worktrees" && !query && !only && !scanning && !snapshot.worktreeCheckFailed
             ? <div className="storage-line" key={g.value}>
                 <small>{hasProjects ? L("关联目录及其一级子目录中未发现 Git 仓库", "No Git repositories in linked folders or their immediate children") : L("暂无关联的 Git 项目", "No linked Git projects")}</small>
                 <button className="storage-link" onClick={() => setPicking(true)}>{hasProjects ? L("重新选择目录", "Choose another folder") : L("关联项目", "Link project")}</button>
@@ -285,11 +289,12 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
               {path && <h4 title={path}><GitBranch size={14} /> {list[0].repoName} · {list.length}</h4>}
               {list.map(e => {
               const open = expanded.includes(e.path);
+              const active = open ? agents.filter(a => e.agentIds?.includes(a.id)) : [];
               return <div className="storage-item" key={e.path}>
                 <div className="storage-line storage-main">
                   <button className="storage-row" aria-expanded={open} onClick={() => setExpanded(open ? expanded.filter(p => p !== e.path) : [...expanded, e.path])}>
                     <ChevronRight size={14} />
-                    <span><b>{e.name}{e.lifecycle && <span> · {reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
+                    <span><b>{e.name}{e.lifecycle && <span className={"is-" + e.lifecycle}> · {reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
                     <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
                   </button>
                   <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !!e.unreadableCount && !e.dirs}
@@ -298,16 +303,16 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
                 </div>
                 {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
                 {open && <div className="storage-detail">
-                  <div className="storage-line">
-                    {agents.filter(a => e.agentIds?.includes(a.id)).map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
+                  {(active.length > 0 || e.topicId) && <div className="storage-line">
+                    {active.map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
                     {e.topicId && <button className="storage-link" onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}
-                  </div>
+                  </div>}
                   <small>{e.files} {L("个文件", "files")} · {L("跳过", "Skipped")} {e.skippedCount}</small>
                   {e.topChildren?.map(c => <div className="storage-line" key={c.name}><span>{c.name || L("其他", "Other")}</span>{size(c.bytes)}</div>)}
-                  <div className="storage-line">
+                  {(e.category === "works" || e.category === "plugins") && <div className="storage-line">
                     {e.category === "works" && <button onClick={onWorks}>{L("前往作品库", "Open works")}</button>}
                     {e.category === "plugins" && <button onClick={onPlugins}>{L("前往插件设置", "Plugin settings")}</button>}
-                  </div>
+                  </div>}
                 </div>}
               </div>;
             })}</div>)}</div>

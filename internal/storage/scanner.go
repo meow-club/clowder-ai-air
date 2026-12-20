@@ -104,10 +104,9 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 	if s.Worktrees != nil {
 		trees, err = s.Worktrees(ctx)
 	}
-	if err != nil && ctx.Err() == nil {
-		return Snapshot{}, err
-	}
-	return scanRoots(ctx, s, append(append(entries, trees...), cliEntries()...), 500000, progress), nil
+	result := scanRoots(ctx, s, append(append(entries, trees...), cliEntries()...), 500000, progress)
+	result.WorktreeCheckFailed = err != nil
+	return result, nil
 }
 
 func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progress func(Snapshot)) Snapshot {
@@ -202,15 +201,19 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 			}
 		}
 		w.seen = map[uint64]bool{}
-		w.walk(&e, e.Path, fi, 0)
-		e.SizeState = SizeComplete
-		if w.result.Truncated {
-			e.SizeState = SizePartial
-		}
-		w.finish(e)
+		w.measure(e)
 	}
 	w.result.Status = "done"
 	return w.result
+}
+
+func (w *walker) measure(e Entry) {
+	w.walk(&e, e.Path, e.original, 0)
+	e.SizeState = SizeComplete
+	if w.result.Truncated {
+		e.SizeState = SizePartial
+	}
+	w.finish(e)
 }
 
 func (w *walker) finish(e Entry) {

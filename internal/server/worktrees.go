@@ -14,6 +14,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -154,10 +155,16 @@ func parseGitWorktreePorcelain(raw string) []parsedWorktree {
 }
 
 func listProjectGitWorktrees(ctx context.Context, projectPath string) (isGit bool, entries []parsedWorktree, err error) {
-	if out, gErr := runGit(ctx, projectPath, "rev-parse", "--is-inside-work-tree"); gErr != nil || strings.TrimSpace(string(out)) != "true" {
+	out, gErr := runGit(ctx, projectPath, "rev-parse", "--is-inside-work-tree")
+	if gErr != nil {
+		if _, err := os.Lstat(filepath.Join(projectPath, ".git")); !os.IsNotExist(err) {
+			return false, nil, gErr
+		}
+	}
+	if gErr != nil || strings.TrimSpace(string(out)) != "true" {
 		return false, nil, nil
 	}
-	out, gErr := runGit(ctx, projectPath, "worktree", "list", "--porcelain")
+	out, gErr = runGit(ctx, projectPath, "worktree", "list", "--porcelain")
 	if gErr != nil {
 		return true, nil, gErr
 	}
@@ -194,7 +201,8 @@ type discoveredRepo struct {
 	exact   bool
 }
 
-func discoverRepos(ctx context.Context, projects []store.Project) []discoveredRepo {
+func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredRepo, error) {
+	var failures []error
 	var repos []discoveredRepo
 	seen := map[string]int{}
 	for _, p := range projects {
@@ -202,8 +210,12 @@ func discoverRepos(ctx context.Context, projects []store.Project) []discoveredRe
 			if ctx.Err() != nil {
 				return false
 			}
-			_, list, err := listProjectGitWorktrees(ctx, path)
+			git, list, err := listProjectGitWorktrees(ctx, path)
 			if err != nil {
+				failures = append(failures, err)
+				return false
+			}
+			if !git {
 				return false
 			}
 			var main string
@@ -235,7 +247,10 @@ func discoverRepos(ctx context.Context, projects []store.Project) []discoveredRe
 		if add(p.Path, true) {
 			continue
 		}
-		children, _ := os.ReadDir(p.Path)
+		children, err := os.ReadDir(p.Path)
+		if err != nil {
+			failures = append(failures, err)
+		}
 		for _, d := range children {
 			if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 				continue
@@ -243,14 +258,23 @@ func discoverRepos(ctx context.Context, projects []store.Project) []discoveredRe
 			path := filepath.Join(p.Path, d.Name())
 			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
 				add(path, false)
+			} else if !os.IsNotExist(err) {
+				failures = append(failures, err)
 			}
 		}
 	}
-	return repos
+	return repos, errors.Join(failures...)
 }
 
-func (s *Server) inspectRepos(ctx context.Context, projects []store.Project, currentTopicID, onlyPath string) []projectWorktreesView {
-	repos := discoverRepos(ctx, projects)
+type repoInspection struct {
+	repos      []discoveredRepo
+	authorized []string
+	signals    func() ([]engine.WorktreeAgentSignal, error)
+	signalErr  error
+}
+
+func (s *Server) prepareRepos(ctx context.Context, projects []store.Project, currentTopicID string) (repoInspection, error) {
+	repos, err := discoverRepos(ctx, projects)
 	var paths, authorized []string
 	for _, p := range projects {
 		if currentTopicID != "" {
@@ -263,13 +287,38 @@ func (s *Server) inspectRepos(ctx context.Context, projects []store.Project, cur
 			paths = append(paths, w.Path)
 		}
 	}
-	var signals []engine.WorktreeAgentSignal
-	var signalErr error
+	inspection := repoInspection{repos: repos, authorized: authorized}
 	if s.engine != nil && len(repos) > 0 {
-		signals, signalErr = s.engine.SnapshotWorktreeSignals(ctx, paths)
+		inspection.signals, inspection.signalErr = s.engine.PrepareWorktreeSignals(ctx, paths)
 	}
-	views := make([]projectWorktreesView, 0, len(repos))
-	for _, r := range repos {
+	return inspection, err
+}
+
+func (s *Server) inspectRepos(ctx context.Context, projects []store.Project, currentTopicID string) []projectWorktreesView {
+	inspection, _ := s.prepareRepos(ctx, projects, currentTopicID)
+	return inspection.views(ctx, currentTopicID, nil)
+}
+
+func (inspection repoInspection) views(ctx context.Context, currentTopicID string, target *storage.Entry) []projectWorktreesView {
+	var signals []engine.WorktreeAgentSignal
+	signalErr := inspection.signalErr
+	if inspection.signals != nil {
+		signals, signalErr = inspection.signals()
+	}
+	views := make([]projectWorktreesView, 0, len(inspection.repos))
+	for _, r := range inspection.repos {
+		onlyPath := ""
+		if target != nil {
+			if target.ProjectID != r.project.ID || !procutil.SamePath(target.RepoPath, r.path) {
+				continue
+			}
+			onlyPath = target.Path
+			_, fresh, err := listProjectGitWorktrees(ctx, r.path)
+			if err != nil || len(fresh) == 0 || !procutil.SamePath(fresh[0].Path, r.path) {
+				continue
+			}
+			r.list = fresh
+		}
 		proj, rawList := r.project, r.list
 		res := projectWorktreesView{ProjectID: proj.ID, ProjectName: proj.Name, ProjectPath: proj.Path, RepoPath: r.path, RepoName: filepath.Base(r.path), IsGitRepo: true}
 		var mainWT parsedWorktree
@@ -295,7 +344,7 @@ func (s *Server) inspectRepos(ctx context.Context, projects []store.Project, cur
 				e := buildWorktreeEntryView(ctx, w, mainWT, buckets[i], signalErr)
 				if currentTopicID != "" && !w.Prunable {
 					e.Browsable = r.exact
-					for _, root := range authorized {
+					for _, root := range inspection.authorized {
 						if isPathWithin(canonByIdx[i], root) {
 							e.Browsable = true
 							break
@@ -611,7 +660,7 @@ func (s *Server) handleTopicWorktrees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID, "")
+	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
 
@@ -649,7 +698,7 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 
 	// Re-inspect live state on server before removing anything.
 	var current projectWorktreesView
-	for _, repo := range s.inspectRepos(r.Context(), []store.Project{*targetProj}, tp.ID, "") {
+	for _, repo := range s.inspectRepos(r.Context(), []store.Project{*targetProj}, tp.ID) {
 		for _, wt := range repo.Worktrees {
 			if procutil.SamePath(wt.Path, reqPaths[0]) {
 				current = repo
@@ -664,7 +713,7 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 	removed, failed := removeTopicWorktreeBatch(r.Context(), current.RepoPath, current, reqPaths)
 
 	// Return fresh worktree list for all attached projects.
-	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID, "")
+	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "failed": failed, "repos": repos})
 }
 

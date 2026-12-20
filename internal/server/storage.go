@@ -16,7 +16,7 @@ import (
 )
 
 func (s *Server) storageSources() storage.Sources {
-	return storage.Sources{DataPath: s.commonsDataPath(), Worktrees: s.storageWorktrees, RemoveWorktree: s.removeStorageWorktree,
+	return storage.Sources{DataPath: s.commonsDataPath(), Worktrees: s.storageWorktrees, RemoveWorktree: s.storageRemover(),
 		Orphan: func(ctx context.Context, cat, id string) bool {
 			if s.engine == nil || s.engine.IsTopicBusy(id) {
 				return false
@@ -48,7 +48,8 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 		return nil, err
 	}
 	var entries []storage.Entry
-	for _, view := range s.inspectRepos(ctx, projects, "", "") {
+	inspection, err := s.prepareRepos(ctx, projects, "")
+	for _, view := range inspection.views(ctx, "", nil) {
 		for _, wt := range view.Worktrees {
 			e := storage.Entry{Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
 			for _, ag := range wt.Agents {
@@ -62,19 +63,23 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 			entries = append(entries, e)
 		}
 	}
-	return entries, nil
+	return entries, err
 }
 
-func (s *Server) removeStorageWorktree(ctx context.Context, e storage.Entry) error {
-	projects, err := s.store.ListProjects(ctx)
-	if err != nil {
-		return err
-	}
-	for _, p := range projects {
-		if p.ID != e.ProjectID {
-			continue
+// Each Sources instance belongs to one request. Prepare only after the first
+// validated worktree target reaches the removal callback.
+func (s *Server) storageRemover() func(context.Context, storage.Entry) error {
+	var batch *repoInspection
+	return func(ctx context.Context, e storage.Entry) error {
+		if batch == nil {
+			projects, err := s.store.ListProjects(ctx)
+			if err != nil {
+				return err
+			}
+			inspection, _ := s.prepareRepos(ctx, projects, "")
+			batch = &inspection
 		}
-		for _, v := range s.inspectRepos(ctx, []store.Project{p}, "", e.Path) {
+		for _, v := range batch.views(ctx, "", &e) {
 			main := v.RepoPath
 			for _, wt := range v.Worktrees {
 				if wt.IsMain {
@@ -100,8 +105,8 @@ func (s *Server) removeStorageWorktree(ctx context.Context, e storage.Entry) err
 				return nil
 			}
 		}
+		return storage.ErrUnsafe
 	}
-	return storage.ErrUnsafe
 }
 
 func (s *Server) registerStorage() {

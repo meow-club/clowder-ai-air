@@ -157,9 +157,9 @@ func extractPathsFromToolInput(toolName, rawInput, cwd string) []string {
 	return extractPathsFromCommand(raw, cwd)
 }
 
-// SnapshotWorktreeSignals collects live active slots and recent historical topic/agent signals
-// for topics sharing any of the given project root paths.
-func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []string) ([]WorktreeAgentSignal, error) {
+// PrepareWorktreeSignals reads history once per request. The returned function
+// overlays current busy slots each time a removal is checked.
+func (e *Engine) PrepareWorktreeSignals(ctx context.Context, projectRoots []string) (func() ([]WorktreeAgentSignal, error), error) {
 	if e == nil || e.store == nil {
 		return nil, errors.New("worktree signals unavailable")
 	}
@@ -179,32 +179,39 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 	}
 
 	topicMap, relatedTopics := selectRelatedWorktreeTopics(topics, rootSet)
-	signalsByKey := map[worktreeSigKey]*WorktreeAgentSignal{}
-
-	// 1. Live active slots (highest priority).
-	e.collectLiveWorktreeSignals(topicMap, agentMap, signalsByKey)
-
-	// 2. Historical signals from recent messages in related topics (so idle / merged worktrees
-	// keep their topic & agent attribution even across restarts).
-	if err := e.mergeHistoricalWorktreeSignals(ctx, relatedTopics, agentMap, signalsByKey); err != nil {
+	history := map[worktreeSigKey]*WorktreeAgentSignal{}
+	if err := e.mergeHistoricalWorktreeSignals(ctx, relatedTopics, agentMap, history); err != nil {
 		return nil, err
 	}
-
-	out := make([]WorktreeAgentSignal, 0, len(signalsByKey))
-	for _, sig := range signalsByKey {
-		out = append(out, *sig)
-	}
-	// Deterministic order: working first, then most recently updated.
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Working != out[j].Working {
-			return out[i].Working
+	return func() ([]WorktreeAgentSignal, error) {
+		signalsByKey := map[worktreeSigKey]*WorktreeAgentSignal{}
+		if err := e.collectLiveWorktreeSignals(ctx, topicMap, agentMap, signalsByKey); err != nil {
+			return nil, err
 		}
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		for key, old := range history {
+			if live := signalsByKey[key]; live != nil {
+				live.Paths = appendRecentPaths(old.Paths, live.Paths, maxRecentPathsPerSlot*2)
+				live.TextHints = old.TextHints
+			} else {
+				signalsByKey[key] = old
+			}
 		}
-		return out[i].TopicID < out[j].TopicID
-	})
-	return out, nil
+		out := make([]WorktreeAgentSignal, 0, len(signalsByKey))
+		for _, sig := range signalsByKey {
+			out = append(out, *sig)
+		}
+		// Deterministic order: working first, then most recently updated.
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Working != out[j].Working {
+				return out[i].Working
+			}
+			if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+				return out[i].UpdatedAt.After(out[j].UpdatedAt)
+			}
+			return out[i].TopicID < out[j].TopicID
+		})
+		return out, nil
+	}, nil
 }
 
 func buildWorktreeRootSet(projectRoots []string) map[string]struct{} {
@@ -255,10 +262,10 @@ func selectRelatedWorktreeTopics(topics []store.Topic, rootSet map[string]struct
 }
 
 func (e *Engine) collectLiveWorktreeSignals(
-	topicMap map[string]store.Topic,
+	ctx context.Context, topicMap map[string]store.Topic,
 	agentMap map[string]store.Agent,
 	signalsByKey map[worktreeSigKey]*WorktreeAgentSignal,
-) {
+) error {
 	e.mu.Lock()
 	var liveSlots []rawLiveWorktreeSlot
 	for k, s := range e.slots {
@@ -282,7 +289,12 @@ func (e *Engine) collectLiveWorktreeSignals(
 	for _, ls := range liveSlots {
 		tp, ok := topicMap[ls.topicID]
 		if !ok {
-			continue
+			var err error
+			tp, err = e.store.GetTopic(ctx, ls.topicID)
+			if err != nil {
+				return err
+			}
+			topicMap[ls.topicID] = tp
 		}
 		ag := agentMap[ls.agentID]
 		displayName := ag.DisplayName
@@ -308,6 +320,7 @@ func (e *Engine) collectLiveWorktreeSignals(
 			UpdatedAt:   time.Now().UTC(),
 		}
 	}
+	return nil
 }
 
 func (e *Engine) mergeHistoricalWorktreeSignals(

@@ -361,3 +361,33 @@ func TestProgressKeepsInventory(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestOrphanSizeAndCleanupEligibility(t *testing.T) {
+	for _, cat := range []string{"works", "attachments", "visuals"} {
+		t.Run(cat, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "clowder.db."+cat)
+			id := "a7634eaa-1234-1234-1234-123456789abc"
+			if cat == "works" {
+				id = "wk_1180bc0d-0"
+			}
+			for _, name := range []string{"a", "b"} {
+				file(t, filepath.Join(root, id, name))
+			}
+			src := Sources{Orphan: func(context.Context, string, string) bool { return true }}
+			for _, limit := range []int{10, 1} {
+				v := scanRoots(t.Context(), src, []Entry{{Group: "clowder", Category: cat, Path: root}}, limit, nil)
+				if len(v.Entries) != 2 {
+					t.Fatal(v)
+				}
+				child := v.Entries[0]
+				if limit == 1 {
+					if child.SizeState != SizePartial || child.CleanTargetID != "" {
+						t.Fatal(child)
+					}
+				} else if child.SizeState != SizeComplete || child.CleanTargetID == "" || child.CleanKind != "orphan_topic_dir" {
+					t.Fatal(child)
+				}
+			}
+		})
+	}
+}

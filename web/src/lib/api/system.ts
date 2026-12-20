@@ -406,6 +406,7 @@ export interface StorageEntry {
 }
 
 export interface StorageSnapshot {
+  worktreeCheckFailed?: boolean;
   status: "idle" | "scanning" | "done" | "canceled" | "error";
   current: string;
   error: string;

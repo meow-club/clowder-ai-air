@@ -228,7 +228,7 @@ func TestParentRepoDiscoveryAndAccess(t *testing.T) {
 	if roots := s.topicWorktreeRoots(t.Context(), store.Topic{Projects: projects}); len(roots) != 0 {
 		t.Fatal(roots)
 	}
-	views := s.inspectRepos(t.Context(), projects, "topic", "")
+	views := s.inspectRepos(t.Context(), projects, "topic")
 	if len(views) != 2 || len(views[0].Worktrees) != 3 {
 		t.Fatal(views)
 	}
@@ -238,7 +238,26 @@ func TestParentRepoDiscoveryAndAccess(t *testing.T) {
 		}
 	}
 	projects = append(projects, store.Project{ID: "exact", Path: one})
-	if repos := discoverRepos(t.Context(), projects); len(repos) != 2 || repos[0].project.ID != "exact" {
+	if repos, err := discoverRepos(t.Context(), projects); err != nil || len(repos) != 2 || repos[0].project.ID != "exact" {
 		t.Fatal(repos)
+	}
+}
+
+func TestRepoDiscoveryIsolatesFailures(t *testing.T) {
+	base := t.TempDir()
+	projects := []store.Project{{Path: base}}
+	if repos, err := discoverRepos(t.Context(), projects); err != nil || len(repos) != 0 {
+		t.Fatal(repos, err)
+	}
+	mustRunGit(t, base, "init", "-b", "main", "valid")
+	broken := filepath.Join(base, "broken")
+	if err := os.Mkdir(broken, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: missing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if repos, err := discoverRepos(t.Context(), projects); err == nil || len(repos) != 1 || filepath.Base(repos[0].path) != "valid" {
+		t.Fatal(repos, err)
 	}
 }
