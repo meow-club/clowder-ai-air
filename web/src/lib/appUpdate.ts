@@ -119,12 +119,15 @@ function applyIncomingStatus(next: UpdateStatus): void {
   const dismissed = Boolean(
     !forceVisible && next.available && latest && dismissedVer && dismissedVer === latest,
   );
-  if (next.checkedAt) {
-    const parsed = Date.parse(next.checkedAt);
-    if (Number.isFinite(parsed) && parsed > lastCheckedAtMs) {
-      lastCheckedAtMs = parsed;
-    }
-  }
+
+  const previousCheck = Date.parse(state.status.checkedAt || "") || 0;
+  const incomingCheck = Date.parse(next.checkedAt || "") || 0;
+  lastCheckedAtMs = Math.max(lastCheckedAtMs, incomingCheck);
+  const freshResult =
+    !next.error &&
+    (next.state === "available" || next.state === "up_to_date") &&
+    (incomingCheck > previousCheck ||
+      (incomingCheck === previousCheck && next.latestVersion !== state.status.latestVersion));
   const nextChannel =
     state.channel === null && (next.channel === "stable" || next.channel === "beta")
       ? next.channel
@@ -133,6 +136,7 @@ function applyIncomingStatus(next: UpdateStatus): void {
     channel: nextChannel,
     status: next,
     dismissed,
+    checkError: freshResult ? "" : state.checkError,
     checking: next.state === "checking",
     actionError: next.state === "error" && next.error ? next.error : "",
   });

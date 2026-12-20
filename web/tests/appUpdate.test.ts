@@ -16,6 +16,7 @@ import {
   resetAppUpdateForTest,
   setAutoCheck,
   setUpdateChannel,
+  startAppUpdateMonitor,
 } from "../src/lib/appUpdate.ts";
 import { onExternalLinkFailure } from "../src/lib/openRouter.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
@@ -459,6 +460,48 @@ test("cached check failures are visible only for manual checks and clear on reco
     await checkForAppUpdate();
     assert.equal(getAppUpdateState().checkError, "");
   } finally {
+    resetAppUpdateForTest();
+    cleanup();
+  }
+});
+
+test("a successful update_state push clears a manual failure, unlike stale or failed snapshots", async () => {
+  const cached = {
+    managed: true, runtimeKind: "server", currentVersion: "v2.0.25",
+    state: "available", available: true, latestVersion: "v2.0.27",
+    canSelfUpdate: true, checkedAt: "2026-12-19T08:00:00Z",
+  };
+  const cleanup = installMockGlobals(async (url) => {
+    if (String(url) === "/api/v1/update/check") return Response.json({ ...cached, error: "timeout" });
+    throw new Error("offline");
+  });
+  resetAppUpdateForTest();
+  setDesktopBridgeForTest(null);
+  const globals = globalThis as Record<string, unknown>;
+  const { document, EventSource } = globals;
+  let events: EventTarget;
+  globals.EventSource = class extends EventTarget {
+    constructor() { super(); events = this; }
+    close() {}
+  };
+  globals.document = new EventTarget();
+  Object.assign(window, { setInterval, clearInterval, addEventListener() {}, removeEventListener() {} });
+  const push = (status: object) => events.dispatchEvent(new MessageEvent("update_state", { data: JSON.stringify(status) }));
+  const stop = startAppUpdateMonitor();
+  try {
+    await checkForAppUpdate();
+    const failure = getAppUpdateState().checkError;
+    assert.ok(failure);
+    push(cached);
+    assert.equal(getAppUpdateState().checkError, failure);
+    push({ ...cached, checkedAt: "2026-12-19T08:01:00Z", error: "offline" });
+    assert.equal(getAppUpdateState().checkError, failure);
+    push({ ...cached, checkedAt: "2026-12-19T08:02:00Z", latestVersion: "v2.0.28" });
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.28");
+    assert.equal(getAppUpdateState().checkError, "");
+  } finally {
+    stop();
+    Object.assign(globals, { document, EventSource });
     resetAppUpdateForTest();
     cleanup();
   }
