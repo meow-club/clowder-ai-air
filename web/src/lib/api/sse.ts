@@ -15,6 +15,7 @@ import type {
   CatCafePreset,
   GroupResult,
   Message,
+  SuggestTask,
   ToolEvent,
   Topic,
   TopicQueueSnapshot,
@@ -194,6 +195,7 @@ export interface GlobalSSEHandlers {
   onLibraryChanged?: (event: { targets: string[] | null; problems: number }) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
+  onSuggestUpdated?: (snapshot: Pick<SuggestTask, "projectId" | "status">) => void;
   onStorageScanUpdated?: (snapshot: StorageSnapshot) => void;
   onUsageQuotasUpdated?: (q: UsageQuotasResponse) => void;
   onPluginsUpdated?: (d: { plugins: PluginInfo[]; presets?: CatCafePreset[] }) => void;
@@ -319,6 +321,9 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
         (val as { enabled: boolean }).enabled,
       );
       break;
+    case "topic_group_suggest_updated":
+      dispatchGlobal((s, d) => s.onSuggestUpdated?.(d), val as SuggestTask);
+      break;
     case "storage_scan_updated":
       dispatchGlobal((s, d) => s.onStorageScanUpdated?.(d), val as StorageSnapshot);
       break;
@@ -392,6 +397,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "library_changed",
     "cli_update_state",
     "cli_update_auto_check",
+    "topic_group_suggest_updated",
     "storage_scan_updated",
     "usage_quotas_updated",
     "plugins_updated",

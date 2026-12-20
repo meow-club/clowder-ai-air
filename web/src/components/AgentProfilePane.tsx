@@ -1,4 +1,5 @@
-import { AlertCircle, Eye, Pencil, RefreshCw, RotateCcw } from "lucide-react";
+import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
+import { AlertCircle, Eye, Pencil, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
@@ -432,7 +433,7 @@ export function AgentProfilePane({
       syncNotice = (
         <div className="agent-profile-notice is-busy">
           <span className="agent-profile-notice-text">
-            <RefreshCw size={12} className="is-spinning" />
+            <WorkingIndicator tone="inherit" size={12} />
             <span>
               {L(
                 `${mainCatName} 正在扫描近期跨话题对话并提炼画像…`,
@@ -569,7 +570,7 @@ export function AgentProfilePane({
                 title={L("立刻触发一次主猫整理", "Run a Main Cat organize pass now")}
                 onClick={() => void handleOrganizeNow()}
               >
-                <RefreshCw size={11.5} className={organizing ? "is-spinning" : undefined} />
+                <RefreshSpinner active={organizing} size={11.5} />
                 <span>
                   {organizing ? L("整理中…", "Organizing…") : L("立即整理", "Organize now")}
                 </span>
@@ -828,7 +829,7 @@ export function AgentProfilePane({
                   disabled={organizeDisabled}
                   onClick={() => void handleOrganizeNow()}
                 >
-                  <RefreshCw size={12} className={organizing ? "is-spinning" : undefined} />
+                  <RefreshSpinner active={organizing} size={12} />
                   <span>
                     {organizing
                       ? L("正在整理…", "Organizing…")

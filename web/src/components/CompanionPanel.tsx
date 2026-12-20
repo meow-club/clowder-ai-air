@@ -1,11 +1,13 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
+  AlertCircle,
+  ChevronDown,
   Check,
   ChevronLeft,
   ExternalLink,
   Lock,
   MessageCircle,
   Plus,
-  RefreshCw,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -152,6 +154,7 @@ interface CompanionPanelProps {
   onFocusLoopHandled?: () => void;
   focusRhythm?: boolean;
   onFocusRhythmHandled?: () => void;
+  onOpenMemberSettings: () => void;
   onOrganizeNow?: () => Promise<void> | void;
   onSnapshotChange: (next: CompanionSnapshot) => void;
   onQuoteLoop: (loop: CompanionOpenLoop) => void;
@@ -199,6 +202,7 @@ export function CompanionPanel({
   onFocusLoopHandled,
   focusRhythm,
   onFocusRhythmHandled,
+  onOpenMemberSettings,
   onOrganizeNow,
   onSnapshotChange,
   onQuoteLoop,
@@ -210,6 +214,10 @@ export function CompanionPanel({
     [resolvedLocale],
   );
   const [tab, setTab] = useState<"memories" | "loops">("memories");
+  const [showReason, setShowReason] = useState(false);
+  const organizeError = snapshot.config.lastOrganizeError?.trim();
+  const missingMembers = agents.length === 0;
+  useEffect(() => setShowReason(false), [snapshot.organizing, organizeError]);
   const [catFilter, setCatFilter] = useState<string>("all");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [rhythmOpen, setRhythmOpen] = useState(false);
@@ -790,16 +798,18 @@ export function CompanionPanel({
               </button>
             </div>
             <div className="comp-head-actions">
-              <button
-                type="button"
-                className="icon-btn"
-                title={snapshot.organizing ? L("正在整理记忆…", "Organizing Living Memory…") : L("立刻整理记忆", "Organize now")}
-                aria-label={L("立刻整理记忆", "Organize now")}
-                disabled={snapshot.organizing}
-                onClick={() => void handleOrganizeNow()}
-              >
-                <RefreshCw size={14} className={snapshot.organizing ? "comp-spin" : undefined} />
-              </button>
+              {!missingMembers && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={snapshot.organizing ? L("正在整理记忆…", "Organizing Living Memory…") : L("立刻整理记忆", "Organize now")}
+                  aria-label={L("立刻整理记忆", "Organize now")}
+                  disabled={snapshot.organizing}
+                  onClick={() => void handleOrganizeNow()}
+                >
+                  <RefreshSpinner active={snapshot.organizing} size={14} />
+                </button>
+              )}
               <button
                 type="button"
                 className={`icon-btn${rhythmOpen ? " is-active" : ""}`}
@@ -826,6 +836,30 @@ export function CompanionPanel({
               </button>
             </div>
           </div>
+
+          {missingMembers ? (
+            <div className="comp-reflect-strip" role="status">
+              <span>{L("还没有成员，暂无法整理", "Add a member to organize memory")}</span>
+              <button type="button" className="comp-tiny-btn is-accent" onClick={onOpenMemberSettings}>
+                {L("添加成员", "Add member")}
+              </button>
+            </div>
+          ) : snapshot.organizing ? (
+            <div className="comp-reflect-strip comp-busy" role="status">
+              <RefreshSpinner active size={13} />
+              {L("正在整理记忆…", "Organizing memory…")}
+            </div>
+          ) : organizeError ? (
+            <div className="comp-reflect-strip comp-failure" role="status">
+              <span><AlertCircle size={13} />{L("上次整理失败", "Organization failed")}</span>
+              <button type="button" aria-expanded={showReason} onClick={() => setShowReason((open) => !open)}>
+                {showReason ? L("收起", "Hide") : L("原因", "Details")}
+                <ChevronDown size={12} />
+              </button>
+              <button type="button" onClick={() => void handleOrganizeNow()}>{L("重试", "Retry")}</button>
+              {showReason && <div className="comp-error-detail">{organizeError}</div>}
+            </div>
+          ) : null}
 
           {tab === "memories" ? (
             <>
@@ -949,26 +983,28 @@ export function CompanionPanel({
             </>
           ) : (
             <>
-              <div className="comp-reflect-strip">
-                <span>
-                  {snapshot.config.lastOrganizeSummary
-                    ? `${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)} · ${snapshot.config.lastOrganizeSummary}`
-                    : snapshot.config.lastOrganizedAt
-                      ? L(
-                          `${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)}整理`,
-                          `Organized ${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)}`,
-                        )
-                      : L("尚未整理", "Not organized yet")}
-                </span>
-                <button
-                  type="button"
-                  className="comp-tiny-btn is-accent"
-                  onClick={() => setAddingLoop((v) => !v)}
-                >
-                  <Plus size={12} />
-                  <span>{L("记一条", "Add")}</span>
-                </button>
-              </div>
+              {!missingMembers && !snapshot.organizing && !organizeError && (
+                <div className="comp-reflect-strip">
+                  <span>
+                    {snapshot.config.lastOrganizeSummary
+                      ? `${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)} · ${snapshot.config.lastOrganizeSummary}`
+                      : snapshot.config.lastOrganizedAt
+                        ? L(
+                            `${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)}整理`,
+                            `Organized ${formatRelativeTime(snapshot.config.lastOrganizedAt, resolvedLocale)}`,
+                          )
+                        : L("尚未整理", "Not organized yet")}
+                  </span>
+                  <button
+                    type="button"
+                    className="comp-tiny-btn is-accent"
+                    onClick={() => setAddingLoop((v) => !v)}
+                  >
+                    <Plus size={12} />
+                    <span>{L("记一条", "Add")}</span>
+                  </button>
+                </div>
+              )}
 
               {addingLoop && (
                 <div className="comp-quick-loop">

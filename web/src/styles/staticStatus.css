@@ -12,22 +12,14 @@ html[data-desktop-chrome="windows"] {
   .msg-body.is-streaming > .md-root > h5:last-child::after,
   .msg-body.is-streaming > .md-root > h6:last-child::after,
   .cli-progress-fill.is-indeterminate,
-  .cli-spin,
-  .comp-spin,
   .comp-topbar-dot.is-busy,
-  .data-refresh-btn.is-spinning svg,
-  .dt-update-spin,
   .lead-pill-av.is-endless-ring::after,
   .mention-steer-dot,
   .m-dot.is-working,
   .nav-rail-dot.is-breathing,
-  .scene-act-btn.is-spinning svg,
   .sched-dot.is-running,
   .sb-companion-dot.is-breathing,
-  .update-spin,
-  .usage-spin,
   .working-routing-dots i,
-  .wt-ico-btn.is-spinning svg,
   .wt-agent-working-dot,
   .dot.is-breathing,
   .is-spinning,
@@ -55,7 +47,7 @@ html[data-desktop-chrome="windows"] {
   :is(.msg-wait-dots, .working-routing-dots) i {
     &:first-child { opacity: 0.45; }
     &:nth-child(2) { opacity: 0.72; }
-    &:last-child { opacity: 1; }
+    &:nth-of-type(3) { opacity: 1; }
   }
 
   .cli-progress-fill.is-indeterminate {
@@ -76,22 +68,14 @@ html[data-desktop-chrome="windows"] {
   .msg-body.is-streaming > .md-root > h5:last-child::after,
   .msg-body.is-streaming > .md-root > h6:last-child::after,
   .cli-progress-fill.is-indeterminate,
-  .cli-spin,
-  .comp-spin,
   .comp-topbar-dot.is-busy,
-  .data-refresh-btn.is-spinning svg,
-  .dt-update-spin,
   .lead-pill-av.is-endless-ring::after,
   .mention-steer-dot,
   .m-dot.is-working,
   .nav-rail-dot.is-breathing,
-  .scene-act-btn.is-spinning svg,
   .sched-dot.is-running,
   .sb-companion-dot.is-breathing,
-  .update-spin,
-  .usage-spin,
   .working-routing-dots i,
-  .wt-ico-btn.is-spinning svg,
   .wt-agent-working-dot,
   .dot.is-breathing,
   .working-paw-pad,

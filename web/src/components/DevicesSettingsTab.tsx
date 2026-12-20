@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   Check,
   ChevronRight,
@@ -6,7 +7,6 @@ import {
   Lock,
   Pencil,
   QrCode,
-  RefreshCw,
   Smartphone,
   Trash2,
 } from "lucide-react";
@@ -798,10 +798,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                     disabled={pairingBusy}
                     onClick={() => void handleStartPair()}
                   >
-                    <RefreshCw
-                      size={12}
-                      className={pairingBusy ? "is-spinning" : undefined}
-                    />
+                    <RefreshSpinner active={pairingBusy} size={12} />
                     <span>{L("刷新", "Refresh")}</span>
                   </button>
                   <button

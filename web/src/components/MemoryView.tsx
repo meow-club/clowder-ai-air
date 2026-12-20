@@ -1,8 +1,9 @@
+import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
 import { useI18n } from "../lib/i18n";
 import { SearchField } from "./SearchField";
 import { SelectField } from "./SelectField";
 import {
-  AlertTriangle, Brain, Folder, Pencil, Plus, RefreshCw,
+  AlertTriangle, Brain, Folder, Pencil, Plus,
   RotateCcw, SlidersHorizontal, Sparkles, Trash2, X,
 } from "lucide-react";
 import {
@@ -244,9 +245,9 @@ export function MemoryView({ memorySettingsTick = 0, onMemorySettingsConsumed, a
             {!statusErr && summary.agent && <AgentAvatar agent={summary.agent} size={AVATAR_SIZE.chip} />}
             <span>{statusErr ? L("记忆状态异常", "Status unavailable") : summary.label}</span>
           </span>
-          <button type="button" className={`icon-btn data-refresh-btn${refreshing ? " is-spinning" : ""}`}
+          <button type="button" className="icon-btn data-refresh-btn"
             title={L("立即刷新", "Refresh")} aria-label={L("立即刷新", "Refresh")} onClick={() => void handleRefresh()}>
-            <RefreshCw size={14} />
+            <RefreshSpinner active={refreshing} size={14} />
           </button>
           <button type="button" className="btn btn-sm subtle" aria-expanded={settingsOpen}
             aria-controls="memory-settings-drawer" onClick={() => setSettingsOpen(true)}>
@@ -315,7 +316,7 @@ export function MemoryView({ memorySettingsTick = 0, onMemorySettingsConsumed, a
               <ItemForm onOpenMemberSettings={onOpenMemberSettings} agents={agents} projects={projects} onSubmit={handleCreate}
                 onCancel={() => setCreating(false)} />)}
             {itemsLoading && visibleItems.length === 0 ? (
-              <State><RefreshCw size={17} className="is-spinning"/><span>{L("正在读取长尾记忆…", "Loading memories…")}</span></State>)
+              <State><WorkingIndicator tone="inherit" size={17} /><span>{L("正在读取长尾记忆…", "Loading memories…")}</span></State>)
             : visibleItems.length === 0 && (itemsErr || statusErr) ? null
             : visibleItems.length === 0 && !status ? <State>{summary.label}</State>
             : visibleItems.length === 0 ? (
@@ -389,7 +390,7 @@ export function MemoryView({ memorySettingsTick = 0, onMemorySettingsConsumed, a
         {view === "dreams" && (
           <div id="mem-panel-dreams" role="tabpanel" aria-labelledby="mem-tab-dreams" className="mem-panel">
             {dreamsLoading && dreams.length === 0 ? (
-              <State><RefreshCw size={17} className="is-spinning"/><span>{L("正在读取做梦日志…", "Loading dream log…")}</span></State>)
+              <State><WorkingIndicator tone="inherit" size={17} /><span>{L("正在读取做梦日志…", "Loading dream log…")}</span></State>)
             : dreamsErr && dreams.length === 0 ? (
               <State error><AlertTriangle size={18} /><span>{dreamsErr}</span><button type="button"
                 className="btn btn-sm" onClick={() => void loadDreams()}>{L("重试", "Retry")}</button></State>)

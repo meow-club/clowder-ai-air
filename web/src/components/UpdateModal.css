@@ -80,7 +80,7 @@
 
 .update-banner {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 9px;
   padding: 10px 12px;
   border-radius: var(--r-md);
@@ -90,9 +90,9 @@
   color: var(--ink);
 }
 
-.update-banner svg {
+.update-banner > svg,
+.update-banner > .working-ring {
   flex-shrink: 0;
-  margin-top: 2px;
   color: var(--blue);
 }
 
@@ -303,20 +303,4 @@
   align-items: center;
   gap: 8px;
   margin-left: auto;
-}
-
-.update-spin {
-  animation: updateSpin 1.15s linear infinite;
-}
-
-@keyframes updateSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .update-spin {
-    animation: none;
-  }
 }

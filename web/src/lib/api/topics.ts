@@ -543,6 +543,37 @@ export interface DeleteQueueResult {
   };
 }
 
+export type SuggestOptions = {
+  agentId: string;
+  scope: "all" | "ungrouped";
+  mode: "existing_only" | "prefer_existing";
+  granularity: "auto" | "compact" | "detailed";
+  resume?: boolean;
+};
+
+export type SuggestTask = {
+  runId: string;
+  projectId: string;
+  agentId: string;
+  status: "running" | "partial_error" | "error" | "done" | "idle" | "canceled";
+  stage: string;
+  totalTopics: number;
+  processedTopics: number;
+  totalBatches: number;
+  completedBatches: number;
+  elapsedMs: number;
+  estimatedRemainingMs: number | null;
+  errorCode?: string;
+  errorDetail?: string;
+  errorMessage?: string;
+  otherGroup: string;
+  options: SuggestOptions;
+  assignments: { topicId: string; groupName: string; expectedGroupName: string }[];
+};
+
+const suggestPath = (id: string) =>
+  "/api/v1/projects/" + encodeURIComponent(id) + "/topic-groups/suggest/";
+
 export const topicsApi = {
   // UI Style & Locale
   getUIStyle: (opts?: { timeoutMs?: number }) =>
@@ -594,6 +625,11 @@ export const topicsApi = {
     req<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Projects
+  startSuggestGroups: (id: string, options: SuggestOptions) =>
+    req<SuggestTask>(suggestPath(id) + "start", { method: "POST", body: JSON.stringify(options) }),
+  getSuggestGroupsStatus: (id: string) => req<SuggestTask>(suggestPath(id) + "status"),
+  cancelSuggestGroups: (id: string) =>
+    req<SuggestTask>(suggestPath(id) + "cancel", { method: "POST" }),
   suggestGroups: (id: string, options: {scope: "all"|"ungrouped"; mode: "prefer_existing"|"existing_only"; granularity: "auto"|"compact"|"detailed"; agentId: string}, signal: AbortSignal) =>
     req<{otherGroup:string; assignments: {topicId:string; groupName:string; expectedGroupName:string}[]}>("/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups/suggest", {
       method:"POST", body:JSON.stringify(options), signal

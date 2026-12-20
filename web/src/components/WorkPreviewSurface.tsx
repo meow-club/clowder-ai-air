@@ -1,3 +1,4 @@
+import { WorkingIndicator } from "./WorkingIndicator";
 import { hasPinnedWork } from "../lib/approvalCard";
 import type { WorkCardRef } from "../lib/api";
 import {
@@ -13,7 +14,6 @@ import {
   Film,
   FolderOpen,
   Library,
-  Loader2,
   Maximize2,
   MessageSquareQuote,
   Minimize2,
@@ -295,7 +295,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [workId, initialVersion, initialWork, retry, hostId, fallbackRef]);
+  }, [workId, initialVersion, initialWork, retry, hostId, fallbackRef?.workId, fallbackRef?.version]);
 
   const versions = fallbackRef
     ? work?.versions?.filter(v => v.version === initialVersion) ?? []
@@ -523,7 +523,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [work?.id, activeVer?.version, needsTextFetch, media.resolvedUrl, hostId, retry, fallbackRef]);
+  }, [work?.id, activeVer?.version, needsTextFetch, media.resolvedUrl, hostId, retry, fallbackRef?.workId, fallbackRef?.version]);
 
   const commitTitle = async () => {
     if (!work) return;
@@ -739,7 +739,7 @@ export function WorkPreviewSurface({
               ))}
             </div>
           ) : (
-            <span className="work-ver-pill">v{activeVer.version}</span>
+            <span className="work-ver-pill">{fallbackRef && L("锁定 ", "Pinned ")}v{activeVer.version}</span>
           )}
 
           {work.kind === "html" && (
@@ -850,7 +850,7 @@ export function WorkPreviewSurface({
               aria-label={L("下载作品", "Download work")}
             >
               {downloading ? (
-                <Loader2 size={14} className="is-spinning" />
+                <WorkingIndicator tone="inherit" size={14} />
               ) : (
                 <Download size={14} />
               )}
@@ -895,7 +895,7 @@ export function WorkPreviewSurface({
         <div className="work-download-bar" role="status" aria-live="polite">
           {activeDownload.phase === "downloading" && (
             <div className="work-download-row">
-              <Loader2 size={13} className="is-spinning work-download-ico" />
+              <WorkingIndicator tone="inherit" size={13} className="work-download-ico" />
               <span className="work-download-text">
                 {L(`正在保存 ${activeVer.fileName}…`, `Saving ${activeVer.fileName}…`)}
               </span>

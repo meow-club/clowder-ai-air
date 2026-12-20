@@ -33,3 +33,14 @@ for (const scope of ['html[data-desktop-chrome="windows"]', "@media (prefers-red
     }
   });
 }
+
+test("desktop busy states use shared motion components", () => {
+  const frozen = /(?:^|["'\x60\s])(?:spin|is-spinning|cli-spin|comp-spin|dt-update-spin|update-spin|usage-spin|msg-wait-dots|working-routing-dots|is-indeterminate)(?=["'\x60\s]|$)|<Loader(?:2|Circle)\b/;
+  for (const file of readdirSync(src, { recursive: true })) {
+    if (!file.endsWith(".tsx")) continue;
+    const path = file.replaceAll("\\", "/");
+    if (/^components\/(MobileComposer|MobileRelayApp|WorkingIndicator)\.tsx$/.test(path)) continue;
+    const match = readFileSync(new URL(path, src), "utf8").match(frozen);
+    assert.ok(!match, path + ": " + match?.[0]);
+  }
+});

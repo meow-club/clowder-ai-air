@@ -25,3 +25,12 @@ export function resolveWorkFileKind(
   if (ext === "md" || ext === "markdown" || mime.includes("markdown")) return "markdown";
   return TEXT_EXT.split(" ").includes(ext) || mime.startsWith("text/") ? "text" : "unsupported";
 }
+
+export function workDocPreview(fileName?: string, mimeType?: string, excerpt?: string) {
+  const kind = resolveWorkFileKind(fileName, mimeType);
+  const lines = kind !== "markdown" && kind !== "text"
+    ? []
+    : (excerpt ?? "").split("\n").map(line => line.trim()).filter(Boolean);
+  const lead = kind === "markdown" && lines.length > 1 ? lines.shift() : "";
+  return { lead, body: lines.join("\n"), kind };
+}

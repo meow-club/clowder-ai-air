@@ -1,3 +1,4 @@
+import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
 import {
   Check,
   ChevronDown,
@@ -5,9 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Loader2,
   Plus,
-  RefreshCw,
   SlidersHorizontal,
   Trash2,
   X,
@@ -1064,7 +1063,7 @@ export function AccountsSettingsTab({
               onClick={() => void handleRefreshAll()}
               title={L("并发刷新所有账号额度与 API 服务商余额", "Refresh all account quotas and API provider balances")}
             >
-              <RefreshCw size={12} className={busyRefreshAll ? "is-spinning" : ""} />
+              <RefreshSpinner active={busyRefreshAll} size={12} />
               <span>{L("全部刷新", "Refresh all")}</span>
             </button>
           </>
@@ -1303,7 +1302,7 @@ export function AccountsSettingsTab({
                         onClick={() => void handleRediscoverLive(currentCap.id)}
                       >
                         {busyRediscover ? (
-                          <Loader2 size={13} className="spin" />
+                          <WorkingIndicator tone="inherit" size={13} />
                         ) : (
                           <Download size={13} />
                         )}
@@ -1363,7 +1362,7 @@ export function AccountsSettingsTab({
                         disabled={busyRediscover}
                         onClick={() => void handleRediscoverLive(currentCap.id)}
                       >
-                        {busyRediscover ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
+                        {busyRediscover ? <WorkingIndicator tone="inherit" size={12} /> : <Download size={12} />}
                         <span>{L("重新导入", "Re-import")}</span>
                       </button>
                     </div>
@@ -1482,10 +1481,7 @@ export function AccountsSettingsTab({
                                   disabled={busyRefreshAll || busyRefreshIds.has(acc.id)}
                                   onClick={() => void handleRefreshOne(acc.id)}
                                 >
-                                  <RefreshCw
-                                    size={12}
-                                    className={busyRefreshAll || busyRefreshIds.has(acc.id) ? "is-spinning" : ""}
-                                  />
+                                  <RefreshSpinner active={busyRefreshAll || busyRefreshIds.has(acc.id)} size={12} />
                                 </button>
                               )}
 
@@ -1834,7 +1830,7 @@ export function AccountsSettingsTab({
                       <div className="acct-flow-status">
                         {(addFlow.status === "starting" ||
                           addFlow.status === "waiting") && (
-                          <Loader2 size={13} className="is-spinning" />
+                          <WorkingIndicator tone="inherit" size={13} />
                         )}
                         <span>
                           {addFlow.authUrl

@@ -151,16 +151,6 @@
   cursor: default;
 }
 
-.usage-spin {
-  animation: usageSpin 0.8s linear infinite;
-}
-
-@keyframes usageSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .usage-scroll {
   flex: 1;
   overflow-y: scroll;

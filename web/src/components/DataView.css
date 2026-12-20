@@ -375,14 +375,6 @@
 
 .data-live-pill.is-updated { background: var(--green-tint); color: var(--green); }
 
-.data-refresh-btn.is-spinning svg { animation: data-spin 0.7s linear infinite; }
-
-@keyframes data-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Data Grid (strictly NO zebra stripes) */
 .data-table-scroll {
   flex: 1;

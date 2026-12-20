@@ -1,5 +1,6 @@
+import { WorkingIndicator } from "./WorkingIndicator";
 import {
-  AlertCircle, ArrowUp, Bell, BellOff, CheckCircle2, FileText, Globe, LoaderCircle, RefreshCw, Search,
+  AlertCircle, ArrowUp, Bell, BellOff, CheckCircle2, FileText, Globe, RefreshCw, Search,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import {
@@ -29,8 +30,8 @@ interface DesktopTitlebarProps {
 
 const INTERACTIVE_SELECTOR = "button, a, input, textarea, select, [data-no-drag='true']";
 
-const UPDATE_ICON: Record<TitlebarUpdateTone, typeof ArrowUp> = {
-  update: ArrowUp, busy: LoaderCircle, ready: CheckCircle2, reload: RefreshCw, error: AlertCircle,
+const UPDATE_ICON: Record<TitlebarUpdateTone, typeof ArrowUp | null> = {
+  update: ArrowUp, busy: null, ready: CheckCircle2, reload: RefreshCw, error: AlertCircle,
 };
 
 export function DesktopTitlebar({
@@ -154,7 +155,7 @@ export function DesktopTitlebar({
               aria-label={view.hint}
               onClick={handleUpdate}
             >
-              <Glyph size={12.5} strokeWidth={2} className={view.tone === "busy" ? "dt-update-spin" : undefined} aria-hidden="true" />
+              {Glyph ? <Glyph size={12.5} strokeWidth={2} aria-hidden="true" /> : <WorkingIndicator tone="inherit" size={12.5} />}
               <span className="dt-update-label">{view.label}</span>
               <span className="dt-update-label-compact">{view.short}</span>
             </button>

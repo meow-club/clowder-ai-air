@@ -1,3 +1,4 @@
+import { WorkingIndicator } from "./WorkingIndicator";
 import {
   ArrowUp,
   FileCode2,
@@ -8,7 +9,6 @@ import {
   Image as ImageIcon,
   Layers,
   ListPlus,
-  Loader2,
   Maximize2,
   Music,
   Paperclip,
@@ -1481,7 +1481,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 )}
                 {att.status === "uploading" && (
                   <span className="att-thumb-busy">
-                    <Loader2 size={14} className="spin" />
+                    <WorkingIndicator tone="inherit" size={14} />
                   </span>
                 )}
                 <button
@@ -1500,7 +1500,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 title={att.error ? `${att.name}: ${att.error}` : `${att.name} (${formatSizeShort(att.size)})`}
               >
                 {att.status === "uploading" ? (
-                  <Loader2 size={13} className="spin att-chip-ico" />
+                  <WorkingIndicator tone="inherit" size={13} className="att-chip-ico" />
                 ) : (
                   <FileText size={13} className="att-chip-ico" />
                 )}
@@ -1835,7 +1835,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   aria-label={hasUploading ? L("附件上传中…", "Uploading attachments…") : sendLabel}
                 >
                   {sending || hasUploading ? (
-                    <Loader2 size={14} className="spin" />
+                    <WorkingIndicator tone="inherit" size={14} />
                   ) : (
                     <ArrowUp size={15} strokeWidth={2.2} />
                   )}

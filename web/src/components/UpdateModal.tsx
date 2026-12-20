@@ -1,10 +1,9 @@
+import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
 import {
   AlertCircle,
   CheckCircle2,
   ExternalLink,
   Info,
-  LoaderCircle,
-  RefreshCw,
   X,
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -268,14 +267,14 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
         <div className="update-modal__body">
           {!isHistory && checking && (
             <div className="update-banner" role="status">
-              <LoaderCircle size={15} className="update-spin" />
+              <WorkingIndicator tone="inherit" size={15} />
               <span>{L("正在检查最新版本与更新日志…", "Checking for latest release and changelog…")}</span>
             </div>
           )}
 
           {!isHistory && isBusy && (
             <div className="update-banner" role="status">
-              <LoaderCircle size={15} className="update-spin" />
+              <WorkingIndicator tone="inherit" size={15} />
               <span>{busyBannerText}</span>
             </div>
           )}
@@ -330,7 +329,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
 
           {isHistory && historyLoading ? (
             <div className="update-modal__status" role="status">
-              <LoaderCircle size={15} className="update-spin" aria-hidden="true" />
+              <WorkingIndicator tone="inherit" size={15} />
               <span>{L("正在读取更新日志…", "Loading changelog…")}</span>
             </div>
           ) : isHistory && historyError ? (
@@ -498,7 +497,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                     disabled={checking}
                     onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
                   >
-                    <RefreshCw size={13} className={checking ? "update-spin" : undefined} />
+                    <RefreshSpinner active={checking} size={13} />
                     <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check for updates")}</span>
                   </button>
                 )}
@@ -519,7 +518,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                     disabled={isBusy || checking}
                     onClick={() => void checkForAppUpdate()}
                   >
-                    <RefreshCw size={13} className={checking ? "update-spin" : undefined} />
+                    <RefreshSpinner active={checking} size={13} />
                     <span>{checking ? L("检查中…", "Checking…") : L("重新检查", "Recheck")}</span>
                   </button>
                 )}
@@ -540,7 +539,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   >
                     {isBusy ? (
                       <>
-                        <RefreshCw size={13} className="update-spin" />
+                        <WorkingIndicator tone="inherit" size={13} />
                         <span>{busyLabel}</span>
                       </>
                     ) : (
@@ -566,7 +565,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   disabled={checking}
                   onClick={() => void checkForAppUpdate()}
                 >
-                  <RefreshCw size={13} className={checking ? "update-spin" : undefined} />
+                  <RefreshSpinner active={checking} size={13} />
                   <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check for updates")}</span>
                 </button>
                 <button

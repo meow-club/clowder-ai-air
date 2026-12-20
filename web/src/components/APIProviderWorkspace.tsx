@@ -1,4 +1,5 @@
-import { Check, Plus, RefreshCw, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { RefreshSpinner } from "./WorkingIndicator";
+import { Check, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   api,
@@ -468,7 +469,7 @@ export function APIProviderWorkspace({
                         disabled={isProbing}
                         onClick={() => void handleProbeKey(k)}
                       >
-                        <RefreshCw size={12} className={isProbing ? "is-spinning" : ""} />
+                        <RefreshSpinner active={isProbing} size={12} />
                       </button>
                       <button
                         type="button"

@@ -193,10 +193,6 @@
 
 .dt-update button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 
-.dt-update-spin { animation: dtUpdateSpin 0.9s linear infinite; }
-
-@keyframes dtUpdateSpin { to { transform: rotate(360deg); } }
-
 .dt-tool-btn {
   width: 26px;
   height: 26px;
@@ -296,6 +292,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dt-update-spin { animation: none; }
   .dt-update button { transition: none; }
 }

@@ -1,7 +1,7 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   Check,
   ChevronDown,
-  RefreshCw,
   Search,
   SlidersHorizontal,
 } from "lucide-react";
@@ -352,7 +352,7 @@ export function ModelPickerPopover({
           title={L("重新从本机 CLI 拉取模型列表", "Refresh models from local CLI")}
           onClick={onRefresh}
         >
-          <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
+          <RefreshSpinner active={scanning} size={13} />
         </button>
       </div>
 

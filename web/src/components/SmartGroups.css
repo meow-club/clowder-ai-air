@@ -12,8 +12,7 @@
     .sg-options,
     .sg-agents,
     .sg-head,
-    .sg-topic,
-    .sg-wait
+    .sg-topic
   ) {
   display: flex;
   align-items: center;
@@ -169,4 +168,95 @@
 .sg-head input:not([type]):focus {
   outline: none;
   border-color: var(--blue);
+}
+
+.sg-progress {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--subtle);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.sg-failed {
+  background: var(--danger-tint);
+}
+.sg-partial {
+  background: var(--amber-tint);
+}
+.sg .sg-fast {
+  color: var(--green);
+  font-size: 0.78571rem;
+  line-height: 1.2;
+  font-weight: 500;
+  background: var(--green-tint);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.sg-line,
+.sg-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sg-line small {
+  margin-left: auto;
+}
+.sg-line .dot {
+  background: var(--blue);
+}
+.sg-progress details {
+  font-family: var(--font-code);
+  background: var(--paper);
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.sg-steps [data-past="true"] {
+  color: var(--ink-2);
+}
+.sg-steps {
+  color: var(--ink-3);
+  justify-content: space-between;
+  font-size: 0.85em;
+}
+.sg-steps [aria-current="true"],
+.sg-reopen {
+  color: var(--blue);
+}
+.sg-reopen {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  border-radius: 6px;
+  padding: 4px 8px 4px 6px;
+  font-size: 0.9em;
+}
+.sg-reopen:hover {
+  background: var(--hover);
+}
+.sg-partial .sg-meter div {
+  background: var(--amber);
+}
+.sg-meter {
+  height: 5px;
+  border-radius: 5px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+.sg-meter div {
+  height: 100%;
+  background: var(--blue);
+  transition: width 0.3s;
+}
+@media (max-width: 480px) {
+  .sg-progress {
+    padding: 10px;
+  }
+  .sg footer button,
+  .sg button.sg-link {
+    white-space: normal;
+  }
 }

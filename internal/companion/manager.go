@@ -59,6 +59,9 @@ type Manager struct {
 	runLoopsClosed      map[string]bool
 	runSentSay          bool
 	hasPendingBacklog   bool
+	version             string
+	startedAt           time.Time
+	retryAfter          time.Time
 
 	loopMu  sync.Mutex
 	started bool
@@ -1314,4 +1317,11 @@ func ParseDueAt(now time.Time, raw string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("invalid dueAt %q: expected RFC3339 timestamp or relative offset (e.g. 2h, 1d, 3d, 1w)", raw)
+}
+
+func (m *Manager) SetRuntimeInfo(version string, startedAt time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.version = strings.TrimSpace(version)
+	m.startedAt = startedAt.UTC().Truncate(time.Second)
 }

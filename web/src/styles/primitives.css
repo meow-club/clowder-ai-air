@@ -21,6 +21,15 @@
   line-height: 0;
 }
 
+.working-ring.is-inherit,
+.btn.primary .working-ring {
+  color: inherit;
+}
+
+.btn.primary:disabled:has(.working-ring) {
+  opacity: 1;
+}
+
 .working-paw-pad {
   display: block;
   width: 100%;
@@ -175,15 +184,6 @@
   }
 }
 
-@keyframes clowderSpin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .msg-error {
   padding: 8px 12px;
   border-radius: 8px;
@@ -198,15 +198,6 @@
   user-select: text;
   -webkit-user-select: text;
   cursor: auto;
-}
-
-@keyframes scene-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .repo-role-badge {
@@ -502,16 +493,6 @@
 :root[data-theme="dark"] .agent-avatar-corner {
   background: var(--elevated);
   box-shadow: 0 0 0 1.5px var(--elevated), 0 1px 3px rgba(0, 0, 0, 0.45);
-}
-
-.is-spinning {
-  animation: clowderSpin 0.5s linear infinite;
-}
-
-@keyframes clowderSpin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .inset-group {

@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "../WorkingIndicator";
 import {
   ArrowUpRight,
   Brain,
@@ -8,7 +9,6 @@ import {
   Pencil,
   Plug,
   Plus,
-  RefreshCw,
   Router,
   Search,
   Terminal,
@@ -628,7 +628,7 @@ export function McpTab({
           title={L("重新探测已收进路由的服务工具目录", "Re-probe tool catalog for routed servers")}
           onClick={() => void handleRefreshRouterCatalog()}
         >
-          <RefreshCw size={12} className={routerRefreshing ? "spin" : undefined} />
+          <RefreshSpinner active={routerRefreshing} size={12} />
           <span>{routerRefreshing ? L("刷新中…", "Refreshing…") : L("刷新目录", "Refresh catalog")}</span>
         </button>
       )}

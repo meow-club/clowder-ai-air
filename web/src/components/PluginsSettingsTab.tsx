@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   AlertTriangle,
   ArrowUp,
@@ -9,7 +10,6 @@ import {
   ExternalLink,
   Plus,
   Puzzle,
-  RefreshCw,
   Star,
   Terminal,
   Trash2,
@@ -528,14 +528,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                   : void loadDiscover({ refresh: true })
               }
             >
-              <RefreshCw
-                size={14}
-                className={
-                  (view === "installed" && checking) || (view === "discover" && discoverLoading)
-                    ? "cli-spin"
-                    : undefined
-                }
-              />
+              <RefreshSpinner active={(view === "installed" && checking) || (view === "discover" && discoverLoading)} size={14} />
             </button>
             <button
               ref={addBtnRef}
@@ -923,10 +916,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
                                     disabled={isBusy}
                                     onClick={() => void handleRefreshInstalled(p.id)}
                                   >
-                                    <RefreshCw
-                                      size={12}
-                                      className={checking ? "cli-spin" : undefined}
-                                    />
+                                    <RefreshSpinner active={checking} size={12} />
                                     <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check updates")}</span>
                                   </button>
                                 ) : (

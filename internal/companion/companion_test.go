@@ -3,6 +3,7 @@ package companion
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,8 +17,9 @@ import (
 )
 
 type stubRunner struct {
-	calls int
-	fn    func(ctx context.Context, req runtime.RunRequest)
+	calls   int
+	failure string
+	fn      func(ctx context.Context, req runtime.RunRequest)
 }
 
 func (r *stubRunner) Run(ctx context.Context, req runtime.RunRequest) (runtime.RunHandle, error) {
@@ -26,7 +28,11 @@ func (r *stubRunner) Run(ctx context.Context, req runtime.RunRequest) (runtime.R
 		r.fn(ctx, req)
 	}
 	ch := make(chan runtime.Event, 2)
-	ch <- runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"}
+	if r.failure != "" {
+		ch <- runtime.Event{Kind: runtime.EventError, Err: r.failure}
+	} else {
+		ch <- runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"}
+	}
 	ch <- runtime.Event{Kind: runtime.EventDone}
 	close(ch)
 	return stubHandle{ch: ch}, nil
@@ -646,5 +652,166 @@ func TestOpenLoopSourceTopicBindingTargetedPromptAndSummary(t *testing.T) {
 		if !strings.Contains(enUsr, want) {
 			t.Fatalf("expected EN user prompt to contain %q", want)
 		}
+	}
+}
+
+func TestOrganizerPromptEvidence(t *testing.T) {
+	now := time.Date(2026, 12, 20, 14, 21, 0, 0, time.UTC)
+	short := "重跑再次命中同一无关竞态"
+	boundary := strings.Repeat("猫🐈", 210)
+	long := "[PR #119]\r\n" + short + strings.Repeat("🐈", 500) + "主仓快进 75113d0"
+	msg := store.RecentCrossTopicMessage{TopicID: "usage", Content: long}
+	for _, loc := range []i18n.Locale{"zh", i18n.LocaleEn} {
+		_, prompt := buildOrganizerPrompts(now, loc, Config{}, nil, []OpenLoop{{SourceTopicID: "usage", Status: "pending"}}, nil, []store.RecentCrossTopicMessage{msg, {Content: boundary}, {Content: "a\rb\nc"}}, map[string][]store.RecentCrossTopicMessage{"usage": {msg}})
+		for _, part := range []string{"[PR #119] " + short, "主仓快进 75113d0"} {
+			if strings.Count(prompt, part) != 2 {
+				t.Fatalf("lost source or delta evidence: %s", part)
+			}
+		}
+		if !strings.Contains(prompt, boundary) || !strings.Contains(prompt, "a b c") || strings.Contains(prompt, strings.Repeat("🐈", 300)) {
+			t.Fatal("invalid snippet boundary")
+		}
+		loops := []OpenLoop{{ID: "invalid", Status: "done", UpdatedAt: "bad"}}
+		for i := -1; i <= 20; i++ {
+			loops = append(loops, OpenLoop{ID: fmt.Sprintf("closed_%02d", i), Status: "done", UpdatedAt: now.Add(time.Duration(i) * time.Second).Format(time.RFC3339)})
+		}
+		for _, last := range []string{"", now.Add(time.Second).Format(time.RFC3339)} {
+			contextText := organizerContext(loc, "v2", now, last, loops)
+			if strings.Count(contextText, "closed_") != 20 || !strings.Contains(contextText, "closed_01") || strings.Contains(contextText, "invalid") || strings.Index(contextText, "closed_20") > strings.Index(contextText, "closed_01") {
+				t.Fatal(contextText)
+			}
+		}
+		if got := organizerContext(loc, "", time.Time{}, now.Format(time.RFC3339), loops[:3]); strings.Contains(got, "closed_-1") || !strings.Contains(got, "closed_00") {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestOrganizerDeadlineWithOrWithoutACPError(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
+	defer cancel()
+	for _, reason := range []string{"", "已取消执行"} {
+		events := make(chan runtime.Event, 1)
+		if reason != "" {
+			events <- runtime.Event{Kind: runtime.EventError, Err: reason}
+		}
+		close(events)
+		if err := organizerResult(ctx, events); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), reason) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOrganizerRetryAndInterruption(t *testing.T) {
+	m, st, lib, r, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := m.EnsureReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "用量趋势", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(content string) {
+		if _, err := st.CreateMessage(ctx, store.Message{TopicID: tp.ID, SenderType: store.SenderUser, Content: content, Status: store.StatusComplete}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("PR #119")
+	if _, err = m.OrganizeNow(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	before := m.cfg
+	lp, err := m.CreateLoop(ctx, CreateLoopInput{Title: "用量趋势", SourceTopicID: tp.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetRuntimeInfo("v2.0.33", now.Add(time.Minute+time.Millisecond))
+	*now = now.Add(time.Hour)
+	m.tick(ctx)
+	if m.cfg.LastOrganizedAt != before.LastOrganizedAt {
+		t.Fatal("ran without delta")
+	}
+	add("合入 75113d0")
+	r.failure = "runner failed"
+	r.fn = func(ctx context.Context, req runtime.RunRequest) {
+		if !strings.Contains(req.Prompt, "v2.0.33") || !strings.Contains(req.Prompt, now.Add(-59*time.Minute).UTC().Format(time.RFC3339)) {
+			t.Fatal("missing runtime context")
+		}
+		done := "done"
+		if _, err := m.UpdateLoop(ctx, lp.ID, UpdateLoopInput{Status: &done}); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := m.OrganizeNow(ctx, true); err != nil || !res.Skipped {
+			t.Fatal("parallel retry")
+		}
+	}
+	m.tick(ctx)
+	if m.cfg.LastOrganizeError != r.failure {
+		t.Fatal("restart did not trigger low delta")
+	}
+	m.hasPendingBacklog = true
+	if _, err = m.CreateLoop(ctx, CreateLoopInput{Title: "实测", DueAt: now.Add(-time.Hour).Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	r.failure = ""
+	r.fn = func(context.Context, runtime.RunRequest) { t.Fatal("automatic retry during cooldown") }
+	m.tick(ctx)
+	parent, stop := context.WithCancel(ctx)
+	defer stop()
+	r.fn = func(context.Context, runtime.RunRequest) { stop() }
+	if _, err = m.OrganizeNow(parent, true); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	reloaded := NewManager(m.dir, st, m.engine, m.runners, lib)
+	snap, err := reloaded.Snapshot(ctx)
+	if err != nil || snap.Config.LastOrganizeError != "runner failed" || snap.Config.LastOrganizedAt != before.LastOrganizedAt || snap.Config.LastScannedCreatedAt != before.LastScannedCreatedAt || !m.hasPendingBacklog || m.organizing {
+		t.Fatalf("interruption changed state: %+v %v", snap.Config, err)
+	}
+	r.fn = func(context.Context, runtime.RunRequest) { t.Fatal("cancel lost cooldown") }
+	m.tick(ctx)
+	*now = now.Add(time.Hour)
+	r.fn = func(_ context.Context, req runtime.RunRequest) {
+		if !strings.Contains(req.Prompt, lp.ID) || !strings.Contains(req.Prompt, "75113d0") {
+			t.Fatal("missing partial writes or delta")
+		}
+	}
+	m.tick(ctx)
+	if m.cfg.LastOrganizeError != "" || m.cfg.LastScannedCreatedAt == before.LastScannedCreatedAt || m.cfg.LastOrganizedAt == before.LastOrganizedAt {
+		t.Fatal("retry failed")
+	}
+	add("新进展")
+	*now = now.Add(time.Hour)
+	r.fn = func(context.Context, runtime.RunRequest) { t.Fatal("restart trigger repeated") }
+	for _, loop := range m.loops {
+		if loop.Status != "done" {
+			future := now.Add(24 * time.Hour).Format(time.RFC3339)
+			if _, err := m.UpdateLoop(ctx, loop.ID, UpdateLoopInput{DueAt: &future}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	m.tick(ctx)
+}
+
+func TestOrganizerEarlyErrorPublishesIdleSnapshot(t *testing.T) {
+	m, _, _, _, _ := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := m.EnsureReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ch, unsubscribe := m.engine.Broker().Subscribe(engine.GlobalTopicKey)
+	defer unsubscribe()
+	m.runners = nil
+	if _, err := m.OrganizeNow(ctx, true); err == nil {
+		t.Fatal("missing dependency")
+	}
+	select {
+	case ev := <-ch:
+		if ev.Type != "companion_updated" || ev.Data.(Snapshot).Organizing {
+			t.Fatal("busy snapshot")
+		}
+	default:
+		t.Fatal("missing update")
 	}
 }

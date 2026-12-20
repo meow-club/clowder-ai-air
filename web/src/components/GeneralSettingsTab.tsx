@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   AlertCircle,
   Archive,
@@ -9,7 +10,6 @@ import {
   ChevronDown,
   Monitor,
   Moon,
-  RefreshCw,
   Settings,
   Sun,
   Terminal,
@@ -735,7 +735,7 @@ export function GeneralSettingsTab({
                   }
                 }}
               >
-                <RefreshCw size={11} className={switchingStyle ? "is-spinning" : undefined} />
+                <RefreshSpinner active={switchingStyle} size={11} />
                 <span>{switchingStyle ? t("general.style.switching") : t("general.style.retry")}</span>
               </button>
             )}
@@ -1422,10 +1422,7 @@ export function GeneralSettingsTab({
               }
               onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
             >
-              <RefreshCw
-                size={12}
-                className={updateState.checking ? "is-spinning" : undefined}
-              />
+              <RefreshSpinner active={updateState.checking} size={12} />
               <span>{updateState.checking ? t("general.update.checking") : t("general.update.checkNow")}</span>
             </button>
             {updateState.autoCheck && updateState.status.available && (

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  suggestMember, lightMember, heavyMember, elapsedClock,
   previewNames,
   targetRange,
   previewChanges,
@@ -61,4 +62,14 @@ test("preview rejects trimmed empty and duplicate labels without duplicate optio
     previewNames(["A"], ["Old"], new Map([["A", "Fresh"]])).invalid,
     false,
   );
+});
+
+test("ready saved member wins, otherwise prefer light effort including off", () => {
+  const ready = ["high","off","low"].map(id => ({id, reasoningEffort:id})) as import("../src/lib/api").Agent[];
+  assert.ok(heavyMember(ready[0]));
+  assert.ok(lightMember(ready[1]));
+  assert.equal(suggestMember(ready,"high").id,"high");
+  assert.equal(suggestMember(ready,"missing").id,"off");
+  assert.equal(suggestMember([],null),undefined);
+  assert.equal(elapsedClock(65000),"01:05");
 });
