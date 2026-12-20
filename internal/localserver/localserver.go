@@ -444,7 +444,9 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)
 	srv.SetLibraryManager(libMgr)
+	startedAt := time.Now().UTC().Truncate(time.Second)
 	compMgr := companion.NewManager(companion.DefaultDirForDB(absData), st, eng, reg, libMgr)
+	compMgr.SetRuntimeInfo(ver, startedAt)
 	srv.SetCompanionManager(compMgr)
 	_, _ = compMgr.EnsureReady(ctx)
 	srv.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))
@@ -468,7 +470,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		Addr:      actualAddr,
 		DataPath:  absData,
 		Version:   ver,
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		StartedAt: startedAt.Format(time.RFC3339),
 		LogPath:   LogPath(absData),
 	}); err != nil {
 		log.Printf("warn: write server state: %v", err)

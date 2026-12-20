@@ -465,6 +465,58 @@
   flex-shrink: 0;
 }
 
+.comp-busy {
+  justify-content: flex-start;
+}
+
+.comp-failure {
+  flex-wrap: wrap;
+  color: var(--danger);
+  background: var(--danger-tint);
+  gap: 6px;
+}
+
+.comp-failure > span,
+.comp-failure button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.comp-failure > span {
+  margin-right: auto;
+}
+
+.comp-failure button {
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  padding: 3px;
+  cursor: pointer;
+}
+
+.comp-failure button:hover {
+  text-decoration: underline;
+}
+
+.comp-failure button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.comp-error-detail {
+  flex: 0 0 100%;
+  min-width: 0;
+  max-height: 10em;
+  overflow: auto;
+  font-family: var(--font-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .comp-quick-loop {
   padding: 10px 12px;
   border-bottom: 1px solid var(--hairline);
