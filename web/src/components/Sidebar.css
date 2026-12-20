@@ -785,14 +785,6 @@ body.is-dragging-topic * {
   font-weight: 600;
 }
 
-.sb-collapsed-active-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--ink-strong);
-  flex-shrink: 0;
-}
-
 .sb-proj-group-ico {
   color: var(--ink-3);
   flex-shrink: 0;

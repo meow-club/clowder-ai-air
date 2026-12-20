@@ -1158,9 +1158,6 @@ export function Sidebar({
                     {row.groupName}
                   </span>
                   <span className="sb-tag-group-meta">
-                    {hasActiveCollapsed && (
-                      <span className="sb-collapsed-active-dot" title={L("当前会话在此分组内", "Active topic is inside this group")} />
-                    )}
                     {row.collapsed && row.descendantUrgent ? (
                       <span className="dot" style={{ background: "var(--amber)" }} />
                     ) : row.collapsed && row.descendantWorking ? (
@@ -1272,12 +1269,6 @@ export function Sidebar({
                     >
                       +{extraProjectCount}
                     </span>
-                  )}
-                  {hasActiveCollapsed && (
-                    <span
-                      className="sb-collapsed-active-dot topic-row-status-trail"
-                      title={L("当前会话在此子话题内", "Active topic is inside this subtopic")}
-                    />
                   )}
                   {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
                     <span
@@ -1764,9 +1755,6 @@ export function Sidebar({
                           {group.name}
                         </span>
                         <span className="sb-proj-group-meta">
-                          {projHasActiveCollapsed && (
-                            <span className="sb-collapsed-active-dot" title={L("当前会话在此项目内", "Active topic is inside this project")} />
-                          )}
                           {group.collapsed && group.hasUrgent ? (
                             <span className="dot" style={{ background: "var(--amber)" }} />
                           ) : group.collapsed && group.hasWorking ? (
