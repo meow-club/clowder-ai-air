@@ -45,20 +45,31 @@
   z-index: 4;
 }
 
+.reply-collapse-pill {
+  display: flex;
+  margin: 10px auto 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.reply-collapse-pill:focus-visible,
 .reply-fade-zone:focus-visible {
   outline: none;
 }
 
-.reply-fade-zone:focus-visible .reply-fade-pill {
+.reply-fold > button:focus-visible .reply-toggle-pill {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
 
-.reply-fade-pill {
+.reply-toggle-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 25px;
+  white-space: nowrap;
   padding: 0 11px;
   border-radius: 999px;
   background: var(--elevated);
@@ -68,42 +79,8 @@
   font-weight: 500;
 }
 
-.reply-fade-zone:hover .reply-fade-pill {
+.reply-fold > button:hover .reply-toggle-pill {
   background: var(--card);
   color: var(--ink-strong);
   box-shadow: 0 2px 8px rgba(15, 15, 15, 0.1), 0 0 0 1px var(--hairline-strong);
-}
-
-.reply-collapse-row {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 2px;
-}
-
-.reply-collapse-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 7px;
-  margin-right: -7px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-3);
-  font-size: 0.85714rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-
-.reply-collapse-btn:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.reply-collapse-btn:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
 }

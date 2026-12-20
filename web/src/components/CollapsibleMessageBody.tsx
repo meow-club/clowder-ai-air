@@ -20,7 +20,6 @@ interface Props {
   firstView?: boolean;
   searchHit: boolean;
   onToggle: () => void;
-  footerSlot?: ReactNode;
   children: ReactNode;
 }
 
@@ -33,7 +32,6 @@ export function CollapsibleMessageBody({
   firstView = false,
   searchHit,
   onToggle,
-  footerSlot,
   children,
 }: Props) {
   const { L } = useI18n();
@@ -109,62 +107,30 @@ export function CollapsibleMessageBody({
   };
 
   return (
-    <>
-      <div className="reply-fold">
-        <div id={id} className={folded ? "reply-clipped" : undefined}
-          style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}
-          onFocusCapture={(event) => {
-            // Reveal clipped links and controls reached by keyboard navigation.
-            if (folded && event.target.matches(":focus-visible") && event.target.getBoundingClientRect().bottom >
-              event.currentTarget.getBoundingClientRect().bottom - 44) toggle();
-          }}>
-          <div ref={content} className="reply-natural">{children}</div>
-        </div>
-        {folded && (
-          <button
-            type="button"
-            className="reply-fade-zone"
-            aria-expanded={false}
-            aria-controls={id}
-            onClick={toggle}
-          >
-            <span className="reply-fade-pill">
-              <ChevronDown size={13.5} />
-              <span>{L("展开全部", "Expand all")}</span>
-            </span>
-          </button>
-        )}
+    <div className="reply-fold">
+      <div id={id} className={folded ? "reply-clipped" : undefined}
+        style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}
+        onFocusCapture={(event) => {
+          // Reveal clipped links and controls reached by keyboard navigation.
+          if (folded && event.target.matches(":focus-visible") && event.target.getBoundingClientRect().bottom >
+            event.currentTarget.getBoundingClientRect().bottom - 44) toggle();
+        }}>
+        <div ref={content} className="reply-natural">{children}</div>
       </div>
-      {footerSlot ? (
-        <div className="msg-footer">
-          {footerSlot}
-          {expanded && (
-            <button
-              type="button"
-              className="reply-collapse-btn"
-              aria-expanded={true}
-              aria-controls={id}
-              onClick={toggle}
-            >
-              <ChevronUp size={13.5} />
-              <span>{L("收起", "Collapse")}</span>
-            </button>
-          )}
-        </div>
-      ) : expanded ? (
-        <div className="reply-collapse-row">
-          <button
-            type="button"
-            className="reply-collapse-btn"
-            aria-expanded={true}
-            aria-controls={id}
-            onClick={toggle}
-          >
-            <ChevronUp size={13.5} />
-            <span>{L("收起", "Collapse")}</span>
-          </button>
-        </div>
-      ) : null}
-    </>
+      {(folded || expanded) && (
+        <button
+          type="button"
+          className={folded ? "reply-fade-zone" : "reply-collapse-pill"}
+          aria-expanded={expanded}
+          aria-controls={id}
+          onClick={toggle}
+        >
+          <span className="reply-toggle-pill">
+            {folded ? <ChevronDown size={13.5} /> : <ChevronUp size={13.5} />}
+            <span>{folded ? L("展开全部", "Expand all") : L("收起", "Collapse")}</span>
+          </span>
+        </button>
+      )}
+    </div>
   );
 }

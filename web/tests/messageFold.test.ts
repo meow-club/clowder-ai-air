@@ -56,7 +56,7 @@ test("interrupted and failed long replies fold while active replies stay visible
   assert.equal(messageFold(800, isSettled("streaming"), false), "plain");
 });
 
-test("agent actions live in bottom footer and fold toggle uses fade-edge expand + footer collapse", () => {
+test("timeline owns footer actions and the reply toggle exposes its controlled region and state", () => {
   const rowSrc = fs.readFileSync(
     path.resolve(import.meta.dirname, "../src/components/ChatTimelineRow.tsx"),
     "utf8",
@@ -72,17 +72,16 @@ test("agent actions live in bottom footer and fold toggle uses fade-edge expand 
 
   assert.doesNotMatch(rowSrc, /msg-agent-head-right/);
   assert.match(rowSrc, /className="msg-footer-actions"/);
-  assert.match(rowSrc, /footerSlot=\{/);
+  assert.match(rowSrc, /className="msg-footer"/);
 
   const copyIdx = rowSrc.indexOf('onClick={() => onCopyContent(m.id, m.content)}');
   const branchIdx = rowSrc.indexOf('onClick={() => onSpawnFromMessage(m)}', copyIdx);
   const infoIdx = rowSrc.indexOf('className="msg-info-wrap"', copyIdx);
   assert.ok(copyIdx > 0 && branchIdx > copyIdx && infoIdx > branchIdx);
 
-  assert.match(bodySrc, /className="reply-fade-zone"/);
-  assert.match(bodySrc, /className="reply-fade-pill"/);
-  assert.match(bodySrc, /className="msg-footer"/);
-  assert.match(bodySrc, /className="reply-collapse-btn"/);
+  assert.doesNotMatch(bodySrc, /msg-footer/);
+  const toggle = bodySrc.match(/<button\b[^>]*\baria-expanded=[^>]*>/)?.[0];
+  assert.ok(toggle && /\baria-controls=/.test(toggle));
 
   const infoPopMatch = paneCss.match(/\.msg-info-pop\s*\{[^}]+\}/);
   assert.ok(infoPopMatch && /left:\s*0;/.test(infoPopMatch[0]));
