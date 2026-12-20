@@ -226,13 +226,13 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
     busyBannerText = formatUpdateRestartingBanner(isDesktop, supportsHotHandover, resolvedLocale);
   }
 
-  const effectiveErr = actionError || (status.state === "error" ? status.error : "") || "";
+  const effectiveErr = update.checkError || actionError || (status.state === "error" ? status.error : "") || "";
 
   const confirmLabel = reloadNeeded
     ? L("刷新页面", "Reload page")
     : status.state === "waiting_idle"
       ? L("立即重启", "Restart now")
-      : effectiveErr
+      : effectiveErr && !update.checkError
         ? L("重试更新", "Retry update")
         : L("立即更新", "Update now");
 

@@ -401,7 +401,10 @@ test("refreshAppUpdateIfStale refreshes stale cached releases and honors autoChe
 
     // Once stale (maxAgeMs = 0), refreshAppUpdateIfStale silently fetches the newer release.
     checkedAt = new Date().toISOString();
-    const refreshed = await refreshAppUpdateIfStale(0);
+    const pending = refreshAppUpdateIfStale(0);
+    assert.equal(getAppUpdateState().checking, true);
+    const refreshed = await pending;
+    assert.equal(getAppUpdateState().checking, false);
     assert.equal(refreshed?.latestVersion, "v2.0.29");
     assert.equal(getAppUpdateState().status.latestVersion, "v2.0.29");
 
@@ -418,6 +421,43 @@ test("refreshAppUpdateIfStale refreshes stale cached releases and honors autoChe
       "/api/v1/update/check",
       "/api/v1/update/check?automatic=1",
     ]);
+  } finally {
+    resetAppUpdateForTest();
+    cleanup();
+  }
+});
+
+test("cached check failures are visible only for manual checks and clear on recovery", async () => {
+  let error = "network unavailable";
+  const cleanup = installMockGlobals(async (input, init) => {
+    if (String(input) === "/api/v1/update/auto-check") {
+      return Response.json(JSON.parse(String(init?.body)));
+    }
+    if (error === "offline") throw new Error(error);
+    return Response.json({
+      managed: true, runtimeKind: "server", currentVersion: "v2.0.25",
+      state: "available", available: true, latestVersion: "v2.0.27",
+      canSelfUpdate: true, checkedAt: new Date().toISOString(), error,
+    });
+  });
+  try {
+    resetAppUpdateForTest();
+    setDesktopBridgeForTest(null);
+    await setAutoCheck(true);
+    await refreshAppUpdateIfStale(0);
+    assert.equal(getAppUpdateState().checkError, "");
+    await checkForAppUpdate();
+    assert.match(getAppUpdateState().checkError, /network unavailable/);
+    assert.equal(getAppUpdateState().actionError, "");
+    const previousError = getAppUpdateState().checkError;
+    error = "offline";
+    await checkForAppUpdate();
+    assert.ok(getAppUpdateState().checkError);
+    assert.notEqual(getAppUpdateState().checkError, previousError);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.27");
+    error = "";
+    await checkForAppUpdate();
+    assert.equal(getAppUpdateState().checkError, "");
   } finally {
     resetAppUpdateForTest();
     cleanup();

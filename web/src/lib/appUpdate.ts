@@ -23,6 +23,7 @@ export interface AppUpdateViewState {
   reloadNeeded: boolean;
   reloadVersion: string;
   checking: boolean;
+  checkError: string;
   actionError: string;
 }
 
@@ -87,6 +88,7 @@ let state: AppUpdateViewState = {
   reloadNeeded: false,
   reloadVersion: "",
   checking: false,
+  checkError: "",
   actionError: "",
 };
 
@@ -241,6 +243,7 @@ export function resetAppUpdateForTest(): void {
     reloadNeeded: false,
     reloadVersion: "",
     checking: false,
+    checkError: "",
     actionError: "",
   };
   emit();
@@ -271,6 +274,7 @@ function applyUpdateChannel(channel: UpdateChannel): void {
     saveDismissedVersion("");
     setState({
       channel,
+      checkError: "",
       dismissed: false,
       actionError: "",
       status: {
@@ -408,6 +412,12 @@ function startReloadWatch(targetVersion: string): void {
   reloadPollingTimer = window.setTimeout(() => void tick(), RELOAD_POLL_MS);
 }
 
+function checkFailure(error: string): string {
+  return state.status.available
+    ? tr(`检查更新失败，仍显示上次结果：${error}`, `Update check failed. Showing the previous result: ${error}`)
+    : tr(`检查更新失败：${error}`, `Update check failed: ${error}`);
+}
+
 export async function checkForAppUpdate(options?: {
   silent?: boolean;
   openModalOnAvailable?: boolean;
@@ -416,7 +426,7 @@ export async function checkForAppUpdate(options?: {
   lastCheckedAtMs = Date.now();
   if (!options?.silent) {
     saveDismissedVersion("");
-    setState({ checking: true, actionError: "", dismissed: false });
+    setState({ checking: true, checkError: "", actionError: "", dismissed: false });
   }
   try {
     let next: UpdateStatus | null = null;
@@ -427,6 +437,11 @@ export async function checkForAppUpdate(options?: {
     }
     if (next) {
       applyIncomingStatus(next);
+      if (!options?.silent && next.error) {
+        setState({ checkError: checkFailure(next.error) });
+      } else if (!next.error) {
+        setState({ checkError: "" });
+      }
       if (next.available && options?.openModalOnAvailable) {
         setState({ modalOpen: true, modalMode: "update" });
       }
@@ -438,7 +453,7 @@ export async function checkForAppUpdate(options?: {
     const msg = err instanceof Error ? err.message : String(err);
     setState({
       checking: false,
-      actionError: options?.silent ? "" : msg,
+      ...(!options?.silent && { checkError: checkFailure(msg) }),
     });
     return null;
   }
@@ -469,6 +484,7 @@ export async function refreshAppUpdateIfStale(
   if (checkedAtMs > 0 && Date.now() - checkedAtMs < maxAgeMs) {
     return null;
   }
+  setState({ checking: true });
   return checkForAppUpdate({ silent: true });
 }
 
@@ -478,7 +494,7 @@ export async function applyAppUpdate(): Promise<void> {
     return;
   }
 
-  setState({ actionError: "", dismissed: false });
+  setState({ checkError: "", actionError: "", dismissed: false });
 
   if (useDesktopBridgeUpdates()) {
     if (state.status.state === "waiting_idle") {
