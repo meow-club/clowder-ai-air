@@ -250,6 +250,11 @@ function applyDesktopChromeDataset(info: DesktopBridgeInfo | null): void {
   }
 }
 
+export function isWindowsDesktopChrome(): boolean {
+  const info = getDesktopBridgeInfo();
+  return Boolean(info?.customTitlebar && info.platform === "windows");
+}
+
 export function getDesktopBridgeInfo(): DesktopBridgeInfo | null {
   if (cachedBridge === undefined) {
     cachedBridge = loadDesktopBridgeInfo();

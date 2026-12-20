@@ -38,12 +38,6 @@ html[data-desktop-chrome="windows"] {
 
   .working-ring-svg { will-change: auto; }
 
-  .working-ring-arc {
-    stroke-dasharray: 24 34;
-    stroke-dashoffset: -1;
-    stroke-width: 2.2;
-  }
-
   .mention-steer-dot,
   .dot.is-breathing,
   .sb-companion-dot.is-breathing,

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { createWorkingTicker } from "../src/lib/workingTicker.ts";
+import { getEventListeners } from "node:events";
 import { STATUS_META } from "../src/lib/api.ts";
 
 const SRC_DIR = path.resolve(import.meta.dirname, "../src");
@@ -63,4 +65,86 @@ test("working-ring CSS inherits var(--blue), rotates via transform only, and hon
     tokens,
     /:root\[data-theme="dark"\]\[data-ui-style="catcafe"\][\s\S]*--blue:\s*#e08d58/,
   );
+});
+
+function tickerFixture(reduced = false) {
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const motion = Object.assign(new EventTarget(), { matches: reduced });
+  const timers = new Map<number, () => void>();
+  let id = 0;
+  const subscribe = createWorkingTicker({
+    document: doc,
+    matchMedia: () => motion as MediaQueryList,
+    clock: {
+      setInterval(fn) {
+        timers.set(++id, fn as () => void);
+        return id;
+      },
+      clearInterval(key) { timers.delete(key!); },
+    },
+  });
+  const node = () => ({ style: { transform: "" }, isConnected: true });
+  const tick = () => timers.forEach(fn => fn());
+  return { subscribe, node, timers, tick, doc, motion };
+}
+
+test("staggered indicators share one clock and the same six-step orbit", () => {
+  const { subscribe, node, timers, tick } = tickerFixture();
+  const a = node(), b = node();
+  const off = subscribe(a);
+  assert.equal(a.style.transform, "rotate(0deg)");
+  tick();
+  const stop = subscribe(b);
+  assert.equal(timers.size, 1);
+  for (const degree of [60, 120, 180, 240, 300, 0]) {
+    assert.equal(a.style.transform, `rotate(${degree}deg)`);
+    assert.equal(b.style.transform, a.style.transform);
+    tick();
+  }
+  off();
+  tick();
+  assert.equal(a.style.transform, "");
+  assert.equal(b.style.transform, "rotate(120deg)");
+  stop();
+  assert.equal(timers.size, 0);
+});
+
+test("StrictMode mount and remount release timers, styles and listeners", () => {
+  const { subscribe, node, timers, doc, motion } = tickerFixture();
+  const el = node();
+  for (let i = 0; i < 2; i++) {
+    const off = subscribe(el);
+    assert.equal(timers.size, 1);
+    off();
+    assert.equal(el.style.transform, "");
+    assert.equal(timers.size, 0);
+    assert.equal(getEventListeners(doc, "visibilitychange").length, 0);
+    assert.equal(getEventListeners(motion, "change").length, 0);
+  }
+});
+
+test("visibility and initial or live reduced motion independently pause and reset the orbit", () => {
+  const { subscribe, node, timers, tick, doc, motion } = tickerFixture(true);
+  const el = node();
+  const off = subscribe(el);
+  function paused() {
+    assert.equal(timers.size, 0);
+    assert.equal(el.style.transform, "rotate(0deg)");
+  }
+  paused();
+  motion.matches = false;
+  motion.dispatchEvent(new Event("change"));
+  tick();
+  assert.equal(el.style.transform, "rotate(60deg)");
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  paused();
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  tick();
+  assert.equal(el.style.transform, "rotate(60deg)");
+  motion.matches = true;
+  motion.dispatchEvent(new Event("change"));
+  paused();
+  off();
 });
