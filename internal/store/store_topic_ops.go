@@ -1,0 +1,291 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"time"
+)
+
+// SetTopicEndlessGoalIfEmpty atomically populates endless_goal only when it is currently empty.
+// Used for agent first-round drafting so an agent can never overwrite an existing or human-edited goal.
+func (s *Store) SetTopicEndlessGoalIfEmpty(ctx context.Context, topicID, goal, source string) (Topic, bool, error) {
+	goal = strings.TrimSpace(goal)
+	source = strings.TrimSpace(source)
+	if goal == "" || source == "" {
+		return Topic{}, false, nil
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET endless_goal = ?, endless_goal_source = ?, updated_at = ? WHERE id = ? AND endless_goal = '' AND endless_goal_source = ''`,
+		goal, source, formatSortableTimestamp(time.Now()), topicID,
+	)
+	if err != nil {
+		return Topic{}, false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return Topic{}, false, nil
+	}
+	tp, err := s.GetTopic(ctx, topicID)
+	return tp, err == nil, err
+}
+
+// IncrementTopicEndlessRound atomically increments endless_rounds for an active endless topic.
+// Returns (topic, true, nil) when endless_mode is still active, or (zero, false, nil) if disabled concurrently.
+func (s *Store) IncrementTopicEndlessRound(ctx context.Context, topicID string) (Topic, bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET endless_rounds = endless_rounds + 1, updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
+		formatSortableTimestamp(time.Now()), topicID,
+	)
+	if err != nil {
+		return Topic{}, false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return Topic{}, false, nil
+	}
+	tp, err := s.GetTopic(ctx, topicID)
+	return tp, err == nil, err
+}
+
+// UpdateTopicStatus atomically updates only status, status_note, needs_reply_note and updated_at
+// without overwriting concurrent configuration edits (like endlessMode, leadAgentId, or title).
+func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status TopicStatus, statusNote, needsReplyNote string) (Topic, error) {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = ?, updated_at = ? WHERE id = ?`,
+		string(status), statusNote, needsReplyNote, formatSortableTimestamp(time.Now()), topicID,
+	); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+// UpdateTopicStatusIfEndless atomically updates status only if endless_mode is still active and non-archived.
+func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, status TopicStatus, statusNote string) (Topic, bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = '', updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
+		string(status), statusNote, formatSortableTimestamp(time.Now()), topicID,
+	)
+	if err != nil {
+		return Topic{}, false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return Topic{}, false, nil
+	}
+	tp, err := s.GetTopic(ctx, topicID)
+	return tp, err == nil, err
+}
+
+// ListActiveEndlessTopics returns all non-archived topics with endless_mode enabled and a coordinator assigned.
+func (s *Store) ListActiveEndlessTopics(ctx context.Context) ([]Topic, error) {
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`)
+}
+
+// TouchTopicActivity bumps a topic's last_activity_at (and updated_at) on real human/public
+// interactions that do not immediately insert a message row (e.g. deferred queued submission).
+func (s *Store) TouchTopicActivity(ctx context.Context, topicID string) (Topic, error) {
+	now := time.Now().UTC()
+	if _, err := s.db.ExecContext(
+		ctx,
+		`UPDATE topics SET updated_at = ?, last_activity_at = ? WHERE id = ?`,
+		formatSortableTimestamp(now),
+		formatSortableTimestamp(now),
+		topicID,
+	); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+// ReorderTopics persists a user-defined display order across active topics (governing pinned
+// topic order) without mutating updated_at or last_activity_at timestamps.
+func (s *Store) ReorderTopics(ctx context.Context, topicIDs []string) ([]Topic, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT t.id FROM topics t WHERE t.archived_at = '' `+topicActiveOrderClause)
+	if err != nil {
+		return nil, err
+	}
+	var existingIDs []string
+	activeSet := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		existingIDs = append(existingIDs, id)
+		activeSet[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	finalOrder := make([]string, 0, len(existingIDs))
+	seen := make(map[string]struct{}, len(existingIDs))
+	for _, rawID := range topicIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, ok := activeSet[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		finalOrder = append(finalOrder, id)
+	}
+	for _, id := range existingIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		finalOrder = append(finalOrder, id)
+	}
+
+	for idx, id := range finalOrder {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET sort_order = ? WHERE id = ?`, int64(idx+1), id); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.ListTopics(ctx)
+}
+
+// MarkTopicRead monotonically advances last_read_seq and clears manual_unread without bumping
+// updated_at so reading a topic clears its unread badge without reordering the sidebar.
+func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64) (Topic, error) {
+	if _, err := s.GetTopic(ctx, topicID); err != nil {
+		return Topic{}, err
+	}
+	if upToSeq > 0 {
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE topics
+			SET last_read_seq = CASE WHEN ? > last_read_seq THEN ? ELSE last_read_seq END,
+			    manual_unread = 0
+			WHERE id = ?`, upToSeq, upToSeq, topicID)
+		if err != nil {
+			return Topic{}, err
+		}
+	} else {
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE topics
+			SET last_read_seq = MAX(
+				last_read_seq,
+				COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0)
+			),
+			    manual_unread = 0
+			WHERE id = ?`, topicID, string(StatusStreaming), topicID)
+		if err != nil {
+			return Topic{}, err
+		}
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+// MarkTopicUnread marks a topic as unread without bumping updated_at or last_activity_at.
+// If the topic has completed public agent/event/schedule messages, last_read_seq is also
+// rolled back by 1 below the latest such message so subsequent arrivals increment cleanly.
+func (s *Store) MarkTopicUnread(ctx context.Context, topicID string) (Topic, error) {
+	if _, err := s.GetTopic(ctx, topicID); err != nil {
+		return Topic{}, err
+	}
+	var latestSeq int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(seq), 0) FROM messages
+		WHERE topic_id = ?
+		  AND (channel = '' OR channel = 'public')
+		  AND sender_type IN ('agent', 'event', 'schedule')
+		  AND status = 'complete'`, topicID).Scan(&latestSeq); err != nil {
+		return Topic{}, err
+	}
+	if latestSeq > 0 {
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE topics
+			SET last_read_seq = CASE WHEN last_read_seq >= ? THEN ? ELSE last_read_seq END,
+			    manual_unread = 1
+			WHERE id = ?`, latestSeq, latestSeq-1, topicID)
+		if err != nil {
+			return Topic{}, err
+		}
+	} else {
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE topics
+			SET manual_unread = 1
+			WHERE id = ?`, topicID)
+		if err != nil {
+			return Topic{}, err
+		}
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs []string) (Topic, error) {
+	if _, err := s.GetTopic(ctx, topicID); err != nil {
+		return Topic{}, err
+	}
+	now := formatSortableTimestamp(time.Now())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Topic{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	first := ""
+	for _, id := range projectIDs {
+		first = strings.TrimSpace(id)
+		if first != "" {
+			break
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE topics SET group_name='' WHERE id=? AND `+primaryProject+` IS NOT ?`, topicID, first); err != nil {
+		return Topic{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE topic_id = ?`, topicID); err != nil {
+		return Topic{}, err
+	}
+	if err := insertTopicProjects(ctx, tx, topicID, projectIDs, now); err != nil {
+		return Topic{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now, topicID); err != nil {
+		return Topic{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+func insertTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projectIDs []string, addedAt string) error {
+	seen := make(map[string]struct{}, len(projectIDs))
+	pos := 0
+	for _, rawPID := range projectIDs {
+		pid := strings.TrimSpace(rawPID)
+		if pid == "" {
+			continue
+		}
+		if _, dup := seen[pid]; dup {
+			continue
+		}
+		seen[pid] = struct{}{}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, position, added_at) VALUES (?, ?, ?, ?)`,
+			topicID, pid, pos, addedAt,
+		); err != nil {
+			return err
+		}
+		pos++
+	}
+	return nil
+}
