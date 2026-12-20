@@ -264,56 +264,11 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		}
 	}
 
-	tp, _, err := e.resolveEventTopic(ctx, sourceID, sourceName, in, title, body)
+	tp, eventMsg, err := e.persistIncomingEventMessage(ctx, sourceID, sourceName, mode, idemKey, title, body, content, in)
 	if err != nil {
 		releaseClaim()
 		return EventResult{}, err
 	}
-
-	// Unarchive automatically if an external event lands in an archived topic,
-	// without advancing LastReadSeq (human has not read this event yet).
-	if tp.Archived {
-		tp.Archived = false
-		tp.ArchivedAt = nil
-		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
-			tp = updated
-			e.publishTopicUpdated(tp)
-		}
-	}
-
-	meta := &store.EventMeta{
-		SourceID:   sourceID,
-		SourceName: sourceName,
-		EventType:  strings.TrimSpace(in.EventType),
-		Title:      title,
-		URL:        strings.TrimSpace(in.URL),
-		ExternalID: idemKey,
-		TopicKey:   strings.TrimSpace(in.TopicKey),
-		Mode:       mode,
-		Local:      in.Local,
-	}
-
-	eventMsg, err := e.store.CreateMessage(ctx, store.Message{
-		TopicID:    tp.ID,
-		Channel:    store.ChannelPublic,
-		SenderType: store.SenderEvent,
-		SenderName: sourceName,
-		Content:    content,
-		EventMeta:  meta,
-		Status:     store.StatusComplete,
-	})
-	if err != nil {
-		releaseClaim()
-		return EventResult{}, err
-	}
-
-	// Refresh topic so unreadCount reflects the newly inserted event message,
-	// and broadcast globally via topic_updated so newly created topics appear in the sidebar live.
-	if fresh, fErr := e.store.GetTopic(ctx, tp.ID); fErr == nil {
-		tp = fresh
-	}
-	e.publishTopicUpdated(tp)
-	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: eventMsg})
 
 	receiptKey := idemKey
 	if receiptKey == "" {
@@ -334,42 +289,108 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	switch mode {
 	case store.EventModeRecord:
 		finalizeReceipt("recorded", false)
-		return EventResult{
-			Accepted:  true,
-			TopicID:   tp.ID,
-			MessageID: eventMsg.ID,
-			Action:    "recorded",
-		}, nil
-
+		return EventResult{Accepted: true, TopicID: tp.ID, MessageID: eventMsg.ID, Action: "recorded"}, nil
 	case store.EventModeNotify:
-		note := title
-		if note == "" {
-			note = deriveTitle(body, nil)
-		}
-		if note == "" {
-			note = fmt.Sprintf("来自 %s 的外部事件", sourceName)
-		}
-		tp.Status = store.TopicNeedsReply
-		tp.NeedsReplyNote = note
-		tp.StatusNote = "外部事件提醒：" + note
+		return e.finalizeNotifyEvent(ctx, tp, eventMsg, sourceName, title, body, finalizeReceipt), nil
+	default:
+		return e.dispatchWakeEvent(ctx, tp, eventMsg, sourceID, sourceName, in, finalizeReceipt)
+	}
+}
+
+func (e *Engine) persistIncomingEventMessage(
+	ctx context.Context,
+	sourceID, sourceName string,
+	mode store.EventMode,
+	idemKey, title, body, content string,
+	in EventInput,
+) (store.Topic, store.Message, error) {
+	tp, _, err := e.resolveEventTopic(ctx, sourceID, sourceName, in, title, body)
+	if err != nil {
+		return store.Topic{}, store.Message{}, err
+	}
+	if tp.Archived {
+		tp.Archived = false
+		tp.ArchivedAt = nil
 		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 			tp = updated
 			e.publishTopicUpdated(tp)
 		}
-		eventMsg.RoutingNote = "已标为等你回复"
-		_ = e.store.UpdateMessage(context.Background(), eventMsg)
-		e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
-		finalizeReceipt("notified", false)
-		return EventResult{
-			Accepted:  true,
-			TopicID:   tp.ID,
-			MessageID: eventMsg.ID,
-			Action:    "notified",
-			Reason:    note,
-		}, nil
 	}
 
-	// Mode == wake: enforce per-source hourly wake budget before dispatching agents.
+	meta := &store.EventMeta{
+		SourceID:   sourceID,
+		SourceName: sourceName,
+		EventType:  strings.TrimSpace(in.EventType),
+		Title:      title,
+		URL:        strings.TrimSpace(in.URL),
+		ExternalID: idemKey,
+		TopicKey:   strings.TrimSpace(in.TopicKey),
+		Mode:       mode,
+		Local:      in.Local,
+	}
+	eventMsg, err := e.store.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderEvent,
+		SenderName: sourceName,
+		Content:    content,
+		EventMeta:  meta,
+		Status:     store.StatusComplete,
+	})
+	if err != nil {
+		return store.Topic{}, store.Message{}, err
+	}
+
+	if fresh, fErr := e.store.GetTopic(ctx, tp.ID); fErr == nil {
+		tp = fresh
+	}
+	e.publishTopicUpdated(tp)
+	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: eventMsg})
+	return tp, eventMsg, nil
+}
+
+func (e *Engine) finalizeNotifyEvent(
+	ctx context.Context,
+	tp store.Topic,
+	eventMsg store.Message,
+	sourceName, title, body string,
+	finalizeReceipt func(action string, woke bool),
+) EventResult {
+	note := title
+	if note == "" {
+		note = deriveTitle(body, nil)
+	}
+	if note == "" {
+		note = fmt.Sprintf("来自 %s 的外部事件", sourceName)
+	}
+	tp.Status = store.TopicNeedsReply
+	tp.NeedsReplyNote = note
+	tp.StatusNote = "外部事件提醒：" + note
+	if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
+		tp = updated
+		e.publishTopicUpdated(tp)
+	}
+	eventMsg.RoutingNote = "已标为等你回复"
+	_ = e.store.UpdateMessage(context.Background(), eventMsg)
+	e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
+	finalizeReceipt("notified", false)
+	return EventResult{
+		Accepted:  true,
+		TopicID:   tp.ID,
+		MessageID: eventMsg.ID,
+		Action:    "notified",
+		Reason:    note,
+	}
+}
+
+func (e *Engine) dispatchWakeEvent(
+	ctx context.Context,
+	tp store.Topic,
+	eventMsg store.Message,
+	sourceID, sourceName string,
+	in EventInput,
+	finalizeReceipt func(action string, woke bool),
+) (EventResult, error) {
 	maxWakes := in.MaxWakesPerHour
 	if maxWakes == 0 {
 		if in.Local {
@@ -386,13 +407,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 			_ = e.store.UpdateMessage(context.Background(), eventMsg)
 			e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
 			finalizeReceipt("rate_limited", false)
-			return EventResult{
-				Accepted:  true,
-				TopicID:   tp.ID,
-				MessageID: eventMsg.ID,
-				Action:    "rate_limited",
-				Reason:    reason,
-			}, nil
+			return EventResult{Accepted: true, TopicID: tp.ID, MessageID: eventMsg.ID, Action: "rate_limited", Reason: reason}, nil
 		}
 	}
 
@@ -415,16 +430,9 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 			e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
 		}
 		finalizeReceipt("recorded", false)
-		return EventResult{
-			Accepted:  true,
-			TopicID:   tp.ID,
-			MessageID: eventMsg.ID,
-			Action:    "recorded",
-			Reason:    reason,
-		}, nil
+		return EventResult{Accepted: true, TopicID: tp.ID, MessageID: eventMsg.ID, Action: "recorded", Reason: reason}, nil
 	}
 
-	// Reset DM budget when the topic was idle so a fresh external event gets a clean turn budget.
 	if len(e.ActiveAgents(tp.ID)) == 0 && tp.DMCountUsed > 0 {
 		tp.DMCountUsed = 0
 		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
@@ -433,6 +441,31 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		}
 	}
 
+	action, err := e.deliverEventToTargets(ctx, tp, eventMsg, agents, targetIDs, routingMode, routingNote)
+	if err != nil {
+		finalizeReceipt("recorded", false)
+		return EventResult{}, err
+	}
+	finalizeReceipt(action, true)
+	return EventResult{
+		Accepted:  true,
+		TopicID:   tp.ID,
+		MessageID: eventMsg.ID,
+		Action:    action,
+		Targets:   targetIDs,
+		Reason:    reason,
+	}, nil
+}
+
+func (e *Engine) deliverEventToTargets(
+	ctx context.Context,
+	tp store.Topic,
+	eventMsg store.Message,
+	agents []store.Agent,
+	targetIDs []string,
+	routingMode RoutingMode,
+	routingNote string,
+) (string, error) {
 	agentNames := map[string]string{}
 	for _, a := range agents {
 		agentNames[a.ID] = a.DisplayName
@@ -444,8 +477,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		senderName: eventMsg.SenderName,
 		preview:    summarizeSteerPreview(eventMsg.Content, nil),
 	}
-	var steeredIDs []string
-	var queuedIDs []string
+	var steeredIDs, queuedIDs []string
 	for _, id := range targetIDs {
 		if e.isAgentActive(tp.ID, id) {
 			if ok, _ := e.trySteerActive(tp.ID, id, steerPayload, eventMsg.ID, steerMeta); ok {
@@ -460,7 +492,24 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	if len(steeredIDs) > 0 && len(queuedIDs) == 0 {
 		action = "steered"
 	}
+	e.updateEventRoutingNote(tp.ID, eventMsg, steeredIDs, agentNames, evLoc, routingNote)
 
+	if len(queuedIDs) > 0 {
+		if err := e.dispatchOrQueueEventTargets(ctx, tp.ID, eventMsg, queuedIDs, routingMode, routingNote); err != nil {
+			return "", err
+		}
+	}
+	return action, nil
+}
+
+func (e *Engine) updateEventRoutingNote(
+	topicID string,
+	eventMsg store.Message,
+	steeredIDs []string,
+	agentNames map[string]string,
+	evLoc i18n.Locale,
+	routingNote string,
+) {
 	if len(steeredIDs) > 0 {
 		names := make([]string, 0, len(steeredIDs))
 		for _, id := range steeredIDs {
@@ -476,59 +525,54 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 			eventMsg.RoutingNote = fmt.Sprintf("已实时注入给 %s", strings.Join(names, "、"))
 		}
 		_ = e.store.UpdateMessage(context.Background(), eventMsg)
-		e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
+		e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: eventMsg})
 	} else if routingNote != "" {
 		eventMsg.RoutingNote = routingNote
 		_ = e.store.UpdateMessage(context.Background(), eventMsg)
-		e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
+		e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: eventMsg})
 	}
+}
 
-	if len(queuedIDs) > 0 {
-		var idleIDs, busyIDs []string
-		qs, qErr := e.store.GetTopicQueueState(ctx, tp.ID)
-		queuePaused := qErr == nil && qs.Paused
-		for _, id := range queuedIDs {
-			if queuePaused || e.isAgentActive(tp.ID, id) {
-				busyIDs = append(busyIDs, id)
-			} else {
-				idleIDs = append(idleIDs, id)
-			}
-		}
-		if len(busyIDs) > 0 {
-			summary := strings.TrimSpace(eventMsg.Content)
-			if eventMsg.EventMeta != nil && strings.TrimSpace(eventMsg.EventMeta.Title) != "" {
-				summary = fmt.Sprintf("[%s] %s", strings.TrimSpace(eventMsg.EventMeta.EventType), strings.TrimSpace(eventMsg.EventMeta.Title))
-				summary = strings.TrimPrefix(summary, "[] ")
-			}
-			_, _ = e.enqueuePersistentEntry(ctx, store.QueueEntry{
-				TopicID:         tp.ID,
-				SourceType:      store.QueueSourceEvent,
-				SourceMessageID: eventMsg.ID,
-				SenderName:      eventMsg.SenderName,
-				Content:         summary,
-				PendingTargets:  busyIDs,
-				Mode:            string(routingMode),
-				RoutingNote:     routingNote,
-				Priority:        1,
-			})
-		}
-		if len(idleIDs) > 0 {
-			if err := e.dispatchTargets(tp.ID, idleIDs, routingMode, eventMsg, false, "", routingNote, 0, ""); err != nil {
-				finalizeReceipt("recorded", false)
-				return EventResult{}, err
-			}
+func (e *Engine) dispatchOrQueueEventTargets(
+	ctx context.Context,
+	topicID string,
+	eventMsg store.Message,
+	queuedIDs []string,
+	routingMode RoutingMode,
+	routingNote string,
+) error {
+	var idleIDs, busyIDs []string
+	qs, qErr := e.store.GetTopicQueueState(ctx, topicID)
+	queuePaused := qErr == nil && qs.Paused
+	for _, id := range queuedIDs {
+		if queuePaused || e.isAgentActive(topicID, id) {
+			busyIDs = append(busyIDs, id)
+		} else {
+			idleIDs = append(idleIDs, id)
 		}
 	}
-
-	finalizeReceipt(action, true)
-	return EventResult{
-		Accepted:  true,
-		TopicID:   tp.ID,
-		MessageID: eventMsg.ID,
-		Action:    action,
-		Targets:   targetIDs,
-		Reason:    reason,
-	}, nil
+	if len(busyIDs) > 0 {
+		summary := strings.TrimSpace(eventMsg.Content)
+		if eventMsg.EventMeta != nil && strings.TrimSpace(eventMsg.EventMeta.Title) != "" {
+			summary = fmt.Sprintf("[%s] %s", strings.TrimSpace(eventMsg.EventMeta.EventType), strings.TrimSpace(eventMsg.EventMeta.Title))
+			summary = strings.TrimPrefix(summary, "[] ")
+		}
+		_, _ = e.enqueuePersistentEntry(ctx, store.QueueEntry{
+			TopicID:         topicID,
+			SourceType:      store.QueueSourceEvent,
+			SourceMessageID: eventMsg.ID,
+			SenderName:      eventMsg.SenderName,
+			Content:         summary,
+			PendingTargets:  busyIDs,
+			Mode:            string(routingMode),
+			RoutingNote:     routingNote,
+			Priority:        1,
+		})
+	}
+	if len(idleIDs) > 0 {
+		return e.dispatchTargets(topicID, idleIDs, routingMode, eventMsg, false, "", routingNote, 0, "")
+	}
+	return nil
 }
 
 func (e *Engine) resolveEventTopic(
