@@ -27,8 +27,86 @@ interface ManualGroupRenderer {
     onToggle: () => void,
     children: ReactNode,
     pinnedCount?: number,
-    onJumpToPinned?: () => void,
+    onJumpToPinned?: (targetTopicId?: string) => void,
+    firstPinnedTopicId?: string,
   ) => ReactNode;
+}
+
+function ProjectGroupBody({
+  group,
+  filterActive,
+  collapsedProjectIds,
+  onToggleProjectCollapsed,
+  onJumpToPinned,
+  manual,
+  rowCtx,
+}: {
+  group: SidebarProjectGroup;
+  filterActive: boolean;
+  collapsedProjectIds: Record<string, boolean>;
+  onToggleProjectCollapsed: (projectId: string) => void;
+  onJumpToPinned?: (targetTopicId?: string) => void;
+  manual: ManualGroupRenderer;
+  rowCtx: SidebarRowContext;
+}) {
+  const { L } = useI18n();
+  const showUngroupedPinnedNotice =
+    group.ungroupedPinnedCount > 0 && group.tree.units.length === 0;
+
+  return (
+    <div className="sb-proj-group-body">
+      {group.sections.map(({ name, topics, pinnedCount, firstPinnedTopicId }) => {
+        const key = group.id + "::" + name;
+        return manual.section(
+          group.project!,
+          name,
+          topics,
+          !!collapsedProjectIds[key],
+          () => onToggleProjectCollapsed(key),
+          topics.map((t) => (
+            <SidebarTopicRow key={t.id} topic={t} urgentStyle={filterActive} ctx={rowCtx} />
+          )),
+          pinnedCount,
+          onJumpToPinned,
+          firstPinnedTopicId,
+        );
+      })}
+      {showUngroupedPinnedNotice ? (
+        <div className="tg-all-pinned-note">
+          <span>
+            {group.sections.length > 0
+              ? L(
+                  `${group.ungroupedPinnedCount} 个未分组会话已置顶`,
+                  `${group.ungroupedPinnedCount} ungrouped pinned`,
+                )
+              : L(
+                  `全部 ${group.ungroupedPinnedCount} 个会话已置顶`,
+                  `All ${group.ungroupedPinnedCount} pinned`,
+                )}
+          </span>
+          {onJumpToPinned && (
+            <button
+              type="button"
+              className="tg-all-pinned-link"
+              onClick={() =>
+                onJumpToPinned(group.firstUngroupedPinnedTopicId ?? group.firstPinnedTopicId)
+              }
+            >
+              {L("查看置顶", "View pinned")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <SidebarUnitsList
+          units={group.tree.units}
+          hasTreeBranches={group.tree.hasTreeBranches}
+          groupId={group.id}
+          showMultiProjectHint
+          ctx={rowCtx}
+        />
+      )}
+    </div>
+  );
 }
 
 export function SidebarProjectGroups({
@@ -54,7 +132,7 @@ export function SidebarProjectGroups({
   onToggleProjectCollapsed: (projectId: string) => void;
   onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
-  onJumpToPinned?: () => void;
+  onJumpToPinned?: (targetTopicId?: string) => void;
   manual: ManualGroupRenderer;
   rowCtx: SidebarRowContext;
 }) {
@@ -173,55 +251,15 @@ export function SidebarProjectGroups({
             </div>
             {group.project && manual.progress(group.project)}
             {!group.collapsed && (
-              <div className="sb-proj-group-body">
-                {group.sections.map(({ name, topics, pinnedCount }) => {
-                  const key = group.id + "::" + name;
-                  return manual.section(
-                    group.project!,
-                    name,
-                    topics,
-                    !!collapsedProjectIds[key],
-                    () => onToggleProjectCollapsed(key),
-                    topics.map((t) => (
-                      <SidebarTopicRow
-                        key={t.id}
-                        topic={t}
-                        urgentStyle={filterActive}
-                        ctx={rowCtx}
-                      />
-                    )),
-                    pinnedCount,
-                    onJumpToPinned,
-                  );
-                })}
-                {group.count === 0 && group.pinnedCount > 0 && group.sections.length === 0 ? (
-                  <div className="tg-all-pinned-note">
-                    <span>
-                      {L(
-                        `全部 ${group.pinnedCount} 个会话已置顶`,
-                        `All ${group.pinnedCount} pinned`,
-                      )}
-                    </span>
-                    {onJumpToPinned && (
-                      <button
-                        type="button"
-                        className="tg-all-pinned-link"
-                        onClick={onJumpToPinned}
-                      >
-                        {L("查看置顶", "View pinned")}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <SidebarUnitsList
-                    units={group.tree.units}
-                    hasTreeBranches={group.tree.hasTreeBranches}
-                    groupId={group.id}
-                    showMultiProjectHint
-                    ctx={rowCtx}
-                  />
-                )}
-              </div>
+              <ProjectGroupBody
+                group={group}
+                filterActive={filterActive}
+                collapsedProjectIds={collapsedProjectIds}
+                onToggleProjectCollapsed={onToggleProjectCollapsed}
+                onJumpToPinned={onJumpToPinned}
+                manual={manual}
+                rowCtx={rowCtx}
+              />
             )}
           </div>
         );

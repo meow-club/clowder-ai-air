@@ -3,6 +3,7 @@ import { api, type Project, type Topic, type Work, type WorkVersion } from "../l
 import { NEW_TOPIC_DRAFT_KEY, deleteTopicDraft, insertDraftInlineTokens } from "../lib/draftStore";
 import { tr } from "../lib/i18n";
 import { deleteTopicScrollSnapshot } from "../lib/scrollMemory";
+import { restoreTopicSortOrders } from "../lib/sidebarView";
 import { applyManualTopicOrder, compareTopics } from "../lib/topicFilter";
 import { VIEW_CACHE_KEYS, deleteCached } from "../lib/viewCache";
 import { workQuote } from "../lib/works";
@@ -128,6 +129,9 @@ export function useTopicActions({
   const handleReorderTopics = useCallback(
     async (reorderedMainIds: string[]): Promise<boolean> => {
       const seq = ++reorderSeqRef.current;
+      const prevSortOrderById = new Map(
+        topicsRef.current.map((t) => [t.id, t.sortOrder ?? 0]),
+      );
       const fullOrder = applyManualTopicOrder(topicsRef.current, reorderedMainIds);
       const rankMap = new Map(fullOrder.map((id, idx) => [id, idx + 1]));
       setTopics((prev) =>
@@ -144,9 +148,9 @@ export function useTopicActions({
         setTopics(saved);
         return true;
       } catch {
-        if (reorderSeqRef.current === seq) {
-          void refreshTopics();
-        }
+        if (reorderSeqRef.current !== seq) return true;
+        setTopics((prev) => restoreTopicSortOrders(prev, prevSortOrderById));
+        void refreshTopics();
         return false;
       }
     },

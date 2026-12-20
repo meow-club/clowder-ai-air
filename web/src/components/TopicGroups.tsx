@@ -286,7 +286,8 @@ export function useTopicGroups(
     toggle: () => void,
     children: React.ReactNode,
     pinnedCount = 0,
-    onJumpToPinned?: () => void,
+    onJumpToPinned?: (targetTopicId?: string) => void,
+    firstPinnedTopicId?: string,
   ) {
     return (
       <div key={name} className="tg-section">
@@ -330,7 +331,11 @@ export function useTopicGroups(
             <div className="tg-all-pinned-note">
               <span>{L(`${pinnedCount} 个会话已置顶`, `${pinnedCount} pinned`)}</span>
               {onJumpToPinned && (
-                <button type="button" className="tg-all-pinned-link" onClick={onJumpToPinned}>
+                <button
+                  type="button"
+                  className="tg-all-pinned-link"
+                  onClick={() => onJumpToPinned(firstPinnedTopicId)}
+                >
                   {L("查看置顶", "View pinned")}
                 </button>
               )}

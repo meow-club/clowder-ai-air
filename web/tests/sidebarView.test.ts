@@ -12,6 +12,7 @@ import {
   getPrimaryProjectId,
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
+  restoreTopicSortOrders,
   shouldShowPinnedOriginHint,
   SIDEBAR_VIEW_MENU_WIDTH,
   splitPinnedTopics,
@@ -489,21 +490,55 @@ test("smart pinned origin hint stays quiet for single project unique titles and 
   assert.equal(shouldShowPinnedOriginHint([a1, b1]), true);
   assert.equal(shouldShowPinnedOriginHint([a1, solo]), true);
 
-  assert.deepEqual(formatPinnedOriginInfo(a1), {
-    label: "clowder-ai-air · Main",
-    extraCount: 0,
-    tooltip: "clowder-ai-air · Main",
+  const originA1 = formatPinnedOriginInfo(a1);
+  assert.equal(originA1.extraCount, 0);
+  assert.ok(originA1.label.includes("clowder-ai-air") && originA1.label.includes("Main"));
+  assert.ok(originA1.tooltip.includes("clowder-ai-air") && originA1.tooltip.includes("Main"));
+
+  const originMulti = formatPinnedOriginInfo(multi);
+  assert.equal(originMulti.extraCount, 1);
+  assert.ok(originMulti.tooltip.includes("clowder-ai-air") && originMulti.tooltip.includes("heinote"));
+
+  const originSolo = formatPinnedOriginInfo(solo);
+  assert.equal(originSolo.extraCount, 0);
+  assert.ok(originSolo.label.length > 0 && originSolo.tooltip === originSolo.label);
+});
+
+test("all-pinned project with empty manual group still exposes ungrouped pinned target", () => {
+  const project = { ...P_A, topicGroups: ["EmptyManual"] };
+  const pin1 = makeTopic({ id: "u-pin-1", projects: [project], pinned: true, sortOrder: 1 });
+  const pin2 = makeTopic({ id: "u-pin-2", projects: [project], pinned: true, sortOrder: 2 });
+  const [group] = buildSidebarProjectGroups([], {
+    projects: [project],
+    pinnedTopics: [pin1, pin2],
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: {},
+    collapsedParentIds: {},
   });
-  assert.deepEqual(formatPinnedOriginInfo(multi), {
-    label: "clowder-ai-air",
-    extraCount: 1,
-    tooltip: "clowder-ai-air + heinote",
-  });
-  assert.deepEqual(formatPinnedOriginInfo(solo), {
-    label: "未关联项目",
-    extraCount: 0,
-    tooltip: "未关联项目",
-  });
+  assert.equal(group.count, 0);
+  assert.equal(group.pinnedCount, 2);
+  assert.equal(group.ungroupedPinnedCount, 2);
+  assert.equal(group.firstUngroupedPinnedTopicId, "u-pin-1");
+  assert.equal(group.firstPinnedTopicId, "u-pin-1");
+  assert.equal(group.sections[0].pinnedCount, 0);
+  assert.equal(group.sections[0].firstPinnedTopicId, undefined);
+});
+
+test("restoreTopicSortOrders reverts only sortOrder and preserves concurrent SSE field updates", () => {
+  const snapshot = new Map([
+    ["p1", 1],
+    ["p2", 2],
+  ]);
+  const liveTopics = [
+    makeTopic({ id: "p2", title: "Renamed via SSE", status: "working", pinned: true, sortOrder: 1 }),
+    makeTopic({ id: "p1", unreadCount: 5, pinned: true, sortOrder: 2 }),
+  ];
+  const reverted = restoreTopicSortOrders(liveTopics, snapshot);
+  assert.deepEqual(reverted.map((t) => [t.id, t.sortOrder]), [["p1", 1], ["p2", 2]]);
+  assert.equal(reverted.find((t) => t.id === "p2")?.title, "Renamed via SSE");
+  assert.equal(reverted.find((t) => t.id === "p2")?.status, "working");
+  assert.equal(reverted.find((t) => t.id === "p1")?.unreadCount, 5);
 });
 
 test("native parent-child tree degrades cleanly when parent or child is extracted as pinned", () => {

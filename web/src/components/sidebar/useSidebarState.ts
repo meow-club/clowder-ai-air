@@ -33,6 +33,88 @@ import {
   type SidebarTreeRow,
 } from "../../lib/topicTree";
 
+function useActiveTopicExpansion({
+  activeTopicId,
+  topics,
+  archivedTopics,
+  useProjectGroups,
+  setCollapsedProjectIds,
+  setCollapsedParentIds,
+}: {
+  activeTopicId: string | null;
+  topics: Topic[];
+  archivedTopics: Topic[];
+  useProjectGroups: boolean;
+  setCollapsedProjectIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  setCollapsedParentIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+}) {
+  const activeMeta = useMemo(() => {
+    if (!activeTopicId) {
+      return { pinned: false, projectId: "", groupName: "", ancestorsKey: "" };
+    }
+    const active =
+      topics.find((t) => t.id === activeTopicId) ??
+      archivedTopics.find((t) => t.id === activeTopicId);
+    if (!active) {
+      return { pinned: false, projectId: "", groupName: "", ancestorsKey: "" };
+    }
+    const ancestors = active.sourceTopicId ? ancestorTopicIdsForTopic(active, topics) : [];
+    return {
+      pinned: Boolean(active.pinned && !active.archived),
+      projectId: getPrimaryProjectId(active),
+      groupName: active.groupName ?? "",
+      ancestorsKey: ancestors.join(","),
+    };
+  }, [activeTopicId, topics, archivedTopics]);
+
+  useEffect(() => {
+    if (!activeTopicId || activeMeta.pinned || !activeMeta.projectId) return;
+
+    if (useProjectGroups) {
+      const pid = activeMeta.projectId;
+      const key = pid + "::" + activeMeta.groupName;
+      setCollapsedProjectIds((prev) => {
+        if (!prev[pid] && !prev[key]) return prev;
+        const next = { ...prev, [pid]: false, [key]: false };
+        writeCollapsedProjectIds(next);
+        return next;
+      });
+    }
+
+    if (!activeMeta.ancestorsKey) return;
+    const toExpand = activeMeta.ancestorsKey.split(",").filter(Boolean);
+    if (toExpand.length === 0) return;
+    setCollapsedParentIds((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of toExpand) {
+        if (next[id]) {
+          next[id] = false;
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        window.localStorage.setItem("clowder.collapsedParentIds.v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [
+    activeTopicId,
+    activeMeta.pinned,
+    activeMeta.projectId,
+    activeMeta.groupName,
+    activeMeta.ancestorsKey,
+    useProjectGroups,
+    setCollapsedProjectIds,
+    setCollapsedParentIds,
+  ]);
+
+  return activeMeta.pinned;
+}
+
 export function useSidebarState({
   projects,
   topics,
@@ -123,26 +205,21 @@ export function useSidebarState({
     [topics, archivedTopics, query, filter, companionTopicId],
   );
 
-  const { pinnedItems, regularItems } = useMemo(() => {
-    if (archivedOnly) {
-      return { pinnedItems: [] as Topic[], regularItems: filteredItems };
-    }
-    return splitPinnedTopics(filteredItems, viewPrefs.sortBy);
-  }, [archivedOnly, filteredItems, viewPrefs.sortBy]);
-
-  const showPinnedOrigin = useMemo(
-    () => shouldShowPinnedOriginHint(pinnedItems),
-    [pinnedItems],
-  );
-
   const mainList = useMemo(
     () => [...filteredItems].sort((a, b) => compareTopicsBySort(a, b, viewPrefs.sortBy)),
     [filteredItems, viewPrefs.sortBy],
   );
 
-  const regularList = useMemo(
-    () => [...regularItems].sort((a, b) => compareTopicsBySort(a, b, viewPrefs.sortBy)),
-    [regularItems, viewPrefs.sortBy],
+  const { pinnedItems, regularItems } = useMemo(() => {
+    if (archivedOnly) {
+      return { pinnedItems: [] as Topic[], regularItems: mainList };
+    }
+    return splitPinnedTopics(mainList, viewPrefs.sortBy, { alreadySorted: true });
+  }, [archivedOnly, mainList, viewPrefs.sortBy]);
+
+  const showPinnedOrigin = useMemo(
+    () => shouldShowPinnedOriginHint(pinnedItems),
+    [pinnedItems],
   );
 
   const useProjectGroups = viewPrefs.groupBy === "project" && !pinnedOnly && !archivedOnly;
@@ -186,77 +263,14 @@ export function useSidebarState({
     });
   }, [useTopicTree, regularItems, collapsedParentIds, activeTopicId, viewPrefs.sortBy]);
 
-  const activeMeta = useMemo(() => {
-    if (!activeTopicId) {
-      return {
-        pinned: false,
-        projectId: "",
-        groupName: "",
-        ancestorsKey: "",
-      };
-    }
-    const active =
-      topics.find((t) => t.id === activeTopicId) ??
-      archivedTopics.find((t) => t.id === activeTopicId);
-    if (!active) {
-      return {
-        pinned: false,
-        projectId: "",
-        groupName: "",
-        ancestorsKey: "",
-      };
-    }
-    const ancestors = active.sourceTopicId ? ancestorTopicIdsForTopic(active, topics) : [];
-    return {
-      pinned: Boolean(active.pinned && !active.archived),
-      projectId: getPrimaryProjectId(active),
-      groupName: active.groupName ?? "",
-      ancestorsKey: ancestors.join(","),
-    };
-  }, [activeTopicId, topics, archivedTopics]);
-
-  useEffect(() => {
-    if (!activeTopicId || activeMeta.pinned || !activeMeta.projectId) return;
-
-    if (useProjectGroups) {
-      const pid = activeMeta.projectId;
-      const key = pid + "::" + activeMeta.groupName;
-      setCollapsedProjectIds((prev) => {
-        if (!prev[pid] && !prev[key]) return prev;
-        const next = { ...prev, [pid]: false, [key]: false };
-        writeCollapsedProjectIds(next);
-        return next;
-      });
-    }
-
-    if (!activeMeta.ancestorsKey) return;
-    const toExpand = activeMeta.ancestorsKey.split(",").filter(Boolean);
-    if (toExpand.length === 0) return;
-    setCollapsedParentIds((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const id of toExpand) {
-        if (next[id]) {
-          next[id] = false;
-          changed = true;
-        }
-      }
-      if (!changed) return prev;
-      try {
-        window.localStorage.setItem("clowder.collapsedParentIds.v1", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, [
+  const activePinned = useActiveTopicExpansion({
     activeTopicId,
-    activeMeta.pinned,
-    activeMeta.projectId,
-    activeMeta.groupName,
-    activeMeta.ancestorsKey,
+    topics,
+    archivedTopics,
     useProjectGroups,
-  ]);
+    setCollapsedProjectIds,
+    setCollapsedParentIds,
+  });
 
   const draggableProjectIds = useMemo(
     () =>
@@ -322,6 +336,7 @@ export function useSidebarState({
     viewPrefs,
     setProjectOrder,
     collapsedProjectIds,
+    collapsedParentIds,
     handleChangeGroupBy,
     handleChangeSortBy,
     toggleProjectCollapsed,
@@ -331,9 +346,8 @@ export function useSidebarState({
     mainList,
     pinnedItems,
     regularItems,
-    regularList,
     showPinnedOrigin,
-    activePinned: activeMeta.pinned,
+    activePinned,
     useProjectGroups,
     projectGroups,
     useTopicTree,

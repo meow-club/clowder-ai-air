@@ -28,6 +28,29 @@ export interface MobileTopicsSheetProps {
   onOpenDevices: () => void;
 }
 
+function MobileTopicSection({
+  title,
+  topics,
+  renderRow,
+}: {
+  title?: string;
+  topics: Topic[];
+  renderRow: (t: Topic, idx: number) => React.ReactNode;
+}) {
+  if (topics.length === 0) return null;
+  return (
+    <>
+      {title && (
+        <div className="m-bs-sec">
+          <span>{title}</span>
+          <span>{topics.length}</span>
+        </div>
+      )}
+      <div className="m-bs-group">{topics.map((t, idx) => renderRow(t, idx))}</div>
+    </>
+  );
+}
+
 export function MobileTopicsSheet({
   open,
   hosts,
@@ -206,48 +229,24 @@ export function MobileTopicsSheet({
       </div>
 
       {topicFilter === "pinned" ? (
-        pinnedTopics.length > 0 && (
-          <div className="m-bs-group">
-            {pinnedTopics.map((t, idx) => renderTopicRow(t, idx))}
-          </div>
-        )
+        <MobileTopicSection topics={pinnedTopics} renderRow={renderTopicRow} />
       ) : (
         <>
-          {pinnedTopics.length > 0 && (
-            <>
-              <div className="m-bs-sec">
-                <span>{L("置顶", "Pinned")}</span>
-                <span>{pinnedTopics.length}</span>
-              </div>
-              <div className="m-bs-group">
-                {pinnedTopics.map((t, idx) => renderTopicRow(t, idx))}
-              </div>
-            </>
-          )}
-
-          {activeAttentionTopics.length > 0 && (
-            <>
-              <div className="m-bs-sec">
-                <span>{L("进行中与待处理", "Active & Needs Attention")}</span>
-                <span>{activeAttentionTopics.length}</span>
-              </div>
-              <div className="m-bs-group">
-                {activeAttentionTopics.map((t, idx) => renderTopicRow(t, idx))}
-              </div>
-            </>
-          )}
-
-          {recentIdleTopics.length > 0 && (
-            <>
-              <div className="m-bs-sec">
-                <span>{L("最近话题", "Recent Topics")}</span>
-                <span>{recentIdleTopics.length}</span>
-              </div>
-              <div className="m-bs-group">
-                {recentIdleTopics.map((t, idx) => renderTopicRow(t, idx))}
-              </div>
-            </>
-          )}
+          <MobileTopicSection
+            title={L("置顶", "Pinned")}
+            topics={pinnedTopics}
+            renderRow={renderTopicRow}
+          />
+          <MobileTopicSection
+            title={L("进行中与待处理", "Active & Needs Attention")}
+            topics={activeAttentionTopics}
+            renderRow={renderTopicRow}
+          />
+          <MobileTopicSection
+            title={L("最近话题", "Recent Topics")}
+            topics={recentIdleTopics}
+            renderRow={renderTopicRow}
+          />
         </>
       )}
 

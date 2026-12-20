@@ -172,6 +172,7 @@ export interface SidebarProjectSection {
   name: string;
   topics: Topic[];
   pinnedCount: number;
+  firstPinnedTopicId?: string;
 }
 
 export interface SidebarProjectGroup {
@@ -179,6 +180,9 @@ export interface SidebarProjectGroup {
   name: string;
   count: number;
   pinnedCount: number;
+  ungroupedPinnedCount: number;
+  firstPinnedTopicId?: string;
+  firstUngroupedPinnedTopicId?: string;
   hasWorking: boolean;
   hasUrgent: boolean;
   hasActiveTopic: boolean;
@@ -209,6 +213,7 @@ export interface BuildProjectGroupsOptions {
 export function splitPinnedTopics(
   topics: Topic[],
   sortBy: TopicSortBy = "activity",
+  opts?: { alreadySorted?: boolean },
 ): { pinnedItems: Topic[]; regularItems: Topic[] } {
   const pinnedItems: Topic[] = [];
   const regularItems: Topic[] = [];
@@ -216,8 +221,25 @@ export function splitPinnedTopics(
     if (t.pinned && !t.archived) pinnedItems.push(t);
     else regularItems.push(t);
   }
-  pinnedItems.sort((a, b) => compareTopicsBySort(a, b, sortBy));
+  if (!opts?.alreadySorted) {
+    pinnedItems.sort((a, b) => compareTopicsBySort(a, b, sortBy));
+  }
   return { pinnedItems, regularItems };
+}
+
+/**
+ * Restores only `sortOrder` from a prior snapshot while preserving concurrent SSE updates
+ * to title, status, unread counts, and other fields.
+ */
+export function restoreTopicSortOrders(
+  topics: Topic[],
+  prevSortOrderById: Map<string, number>,
+): Topic[] {
+  return [...topics]
+    .map((t) =>
+      prevSortOrderById.has(t.id) ? { ...t, sortOrder: prevSortOrderById.get(t.id)! } : t,
+    )
+    .sort((a, b) => compareTopicsBySort(a, b, "activity"));
 }
 
 /**
@@ -275,17 +297,21 @@ export function buildSidebarProjectGroups(
   opts: BuildProjectGroupsOptions,
 ): SidebarProjectGroup[] {
   const buckets = new Map<string, { name: string; topics: Topic[] }>();
-  const pinnedByProject = new Map<string, number>();
-  const pinnedBySection = new Map<string, number>();
+  const pinnedByProjectList = new Map<string, Topic[]>();
+  const pinnedBySectionList = new Map<string, Topic[]>();
 
   for (const t of opts.pinnedTopics ?? []) {
     if (t.archived) continue;
     const pid = getPrimaryProjectId(t);
-    pinnedByProject.set(pid, (pinnedByProject.get(pid) ?? 0) + 1);
+    const pList = pinnedByProjectList.get(pid);
+    if (pList) pList.push(t);
+    else pinnedByProjectList.set(pid, [t]);
     const gname = t.groupName?.trim() || "";
     if (gname) {
       const skey = `${pid}::${gname}`;
-      pinnedBySection.set(skey, (pinnedBySection.get(skey) ?? 0) + 1);
+      const sList = pinnedBySectionList.get(skey);
+      if (sList) sList.push(t);
+      else pinnedBySectionList.set(skey, [t]);
     }
   }
 
@@ -305,7 +331,7 @@ export function buildSidebarProjectGroups(
 
   if (!opts.hideEmpty) {
     for (const p of opts.projects ?? []) {
-      const hasPinned = (pinnedByProject.get(p.id) ?? 0) > 0;
+      const hasPinned = (pinnedByProjectList.get(p.id)?.length ?? 0) > 0;
       if ((p.topicGroups?.length || hasPinned) && !buckets.has(p.id)) {
         buckets.set(p.id, { name: p.name, topics: [] });
       }
@@ -344,14 +370,20 @@ export function buildSidebarProjectGroups(
 
     const project = opts.projects?.find((p) => p.id === id) ?? bucket.topics[0]?.projects[0];
     const names = project?.topicGroups ?? [];
+    const projPinned = pinnedByProjectList.get(id) ?? [];
+    const ungroupedPinned = projPinned.filter((t) => !t.groupName || !names.includes(t.groupName));
     const sections = names
-      .map((name) => ({
-        name,
-        topics: bucket.topics
-          .filter((t) => t.groupName === name)
-          .sort((a, b) => compareTopicsBySort(a, b, opts.sortBy)),
-        pinnedCount: pinnedBySection.get(`${id}::${name}`) ?? 0,
-      }))
+      .map((name) => {
+        const sPinned = pinnedBySectionList.get(`${id}::${name}`) ?? [];
+        return {
+          name,
+          topics: bucket.topics
+            .filter((t) => t.groupName === name)
+            .sort((a, b) => compareTopicsBySort(a, b, opts.sortBy)),
+          pinnedCount: sPinned.length,
+          firstPinnedTopicId: sPinned[0]?.id,
+        };
+      })
       .filter((section) => !opts.hideEmpty || section.topics.length);
     const tree = buildSidebarTreeRows(
       bucket.topics.filter((t) => !t.groupName || !names.includes(t.groupName)),
@@ -369,7 +401,10 @@ export function buildSidebarProjectGroups(
       project,
       sections,
       count: bucket.topics.length,
-      pinnedCount: pinnedByProject.get(id) ?? 0,
+      pinnedCount: projPinned.length,
+      ungroupedPinnedCount: ungroupedPinned.length,
+      firstPinnedTopicId: projPinned[0]?.id,
+      firstUngroupedPinnedTopicId: ungroupedPinned[0]?.id,
       hasWorking,
       hasUrgent,
       hasActiveTopic,

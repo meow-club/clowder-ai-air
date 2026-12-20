@@ -79,13 +79,12 @@
   font-weight: 500;
   color: var(--ink);
 }
-.tg-ico {
+.tg-ico,
+.tg-twisty {
   color: var(--ink-3);
   flex-shrink: 0;
 }
 .tg-twisty {
-  color: var(--ink-3);
-  flex-shrink: 0;
   transition: transform 110ms ease;
 }
 .tg-twisty.is-open {

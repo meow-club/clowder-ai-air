@@ -7,17 +7,15 @@ import {
   type NewTopicButtonPosition,
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
-import {
-  canDragUnitInZone,
-  formatPinnedOriginInfo,
-} from "../lib/sidebarView";
-import type { SidebarTopUnit } from "../lib/topicTree";
+import { canDragUnitInZone } from "../lib/sidebarView";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { SidebarFilterChips, SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
+import { SidebarPinnedSection } from "./sidebar/SidebarPinnedSection";
 import { SidebarProjectGroups } from "./sidebar/SidebarProjectGroups";
 import { SidebarTopicRow, type SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { SidebarUnitsList } from "./sidebar/SidebarUnitsList";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
+import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
 import { useSidebarState } from "./sidebar/useSidebarState";
 import { useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
 import { SidebarViewMenu, getSortLabel } from "./SidebarViewMenu";
@@ -74,6 +72,117 @@ interface SidebarProps {
   width?: number;
 }
 
+function SidebarTopNav({
+  agents,
+  companion,
+  companionTopic,
+  companionTopicId,
+  activeTopicId,
+  isTopicSelectionAllowed,
+  inboxActive,
+  inboxPendingCount,
+  inboxButtonRef,
+  onOpenCompanion,
+  onToggleInbox,
+  isEn,
+  t,
+  L,
+}: {
+  agents: Agent[];
+  companion: CompanionSnapshot | null;
+  companionTopic: Topic | null;
+  companionTopicId: string;
+  activeTopicId: string | null;
+  isTopicSelectionAllowed: boolean;
+  inboxActive: boolean;
+  inboxPendingCount: number;
+  inboxButtonRef?: RefObject<HTMLButtonElement | null>;
+  onOpenCompanion?: () => void;
+  onToggleInbox: () => void;
+  isEn: boolean;
+  t: (k: "nav.inbox") => string;
+  L: (zh: string, en: string) => string;
+}) {
+  const companionMainAgent = useMemo(
+    () =>
+      agents.find((a) => a.id === companion?.config.mainAgentId) ??
+      agents.find((a) => a.id === companionTopic?.leadAgentId) ??
+      agents[0] ??
+      null,
+    [agents, companion?.config.mainAgentId, companionTopic?.leadAgentId],
+  );
+  const companionActive = Boolean(
+    isTopicSelectionAllowed && companionTopicId && activeTopicId === companionTopicId,
+  );
+  const companionUnread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !companionActive);
+  const companionPendingLoops = companion
+    ? companion.loops.filter((l) => l.status !== "done").length
+    : 0;
+  const companionSubText = companion?.organizing
+    ? L("正在整理记忆…", "Organizing memories…")
+    : companionPendingLoops > 0
+      ? L(`${companionPendingLoops} 条挂念待跟进`, `${companionPendingLoops} follow-ups pending`)
+      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
+
+  return (
+    <div className="sb-nav">
+      {onOpenCompanion && companionMainAgent && (
+        <button
+          type="button"
+          className={`sb-companion-item${companionActive ? " is-selected" : ""}`}
+          onClick={onOpenCompanion}
+          title={
+            isEn
+              ? `${companionMainAgent.displayName} · Daily (Main Cat living memory & follow-ups)`
+              : `${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`
+          }
+        >
+          <span className="sb-companion-ava-wrap">
+            <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
+            {(companionUnread || companion?.organizing) && (
+              <span
+                className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
+                aria-hidden="true"
+              />
+            )}
+          </span>
+          <span className="sb-companion-body">
+            <span className="sb-companion-top">
+              <span className="sb-companion-name">
+                {companionMainAgent.displayName} · {isEn ? "Daily" : "日常"}
+              </span>
+              {companionTopic?.status === "working" && <WorkingIndicator size={11} />}
+            </span>
+            <span className="sb-companion-sub">{companionSubText}</span>
+          </span>
+        </button>
+      )}
+      <button
+        ref={inboxButtonRef}
+        type="button"
+        className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
+        onClick={onToggleInbox}
+        aria-expanded={inboxActive}
+        aria-haspopup="dialog"
+        title={
+          isEn
+            ? "Inbox (approvals · decisions · @mentions · errors)"
+            : "收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
+        }
+      >
+        <Inbox size={15} strokeWidth={1.8} />
+        <span>{t("nav.inbox")}</span>
+        <span className="sb-inbox-right">
+          <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
+            {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+          </span>
+          <span className="sb-right-slot" aria-hidden="true" />
+        </span>
+      </button>
+    </div>
+  );
+}
+
 export function Sidebar({
   onOpenMemberSettings,
   onGroupsChanged,
@@ -122,16 +231,15 @@ export function Sidebar({
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
 
   const [ctxMenu, setCtxMenu] = useState<TopicContextMenuState | null>(null);
-  const [ctxToast, setCtxToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [renamingTopicId, setRenamingTopicId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
-  const ctxToastTimerRef = useRef<number | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const renameCommittedRef = useRef(false);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const pinnedSectionRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollRef = useRef(false);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
   const onReorderTopicsRef = useRef<((orderedMainIds: string[]) => void) | undefined>(undefined);
@@ -161,60 +269,20 @@ export function Sidebar({
     agentsCount: agents.length,
   });
 
-  const showCtxToast = useCallback((text: string, isError = false) => {
-    if (ctxToastTimerRef.current !== null) {
-      window.clearTimeout(ctxToastTimerRef.current);
-    }
-    setCtxToast({ text, isError });
-    ctxToastTimerRef.current = window.setTimeout(() => {
-      setCtxToast(null);
-      ctxToastTimerRef.current = null;
-    }, 2200);
-  }, []);
-
-  const handleTogglePinSafe = useCallback(
-    (topic: Topic) => {
-      void Promise.resolve()
-        .then(() => onTogglePin(topic))
-        .catch(() => {
-          showCtxToast(L("置顶操作失败，请重试", "Failed to update pin. Retry."), true);
-        });
-    },
-    [onTogglePin, showCtxToast, L],
-  );
-
-  const handleReorderSafe = useCallback(
-    (orderedMainIds: string[]) => {
-      if (!onReorderTopics) return;
-      void Promise.resolve()
-        .then(() => onReorderTopics(orderedMainIds))
-        .then((ok) => {
-          if (ok === false) {
-            showCtxToast(L("排序保存失败，已回滚", "Failed to save order. Reverted."), true);
-          }
-        })
-        .catch(() => {
-          showCtxToast(L("排序保存失败，已回滚", "Failed to save order. Reverted."), true);
-        });
-    },
-    [onReorderTopics, showCtxToast, L],
-  );
+  const {
+    ctxToast,
+    showCtxToast,
+    handleTogglePinSafe,
+    handleReorderSafe,
+    scrollToPinnedTopic,
+  } = useSidebarFeedback({
+    onTogglePin,
+    onReorderTopics,
+    listRef,
+    pinnedSectionRef,
+    L,
+  });
   onReorderTopicsRef.current = onReorderTopics ? handleReorderSafe : undefined;
-
-  const scrollToPinnedSection = useCallback(() => {
-    const el = pinnedSectionRef.current;
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (ctxToastTimerRef.current !== null) {
-        window.clearTimeout(ctxToastTimerRef.current);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!renamingTopicId) return;
@@ -226,17 +294,33 @@ export function Sidebar({
   }, [renamingTopicId]);
 
   useEffect(() => {
-    if (!isTopicSelectionAllowed || !activeTopicId) return;
+    if (isTopicSelectionAllowed && activeTopicId) {
+      pendingScrollRef.current = true;
+    } else {
+      pendingScrollRef.current = false;
+    }
+  }, [activeTopicId, isTopicSelectionAllowed, state.useProjectGroups, state.activePinned]);
+
+  useEffect(() => {
+    if (!pendingScrollRef.current || !isTopicSelectionAllowed || !activeTopicId) return;
     const raf = window.requestAnimationFrame(() => {
       const container = listRef.current;
       if (!container) return;
       const selected = container.querySelector<HTMLElement>(".topic-row.is-selected");
       if (selected && typeof selected.scrollIntoView === "function") {
         selected.scrollIntoView({ block: "nearest", behavior: "auto" });
+        pendingScrollRef.current = false;
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeTopicId, isTopicSelectionAllowed, state.useProjectGroups, state.activePinned]);
+  }, [
+    activeTopicId,
+    isTopicSelectionAllowed,
+    state.useProjectGroups,
+    state.activePinned,
+    state.collapsedProjectIds,
+    state.collapsedParentIds,
+  ]);
 
   const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {
     e.preventDefault();
@@ -270,27 +354,6 @@ export function Sidebar({
     [renameDraft, onRenameTopic],
   );
 
-  const companionMainAgent = useMemo(
-    () =>
-      agents.find((a) => a.id === companion?.config.mainAgentId) ??
-      agents.find((a) => a.id === companionTopic?.leadAgentId) ??
-      agents[0] ??
-      null,
-    [agents, companion?.config.mainAgentId, companionTopic?.leadAgentId],
-  );
-  const companionActive = Boolean(
-    isTopicSelectionAllowed && companionTopicId && activeTopicId === companionTopicId,
-  );
-  const companionUnread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !companionActive);
-  const companionPendingLoops = companion
-    ? companion.loops.filter((l) => l.status !== "done").length
-    : 0;
-  const companionSubText = companion?.organizing
-    ? L("正在整理记忆…", "Organizing memories…")
-    : companionPendingLoops > 0
-      ? L(`${companionPendingLoops} 条挂念待跟进`, `${companionPendingLoops} follow-ups pending`)
-      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
-
   const manual = useTopicGroups(
     state.mainList,
     state.pool,
@@ -310,31 +373,6 @@ export function Sidebar({
   const hasAnyTopicsInWorkspace =
     state.projectGroups.length > 0 || topics.length > 0 || archivedTopics.length > 0;
   const showPinnedSection = !state.archivedOnly && !state.pinnedOnly && state.pinnedItems.length > 0;
-  const allActivePinned =
-    !state.filterActive &&
-    !state.query.trim() &&
-    state.pinnedItems.length > 0 &&
-    state.regularItems.length === 0 &&
-    state.projectGroups.length === 0;
-
-  const pinnedZoneUnits = useMemo<SidebarTopUnit[]>(
-    () =>
-      state.pinnedItems.map((tp) => ({
-        key: `pin::${tp.id}`,
-        kind: "topic",
-        pinned: true,
-        pinSortOrder: tp.sortOrder ?? 0,
-        pinTopicIds: [tp.id],
-        manualSortOrder: tp.sortOrder ?? 0,
-        allTopicIds: [tp.id],
-        latestCreatedAt: tp.createdAt || "",
-        latestActivity: tp.lastActivityAt || tp.updatedAt || tp.createdAt || "",
-        tieBreakId: tp.id,
-        topic: tp,
-        rows: [],
-      })),
-    [state.pinnedItems],
-  );
   const canDragGlobalPinned =
     canDragUnitInZone(true, state.viewPrefs, state.dragGuard) &&
     state.pinnedItems.length > 1 &&
@@ -383,28 +421,6 @@ export function Sidebar({
     onToggleParentCollapsed: state.toggleParentCollapsed,
   };
 
-  const renderPinnedRows = (enableDrag: boolean) =>
-    state.pinnedItems.map((topic, idx) => (
-      <SidebarTopicRow
-        key={topic.id}
-        topic={topic}
-        urgentStyle={state.filterActive}
-        pinnedOrigin={state.showPinnedOrigin ? formatPinnedOriginInfo(topic) : undefined}
-        unitDrag={
-          enableDrag
-            ? {
-                zoneId: "unit:__global__:pin",
-                key: `global::pin::${topic.id}`,
-                index: idx,
-                zoneUnits: pinnedZoneUnits,
-                pinnedZone: true,
-              }
-            : undefined
-        }
-        ctx={rowCtx}
-      />
-    ));
-
   return (
     <aside
       className="sidebar"
@@ -435,61 +451,22 @@ export function Sidebar({
         </div>
       )}
 
-      <div className="sb-nav">
-        {onOpenCompanion && companionMainAgent && (
-          <button
-            type="button"
-            className={`sb-companion-item${companionActive ? " is-selected" : ""}`}
-            onClick={onOpenCompanion}
-            title={
-              isEn
-                ? `${companionMainAgent.displayName} · Daily (Main Cat living memory & follow-ups)`
-                : `${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`
-            }
-          >
-            <span className="sb-companion-ava-wrap">
-              <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
-              {(companionUnread || companion?.organizing) && (
-                <span
-                  className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
-                  aria-hidden="true"
-                />
-              )}
-            </span>
-            <span className="sb-companion-body">
-              <span className="sb-companion-top">
-                <span className="sb-companion-name">
-                  {companionMainAgent.displayName} · {isEn ? "Daily" : "日常"}
-                </span>
-                {companionTopic?.status === "working" && <WorkingIndicator size={11} />}
-              </span>
-              <span className="sb-companion-sub">{companionSubText}</span>
-            </span>
-          </button>
-        )}
-        <button
-          ref={inboxButtonRef}
-          type="button"
-          className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
-          onClick={onToggleInbox}
-          aria-expanded={inboxActive}
-          aria-haspopup="dialog"
-          title={
-            isEn
-              ? "Inbox (approvals · decisions · @mentions · errors)"
-              : "收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
-          }
-        >
-          <Inbox size={15} strokeWidth={1.8} />
-          <span>{t("nav.inbox")}</span>
-          <span className="sb-inbox-right">
-            <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
-              {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
-            </span>
-            <span className="sb-right-slot" aria-hidden="true" />
-          </span>
-        </button>
-      </div>
+      <SidebarTopNav
+        agents={agents}
+        companion={companion}
+        companionTopic={companionTopic}
+        companionTopicId={companionTopicId}
+        activeTopicId={activeTopicId}
+        isTopicSelectionAllowed={isTopicSelectionAllowed}
+        inboxActive={inboxActive}
+        inboxPendingCount={inboxPendingCount}
+        inboxButtonRef={inboxButtonRef}
+        onOpenCompanion={onOpenCompanion}
+        onToggleInbox={onToggleInbox}
+        isEn={isEn}
+        t={t}
+        L={L}
+      />
 
       <div className="sb-topic-list-wrap">
         {manual.overlay}
@@ -502,18 +479,14 @@ export function Sidebar({
             )}
 
             {!state.filterActive && !state.archivedOnly && showPinnedSection && (
-              <div className="sb-section sb-pinned-section" ref={pinnedSectionRef}>
-                <div className="sb-section-head sb-pinned-head">
-                  <span className="sb-section-head-left">
-                    <span>{L("置顶", "Pinned")}</span>
-                  </span>
-                  <span className="sb-section-head-right">
-                    <span className="sb-count">{state.pinnedItems.length}</span>
-                    <span className="sb-right-slot" aria-hidden="true" />
-                  </span>
-                </div>
-                <div className="sb-unit-list">{renderPinnedRows(canDragGlobalPinned)}</div>
-              </div>
+              <SidebarPinnedSection
+                pinnedItems={state.pinnedItems}
+                showOriginSubtitle={state.showPinnedOrigin}
+                urgentStyle={false}
+                enableDrag={canDragGlobalPinned}
+                sectionRef={pinnedSectionRef}
+                rowCtx={rowCtx}
+              />
             )}
 
             {showMainSection && (
@@ -557,23 +530,28 @@ export function Sidebar({
                 )}
 
                 {state.filterActive && !state.archivedOnly && showPinnedSection && (
-                  <div className="sb-pinned-section sb-pinned-in-filter" ref={pinnedSectionRef}>
-                    <div className="sb-section-head sb-pinned-head">
-                      <span className="sb-section-head-left">
-                        <span>{L("置顶", "Pinned")}</span>
-                      </span>
-                      <span className="sb-section-head-right">
-                        <span className="sb-count">{state.pinnedItems.length}</span>
-                        <span className="sb-right-slot" aria-hidden="true" />
-                      </span>
-                    </div>
-                    <div className="sb-unit-list">{renderPinnedRows(false)}</div>
-                  </div>
+                  <SidebarPinnedSection
+                    pinnedItems={state.pinnedItems}
+                    showOriginSubtitle={state.showPinnedOrigin}
+                    urgentStyle
+                    enableDrag={false}
+                    inFilter
+                    sectionRef={pinnedSectionRef}
+                    rowCtx={rowCtx}
+                  />
                 )}
 
                 {state.pinnedOnly ? (
                   state.pinnedItems.length > 0 ? (
-                    <div className="sb-unit-list">{renderPinnedRows(false)}</div>
+                    <SidebarPinnedSection
+                      pinnedItems={state.pinnedItems}
+                      showOriginSubtitle={state.showPinnedOrigin}
+                      urgentStyle
+                      enableDrag={false}
+                      hideHeader
+                      sectionRef={pinnedSectionRef}
+                      rowCtx={rowCtx}
+                    />
                   ) : (
                     <div className="sb-empty">
                       <span>{L("当前条件下没有匹配的置顶话题", "No pinned topics match current filters")}</span>
@@ -593,7 +571,7 @@ export function Sidebar({
                     onToggleProjectCollapsed={state.toggleProjectCollapsed}
                     onReorderProjectOrder={state.setProjectOrder}
                     onNewTopicWithProject={onNewTopicWithProject}
-                    onJumpToPinned={scrollToPinnedSection}
+                    onJumpToPinned={scrollToPinnedTopic}
                     manual={manual}
                     rowCtx={rowCtx}
                   />
@@ -605,8 +583,8 @@ export function Sidebar({
                     showMultiProjectHint={false}
                     ctx={rowCtx}
                   />
-                ) : state.regularList.length > 0 ? (
-                  state.regularList.map((topic) => (
+                ) : state.regularItems.length > 0 ? (
+                  state.regularItems.map((topic) => (
                     <SidebarTopicRow
                       key={topic.id}
                       topic={topic}
@@ -614,7 +592,7 @@ export function Sidebar({
                       ctx={rowCtx}
                     />
                   ))
-                ) : allActivePinned ? null : state.filterActive && state.pinnedItems.length > 0 ? null : state.filterActive || state.query.trim() ? (
+                ) : state.mainList.length > 0 ? null : state.filterActive || state.query.trim() ? (
                   <div className="sb-empty">
                     <span>{L("当前条件下没有匹配的话题", "No topics match current filters")}</span>
                     {state.filterActive && (
