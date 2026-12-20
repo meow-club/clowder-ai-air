@@ -2715,7 +2715,7 @@ export function App() {
             onMemorySettingsConsumed={() => setMemorySettingsTick(0)}
             memoryFocusTick={memoryFocusTick}
             onMemoryFocusConsumed={consumeMemoryFocus}
-            onOpenMemberSettings={openMemberSettings}
+            onOpenMemberSettings={() => openMemberSettings()}
           />
         ) : usageOpen ? (
           <UsagePage
