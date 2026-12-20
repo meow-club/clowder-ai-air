@@ -182,25 +182,33 @@ func buildClaudeArgs(req RunRequest, sysPromptFile string) []string {
 	return args
 }
 
+func writeClaudeSystemPromptTempFile(prompt string) (string, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return "", nil
+	}
+	f, err := os.CreateTemp("", "clowder-claude-sys-*.md")
+	if err != nil {
+		return "", fmt.Errorf("create system prompt temp file: %w", err)
+	}
+	tmpPath := f.Name()
+	if _, err := f.WriteString(prompt); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	_ = f.Close()
+	return tmpPath, nil
+}
+
 func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	bin := r.Binary
 	if bin == "" {
 		bin = "claude"
 	}
 
-	var tmpPath string
-	if strings.TrimSpace(req.SystemPrompt) != "" {
-		f, err := os.CreateTemp("", "clowder-claude-sys-*.md")
-		if err != nil {
-			return nil, fmt.Errorf("create system prompt temp file: %w", err)
-		}
-		tmpPath = f.Name()
-		if _, err := f.WriteString(req.SystemPrompt); err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmpPath)
-			return nil, err
-		}
-		_ = f.Close()
+	tmpPath, err := writeClaudeSystemPromptTempFile(req.SystemPrompt)
+	if err != nil {
+		return nil, err
 	}
 	args := buildClaudeArgs(req, tmpPath)
 
@@ -238,553 +246,63 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		return nil, fmt.Errorf("write claude initial prompt: %w", err)
 	}
 
-	go func() {
-		defer close(ch)
-		defer handle.closeStdin()
-
-		emit := func(ev Event) {
-			emitEventUnlessCanceled(ctx, ch, ev)
-		}
-
-		scanner := bufio.NewScanner(proc.stdout)
-		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
-		var sawError, sawResult bool
-		for scanner.Scan() {
-			if ctx.Err() != nil {
-				break
-			}
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-			isResult := parser.HandleLine(line, func(ev Event) {
-				if ev.Kind == EventError {
-					sawError = true
-				}
-				emit(ev)
-			})
-			if isResult {
-				sawResult = true
-				// Close stdin cleanly so Claude exits once the current turn finishes.
-				handle.closeStdin()
-			}
-		}
-
-		waitErr := proc.waitAndFinish()
-
-		if ctx.Err() != nil {
-			emitTerminalEvent(ch, Event{Kind: EventError, Err: "已取消执行"})
-			emitTerminalEvent(ch, Event{Kind: EventDone})
-			return
-		}
-		if !sawError && (waitErr != nil || !sawResult) {
-			msg := strings.TrimSpace(parser.lastSyntheticAPIError)
-			if msg == "" {
-				msg = "claude 进程未返回结果事件即提前退出"
-				if waitErr != nil {
-					msg = waitErr.Error()
-				}
-				if tail := proc.stderrTail.String(); tail != "" {
-					msg = fmt.Sprintf("%s: %s", msg, tail)
-				}
-			}
-			emitTerminalEvent(ch, Event{Kind: EventError, Err: msg})
-		}
-		emitTerminalEvent(ch, Event{Kind: EventDone})
-	}()
-
+	go streamClaudeOutput(ctx, proc, handle, parser, ch)
 	return handle, nil
 }
 
-type claudeStreamParser struct {
-	currentMsgID          string
-	streamedMsgIDs        map[string]bool
-	streamedThinkIDs      map[string]bool
-	toolNames             map[string]string
-	activeParentTools     map[string]bool
-	subagentSteps         map[string][]string
-	model                 string
-	defaultErrMsg         string
-	lastSyntheticAPIError string
-	emittedSessionInit    bool
-	onRateLimit           func(ClaudeRateLimitInfo)
-}
+func streamClaudeOutput(ctx context.Context, proc *managedProcess, handle *claudeRunHandle, parser *claudeStreamParser, ch chan Event) {
+	defer close(ch)
+	defer handle.closeStdin()
 
-func newClaudeStreamParser() *claudeStreamParser {
-	return newClaudeStreamParserWithDefaultErr("claude execution failed")
-}
-
-func newClaudeStreamParserWithDefaultErr(defaultErrMsg string) *claudeStreamParser {
-	if strings.TrimSpace(defaultErrMsg) == "" {
-		defaultErrMsg = "claude execution failed"
-	}
-	return &claudeStreamParser{
-		streamedMsgIDs:    map[string]bool{},
-		streamedThinkIDs:  map[string]bool{},
-		toolNames:         map[string]string{},
-		activeParentTools: map[string]bool{},
-		subagentSteps:     map[string][]string{},
-		defaultErrMsg:     defaultErrMsg,
-	}
-}
-
-func isSyntheticStreamModel(model string) bool {
-	return strings.EqualFold(strings.TrimSpace(model), "<synthetic>")
-}
-
-func hasNonEmptyJSONValue(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte(`""`))
-}
-
-func normalizeStreamModel(model string) string {
-	m := strings.TrimSpace(model)
-	if m == "" || strings.EqualFold(m, "unknown") || isSyntheticStreamModel(m) {
-		return ""
-	}
-	return m
-}
-
-func parseClaudeLine(line []byte, emit func(Event)) {
-	p := newClaudeStreamParser()
-	p.HandleLine(line, emit)
-}
-
-func extractClaudeToolResultContent(raw json.RawMessage) (string, []ToolImage) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", nil
-	}
-	text, imgs := extractToolResultTextAndImages(trimmed)
-	if text != "" || len(imgs) > 0 {
-		return text, imgs
-	}
-	return string(trimmed), nil
-}
-
-// HandleLine parses one Claude NDJSON line and returns true if this line is a terminal "result" event.
-func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
-	var env struct {
-		Type                   string          `json:"type"`
-		Subtype                string          `json:"subtype"`
-		SessionID              string          `json:"session_id"`
-		Model                  string          `json:"model"`
-		IsError                bool            `json:"is_error"`
-		Result                 string          `json:"result"`
-		Errors                 []string        `json:"errors"`
-		TotalCost              float64         `json:"total_cost_usd"`
-		DurationMS             int64           `json:"duration_ms"`
-		Attempt                int             `json:"attempt"`
-		MaxRetries             int             `json:"max_retries"`
-		RetryDelayMS           int64           `json:"retry_delay_ms"`
-		Error                  json.RawMessage `json:"error"`
-		IsAPIErrorMessage      bool            `json:"is_api_error_message"`
-		IsAPIErrorMessageCamel bool            `json:"isApiErrorMessage"`
-		APIError               string          `json:"api_error"`
-		ParentToolUseID        string          `json:"parent_tool_use_id"`
-		ToolUseID              string          `json:"tool_use_id"`
-		ToolName               string          `json:"tool_name"`
-		Description            string          `json:"description"`
-		Summary                string          `json:"summary"`
-		LastToolName           string          `json:"last_tool_name"`
-		Status                 string          `json:"status"`
-		Content                json.RawMessage `json:"content"`
-		Output                 json.RawMessage `json:"output"`
-		Usage                  *struct {
-			InputTokens              int `json:"input_tokens"`
-			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-			CacheReadTokens          int `json:"cache_read_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-			OutputTokens             int `json:"output_tokens"`
-			ThinkingTokens           int `json:"thinking_tokens"`
-			ReasoningTokens          int `json:"reasoning_tokens"`
-			OutputTokensDetails      *struct {
-				ThinkingTokens  int `json:"thinking_tokens"`
-				ReasoningTokens int `json:"reasoning_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
-		ModelUsage map[string]json.RawMessage `json:"modelUsage"`
-		Event      *struct {
-			Type    string `json:"type"`
-			Message *struct {
-				ID    string `json:"id"`
-				Model string `json:"model"`
-			} `json:"message"`
-			Delta *struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				Thinking string `json:"thinking"`
-			} `json:"delta"`
-		} `json:"event"`
-		Message *struct {
-			ID      string `json:"id"`
-			Model   string `json:"model"`
-			Content []struct {
-				Type      string          `json:"type"`
-				ID        string          `json:"id"`
-				Name      string          `json:"name"`
-				Text      string          `json:"text"`
-				Thinking  string          `json:"thinking"`
-				Input     json.RawMessage `json:"input"`
-				ToolUseID string          `json:"tool_use_id"`
-				Content   json.RawMessage `json:"content"`
-				IsError   bool            `json:"is_error"`
-			} `json:"content"`
-		} `json:"message"`
-		ToolUseResult json.RawMessage `json:"tool_use_result"`
-		RateLimitInfo *struct {
-			RateLimitType      string  `json:"rateLimitType"`
-			RateLimitTypeSnake string  `json:"rate_limit_type"`
-			Utilization        float64 `json:"utilization"`
-			ResetsAt           int64   `json:"resetsAt"`
-			ResetsAtSnake      int64   `json:"resets_at"`
-			Status             string  `json:"status"`
-			IsUsingOverage     *bool   `json:"isUsingOverage"`
-			IsUsingOverageSnk  *bool   `json:"is_using_overage"`
-		} `json:"rate_limit_info"`
+	emit := func(ev Event) {
+		emitEventUnlessCanceled(ctx, ch, ev)
 	}
 
-	if err := json.Unmarshal(line, &env); err != nil {
-		return false
-	}
-
-	switch env.Type {
-	case "rate_limit_event":
-		if env.RateLimitInfo != nil {
-			rl := env.RateLimitInfo
-			kind := strings.TrimSpace(rl.RateLimitType)
-			if kind == "" {
-				kind = strings.TrimSpace(rl.RateLimitTypeSnake)
-			}
-			resetsAt := rl.ResetsAt
-			if resetsAt == 0 {
-				resetsAt = rl.ResetsAtSnake
-			}
-			overage := rl.IsUsingOverage
-			if overage == nil {
-				overage = rl.IsUsingOverageSnk
-			}
-			if (kind != "" || overage != nil) && p.onRateLimit != nil {
-				p.onRateLimit(ClaudeRateLimitInfo{
-					RateLimitType:  kind,
-					Utilization:    rl.Utilization,
-					ResetsAt:       resetsAt,
-					Status:         strings.TrimSpace(rl.Status),
-					IsUsingOverage: overage,
-				})
-			}
+	scanner := bufio.NewScanner(proc.stdout)
+	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
+	var sawError, sawResult bool
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			break
 		}
-	case "system":
-		model := normalizeStreamModel(env.Model)
-		if model != "" {
-			p.model = model
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
 		}
-		if env.Subtype == "init" && env.SessionID != "" {
-			p.emittedSessionInit = true
-			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: model})
-		} else if env.Subtype == "api_retry" {
-			errMsg, _ := extractToolResultTextAndImages(env.Error)
-			if errMsg == "" {
-				errMsg = compactJSONOrEmpty(env.Error)
+		isResult := parser.HandleLine(line, func(ev Event) {
+			if ev.Kind == EventError {
+				sawError = true
 			}
-			emit(Event{
-				Kind:             EventRetry,
-				RetryPhase:       "start",
-				RetryAttempt:     env.Attempt,
-				RetryMaxAttempts: env.MaxRetries,
-				RetryDelayMS:     env.RetryDelayMS,
-				Err:              strings.TrimSpace(errMsg),
-			})
-		} else if env.Subtype == "task_started" || env.Subtype == "task_progress" || env.Subtype == "task_notification" {
-			targetID := strings.TrimSpace(env.ToolUseID)
-			if targetID == "" {
-				targetID = strings.TrimSpace(env.ParentToolUseID)
-			}
-			if targetID != "" {
-				line := formatClaudeTaskProgressLine(env.Subtype, env.LastToolName, env.Description, env.Summary, env.Status)
-				if line != "" {
-					p.emitSubagentProgress(targetID, line, emit)
-				}
-			}
-		}
-	case "tool_progress":
-		rawOut := env.Content
-		if len(bytes.TrimSpace(rawOut)) == 0 {
-			rawOut = env.Output
-		}
-		out, _ := extractToolResultTextAndImages(rawOut)
-		if out == "" {
-			out = compactJSONOrEmpty(rawOut)
-		}
-		if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
-			if out != "" {
-				p.emitSubagentProgress(parentID, firstNonEmptyLine(out), emit)
-			}
-			return false
-		}
-		toolName := strings.TrimSpace(env.ToolName)
-		if toolName == "" && p.toolNames != nil {
-			toolName = p.toolNames[env.ToolUseID]
-		}
-		emit(Event{
-			Kind:              EventToolProgress,
-			ToolUseID:         env.ToolUseID,
-			ToolName:          toolName,
-			ToolOutput:        out,
-			ToolOutputReplace: true,
+			emit(ev)
 		})
-	case "stream_event":
-		if strings.TrimSpace(env.ParentToolUseID) != "" {
-			return false
+		if isResult {
+			sawResult = true
+			// Close stdin cleanly so Claude exits once the current turn finishes.
+			handle.closeStdin()
 		}
-		if env.Event == nil {
-			return false
-		}
-		switch env.Event.Type {
-		case "message_start":
-			if env.Event.Message != nil {
-				p.currentMsgID = env.Event.Message.ID
-				if model := normalizeStreamModel(env.Event.Message.Model); model != "" && model != p.model {
-					p.model = model
-					emit(Event{Kind: EventModelUpdate, Model: model})
-				}
-			}
-		case "content_block_delta":
-			if env.Event.Delta == nil {
-				return false
-			}
-			switch env.Event.Delta.Type {
-			case "text_delta":
-				if env.Event.Delta.Text != "" {
-					p.lastSyntheticAPIError = ""
-					if p.currentMsgID != "" {
-						p.streamedMsgIDs[p.currentMsgID] = true
-					}
-					emit(Event{Kind: EventTextDelta, Text: env.Event.Delta.Text})
-				}
-			case "thinking_delta":
-				if env.Event.Delta.Thinking != "" {
-					if p.currentMsgID != "" && p.streamedThinkIDs != nil {
-						p.streamedThinkIDs[p.currentMsgID] = true
-					}
-					emit(Event{Kind: EventThinkingDelta, Text: env.Event.Delta.Thinking})
-				}
-			}
-		}
-	case "assistant":
-		if env.Message == nil {
-			return false
-		}
-		if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
-			for _, blk := range env.Message.Content {
-				if blk.Type == "tool_use" && strings.TrimSpace(blk.Name) != "" {
-					p.emitSubagentProgress(parentID, summarizeClaudeSubagentTool(blk.Name, blk.Input), emit)
-				}
-			}
-			return false
-		}
-		if model := normalizeStreamModel(env.Message.Model); model != "" && model != p.model {
-			p.model = model
-			emit(Event{Kind: EventModelUpdate, Model: model})
-		}
-		isSyntheticAPIError := env.IsAPIErrorMessage || env.IsAPIErrorMessageCamel ||
-			(isSyntheticStreamModel(env.Message.Model) && (strings.TrimSpace(env.APIError) != "" || hasNonEmptyJSONValue(env.Error)))
-		if isSyntheticAPIError {
-			var parts []string
-			for _, blk := range env.Message.Content {
-				if blk.Type == "text" {
-					if t := strings.TrimSpace(blk.Text); t != "" {
-						parts = append(parts, t)
-					}
-				}
-			}
-			if errMsg := strings.Join(parts, "\n"); errMsg != "" {
-				p.lastSyntheticAPIError = errMsg
-			}
-			return false
-		}
-		alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
-		alreadyStreamedThink := env.Message.ID != "" && p.streamedThinkIDs[env.Message.ID]
-		for _, blk := range env.Message.Content {
-			switch blk.Type {
-			case "thinking":
-				if !alreadyStreamedThink && blk.Thinking != "" {
-					emit(Event{Kind: EventThinkingDelta, Text: blk.Thinking})
-				}
-			case "tool_use":
-				if blk.ID != "" {
-					if blk.Name != "" && p.toolNames != nil {
-						p.toolNames[blk.ID] = blk.Name
-					}
-					if p.activeParentTools == nil {
-						p.activeParentTools = map[string]bool{}
-					}
-					p.activeParentTools[blk.ID] = true
-				}
-				emit(Event{
-					Kind:      EventToolUse,
-					ToolUseID: blk.ID,
-					ToolName:  blk.Name,
-					ToolInput: string(blk.Input),
-				})
-			case "text":
-				if !alreadyStreamed && blk.Text != "" {
-					p.lastSyntheticAPIError = ""
-					emit(Event{Kind: EventTextDelta, Text: blk.Text})
-				}
-			}
-		}
-	case "user":
-		if env.Message == nil {
-			return false
-		}
-		if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
-			for _, blk := range env.Message.Content {
-				if blk.Type == "tool_result" && blk.IsError {
-					out, _ := extractClaudeToolResultContent(blk.Content)
-					if errLine := firstNonEmptyLine(out); errLine != "" {
-						p.emitSubagentProgress(parentID, "工具报错："+truncateAntigravityRunes(errLine, 96), emit)
-					}
-				}
-			}
-			return false
-		}
-		for _, blk := range env.Message.Content {
-			if blk.Type != "tool_result" {
-				continue
-			}
-			if p.activeParentTools != nil {
-				delete(p.activeParentTools, blk.ToolUseID)
-			}
-			if p.subagentSteps != nil {
-				delete(p.subagentSteps, blk.ToolUseID)
-			}
-			out, imgs := extractClaudeToolResultContent(blk.Content)
-			if out == "" && len(imgs) == 0 && len(bytes.TrimSpace(env.ToolUseResult)) > 0 {
-				out, imgs = extractClaudeToolResultContent(env.ToolUseResult)
-			}
-			status := "ok"
-			if blk.IsError {
-				status = "error"
-			}
-			toolName := ""
-			if p.toolNames != nil {
-				toolName = p.toolNames[blk.ToolUseID]
-			}
-			emit(Event{
-				Kind:       EventToolResult,
-				ToolUseID:  blk.ToolUseID,
-				ToolName:   toolName,
-				ToolOutput: out,
-				ToolStatus: status,
-				ToolImages: imgs,
-			})
-		}
-	case "result":
-		if env.SessionID != "" && !p.emittedSessionInit {
-			p.emittedSessionInit = true
-			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: p.model})
-		}
-		if env.Usage != nil {
-			cacheRead := env.Usage.CacheReadInputTokens
-			if cacheRead == 0 {
-				cacheRead = env.Usage.CacheReadTokens
-			}
-			reasoning := env.Usage.ThinkingTokens
-			if reasoning == 0 {
-				reasoning = env.Usage.ReasoningTokens
-			}
-			if env.Usage.OutputTokensDetails != nil {
-				if env.Usage.OutputTokensDetails.ThinkingTokens > 0 {
-					reasoning = env.Usage.OutputTokensDetails.ThinkingTokens
-				} else if env.Usage.OutputTokensDetails.ReasoningTokens > 0 {
-					reasoning = env.Usage.OutputTokensDetails.ReasoningTokens
-				}
-			}
-			model := p.model
-			if model == "" {
-				model = normalizeStreamModel(env.Model)
-			}
-			if model == "" && len(env.ModelUsage) > 0 {
-				var candidate string
-				validCount := 0
-				for m := range env.ModelUsage {
-					if nm := normalizeStreamModel(m); nm != "" {
-						candidate = nm
-						validCount++
-					}
-				}
-				if validCount == 1 {
-					model = candidate
-				}
-			}
-			emit(Event{
-				Kind:             EventUsage,
-				Model:            model,
-				InputTokens:      env.Usage.InputTokens,
-				OutputTokens:     env.Usage.OutputTokens,
-				CacheReadTokens:  cacheRead,
-				CacheWriteTokens: env.Usage.CacheCreationInputTokens,
-				ReasoningTokens:  reasoning,
-				DurationMS:       env.DurationMS,
-				CostUSD:          env.TotalCost,
-			})
-		}
-		if env.IsError || (env.Subtype != "" && env.Subtype != "success") {
-			msg := strings.TrimSpace(env.Result)
-			if msg == "" && len(env.Errors) > 0 {
-				msg = strings.Join(env.Errors, "; ")
-			}
-			if msg == "" && p.lastSyntheticAPIError != "" {
-				msg = p.lastSyntheticAPIError
-			}
-			if msg == "" {
-				msg = p.defaultErrMsg
-				if msg == "" {
-					msg = "claude execution failed"
-				}
-			}
-			emit(Event{Kind: EventError, Err: msg})
-		}
-		return true
 	}
-	return false
-}
 
-func (p *claudeStreamParser) emitSubagentProgress(parentToolUseID, line string, emit func(Event)) {
-	parentToolUseID = strings.TrimSpace(parentToolUseID)
-	line = strings.TrimSpace(line)
-	if parentToolUseID == "" || line == "" {
+	waitErr := proc.waitAndFinish()
+
+	if ctx.Err() != nil {
+		emitTerminalEvent(ch, Event{Kind: EventError, Err: "已取消执行"})
+		emitTerminalEvent(ch, Event{Kind: EventDone})
 		return
 	}
-	if p.activeParentTools == nil || !p.activeParentTools[parentToolUseID] {
-		return
-	}
-	if p.subagentSteps == nil {
-		p.subagentSteps = map[string][]string{}
-	}
-	steps := p.subagentSteps[parentToolUseID]
-	if len(steps) == 0 || steps[len(steps)-1] != line {
-		steps = append(steps, line)
-		if len(steps) > maxAntigravitySubagentProgressLines {
-			steps = append([]string(nil), steps[len(steps)-maxAntigravitySubagentProgressLines:]...)
+	if !sawError && (waitErr != nil || !sawResult) {
+		msg := strings.TrimSpace(parser.lastSyntheticAPIError)
+		if msg == "" {
+			msg = "claude 进程未返回结果事件即提前退出"
+			if waitErr != nil {
+				msg = waitErr.Error()
+			}
+			if tail := proc.stderrTail.String(); tail != "" {
+				msg = fmt.Sprintf("%s: %s", msg, tail)
+			}
 		}
-		p.subagentSteps[parentToolUseID] = steps
+		emitTerminalEvent(ch, Event{Kind: EventError, Err: msg})
 	}
-	toolName := ""
-	if p.toolNames != nil {
-		toolName = p.toolNames[parentToolUseID]
-	}
-	if toolName == "" {
-		toolName = "Agent"
-	}
-	emit(Event{
-		Kind:              EventToolProgress,
-		ToolUseID:         parentToolUseID,
-		ToolName:          toolName,
-		ToolOutput:        strings.Join(steps, "\n"),
-		ToolOutputReplace: true,
-	})
+	emitTerminalEvent(ch, Event{Kind: EventDone})
 }
 
 func formatClaudeTaskProgressLine(subtype, lastTool, description, summary, status string) string {

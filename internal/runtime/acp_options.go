@@ -1,0 +1,441 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+var acpModelEffortSuffixes = []string{
+	"-persistent", "-minimal", "-medium", "-xhigh", "-ultra", "-high", "-none", "-low", "-max", "-off",
+}
+
+func acpSupportsMidTurnPrompts(meta map[string]any) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	for _, key := range []string{"cognition.ai/midTurnPrompts", "midTurnPrompts"} {
+		if v, ok := meta[key].(bool); ok && v {
+			return true
+		}
+	}
+	return false
+}
+
+func acpSupportsAntigravitySystemPromptAppend(meta map[string]any) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	agy, ok := meta["antigravity"].(map[string]any)
+	if !ok {
+		return false
+	}
+	sp, ok := agy["systemPrompt"].(map[string]any)
+	if !ok {
+		return false
+	}
+	v, ok := sp["append"].(bool)
+	return ok && v
+}
+
+func acpIsAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "authentication required") ||
+		strings.Contains(low, "not logged in") ||
+		strings.Contains(low, "not signed in") ||
+		strings.Contains(low, "unauthorized")
+}
+
+func acpStopReason(result json.RawMessage) string {
+	var resp struct {
+		StopReason string `json:"stopReason"`
+	}
+	if json.Unmarshal(result, &resp) != nil {
+		return ""
+	}
+	return strings.TrimSpace(resp.StopReason)
+}
+
+func acpAbnormalStopError(stopReason string) error {
+	switch strings.ToLower(strings.TrimSpace(stopReason)) {
+	case "", "end_turn":
+		return nil
+	case "max_tokens":
+		return errors.New("模型输出达到单次上限被截断 (stopReason=max_tokens)")
+	case "max_turn_requests":
+		return errors.New("回合达到最大请求步数上限 (stopReason=max_turn_requests)")
+	case "refusal":
+		return errors.New("模型拒绝响应 (stopReason=refusal)")
+	case "cancelled":
+		return errors.New("上游意外取消了本次回合 (stopReason=cancelled)")
+	default:
+		return fmt.Errorf("上游以异常状态提前结束回合 (stopReason=%s)", stopReason)
+	}
+}
+
+func extractACPExecutorError(lastAssistant string) string {
+	trimmed := strings.TrimRight(lastAssistant, "\r\n")
+	if trimmed == "" {
+		return ""
+	}
+	const marker = "⚠ "
+	if idx := strings.LastIndex(trimmed, "\n"+marker); idx >= 0 {
+		candidate := strings.TrimSpace(trimmed[idx+1+len(marker):])
+		if isACPExecutorErrorLine(candidate) {
+			return candidate
+		}
+		return ""
+	}
+	candidate := strings.TrimPrefix(strings.TrimSpace(trimmed), "⚠️")
+	candidate = strings.TrimPrefix(strings.TrimSpace(candidate), "⚠")
+	candidate = strings.TrimSpace(candidate)
+	if isACPExecutorErrorLine(candidate) {
+		return candidate
+	}
+	return ""
+}
+
+func isACPExecutorErrorLine(line string) bool {
+	if line == "" || strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	return strings.HasPrefix(line, "agent executor error: ") ||
+		strings.HasPrefix(line, "failed to construct executor: ")
+}
+
+func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string, extraConfig ...map[string]string) string {
+	mode = strings.TrimSpace(mode)
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+
+	applyACPModeOption(ctx, conn, meta, mode)
+	if len(extraConfig) > 0 && len(extraConfig[0]) > 0 {
+		applyACPExtraConfigOptions(ctx, conn, meta, extraConfig[0])
+	}
+
+	if model == "" && meta.Models != nil && strings.TrimSpace(meta.Models.CurrentModelID) == "" && len(meta.Models.AvailableModels) > 0 {
+		if firstID := strings.TrimSpace(meta.Models.AvailableModels[0].ModelID); firstID != "" {
+			model = firstID
+		} else if firstID := strings.TrimSpace(meta.Models.AvailableModels[0].ID); firstID != "" {
+			model = firstID
+		}
+	}
+
+	model, effort = applyACPModelOption(ctx, conn, meta, model, effort)
+	if effort != "" {
+		if opt := findACPConfigOption(meta.ConfigOptions, "thought_level", "reasoning_effort", "effort"); opt != nil {
+			if resolvedEffort := resolveACPEffortOption(opt, effort); resolvedEffort != "" && opt.CurrentValue != resolvedEffort {
+				_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
+					"sessionId": meta.SessionID,
+					"configId":  opt.ID,
+					"value":     resolvedEffort,
+				})
+			}
+		}
+	}
+	return model
+}
+
+func applyACPModeOption(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode string) {
+	if mode == "" {
+		return
+	}
+	if opt := findACPConfigOption(meta.ConfigOptions, "mode"); opt != nil {
+		if opt.CurrentValue != mode {
+			_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
+				"sessionId": meta.SessionID,
+				"configId":  opt.ID,
+				"value":     mode,
+			})
+		}
+		return
+	}
+	if meta.Modes != nil && meta.Modes.CurrentModeID != mode {
+		_, _ = conn.Call(ctx, "session/set_mode", map[string]any{
+			"sessionId": meta.SessionID,
+			"modeId":    mode,
+		})
+	}
+}
+
+func applyACPExtraConfigOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, extra map[string]string) {
+	for cfgID, wantVal := range extra {
+		cfgID = strings.TrimSpace(cfgID)
+		wantVal = strings.TrimSpace(wantVal)
+		if cfgID == "" || wantVal == "" {
+			continue
+		}
+		if opt := findACPConfigOption(meta.ConfigOptions, strings.ToLower(cfgID)); opt != nil {
+			if opt.CurrentValue != wantVal {
+				_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
+					"sessionId": meta.SessionID,
+					"configId":  opt.ID,
+					"value":     wantVal,
+				})
+			}
+		}
+	}
+}
+
+func applyACPModelOption(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, model, effort string) (string, string) {
+	if model == "" {
+		return model, effort
+	}
+	if opt := findACPConfigOption(meta.ConfigOptions, "model"); opt != nil {
+		normalizedModel, inferredEffort := resolveACPModelOption(opt, model)
+		if normalizedModel != "" {
+			model = normalizedModel
+			if effort == "" && inferredEffort != "" {
+				effort = inferredEffort
+			}
+		}
+		if opt.CurrentValue != model {
+			_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
+				"sessionId": meta.SessionID,
+				"configId":  opt.ID,
+				"value":     model,
+			})
+		}
+		return model, effort
+	}
+	if meta.Models == nil || strings.TrimSpace(meta.Models.CurrentModelID) != model {
+		_, _ = conn.Call(ctx, "session/set_model", map[string]any{
+			"sessionId": meta.SessionID,
+			"modelId":   model,
+		})
+	}
+	return model, effort
+}
+
+func resolveACPModelOption(opt *acpConfigOption, requested string) (model string, inferredEffort string) {
+	choices := opt.flatChoices()
+	if len(choices) == 0 {
+		return requested, ""
+	}
+	for _, o := range choices {
+		if o.Value == requested {
+			return requested, ""
+		}
+	}
+	// Support matching bare model IDs (or "provider/model") against JSON-tuple
+	// ACP model values such as DeepSeek DSH's `["deepseek-official","deepseek-v4-flash"]`
+	// when the match is unambiguous.
+	var tupleMatches []string
+	for _, o := range choices {
+		var pair []string
+		if json.Unmarshal([]byte(o.Value), &pair) == nil && len(pair) == 2 {
+			if pair[1] == requested || pair[0]+"/"+pair[1] == requested {
+				tupleMatches = append(tupleMatches, o.Value)
+			}
+		}
+	}
+	if len(tupleMatches) == 1 {
+		return tupleMatches[0], ""
+	}
+	// Legacy Antigravity model IDs combined model + effort (e.g. "gemini-4-hydrogen-high").
+	// When the ACP catalog exposes base models + separate thought_level, split cleanly.
+	for _, suffix := range []string{"xhigh", "high", "medium", "low", "minimal", "none", "max"} {
+		dash := "-" + suffix
+		if strings.HasSuffix(requested, dash) {
+			base := strings.TrimSuffix(requested, dash)
+			for _, o := range choices {
+				if o.Value == base {
+					return base, suffix
+				}
+			}
+		}
+	}
+	return requested, ""
+}
+
+func normalizeACPModelSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.LastIndex(s, "/"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	return s
+}
+
+func stripACPModelDateSuffix(slug string) (string, bool) {
+	if len(slug) > 9 && slug[len(slug)-9] == '-' {
+		tail := slug[len(slug)-8:]
+		if tail[0] == '2' && tail[1] == '0' {
+			allDigits := true
+			for i := 2; i < 8; i++ {
+				if tail[i] < '0' || tail[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return slug[:len(slug)-9], true
+			}
+		}
+	}
+	return slug, false
+}
+
+func stripACPModelEffortSuffix(slug string) (string, bool) {
+	for _, suffix := range acpModelEffortSuffixes {
+		if len(slug) > len(suffix) && strings.HasSuffix(slug, suffix) {
+			return slug[:len(slug)-len(suffix)], true
+		}
+	}
+	return slug, false
+}
+
+// acpResponseModelMatchesRequested reports whether a backend-returned response model
+// represents the same underlying model as the requested model ID.
+// Tolerates provider prefixes, `-YYYYMMDD` date snapshot suffixes, and an effort suffix
+// present on one side only (e.g. requested `gemini-4-neon-high` vs response `gemini-4-neon`),
+// while still treating canary/variant suffixes (e.g. `gemini-4-neon-r`, `gemini-4-neon-d`,
+// `gemini-4-hydrogen-tiered-high`) and effort mismatches as distinct models.
+func acpResponseModelMatchesRequested(requested, actual string) bool {
+	reqSlug := normalizeACPModelSlug(requested)
+	actSlug := normalizeACPModelSlug(actual)
+	if reqSlug == "" || actSlug == "" {
+		return true
+	}
+	if reqSlug == actSlug {
+		return true
+	}
+	reqNoDate, reqHasDate := stripACPModelDateSuffix(reqSlug)
+	actNoDate, actHasDate := stripACPModelDateSuffix(actSlug)
+	if (reqHasDate || actHasDate) && reqNoDate == actNoDate {
+		return true
+	}
+	reqNoEffort, reqHasEffort := stripACPModelEffortSuffix(reqNoDate)
+	actNoEffort, actHasEffort := stripACPModelEffortSuffix(actNoDate)
+	if reqHasEffort != actHasEffort && reqNoEffort == actNoEffort {
+		return true
+	}
+	return false
+}
+
+func resolveACPEffortOption(opt *acpConfigOption, requested string) string {
+	choices := opt.flatChoices()
+	if len(choices) == 0 {
+		return requested
+	}
+	has := func(val string) bool {
+		for _, o := range choices {
+			if o.Value == val {
+				return true
+			}
+		}
+		return false
+	}
+	if has(requested) {
+		return requested
+	}
+	switch requested {
+	case "max":
+		if has("xhigh") {
+			return "xhigh"
+		}
+		if has("high") {
+			return "high"
+		}
+	case "minimal":
+		if has("low") {
+			return "low"
+		}
+	}
+	return ""
+}
+
+func findACPConfigOption(opts []acpConfigOption, keys ...string) *acpConfigOption {
+	for i := range opts {
+		cat := strings.ToLower(strings.TrimSpace(opts[i].Category))
+		id := strings.ToLower(strings.TrimSpace(opts[i].ID))
+		for _, k := range keys {
+			if cat == k || id == k {
+				return &opts[i]
+			}
+		}
+	}
+	return nil
+}
+
+func buildACPPermissionAutoApprove(params json.RawMessage) map[string]any {
+	var req struct {
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	_ = json.Unmarshal(params, &req)
+
+	for _, wantKind := range []string{"allow_always", "allow_once"} {
+		for _, opt := range req.Options {
+			if opt.Kind == wantKind && opt.OptionID != "" {
+				return map[string]any{
+					"outcome": map[string]any{
+						"outcome":  "selected",
+						"optionId": opt.OptionID,
+					},
+				}
+			}
+		}
+	}
+	for _, opt := range req.Options {
+		if opt.OptionID != "" && !strings.HasPrefix(strings.ToLower(opt.Kind), "reject") {
+			return map[string]any{
+				"outcome": map[string]any{
+					"outcome":  "selected",
+					"optionId": opt.OptionID,
+				},
+			}
+		}
+	}
+	return map[string]any{
+		"outcome": map[string]any{"outcome": "cancelled"},
+	}
+}
+
+// filterACPErrorStderr strips noisy startup/informational lines emitted by MCP servers
+// or model-listing probes on stderr so surfaced turn errors keep the real cause front and center.
+func filterACPErrorStderr(tail string) string {
+	tail = strings.TrimSpace(tail)
+	if tail == "" {
+		return ""
+	}
+	var kept []string
+	for _, rawLine := range strings.Split(tail, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if isNoisyACPStderrLine(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+func isNoisyACPStderrLine(line string) bool {
+	lower := strings.ToLower(strings.TrimSpace(line))
+	if lower == "" {
+		return true
+	}
+	noiseFragments := []string{
+		"chrome-devtools-mcp exposes content of the browser instance",
+		"debug, and modify any data in the browser or devtools",
+		"avoid sharing sensitive or personal information that you do not want to share with mcp clients",
+		"performance tools may send trace urls to the google crux api",
+		"[chrome-devtools-mcp] the connecting client did not negotiate the mcp roots capability",
+		"model listing from ",
+	}
+	for _, frag := range noiseFragments {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
+}
