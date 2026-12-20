@@ -112,33 +112,10 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 	}
 	defer os.RemoveAll(tmpDir)
 
-	var rootDir string
-	var commit string
-	switch srcType {
-	case "local":
-		st, err := os.Stat(src)
-		if err != nil {
-			return InstallResult{}, fmt.Errorf("本地插件路径不存在: %w", err)
-		}
-		if !st.IsDir() {
-			return InstallResult{}, fmt.Errorf("本地插件路径必须是目录: %s", src)
-		}
-		rootDir = src
-	case "git":
-		rootDir = filepath.Join(tmpDir, "repo")
-		commit, err = fetchGitSource(ctx, src, strings.TrimSpace(req.Ref), rootDir)
-		if err != nil {
-			return InstallResult{}, err
-		}
-	case "archive":
-		rootDir = filepath.Join(tmpDir, "extract")
-		if err := downloadAndExtractArchive(ctx, src, rootDir); err != nil {
-			return InstallResult{}, err
-		}
-	default:
-		return InstallResult{}, fmt.Errorf("不支持的插件来源类型: %s", srcType)
+	rootDir, commit, err := fetchPluginSourceDir(ctx, srcType, src, strings.TrimSpace(req.Ref), tmpDir)
+	if err != nil {
+		return InstallResult{}, err
 	}
-
 	discovered, err := discoverPluginsInDir(rootDir, strings.TrimSpace(req.Subpath))
 	if err != nil {
 		return InstallResult{}, err
@@ -147,8 +124,43 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 		return InstallResult{}, fmt.Errorf("未在源目录中找到有效的 %s", ManifestFileName)
 	}
 
+	installedIDs, skipped, err := m.commitInstalledPlugins(discovered, req.Only, srcType, src, strings.TrimSpace(req.Ref), commit)
+	if err != nil {
+		return InstallResult{Skipped: skipped}, err
+	}
+	m.Reload()
+	return InstallResult{Installed: m.collectPluginInfos(installedIDs), Skipped: skipped}, nil
+}
+
+func fetchPluginSourceDir(ctx context.Context, srcType, src, ref, tmpDir string) (string, string, error) {
+	switch srcType {
+	case "local":
+		st, err := os.Stat(src)
+		if err != nil {
+			return "", "", fmt.Errorf("本地插件路径不存在: %w", err)
+		}
+		if !st.IsDir() {
+			return "", "", fmt.Errorf("本地插件路径必须是目录: %s", src)
+		}
+		return src, "", nil
+	case "git":
+		rootDir := filepath.Join(tmpDir, "repo")
+		commit, err := fetchGitSource(ctx, src, ref, rootDir)
+		return rootDir, commit, err
+	case "archive":
+		rootDir := filepath.Join(tmpDir, "extract")
+		if err := downloadAndExtractArchive(ctx, src, rootDir); err != nil {
+			return "", "", err
+		}
+		return rootDir, "", nil
+	default:
+		return "", "", fmt.Errorf("不支持的插件来源类型: %s", srcType)
+	}
+}
+
+func (m *Manager) commitInstalledPlugins(discovered []discoveredPlugin, only []string, srcType, src, ref, commit string) ([]string, []string, error) {
 	onlySet := map[string]bool{}
-	for _, id := range req.Only {
+	for _, id := range only {
 		if s := strings.ToLower(strings.TrimSpace(id)); s != "" {
 			onlySet[s] = true
 		}
@@ -156,9 +168,9 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 	builtins := builtinIDSet()
 
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	reg := m.readRegistryLocked()
-	var installedIDs []string
-	var skipped []string
+	var installedIDs, skipped []string
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	for _, dp := range discovered {
@@ -171,12 +183,10 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 			continue
 		}
 		if err := installPluginDirAtomic(m.dir, id, dp.Dir); err != nil {
-			m.mu.Unlock()
-			return InstallResult{}, fmt.Errorf("安装插件 %q 失败: %w", id, err)
+			return nil, nil, fmt.Errorf("安装插件 %q 失败: %w", id, err)
 		}
 		prev, existed := reg.Plugins[id]
-		installedAt := now
-		enabled := true
+		installedAt, enabled := now, true
 		if existed {
 			if prev.InstalledAt != "" {
 				installedAt = prev.InstalledAt
@@ -184,46 +194,37 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 			enabled = prev.Enabled
 		}
 		reg.Plugins[id] = RegistryEntry{
-			ID:               id,
-			Enabled:          enabled,
-			SourceType:       srcType,
-			Source:           src,
-			Subpath:          dp.Subpath,
-			Ref:              strings.TrimSpace(req.Ref),
-			Commit:           commit,
-			InstalledVersion: dp.Manifest.Version,
-			InstalledAt:      installedAt,
-			UpdatedAt:        now,
+			ID: id, Enabled: enabled, SourceType: srcType, Source: src, Subpath: dp.Subpath,
+			Ref: ref, Commit: commit, InstalledVersion: dp.Manifest.Version,
+			InstalledAt: installedAt, UpdatedAt: now,
 		}
 		installedIDs = append(installedIDs, id)
 	}
 	if len(installedIDs) == 0 {
-		m.mu.Unlock()
 		if len(skipped) > 0 {
-			return InstallResult{Skipped: skipped}, fmt.Errorf("没有可安装的插件: %s", strings.Join(skipped, "; "))
+			return nil, skipped, fmt.Errorf("没有可安装的插件: %s", strings.Join(skipped, "; "))
 		}
-		return InstallResult{}, errors.New("未匹配到任何可安装的插件")
+		return nil, nil, errors.New("未匹配到任何可安装的插件")
 	}
 	if err := m.writeRegistryLocked(reg); err != nil {
-		m.mu.Unlock()
-		return InstallResult{}, err
+		return nil, nil, err
 	}
-	m.mu.Unlock()
+	return installedIDs, skipped, nil
+}
 
-	m.Reload()
-
+func (m *Manager) collectPluginInfos(ids []string) []PluginInfo {
 	all := m.List()
 	byID := make(map[string]PluginInfo, len(all))
 	for _, info := range all {
 		byID[info.ID] = info
 	}
-	out := make([]PluginInfo, 0, len(installedIDs))
-	for _, id := range installedIDs {
+	out := make([]PluginInfo, 0, len(ids))
+	for _, id := range ids {
 		if info, ok := byID[id]; ok {
 			out = append(out, info)
 		}
 	}
-	return InstallResult{Installed: out, Skipped: skipped}, nil
+	return out
 }
 
 func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
@@ -241,11 +242,7 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []discoveredPlugin{{
-			Manifest: mf,
-			Dir:      target,
-			Subpath:  filepath.ToSlash(cleanSub),
-		}}, nil
+		return []discoveredPlugin{{Manifest: mf, Dir: target, Subpath: filepath.ToSlash(cleanSub)}}, nil
 	}
 
 	// 1. Single-plugin repository (clowder-plugin.json at root).
@@ -258,37 +255,43 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 	}
 
 	// 2. Collection index (`clowder-plugins.json`).
-	if raw, err := os.ReadFile(filepath.Join(absRoot, CollectionFileName)); err == nil {
-		var col CollectionManifest
-		if err := json.Unmarshal(raw, &col); err != nil {
-			return nil, fmt.Errorf("解析 %s 失败: %w", CollectionFileName, err)
-		}
-		var out []discoveredPlugin
-		for _, item := range col.Plugins {
-			rel := filepath.Clean(filepath.FromSlash(strings.TrimSpace(item.Path)))
-			if rel == "" || rel == "." {
-				continue
-			}
-			target := filepath.Join(absRoot, rel)
-			if !procutil.HasPathPrefix(target, absRoot) {
-				return nil, fmt.Errorf("合集路径 %q 越界", item.Path)
-			}
-			mf, err := ParseManifest(target)
-			if err != nil {
-				return nil, fmt.Errorf("合集插件 %q 无效: %w", item.Path, err)
-			}
-			out = append(out, discoveredPlugin{
-				Manifest: mf,
-				Dir:      target,
-				Subpath:  filepath.ToSlash(rel),
-			})
-		}
-		if len(out) > 0 {
-			return out, nil
-		}
+	if out, ok, err := discoverPluginsFromCollection(absRoot); err != nil || ok {
+		return out, err
 	}
 
 	// 3. Convention scan: `plugins/*/clowder-plugin.json` or direct child `*/clowder-plugin.json`.
+	return discoverPluginsByConvention(absRoot)
+}
+
+func discoverPluginsFromCollection(absRoot string) ([]discoveredPlugin, bool, error) {
+	raw, err := os.ReadFile(filepath.Join(absRoot, CollectionFileName))
+	if err != nil {
+		return nil, false, nil
+	}
+	var col CollectionManifest
+	if err := json.Unmarshal(raw, &col); err != nil {
+		return nil, false, fmt.Errorf("解析 %s 失败: %w", CollectionFileName, err)
+	}
+	var out []discoveredPlugin
+	for _, item := range col.Plugins {
+		rel := filepath.Clean(filepath.FromSlash(strings.TrimSpace(item.Path)))
+		if rel == "" || rel == "." {
+			continue
+		}
+		target := filepath.Join(absRoot, rel)
+		if !procutil.HasPathPrefix(target, absRoot) {
+			return nil, false, fmt.Errorf("合集路径 %q 越界", item.Path)
+		}
+		mf, err := ParseManifest(target)
+		if err != nil {
+			return nil, false, fmt.Errorf("合集插件 %q 无效: %w", item.Path, err)
+		}
+		out = append(out, discoveredPlugin{Manifest: mf, Dir: target, Subpath: filepath.ToSlash(rel)})
+	}
+	return out, len(out) > 0, nil
+}
+
+func discoverPluginsByConvention(absRoot string) ([]discoveredPlugin, error) {
 	scanBases := []string{filepath.Join(absRoot, "plugins"), absRoot}
 	seen := map[string]bool{}
 	var out []discoveredPlugin
@@ -314,11 +317,7 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 			}
 			seen[mf.ID] = true
 			rel, _ := filepath.Rel(absRoot, cand)
-			out = append(out, discoveredPlugin{
-				Manifest: mf,
-				Dir:      cand,
-				Subpath:  filepath.ToSlash(rel),
-			})
+			out = append(out, discoveredPlugin{Manifest: mf, Dir: cand, Subpath: filepath.ToSlash(rel)})
 		}
 		if len(out) > 0 {
 			break

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -261,6 +262,53 @@ func parseExternalMCPs(capFile, mcpResolvedFile string) []string {
 }
 
 func scan(root string) (Source, bool) {
+	s, ok := resolveLegacySourcePaths(root)
+	if !ok {
+		return s, false
+	}
+	catalog := existingFile(s.Cafe, "cat-catalog.json")
+	prefs := existingFile(s.Cafe, "user-preferences.json")
+	capFile := existingFile(s.Cafe, "capabilities.json")
+	mcpResolvedFile := existingFile(s.Cafe, "mcp-resolved.json")
+
+	catCount, catSummaries := parseCats(catalog)
+	mcps := parseExternalMCPs(capFile, mcpResolvedFile)
+	acc, db, skills, ns, transcripts, nt := discoverLegacySourceAssets(s.Active, s.Cafe)
+	if catalog == "" && prefs == "" && len(acc)+len(db)+len(skills)+len(mcps) == 0 && transcripts == "" {
+		return s, false
+	}
+
+	provs, skippedProvs, _ := InspectProviders(s.Cafe, false)
+	provPreviews := buildProviderPreviews(provs)
+	s.Counts = map[string]int{
+		"cats":        catCount,
+		"providers":   len(provs),
+		"memories":    len(db),
+		"skills":      ns,
+		"mcps":        len(mcps),
+		"transcripts": nt,
+	}
+	s.Files = map[string]any{
+		"catCatalog":      catalog,
+		"accounts":        acc,
+		"userPreferences": prefs,
+		"capabilities":    capFile,
+		"mcpResolved":     mcpResolvedFile,
+		"memoryDbs":       db,
+		"skillsDirs":      skills,
+		"transcriptsDir":  transcripts,
+	}
+	s.Summary = SourceSummary{
+		Cats:             catSummaries,
+		MCPs:             mcps,
+		Providers:        provPreviews,
+		SkippedProviders: skippedProvs,
+		MemoryDBs:        db,
+	}
+	return s, true
+}
+
+func resolveLegacySourcePaths(root string) (Source, bool) {
 	j := filepath.Join
 	s := Source{Root: root, Active: root, Kind: "workspace", Epoch: 1}
 	var ptr struct {
@@ -296,28 +344,26 @@ func scan(root string) (Source, bool) {
 		s.Kind = "desktop"
 	}
 	s.Cafe = c
-	file := func(name string) string {
-		p := j(c, name)
-		if exists(p, false) {
-			return p
-		}
-		return ""
+	return s, true
+}
+
+func existingFile(dir, name string) string {
+	p := filepath.Join(dir, name)
+	if exists(p, false) {
+		return p
 	}
-	catalog := file("cat-catalog.json")
-	prefs := file("user-preferences.json")
-	capFile := file("capabilities.json")
-	mcpResolvedFile := file("mcp-resolved.json")
+	return ""
+}
 
-	catCount, catSummaries := parseCats(catalog)
-	mcps := parseExternalMCPs(capFile, mcpResolvedFile)
-
-	acc, db, skills := []string{}, []string{}, []string{}
+func discoverLegacySourceAssets(active, cafe string) (acc, db, skills []string, skillCount int, transcripts string, transcriptCount int) {
+	j := filepath.Join
+	acc, db, skills = []string{}, []string{}, []string{}
 	for _, name := range []string{"accounts.json", "provider-profiles.json"} {
-		if p := file(name); p != "" {
+		if p := existingFile(cafe, name); p != "" {
 			acc = append(acc, p)
 		}
 	}
-	for _, d := range []string{a, j(a, "global"), j(c, "plugin-host", "memory"), c} {
+	for _, d := range []string{active, j(active, "global"), j(cafe, "plugin-host", "memory"), cafe} {
 		for _, name := range []string{"evidence.sqlite", "event-memory.sqlite", "global_knowledge.sqlite"} {
 			p := j(d, name)
 			if exists(p, false) && !slices.Contains(db, p) {
@@ -325,28 +371,25 @@ func scan(root string) (Source, bool) {
 			}
 		}
 	}
-	ns := 0
-	for _, p := range []string{j(a, "cat-cafe-skills"), j(a, "project", "cat-cafe-skills"), j(c, "skills")} {
+	for _, p := range []string{j(active, "cat-cafe-skills"), j(active, "project", "cat-cafe-skills"), j(cafe, "skills")} {
 		if entries, e := os.ReadDir(p); e == nil {
 			skills = append(skills, p)
 			for _, v := range entries {
 				if exists(j(p, v.Name(), "SKILL.md"), false) {
-					ns++
+					skillCount++
 				}
 			}
 		}
 	}
-	transcripts := ""
-	nt := 0
-	if p := j(a, "data", "transcripts"); exists(p, true) {
+	if p := j(active, "data", "transcripts"); exists(p, true) {
 		transcripts = p
 		entries, _ := os.ReadDir(p)
-		nt = len(entries)
+		transcriptCount = len(entries)
 	}
-	if catalog == "" && prefs == "" && len(acc)+len(db)+len(skills)+len(mcps) == 0 && transcripts == "" {
-		return s, false
-	}
-	provs, skippedProvs, _ := InspectProviders(c, false)
+	return acc, db, skills, skillCount, transcripts, transcriptCount
+}
+
+func buildProviderPreviews(provs []accounts.CreateAPIProviderRequest) []ProviderPreview {
 	provPreviews := make([]ProviderPreview, 0, len(provs))
 	for _, p := range provs {
 		host := ""
@@ -360,30 +403,5 @@ func scan(root string) (Source, bool) {
 			ModelsCount: len(p.Models),
 		})
 	}
-	s.Counts = map[string]int{
-		"cats":        catCount,
-		"providers":   len(provs),
-		"memories":    len(db),
-		"skills":      ns,
-		"mcps":        len(mcps),
-		"transcripts": nt,
-	}
-	s.Files = map[string]any{
-		"catCatalog":      catalog,
-		"accounts":        acc,
-		"userPreferences": prefs,
-		"capabilities":    capFile,
-		"mcpResolved":     mcpResolvedFile,
-		"memoryDbs":       db,
-		"skillsDirs":      skills,
-		"transcriptsDir":  transcripts,
-	}
-	s.Summary = SourceSummary{
-		Cats:             catSummaries,
-		MCPs:             mcps,
-		Providers:        provPreviews,
-		SkippedProviders: skippedProvs,
-		MemoryDBs:        db,
-	}
-	return s, true
+	return provPreviews
 }

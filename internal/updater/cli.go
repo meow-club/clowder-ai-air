@@ -157,14 +157,7 @@ func UpdateCLIFromGitHubRelease(opts CLIReleaseOptions) (string, bool, error) {
 	if strings.TrimSpace(opts.TargetBin) == "" {
 		return "", false, errors.New("target binary path is empty")
 	}
-	goos := opts.GOOS
-	if goos == "" {
-		goos = runtime.GOOS
-	}
-	goarch := opts.GOARCH
-	if goarch == "" {
-		goarch = runtime.GOARCH
-	}
+	goos, goarch := resolveCLIPlatform(opts)
 	repo, apiBase := ResolveRepoAndAPIBase(opts.Repo, opts.APIBase)
 
 	rel := opts.Release
@@ -183,59 +176,16 @@ func UpdateCLIFromGitHubRelease(opts CLIReleaseOptions) (string, bool, error) {
 		return "", false, nil
 	}
 
-	assetName := ReleaseAssetName(tag, goos, goarch)
-	archiveAsset := rel.FindAsset(assetName)
-	checksumAsset := rel.FindAsset("checksums.txt")
-	if archiveAsset == nil {
-		return "", false, fmt.Errorf("未在 %s 中找到匹配当前平台的安装包 %s", tag, assetName)
-	}
-	if checksumAsset == nil {
-		return "", false, fmt.Errorf("未在 %s 中找到校验文件 checksums.txt（拒绝无校验安装）", tag)
-	}
-
 	tmpDir, err := os.MkdirTemp("", "clowder-update-*")
 	if err != nil {
 		return "", false, err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	if opts.Out != nil {
-		fmt.Fprintf(opts.Out, "正在下载 %s (%s/%s)...\n", tag, goos, goarch)
-	}
-	archivePath := filepath.Join(tmpDir, assetName)
-	checksumsPath := filepath.Join(tmpDir, "checksums.txt")
-	if err := DownloadToFile(checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion); err != nil {
-		return "", false, fmt.Errorf("下载 checksums.txt 失败: %w", err)
-	}
-	if err := DownloadToFile(archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion); err != nil {
-		return "", false, fmt.Errorf("下载 %s 失败: %w", assetName, err)
-	}
-
-	csBytes, err := os.ReadFile(checksumsPath)
+	newBinPath, err := downloadAndVerifyCLIBinary(opts, rel, tag, goos, goarch, tmpDir)
 	if err != nil {
 		return "", false, err
 	}
-	checksums := ParseChecksums(string(csBytes))
-	expectedSum, ok := checksums[assetName]
-	if !ok {
-		return "", false, fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
-	}
-	if err := VerifyFileSHA256(archivePath, expectedSum); err != nil {
-		return "", false, err
-	}
-
-	newBinPath := filepath.Join(tmpDir, BinaryFilename(goos))
-	if err := ExtractBinaryFromArchive(archivePath, newBinPath, BinaryFilename(goos)); err != nil {
-		return "", false, fmt.Errorf("解压安装包失败: %w", err)
-	}
-	smokeFn := opts.SmokeTest
-	if smokeFn == nil {
-		smokeFn = SmokeTestBinary
-	}
-	if err := smokeFn(newBinPath); err != nil {
-		return "", false, fmt.Errorf("新二进制自检失败: %w", err)
-	}
-
 	if err := ReplaceFileAtomic(opts.TargetBin, newBinPath); err != nil {
 		return "", false, fmt.Errorf("替换可执行文件 %s 失败（若需权限请检查目录写权限）: %w", opts.TargetBin, err)
 	}
@@ -243,29 +193,97 @@ func UpdateCLIFromGitHubRelease(opts CLIReleaseOptions) (string, bool, error) {
 		fmt.Fprintf(opts.Out, "已成功更新二进制至 %s（%s）\n", tag, opts.TargetBin)
 	}
 
-	desktopUpdated := false
-	if opts.DesktopInstall != nil {
-		desktopAsset := DesktopAssetName(tag, goos, goarch)
-		if rel.FindAsset(desktopAsset) == nil {
-			if opts.Out != nil {
-				fmt.Fprintf(opts.Out, "提示：Release %s 未包含桌面安装包 %s，本次仅更新了 CLI。\n", tag, desktopAsset)
-			}
-		} else {
-			if _, derr := UpdateDesktopFromGitHubRelease(DesktopReleaseOptions{
-				Install:        opts.DesktopInstall,
-				CurrentVersion: opts.CurrentVersion,
-				TargetVersion:  tag,
-				Repo:           repo,
-				APIBase:        apiBase,
-				GOOS:           goos,
-				GOARCH:         goarch,
-				Force:          true,
-				Out:            opts.Out,
-			}); derr != nil {
-				return "", false, fmt.Errorf("更新桌面版失败: %w", derr)
-			}
-			desktopUpdated = true
-		}
+	desktopUpdated, err := updateDesktopAlongsideCLI(opts, rel, tag, repo, apiBase, goos, goarch)
+	if err != nil {
+		return "", false, err
 	}
 	return tag, desktopUpdated, nil
+}
+
+func resolveCLIPlatform(opts CLIReleaseOptions) (string, string) {
+	goos := opts.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	goarch := opts.GOARCH
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	return goos, goarch
+}
+
+func downloadAndVerifyCLIBinary(opts CLIReleaseOptions, rel *Release, tag, goos, goarch, tmpDir string) (string, error) {
+	assetName := ReleaseAssetName(tag, goos, goarch)
+	archiveAsset := rel.FindAsset(assetName)
+	checksumAsset := rel.FindAsset("checksums.txt")
+	if archiveAsset == nil {
+		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的安装包 %s", tag, assetName)
+	}
+	if checksumAsset == nil {
+		return "", fmt.Errorf("未在 %s 中找到校验文件 checksums.txt（拒绝无校验安装）", tag)
+	}
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "正在下载 %s (%s/%s)...\n", tag, goos, goarch)
+	}
+	archivePath := filepath.Join(tmpDir, assetName)
+	checksumsPath := filepath.Join(tmpDir, "checksums.txt")
+	if err := DownloadToFile(checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion); err != nil {
+		return "", fmt.Errorf("下载 checksums.txt 失败: %w", err)
+	}
+	if err := DownloadToFile(archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion); err != nil {
+		return "", fmt.Errorf("下载 %s 失败: %w", assetName, err)
+	}
+
+	csBytes, err := os.ReadFile(checksumsPath)
+	if err != nil {
+		return "", err
+	}
+	checksums := ParseChecksums(string(csBytes))
+	expectedSum, ok := checksums[assetName]
+	if !ok {
+		return "", fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
+	}
+	if err := VerifyFileSHA256(archivePath, expectedSum); err != nil {
+		return "", err
+	}
+
+	newBinPath := filepath.Join(tmpDir, BinaryFilename(goos))
+	if err := ExtractBinaryFromArchive(archivePath, newBinPath, BinaryFilename(goos)); err != nil {
+		return "", fmt.Errorf("解压安装包失败: %w", err)
+	}
+	smokeFn := opts.SmokeTest
+	if smokeFn == nil {
+		smokeFn = SmokeTestBinary
+	}
+	if err := smokeFn(newBinPath); err != nil {
+		return "", fmt.Errorf("新二进制自检失败: %w", err)
+	}
+	return newBinPath, nil
+}
+
+func updateDesktopAlongsideCLI(opts CLIReleaseOptions, rel *Release, tag, repo, apiBase, goos, goarch string) (bool, error) {
+	if opts.DesktopInstall == nil {
+		return false, nil
+	}
+	desktopAsset := DesktopAssetName(tag, goos, goarch)
+	if rel.FindAsset(desktopAsset) == nil {
+		if opts.Out != nil {
+			fmt.Fprintf(opts.Out, "提示：Release %s 未包含桌面安装包 %s，本次仅更新了 CLI。\n", tag, desktopAsset)
+		}
+		return false, nil
+	}
+	if _, derr := UpdateDesktopFromGitHubRelease(DesktopReleaseOptions{
+		Install:        opts.DesktopInstall,
+		CurrentVersion: opts.CurrentVersion,
+		TargetVersion:  tag,
+		Repo:           repo,
+		APIBase:        apiBase,
+		GOOS:           goos,
+		GOARCH:         goarch,
+		Force:          true,
+		Out:            opts.Out,
+	}); derr != nil {
+		return false, fmt.Errorf("更新桌面版失败: %w", derr)
+	}
+	return true, nil
 }

@@ -26,6 +26,37 @@ const (
 	gitCmdTimeout           = 5 * time.Second
 )
 
+type fsSearchHit struct {
+	RepoID   string `json:"repoId"`
+	RepoName string `json:"repoName"`
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	RelPath  string `json:"relPath"`
+	IsDir    bool   `json:"isDir"`
+	Hidden   bool   `json:"hidden,omitempty"`
+	score    int
+}
+
+type gitChangeFile struct {
+	Path      string `json:"path"`
+	RelPath   string `json:"relPath"`
+	Status    string `json:"status"` // M, A, D, R, U
+	Staged    bool   `json:"staged"`
+	Unstaged  bool   `json:"unstaged"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+}
+
+type gitRepoStatus struct {
+	ProjectID   string          `json:"projectId"`
+	ProjectName string          `json:"projectName"`
+	ProjectPath string          `json:"projectPath"`
+	IsGitRepo   bool            `json:"isGitRepo"`
+	Branch      string          `json:"branch,omitempty"`
+	Files       []gitChangeFile `json:"files"`
+	Error       string          `json:"error,omitempty"`
+}
+
 func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	tp, err := s.store.GetTopic(r.Context(), topicID)
@@ -52,63 +83,17 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawName := strings.TrimSpace(body.Name)
-	rawName = strings.Trim(rawName, "/\\")
-	if rawName == "" || strings.ContainsRune(rawName, 0) {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid file or folder name"))
-		return
-	}
-	if filepath.IsAbs(body.Name) || strings.HasPrefix(body.Name, "/") || strings.HasPrefix(body.Name, "\\") {
-		writeErr(w, http.StatusBadRequest, errors.New("name must be relative"))
-		return
-	}
-	segments := strings.FieldsFunc(rawName, func(r rune) bool { return r == '/' || r == '\\' })
-	if len(segments) == 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid file or folder name"))
-		return
-	}
-	for _, seg := range segments {
-		if seg == "" || seg == "." || seg == ".." {
-			writeErr(w, http.StatusBadRequest, errors.New("name cannot contain . or .."))
-			return
-		}
-	}
-
-	parentReq := strings.TrimSpace(body.ParentPath)
-	if parentReq == "" {
-		parentReq = tp.Projects[0].Path
-	}
-
-	var matchedRoot string
-	var resolvedParent string
-	for _, proj := range tp.Projects {
-		res, rErr := resolveWithinRoot(parentReq, proj.Path)
-		if rErr == nil {
-			matchedRoot = proj.Path
-			resolvedParent = res
-			break
-		}
-	}
-	if resolvedParent == "" {
-		for _, wtRoot := range s.topicWorktreeRoots(r.Context(), tp) {
-			res, rErr := resolveWithinRoot(parentReq, wtRoot)
-			if rErr == nil {
-				matchedRoot = wtRoot
-				resolvedParent = res
-				break
-			}
-		}
-	}
-	if resolvedParent == "" {
-		writeErr(w, http.StatusForbidden, errors.New("parent path is outside attached workspace roots"))
-		return
-	}
-	pInfo, err := os.Stat(resolvedParent)
-	if err != nil || !pInfo.IsDir() {
-		writeErr(w, http.StatusBadRequest, errors.New("parent path is not a directory"))
+	segments, err := parseRelativeFSSegments(body.Name)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 
+	matchedRoot, resolvedParent, status, err := s.resolveTopicFSParent(r.Context(), tp, body.ParentPath)
+	if err != nil {
+		writeErr(w, status, err)
+		return
+	}
 	target := filepath.Join(append([]string{resolvedParent}, segments...)...)
 	rootEval, err := filepath.EvalSymlinks(matchedRoot)
 	if err != nil {
@@ -118,32 +103,9 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, errors.New("target path escapes workspace root"))
 		return
 	}
-
-	if _, statErr := os.Lstat(target); statErr == nil {
-		writeErr(w, http.StatusConflict, errors.New("file or folder already exists"))
+	if status, err := createFSEntry(target, body.IsDir); err != nil {
+		writeErr(w, status, err)
 		return
-	}
-
-	if body.IsDir {
-		if err := os.MkdirAll(target, 0o755); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-	} else {
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err != nil {
-			if errors.Is(err, os.ErrExist) {
-				writeErr(w, http.StatusConflict, errors.New("file already exists"))
-				return
-			}
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		_ = f.Close()
 	}
 
 	info, _ := os.Stat(target)
@@ -155,25 +117,85 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 	baseName := filepath.Base(target)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"entry": treeEntry{
-			Name:    baseName,
-			Path:    target,
-			IsDir:   body.IsDir,
-			Hidden:  isHiddenTreeEntry(baseName),
-			ModTime: modMs,
+			Name: baseName, Path: target, IsDir: body.IsDir,
+			Hidden: isHiddenTreeEntry(baseName), ModTime: modMs,
 		},
 		"relPath": filepath.ToSlash(rel),
 	})
 }
 
-type fsSearchHit struct {
-	RepoID   string `json:"repoId"`
-	RepoName string `json:"repoName"`
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	RelPath  string `json:"relPath"`
-	IsDir    bool   `json:"isDir"`
-	Hidden   bool   `json:"hidden,omitempty"`
-	score    int
+func parseRelativeFSSegments(raw string) ([]string, error) {
+	trimmed := strings.Trim(strings.TrimSpace(raw), "/\\")
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return nil, errors.New("invalid file or folder name")
+	}
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") {
+		return nil, errors.New("name must be relative")
+	}
+	segments := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(segments) == 0 {
+		return nil, errors.New("invalid file or folder name")
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return nil, errors.New("name cannot contain . or ..")
+		}
+	}
+	return segments, nil
+}
+
+func (s *Server) resolveTopicFSParent(ctx context.Context, tp store.Topic, parentReq string) (string, string, int, error) {
+	parentReq = strings.TrimSpace(parentReq)
+	if parentReq == "" {
+		parentReq = tp.Projects[0].Path
+	}
+	var matchedRoot, resolvedParent string
+	for _, proj := range tp.Projects {
+		if res, rErr := resolveWithinRoot(parentReq, proj.Path); rErr == nil {
+			matchedRoot, resolvedParent = proj.Path, res
+			break
+		}
+	}
+	if resolvedParent == "" {
+		for _, wtRoot := range s.topicWorktreeRoots(ctx, tp) {
+			if res, rErr := resolveWithinRoot(parentReq, wtRoot); rErr == nil {
+				matchedRoot, resolvedParent = wtRoot, res
+				break
+			}
+		}
+	}
+	if resolvedParent == "" {
+		return "", "", http.StatusForbidden, errors.New("parent path is outside attached workspace roots")
+	}
+	pInfo, err := os.Stat(resolvedParent)
+	if err != nil || !pInfo.IsDir() {
+		return "", "", http.StatusBadRequest, errors.New("parent path is not a directory")
+	}
+	return matchedRoot, resolvedParent, 0, nil
+}
+
+func createFSEntry(target string, isDir bool) (int, error) {
+	if _, statErr := os.Lstat(target); statErr == nil {
+		return http.StatusConflict, errors.New("file or folder already exists")
+	}
+	if isDir {
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return http.StatusInternalServerError, err
+		}
+		return 0, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return http.StatusConflict, errors.New("file already exists")
+		}
+		return http.StatusInternalServerError, err
+	}
+	_ = f.Close()
+	return 0, nil
 }
 
 func (s *Server) handleSearchTopicFS(w http.ResponseWriter, r *http.Request) {
@@ -195,100 +217,101 @@ func (s *Server) handleSearchTopicFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	searchRoots := s.resolveTopicFSSearchRoots(r.Context(), tp, strings.TrimSpace(r.URL.Query().Get("root")))
 	qLower := strings.ToLower(q)
 	hits := make([]fsSearchHit, 0, 32)
 	truncated := false
+	for _, proj := range searchRoots {
+		projHits, projTrunc := searchRepoFS(proj, qLower, includeHidden)
+		hits = append(hits, projHits...)
+		truncated = truncated || projTrunc
+	}
 
-	searchRoots := make([]store.Project, 0, len(tp.Projects))
-	if reqRoot := strings.TrimSpace(r.URL.Query().Get("root")); reqRoot != "" {
+	sortFSSearchHits(hits)
+	if len(hits) > maxSearchResults {
+		hits = hits[:maxSearchResults]
+		truncated = true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": hits, "truncated": truncated})
+}
+
+func (s *Server) resolveTopicFSSearchRoots(ctx context.Context, tp store.Topic, reqRoot string) []store.Project {
+	if reqRoot != "" {
 		reqCanon := canonicalPath(reqRoot)
-		for _, wtRoot := range s.topicWorktreeRoots(r.Context(), tp) {
+		for _, wtRoot := range s.topicWorktreeRoots(ctx, tp) {
 			if canonicalPath(wtRoot) == reqCanon {
-				searchRoots = append(searchRoots, store.Project{
-					ID:   "wt:" + reqCanon,
-					Name: filepath.Base(wtRoot),
-					Path: wtRoot,
-				})
-				break
+				return []store.Project{{ID: "wt:" + reqCanon, Name: filepath.Base(wtRoot), Path: wtRoot}}
 			}
 		}
 	}
-	if len(searchRoots) == 0 {
-		searchRoots = tp.Projects
-	}
+	return tp.Projects
+}
 
-	for _, proj := range searchRoots {
-		root := filepath.Clean(proj.Path)
-		visited := 0
-		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if p == root {
-				return nil
-			}
-			visited++
-			if visited > maxSearchVisitedPerRepo {
-				truncated = true
-				return fs.SkipAll
-			}
-
-			name := d.Name()
-			if alwaysIgnoredTreeEntries[name] {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-
-			hidden := isHiddenTreeEntry(name)
-			if !includeHidden && hidden {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-
-			rel, relErr := filepath.Rel(root, p)
-			if relErr != nil {
-				return nil
-			}
-			relSlash := filepath.ToSlash(rel)
-			nameLower := strings.ToLower(name)
-			relLower := strings.ToLower(relSlash)
-
-			score := -1
-			switch {
-			case nameLower == qLower:
-				score = 0
-			case strings.HasPrefix(nameLower, qLower):
-				score = 1
-			case strings.Contains(nameLower, qLower):
-				score = 2
-			case strings.Contains(relLower, qLower):
-				score = 3
-			}
-			if score >= 0 {
-				hits = append(hits, fsSearchHit{
-					RepoID:   proj.ID,
-					RepoName: proj.Name,
-					Name:     name,
-					Path:     p,
-					RelPath:  relSlash,
-					IsDir:    d.IsDir(),
-					Hidden:   hidden,
-					score:    score,
-				})
-			}
-
-			// Never recurse into gigantic VCS/dependency internals during filename search.
-			if d.IsDir() && (name == ".git" || name == "node_modules") {
+func searchRepoFS(proj store.Project, qLower string, includeHidden bool) ([]fsSearchHit, bool) {
+	root := filepath.Clean(proj.Path)
+	visited := 0
+	truncated := false
+	var hits []fsSearchHit
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || p == root {
+			return nil
+		}
+		visited++
+		if visited > maxSearchVisitedPerRepo {
+			truncated = true
+			return fs.SkipAll
+		}
+		name := d.Name()
+		if alwaysIgnoredTreeEntries[name] {
+			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
-		})
-	}
+		}
+		hidden := isHiddenTreeEntry(name)
+		if !includeHidden && hidden {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if score := scoreFSSearchMatch(name, relSlash, qLower); score >= 0 {
+			hits = append(hits, fsSearchHit{
+				RepoID: proj.ID, RepoName: proj.Name, Name: name,
+				Path: p, RelPath: relSlash, IsDir: d.IsDir(), Hidden: hidden, score: score,
+			})
+		}
+		// Never recurse into gigantic VCS/dependency internals during filename search.
+		if d.IsDir() && (name == ".git" || name == "node_modules") {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return hits, truncated
+}
 
+func scoreFSSearchMatch(name, relSlash, qLower string) int {
+	nameLower := strings.ToLower(name)
+	switch {
+	case nameLower == qLower:
+		return 0
+	case strings.HasPrefix(nameLower, qLower):
+		return 1
+	case strings.Contains(nameLower, qLower):
+		return 2
+	case strings.Contains(strings.ToLower(relSlash), qLower):
+		return 3
+	default:
+		return -1
+	}
+}
+
+func sortFSSearchHits(hits []fsSearchHit) {
 	sort.Slice(hits, func(i, j int) bool {
 		if hits[i].score != hits[j].score {
 			return hits[i].score < hits[j].score
@@ -301,35 +324,6 @@ func (s *Server) handleSearchTopicFS(w http.ResponseWriter, r *http.Request) {
 		}
 		return strings.ToLower(hits[i].RelPath) < strings.ToLower(hits[j].RelPath)
 	})
-	if len(hits) > maxSearchResults {
-		hits = hits[:maxSearchResults]
-		truncated = true
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"results":   hits,
-		"truncated": truncated,
-	})
-}
-
-type gitChangeFile struct {
-	Path      string `json:"path"`
-	RelPath   string `json:"relPath"`
-	Status    string `json:"status"` // M, A, D, R, U
-	Staged    bool   `json:"staged"`
-	Unstaged  bool   `json:"unstaged"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-}
-
-type gitRepoStatus struct {
-	ProjectID   string          `json:"projectId"`
-	ProjectName string          `json:"projectName"`
-	ProjectPath string          `json:"projectPath"`
-	IsGitRepo   bool            `json:"isGitRepo"`
-	Branch      string          `json:"branch,omitempty"`
-	Files       []gitChangeFile `json:"files"`
-	Error       string          `json:"error,omitempty"`
 }
 
 func (s *Server) handleTopicGitStatus(w http.ResponseWriter, r *http.Request) {
@@ -366,13 +360,10 @@ func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus
 		ProjectPath: proj.Path,
 		Files:       []gitChangeFile{},
 	}
-
 	if out, err := runGit(ctx, proj.Path, "rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(string(out)) != "true" {
-		res.IsGitRepo = false
 		return res
 	}
 	res.IsGitRepo = true
-
 	if bOut, err := runGit(ctx, proj.Path, "symbolic-ref", "--short", "HEAD"); err == nil {
 		res.Branch = strings.TrimSpace(string(bOut))
 	} else if hOut, err2 := runGit(ctx, proj.Path, "rev-parse", "--short", "HEAD"); err2 == nil {
@@ -384,11 +375,16 @@ func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus
 		res.Error = "无法读取 Git 状态"
 		return res
 	}
+	stats := collectGitNumstats(ctx, proj.Path)
+	res.Files = parseGitPorcelainFiles(proj.Path, string(porcelain), stats)
+	return res
+}
 
-	// Collect per-file additions/deletions from both unstaged & staged numstats.
-	type statPair struct{ add, del int }
-	stats := map[string]statPair{}
-	parseNumstat := func(out []byte) {
+type gitNumstatPair struct{ add, del int }
+
+func collectGitNumstats(ctx context.Context, repoPath string) map[string]gitNumstatPair {
+	stats := map[string]gitNumstatPair{}
+	parse := func(out []byte) {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			if line == "" {
 				continue
@@ -406,67 +402,57 @@ func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus
 			stats[p] = cur
 		}
 	}
-	if out, err := runGit(ctx, proj.Path, "diff", "--numstat"); err == nil {
-		parseNumstat(out)
+	if out, err := runGit(ctx, repoPath, "diff", "--numstat"); err == nil {
+		parse(out)
 	}
-	if out, err := runGit(ctx, proj.Path, "diff", "--cached", "--numstat"); err == nil {
-		parseNumstat(out)
+	if out, err := runGit(ctx, repoPath, "diff", "--cached", "--numstat"); err == nil {
+		parse(out)
 	}
+	return stats
+}
 
-	for _, rawLine := range strings.Split(string(porcelain), "\n") {
+func parseGitPorcelainFiles(repoPath, porcelain string, stats map[string]gitNumstatPair) []gitChangeFile {
+	files := []gitChangeFile{}
+	for _, rawLine := range strings.Split(porcelain, "\n") {
 		if len(rawLine) < 4 {
 			continue
 		}
-		x := rawLine[0]
-		y := rawLine[1]
+		x, y := rawLine[0], rawLine[1]
 		rel := strings.TrimSpace(rawLine[3:])
 		if idx := strings.Index(rel, " -> "); idx >= 0 && (x == 'R' || x == 'C' || y == 'R' || y == 'C') {
 			rel = rel[idx+4:]
 		}
-		rel = strings.Trim(rel, `"`)
-		relSlash := filepath.ToSlash(rel)
+		relSlash := filepath.ToSlash(strings.Trim(rel, `"`))
 		if relSlash == "" {
 			continue
 		}
-
 		status := "M"
 		staged := x != ' ' && x != '?'
 		unstaged := y != ' ' && y != '?'
 		switch {
 		case x == '?' && y == '?':
-			status = "U"
-			unstaged = true
+			status, unstaged = "U", true
 		case x == 'D' || y == 'D':
 			status = "D"
 		case x == 'R' || y == 'R':
 			status = "R"
 		case x == 'A' || y == 'A':
 			status = "A"
-		default:
-			status = "M"
 		}
-
 		st := stats[relSlash]
-		fullPath := filepath.Join(proj.Path, filepath.FromSlash(relSlash))
+		fullPath := filepath.Join(repoPath, filepath.FromSlash(relSlash))
 		if status == "U" && st.add == 0 {
 			st.add = countSmallTextLines(fullPath)
 		}
-
-		res.Files = append(res.Files, gitChangeFile{
-			Path:      fullPath,
-			RelPath:   relSlash,
-			Status:    status,
-			Staged:    staged,
-			Unstaged:  unstaged,
-			Additions: st.add,
-			Deletions: st.del,
+		files = append(files, gitChangeFile{
+			Path: fullPath, RelPath: relSlash, Status: status,
+			Staged: staged, Unstaged: unstaged, Additions: st.add, Deletions: st.del,
 		})
 	}
-
-	sort.Slice(res.Files, func(i, j int) bool {
-		return strings.ToLower(res.Files[i].RelPath) < strings.ToLower(res.Files[j].RelPath)
+	sort.Slice(files, func(i, j int) bool {
+		return strings.ToLower(files[i].RelPath) < strings.ToLower(files[j].RelPath)
 	})
-	return res
+	return files
 }
 
 func countSmallTextLines(path string) int {

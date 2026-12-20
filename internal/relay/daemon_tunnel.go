@@ -1,0 +1,411 @@
+package relay
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path"
+	"strings"
+
+	"github.com/coder/websocket"
+)
+
+type tunnelSSEWriter struct {
+	header    http.Header
+	code      int
+	sendChunk func(string) error
+	onErr     func()
+}
+
+func (m *Manager) handleHandshakeInit(ctx context.Context, conn *websocket.Conn, cfg Config, id *IdentityKey, env Envelope) {
+	if env.SessionID == "" || len(env.Payload) == 0 {
+		return
+	}
+	initMsg, t1, errMsg := verifyHandshakeInit(id.DeviceID(), env.Payload)
+	if errMsg != "" {
+		m.sendSessionError(ctx, conn, env.SessionID, errMsg)
+		return
+	}
+
+	var pairProof []byte
+	if initMsg.PairProof != "" {
+		pairProof, _ = DecodeB64U(initMsg.PairProof)
+	}
+	newlyPaired, authErr := m.store.AuthenticateClient(initMsg.ClientID, initMsg.ClientSignPub, initMsg.ClientName, t1, pairProof)
+	if authErr != nil {
+		m.sendSessionError(ctx, conn, env.SessionID, authErr.Error())
+		return
+	}
+
+	respRaw, cipherObj, errMsg := m.buildHandshakeResponse(id, env.SessionID, initMsg, newlyPaired)
+	if errMsg != "" {
+		m.sendSessionError(ctx, conn, env.SessionID, errMsg)
+		return
+	}
+
+	sess := &daemonSession{
+		sessionID: env.SessionID,
+		clientID:  initMsg.ClientID,
+		cipher:    cipherObj,
+		sseCancel: make(map[string]context.CancelFunc),
+	}
+	m.mu.Lock()
+	if prev := m.sessions[env.SessionID]; prev != nil {
+		prev.closeAllSSE()
+	}
+	m.sessions[env.SessionID] = sess
+	m.mu.Unlock()
+
+	if err := writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+		Op:        "hs_resp",
+		DeviceID:  id.DeviceID(),
+		SessionID: env.SessionID,
+		Payload:   respRaw,
+	}); err != nil {
+		m.closeSession(env.SessionID)
+		return
+	}
+
+	if newlyPaired {
+		m.notifyNewlyPairedClient(initMsg.ClientID)
+	}
+	m.notifyStatus()
+}
+
+func verifyHandshakeInit(devID string, payload json.RawMessage) (HandshakeInit, []byte, string) {
+	var initMsg HandshakeInit
+	if err := json.Unmarshal(payload, &initMsg); err != nil {
+		return HandshakeInit{}, nil, "invalid handshake payload"
+	}
+	clientPubRaw, err := DecodeB64U(initMsg.ClientSignPub)
+	if err != nil {
+		return HandshakeInit{}, nil, "invalid client public key"
+	}
+	if initMsg.ClientID == "" || initMsg.ClientID != KeyIDFromPublicBytes(clientPubRaw) {
+		return HandshakeInit{}, nil, "client id mismatch"
+	}
+	sigRaw, err := DecodeB64U(initMsg.Sig)
+	if err != nil {
+		return HandshakeInit{}, nil, "invalid client signature"
+	}
+	t1 := BuildHandshakeInitTranscript(devID, initMsg.ClientID, initMsg.ClientEphPub, initMsg.ClientNonce)
+	if !VerifyRawSignature(clientPubRaw, t1, sigRaw) {
+		return HandshakeInit{}, nil, "client signature verification failed"
+	}
+	return initMsg, t1, ""
+}
+
+func (m *Manager) buildHandshakeResponse(id *IdentityKey, sessionID string, initMsg HandshakeInit, newlyPaired bool) ([]byte, *SessionCipher, string) {
+	clientEphRaw, err := DecodeB64U(initMsg.ClientEphPub)
+	if err != nil {
+		return nil, nil, "invalid ephemeral key"
+	}
+	daemonEph, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, "ephemeral keygen failed"
+	}
+	daemonNonce, err := RandomBytes(16)
+	if err != nil {
+		return nil, nil, "nonce gen failed"
+	}
+	devID := id.DeviceID()
+	daemonEphB64 := B64U(daemonEph.PublicKey().Bytes())
+	daemonNonceB64 := B64U(daemonNonce)
+	t2 := BuildHandshakeRespTranscript(devID, initMsg.ClientID, initMsg.ClientEphPub, initMsg.ClientNonce, daemonEphB64, daemonNonceB64)
+	respSig, err := id.Sign(t2)
+	if err != nil {
+		return nil, nil, "sign resp failed"
+	}
+	cipherObj, err := DeriveSessionCipher(sessionID, daemonEph, clientEphRaw, t2, true)
+	if err != nil {
+		return nil, nil, "derive session key failed"
+	}
+	curCfg, _ := m.store.snapshot()
+	respRaw, _ := json.Marshal(HandshakeResp{
+		DeviceID:      devID,
+		DeviceName:    curCfg.DeviceName,
+		DaemonVersion: m.version,
+		DaemonEphPub:  daemonEphB64,
+		DaemonNonce:   daemonNonceB64,
+		Paired:        newlyPaired,
+		Sig:           B64U(respSig),
+	})
+	return respRaw, cipherObj, ""
+}
+
+func (m *Manager) notifyNewlyPairedClient(clientID string) {
+	m.mu.RLock()
+	onPaired := m.onPairedFn
+	m.mu.RUnlock()
+	if onPaired == nil {
+		return
+	}
+	curCfg, _ := m.store.snapshot()
+	for _, c := range curCfg.Clients {
+		if c.ClientID == clientID {
+			onPaired(c)
+			break
+		}
+	}
+}
+
+func (m *Manager) sendEncryptedFrame(ctx context.Context, conn *websocket.Conn, sess *daemonSession, tf TunnelFrame) error {
+	pt, err := json.Marshal(tf)
+	if err != nil {
+		return err
+	}
+	seq, ct := sess.cipher.Seal(pt)
+	return writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+		Op:        "frame",
+		SessionID: sess.sessionID,
+		Seq:       seq,
+		Ct:        base64.StdEncoding.EncodeToString(ct),
+	})
+}
+
+func (m *Manager) handleEncryptedFrame(ctx context.Context, conn *websocket.Conn, env Envelope) {
+	m.mu.RLock()
+	sess := m.sessions[env.SessionID]
+	m.mu.RUnlock()
+	if sess == nil {
+		return
+	}
+	ct, err := base64.StdEncoding.DecodeString(env.Ct)
+	if err != nil {
+		m.closeSession(env.SessionID)
+		return
+	}
+	pt, err := sess.cipher.Open(env.Seq, ct)
+	if err != nil {
+		// Replay or tampered ciphertext — terminate session immediately.
+		m.closeSession(env.SessionID)
+		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+			Op:        "session_close",
+			SessionID: env.SessionID,
+			Error:     "decryption_failed",
+		})
+		return
+	}
+	var tf TunnelFrame
+	if err := json.Unmarshal(pt, &tf); err != nil {
+		return
+	}
+
+	switch tf.Type {
+	case "ping":
+		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{Type: "pong", ID: tf.ID})
+	case "http_req":
+		go m.dispatchHTTP(ctx, conn, sess, tf)
+	case "sse_open":
+		go m.dispatchSSE(ctx, conn, sess, tf)
+	case "sse_close":
+		sess.mu.Lock()
+		cancel := sess.sseCancel[tf.ID]
+		delete(sess.sseCancel, tf.ID)
+		sess.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+}
+
+// isAllowedRemotePath restricts tunneled requests strictly to safe Clowder UI API endpoints.
+func isAllowedRemotePath(method, rawPath string) bool {
+	// Strip query string before checking path prefix.
+	p := rawPath
+	if idx := strings.IndexByte(p, '?'); idx >= 0 {
+		p = p[:idx]
+	}
+	if decoded, err := url.PathUnescape(p); err == nil {
+		p = decoded
+	}
+	clean := path.Clean("/" + p)
+	if !strings.HasPrefix(clean, "/api/v1/") && !strings.HasPrefix(clean, "/avatars/") {
+		return false
+	}
+	// Block local-only OS/host/handover/MCP endpoints from remote tunnel.
+	blockedPrefixes := []string{
+		"/api/v1/artifacts/",
+		"/api/v1/local/",
+		"/api/v1/memory",
+		"/api/v1/storage",
+		"/api/v1/browser/",
+		"/api/v1/web-search/mcp",
+		"/api/v1/fs/pick-",
+		"/api/v1/fs/reveal",
+		"/api/v1/fs/open",
+		"/api/v1/fs/clipboard",
+	}
+	for _, b := range blockedPrefixes {
+		if strings.HasPrefix(clean, b) {
+			return false
+		}
+	}
+	// Allow read-only relay status from phone, block mutating host relay settings remotely.
+	if strings.HasPrefix(clean, "/api/v1/relay") && method != http.MethodGet {
+		return false
+	}
+	return true
+}
+
+func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *daemonSession, tf TunnelFrame) {
+	if m.localHandler == nil {
+		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{
+			Type: "http_res", ID: tf.ID, Status: http.StatusServiceUnavailable, Error: "local handler unavailable",
+		})
+		return
+	}
+	method := strings.ToUpper(strings.TrimSpace(tf.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	if !isAllowedRemotePath(method, tf.Path) {
+		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{
+			Type: "http_res", ID: tf.ID, Status: http.StatusForbidden,
+			Headers: map[string]string{"Content-Type": "application/json"},
+			BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"error":"endpoint blocked over remote tunnel"}`)),
+		})
+		return
+	}
+	req, acceptGzip, errMsg := buildTunnelHTTPRequest(ctx, method, tf)
+	if errMsg != "" {
+		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{
+			Type: "http_res", ID: tf.ID, Status: http.StatusBadRequest, Error: errMsg,
+		})
+		return
+	}
+
+	rec := httptest.NewRecorder()
+	m.localHandler.ServeHTTP(rec, req)
+	_ = m.sendEncryptedFrame(ctx, conn, sess, encodeTunnelHTTPResponse(tf.ID, rec, acceptGzip))
+}
+
+func buildTunnelHTTPRequest(ctx context.Context, method string, tf TunnelFrame) (*http.Request, bool, string) {
+	var body io.Reader
+	if tf.BodyB64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(tf.BodyB64)
+		if err != nil {
+			return nil, false, "invalid base64 body"
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(WithRemoteTunnel(ctx), method, "http://127.0.0.1"+tf.Path, body)
+	if err != nil {
+		return nil, false, err.Error()
+	}
+	req.Host = "127.0.0.1"
+	req.RemoteAddr = "127.0.0.1:0"
+	acceptGzip := false
+	for k, v := range tf.Headers {
+		lk := strings.ToLower(k)
+		if lk == "x-clowder-accept-gzip" {
+			acceptGzip = strings.TrimSpace(v) == "1"
+			continue
+		}
+		if lk == "origin" || lk == "host" || lk == "referer" {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	return req, acceptGzip, ""
+}
+
+func encodeTunnelHTTPResponse(id string, rec *httptest.ResponseRecorder, acceptGzip bool) TunnelFrame {
+	respHeaders := make(map[string]string)
+	for _, k := range []string{"Content-Type", "Cache-Control", "ETag"} {
+		if v := rec.Header().Get(k); v != "" {
+			respHeaders[k] = v
+		}
+	}
+	resFrame := TunnelFrame{Type: "http_res", ID: id, Status: rec.Code, Headers: respHeaders}
+	if rec.Body.Len() > 0 {
+		rawBody := rec.Body.Bytes()
+		if acceptGzip && len(rawBody) >= 1024 {
+			var gzBuf bytes.Buffer
+			if zw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed); err == nil {
+				_, wErr := zw.Write(rawBody)
+				cErr := zw.Close()
+				if wErr == nil && cErr == nil && gzBuf.Len() < len(rawBody) {
+					resFrame.BodyEnc = "gzip"
+					rawBody = gzBuf.Bytes()
+				}
+			}
+		}
+		resFrame.BodyB64 = base64.StdEncoding.EncodeToString(rawBody)
+	}
+	return resFrame
+}
+
+func (m *Manager) dispatchSSE(ctx context.Context, conn *websocket.Conn, sess *daemonSession, tf TunnelFrame) {
+	if m.localHandler == nil || !isAllowedRemotePath(http.MethodGet, tf.Path) {
+		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{Type: "sse_close", ID: tf.ID, Error: "forbidden"})
+		return
+	}
+	sseCtx, sseCancel := context.WithCancel(WithRemoteTunnel(ctx))
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		sseCancel()
+		return
+	}
+	if prev := sess.sseCancel[tf.ID]; prev != nil {
+		prev()
+	}
+	sess.sseCancel[tf.ID] = sseCancel
+	sess.mu.Unlock()
+
+	defer func() {
+		sseCancel()
+		sess.mu.Lock()
+		if sess.sseCancel != nil {
+			delete(sess.sseCancel, tf.ID)
+		}
+		sess.mu.Unlock()
+		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{Type: "sse_close", ID: tf.ID})
+	}()
+
+	req, err := http.NewRequestWithContext(sseCtx, http.MethodGet, "http://127.0.0.1"+tf.Path, nil)
+	if err != nil {
+		return
+	}
+	req.Host = "127.0.0.1"
+	req.RemoteAddr = "127.0.0.1:0"
+	req.Header.Set("Accept", "text/event-stream")
+
+	w := &tunnelSSEWriter{
+		header: make(http.Header),
+		sendChunk: func(chunk string) error {
+			return m.sendEncryptedFrame(sseCtx, conn, sess, TunnelFrame{Type: "sse_chunk", ID: tf.ID, Chunk: chunk})
+		},
+		onErr: sseCancel,
+	}
+	m.localHandler.ServeHTTP(w, req)
+}
+
+func (w *tunnelSSEWriter) Header() http.Header { return w.header }
+func (w *tunnelSSEWriter) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+}
+func (w *tunnelSSEWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := w.sendChunk(string(p)); err != nil {
+		if w.onErr != nil {
+			w.onErr()
+		}
+		return 0, err
+	}
+	return len(p), nil
+}
+func (w *tunnelSSEWriter) Flush() {}

@@ -136,11 +136,9 @@ func (s *Service) ServeMCP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
 		return
 	}
-	if len(rpc.ID) == 0 || string(rpc.ID) == "null" {
-		if strings.HasPrefix(rpc.Method, "notifications/") {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
+	if (len(rpc.ID) == 0 || string(rpc.ID) == "null") && strings.HasPrefix(rpc.Method, "notifications/") {
+		w.WriteHeader(http.StatusAccepted)
+		return
 	}
 
 	switch rpc.Method {
@@ -164,59 +162,60 @@ func (s *Service) ServeMCP(w http.ResponseWriter, r *http.Request) {
 			Result:  map[string]any{"tools": s.Tools()},
 		})
 	case "tools/call":
-		var params struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Name == "" {
-			writeRPC(w, rpcResponse{
-				JSONRPC: "2.0",
-				ID:      rpc.ID,
-				Error:   &rpcError{Code: -32602, Message: "invalid tools/call params"},
-			})
-			return
-		}
-
-		switch params.Name {
-		case "web_search":
-			var args SearchRequest
-			if err := json.Unmarshal(params.Arguments, &args); err != nil {
-				writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcError{Code: -32602, Message: err.Error()}})
-				return
-			}
-			res, err := s.Search(r.Context(), args)
-			if err != nil {
-				writeToolError(w, rpc.ID, err.Error())
-				return
-			}
-			writeToolText(w, rpc.ID, FormatSearchText(res))
-
-		case "web_fetch":
-			var args FetchRequest
-			if err := json.Unmarshal(params.Arguments, &args); err != nil {
-				writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcError{Code: -32602, Message: err.Error()}})
-				return
-			}
-			res, err := s.Fetch(r.Context(), args)
-			if err != nil {
-				writeToolError(w, rpc.ID, err.Error())
-				return
-			}
-			writeToolText(w, rpc.ID, FormatFetchText(res))
-
-		default:
-			writeRPC(w, rpcResponse{
-				JSONRPC: "2.0",
-				ID:      rpc.ID,
-				Error:   &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", params.Name)},
-			})
-		}
-
+		s.handleMCPToolCall(w, r, rpc)
 	default:
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      rpc.ID,
 			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", rpc.Method)},
+		})
+	}
+}
+
+func (s *Service) handleMCPToolCall(w http.ResponseWriter, r *http.Request, rpc rpcRequest) {
+	var params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Name == "" {
+		writeRPC(w, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      rpc.ID,
+			Error:   &rpcError{Code: -32602, Message: "invalid tools/call params"},
+		})
+		return
+	}
+
+	switch params.Name {
+	case "web_search":
+		var args SearchRequest
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcError{Code: -32602, Message: err.Error()}})
+			return
+		}
+		res, err := s.Search(r.Context(), args)
+		if err != nil {
+			writeToolError(w, rpc.ID, err.Error())
+			return
+		}
+		writeToolText(w, rpc.ID, FormatSearchText(res))
+	case "web_fetch":
+		var args FetchRequest
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcError{Code: -32602, Message: err.Error()}})
+			return
+		}
+		res, err := s.Fetch(r.Context(), args)
+		if err != nil {
+			writeToolError(w, rpc.ID, err.Error())
+			return
+		}
+		writeToolText(w, rpc.ID, FormatFetchText(res))
+	default:
+		writeRPC(w, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      rpc.ID,
+			Error:   &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", params.Name)},
 		})
 	}
 }

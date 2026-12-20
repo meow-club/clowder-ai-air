@@ -39,101 +39,102 @@ func (s *Server) EvaluateAgentsReadiness(ctx context.Context, agents []store.Age
 	if s.store != nil {
 		loc = s.store.GetResolvedLocale(ctx)
 	}
-
-	s.harnessesMu.Lock()
-	var harnessMap map[string]runtime.DetectedHarness
-	if len(s.harnessesCache) > 0 {
-		harnessMap = make(map[string]runtime.DetectedHarness, len(s.harnessesCache))
-		for _, h := range s.harnessesCache {
-			harnessMap[strings.ToLower(strings.TrimSpace(h.ID))] = h
-		}
-	}
-	s.harnessesMu.Unlock()
-
-	s.authFailureMu.RLock()
-	var failures map[agentAuthFailureKey]string
-	if len(s.runtimeAuthFailures) > 0 {
-		failures = make(map[agentAuthFailureKey]string, len(s.runtimeAuthFailures))
-		for k, v := range s.runtimeAuthFailures {
-			failures[k] = v
-		}
-	}
-	s.authFailureMu.RUnlock()
+	harnessMap := s.snapshotHarnessesMap()
+	failures := s.snapshotAuthFailures()
 
 	out := make([]store.Agent, len(agents))
 	for i, a := range agents {
-		a.RuntimeUnavailable = false
-		a.RuntimeUnavailableReason = ""
-		adapter := strings.ToLower(strings.TrimSpace(a.Adapter))
-		if !isBuiltinAdapter(adapter) {
-			out[i] = a
-			continue
-		}
-
-		if harnessMap != nil {
-			if h, ok := harnessMap[adapter]; ok && !h.Installed {
-				a.RuntimeUnavailable = true
-				a.RuntimeUnavailableReason = i18n.Pick(loc, "CLI 未安装", "CLI not installed")
-				out[i] = a
-				continue
-			}
-		}
-
-		// Explicit account / API provider key binding overrides host default login state.
-		if strings.TrimSpace(a.AccountID) != "" {
-			if s.accounts != nil {
-				st := s.accounts.CheckAgentAccountReadiness(adapter, a.AccountID)
-				if st.ExplicitlyInvalid {
-					a.RuntimeUnavailable = true
-					a.RuntimeUnavailableReason = st.Reason
-					out[i] = a
-					continue
-				}
-			}
-			if reason, failed := failures[makeAuthFailureKey(adapter, a.AccountID)]; failed {
-				a.RuntimeUnavailable = true
-				a.RuntimeUnavailableReason = reason
-				out[i] = a
-				continue
-			}
-			out[i] = a
-			continue
-		}
-
-		// Default (unbound) member: consult cached CLI auth probe, vault lapsed state, and live turn auth failures.
-		if harnessMap != nil {
-			if h, ok := harnessMap[adapter]; ok && h.AuthStatus == runtime.AuthStateLoggedOut {
-				reason := strings.TrimSpace(h.AuthDetail)
-				if reason == "" {
-					reason = i18n.Pick(loc, "未登录或未配置有效凭证", "Not signed in or missing valid credentials")
-				}
-				a.RuntimeUnavailable = true
-				a.RuntimeUnavailableReason = reason
-				out[i] = a
-				continue
-			}
-		}
-
-		if s.accounts != nil {
-			st := s.accounts.CheckAgentAccountReadiness(adapter, "")
-			if st.ExplicitlyInvalid {
-				a.RuntimeUnavailable = true
-				a.RuntimeUnavailableReason = st.Reason
-				out[i] = a
-				continue
-			}
-		}
-
-		if reason, failed := failures[makeAuthFailureKey(adapter, "")]; failed {
-			a.RuntimeUnavailable = true
-			a.RuntimeUnavailableReason = reason
-			out[i] = a
-			continue
-		}
-
-		out[i] = a
+		out[i] = s.evaluateSingleAgentReadiness(a, loc, harnessMap, failures)
 	}
 	return out
+}
+
+func (s *Server) snapshotHarnessesMap() map[string]runtime.DetectedHarness {
+	s.harnessesMu.Lock()
+	defer s.harnessesMu.Unlock()
+	if len(s.harnessesCache) == 0 {
+		return nil
+	}
+	m := make(map[string]runtime.DetectedHarness, len(s.harnessesCache))
+	for _, h := range s.harnessesCache {
+		m[strings.ToLower(strings.TrimSpace(h.ID))] = h
+	}
+	return m
+}
+
+func (s *Server) snapshotAuthFailures() map[agentAuthFailureKey]string {
+	s.authFailureMu.RLock()
+	defer s.authFailureMu.RUnlock()
+	if len(s.runtimeAuthFailures) == 0 {
+		return nil
+	}
+	m := make(map[agentAuthFailureKey]string, len(s.runtimeAuthFailures))
+	for k, v := range s.runtimeAuthFailures {
+		m[k] = v
+	}
+	return m
+}
+
+func (s *Server) evaluateSingleAgentReadiness(
+	a store.Agent,
+	loc i18n.Locale,
+	harnessMap map[string]runtime.DetectedHarness,
+	failures map[agentAuthFailureKey]string,
+) store.Agent {
+	a.RuntimeUnavailable = false
+	a.RuntimeUnavailableReason = ""
+	adapter := strings.ToLower(strings.TrimSpace(a.Adapter))
+	if !isBuiltinAdapter(adapter) {
+		return a
+	}
+	if harnessMap != nil {
+		if h, ok := harnessMap[adapter]; ok && !h.Installed {
+			a.RuntimeUnavailable = true
+			a.RuntimeUnavailableReason = i18n.Pick(loc, "CLI 未安装", "CLI not installed")
+			return a
+		}
+	}
+
+	// Explicit account / API provider key binding overrides host default login state.
+	if strings.TrimSpace(a.AccountID) != "" {
+		if s.accounts != nil {
+			if st := s.accounts.CheckAgentAccountReadiness(adapter, a.AccountID); st.ExplicitlyInvalid {
+				a.RuntimeUnavailable = true
+				a.RuntimeUnavailableReason = st.Reason
+				return a
+			}
+		}
+		if reason, failed := failures[makeAuthFailureKey(adapter, a.AccountID)]; failed {
+			a.RuntimeUnavailable = true
+			a.RuntimeUnavailableReason = reason
+		}
+		return a
+	}
+
+	// Default (unbound) member: consult cached CLI auth probe, vault lapsed state, and live turn auth failures.
+	if harnessMap != nil {
+		if h, ok := harnessMap[adapter]; ok && h.AuthStatus == runtime.AuthStateLoggedOut {
+			reason := strings.TrimSpace(h.AuthDetail)
+			if reason == "" {
+				reason = i18n.Pick(loc, "未登录或未配置有效凭证", "Not signed in or missing valid credentials")
+			}
+			a.RuntimeUnavailable = true
+			a.RuntimeUnavailableReason = reason
+			return a
+		}
+	}
+	if s.accounts != nil {
+		if st := s.accounts.CheckAgentAccountReadiness(adapter, ""); st.ExplicitlyInvalid {
+			a.RuntimeUnavailable = true
+			a.RuntimeUnavailableReason = st.Reason
+			return a
+		}
+	}
+	if reason, failed := failures[makeAuthFailureKey(adapter, "")]; failed {
+		a.RuntimeUnavailable = true
+		a.RuntimeUnavailableReason = reason
+	}
+	return a
 }
 
 // ReportAgentAuthFailure records a confirmed runtime auth/missing-key failure for an agent

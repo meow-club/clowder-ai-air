@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -94,40 +95,56 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	defer file.Close()
 
 	topicID := strings.TrimSpace(r.FormValue("topicId"))
+	targetDir, status, err := s.resolveAttachmentUploadDir(r.Context(), topicID)
+	if err != nil {
+		writeErr(w, status, err)
+		return
+	}
+
+	attID, origName, destPath, status, err := writeUploadedAttachmentFile(targetDir, header.Filename, header.Header.Get("Content-Type"), file)
+	if err != nil {
+		writeErr(w, status, err)
+		return
+	}
+
+	att := inspectAttachmentFile(attID, origName, destPath, topicID)
+	writeJSON(w, http.StatusCreated, att)
+}
+
+func (s *Server) resolveAttachmentUploadDir(ctx context.Context, topicID string) (string, int, error) {
 	var targetDir string
+	var err error
 	if topicID != "" {
-		if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
+		if _, err := s.store.GetTopic(ctx, topicID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				writeErr(w, http.StatusNotFound, err)
-				return
+				return "", http.StatusNotFound, err
 			}
-			writeErr(w, http.StatusInternalServerError, err)
-			return
+			return "", http.StatusInternalServerError, err
 		}
 		targetDir, err = s.engine.TopicAttachmentsDir(topicID)
 	} else {
 		targetDir, err = s.engine.StagingAttachmentsDir()
 	}
 	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("attachment storage directory unavailable"))
-		return
+		return "", http.StatusServiceUnavailable, errors.New("attachment storage directory unavailable")
 	}
 	if err := os.MkdirAll(targetDir, 0o700); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+		return "", http.StatusInternalServerError, err
 	}
+	return targetDir, 0, nil
+}
 
+func writeUploadedAttachmentFile(targetDir, rawFilename, headerContentType string, file io.Reader) (string, string, string, int, error) {
 	// Read leading bytes to sniff content type and enforce exact size limit.
 	head := make([]byte, 8192)
 	nHead, readErr := io.ReadFull(file, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		writeErr(w, http.StatusBadRequest, readErr)
-		return
+		return "", "", "", http.StatusBadRequest, readErr
 	}
 	head = head[:nHead]
 
-	origName := sanitizeAttachmentName(header.Filename)
-	mimeType := detectAttachmentMIME(origName, header.Header.Get("Content-Type"), head)
+	origName := sanitizeAttachmentName(rawFilename)
+	mimeType := detectAttachmentMIME(origName, headerContentType, head)
 	if filepath.Ext(origName) == "" {
 		if ext := preferredExtForMIME(mimeType); ext != "" {
 			origName += ext
@@ -135,13 +152,10 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 
 	attID := uuid.NewString()
-	diskName := attID + "__" + origName
-	destPath := filepath.Join(targetDir, diskName)
-
+	destPath := filepath.Join(targetDir, attID+"__"+origName)
 	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+		return "", "", "", http.StatusInternalServerError, err
 	}
 
 	var written int64
@@ -151,33 +165,26 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		if wErr != nil {
 			_ = out.Close()
 			_ = os.Remove(destPath)
-			writeErr(w, http.StatusInternalServerError, wErr)
-			return
+			return "", "", "", http.StatusInternalServerError, wErr
 		}
 	}
 
-	remainingLimit := maxAttachmentBytes - written + 1
-	nCopy, copyErr := io.Copy(out, io.LimitReader(file, remainingLimit))
+	nCopy, copyErr := io.Copy(out, io.LimitReader(file, maxAttachmentBytes-written+1))
 	written += nCopy
 	closeErr := out.Close()
 	if copyErr != nil {
 		_ = os.Remove(destPath)
-		writeErr(w, http.StatusBadRequest, copyErr)
-		return
+		return "", "", "", http.StatusBadRequest, copyErr
 	}
 	if closeErr != nil {
 		_ = os.Remove(destPath)
-		writeErr(w, http.StatusInternalServerError, closeErr)
-		return
+		return "", "", "", http.StatusInternalServerError, closeErr
 	}
 	if written > maxAttachmentBytes {
 		_ = os.Remove(destPath)
-		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds %d MB limit", maxAttachmentBytes/(1024*1024)))
-		return
+		return "", "", "", http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds %d MB limit", maxAttachmentBytes/(1024*1024))
 	}
-
-	att := inspectAttachmentFile(attID, origName, destPath, topicID)
-	writeJSON(w, http.StatusCreated, att)
+	return attID, origName, destPath, 0, nil
 }
 
 // handleGetAttachment serves a staged or topic-scoped attachment by ID (for composer previews).
@@ -628,44 +635,38 @@ func (s *Server) handleSearchTopicFiles(w http.ResponseWriter, r *http.Request) 
 	if limit > maxFileSearchCap {
 		limit = maxFileSearchCap
 	}
-
 	if len(tp.Projects) == 0 {
 		writeJSON(w, http.StatusOK, map[string]any{"files": []topicFileSearchHit{}})
 		return
 	}
 
+	hits := searchTopicProjectFiles(tp.Projects, q, limit)
+	writeJSON(w, http.StatusOK, map[string]any{"files": hits})
+}
+
+func searchTopicProjectFiles(projects []store.Project, q string, limit int) []topicFileSearchHit {
 	visited := 0
 	var hits []topicFileSearchHit
-
-	for projIdx, proj := range tp.Projects {
+	for projIdx, proj := range projects {
 		root := strings.TrimSpace(proj.Path)
 		if root == "" {
 			continue
 		}
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if p == root {
+			if walkErr != nil || p == root {
 				return nil
 			}
 			name := d.Name()
-			if d.IsDir() {
-				if fileSearchSkipDirs[name] || strings.HasPrefix(name, ".") {
-					return filepath.SkipDir
-				}
+			if d.IsDir() && (fileSearchSkipDirs[name] || strings.HasPrefix(name, ".")) {
+				return filepath.SkipDir
 			}
 			visited++
 			if visited > maxFileSearchVisited {
 				return fs.SkipAll
 			}
-			if d.IsDir() {
+			if d.IsDir() || (strings.HasPrefix(name, ".") && q == "") {
 				return nil
 			}
-			if strings.HasPrefix(name, ".") && q == "" {
-				return nil
-			}
-
 			rel, rErr := filepath.Rel(root, p)
 			if rErr != nil {
 				return nil
@@ -675,16 +676,11 @@ func (s *Server) handleSearchTopicFiles(w http.ResponseWriter, r *http.Request) 
 			if !ok {
 				return nil
 			}
-			// Slightly prefer primary project files on ties.
 			if projIdx == 0 {
-				score += 4
+				score += 4 // Slightly prefer primary project files on ties.
 			}
 			hits = append(hits, topicFileSearchHit{
-				ProjectName: proj.Name,
-				RelPath:     rel,
-				Path:        p,
-				IsDir:       false,
-				score:       score,
+				ProjectName: proj.Name, RelPath: rel, Path: p, IsDir: false, score: score,
 			})
 			return nil
 		})
@@ -706,9 +702,9 @@ func (s *Server) handleSearchTopicFiles(w http.ResponseWriter, r *http.Request) 
 		hits = hits[:limit]
 	}
 	if hits == nil {
-		hits = []topicFileSearchHit{}
+		return []topicFileSearchHit{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": hits})
+	return hits
 }
 
 func scoreFileMatch(q, projectName, relPath, baseName string) (int, bool) {

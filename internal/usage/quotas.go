@@ -746,48 +746,22 @@ func (qs *QuotaService) refreshSync(ctx context.Context, forceRefresh bool, only
 func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, now time.Time) (QuotaCard, bool, bool) {
 	prov := sp.ProviderID
 	if !force {
-		qs.mu.Lock()
-		card, ok := qs.cached[prov]
-		at := qs.cachedAt[prov]
-		qs.mu.Unlock()
-		if ok && !at.IsZero() && now.Sub(at) < qs.ttl {
+		if card, ok := qs.cachedFreshQuotaCard(prov, now); ok {
 			return adjustElapsedWindows(card, now), true, false
 		}
 	}
-
 	if sp.Probe == nil {
 		return QuotaCard{}, false, false
 	}
 
-	// Deduplicate concurrent probes for the same provider so background refresh and UI clicks
-	// never spawn redundant CLI processes or API calls.
-	qs.mu.Lock()
-	if call, ok := qs.inFlight[prov]; ok {
-		qs.mu.Unlock()
-		select {
-		case <-call.done:
-			if !call.present {
-				return QuotaCard{}, false, false
-			}
-			return adjustElapsedWindows(call.card, now), true, false
-		case <-ctx.Done():
-			qs.mu.Lock()
-			card, had := qs.cached[prov]
-			qs.mu.Unlock()
-			if had {
-				return adjustElapsedWindows(card, now), true, false
-			}
-			return QuotaCard{}, false, false
-		}
+	call, existing := qs.acquireQuotaProbeSlot(prov)
+	if existing != nil {
+		return qs.waitInFlightQuotaProbe(ctx, prov, existing, now)
 	}
-	call := &quotaProbeCall{done: make(chan struct{})}
-	qs.inFlight[prov] = call
-	qs.mu.Unlock()
 
 	var (
 		card    QuotaCard
 		present bool
-		changed bool
 	)
 	defer func() {
 		call.card = card
@@ -800,10 +774,7 @@ func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, 
 
 	card, present = sp.Probe(qs, ctx, now)
 	if ctx.Err() != nil {
-		qs.mu.Lock()
-		prev, had := qs.cached[prov]
-		qs.mu.Unlock()
-		if had {
+		if prev, had := qs.cachedQuotaCard(prov); had {
 			card = prev
 			present = true
 			return adjustElapsedWindows(prev, now), true, false
@@ -811,36 +782,82 @@ func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, 
 		present = false
 		return QuotaCard{}, false, false
 	}
-
 	if !present {
-		qs.mu.Lock()
-		if _, had := qs.cached[prov]; had {
-			delete(qs.cached, prov)
-			delete(qs.cachedAt, prov)
-			changed = true
-		}
-		qs.mu.Unlock()
-		return QuotaCard{}, false, changed
+		return QuotaCard{}, false, qs.evictCachedQuotaCard(prov)
 	}
 
+	card = qs.storeQuotaCard(prov, card, now)
+	qs.RecordCardSnapshots(ctx, card, now)
+	return adjustElapsedWindows(card, now), true, true
+}
+
+func (qs *QuotaService) cachedFreshQuotaCard(prov string, now time.Time) (QuotaCard, bool) {
+	qs.mu.Lock()
+	card, ok := qs.cached[prov]
+	at := qs.cachedAt[prov]
+	qs.mu.Unlock()
+	if ok && !at.IsZero() && now.Sub(at) < qs.ttl {
+		return card, true
+	}
+	return QuotaCard{}, false
+}
+
+func (qs *QuotaService) cachedQuotaCard(prov string) (QuotaCard, bool) {
+	qs.mu.Lock()
+	card, ok := qs.cached[prov]
+	qs.mu.Unlock()
+	return card, ok
+}
+
+func (qs *QuotaService) acquireQuotaProbeSlot(prov string) (owned *quotaProbeCall, existing *quotaProbeCall) {
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	if call, ok := qs.inFlight[prov]; ok {
+		return nil, call
+	}
+	call := &quotaProbeCall{done: make(chan struct{})}
+	qs.inFlight[prov] = call
+	return call, nil
+}
+
+func (qs *QuotaService) waitInFlightQuotaProbe(ctx context.Context, prov string, call *quotaProbeCall, now time.Time) (QuotaCard, bool, bool) {
+	select {
+	case <-call.done:
+		if !call.present {
+			return QuotaCard{}, false, false
+		}
+		return adjustElapsedWindows(call.card, now), true, false
+	case <-ctx.Done():
+		if card, had := qs.cachedQuotaCard(prov); had {
+			return adjustElapsedWindows(card, now), true, false
+		}
+		return QuotaCard{}, false, false
+	}
+}
+
+func (qs *QuotaService) evictCachedQuotaCard(prov string) bool {
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	if _, had := qs.cached[prov]; !had {
+		return false
+	}
+	delete(qs.cached, prov)
+	delete(qs.cachedAt, prov)
+	return true
+}
+
+func (qs *QuotaService) storeQuotaCard(prov string, card QuotaCard, now time.Time) QuotaCard {
 	// Keep previous good windows on transient error so UI never blanks out.
 	qs.mu.Lock()
+	defer qs.mu.Unlock()
 	prev, hadPrev := qs.cached[prov]
 	if card.Error != "" && hadPrev && len(prev.Windows) > 0 && len(card.Windows) == 0 {
 		prev.Error = card.Error
 		card = prev
-		qs.cached[prov] = prev
-		qs.cachedAt[prov] = now
-	} else {
-		qs.cached[prov] = card
-		qs.cachedAt[prov] = now
 	}
-	changed = true
-	qs.mu.Unlock()
-
-	qs.RecordCardSnapshots(ctx, card, now)
-
-	return adjustElapsedWindows(card, now), true, changed
+	qs.cached[prov] = card
+	qs.cachedAt[prov] = now
+	return card
 }
 
 func attachHistory(cards []QuotaCard, snaps []store.QuotaSnapshot, now time.Time) {

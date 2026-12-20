@@ -370,84 +370,24 @@ type workPublication struct {
 }
 
 func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPublication, int, error) {
-	worksRoot, file := in.Root, in.File
 	fileName := sanitizeWorkFileName(in.FileName)
-	rawHead := make([]byte, excerptBytes)
-	nHead, readErr := io.ReadFull(file, rawHead)
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return workPublication{}, http.StatusBadRequest, fmt.Errorf("read uploaded file: %w", readErr)
+	head, status, err := readWorkHead(in.File)
+	if err != nil {
+		return workPublication{}, status, err
 	}
-	head := rawHead[:nHead]
-	if len(head) == 0 {
-		return workPublication{}, http.StatusBadRequest, errors.New("uploaded file is empty")
-	}
-
 	kind, mimeType, maxBytes := classifyWorkFile(fileName, head)
 
-	topicID := strings.TrimSpace(in.TopicID)
-	topicTitle := ""
-	projectName := ""
-	if topicID != "" {
-		topic, tErr := s.store.GetTopic(ctx, topicID)
-		if in.AllowMissingTopic && errors.Is(tErr, store.ErrNotFound) {
-			topicID = ""
-		} else if tErr != nil {
-			if errors.Is(tErr, store.ErrNotFound) {
-				return workPublication{}, http.StatusNotFound, fmt.Errorf("topic %q not found", topicID)
-			}
-			return workPublication{}, http.StatusInternalServerError, tErr
-		}
-		topicTitle = topic.Title
-		if len(topic.Projects) > 0 {
-			projectName = topic.Projects[0].Name
-		}
-	}
-
-	agentID := strings.TrimSpace(in.AgentID)
-	agentName := ""
-	if agentID != "" {
-		if ag, aErr := s.store.GetResolvedAgent(ctx, agentID); aErr == nil {
-			agentName = ag.DisplayName
-			if agentName == "" {
-				agentName = ag.Name
-			}
-		} else {
-			agentName = agentID
-		}
-	}
-
-	rawSlug := strings.TrimSpace(in.Slug)
-	stem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
-	fallbackSeed := stem
-	if topicID != "" {
-		prefix := topicID
-		if len(prefix) > 8 {
-			prefix = prefix[:8]
-		}
-		fallbackSeed = prefix + "-" + stem
-	}
-	slug := store.NormalizeWorkSlug(rawSlug, fallbackSeed)
-
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		title = stem
-		if title == "" {
-			title = fileName
-		}
-	}
-	note := strings.TrimSpace(in.Note)
-	sourcePath := strings.TrimSpace(in.SourcePath)
-	silent := in.Silent
-
-	// Stage to a temporary file first to validate size before opening the SQLite write transaction.
-	if err := os.MkdirAll(worksRoot, 0o700); err != nil {
-		return workPublication{}, http.StatusInternalServerError, err
-	}
-	tmpFile, err := os.CreateTemp(worksRoot, ".upload-*")
+	topicID, topicTitle, projectName, status, err := s.resolveWorkTopicMeta(ctx, in.TopicID, in.AllowMissingTopic)
 	if err != nil {
-		return workPublication{}, http.StatusInternalServerError, err
+		return workPublication{}, status, err
 	}
-	tmpPath := tmpFile.Name()
+	agentID, agentName := s.resolveWorkAgentMeta(ctx, in.AgentID)
+	slug, title := buildWorkSlugAndTitle(in.Slug, in.Title, topicID, fileName)
+
+	tmpPath, totalSize, writtenTail, status, err := stageWorkUploadTemp(in.Root, head, in.File, maxBytes, kind)
+	if err != nil {
+		return workPublication{}, status, err
+	}
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
@@ -455,53 +395,24 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 		}
 	}()
 
-	writtenHead, err := tmpFile.Write(head)
-	if err != nil {
-		_ = tmpFile.Close()
-		return workPublication{}, http.StatusInternalServerError, err
-	}
-	limited := io.LimitReader(file, maxBytes-int64(writtenHead)+1)
-	writtenTail, err := io.Copy(tmpFile, limited)
-	if err != nil {
-		_ = tmpFile.Close()
-		return workPublication{}, http.StatusInternalServerError, err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return workPublication{}, http.StatusInternalServerError, err
-	}
-	totalSize := int64(writtenHead) + writtenTail
-	if totalSize > maxBytes {
-		return workPublication{}, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds limit of %d MB for kind %s", maxBytes/(1024*1024), kind)
-	}
-
 	excerpt := ""
 	if ok, md := isTextExcerptCandidate(fileName, mimeType); kind == store.WorkKindDoc && ok {
 		excerpt = extractDocExcerpt(head, writtenTail > 0, md)
 	}
 
 	work, ver, err := s.store.PublishWork(ctx, store.PublishWorkParams{
-		Slug:        slug,
-		Title:       title,
-		Kind:        kind,
-		TopicID:     topicID,
-		TopicTitle:  topicTitle,
-		ProjectName: projectName,
-		AgentID:     agentID,
-		AgentName:   agentName,
-		FileName:    fileName,
-		MimeType:    mimeType,
-		Note:        note,
-		Excerpt:     excerpt,
-		SourcePath:  sourcePath,
+		Slug: slug, Title: title, Kind: kind,
+		TopicID: topicID, TopicTitle: topicTitle, ProjectName: projectName,
+		AgentID: agentID, AgentName: agentName,
+		FileName: fileName, MimeType: mimeType,
+		Note: strings.TrimSpace(in.Note), Excerpt: excerpt, SourcePath: strings.TrimSpace(in.SourcePath),
 	}, func(workID string, version int) (string, int64, error) {
 		relDir := filepath.Join(workID, fmt.Sprintf("v%d", version))
-		absDir := filepath.Join(worksRoot, relDir)
-		if mkErr := os.MkdirAll(absDir, 0o700); mkErr != nil {
+		if mkErr := os.MkdirAll(filepath.Join(in.Root, relDir), 0o700); mkErr != nil {
 			return "", 0, mkErr
 		}
 		relPath := filepath.Join(relDir, fileName)
-		absTarget := filepath.Join(worksRoot, relPath)
-		if mvErr := os.Rename(tmpPath, absTarget); mvErr != nil {
+		if mvErr := os.Rename(tmpPath, filepath.Join(in.Root, relPath)); mvErr != nil {
 			return "", 0, mvErr
 		}
 		cleanupTmp = false
@@ -511,71 +422,169 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 		return workPublication{}, http.StatusInternalServerError, err
 	}
 
-	// Anchor the work card directly onto the agent's active reply message (merging same-turn
-	// v1→v2 iterations in place); fall back to a standalone system card when published outside a turn.
-	if topicID != "" && !silent {
-		cardRef := store.NewWorkCardRef(work, ver)
-		attached := false
-		activeMsgID, activeCh, turnActive := s.engine.ActiveTurnInfo(topicID, agentID)
-		if activeMsgID != "" {
-			if updatedMsg, uErr := s.store.UpsertMessageWorkRef(ctx, activeMsgID, cardRef); uErr == nil {
-				attached = true
-				_ = s.store.SetWorkVersionMessageID(ctx, ver.ID, updatedMsg.ID)
-				ver.MessageID = updatedMsg.ID
-				if work.Latest != nil {
-					work.Latest.MessageID = updatedMsg.ID
-				}
-				s.engine.Broker().Publish(topicID, engine.SSEEvent{
-					Type: "message_works_updated",
-					Data: map[string]any{
-						"messageId": updatedMsg.ID,
-						"workRefs":  updatedMsg.WorkRefs,
-					},
-				})
-			}
-		}
-		// Never inject a bare standalone public system card from an active quiet DM turn.
-		if !attached && !(turnActive && activeCh == store.ChannelDM) {
-			msg, mErr := s.store.CreateMessage(ctx, store.Message{
-				TopicID:    topicID,
-				Channel:    store.ChannelPublic,
-				SenderType: store.SenderSystem,
-				SenderName: agentName,
-				AgentID:    agentID,
-				WorkRef:    &cardRef,
-				Status:     store.StatusComplete,
-			})
-			if mErr == nil {
-				_ = s.store.SetWorkVersionMessageID(ctx, ver.ID, msg.ID)
-				ver.MessageID = msg.ID
-				if work.Latest != nil {
-					work.Latest.MessageID = msg.ID
-				}
-				s.engine.Broker().Publish(topicID, engine.SSEEvent{
-					Type: "message_created",
-					Data: msg,
-				})
-				if freshTopic, tErr := s.store.GetTopic(ctx, topicID); tErr == nil {
-					ev := engine.SSEEvent{Type: "topic_updated", Data: freshTopic}
-					s.engine.Broker().Publish(topicID, ev)
-					s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
-				}
-			}
-		}
+	if topicID != "" && !in.Silent {
+		s.attachWorkCardToTopic(ctx, topicID, agentID, agentName, &work, &ver)
 	}
-
-	fullWork, gErr := s.store.GetWork(ctx, work.ID)
-	if gErr == nil {
+	if fullWork, gErr := s.store.GetWork(ctx, work.ID); gErr == nil {
 		work = fullWork
 	}
 	s.decorateWork(&work)
-
-	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
-		Type: "work_published",
-		Data: work,
-	})
-
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "work_published", Data: work})
 	return workPublication{work, ver, ver.MessageID}, http.StatusCreated, nil
+}
+
+func readWorkHead(file io.Reader) ([]byte, int, error) {
+	rawHead := make([]byte, excerptBytes)
+	nHead, readErr := io.ReadFull(file, rawHead)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return nil, http.StatusBadRequest, fmt.Errorf("read uploaded file: %w", readErr)
+	}
+	head := rawHead[:nHead]
+	if len(head) == 0 {
+		return nil, http.StatusBadRequest, errors.New("uploaded file is empty")
+	}
+	return head, 0, nil
+}
+
+func (s *Server) resolveWorkTopicMeta(ctx context.Context, rawTopicID string, allowMissing bool) (topicID, topicTitle, projectName string, status int, err error) {
+	topicID = strings.TrimSpace(rawTopicID)
+	if topicID == "" {
+		return "", "", "", 0, nil
+	}
+	topic, tErr := s.store.GetTopic(ctx, topicID)
+	if allowMissing && errors.Is(tErr, store.ErrNotFound) {
+		return "", "", "", 0, nil
+	}
+	if tErr != nil {
+		if errors.Is(tErr, store.ErrNotFound) {
+			return "", "", "", http.StatusNotFound, fmt.Errorf("topic %q not found", topicID)
+		}
+		return "", "", "", http.StatusInternalServerError, tErr
+	}
+	if len(topic.Projects) > 0 {
+		projectName = topic.Projects[0].Name
+	}
+	return topicID, topic.Title, projectName, 0, nil
+}
+
+func (s *Server) resolveWorkAgentMeta(ctx context.Context, rawAgentID string) (string, string) {
+	agentID := strings.TrimSpace(rawAgentID)
+	if agentID == "" {
+		return "", ""
+	}
+	ag, err := s.store.GetResolvedAgent(ctx, agentID)
+	if err != nil {
+		return agentID, agentID
+	}
+	if ag.DisplayName != "" {
+		return agentID, ag.DisplayName
+	}
+	return agentID, ag.Name
+}
+
+func buildWorkSlugAndTitle(rawSlug, rawTitle, topicID, fileName string) (string, string) {
+	stem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+	fallbackSeed := stem
+	if topicID != "" {
+		prefix := topicID
+		if len(prefix) > 8 {
+			prefix = prefix[:8]
+		}
+		fallbackSeed = prefix + "-" + stem
+	}
+	slug := store.NormalizeWorkSlug(strings.TrimSpace(rawSlug), fallbackSeed)
+	title := strings.TrimSpace(rawTitle)
+	if title == "" {
+		title = stem
+		if title == "" {
+			title = fileName
+		}
+	}
+	return slug, title
+}
+
+func stageWorkUploadTemp(worksRoot string, head []byte, file io.Reader, maxBytes int64, kind store.WorkKind) (string, int64, int64, int, error) {
+	// Stage to a temporary file first to validate size before opening the SQLite write transaction.
+	if err := os.MkdirAll(worksRoot, 0o700); err != nil {
+		return "", 0, 0, http.StatusInternalServerError, err
+	}
+	tmpFile, err := os.CreateTemp(worksRoot, ".upload-*")
+	if err != nil {
+		return "", 0, 0, http.StatusInternalServerError, err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+	writtenHead, err := tmpFile.Write(head)
+	if err != nil {
+		cleanup()
+		return "", 0, 0, http.StatusInternalServerError, err
+	}
+	writtenTail, err := io.Copy(tmpFile, io.LimitReader(file, maxBytes-int64(writtenHead)+1))
+	if err != nil {
+		cleanup()
+		return "", 0, 0, http.StatusInternalServerError, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", 0, 0, http.StatusInternalServerError, err
+	}
+	totalSize := int64(writtenHead) + writtenTail
+	if totalSize > maxBytes {
+		_ = os.Remove(tmpPath)
+		return "", 0, 0, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds limit of %d MB for kind %s", maxBytes/(1024*1024), kind)
+	}
+	return tmpPath, totalSize, writtenTail, 0, nil
+}
+
+func (s *Server) attachWorkCardToTopic(ctx context.Context, topicID, agentID, agentName string, work *store.Work, ver *store.WorkVersion) {
+	// Anchor the work card directly onto the agent's active reply message (merging same-turn
+	// v1→v2 iterations in place); fall back to a standalone system card when published outside a turn.
+	cardRef := store.NewWorkCardRef(*work, *ver)
+	activeMsgID, activeCh, turnActive := s.engine.ActiveTurnInfo(topicID, agentID)
+	if activeMsgID != "" {
+		if updatedMsg, uErr := s.store.UpsertMessageWorkRef(ctx, activeMsgID, cardRef); uErr == nil {
+			_ = s.store.SetWorkVersionMessageID(ctx, ver.ID, updatedMsg.ID)
+			ver.MessageID = updatedMsg.ID
+			if work.Latest != nil {
+				work.Latest.MessageID = updatedMsg.ID
+			}
+			s.engine.Broker().Publish(topicID, engine.SSEEvent{
+				Type: "message_works_updated",
+				Data: map[string]any{"messageId": updatedMsg.ID, "workRefs": updatedMsg.WorkRefs},
+			})
+			return
+		}
+	}
+	// Never inject a bare standalone public system card from an active quiet DM turn.
+	if turnActive && activeCh == store.ChannelDM {
+		return
+	}
+	msg, mErr := s.store.CreateMessage(ctx, store.Message{
+		TopicID:    topicID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderSystem,
+		SenderName: agentName,
+		AgentID:    agentID,
+		WorkRef:    &cardRef,
+		Status:     store.StatusComplete,
+	})
+	if mErr != nil {
+		return
+	}
+	_ = s.store.SetWorkVersionMessageID(ctx, ver.ID, msg.ID)
+	ver.MessageID = msg.ID
+	if work.Latest != nil {
+		work.Latest.MessageID = msg.ID
+	}
+	s.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "message_created", Data: msg})
+	if freshTopic, tErr := s.store.GetTopic(ctx, topicID); tErr == nil {
+		ev := engine.SSEEvent{Type: "topic_updated", Data: freshTopic}
+		s.engine.Broker().Publish(topicID, ev)
+		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+	}
 }
 
 func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {

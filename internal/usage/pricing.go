@@ -151,6 +151,30 @@ var providerPriority = map[string]int{
 	"qwen":       55,
 }
 
+type rawCatalogCost struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cache_read"`
+	CacheWrite float64 `json:"cache_write"`
+	Reasoning  float64 `json:"reasoning"`
+}
+
+type rawCatalogModel struct {
+	Name string          `json:"name"`
+	Cost *rawCatalogCost `json:"cost"`
+}
+
+type rawCatalogProvider struct {
+	Models map[string]rawCatalogModel `json:"models"`
+}
+
+var (
+	dateSuffixRE   = regexp.MustCompile(`-(?:20\d{6}|\d{4}-\d{2}-\d{2}|latest|preview|exp)$`)
+	dashVerRE      = regexp.MustCompile(`-(\d+)-(\d+)(?:$|\b)`)
+	dotVerRE       = regexp.MustCompile(`-(\d+)\.(\d+)(?:$|\b)`)
+	effortSuffixRE = regexp.MustCompile(`-(?:low|medium|high|xhigh|max|minimal|fast)$`)
+)
+
 func loadCatalog() *catalogIndex {
 	catalogOnce.Do(func() {
 		idx := &catalogIndex{exact: map[string]ModelPrice{}}
@@ -165,100 +189,78 @@ func loadCatalog() *catalogIndex {
 		}
 		defer gr.Close()
 
-		type rawCost struct {
-			Input      float64 `json:"input"`
-			Output     float64 `json:"output"`
-			CacheRead  float64 `json:"cache_read"`
-			CacheWrite float64 `json:"cache_write"`
-			Reasoning  float64 `json:"reasoning"`
-		}
-		type rawModel struct {
-			Name string   `json:"name"`
-			Cost *rawCost `json:"cost"`
-		}
-		type rawProvider struct {
-			Models map[string]rawModel `json:"models"`
-		}
-
-		var raw map[string]rawProvider
+		var raw map[string]rawCatalogProvider
 		if err := json.NewDecoder(gr).Decode(&raw); err != nil {
 			catalogData = idx
 			return
 		}
-
-		bestPrio := map[string]int{}
-		insert := func(key string, prio int, mp ModelPrice) {
-			if key == "" {
-				return
-			}
-			if cur, exists := bestPrio[key]; exists && cur >= prio {
-				return
-			}
-			bestPrio[key] = prio
-			idx.exact[key] = mp
-		}
-
-		for provID, prov := range raw {
-			prio := providerPriority[provID]
-			if prio == 0 {
-				prio = 10
-			}
-			for modelID, m := range prov.Models {
-				if m.Cost == nil {
-					continue
-				}
-				if m.Cost.Input <= 0 && m.Cost.Output <= 0 && m.Cost.CacheRead <= 0 && m.Cost.CacheWrite <= 0 {
-					continue
-				}
-				mp := ModelPrice{
-					Input:      m.Cost.Input,
-					Output:     m.Cost.Output,
-					CacheRead:  m.Cost.CacheRead,
-					CacheWrite: m.Cost.CacheWrite,
-					Reasoning:  m.Cost.Reasoning,
-					Display:    m.Name,
-					Source:     "catalog",
-				}
-				if mp.CacheRead == 0 && mp.Input > 0 {
-					// Reasonable fallback only when catalog explicitly omits cache_read? Keep 0 so we match catalog faithfully.
-				}
-				fullKey := normalizeModelKey(provID + "/" + modelID)
-				bareKey := normalizeModelKey(modelID)
-				insert(fullKey, prio+20, mp)
-				insert(bareKey, prio, mp)
-				if stripped := stripDateSuffix(bareKey); stripped != bareKey {
-					insert(stripped, prio-1, mp)
-				}
-				// Also index dotted/dashed Anthropic variants (e.g. claude-sonnet-4-5 <-> claude-sonnet-4.5)
-				if alt := swapVersionSep(bareKey); alt != bareKey {
-					insert(alt, prio-2, mp)
-				}
-			}
-		}
-
-		idx.keys = make([]string, 0, len(idx.exact))
-		for k := range idx.exact {
-			if !strings.Contains(k, "/") && len(k) >= 6 {
-				idx.keys = append(idx.keys, k)
-			}
-		}
-		sort.Slice(idx.keys, func(i, j int) bool {
-			if len(idx.keys[i]) != len(idx.keys[j]) {
-				return len(idx.keys[i]) > len(idx.keys[j])
-			}
-			return idx.keys[i] < idx.keys[j]
-		})
+		populateCatalogIndex(idx, raw)
 		catalogData = idx
 	})
 	return catalogData
 }
 
-var (
-	dateSuffixRE   = regexp.MustCompile(`-(?:20\d{6}|\d{4}-\d{2}-\d{2}|latest|preview|exp)$`)
-	dashVerRE      = regexp.MustCompile(`-(\d+)-(\d+)(?:$|\b)`)
-	dotVerRE       = regexp.MustCompile(`-(\d+)\.(\d+)(?:$|\b)`)
-	effortSuffixRE = regexp.MustCompile(`-(?:low|medium|high|xhigh|max|minimal|fast)$`)
-)
+func populateCatalogIndex(idx *catalogIndex, raw map[string]rawCatalogProvider) {
+	bestPrio := map[string]int{}
+	insert := func(key string, prio int, mp ModelPrice) {
+		if key == "" {
+			return
+		}
+		if cur, exists := bestPrio[key]; exists && cur >= prio {
+			return
+		}
+		bestPrio[key] = prio
+		idx.exact[key] = mp
+	}
+
+	for provID, prov := range raw {
+		prio := providerPriority[provID]
+		if prio == 0 {
+			prio = 10
+		}
+		for modelID, m := range prov.Models {
+			if m.Cost == nil {
+				continue
+			}
+			if m.Cost.Input <= 0 && m.Cost.Output <= 0 && m.Cost.CacheRead <= 0 && m.Cost.CacheWrite <= 0 {
+				continue
+			}
+			mp := ModelPrice{
+				Input:      m.Cost.Input,
+				Output:     m.Cost.Output,
+				CacheRead:  m.Cost.CacheRead,
+				CacheWrite: m.Cost.CacheWrite,
+				Reasoning:  m.Cost.Reasoning,
+				Display:    m.Name,
+				Source:     "catalog",
+			}
+			fullKey := normalizeModelKey(provID + "/" + modelID)
+			bareKey := normalizeModelKey(modelID)
+			insert(fullKey, prio+20, mp)
+			insert(bareKey, prio, mp)
+			if stripped := stripDateSuffix(bareKey); stripped != bareKey {
+				insert(stripped, prio-1, mp)
+			}
+			// Also index dotted/dashed Anthropic variants (e.g. claude-sonnet-4-5 <-> claude-sonnet-4.5)
+			if alt := swapVersionSep(bareKey); alt != bareKey {
+				insert(alt, prio-2, mp)
+			}
+		}
+	}
+
+	idx.keys = make([]string, 0, len(idx.exact))
+	for k := range idx.exact {
+		if !strings.Contains(k, "/") && len(k) >= 6 {
+			idx.keys = append(idx.keys, k)
+		}
+	}
+	sort.Slice(idx.keys, func(i, j int) bool {
+		if len(idx.keys[i]) != len(idx.keys[j]) {
+			return len(idx.keys[i]) > len(idx.keys[j])
+		}
+		return idx.keys[i] < idx.keys[j]
+	})
+}
 
 func normalizeModelKey(s string) string {
 	s = strings.TrimSpace(s)

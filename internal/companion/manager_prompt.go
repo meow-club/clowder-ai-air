@@ -1,0 +1,183 @@
+package companion
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
+)
+
+// BuildPromptContext returns the injected living memory section for a given agent and topic.
+// In normal project topics, only non-empty memories visible to agentID are included.
+// In the main-cat daily topic, pending open loops and companion CLI hints are also included.
+func (m *Manager) BuildPromptContext(agentID, topicID string) string {
+	m.mu.Lock()
+	if err := m.loadLocked(); err != nil {
+		m.mu.Unlock()
+		return ""
+	}
+	cfg := m.cfg
+	mems := append([]Memory{}, m.memories...)
+	loops := append([]OpenLoop{}, m.loops...)
+	m.mu.Unlock()
+
+	sort.SliceStable(mems, func(i, j int) bool {
+		return mems[i].SortOrder < mems[j].SortOrder
+	})
+	isDaily := topicID != "" && cfg.TopicID != "" && topicID == cfg.TopicID
+	isMain := agentID != "" && agentID == cfg.MainAgentID
+
+	var visible []Memory
+	for _, mem := range mems {
+		if strings.TrimSpace(mem.Content) == "" {
+			continue
+		}
+		if (isDaily && isMain) || MemoryVisibleTo(mem, agentID) {
+			visible = append(visible, mem)
+		}
+	}
+
+	loc := m.resolvedLocale(context.Background())
+	en := i18n.IsEnglish(loc)
+
+	var b strings.Builder
+	writeLivingMemoriesSection(&b, visible, loc, en)
+	if isDaily && isMain {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		m.writeDailyCompanionSection(&b, loops, en)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func writeLivingMemoriesSection(b *strings.Builder, visible []Memory, loc i18n.Locale, en bool) {
+	if len(visible) == 0 {
+		return
+	}
+	if en {
+		b.WriteString("# About the User (Living Memory)\n")
+		b.WriteString("Maintained continuously by the Main Cat from cross-topic conversations and user edits. Use naturally without reciting mechanically:\n")
+	} else {
+		b.WriteString("# 关于用户（活记忆）\n")
+		b.WriteString("以下内容由日常主猫从跨话题对话中持续提炼并经用户可控维护，供你理解用户目标、风格与边界（请自然运用，不要机械复述）：\n")
+	}
+	for _, mem := range visible {
+		title, _ := LocalizedMemoryDisplay(mem, loc)
+		if en {
+			fmt.Fprintf(b, "- **%s**: %s\n", title, strings.TrimSpace(mem.Content))
+		} else {
+			fmt.Fprintf(b, "- **%s**：%s\n", title, strings.TrimSpace(mem.Content))
+		}
+	}
+}
+
+func (m *Manager) writeDailyCompanionSection(b *strings.Builder, loops []OpenLoop, en bool) {
+	if en {
+		b.WriteString("# Main Cat Daily Companion & Follow-ups\n")
+		b.WriteString("- **Daily topic role**: This is your persistent daily conversation with the user (unbound to any code repo) for casual chat, follow-ups, quick Q&A, light organization, and task triage. Speak naturally like a thoughtful friend—no stiff corporate memos.\n")
+		b.WriteString("- **Spawn a project topic for concrete repo work**: When the user asks for code edits, bug/issue fixes, multi-step engineering, research experiments, or heavy deliverables in a repo, **do not pile coding, test runs, or long debugging into this daily chat**—proactively spawn a dedicated topic under the target project and briefly tell the user the new topic title and where it lives. Keep only casual chat, short Q&A, or cross-project notes here.\n")
+		b.WriteString("  - Spawn a project topic: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> [--to <agentId>] --prompt \"Clear full task background and requirements\"` (topics spawned from daily chat stay clean and do not tag the daily chat)\n")
+		b.WriteString("  - List registered projects: `\"$CLOWDER_BIN\" project list`\n")
+	} else {
+		b.WriteString("# 主猫日常陪伴与挂念管理\n")
+		b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
+		b.WriteString("- **具体项目任务主动开对应项目新会话**：一旦用户提出涉及具体代码仓库改动、修 Bug / Issue、多步研发、科研实验或重型交付的任务，**不要把改代码、跑测试、长程排障堆在日常对话里**——默认主动在目标项目下开一个独立新会话去执行，再在日常对话里简短告知用户新会话已开好（标清标题与去向即可）；只有纯聊天、几句能答完的轻量问答或跨项目信息整理才留在日常里直接处理。\n")
+		b.WriteString("  - 跨项目开新会话并派活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> [--to <成员ID>] --prompt \"清晰完整的任务背景与要求\"`（从日常开出的项目会话会自动保持干净，不给日常对话打标签）\n")
+		b.WriteString("  - 查看本机全部已注册项目：`\"$CLOWDER_BIN\" project list`\n")
+	}
+	m.writePromptProjects(b, en)
+	writePromptPendingLoops(b, loops, en)
+	if en {
+		b.WriteString("- When you notice a worthwhile new cue, user correction, or something to follow up on later, maintain it via local CLI:\n")
+		b.WriteString("  - List all memory slots: `\"$CLOWDER_BIN\" companion list`\n")
+		b.WriteString("  - Update a memory slot (stay within char limit; never fabricate): `\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"Topic1,Topic2\"]`\n")
+		b.WriteString("  - View/update member profiles (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--personality \"...\"] [--moments \"...\"] [--sources \"Topic1\"]`\n")
+		b.WriteString("  - Add/update/complete a follow-up (always pass structured `--due` RFC3339 or relative offset `2h`/`1d`/`3d`): `\"$CLOWDER_BIN\" companion loop add \"Title\" --due \"<RFC3339|24h|3d>\" [--desc \"Details\"] [--topic <topicId>]` / `\"$CLOWDER_BIN\" companion loop update <id> [--title \"...\"] [--desc \"...\"] [--due \"...\"] [--topic <topicId>]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
+	} else {
+		b.WriteString("- 聊天中若捕获到值得记住的新线索、用户的纠偏或需要改日回访的挂念，可直接调用本机 CLI 顺手维护：\n")
+		b.WriteString("  - 查看全部记忆项：`\"$CLOWDER_BIN\" companion list`\n")
+		b.WriteString("  - 更新某条记忆（遵守字数上限，无依据勿编造）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"话题1,话题2\"]`\n")
+		b.WriteString("  - 查看/更新猫猫画像（仅限未锁定且有实证的成员）：`\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--personality \"...\"] [--moments \"...\"] [--sources \"话题1\"]`\n")
+		b.WriteString("  - 新增/更新/闭环挂念（一律传结构化 `--due` RFC3339 时间戳或相对偏移 `2h`/`1d`/`3d`）：`\"$CLOWDER_BIN\" companion loop add \"标题\" --due \"<RFC3339|24h|3d>\" [--desc \"说明\"] [--topic <话题ID>]` / `\"$CLOWDER_BIN\" companion loop update <id> [--title \"...\"] [--desc \"...\"] [--due \"...\"] [--topic <话题ID>]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
+	}
+}
+
+func (m *Manager) writePromptProjects(b *strings.Builder, en bool) {
+	if m.store == nil {
+		return
+	}
+	projects, err := m.store.ListProjects(context.Background())
+	if err != nil || len(projects) == 0 {
+		return
+	}
+	const maxListedProjects = 20
+	if en {
+		b.WriteString("- Registered local projects (pass directly to `--project`):\n")
+	} else {
+		b.WriteString("- 当前本机已注册项目（分诊时可直接填 `--project`）：\n")
+	}
+	limit := min(len(projects), maxListedProjects)
+	for _, p := range projects[:limit] {
+		if en {
+			fmt.Fprintf(b, "  - `%s` (`%s`)\n", p.Name, p.Path)
+		} else {
+			fmt.Fprintf(b, "  - `%s`（`%s`）\n", p.Name, p.Path)
+		}
+	}
+	if len(projects) > maxListedProjects {
+		if en {
+			fmt.Fprintf(b, "  - ... %d projects total; run `\"$CLOWDER_BIN\" project list` for all\n", len(projects))
+		} else {
+			fmt.Fprintf(b, "  - ……共 %d 个项目，完整清单运行 `\"$CLOWDER_BIN\" project list`\n", len(projects))
+		}
+	}
+}
+
+func writePromptPendingLoops(b *strings.Builder, loops []OpenLoop, en bool) {
+	var pending []OpenLoop
+	for _, lp := range loops {
+		if lp.Status != "done" {
+			pending = append(pending, lp)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	if en {
+		b.WriteString("- Pending follow-ups:\n")
+	} else {
+		b.WriteString("- 当前待跟进挂念：\n")
+	}
+	for _, lp := range pending {
+		dueTag := formatLoopDueForPrompt(lp)
+		topicTag := formatLoopSourceTag(lp, en)
+		if lp.Desc != "" {
+			if en {
+				fmt.Fprintf(b, "  - `%s` [%s] %s%s: %s\n", lp.ID, dueTag, lp.Title, topicTag, lp.Desc)
+			} else {
+				fmt.Fprintf(b, "  - `%s` [%s] %s%s：%s\n", lp.ID, dueTag, lp.Title, topicTag, lp.Desc)
+			}
+		} else {
+			fmt.Fprintf(b, "  - `%s` [%s] %s%s\n", lp.ID, dueTag, lp.Title, topicTag)
+		}
+	}
+}
+
+func formatLoopSourceTag(lp OpenLoop, en bool) string {
+	if lp.SourceTopicID == "" {
+		return ""
+	}
+	if en {
+		if lp.SourceTopicTitle != "" {
+			return fmt.Sprintf(" (source topic: %q / topic:%s)", lp.SourceTopicTitle, lp.SourceTopicID)
+		}
+		return fmt.Sprintf(" (topic:%s)", lp.SourceTopicID)
+	}
+	if lp.SourceTopicTitle != "" {
+		return fmt.Sprintf("（来源话题：「%s」/ topic:%s）", lp.SourceTopicTitle, lp.SourceTopicID)
+	}
+	return fmt.Sprintf("（topic:%s）", lp.SourceTopicID)
+}

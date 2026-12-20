@@ -356,7 +356,21 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	ver := strings.TrimSpace(opts.Version)
+	ver, ldflags := resolveDesktopBuildLDFlags(opts)
+	switch opts.Install.Kind {
+	case DesktopKindMacApp:
+		return buildMacDesktopFromSource(opts, tmpDir, ver, ldflags)
+	case DesktopKindWinDir:
+		return buildWinDesktopFromSource(opts, tmpDir, ver, ldflags)
+	case DesktopKindLinuxBin:
+		return buildLinuxDesktopFromSource(opts, tmpDir, ver, ldflags)
+	default:
+		return fmt.Errorf("unsupported desktop install kind: %s", opts.Install.Kind)
+	}
+}
+
+func resolveDesktopBuildLDFlags(opts DesktopSourceOptions) (ver, ldflags string) {
+	ver = strings.TrimSpace(opts.Version)
 	if ver == "" {
 		ver = "dev"
 	}
@@ -368,100 +382,99 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 	if buildDate == "" {
 		buildDate = time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	}
-	ldflags := fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s -X main.buildDate=%s", ver, commit, buildDate)
+	ldflags = fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s -X main.buildDate=%s", ver, commit, buildDate)
+	return ver, ldflags
+}
 
-	switch opts.Install.Kind {
-	case DesktopKindMacApp:
-		if opts.Out != nil {
-			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
-		}
-		desktopBin := filepath.Join(tmpDir, "clowder-desktop")
-		cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
-		cmd.Dir = opts.RepoRoot
-		cmd.Env = append(os.Environ(),
-			"MACOSX_DEPLOYMENT_TARGET=13.0",
-			"CGO_CFLAGS=-mmacosx-version-min=13.0",
-			"CGO_LDFLAGS=-mmacosx-version-min=13.0",
-		)
-		cmd.Stdout = opts.Out
-		cmd.Stderr = opts.Out
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("构建桌面版二进制失败: %w", err)
-		}
-
-		stagedApp := filepath.Join(tmpDir, MacAppName)
-		if err := assembleMacAppBundle(stagedApp, opts.RepoRoot, desktopBin, opts.CLIBinPath, ver); err != nil {
-			return err
-		}
-		if err := ReplaceMacAppBundleAtomic(opts.Install.Path, stagedApp); err != nil {
-			return fmt.Errorf("替换 %s 失败: %w", opts.Install.Path, err)
-		}
-		if opts.Out != nil {
-			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
-		}
-		return nil
-
-	case DesktopKindWinDir:
-		if opts.Out != nil {
-			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
-		}
-		desktopBin := filepath.Join(tmpDir, "clowder-desktop.exe")
-		cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags+" -H windowsgui", "-o", desktopBin, "./cmd/clowder-desktop")
-		cmd.Dir = opts.RepoRoot
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-		cmd.Stdout = opts.Out
-		cmd.Stderr = opts.Out
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("构建 Windows 桌面版失败: %w", err)
-		}
-		items := []fileReplace{{target: opts.Install.Path, src: desktopBin}}
-		if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
-			items = append(items, fileReplace{target: opts.Install.CLIBinPath, src: opts.CLIBinPath})
-		}
-		if err := replaceFilesAtomic(items); err != nil {
-			return fmt.Errorf("更新 Windows 桌面版及同目录 CLI 失败: %w", err)
-		}
-		if opts.Out != nil {
-			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
-		}
-		return nil
-
-	case DesktopKindLinuxBin:
-		if opts.Out != nil {
-			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
-		}
-		desktopBin := filepath.Join(tmpDir, "clowder-desktop")
-		cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
-		cmd.Dir = opts.RepoRoot
-		cmd.Stdout = opts.Out
-		cmd.Stderr = opts.Out
-		if err := cmd.Run(); err != nil {
-			// Fall back to purego build if GTK4 development headers are not installed locally.
-			cmd2 := procutil.Command("go", "build", "-tags", "production,purego", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
-			cmd2.Dir = opts.RepoRoot
-			cmd2.Env = append(os.Environ(), "CGO_ENABLED=0")
-			cmd2.Stdout = opts.Out
-			cmd2.Stderr = opts.Out
-			if err2 := cmd2.Run(); err2 != nil {
-				return fmt.Errorf("构建 Linux 桌面版失败: %w", err)
-			}
-		}
-		if err := ReplaceFileAtomic(opts.Install.Path, desktopBin); err != nil {
-			return fmt.Errorf("替换 %s 失败（若需权限请检查目录写权限）: %w", opts.Install.Path, err)
-		}
-		if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
-			if err := ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath); err != nil {
-				return fmt.Errorf("同步更新同目录 CLI %s 失败: %w", opts.Install.CLIBinPath, err)
-			}
-		}
-		if opts.Out != nil {
-			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
-		}
-		return nil
-
-	default:
-		return fmt.Errorf("unsupported desktop install kind: %s", opts.Install.Kind)
+func buildMacDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags string) error {
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
 	}
+	desktopBin := filepath.Join(tmpDir, "clowder-desktop")
+	cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+	cmd.Dir = opts.RepoRoot
+	cmd.Env = append(os.Environ(),
+		"MACOSX_DEPLOYMENT_TARGET=13.0",
+		"CGO_CFLAGS=-mmacosx-version-min=13.0",
+		"CGO_LDFLAGS=-mmacosx-version-min=13.0",
+	)
+	cmd.Stdout = opts.Out
+	cmd.Stderr = opts.Out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("构建桌面版二进制失败: %w", err)
+	}
+
+	stagedApp := filepath.Join(tmpDir, MacAppName)
+	if err := assembleMacAppBundle(stagedApp, opts.RepoRoot, desktopBin, opts.CLIBinPath, ver); err != nil {
+		return err
+	}
+	if err := ReplaceMacAppBundleAtomic(opts.Install.Path, stagedApp); err != nil {
+		return fmt.Errorf("替换 %s 失败: %w", opts.Install.Path, err)
+	}
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
+	}
+	return nil
+}
+
+func buildWinDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags string) error {
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
+	}
+	desktopBin := filepath.Join(tmpDir, "clowder-desktop.exe")
+	cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags+" -H windowsgui", "-o", desktopBin, "./cmd/clowder-desktop")
+	cmd.Dir = opts.RepoRoot
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	cmd.Stdout = opts.Out
+	cmd.Stderr = opts.Out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("构建 Windows 桌面版失败: %w", err)
+	}
+	items := []fileReplace{{target: opts.Install.Path, src: desktopBin}}
+	if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
+		items = append(items, fileReplace{target: opts.Install.CLIBinPath, src: opts.CLIBinPath})
+	}
+	if err := replaceFilesAtomic(items); err != nil {
+		return fmt.Errorf("更新 Windows 桌面版及同目录 CLI 失败: %w", err)
+	}
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
+	}
+	return nil
+}
+
+func buildLinuxDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags string) error {
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
+	}
+	desktopBin := filepath.Join(tmpDir, "clowder-desktop")
+	cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+	cmd.Dir = opts.RepoRoot
+	cmd.Stdout = opts.Out
+	cmd.Stderr = opts.Out
+	if err := cmd.Run(); err != nil {
+		// Fall back to purego build if GTK4 development headers are not installed locally.
+		cmd2 := procutil.Command("go", "build", "-tags", "production,purego", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+		cmd2.Dir = opts.RepoRoot
+		cmd2.Env = append(os.Environ(), "CGO_ENABLED=0")
+		cmd2.Stdout = opts.Out
+		cmd2.Stderr = opts.Out
+		if err2 := cmd2.Run(); err2 != nil {
+			return fmt.Errorf("构建 Linux 桌面版失败: %w", err)
+		}
+	}
+	if err := ReplaceFileAtomic(opts.Install.Path, desktopBin); err != nil {
+		return fmt.Errorf("替换 %s 失败（若需权限请检查目录写权限）: %w", opts.Install.Path, err)
+	}
+	if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
+		if err := ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath); err != nil {
+			return fmt.Errorf("同步更新同目录 CLI %s 失败: %w", opts.Install.CLIBinPath, err)
+		}
+	}
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
+	}
+	return nil
 }
 
 func assembleMacAppBundle(appPath, repoRoot, desktopBin, cliBin, ver string) error {

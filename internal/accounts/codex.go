@@ -319,64 +319,72 @@ func (m *Manager) probeCodexAccountQuota(ctx context.Context, acc Account, now t
 		return AccountQuota{Error: "凭据缺失或格式无效", ReadAt: &now}, true
 	}
 
-	fetchWham := func(accessTok string) (int, []byte, error) {
-		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		endpoint := strings.TrimRight(m.codexBaseURL, "/") + "/wham/usage"
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+accessTok)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", fmt.Sprintf("codex_cli_rs/0.177.0 (%s; %s)", runtime.GOOS, runtime.GOARCH))
-		if id.AccountID != "" {
-			req.Header.Set("chatgpt-account-id", id.AccountID)
-		}
-
-		resp, err := m.httpClient.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-		return resp.StatusCode, body, nil
+	body, updatedAuth, errQuota, markLapsed := m.fetchCodexWhamWithRefresh(ctx, acc.Auth, id, payload, now)
+	if errQuota != nil {
+		return *errQuota, markLapsed
 	}
-
-	status, body, err := fetchWham(payload.Tokens.AccessToken)
-	if err != nil {
-		return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
-	}
-
-	var updatedAuth []byte
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		if rt := strings.TrimSpace(payload.Tokens.RefreshToken); rt != "" {
-			newRaw, newAccess, permErr, refErr := m.refreshCodexOAuthToken(ctx, acc.Auth, rt)
-			if refErr == nil && newAccess != "" {
-				updatedAuth = newRaw
-				status, body, err = fetchWham(newAccess)
-				if err != nil {
-					return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now, UpdatedAuth: updatedAuth}, false
-				}
-			} else if permErr {
-				return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
-			} else if m.codexTokenURL != "" || m.codexBaseURL == defaultCodexBaseURL {
-				return AccountQuota{Plan: id.Plan, Error: "访问令牌暂需刷新，请稍后重试", ReadAt: &now}, false
-			}
-		}
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
-		}
-	}
-	if status < 200 || status >= 300 {
-		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", status), ReadAt: &now, UpdatedAuth: updatedAuth}, false
-	}
-
 	var data codexWhamUsageResp
 	if err := json.Unmarshal(body, &data); err != nil {
 		return AccountQuota{Error: "无法解析 Codex 额度响应", ReadAt: &now, UpdatedAuth: updatedAuth}, false
 	}
+	return buildCodexQuotaResult(id, data, updatedAuth, now), false
+}
 
+func (m *Manager) fetchCodexWhamRaw(ctx context.Context, accessTok, accountID string) (int, []byte, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	endpoint := strings.TrimRight(m.codexBaseURL, "/") + "/wham/usage"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", fmt.Sprintf("codex_cli_rs/0.177.0 (%s; %s)", runtime.GOOS, runtime.GOARCH))
+	if accountID != "" {
+		req.Header.Set("chatgpt-account-id", accountID)
+	}
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	return resp.StatusCode, body, nil
+}
+
+func (m *Manager) fetchCodexWhamWithRefresh(ctx context.Context, rawAuth json.RawMessage, id codexIdentity, payload codexAuthPayload, now time.Time) ([]byte, []byte, *AccountQuota, bool) {
+	status, body, err := m.fetchCodexWhamRaw(ctx, payload.Tokens.AccessToken, id.AccountID)
+	if err != nil {
+		return nil, nil, &AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
+	}
+	var updatedAuth []byte
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		if rt := strings.TrimSpace(payload.Tokens.RefreshToken); rt != "" {
+			newRaw, newAccess, permErr, refErr := m.refreshCodexOAuthToken(ctx, rawAuth, rt)
+			if refErr == nil && newAccess != "" {
+				updatedAuth = newRaw
+				status, body, err = m.fetchCodexWhamRaw(ctx, newAccess, id.AccountID)
+				if err != nil {
+					return nil, nil, &AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now, UpdatedAuth: updatedAuth}, false
+				}
+			} else if permErr {
+				return nil, nil, &AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+			} else if m.codexTokenURL != "" || m.codexBaseURL == defaultCodexBaseURL {
+				return nil, nil, &AccountQuota{Plan: id.Plan, Error: "访问令牌暂需刷新，请稍后重试", ReadAt: &now}, false
+			}
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, nil, &AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+		}
+	}
+	if status < 200 || status >= 300 {
+		return nil, nil, &AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", status), ReadAt: &now, UpdatedAuth: updatedAuth}, false
+	}
+	return body, updatedAuth, nil, false
+}
+
+func buildCodexQuotaResult(id codexIdentity, data codexWhamUsageResp, updatedAuth []byte, now time.Time) AccountQuota {
 	q := AccountQuota{
 		Plan:        normalizeCodexPlan(data.PlanType),
 		Until:       id.Until,
@@ -401,8 +409,7 @@ func (m *Manager) probeCodexAccountQuota(ctx context.Context, acc Account, now t
 	}
 	if len(q.Windows) == 0 && data.SpendControl != nil && data.SpendControl.IndividualLimit != nil {
 		il := data.SpendControl.IndividualLimit
-		lim := anyFloatVal(il.Limit)
-		used := anyFloatVal(il.Used)
+		lim, used := anyFloatVal(il.Limit), anyFloatVal(il.Used)
 		if lim > 0 && used >= 0 {
 			pct := math.Min(100, math.Max(0, (used/lim)*100))
 			w := QuotaWindow{Name: "月度额度", UsedPercent: math.Round(pct*10) / 10}
@@ -413,7 +420,7 @@ func (m *Manager) probeCodexAccountQuota(ctx context.Context, acc Account, now t
 			q.Windows = append(q.Windows, w)
 		}
 	}
-	return q, false
+	return q
 }
 
 func convertCodexWindow(w codexWhamWindow, now time.Time) QuotaWindow {

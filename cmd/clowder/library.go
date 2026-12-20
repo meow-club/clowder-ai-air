@@ -406,66 +406,12 @@ func runLibraryInstructions(mgr *library.Manager, args []string, in io.Reader, o
 		}
 		return nil
 	}
-	sub := args[0]
-	rest := args[1:]
+	sub, rest := args[0], args[1:]
 	switch sub {
 	case "set":
-		fs := flag.NewFlagSet("library instructions set", flag.ContinueOnError)
-		setID := fs.String("set", library.DefaultSetID, "Instruction set ID")
-		name := fs.String("name", "", "Optional display name")
-		reordered := reorderFlagsFirst(rest, map[string]bool{"--set": true, "-set": true, "--name": true, "-name": true}, nil)
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: clowder library instructions set <file|-> [--set <id>] [--name <title>]")
-		}
-		text, err := readFileOrStdin(fs.Arg(0), in)
-		if err != nil {
-			return err
-		}
-		upd := library.UpdateInstrSetInput{Text: &text}
-		if *name != "" {
-			upd.Name = name
-		}
-		res, err := mgr.UpdateInstructionSet(*setID, upd)
-		if err != nil {
-			return err
-		}
-		return printSyncResult(out, res, false)
+		return runLibraryInstrSet(mgr, rest, in, out)
 	case "add":
-		fs := flag.NewFlagSet("library instructions add", flag.ContinueOnError)
-		file := fs.String("file", "", "File path or - for stdin")
-		agentsFlag := fs.String("agents", "", "Comma-separated agents or all")
-		reordered := reorderFlagsFirst(rest, map[string]bool{"--file": true, "-file": true, "--agents": true, "-agents": true}, nil)
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: clowder library instructions add <name> [--file <file>|-] [--agents a,b...]")
-		}
-		var text string
-		if *file != "" {
-			var err error
-			text, err = readFileOrStdin(*file, in)
-			if err != nil {
-				return err
-			}
-		}
-		var agents []string
-		if *agentsFlag != "" {
-			var err error
-			agents, err = resolveAgentArg(mgr, *agentsFlag, "instructions")
-			if err != nil {
-				return err
-			}
-		}
-		created, res, err := mgr.CreateInstructionSet(fs.Arg(0), text, agents, true)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "已创建指令集 %s (%s)\n", created.Name, created.ID)
-		return printSyncResult(out, res, false)
+		return runLibraryInstrAdd(mgr, rest, in, out)
 	case "toggle":
 		if len(rest) < 2 {
 			return fmt.Errorf("usage: clowder library instructions toggle <id> <on|off>")
@@ -477,36 +423,7 @@ func runLibraryInstructions(mgr *library.Manager, args []string, in io.Reader, o
 		}
 		return printSyncResult(out, res, false)
 	case "agents":
-		fs := flag.NewFlagSet("library instructions agents", flag.ContinueOnError)
-		setID := fs.String("set", "", "Optional specific instruction set ID")
-		reordered := reorderFlagsFirst(rest, map[string]bool{"--set": true, "-set": true}, nil)
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: clowder library instructions agents <a,b...|all|none> [--set <id>]")
-		}
-		agents, err := resolveAgentArg(mgr, fs.Arg(0), "instructions")
-		if err != nil {
-			return err
-		}
-		if *setID != "" {
-			picked := true
-			if strings.EqualFold(fs.Arg(0), "all") {
-				picked = false
-				agents = nil
-			}
-			res, err := mgr.UpdateInstructionSet(*setID, library.UpdateInstrSetInput{Agents: &agents, Picked: &picked})
-			if err != nil {
-				return err
-			}
-			return printSyncResult(out, res, false)
-		}
-		res, err := mgr.SetInstructionAgents(agents)
-		if err != nil {
-			return err
-		}
-		return printSyncResult(out, res, false)
+		return runLibraryInstrAgents(mgr, rest, out)
 	case "restore":
 		if len(rest) < 1 {
 			return fmt.Errorf("usage: clowder library instructions restore <user-profile|commons-db>")
@@ -531,6 +448,100 @@ func runLibraryInstructions(mgr *library.Manager, args []string, in io.Reader, o
 	default:
 		return fmt.Errorf("unknown instructions subcommand %q", sub)
 	}
+}
+
+func runLibraryInstrSet(mgr *library.Manager, rest []string, in io.Reader, out io.Writer) error {
+	fs := flag.NewFlagSet("library instructions set", flag.ContinueOnError)
+	setID := fs.String("set", library.DefaultSetID, "Instruction set ID")
+	name := fs.String("name", "", "Optional display name")
+	reordered := reorderFlagsFirst(rest, map[string]bool{"--set": true, "-set": true, "--name": true, "-name": true}, nil)
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: clowder library instructions set <file|-> [--set <id>] [--name <title>]")
+	}
+	text, err := readFileOrStdin(fs.Arg(0), in)
+	if err != nil {
+		return err
+	}
+	upd := library.UpdateInstrSetInput{Text: &text}
+	if *name != "" {
+		upd.Name = name
+	}
+	res, err := mgr.UpdateInstructionSet(*setID, upd)
+	if err != nil {
+		return err
+	}
+	return printSyncResult(out, res, false)
+}
+
+func runLibraryInstrAdd(mgr *library.Manager, rest []string, in io.Reader, out io.Writer) error {
+	fs := flag.NewFlagSet("library instructions add", flag.ContinueOnError)
+	file := fs.String("file", "", "File path or - for stdin")
+	agentsFlag := fs.String("agents", "", "Comma-separated agents or all")
+	reordered := reorderFlagsFirst(rest, map[string]bool{"--file": true, "-file": true, "--agents": true, "-agents": true}, nil)
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: clowder library instructions add <name> [--file <file>|-] [--agents a,b...]")
+	}
+	var text string
+	if *file != "" {
+		var err error
+		text, err = readFileOrStdin(*file, in)
+		if err != nil {
+			return err
+		}
+	}
+	var agents []string
+	if *agentsFlag != "" {
+		var err error
+		agents, err = resolveAgentArg(mgr, *agentsFlag, "instructions")
+		if err != nil {
+			return err
+		}
+	}
+	created, res, err := mgr.CreateInstructionSet(fs.Arg(0), text, agents, true)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "已创建指令集 %s (%s)\n", created.Name, created.ID)
+	return printSyncResult(out, res, false)
+}
+
+func runLibraryInstrAgents(mgr *library.Manager, rest []string, out io.Writer) error {
+	fs := flag.NewFlagSet("library instructions agents", flag.ContinueOnError)
+	setID := fs.String("set", "", "Optional specific instruction set ID")
+	reordered := reorderFlagsFirst(rest, map[string]bool{"--set": true, "-set": true}, nil)
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: clowder library instructions agents <a,b...|all|none> [--set <id>]")
+	}
+	agents, err := resolveAgentArg(mgr, fs.Arg(0), "instructions")
+	if err != nil {
+		return err
+	}
+	if *setID != "" {
+		picked := true
+		if strings.EqualFold(fs.Arg(0), "all") {
+			picked = false
+			agents = nil
+		}
+		res, err := mgr.UpdateInstructionSet(*setID, library.UpdateInstrSetInput{Agents: &agents, Picked: &picked})
+		if err != nil {
+			return err
+		}
+		return printSyncResult(out, res, false)
+	}
+	res, err := mgr.SetInstructionAgents(agents)
+	if err != nil {
+		return err
+	}
+	return printSyncResult(out, res, false)
 }
 
 type kvSliceFlag map[string]string
@@ -560,77 +571,10 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 		}
 		return nil
 	}
-	sub := args[0]
-	rest := args[1:]
+	sub, rest := args[0], args[1:]
 	switch sub {
 	case "add":
-		fs := flag.NewFlagSet("library mcp add", flag.ContinueOnError)
-		agentsFlag := fs.String("agents", "all", "Comma-separated agents, all, or none")
-		transport := fs.String("transport", "", "stdio | http | sse (auto-detected)")
-		note := fs.String("note", "", "Note")
-		local := fs.Bool("local", false, "Local-only server")
-		envMap := kvSliceFlag{}
-		headerMap := kvSliceFlag{}
-		fs.Var(envMap, "env", "Environment variable KEY=VALUE (repeatable)")
-		fs.Var(headerMap, "header", "HTTP header KEY=VALUE (repeatable)")
-
-		// Split at "--" so command flags aren't parsed as CLI flags
-		var beforeDD, afterDD []string
-		for i, a := range rest {
-			if a == "--" {
-				beforeDD = rest[:i]
-				afterDD = rest[i+1:]
-				break
-			}
-		}
-		if beforeDD == nil {
-			beforeDD = rest
-		}
-		reordered := reorderFlagsFirst(beforeDD, map[string]bool{
-			"--agents": true, "-agents": true,
-			"--transport": true, "-transport": true,
-			"--note": true, "-note": true,
-			"--env": true, "-env": true,
-			"--header": true, "-header": true,
-		}, map[string]bool{"--local": true, "-local": true})
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		pos := append(fs.Args(), afterDD...)
-		if len(pos) < 2 {
-			return fmt.Errorf("usage: clowder library mcp add <name> <url | command args...> [--agents a,b...]")
-		}
-		agents, all := resourceSelection(*agentsFlag)
-		srv := library.MCPServer{
-			Name:      pos[0],
-			Agents:    agents,
-			AllAgents: all,
-			Note:      *note,
-			Local:     *local,
-			Env:       map[string]string(envMap),
-			Headers:   map[string]string(headerMap),
-		}
-		target := pos[1]
-		if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
-			srv.URL = target
-			if *transport == "sse" {
-				srv.Transport = "sse"
-			} else {
-				srv.Transport = "http"
-			}
-		} else {
-			srv.Transport = "stdio"
-			srv.Command = target
-			srv.Args = pos[2:]
-		}
-		if *transport != "" {
-			srv.Transport = *transport
-		}
-		res, err := mgr.UpsertMCP(srv)
-		if err != nil {
-			return err
-		}
-		return printSyncResult(out, res, false)
+		return runLibraryMCPAdd(mgr, rest, out)
 	case "show":
 		if len(rest) < 1 {
 			return fmt.Errorf("usage: clowder library mcp show <name>")
@@ -680,6 +624,66 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 	default:
 		return fmt.Errorf("unknown mcp subcommand %q", sub)
 	}
+}
+
+func runLibraryMCPAdd(mgr *library.Manager, rest []string, out io.Writer) error {
+	fs := flag.NewFlagSet("library mcp add", flag.ContinueOnError)
+	agentsFlag := fs.String("agents", "all", "Comma-separated agents, all, or none")
+	transport := fs.String("transport", "", "stdio | http | sse (auto-detected)")
+	note := fs.String("note", "", "Note")
+	local := fs.Bool("local", false, "Local-only server")
+	envMap := kvSliceFlag{}
+	headerMap := kvSliceFlag{}
+	fs.Var(envMap, "env", "Environment variable KEY=VALUE (repeatable)")
+	fs.Var(headerMap, "header", "HTTP header KEY=VALUE (repeatable)")
+
+	// Split at "--" so command flags aren't parsed as CLI flags
+	beforeDD := rest
+	var afterDD []string
+	for i, a := range rest {
+		if a == "--" {
+			beforeDD = rest[:i]
+			afterDD = rest[i+1:]
+			break
+		}
+	}
+	reordered := reorderFlagsFirst(beforeDD, map[string]bool{
+		"--agents": true, "-agents": true, "--transport": true, "-transport": true,
+		"--note": true, "-note": true, "--env": true, "-env": true, "--header": true, "-header": true,
+	}, map[string]bool{"--local": true, "-local": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	pos := append(fs.Args(), afterDD...)
+	if len(pos) < 2 {
+		return fmt.Errorf("usage: clowder library mcp add <name> <url | command args...> [--agents a,b...]")
+	}
+	agents, all := resourceSelection(*agentsFlag)
+	srv := library.MCPServer{
+		Name: pos[0], Agents: agents, AllAgents: all, Note: *note, Local: *local,
+		Env: map[string]string(envMap), Headers: map[string]string(headerMap),
+	}
+	target := pos[1]
+	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+		srv.URL = target
+		if *transport == "sse" {
+			srv.Transport = "sse"
+		} else {
+			srv.Transport = "http"
+		}
+	} else {
+		srv.Transport = "stdio"
+		srv.Command = target
+		srv.Args = pos[2:]
+	}
+	if *transport != "" {
+		srv.Transport = *transport
+	}
+	res, err := mgr.UpsertMCP(srv)
+	if err != nil {
+		return err
+	}
+	return printSyncResult(out, res, false)
 }
 
 func runLibraryMCPRouter(mgr *library.Manager, args []string, out io.Writer) error {

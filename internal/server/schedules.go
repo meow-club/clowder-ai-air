@@ -169,13 +169,31 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	recomputeNext, err := applySchedulePatch(&cur, in)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := recomputeScheduleNextRun(&cur, recomputeNext); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
+	updated, err := s.store.UpdateSchedule(r.Context(), cur)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.publishSchedulesChanged()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 	recomputeNext := false
 	if in.Name != nil {
 		cur.Name = strings.TrimSpace(*in.Name)
 		if cur.Name == "" {
-			writeErr(w, http.StatusBadRequest, errors.New("任务名称不能为空"))
-			return
+			return false, errors.New("任务名称不能为空")
 		}
 	}
 	if in.CronExpr != nil {
@@ -198,8 +216,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if in.Prompt != nil {
 		cur.Prompt = strings.TrimSpace(*in.Prompt)
 		if cur.Prompt == "" {
-			writeErr(w, http.StatusBadRequest, errors.New("执行指令不能为空"))
-			return
+			return false, errors.New("执行指令不能为空")
 		}
 	}
 	if in.CheckCmd != nil {
@@ -243,28 +260,24 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			cur.NextRunAt = nil
 		}
 	}
+	return recomputeNext, nil
+}
 
+func recomputeScheduleNextRun(cur *store.Schedule, recomputeNext bool) error {
 	if cur.Enabled && (recomputeNext || cur.NextRunAt == nil) {
 		next, cErr := scheduler.ComputeNextRun(cur.CronExpr, cur.Timezone, time.Now().UTC())
 		if cErr != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("Cron 表达式无效: %w", cErr))
-			return
+			return fmt.Errorf("Cron 表达式无效: %w", cErr)
 		}
 		cur.NextRunAt = &next
-	} else if !cur.Enabled {
+		return nil
+	}
+	if !cur.Enabled {
 		if _, cErr := scheduler.ParseCron(cur.CronExpr); cErr != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("Cron 表达式无效: %w", cErr))
-			return
+			return fmt.Errorf("Cron 表达式无效: %w", cErr)
 		}
 	}
-
-	updated, err := s.store.UpdateSchedule(r.Context(), cur)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.publishSchedulesChanged()
-	writeJSON(w, http.StatusOK, updated)
+	return nil
 }
 
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {

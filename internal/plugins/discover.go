@@ -124,32 +124,8 @@ func (m *Manager) Discover(ctx context.Context, opts DiscoverOptions) DiscoverRe
 
 	// 1. Fast path: fresh cache.
 	if !opts.Refresh && !opts.Direct {
-		st.mu.Lock()
-		if st.cached != nil && now.Sub(st.cachedAt) < discoverTTL {
-			cp := cloneDiscoverSlice(st.cached.Plugins)
-			src := st.cached.Source
-			upd := st.cached.UpdatedAt
-			st.mu.Unlock()
-			return DiscoverResponse{
-				Topic:     DiscoverTopic,
-				Source:    src,
-				UpdatedAt: upd,
-				Plugins:   m.annotateInstalled(cp),
-			}
-		}
-		st.mu.Unlock()
-
-		if disk, modTime, ok := m.readDiscoverCache(); ok && now.Sub(modTime) < discoverTTL {
-			st.mu.Lock()
-			st.cached = &disk
-			st.cachedAt = modTime
-			st.mu.Unlock()
-			return DiscoverResponse{
-				Topic:     DiscoverTopic,
-				Source:    "cache",
-				UpdatedAt: disk.UpdatedAt,
-				Plugins:   m.annotateInstalled(disk.Plugins),
-			}
+		if resp, ok := m.tryFreshDiscoverCache(st, now); ok {
+			return resp
 		}
 	}
 
@@ -160,22 +136,8 @@ func (m *Manager) Discover(ctx context.Context, opts DiscoverOptions) DiscoverRe
 	if !opts.Direct && !strings.EqualFold(strings.TrimSpace(os.Getenv("CLOWDER_PLUGIN_CATALOG")), "off") {
 		list, genAt, err := fetchDiscoverCatalog(ctx, client, now)
 		if err == nil {
-			upd := genAt
-			if upd == "" {
-				upd = now.Format(time.RFC3339)
-			}
-			cacheDoc := discoverDiskCache{Source: "catalog", UpdatedAt: upd, Plugins: list}
-			st.mu.Lock()
-			st.cached = &cacheDoc
-			st.cachedAt = now
-			st.mu.Unlock()
-			m.writeDiscoverCache(cacheDoc)
-			return DiscoverResponse{
-				Topic:     DiscoverTopic,
-				Source:    "catalog",
-				UpdatedAt: upd,
-				Plugins:   m.annotateInstalled(cloneDiscoverSlice(list)),
-			}
+			upd := firstNonEmpty(genAt, now.Format(time.RFC3339))
+			return m.storeAndBuildDiscoverResponse(st, now, "catalog", upd, list)
 		}
 		catalogErr = err
 	}
@@ -183,19 +145,7 @@ func (m *Manager) Discover(ctx context.Context, opts DiscoverOptions) DiscoverRe
 	// 3. Fallback: direct GitHub Search API + raw manifest inspection.
 	list, ghErr := fetchDiscoverFromGitHub(ctx, client, st, now)
 	if ghErr == nil {
-		upd := now.Format(time.RFC3339)
-		cacheDoc := discoverDiskCache{Source: "github", UpdatedAt: upd, Plugins: list}
-		st.mu.Lock()
-		st.cached = &cacheDoc
-		st.cachedAt = now
-		st.mu.Unlock()
-		m.writeDiscoverCache(cacheDoc)
-		return DiscoverResponse{
-			Topic:     DiscoverTopic,
-			Source:    "github",
-			UpdatedAt: upd,
-			Plugins:   m.annotateInstalled(cloneDiscoverSlice(list)),
-		}
+		return m.storeAndBuildDiscoverResponse(st, now, "github", now.Format(time.RFC3339), list)
 	}
 
 	// 4. Both failed: return stale disk/memory cache honestly with error message.
@@ -205,19 +155,43 @@ func (m *Manager) Discover(ctx context.Context, opts DiscoverOptions) DiscoverRe
 	}
 	if disk, _, ok := m.readDiscoverCache(); ok && len(disk.Plugins) > 0 {
 		return DiscoverResponse{
-			Topic:     DiscoverTopic,
-			Source:    "cache",
-			UpdatedAt: disk.UpdatedAt,
-			Stale:     true,
-			Error:     combinedErr,
-			Plugins:   m.annotateInstalled(disk.Plugins),
+			Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt,
+			Stale: true, Error: combinedErr, Plugins: m.annotateInstalled(disk.Plugins),
 		}
 	}
+	return DiscoverResponse{Topic: DiscoverTopic, Source: "github", Error: combinedErr, Plugins: []DiscoveredPlugin{}}
+}
+
+func (m *Manager) tryFreshDiscoverCache(st *discoverState, now time.Time) (DiscoverResponse, bool) {
+	st.mu.Lock()
+	if st.cached != nil && now.Sub(st.cachedAt) < discoverTTL {
+		cp := cloneDiscoverSlice(st.cached.Plugins)
+		src, upd := st.cached.Source, st.cached.UpdatedAt
+		st.mu.Unlock()
+		return DiscoverResponse{Topic: DiscoverTopic, Source: src, UpdatedAt: upd, Plugins: m.annotateInstalled(cp)}, true
+	}
+	st.mu.Unlock()
+
+	if disk, modTime, ok := m.readDiscoverCache(); ok && now.Sub(modTime) < discoverTTL {
+		st.mu.Lock()
+		st.cached = &disk
+		st.cachedAt = modTime
+		st.mu.Unlock()
+		return DiscoverResponse{Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt, Plugins: m.annotateInstalled(disk.Plugins)}, true
+	}
+	return DiscoverResponse{}, false
+}
+
+func (m *Manager) storeAndBuildDiscoverResponse(st *discoverState, now time.Time, source, upd string, list []DiscoveredPlugin) DiscoverResponse {
+	cacheDoc := discoverDiskCache{Source: source, UpdatedAt: upd, Plugins: list}
+	st.mu.Lock()
+	st.cached = &cacheDoc
+	st.cachedAt = now
+	st.mu.Unlock()
+	m.writeDiscoverCache(cacheDoc)
 	return DiscoverResponse{
-		Topic:   DiscoverTopic,
-		Source:  "github",
-		Error:   combinedErr,
-		Plugins: []DiscoveredPlugin{},
+		Topic: DiscoverTopic, Source: source, UpdatedAt: upd,
+		Plugins: m.annotateInstalled(cloneDiscoverSlice(list)),
 	}
 }
 
@@ -381,32 +355,29 @@ func sanitizeDiscoveredEntry(it DiscoveredPlugin, builtins map[string]bool) (Dis
 	return it, true
 }
 
-func fetchDiscoverFromGitHub(ctx context.Context, client *http.Client, st *discoverState, now time.Time) ([]DiscoveredPlugin, error) {
-	type ghRepo struct {
-		FullName      string `json:"full_name"`
-		HTMLURL       string `json:"html_url"`
-		Description   string `json:"description"`
-		Stars         int    `json:"stargazers_count"`
-		DefaultBranch string `json:"default_branch"`
-		PushedAt      string `json:"pushed_at"`
-		Owner         struct {
-			Login     string `json:"login"`
-			AvatarURL string `json:"avatar_url"`
-		} `json:"owner"`
-		License *struct {
-			SPDX string `json:"spdx_id"`
-		} `json:"license"`
-	}
+type discoverGHRepo struct {
+	FullName      string `json:"full_name"`
+	HTMLURL       string `json:"html_url"`
+	Description   string `json:"description"`
+	Stars         int    `json:"stargazers_count"`
+	DefaultBranch string `json:"default_branch"`
+	PushedAt      string `json:"pushed_at"`
+	Owner         struct {
+		Login     string `json:"login"`
+		AvatarURL string `json:"avatar_url"`
+	} `json:"owner"`
+	License *struct {
+		SPDX string `json:"spdx_id"`
+	} `json:"license"`
+}
 
-	var repos []ghRepo
+func searchGitHubPluginRepos(ctx context.Context, client *http.Client) ([]discoverGHRepo, error) {
+	var repos []discoverGHRepo
 	seen := map[string]bool{}
 	for page := 1; page <= 3; page++ {
 		q := url.Values{
-			"q":        {"topic:" + DiscoverTopic + " archived:false fork:false"},
-			"sort":     {"stars"},
-			"order":    {"desc"},
-			"per_page": {"100"},
-			"page":     {strconv.Itoa(page)},
+			"q": {"topic:" + DiscoverTopic + " archived:false fork:false"}, "sort": {"stars"},
+			"order": {"desc"}, "per_page": {"100"}, "page": {strconv.Itoa(page)},
 		}
 		searchURL := strings.TrimRight(discoverGitHubAPI, "/") + "/search/repositories?" + q.Encode()
 		tctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -416,8 +387,8 @@ func fetchDiscoverFromGitHub(ctx context.Context, client *http.Client, st *disco
 			return nil, err
 		}
 		var pageDoc struct {
-			Total int      `json:"total_count"`
-			Items []ghRepo `json:"items"`
+			Total int              `json:"total_count"`
+			Items []discoverGHRepo `json:"items"`
 		}
 		if err := json.Unmarshal(raw, &pageDoc); err != nil {
 			return nil, err
@@ -434,7 +405,14 @@ func fetchDiscoverFromGitHub(ctx context.Context, client *http.Client, st *disco
 			break
 		}
 	}
+	return repos, nil
+}
 
+func fetchDiscoverFromGitHub(ctx context.Context, client *http.Client, st *discoverState, now time.Time) ([]DiscoveredPlugin, error) {
+	repos, err := searchGitHubPluginRepos(ctx, client)
+	if err != nil {
+		return nil, err
+	}
 	builtins := builtinIDSet()
 	var (
 		outMu sync.Mutex
@@ -442,7 +420,6 @@ func fetchDiscoverFromGitHub(ctx context.Context, client *http.Client, st *disco
 		wg    sync.WaitGroup
 		sem   = make(chan struct{}, 8)
 	)
-
 	for _, r := range repos {
 		repo := r
 		wg.Add(1)
@@ -450,54 +427,46 @@ func fetchDiscoverFromGitHub(ctx context.Context, client *http.Client, st *disco
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-
-			memoKey := strings.ToLower(repo.FullName) + "@" + repo.PushedAt
-			st.mu.Lock()
-			memo, hasMemo := st.repoMemo[memoKey]
-			st.mu.Unlock()
-			if hasMemo && !memo.soon {
-				outMu.Lock()
-				out = append(out, memo.plugins...)
-				outMu.Unlock()
-				return
-			}
-
-			branch := firstNonEmpty(repo.DefaultBranch, "main")
-			license := ""
-			if repo.License != nil && repo.License.SPDX != "" && repo.License.SPDX != "NOASSERTION" {
-				license = repo.License.SPDX
-			}
-			base := DiscoveredPlugin{
-				Repo:          repo.FullName,
-				RepoURL:       "https://github.com/" + repo.FullName,
-				Source:        "https://github.com/" + repo.FullName + ".git",
-				DefaultBranch: branch,
-				Owner:         firstNonEmpty(repo.Owner.Login, strings.Split(repo.FullName, "/")[0]),
-				OwnerAvatar:   repo.Owner.AvatarURL,
-				Stars:         repo.Stars,
-				License:       license,
-				PushedAt:      repo.PushedAt,
-				Official:      strings.EqualFold(repo.FullName, OfficialPluginsRepo),
-			}
-
-			found := inspectGitHubRepoPlugins(ctx, client, base, repo.Description, builtins)
-			isSoon := false
-			if pushed, err := time.Parse(time.RFC3339, repo.PushedAt); err == nil {
-				isSoon = now.Sub(pushed) < discoverRawFresh
-			}
-			st.mu.Lock()
-			st.repoMemo[memoKey] = discoverRepoMemo{plugins: found, soon: isSoon}
-			st.mu.Unlock()
-
+			found := inspectOrCachedGHRepo(ctx, client, st, repo, builtins, now)
 			outMu.Lock()
 			out = append(out, found...)
 			outMu.Unlock()
 		}()
 	}
 	wg.Wait()
-
 	sortDiscoveredPlugins(out)
 	return out, nil
+}
+
+func inspectOrCachedGHRepo(ctx context.Context, client *http.Client, st *discoverState, repo discoverGHRepo, builtins map[string]bool, now time.Time) []DiscoveredPlugin {
+	memoKey := strings.ToLower(repo.FullName) + "@" + repo.PushedAt
+	st.mu.Lock()
+	memo, hasMemo := st.repoMemo[memoKey]
+	st.mu.Unlock()
+	if hasMemo && !memo.soon {
+		return memo.plugins
+	}
+	license := ""
+	if repo.License != nil && repo.License.SPDX != "" && repo.License.SPDX != "NOASSERTION" {
+		license = repo.License.SPDX
+	}
+	base := DiscoveredPlugin{
+		Repo: repo.FullName, RepoURL: "https://github.com/" + repo.FullName,
+		Source: "https://github.com/" + repo.FullName + ".git",
+		DefaultBranch: firstNonEmpty(repo.DefaultBranch, "main"),
+		Owner: firstNonEmpty(repo.Owner.Login, strings.Split(repo.FullName, "/")[0]),
+		OwnerAvatar: repo.Owner.AvatarURL, Stars: repo.Stars, License: license,
+		PushedAt: repo.PushedAt, Official: strings.EqualFold(repo.FullName, OfficialPluginsRepo),
+	}
+	found := inspectGitHubRepoPlugins(ctx, client, base, repo.Description, builtins)
+	isSoon := false
+	if pushed, err := time.Parse(time.RFC3339, repo.PushedAt); err == nil {
+		isSoon = now.Sub(pushed) < discoverRawFresh
+	}
+	st.mu.Lock()
+	st.repoMemo[memoKey] = discoverRepoMemo{plugins: found, soon: isSoon}
+	st.mu.Unlock()
+	return found
 }
 
 func inspectGitHubRepoPlugins(ctx context.Context, client *http.Client, base DiscoveredPlugin, repoDesc string, builtins map[string]bool) []DiscoveredPlugin {

@@ -128,204 +128,6 @@ func AllSpecs() []Spec {
 	return out
 }
 
-func builtinSpecDefs() map[string]Spec {
-	return map[string]Spec{
-		"claude": {
-			NPM:         []string{"@anthropic-ai/claude-code"},
-			Brew:        []string{"claude-code", "claude-code@latest"},
-			BrewCask:    true,
-			WinGet:      []string{"Anthropic.ClaudeCode"},
-			Scripts:     true,
-			InstallHint: "curl -fsSL https://claude.ai/install.sh | bash",
-			InstallURL:  "https://code.claude.com/docs/en/setup",
-			InstallScript: &InstallScript{
-				Unix:    "curl -fsSL https://claude.ai/install.sh | bash",
-				Windows: "irm https://claude.ai/install.ps1 | iex",
-				Source:  "claude.ai",
-			},
-			NativeInstall: installClaudeNative,
-			NativeSupportsOS: func(goos, goarch string) bool {
-				_, err := claudeReleasePlatform(goos, goarch, false)
-				return err == nil
-			},
-			NativeSource: "downloads.claude.ai",
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "/.local/share/claude/versions/") ||
-					strings.Contains(lower, "/.claude/local/") ||
-					strings.HasSuffix(lower, "/.local/bin/claude.exe") {
-					return []string{bin, "update"}
-				}
-				return nil
-			},
-		},
-		"codex": {
-			NPM:         []string{"@openai/codex"},
-			Brew:        []string{"codex"},
-			BrewCask:    true,
-			WinGet:      []string{"OpenAI.Codex"},
-			InstallHint: "npm install -g @openai/codex",
-			InstallURL:  "https://github.com/openai/codex",
-			InstallScript: &InstallScript{
-				Unix:    "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-				Windows: "irm https://chatgpt.com/codex/install.ps1 | iex",
-				Source:  "chatgpt.com",
-			},
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.HasSuffix(lower, "/programs/openai/codex/bin/codex.exe") {
-					home, _ := os.UserHomeDir()
-					if info, err := os.Stat(filepath.Join(home, ".codex", "packages", "standalone")); home != "" && err == nil && info.IsDir() {
-						return []string{bin, "update"}
-					}
-				}
-				if strings.Contains(lower, "/.codex/packages/standalone/") {
-					return []string{bin, "update"}
-				}
-				return nil
-			},
-		},
-		"antigravity": {
-			// Antigravity CLI installs into %LOCALAPPDATA%/agy/bin/agy.exe (Windows)
-			// or ~/.local/bin/agy (Unix) and supports `agy update` self-upgrades.
-			InstallHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-			InstallURL:  "https://antigravity.google/download",
-			InstallScript: &InstallScript{
-				Unix:    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-				Windows: "irm https://antigravity.google/cli/install.ps1 | iex",
-				Source:  "antigravity.google",
-			},
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.HasSuffix(lower, "/agy/bin/agy.exe") ||
-					strings.HasSuffix(lower, "/.local/bin/agy") {
-					return []string{bin, "update"}
-				}
-				return nil
-			},
-			LatestFunc: fetchAntigravityLatest,
-		},
-		"pi": {
-			NPM:         []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"},
-			Brew:        []string{"pi-coding-agent"},
-			InstallHint: "npm install -g @earendil-works/pi-coding-agent",
-			InstallURL:  "https://github.com/badlogic/pi-mono",
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "/.pi/agent/bin/") || strings.Contains(lower, "/.pi/agent/install/") {
-					return []string{bin, "update", "self"}
-				}
-				return nil
-			},
-		},
-		"kimi": {
-			PyPI:        "kimi-cli",
-			InstallHint: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
-			InstallURL:  "https://code.kimi.com",
-			InstallScript: &InstallScript{
-				Unix:    "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
-				Windows: "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
-				Source:  "code.kimi.com",
-			},
-			SelfCmd: func(bin, realSlash string) []string {
-				if !runtime.IsKimiNativeInstallPath(realSlash) {
-					return nil
-				}
-				return []string{bin, "upgrade", "--yes"}
-			},
-			LatestFunc: fetchKimiLatest,
-		},
-		"opencode": {
-			NPM:         []string{"@opencode/cli", "opencode-ai"},
-			Brew:        []string{"opencode", "opencode-v2"},
-			Scripts:     true,
-			Target:      true,
-			InstallHint: "curl -fsSL https://opencode.ai/v2/install | bash",
-			InstallURL:  "https://opencode.ai/docs",
-			InstallScript: &InstallScript{
-				Unix:   "curl -fsSL https://opencode.ai/v2/install | bash",
-				Source: "opencode.ai",
-			},
-			LinePackage: func(v string) string {
-				v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-				if v == "" {
-					return ""
-				}
-				majorStr, _, _ := strings.Cut(v, ".")
-				n, err := strconv.Atoi(majorStr)
-				if err != nil {
-					return ""
-				}
-				if n < 2 {
-					return "opencode-ai"
-				}
-				return "@opencode/cli"
-			},
-			SelfCmd: func(bin, realSlash string) []string {
-				if strings.Contains(strings.ToLower(realSlash), "/.opencode/bin/") {
-					return []string{bin, "upgrade"}
-				}
-				return nil
-			},
-		},
-		"deepseek": {
-			NPM:         []string{"@deepseek-ai/dsh"},
-			InstallHint: "npm install -g @deepseek-ai/dsh",
-			InstallURL:  "https://github.com/deepseek-ai",
-		},
-		"grok": {
-			Brew:        []string{"grok-build"},
-			InstallHint: "curl -fsSL https://x.ai/cli/install.sh | sh",
-			InstallURL:  "https://x.ai/cli",
-			InstallScript: &InstallScript{
-				Unix:    "curl -fsSL https://x.ai/cli/install.sh | sh",
-				Windows: "irm https://x.ai/cli/install.ps1 | iex",
-				Source:  "x.ai",
-			},
-			NativeInstall: installGrokNative,
-			NativeSupportsOS: func(goos, goarch string) bool {
-				_, err := grokReleasePlatform(goos, goarch)
-				return err == nil
-			},
-			NativeSource: "x.ai",
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "/.grok/bin/") || strings.Contains(lower, "/.grok/downloads/") {
-					return []string{bin, "update"}
-				}
-				return nil
-			},
-			LatestFunc: fetchGrokLatest,
-		},
-		"devin": {
-			configureSelf: configureDevin,
-			LatestFunc:    fetchDevinLatest,
-			InstallHint:   "curl -fsSL https://cli.devin.ai/install.sh | bash",
-			InstallURL:    "https://cli.devin.ai",
-			InstallScript: &InstallScript{
-				Unix:          "curl -fsSL https://cli.devin.ai/install.sh | bash",
-				Windows:       "irm https://static.devin.ai/cli/setup.ps1 | iex",
-				Source:        "cli.devin.ai",
-				EndsWithSetup: true,
-			},
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "/devin/cli/_versions/") || strings.Contains(lower, "/.local/share/devin/cli/") ||
-					strings.Contains(lower, "/appdata/local/devin/cli/") {
-					return []string{bin, "update"}
-				}
-				return nil
-			},
-		},
-		"gemini": {
-			NPM:         []string{"@google/gemini-cli"},
-			Brew:        []string{"gemini-cli"},
-			InstallHint: "npm install -g @google/gemini-cli",
-			InstallURL:  "https://github.com/google-gemini/gemini-cli",
-		},
-	}
-}
-
 // InstallPlan describes how an installed CLI can be checked and upgraded.
 type InstallPlan struct {
 	Via       string   // "self" | "brew" | "winget" | "npm" | "bun" | "pnpm" | "uv" | "pipx"
@@ -343,6 +145,237 @@ type InstallPlan struct {
 	DisplayCmd string
 	UpgradeFn  func(context.Context, *http.Client, func(string, int)) error
 	LatestFn   func(ctx context.Context, client *http.Client) (string, error)
+}
+
+func builtinSpecDefs() map[string]Spec {
+	defs := map[string]Spec{
+		"claude":      claudeSpecDef(),
+		"codex":       codexSpecDef(),
+		"antigravity": antigravitySpecDef(),
+		"pi":          piSpecDef(),
+		"kimi":        kimiSpecDef(),
+		"opencode":    opencodeSpecDef(),
+		"deepseek": {
+			NPM:         []string{"@deepseek-ai/dsh"},
+			InstallHint: "npm install -g @deepseek-ai/dsh",
+			InstallURL:  "https://github.com/deepseek-ai",
+		},
+		"grok":  grokSpecDef(),
+		"devin": devinSpecDef(),
+		"gemini": {
+			NPM:         []string{"@google/gemini-cli"},
+			Brew:        []string{"gemini-cli"},
+			InstallHint: "npm install -g @google/gemini-cli",
+			InstallURL:  "https://github.com/google-gemini/gemini-cli",
+		},
+	}
+	return defs
+}
+
+func claudeSpecDef() Spec {
+	return Spec{
+		NPM:         []string{"@anthropic-ai/claude-code"},
+		Brew:        []string{"claude-code", "claude-code@latest"},
+		BrewCask:    true,
+		WinGet:      []string{"Anthropic.ClaudeCode"},
+		Scripts:     true,
+		InstallHint: "curl -fsSL https://claude.ai/install.sh | bash",
+		InstallURL:  "https://code.claude.com/docs/en/setup",
+		InstallScript: &InstallScript{
+			Unix:    "curl -fsSL https://claude.ai/install.sh | bash",
+			Windows: "irm https://claude.ai/install.ps1 | iex",
+			Source:  "claude.ai",
+		},
+		NativeInstall: installClaudeNative,
+		NativeSupportsOS: func(goos, goarch string) bool {
+			_, err := claudeReleasePlatform(goos, goarch, false)
+			return err == nil
+		},
+		NativeSource: "downloads.claude.ai",
+		SelfCmd: func(bin, realSlash string) []string {
+			lower := strings.ToLower(realSlash)
+			if strings.Contains(lower, "/.local/share/claude/versions/") ||
+				strings.Contains(lower, "/.claude/local/") ||
+				strings.HasSuffix(lower, "/.local/bin/claude.exe") {
+				return []string{bin, "update"}
+			}
+			return nil
+		},
+	}
+}
+
+func codexSpecDef() Spec {
+	return Spec{
+		NPM:         []string{"@openai/codex"},
+		Brew:        []string{"codex"},
+		BrewCask:    true,
+		WinGet:      []string{"OpenAI.Codex"},
+		InstallHint: "npm install -g @openai/codex",
+		InstallURL:  "https://github.com/openai/codex",
+		InstallScript: &InstallScript{
+			Unix:    "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+			Windows: "irm https://chatgpt.com/codex/install.ps1 | iex",
+			Source:  "chatgpt.com",
+		},
+		SelfCmd: func(bin, realSlash string) []string {
+			lower := strings.ToLower(realSlash)
+			if strings.HasSuffix(lower, "/programs/openai/codex/bin/codex.exe") {
+				home, _ := os.UserHomeDir()
+				if info, err := os.Stat(filepath.Join(home, ".codex", "packages", "standalone")); home != "" && err == nil && info.IsDir() {
+					return []string{bin, "update"}
+				}
+			}
+			if strings.Contains(lower, "/.codex/packages/standalone/") {
+				return []string{bin, "update"}
+			}
+			return nil
+		},
+	}
+}
+
+func antigravitySpecDef() Spec {
+	// Antigravity CLI installs into %LOCALAPPDATA%/agy/bin/agy.exe (Windows)
+	// or ~/.local/bin/agy (Unix) and supports `agy update` self-upgrades.
+	return Spec{
+		InstallHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+		InstallURL:  "https://antigravity.google/download",
+		InstallScript: &InstallScript{
+			Unix:    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+			Windows: "irm https://antigravity.google/cli/install.ps1 | iex",
+			Source:  "antigravity.google",
+		},
+		SelfCmd: func(bin, realSlash string) []string {
+			lower := strings.ToLower(realSlash)
+			if strings.HasSuffix(lower, "/agy/bin/agy.exe") ||
+				strings.HasSuffix(lower, "/.local/bin/agy") {
+				return []string{bin, "update"}
+			}
+			return nil
+		},
+		LatestFunc: fetchAntigravityLatest,
+	}
+}
+
+func piSpecDef() Spec {
+	return Spec{
+		NPM:         []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"},
+		Brew:        []string{"pi-coding-agent"},
+		InstallHint: "npm install -g @earendil-works/pi-coding-agent",
+		InstallURL:  "https://github.com/badlogic/pi-mono",
+		SelfCmd: func(bin, realSlash string) []string {
+			lower := strings.ToLower(realSlash)
+			if strings.Contains(lower, "/.pi/agent/bin/") || strings.Contains(lower, "/.pi/agent/install/") {
+				return []string{bin, "update", "self"}
+			}
+			return nil
+		},
+	}
+}
+
+func kimiSpecDef() Spec {
+	return Spec{
+		PyPI:        "kimi-cli",
+		InstallHint: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+		InstallURL:  "https://code.kimi.com",
+		InstallScript: &InstallScript{
+			Unix:    "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+			Windows: "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+			Source:  "code.kimi.com",
+		},
+		SelfCmd: func(bin, realSlash string) []string {
+			if !runtime.IsKimiNativeInstallPath(realSlash) {
+				return nil
+			}
+			return []string{bin, "upgrade", "--yes"}
+		},
+		LatestFunc: fetchKimiLatest,
+	}
+}
+
+func opencodeSpecDef() Spec {
+	return Spec{
+		NPM:         []string{"@opencode/cli", "opencode-ai"},
+		Brew:        []string{"opencode", "opencode-v2"},
+		Scripts:     true,
+		Target:      true,
+		InstallHint: "curl -fsSL https://opencode.ai/v2/install | bash",
+		InstallURL:  "https://opencode.ai/docs",
+		InstallScript: &InstallScript{
+			Unix:   "curl -fsSL https://opencode.ai/v2/install | bash",
+			Source: "opencode.ai",
+		},
+		LinePackage: func(v string) string {
+			v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+			if v == "" {
+				return ""
+			}
+			majorStr, _, _ := strings.Cut(v, ".")
+			n, err := strconv.Atoi(majorStr)
+			if err != nil {
+				return ""
+			}
+			if n < 2 {
+				return "opencode-ai"
+			}
+			return "@opencode/cli"
+		},
+		SelfCmd: func(bin, realSlash string) []string {
+			if strings.Contains(strings.ToLower(realSlash), "/.opencode/bin/") {
+				return []string{bin, "upgrade"}
+			}
+			return nil
+		},
+	}
+}
+
+func grokSpecDef() Spec {
+	return Spec{
+		Brew:        []string{"grok-build"},
+		InstallHint: "curl -fsSL https://x.ai/cli/install.sh | sh",
+		InstallURL:  "https://x.ai/cli",
+		InstallScript: &InstallScript{
+			Unix:    "curl -fsSL https://x.ai/cli/install.sh | sh",
+			Windows: "irm https://x.ai/cli/install.ps1 | iex",
+			Source:  "x.ai",
+		},
+		NativeInstall: installGrokNative,
+		NativeSupportsOS: func(goos, goarch string) bool {
+			_, err := grokReleasePlatform(goos, goarch)
+			return err == nil
+		},
+		NativeSource: "x.ai",
+		SelfCmd: func(bin, realSlash string) []string {
+			lower := strings.ToLower(realSlash)
+			if strings.Contains(lower, "/.grok/bin/") || strings.Contains(lower, "/.grok/downloads/") {
+				return []string{bin, "update"}
+			}
+			return nil
+		},
+		LatestFunc: fetchGrokLatest,
+	}
+}
+
+func devinSpecDef() Spec {
+	return Spec{
+		configureSelf: configureDevin,
+		LatestFunc:    fetchDevinLatest,
+		InstallHint:   "curl -fsSL https://cli.devin.ai/install.sh | bash",
+		InstallURL:    "https://cli.devin.ai",
+		InstallScript: &InstallScript{
+			Unix:          "curl -fsSL https://cli.devin.ai/install.sh | bash",
+			Windows:       "irm https://static.devin.ai/cli/setup.ps1 | iex",
+			Source:        "cli.devin.ai",
+			EndsWithSetup: true,
+		},
+		SelfCmd: func(bin, realSlash string) []string {
+			lower := strings.ToLower(realSlash)
+			if strings.Contains(lower, "/devin/cli/_versions/") || strings.Contains(lower, "/.local/share/devin/cli/") ||
+				strings.Contains(lower, "/appdata/local/devin/cli/") {
+				return []string{bin, "update"}
+			}
+			return nil
+		},
+	}
 }
 
 // CommandString formats the upgrade command as a user would type it.

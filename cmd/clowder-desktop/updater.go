@@ -344,56 +344,66 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	if err != nil {
-		snap := u.updateStatus(func(st *updater.UpdateStatus) {
-			st.CheckedAt = nowStr
-			st.Channel = channel
-			if st.Available {
-				st.State = updater.UpdateStateAvailable
-			} else {
-				st.State = updater.UpdateStateError
-			}
-			st.Error = err.Error()
-		})
-		if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
-			u.showErrorDialog(dt("检查更新失败", "Update Check Failed"), err.Error())
-		} else if !interactive {
-			log.Printf("auto-update check skipped: %v", err)
-		}
-		return snap
+		return u.handleCheckSyncError(channel, nowStr, interactive, err)
 	}
-
 	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
 	if !hasUpdate {
-		releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(u.apiBase, u.repo, u.currentVersion, rel, channel, false)
-		snap := u.updateStatus(func(st *updater.UpdateStatus) {
-			st.CheckedAt = nowStr
-			st.Channel = channel
-			st.State = updater.UpdateStateUpToDate
-			st.Available = false
-			st.LatestVersion = rel.TagName
-			st.LatestPrerelease = isPre
-			st.ReleaseName = strings.TrimSpace(rel.Name)
-			st.ReleaseBody = releaseBody
-			st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
-			st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-			st.Releases = releaseNotes
-			st.CanSelfUpdate = false
-			st.UnsupportedReason = ""
-			st.WorkingTopics = nil
-			st.Error = ""
-		})
-		if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
-			u.showInfoDialog(
-				dt("已是最新版本", "You're Up to Date"),
-				dt(
-					fmt.Sprintf("当前已是最新版本 %s（%s）。", rel.TagName, u.currentVersion),
-					fmt.Sprintf("Clowder AI %s (%s) is already the latest version.", rel.TagName, u.currentVersion),
-				),
-			)
-		}
-		return snap
+		return u.handleCheckSyncUpToDate(channel, nowStr, rel, isPre, interactive)
 	}
+	return u.handleCheckSyncAvailable(channel, nowStr, rel, asset, isPre)
+}
 
+func (u *desktopUpdater) handleCheckSyncError(channel updater.ReleaseChannel, nowStr string, interactive bool, err error) updater.UpdateStatus {
+	snap := u.updateStatus(func(st *updater.UpdateStatus) {
+		st.CheckedAt = nowStr
+		st.Channel = channel
+		if st.Available {
+			st.State = updater.UpdateStateAvailable
+		} else {
+			st.State = updater.UpdateStateError
+		}
+		st.Error = err.Error()
+	})
+	if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
+		u.showErrorDialog(dt("检查更新失败", "Update Check Failed"), err.Error())
+	} else if !interactive {
+		log.Printf("auto-update check skipped: %v", err)
+	}
+	return snap
+}
+
+func (u *desktopUpdater) handleCheckSyncUpToDate(channel updater.ReleaseChannel, nowStr string, rel *updater.Release, isPre, interactive bool) updater.UpdateStatus {
+	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(u.apiBase, u.repo, u.currentVersion, rel, channel, false)
+	snap := u.updateStatus(func(st *updater.UpdateStatus) {
+		st.CheckedAt = nowStr
+		st.Channel = channel
+		st.State = updater.UpdateStateUpToDate
+		st.Available = false
+		st.LatestVersion = rel.TagName
+		st.LatestPrerelease = isPre
+		st.ReleaseName = strings.TrimSpace(rel.Name)
+		st.ReleaseBody = releaseBody
+		st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
+		st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
+		st.Releases = releaseNotes
+		st.CanSelfUpdate = false
+		st.UnsupportedReason = ""
+		st.WorkingTopics = nil
+		st.Error = ""
+	})
+	if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
+		u.showInfoDialog(
+			dt("已是最新版本", "You're Up to Date"),
+			dt(
+				fmt.Sprintf("当前已是最新版本 %s（%s）。", rel.TagName, u.currentVersion),
+				fmt.Sprintf("Clowder AI %s (%s) is already the latest version.", rel.TagName, u.currentVersion),
+			),
+		)
+	}
+	return snap
+}
+
+func (u *desktopUpdater) handleCheckSyncAvailable(channel updater.ReleaseChannel, nowStr string, rel *updater.Release, asset *updater.Asset, isPre bool) updater.UpdateStatus {
 	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(u.apiBase, u.repo, u.currentVersion, rel, channel, true)
 
 	install, canSelfUpdate := updater.DetectCurrentDesktopInstall()

@@ -179,148 +179,145 @@ func htmlToMarkdown(raw []byte, baseURL *url.URL) string {
 	}
 
 	var sb strings.Builder
-	var title string
-	var walk func(n *html.Node, inPre bool)
-
-	skipTags := map[string]bool{
-		"script": true, "style": true, "noscript": true, "svg": true,
-		"iframe": true, "template": true, "head": true,
-	}
-
-	// Extract <title> first
-	var findTitle func(*html.Node)
-	findTitle = func(n *html.Node) {
-		if title != "" {
-			return
-		}
-		if n.Type == html.ElementNode && n.Data == "title" && n.FirstChild != nil {
-			title = cleanPlain(n.FirstChild.Data)
-			return
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			findTitle(c)
-		}
-	}
-	findTitle(doc)
-	if title != "" {
+	if title := extractHTMLTitle(doc); title != "" {
 		sb.WriteString("# ")
 		sb.WriteString(title)
 		sb.WriteString("\n\n")
 	}
+	walkHTMLMarkdown(&sb, doc, baseURL, false)
+	return collapseMarkdownBlanks(sb.String())
+}
 
-	walk = func(n *html.Node, inPre bool) {
-		switch n.Type {
-		case html.TextNode:
-			if inPre {
-				sb.WriteString(n.Data)
-			} else {
-				txt := strings.Join(strings.Fields(n.Data), " ")
-				if txt != "" {
-					if sb.Len() > 0 {
-						last := sb.String()[sb.Len()-1]
-						if last != '\n' && last != ' ' && last != '(' && last != '[' {
-							sb.WriteByte(' ')
-						}
-					}
-					sb.WriteString(txt)
-				}
-			}
-			return
-		case html.ElementNode:
-			tag := strings.ToLower(n.Data)
-			if skipTags[tag] {
-				return
-			}
-			switch tag {
-			case "h1", "h2", "h3", "h4", "h5", "h6":
-				level := int(tag[1] - '0')
-				sb.WriteString("\n\n")
-				sb.WriteString(strings.Repeat("#", level))
-				sb.WriteByte(' ')
-				for c := n.FirstChild; c != nil; c = c.NextSibling {
-					walk(c, false)
-				}
-				sb.WriteString("\n\n")
-				return
-			case "p", "div", "section", "article", "blockquote", "tr":
-				sb.WriteString("\n")
-				for c := n.FirstChild; c != nil; c = c.NextSibling {
-					walk(c, inPre)
-				}
-				sb.WriteString("\n")
-				return
-			case "br":
-				sb.WriteByte('\n')
-				return
-			case "li":
-				sb.WriteString("\n- ")
-				for c := n.FirstChild; c != nil; c = c.NextSibling {
-					walk(c, false)
-				}
-				return
-			case "pre":
-				sb.WriteString("\n```\n")
-				for c := n.FirstChild; c != nil; c = c.NextSibling {
-					walk(c, true)
-				}
-				sb.WriteString("\n```\n")
-				return
-			case "code":
-				if !inPre {
-					sb.WriteByte('`')
-				}
-				for c := n.FirstChild; c != nil; c = c.NextSibling {
-					walk(c, inPre)
-				}
-				if !inPre {
-					sb.WriteByte('`')
-				}
-				return
-			case "a":
-				href := ""
-				for _, a := range n.Attr {
-					if a.Key == "href" {
-						href = strings.TrimSpace(a.Val)
-						break
-					}
-				}
-				if baseURL != nil && href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
-					if resolved, err := baseURL.Parse(href); err == nil {
-						href = resolved.String()
-					}
-				}
-				var labelBuf strings.Builder
-				oldLen := sb.Len()
-				for c := n.FirstChild; c != nil; c = c.NextSibling {
-					walk(c, false)
-				}
-				label := strings.TrimSpace(sb.String()[oldLen:])
-				if href != "" && label != "" && label != href {
-					_ = labelBuf
-					prefix := sb.String()[:oldLen]
-					sb.Reset()
-					sb.WriteString(prefix)
-					if len(prefix) > 0 && prefix[len(prefix)-1] != '\n' && prefix[len(prefix)-1] != ' ' {
-						sb.WriteByte(' ')
-					}
-					sb.WriteString("[")
-					sb.WriteString(label)
-					sb.WriteString("](")
-					sb.WriteString(href)
-					sb.WriteString(")")
-				}
-				return
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c, inPre)
+func extractHTMLTitle(n *html.Node) string {
+	if n.Type == html.ElementNode && n.Data == "title" && n.FirstChild != nil {
+		return cleanPlain(n.FirstChild.Data)
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if t := extractHTMLTitle(c); t != "" {
+			return t
 		}
 	}
+	return ""
+}
 
-	walk(doc, false)
+func walkHTMLMarkdown(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre bool) {
+	switch n.Type {
+	case html.TextNode:
+		appendMarkdownText(sb, n.Data, inPre)
+		return
+	case html.ElementNode:
+		if walkHTMLElement(sb, n, baseURL, inPre) {
+			return
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		walkHTMLMarkdown(sb, c, baseURL, inPre)
+	}
+}
 
-	// Collapse excessive blank lines
-	lines := strings.Split(sb.String(), "\n")
+func appendMarkdownText(sb *strings.Builder, data string, inPre bool) {
+	if inPre {
+		sb.WriteString(data)
+		return
+	}
+	txt := strings.Join(strings.Fields(data), " ")
+	if txt == "" {
+		return
+	}
+	if sb.Len() > 0 {
+		last := sb.String()[sb.Len()-1]
+		if last != '\n' && last != ' ' && last != '(' && last != '[' {
+			sb.WriteByte(' ')
+		}
+	}
+	sb.WriteString(txt)
+}
+
+func walkHTMLElement(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre bool) bool {
+	tag := strings.ToLower(n.Data)
+	switch tag {
+	case "script", "style", "noscript", "svg", "iframe", "template", "head":
+		return true
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		sb.WriteString("\n\n")
+		sb.WriteString(strings.Repeat("#", int(tag[1]-'0')))
+		sb.WriteByte(' ')
+		walkHTMLChildren(sb, n, baseURL, false)
+		sb.WriteString("\n\n")
+		return true
+	case "p", "div", "section", "article", "blockquote", "tr":
+		sb.WriteString("\n")
+		walkHTMLChildren(sb, n, baseURL, inPre)
+		sb.WriteString("\n")
+		return true
+	case "br":
+		sb.WriteByte('\n')
+		return true
+	case "li":
+		sb.WriteString("\n- ")
+		walkHTMLChildren(sb, n, baseURL, false)
+		return true
+	case "pre":
+		sb.WriteString("\n```\n")
+		walkHTMLChildren(sb, n, baseURL, true)
+		sb.WriteString("\n```\n")
+		return true
+	case "code":
+		if !inPre {
+			sb.WriteByte('`')
+		}
+		walkHTMLChildren(sb, n, baseURL, inPre)
+		if !inPre {
+			sb.WriteByte('`')
+		}
+		return true
+	case "a":
+		walkHTMLLink(sb, n, baseURL)
+		return true
+	default:
+		return false
+	}
+}
+
+func walkHTMLChildren(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre bool) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		walkHTMLMarkdown(sb, c, baseURL, inPre)
+	}
+}
+
+func walkHTMLLink(sb *strings.Builder, n *html.Node, baseURL *url.URL) {
+	href := ""
+	for _, a := range n.Attr {
+		if a.Key == "href" {
+			href = strings.TrimSpace(a.Val)
+			break
+		}
+	}
+	if baseURL != nil && href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
+		if resolved, err := baseURL.Parse(href); err == nil {
+			href = resolved.String()
+		}
+	}
+	oldLen := sb.Len()
+	walkHTMLChildren(sb, n, baseURL, false)
+	label := strings.TrimSpace(sb.String()[oldLen:])
+	if href != "" && label != "" && label != href {
+		prefix := sb.String()[:oldLen]
+		sb.Reset()
+		sb.WriteString(prefix)
+		if len(prefix) > 0 && prefix[len(prefix)-1] != '\n' && prefix[len(prefix)-1] != ' ' {
+			sb.WriteByte(' ')
+		}
+		sb.WriteString("[")
+		sb.WriteString(label)
+		sb.WriteString("](")
+		sb.WriteString(href)
+		sb.WriteString(")")
+	}
+}
+
+func collapseMarkdownBlanks(s string) string {
+	lines := strings.Split(s, "\n")
 	var out []string
 	blankCount := 0
 	for _, line := range lines {

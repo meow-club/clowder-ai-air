@@ -560,28 +560,12 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-
-	reqPaths := make([]string, 0, len(body.Paths)+1)
-	if p := strings.TrimSpace(body.Path); p != "" {
-		reqPaths = append(reqPaths, p)
-	}
-	for _, p := range body.Paths {
-		if p = strings.TrimSpace(p); p != "" {
-			reqPaths = append(reqPaths, p)
-		}
-	}
+	reqPaths := collectNonEmptyPaths(body.Path, body.Paths)
 	if len(reqPaths) == 0 {
 		writeErr(w, http.StatusBadRequest, errors.New("path or paths is required"))
 		return
 	}
-
-	var targetProj *store.Project
-	for i := range tp.Projects {
-		if body.ProjectID == "" || tp.Projects[i].ID == body.ProjectID {
-			targetProj = &tp.Projects[i]
-			break
-		}
-	}
+	targetProj := findTopicProject(tp.Projects, body.ProjectID)
 	if targetProj == nil {
 		writeErr(w, http.StatusForbidden, errors.New("project is not attached to this topic"))
 		return
@@ -593,8 +577,45 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, errors.New("project is not a git repository"))
 		return
 	}
+	removed, failed := removeTopicWorktreeBatch(r.Context(), targetProj.Path, current, reqPaths)
 
-	var mainPath string
+	// Return fresh worktree list for all attached projects.
+	repos := make([]projectWorktreesView, 0, len(tp.Projects))
+	for _, proj := range tp.Projects {
+		repos = append(repos, s.inspectProjectWorktrees(r.Context(), proj, tp.ID))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "failed": failed, "repos": repos})
+}
+
+type worktreeRemoveFailure struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+func collectNonEmptyPaths(single string, many []string) []string {
+	out := make([]string, 0, len(many)+1)
+	if p := strings.TrimSpace(single); p != "" {
+		out = append(out, p)
+	}
+	for _, p := range many {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func findTopicProject(projects []store.Project, projectID string) *store.Project {
+	for i := range projects {
+		if projectID == "" || projects[i].ID == projectID {
+			return &projects[i]
+		}
+	}
+	return nil
+}
+
+func removeTopicWorktreeBatch(ctx context.Context, fallbackMain string, current projectWorktreesView, reqPaths []string) ([]string, []worktreeRemoveFailure) {
+	mainPath := fallbackMain
 	byCanon := map[string]worktreeEntryView{}
 	for _, wt := range current.Worktrees {
 		if wt.IsMain {
@@ -602,57 +623,36 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 		}
 		byCanon[canonicalPath(wt.Path)] = wt
 	}
-	if mainPath == "" {
-		mainPath = targetProj.Path
-	}
 
-	type removeFailure struct {
-		Path  string `json:"path"`
-		Error string `json:"error"`
-	}
 	removed := []string{}
-	failed := []removeFailure{}
+	failed := []worktreeRemoveFailure{}
 	pruned := false
-
 	for _, rawPath := range reqPaths {
-		c := canonicalPath(rawPath)
-		wt, ok := byCanon[c]
+		wt, ok := byCanon[canonicalPath(rawPath)]
 		if !ok {
-			failed = append(failed, removeFailure{Path: rawPath, Error: "未找到该 worktree"})
+			failed = append(failed, worktreeRemoveFailure{Path: rawPath, Error: "未找到该 worktree"})
 			continue
 		}
 		if wt.IsMain {
-			failed = append(failed, removeFailure{Path: wt.Path, Error: "不能移除主仓"})
+			failed = append(failed, worktreeRemoveFailure{Path: wt.Path, Error: "不能移除主仓"})
 			continue
 		}
 		if !wt.Removable {
-			failed = append(failed, removeFailure{Path: wt.Path, Error: "该 worktree 仍有活跃成员或未合并改动，暂不可移除"})
+			failed = append(failed, worktreeRemoveFailure{Path: wt.Path, Error: "该 worktree 仍有活跃成员或未合并改动，暂不可移除"})
 			continue
 		}
-
 		if wt.Prunable && pruned {
 			removed = append(removed, wt.Path)
 			continue
 		}
-		if err := removeWorktree(r.Context(), mainPath, current.MainBranch, wt); err != nil {
-			failed = append(failed, removeFailure{Path: wt.Path, Error: err.Error()})
+		if err := removeWorktree(ctx, mainPath, current.MainBranch, wt); err != nil {
+			failed = append(failed, worktreeRemoveFailure{Path: wt.Path, Error: err.Error()})
 			continue
 		}
 		pruned = pruned || wt.Prunable
 		removed = append(removed, wt.Path)
 	}
-
-	// Return fresh worktree list for all attached projects.
-	repos := make([]projectWorktreesView, 0, len(tp.Projects))
-	for _, proj := range tp.Projects {
-		repos = append(repos, s.inspectProjectWorktrees(r.Context(), proj, tp.ID))
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"removed": removed,
-		"failed":  failed,
-		"repos":   repos,
-	})
+	return removed, failed
 }
 
 func removeWorktree(ctx context.Context, mainPath, mainBranch string, wt worktreeEntryView) error {

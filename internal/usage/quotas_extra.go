@@ -208,58 +208,16 @@ func ParseKimiCodeUsageJSON(body []byte) ([]QuotaWindow, bool) {
 }
 
 func parseKimiCodeUsageJSON(body []byte) ([]QuotaWindow, bool) {
-	type row map[string]any
 	var r struct {
-		Usage  row            `json:"usage"`
-		Usages map[string]row `json:"usages"`
+		Usage  map[string]any            `json:"usage"`
+		Usages map[string]map[string]any `json:"usages"`
 		Limits []struct {
-			Window row `json:"window"`
-			Detail row `json:"detail"`
+			Window map[string]any `json:"window"`
+			Detail map[string]any `json:"detail"`
 		} `json:"limits"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, false
-	}
-
-	resetOf := func(d row) *time.Time {
-		for _, k := range []string{"resetTime", "resetAt", "reset_at", "reset_time"} {
-			if s, _ := d[k].(string); s != "" {
-				if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-					utc := t.UTC()
-					return &utc
-				}
-			}
-			if n := anyFloat(d[k]); n > 0 {
-				t := time.Unix(int64(n), 0).UTC()
-				if n > 1e11 {
-					t = time.UnixMilli(int64(n)).UTC()
-				}
-				return &t
-			}
-		}
-		return nil
-	}
-
-	makeWin := func(d row, name string, spanSecs int64) (QuotaWindow, bool) {
-		lim := anyFloat(d["limit"])
-		if lim <= 0 {
-			return QuotaWindow{}, false
-		}
-		used := anyFloat(d["used"])
-		if used < 0 {
-			rem := anyFloat(d["remaining"])
-			if rem < 0 {
-				return QuotaWindow{}, false
-			}
-			used = lim - rem
-		}
-		pct := math.Min(100, math.Max(0, math.Round((used/lim)*1000)/10))
-		return QuotaWindow{
-			Name:        name,
-			UsedPercent: pct,
-			SpanSeconds: spanSecs,
-			ResetsAt:    resetOf(d),
-		}, true
 	}
 
 	var out []QuotaWindow
@@ -268,73 +226,21 @@ func parseKimiCodeUsageJSON(body []byte) ([]QuotaWindow, bool) {
 		if d == nil {
 			d = l.Window
 		}
-		dur := anyFloat(l.Window["duration"])
-		unit, _ := l.Window["timeUnit"].(string)
-		var spanSecs int64
-		switch {
-		case strings.Contains(unit, "MINUTE"):
-			spanSecs = int64(dur) * 60
-		case strings.Contains(unit, "HOUR"):
-			spanSecs = int64(dur) * 3600
-		case strings.Contains(unit, "DAY"):
-			spanSecs = int64(dur) * 86400
-		case strings.Contains(unit, "WEEK"):
-			spanSecs = int64(dur) * 7 * 86400
-		case strings.Contains(unit, "MONTH"):
-			spanSecs = int64(dur) * 30 * 86400
-		}
+		spanSecs := kimiWindowSpanSeconds(l.Window)
 		name := formatWindowSpan(spanSecs)
 		if spanSecs == 30*86400 {
 			name = "月度"
 		}
-		if w, ok := makeWin(d, name, spanSecs); ok {
+		if w, ok := buildKimiLimitWindow(d, name, spanSecs); ok {
 			out = append(out, w)
 		}
 	}
 	if len(out) == 0 && r.Usage != nil {
-		if w, ok := makeWin(r.Usage, "7 天", 7*86400); ok {
+		if w, ok := buildKimiLimitWindow(r.Usage, "7 天", 7*86400); ok {
 			out = append(out, w)
 		}
 	}
-	for _, spec := range []struct {
-		key      string
-		camel    string
-		name     string
-		spanSecs int64
-	}{
-		{"limit_5h", "limit5h", "5 小时", 5 * 3600},
-		{"limit_7d", "limit7d", "7 天", 7 * 86400},
-		{"limit_month_total", "limitMonthTotal", "月度", 30 * 86400},
-		{"limit_month_code", "limitMonthCode", "月度", 30 * 86400},
-	} {
-		d := r.Usages[spec.key]
-		if d == nil {
-			d = r.Usages[spec.camel]
-		}
-		if d == nil {
-			continue
-		}
-		ratio := anyFloat(d["used_ratio"])
-		if ratio < 0 {
-			ratio = anyFloat(d["usedRatio"])
-		}
-		if ratio < 0 {
-			continue
-		}
-		pct := math.Min(100, math.Max(0, math.Round(ratio*1000)/10))
-		// Avoid duplicating same span already added.
-		dup := false
-		for i := range out {
-			if out[i].SpanSeconds == spec.spanSecs {
-				out[i] = QuotaWindow{Name: spec.name, UsedPercent: pct, SpanSeconds: spec.spanSecs, ResetsAt: resetOf(d)}
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			out = append(out, QuotaWindow{Name: spec.name, UsedPercent: pct, SpanSeconds: spec.spanSecs, ResetsAt: resetOf(d)})
-		}
-	}
+	out = mergeKimiUsagesMap(out, r.Usages)
 	if len(out) == 0 {
 		return nil, false
 	}
@@ -349,6 +255,102 @@ func parseKimiCodeUsageJSON(body []byte) ([]QuotaWindow, bool) {
 		return si < sj
 	})
 	return out, true
+}
+
+func kimiResetTimeOf(d map[string]any) *time.Time {
+	for _, k := range []string{"resetTime", "resetAt", "reset_at", "reset_time"} {
+		if s, _ := d[k].(string); s != "" {
+			if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+				utc := t.UTC()
+				return &utc
+			}
+		}
+		if n := anyFloat(d[k]); n > 0 {
+			t := time.Unix(int64(n), 0).UTC()
+			if n > 1e11 {
+				t = time.UnixMilli(int64(n)).UTC()
+			}
+			return &t
+		}
+	}
+	return nil
+}
+
+func kimiWindowSpanSeconds(win map[string]any) int64 {
+	dur := anyFloat(win["duration"])
+	unit, _ := win["timeUnit"].(string)
+	switch {
+	case strings.Contains(unit, "MINUTE"):
+		return int64(dur) * 60
+	case strings.Contains(unit, "HOUR"):
+		return int64(dur) * 3600
+	case strings.Contains(unit, "DAY"):
+		return int64(dur) * 86400
+	case strings.Contains(unit, "WEEK"):
+		return int64(dur) * 7 * 86400
+	case strings.Contains(unit, "MONTH"):
+		return int64(dur) * 30 * 86400
+	default:
+		return 0
+	}
+}
+
+func buildKimiLimitWindow(d map[string]any, name string, spanSecs int64) (QuotaWindow, bool) {
+	lim := anyFloat(d["limit"])
+	if lim <= 0 {
+		return QuotaWindow{}, false
+	}
+	used := anyFloat(d["used"])
+	if used < 0 {
+		rem := anyFloat(d["remaining"])
+		if rem < 0 {
+			return QuotaWindow{}, false
+		}
+		used = lim - rem
+	}
+	pct := math.Min(100, math.Max(0, math.Round((used/lim)*1000)/10))
+	return QuotaWindow{Name: name, UsedPercent: pct, SpanSeconds: spanSecs, ResetsAt: kimiResetTimeOf(d)}, true
+}
+
+func mergeKimiUsagesMap(out []QuotaWindow, usages map[string]map[string]any) []QuotaWindow {
+	for _, spec := range []struct {
+		key, camel, name string
+		spanSecs         int64
+	}{
+		{"limit_5h", "limit5h", "5 小时", 5 * 3600},
+		{"limit_7d", "limit7d", "7 天", 7 * 86400},
+		{"limit_month_total", "limitMonthTotal", "月度", 30 * 86400},
+		{"limit_month_code", "limitMonthCode", "月度", 30 * 86400},
+	} {
+		d := usages[spec.key]
+		if d == nil {
+			d = usages[spec.camel]
+		}
+		if d == nil {
+			continue
+		}
+		ratio := anyFloat(d["used_ratio"])
+		if ratio < 0 {
+			ratio = anyFloat(d["usedRatio"])
+		}
+		if ratio < 0 {
+			continue
+		}
+		pct := math.Min(100, math.Max(0, math.Round(ratio*1000)/10))
+		win := QuotaWindow{Name: spec.name, UsedPercent: pct, SpanSeconds: spec.spanSecs, ResetsAt: kimiResetTimeOf(d)}
+		dup := false
+		for i := range out {
+			if out[i].SpanSeconds == spec.spanSecs {
+				out[i] = win
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, win)
+		}
+	}
+	return out
 }
 
 // --- 6. DeepSeek API Balance Probe ---
@@ -420,7 +422,7 @@ func ProbeGeminiCodeAssist(
 	baseURL string,
 	token string,
 	project string,
-	now time.Time,
+	_ time.Time,
 ) (plan string, windows []QuotaWindow, status int, err error) {
 	if client == nil {
 		client = http.DefaultClient
@@ -432,41 +434,8 @@ func ProbeGeminiCodeAssist(
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	call := func(endpoint string, reqBody any, out any) (int, error) {
-		payload, err := json.Marshal(reqBody)
-		if err != nil {
-			return 0, err
-		}
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return 0, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return 0, err
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
-		}
-		if out != nil && len(bytes.TrimSpace(body)) > 0 {
-			if err := json.Unmarshal(body, out); err != nil {
-				return resp.StatusCode, err
-			}
-		}
-		return resp.StatusCode, nil
-	}
-
 	loadBody := map[string]any{
-		"metadata": map[string]any{
-			"ideType":    "IDE_UNSPECIFIED",
-			"platform":   "PLATFORM_UNSPECIFIED",
-			"pluginType": "GEMINI",
-		},
+		"metadata": map[string]any{"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"},
 	}
 	if project != "" {
 		loadBody["cloudaicompanionProject"] = project
@@ -478,7 +447,7 @@ func ProbeGeminiCodeAssist(
 			Name string `json:"name"`
 		} `json:"currentTier"`
 	}
-	status, err = call(base+"/v1internal:loadCodeAssist", loadBody, &loadResp)
+	status, err = postGeminiCodeAssistJSON(reqCtx, client, base+"/v1internal:loadCodeAssist", token, loadBody, &loadResp)
 	if err != nil {
 		return "", nil, status, err
 	}
@@ -497,7 +466,7 @@ func ProbeGeminiCodeAssist(
 			ResetTime         string   `json:"resetTime"`
 		} `json:"buckets"`
 	}
-	status, err = call(base+"/v1internal:retrieveUserQuota", map[string]any{"project": projID}, &quotaResp)
+	status, err = postGeminiCodeAssistJSON(reqCtx, client, base+"/v1internal:retrieveUserQuota", token, map[string]any{"project": projID}, &quotaResp)
 	if err != nil {
 		return plan, nil, status, err
 	}
@@ -510,12 +479,8 @@ func ProbeGeminiCodeAssist(
 			continue
 		}
 		seen[id] = true
-		used := (1.0 - *b.RemainingFraction) * 100.0
-		used = math.Min(100, math.Max(0, math.Round(used*10)/10))
-		qw := QuotaWindow{
-			Name:        id,
-			UsedPercent: used,
-		}
+		used := math.Min(100, math.Max(0, math.Round((1.0-*b.RemainingFraction)*1000)/10))
+		qw := QuotaWindow{Name: id, UsedPercent: used}
 		if ts := strings.TrimSpace(b.ResetTime); ts != "" {
 			if t, parseErr := time.Parse(time.RFC3339, ts); parseErr == nil {
 				utc := t.UTC()
@@ -529,6 +494,34 @@ func ProbeGeminiCodeAssist(
 	if len(ws) == 0 {
 		ws = []QuotaWindow{{Name: "账号状态", Display: "已登录"}}
 	}
-	_ = now
 	return plan, ws, http.StatusOK, nil
+}
+
+func postGeminiCodeAssistJSON(ctx context.Context, client *http.Client, endpoint, token string, reqBody any, out any) (int, error) {
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if out != nil && len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, out); err != nil {
+			return resp.StatusCode, err
+		}
+	}
+	return resp.StatusCode, nil
 }

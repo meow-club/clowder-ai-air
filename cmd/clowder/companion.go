@@ -276,193 +276,191 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		printCompanionUsage(out)
 		return fmt.Errorf("missing loop subcommand (expected: add | update | done | snooze)")
 	}
-	sub := args[0]
-	rest := args[1:]
-	switch sub {
+	switch sub, rest := args[0], args[1:]; sub {
 	case "add":
-		fs := flag.NewFlagSet("companion loop add", flag.ContinueOnError)
-		fs.SetOutput(out)
-		apiFlag := fs.String("api", "", "Clowder API base URL")
-		when := fs.String("when", "", "Optional display note (does not set schedule time)")
-		due := fs.String("due", "24h", "Due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
-		desc := fs.String("desc", "", "Description")
-		memID := fs.String("memory", "", "Related memory ID")
-		topicID := fs.String("topic", "", "Source topic ID")
-		asJSON := fs.Bool("json", false, "Output JSON")
-		reordered := reorderFlagsFirst(rest, map[string]bool{
-			"-api": true, "--api": true,
-			"-when": true, "--when": true,
-			"-due": true, "--due": true,
-			"-desc": true, "--desc": true,
-			"-memory": true, "--memory": true,
-			"-topic": true, "--topic": true,
-		}, map[string]bool{"-json": true, "--json": true})
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		visited := map[string]bool{}
-		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-		if visited["due"] && strings.TrimSpace(*due) == "" {
-			return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 3d, 1w)")
-		}
-		if visited["when"] && !visited["due"] {
-			return fmt.Errorf("--when is only an optional note and does not set due time; pass explicit --due (RFC3339 or 2h/1d/3d/1w)")
-		}
-		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
-		if title == "" {
-			return fmt.Errorf("missing loop title (usage: clowder companion loop add \"Title\" --due \"24h\")")
-		}
-		base := resolvePeerAPIURL(*apiFlag, defaultDB)
-		var lp companion.OpenLoop
-		err := companionDoJSON(http.MethodPost, base+"/api/v1/companion/loops", companion.CreateLoopInput{
-			Title:          title,
-			Desc:           *desc,
-			WhenLabel:      *when,
-			DueAt:          strings.TrimSpace(*due),
-			SourceMemoryID: *memID,
-			SourceTopicID:  strings.TrimSpace(*topicID),
-		}, nil, &lp)
-		if err != nil {
-			return err
-		}
-		if *asJSON {
-			return json.NewEncoder(out).Encode(lp)
-		}
-		fmt.Fprintf(out, "已新增挂念 %s（%s · %s）\n", lp.ID, lp.Title, formatCLILoopDue(lp))
-		return nil
-
+		return runCompanionLoopAddCLI(rest, defaultDB, out)
 	case "update":
-		fs := flag.NewFlagSet("companion loop update", flag.ContinueOnError)
-		fs.SetOutput(out)
-		apiFlag := fs.String("api", "", "Clowder API base URL")
-		title := fs.String("title", "", "New loop title")
-		desc := fs.String("desc", "", "Updated progress or description")
-		due := fs.String("due", "", "New due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
-		when := fs.String("when", "", "Optional display note")
-		topicID := fs.String("topic", "", "Bind source topic ID (empty string clears binding)")
-		asJSON := fs.Bool("json", false, "Output JSON")
-		reordered := reorderFlagsFirst(rest, map[string]bool{
-			"-api": true, "--api": true,
-			"-title": true, "--title": true,
-			"-desc": true, "--desc": true,
-			"-due": true, "--due": true,
-			"-when": true, "--when": true,
-			"-topic": true, "--topic": true,
-		}, map[string]bool{"-json": true, "--json": true})
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("missing loop id (usage: clowder companion loop update <id> [--title ...] [--desc ...] [--due ...] [--when ...] [--topic ...])")
-		}
-		visited := map[string]bool{}
-		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-		patch := map[string]any{}
-		if visited["title"] {
-			if strings.TrimSpace(*title) == "" {
-				return fmt.Errorf("--title cannot be empty")
-			}
-			patch["title"] = strings.TrimSpace(*title)
-		}
-		if visited["desc"] {
-			patch["desc"] = strings.TrimSpace(*desc)
-		}
-		if visited["due"] {
-			if strings.TrimSpace(*due) == "" {
-				return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 3d, 1w)")
-			}
-			patch["dueAt"] = strings.TrimSpace(*due)
-		}
-		if visited["when"] {
-			patch["whenLabel"] = strings.TrimSpace(*when)
-		}
-		if visited["topic"] {
-			patch["sourceTopicId"] = strings.TrimSpace(*topicID)
-		}
-		if len(patch) == 0 {
-			return fmt.Errorf("nothing to update: specify at least one of --title, --desc, --due, --when, --topic")
-		}
-		id := strings.TrimSpace(fs.Arg(0))
-		base := resolvePeerAPIURL(*apiFlag, defaultDB)
-		var lp companion.OpenLoop
-		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), patch, nil, &lp); err != nil {
-			return err
-		}
-		if *asJSON {
-			return json.NewEncoder(out).Encode(lp)
-		}
-		fmt.Fprintf(out, "已更新挂念 %s（%s）\n", lp.ID, lp.Title)
-		return nil
-
+		return runCompanionLoopUpdateCLI(rest, defaultDB, out)
 	case "done":
-		fs := flag.NewFlagSet("companion loop done", flag.ContinueOnError)
-		fs.SetOutput(out)
-		apiFlag := fs.String("api", "", "Clowder API base URL")
-		asJSON := fs.Bool("json", false, "Output JSON")
-		reordered := reorderFlagsFirst(rest, map[string]bool{"-api": true, "--api": true}, map[string]bool{"-json": true, "--json": true})
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("missing loop id")
-		}
-		id := strings.TrimSpace(fs.Arg(0))
-		base := resolvePeerAPIURL(*apiFlag, defaultDB)
-		var lp companion.OpenLoop
-		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), map[string]any{"status": "done"}, nil, &lp); err != nil {
-			return err
-		}
-		if *asJSON {
-			return json.NewEncoder(out).Encode(lp)
-		}
-		fmt.Fprintf(out, "已闭环挂念 %s（%s）\n", lp.ID, lp.Title)
-		return nil
-
+		return runCompanionLoopDoneCLI(rest, defaultDB, out)
 	case "snooze":
-		fs := flag.NewFlagSet("companion loop snooze", flag.ContinueOnError)
-		fs.SetOutput(out)
-		apiFlag := fs.String("api", "", "Clowder API base URL")
-		when := fs.String("when", "", "Optional display note (does not set schedule time)")
-		due := fs.String("due", "2d", "New due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 2d, 1w)")
-		asJSON := fs.Bool("json", false, "Output JSON")
-		reordered := reorderFlagsFirst(rest, map[string]bool{
-			"-api": true, "--api": true,
-			"-when": true, "--when": true,
-			"-due": true, "--due": true,
-		}, map[string]bool{"-json": true, "--json": true})
-		if err := fs.Parse(reordered); err != nil {
-			return err
-		}
-		visited := map[string]bool{}
-		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-		if visited["due"] && strings.TrimSpace(*due) == "" {
-			return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 2d, 1w)")
-		}
-		if visited["when"] && !visited["due"] {
-			return fmt.Errorf("--when is only an optional note and does not set due time; pass explicit --due (RFC3339 or 2h/1d/2d/1w)")
-		}
-		if fs.NArg() < 1 {
-			return fmt.Errorf("missing loop id")
-		}
-		id := strings.TrimSpace(fs.Arg(0))
-		base := resolvePeerAPIURL(*apiFlag, defaultDB)
-		patch := map[string]any{"dueAt": strings.TrimSpace(*due)}
-		if visited["when"] {
-			patch["whenLabel"] = strings.TrimSpace(*when)
-		}
-		var lp companion.OpenLoop
-		if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), patch, nil, &lp); err != nil {
-			return err
-		}
-		if *asJSON {
-			return json.NewEncoder(out).Encode(lp)
-		}
-		fmt.Fprintf(out, "已推迟挂念 %s 至 %s\n", lp.ID, formatCLILoopDue(lp))
-		return nil
-
+		return runCompanionLoopSnoozeCLI(rest, defaultDB, out)
 	default:
 		return fmt.Errorf("unknown loop subcommand %q (expected: add | update | done | snooze)", sub)
 	}
+}
+
+func runCompanionLoopAddCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion loop add", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	when := fs.String("when", "", "Optional display note (does not set schedule time)")
+	due := fs.String("due", "24h", "Due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
+	desc := fs.String("desc", "", "Description")
+	memID := fs.String("memory", "", "Related memory ID")
+	topicID := fs.String("topic", "", "Source topic ID")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{
+		"-api": true, "--api": true, "-when": true, "--when": true,
+		"-due": true, "--due": true, "-desc": true, "--desc": true,
+		"-memory": true, "--memory": true, "-topic": true, "--topic": true,
+	}, map[string]bool{"-json": true, "--json": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["due"] && strings.TrimSpace(*due) == "" {
+		return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 3d, 1w)")
+	}
+	if visited["when"] && !visited["due"] {
+		return fmt.Errorf("--when is only an optional note and does not set due time; pass explicit --due (RFC3339 or 2h/1d/3d/1w)")
+	}
+	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if title == "" {
+		return fmt.Errorf("missing loop title (usage: clowder companion loop add \"Title\" --due \"24h\")")
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var lp companion.OpenLoop
+	err := companionDoJSON(http.MethodPost, base+"/api/v1/companion/loops", companion.CreateLoopInput{
+		Title: title, Desc: *desc, WhenLabel: *when, DueAt: strings.TrimSpace(*due),
+		SourceMemoryID: *memID, SourceTopicID: strings.TrimSpace(*topicID),
+	}, nil, &lp)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(out).Encode(lp)
+	}
+	fmt.Fprintf(out, "已新增挂念 %s（%s · %s）\n", lp.ID, lp.Title, formatCLILoopDue(lp))
+	return nil
+}
+
+func runCompanionLoopUpdateCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion loop update", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	title := fs.String("title", "", "New loop title")
+	desc := fs.String("desc", "", "Updated progress or description")
+	due := fs.String("due", "", "New due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 3d, 1w)")
+	when := fs.String("when", "", "Optional display note")
+	topicID := fs.String("topic", "", "Bind source topic ID (empty string clears binding)")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{
+		"-api": true, "--api": true, "-title": true, "--title": true,
+		"-desc": true, "--desc": true, "-due": true, "--due": true,
+		"-when": true, "--when": true, "-topic": true, "--topic": true,
+	}, map[string]bool{"-json": true, "--json": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("missing loop id (usage: clowder companion loop update <id> [--title ...] [--desc ...] [--due ...] [--when ...] [--topic ...])")
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	patch := map[string]any{}
+	if visited["title"] {
+		if strings.TrimSpace(*title) == "" {
+			return fmt.Errorf("--title cannot be empty")
+		}
+		patch["title"] = strings.TrimSpace(*title)
+	}
+	if visited["desc"] {
+		patch["desc"] = strings.TrimSpace(*desc)
+	}
+	if visited["due"] {
+		if strings.TrimSpace(*due) == "" {
+			return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 3d, 1w)")
+		}
+		patch["dueAt"] = strings.TrimSpace(*due)
+	}
+	if visited["when"] {
+		patch["whenLabel"] = strings.TrimSpace(*when)
+	}
+	if visited["topic"] {
+		patch["sourceTopicId"] = strings.TrimSpace(*topicID)
+	}
+	if len(patch) == 0 {
+		return fmt.Errorf("nothing to update: specify at least one of --title, --desc, --due, --when, --topic")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var lp companion.OpenLoop
+	if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), patch, nil, &lp); err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(out).Encode(lp)
+	}
+	fmt.Fprintf(out, "已更新挂念 %s（%s）\n", lp.ID, lp.Title)
+	return nil
+}
+
+func runCompanionLoopDoneCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion loop done", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{"-api": true, "--api": true}, map[string]bool{"-json": true, "--json": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("missing loop id")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var lp companion.OpenLoop
+	if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), map[string]any{"status": "done"}, nil, &lp); err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(out).Encode(lp)
+	}
+	fmt.Fprintf(out, "已闭环挂念 %s（%s）\n", lp.ID, lp.Title)
+	return nil
+}
+
+func runCompanionLoopSnoozeCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion loop snooze", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	when := fs.String("when", "", "Optional display note (does not set schedule time)")
+	due := fs.String("due", "2d", "New due timestamp (RFC3339) or relative offset (e.g. 2h, 1d, 2d, 1w)")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{
+		"-api": true, "--api": true, "-when": true, "--when": true, "-due": true, "--due": true,
+	}, map[string]bool{"-json": true, "--json": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["due"] && strings.TrimSpace(*due) == "" {
+		return fmt.Errorf("--due cannot be empty (expected RFC3339 timestamp or relative offset like 2h, 1d, 2d, 1w)")
+	}
+	if visited["when"] && !visited["due"] {
+		return fmt.Errorf("--when is only an optional note and does not set due time; pass explicit --due (RFC3339 or 2h/1d/2d/1w)")
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("missing loop id")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	patch := map[string]any{"dueAt": strings.TrimSpace(*due)}
+	if visited["when"] {
+		patch["whenLabel"] = strings.TrimSpace(*when)
+	}
+	var lp companion.OpenLoop
+	if err := companionDoJSON(http.MethodPatch, base+"/api/v1/companion/loops/"+url.PathEscape(id), patch, nil, &lp); err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(out).Encode(lp)
+	}
+	fmt.Fprintf(out, "已推迟挂念 %s 至 %s\n", lp.ID, formatCLILoopDue(lp))
+	return nil
 }
 
 func runCompanionSayCLI(args []string, defaultDB string, out io.Writer) error {

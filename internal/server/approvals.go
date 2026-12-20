@@ -214,27 +214,43 @@ func (h *scheduleCreateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePo
 }
 
 func (h *scheduleCreateApprovalHandler) Validate(_ context.Context, topic store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
+	p, err := normalizeScheduleCreatePayload(topic, raw)
+	if err != nil {
+		return engine.ApprovalValidation{}, err
+	}
+	norm, _ := json.Marshal(p)
+	topicDesc := describeScheduleCreateTopic(topic, p)
+	preview := buildScheduleCreatePreview(p, topicDesc)
+	return engine.ApprovalValidation{
+		Title:             fmt.Sprintf("新建定时任务「%s」", p.Name),
+		Summary:           fmt.Sprintf("周期 %s（%s），%s", p.CronExpr, p.Timezone, topicDesc),
+		Preview:           preview,
+		NormalizedPayload: norm,
+	}, nil
+}
+
+func normalizeScheduleCreatePayload(topic store.Topic, raw json.RawMessage) (scheduleCreatePayload, error) {
 	var p scheduleCreatePayload
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return engine.ApprovalValidation{}, fmt.Errorf("定时任务提案参数格式无效: %w", err)
+		return scheduleCreatePayload{}, fmt.Errorf("定时任务提案参数格式无效: %w", err)
 	}
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" {
-		return engine.ApprovalValidation{}, errors.New("定时任务名称不能为空")
+		return scheduleCreatePayload{}, errors.New("定时任务名称不能为空")
 	}
 	p.CronExpr = strings.TrimSpace(p.CronExpr)
 	if p.CronExpr == "" {
-		return engine.ApprovalValidation{}, errors.New("Cron 表达式不能为空")
+		return scheduleCreatePayload{}, errors.New("Cron 表达式不能为空")
 	}
 	if strings.TrimSpace(p.Timezone) == "" {
 		p.Timezone = "Asia/Shanghai"
 	}
 	if _, err := scheduler.ComputeNextRun(p.CronExpr, p.Timezone, time.Now().UTC()); err != nil {
-		return engine.ApprovalValidation{}, fmt.Errorf("Cron 表达式无效: %w", err)
+		return scheduleCreatePayload{}, fmt.Errorf("Cron 表达式无效: %w", err)
 	}
 	p.Prompt = strings.TrimSpace(p.Prompt)
 	if p.Prompt == "" {
-		return engine.ApprovalValidation{}, errors.New("定时任务执行指令不能为空")
+		return scheduleCreatePayload{}, errors.New("定时任务执行指令不能为空")
 	}
 	p.CheckCmd = strings.TrimSpace(p.CheckCmd)
 	checkTimeout := scheduler.DefaultCheckTimeoutSec
@@ -255,70 +271,57 @@ func (h *scheduleCreateApprovalHandler) Validate(_ context.Context, topic store.
 			}
 		}
 	}
-	enabled := true
-	if p.Enabled != nil {
-		enabled = *p.Enabled
-	}
+	enabled := p.Enabled == nil || *p.Enabled
 	p.Enabled = &enabled
-	fresh := true
-	if p.FreshSession != nil {
-		fresh = *p.FreshSession
-	}
+	fresh := p.FreshSession == nil || *p.FreshSession
 	p.FreshSession = &fresh
+	return p, nil
+}
 
-	norm, _ := json.Marshal(p)
-	topicDesc := "每次触发新建话题"
-	if p.TopicMode == store.ScheduleTopicReuse {
-		if p.TopicID == topic.ID && strings.TrimSpace(topic.Title) != "" {
-			topicDesc = "复用当前话题 · " + topic.Title
-		} else if p.TopicID != "" {
-			topicDesc = "复用话题 · " + p.TopicID
-		} else {
-			topicDesc = "复用固定话题"
-		}
+func describeScheduleCreateTopic(topic store.Topic, p scheduleCreatePayload) string {
+	if p.TopicMode != store.ScheduleTopicReuse {
+		return "每次触发新建话题"
 	}
+	if p.TopicID == topic.ID && strings.TrimSpace(topic.Title) != "" {
+		return "复用当前话题 · " + topic.Title
+	}
+	if p.TopicID != "" {
+		return "复用话题 · " + p.TopicID
+	}
+	return "复用固定话题"
+}
+
+func buildScheduleCreatePreview(p scheduleCreatePayload, topicDesc string) []store.ApprovalPreviewRow {
 	promptClip := p.Prompt
 	if len([]rune(promptClip)) > 120 {
 		promptClip = string([]rune(promptClip)[:120]) + "…"
 	}
 	effect := "批准后写入本地调度器并立即启用"
-	if !enabled {
+	if p.Enabled != nil && !*p.Enabled {
 		effect = "批准后写入本地调度器（默认暂停）"
 	}
-
 	preview := []store.ApprovalPreviewRow{
 		{Label: "触发周期", Value: fmt.Sprintf("%s (%s)", p.CronExpr, p.Timezone), Mono: true},
 		{Label: "承载话题", Value: topicDesc},
 	}
 	if p.CheckCmd != "" {
-		preview = append(preview, store.ApprovalPreviewRow{
-			Label: "前置脚本",
-			Value: p.CheckCmd,
-			Mono:  true,
-		})
+		preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: p.CheckCmd, Mono: true})
 		if len(p.ProjectPaths) > 0 {
-			preview = append(preview, store.ApprovalPreviewRow{
-				Label: "工作目录",
-				Value: p.ProjectPaths[0],
-				Mono:  true,
-			})
+			preview = append(preview, store.ApprovalPreviewRow{Label: "工作目录", Value: p.ProjectPaths[0], Mono: true})
+		}
+		checkTimeout := scheduler.DefaultCheckTimeoutSec
+		if p.CheckTimeoutSec != nil {
+			checkTimeout = *p.CheckTimeoutSec
 		}
 		preview = append(preview, store.ApprovalPreviewRow{
 			Label: "脚本门禁",
 			Value: fmt.Sprintf("超时 %ds · 退出码 0 唤醒并附输出 / 1 跳过 / 其他报错", checkTimeout),
 		})
 	}
-	preview = append(preview,
+	return append(preview,
 		store.ApprovalPreviewRow{Label: "执行指令", Value: promptClip},
 		store.ApprovalPreviewRow{Label: "副作用范围", Value: effect},
 	)
-
-	return engine.ApprovalValidation{
-		Title:             fmt.Sprintf("新建定时任务「%s」", p.Name),
-		Summary:           fmt.Sprintf("周期 %s（%s），%s", p.CronExpr, p.Timezone, topicDesc),
-		Preview:           preview,
-		NormalizedPayload: norm,
-	}, nil
 }
 
 func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.Approval) (any, string, error) {

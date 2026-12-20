@@ -31,19 +31,25 @@ func validateServerName(name string) error {
 	return nil
 }
 
+type mcpFileGroup struct {
+	primary *Target
+	members []*Target
+}
+
 // syncMCP syncs all library MCP servers to installed targets, only touching entries owned by Clowder.
 func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 	if lib.Applied == nil {
 		lib.Applied = map[string]Applied{}
 	}
-
-	// Group installed targets by primary MCP file path so twins (agy + antigravity) write once.
-	type fileGroup struct {
-		primary *Target
-		members []*Target
+	for _, g := range groupMCPTargets(targets) {
+		m.syncMCPGroup(lib, g, res)
 	}
-	var groups []*fileGroup
-	byPath := map[string]*fileGroup{}
+}
+
+func groupMCPTargets(targets []*Target) []*mcpFileGroup {
+	// Group installed targets by primary MCP file path so twins (agy + antigravity) write once.
+	var groups []*mcpFileGroup
+	byPath := map[string]*mcpFileGroup{}
 	for _, t := range targets {
 		if !t.Installed || t.MCPPath == "" {
 			continue
@@ -51,96 +57,92 @@ func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 		key := filepath.Clean(t.MCPPath)
 		g, ok := byPath[key]
 		if !ok {
-			g = &fileGroup{primary: t}
+			g = &mcpFileGroup{primary: t}
 			byPath[key] = g
 			groups = append(groups, g)
 		}
 		g.members = append(g.members, t)
 	}
+	return groups
+}
 
-	for _, g := range groups {
-		t := g.primary
-		memberIDs := make([]string, 0, len(g.members))
-		for _, member := range g.members {
-			memberIDs = append(memberIDs, member.ID)
-		}
-		agentMode := EffectiveAgentRouterMode(lib, t.ID, memberIDs...)
-		useRouter := lib.MCPRouter && agentMode != AgentRouterModeDirect
+func (m *Manager) syncMCPGroup(lib *Library, g *mcpFileGroup, res *SyncResult) {
+	t := g.primary
+	memberIDs := make([]string, 0, len(g.members))
+	for _, member := range g.members {
+		memberIDs = append(memberIDs, member.ID)
+	}
+	agentMode := EffectiveAgentRouterMode(lib, t.ID, memberIDs...)
+	useRouter := lib.MCPRouter && agentMode != AgentRouterModeDirect
 
-		desired := map[string]MCPServer{}
-		hasRouted := false
-		for _, srv := range lib.MCP {
-			if srv.Disabled {
-				continue
-			}
-			assigned := false
-			for _, member := range g.members {
-				if srv.AllAgents || slices.Contains(srv.Agents, member.ID) {
-					assigned = true
-					break
-				}
-			}
-			if !assigned {
-				continue
-			}
-			if useRouter && srv.EffectiveRouteMode() == RouteModeRouter {
-				hasRouted = true
-				continue
-			}
-			desired[srv.Name] = srv
-		}
-		if hasRouted {
-			desired[RouterEntryName] = MCPServer{
-				Name:      RouterEntryName,
-				Transport: "stdio",
-				Command:   m.resolvedClowderBin(),
-				Args:      []string{"mcp", "router", "--agent", t.ID},
-				Local:     true,
-			}
-		}
-
-		ownedSet := map[string]bool{}
-		for _, member := range g.members {
-			for _, name := range lib.Applied[member.ID].MCP {
-				ownedSet[name] = true
-			}
-		}
-		if len(desired) == 0 && len(ownedSet) == 0 {
-			continue
-		}
-
-		allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
-		var writtenNames []string
-		wroteOK := true
-		for i, p := range allPaths {
-			w, changed, err := m.syncMCPFile(p, t.MCPFormat, desired, ownedSet, t.ID == "claude")
-			if err != nil {
-				wroteOK = false
-				res.Problems = append(res.Problems, Problem{
-					Scope: t.ID,
-					Kind:  "mcp",
-					Item:  p,
-					Error: err.Error(),
-				})
-				continue
-			}
-			if changed {
-				res.Changed++
-			}
-			if i == 0 {
-				writtenNames = w
-			}
-		}
-
-		if wroteOK {
-			sort.Strings(writtenNames)
-			for _, member := range g.members {
-				ap := lib.Applied[member.ID]
-				ap.MCP = append([]string(nil), writtenNames...)
-				lib.Applied[member.ID] = ap
-			}
+	desired := m.resolveGroupDesiredMCP(lib, g, t.ID, useRouter)
+	ownedSet := map[string]bool{}
+	for _, member := range g.members {
+		for _, name := range lib.Applied[member.ID].MCP {
+			ownedSet[name] = true
 		}
 	}
+	if len(desired) == 0 && len(ownedSet) == 0 {
+		return
+	}
+
+	allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
+	var writtenNames []string
+	wroteOK := true
+	for i, p := range allPaths {
+		w, changed, err := m.syncMCPFile(p, t.MCPFormat, desired, ownedSet, t.ID == "claude")
+		if err != nil {
+			wroteOK = false
+			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "mcp", Item: p, Error: err.Error()})
+			continue
+		}
+		if changed {
+			res.Changed++
+		}
+		if i == 0 {
+			writtenNames = w
+		}
+	}
+	if wroteOK {
+		sort.Strings(writtenNames)
+		for _, member := range g.members {
+			ap := lib.Applied[member.ID]
+			ap.MCP = append([]string(nil), writtenNames...)
+			lib.Applied[member.ID] = ap
+		}
+	}
+}
+
+func (m *Manager) resolveGroupDesiredMCP(lib *Library, g *mcpFileGroup, primaryID string, useRouter bool) map[string]MCPServer {
+	desired := map[string]MCPServer{}
+	hasRouted := false
+	for _, srv := range lib.MCP {
+		if srv.Disabled {
+			continue
+		}
+		assigned := false
+		for _, member := range g.members {
+			if srv.AllAgents || slices.Contains(srv.Agents, member.ID) {
+				assigned = true
+				break
+			}
+		}
+		if !assigned {
+			continue
+		}
+		if useRouter && srv.EffectiveRouteMode() == RouteModeRouter {
+			hasRouted = true
+			continue
+		}
+		desired[srv.Name] = srv
+	}
+	if hasRouted {
+		desired[RouterEntryName] = MCPServer{
+			Name: RouterEntryName, Transport: "stdio", Command: m.resolvedClowderBin(),
+			Args: []string{"mcp", "router", "--agent", primaryID}, Local: true,
+		}
+	}
+	return desired
 }
 
 func (m *Manager) syncMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool, useClaudeLock bool) (written []string, changed bool, err error) {
@@ -256,115 +258,83 @@ func (m *Manager) syncJSONMCPFile(path string, format mcpFormat, desired map[str
 }
 
 func buildJSONMCPEntry(format mcpFormat, s MCPServer) (map[string]any, bool) {
-	e := map[string]any{}
 	args := s.Args
 	if args == nil {
 		args = []string{}
 	}
+	if format == fmtOpenCode {
+		return buildOpenCodeMCPEntry(s, args), true
+	}
+	e := map[string]any{}
+	populateCommonJSONMCPEntry(e, format, s, args)
+	return e, true
+}
+
+func buildOpenCodeMCPEntry(s MCPServer, args []string) map[string]any {
+	e := map[string]any{"enabled": true}
+	if s.Remote() {
+		e["type"] = "remote"
+		e["url"] = s.URL
+		if len(s.Headers) > 0 {
+			e["headers"] = cloneStringMap(s.Headers)
+		}
+		return e
+	}
+	e["type"] = "local"
+	e["command"] = append([]string{s.Command}, args...)
+	if len(s.Env) > 0 {
+		e["environment"] = cloneStringMap(s.Env)
+	}
+	return e
+}
+
+func populateCommonJSONMCPEntry(e map[string]any, format mcpFormat, s MCPServer, args []string) {
 	switch format {
 	case fmtClaude, fmtZCode:
 		e["type"] = normalizeTransport(s)
-		if s.Remote() {
-			e["url"] = s.URL
-			if len(s.Headers) > 0 {
-				e["headers"] = cloneStringMap(s.Headers)
-			}
-		} else {
-			e["command"] = s.Command
-			e["args"] = args
-			env := s.Env
-			if env == nil {
-				env = map[string]string{}
-			}
-			e["env"] = cloneStringMap(env)
-		}
-		if format == fmtClaude && s.CallTimeout > 0 {
-			e["timeout"] = s.CallTimeout * 1000
-		}
-	case fmtGemini:
-		if s.Remote() {
+	case fmtDevin, fmtKimi:
+		e["transport"] = normalizeTransport(s)
+	}
+	if s.Remote() {
+		switch format {
+		case fmtGemini:
 			if s.Transport == "http" {
 				e["httpUrl"] = s.URL
 			} else {
 				e["url"] = s.URL
 			}
-			if len(s.Headers) > 0 {
-				e["headers"] = cloneStringMap(s.Headers)
-			}
-		} else {
-			e["command"] = s.Command
-			e["args"] = args
-			if len(s.Env) > 0 {
-				e["env"] = cloneStringMap(s.Env)
-			}
-		}
-		if s.CallTimeout > 0 {
-			e["timeout"] = s.CallTimeout * 1000
-		}
-	case fmtAntigravity:
-		if s.Remote() {
+		case fmtAntigravity:
 			if s.Transport == "sse" {
 				e["type"] = "sse"
 			}
 			e["serverUrl"] = s.URL
-			if len(s.Headers) > 0 {
-				e["headers"] = cloneStringMap(s.Headers)
-			}
-		} else {
-			e["command"] = s.Command
-			e["args"] = args
-			if len(s.Env) > 0 {
-				e["env"] = cloneStringMap(s.Env)
-			}
-		}
-	case fmtDevin, fmtKimi:
-		e["transport"] = normalizeTransport(s)
-		if s.Remote() {
+		default:
 			e["url"] = s.URL
-			if len(s.Headers) > 0 {
-				e["headers"] = cloneStringMap(s.Headers)
-			}
-		} else {
-			e["command"] = s.Command
-			e["args"] = args
-			if len(s.Env) > 0 {
-				e["env"] = cloneStringMap(s.Env)
-			}
 		}
-		if format == fmtKimi && s.CallTimeout > 0 {
-			e["toolTimeoutMs"] = s.CallTimeout * 1000
+		if len(s.Headers) > 0 {
+			e["headers"] = cloneStringMap(s.Headers)
 		}
-	case fmtOpenCode:
-		if s.Remote() {
-			e["type"] = "remote"
-			e["url"] = s.URL
-			if len(s.Headers) > 0 {
-				e["headers"] = cloneStringMap(s.Headers)
+	} else {
+		e["command"] = s.Command
+		e["args"] = args
+		if format == fmtClaude || format == fmtZCode {
+			env := s.Env
+			if env == nil {
+				env = map[string]string{}
 			}
-		} else {
-			e["type"] = "local"
-			cmd := append([]string{s.Command}, args...)
-			e["command"] = cmd
-			if len(s.Env) > 0 {
-				e["environment"] = cloneStringMap(s.Env)
-			}
-		}
-		e["enabled"] = true
-	default: // fmtPiNative, fmtCursor
-		if s.Remote() {
-			e["url"] = s.URL
-			if len(s.Headers) > 0 {
-				e["headers"] = cloneStringMap(s.Headers)
-			}
-		} else {
-			e["command"] = s.Command
-			e["args"] = args
-			if len(s.Env) > 0 {
-				e["env"] = cloneStringMap(s.Env)
-			}
+			e["env"] = cloneStringMap(env)
+		} else if len(s.Env) > 0 {
+			e["env"] = cloneStringMap(s.Env)
 		}
 	}
-	return e, true
+	if s.CallTimeout > 0 {
+		switch format {
+		case fmtClaude, fmtGemini:
+			e["timeout"] = s.CallTimeout * 1000
+		case fmtKimi:
+			e["toolTimeoutMs"] = s.CallTimeout * 1000
+		}
+	}
 }
 
 func ownedJSONKeys(format mcpFormat) []string {

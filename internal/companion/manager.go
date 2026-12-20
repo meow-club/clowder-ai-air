@@ -9,14 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -324,10 +320,21 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 	}
 	loc := m.resolvedLocale(ctx)
 
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
+	mainAgent, foundMain, topicID, changed, err := m.ensureMainAgentLocked(agents)
+	if err != nil {
 		return Snapshot{}, err
+	}
+	if err := m.ensureDailyTopic(ctx, loc, mainAgent, foundMain, topicID, changed); err != nil {
+		return Snapshot{}, err
+	}
+	return m.Snapshot(ctx)
+}
+
+func (m *Manager) ensureMainAgentLocked(agents []store.Agent) (store.Agent, bool, string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.loadLocked(); err != nil {
+		return store.Agent{}, false, "", false, err
 	}
 	oldMain := m.cfg.MainAgentID
 	var mainAgent store.Agent
@@ -356,74 +363,73 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 			}
 		}
 	}
-	topicID := m.cfg.TopicID
-	m.mu.Unlock()
+	return mainAgent, foundMain, m.cfg.TopicID, changed, nil
+}
 
-	if m.store != nil {
-		var topic store.Topic
-		var tErr error
-		if topicID != "" {
-			topic, tErr = m.store.GetTopic(ctx, topicID)
-		}
-		if topicID == "" || tErr != nil {
-			if existing, eErr := m.store.GetTopicByExternalKey(ctx, store.CompanionTopicExternalKey); eErr == nil && existing.ID != "" {
-				topic = existing
-				tErr = nil
-			}
-		}
-		if tErr != nil || topic.ID == "" {
-			title := i18n.Pick(loc, "主猫 · 日常", "Main Cat · Daily")
-			leadID := ""
-			var pref []string
-			if foundMain {
-				title = dailyTopicTitleForLocale(mainAgent, loc)
-				leadID = mainAgent.ID
-				pref = []string{mainAgent.ID}
-			}
-			created, cErr := m.store.CreateTopic(ctx, store.Topic{
-				Title:             title,
-				TitleSource:       "user",
-				Status:            store.TopicIdle,
-				Pinned:            true,
-				LeadAgentID:       leadID,
-				PreferredAgentIDs: pref,
-				ExternalKey:       store.CompanionTopicExternalKey,
-			}, nil)
-			if cErr != nil {
-				return Snapshot{}, cErr
-			}
-			topic = created
-			changed = true
-		} else if foundMain {
-			// Keep lead binding and unarchived state synced, but NEVER overwrite existing daily topic title
-			// on routine EnsureReady calls (e.g. after switching UI style or locale).
-			needUpdate := topic.LeadAgentID != mainAgent.ID || topic.ArchivedAt != nil
-			if needUpdate {
-				topic.LeadAgentID = mainAgent.ID
-				topic.PreferredAgentIDs = []string{mainAgent.ID}
-				topic.ArchivedAt = nil
-				if updated, uErr := m.store.UpdateTopic(ctx, topic); uErr == nil {
-					topic = updated
-				}
-			}
-		}
-
-		m.mu.Lock()
-		if m.cfg.TopicID != topic.ID {
-			m.cfg.TopicID = topic.ID
-			changed = true
-		}
+func (m *Manager) ensureDailyTopic(ctx context.Context, loc i18n.Locale, mainAgent store.Agent, foundMain bool, topicID string, changed bool) error {
+	if m.store == nil {
 		if changed {
+			m.mu.Lock()
 			_ = m.saveAllLocked()
+			m.mu.Unlock()
 		}
-		m.mu.Unlock()
-	} else if changed {
-		m.mu.Lock()
-		_ = m.saveAllLocked()
-		m.mu.Unlock()
+		return nil
+	}
+	var topic store.Topic
+	var tErr error
+	if topicID != "" {
+		topic, tErr = m.store.GetTopic(ctx, topicID)
+	}
+	if topicID == "" || tErr != nil {
+		if existing, eErr := m.store.GetTopicByExternalKey(ctx, store.CompanionTopicExternalKey); eErr == nil && existing.ID != "" {
+			topic = existing
+			tErr = nil
+		}
+	}
+	if tErr != nil || topic.ID == "" {
+		title := i18n.Pick(loc, "主猫 · 日常", "Main Cat · Daily")
+		leadID := ""
+		var pref []string
+		if foundMain {
+			title = dailyTopicTitleForLocale(mainAgent, loc)
+			leadID = mainAgent.ID
+			pref = []string{mainAgent.ID}
+		}
+		created, cErr := m.store.CreateTopic(ctx, store.Topic{
+			Title:             title,
+			TitleSource:       "user",
+			Status:            store.TopicIdle,
+			Pinned:            true,
+			LeadAgentID:       leadID,
+			PreferredAgentIDs: pref,
+			ExternalKey:       store.CompanionTopicExternalKey,
+		}, nil)
+		if cErr != nil {
+			return cErr
+		}
+		topic = created
+		changed = true
+	} else if foundMain && (topic.LeadAgentID != mainAgent.ID || topic.ArchivedAt != nil) {
+		// Keep lead binding and unarchived state synced, but NEVER overwrite existing daily topic title
+		// on routine EnsureReady calls (e.g. after switching UI style or locale).
+		topic.LeadAgentID = mainAgent.ID
+		topic.PreferredAgentIDs = []string{mainAgent.ID}
+		topic.ArchivedAt = nil
+		if updated, uErr := m.store.UpdateTopic(ctx, topic); uErr == nil {
+			topic = updated
+		}
 	}
 
-	return m.Snapshot(ctx)
+	m.mu.Lock()
+	if m.cfg.TopicID != topic.ID {
+		m.cfg.TopicID = topic.ID
+		changed = true
+	}
+	if changed {
+		_ = m.saveAllLocked()
+	}
+	m.mu.Unlock()
+	return nil
 }
 
 // CompanionTopicID returns the current companion daily topic ID if initialized.
@@ -562,586 +568,6 @@ func (m *Manager) UpdateConfig(ctx context.Context, in UpdateConfigInput) (Snaps
 	return m.Snapshot(ctx)
 }
 
-// CreateMemory appends a new custom living memory definition.
-func (m *Manager) CreateMemory(ctx context.Context, in CreateMemoryInput) (Memory, error) {
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return Memory{}, errors.New("记忆名称不能为空")
-	}
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return Memory{}, err
-	}
-	maxOrder := 0
-	for _, existing := range m.memories {
-		if existing.SortOrder > maxOrder {
-			maxOrder = existing.SortOrder
-		}
-	}
-	autoUpd := true
-	if in.AutoUpdate != nil {
-		autoUpd = *in.AutoUpdate
-	}
-	syncCLI := false
-	if in.SyncCLI != nil {
-		syncCLI = *in.SyncCLI
-	}
-	vis := dedupeStrings(in.VisibleAgents)
-	if vis == nil {
-		vis = []string{}
-	}
-	prompt := strings.TrimSpace(in.Prompt)
-	if prompt == "" {
-		prompt = "从平时聊天中自然提炼关键规律，无依据时保持留空。"
-	}
-	nowStr := m.nowFn().UTC().Format(time.RFC3339)
-	mem := Memory{
-		ID:            shortID("mem_"),
-		Title:         title,
-		Prompt:        prompt,
-		MaxChars:      in.MaxChars,
-		VisibleAgents: vis,
-		AutoUpdate:    autoUpd,
-		SyncCLI:       syncCLI,
-		Content:       truncateRunes(strings.TrimSpace(in.Content), clampMaxChars(in.MaxChars)),
-		Sources:       []string{},
-		UpdatedAt:     nowStr,
-		SortOrder:     maxOrder + 1,
-	}
-	normalizeMemory(&mem, maxOrder+1)
-	m.memories = append(m.memories, mem)
-	err := m.saveMemoriesLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return Memory{}, err
-	}
-	if mem.SyncCLI {
-		m.syncMemoryToLibrary(ctx, mem)
-	}
-	m.publishUpdated(ctx)
-	return mem, nil
-}
-
-// UpdateMemory updates a living memory item (from UI or agent CLI).
-func (m *Manager) UpdateMemory(ctx context.Context, id string, in UpdateMemoryInput) (Memory, error) {
-	id = strings.TrimSpace(id)
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return Memory{}, err
-	}
-	idx := -1
-	for i := range m.memories {
-		if m.memories[i].ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		m.mu.Unlock()
-		return Memory{}, ErrMemoryNotFound
-	}
-	cur := m.memories[idx]
-	if in.ByAgent && !cur.AutoUpdate {
-		m.mu.Unlock()
-		return Memory{}, ErrMemoryLocked
-	}
-	prevSync := cur.SyncCLI
-	if in.Title != nil {
-		if t := strings.TrimSpace(*in.Title); t != "" {
-			cur.Title = t
-		}
-	}
-	if in.Prompt != nil {
-		cur.Prompt = strings.TrimSpace(*in.Prompt)
-	}
-	if in.MaxChars != nil {
-		cur.MaxChars = clampMaxChars(*in.MaxChars)
-	}
-	if in.VisibleAgents != nil {
-		cur.VisibleAgents = dedupeStrings(*in.VisibleAgents)
-	}
-	if in.AutoUpdate != nil {
-		cur.AutoUpdate = *in.AutoUpdate
-	}
-	if in.SyncCLI != nil {
-		cur.SyncCLI = *in.SyncCLI
-	}
-	contentChanged := false
-	if in.Content != nil {
-		trimmed := strings.TrimSpace(*in.Content)
-		trimmed = truncateRunes(trimmed, clampMaxChars(cur.MaxChars))
-		if trimmed != cur.Content {
-			contentChanged = true
-		}
-		cur.Content = trimmed
-		cur.UpdatedAt = m.nowFn().UTC().Format(time.RFC3339)
-	}
-	if in.Sources != nil {
-		cur.Sources = dedupeStrings(*in.Sources)
-	}
-	normalizeMemory(&cur, idx+1)
-	m.memories[idx] = cur
-	if in.ByAgent && contentChanged && m.organizing {
-		if m.runUpdatedID == nil {
-			m.runUpdatedID = map[string]bool{}
-		}
-		m.runUpdatedID[cur.ID] = true
-	}
-	err := m.saveMemoriesLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return Memory{}, err
-	}
-	if cur.SyncCLI {
-		m.syncMemoryToLibrary(ctx, cur)
-	} else if prevSync {
-		m.removeMemoryFromLibrary(cur.ID)
-	}
-	m.publishUpdated(ctx)
-	return cur, nil
-}
-
-// DeleteMemory deletes a living memory item and removes any synced Library block.
-func (m *Manager) DeleteMemory(ctx context.Context, id string) error {
-	id = strings.TrimSpace(id)
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	idx := -1
-	var removed Memory
-	for i := range m.memories {
-		if m.memories[i].ID == id {
-			idx = i
-			removed = m.memories[i]
-			break
-		}
-	}
-	if idx < 0 {
-		m.mu.Unlock()
-		return ErrMemoryNotFound
-	}
-	m.memories = slices.Delete(m.memories, idx, idx+1)
-	err := m.saveMemoriesLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if removed.SyncCLI {
-		m.removeMemoryFromLibrary(removed.ID)
-	}
-	m.publishUpdated(ctx)
-	return nil
-}
-
-func (m *Manager) syncMemoryToLibrary(ctx context.Context, mem Memory) {
-	m.mu.Lock()
-	lib := m.library
-	m.mu.Unlock()
-	if lib == nil {
-		return
-	}
-	setID := managedLibraryPrefix + mem.ID
-	if strings.TrimSpace(mem.Content) == "" {
-		_, _ = lib.RemoveManagedInstructionSet(setID)
-		return
-	}
-	var adapters []string
-	if !slices.Contains(mem.VisibleAgents, AllAgentsToken) && m.store != nil {
-		if agents, err := m.store.ListAgents(ctx); err == nil {
-			byID := map[string]string{}
-			for _, a := range agents {
-				byID[a.ID] = a.Adapter
-			}
-			for _, aid := range mem.VisibleAgents {
-				if ad := strings.TrimSpace(byID[aid]); ad != "" {
-					adapters = append(adapters, ad)
-				}
-			}
-		}
-	}
-	body := fmt.Sprintf("## %s\n\n%s\n", mem.Title, strings.TrimSpace(mem.Content))
-	_, _ = lib.UpsertManagedInstructionSet(setID, "主猫记忆 · "+mem.Title, body, adapters, true)
-}
-
-func (m *Manager) removeMemoryFromLibrary(memID string) {
-	m.mu.Lock()
-	lib := m.library
-	m.mu.Unlock()
-	if lib == nil {
-		return
-	}
-	_, _ = lib.RemoveManagedInstructionSet(managedLibraryPrefix + memID)
-}
-
-// CreateLoop adds a new open loop ("挂念").
-// Scheduling time is strictly driven by structured DueAt (RFC3339 or relative offset like "2h", "3d", "1w"),
-// never guessed from natural-language WhenLabel strings.
-func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop, error) {
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return OpenLoop{}, errors.New("挂念标题不能为空")
-	}
-	now := m.nowFn()
-	whenLabel := strings.TrimSpace(in.WhenLabel)
-	rawDue := strings.TrimSpace(in.DueAt)
-	var dueTime time.Time
-	if rawDue != "" {
-		parsed, err := ParseDueAt(now, rawDue)
-		if err != nil {
-			return OpenLoop{}, err
-		}
-		dueTime = parsed
-	} else {
-		dueTime = now.Add(24 * time.Hour)
-	}
-	dueAt := dueTime.UTC().Format(time.RFC3339)
-	nowStr := now.UTC().Format(time.RFC3339)
-	srcTopicID := strings.TrimSpace(in.SourceTopicID)
-	srcTopicTitle := strings.TrimSpace(in.SourceTopicTitle)
-	if srcTopicID != "" && srcTopicTitle == "" && m.store != nil {
-		if tp, err := m.store.GetTopic(ctx, srcTopicID); err == nil {
-			srcTopicTitle = strings.TrimSpace(tp.Title)
-		}
-	}
-	lp := OpenLoop{
-		ID:               shortID("loop_"),
-		Title:            title,
-		Desc:             strings.TrimSpace(in.Desc),
-		WhenLabel:        whenLabel,
-		DueAt:            dueAt,
-		Status:           "pending",
-		SourceMemoryID:   strings.TrimSpace(in.SourceMemoryID),
-		SourceTopicID:    srcTopicID,
-		SourceTopicTitle: srcTopicTitle,
-		CreatedAt:        nowStr,
-		UpdatedAt:        nowStr,
-	}
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return OpenLoop{}, err
-	}
-	m.loops = append([]OpenLoop{lp}, m.loops...)
-	if m.organizing {
-		m.runLoopsAdded++
-	}
-	err := m.saveLoopsLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return OpenLoop{}, err
-	}
-	m.publishUpdated(ctx)
-	return lp, nil
-}
-
-// UpdateLoop modifies an open loop (mark done/pending, snooze, edit).
-func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput) (OpenLoop, error) {
-	id = strings.TrimSpace(id)
-	var resolvedTopicTitle string
-	var hasResolvedTopicTitle bool
-	if in.SourceTopicID != nil {
-		tid := strings.TrimSpace(*in.SourceTopicID)
-		if tid != "" && (in.SourceTopicTitle == nil || strings.TrimSpace(*in.SourceTopicTitle) == "") && m.store != nil {
-			if tp, err := m.store.GetTopic(ctx, tid); err == nil {
-				resolvedTopicTitle = strings.TrimSpace(tp.Title)
-				hasResolvedTopicTitle = true
-			}
-		}
-	}
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return OpenLoop{}, err
-	}
-	idx := -1
-	for i := range m.loops {
-		if m.loops[i].ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		m.mu.Unlock()
-		return OpenLoop{}, ErrLoopNotFound
-	}
-	lp := m.loops[idx]
-	prevStatus := lp.Status
-	now := m.nowFn()
-	if in.Title != nil {
-		if t := strings.TrimSpace(*in.Title); t != "" {
-			lp.Title = t
-		}
-	}
-	if in.Desc != nil {
-		lp.Desc = strings.TrimSpace(*in.Desc)
-	}
-	if in.WhenLabel != nil {
-		lp.WhenLabel = strings.TrimSpace(*in.WhenLabel)
-	}
-	if in.DueAt != nil {
-		rawDue := strings.TrimSpace(*in.DueAt)
-		parsed, err := ParseDueAt(now, rawDue)
-		if err != nil {
-			m.mu.Unlock()
-			return OpenLoop{}, err
-		}
-		lp.DueAt = parsed.UTC().Format(time.RFC3339)
-	}
-	if in.SourceTopicID != nil {
-		tid := strings.TrimSpace(*in.SourceTopicID)
-		lp.SourceTopicID = tid
-		if tid == "" {
-			lp.SourceTopicTitle = ""
-		} else if in.SourceTopicTitle != nil {
-			lp.SourceTopicTitle = strings.TrimSpace(*in.SourceTopicTitle)
-		} else if hasResolvedTopicTitle {
-			lp.SourceTopicTitle = resolvedTopicTitle
-		} else {
-			lp.SourceTopicTitle = ""
-		}
-	} else if in.SourceTopicTitle != nil {
-		lp.SourceTopicTitle = strings.TrimSpace(*in.SourceTopicTitle)
-	}
-	if in.Status != nil {
-		st := strings.TrimSpace(*in.Status)
-		if st == "done" {
-			lp.Status = "done"
-		} else {
-			lp.Status = "pending"
-		}
-	}
-	lp.UpdatedAt = now.UTC().Format(time.RFC3339)
-	m.loops[idx] = lp
-	if m.organizing {
-		if lp.Status == "done" && prevStatus != "done" {
-			if m.runLoopsClosed == nil {
-				m.runLoopsClosed = map[string]bool{}
-			}
-			m.runLoopsClosed[lp.ID] = true
-			delete(m.runLoopsUpdated, lp.ID)
-		} else if !m.runLoopsClosed[lp.ID] {
-			if m.runLoopsUpdated == nil {
-				m.runLoopsUpdated = map[string]bool{}
-			}
-			m.runLoopsUpdated[lp.ID] = true
-		}
-	}
-	err := m.saveLoopsLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return OpenLoop{}, err
-	}
-	m.publishUpdated(ctx)
-	return lp, nil
-}
-
-// DeleteLoop removes an open loop.
-func (m *Manager) DeleteLoop(ctx context.Context, id string) error {
-	id = strings.TrimSpace(id)
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	idx := -1
-	for i := range m.loops {
-		if m.loops[i].ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		m.mu.Unlock()
-		return ErrLoopNotFound
-	}
-	m.loops = slices.Delete(m.loops, idx, idx+1)
-	err := m.saveLoopsLocked()
-	m.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	m.publishUpdated(ctx)
-	return nil
-}
-
-// MemoryVisibleTo reports whether agentID is allowed to read mem.
-func MemoryVisibleTo(mem Memory, agentID string) bool {
-	if slices.Contains(mem.VisibleAgents, AllAgentsToken) {
-		return true
-	}
-	return agentID != "" && slices.Contains(mem.VisibleAgents, agentID)
-}
-
-// BuildPromptContext returns the injected living memory section for a given agent and topic.
-// In normal project topics, only non-empty memories visible to agentID are included.
-// In the main-cat daily topic, pending open loops and companion CLI hints are also included.
-func (m *Manager) BuildPromptContext(agentID, topicID string) string {
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return ""
-	}
-	cfg := m.cfg
-	mems := append([]Memory{}, m.memories...)
-	loops := append([]OpenLoop{}, m.loops...)
-	m.mu.Unlock()
-
-	sort.SliceStable(mems, func(i, j int) bool {
-		return mems[i].SortOrder < mems[j].SortOrder
-	})
-	isDaily := topicID != "" && cfg.TopicID != "" && topicID == cfg.TopicID
-	isMain := agentID != "" && agentID == cfg.MainAgentID
-
-	var visible []Memory
-	for _, mem := range mems {
-		if strings.TrimSpace(mem.Content) == "" {
-			continue
-		}
-		if (isDaily && isMain) || MemoryVisibleTo(mem, agentID) {
-			visible = append(visible, mem)
-		}
-	}
-
-	loc := m.resolvedLocale(context.Background())
-	en := i18n.IsEnglish(loc)
-
-	var b strings.Builder
-	if len(visible) > 0 {
-		if en {
-			b.WriteString("# About the User (Living Memory)\n")
-			b.WriteString("Maintained continuously by the Main Cat from cross-topic conversations and user edits. Use naturally without reciting mechanically:\n")
-		} else {
-			b.WriteString("# 关于用户（活记忆）\n")
-			b.WriteString("以下内容由日常主猫从跨话题对话中持续提炼并经用户可控维护，供你理解用户目标、风格与边界（请自然运用，不要机械复述）：\n")
-		}
-		for _, mem := range visible {
-			title, _ := LocalizedMemoryDisplay(mem, loc)
-			if en {
-				fmt.Fprintf(&b, "- **%s**: %s\n", title, strings.TrimSpace(mem.Content))
-			} else {
-				fmt.Fprintf(&b, "- **%s**：%s\n", title, strings.TrimSpace(mem.Content))
-			}
-		}
-	}
-
-	if isDaily && isMain {
-		if b.Len() > 0 {
-			b.WriteString("\n")
-		}
-		if en {
-			b.WriteString("# Main Cat Daily Companion & Follow-ups\n")
-			b.WriteString("- **Daily topic role**: This is your persistent daily conversation with the user (unbound to any code repo) for casual chat, follow-ups, quick Q&A, light organization, and task triage. Speak naturally like a thoughtful friend—no stiff corporate memos.\n")
-			b.WriteString("- **Spawn a project topic for concrete repo work**: When the user asks for code edits, bug/issue fixes, multi-step engineering, research experiments, or heavy deliverables in a repo, **do not pile coding, test runs, or long debugging into this daily chat**—proactively spawn a dedicated topic under the target project and briefly tell the user the new topic title and where it lives. Keep only casual chat, short Q&A, or cross-project notes here.\n")
-			b.WriteString("  - Spawn a project topic: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> [--to <agentId>] --prompt \"Clear full task background and requirements\"` (topics spawned from daily chat stay clean and do not tag the daily chat)\n")
-			b.WriteString("  - List registered projects: `\"$CLOWDER_BIN\" project list`\n")
-			if m.store != nil {
-				if projects, pErr := m.store.ListProjects(context.Background()); pErr == nil && len(projects) > 0 {
-					const maxListedProjects = 20
-					b.WriteString("- Registered local projects (pass directly to `--project`):\n")
-					limit := len(projects)
-					if limit > maxListedProjects {
-						limit = maxListedProjects
-					}
-					for _, p := range projects[:limit] {
-						fmt.Fprintf(&b, "  - `%s` (`%s`)\n", p.Name, p.Path)
-					}
-					if len(projects) > maxListedProjects {
-						fmt.Fprintf(&b, "  - ... %d projects total; run `\"$CLOWDER_BIN\" project list` for all\n", len(projects))
-					}
-				}
-			}
-			var pending []OpenLoop
-			for _, lp := range loops {
-				if lp.Status != "done" {
-					pending = append(pending, lp)
-				}
-			}
-			if len(pending) > 0 {
-				b.WriteString("- Pending follow-ups:\n")
-				for _, lp := range pending {
-					dueTag := formatLoopDueForPrompt(lp)
-					topicTag := ""
-					if lp.SourceTopicID != "" {
-						if lp.SourceTopicTitle != "" {
-							topicTag = fmt.Sprintf(" (source topic: %q / topic:%s)", lp.SourceTopicTitle, lp.SourceTopicID)
-						} else {
-							topicTag = fmt.Sprintf(" (topic:%s)", lp.SourceTopicID)
-						}
-					}
-					if lp.Desc != "" {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s%s: %s\n", lp.ID, dueTag, lp.Title, topicTag, lp.Desc)
-					} else {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s%s\n", lp.ID, dueTag, lp.Title, topicTag)
-					}
-				}
-			}
-			b.WriteString("- When you notice a worthwhile new cue, user correction, or something to follow up on later, maintain it via local CLI:\n")
-			b.WriteString("  - List all memory slots: `\"$CLOWDER_BIN\" companion list`\n")
-			b.WriteString("  - Update a memory slot (stay within char limit; never fabricate): `\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"Topic1,Topic2\"]`\n")
-			b.WriteString("  - View/update member profiles (unlocked & evidence-backed only): `\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--personality \"...\"] [--moments \"...\"] [--sources \"Topic1\"]`\n")
-			b.WriteString("  - Add/update/complete a follow-up (always pass structured `--due` RFC3339 or relative offset `2h`/`1d`/`3d`): `\"$CLOWDER_BIN\" companion loop add \"Title\" --due \"<RFC3339|24h|3d>\" [--desc \"Details\"] [--topic <topicId>]` / `\"$CLOWDER_BIN\" companion loop update <id> [--title \"...\"] [--desc \"...\"] [--due \"...\"] [--topic <topicId>]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
-		} else {
-			b.WriteString("# 主猫日常陪伴与挂念管理\n")
-			b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
-			b.WriteString("- **具体项目任务主动开对应项目新会话**：一旦用户提出涉及具体代码仓库改动、修 Bug / Issue、多步研发、科研实验或重型交付的任务，**不要把改代码、跑测试、长程排障堆在日常对话里**——默认主动在目标项目下开一个独立新会话去执行，再在日常对话里简短告知用户新会话已开好（标清标题与去向即可）；只有纯聊天、几句能答完的轻量问答或跨项目信息整理才留在日常里直接处理。\n")
-			b.WriteString("  - 跨项目开新会话并派活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> [--to <成员ID>] --prompt \"清晰完整的任务背景与要求\"`（从日常开出的项目会话会自动保持干净，不给日常对话打标签）\n")
-			b.WriteString("  - 查看本机全部已注册项目：`\"$CLOWDER_BIN\" project list`\n")
-			if m.store != nil {
-				if projects, pErr := m.store.ListProjects(context.Background()); pErr == nil && len(projects) > 0 {
-					const maxListedProjects = 20
-					b.WriteString("- 当前本机已注册项目（分诊时可直接填 `--project`）：\n")
-					limit := len(projects)
-					if limit > maxListedProjects {
-						limit = maxListedProjects
-					}
-					for _, p := range projects[:limit] {
-						fmt.Fprintf(&b, "  - `%s`（`%s`）\n", p.Name, p.Path)
-					}
-					if len(projects) > maxListedProjects {
-						fmt.Fprintf(&b, "  - ……共 %d 个项目，完整清单运行 `\"$CLOWDER_BIN\" project list`\n", len(projects))
-					}
-				}
-			}
-			var pending []OpenLoop
-			for _, lp := range loops {
-				if lp.Status != "done" {
-					pending = append(pending, lp)
-				}
-			}
-			if len(pending) > 0 {
-				b.WriteString("- 当前待跟进挂念：\n")
-				for _, lp := range pending {
-					dueTag := formatLoopDueForPrompt(lp)
-					topicTag := ""
-					if lp.SourceTopicID != "" {
-						if lp.SourceTopicTitle != "" {
-							topicTag = fmt.Sprintf("（来源话题：「%s」/ topic:%s）", lp.SourceTopicTitle, lp.SourceTopicID)
-						} else {
-							topicTag = fmt.Sprintf("（topic:%s）", lp.SourceTopicID)
-						}
-					}
-					if lp.Desc != "" {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s%s：%s\n", lp.ID, dueTag, lp.Title, topicTag, lp.Desc)
-					} else {
-						fmt.Fprintf(&b, "  - `%s` [%s] %s%s\n", lp.ID, dueTag, lp.Title, topicTag)
-					}
-				}
-			}
-			b.WriteString("- 聊天中若捕获到值得记住的新线索、用户的纠偏或需要改日回访的挂念，可直接调用本机 CLI 顺手维护：\n")
-			b.WriteString("  - 查看全部记忆项：`\"$CLOWDER_BIN\" companion list`\n")
-			b.WriteString("  - 更新某条记忆（遵守字数上限，无依据勿编造）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"...\" [--sources \"话题1,话题2\"]`\n")
-			b.WriteString("  - 查看/更新猫猫画像（仅限未锁定且有实证的成员）：`\"$CLOWDER_BIN\" agent profile list` / `\"$CLOWDER_BIN\" agent profile set <id> [--summary \"...\"] [--strengths \"...\"] [--cautions \"...\"] [--personality \"...\"] [--moments \"...\"] [--sources \"话题1\"]`\n")
-			b.WriteString("  - 新增/更新/闭环挂念（一律传结构化 `--due` RFC3339 时间戳或相对偏移 `2h`/`1d`/`3d`）：`\"$CLOWDER_BIN\" companion loop add \"标题\" --due \"<RFC3339|24h|3d>\" [--desc \"说明\"] [--topic <话题ID>]` / `\"$CLOWDER_BIN\" companion loop update <id> [--title \"...\"] [--desc \"...\"] [--due \"...\"] [--topic <话题ID>]` / `\"$CLOWDER_BIN\" companion loop done <id>`\n")
-		}
-	}
-
-	return strings.TrimSpace(b.String())
-}
-
 // PostProactiveMessage delivers a proactive short message from the main cat into the daily companion topic,
 // enforcing daily cap and cooldown gates.
 func (m *Manager) PostProactiveMessage(ctx context.Context, content, cue string) (SayResult, error) {
@@ -1235,88 +661,6 @@ func (m *Manager) PostProactiveMessage(ctx context.Context, content, cue string)
 		TopicID:   topicID,
 		MessageID: msg.ID,
 	}, nil
-}
-
-func clampMaxChars(v int) int {
-	if v < MinMaxChars {
-		return DefaultMaxChars
-	}
-	if v > MaxMaxChars {
-		return MaxMaxChars
-	}
-	return v
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	var b strings.Builder
-	count := 0
-	for _, r := range s {
-		if count >= maxRunes {
-			break
-		}
-		b.WriteRune(r)
-		count++
-	}
-	return strings.TrimSpace(b.String())
-}
-
-func formatLoopDueForPrompt(lp OpenLoop) string {
-	dueStr := ""
-	if strings.TrimSpace(lp.DueAt) != "" {
-		if t, err := time.Parse(time.RFC3339, lp.DueAt); err == nil {
-			dueStr = t.In(time.Local).Format("2006-01-02 15:04")
-		} else {
-			dueStr = strings.TrimSpace(lp.DueAt)
-		}
-	}
-	label := strings.TrimSpace(lp.WhenLabel)
-	switch {
-	case dueStr != "" && label != "":
-		return dueStr + " · " + label
-	case dueStr != "":
-		return dueStr
-	default:
-		return label
-	}
-}
-
-var reRelativeDueOffset = regexp.MustCompile(`^\+?(\d+)([mhdw])$`)
-
-// ParseDueAt strictly parses a structured follow-up due time:
-// either RFC3339 / RFC3339Nano timestamp, or a machine-readable relative offset
-// such as "30m", "2h", "1d", "3d", "2w". Returns an error for any invalid input
-// instead of silently falling back or guessing natural language.
-func ParseDueAt(now time.Time, raw string) (time.Time, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Time{}, errors.New("dueAt cannot be empty")
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, nil
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, nil
-	}
-	if m := reRelativeDueOffset.FindStringSubmatch(strings.ToLower(s)); len(m) == 3 {
-		n, err := strconv.Atoi(m[1])
-		if err != nil || n <= 0 || n > 3650 {
-			return time.Time{}, fmt.Errorf("invalid relative dueAt %q", raw)
-		}
-		switch m[2] {
-		case "m":
-			return now.Add(time.Duration(n) * time.Minute), nil
-		case "h":
-			return now.Add(time.Duration(n) * time.Hour), nil
-		case "d":
-			return now.Add(time.Duration(n) * 24 * time.Hour), nil
-		case "w":
-			return now.Add(time.Duration(n) * 7 * 24 * time.Hour), nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("invalid dueAt %q: expected RFC3339 timestamp or relative offset (e.g. 2h, 1d, 3d, 1w)", raw)
 }
 
 func (m *Manager) SetRuntimeInfo(version string, startedAt time.Time) {

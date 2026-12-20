@@ -642,24 +642,14 @@ func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error
 	asJSON := fs.Bool("json", false, "Output JSON")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
-		"-api": true, "--api": true,
-		"-topic": true, "--topic": true,
-		"-from": true, "--from": true,
-		"-update": true, "--update": true,
-		"-delete": true, "--delete": true,
-		"-name": true, "--name": true,
-		"-cron": true, "--cron": true,
-		"-timezone": true, "--timezone": true,
-		"-prompt": true, "--prompt": true,
-		"-check": true, "--check": true,
-		"-check-timeout": true, "--check-timeout": true,
-		"-mode": true, "--mode": true,
-		"-target-topic": true, "--target-topic": true,
+		"-api": true, "--api": true, "-topic": true, "--topic": true, "-from": true, "--from": true,
+		"-update": true, "--update": true, "-delete": true, "--delete": true, "-name": true, "--name": true,
+		"-cron": true, "--cron": true, "-timezone": true, "--timezone": true, "-prompt": true, "--prompt": true,
+		"-check": true, "--check": true, "-check-timeout": true, "--check-timeout": true,
+		"-mode": true, "--mode": true, "-target-topic": true, "--target-topic": true,
 	}, map[string]bool{
-		"-clear-check": true, "--clear-check": true,
-		"-enabled": true, "--enabled": true,
-		"-disabled": true, "--disabled": true,
-		"-json": true, "--json": true,
+		"-clear-check": true, "--clear-check": true, "-enabled": true, "--enabled": true,
+		"-disabled": true, "--disabled": true, "-json": true, "--json": true,
 	})
 	if err := fs.Parse(reordered); err != nil {
 		return err
@@ -669,64 +659,11 @@ func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error
 		return fmt.Errorf("missing CLOWDER_API_URL or CLOWDER_TOPIC_ID environment variables")
 	}
 
-	var actionType string
-	var payloadMap map[string]any
-
-	switch {
-	case strings.TrimSpace(*deleteID) != "":
-		actionType = "schedule.delete"
-		payloadMap = map[string]any{"scheduleId": strings.TrimSpace(*deleteID)}
-	case strings.TrimSpace(*updateID) != "":
-		actionType = "schedule.update"
-		payloadMap = map[string]any{"scheduleId": strings.TrimSpace(*updateID)}
-		if strings.TrimSpace(*name) != "" {
-			payloadMap["name"] = strings.TrimSpace(*name)
-		}
-		if strings.TrimSpace(*cronExpr) != "" {
-			payloadMap["cronExpr"] = strings.TrimSpace(*cronExpr)
-		}
-		if strings.TrimSpace(*tz) != "" {
-			payloadMap["timezone"] = strings.TrimSpace(*tz)
-		}
-		if strings.TrimSpace(*prompt) != "" {
-			payloadMap["prompt"] = strings.TrimSpace(*prompt)
-		}
-		if *clearCheck {
-			payloadMap["checkCmd"] = ""
-		} else if strings.TrimSpace(*checkCmd) != "" {
-			payloadMap["checkCmd"] = strings.TrimSpace(*checkCmd)
-		}
-		if *checkTimeout > 0 {
-			payloadMap["checkTimeoutSec"] = *checkTimeout
-		}
-		if *enableFlag {
-			payloadMap["enabled"] = true
-		} else if *disableFlag {
-			payloadMap["enabled"] = false
-		}
-	default:
-		actionType = "schedule.create"
-		enabled := !*disableFlag
-		payloadMap = map[string]any{
-			"name":      strings.TrimSpace(*name),
-			"cronExpr":  strings.TrimSpace(*cronExpr),
-			"timezone":  strings.TrimSpace(*tz),
-			"prompt":    strings.TrimSpace(*prompt),
-			"topicMode": strings.TrimSpace(*mode),
-			"topicId":   strings.TrimSpace(*targetTopic),
-			"enabled":   enabled,
-		}
-		if strings.TrimSpace(*checkCmd) != "" {
-			payloadMap["checkCmd"] = strings.TrimSpace(*checkCmd)
-		}
-		if *checkTimeout > 0 {
-			payloadMap["checkTimeoutSec"] = *checkTimeout
-		}
-		if strings.TrimSpace(*fromAgent) != "" {
-			payloadMap["agentIds"] = []string{strings.TrimSpace(*fromAgent)}
-		}
-	}
-
+	actionType, payloadMap := buildScheduleProposalPayload(scheduleProposalFlags{
+		updateID: *updateID, deleteID: *deleteID, name: *name, cronExpr: *cronExpr, tz: *tz,
+		prompt: *prompt, checkCmd: *checkCmd, checkTimeout: *checkTimeout, clearCheck: *clearCheck,
+		mode: *mode, targetTopic: *targetTopic, fromAgent: *fromAgent, enableFlag: *enableFlag, disableFlag: *disableFlag,
+	})
 	payloadJSON, _ := json.Marshal(payloadMap)
 	created, err := postApprovalRequest(apiBase, map[string]any{
 		"topicId":     strings.TrimSpace(*topicID),
@@ -745,6 +682,63 @@ func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error
 	}
 	fmt.Fprintf(out, "已提交定时任务审批提案（id=%s, action=%s, status=pending）：%s（等待人类批准后生效）\n", created.ID, created.ActionType, created.Title)
 	return nil
+}
+
+type scheduleProposalFlags struct {
+	updateID, deleteID, name, cronExpr, tz, prompt, checkCmd, mode, targetTopic, fromAgent string
+	checkTimeout                                                                           int
+	clearCheck, enableFlag, disableFlag                                                    bool
+}
+
+func buildScheduleProposalPayload(f scheduleProposalFlags) (string, map[string]any) {
+	if id := strings.TrimSpace(f.deleteID); id != "" {
+		return "schedule.delete", map[string]any{"scheduleId": id}
+	}
+	if id := strings.TrimSpace(f.updateID); id != "" {
+		m := map[string]any{"scheduleId": id}
+		if v := strings.TrimSpace(f.name); v != "" {
+			m["name"] = v
+		}
+		if v := strings.TrimSpace(f.cronExpr); v != "" {
+			m["cronExpr"] = v
+		}
+		if v := strings.TrimSpace(f.tz); v != "" {
+			m["timezone"] = v
+		}
+		if v := strings.TrimSpace(f.prompt); v != "" {
+			m["prompt"] = v
+		}
+		if f.clearCheck {
+			m["checkCmd"] = ""
+		} else if v := strings.TrimSpace(f.checkCmd); v != "" {
+			m["checkCmd"] = v
+		}
+		if f.checkTimeout > 0 {
+			m["checkTimeoutSec"] = f.checkTimeout
+		}
+		if f.enableFlag {
+			m["enabled"] = true
+		} else if f.disableFlag {
+			m["enabled"] = false
+		}
+		return "schedule.update", m
+	}
+	m := map[string]any{
+		"name": strings.TrimSpace(f.name), "cronExpr": strings.TrimSpace(f.cronExpr),
+		"timezone": strings.TrimSpace(f.tz), "prompt": strings.TrimSpace(f.prompt),
+		"topicMode": strings.TrimSpace(f.mode), "topicId": strings.TrimSpace(f.targetTopic),
+		"enabled": !f.disableFlag,
+	}
+	if v := strings.TrimSpace(f.checkCmd); v != "" {
+		m["checkCmd"] = v
+	}
+	if f.checkTimeout > 0 {
+		m["checkTimeoutSec"] = f.checkTimeout
+	}
+	if v := strings.TrimSpace(f.fromAgent); v != "" {
+		m["agentIds"] = []string{v}
+	}
+	return "schedule.create", m
 }
 
 func postApprovalRequest(apiBase string, body map[string]any) (store.Approval, error) {

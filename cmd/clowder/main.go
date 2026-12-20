@@ -44,98 +44,121 @@ func main() {
 	procutil.RestoreHostHomeEnv()
 	netproxy.InstallDefaultTransport()
 	defaultDB := resolveDefaultCLIDBPath()
-	var err error
 	sub := ""
 	if len(os.Args) >= 2 {
 		sub = os.Args[1]
 	}
-	switch sub {
-	case "serve":
-		err = runServer(os.Args[2:], defaultDB)
-	case "relay":
-		err = runRelayCLI(os.Args[2:], os.Stdout)
-	case "start":
-		err = runStartCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "stop":
-		err = runStopCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "restart":
-		err = runRestartCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "reload":
-		err = runReloadCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "status":
-		err = runStatusCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "logs":
-		err = runLogsCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "service":
-		err = runServiceCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "update":
-		err = runUpdateCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "version", "-v", "--version":
-		err = runVersionCLI(os.Stdout)
-	case "help", "-h", "--help":
-		printMainHelp(os.Stdout)
-	case "db":
-		err = runDBCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "session":
-		err = runSessionCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "peer":
-		err = runPeerCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "friend", "friends":
-		err = runFriendCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "topic":
-		err = runTopicCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "migrate":
-		err = runMigrateCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "project", "projects":
-		err = runProjectCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "handoff":
-		err = runHandoffCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "work":
-		err = runWorkCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "library", "lib":
-		err = runLibraryCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "accounts", "account":
-		err = runAccountsCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "cli":
-		err = runCLIToolsCommand(os.Args[2:], os.Stdout)
-	case "plugin", "plugins":
-		err = runPluginCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "mcp":
-		err = runMCPCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "memory":
-		err = runMemoryCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "browser":
-		err = runBrowserCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "search":
-		err = runSearchCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "emit":
-		err = runEmitCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "ask":
-		err = runAskCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "approve", "approval", "approvals":
-		err = runApproveCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "schedule", "schedules":
-		err = runScheduleCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "companion":
-		err = runCompanionCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "agent", "agents":
-		err = runAgentCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case "usage":
-		err = runUsageCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "quota", "quotas":
-		err = runUsageQuotasCLI(os.Args[2:], defaultDB, os.Stdout)
-	case "ping":
-		err = runPingCLI(os.Args[2:])
-	default:
-		if sub != "" && !strings.HasPrefix(sub, "-") {
-			err = fmt.Errorf("unknown command %q (run `clowder help` for usage)", sub)
-		} else {
-			err = runServer(os.Args[1:], defaultDB)
-		}
-	}
-	if err != nil && err != flag.ErrHelp {
+	if err := dispatchMainCommand(sub, os.Args, defaultDB); err != nil && err != flag.ErrHelp {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+func dispatchMainCommand(sub string, argv []string, defaultDB string) error {
+	args := []string{}
+	if len(argv) >= 2 {
+		args = argv[2:]
+	}
+	if err, handled := dispatchHostCommand(sub, args, defaultDB); handled {
+		return err
+	}
+	if err, handled := dispatchCollabCommand(sub, args, defaultDB); handled {
+		return err
+	}
+	if sub != "" && !strings.HasPrefix(sub, "-") {
+		return fmt.Errorf("unknown command %q (run `clowder help` for usage)", sub)
+	}
+	return runServer(argv[1:], defaultDB)
+}
+
+func dispatchHostCommand(sub string, args []string, defaultDB string) (error, bool) {
+	switch sub {
+	case "serve":
+		return runServer(args, defaultDB), true
+	case "relay":
+		return runRelayCLI(args, os.Stdout), true
+	case "start":
+		return runStartCLI(args, defaultDB, os.Stdout), true
+	case "stop":
+		return runStopCLI(args, defaultDB, os.Stdout), true
+	case "restart":
+		return runRestartCLI(args, defaultDB, os.Stdout), true
+	case "reload":
+		return runReloadCLI(args, defaultDB, os.Stdout), true
+	case "status":
+		return runStatusCLI(args, defaultDB, os.Stdout), true
+	case "logs":
+		return runLogsCLI(args, defaultDB, os.Stdout), true
+	case "service":
+		return runServiceCLI(args, defaultDB, os.Stdout), true
+	case "update":
+		return runUpdateCLI(args, defaultDB, os.Stdout), true
+	case "version", "-v", "--version":
+		return runVersionCLI(os.Stdout), true
+	case "help", "-h", "--help":
+		printMainHelp(os.Stdout)
+		return nil, true
+	case "library", "lib":
+		return runLibraryCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "accounts", "account":
+		return runAccountsCLI(args, defaultDB, os.Stdout), true
+	case "cli":
+		return runCLIToolsCommand(args, os.Stdout), true
+	case "plugin", "plugins":
+		return runPluginCLI(args, defaultDB, os.Stdout), true
+	case "mcp":
+		return runMCPCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "browser":
+		return runBrowserCLI(args, defaultDB, os.Stdout), true
+	case "search":
+		return runSearchCLI(args, defaultDB, os.Stdout), true
+	case "migrate":
+		return runMigrateCLI(args, defaultDB, os.Stdout), true
+	default:
+		return nil, false
+	}
+}
+
+func dispatchCollabCommand(sub string, args []string, defaultDB string) (error, bool) {
+	switch sub {
+	case "db":
+		return runDBCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "session":
+		return runSessionCLI(args, defaultDB, os.Stdout), true
+	case "peer":
+		return runPeerCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "friend", "friends":
+		return runFriendCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "topic":
+		return runTopicCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "project", "projects":
+		return runProjectCLI(args, defaultDB, os.Stdout), true
+	case "handoff":
+		return runHandoffCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "work":
+		return runWorkCLI(args, defaultDB, os.Stdout), true
+	case "memory":
+		return runMemoryCLI(args, defaultDB, os.Stdout), true
+	case "emit":
+		return runEmitCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "ask":
+		return runAskCLI(args, defaultDB, os.Stdout), true
+	case "approve", "approval", "approvals":
+		return runApproveCLI(args, defaultDB, os.Stdout), true
+	case "schedule", "schedules":
+		return runScheduleCLI(args, defaultDB, os.Stdout), true
+	case "companion":
+		return runCompanionCLI(args, defaultDB, os.Stdout), true
+	case "agent", "agents":
+		return runAgentCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "usage":
+		return runUsageCLI(args, defaultDB, os.Stdout), true
+	case "quota", "quotas":
+		return runUsageQuotasCLI(args, defaultDB, os.Stdout), true
+	case "ping":
+		return runPingCLI(args), true
+	default:
+		return nil, false
 	}
 }
 

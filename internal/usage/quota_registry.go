@@ -40,10 +40,11 @@ type QuotaSpec struct {
 	Probe func(qs *QuotaService, ctx context.Context, now time.Time) (QuotaCard, bool)
 }
 
-// BuiltinQuotaSpecs returns the exhaustive ordered list of quota specs aligned with
-// runtime.BuiltinSpecs() plus standalone upstream plans (zai).
-func BuiltinQuotaSpecs() []QuotaSpec {
-	return []QuotaSpec{
+var (
+	pluginQuotasMu sync.RWMutex
+	pluginQuotas   []QuotaSpec
+
+	builtinQuotaSpecs = []QuotaSpec{
 		{
 			SpecID:              "codex",
 			ProviderID:          "codex",
@@ -136,12 +137,23 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			InvalidateProviders: []string{"claude", "codex", "deepseek", "kimi", "zai", "opencode-go"},
 		},
 	}
-}
-
-var (
-	pluginQuotasMu sync.RWMutex
-	pluginQuotas   []QuotaSpec
 )
+
+// BuiltinQuotaSpecs returns the exhaustive ordered list of quota specs aligned with
+// runtime.BuiltinSpecs() plus standalone upstream plans (zai).
+func BuiltinQuotaSpecs() []QuotaSpec {
+	out := make([]QuotaSpec, len(builtinQuotaSpecs))
+	for i, sp := range builtinQuotaSpecs {
+		if len(sp.Aliases) > 0 {
+			sp.Aliases = append([]string(nil), sp.Aliases...)
+		}
+		if len(sp.InvalidateProviders) > 0 {
+			sp.InvalidateProviders = append([]string(nil), sp.InvalidateProviders...)
+		}
+		out[i] = sp
+	}
+	return out
+}
 
 // RegisterPluginQuotaSpecs replaces externally registered plugin quota specs.
 // Built-in quota specs cannot be shadowed.

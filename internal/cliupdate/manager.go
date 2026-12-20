@@ -39,19 +39,6 @@ type WorkingTopicsError struct {
 	Topics []WorkingTopicRef
 }
 
-func (e *WorkingTopicsError) Error() string {
-	names := make([]string, 0, len(e.Topics))
-	for _, tp := range e.Topics {
-		if tp.Title != "" {
-			names = append(names, "「"+tp.Title+"」")
-		}
-	}
-	if len(names) == 0 {
-		return fmt.Sprintf("%s 当前有话题正在干活中，建议空闲后再升级", e.Label)
-	}
-	return fmt.Sprintf("%s 正在被话题 %s 使用中，建议空闲后再升级", e.Label, strings.Join(names, "、"))
-}
-
 // CLIStatus describes one built-in CLI's detected install state, versions, and upgrade progress.
 type CLIStatus struct {
 	ID              string             `json:"id"`
@@ -166,6 +153,19 @@ type Manager struct {
 	installEnvFn   func() installEnv
 	runScriptFn    func(ctx context.Context, kind, shellBin, script string, endsWithSetup bool, env []string) ([]byte, error)
 	hydratePathFn  func(refresh bool)
+}
+
+func (e *WorkingTopicsError) Error() string {
+	names := make([]string, 0, len(e.Topics))
+	for _, tp := range e.Topics {
+		if tp.Title != "" {
+			names = append(names, "「"+tp.Title+"」")
+		}
+	}
+	if len(names) == 0 {
+		return fmt.Sprintf("%s 当前有话题正在干活中，建议空闲后再升级", e.Label)
+	}
+	return fmt.Sprintf("%s 正在被话题 %s 使用中，建议空闲后再升级", e.Label, strings.Join(names, "、"))
 }
 
 // NewManager creates a Manager covering all runtime.BuiltinSpecs() by default.

@@ -122,19 +122,25 @@ func firstParagraph(s string) string {
 	return ""
 }
 
+type skillDirGroup struct {
+	primary *Target
+	members []*Target
+}
+
 func (m *Manager) syncSkills(lib *Library, targets []*Target, res *SyncResult) {
 	if lib.Applied == nil {
 		lib.Applied = map[string]Applied{}
 	}
 	copyMode := lib.SkillMode == "copy"
-
-	// Group installed targets by canonical skills directory so twins (agy + antigravity) sync once.
-	type dirGroup struct {
-		primary *Target
-		members []*Target
+	for _, g := range groupSkillTargets(targets) {
+		m.syncSkillGroup(lib, g, copyMode, res)
 	}
-	var groups []*dirGroup
-	byDir := map[string]*dirGroup{}
+}
+
+func groupSkillTargets(targets []*Target) []*skillDirGroup {
+	// Group installed targets by canonical skills directory so twins (agy + antigravity) sync once.
+	var groups []*skillDirGroup
+	byDir := map[string]*skillDirGroup{}
 	for _, t := range targets {
 		if !t.Installed || t.SkillsDir == "" {
 			continue
@@ -142,97 +148,86 @@ func (m *Manager) syncSkills(lib *Library, targets []*Target, res *SyncResult) {
 		key := filepath.Clean(t.SkillsDir)
 		g, ok := byDir[key]
 		if !ok {
-			g = &dirGroup{primary: t}
+			g = &skillDirGroup{primary: t}
 			byDir[key] = g
 			groups = append(groups, g)
 		}
 		g.members = append(g.members, t)
 	}
+	return groups
+}
 
-	for _, g := range groups {
-		t := g.primary
-		desired := map[string]bool{}
-		for _, sk := range lib.Skills {
-			for _, member := range g.members {
-				if sk.AllAgents || slices.Contains(sk.Agents, member.ID) {
-					desired[sk.Name] = true
-					break
-				}
-			}
-		}
-
-		owned := map[string]bool{}
+func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, res *SyncResult) {
+	t := g.primary
+	desired := map[string]bool{}
+	for _, sk := range lib.Skills {
 		for _, member := range g.members {
-			for _, name := range lib.Applied[member.ID].Skills {
-				owned[name] = true
+			if sk.AllAgents || slices.Contains(sk.Agents, member.ID) {
+				desired[sk.Name] = true
+				break
 			}
-		}
-
-		if len(desired) == 0 && len(owned) == 0 {
-			continue
-		}
-
-		if len(desired) > 0 {
-			if err := ensureWritableSkillsDir(t.SkillsDir); err != nil {
-				res.Problems = append(res.Problems, Problem{
-					Scope: t.ID, Kind: "skill", Item: t.SkillsDir, Error: err.Error(),
-				})
-				continue
-			}
-		}
-
-		// Remove skills no longer desired (only if owned by clowder or legacy magpie).
-		for name := range owned {
-			if desired[name] {
-				continue
-			}
-			dst := filepath.Join(t.SkillsDir, name)
-			if m.isManagedSkillEntry(dst, name) {
-				if err := os.RemoveAll(dst); err != nil {
-					res.Problems = append(res.Problems, Problem{
-						Scope: t.ID, Kind: "skill", Item: name, Error: err.Error(),
-					})
-				} else {
-					res.Changed++
-				}
-			}
-		}
-
-		var placed []string
-		names := make([]string, 0, len(desired))
-		for name := range desired {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-
-		for _, name := range names {
-			src := m.skillPath(name)
-			if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
-				res.Problems = append(res.Problems, Problem{
-					Scope: t.ID, Kind: "skill", Item: name, Error: "skill folder missing from library",
-				})
-				continue
-			}
-			dst := filepath.Join(t.SkillsDir, name)
-			changed, err := m.placeSkill(src, dst, name, copyMode)
-			if err != nil {
-				res.Problems = append(res.Problems, Problem{
-					Scope: t.ID, Kind: "skill", Item: name, Error: err.Error(),
-				})
-				continue
-			}
-			if changed {
-				res.Changed++
-			}
-			placed = append(placed, name)
-		}
-
-		for _, member := range g.members {
-			ap := lib.Applied[member.ID]
-			ap.Skills = append([]string(nil), placed...)
-			lib.Applied[member.ID] = ap
 		}
 	}
+	owned := map[string]bool{}
+	for _, member := range g.members {
+		for _, name := range lib.Applied[member.ID].Skills {
+			owned[name] = true
+		}
+	}
+	if len(desired) == 0 && len(owned) == 0 {
+		return
+	}
+	if len(desired) > 0 {
+		if err := ensureWritableSkillsDir(t.SkillsDir); err != nil {
+			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: t.SkillsDir, Error: err.Error()})
+			return
+		}
+	}
+	for name := range owned {
+		if desired[name] {
+			continue
+		}
+		dst := filepath.Join(t.SkillsDir, name)
+		if m.isManagedSkillEntry(dst, name) {
+			if err := os.RemoveAll(dst); err != nil {
+				res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()})
+			} else {
+				res.Changed++
+			}
+		}
+	}
+	placed := m.placeDesiredSkills(t, desired, copyMode, res)
+	for _, member := range g.members {
+		ap := lib.Applied[member.ID]
+		ap.Skills = append([]string(nil), placed...)
+		lib.Applied[member.ID] = ap
+	}
+}
+
+func (m *Manager) placeDesiredSkills(t *Target, desired map[string]bool, copyMode bool, res *SyncResult) []string {
+	names := make([]string, 0, len(desired))
+	for name := range desired {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var placed []string
+	for _, name := range names {
+		src := m.skillPath(name)
+		if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
+			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: "skill folder missing from library"})
+			continue
+		}
+		changed, err := m.placeSkill(src, filepath.Join(t.SkillsDir, name), name, copyMode)
+		if err != nil {
+			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()})
+			continue
+		}
+		if changed {
+			res.Changed++
+		}
+		placed = append(placed, name)
+	}
+	return placed
 }
 
 func (m *Manager) isManagedSkillEntry(dst, name string) bool {
@@ -488,57 +483,15 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 		return nil, errors.New("skill source is required")
 	}
 
-	var scanRoot string
-	var cleanup func()
-	resolvedSource := source
-
-	// Check if local path first
-	expanded := expandHome(source, m.homeDir)
-	if fi, err := os.Stat(expanded); err == nil && fi.IsDir() {
-		scanRoot = expanded
-		resolvedSource = expanded
-	} else {
-		// Treat as GitHub owner/repo or git URL
-		gitURL := normalizeGitSource(source)
-		if gitURL == "" {
-			return nil, fmt.Errorf("source %q not found locally and not a valid git/GitHub repo", source)
-		}
-		tmpDir, err := os.MkdirTemp("", "clowder-skill-import-*")
-		if err != nil {
-			return nil, err
-		}
-		cleanup = func() { _ = os.RemoveAll(tmpDir) }
+	scanRoot, resolvedSource, cleanup, err := m.resolveSkillImportRoot(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	if cleanup != nil {
 		defer cleanup()
-
-		if err := fetchSkillRepo(ctx, gitURL, tmpDir); err != nil {
-			return nil, err
-		}
-		scanRoot = tmpDir
-		resolvedSource = gitURL
 	}
 
-	// Discover candidate skill directories (containing SKILL.md)
-	var foundDirs []string
-	if _, err := os.Stat(filepath.Join(scanRoot, "SKILL.md")); err == nil {
-		foundDirs = []string{scanRoot}
-	} else {
-		_ = filepath.WalkDir(scanRoot, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() {
-				base := d.Name()
-				if base == ".git" || base == "node_modules" || strings.HasPrefix(base, ".") && p != scanRoot {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.Name() == "SKILL.md" {
-				foundDirs = append(foundDirs, filepath.Dir(p))
-			}
-			return nil
-		})
-	}
+	foundDirs := discoverSkillDirs(scanRoot)
 	if len(foundDirs) == 0 {
 		return nil, fmt.Errorf("no SKILL.md found in %s", source)
 	}
@@ -568,18 +521,58 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 			rel = ""
 		}
 		imported = append(imported, Skill{
-			Name:        skillName,
-			Description: desc,
-			Agents:      append([]string(nil), agents...),
-			Source:      resolvedSource,
-			Subpath:     rel,
-			UpdatedAt:   now,
+			Name: skillName, Description: desc, Agents: append([]string(nil), agents...),
+			Source: resolvedSource, Subpath: rel, UpdatedAt: now,
 		})
 	}
 	if len(imported) == 0 {
 		return nil, fmt.Errorf("no valid skills could be imported from %s", source)
 	}
 	return imported, nil
+}
+
+func (m *Manager) resolveSkillImportRoot(ctx context.Context, source string) (scanRoot, resolvedSource string, cleanup func(), err error) {
+	expanded := expandHome(source, m.homeDir)
+	if fi, err := os.Stat(expanded); err == nil && fi.IsDir() {
+		return expanded, expanded, nil, nil
+	}
+	gitURL := normalizeGitSource(source)
+	if gitURL == "" {
+		return "", "", nil, fmt.Errorf("source %q not found locally and not a valid git/GitHub repo", source)
+	}
+	tmpDir, err := os.MkdirTemp("", "clowder-skill-import-*")
+	if err != nil {
+		return "", "", nil, err
+	}
+	if err := fetchSkillRepo(ctx, gitURL, tmpDir); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", "", nil, err
+	}
+	return tmpDir, gitURL, func() { _ = os.RemoveAll(tmpDir) }, nil
+}
+
+func discoverSkillDirs(scanRoot string) []string {
+	if _, err := os.Stat(filepath.Join(scanRoot, "SKILL.md")); err == nil {
+		return []string{scanRoot}
+	}
+	var foundDirs []string
+	_ = filepath.WalkDir(scanRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			base := d.Name()
+			if base == ".git" || base == "node_modules" || strings.HasPrefix(base, ".") && p != scanRoot {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == "SKILL.md" {
+			foundDirs = append(foundDirs, filepath.Dir(p))
+		}
+		return nil
+	})
+	return foundDirs
 }
 
 var skillGitHubCodeloadBase = "https://codeload.github.com"

@@ -38,20 +38,13 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 			explicitData = true
 		}
 	})
-
 	absData, err := filepath.Abs(*dataPath)
 	if err != nil {
 		return err
 	}
 
-	var (
-		targetBin         string
-		backupBin         string
-		desktopInst       *updater.DesktopInstall
-		desktopWasRunning bool
-		desktopUpdated    bool
-	)
-
+	var desktopInst *updater.DesktopInstall
+	var desktopWasRunning bool
 	if !*noDesktop {
 		if inst, ok := updater.DetectDesktopInstall(strings.TrimSpace(*desktopPath)); ok {
 			desktopInst = inst
@@ -59,34 +52,15 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 	}
 
-	if *build || strings.TrimSpace(*sourceDir) != "" {
-		exe, exeErr := resolveExecutablePath()
-		if exeErr != nil {
-			return fmt.Errorf("resolve executable path: %w", exeErr)
-		}
-		opts := updateOptions{
-			FromSource:  true,
-			SourceDir:   strings.TrimSpace(*sourceDir),
-			DataPath:    absData,
-			NoDesktop:   *noDesktop,
-			DesktopPath: strings.TrimSpace(*desktopPath),
-			GOOS:        runtime.GOOS,
-			GOARCH:      runtime.GOARCH,
-		}
-		_, updatedBin, bkpBin, deskUp, buildErr := updateFromSource(opts, exe, desktopInst, out)
-		if buildErr != nil {
-			return buildErr
-		}
-		targetBin = updatedBin
-		backupBin = bkpBin
-		desktopUpdated = deskUp
+	targetBin, backupBin, desktopUpdated, err := maybeBuildForReload(*build, strings.TrimSpace(*sourceDir), absData, *noDesktop, strings.TrimSpace(*desktopPath), desktopInst, out)
+	if err != nil {
+		return err
 	}
 
 	addr := resolveReloadTargetAddr(strings.TrimSpace(*addrFlag), absData, explicitData)
 	if addr == "" {
 		return errors.New("未检测到运行中的 Clowder AI 服务（可执行 `clowder start` 启动）")
 	}
-
 	if targetBin == "" {
 		if exe, exeErr := resolveExecutablePath(); exeErr == nil {
 			targetBin = exe
@@ -95,11 +69,7 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-
-	res, err := localserver.RequestHandover(ctx, addr, server.HandoverRequest{
-		ExePath: targetBin,
-		Reason:  "clowder reload",
-	})
+	res, err := localserver.RequestHandover(ctx, addr, server.HandoverRequest{ExePath: targetBin, Reason: "clowder reload"})
 	if err != nil {
 		if errors.Is(err, localserver.ErrHandoverNotSupported) {
 			fmt.Fprintln(out, "提示：当前运行中的旧实例暂不支持无中断热交接，尝试按常规方式重启…")
@@ -109,16 +79,9 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 
 	printHandoverSummary(out, res)
-	if backupBin != "" {
-		if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
-			fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
-			if rerr := rollbackUpdatedBinary(targetBin, backupBin, addr, absData, true, out); rerr != nil {
-				return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
-			}
-			return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
-		}
+	if err := verifyReloadHealthOrRollback(addr, targetBin, backupBin, absData, out); err != nil {
+		return err
 	}
-
 	// If the server is external (not embedded inside desktop) and desktop was updated while running,
 	// relaunching the thin desktop UI shell interrupts zero agents.
 	if !res.DesktopEmbedded && desktopUpdated && desktopWasRunning && desktopInst != nil {
@@ -128,6 +91,40 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func maybeBuildForReload(build bool, sourceDir, absData string, noDesktop bool, desktopPath string, desktopInst *updater.DesktopInstall, out io.Writer) (string, string, bool, error) {
+	if !build && sourceDir == "" {
+		return "", "", false, nil
+	}
+	exe, exeErr := resolveExecutablePath()
+	if exeErr != nil {
+		return "", "", false, fmt.Errorf("resolve executable path: %w", exeErr)
+	}
+	opts := updateOptions{
+		FromSource: true, SourceDir: sourceDir, DataPath: absData,
+		NoDesktop: noDesktop, DesktopPath: desktopPath, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+	}
+	_, updatedBin, bkpBin, deskUp, err := updateFromSource(opts, exe, desktopInst, out)
+	if err != nil {
+		return "", "", false, err
+	}
+	return updatedBin, bkpBin, deskUp, nil
+}
+
+func verifyReloadHealthOrRollback(addr, targetBin, backupBin, absData string, out io.Writer) error {
+	if backupBin == "" {
+		return nil
+	}
+	perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout)
+	if perr == nil {
+		return nil
+	}
+	fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
+	if rerr := rollbackUpdatedBinary(targetBin, backupBin, addr, absData, true, out); rerr != nil {
+		return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
+	}
+	return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
 }
 
 func resolveReloadTargetAddr(explicitAddr, absData string, explicitData bool) string {

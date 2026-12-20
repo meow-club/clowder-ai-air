@@ -145,131 +145,136 @@ func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 		return nil
 	}
 
-	sub := args[0]
-	rest := args[1:]
-
+	sub, rest := args[0], args[1:]
 	switch sub {
 	case "install":
-		fs := flag.NewFlagSet("browser install", flag.ContinueOnError)
-		dir := fs.String("dir", browser.DefaultDir(), "Target folder for the Chrome extension")
-		apiURL := fs.String("api", "", "Clowder server base URL")
-		dataPath := fs.String("data", defaultDB, "SQLite database path")
-		openUI := fs.Bool("open", false, "Open Chrome extensions page and reveal extension folder")
-		if err := fs.Parse(rest); err != nil {
-			return err
-		}
-		base := resolveBrowserAPIURL(*apiURL, *dataPath)
-		if err := browser.Write(*dir, base); err != nil {
-			return err
-		}
-		var openNote string
-		if *openUI {
-			res, oerr := browser.OpenExtensions(browser.OpenOptions{ActivateOnFallback: true})
-			_ = browser.RevealExtensionDir(*dir)
-			if oerr == nil && res.OpenedExtensionsPage {
-				openNote = fmt.Sprintf("\n已在 %s 打开 %s 并弹出扩展文件夹。\n", res.BrowserName, res.ExtensionsURL)
-			} else if oerr == nil && res.CopiedURL {
-				openNote = fmt.Sprintf("\n已复制 %s 到剪贴板并切到 %s（粘贴回车即可打开扩展页），同时已弹出扩展文件夹。\n", res.ExtensionsURL, res.BrowserName)
-			}
-		}
-		fmt.Fprintf(out, "已释放 Clowder Browser 扩展（v%s）到：\n  %s%s\n加载步骤：\n  1. 在浏览器打开 chrome://extensions（Brave/Edge 等对应 brave://extensions / edge://extensions）\n  2. 开启右上角「开发者模式」\n  3. 直接将上方文件夹拖进浏览器，或点「加载已解压的扩展程序」选择该文件夹\n", browser.ExtensionVersion(), *dir, openNote)
-		return nil
-
+		return runBrowserInstallCLI(rest, defaultDB, out)
 	case "uninstall":
-		fs := flag.NewFlagSet("browser uninstall", flag.ContinueOnError)
-		keepFolder := fs.Bool("keep-folder", false, "Keep ~/Clowder Browser Extension folder on disk")
-		openChrome := fs.Bool("open", false, "Open Chrome extension details page to remove it from Chrome")
-		apiURL := fs.String("api", "", "Clowder server base URL")
-		dataPath := fs.String("data", defaultDB, "SQLite database path")
-		if err := fs.Parse(rest); err != nil {
-			return err
-		}
-		base := resolveBrowserAPIURL(*apiURL, *dataPath)
-		payload := fmt.Sprintf(`{"removeFolder":%v,"openChrome":%v}`, !*keepFolder, *openChrome)
-		client := &http.Client{Timeout: 10 * time.Second}
-		resp, err := client.Post(base+"/api/v1/browser/uninstall", "application/json", strings.NewReader(payload))
-		if err != nil {
-			// Server not running: still clean local folder if requested
-			if !*keepFolder {
-				if rerr := browser.Remove(browser.DefaultDir()); rerr != nil {
-					return rerr
-				}
-			}
-			fmt.Fprintln(out, "本机猫咖服务未运行；已清理本地扩展目录。")
-			return nil
-		}
-		defer resp.Body.Close()
-		var res struct {
-			ClosedTabs    int  `json:"closedTabs"`
-			FolderRemoved bool `json:"folderRemoved"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&res)
-		fmt.Fprintf(out, "已完成卸载：关闭 %d 个托管标签页，已从各 Agent 撤回 clowder-browser%s。\n", res.ClosedTabs, func() string {
-			if res.FolderRemoved {
-				return "，并删除了扩展目录"
-			}
-			return ""
-		}())
-		return nil
-
+		return runBrowserUninstallCLI(rest, defaultDB, out)
 	case "status":
-		fs := flag.NewFlagSet("browser status", flag.ContinueOnError)
-		asJSON := fs.Bool("json", false, "Print raw JSON")
-		apiURL := fs.String("api", "", "Clowder server base URL")
-		dataPath := fs.String("data", defaultDB, "SQLite database path")
-		if err := fs.Parse(rest); err != nil {
-			return err
-		}
-		base := resolveBrowserAPIURL(*apiURL, *dataPath)
-		client := &http.Client{Timeout: 5 * time.Second}
-		resp, err := client.Get(base + "/api/v1/browser/status")
-		if err != nil {
-			return fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
-		}
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(resp.Body)
-		if *asJSON {
-			fmt.Fprintf(out, "%s\n", strings.TrimSpace(string(raw)))
-			return nil
-		}
-		var st browser.StatusSnapshot
-		if err := json.Unmarshal(raw, &st); err != nil {
-			return err
-		}
-		if st.Connected {
-			fmt.Fprintf(out, "状态：已连接（%d 个浏览器，当前托管 %d 个 Agent 标签页）\n", len(st.Browsers), st.ManagedCount)
-			for _, b := range st.Browsers {
-				fmt.Fprintf(out, "  • %s %s v%s（%d 个标签页）\n", b.ID, b.Browser, b.Version, b.ManagedCount)
-			}
-		} else {
-			fmt.Fprintf(out, "状态：未连接 Chrome 扩展\n")
-		}
-		fmt.Fprintf(out, "自动回收：空闲 %d 秒自动关闭 / 单会话上限 %d 个标签页\n", st.Config.IdleTimeoutSec, st.Config.MaxTabsPerSession)
-		fmt.Fprintf(out, "扩展目录：%s（已释放：%v）\n", st.ExtensionDir, st.ExtensionWritten)
-		return nil
-
+		return runBrowserStatusCLI(rest, defaultDB, out)
 	case "clean":
-		fs := flag.NewFlagSet("browser clean", flag.ContinueOnError)
-		apiURL := fs.String("api", "", "Clowder server base URL")
-		dataPath := fs.String("data", defaultDB, "SQLite database path")
-		if err := fs.Parse(rest); err != nil {
-			return err
-		}
-		base := resolveBrowserAPIURL(*apiURL, *dataPath)
-		client := &http.Client{Timeout: 8 * time.Second}
-		resp, err := client.Post(base+"/api/v1/browser/clean", "application/json", nil)
-		if err != nil {
-			return fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
-		}
-		defer resp.Body.Close()
-		var res struct {
-			Closed int `json:"closed"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&res)
-		fmt.Fprintf(out, "已关闭 %d 个 Agent 托管标签页。\n", res.Closed)
-		return nil
-
+		return runBrowserCleanCLI(rest, defaultDB, out)
 	default:
 		return fmt.Errorf("unknown browser subcommand %q (supported: install, status, clean)", sub)
 	}
+}
+
+func runBrowserInstallCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("browser install", flag.ContinueOnError)
+	dir := fs.String("dir", browser.DefaultDir(), "Target folder for the Chrome extension")
+	apiURL := fs.String("api", "", "Clowder server base URL")
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	openUI := fs.Bool("open", false, "Open Chrome extensions page and reveal extension folder")
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	base := resolveBrowserAPIURL(*apiURL, *dataPath)
+	if err := browser.Write(*dir, base); err != nil {
+		return err
+	}
+	var openNote string
+	if *openUI {
+		res, oerr := browser.OpenExtensions(browser.OpenOptions{ActivateOnFallback: true})
+		_ = browser.RevealExtensionDir(*dir)
+		if oerr == nil && res.OpenedExtensionsPage {
+			openNote = fmt.Sprintf("\n已在 %s 打开 %s 并弹出扩展文件夹。\n", res.BrowserName, res.ExtensionsURL)
+		} else if oerr == nil && res.CopiedURL {
+			openNote = fmt.Sprintf("\n已复制 %s 到剪贴板并切到 %s（粘贴回车即可打开扩展页），同时已弹出扩展文件夹。\n", res.ExtensionsURL, res.BrowserName)
+		}
+	}
+	fmt.Fprintf(out, "已释放 Clowder Browser 扩展（v%s）到：\n  %s%s\n加载步骤：\n  1. 在浏览器打开 chrome://extensions（Brave/Edge 等对应 brave://extensions / edge://extensions）\n  2. 开启右上角「开发者模式」\n  3. 直接将上方文件夹拖进浏览器，或点「加载已解压的扩展程序」选择该文件夹\n", browser.ExtensionVersion(), *dir, openNote)
+	return nil
+}
+
+func runBrowserUninstallCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("browser uninstall", flag.ContinueOnError)
+	keepFolder := fs.Bool("keep-folder", false, "Keep ~/Clowder Browser Extension folder on disk")
+	openChrome := fs.Bool("open", false, "Open Chrome extension details page to remove it from Chrome")
+	apiURL := fs.String("api", "", "Clowder server base URL")
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	base := resolveBrowserAPIURL(*apiURL, *dataPath)
+	payload := fmt.Sprintf(`{"removeFolder":%v,"openChrome":%v}`, !*keepFolder, *openChrome)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(base+"/api/v1/browser/uninstall", "application/json", strings.NewReader(payload))
+	if err != nil {
+		if !*keepFolder {
+			if rerr := browser.Remove(browser.DefaultDir()); rerr != nil {
+				return rerr
+			}
+		}
+		fmt.Fprintln(out, "本机猫咖服务未运行；已清理本地扩展目录。")
+		return nil
+	}
+	defer resp.Body.Close()
+	var res struct {
+		ClosedTabs    int  `json:"closedTabs"`
+		FolderRemoved bool `json:"folderRemoved"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&res)
+	suffix := ""
+	if res.FolderRemoved {
+		suffix = "，并删除了扩展目录"
+	}
+	fmt.Fprintf(out, "已完成卸载：关闭 %d 个托管标签页，已从各 Agent 撤回 clowder-browser%s。\n", res.ClosedTabs, suffix)
+	return nil
+}
+
+func runBrowserStatusCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("browser status", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Print raw JSON")
+	apiURL := fs.String("api", "", "Clowder server base URL")
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	base := resolveBrowserAPIURL(*apiURL, *dataPath)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get(base + "/api/v1/browser/status")
+	if err != nil {
+		return fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if *asJSON {
+		fmt.Fprintf(out, "%s\n", strings.TrimSpace(string(raw)))
+		return nil
+	}
+	var st browser.StatusSnapshot
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return err
+	}
+	if st.Connected {
+		fmt.Fprintf(out, "状态：已连接（%d 个浏览器，当前托管 %d 个 Agent 标签页）\n", len(st.Browsers), st.ManagedCount)
+		for _, b := range st.Browsers {
+			fmt.Fprintf(out, "  • %s %s v%s（%d 个标签页）\n", b.ID, b.Browser, b.Version, b.ManagedCount)
+		}
+	} else {
+		fmt.Fprintf(out, "状态：未连接 Chrome 扩展\n")
+	}
+	fmt.Fprintf(out, "自动回收：空闲 %d 秒自动关闭 / 单会话上限 %d 个标签页\n", st.Config.IdleTimeoutSec, st.Config.MaxTabsPerSession)
+	fmt.Fprintf(out, "扩展目录：%s（已释放：%v）\n", st.ExtensionDir, st.ExtensionWritten)
+	return nil
+}
+
+func runBrowserCleanCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("browser clean", flag.ContinueOnError)
+	apiURL := fs.String("api", "", "Clowder server base URL")
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	base := resolveBrowserAPIURL(*apiURL, *dataPath)
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Post(base+"/api/v1/browser/clean", "application/json", nil)
+	if err != nil {
+		return fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Closed int `json:"closed"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&res)
+	fmt.Fprintf(out, "已关闭 %d 个 Agent 托管标签页。\n", res.Closed)
+	return nil
 }

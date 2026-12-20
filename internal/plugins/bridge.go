@@ -118,47 +118,16 @@ func (p *loadedPlugin) resolveAccountConfigDir() string {
 
 func (p *loadedPlugin) toRuntimeSpec() runtime.AdapterSpec {
 	m := p.Manifest
-	pluginDir := p.Dir
-	iconURL := p.iconURL()
-
-	var authMethods []runtime.AuthMethodSpec
-	var manualHint string
-	var authEnvVars []string
-	if m.Auth != nil {
-		manualHint = m.Auth.ManualHint
-		authEnvVars = append([]string(nil), m.Auth.EnvVars...)
-		for _, am := range m.Auth.Methods {
-			authMethods = append(authMethods, runtime.AuthMethodSpec{
-				ID:    am.ID,
-				Label: am.Label,
-				Args:  append([]string(nil), am.Args...),
-			})
-		}
-	}
-
-	var acpMode string
-	var acpConfigOpts map[string]string
-	var acpInitTimeout time.Duration
-	if m.Runtime.ACP != nil {
-		acpMode = m.Runtime.ACP.Mode
-		if len(m.Runtime.ACP.ConfigOptions) > 0 {
-			acpConfigOpts = make(map[string]string, len(m.Runtime.ACP.ConfigOptions))
-			for k, v := range m.Runtime.ACP.ConfigOptions {
-				acpConfigOpts[k] = v
-			}
-		}
-		if m.Runtime.ACP.InitTimeoutSeconds > 0 {
-			acpInitTimeout = time.Duration(m.Runtime.ACP.InitTimeoutSeconds) * time.Second
-		}
-	}
+	authMethods, manualHint, authEnvVars := buildPluginAuthSpecMeta(m.Auth)
+	acpMode, acpConfigOpts, acpInitTimeout := buildPluginACPOptions(m.Runtime.ACP)
 	runArgs := append([]string(nil), m.Runtime.Args...)
 
-	spec := runtime.AdapterSpec{
+	return runtime.AdapterSpec{
 		ID:                  m.ID,
 		Label:               m.Name,
 		Binary:              m.Binary.Name,
 		Color:               m.Color,
-		IconURL:             iconURL,
+		IconURL:             p.iconURL(),
 		Source:              "plugin",
 		PluginID:            m.ID,
 		PluginVersion:       m.Version,
@@ -180,82 +149,111 @@ func (p *loadedPlugin) toRuntimeSpec() runtime.AdapterSpec {
 			}
 		},
 		ProbeModels: func(ctx context.Context, binPath string) (runtime.ProbedModelsResult, bool) {
-			if m.Hook.SupportsAction("probe_models") {
-				raw, err := invokeHook(ctx, pluginDir, m.ID, m.Hook, HookRequest{
-					Action:    "probe_models",
-					BinPath:   binPath,
-					ConfigDir: p.resolveAccountConfigDir(),
-				})
-				if err == nil && len(bytes.TrimSpace(raw)) > 0 {
-					var res struct {
-						Options             []runtime.ModelOption `json:"options"`
-						DefaultModel        string                `json:"defaultModel"`
-						DefaultModelLabel   string                `json:"defaultModelLabel"`
-						DefaultEffortLevels []string              `json:"defaultEffortLevels"`
-						DefaultEffort       string                `json:"defaultEffort"`
-					}
-					if json.Unmarshal(raw, &res) == nil && len(res.Options) > 0 {
-						return runtime.ProbedModelsResult{
-							Options:             res.Options,
-							DefaultModel:        res.DefaultModel,
-							DefaultModelLabel:   res.DefaultModelLabel,
-							DefaultEffortLevels: res.DefaultEffortLevels,
-							DefaultEffort:       res.DefaultEffort,
-						}, true
-					}
-				}
-			}
-			// Zero-code fallback: standard ACP `session/new` model discovery.
-			acpBin := binPath
-			if resolved, ok := p.resolveRuntimeBinary(); ok && resolved != "" {
-				acpBin = resolved
-			}
-			return runtime.ProbeACPModels(ctx, acpBin, runArgs, acpInitTimeout)
+			return p.probePluginModels(ctx, binPath, runArgs, acpInitTimeout)
 		},
 		Auth: &runtime.AuthSpec{
 			Methods:    authMethods,
 			ManualHint: manualHint,
 			CheckAuth: func(ctx context.Context, binPath string) runtime.AuthStatus {
-				if m.Hook.SupportsAction("check_auth") {
-					raw, err := invokeHook(ctx, pluginDir, m.ID, m.Hook, HookRequest{
-						Action:    "check_auth",
-						BinPath:   binPath,
-						ConfigDir: p.resolveAccountConfigDir(),
-					})
-					if err == nil && len(bytes.TrimSpace(raw)) > 0 {
-						var doc struct {
-							State   string `json:"state"`
-							Account string `json:"account"`
-							Detail  string `json:"detail"`
-						}
-						if json.Unmarshal(raw, &doc) == nil && doc.State != "" {
-							return runtime.AuthStatus{
-								State:   doc.State,
-								Account: doc.Account,
-								Detail:  doc.Detail,
-							}
-						}
-					}
-				}
-				for _, envKey := range authEnvVars {
-					if strings.TrimSpace(os.Getenv(envKey)) != "" {
-						return runtime.AuthStatus{State: runtime.AuthStateLoggedIn, Account: envKey}
-					}
-				}
-				if m.Accounts != nil && strings.TrimSpace(m.Accounts.CredentialFile) != "" {
-					if cfgDir := p.resolveAccountConfigDir(); cfgDir != "" {
-						cred := filepath.Join(cfgDir, filepath.FromSlash(m.Accounts.CredentialFile))
-						if raw, err := os.ReadFile(cred); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-							return runtime.AuthStatus{State: runtime.AuthStateLoggedIn}
-						}
-					}
-					return runtime.AuthStatus{State: runtime.AuthStateLoggedOut, Detail: "未登录"}
-				}
-				return runtime.AuthStatus{State: runtime.AuthStateUnknown}
+				return p.checkPluginAuth(ctx, binPath, authEnvVars)
 			},
 		},
 	}
-	return spec
+}
+
+func buildPluginAuthSpecMeta(auth *AuthManifest) ([]runtime.AuthMethodSpec, string, []string) {
+	if auth == nil {
+		return nil, "", nil
+	}
+	var methods []runtime.AuthMethodSpec
+	for _, am := range auth.Methods {
+		methods = append(methods, runtime.AuthMethodSpec{
+			ID: am.ID, Label: am.Label, Args: append([]string(nil), am.Args...),
+		})
+	}
+	return methods, auth.ManualHint, append([]string(nil), auth.EnvVars...)
+}
+
+func buildPluginACPOptions(acp *ACPConfig) (string, map[string]string, time.Duration) {
+	if acp == nil {
+		return "", nil, 0
+	}
+	var opts map[string]string
+	if len(acp.ConfigOptions) > 0 {
+		opts = make(map[string]string, len(acp.ConfigOptions))
+		for k, v := range acp.ConfigOptions {
+			opts[k] = v
+		}
+	}
+	var timeout time.Duration
+	if acp.InitTimeoutSeconds > 0 {
+		timeout = time.Duration(acp.InitTimeoutSeconds) * time.Second
+	}
+	return acp.Mode, opts, timeout
+}
+
+func (p *loadedPlugin) probePluginModels(ctx context.Context, binPath string, runArgs []string, acpInitTimeout time.Duration) (runtime.ProbedModelsResult, bool) {
+	m := p.Manifest
+	if m.Hook.SupportsAction("probe_models") {
+		raw, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{
+			Action: "probe_models", BinPath: binPath, ConfigDir: p.resolveAccountConfigDir(),
+		})
+		if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			var res struct {
+				Options             []runtime.ModelOption `json:"options"`
+				DefaultModel        string                `json:"defaultModel"`
+				DefaultModelLabel   string                `json:"defaultModelLabel"`
+				DefaultEffortLevels []string              `json:"defaultEffortLevels"`
+				DefaultEffort       string                `json:"defaultEffort"`
+			}
+			if json.Unmarshal(raw, &res) == nil && len(res.Options) > 0 {
+				return runtime.ProbedModelsResult{
+					Options: res.Options, DefaultModel: res.DefaultModel,
+					DefaultModelLabel: res.DefaultModelLabel, DefaultEffortLevels: res.DefaultEffortLevels,
+					DefaultEffort: res.DefaultEffort,
+				}, true
+			}
+		}
+	}
+	acpBin := binPath
+	if resolved, ok := p.resolveRuntimeBinary(); ok && resolved != "" {
+		acpBin = resolved
+	}
+	return runtime.ProbeACPModels(ctx, acpBin, runArgs, acpInitTimeout)
+}
+
+func (p *loadedPlugin) checkPluginAuth(ctx context.Context, binPath string, authEnvVars []string) runtime.AuthStatus {
+	m := p.Manifest
+	if m.Hook.SupportsAction("check_auth") {
+		raw, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{
+			Action: "check_auth", BinPath: binPath, ConfigDir: p.resolveAccountConfigDir(),
+		})
+		if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			var doc struct {
+				State   string `json:"state"`
+				Account string `json:"account"`
+				Detail  string `json:"detail"`
+			}
+			if json.Unmarshal(raw, &doc) == nil && doc.State != "" {
+				return runtime.AuthStatus{State: doc.State, Account: doc.Account, Detail: doc.Detail}
+			}
+		}
+	}
+	for _, envKey := range authEnvVars {
+		if strings.TrimSpace(os.Getenv(envKey)) != "" {
+			return runtime.AuthStatus{State: runtime.AuthStateLoggedIn, Account: envKey}
+		}
+	}
+	if m.Accounts != nil && strings.TrimSpace(m.Accounts.CredentialFile) != "" {
+		if cfgDir := p.resolveAccountConfigDir(); cfgDir != "" {
+			cred := filepath.Join(cfgDir, filepath.FromSlash(m.Accounts.CredentialFile))
+			if raw, err := os.ReadFile(cred); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+				return runtime.AuthStatus{State: runtime.AuthStateLoggedIn}
+			}
+		}
+		return runtime.AuthStatus{State: runtime.AuthStateLoggedOut, Detail: "未登录"}
+	}
+	return runtime.AuthStatus{State: runtime.AuthStateUnknown}
 }
 
 type pluginACPRunner struct {
@@ -354,151 +352,147 @@ func (p *loadedPlugin) toLibraryTarget() (library.PluginTargetSpec, bool) {
 
 func (p *loadedPlugin) toAccountDriver() accounts.AccountDriver {
 	m := p.Manifest
-	pluginDir := p.Dir
 	cfg := accounts.PluginDriverConfig{
 		ID:               m.ID,
 		AccountKind:      "account",
 		ResolveConfigDir: p.resolveAccountConfigDir,
 	}
-	if m.Accounts != nil {
-		ac := m.Accounts
-		if ac.Kind != "" {
-			cfg.AccountKind = ac.Kind
-		}
-		cfg.AcceptsAPIProviders = ac.AcceptsAPIProviders
-		cfg.CanOAuthAdd = ac.CanOAuthAdd
-		cfg.CanTokenAdd = ac.CanTokenAdd
-		cfg.TokenLabel = ac.TokenLabel
-		cfg.TokenPlaceholder = ac.TokenPlaceholder
-		cfg.TokenHint = ac.TokenHint
-		cfg.SupportsQuota = ac.SupportsQuota && m.Hook.SupportsAction("probe_quota")
-		cfg.SupportsAutoSwitch = ac.SupportsAutoSwitch
-		cfg.ManualAddHint = ac.ManualAddHint
-		cfg.ConfigDirEnv = ac.ConfigDirEnv
-		cfg.CredentialFile = ac.CredentialFile
-		cfg.TokenEnv = ac.TokenEnv
-		cfg.TokenJSONField = ac.TokenJSONField
-		cfg.StripEnv = append([]string(nil), ac.StripEnv...)
-		cfg.SymlinkHostItems = append([]string(nil), ac.SymlinkHostItems...)
-	}
+	applyPluginAccountsManifest(&cfg, m)
+	p.attachPluginAccountHooks(&cfg)
+	return accounts.NewPluginDriver(cfg)
+}
 
+func applyPluginAccountsManifest(cfg *accounts.PluginDriverConfig, m Manifest) {
+	if m.Accounts == nil {
+		return
+	}
+	ac := m.Accounts
+	if ac.Kind != "" {
+		cfg.AccountKind = ac.Kind
+	}
+	cfg.AcceptsAPIProviders = ac.AcceptsAPIProviders
+	cfg.CanOAuthAdd = ac.CanOAuthAdd
+	cfg.CanTokenAdd = ac.CanTokenAdd
+	cfg.TokenLabel = ac.TokenLabel
+	cfg.TokenPlaceholder = ac.TokenPlaceholder
+	cfg.TokenHint = ac.TokenHint
+	cfg.SupportsQuota = ac.SupportsQuota && m.Hook.SupportsAction("probe_quota")
+	cfg.SupportsAutoSwitch = ac.SupportsAutoSwitch
+	cfg.ManualAddHint = ac.ManualAddHint
+	cfg.ConfigDirEnv = ac.ConfigDirEnv
+	cfg.CredentialFile = ac.CredentialFile
+	cfg.TokenEnv = ac.TokenEnv
+	cfg.TokenJSONField = ac.TokenJSONField
+	cfg.StripEnv = append([]string(nil), ac.StripEnv...)
+	cfg.SymlinkHostItems = append([]string(nil), ac.SymlinkHostItems...)
+}
+
+func (p *loadedPlugin) attachPluginAccountHooks(cfg *accounts.PluginDriverConfig) {
+	m := p.Manifest
 	if m.Hook.SupportsAction("read_live") {
-		cfg.ReadLiveHook = func(ctx context.Context, configDir string) ([]accounts.Account, string, bool) {
-			raw, err := invokeHook(ctx, pluginDir, m.ID, m.Hook, HookRequest{
-				Action:    "read_live",
-				ConfigDir: configDir,
-			})
-			if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-				return nil, "", true
-			}
-			var doc struct {
-				Accounts []hookAccountPayload `json:"accounts"`
-				ActiveID string               `json:"activeId"`
-			}
-			if json.Unmarshal(raw, &doc) != nil {
-				return nil, "", true
-			}
-			out := make([]accounts.Account, 0, len(doc.Accounts))
-			activeID := doc.ActiveID
-			now := time.Now().UTC()
-			for _, item := range doc.Accounts {
-				acc := item.toAccount(m.ID, now)
-				if activeID != "" && (activeID == item.ID || activeID == item.User) {
-					activeID = acc.ID
-				}
-				out = append(out, acc)
-			}
-			if activeID == "" && len(out) > 0 {
-				activeID = out[0].ID
-			}
-			return out, activeID, true
-		}
+		cfg.ReadLiveHook = p.hookReadLive
 	}
-
 	if m.Hook.SupportsAction("write_live") {
 		cfg.WriteLiveHook = func(ctx context.Context, configDir string, acc accounts.Account) (bool, error) {
-			_, err := invokeHook(ctx, pluginDir, m.ID, m.Hook, HookRequest{
-				Action:    "write_live",
-				ConfigDir: configDir,
-				Payload: map[string]any{
-					"account": acc,
-				},
+			_, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{
+				Action: "write_live", ConfigDir: configDir, Payload: map[string]any{"account": acc},
 			})
 			return true, err
 		}
 	}
-
 	if m.Hook.SupportsAction("parse_account") {
-		cfg.ParseAccountHook = func(ctx context.Context, rawCred []byte, alias string) (accounts.Account, bool, error) {
-			raw, err := invokeHook(ctx, pluginDir, m.ID, m.Hook, HookRequest{
-				Action:    "parse_account",
-				ConfigDir: p.resolveAccountConfigDir(),
-				Payload: map[string]any{
-					"raw":   string(rawCred),
-					"alias": alias,
-				},
-			})
-			if err != nil {
-				return accounts.Account{}, true, err
-			}
-			var item hookAccountPayload
-			if err := json.Unmarshal(raw, &item); err != nil {
-				return accounts.Account{}, true, fmt.Errorf("解析插件账号输出失败: %w", err)
-			}
-			return item.toAccount(m.ID, time.Now().UTC()), true, nil
-		}
+		cfg.ParseAccountHook = p.hookParseAccount
 	}
-
 	if m.Hook.SupportsAction("prepare_runtime") {
-		cfg.PrepareRuntimeHook = func(ctx context.Context, configDir string, acc accounts.Account, profileDir string) (map[string]string, []string, string, bool, error) {
-			raw, err := invokeHook(ctx, pluginDir, m.ID, m.Hook, HookRequest{
-				Action:    "prepare_runtime",
-				ConfigDir: configDir,
-				Payload: map[string]any{
-					"account":    acc,
-					"profileDir": profileDir,
-				},
-			})
-			if err != nil {
-				return nil, nil, "", true, err
-			}
-			var doc struct {
-				ExtraEnv  map[string]string `json:"extraEnv"`
-				StripEnv  []string          `json:"stripEnv"`
-				WatchFile string            `json:"watchFile"`
-			}
-			if err := json.Unmarshal(raw, &doc); err != nil {
-				return nil, nil, "", true, err
-			}
-			return doc.ExtraEnv, doc.StripEnv, doc.WatchFile, true, nil
-		}
+		cfg.PrepareRuntimeHook = p.hookPrepareRuntime
 	}
-
 	if m.Hook.SupportsAction("probe_quota") {
-		cfg.ProbeQuotaHook = func(ctx context.Context, acc accounts.Account, isActive bool, now time.Time) (accounts.AccountQuota, bool, bool) {
-			raw, err := invokeHook(ctx, pluginDir, m.ID, m.Hook, HookRequest{
-				Action:    "probe_quota",
-				ConfigDir: p.resolveAccountConfigDir(),
-				Payload: map[string]any{
-					"account":  acc,
-					"isActive": isActive,
-				},
-			})
-			if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-				return accounts.AccountQuota{}, false, false
-			}
-			var doc struct {
-				Quota      accounts.AccountQuota `json:"quota"`
-				MarkLapsed bool                  `json:"markLapsed"`
-			}
-			if json.Unmarshal(raw, &doc) != nil {
-				return accounts.AccountQuota{}, false, false
-			}
-			return doc.Quota, doc.MarkLapsed, true
-		}
+		cfg.ProbeQuotaHook = p.hookProbeQuota
 	}
+}
 
-	return accounts.NewPluginDriver(cfg)
+func (p *loadedPlugin) hookReadLive(ctx context.Context, configDir string) ([]accounts.Account, string, bool) {
+	m := p.Manifest
+	raw, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{Action: "read_live", ConfigDir: configDir})
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, "", true
+	}
+	var doc struct {
+		Accounts []hookAccountPayload `json:"accounts"`
+		ActiveID string               `json:"activeId"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil, "", true
+	}
+	out := make([]accounts.Account, 0, len(doc.Accounts))
+	activeID := doc.ActiveID
+	now := time.Now().UTC()
+	for _, item := range doc.Accounts {
+		acc := item.toAccount(m.ID, now)
+		if activeID != "" && (activeID == item.ID || activeID == item.User) {
+			activeID = acc.ID
+		}
+		out = append(out, acc)
+	}
+	if activeID == "" && len(out) > 0 {
+		activeID = out[0].ID
+	}
+	return out, activeID, true
+}
+
+func (p *loadedPlugin) hookParseAccount(ctx context.Context, rawCred []byte, alias string) (accounts.Account, bool, error) {
+	m := p.Manifest
+	raw, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{
+		Action: "parse_account", ConfigDir: p.resolveAccountConfigDir(),
+		Payload: map[string]any{"raw": string(rawCred), "alias": alias},
+	})
+	if err != nil {
+		return accounts.Account{}, true, err
+	}
+	var item hookAccountPayload
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return accounts.Account{}, true, fmt.Errorf("解析插件账号输出失败: %w", err)
+	}
+	return item.toAccount(m.ID, time.Now().UTC()), true, nil
+}
+
+func (p *loadedPlugin) hookPrepareRuntime(ctx context.Context, configDir string, acc accounts.Account, profileDir string) (map[string]string, []string, string, bool, error) {
+	m := p.Manifest
+	raw, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{
+		Action: "prepare_runtime", ConfigDir: configDir,
+		Payload: map[string]any{"account": acc, "profileDir": profileDir},
+	})
+	if err != nil {
+		return nil, nil, "", true, err
+	}
+	var doc struct {
+		ExtraEnv  map[string]string `json:"extraEnv"`
+		StripEnv  []string          `json:"stripEnv"`
+		WatchFile string            `json:"watchFile"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil, "", true, err
+	}
+	return doc.ExtraEnv, doc.StripEnv, doc.WatchFile, true, nil
+}
+
+func (p *loadedPlugin) hookProbeQuota(ctx context.Context, acc accounts.Account, isActive bool, _ time.Time) (accounts.AccountQuota, bool, bool) {
+	m := p.Manifest
+	raw, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{
+		Action: "probe_quota", ConfigDir: p.resolveAccountConfigDir(),
+		Payload: map[string]any{"account": acc, "isActive": isActive},
+	})
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return accounts.AccountQuota{}, false, false
+	}
+	var doc struct {
+		Quota      accounts.AccountQuota `json:"quota"`
+		MarkLapsed bool                  `json:"markLapsed"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return accounts.AccountQuota{}, false, false
+	}
+	return doc.Quota, doc.MarkLapsed, true
 }
 
 type hookAccountPayload struct {
