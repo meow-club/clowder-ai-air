@@ -796,7 +796,17 @@ test("settings/accounts flex scroll panes keep flex-shrink: 0, valid button clas
   const loginTsx = fs.readFileSync(path.join(SRC_DIR, "components/HarnessLoginModal.tsx"), "utf8");
   assert.doesNotMatch(loginTsx, /className="[^"]*\bbtn-(?:primary|ghost)\b/, "HarnessLoginModal must use 'btn primary' / 'btn ghost'");
 
-  for (const rel of ["components/AccountsSettingsTab.tsx", "components/APIProviderWorkspace.tsx"]) {
+  for (const rel of [
+    "components/AccountsSettingsTab.tsx",
+    "components/accounts/AccountsRail.tsx",
+    "components/accounts/PlatformAccountsWorkspace.tsx",
+    "components/accounts/AccountCard.tsx",
+    "components/accounts/AccountManageDrawer.tsx",
+    "components/accounts/AccountQuotaBlocks.tsx",
+    "components/accounts/AddAccountModal.tsx",
+    "components/accounts/OAuthLoginFlowPanel.tsx",
+    "components/APIProviderWorkspace.tsx",
+  ]) {
     const tsx = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
     assert.doesNotMatch(tsx, /className="[^"]*\bbtn(?:\s+(?:primary|ghost))?\s+sm\b/, `${rel} must use 'btn-sm' instead of 'sm'`);
   }
@@ -988,7 +998,12 @@ test("account quota window uses pure white card surface with hairline split (no 
     `.acct-q-reset (${resetRem}rem) must be smaller than .acct-q-head (${headRem}rem)`,
   );
 
-  const tsx = fs.readFileSync(path.join(SRC_DIR, "components/AccountsSettingsTab.tsx"), "utf8");
+  const tsx = [
+    "components/AccountsSettingsTab.tsx",
+    "components/accounts/AccountQuotaBlocks.tsx",
+  ]
+    .map((rel) => fs.readFileSync(path.join(SRC_DIR, rel), "utf8"))
+    .join("\n");
   assert.doesNotMatch(
     tsx,
     /haloColor="var\(--subtle\)"/,

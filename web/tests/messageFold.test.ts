@@ -228,10 +228,12 @@ test("ChatPane shares session fold overrides across topics and GeneralSettingsTa
     path.resolve(import.meta.dirname, "../src/components/ChatPane.tsx"),
     "utf8",
   );
-  const settingsSrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/GeneralSettingsTab.tsx"),
-    "utf8",
-  );
+  const settingsSrc = [
+    "../src/components/GeneralSettingsTab.tsx",
+    "../src/components/general/ChatArchiveSection.tsx",
+  ]
+    .map((rel) => fs.readFileSync(path.resolve(import.meta.dirname, rel), "utf8"))
+    .join("\n");
 
   assert.doesNotMatch(chatPaneSrc, /new Map<string,\s*boolean>\(\),\s*\[topic\.id\]/);
   assert.match(settingsSrc, /默认展开/);
