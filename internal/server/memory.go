@@ -134,7 +134,7 @@ func (s *Server) completeMemory(ctx context.Context, agentID, systemPrompt, user
 }
 
 // isolatedCompletion uses an empty workdir and strips inherited workspace and topic access.
-func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, systemPrompt, userPrompt string, extraEnv map[string]string) (string, error) {
+func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, systemPrompt, userPrompt string, extraEnv map[string]string, hooks ...func(runtime.Event)) (string, error) {
 	runner, err := s.runners.Get(agent.Adapter)
 	if err != nil {
 		return "", fmt.Errorf("isolated agent runner: %w", err)
@@ -186,6 +186,9 @@ func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, syst
 					return text, nil
 				}
 				return "", errors.New("isolated agent returned no text")
+			}
+			for _, hook := range hooks {
+				hook(ev)
 			}
 			if ev.Kind == runtime.EventTextDelta {
 				out.WriteString(ev.Text)

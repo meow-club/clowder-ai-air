@@ -70,3 +70,15 @@ export function previewNames(
     choices: [...options].map(([label, value]) => ({ label, value })),
   };
 }
+
+type Member = import("./api").Agent;
+export const lightMember = (a: Member) => /^(low|minimal|none)$/.test(a.reasoningEffort ?? "");
+export const heavyMember = (a: Member) => /^(high|xhigh|max|ultra)$/.test(a.reasoningEffort ?? "");
+export function suggestMember(ready: Member[], saved: string | null) {
+  return ready.find(a => a.id === saved) ?? ready.find(lightMember) ??
+    ready.find(a => !heavyMember(a)) ?? ready[0];
+}
+export function elapsedClock(ms: number) {
+  return [Math.floor(ms / 60000), Math.floor(ms / 1000) % 60]
+    .map(n => String(n).padStart(2, "0")).join(":");
+}

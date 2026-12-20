@@ -1568,6 +1568,15 @@ export interface StorageSnapshot {
   volumes: { name: string; free: number; total: number }[] | null;
 }
 
+export type SuggestOptions={agentId:string; scope:"all"|"ungrouped";mode:"existing_only"|"prefer_existing";granularity:"auto"|"compact"|"detailed";resume?:boolean};
+export type SuggestTask={
+ projectId:string;agentId:string;status:"running"|"partial_error"|"error"|"done"|"idle"|"canceled";stage:string;
+ totalTopics:number;processedTopics:number;totalBatches:number;completedBatches:number;elapsedMs:number;estimatedRemainingMs:number|null;
+ errorCode?:string;errorDetail?:string;errorMessage?:string;otherGroup:string;
+ options:{Scope:string;Mode:string;Granularity:SuggestOptions["granularity"]};
+ assignments:{topicId:string;groupName:string;expectedGroupName:string}[];
+};
+const suggestPath=(id:string)=>"/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups/suggest/";
 export const api = {
   storageSnapshot: () => req<StorageSnapshot>("/api/v1/storage/snapshot"),
   scanStorage: () => req<StorageSnapshot>("/api/v1/storage/scan", { method: "POST" }),
@@ -1790,6 +1799,9 @@ export const api = {
     req<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Projects
+  startSuggestGroups:(id:string, options:SuggestOptions)=>req<SuggestTask>(suggestPath(id)+"start",{method:"POST",body:JSON.stringify(options)}),
+  getSuggestGroupsStatus:(id:string)=>req<SuggestTask>(suggestPath(id)+"status"),
+  cancelSuggestGroups:(id:string)=>req<SuggestTask>(suggestPath(id)+"cancel",{method:"POST"}),
   suggestGroups: (id: string, options: {scope: "all"|"ungrouped"; mode: "prefer_existing"|"existing_only"; granularity: "auto"|"compact"|"detailed"; agentId: string}, signal: AbortSignal) =>
     req<{otherGroup:string; assignments: {topicId:string; groupName:string; expectedGroupName:string}[]}>("/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups/suggest", {
       method:"POST", body:JSON.stringify(options), signal
@@ -3800,6 +3812,7 @@ export interface GlobalSSEHandlers {
   onLibraryChanged?: (event: { targets: string[] | null; problems: number }) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
+  onSuggestUpdated?: (snapshot: Pick<SuggestTask,"projectId"|"status">) => void;
   onStorageScanUpdated?: (snapshot: StorageSnapshot) => void;
   onUsageQuotasUpdated?: (q: UsageQuotasResponse) => void;
   onPluginsUpdated?: (d: { plugins: PluginInfo[]; presets?: CatCafePreset[] }) => void;
@@ -3925,6 +3938,9 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
         (val as { enabled: boolean }).enabled,
       );
       break;
+    case "topic_group_suggest_updated":
+      dispatchGlobal((s,d)=>s.onSuggestUpdated?.(d), val as SuggestTask);
+      break;
     case "storage_scan_updated":
       dispatchGlobal((s, d) => s.onStorageScanUpdated?.(d), val as StorageSnapshot);
       break;
@@ -3998,6 +4014,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "library_changed",
     "cli_update_state",
     "cli_update_auto_check",
+    "topic_group_suggest_updated",
     "storage_scan_updated",
     "usage_quotas_updated",
     "plugins_updated",

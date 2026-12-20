@@ -1795,6 +1795,7 @@ export function Sidebar({
                         )}
                         {group.project && manual.actions(group.project)}
                       </div>
+                      {group.project && manual.progress(group.project)}
                       {!group.collapsed && (
                         <div className="sb-proj-group-body">
                           {group.sections.map(({name, topics}) => {
