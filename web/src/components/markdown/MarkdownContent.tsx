@@ -96,6 +96,7 @@ export interface MarkdownContentProps {
   works?: readonly Work[];
   streaming?: boolean;
   compact?: boolean;
+  disableMentions?: boolean;
   onOpenFile?: (fileRef: string) => void;
   onOpenWork?: OpenWork;
   onFillComposer?: (text: string) => void;
@@ -103,7 +104,7 @@ export interface MarkdownContentProps {
   onOpenLightbox?: (img: LightboxImageItem) => void;
 }
 
-// Allow safe rich HTML elements (details/summary/kbd/mark/sub/sup/task checkbox) and math classes
+// Allow safe rich HTML elements (details/summary/kbd/mark/sub/sup/task checkbox/video) and math classes
 // before rehype-katex transforms math nodes into KaTeX DOM.
 // `clobberPrefix: ""` prevents double-prefixing GFM footnote IDs (`user-content-user-content-fn-*`)
 // since remark-rehype already prefixes footnote IDs and anchor lookups are scoped to `.md-root`.
@@ -120,11 +121,13 @@ const sanitizeSchema = {
     "sup",
     "ins",
     "del",
+    "video",
   ],
   protocols: {
     ...defaultSchema.protocols,
     href: ["http", "https", "mailto", "file", "clowder"],
     src: ["http", "https", "file", "data"],
+    poster: ["http", "https", "file", "data"],
   },
   attributes: {
     ...defaultSchema.attributes,
@@ -142,6 +145,17 @@ const sanitizeSchema = {
     ],
     details: ["open"],
     input: ["type", "checked", "disabled"],
+    video: [
+      "src",
+      "poster",
+      "controls",
+      "loop",
+      "muted",
+      "playsInline",
+      "preload",
+      "width",
+      "height",
+    ],
   },
 };
 
@@ -330,6 +344,7 @@ function renderLoopRefChip(
 }
 
 function decorateMentions(node: ReactNode, ctx: MarkdownRenderContext): ReactNode {
+  if (ctx.disableMentions) return node;
   return Children.map(node, (child, idx) => {
     if (
       typeof child !== "string" ||
@@ -418,6 +433,7 @@ interface MarkdownRenderContext {
   topicId?: string;
   basePath?: string;
   streaming: boolean;
+  disableMentions: boolean;
   isEn: boolean;
   L: <T = string>(zh: T, en: T) => T;
   mentionAliasTable: readonly MentionAliasEntry[];
@@ -732,6 +748,26 @@ function createMarkdownComponents(
       return <source {...rest} srcSet={resolvedSrcSet} />;
     },
 
+    video({ node: _node, src, poster, controls, playsInline, className, ...rest }) {
+      const ctx = ctxRef.current;
+      const resolvedSrc = src ? resolveMarkdownImageSrc(src, ctx.topicId, ctx.basePath) : null;
+      if (!resolvedSrc) return null;
+      const resolvedPoster = poster
+        ? resolveMarkdownImageSrc(poster, ctx.topicId, ctx.basePath)?.url
+        : undefined;
+      return (
+        <video
+          {...rest}
+          src={resolvedSrc.url}
+          poster={resolvedPoster}
+          controls={controls ?? true}
+          playsInline={playsInline ?? true}
+          preload="metadata"
+          className={className ? `md-video ${className}` : "md-video"}
+        />
+      );
+    },
+
     img({ node: _node, src, alt, title, width, height, className, ...rest }) {
       const insideLink = useContext(InsideLinkContext);
       const ctx = ctxRef.current;
@@ -800,6 +836,7 @@ function MarkdownContentInner({
   works,
   streaming = false,
   compact = false,
+  disableMentions = false,
   onOpenFile,
   onOpenWork,
   onFillComposer,
@@ -844,6 +881,7 @@ function MarkdownContentInner({
     topicId,
     basePath,
     streaming,
+    disableMentions,
     isEn,
     L,
     mentionAliasTable,
@@ -865,6 +903,7 @@ function MarkdownContentInner({
     topicId,
     basePath,
     streaming,
+    disableMentions,
     isEn,
     L,
     mentionAliasTable,
@@ -896,6 +935,31 @@ function MarkdownContentInner({
   return (
     <div ref={rootRef} className={`md-root${compact ? " is-compact" : ""}`}>
       {preprocessed.segments.map((seg, idx) => {
+        if (seg.kind === "frontmatter") {
+          const previewPairs = seg.entries
+            .filter((e) => e.value && !e.value.includes("\n"))
+            .slice(0, 2)
+            .map((e) => `${e.key}: ${e.value.length > 36 ? `${e.value.slice(0, 35)}…` : e.value}`)
+            .join(" · ");
+          return (
+            <details key={`fm-${idx}`} className="md-frontmatter">
+              <summary className="md-frontmatter-summary">
+                <span className="md-frontmatter-badge">
+                  {L(`属性 · ${seg.entries.length}`, `Properties · ${seg.entries.length}`)}
+                </span>
+                {previewPairs && <span className="md-frontmatter-preview">{previewPairs}</span>}
+              </summary>
+              <dl className="md-frontmatter-list">
+                {seg.entries.map((e, ei) => (
+                  <div key={`${e.key}-${ei}`} className="md-frontmatter-row">
+                    <dt>{e.key}</dt>
+                    <dd>{e.value || "—"}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          );
+        }
         if (seg.kind === "visual") {
           return (
             <HtmlVisualFrame

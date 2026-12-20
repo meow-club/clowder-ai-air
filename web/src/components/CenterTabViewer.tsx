@@ -670,7 +670,7 @@ function FileTabContent({
               content={data?.content ?? ""}
               topicId={topicId}
               basePath={data?.path ? parentDirOfPath(data.path) : undefined}
-              agents={agents}
+              disableMentions
               onOpenFile={onOpenFile}
             />
             {data?.truncated && (
