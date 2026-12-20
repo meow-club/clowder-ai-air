@@ -411,3 +411,14 @@ test("opening a work by id opens the right workbench until metadata resolves and
   assert.deepEqual(sanitizeTopicWorkbench(resolved).tabs, [{ ...makeWorkCenterTab(board), pinned: true }]);
   assert.equal(resolved.activeTabId, pending.id);
 });
+
+test("browser tabs are session-only even when pinned", () => {
+  const storage = makeMemoryStorage();
+  const state = upsertTab(EMPTY_TOPIC_WORKBENCH, {
+    kind: "browser", id: "browser:1", title: "private title", url: "https://example.org/?secret=1", pinned: true,
+  });
+  writeTopicWorkbench("topic", state, storage);
+  assert.equal(state.activeTabId, "browser:1");
+  assert.doesNotMatch(storage.data.get(WORKBENCH_STORAGE_KEY)!, /private title|secret|browser:1/);
+  assert.deepEqual(readTopicWorkbench("topic", storage).tabs, []);
+});

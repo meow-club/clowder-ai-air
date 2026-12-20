@@ -1,5 +1,5 @@
 import { ApiError, api, topicFileDownloadUrl } from "./api.ts";
-import { isDesktopApp, openDesktopExternalURL, openDesktopQuickBrowser, supportsDesktopQuickBrowser } from "./desktopBridge.ts";
+import { supportsEmbeddedBrowser, isDesktopApp, openDesktopExternalURL, openDesktopQuickBrowser, supportsDesktopQuickBrowser } from "./desktopBridge.ts";
 
 export { supportsDesktopQuickBrowser };
 
@@ -171,10 +171,22 @@ export async function openTarget(
   }
 }
 
+let openEmbedded: ((url: string) => boolean) | undefined;
+
+export function registerEmbeddedBrowser(open: (url: string) => boolean) {
+  openEmbedded = open;
+  return () => { if (openEmbedded === open) openEmbedded = undefined; };
+}
+
+function openBrowser(url: string) {
+  if (supportsEmbeddedBrowser()) return openEmbedded?.(url) ?? false;
+  return supportsDesktopQuickBrowser() && openDesktopQuickBrowser(url);
+}
+
 // The caller owns the external fallback.
 export function tryQuickBrowser(url: string): Promise<boolean> {
   return openTarget({ kind: "url", url }, "browser", {
-    browser: target => supportsDesktopQuickBrowser() && openDesktopQuickBrowser(target.url),
+    browser: target => openBrowser(target.url),
   });
 }
 
@@ -186,7 +198,7 @@ export function tryQuickBrowser(url: string): Promise<boolean> {
 export async function openQuickBrowserLink(rawHref?: string): Promise<boolean> {
   const trimmed = typeof rawHref === "string" ? rawHref.trim() : "";
   if (!trimmed) {
-    return supportsDesktopQuickBrowser() ? openDesktopQuickBrowser("") : false;
+    return openBrowser("");
   }
   return (await tryQuickBrowser(trimmed)) || openExternalLink(trimmed);
 }

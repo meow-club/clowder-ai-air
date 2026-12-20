@@ -279,6 +279,7 @@ type desktopBridge struct {
 	openURLMu sync.RWMutex
 	openURLFn func(string) error
 
+	embedded       func(browserCommand) (browserState, error)
 	quickBrowserMu sync.RWMutex
 	quickBrowser   quickBrowserOpener
 
@@ -310,15 +311,16 @@ type desktopFilesDroppedEvent struct {
 }
 
 type desktopBridgeBootstrap struct {
-	BridgeURL        string `json:"bridgeUrl"`
-	Token            string `json:"token"`
-	Platform         string `json:"platform"`
-	CanOpenSettings  bool   `json:"canOpenSettings"`
-	SupportsUpdate   bool   `json:"supportsUpdate"`
-	SupportsFileDrop     bool   `json:"supportsFileDrop"`
-	SupportsBadge        bool   `json:"supportsBadge"`
-	SupportsQuickBrowser bool   `json:"supportsQuickBrowser"`
-	CustomTitlebar       bool   `json:"customTitlebar"`
+	BridgeURL               string `json:"bridgeUrl"`
+	Token                   string `json:"token"`
+	Platform                string `json:"platform"`
+	CanOpenSettings         bool   `json:"canOpenSettings"`
+	SupportsUpdate          bool   `json:"supportsUpdate"`
+	SupportsFileDrop        bool   `json:"supportsFileDrop"`
+	SupportsBadge           bool   `json:"supportsBadge"`
+	SupportsEmbeddedBrowser bool   `json:"supportsEmbeddedBrowser"`
+	SupportsQuickBrowser    bool   `json:"supportsQuickBrowser"`
+	CustomTitlebar          bool   `json:"customTitlebar"`
 }
 
 func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func()) (*desktopBridge, error) {
@@ -357,6 +359,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/update/restart", b.handleUpdateRestart)
 	mux.HandleFunc("/update/open-release", b.handleUpdateOpenRelease)
 	mux.HandleFunc("/open-url", b.handleOpenExternalURL)
+	mux.HandleFunc("/quick-browser/command", b.browserCommand)
 	mux.HandleFunc("/quick-browser/open", b.handleQuickBrowserOpen)
 	mux.HandleFunc("/window/state", b.handleWindowState)
 	mux.HandleFunc("/window/minimise", b.handleWindowMinimise)
@@ -389,15 +392,16 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		return backendURL
 	}
 	payload, err := json.Marshal(desktopBridgeBootstrap{
-		BridgeURL:        b.baseURL,
-		Token:            b.token,
-		Platform:         runtime.GOOS,
-		CanOpenSettings:  b.notifier != nil && b.notifier.CanOpenSettings(),
-		SupportsUpdate:   true,
-		SupportsFileDrop:     true,
-		SupportsBadge:        true,
-		SupportsQuickBrowser: true,
-		CustomTitlebar:       supportsCustomTitlebar(),
+		BridgeURL:               b.baseURL,
+		Token:                   b.token,
+		Platform:                runtime.GOOS,
+		CanOpenSettings:         b.notifier != nil && b.notifier.CanOpenSettings(),
+		SupportsUpdate:          true,
+		SupportsFileDrop:        true,
+		SupportsBadge:           true,
+		SupportsEmbeddedBrowser: runtime.GOOS == "windows",
+		SupportsQuickBrowser:    runtime.GOOS != "linux",
+		CustomTitlebar:          supportsCustomTitlebar(),
 	})
 	if err != nil {
 		return backendURL

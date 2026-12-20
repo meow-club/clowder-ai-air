@@ -11,6 +11,7 @@ export interface DesktopBridgeInfo {
   supportsFileDrop?: boolean;
   supportsBadge?: boolean;
   supportsQuickBrowser?: boolean;
+  supportsEmbeddedBrowser?: boolean;
   customTitlebar?: boolean;
 }
 
@@ -170,6 +171,7 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (typeof obj.supportsBadge === "boolean") {
     out.supportsBadge = obj.supportsBadge;
   }
+  if (obj.supportsEmbeddedBrowser === true) out.supportsEmbeddedBrowser = true;
   if (typeof obj.supportsQuickBrowser === "boolean") {
     out.supportsQuickBrowser = obj.supportsQuickBrowser;
   }
@@ -510,6 +512,10 @@ function postNativeWailsMessage(message: string): boolean {
   return false;
 }
 
+export function triggerNativeResize(edge: "e" | "s" | "se") {
+  return postNativeWailsMessage(`wails:resize:${edge}-resize`);
+}
+
 export function triggerNativeWindowDrag(): boolean {
   return postNativeWailsMessage("wails:drag");
 }
@@ -518,7 +524,54 @@ export function triggerNativeTitlebarDoubleClick(): boolean {
   return postNativeWailsMessage("wails:drag:doubleclick");
 }
 
-interface DesktopBridgeSub {
+export interface BrowserState {
+  limit?: { tabId: string; title: string; pinned: boolean }[];
+  tabId: string;
+  url: string;
+  title: string;
+  navigationId: number;
+  loading: boolean;
+  canBack: boolean;
+  canForward: boolean;
+  error?: string;
+}
+
+export function supportsEmbeddedBrowser() {
+  return getDesktopBridgeInfo()?.supportsEmbeddedBrowser === true;
+}
+
+// All close paths (including topic removal) share this local bridge.
+const capacityWaiters = new Set<() => void>();
+
+export function retryLimitedPage(state: BrowserState | undefined, retry: (next: BrowserState) => void) {
+  if (!state?.limit || !state.url) return;
+  const resume = () => {
+    capacityWaiters.delete(resume);
+    retry({ ...state, limit: undefined, loading: true });
+  };
+  capacityWaiters.add(resume);
+  return () => { capacityWaiters.delete(resume); };
+}
+
+export async function browserCommand(action: string, tabId: string, data = {}): Promise<BrowserState> {
+  const res = await bridgeFetch("/quick-browser/command", { method: "POST", body: { action, tabId, ...data } });
+  if (!res?.ok) throw new Error((await res?.json().catch(() => null))?.error || "Desktop bridge unavailable");
+  if (action === "destroy") capacityWaiters.forEach(resume => resume());
+  return res.json();
+}
+
+interface BrowserEvents {
+  browser_state?: (state: BrowserState) => void;
+  browser_key?: (data: { tabId: string; key: string }) => void;
+  browser_open?: (data: { tabId: string; url: string }) => void;
+  reconnect?: () => void;
+}
+
+export function subscribeBrowser(events: BrowserEvents) {
+  return subscribeDesktopBridge(events);
+}
+
+interface DesktopBridgeSub extends BrowserEvents {
   onUpdateState?: (st: UpdateStatus) => void;
   onOpenModal?: () => void;
   onNotificationClick?: (ev: DesktopNotificationClickEvent) => void;
@@ -546,6 +599,20 @@ function ensureSharedDesktopBridgeES(url: string): void {
   const es = new EventSource(url);
   sharedDesktopBridgeES = es;
   sharedDesktopBridgeUrl = url;
+  es.addEventListener("open", () => {
+    for (const sub of desktopBridgeSubs) sub.reconnect?.();
+  });
+  for (const name of ["browser_state", "browser_key", "browser_open"] as const) {
+    es.addEventListener(name, (event) => {
+      try {
+        const data = JSON.parse((event as MessageEvent<string>).data);
+        if (!data || typeof data.tabId !== "string") return;
+        for (const sub of desktopBridgeSubs) sub[name]?.(data);
+      } catch (err) {
+        console.warn("Invalid desktop browser event", err);
+      }
+    });
+  }
 
   es.addEventListener("update_state", (raw: Event) => {
     try {

@@ -13,6 +13,7 @@ import {
   Folder,
   FolderPlus,
   GitBranch,
+  Globe,
   Layers,
   MessageSquareQuote,
   PanelRight,
@@ -132,6 +133,7 @@ interface ScenePanelProps {
   activeWorkbenchTabId?: string;
   activeTabContent: ReactNode;
   onSelectWorkbenchTab: (id?: string) => void;
+  onNewBrowser?: () => void;
   onCloseWorkbenchTab: (id: string) => void;
   onPinWorkbenchTab: (id: string) => void;
   expanded?: boolean;
@@ -165,6 +167,7 @@ export function ScenePanel({
   activeWorkbenchTabId,
   activeTabContent,
   onSelectWorkbenchTab,
+  onNewBrowser,
   onCloseWorkbenchTab,
   onPinWorkbenchTab,
   expanded = false,
@@ -975,7 +978,7 @@ export function ScenePanel({
     >
       {!(expanded && isViewingTab) && resizer}
       {/* Row 1: Unified Workbench Tabs + Compact Browse Nav (or full Browse Tabs when no tabs open) */}
-      <div className="scene-head">
+      <div className="scene-head" data-native-tooltip={activeWorkbenchTab?.kind === "browser" || undefined}>
         {hasWorkbenchTabs ? (
           <>
             <div
@@ -1015,7 +1018,8 @@ export function ScenePanel({
                     aria-selected={isActive}
                     data-wb-tab-id={tab.id}
                     className={`wb-tab${isActive ? " is-active" : ""}${pinned ? " is-pinned" : ""}`}
-                    title={fullTooltip}
+                    data-native-tooltip={tab.kind === "browser" || undefined}
+                    title={tab.kind === "browser" ? tab.url || tab.title : fullTooltip}
                     onClick={() => onSelectWorkbenchTab(tab.id)}
                     onContextMenu={(e) => {
                       if (tab.kind !== "file" && tab.kind !== "diff") return;
@@ -1037,7 +1041,9 @@ export function ScenePanel({
                     }}
                     onKeyDown={(e) => handleWorkbenchTabKeyDown(e, tab.id)}
                   >
-                    {tab.kind === "diff" ? (
+                    {tab.kind === "browser" ? (
+                      <Globe size={14} className="wb-tab-ico" />
+                    ) : tab.kind === "diff" ? (
                       <FileDiff size={13.5} strokeWidth={1.85} className="wb-tab-ico is-diff" />
                     ) : tab.kind === "work" ? (
                       <Layers size={13.5} strokeWidth={1.85} className="wb-tab-ico is-work" />
@@ -1050,7 +1056,7 @@ export function ScenePanel({
                     <button
                       type="button"
                       className={`wb-tab-btn${pinned ? " is-pinned" : ""}`}
-                      title={pinned ? L("取消固定", "Unpin") : L("固定标签", "Pin tab")}
+                      data-native-tooltip={tab.kind === "browser" || undefined} title={pinned ? L("取消固定", "Unpin") : L("固定标签", "Pin tab")}
                       aria-label={
                         pinned
                           ? L(`取消固定 ${tab.title}`, `Unpin ${tab.title}`)
@@ -1069,7 +1075,7 @@ export function ScenePanel({
                       <button
                         type="button"
                         className="wb-tab-btn"
-                        title={L("关闭标签", "Close tab")}
+                        data-native-tooltip={tab.kind === "browser" || undefined} title={L("关闭标签", "Close tab")}
                         aria-label={L(`关闭 ${tab.title}`, `Close ${tab.title}`)}
                         onAuxClick={(e) => e.stopPropagation()}
                         onClick={(e) => {
@@ -1084,6 +1090,8 @@ export function ScenePanel({
                 );
               })}
             </div>
+            {onNewBrowser && <button data-native-tooltip className="scene-nav-btn" onClick={onNewBrowser}
+              title={L("新建网页", "New browser tab")}><Plus size={15} /></button>}
             <span className="scene-head-sep" aria-hidden="true" />
             <div className="scene-nav-compact" ref={sceneTabsRef} role="tablist" aria-label={L("工作台面板", "Workbench panels")}>
               <button

@@ -37,6 +37,9 @@ import {
   hasCustomDesktopTitlebar,
   isDesktopApp,
   setDesktopBadgeCount,
+  browserCommand,
+  subscribeBrowser,
+  supportsEmbeddedBrowser,
   subscribeDesktopQuickBrowserQuote,
   subscribeDesktopWindowState,
   supportsDesktopQuickBrowser,
@@ -46,7 +49,8 @@ import {
   formatQuickBrowserQuote,
   installDesktopExternalLinkInterceptor,
 } from "./lib/externalLink";
-import { openQuickBrowserLink, tryQuickBrowser } from "./lib/openRouter";
+import { BrowserTabView } from "./components/BrowserTabView";
+import { registerEmbeddedBrowser, openQuickBrowserLink, tryQuickBrowser } from "./lib/openRouter";
 import { LibraryView } from "./components/LibraryView";
 import { NavRail } from "./components/NavRail";
 import { SchedulesView } from "./components/SchedulesView";
@@ -377,6 +381,8 @@ export function App() {
 
   const closeWorkbenchTab = useCallback(
     (topicId: string, tabId: string) => {
+      const tab = workbenchByTopicRef.current[topicId]?.tabs.find(t => t.id === tabId);
+      if (tab?.kind === "browser" && !tab.pinned) void browserCommand("destroy", tabId).catch(console.error);
       applyTopicWorkbench(topicId, (curr) => closeTab(curr, tabId));
     },
     [applyTopicWorkbench],
@@ -385,6 +391,8 @@ export function App() {
   const toggleWorkbenchTabPin = useCallback(
     (topicId: string, tabId: string) => {
       applyTopicWorkbench(topicId, (curr) => toggleTabPinned(curr, tabId));
+      const tab = workbenchByTopicRef.current[topicId]?.tabs.find(t => t.id === tabId);
+      if (tab?.kind === "browser") void browserCommand("state", tabId, { pinned: tab.pinned }).catch(console.error);
     },
     [applyTopicWorkbench],
   );
@@ -392,6 +400,9 @@ export function App() {
   const removeTopicWorkbenchState = useCallback((topicId: string) => {
     if (topicId in workbenchByTopicRef.current) {
       const merged = { ...workbenchByTopicRef.current };
+      for (const tab of merged[topicId].tabs) {
+        if (tab.kind === "browser") void browserCommand("destroy", tab.id).catch(console.error);
+      }
       delete merged[topicId];
       workbenchByTopicRef.current = merged;
       setWorkbenchByTopic(merged);
@@ -711,6 +722,7 @@ export function App() {
     return map;
   }, [topicApprovals, pendingApprovals, handledApprovals]);
 
+  const [windowFixed, setWindowFixed] = useState(false);
   const [windowFocused, setWindowFocused] = useState<boolean>(() => {
     if (typeof document === "undefined") return true;
     if (isDesktopApp()) return document.visibilityState === "visible";
@@ -727,10 +739,12 @@ export function App() {
       };
       void fetchDesktopWindowState().then((st) => {
         if (!st) return;
+        setWindowFixed(st.maximised || st.fullscreen);
         nativeFocused = st.focused;
         sync();
       });
       const unsub = subscribeDesktopWindowState((st) => {
+        setWindowFixed(st.maximised || st.fullscreen);
         nativeFocused = st.focused;
         sync();
       });
@@ -2037,6 +2051,40 @@ export function App() {
     });
   }, []);
 
+  const openBrowserTab = useCallback((url: string) => {
+    if (!activeTopic) return false;
+    const existing = url && workbenchByTopicRef.current[activeTopic.id]?.tabs.find(
+      t => t.kind === "browser" && t.url === url,
+    );
+    openWorkbenchTab(activeTopic.id, existing || {
+      id: "browser:" + crypto.randomUUID(), kind: "browser", url, title: url || tr("新标签页", "New tab"),
+    });
+    return true;
+  }, [activeTopic, openWorkbenchTab]);
+
+  useEffect(() => registerEmbeddedBrowser(openBrowserTab), [openBrowserTab]);
+  useEffect(() => {
+    if (!supportsEmbeddedBrowser()) return;
+    return subscribeBrowser({
+      browser_state: ({ tabId, title, url }) => {
+        for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
+          const tab = state.tabs.find(t => t.id === tabId);
+          if (tab?.kind !== "browser" || !url || (tab.url === url && tab.title === (title || url))) continue;
+          applyTopicWorkbench(id, curr => ({ ...curr, tabs: curr.tabs.map(t =>
+            t.id === tabId ? { ...tab, url, title: title || url } : t) }), false);
+        }
+      },
+      browser_open: ({ tabId, url }) => {
+        if (tabId === activeWorkbenchTab?.id) openBrowserTab(url);
+      },
+      browser_key: ({ tabId, key }) => {
+        if (!activeTopic || tabId !== activeWorkbenchTab?.id) return;
+        if (key === "W") closeWorkbenchTab(activeTopic.id, tabId);
+        if (key === "K") { setSearchInitialQuery(""); setSearchOpen(true); }
+      },
+    });
+  }, [activeTopic, activeWorkbenchTab?.id, openBrowserTab, closeWorkbenchTab, applyTopicWorkbench]);
+
   const quoteInChat = (text: string) => {
     if (!activeTopic) return;
     updateTopicDraft(activeTopic.id, (prev) => ({
@@ -2966,6 +3014,7 @@ export function App() {
             ) : (
               sceneOpen && (
                 <ScenePanel
+                onNewBrowser={supportsEmbeddedBrowser() ? () => openBrowserTab("") : undefined}
                 workbenchTabs={workbenchTabs}
                 activeWorkbenchTabId={activeWorkbenchTab?.id}
                 onSelectWorkbenchTab={(id) => {
@@ -2977,7 +3026,19 @@ export function App() {
                 expanded={sceneExpanded}
                 onToggleExpanded={() => setSceneExpanded((v) => !v)}
                 activeTabContent={
-                  activeWorkbenchTab?.kind === "work" ? (
+                  activeWorkbenchTab?.kind === "browser" ? (
+                    <BrowserTabView key={activeWorkbenchTab.id} tab={activeWorkbenchTab} windowFixed={windowFixed}
+                      onReleased={id => {
+                        for (const [topic, state] of Object.entries(workbenchByTopicRef.current)) {
+                          const tab = state.tabs.find(t => t.id === id);
+                          if (tab?.kind === "browser") {
+                            applyTopicWorkbench(topic, curr => closeTab(tab.pinned ? toggleTabPinned(curr, id) : curr, id));
+                            break;
+                          }
+                        }
+                      }}
+                      onQuote={(url, title) => quoteInlineInChatRef.current(formatQuickBrowserQuote(url, title))} />
+                  ) : activeWorkbenchTab?.kind === "work" ? (
                     <WorkPreviewSurface
                       embedded
                       key={activeWorkbenchTab.id}
@@ -3279,7 +3340,7 @@ export function App() {
                   setSearchOpen(true);
                 }}
                 onOpenQuickBrowser={
-                  supportsDesktopQuickBrowser() ? () => void openQuickBrowserLink() : undefined
+                  supportsDesktopQuickBrowser() && (!supportsEmbeddedBrowser() || activeTopic) ? () => void openQuickBrowserLink() : undefined
                 }
               />
               {shellContent}

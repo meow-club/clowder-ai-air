@@ -252,6 +252,7 @@ func main() {
 		}
 	}
 	newApp := application.New(application.Options{
+		Windows:     application.WindowsOptions{WndProcInterceptor: browserWindowProc},
 		Name:        "Clowder AI",
 		Description: dt("本地多 Agent 协作工作台", "Local Multi-Agent Collaboration Workbench"),
 		Icon:        appIcon,
@@ -311,6 +312,7 @@ func main() {
 	uiMu.Unlock()
 	if bridge != nil {
 		bridge.SetQuickBrowser(newQB)
+		installBrowser(bridge, newWin)
 		winCtrl := newWailsWindowController(newWin, bridge.EmitWindowState)
 		bridge.SetWindowController(winCtrl)
 		newWin.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {

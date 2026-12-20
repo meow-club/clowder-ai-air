@@ -142,7 +142,7 @@ export function GlobalTooltip() {
     const findTooltipTarget = (node: EventTarget | null): Element | null => {
       let cur = node instanceof Element ? node : null;
       while (cur) {
-        const hasOptOut = cur.hasAttribute("data-native-tooltip");
+        const hasOptOut = !!cur.closest("[data-native-tooltip]");
         if (cur.hasAttribute("title") || stashedTitles.has(cur)) {
           if (!shouldInterceptTooltipElement(cur.tagName, hasOptOut)) {
             return null;
