@@ -36,64 +36,28 @@ export interface DecisionFormState {
 }
 
 export type DecisionSubmission =
-  | { decision: "choose"; option: string }
+  | { decision: "choose"; option: string; reason?: string }
   | { decision: "reject"; reason: string };
 
-export interface ResolvedDecisionForm {
-  isCustomActive: boolean;
-  hasUnusedCustomDraft: boolean;
-  canSubmit: boolean;
-  submission: DecisionSubmission | null;
+export const DECISION_NOTE_MAX_RUNES = 500;
+
+export function countNoteRunes(text: string) {
+  return Array.from(text).length;
 }
 
-/**
- * Pure state resolver for decision cards enforcing strict mutual exclusion
- * between preset radio options and the trailing custom response input.
- */
-export function resolveDecisionForm(state: DecisionFormState): ResolvedDecisionForm {
-  const isCustomActive = state.allowNote && state.pickedOptId === "";
-  const trimmedNote = state.customNote.trim();
-  const hasUnusedCustomDraft = !isCustomActive && state.allowNote && trimmedNote.length > 0;
-
-  if (isCustomActive) {
-    if (!trimmedNote) {
-      return {
-        isCustomActive: true,
-        hasUnusedCustomDraft: false,
-        canSubmit: false,
-        submission: null,
-      };
+export function resolveDecisionForm(state: DecisionFormState) {
+  const reason = state.allowNote ? state.customNote.trim() : "";
+  const count = countNoteRunes(reason);
+  const picked = state.options.find((o) => o.id === state.pickedOptId);
+  let submission: DecisionSubmission | null = null;
+  if (count <= DECISION_NOTE_MAX_RUNES) {
+    if (picked) {
+      submission = { decision: "choose", option: picked.id, ...(reason && { reason }) };
+    } else if (reason) {
+      submission = { decision: "reject", reason };
     }
-    return {
-      isCustomActive: true,
-      hasUnusedCustomDraft: false,
-      canSubmit: true,
-      submission: {
-        decision: "reject",
-        reason: trimmedNote,
-      },
-    };
   }
-
-  const picked = state.options.find((o) => o.id === state.pickedOptId) ?? state.options[0];
-  if (!picked) {
-    return {
-      isCustomActive: false,
-      hasUnusedCustomDraft,
-      canSubmit: false,
-      submission: null,
-    };
-  }
-
-  return {
-    isCustomActive: false,
-    hasUnusedCustomDraft,
-    canSubmit: true,
-    submission: {
-      decision: "choose",
-      option: picked.id ?? picked.label ?? "",
-    },
-  };
+  return { picked, count, canSubmit: !!submission, submission };
 }
 
 export function buildDecisionSkipSubmission(): DecisionSubmission {

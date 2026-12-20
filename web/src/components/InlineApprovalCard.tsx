@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, CheckSquare, Pencil, ShieldCheck, X } from "lucide-react";
 import type { Agent, Approval } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import {
+  DECISION_NOTE_MAX_RUNES,
   buildDecisionSkipSubmission,
   classifyApprovalState,
   resolveDecisionForm,
@@ -19,21 +20,22 @@ interface Props {
   ) => Promise<void>;
 }
 
-export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
+export function InlineApprovalCard(props: Props) {
+  return <ApprovalCard key={props.approval.id} {...props} />;
+}
+
+function ApprovalCard({ approval, agents, onResolve }: Props) {
   const { L } = useI18n();
   const agent = useMemo(
     () => (approval.agentId ? agents.find((a) => a.id === approval.agentId) : undefined),
     [agents, approval.agentId],
   );
 
-  const defaultOptId = useMemo(() => {
+  const [pickedOptId, setPickedOptId] = useState(() => {
+    if (approval.allowNote) return "";
     const opts = approval.options ?? [];
-    if (opts.length === 0) return "";
-    const rec = opts.find((o) => o.recommended);
-    return rec ? rec.id : opts[0].id;
-  }, [approval.options]);
-
-  const [pickedOptId, setPickedOptId] = useState(defaultOptId);
+    return (opts.find((o) => o.recommended) ?? opts[0])?.id ?? "";
+  });
   const [customNote, setCustomNote] = useState("");
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
@@ -41,18 +43,6 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
     "approve" | "reject" | "choose" | "skip" | null
   >(null);
   const [errMsg, setErrMsg] = useState("");
-  const customInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setPickedOptId(defaultOptId);
-  }, [defaultOptId, approval.id]);
-
-  useEffect(() => {
-    setCustomNote("");
-    setRejectOpen(false);
-    setRejectReason("");
-    setErrMsg("");
-  }, [approval.id]);
 
   const previewRows = approval.preview ?? [];
   const options = approval.options ?? [];
@@ -65,7 +55,8 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
     pickedOptId,
     customNote,
   });
-  const isCustomActive = isPending && decisionForm.isCustomActive;
+  const { picked, count } = decisionForm;
+  const excess = count - DECISION_NOTE_MAX_RUNES;
   const hasCustomReply = approvalState === "custom_reply";
   const label =
     approval.actionLabel ||
@@ -189,50 +180,57 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                 type="button"
                 className={`inline-apr-opt${isPicked ? " is-picked" : ""}`}
                 disabled={!isPending || submitting}
-                onClick={() => setPickedOptId(opt.id)}
+                aria-pressed={isPicked}
+                onClick={() => setPickedOptId(approval.allowNote && isPicked ? "" : opt.id)}
               >
                 <span className="inline-apr-radio" aria-hidden="true" />
                 <span>
-                  <div className="inline-apr-opt-label">{opt.label}</div>
+                  <div className="inline-apr-opt-label">{opt.label}
+                    {opt.recommended && <small className="inline-apr-rec">{L("推荐", "Recommended")}</small>}
+                  </div>
                   {opt.description && <div className="inline-apr-opt-desc">{opt.description}</div>}
                 </span>
               </button>
             );
           })}
           {isPending && approval.allowNote && (
-            <div
-              className={`inline-apr-opt inline-apr-other${isCustomActive ? " is-picked" : ""}${decisionForm.hasUnusedCustomDraft ? " is-inactive-draft" : ""}`}
-              onClick={() => {
-                if (submitting) return;
-                setPickedOptId("");
-                customInputRef.current?.focus();
-              }}
-            >
-              <span className="inline-apr-other-ico" aria-hidden="true">
-                <Pencil size={13} />
-              </span>
-              <input
-                ref={customInputRef}
-                type="text"
-                className="inline-apr-other-input"
-                value={customNote}
-                onFocus={() => setPickedOptId("")}
-                onChange={(e) => {
-                  setPickedOptId("");
-                  setCustomNote(e.target.value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    if (customNote.trim()) submitDecision();
-                  }
-                }}
-                placeholder={L(
-                  "其他，或自行撰写回复",
-                  "Something else, or write your own response",
-                )}
-                disabled={submitting}
-              />
+            <div className={`inline-apr-note-box${excess > 0 ? " is-over" : ""}`}>
+              {picked && (
+                <div className="inline-apr-note-ctx">
+                  <span className="inline-apr-note-ctx-opt">
+                    {L(`附意见至「${picked.label}」`, `Comment on “${picked.label}”`)}
+                  </span>
+                  <button type="button" className="inline-apr-link-btn" disabled={submitting}
+                    onClick={() => setPickedOptId("")}>
+                    {L("取消选择", "Clear selection")}
+                  </button>
+                </div>
+              )}
+              <label className="inline-apr-note-row">
+                <Pencil className="inline-apr-note-ico" size={13} />
+                <textarea
+                  rows={1}
+                  className="inline-apr-note-input"
+                  aria-label={L("补充意见或直接回复", "Comment or reply")}
+                  aria-invalid={excess > 0}
+                  value={customNote}
+                  onChange={(e) => {
+                    const el = e.currentTarget;
+                    setCustomNote(el.value);
+                    el.style.height = "auto";
+                    el.style.height = `${el.scrollHeight}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      submitDecision();
+                    }
+                  }}
+                  placeholder={picked ? L("补充意见（可选）", "Optional comment")
+                    : L("直接回复，也可以先选方案", "Reply directly or pick an option first")}
+                  disabled={submitting}
+                />
+              </label>
             </div>
           )}
         </div>
@@ -241,18 +239,12 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
       {isPending ? (
         approval.kind === "decision" ? (
           <div className="inline-apr-foot">
-            {isCustomActive && !decisionForm.canSubmit ? (
-              <span className="inline-apr-gate-hint">
-                {L("输入你的想法后提交，或直接跳过", "Type your response to submit, or skip")}
-              </span>
-            ) : decisionForm.hasUnusedCustomDraft ? (
-              <span className="inline-apr-gate-hint">
-                {L(
-                  "已选预设方案，自定义内容不会一并发送",
-                  "Preset selected; custom text won't be sent",
-                )}
-              </span>
-            ) : null}
+            <span className={`inline-apr-gate-hint${excess > 0 ? " is-over" : ""}`} aria-live="polite">
+              {excess > 0
+                ? L(`已超出 ${excess} 字（上限 500 字）`, `${excess} over the 500 character limit`)
+                : count > 0 && L("跳过不发送草稿", "Skipping discards the draft")}
+              {excess >= -50 && excess <= 0 && ` · ${count}/${DECISION_NOTE_MAX_RUNES}`}
+            </span>
             <div className="inline-apr-btns">
               <button
                 type="button"
@@ -284,7 +276,9 @@ export function InlineApprovalCard({ approval, agents, onResolve }: Props) {
                 <span>
                   {submittingAction === "choose" || submittingAction === "reject"
                     ? L("提交中…", "Submitting…")
-                    : L("提交", "Submit")}
+                    : errMsg ? L("重试提交", "Retry")
+                    : picked ? count ? L("提交方案和意见", "Submit with comment") : L("提交方案", "Submit choice")
+                    : count ? L("发送回复", "Send reply") : L("提交", "Submit")}
                 </span>
               </button>
             </div>

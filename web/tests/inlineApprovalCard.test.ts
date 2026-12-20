@@ -71,71 +71,21 @@ const TEST_AGENTS: Agent[] = [
   },
 ];
 
-test("resolveDecisionForm enforces strict mutual exclusion between preset choice and custom reply", () => {
-  // 1. Default preset selected submits choose without carrying a note.
-  const preset = resolveDecisionForm({
-    options: TEST_OPTIONS,
-    allowNote: true,
-    pickedOptId: "opt-1",
-    customNote: "",
-  });
-  assert.equal(preset.isCustomActive, false);
-  assert.equal(preset.hasUnusedCustomDraft, false);
-  assert.equal(preset.canSubmit, true);
-  assert.deepEqual(preset.submission, { decision: "choose", option: "opt-1" });
-
-  // 2. Custom row active with empty / whitespace-only text blocks submit.
-  for (const blank of ["", "   \t  "]) {
-    const emptyCustom = resolveDecisionForm({
-      options: TEST_OPTIONS,
-      allowNote: true,
-      pickedOptId: "",
-      customNote: blank,
-    });
-    assert.equal(emptyCustom.isCustomActive, true);
-    assert.equal(emptyCustom.hasUnusedCustomDraft, false);
-    assert.equal(emptyCustom.canSubmit, false);
-    assert.equal(emptyCustom.submission, null);
-  }
-
-  // 3. Custom row active with non-blank text trims and submits reject+reason.
-  const filledCustom = resolveDecisionForm({
-    options: TEST_OPTIONS,
-    allowNote: true,
-    pickedOptId: "",
-    customNote: "  先做只读预检  ",
-  });
-  assert.equal(filledCustom.isCustomActive, true);
-  assert.equal(filledCustom.hasUnusedCustomDraft, false);
-  assert.equal(filledCustom.canSubmit, true);
-  assert.deepEqual(filledCustom.submission, { decision: "reject", reason: "先做只读预检" });
-
-  // 4. Switching back to preset while draft remains marks unused draft and never silently sends it.
-  const backToPreset = resolveDecisionForm({
-    options: TEST_OPTIONS,
-    allowNote: true,
-    pickedOptId: "opt-1",
-    customNote: "先做第一步",
-  });
-  assert.equal(backToPreset.isCustomActive, false);
-  assert.equal(backToPreset.hasUnusedCustomDraft, true);
-  assert.equal(backToPreset.canSubmit, true);
-  assert.deepEqual(backToPreset.submission, { decision: "choose", option: "opt-1" });
-
-  // 5. allowNote=false never enters custom mode even if pickedOptId is empty.
-  const noNote = resolveDecisionForm({
-    options: TEST_OPTIONS,
-    allowNote: false,
-    pickedOptId: "",
-    customNote: "ignored",
-  });
-  assert.equal(noNote.isCustomActive, false);
-  assert.equal(noNote.hasUnusedCustomDraft, false);
-  assert.equal(noNote.canSubmit, true);
-  assert.deepEqual(noNote.submission, { decision: "choose", option: "opt-1" });
-
-  // 6. Skip submission is always empty-reason reject.
+test("decision drafts follow the choice, clear selection, or skip independently", () => {
+  const form = (pickedOptId: string, customNote: string, allowNote = true) =>
+    resolveDecisionForm({ options: TEST_OPTIONS, pickedOptId, customNote, allowNote });
+  assert.equal(form("", "  ").canSubmit, false);
+  const choice = { decision: "choose", option: "opt-1" };
+  assert.deepEqual(form("opt-1", " ").submission, choice);
+  assert.deepEqual(form("opt-1", "draft", false).submission, choice);
+  assert.deepEqual(form("opt-1", " draft ").submission, { ...choice, reason: "draft" });
+  assert.deepEqual(form("", " draft ").submission, { decision: "reject", reason: "draft" });
   assert.deepEqual(buildDecisionSkipSubmission(), { decision: "reject", reason: "" });
+  for (const id of ["", "opt-2"]) {
+    const limit = "🐱".repeat(500);
+    assert.equal(form(id, " " + limit + " ").submission?.reason, limit);
+    assert.equal(form(id, limit + "文").submission, null);
+  }
 });
 
 test("classifyApprovalState distinguishes all 6 approval and decision states", () => {
@@ -171,12 +121,8 @@ test("InlineApprovalCard renders inline custom row, skip/submit footer, and sett
         onResolve: async () => {},
       }),
     );
-    assert.match(pendingHtml, /inline-apr-other/);
-    assert.match(pendingHtml, /其他，或自行撰写回复/);
-    assert.match(pendingHtml, />跳过</);
-    assert.match(pendingHtml, />提交</);
-    assert.doesNotMatch(pendingHtml, /都不认可|均不认可/);
-    assert.ok(pendingHtml.indexOf("跳过") < pendingHtml.indexOf("提交"));
+    assert.match(pendingHtml, /<textarea/);
+    assert.doesNotMatch(pendingHtml, /aria-pressed="true"/);
 
     // Pending decision card with allowNote=false omits custom row.
     const noNoteHtml = renderToStaticMarkup(
@@ -186,10 +132,18 @@ test("InlineApprovalCard renders inline custom row, skip/submit footer, and sett
         onResolve: async () => {},
       }),
     );
-    assert.doesNotMatch(noNoteHtml, /inline-apr-other/);
-    assert.doesNotMatch(noNoteHtml, /<input\b/);
-    assert.match(noNoteHtml, />跳过</);
-    assert.match(noNoteHtml, />提交</);
+    assert.doesNotMatch(noNoteHtml, /<textarea/);
+    assert.match(noNoteHtml, /aria-pressed="true"/);
+
+    const settled = renderToStaticMarkup(createElement(InlineApprovalCard, {
+      approval: makeDecisionApproval({
+        status: "approved", chosenOption: TEST_OPTIONS[1].label, decisionReason: "保留草稿",
+      }),
+      agents: TEST_AGENTS,
+      onResolve: async () => {},
+    }));
+    assert.match(settled, /aria-pressed="true"/);
+    assert.match(settled, /保留草稿/);
 
     // Settled custom reply vs skipped vs rejected action.
     const customReplyHtml = renderToStaticMarkup(
