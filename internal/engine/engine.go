@@ -334,18 +334,18 @@ func (e *Engine) BuildCLISubprocessEnv(topicID, agentID string) map[string]strin
 
 // ResolveTurnAccountBinding invokes the registered beforeRunHook if present so background
 // organizer turns honor the same per-member account isolation as normal turns.
-func (e *Engine) ResolveTurnAccountBinding(ctx context.Context, agent store.Agent) *TurnAccountBinding {
+func (e *Engine) ResolveTurnAccountBinding(ctx context.Context, agent store.Agent) (*TurnAccountBinding, error) {
 	e.mu.Lock()
 	hook := e.beforeRunHook
 	e.mu.Unlock()
 	if hook == nil {
-		return nil
+		return nil, nil
 	}
 	b, err := hook(ctx, agent)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return &b
+	return &b, nil
 }
 
 // SetAuthFailureObserver registers an optional callback notified when a turn fails with ErrorKindAuth.

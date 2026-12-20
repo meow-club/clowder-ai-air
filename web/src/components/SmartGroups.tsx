@@ -14,6 +14,7 @@ import { useI18n } from "../lib/i18n";
 import {
   targetRange,
   previewChanges,
+  previewNames,
   type Grain,
   type Suggestion,
 } from "../lib/smartGroups";
@@ -54,6 +55,8 @@ export function SmartGroups({
   const [only, setOnly] = useState(false);
   const [grain, setGrain] = useState<Grain>("auto");
   const [loading, setLoading] = useState(false);
+  const [other, setOther] = useState(L("其他", "Other"));
+  const [noMatch, setNoMatch] = useState(false);
   const [failure, setFailure] = useState("");
   const [rows, setRows] = useState<Suggestion[]>();
   const [names, setNames] = useState(new Map<string, string>());
@@ -74,7 +77,8 @@ export function SmartGroups({
     setLoading(false);
   }
   useEffect(() => () => request.current?.abort(), []);
-  async function generate() {
+  async function generate(existingOnly = fixed) {
+    setNoMatch(false);
     const ctrl = new AbortController();
     request.current = ctrl;
     setLoading(true);
@@ -86,12 +90,17 @@ export function SmartGroups({
         {
           agentId: agent.id,
           scope: all ? "all" : "ungrouped",
-          mode: fixed ? "existing_only" : "prefer_existing",
+          mode: existingOnly ? "existing_only" : "prefer_existing",
           granularity: grain,
         },
         ctrl.signal,
       );
       if (ctrl.signal.aborted) return;
+      if (existingOnly && !result.assignments.length) {
+        setNoMatch(true);
+        return;
+      }
+      setOther(result.otherGroup ?? L("其他", "Other"));
       setOrder([...new Set(result.assignments.map((r) => r.groupName))]);
       setNames(new Map());
       setExpanded(result.assignments[0]?.groupName);
@@ -111,17 +120,13 @@ export function SmartGroups({
   const groups = [
     ...new Set([...order, ...(rows ?? []).map((r) => r.groupName)]),
   ].filter((n) => rows?.some((r) => r.groupName === n));
-  const choices = [
-    ...new Set([
-      ...groups,
-      ...existing,
-      ...(fixed ? [] : [L("其他", "Other")]),
-    ]),
-  ];
-  const changes = previewChanges(rows ?? [], names, existing);
-  const invalid = rows?.some(
-    (r) => r.selected && !(names.get(r.groupName) ?? r.groupName).trim(),
+  const { invalid, choices } = previewNames(
+    groups,
+    existing,
+    names,
+    fixed ? undefined : other,
   );
+  const changes = previewChanges(rows ?? [], names, existing);
   const label = (key: string) => names.get(key) ?? key;
   const titles = new Map(pool.map((t) => [t.id, t.title]));
   const update = (key: string, patch: Partial<Suggestion>) =>
@@ -151,6 +156,7 @@ export function SmartGroups({
               : L("智能分组", "Smart groups")}
           </h3>
           <button
+            type="button"
             autoFocus
             disabled={busy}
             onClick={close}
@@ -161,7 +167,7 @@ export function SmartGroups({
         </header>
         {loading ? (
           <div className="sg-wait">
-            <LoaderCircle size={18} />
+            <LoaderCircle className="spin" size={18} />
             {L("正在整理会话标题…", "Grouping topic titles…")}
           </div>
         ) : !rows ? (
@@ -172,9 +178,13 @@ export function SmartGroups({
             <div className="sg-options">
               {[false, true].map((v) => (
                 <button
+                  type="button"
                   key={String(v)}
                   aria-pressed={v === all}
-                  onClick={() => setAll(v)}
+                  onClick={() => {
+                    setNoMatch(false);
+                    setAll(v);
+                  }}
                 >
                   {v ? L("全部会话", "All topics") : L("仅未分组", "Ungrouped")}
                 </button>
@@ -182,6 +192,7 @@ export function SmartGroups({
             </div>
             {!count ? (
               <button
+                type="button"
                 className="sg-link"
                 onClick={() => {
                   if (pool.length) setAll(true);
@@ -202,6 +213,7 @@ export function SmartGroups({
                   <div className="sg-agents">
                     {available.map((a) => (
                       <button
+                        type="button"
                         key={a.id}
                         aria-pressed={agent === a}
                         onClick={() => setMember(a.id)}
@@ -215,6 +227,7 @@ export function SmartGroups({
                   <div>
                     {L("没有可用成员", "No available members")}{" "}
                     <button
+                      type="button"
                       className="sg-link"
                       onClick={() => {
                         close();
@@ -232,7 +245,10 @@ export function SmartGroups({
                         type="radio"
                         name="sg-mode"
                         checked={v === fixed}
-                        onChange={() => setOnly(v)}
+                        onChange={() => {
+                          setNoMatch(false);
+                          setOnly(v);
+                        }}
                       />
                       {v
                         ? L("仅归入已有分组", "Existing groups only")
@@ -246,6 +262,7 @@ export function SmartGroups({
                 <div className="sg-options">
                   {(["auto", "compact", "detailed"] as const).map((g, i) => (
                     <button
+                      type="button"
                       key={g}
                       aria-pressed={grain === g}
                       onClick={() => setGrain(g)}
@@ -292,6 +309,7 @@ export function SmartGroups({
                 <div key={key}>
                   <div className="sg-head">
                     <button
+                      type="button"
                       aria-expanded={expanded === key}
                       aria-label={label(key)}
                       onClick={() => setExpanded(expanded === key ? "" : key)}
@@ -334,6 +352,7 @@ export function SmartGroups({
                     )}
                     <small>{list.length}</small>
                     <button
+                      type="button"
                       aria-label={L("删除建议", "Remove suggestion")}
                       onClick={() =>
                         setRows(rows.filter((r) => r.groupName !== key))
@@ -372,10 +391,7 @@ export function SmartGroups({
                                 ? L("保持原分组", "Keep original")
                                 : L("保持未分组", "Keep ungrouped"),
                             },
-                            ...choices.map((n) => ({
-                              value: n,
-                              label: label(n),
-                            })),
+                            ...choices,
                           ]}
                         />
                       </div>
@@ -390,6 +406,26 @@ export function SmartGroups({
               )}
           </div>
         )}
+        {invalid && (
+          <div role="alert">
+            {L("组名不能为空或重复", "Group names must be unique and nonempty")}
+          </div>
+        )}
+        {noMatch && (
+          <div role="status">
+            {L("当前已有分组中没有匹配项", "No existing groups match.")}
+            <button
+              type="button"
+              className="sg-link"
+              onClick={() => {
+                setOnly(false);
+                void generate(false);
+              }}
+            >
+              {L("允许推荐新分组并重新生成", "Allow new groups and retry")}
+            </button>
+          </div>
+        )}
         {(rows ? error : failure) && (
           <div role="alert">{rows ? error : failure}</div>
         )}
@@ -400,10 +436,15 @@ export function SmartGroups({
                 {changes.assignments.length} {L("条 · 新建", "moves · new")}{" "}
                 {changes.addGroups.length} {L("组", "groups")}
               </small>
-              <button disabled={busy} onClick={() => setRows(undefined)}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setRows(undefined)}
+              >
                 {L("返回修改", "Back")}
               </button>
               <button
+                type="button"
                 className="sg-primary"
                 disabled={busy || invalid || !changes.assignments.length}
                 onClick={() => apply(changes)}
@@ -413,14 +454,15 @@ export function SmartGroups({
             </>
           ) : (
             <>
-              <button onClick={loading ? cancel : close}>
+              <button type="button" onClick={loading ? cancel : close}>
                 {L("取消", "Cancel")}
               </button>
               {!loading && (
                 <button
+                  type="button"
                   className="sg-primary"
                   disabled={!agent || !count}
-                  onClick={generate}
+                  onClick={() => void generate()}
                 >
                   {failure
                     ? L("重试", "Retry")

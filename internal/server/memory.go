@@ -10,6 +10,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -140,14 +141,15 @@ func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, syst
 	}
 	var stripEnv []string
 	if s.engine != nil {
-		if binding := s.engine.ResolveTurnAccountBinding(ctx, agent); binding != nil {
-			if extraEnv == nil {
-				extraEnv = binding.ExtraEnv
-			} else {
-				for k, v := range binding.ExtraEnv {
-					extraEnv[k] = v
-				}
-			}
+		binding, err := s.engine.ResolveTurnAccountBinding(ctx, agent)
+		if err != nil {
+			return "", fmt.Errorf("prepare isolated account: %w", err)
+		}
+		if binding != nil {
+			env := make(map[string]string, len(extraEnv)+len(binding.ExtraEnv))
+			maps.Copy(env, extraEnv)
+			maps.Copy(env, binding.ExtraEnv)
+			extraEnv = env
 			stripEnv = append(stripEnv, binding.StripEnv...)
 			if binding.Cleanup != nil {
 				defer binding.Cleanup()

@@ -45,3 +45,28 @@ export function previewChanges(
   ];
   return { assignments, addGroups } satisfies GroupChanges;
 }
+
+export function previewNames(
+  groups: string[],
+  existing: string[],
+  names: Map<string, string>,
+  other?: string,
+) {
+  const used = new Set(existing.map((n) => n.trim()));
+  let invalid = false;
+  for (const key of groups) {
+    if (existing.includes(key)) continue;
+    const name = (names.get(key) ?? key).trim();
+    if (!name || used.has(name)) invalid = true;
+    used.add(name);
+  }
+  const options = new Map<string, string>();
+  for (const key of [...existing, ...groups, ...(other ? [other] : [])]) {
+    const name = (names.get(key) ?? key).trim();
+    if (name && !options.has(name)) options.set(name, key);
+  }
+  return {
+    invalid,
+    choices: [...options].map(([label, value]) => ({ label, value })),
+  };
+}

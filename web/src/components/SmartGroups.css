@@ -165,3 +165,8 @@
     padding: 12px;
   }
 }
+
+.sg-head input:not([type]):focus {
+  outline: none;
+  border-color: var(--blue);
+}

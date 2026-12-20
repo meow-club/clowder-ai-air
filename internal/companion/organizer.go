@@ -327,7 +327,12 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 	var cleanup func()
 	if m.engine != nil {
 		cliEnv = m.engine.BuildCLISubprocessEnv(cfg.TopicID, agent.ID)
-		if binding := m.engine.ResolveTurnAccountBinding(runCtx, agent); binding != nil {
+		binding, err := m.engine.ResolveTurnAccountBinding(runCtx, agent)
+		if err != nil {
+			runErr = err
+			return OrganizeResult{}, err
+		}
+		if binding != nil {
 			if cliEnv == nil {
 				cliEnv = map[string]string{}
 			}

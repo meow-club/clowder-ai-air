@@ -503,7 +503,7 @@ export function useTopicGroups(
             }}
             newTopic={() => newTopic(smart.id)}
             apply={(changes) =>
-              save(smart, "apply", changes, changes.assignments?.[0]?.groupName)
+              save(latest(smart), "apply", changes, changes.assignments?.[0]?.groupName)
             }
           />
         )}

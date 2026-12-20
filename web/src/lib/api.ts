@@ -1784,7 +1784,7 @@ export const api = {
 
   // Projects
   suggestGroups: (id: string, options: {scope: "all"|"ungrouped"; mode: "prefer_existing"|"existing_only"; granularity: "auto"|"compact"|"detailed"; agentId: string}, signal: AbortSignal) =>
-    req<{assignments: {topicId:string; groupName:string; expectedGroupName:string}[]}>("/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups/suggest", {
+    req<{otherGroup:string; assignments: {topicId:string; groupName:string; expectedGroupName:string}[]}>("/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups/suggest", {
       method:"POST", body:JSON.stringify(options), signal
     }),
   changeGroups: (id:string, method:string, body:unknown) =>
