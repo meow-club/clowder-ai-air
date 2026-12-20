@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -389,7 +388,7 @@ func discoverLegacySourceAssets(active, cafe string) (acc, db, skills []string, 
 	return acc, db, skills, skillCount, transcripts, transcriptCount
 }
 
-func buildProviderPreviews(provs []accounts.CreateAPIProviderRequest) []ProviderPreview {
+func buildProviderPreviews(provs []ImportedProvider) []ProviderPreview {
 	provPreviews := make([]ProviderPreview, 0, len(provs))
 	for _, p := range provs {
 		host := ""

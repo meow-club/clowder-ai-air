@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -226,6 +227,32 @@ func (s *Server) SetVersion(v string) {
 	s.version = strings.TrimSpace(v)
 	if s.updateMgr != nil {
 		s.updateMgr.setVersion(s.version)
+	}
+}
+
+// AttachDefaultServices wires the standard single-node subsystems (library, companion,
+// accounts vault, remote E2EE relay, and cat-friends manager) anchored at absData so
+// localserver does not duplicate server-side subsystem composition.
+func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string, startedAt time.Time) {
+	s.SetFeedbackDataPath(absData)
+	libMgr := library.NewManager(library.DefaultDirForDB(absData))
+	s.SetLibraryManager(libMgr)
+
+	compMgr := companion.NewManager(companion.DefaultDirForDB(absData), s.store, s.engine, s.runners)
+	compMgr.SetRuntimeInfo(ver, startedAt)
+	s.SetCompanionManager(compMgr)
+	_, _ = compMgr.EnsureReady(ctx)
+
+	s.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))
+	if relayMgr, rerr := relay.NewManager(relay.DefaultConfigPathForDB(absData), s.Handler(), ver); rerr != nil {
+		log.Printf("warn: init relay manager: %v", rerr)
+	} else {
+		s.SetRelayManager(relayMgr)
+		if friendsMgr, ferr := friends.NewManager(friends.DefaultConfigPathForDB(absData), relayMgr, s.store.ListAgents); ferr != nil {
+			log.Printf("warn: init friends manager: %v", ferr)
+		} else {
+			s.SetFriendsManager(friendsMgr)
+		}
 	}
 }
 

@@ -149,7 +149,7 @@ func TestAgentProfileHTTPUpdateRecordedInOrganizeSummary(t *testing.T) {
 	srv := New(st, eng, reg)
 	defer srv.Close()
 
-	mgr := companion.NewManager(filepath.Join(dir, "companion"), st, eng, reg, nil)
+	mgr := companion.NewManager(filepath.Join(dir, "companion"), st, eng, reg)
 	srv.SetCompanionManager(mgr)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

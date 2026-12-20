@@ -56,7 +56,7 @@ func TestParseDueAtStructuredAndRejectsInvalid(t *testing.T) {
 	// CreateLoop and UpdateLoop must reject invalid dueAt rather than silently saving un-triggerable timestamps.
 	ctx := context.Background()
 	dir := t.TempDir()
-	mgr := NewManager(filepath.Join(dir, "companion"), nil, nil, nil, nil)
+	mgr := NewManager(filepath.Join(dir, "companion"), nil, nil, nil)
 	mgr.nowFn = func() time.Time { return now }
 
 	if _, err := mgr.CreateLoop(ctx, CreateLoopInput{Title: "bad", DueAt: "not-a-timestamp"}); err == nil {
@@ -97,7 +97,7 @@ func TestCompanionLocaleSwitchPreservesHistoryAndLocalizesPresetsNonDestructivel
 		t.Fatal(err)
 	}
 
-	mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil, nil)
+	mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil)
 	snapZh, err := mgr.EnsureReady(ctx)
 	if err != nil {
 		t.Fatal(err)

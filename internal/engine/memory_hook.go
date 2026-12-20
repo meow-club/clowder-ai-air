@@ -1,20 +1,29 @@
 package engine
 
-import "github.com/meow-club/clowder-ai-air/internal/memory"
+// TurnRecord captures a completed public agent turn for external observers (e.g. long-term memory).
+type TurnRecord struct {
+	Kind          string
+	TopicID       string
+	AgentID       string
+	Project       string
+	Channel       string
+	MessageID     string
+	UserText      string
+	AssistantText string
+}
 
-type memoryEvent = memory.Event
-
-func (e *Engine) SetMemoryNotifier(ch chan<- memoryEvent) {
+// SetTurnRecorder registers a non-blocking callback invoked after each completed public turn.
+func (e *Engine) SetTurnRecorder(fn func(TurnRecord)) {
 	e.mu.Lock()
-	e.memoryCh = ch
+	e.turnRecorder = fn
 	e.mu.Unlock()
 }
-func (e *Engine) notifyMemory(ev memoryEvent) {
+
+func (e *Engine) notifyTurnRecord(rec TurnRecord) {
 	e.mu.Lock()
-	ch := e.memoryCh
+	fn := e.turnRecorder
 	e.mu.Unlock()
-	select {
-	case ch <- ev:
-	default:
+	if fn != nil {
+		fn(rec)
 	}
 }

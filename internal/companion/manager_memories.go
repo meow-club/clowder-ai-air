@@ -191,14 +191,16 @@ func (m *Manager) DeleteMemory(ctx context.Context, id string) error {
 
 func (m *Manager) syncMemoryToLibrary(ctx context.Context, mem Memory) {
 	m.mu.Lock()
-	lib := m.library
+	syncer := m.librarySyncer
 	m.mu.Unlock()
-	if lib == nil {
-		return
-	}
 	setID := managedLibraryPrefix + mem.ID
 	if strings.TrimSpace(mem.Content) == "" {
-		_, _ = lib.RemoveManagedInstructionSet(setID)
+		if syncer.Remove != nil {
+			_ = syncer.Remove(setID)
+		}
+		return
+	}
+	if syncer.Upsert == nil {
 		return
 	}
 	var adapters []string
@@ -216,17 +218,17 @@ func (m *Manager) syncMemoryToLibrary(ctx context.Context, mem Memory) {
 		}
 	}
 	body := fmt.Sprintf("## %s\n\n%s\n", mem.Title, strings.TrimSpace(mem.Content))
-	_, _ = lib.UpsertManagedInstructionSet(setID, "主猫记忆 · "+mem.Title, body, adapters, true)
+	_ = syncer.Upsert(setID, "主猫记忆 · "+mem.Title, body, adapters, true)
 }
 
 func (m *Manager) removeMemoryFromLibrary(memID string) {
 	m.mu.Lock()
-	lib := m.library
+	syncer := m.librarySyncer
 	m.mu.Unlock()
-	if lib == nil {
+	if syncer.Remove == nil {
 		return
 	}
-	_, _ = lib.RemoveManagedInstructionSet(managedLibraryPrefix + memID)
+	_ = syncer.Remove(managedLibraryPrefix + memID)
 }
 
 // MemoryVisibleTo reports whether agentID is allowed to read mem.

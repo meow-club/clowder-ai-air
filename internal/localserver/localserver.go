@@ -17,17 +17,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/applog"
-	"github.com/meow-club/clowder-ai-air/internal/companion"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
-	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
-	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
-	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -506,27 +501,9 @@ func wireStartServer(
 	absData, baseURL, cliBin, ver string,
 ) (*server.Server, time.Time) {
 	srv := server.New(st, eng, reg)
-	srv.SetFeedbackDataPath(absData)
 	srv.SetPluginsManager(pluginMgr)
-	libMgr := library.NewManager(library.DefaultDirForDB(absData))
-	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)
-	srv.SetLibraryManager(libMgr)
 	startedAt := time.Now().UTC().Truncate(time.Second)
-	compMgr := companion.NewManager(companion.DefaultDirForDB(absData), st, eng, reg, libMgr)
-	compMgr.SetRuntimeInfo(ver, startedAt)
-	srv.SetCompanionManager(compMgr)
-	_, _ = compMgr.EnsureReady(ctx)
-	srv.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))
-	if relayMgr, rerr := relay.NewManager(relay.DefaultConfigPathForDB(absData), srv.Handler(), ver); rerr != nil {
-		log.Printf("warn: init relay manager: %v", rerr)
-	} else {
-		srv.SetRelayManager(relayMgr)
-		if friendsMgr, ferr := friends.NewManager(friends.DefaultConfigPathForDB(absData), relayMgr, st.ListAgents); ferr != nil {
-			log.Printf("warn: init friends manager: %v", ferr)
-		} else {
-			srv.SetFriendsManager(friendsMgr)
-		}
-	}
+	srv.AttachDefaultServices(ctx, absData, ver, startedAt)
 	srv.SetBrowserEnv(baseURL, cliBin)
 	srv.SetVersion(ver)
 	srv.WarmHarnesses(ctx)

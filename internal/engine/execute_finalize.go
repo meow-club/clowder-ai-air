@@ -319,7 +319,7 @@ func (tr *turnRunner) applyFinalStatus(
 		msg.ErrorText = ""
 		tr.e.notifyTurnSuccess(tr.agent)
 		if tr.channel != store.ChannelDM {
-			tr.e.notifyMemory(memoryEvent{
+			tr.e.notifyTurnRecord(TurnRecord{
 				Kind:          "turn",
 				TopicID:       tr.task.topicID,
 				AgentID:       tr.agent.ID,

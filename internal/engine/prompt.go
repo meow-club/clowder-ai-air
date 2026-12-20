@@ -8,10 +8,11 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
-	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 const (
+	// DefaultOfficialRepo is the GitHub slug referenced in system prompts for official feedback.
+	DefaultOfficialRepo          = "meow-club/clowder-ai-air"
 	maxHistoryRunes              = 20000
 	maxPerMsgRunes               = 4000
 	maxCommonsSchemaChars        = 3000
@@ -179,7 +180,7 @@ func writeSystemIdentity(b *strings.Builder, self store.Agent, topic store.Topic
 	if cliEnabled {
 		cliDiagHint = c.cliDiagHint
 	}
-	fmt.Fprintf(b, c.officialRepoFmt, updater.DefaultRepo, updater.DefaultRepo, cliDiagHint, updater.DefaultRepo)
+	fmt.Fprintf(b, c.officialRepoFmt, DefaultOfficialRepo, DefaultOfficialRepo, cliDiagHint, DefaultOfficialRepo)
 	if c.languageLine != "" {
 		b.WriteString(c.languageLine)
 	}

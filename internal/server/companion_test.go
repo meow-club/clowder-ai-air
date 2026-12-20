@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/companion"
@@ -33,7 +34,7 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 	srv := New(st, eng, reg)
 	lib := library.NewManager(filepath.Join(tmp, "library"), library.Options{HomeDir: filepath.Join(tmp, "home"), DisablePATH: true})
 	srv.SetLibraryManager(lib)
-	srv.SetCompanionManager(companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg, lib))
+	srv.SetCompanionManager(companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg))
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -86,6 +87,42 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 		t.Fatalf("expected 423 Locked for agent edit on locked memory, got %d", rLock.StatusCode)
 	}
 	rLock.Body.Close()
+
+	// 2b. Verify server-wired companion <-> library managed instruction set sync end-to-end
+	rSyncOn := doReq(http.MethodPatch, ts.URL+"/api/v1/companion/memories/"+created.ID, map[string]any{
+		"content": "上午喝美式，下午两点后不碰咖啡因。",
+		"syncCli": true,
+	}, nil)
+	if rSyncOn.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 syncCli=true, got %d", rSyncOn.StatusCode)
+	}
+	rSyncOn.Body.Close()
+	libView, err := lib.View()
+	if err != nil {
+		t.Fatalf("library View: %v", err)
+	}
+	foundSynced := false
+	for _, s := range libView.InstrSets {
+		if s.ID == "companion-mem-"+created.ID && strings.Contains(s.Text, "上午喝美式") {
+			foundSynced = true
+		}
+	}
+	if !foundSynced {
+		t.Fatalf("expected companion memory synced into real library manager, sets=%+v", libView.InstrSets)
+	}
+	rSyncOff := doReq(http.MethodPatch, ts.URL+"/api/v1/companion/memories/"+created.ID, map[string]any{
+		"syncCli": false,
+	}, nil)
+	if rSyncOff.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 syncCli=false, got %d", rSyncOff.StatusCode)
+	}
+	rSyncOff.Body.Close()
+	libView2, _ := lib.View()
+	for _, s := range libView2.InstrSets {
+		if s.ID == "companion-mem-"+created.ID {
+			t.Fatalf("expected managed library set removed on syncCli=false")
+		}
+	}
 
 	// 3. Create & close open loop
 	rLoop := doReq(http.MethodPost, ts.URL+"/api/v1/companion/loops", map[string]any{

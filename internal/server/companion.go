@@ -8,7 +8,24 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/companion"
+	"github.com/meow-club/clowder-ai-air/internal/library"
 )
+
+func librarySyncerFor(lib *library.Manager) companion.LibrarySyncer {
+	if lib == nil {
+		return companion.LibrarySyncer{}
+	}
+	return companion.LibrarySyncer{
+		Upsert: func(id, name, text string, agents []string, on bool) error {
+			_, err := lib.UpsertManagedInstructionSet(id, name, text, agents, on)
+			return err
+		},
+		Remove: func(id string) error {
+			_, err := lib.RemoveManagedInstructionSet(id)
+			return err
+		},
+	}
+}
 
 func (s *Server) SetCompanionManager(mgr *companion.Manager) {
 	if mgr == nil {
@@ -16,7 +33,7 @@ func (s *Server) SetCompanionManager(mgr *companion.Manager) {
 	}
 	s.companion = mgr
 	if s.library != nil {
-		mgr.SetLibraryManager(s.library)
+		mgr.SetLibrarySyncer(librarySyncerFor(s.library))
 	}
 	if s.engine != nil {
 		s.engine.SetCompanionPromptResolver(mgr.BuildPromptContext)
@@ -29,7 +46,7 @@ func (s *Server) companionMgr() *companion.Manager {
 		if s.engine != nil && s.engine.DataPath() != "" {
 			dir = companion.DefaultDirForDB(s.engine.DataPath())
 		}
-		mgr := companion.NewManager(dir, s.store, s.engine, s.runners, s.library)
+		mgr := companion.NewManager(dir, s.store, s.engine, s.runners)
 		s.SetCompanionManager(mgr)
 	}
 	return s.companion

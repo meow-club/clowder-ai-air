@@ -164,10 +164,11 @@ func (h providerImport) Validate(_ context.Context, _ store.Topic, raw json.RawM
 		return result, errors.New("未找到旧数据")
 	}
 	src := sources[0]
-	list, err := migration.Providers(src.Cafe, false)
-	if err != nil || len(list) == 0 {
+	rawList, err := migration.Providers(src.Cafe, false)
+	if err != nil || len(rawList) == 0 {
 		return result, errors.New("没有可识别的 API 服务商配置")
 	}
+	list := toAccountProviderRequests(rawList)
 	plan.SourceDir = src.Root
 	b, _ := json.Marshal(list)
 	plan.Digest = fmt.Sprintf("%x", sha256.Sum256(b))
@@ -208,10 +209,11 @@ func (h providerImport) Execute(ctx context.Context, a store.Approval) (any, str
 	if len(src) == 0 {
 		return nil, "", errors.New("旧目录已不存在")
 	}
-	list, err := migration.Providers(src[0].Cafe, true)
+	rawList, err := migration.Providers(src[0].Cafe, true)
 	if err != nil {
 		return nil, "", errors.New("无法读取旧版配置或凭据")
 	}
+	list := toAccountProviderRequests(rawList)
 	keys := make([]string, len(list))
 	for i := range list {
 		keys[i] = list[i].APIKey
@@ -222,6 +224,20 @@ func (h providerImport) Execute(ctx context.Context, a store.Approval) (any, str
 		return nil, "", errors.New("服务商配置已变化，请重新审批")
 	}
 	return importProviders(ctx, h.s.accounts, list, keys)
+}
+
+func toAccountProviderRequests(in []migration.ImportedProvider) []accounts.CreateAPIProviderRequest {
+	out := make([]accounts.CreateAPIProviderRequest, len(in))
+	for i, p := range in {
+		out[i] = accounts.CreateAPIProviderRequest{
+			Name:     p.Name,
+			Protocol: p.Protocol,
+			BaseURL:  p.BaseURL,
+			Models:   p.Models,
+			APIKey:   p.APIKey,
+		}
+	}
+	return out
 }
 
 type providerVault interface {

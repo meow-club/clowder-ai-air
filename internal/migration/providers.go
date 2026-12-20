@@ -6,9 +6,21 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/meow-club/clowder-ai-air/internal/accounts"
 )
+
+const (
+	ProtocolAnthropic = "anthropic-messages"
+	ProtocolOpenAI    = "openai-completions"
+)
+
+// ImportedProvider is a protocol-normalized API provider candidate extracted from legacy data.
+type ImportedProvider struct {
+	Name     string   `json:"name"`
+	Protocol string   `json:"protocol"`
+	BaseURL  string   `json:"baseUrl"`
+	Models   []string `json:"models,omitempty"`
+	APIKey   string   `json:"apiKey"`
+}
 
 type SkippedProvider struct {
 	Name   string `json:"name"`
@@ -75,7 +87,7 @@ type credential struct{ APIKey string }
 
 // InspectProviders returns importable API providers and sanitized skip reasons.
 // Credential files are only opened during approved execution.
-func InspectProviders(dir string, approved bool) ([]accounts.CreateAPIProviderRequest, []SkippedProvider, error) {
+func InspectProviders(dir string, approved bool) ([]ImportedProvider, []SkippedProvider, error) {
 	meta, err := metadata(dir)
 	if err != nil {
 		return nil, nil, err
@@ -100,7 +112,7 @@ func InspectProviders(dir string, approved bool) ([]accounts.CreateAPIProviderRe
 			return nil, nil, err
 		}
 	}
-	var out []accounts.CreateAPIProviderRequest
+	var out []ImportedProvider
 	var skipped []SkippedProvider
 	for _, id := range slices.Sorted(maps.Keys(meta)) {
 		v := meta[id]
@@ -120,14 +132,14 @@ func InspectProviders(dir string, approved bool) ([]accounts.CreateAPIProviderRe
 		var proto string
 		switch cid {
 		case "anthropic", "claude", "claude-code", "catagent":
-			proto = accounts.ProviderProtocolAnthropic
+			proto = ProtocolAnthropic
 		case "openai", "codex", "openai-compatible", "":
-			proto = accounts.ProviderProtocolOpenAI
+			proto = ProtocolOpenAI
 		default:
 			skipped = append(skipped, SkippedProvider{Name: name, Reason: "unsupported_protocol:" + cid})
 			continue
 		}
-		out = append(out, accounts.CreateAPIProviderRequest{
+		out = append(out, ImportedProvider{
 			Name:     name,
 			BaseURL:  v.BaseURL,
 			Protocol: proto,
@@ -139,7 +151,7 @@ func InspectProviders(dir string, approved bool) ([]accounts.CreateAPIProviderRe
 }
 
 // Providers only opens credential files during approved execution.
-func Providers(dir string, approved bool) ([]accounts.CreateAPIProviderRequest, error) {
+func Providers(dir string, approved bool) ([]ImportedProvider, error) {
 	list, _, err := InspectProviders(dir, approved)
 	return list, err
 }

@@ -138,7 +138,7 @@ type Engine struct {
 	friendsPromptFn        func(loc i18n.Locale) string
 	onAuthFailure          func(agent store.Agent, reason string)
 	onTurnSuccess          func(agent store.Agent)
-	memoryCh               chan<- memoryEvent
+	turnRecorder           func(TurnRecord)
 	wg                     sync.WaitGroup
 
 	streamMu sync.RWMutex

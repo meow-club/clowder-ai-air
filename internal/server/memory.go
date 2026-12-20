@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -67,7 +68,7 @@ func (s *Server) openMemoryLocked(dir string) {
 	}
 	opts := []memory.Option{memory.WithCompleter(s.completeMemory)}
 	if s.engine != nil {
-		opts = append(opts, memory.WithNotifier(s.engine.SetMemoryNotifier))
+		opts = append(opts, memory.WithNotifier(s.bindMemoryNotifier))
 	}
 	s.memory, _ = memory.NewService(dir, opts...)
 }
@@ -107,8 +108,33 @@ func (s *Server) closeMemoryLocked() {
 		s.memory = nil
 	}
 	if s.engine != nil {
-		s.engine.SetMemoryNotifier(nil)
+		s.engine.SetTurnRecorder(nil)
 	}
+}
+
+func (s *Server) bindMemoryNotifier(ch chan<- memory.Event) {
+	if s.engine == nil {
+		return
+	}
+	if ch == nil {
+		s.engine.SetTurnRecorder(nil)
+		return
+	}
+	s.engine.SetTurnRecorder(func(rec engine.TurnRecord) {
+		select {
+		case ch <- memory.Event{
+			Kind:          rec.Kind,
+			TopicID:       rec.TopicID,
+			AgentID:       rec.AgentID,
+			Project:       rec.Project,
+			Channel:       rec.Channel,
+			MessageID:     rec.MessageID,
+			UserText:      rec.UserText,
+			AssistantText: rec.AssistantText,
+		}:
+		default:
+		}
+	})
 }
 
 // completeMemory runs one isolated agent turn (temporary empty cwd, no topic/session

@@ -12,7 +12,10 @@ import (
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/migration"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 func TestMigrationJourney(t *testing.T) {
@@ -195,5 +198,17 @@ func TestMigrationImportIsolatesAndRedactsErrors(t *testing.T) {
 		t.Fatal("expected error when every provider fails")
 	} else if strings.Contains(err.Error(), secret1) || !strings.Contains(err.Error(), "permission denied") || !strings.Contains(err.Error(), "[REDACTED]") {
 		t.Fatalf("unexpected error text: %v", err)
+	}
+}
+
+func TestDecoupledSharedConstantsParity(t *testing.T) {
+	if migration.ProtocolAnthropic != accounts.ProviderProtocolAnthropic {
+		t.Fatalf("migration.ProtocolAnthropic = %q, want %q", migration.ProtocolAnthropic, accounts.ProviderProtocolAnthropic)
+	}
+	if migration.ProtocolOpenAI != accounts.ProviderProtocolOpenAI {
+		t.Fatalf("migration.ProtocolOpenAI = %q, want %q", migration.ProtocolOpenAI, accounts.ProviderProtocolOpenAI)
+	}
+	if engine.DefaultOfficialRepo != updater.DefaultRepo {
+		t.Fatalf("engine.DefaultOfficialRepo = %q, want %q", engine.DefaultOfficialRepo, updater.DefaultRepo)
 	}
 }

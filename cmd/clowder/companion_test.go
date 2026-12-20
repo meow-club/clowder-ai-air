@@ -42,7 +42,7 @@ func TestCompanionLoopCLIAddUpdateTopicAndList(t *testing.T) {
 	defer srv.Close()
 	lib := library.NewManager(filepath.Join(tmp, "library"), library.Options{HomeDir: filepath.Join(tmp, "home"), DisablePATH: true})
 	srv.SetLibraryManager(lib)
-	srv.SetCompanionManager(companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg, lib))
+	srv.SetCompanionManager(companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg))
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

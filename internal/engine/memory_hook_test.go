@@ -2,12 +2,12 @@ package engine
 
 import (
 	"context"
-	"github.com/meow-club/clowder-ai-air/internal/memory"
-	"github.com/meow-club/clowder-ai-air/internal/runtime"
-	"github.com/meow-club/clowder-ai-air/internal/store"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func memTestMust(t *testing.T, ok bool, f string, a ...any) {
@@ -16,7 +16,7 @@ func memTestMust(t *testing.T, ok bool, f string, a ...any) {
 		t.Fatalf(f, a...)
 	}
 }
-func TestMemoryNotifierNonBlockingDrop(t *testing.T) {
+func TestTurnRecorderCallbackAndClear(t *testing.T) {
 	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成本轮"})
 	})
@@ -25,8 +25,13 @@ func TestMemoryNotifierNonBlockingDrop(t *testing.T) {
 	memTestMust(t, err == nil, "project: %v", err)
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "记忆通知测试"}, []string{proj.ID})
 	memTestMust(t, err == nil, "topic: %v", err)
-	ch := make(chan memory.Event, 8)
-	eng.SetMemoryNotifier(ch)
+	ch := make(chan TurnRecord, 8)
+	eng.SetTurnRecorder(func(rec TurnRecord) {
+		select {
+		case ch <- rec:
+		default:
+		}
+	})
 	_, err = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 请记录本轮结论"})
 	memTestMust(t, err == nil, "post: %v", err)
 	eng.Wait()
@@ -36,15 +41,20 @@ func TestMemoryNotifierNonBlockingDrop(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("turn event missing")
 	}
-	full := make(chan memory.Event, 1)
-	full <- memory.Event{Kind: "sentinel"}
-	eng.SetMemoryNotifier(full)
+	full := make(chan TurnRecord, 1)
+	full <- TurnRecord{Kind: "sentinel"}
+	eng.SetTurnRecorder(func(rec TurnRecord) {
+		select {
+		case full <- rec:
+		default:
+		}
+	})
 	start := time.Now()
 	_, err = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 再记一次"})
 	memTestMust(t, err == nil, "post: %v", err)
 	eng.Wait()
 	memTestMust(t, time.Since(start) < 2*time.Second && (<-full).Kind == "sentinel", "full channel blocked or dropped sentinel")
-	eng.SetMemoryNotifier(nil)
+	eng.SetTurnRecorder(nil)
 }
 func TestSystemPromptIncludesBuiltinMemoryCommands(t *testing.T) {
 	self := store.Agent{ID: "agent-1", Name: "cat", Adapter: "mock"}

@@ -16,11 +16,17 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
-	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+// LibrarySyncer bridges managed companion memory blocks into the external CLI library
+// without coupling companion directly to internal/library.
+type LibrarySyncer struct {
+	Upsert func(id, name, text string, agents []string, on bool) error
+	Remove func(id string) error
+}
 
 const (
 	managedLibraryPrefix = "companion-mem-"
@@ -35,12 +41,12 @@ var (
 // Manager owns persistent living memories, open loops ("挂念"), the dedicated main-cat
 // daily companion topic, and the background delta organizer loop.
 type Manager struct {
-	dir     string
-	store   *store.Store
-	engine  *engine.Engine
-	runners *runtime.Registry
-	library *library.Manager
-	nowFn   func() time.Time
+	dir           string
+	store         *store.Store
+	engine        *engine.Engine
+	runners       *runtime.Registry
+	librarySyncer LibrarySyncer
+	nowFn         func() time.Time
 
 	mu                  sync.Mutex
 	loaded              bool
@@ -66,20 +72,19 @@ type Manager struct {
 	wg      sync.WaitGroup
 }
 
-func NewManager(dir string, st *store.Store, eng *engine.Engine, runners *runtime.Registry, lib *library.Manager) *Manager {
+func NewManager(dir string, st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Manager {
 	return &Manager{
 		dir:     filepath.Clean(dir),
 		store:   st,
 		engine:  eng,
 		runners: runners,
-		library: lib,
 		nowFn:   time.Now,
 	}
 }
 
-func (m *Manager) SetLibraryManager(lib *library.Manager) {
+func (m *Manager) SetLibrarySyncer(syncer LibrarySyncer) {
 	m.mu.Lock()
-	m.library = lib
+	m.librarySyncer = syncer
 	m.mu.Unlock()
 }
 

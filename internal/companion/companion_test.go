@@ -11,10 +11,30 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
-	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+type stubLibrarySyncer struct {
+	sets map[string]string
+}
+
+func newStubLibrarySyncer() *stubLibrarySyncer {
+	return &stubLibrarySyncer{sets: map[string]string{}}
+}
+
+func (s *stubLibrarySyncer) syncer() LibrarySyncer {
+	return LibrarySyncer{
+		Upsert: func(id, _, text string, _ []string, _ bool) error {
+			s.sets[id] = text
+			return nil
+		},
+		Remove: func(id string) error {
+			delete(s.sets, id)
+			return nil
+		},
+	}
+}
 
 type stubRunner struct {
 	calls   int
@@ -47,7 +67,7 @@ func (h stubHandle) Steer(ctx context.Context, text string, attachments ...runti
 	return runtime.ErrSteerUnsupported
 }
 
-func setupCompanionTest(t *testing.T) (*Manager, *store.Store, *library.Manager, *stubRunner, *time.Time) {
+func setupCompanionTest(t *testing.T) (*Manager, *store.Store, *stubLibrarySyncer, *stubRunner, *time.Time) {
 	t.Helper()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
@@ -71,11 +91,9 @@ func setupCompanionTest(t *testing.T) (*Manager, *store.Store, *library.Manager,
 	reg.Register("codex", sr)
 
 	eng := engine.New(st, reg)
-	lib := library.NewManager(filepath.Join(tmp, "library"), library.Options{
-		HomeDir:     filepath.Join(tmp, "home"),
-		DisablePATH: true,
-	})
-	mgr := NewManager(filepath.Join(tmp, "companion"), st, eng, reg, lib)
+	lib := newStubLibrarySyncer()
+	mgr := NewManager(filepath.Join(tmp, "companion"), st, eng, reg)
+	mgr.SetLibrarySyncer(lib.syncer())
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.Local)
 	mgr.nowFn = func() time.Time { return now }
 	return mgr, st, lib, sr, &now
@@ -162,21 +180,12 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 	}
 
 	// Verify Library synced instruction set exists.
-	libView, err := lib.View()
-	if err != nil {
-		t.Fatalf("library View: %v", err)
-	}
-	foundSet := false
-	for _, s := range libView.InstrSets {
-		if s.ID == managedLibraryPrefix+"persona" {
-			foundSet = true
-			if !strings.Contains(s.Text, pContent) {
-				t.Fatalf("expected synced library text to contain persona content, got %q", s.Text)
-			}
-		}
-	}
+	syncedText, foundSet := lib.sets[managedLibraryPrefix+"persona"]
 	if !foundSet {
 		t.Fatalf("expected managed library instruction set for persona")
+	}
+	if !strings.Contains(syncedText, pContent) {
+		t.Fatalf("expected synced library text to contain persona content, got %q", syncedText)
 	}
 
 	// Codex in a normal project topic sees persona, NOT body.
@@ -230,11 +239,8 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 	if _, err := mgr.UpdateMemory(ctx, "persona", UpdateMemoryInput{SyncCLI: &syncOff}); err != nil {
 		t.Fatalf("unsync persona: %v", err)
 	}
-	libView2, _ := lib.View()
-	for _, s := range libView2.InstrSets {
-		if s.ID == managedLibraryPrefix+"persona" {
-			t.Fatalf("expected managed library set to be removed when syncCli=false")
-		}
+	if _, exists := lib.sets[managedLibraryPrefix+"persona"]; exists {
+		t.Fatalf("expected managed library set to be removed when syncCli=false")
 	}
 }
 
@@ -763,7 +769,8 @@ func TestOrganizerRetryAndInterruption(t *testing.T) {
 	if _, err = m.OrganizeNow(parent, true); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	reloaded := NewManager(m.dir, st, m.engine, m.runners, lib)
+	reloaded := NewManager(m.dir, st, m.engine, m.runners)
+	reloaded.SetLibrarySyncer(lib.syncer())
 	snap, err := reloaded.Snapshot(ctx)
 	if err != nil || snap.Config.LastOrganizeError != "runner failed" || snap.Config.LastOrganizedAt != before.LastOrganizedAt || snap.Config.LastScannedCreatedAt != before.LastScannedCreatedAt || !m.hasPendingBacklog || m.organizing {
 		t.Fatalf("interruption changed state: %+v %v", snap.Config, err)
