@@ -77,8 +77,10 @@ export function filterTopics(
   archivedTopics: Topic[],
   query: string,
   filter: TopicFilterState,
+  companionTopicId = "",
 ): { pool: Topic[]; items: Topic[] } {
-  const pool = filter.status === "archived" ? archivedTopics : activeTopics;
+  const scope = filter.status === "archived" ? archivedTopics : activeTopics;
+  const pool = companionTopicId ? scope.filter((t) => t.id !== companionTopicId) : scope;
   const items = pool.filter((t) => {
     if (!matchesTopicQuery(t, query)) return false;
 

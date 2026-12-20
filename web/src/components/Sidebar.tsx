@@ -338,13 +338,9 @@ export function Sidebar({
   const isTopicSelectionAllowed = !newTopicActive && chatViewActive;
 
   const companionTopicId = companion?.config.topicId || companionTopic?.id || "";
-  const nonCompanionTopics = useMemo(
-    () => (companionTopicId ? topics.filter((t) => t.id !== companionTopicId) : topics),
-    [topics, companionTopicId],
-  );
   const { pool, items: filteredItems } = useMemo(
-    () => filterTopics(nonCompanionTopics, archivedTopics, query, filter),
-    [nonCompanionTopics, archivedTopics, query, filter],
+    () => filterTopics(topics, archivedTopics, query, filter, companionTopicId),
+    [topics, archivedTopics, query, filter, companionTopicId],
   );
   const companionMainAgent = useMemo(
     () =>
@@ -645,10 +641,9 @@ export function Sidebar({
     [topics, archivedTopics],
   );
 
-  const projectScopePool = filter.status === "archived" ? archivedTopics : topics;
   const { projects: filterProjects, unassignedCount } = useMemo(
-    () => collectFilterProjects(projectScopePool),
-    [projectScopePool],
+    () => collectFilterProjects(pool),
+    [pool],
   );
 
   const projectNameById = useMemo(() => {
