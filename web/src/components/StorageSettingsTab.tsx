@@ -7,6 +7,7 @@ import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { SearchField } from "./SearchField";
 import { SelectField } from "./SelectField";
+import { SettingsHeader } from "./SettingsHeader";
 import "./StorageSettingsTab.css";
 
 interface Props {
@@ -155,10 +156,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
   </button>;
   const reveal = L("在文件夹中显示", "Show in folder");
   return <>
-    <div className="settings-head">
-      <span>{t("settings.tab.storage")}</span>
-      <button className="icon-btn" title={t("common.close")} onClick={onClose}><X size={16} /></button>
-    </div>
+    <SettingsHeader title={t("settings.tab.storage")} onClose={onClose} />
     {error && <div className="storage-error" role="alert">
       <span>{L("操作失败", "Operation failed")} · {error}</span>
       <button className="icon-btn" aria-label={t("common.close")} onClick={() => setError("")}><X size={14} /></button>

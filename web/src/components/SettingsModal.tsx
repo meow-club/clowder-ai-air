@@ -20,7 +20,6 @@ import {
   Trash2,
   Users,
   Webhook,
-  X,
 } from "lucide-react";
 import { StorageSettingsTab } from "./StorageSettingsTab";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -75,6 +74,7 @@ import { FeedbackView } from "./FeedbackView";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
+import { SettingsHeader } from "./SettingsHeader";
 import {
   getCLIUpdateBadgeCount,
   getCLIUpdateState,
@@ -1113,12 +1113,10 @@ export function SettingsModal({
             />
           ) : (
             <>
-              <div className="settings-head">
-                <span>{tab === "members" ? styleCopy.membersTitle : t(TAB_TITLE_KEYS[tab])}</span>
-                <button type="button" className="icon-btn" title={t("common.close")} onClick={handleCloseModal}>
-                  <X size={16} />
-                </button>
-              </div>
+              <SettingsHeader
+                title={tab === "members" ? styleCopy.membersTitle : t(TAB_TITLE_KEYS[tab])}
+                onClose={handleCloseModal}
+              />
 
           {tab === "members" ? (
             /* Pure Master-Detail Split */

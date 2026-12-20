@@ -92,21 +92,6 @@
   background: var(--canvas);
 }
 
-.settings-head {
-  min-height: 56px;
-  padding: 8px 24px;
-  background: var(--canvas);
-  border-bottom: 1px solid var(--hairline);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 1.28571rem;
-  font-weight: 600;
-  color: var(--ink-strong);
-  flex-shrink: 0;
-}
-
 .settings-content .field label {
   font-size: 0.92857rem;
 }
@@ -1125,14 +1110,6 @@ body.is-reordering-members * {
     gap: 6px;
     font-size: 0.92857rem;
     white-space: nowrap;
-  }
-
-  .settings-head {
-    height: auto;
-    min-height: 48px;
-    padding: 8px 14px;
-    flex-wrap: wrap;
-    gap: 8px;
   }
 
   .settings-body {

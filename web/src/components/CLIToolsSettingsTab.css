@@ -8,12 +8,6 @@
   overflow: hidden;
 }
 
-.cli-head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .cli-autocheck-pill {
   height: 30px;
   padding: 0 11px;
@@ -620,23 +614,6 @@
 }
 
 @media (max-width: 680px) {
-  .cli-tab-wrap .settings-head {
-    height: auto;
-    min-height: 48px;
-    padding: 8px 12px;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .cli-tab-wrap .settings-head > span {
-    white-space: nowrap;
-  }
-
-  .cli-head-right {
-    flex-wrap: wrap;
-    max-width: 100%;
-  }
-
   .cli-body {
     padding: 12px 10px 16px 12px;
   }

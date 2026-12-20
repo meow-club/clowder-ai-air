@@ -1,7 +1,6 @@
 import {
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   Copy,
   KeyRound,
@@ -26,6 +25,7 @@ import { fetchCached, getCached, hasCached, setCached, VIEW_CACHE_KEYS } from ".
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { NumberField } from "./NumberField";
 import { SelectField } from "./SelectField";
+import { SettingsHeader } from "./SettingsHeader";
 import "./IngressSettingsTab.css";
 
 interface IngressSettingsTabProps {
@@ -441,17 +441,12 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
 
     return (
       <>
-        <div className="settings-head">
-          <div className="ingress-head-left">
-            <button type="button" className="ingress-back-btn" onClick={backToList}>
-              <ChevronLeft size={15} />
-              <span>{L("返回", "Back")}</span>
-            </button>
-            <span className="ingress-head-sep">/</span>
-            <span className="ingress-head-crumb">{isNew ? L("新建收件口", "New ingress") : src?.name}</span>
-          </div>
-          <div className="ingress-inline-actions">
-            {!isNew && src && (
+        <SettingsHeader
+          back={{ label: L("返回", "Back"), onClick: backToList }}
+          title={isNew ? L("新建收件口", "New ingress") : src?.name}
+          onClose={onClose}
+          actions={
+            !isNew && src ? (
               <button
                 type="button"
                 className={`ingress-toggle-pill${draft.enabled ? "" : " is-off"}`}
@@ -460,12 +455,9 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                 <span className={`ingress-dot${draft.enabled ? "" : " is-off"}`} />
                 <span>{draft.enabled ? L("已启用", "Enabled") : L("已停用", "Disabled")}</span>
               </button>
-            )}
-            <button type="button" className="icon-btn" title={L("关闭", "Close")} onClick={onClose}>
-              <X size={16} />
-            </button>
-          </div>
-        </div>
+            ) : undefined
+          }
+        />
 
         <div className="ingress-wrap">
           <div className="ingress-scroll">
@@ -760,20 +752,18 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
   // Primary List View (Option B)
   return (
     <>
-      <div className="settings-head">
-        <span>{L("外部事件收件口", "Event Ingress")}</span>
-        <div className="ingress-inline-actions">
-          {sources.length > 0 && (
+      <SettingsHeader
+        title={L("外部事件收件口", "Event Ingress")}
+        onClose={onClose}
+        actions={
+          sources.length > 0 ? (
             <button type="button" className="btn primary" onClick={openNew}>
               <Plus size={14} />
               <span>{L("新建收件口", "New ingress")}</span>
             </button>
-          )}
-          <button type="button" className="icon-btn" title={L("关闭", "Close")} onClick={onClose}>
-            <X size={16} />
-          </button>
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       <div className="ingress-wrap">
         <div className="ingress-scroll">

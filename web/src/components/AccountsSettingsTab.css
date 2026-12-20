@@ -9,12 +9,6 @@
   position: relative;
 }
 
-.acct-head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .acct-split {
   flex: 1;
   min-height: 0;
@@ -1183,10 +1177,6 @@
   .acct-rail-scroll { min-width: 0; padding: 6px 8px; }
   .acct-rail .settings-rail-foot { border-top: 0; }
   .acct-plat-head { padding: 10px 12px; }
-  .acct-plat-top, .acct-plat-policy, .acct-head-actions { flex-wrap: wrap; }
+  .acct-plat-top, .acct-plat-policy { flex-wrap: wrap; }
   .acct-body { padding: 10px 10px 14px 12px; }
-}
-
-@media (max-width: 520px) {
-  .acct-wrap .settings-head, .acct-head-actions { flex-wrap: wrap; }
 }

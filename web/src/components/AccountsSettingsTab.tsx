@@ -42,6 +42,7 @@ import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { AddAPIProviderForm, APIProviderWorkspace } from "./APIProviderWorkspace";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { QuotaBar } from "./QuotaBar";
+import { SettingsHeader } from "./SettingsHeader";
 import "./AccountsSettingsTab.css";
 import "./HarnessLoginModal.css";
 
@@ -1034,40 +1035,40 @@ export function AccountsSettingsTab({
 
   return (
     <div className="acct-wrap">
-      <div className="settings-head">
-        <span>{L("账号与密钥", "Accounts & API Keys")}</span>
-        <div className="acct-head-actions">
-          <button type="button" className="btn ghost btn-sm" onClick={toggleQuotaDisplay}>
-            {remaining ? L("显示剩余", "Remaining") : L("显示已用", "Used")}
-          </button>
-          <button
-            type="button"
-            className="btn ghost btn-sm"
-            disabled={addBusy}
-            onClick={() => void handleImportMagpie()}
-            title={L("从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号", "Import all supported CLI accounts from ~/.config/magpie/logins.json")}
-          >
-            <Download size={12} />
-            <span>
-              {L("导入", "Import")}
-              {snap && snap.magpieImportCount > 0 ? ` (${snap.magpieImportCount})` : ""}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="btn ghost btn-sm"
-            disabled={busyRefreshAll || (accounts.length === 0 && providers.length === 0)}
-            onClick={() => void handleRefreshAll()}
-            title={L("并发刷新所有账号额度与 API 服务商余额", "Refresh all account quotas and API provider balances")}
-          >
-            <RefreshCw size={12} className={busyRefreshAll ? "is-spinning" : ""} />
-            <span>{L("全部刷新", "Refresh all")}</span>
-          </button>
-          <button type="button" className="icon-btn" title={L("关闭", "Close")} onClick={onClose}>
-            <X size={16} />
-          </button>
-        </div>
-      </div>
+      <SettingsHeader
+        title={L("账号与密钥", "Accounts & API Keys")}
+        onClose={onClose}
+        actions={
+          <>
+            <button type="button" className="btn ghost btn-sm" onClick={toggleQuotaDisplay}>
+              {remaining ? L("显示剩余", "Remaining") : L("显示已用", "Used")}
+            </button>
+            <button
+              type="button"
+              className="btn ghost btn-sm"
+              disabled={addBusy}
+              onClick={() => void handleImportMagpie()}
+              title={L("从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号", "Import all supported CLI accounts from ~/.config/magpie/logins.json")}
+            >
+              <Download size={12} />
+              <span>
+                {L("导入", "Import")}
+                {snap && snap.magpieImportCount > 0 ? ` (${snap.magpieImportCount})` : ""}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="btn ghost btn-sm"
+              disabled={busyRefreshAll || (accounts.length === 0 && providers.length === 0)}
+              onClick={() => void handleRefreshAll()}
+              title={L("并发刷新所有账号额度与 API 服务商余额", "Refresh all account quotas and API provider balances")}
+            >
+              <RefreshCw size={12} className={busyRefreshAll ? "is-spinning" : ""} />
+              <span>{L("全部刷新", "Refresh all")}</span>
+            </button>
+          </>
+        }
+      />
 
       <div className="acct-split">
         {/* Left CLI index rail — dynamically derived from runtime.BuiltinSpecs() */}

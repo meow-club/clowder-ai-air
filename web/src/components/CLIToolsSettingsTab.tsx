@@ -25,6 +25,7 @@ import {
 import { useI18n } from "../lib/i18n";
 import { openExternalLink } from "../lib/openRouter";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
+import { SettingsHeader } from "./SettingsHeader";
 import "./CLIToolsSettingsTab.css";
 
 interface CLIToolsSettingsTabProps {
@@ -202,50 +203,44 @@ export function CLIToolsSettingsTab({
 
   return (
     <div className="cli-tab-wrap">
-      <div className="settings-head">
-        <span>{L("CLI 工具", "CLI Tools")}</span>
-        <div className="cli-head-right">
-          <button
-            type="button"
-            className="cli-autocheck-pill"
-            disabled={savingAuto}
-            title={L(
-              "开启后后台每 15 分钟静默检测本机 CLI 新版本，仅提醒不自动升级",
-              "Silently checks local CLIs for updates every 15 minutes (notifies only, never auto-upgrades)",
-            )}
-            onClick={() => void handleToggleAutoCheck()}
-          >
-            <span
-              className={`cli-autocheck-dot${snapshot.autoCheck ? " is-on" : ""}`}
-              aria-hidden="true"
-            />
-            <span>
-              {L(
-                `自动检测：${snapshot.autoCheck ? "开" : "关"}`,
-                `Auto-check: ${snapshot.autoCheck ? "On" : "Off"}`,
+      <SettingsHeader
+        title={L("CLI 工具", "CLI Tools")}
+        onClose={onClose}
+        actions={
+          <>
+            <button
+              type="button"
+              className="cli-autocheck-pill"
+              disabled={savingAuto}
+              title={L(
+                "开启后后台每 15 分钟静默检测本机 CLI 新版本，仅提醒不自动升级",
+                "Silently checks local CLIs for updates every 15 minutes (notifies only, never auto-upgrades)",
               )}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="btn ghost btn-sm"
-            disabled={snapshot.checking}
-            onClick={() => void checkCLIUpdatesNow(true)}
-          >
-            <RefreshCw size={12} className={snapshot.checking ? "cli-spin" : undefined} />
-            <span>{snapshot.checking ? L("检测中…", "Checking…") : L("重新检测", "Check again")}</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title={L("关闭", "Close")}
-            aria-label={L("关闭设置", "Close settings")}
-            onClick={onClose}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      </div>
+              onClick={() => void handleToggleAutoCheck()}
+            >
+              <span
+                className={`cli-autocheck-dot${snapshot.autoCheck ? " is-on" : ""}`}
+                aria-hidden="true"
+              />
+              <span>
+                {L(
+                  `自动检测：${snapshot.autoCheck ? "开" : "关"}`,
+                  `Auto-check: ${snapshot.autoCheck ? "On" : "Off"}`,
+                )}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="btn ghost btn-sm"
+              disabled={snapshot.checking}
+              onClick={() => void checkCLIUpdatesNow(true)}
+            >
+              <RefreshCw size={12} className={snapshot.checking ? "cli-spin" : undefined} />
+              <span>{snapshot.checking ? L("检测中…", "Checking…") : L("重新检测", "Check again")}</span>
+            </button>
+          </>
+        }
+      />
 
       <div className="cli-body">
         {actionError && (

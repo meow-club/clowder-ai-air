@@ -1,6 +1,5 @@
 import {
   Check,
-  ChevronLeft,
   ChevronRight,
   Copy,
   Laptop,
@@ -10,7 +9,6 @@ import {
   RefreshCw,
   Smartphone,
   Trash2,
-  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -21,6 +19,7 @@ import {
   type RelayStatusView,
 } from "../lib/api";
 import { formatLocaleTag, useI18n } from "../lib/i18n";
+import { SettingsHeader } from "./SettingsHeader";
 import "./DevicesSettingsTab.css";
 
 interface DevicesSettingsTabProps {
@@ -397,45 +396,30 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
     const canSubmitSub = !saving && !loading && hasRelayChanges && !customMissing;
     return (
       <>
-        <div className="settings-head">
-          <div className="devices-head-left">
-            <button
-              type="button"
-              className="devices-back-btn"
-              onClick={handleBackToOverview}
-            >
-              <ChevronLeft size={15} />
-              <span>{L("远程设备", "Remote Devices")}</span>
-            </button>
-            <span className="devices-crumb-sep">/</span>
-            <h3 className="devices-head-title">{L("中继设置", "Relay Settings")}</h3>
-          </div>
-          <div className="devices-head-right">
-            {canSubmitSub && (
-              <button
-                type="button"
-                className="btn primary btn-sm"
-                onClick={() => void saveSubpageConfig()}
-              >
-                {saving ? L("保存中…", "Saving…") : L("保存", "Save")}
-              </button>
-            )}
-            {!canSubmitSub && savedFlash && (
-              <span className="devices-saved-pill">
-                <Check size={12} />
-                <span>{L("已保存", "Saved")}</span>
-              </span>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={onClose}
-              aria-label={L("关闭设置", "Close settings")}
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </div>
+        <SettingsHeader
+          back={{ label: L("远程设备", "Remote Devices"), onClick: handleBackToOverview }}
+          title={L("中继设置", "Relay Settings")}
+          onClose={onClose}
+          actions={
+            <>
+              {canSubmitSub && (
+                <button
+                  type="button"
+                  className="btn primary btn-sm"
+                  onClick={() => void saveSubpageConfig()}
+                >
+                  {saving ? L("保存中…", "Saving…") : L("保存", "Save")}
+                </button>
+              )}
+              {!canSubmitSub && savedFlash && (
+                <span className="devices-saved-pill">
+                  <Check size={12} />
+                  <span>{L("已保存", "Saved")}</span>
+                </span>
+              )}
+            </>
+          }
+        />
 
         <div className="devices-wrap">
           <div className="devices-scroll">
@@ -645,51 +629,44 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
 
   return (
     <>
-      <div className="settings-head">
-        <div className="devices-head-left">
-          <h3 className="devices-head-title">{L("远程设备", "Remote Devices")}</h3>
-          {connPill}
-        </div>
-        <div className="devices-head-right">
-          {savedFlash && (
-            <span className="devices-saved-pill">
-              <Check size={12} />
-              <span>{L("已保存", "Saved")}</span>
-            </span>
-          )}
-          {(clients.length > 0 || pairing) && (
-            <button
-              type="button"
-              className={`btn btn-sm${pairing ? " subtle" : " primary"}`}
-              disabled={pairingBusy || loading}
-              onClick={() => {
-                if (pairing) {
-                  setPairing(null);
-                } else {
-                  void handleStartPair();
-                }
-              }}
-            >
-              <QrCode size={13} />
-              <span>
-                {pairing
-                  ? L("收起二维码", "Hide QR")
-                  : pairingBusy
-                    ? L("生成中…", "Generating…")
-                    : L("配对手机", "Pair phone")}
+      <SettingsHeader
+        title={L("远程设备", "Remote Devices")}
+        extra={connPill}
+        onClose={onClose}
+        actions={
+          <>
+            {savedFlash && (
+              <span className="devices-saved-pill">
+                <Check size={12} />
+                <span>{L("已保存", "Saved")}</span>
               </span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onClose}
-            aria-label={L("关闭设置", "Close settings")}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      </div>
+            )}
+            {(clients.length > 0 || pairing) && (
+              <button
+                type="button"
+                className={`btn btn-sm${pairing ? " subtle" : " primary"}`}
+                disabled={pairingBusy || loading}
+                onClick={() => {
+                  if (pairing) {
+                    setPairing(null);
+                  } else {
+                    void handleStartPair();
+                  }
+                }}
+              >
+                <QrCode size={13} />
+                <span>
+                  {pairing
+                    ? L("收起二维码", "Hide QR")
+                    : pairingBusy
+                      ? L("生成中…", "Generating…")
+                      : L("配对手机", "Pair phone")}
+                </span>
+              </button>
+            )}
+          </>
+        }
+      />
 
       <div className="devices-wrap">
         <div className="devices-scroll">

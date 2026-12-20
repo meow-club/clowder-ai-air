@@ -9,12 +9,6 @@
   position: relative;
 }
 
-.plg-head-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .plg-seg {
   display: inline-flex;
   align-items: center;
@@ -53,12 +47,6 @@
   color: var(--ink-3);
   font-family: var(--font-code);
   font-variant-numeric: tabular-nums;
-}
-
-.plg-head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 /* Floating +Add Popover */
@@ -667,7 +655,6 @@
   container-type: inline-size;
 }
 
-.plg-tab-wrap .settings-head,
 .plg-title-line,
 .plg-exp-foot,
 .plg-exp-actions {
@@ -691,14 +678,6 @@
 }
 
 @container (max-width: 480px) {
-  .plg-tab-wrap .settings-head {
-    gap: 8px;
-  }
-
-  .plg-head-right {
-    margin-left: auto;
-  }
-
   .plg-row {
     flex-wrap: wrap;
   }

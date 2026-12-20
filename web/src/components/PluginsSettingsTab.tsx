@@ -36,6 +36,7 @@ import { syncActivePlugins } from "../lib/activePlugins";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 import { SearchField } from "./SearchField";
 import { SelectField, type SelectOption } from "./SelectField";
+import { SettingsHeader } from "./SettingsHeader";
 import { availablePluginIds, checkNotice, updateNotice } from "../lib/pluginUpdates";
 import "./PluginsSettingsTab.css";
 
@@ -457,9 +458,10 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
 
   return (
     <div className="plg-tab-wrap">
-      <div className="settings-head">
-        <div className="plg-head-left">
-          <span>{L("插件", "Plugins")}</span>
+      <SettingsHeader
+        title={L("插件", "Plugins")}
+        onClose={onClose}
+        extra={
           <div className="plg-seg" role="tablist" aria-label={L("插件视图切换", "Plugins view")}>
             <button
               type="button"
@@ -488,74 +490,66 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
               <span>{L("发现", "Discover")}</span>
             </button>
           </div>
-        </div>
-
-        <div className="plg-head-right">
-          {view === "installed" && updatableIds.length > 0 && (
+        }
+        actions={
+          <>
+            {view === "installed" && updatableIds.length > 0 && (
+              <button
+                type="button"
+                className="btn primary btn-sm"
+                disabled={updateBusy}
+                onClick={() => void handleUpdate()}
+              >
+                <ArrowUp size={12} />
+                <span>
+                  {updatingId === "__all__"
+                    ? L("更新中…", "Updating…")
+                    : L(`全部更新 (${updatableIds.length})`, `Update all (${updatableIds.length})`)}
+                </span>
+              </button>
+            )}
             <button
               type="button"
-              className="btn primary btn-sm"
-              disabled={updateBusy}
-              onClick={() => void handleUpdate()}
-            >
-              <ArrowUp size={12} />
-              <span>
-                {updatingId === "__all__"
-                  ? L("更新中…", "Updating…")
-                  : L(`全部更新 (${updatableIds.length})`, `Update all (${updatableIds.length})`)}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            title={
-              view === "installed"
-                ? L("重载目录并检查更新", "Reload directory and check updates")
-                : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
-            }
-            aria-label={
-              view === "installed"
-                ? L("重载目录并检查更新", "Reload directory and check updates")
-                : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
-            }
-            disabled={view === "installed" ? updateBusy : discoverLoading}
-            onClick={() =>
-              view === "installed"
-                ? void handleRefreshInstalled()
-                : void loadDiscover({ refresh: true })
-            }
-          >
-            <RefreshCw
-              size={14}
-              className={
-                (view === "installed" && checking) || (view === "discover" && discoverLoading)
-                  ? "cli-spin"
-                  : undefined
+              className="icon-btn"
+              title={
+                view === "installed"
+                  ? L("重载目录并检查更新", "Reload directory and check updates")
+                  : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
               }
-            />
-          </button>
-          <button
-            ref={addBtnRef}
-            type="button"
-            className="btn primary btn-sm"
-            aria-expanded={addOpen}
-            onClick={() => setAddOpen((v) => !v)}
-          >
-            <Plus size={12} />
-            <span>{L("添加", "Add")}</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title={L("关闭", "Close")}
-            aria-label={L("关闭设置", "Close settings")}
-            onClick={onClose}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      </div>
+              aria-label={
+                view === "installed"
+                  ? L("重载目录并检查更新", "Reload directory and check updates")
+                  : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
+              }
+              disabled={view === "installed" ? updateBusy : discoverLoading}
+              onClick={() =>
+                view === "installed"
+                  ? void handleRefreshInstalled()
+                  : void loadDiscover({ refresh: true })
+              }
+            >
+              <RefreshCw
+                size={14}
+                className={
+                  (view === "installed" && checking) || (view === "discover" && discoverLoading)
+                    ? "cli-spin"
+                    : undefined
+                }
+              />
+            </button>
+            <button
+              ref={addBtnRef}
+              type="button"
+              className="btn primary btn-sm"
+              aria-expanded={addOpen}
+              onClick={() => setAddOpen((v) => !v)}
+            >
+              <Plus size={12} />
+              <span>{L("添加", "Add")}</span>
+            </button>
+          </>
+        }
+      />
 
       {addOpen && (
         <div ref={popoverRef} className="plg-add-popover" role="dialog" aria-label={L("添加插件", "Add plugin")}>

@@ -1,53 +1,5 @@
 /* DevicesSettingsTab — Devices-first overview & push subpage for relay setup */
 
-.devices-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.devices-head-title {
-  margin: 0;
-  font-size: 1.28571rem;
-  font-weight: 600;
-  color: var(--ink-strong);
-  white-space: nowrap;
-}
-
-.devices-head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.devices-back-btn {
-  height: 28px;
-  padding: 0 7px 0 4px;
-  margin-left: -6px;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 0.92857rem;
-  font-weight: 500;
-  color: var(--ink-2);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.devices-back-btn:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.devices-crumb-sep {
-  color: var(--hairline-strong);
-  font-weight: 400;
-  flex-shrink: 0;
-}
-
 .devices-conn-pill {
   display: inline-flex;
   align-items: center;
