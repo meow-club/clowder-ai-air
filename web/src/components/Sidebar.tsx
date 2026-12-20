@@ -78,6 +78,7 @@ const isMacPlatform =
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
 interface SidebarProps {
+  onOpenMemberSettings: () => void;
   onGroupsChanged: (result: import("../lib/api").Project | import("../lib/api").GroupResult) => void;
   projects?: import("../lib/api").Project[];
   topics: Topic[];
@@ -140,6 +141,7 @@ function getStatusChipMeta(
 }
 
 export function Sidebar({
+  onOpenMemberSettings,
   onGroupsChanged,
   projects = [],
   topics,
@@ -374,7 +376,7 @@ export function Sidebar({
   );
   const mainList = sortedFlatItems;
 
-  const manual = useTopicGroups(mainList, pool, projects, onGroupsChanged, id => onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic(), (id, name) => {
+  const manual = useTopicGroups(mainList, pool, projects, {agents, topics: topics.filter(t => t.id !== companionTopicId), onOpenMemberSettings}, onGroupsChanged, id => onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic(), (id, name) => {
     setCollapsedProjectIds(prev => {
       const next = {...prev, [id]: false, [id+"::"+name]: false};
       writeCollapsedProjectIds(next);

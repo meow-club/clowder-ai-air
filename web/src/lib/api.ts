@@ -1783,6 +1783,10 @@ export const api = {
     req<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Projects
+  suggestGroups: (id: string, options: {scope: "all"|"ungrouped"; mode: "prefer_existing"|"existing_only"; granularity: "auto"|"compact"|"detailed"; agentId: string}, signal: AbortSignal) =>
+    req<{assignments: {topicId:string; groupName:string; expectedGroupName:string}[]}>("/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups/suggest", {
+      method:"POST", body:JSON.stringify(options), signal
+    }),
   changeGroups: (id:string, method:string, body:unknown) =>
     req<GroupResult | Project>("/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups"+(method==="apply"?"/apply":""), {
       method: method==="apply"?"POST":method, body: JSON.stringify(body)

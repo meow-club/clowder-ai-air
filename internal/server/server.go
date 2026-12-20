@@ -492,6 +492,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups", s.handleTopicGroups)
 	s.mux.HandleFunc("PATCH /api/v1/projects/{id}/topic-groups", s.handleTopicGroups)
 	s.mux.HandleFunc("DELETE /api/v1/projects/{id}/topic-groups", s.handleTopicGroups)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/suggest", s.suggestTopicGroups)
 	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/apply", s.handleTopicGroups)
 	s.mux.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
 
