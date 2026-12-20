@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { aggregateStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
 
@@ -90,4 +90,16 @@ test("memory and config aggregate real paths without hiding searchable files or 
   const shell = { ...entries[0], group: "untracked", bytes: 0, sizeState: "unmeasured" } as StorageEntry;
   assert.deepEqual(storageRows([...rows, shell], "", "", true), []);
   assert.equal(canPrioritize(shell), false);
+});
+
+test("aggregate reveal selects a usable member and disables unavailable groups", () => {
+  const skipped = { group: "clowder", category: "config", path: "/data/feedback.json",
+    skippedCount: 1, unreadableCount: 0, files: 0, bytes: 0 } as StorageEntry;
+  const valid = { ...skipped, path: "/data/relay.json", skippedCount: 0 };
+  const denied = { ...valid, path: "/data/server.json", unreadableCount: 1, sizeState: "partial" as const };
+  const [row] = aggregateStorage([skipped, valid, denied]);
+  assert.equal(row.path, valid.path);
+  assert.equal(canRevealStorage(row), true);
+  assert.equal(canRevealStorage(aggregateStorage([skipped, denied])[0]), false);
+  assert.equal(canRevealStorage(aggregateStorage([skipped])[0]), false);
 });

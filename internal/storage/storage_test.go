@@ -509,6 +509,8 @@ func TestStorageUntrackedLinkAndBudget(t *testing.T) {
 	target := t.TempDir()
 	file(t, filepath.Join(target, "secret"))
 	directoryLink(t, target, filepath.Join(dir, "shell"))
+	file(t, filepath.Join(dir, "independent", ".git", "HEAD"))
+	file(t, filepath.Join(dir, "external", ".git"))
 	roots := Untracked(parent, nil)
 	v := scanRoots(t.Context(), Sources{}, roots, 100, nil)
 	if len(v.Entries) != 2 || v.Files != 1 || v.CleanBytes != 0 {

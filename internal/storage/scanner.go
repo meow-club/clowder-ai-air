@@ -333,6 +333,11 @@ func Untracked(parent string, registered map[string]bool) (out []Entry) {
 		if err != nil || (!fi.IsDir() && !link(fi)) {
 			continue
 		}
+		if !link(fi) {
+			if _, err := os.Lstat(filepath.Join(p, ".git")); !os.IsNotExist(err) {
+				continue
+			}
+		}
 		out = append(out, Entry{Path: p, Name: item.Name(), Group: "untracked", Category: "untracked"})
 	}
 	return out

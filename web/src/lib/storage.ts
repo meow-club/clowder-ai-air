@@ -1,8 +1,14 @@
 import type { StorageEntry } from "./api";
 
+type StorageRow = StorageEntry & { canReveal?: boolean };
+
+export function canRevealStorage(e: StorageRow) {
+  return e.canReveal ?? (!e.unreadableCount || !!e.dirs);
+}
+
 export function aggregateStorage(entries: StorageEntry[]) {
-  const rows: StorageEntry[] = [];
-  const groups = new Map<string, StorageEntry>();
+  const rows: StorageRow[] = [];
+  const groups = new Map<string, StorageRow>();
   for (const e of entries) {
     if (e.group !== "clowder" || (e.category !== "memory" && e.category !== "config")) {
       rows.push(e);
@@ -10,18 +16,22 @@ export function aggregateStorage(entries: StorageEntry[]) {
     }
     let row = groups.get(e.category);
     if (!row) {
-      row = { ...e, bytes: 0, files: 0, skippedCount: 0, unreadableCount: 0, topChildren: [],
+      row = { ...e, canReveal: false, bytes: 0, files: 0, skippedCount: 0, unreadableCount: 0, topChildren: [],
         cleanKind: "", cleanTargetId: "", sizeState: "complete" };
       groups.set(e.category, row);
       rows.push(row);
+    }
+    const incomplete = e.sizeState === "partial" || e.sizeState === "unmeasured";
+    if (!e.skippedCount && !e.unreadableCount && (!row.canReveal || incomplete)) {
+      row.path = e.path;
+      row.canReveal = true;
     }
     row.bytes += e.bytes;
     if (row.sizeState === "unmeasured" && row.bytes) row.sizeState = "partial";
     row.files += e.files;
     row.skippedCount += e.skippedCount;
     row.unreadableCount += e.unreadableCount;
-    if (e.sizeState === "partial" || e.sizeState === "unmeasured") {
-      row.path = e.path;
+    if (incomplete) {
       row.sizeState = row.bytes ? "partial" : e.sizeState;
     }
     row.topChildren?.push({ name: e.path.split(/[\\/]/).pop() || e.path, bytes: e.bytes, sizeState: e.sizeState });

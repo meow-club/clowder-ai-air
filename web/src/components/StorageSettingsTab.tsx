@@ -3,7 +3,7 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "r
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { aggregateStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { SearchField } from "./SearchField";
@@ -312,7 +312,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
                     <span><b className={e.prNumber ? "storage-pr" : undefined}>{e.prNumber ? <strong title={e.name}>{e.name}</strong> : e.name}{e.lifecycle && <span className={"is-" + e.lifecycle}> · {e.prNumber ? L("已合入 #", "Merged #") + e.prNumber : reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
                     <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
                   </button>
-                  <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !!e.unreadableCount && !e.dirs}
+                  <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !canRevealStorage(e)}
                     onClick={() => void run(() => api.revealStorage(e.path))}><FolderOpen size={15} /></button>
                   {!scanning && canPrioritize(e) ? <button className="storage-link" disabled={busy} onClick={() => scan(e.path)}>{L("优先统计", "Prioritize")}</button> : e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={() => setTargets([e])}>{L("清理", "Clean")}</button>}
                 </div>
