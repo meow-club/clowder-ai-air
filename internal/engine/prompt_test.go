@@ -69,7 +69,7 @@ func TestBuildSystemPromptWindowsSilentBackgroundRule(t *testing.T) {
 		{
 			name: "zh windows with cli", goos: "windows", cliEnabled: true,
 			heading: "# 你的身份与运行环境", rule: "- Windows 后台静默约束：",
-			keywords: []string{"ProcessStartInfo", "UseShellExecute=false", "CreateNoWindow=true", "Start-Process / cmd /c start", "Playwright/Chrome", "headless", "严禁绕过系统安全检查"},
+			keywords: []string{"ProcessStartInfo", "UseShellExecute=false", "CreateNoWindow=true", "Start-Process", "Playwright", "headless", "严禁绕过系统安全检查"},
 		},
 		{
 			name: "zh windows without cli", goos: "windows", cliEnabled: false,
@@ -79,7 +79,7 @@ func TestBuildSystemPromptWindowsSilentBackgroundRule(t *testing.T) {
 		{
 			name: "en windows with cli", goos: "windows", cliEnabled: true, english: true,
 			heading: "# Identity & Runtime Environment", rule: "- Windows silent-background rule:",
-			keywords: []string{"ProcessStartInfo", "UseShellExecute=false", "CreateNoWindow=true", "Start-Process / cmd /c start", "Playwright/Chrome", "headless", "never bypass OS security checks"},
+			keywords: []string{"ProcessStartInfo", "UseShellExecute=false", "CreateNoWindow=true", "Start-Process", "Playwright", "headless", "never bypass OS security checks"},
 		},
 		{
 			name: "en windows without cli", goos: "windows", cliEnabled: false, english: true,

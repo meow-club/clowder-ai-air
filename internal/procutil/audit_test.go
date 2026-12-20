@@ -158,67 +158,314 @@ func isExemptExecLiteral(call *ast.CallExpr) bool {
 	return nonConsoleOrUnixExecLiterals[strings.Trim(lit.Value, "\"`")]
 }
 
+type execAuditScope struct {
+	pending map[string]token.Pos
+	parent  *execAuditScope
+}
+
+func newExecAuditScope(parent *execAuditScope) *execAuditScope {
+	return &execAuditScope{pending: map[string]token.Pos{}, parent: parent}
+}
+
+func isExecGuardCall(call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
+		return false
+	}
+	switch fun := call.Fun.(type) {
+	case *ast.SelectorExpr:
+		id, ok := fun.X.(*ast.Ident)
+		return ok && id.Name == "procutil" && fun.Sel.Name == "HideWindow"
+	case *ast.Ident:
+		return execHideVarGuards[fun.Name]
+	}
+	return false
+}
+
+func clearExecAuditPending(sc *execAuditScope, name string) {
+	for s := sc; s != nil; s = s.parent {
+		if _, ok := s.pending[name]; ok {
+			delete(s.pending, name)
+			return
+		}
+	}
+}
+
+func recordExecBinding(sc *execAuditScope, name string, pos token.Pos, violations *[]token.Pos, searchParents bool) {
+	target := sc
+	if searchParents {
+		for s := sc; s != nil; s = s.parent {
+			if _, ok := s.pending[name]; ok {
+				target = s
+				break
+			}
+		}
+	}
+	if prev, ok := target.pending[name]; ok {
+		*violations = append(*violations, prev)
+		delete(target.pending, name)
+	}
+	target.pending[name] = pos
+}
+
+func flushExecAuditScope(sc *execAuditScope, violations *[]token.Pos) {
+	for _, pos := range sc.pending {
+		*violations = append(*violations, pos)
+	}
+	sc.pending = map[string]token.Pos{}
+}
+
 // findUnhiddenExecCalls returns every exec.Command / exec.CommandContext call in
-// body that is not literal-exempt and whose bound command variable is not passed
-// to procutil.HideWindow / configureProcessGroup / configureDetachedServer in the
-// same function. Calls not assigned to a variable (for example chained directly
-// into .Run()) are reported as violations.
+// body that is not literal-exempt and is not guarded by
+// procutil.HideWindow / configureProcessGroup / configureDetachedServer after its
+// binding in the same lexical scope. Statements are walked in source order and
+// each block, branch, closure and closure body keeps its own pending bindings, so
+// same-named variables in sibling branches, shadowed inner scopes or closures
+// cannot mask an unguarded command. Calls not assigned to a single variable (for
+// example chained directly into .Run()) are reported as violations.
 func findUnhiddenExecCalls(body *ast.BlockStmt) []token.Pos {
-	guardedVars := map[string]bool{}
-	boundVars := map[*ast.CallExpr]string{}
+	var violations []token.Pos
+	if body == nil {
+		return violations
+	}
+	sc := newExecAuditScope(nil)
+	walkExecAuditStmts(body.List, sc, &violations)
+	flushExecAuditScope(sc, &violations)
+	return violations
+}
 
-	ast.Inspect(body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		isGuard := false
-		switch fun := call.Fun.(type) {
-		case *ast.SelectorExpr:
-			if id, ok := fun.X.(*ast.Ident); ok && id.Name == "procutil" && fun.Sel.Name == "HideWindow" {
-				isGuard = true
-			}
-		case *ast.Ident:
-			isGuard = execHideVarGuards[fun.Name]
-		}
-		if isGuard {
-			if arg, ok := call.Args[0].(*ast.Ident); ok {
-				guardedVars[arg.Name] = true
-			}
-		}
-		return true
-	})
+func walkExecAuditBlock(block *ast.BlockStmt, parent *execAuditScope, violations *[]token.Pos) {
+	if block == nil {
+		return
+	}
+	sc := newExecAuditScope(parent)
+	walkExecAuditStmts(block.List, sc, violations)
+	flushExecAuditScope(sc, violations)
+}
 
-	ast.Inspect(body, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || len(assign.Lhs) != len(assign.Rhs) {
-			return true
+func walkExecAuditStmts(stmts []ast.Stmt, sc *execAuditScope, violations *[]token.Pos) {
+	for _, stmt := range stmts {
+		walkExecAuditStmt(stmt, sc, violations)
+	}
+}
+
+func walkExecAuditStmt(stmt ast.Stmt, sc *execAuditScope, violations *[]token.Pos) {
+	switch s := stmt.(type) {
+	case nil, *ast.EmptyStmt, *ast.BranchStmt:
+		return
+	case *ast.BlockStmt:
+		walkExecAuditBlock(s, sc, violations)
+	case *ast.LabeledStmt:
+		walkExecAuditStmt(s.Stmt, sc, violations)
+	case *ast.ExprStmt:
+		inspectExecAuditExpr(s.X, sc, violations, nil)
+	case *ast.AssignStmt:
+		auditExecAssign(s, sc, violations)
+	case *ast.DeclStmt:
+		auditExecDecl(s, sc, violations)
+	case *ast.ReturnStmt:
+		for _, res := range s.Results {
+			inspectExecAuditExpr(res, sc, violations, nil)
 		}
-		for i, rhs := range assign.Rhs {
+	case *ast.GoStmt:
+		inspectExecAuditExpr(s.Call, sc, violations, nil)
+	case *ast.DeferStmt:
+		inspectExecAuditExpr(s.Call, sc, violations, nil)
+	case *ast.SendStmt:
+		inspectExecAuditExpr(s.Chan, sc, violations, nil)
+		inspectExecAuditExpr(s.Value, sc, violations, nil)
+	case *ast.IncDecStmt:
+		inspectExecAuditExpr(s.X, sc, violations, nil)
+	case *ast.IfStmt:
+		child := newExecAuditScope(sc)
+		if s.Init != nil {
+			walkExecAuditStmt(s.Init, child, violations)
+		}
+		inspectExecAuditExpr(s.Cond, child, violations, nil)
+		walkExecAuditBlock(s.Body, child, violations)
+		if s.Else != nil {
+			walkExecAuditStmt(s.Else, child, violations)
+		}
+		flushExecAuditScope(child, violations)
+	case *ast.ForStmt:
+		child := newExecAuditScope(sc)
+		if s.Init != nil {
+			walkExecAuditStmt(s.Init, child, violations)
+		}
+		inspectExecAuditExpr(s.Cond, child, violations, nil)
+		if s.Post != nil {
+			walkExecAuditStmt(s.Post, child, violations)
+		}
+		walkExecAuditBlock(s.Body, child, violations)
+		flushExecAuditScope(child, violations)
+	case *ast.RangeStmt:
+		child := newExecAuditScope(sc)
+		inspectExecAuditExpr(s.X, child, violations, nil)
+		walkExecAuditBlock(s.Body, child, violations)
+		flushExecAuditScope(child, violations)
+	case *ast.SwitchStmt:
+		child := newExecAuditScope(sc)
+		if s.Init != nil {
+			walkExecAuditStmt(s.Init, child, violations)
+		}
+		inspectExecAuditExpr(s.Tag, child, violations, nil)
+		walkExecAuditSwitchBody(s.Body, child, violations)
+		flushExecAuditScope(child, violations)
+	case *ast.TypeSwitchStmt:
+		child := newExecAuditScope(sc)
+		if s.Init != nil {
+			walkExecAuditStmt(s.Init, child, violations)
+		}
+		if s.Assign != nil {
+			walkExecAuditStmt(s.Assign, child, violations)
+		}
+		walkExecAuditSwitchBody(s.Body, child, violations)
+		flushExecAuditScope(child, violations)
+	case *ast.SelectStmt:
+		child := newExecAuditScope(sc)
+		if s.Body != nil {
+			for _, st := range s.Body.List {
+				cc, ok := st.(*ast.CommClause)
+				if !ok {
+					walkExecAuditStmt(st, child, violations)
+					continue
+				}
+				cl := newExecAuditScope(child)
+				if cc.Comm != nil {
+					walkExecAuditStmt(cc.Comm, cl, violations)
+				}
+				walkExecAuditStmts(cc.Body, cl, violations)
+				flushExecAuditScope(cl, violations)
+			}
+		}
+		flushExecAuditScope(child, violations)
+	case *ast.CaseClause:
+		cl := newExecAuditScope(sc)
+		for _, e := range s.List {
+			inspectExecAuditExpr(e, cl, violations, nil)
+		}
+		walkExecAuditStmts(s.Body, cl, violations)
+		flushExecAuditScope(cl, violations)
+	case *ast.CommClause:
+		cl := newExecAuditScope(sc)
+		if s.Comm != nil {
+			walkExecAuditStmt(s.Comm, cl, violations)
+		}
+		walkExecAuditStmts(s.Body, cl, violations)
+		flushExecAuditScope(cl, violations)
+	}
+}
+
+func walkExecAuditSwitchBody(body *ast.BlockStmt, parent *execAuditScope, violations *[]token.Pos) {
+	if body == nil {
+		return
+	}
+	for _, st := range body.List {
+		cc, ok := st.(*ast.CaseClause)
+		if !ok {
+			walkExecAuditStmt(st, parent, violations)
+			continue
+		}
+		cl := newExecAuditScope(parent)
+		for _, e := range cc.List {
+			inspectExecAuditExpr(e, cl, violations, nil)
+		}
+		walkExecAuditStmts(cc.Body, cl, violations)
+		flushExecAuditScope(cl, violations)
+	}
+}
+
+func auditExecAssign(s *ast.AssignStmt, sc *execAuditScope, violations *[]token.Pos) {
+	skip := map[*ast.CallExpr]bool{}
+	isShort := s.Tok == token.DEFINE
+	if len(s.Lhs) == len(s.Rhs) {
+		for i, rhs := range s.Rhs {
 			call, ok := rhs.(*ast.CallExpr)
 			if !ok || !isExecCommandCall(call) {
 				continue
 			}
-			if id, ok := assign.Lhs[i].(*ast.Ident); ok {
-				boundVars[call] = id.Name
+			skip[call] = true
+			if isExemptExecLiteral(call) {
+				continue
+			}
+			id, ok := s.Lhs[i].(*ast.Ident)
+			if !ok || id.Name == "_" {
+				*violations = append(*violations, call.Pos())
+				continue
+			}
+			recordExecBinding(sc, id.Name, call.Pos(), violations, !isShort)
+		}
+	}
+	for _, rhs := range s.Rhs {
+		inspectExecAuditExpr(rhs, sc, violations, skip)
+	}
+	for _, lhs := range s.Lhs {
+		if _, ok := lhs.(*ast.Ident); !ok {
+			inspectExecAuditExpr(lhs, sc, violations, skip)
+		}
+	}
+}
+
+func auditExecDecl(s *ast.DeclStmt, sc *execAuditScope, violations *[]token.Pos) {
+	gen, ok := s.Decl.(*ast.GenDecl)
+	if !ok || gen.Tok != token.VAR {
+		return
+	}
+	for _, spec := range gen.Specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		skip := map[*ast.CallExpr]bool{}
+		if len(vs.Names) == len(vs.Values) {
+			for i, val := range vs.Values {
+				call, ok := val.(*ast.CallExpr)
+				if !ok || !isExecCommandCall(call) {
+					continue
+				}
+				skip[call] = true
+				if isExemptExecLiteral(call) {
+					continue
+				}
+				id := vs.Names[i]
+				if id.Name == "_" {
+					*violations = append(*violations, call.Pos())
+					continue
+				}
+				recordExecBinding(sc, id.Name, call.Pos(), violations, false)
+			}
+		}
+		for _, val := range vs.Values {
+			inspectExecAuditExpr(val, sc, violations, skip)
+		}
+	}
+}
+
+func inspectExecAuditExpr(expr ast.Expr, sc *execAuditScope, violations *[]token.Pos, skip map[*ast.CallExpr]bool) {
+	if expr == nil {
+		return
+	}
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if n == nil {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			child := newExecAuditScope(sc)
+			walkExecAuditStmts(x.Body.List, child, violations)
+			flushExecAuditScope(child, violations)
+			return false
+		case *ast.CallExpr:
+			if isExecGuardCall(x) {
+				if arg, ok := x.Args[0].(*ast.Ident); ok {
+					clearExecAuditPending(sc, arg.Name)
+				}
+			}
+			if isExecCommandCall(x) && !isExemptExecLiteral(x) && !skip[x] {
+				*violations = append(*violations, x.Pos())
 			}
 		}
 		return true
 	})
-
-	var violations []token.Pos
-	ast.Inspect(body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || !isExecCommandCall(call) || isExemptExecLiteral(call) {
-			return true
-		}
-		if name, ok := boundVars[call]; ok && guardedVars[name] {
-			return true
-		}
-		violations = append(violations, call.Pos())
-		return true
-	})
-	return violations
 }
 
 func TestFindUnhiddenExecCalls(t *testing.T) {
@@ -309,6 +556,94 @@ func good() {
 	_ = exec.Command("launchctl", "list").Run()
 }`,
 			wantBad: 0,
+		},
+		{
+			name: "var decl then guard passes",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func good() {
+	var cmd = exec.Command("go", "version")
+	procutil.HideWindow(cmd)
+	_ = cmd
+}`,
+			wantBad: 0,
+		},
+		{
+			name: "same-name sibling branch without guard flagged",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func bad(flag bool) {
+	if flag {
+		cmd := exec.Command("go", "version")
+		procutil.HideWindow(cmd)
+		_ = cmd
+	} else {
+		cmd := exec.Command("go", "version")
+		_ = cmd
+	}
+}`,
+			wantBad: 1,
+		},
+		{
+			name: "same-block reassignment without guard flagged",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func bad() {
+	cmd := exec.Command("go", "version")
+	procutil.HideWindow(cmd)
+	_ = cmd.Run()
+
+	cmd = exec.Command("git", "status")
+	_ = cmd.Run()
+}`,
+			wantBad: 1,
+		},
+		{
+			name: "closure same-name binding not masked by outer guard",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func bad() {
+	cmd := exec.Command("go", "version")
+	procutil.HideWindow(cmd)
+	_ = cmd
+	f := func() {
+		cmd := exec.Command("git", "status")
+		_ = cmd
+	}
+	_ = f
+}`,
+			wantBad: 1,
+		},
+		{
+			name: "switch sibling cases same-name guard does not mask",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func bad(goos string) {
+	switch goos {
+	case "a":
+		cmd := exec.Command("go", "version")
+		procutil.HideWindow(cmd)
+	case "b":
+		cmd := exec.Command("go", "version")
+		_ = cmd
+	}
+}`,
+			wantBad: 1,
 		},
 	}
 
