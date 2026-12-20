@@ -1,3 +1,4 @@
+import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
 import {
   AlertCircle,
   Bug,
@@ -6,9 +7,7 @@ import {
   ExternalLink,
   Github,
   Lightbulb,
-  Loader2,
   MessageSquarePlus,
-  RefreshCw,
   Sparkles,
   Users,
 } from "lucide-react";
@@ -534,7 +533,7 @@ export function FeedbackView({
               <button type="button" className="btn btn-sm feedback-adopt-btn"
                 disabled={Boolean(busy)} onClick={() => void adoptAnalysis()}>
                 {busy === "adopt" ? (
-                  <Loader2 size={12} className="is-spinning" aria-hidden="true" />
+                  <WorkingIndicator tone="inherit" size={12} />
                 ) : (
                   <Sparkles size={12} aria-hidden="true" />
                 )}
@@ -556,7 +555,7 @@ export function FeedbackView({
             aria-busy={busy === "submit" || busy === "fallback" || statusLoading}
             onClick={() => void (ghReady ? submitDirect() : submitBrowser())}>
             {busy === "submit" || busy === "fallback" || statusLoading ? (
-              <Loader2 size={14} className="is-spinning" aria-hidden="true" />
+              <WorkingIndicator tone="inherit" size={14} />
             ) : ghReady ? (
               <Github size={14} aria-hidden="true" />
             ) : (
@@ -577,7 +576,7 @@ export function FeedbackView({
           <button type="button" className="feedback-link-btn feedback-refresh-btn"
             disabled={statusLoading || Boolean(busy)}
             onClick={() => void refreshStatus()}>
-            <RefreshCw size={11} className={statusLoading ? "is-spinning" : undefined} aria-hidden="true" />
+            <RefreshSpinner active={statusLoading} size={11} />
             <span>{L("重新检测", "Re-check")}</span>
           </button>
         </div>
@@ -718,7 +717,7 @@ export function FeedbackView({
                 aria-busy={busy === "analysis"}
                 onClick={() => void startAnalysis()}>
                 {busy === "analysis" ? (
-                  <Loader2 size={14} className="is-spinning" aria-hidden="true" />
+                  <WorkingIndicator tone="inherit" size={14} />
                 ) : (
                   <Sparkles size={14} aria-hidden="true" />
                 )}

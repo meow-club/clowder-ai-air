@@ -23,7 +23,7 @@ import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
 import { openWebLink } from "../lib/openRouter";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
-import { WorkingIndicator } from "./WorkingIndicator";
+import { WorkingIndicator, WaitingDots } from "./WorkingIndicator";
 import {
   copyImageUrlToClipboard,
   getAttachmentCopyText,
@@ -1188,12 +1188,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         {hasFooterActions && <div className="msg-footer">{footerActions}</div>}
 
         {isWaitingFirstToken && (
-          <div className="msg-wait-dots" role="status" aria-label={L("正在生成回复", "Generating reply")}>
-            <i />
-            <i />
-            <i />
+          <WaitingDots label={L("正在生成回复", "Generating reply")}>
             {silentHint && <span className="msg-wait-silent">{silentHint}</span>}
-          </div>
+          </WaitingDots>
         )}
 
         {workRefs.length > 0 && (

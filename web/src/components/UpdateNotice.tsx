@@ -1,4 +1,5 @@
-import { ArrowUp, RefreshCw, WifiOff, X } from "lucide-react";
+import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
+import { ArrowUp, WifiOff, X } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   applyAppUpdate,
@@ -179,7 +180,7 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
               aria-live="assertive"
             >
               {backendConn.status === "reconnecting" ? (
-                <RefreshCw size={13} aria-hidden="true" className="update-spin" />
+                <WorkingIndicator tone="inherit" size={13} />
               ) : (
                 <WifiOff size={13} aria-hidden="true" />
               )}
@@ -209,11 +210,7 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
               role="status"
               aria-live="polite"
             >
-              <RefreshCw
-                size={13}
-                aria-hidden="true"
-                className={isBusy ? "update-spin" : undefined}
-              />
+              <RefreshSpinner active={isBusy} size={13} />
               <span className="update-pill__text">{label}</span>
               <button
                 type="button"
@@ -239,7 +236,7 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
           {showCLIPill && (
             <div className="update-pill" role="status" aria-live="polite">
               {cliBusy ? (
-                <RefreshCw size={13} aria-hidden="true" className="update-spin" />
+                <WorkingIndicator tone="inherit" size={13} />
               ) : (
                 <ArrowUp size={13} aria-hidden="true" />
               )}

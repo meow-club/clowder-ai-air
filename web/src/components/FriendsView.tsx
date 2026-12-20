@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   ArrowUpRight,
   Check,
@@ -1172,11 +1173,7 @@ export function FriendsView({
                     disabled={creatingInvite}
                     onClick={() => void handleOpenInvite()}
                   >
-                    <RefreshCw
-                      size={12.5}
-                      strokeWidth={1.9}
-                      className={creatingInvite ? "is-spinning" : undefined}
-                    />
+                    <RefreshSpinner active={creatingInvite} size={12.5} strokeWidth={1.9} />
                     <span>{creatingInvite ? L("生成中…", "Rotating…") : L("换一个", "Rotate")}</span>
                   </button>
                   {activeInviteDisplay.hasOfflineAlternative && (

@@ -1,3 +1,4 @@
+import { WorkingIndicator } from "./WorkingIndicator";
 import { hasPinnedWork } from "../lib/approvalCard";
 import type { WorkCardRef } from "../lib/api";
 import {
@@ -13,7 +14,6 @@ import {
   Film,
   FolderOpen,
   Library,
-  Loader2,
   Maximize2,
   MessageSquareQuote,
   Minimize2,
@@ -850,7 +850,7 @@ export function WorkPreviewSurface({
               aria-label={L("下载作品", "Download work")}
             >
               {downloading ? (
-                <Loader2 size={14} className="is-spinning" />
+                <WorkingIndicator tone="inherit" size={14} />
               ) : (
                 <Download size={14} />
               )}
@@ -895,7 +895,7 @@ export function WorkPreviewSurface({
         <div className="work-download-bar" role="status" aria-live="polite">
           {activeDownload.phase === "downloading" && (
             <div className="work-download-row">
-              <Loader2 size={13} className="is-spinning work-download-ico" />
+              <WorkingIndicator tone="inherit" size={13} className="work-download-ico" />
               <span className="work-download-text">
                 {L(`正在保存 ${activeVer.fileName}…`, `Saving ${activeVer.fileName}…`)}
               </span>

@@ -1,3 +1,4 @@
+import { WorkingIndicator } from "./WorkingIndicator";
 import {
   Check,
   CheckCircle2,
@@ -5,7 +6,6 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
-  Loader2,
   RefreshCw,
   RotateCcw,
   Terminal,
@@ -329,7 +329,7 @@ export function HarnessLoginModal({
         <div className="login-modal-body">
           {loadingHarness ? (
             <div className="login-status-row">
-              <Loader2 size={15} className="is-spinning" />
+              <WorkingIndicator tone="inherit" size={15} />
               <span>{L(`正在检查本机 ${label} CLI...`, `Checking local ${label} CLI…`)}</span>
             </div>
           ) : harness && !harness.installed ? (
@@ -387,7 +387,7 @@ export function HarnessLoginModal({
           ) : (
             <>
               <div className="login-status-row">
-                <Loader2 size={15} className="is-spinning" />
+                <WorkingIndicator tone="inherit" size={15} />
                 <span>
                   {flow?.authUrl
                     ? flow.browserLaunched || autoOpenState === "opened"

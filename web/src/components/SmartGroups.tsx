@@ -1,7 +1,8 @@
+import { WorkingIndicator } from "./WorkingIndicator";
 import { SelectField } from "./SelectField";
 import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, Trash2, X, LoaderCircle } from "lucide-react";
+import { ChevronRight, Trash2, X } from "lucide-react";
 import {
   api,
   isAgentReady,
@@ -167,7 +168,7 @@ export function SmartGroups({
         </header>
         {loading ? (
           <div className="sg-wait">
-            <LoaderCircle className="spin" size={18} />
+            <WorkingIndicator tone="inherit" size={18} />
             {L("正在整理会话标题…", "Grouping topic titles…")}
           </div>
         ) : !rows ? (
