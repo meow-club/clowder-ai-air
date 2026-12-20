@@ -2149,12 +2149,10 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	}
 	msg, err := e.store.CreateMessage(ctx, store.Message{TopicID: topicID, SenderType: store.SenderSystem, Content: content, Status: store.StatusComplete, HopDepth: hop})
 	if err != nil || msg.ID == "" {
-		e.settleTopicWhenIdle(topicID, "", "")
 		return
 	}
 	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
 	if target == "" {
-		e.settleTopicWhenIdle(topicID, "", "")
 		return
 	}
 	goal := "汇总各方并行产出并给出结论"

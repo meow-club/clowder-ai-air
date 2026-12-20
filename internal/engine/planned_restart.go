@@ -247,6 +247,10 @@ func ConsumePlannedRestartManifest(ctx context.Context, st *store.Store) (Planne
 // from a consumed planned-restart manifest with slight staggering so server startup is
 // never blocked. Single turn failures are logged and never abort other turns.
 func (e *Engine) RecoverPlannedRestartTurns(ctx context.Context, manifest PlannedRestartManifest, skipTopicIDs []string) {
+	e.recoverPlannedRestartTurns(ctx, manifest, skipTopicIDs, nil)
+}
+
+func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest PlannedRestartManifest, skipTopicIDs []string, deferredEndless map[string]bool) {
 	if len(manifest.Turns) == 0 {
 		return
 	}
@@ -327,7 +331,7 @@ func (e *Engine) RecoverPlannedRestartTurns(ctx context.Context, manifest Planne
 				pending[g] = map[string]bool{}
 			}
 			pending[g][turn.AgentID] = true
-			msg, ok := e.restartMessage(ctx, manifest, turn, manifestInterruptedMsgIDs, nil)
+			msg, ok := e.restartMessage(ctx, manifest, turn, g, manifestInterruptedMsgIDs, nil)
 			tp, err := e.store.GetTopic(ctx, turn.TopicID)
 			if !ok || err != nil || tp.Archived || skipTopics[turn.TopicID] || turn.TopicID != g.topicID || !slices.Contains(g.targets, turn.AgentID) {
 				e.voidRestartGroup(g, turn.AgentID, "superseded or unavailable")
@@ -348,14 +352,18 @@ func (e *Engine) RecoverPlannedRestartTurns(ctx context.Context, manifest Planne
 		for _, turn := range deduped {
 			if msg := completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}]; msg != nil {
 				e.mu.Lock()
-				e.finishLocked(queuedTask{agentID: turn.AgentID, parallel: groups[turn.ParallelGroup]}, msg.Status, msg.PingReason != "" || (msg.Action != nil && msg.Action.Action != "done"))
+				g := groups[turn.ParallelGroup]
+				e.finishLocked(queuedTask{agentID: turn.AgentID, parallel: g}, msg.Status, msg.PingReason != "" || (msg.Action != nil && msg.Action.Action != "done"))
+				if g.finalized {
+					delete(deferredEndless, g.topicID)
+				}
 				e.mu.Unlock()
 			}
 		}
 		// Keep the topic busy across gaps between staggered siblings.
 		last := map[*parallelGroup]int{}
 		for i, turn := range deduped {
-			if g := groups[turn.ParallelGroup]; g != nil && completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] == nil {
+			if g := groups[turn.ParallelGroup]; g != nil && !g.voided && !g.finalized && completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] == nil {
 				last[g] = i
 			}
 		}
@@ -390,12 +398,27 @@ func (e *Engine) RecoverPlannedRestartTurns(ctx context.Context, manifest Planne
 			}
 			if e.recoverOnePlannedRestartTurn(ctx, manifest, turn, skipTopics, manifestInterruptedMsgIDs, batchCreatedMsgIDs, g) {
 				dispatched++
+				delete(deferredEndless, turn.TopicID)
 			} else if g != nil {
 				e.voidRestartGroup(g, turn.AgentID, "resume skipped or failed")
 			}
-			if g != nil && idx == last[g] {
+			if end, held := last[g]; held && idx == end {
 				delete(last, g)
 				e.releaseParallelTopic(g.topicID)
+			}
+		}
+		// No worker or summary took over. Restore normal startup for an eligible
+		// endless topic, unless the user stopped it during staggered recovery.
+		for _, g := range groups {
+			if !deferredEndless[g.topicID] {
+				continue
+			}
+			delete(deferredEndless, g.topicID)
+			e.mu.Lock()
+			stopped := e.shuttingDown || e.draining || e.topicStopEpoch[g.topicID] != g.stopEpoch
+			e.mu.Unlock()
+			if !stopped && ctx.Err() == nil {
+				_, _ = e.StartEndlessTopic(ctx, g.topicID)
 			}
 		}
 	}()
@@ -440,7 +463,7 @@ func isSupersedingAfterRestart(m store.Message, agentID string) bool {
 	return false
 }
 
-func (e *Engine) restartMessage(ctx context.Context, manifest PlannedRestartManifest, turn PlannedRestartTurn, manifestInterruptedMsgIDs, batchCreatedMsgIDs map[string]bool) (*store.Message, bool) {
+func (e *Engine) restartMessage(ctx context.Context, manifest PlannedRestartManifest, turn PlannedRestartTurn, g *parallelGroup, manifestInterruptedMsgIDs, batchCreatedMsgIDs map[string]bool) (*store.Message, bool) {
 	msgs, err := e.store.ListMessages(ctx, turn.TopicID, 0)
 	if err != nil {
 		applog.Warn("engine", "planned_restart.list_messages_failed", "topic", applog.ShortID(turn.TopicID), "agent", turn.AgentID, "err", err)
@@ -457,29 +480,29 @@ func (e *Engine) restartMessage(ctx context.Context, manifest PlannedRestartMani
 		}
 	}
 
-	if interruptedMsg != nil {
-		for _, m := range msgs {
+	for _, m := range msgs {
+		// A proposal belongs to the interrupted group. A decision receipt
+		// instead points at the card and has no ApprovalID.
+		if g != nil && m.SenderType == store.SenderSystem && m.ApprovalID != "" && m.TriggerMessageID != "" && slices.ContainsFunc(manifest.Turns, func(source PlannedRestartTurn) bool {
+			return source.ParallelGroup == turn.ParallelGroup && source.TopicID == turn.TopicID && source.InterruptedMessageID == m.TriggerMessageID && source.AgentID == m.AgentID
+		}) {
+			e.mu.Lock()
+			g.suppressReturn = true
+			e.mu.Unlock()
+			continue
+		}
+		if interruptedMsg != nil {
 			if m.Seq <= interruptedMsg.Seq {
 				continue
 			}
-			if manifestInterruptedMsgIDs[m.ID] || batchCreatedMsgIDs[m.ID] {
-				continue
-			}
-			if isSupersedingAfterRestart(m, turn.AgentID) {
-				return nil, false
-			}
+		} else if manifest.CreatedAt.IsZero() || !m.CreatedAt.After(manifest.CreatedAt) {
+			continue
 		}
-	} else if !manifest.CreatedAt.IsZero() {
-		for _, m := range msgs {
-			if !m.CreatedAt.After(manifest.CreatedAt) {
-				continue
-			}
-			if manifestInterruptedMsgIDs[m.ID] || batchCreatedMsgIDs[m.ID] {
-				continue
-			}
-			if isSupersedingAfterRestart(m, turn.AgentID) {
-				return nil, false
-			}
+		if manifestInterruptedMsgIDs[m.ID] || batchCreatedMsgIDs[m.ID] {
+			continue
+		}
+		if isSupersedingAfterRestart(m, turn.AgentID) {
+			return nil, false
 		}
 	}
 
@@ -533,7 +556,7 @@ func (e *Engine) recoverOnePlannedRestartTurn(
 
 	loc := e.resolvedLocale(ctx)
 
-	interruptedMsg, ok := e.restartMessage(ctx, manifest, turn, manifestInterruptedMsgIDs, batchCreatedMsgIDs)
+	interruptedMsg, ok := e.restartMessage(ctx, manifest, turn, g, manifestInterruptedMsgIDs, batchCreatedMsgIDs)
 	if !ok {
 		return false
 	}

@@ -453,7 +453,7 @@ func TestPlannedRestartPreservesThenReturnChain(t *testing.T) {
 }
 
 func TestPlannedRestartParallel(t *testing.T) {
-	for _, scenario := range []string{"reverse", "stagger", "human", "paused", "invalid", "late", "backfill", "summarized", "ping", "approval", "handoff", "missing", "user", "archive", "cancel", "stop", "clear", "endless"} {
+	for _, scenario := range []string{"reverse", "stagger", "human", "paused", "invalid", "late", "backfill", "summarized", "ping", "approval", "resolved", "handoff", "missing", "user", "archive", "cancel", "stop", "clear", "endless", "endlessFallback"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			started := make(chan string, 4)
@@ -463,6 +463,9 @@ func TestPlannedRestartParallel(t *testing.T) {
 				if req.AgentID == "claude" {
 					reviews.Add(1)
 				} else {
+					if scenario == "approval" || scenario == "resolved" {
+						emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "working"})
+					}
 					started <- req.AgentID
 					select {
 					case <-ctx.Done():
@@ -513,9 +516,25 @@ func TestPlannedRestartParallel(t *testing.T) {
 				if _, err := old.PingHuman(ctx, PingHumanInput{TopicID: tp.ID, FromAgentID: "codex", Reason: "review"}); err != nil {
 					t.Fatal(err)
 				}
-			case "approval":
-				if _, err := old.CreateApproval(ctx, CreateApprovalInput{TopicID: tp.ID, FromAgentID: "codex", Title: "review?"}); err != nil {
+			case "approval", "resolved":
+				waitUntil(t, 5*time.Second, func() bool {
+					old.FlushActiveStreams()
+					for _, id := range targets {
+						m, err := st.GetMessage(ctx, old.ActiveMessageID(tp.ID, id))
+						if err != nil || m.Content == "" {
+							return false
+						}
+					}
+					return true
+				}, "progress persisted before approval")
+				card, err := old.CreateApproval(ctx, CreateApprovalInput{TopicID: tp.ID, FromAgentID: "codex", Title: "review?"})
+				if err != nil {
 					t.Fatal(err)
+				}
+				if scenario == "resolved" {
+					if _, err := old.ResolveApproval(ctx, ResolveApprovalInput{ApprovalID: card.ID, Decision: "choose", Option: card.Options[0].ID}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			case "handoff":
 				if _, err := old.QueueHandoff(ctx, QueueHandoffInput{TopicID: tp.ID, FromAgentID: "codex", Targets: []string{"extra"}, Goal: "review"}); err != nil {
@@ -547,6 +566,9 @@ func TestPlannedRestartParallel(t *testing.T) {
 			}
 			old.CancelAllForPlannedRestart("update")
 			old.Wait()
+			if _, err := st.MarkInterruptedStreamingMessages(ctx); err != nil {
+				t.Fatal(err)
+			}
 			manifest, ok, err := ConsumePlannedRestartManifest(ctx, st)
 			if err != nil || ok != (scenario != "clear") {
 				t.Fatalf("consume: %v %v", ok, err)
@@ -559,9 +581,9 @@ func TestPlannedRestartParallel(t *testing.T) {
 			mock.Handler = func(run context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 				if req.AgentID == "claude" {
 					reviews.Add(1)
-					if scenario == "endless" {
+					if strings.HasPrefix(scenario, "endless") {
 						msgs, _ := st.ListMessages(ctx, tp.ID, 0)
-						if !strings.Contains(msgs[len(msgs)-2].Content, "@gemini") {
+						if scenario == "endless" && !strings.Contains(msgs[len(msgs)-2].Content, "@gemini") {
 							t.Error("lead ran before summary")
 						}
 						cur, _ := st.GetTopic(ctx, tp.ID)
@@ -608,19 +630,24 @@ func TestPlannedRestartParallel(t *testing.T) {
 				if _, err := st.CreateMessage(ctx, store.Message{TopicID: tp.ID, SenderType: store.SenderUser, Content: "stop", Status: store.StatusComplete}); err != nil {
 					t.Fatal(err)
 				}
-			case "archive", "endless":
+			case "archive", "endless", "endlessFallback":
+				if scenario == "endlessFallback" {
+					if _, err := st.CreateMessage(ctx, store.Message{TopicID: tp.ID, SenderType: store.SenderSystem, Content: "new trigger", Status: store.StatusComplete}); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if scenario == "endless" {
 					next.SetPlannedRestartStagger(150 * time.Millisecond)
 				}
 				cur, _ := st.GetTopic(ctx, tp.ID)
 				cur.Archived = scenario == "archive"
-				cur.EndlessMode = scenario == "endless"
+				cur.EndlessMode = strings.HasPrefix(scenario, "endless")
 				if _, err := st.UpdateTopic(ctx, cur); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if ok {
-				next.RecoverPlannedRestartTurns(ctx, manifest, nil)
+				next.RecoverStartupTopics(ctx, &manifest)
 			}
 			if scenario == "cancel" || scenario == "stop" {
 				waitUntil(t, 5*time.Second, func() bool { return workers.Load() == 2 }, "resumed workers")
@@ -635,21 +662,21 @@ func TestPlannedRestartParallel(t *testing.T) {
 			next.Wait()
 			wantWorkers, wantReviews, wantSummary := len(targets), 1, 1
 			switch scenario {
-			case "clear", "backfill", "summarized":
+			case "clear", "backfill", "summarized", "endlessFallback":
 				wantWorkers = 0
 			case "late", "reverse":
 				wantWorkers = 1
 			case "handoff", "missing":
 				wantWorkers = 1
 				wantReviews = 0
-			case "archive", "user":
+			case "archive", "user", "resolved":
 				wantWorkers = 0
 				wantReviews = 0
 			case "stop", "human", "paused", "invalid", "ping", "approval":
 				wantReviews = 0
 			}
 			switch scenario {
-			case "missing", "archive", "user", "stop":
+			case "missing", "archive", "user", "stop", "resolved", "endlessFallback":
 				wantSummary = 0
 			}
 			msgs, err := st.ListMessages(ctx, tp.ID, 0)

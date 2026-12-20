@@ -214,22 +214,43 @@ func (e *Engine) RecoverEndlessTopics(ctx context.Context) int {
 	return len(e.RecoverEndlessTopicsDetailed(ctx))
 }
 
-// RecoverEndlessTopicsDetailed resumes all eligible endless topics on cold start and returns
-// the list of topic IDs taken over by endless mode.
+// RecoverEndlessTopicsDetailed resumes eligible endless topics without a restart manifest.
 func (e *Engine) RecoverEndlessTopicsDetailed(ctx context.Context) []string {
+	return e.RecoverStartupTopics(ctx, nil)
+}
+
+// RecoverStartupTopics gives interrupted parallel work priority over a fresh
+// coordinator round. Ordinary turns still defer to a successfully started lead.
+func (e *Engine) RecoverStartupTopics(ctx context.Context, manifest *PlannedRestartManifest) []string {
+	parallel := map[string]bool{}
+	if manifest != nil {
+		for _, turn := range manifest.Turns {
+			if n := turn.ParallelGroup; n > 0 && n <= len(manifest.ParallelGroups) && manifest.ParallelGroups[n-1].TopicID == turn.TopicID {
+				parallel[turn.TopicID] = true
+			}
+		}
+	}
+	deferred := map[string]bool{}
 	topics, err := e.store.ListActiveEndlessTopics(ctx)
 	if err != nil {
-		return nil
+		topics = nil
 	}
 	var resumed []string
 	for _, tp := range topics {
 		if tp.Status == store.TopicError && isEndlessFatalStatusNote(tp.StatusNote) {
 			continue
 		}
+		if parallel[tp.ID] {
+			deferred[tp.ID] = true
+			continue
+		}
 		started, sErr := e.StartEndlessTopic(ctx, tp.ID)
 		if sErr == nil && started {
 			resumed = append(resumed, tp.ID)
 		}
+	}
+	if manifest != nil {
+		e.recoverPlannedRestartTurns(ctx, *manifest, resumed, deferred)
 	}
 	return resumed
 }

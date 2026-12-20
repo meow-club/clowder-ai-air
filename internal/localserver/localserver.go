@@ -526,14 +526,13 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 
 	srv.StartScheduler()
 
-	endlessTopicIDs := eng.RecoverEndlessTopicsDetailed(context.Background())
+	endlessTopicIDs := eng.RecoverStartupTopics(context.Background(), plannedManifest)
 	if len(endlessTopicIDs) > 0 {
 		log.Printf("resumed %d endless topic(s) from previous run", len(endlessTopicIDs))
 	}
 	if plannedManifest != nil && len(plannedManifest.Turns) > 0 {
 		log.Printf("planned restart handover detected (%s): scheduling %d interrupted turn(s) for auto-resume",
 			plannedManifest.Reason, len(plannedManifest.Turns))
-		eng.RecoverPlannedRestartTurns(context.Background(), *plannedManifest, endlessTopicIDs)
 	}
 
 	return inst, nil
