@@ -14,10 +14,11 @@ import (
 
 // Only exact attachments inherit sibling file access, as in topicWorktreeRoots.
 type discoveredRepo struct {
-	project store.Project
-	path    string
-	list    []parsedWorktree
-	exact   bool
+	project   store.Project
+	path      string
+	list      []parsedWorktree
+	exact     bool
+	container string
 }
 
 func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredRepo, error) {
@@ -52,10 +53,16 @@ func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredR
 				return false
 			}
 			k := canonicalPath(main)
-			r := discoveredRepo{p, main, list, exact}
+			r := discoveredRepo{project: p, path: main, list: list, exact: exact}
+			if !exact {
+				r.container = p.Path
+			}
 			if i, ok := seen[k]; ok {
 				if exact && !repos[i].exact {
+					r.container = repos[i].container
 					repos[i] = r
+				} else if !exact {
+					repos[i].container = p.Path
 				}
 			} else {
 				seen[k] = len(repos)

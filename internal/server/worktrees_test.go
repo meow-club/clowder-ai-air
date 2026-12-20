@@ -272,3 +272,32 @@ func TestRepoDiscoveryIsolatesFailures(t *testing.T) {
 		t.Fatal(repos, err)
 	}
 }
+
+func TestWorktreeContainerVisibility(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "worktrees")
+	if err := os.MkdirAll(filepath.Join(dir, "left"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	projects := []store.Project{{ID: "parent", Path: parent}}
+	check := func(n int) {
+		t.Helper()
+		repos, err := discoverRepos(t.Context(), projects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := untrackedEntries(repos)
+		if len(items) != n || n > 0 && items[0].Name != "left" {
+			t.Fatal(items)
+		}
+	}
+	check(0)
+	repo := filepath.Join(parent, "repo")
+	mustRunGit(t, parent, "init", "-b", "main", repo)
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+	mustRunGit(t, repo, "worktree", "add", "-b", "feature", filepath.Join(dir, "registered"))
+	projects = append(projects, store.Project{ID: "exact", Path: repo})
+	check(1)
+	mustRunGit(t, parent, "init", "-b", "main", dir)
+	check(0)
+}

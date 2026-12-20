@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { aggregateStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
 
@@ -78,4 +78,16 @@ test("truncated orphan folders cannot be prioritized independently of their scan
 test("only PR-confirmed worktrees carry an expected HEAD to removal", () => {
   const rows = [{ path: "/a", head: "abc", prNumber: 129 }, { path: "/b", head: "def" }] as WorktreeEntry[];
   assert.deepEqual(verifiedHeads(rows), { "/a": "abc" });
+});
+
+test("memory and config aggregate real paths without hiding searchable files or granting cleanup", () => {
+  const entries = ["memory.db", "memory.db-wal", "memory.db-shm", "feedback.json", "friends.json", "relay.json", "server.json"]
+    .map((file, i) => ({ path: "/data/" + file, group: "clowder", category: i < 3 ? "memory" : "config",
+      name: "data", bytes: 2, files: 1, skippedCount: 0, unreadableCount: 0 } as StorageEntry));
+  const rows = aggregateStorage(entries);
+  assert.deepEqual(rows.map(r => [r.bytes, r.files, r.path]), [[6, 3, entries[0].path], [8, 4, entries[3].path]]);
+  assert.deepEqual(storageRows(rows, "", "server.json", false), [rows[1]]);
+  const shell = { ...entries[0], group: "untracked", bytes: 0, sizeState: "unmeasured" } as StorageEntry;
+  assert.deepEqual(storageRows([...rows, shell], "", "", true), []);
+  assert.equal(canPrioritize(shell), false);
 });

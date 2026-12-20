@@ -463,3 +463,81 @@ func TestWorktreePRScanAndRecheck(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestStorageReadOnlyVisibility(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"memory.db", "memory.db-wal", "memory.db-shm", "feedback.json", "friends.json", "relay.json", "server.json"} {
+		file(t, filepath.Join(dir, n))
+	}
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	file(t, filepath.Join(cache, "opencode", "sample"))
+	sources := Sources{DataPath: filepath.Join(dir, "clowder.db")}
+	items, err := sources.dataEntries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roots []Entry
+	for _, e := range append(items, cliEntries()...) {
+		if e.Category == "memory" || e.Category == "config" || filepath.Dir(e.Path) == cache {
+			roots = append(roots, e)
+		}
+	}
+	v := scanRoots(t.Context(), sources, roots, 100, nil)
+	counts := map[string]int{}
+	for _, e := range v.Entries {
+		counts[e.Category]++
+		if e.CleanTargetID != "" || e.original == nil {
+			t.Fatal(e)
+		}
+	}
+	if counts["memory"] != 3 || counts["config"] != 4 || counts["opencode"] != 1 {
+		t.Fatal(counts)
+	}
+	if err := os.Rename(filepath.Join(cache, "opencode"), filepath.Join(cache, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	if len(scanRoots(t.Context(), sources, roots, 100, nil).Entries) != 7 {
+		t.Fatal("missing cache listed")
+	}
+}
+
+func TestStorageUntrackedLinkAndBudget(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "worktrees")
+	file(t, filepath.Join(dir, "left", "file"))
+	target := t.TempDir()
+	file(t, filepath.Join(target, "secret"))
+	directoryLink(t, target, filepath.Join(dir, "shell"))
+	roots := Untracked(parent, nil)
+	v := scanRoots(t.Context(), Sources{}, roots, 100, nil)
+	if len(v.Entries) != 2 || v.Files != 1 || v.CleanBytes != 0 {
+		t.Fatal(v)
+	}
+	m := Manager{current: v}
+	for _, e := range v.Entries {
+		if e.CleanTargetID != "" {
+			t.Fatal(e)
+		}
+		if e.Name == "shell" {
+			if e.Bytes != 0 || e.SizeState != SizeComplete {
+				t.Fatal(e)
+			}
+			if err := m.Reveal(e.Path, func(p string) error {
+				if RootKey(dir) != procutil.PathKey(p) {
+					t.Fatal(p)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	roots = append(roots, Entry{Group: "worktrees", Path: target})
+	v = scanRoots(t.Context(), Sources{}, roots, 1, nil)
+	for _, e := range v.Entries {
+		if e.Name == "left" && e.SizeState != SizeUnmeasured {
+			t.Fatal(v)
+		}
+	}
+}

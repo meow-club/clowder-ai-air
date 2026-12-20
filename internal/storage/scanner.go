@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"time"
 
@@ -45,6 +46,8 @@ func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
 		return nil, err
 	}
 	cats := map[string]string{
+		"memory.db": "memory", "memory.db-wal": "memory", "memory.db-shm": "memory",
+		"feedback.json": "config", "friends.json": "config", "relay.json": "config", "server.json": "config",
 		db:                  "database",
 		db + "-wal":         "database",
 		db + "-shm":         "database",
@@ -81,6 +84,12 @@ func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
 	home := runtime.ResolveHostHomeDir()
 	add("sessions", filepath.Join(home, ".clowder", "pi-sessions"), "")
 	add("browser", filepath.Join(home, "Clowder Browser Extension"), "")
+	if goruntime.GOOS == "windows" {
+		if root, err := os.UserConfigDir(); err == nil {
+			add("desktop_webview", filepath.Join(root, "clowder-desktop.exe", "EBWebView"), "")
+			add("quick_browser", filepath.Join(root, "Clowder AI", "QuickBrowser"), "")
+		}
+	}
 	kind := ""
 	if s.DSHIdle != nil && s.DSHIdle(ctx) {
 		kind = "dsh_cache"
@@ -161,6 +170,21 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 		if !filepath.IsAbs(e.Path) {
 			continue
 		}
+		if e.Group == "untracked" {
+			fi, err := os.Lstat(e.Path)
+			if err != nil {
+				continue
+			}
+			if link(fi) {
+				e.original = fi
+				e.SizeState = SizeComplete
+				w.finish(e)
+				continue
+			}
+			if !fi.IsDir() {
+				continue
+			}
+		}
 		if e.Group == "clowder" {
 			if fi, err := os.Lstat(e.Path); err == nil && link(fi) {
 				e.SkippedCount++
@@ -176,7 +200,7 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 			}
 			continue
 		}
-		if e.Category == "backups" && !procutil.SamePath(p, e.Path) {
+		if (e.Category == "backups" || e.Group == "untracked") && !procutil.SamePath(p, e.Path) {
 			e.SkippedCount++
 			w.finish(e)
 			continue
@@ -215,6 +239,8 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 		switch e.Group {
 		case "clowder":
 			return 1
+		case "untracked":
+			return 5
 		case "cli":
 			return 2
 		}
@@ -279,4 +305,35 @@ func (w *walker) finish(e Entry) {
 func (s *Snapshot) grantCleanup(e *Entry) {
 	e.CleanTargetID = rand.Text()
 	s.CleanBytes += e.Bytes
+}
+
+// Untracked inventories direct children without resolving a link to its target.
+func Untracked(parent string, registered map[string]bool) (out []Entry) {
+	dir := anchored(filepath.Join(parent, "worktrees"))
+	if _, err := os.Lstat(filepath.Join(parent, ".git")); !os.IsNotExist(err) {
+		return nil
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || link(fi) || !fi.IsDir() || registered[procutil.PathKey(dir)] {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); !os.IsNotExist(err) {
+		return nil
+	}
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	for _, item := range items {
+		p := filepath.Join(dir, item.Name())
+		if registered[procutil.PathKey(p)] {
+			continue
+		}
+		fi, err := item.Info()
+		if err != nil || (!fi.IsDir() && !link(fi)) {
+			continue
+		}
+		out = append(out, Entry{Path: p, Name: item.Name(), Group: "untracked", Category: "untracked"})
+	}
+	return out
 }

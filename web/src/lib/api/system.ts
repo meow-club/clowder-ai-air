@@ -397,7 +397,7 @@ export interface StorageEntry {
   orphan?: boolean;
   repoName?: string;
   repoPath?: string;
-  group: "clowder" | "worktrees" | "cli";
+  group: "clowder" | "worktrees" | "cli" | "untracked";
   path: string;
   category: string;
   name: string;
@@ -412,7 +412,7 @@ export interface StorageEntry {
   lifecycle: string;
   topicId: string;
   agentIds: string[] | null;
-  topChildren: { name: string; bytes: number }[] | null;
+  topChildren: { name: string; bytes: number; sizeState?: StorageSizeState }[] | null;
 }
 
 export interface StorageSnapshot extends PRHint {

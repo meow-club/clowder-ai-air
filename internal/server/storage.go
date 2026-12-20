@@ -62,7 +62,24 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 			entries = append(entries, e)
 		}
 	}
-	return entries, err
+	return append(entries, untrackedEntries(inspection.repos)...), err
+}
+
+func untrackedEntries(repos []discoveredRepo) (out []storage.Entry) {
+	containers := map[string]bool{}
+	registered := map[string]bool{}
+	for _, r := range repos {
+		if r.container != "" {
+			containers[r.container] = true
+		}
+		for _, w := range r.list {
+			registered[removalPathKey(w.Path)] = true
+		}
+	}
+	for parent := range containers {
+		out = append(out, storage.Untracked(parent, registered)...)
+	}
+	return out
 }
 
 // Each Sources instance belongs to one request. Prepare only after the first

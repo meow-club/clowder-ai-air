@@ -45,6 +45,11 @@ func builtinDirs() map[string][]string {
 		dirs["devin"] = append(dirs["devin"], filepath.Join(local, "devin"))
 	}
 	dirs["opencode"] = append(dirs["opencode"], filepath.Join(home, ".config", "opencode"))
+	cache := os.Getenv("XDG_CACHE_HOME")
+	if !filepath.IsAbs(cache) {
+		cache = filepath.Join(home, ".cache")
+	}
+	dirs["opencode"] = append(dirs["opencode"], filepath.Join(cache, "opencode"))
 	matches, _ := filepath.Glob(filepath.Join(runtime.GeminiConfigDir(), "antigravity*"))
 	for _, p := range matches {
 		if fi, err := os.Stat(p); err == nil && fi.IsDir() {

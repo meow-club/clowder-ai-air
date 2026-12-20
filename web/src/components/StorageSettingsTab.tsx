@@ -3,7 +3,7 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "r
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { aggregateStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { SearchField } from "./SearchField";
@@ -100,6 +100,8 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   }, [toast]);
 
   const labels: Record<string, string> = {
+    memory: L("长期记忆", "Long-term memory"), config: L("配置文件", "Configuration files"),
+    desktop_webview: L("桌面浏览器缓存", "Desktop browser cache"), quick_browser: L("随手看网页数据", "Quick Browser data"),
     database: L("主数据库", "Main database"), commons: L("共享协作库", "Shared database"),
     attachments: L("话题附件", "Attachments"), visuals: L("交互页与媒体", "Interactive pages and media"),
     works: L("作品快照", "Work snapshots"), library: L("资源库", "Library"),
@@ -128,7 +130,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     orphan_topic_dir: L("此目录中的遗留文件将永久删除。", "All remaining files here will be permanently deleted."),
     merged_worktree: L("将移除所列工作树（包括 Git 忽略的文件），并尝试删除已合入的本地分支。", "Removes the listed worktrees, including Git-ignored files, and attempts to delete merged local branches."),
   };
-  const entries = (snapshot?.entries ?? []).map(e => ({
+  const entries = aggregateStorage(snapshot?.entries ?? []).map(e => ({
     ...e, name: e.orphan || e.cleanKind === "orphan_topic_dir"
       ? (e.category === "works" ? L("已删除作品的遗留目录", "Deleted work files") : L("已删除话题的遗留目录", "Deleted topic files"))
       : e.group === "clowder" && e.name ? labels[e.category] + " · " + e.name : e.name || labels[e.category] || e.category,
@@ -137,6 +139,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     { value: "clowder", label: L("猫咖数据", "Clowder"), color: "var(--blue)" },
     { value: "worktrees", label: L("项目工作树", "Worktrees"), color: "var(--green)" },
     { value: "cli", label: L("CLI 本地目录", "CLI folders"), color: "var(--ink-3)" },
+    { value: "untracked", label: L("未登记目录", "Unregistered directories"), color: "var(--hairline-strong)" },
   ].map(g => ({ ...g, bytes: entries.reduce((sum, e) => sum + (e.group === g.value ? e.bytes : 0), 0) }));
   const rows = storageRows(entries, group, query, only);
   const scanning = snapshot?.status === "scanning";
@@ -295,6 +298,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
               </button>}
             </div>
             {g.value === "worktrees" && <WorktreePRHint hint={snapshot} retry={() => scan()} />}
+            {g.value === "untracked" && <small>{L("未在 Git 登记的目录或链接空壳，仅供查看，不参与清理。", "Folders or links not registered with Git. View only, excluded from cleanup.")}</small>}
             {g.value === "cli" && <small>{L("CLI 目录可能包含历史记录和凭证，仅供查看。", "CLI folders may contain history and credentials. Read only.")}</small>}
             <div className="storage-list">{Array.from(storageRepos(items), ([path, list]) => <div key={path}>
               {path && <h4 title={path}><GitBranch size={14} /> {list[0].repoName} · {list.length}</h4>}
@@ -319,7 +323,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
                     {e.topicId && <button className="storage-link" onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}
                   </div>}
                   <small>{e.files} {L("个文件", "files")} · {L("跳过", "Skipped")} {e.skippedCount}</small>
-                  {e.topChildren?.map(c => <div className="storage-line" key={c.name}><span>{c.name || L("其他", "Other")}</span>{size(c.bytes)}</div>)}
+                  {e.topChildren?.map(c => <div className="storage-line" key={c.name}><span>{c.name || L("其他", "Other")}</span>{c.sizeState === "unmeasured" ? L("未统计", "Not measured") : (c.sizeState === "partial" ? "≥ " : "") + size(c.bytes)}</div>)}
                   {(e.category === "works" || e.category === "plugins") && <div className="storage-line">
                     {e.category === "works" && <button onClick={onWorks}>{L("前往作品库", "Open works")}</button>}
                     {e.category === "plugins" && <button onClick={onPlugins}>{L("前往插件设置", "Plugin settings")}</button>}

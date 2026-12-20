@@ -1,9 +1,39 @@
 import type { StorageEntry } from "./api";
 
+export function aggregateStorage(entries: StorageEntry[]) {
+  const rows: StorageEntry[] = [];
+  const groups = new Map<string, StorageEntry>();
+  for (const e of entries) {
+    if (e.group !== "clowder" || (e.category !== "memory" && e.category !== "config")) {
+      rows.push(e);
+      continue;
+    }
+    let row = groups.get(e.category);
+    if (!row) {
+      row = { ...e, bytes: 0, files: 0, skippedCount: 0, unreadableCount: 0, topChildren: [],
+        cleanKind: "", cleanTargetId: "", sizeState: "complete" };
+      groups.set(e.category, row);
+      rows.push(row);
+    }
+    row.bytes += e.bytes;
+    if (row.sizeState === "unmeasured" && row.bytes) row.sizeState = "partial";
+    row.files += e.files;
+    row.skippedCount += e.skippedCount;
+    row.unreadableCount += e.unreadableCount;
+    if (e.sizeState === "partial" || e.sizeState === "unmeasured") {
+      row.path = e.path;
+      row.sizeState = row.bytes ? "partial" : e.sizeState;
+    }
+    row.topChildren?.push({ name: e.path.split(/[\\/]/).pop() || e.path, bytes: e.bytes, sizeState: e.sizeState });
+  }
+  return rows;
+}
+
 export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean) {
   const term = query.trim().toLowerCase();
   return entries.filter(e => (!group || e.group === group) && (!only || e.cleanTargetId)
-    && [e.name, e.path, e.category].some(text => text.toLowerCase().includes(term)))
+    && (!term || [e.name, e.path, e.category].some(text => text.toLowerCase().includes(term))
+      || ((e.category === "memory" || e.category === "config") && e.topChildren?.some(c => c.name.toLowerCase().includes(term)))))
     .sort((a, b) => b.bytes - a.bytes);
 }
 
@@ -33,5 +63,5 @@ export function storageRepos(items: StorageEntry[]) {
 }
 
 export function canPrioritize(e: StorageEntry) {
-  return !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
+  return e.group !== "untracked" && !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
 }

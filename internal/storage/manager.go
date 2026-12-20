@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -90,11 +91,26 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) Reveal(p string, fn func(string) error) error {
+	entries := m.Snapshot().Entries
+	// Reveal the containing folder only. Even resolving a dangling shell is unsafe.
+	for _, e := range entries {
+		if e.Group == "untracked" && e.original != nil && link(e.original) && procutil.SamePath(p, e.Path) {
+			dir := filepath.Dir(e.Path)
+			if RootKey(dir) != procutil.PathKey(dir) {
+				return ErrUnsafe
+			}
+			fi, err := os.Lstat(e.Path)
+			if err != nil || !link(fi) || !os.SameFile(e.original, fi) {
+				return ErrUnsafe
+			}
+			return fn(dir)
+		}
+	}
 	key := RootKey(p)
 	if key == "" {
 		return ErrUnsafe
 	}
-	for _, e := range m.Snapshot().Entries {
+	for _, e := range entries {
 		if key == procutil.PathKey(e.Path) && unchanged(e) {
 			return fn(e.Path)
 		}
