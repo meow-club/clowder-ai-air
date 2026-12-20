@@ -230,6 +230,7 @@ export function buildInitialRatchet(scan, limits = DEFAULT_LIMITS) {
     limits: {
       ...limits,
       maxCouplingEdges: scan.summary.couplingEdges,
+      maxChainDepth: scan.summary.maxChainDepth,
       maxDebtMarkers: scan.summary.debtMarkers,
     },
     files,
@@ -364,6 +365,18 @@ export function evaluateRatchet(scan, ratchet) {
     improvements.push(`净跨包耦合边减少 ${lim.maxCouplingEdges} -> ${scan.summary.couplingEdges}（总边 ${scan.summary.totalCouplingEdges}）`);
   }
 
+  if (typeof lim.maxChainDepth === "number" && scan.summary.maxChainDepth > lim.maxChainDepth) {
+    violations.push({
+      rule: "coupling-depth",
+      target: "internal/*",
+      actual: scan.summary.maxChainDepth,
+      limit: lim.maxChainDepth,
+      message: `internal/* 最长依赖链增至 ${scan.summary.maxChainDepth} 层（水位上限 ${lim.maxChainDepth} 层）：${(scan.longestChain || []).join(" -> ")}`,
+    });
+  } else if (typeof lim.maxChainDepth === "number" && scan.summary.maxChainDepth < lim.maxChainDepth) {
+    improvements.push(`最长依赖链缩短 ${lim.maxChainDepth} -> ${scan.summary.maxChainDepth} 层`);
+  }
+
   if (typeof lim.agentsMdMaxKB === "number" && scan.summary.agentsKB > lim.agentsMdMaxKB) {
     violations.push({
       rule: "agents-md-size",
@@ -416,6 +429,10 @@ export function computeRatcheted(scan, ratchet) {
         typeof lim.maxCouplingEdges === "number"
           ? Math.min(lim.maxCouplingEdges, scan.summary.couplingEdges)
           : scan.summary.couplingEdges,
+      maxChainDepth:
+        typeof lim.maxChainDepth === "number"
+          ? Math.min(lim.maxChainDepth, scan.summary.maxChainDepth)
+          : scan.summary.maxChainDepth,
       maxDebtMarkers:
         typeof lim.maxDebtMarkers === "number"
           ? Math.min(lim.maxDebtMarkers, scan.summary.debtMarkers)
@@ -429,6 +446,7 @@ export function computeRatcheted(scan, ratchet) {
   let tightened = 0;
 
   if (next.limits.maxCouplingEdges < lim.maxCouplingEdges) tightened++;
+  if (typeof lim.maxChainDepth === "number" && next.limits.maxChainDepth < lim.maxChainDepth) tightened++;
   if (next.limits.maxDebtMarkers < lim.maxDebtMarkers) tightened++;
 
   for (const [p, base] of Object.entries(ratchet.files || {}).sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -550,7 +568,7 @@ function formatGithubSummary(scan, result, ratchet) {
     "## Anti-Rot & AI Complexity Gate",
     "",
     `- Gate status: **${result.passed ? "PASS" : "FAIL"}**`,
-    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, Go ≥100-line funcs \`${s.longFuncs}\`, net \`internal/*\` coupling \`${s.couplingEdges}/${lim.maxCouplingEdges}\` [total \`${s.totalCouplingEdges}\`, depth \`${s.maxChainDepth}\`], \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
+    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, Go ≥100-line funcs \`${s.longFuncs}\`, net \`internal/*\` coupling \`${s.couplingEdges}/${lim.maxCouplingEdges}\` [total \`${s.totalCouplingEdges}\`, depth \`${s.maxChainDepth}/${lim.maxChainDepth ?? s.maxChainDepth}\`], \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
     `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\``,
   ];
   if (result.violations.length > 0) {
@@ -700,7 +718,7 @@ function runCli() {
   const ms = Date.now() - t0;
   if (result.passed) {
     console.log(
-      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 巨石 ${s.bigFiles} | 净耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges} (总${s.totalCouplingEdges}边·深${s.maxChainDepth}层) | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
+      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 巨石 ${s.bigFiles} | 净耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges} (总${s.totalCouplingEdges}边·深${s.maxChainDepth}/${ratchet.limits.maxChainDepth ?? s.maxChainDepth}层) | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
     );
     if (result.improvements.length > 0) {
       console.log(`[health-guard] 检测到 ${result.improvements.length} 项瘦身进展，可运行 \`make health-ratchet\` 单向锁死新水位：`);

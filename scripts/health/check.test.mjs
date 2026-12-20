@@ -508,4 +508,32 @@ test("coupling analyzer ignores comments/strings and separates net cross-module 
   ]);
   assert.equal(graph.coupling, 3);
   assert.equal(graph.maxDepth, 4);
+
+  // Verify ratchet blocks maxChainDepth growth and strictly tightens downward
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/a/a.go": goFile("a", [{ name: "F", lines: 10 }], ["internal/b"]),
+    "internal/b/b.go": goFile("b", [{ name: "F", lines: 10 }]),
+  });
+  try {
+    const baseScan = scanWorkspace(repo.dir, { files: repo.files });
+    const ratchet = buildInitialRatchet(baseScan, DEFAULT_LIMITS);
+    assert.equal(ratchet.limits.maxChainDepth, 2);
+
+    fs.mkdirSync(path.join(repo.dir, "internal/c"), { recursive: true });
+    fs.writeFileSync(path.join(repo.dir, "internal/c/c.go"), goFile("c", [{ name: "F", lines: 10 }], ["internal/a"]));
+    const deeper = scanWorkspace(repo.dir, { files: [...repo.files, "internal/c/c.go"] });
+    const res = evaluateRatchet(deeper, ratchet);
+    assert.equal(res.passed, false);
+    assert.ok(res.violations.some((v) => v.rule === "coupling-depth"), "should block deeper dependency chain");
+
+    // Slimming chain from 3 -> 2 tightens maxChainDepth
+    const deepRatchet = buildInitialRatchet(deeper, DEFAULT_LIMITS);
+    assert.equal(deepRatchet.limits.maxChainDepth, 3);
+    const { next, tightened } = computeRatcheted(baseScan, deepRatchet);
+    assert.ok(tightened >= 1);
+    assert.equal(next.limits.maxChainDepth, 2);
+  } finally {
+    repo.cleanup();
+  }
 });
