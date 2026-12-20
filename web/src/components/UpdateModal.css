@@ -80,7 +80,7 @@
 
 .update-banner {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 9px;
   padding: 10px 12px;
   border-radius: var(--r-md);
@@ -93,7 +93,6 @@
 .update-banner > svg,
 .update-banner > .working-ring {
   flex-shrink: 0;
-  margin-top: 2px;
   color: var(--blue);
 }
 
