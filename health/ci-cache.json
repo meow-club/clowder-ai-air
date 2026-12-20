@@ -1,0 +1,233 @@
+{
+  "354fa070edc45f80ec1326de966d2dee8da156f6": {
+    "runId": 50610216706,
+    "goSec": 171,
+    "webSec": 26,
+    "totalSec": 197,
+    "at": "2026-12-20T09:58:49Z"
+  },
+  "8655ee04ff5e221ece17037ef5d5c6dcbf966f45": {
+    "runId": 50606782882,
+    "goSec": 144,
+    "webSec": 28,
+    "totalSec": 172,
+    "at": "2026-12-20T09:23:18Z"
+  },
+  "30ea0940bd93b8135576a5045febc06983ab284f": {
+    "runId": 50603021905,
+    "goSec": 137,
+    "webSec": 24,
+    "totalSec": 161,
+    "at": "2026-12-20T08:45:21Z"
+  },
+  "5889ff1151e13a5b8c5ab1141111126b3470ba21": {
+    "runId": 50602343510,
+    "goSec": 142,
+    "webSec": 26,
+    "totalSec": 168,
+    "at": "2026-12-20T08:38:02Z"
+  },
+  "92a3d3fed4a67388381c379f2a58b7b34cce04e3": {
+    "runId": 50600812281,
+    "goSec": 155,
+    "webSec": 36,
+    "totalSec": 191,
+    "at": "2026-12-20T08:21:46Z"
+  },
+  "4c864f83752f8c261bb2d6067b9db1b742aed0a6": {
+    "runId": 50594143511,
+    "goSec": 140,
+    "webSec": 19,
+    "totalSec": 159,
+    "at": "2026-12-20T07:04:53Z"
+  },
+  "75113d01d4edbb04b8953ed26132ec3a5a124508": {
+    "runId": 50590632048,
+    "goSec": 139,
+    "webSec": 23,
+    "totalSec": 162,
+    "at": "2026-12-20T06:25:58Z"
+  },
+  "0f9c25d4717b31ea18932f1a1ac51bff17ff55b1": {
+    "runId": 50589262452,
+    "goSec": 168,
+    "webSec": 33,
+    "totalSec": 201,
+    "at": "2026-12-20T06:09:03Z"
+  },
+  "242da857574f745d407c7ce8802b6917565dc25d": {
+    "runId": 50587797213,
+    "goSec": 116,
+    "webSec": 19,
+    "totalSec": 135,
+    "at": "2026-12-20T05:51:36Z"
+  },
+  "cd24ddbd18032999ca9c22fc448146a92301af25": {
+    "runId": 50586793447,
+    "goSec": 132,
+    "webSec": 26,
+    "totalSec": 158,
+    "at": "2026-12-20T05:40:31Z"
+  },
+  "065f734d751be22b6b0c01c9c7bd59c79fa2db60": {
+    "runId": 50585146081,
+    "goSec": 117,
+    "webSec": 34,
+    "totalSec": 151,
+    "at": "2026-12-20T05:21:17Z"
+  },
+  "353f1b7e3b10f83ccff58a6ab7d82324d14861db": {
+    "runId": 50581736646,
+    "goSec": 114,
+    "webSec": 31,
+    "totalSec": 145,
+    "at": "2026-12-20T04:48:27Z"
+  },
+  "b74d80c1796200f2ed5b7027ac1443f7be97d79a": {
+    "runId": 50483464862,
+    "goSec": 122,
+    "webSec": 31,
+    "totalSec": 153,
+    "at": "2026-12-19T11:51:57Z"
+  },
+  "c4be44765aa4ba8f8ce49ae18df5359db71ebf66": {
+    "runId": 50478775606,
+    "goSec": 88,
+    "webSec": 23,
+    "totalSec": 111,
+    "at": "2026-12-19T11:00:19Z"
+  },
+  "590e07edb092becacf0e6fddc66c2ac35deac74b": {
+    "runId": 50478145696,
+    "goSec": 106,
+    "webSec": 21,
+    "totalSec": 127,
+    "at": "2026-12-19T10:53:20Z"
+  },
+  "c8798ec781b054d07e868134295fed02d4f35871": {
+    "runId": 50474277018,
+    "goSec": 121,
+    "webSec": 27,
+    "totalSec": 148,
+    "at": "2026-12-19T10:11:27Z"
+  },
+  "c26aab3b42ba9fddefa38083657f6dc180b5f06b": {
+    "runId": 50472898187,
+    "goSec": 104,
+    "webSec": 17,
+    "totalSec": 121,
+    "at": "2026-12-19T09:55:46Z"
+  },
+  "c66c356301a2bb8f86397db018a91adcf1a722f1": {
+    "runId": 50469900825,
+    "goSec": 115,
+    "webSec": 28,
+    "totalSec": 143,
+    "at": "2026-12-19T09:22:12Z"
+  },
+  "151bf92bf6178c9e9439752cac248682d698a449": {
+    "runId": 50466850697,
+    "goSec": 103,
+    "webSec": 20,
+    "totalSec": 123,
+    "at": "2026-12-19T08:50:10Z"
+  },
+  "3c50d2ed5defce1b871d5eeed2c6e0abcfd5624a": {
+    "runId": 50461606704,
+    "goSec": 111,
+    "webSec": 22,
+    "totalSec": 133,
+    "at": "2026-12-19T07:51:07Z"
+  },
+  "c333390b686901d1bbe1aa7bb6d821f4a01d23b0": {
+    "runId": 50454231759,
+    "goSec": 106,
+    "webSec": 25,
+    "totalSec": 131,
+    "at": "2026-12-19T06:30:31Z"
+  },
+  "0d86b130a9bf5c8b6bdac57a2b9616277eeb7987": {
+    "runId": 50453518197,
+    "goSec": 104,
+    "webSec": 25,
+    "totalSec": 129,
+    "at": "2026-12-19T06:21:57Z"
+  },
+  "34be72e31964c39ec737f017db4a10804f698e4e": {
+    "runId": 50450599000,
+    "goSec": 106,
+    "webSec": 25,
+    "totalSec": 131,
+    "at": "2026-12-19T05:49:45Z"
+  },
+  "96a57434b97d95b9e6c09517da9d5181035b8f57": {
+    "runId": 50450046753,
+    "goSec": 96,
+    "webSec": 19,
+    "totalSec": 115,
+    "at": "2026-12-19T05:42:51Z"
+  },
+  "1c18a8246ff8777cbb46ccc4af7f3e2725ee9001": {
+    "runId": 50449294449,
+    "goSec": 107,
+    "webSec": 18,
+    "totalSec": 125,
+    "at": "2026-12-19T05:35:27Z"
+  },
+  "59d5c9500dbb314bdb637634bddb248187ba9fba": {
+    "runId": 50448279845,
+    "goSec": 116,
+    "webSec": 17,
+    "totalSec": 133,
+    "at": "2026-12-19T05:24:05Z"
+  },
+  "351f09efb23f5803cd46c77773fd5a4396f02951": {
+    "runId": 50445677033,
+    "goSec": 83,
+    "webSec": 20,
+    "totalSec": 103,
+    "at": "2026-12-19T04:56:28Z"
+  },
+  "874ce3b5fa07456cb9fdb2058809b05bbe2b57f7": {
+    "runId": 50444404920,
+    "goSec": 101,
+    "webSec": 19,
+    "totalSec": 120,
+    "at": "2026-12-19T04:42:22Z"
+  },
+  "8cc03e2b98e5bc50af81568a9981c921e7f0d953": {
+    "runId": 50443319736,
+    "goSec": 99,
+    "webSec": 24,
+    "totalSec": 123,
+    "at": "2026-12-19T04:31:23Z"
+  },
+  "adedbf3d020d35c669ef04db40a211d1887582bd": {
+    "runId": 50440883145,
+    "goSec": 80,
+    "webSec": 24,
+    "totalSec": 104,
+    "at": "2026-12-19T04:05:10Z"
+  },
+  "4d085a3bf8df5e11fc01d7afbb78dc7d9c2d436b": {
+    "runId": 50437844176,
+    "goSec": 101,
+    "webSec": 23,
+    "totalSec": 124,
+    "at": "2026-12-19T03:32:43Z"
+  },
+  "dbfaee294f1723908971e2058ae28194dd7009ac": {
+    "runId": 50431764266,
+    "goSec": 94,
+    "webSec": 23,
+    "totalSec": 117,
+    "at": "2026-12-19T02:31:55Z"
+  },
+  "47c4d7fb5ce0702368e14fb03f0871b9b3a6081a": {
+    "runId": 50425278316,
+    "goSec": 73,
+    "webSec": 15,
+    "totalSec": 88,
+    "at": "2026-12-19T01:30:13Z"
+  }
+}
