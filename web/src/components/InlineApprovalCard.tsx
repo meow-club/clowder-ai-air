@@ -49,12 +49,21 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
   });
   const [customNote, setCustomNote] = useState("");
   const feedback = useContext(InboxFeedback);
+  function resizeNote(el: HTMLTextAreaElement) {
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }
   function requestReplacement(item: WorkCardRef) {
     const name = item.title + " v" + item.version;
     const line = L("请补发《" + name + "》", "Please resend " + name);
     setCustomNote(old => appendReplacementRequest(old, line));
     setPreview(null);
-    requestAnimationFrame(() => noteRef.current?.focus());
+    requestAnimationFrame(() => {
+      const el = noteRef.current;
+      if (!el) return;
+      resizeNote(el);
+      el.focus();
+    });
   }
   useEffect(() => {
     if (feedback?.approvalId === approval.id) {
@@ -249,8 +258,7 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
                   onChange={(e) => {
                     const el = e.currentTarget;
                     setCustomNote(el.value);
-                    el.style.height = "auto";
-                    el.style.height = `${el.scrollHeight}px`;
+                    resizeNote(el);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
