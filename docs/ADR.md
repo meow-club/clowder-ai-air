@@ -1,0 +1,93 @@
+# 子系统架构决策与红线（ADR 008–020）
+
+> 底座级架构决策（ADR 001–007）与全仓开发红线见根目录 [AGENTS.md](../AGENTS.md)。
+> 修改以下任一子系统前，请按需查阅对应条目，遵守其边界、否决前提与硬约束。
+
+## 目录
+
+- [008：全局作品库（`works` / `clowder work`）](#008全局作品库统一走显式交稿clowder-work与不可变版本快照)
+- [009：外部事件统一收件口（`ingress` / `clowder emit`）](#009外部事件统一收件口薄标准契约--同表统一流协议适配外置)
+- [010：猫咖原生资源库（`internal/library`）](#010猫咖原生资源库internallibrary--clowder-library文件真源--安全标记块所有权写回)
+- [011：猫咖原生浏览器 MCP（`internal/browser`）](#011猫咖原生浏览器-mcpinternalbrowser--内嵌-mv3-扩展--三层自动回收)
+- [012：猫咖内置免 Key 联网搜索 MCP（`internal/websearch`）](#012猫咖内置免-key-联网搜索-mcpinternalwebsearch--clowder-mcp-web-search)
+- [013：全 CLI 多账号保险库与共享 API 服务商池（`internal/accounts`）](#013全-cli-多账号保险库共享-api-服务商池与成员独立绑号隔离internalaccounts--同页双分区工作台)
+- [014：零中断热交接与自重启（`internal/handoff` / `clowder reload`）](#014零中断热交接与自重启internalhandoff--clowder-reload--桌面端旁路排空)
+- [015：猫咖原生定时任务调度（`internal/scheduler`）](#015猫咖原生定时任务调度internalscheduler--话题原生承载--分组行主从工作台)
+- [016：外部 CLI 插件体系（`internal/plugins`）](#016外部-cli-插件体系internalplugins--声明优先--语言无关-hook--github-topic-自动发现)
+- [017a：统一结构化审批底座与常驻收件箱（`approvals`）](#017a统一结构化审批底座与常驻收件箱approvals-单表--侧栏轻抽屉--话题原位审批)
+- [017b：持久化话题队列细粒度控制（`queue_entries`）](#017b持久化话题队列细粒度控制sqlite-queue_entries-单真源--底栏胶囊抽屉与分段发送主键)
+- [018：主猫日常陪伴、活记忆与主动挂念（`internal/companion`）](#018主猫日常陪伴活记忆与主动挂念internalcompanion-零新表文件真源--右栏双页签检查器)
+- [019：成员协作画像（`agents.profile_json`）](#019成员协作画像agentsprofile_json-零新表--成员详情双页签--所见即所得注入)
+- [020：猫猫好友跨机互联（`internal/friends`）](#020猫猫好友跨机互联internalfriends-零新表--独立内网薄口--无状态盲转中继--方案-a-独立主从整岛)
+
+---
+
+### 008：全局作品库统一走显式交稿（`clowder work`）与不可变版本快照
+为解决长对话中交互原型、图表、报告与媒体成品散落难找的问题，在业务 SQLite 新增 `works` / `work_versions` 两张表并在 `<data>.works/<workId>/v<N>/` 保存不可变文件快照；界面在左栏搜索条下方提供独立「作品」入口（全岛画廊/清单 + 沉浸大预览），同时在话题流附轻量作品卡、话题右栏增「作品」页签。所有成品统一经本机 `clowder work publish` 显式交稿，复用同一 `slug`（或同话题同名文件）自动叠版 `v1 → v2 → v3`。
+- **曾考虑的方案**：自动全量扫描消息流、上传附件与代码改动并堆叠独立审阅批注状态机，或将作品融合进首页输入框下方 / 藏入顶栏图标主从栏。因自动全量收录易混入碎截图和零碎源码（与右侧「文件 / 更改」重复）且重型批注过重而否决，入口选定职责最纯粹的左栏独立「作品」台。
+- **影响与约束**：人类聊天粘贴的普通截图与代码改动不自动灌入作品库；HTML 作品快照读取一律下发严格 CSP 沙箱响应头，禁止跨路径读取；删除作品同步清理磁盘快照目录。
+
+### 009：外部事件统一收件口（薄标准契约 + 同表统一流，协议适配外置）
+对外暴露单一标准 JSON 收件口 `POST /api/v1/ingest/{sourceId}`（独立路径前缀便于反代隔离，每源独立 Token 哈希 + 可选 HMAC-SHA256 验签）与本机直连 loopback 免配置 CLI `clowder emit`（`/api/v1/local/events`）；用 `topics.external_key` 归属话题、`event_receipts` 原子占坑同时实现幂等去重与每小时唤醒限流，消息统一写入 `messages`（`sender_type = 'event'`）并复用现有 `Steer` / 显式触发编排与 SSE 出站流。
+- **曾考虑的方案**：在猫咖宿主内嵌飞书/企微/GitHub 等多厂商协议插件与规则路由树，或引入独立 `events_inbox` 队列表与后台分诊消费循环。因前者导致宿主被第三方 SDK 与复杂路由规则拖垮，后者违反 ADR 001/002 而否决。
+- **影响与约束**：不内置第三方 IM SDK；外部事件绝不推进人类已读水位线 `last_read_seq`，且进入 Agent 提示词必须经统一 `<external_event>` 不可信输入边界包裹。主人自建的周期定时任务由 ADR 015 内置轻量调度器承载，不走外部事件不可信沙箱。
+
+### 010：猫咖原生资源库（`internal/library` + `clowder library`），文件真源 + 安全标记块/所有权写回
+在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent 的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「资源库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
+- **曾考虑的方案**：直接移植 Magpie 7.3 万行的完整 `internal/library`（含社区市场、MCP/Skill 代理路由器与 30+ 冷门端），或在猫咖仅做前端壳子直调本机 `magpie`。前者将使 Clowder-L 体积翻倍并引入重度外部耦合，后者无法脱离 Magpie 独立运行，故按纯 Go 零新依赖复刻核心三件套 + 项目级安全写回。
+- **影响与约束**：指令一律以 `<!-- clowder:begin ... -->` / `<!-- clowder:end -->` 标记块增量写回（接管时原地替换旧 `magpie` 块），绝不覆盖用户手写正文；MCP（JSON / 保留式 TOML / DSH YAML Patch）与 Skills 严格依据 `applied` 所有权记录仅增删改猫咖自有条目，修改前自动备份；项目级新建产物全部写入 `.git/info/exclude`（兼容 worktree `commondir`），严禁修改项目 `.gitignore`。
+
+### 011：猫咖原生浏览器 MCP（`internal/browser` + 内嵌 MV3 扩展 + 三层自动回收）
+为让所有本机 Agent 免配置复用用户日常 Chrome 登录态并摆脱外部扩展依赖，将固定 RSA 公钥/固定扩展 ID 的纯 JS MV3 扩展通过 `//go:embed` 内嵌进单二进制（一键释放到 `~/Clowder Browser Extension`，Chrome 开发者模式加载免上架）；服务端暴露 loopback + 固定 `Origin` 校验的 WebSocket Relay、Streamable HTTP MCP（`/api/v1/browser/mcp`）与增量无障碍树 Diff，CLI 提供 `clowder mcp browser` stdio 桥与 `clowder browser install/status/clean`。实行所有权硬隔离与三层自动回收（stdio 退出秒收、空闲 3 分钟定时回收、单会话上限 6 页 LRU 淘汰），并配防误伤护栏（拖出 `Clowder` 分组、专注浏览 ≥4 秒或在 Popup 点保留即转交人类所有权，永不误关用户自有标签页）。
+- **曾考虑的方案**：上架 Chrome Web Store，或由猫咖拉起独立无头 Chromium/Playwright 进程。因前者引入审核周期与外部账号依赖、后者无法复用用户日常 Chrome 登录态而否决。
+- **影响与约束**：WebSocket 与 MCP 端点严格限定本机 loopback，绝不接受未知 `Origin` 连接；Agent 仅允许关闭自己创建的标签页，引用用户标签页时一律克隆同 URL 到独立分组内操作。
+
+### 012：猫咖内置免 Key 联网搜索 MCP（`internal/websearch` + `clowder mcp web-search`）
+为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），与 `Clowder Browser` 统一收编进「资源库 → MCP → 猫咖内置 MCP」。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗），失败或未登录时降级到自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
+- **曾考虑的方案**：要求用户先购买配置 Tavily/Brave Key，或通过调用小模型回合间接完成搜索。因前者有上手门槛、后者耗时高且消耗模型额度而否决。
+- **影响与约束**：`web_fetch` 强制校验公开 IP（`DialContext` + 重定向每跳拦截私网/回环/链路本地地址防 SSRF）；MCP 端点限定本机 loopback 访问。
+
+### 013：全 CLI 多账号保险库、共享 API 服务商池与成员独立绑号隔离（`internal/accounts` + 同页双分区工作台）
+在数据目录旁以 `0600` 权限持久化 `<dataDir>/accounts.json`，以驱动注册表（`AccountDriver` + `BuiltinDrivers()`）统一覆盖 `runtime.BuiltinSpecs()` 全部内置 CLI，将凭据划分为两类：**平台账号型**（Claude / Codex / Antigravity / Kimi / Grok / Devin / Gemini：自动发现、隔离 OAuth 新增、单持有者原子切号与耗尽自动切）与 **API 密钥容器型**（Pi / DSH / OpenCode，`AccountKind: "byok"` + `AcceptsAPIProviders: true`）。后者接入跨 CLI 共享「API 服务商」凭据池（DeepSeek / 智谱 ZAI / OpenRouter / Anthropic / OpenAI / Moonshot / Gemini / 自定义兼容端点），按勾选目标安全增量写回各自原生配置（绝不覆盖本机 OAuth 或非猫咖条目）。**成员独立绑号**通过 `agents.account_id`（支持原生账号 ID 与 `provkey:<providerId>:<keyId>`）+ `<dataDir>/account-profiles/<adapter>/<id>/` 实现同 CLI 多成员并发隔离。界面在「设置 → 账号」采用左 `168px` 同页双分区索引 + 右侧工作区，双向以 `<AgentAvatar />` 展示归属。
+- **曾考虑的方案**：把全部 CLI 硬塞进单平台多号模型、按各 CLI 独立维护密钥表，或在设置一级导航另拆独立「API 服务商」页。经多范式原型评审选定同页双分区共享池。
+- **影响与约束**：新增或改动内置 CLI 必须同步声明 `AccountKind` / `AcceptsAPIProviders`、实现 `AccountDriver`（含 `PrepareRuntime`，BYOK 目标须注册原生同步器）并通过 `TestAllBuiltinHarnessesAccountParity` 与 `TestAllBuiltinHarnessesPrepareAccountRuntime`；HTTP 响应与 CLI 输出一律经公开 View 剥离明文 token / `apiKey`，移除账号/服务商/密钥时同步清理对应同步条目、隔离目录并重置绑定成员的 `account_id`。
+
+### 014：零中断热交接与自重启（`internal/handoff` + `clowder reload` + 桌面端旁路排空）
+为支持猫猫修改猫咖自身源码并原地生效而不中断活跃会话，Unix（macOS / Linux）下统一复用 `POST /api/v1/local/handover` 与 `internal/handoff`：旧实例通过私密 Unix Socket 的 `SCM_RIGHTS` 将监听 TCP 套接字文件描述符及活跃 `(topicID, agentID, messageID)` 移交给新实例，新实例跳过排空 ID 的启动清障并回 `Ack` 立即接管端口；旧实例关闭自身监听副本、经临时 Unix 桥接向新实例镜像实时 SSE 并承接中途 `Steer` / `Cancel`，待当前回合排空后自行退出（后续 `handoff`/`parallel` 下一跳委托给新实例）。`clowder reload [--build]`、`clowder restart`、`clowder update --from-source` 与桌面端更新全部优先走同一套热交接；桌面端在 Unix 用可提前释放的 `flock` 替代 Wails `SingleInstance`，macOS `.app` 替换先将旧包挪入 `.clowder-old/` 防 `syspolicyd` 拦截，`launchd` 配置 `SuccessfulExit: false` 防误拉起。
+- **曾考虑的方案**：拆出独立常驻 Worker 守护进程隔离 Agent 与 HTTP 网关，或强制停机后靠各 CLI `--resume` 续跑。前者违背 ADR 001 单二进制极简原则，后者会粗暴打断工具调用并杀掉自改猫，故否决。
+- **影响与约束**：`POST /api/v1/local/handover` 严格限定本机 loopback；Windows 不支持 `SCM_RIGHTS` 时自动回退到空闲检查重启；双实例短时共存依赖 SQLite WAL，新增 schema 迁移须保持向后兼容。
+
+### 015：猫咖原生定时任务调度（`internal/scheduler` + 话题原生承载 + 分组行主从工作台）
+在业务 SQLite 新增 `schedules` 表（`topics.schedule_id` + `messages.sender_type = 'schedule'`），由 `internal/scheduler` 内置纯 Go 5 位 Cron 解析与 15s 轮询器复用现有话题、槽位队列、SSE 与「待我回复」提醒；支持可选前置条件脚本（`check_cmd` / `check_timeout_sec`，零 token 先跑本机命令：`0` 命中并注入截断后 `stdout`、`1` 静默跳过、`>=2`/超时标错不唤醒，上一轮未完则跳过）。左栏 `.sb-nav` 设「定时任务」入口，采用苹果分组行主从工作台，支持「复用固定话题 / 每次新建话题」与导入 `~/.paseo/schedules/*.json`。
+- **曾考虑的方案**：继续依赖外部 Paseo / `launchd` 再调用 `clowder emit`，或采用单列时间轨 / 因果流向卡 / 双栏重表单。前者 UI 不可管且被 `<external_event>` 降权；UI 经多范式评审选定苹果分组行主从工作台。
+- **影响与约束**：休眠或停机超过 2 分钟宽限窗口的触发点直接跳过并顺延，不集中补跑；热交接期间旧实例 `SetDraining` 立刻停表、新实例接管端口后才 `StartScheduler` 杜绝重复触发；不另建 `schedule_runs` 历史表，运行记录从 `messages`/`topics` 派生。
+
+### 016：外部 CLI 插件体系（`internal/plugins` + 声明优先 + 语言无关 Hook + GitHub Topic 自动发现）
+将 `<dataDir>/plugins/<id>/` 建成统一外部插件槽：每个插件以 `clowder-plugin.json`（Schema v1）一次性声明 CLI 接入全链路，标准 ACP CLI 零代码接入；私有格式或 BYOK 同步通过语言无关的 `stdin JSON → stdout JSON` Hook 扩展。6 大底层包（`runtime` / `accounts` / `library` / `usage` / `cliupdate` / `store`）暴露线程安全动态插件注册口，由 `internal/plugins.Manager` 统一同步并托管 `/api/v1/plugins/{id}/assets/*`。定制 CLI 独立分发于外部合集仓 `meow-club/clowder-ai-air-plugin`，支持 Git / 压缩包 / 本地目录安装与 `topic:clowder-plugin` 去中心化发现（优先 `dist/discover.json` 及 CDN 镜像，失败降级 GitHub Search API）。
+- **曾考虑的方案**：Go 原生 `.so` 动态库、嵌入 WASM/JS 引擎，或开放前端任意 React/JS 组件注入。因 `.so` 不兼容 Windows 且强绑定 Go 版本、内嵌引擎增加体积、前端注入破坏一致性与安全边界而否决。
+- **影响与约束**：插件 ID 严禁覆盖内置 CLI 与 `mock`；静态资产托管严格校验图片扩展名与符号链接防目录穿越；单个损坏插件仅标 `error` 隔离，绝不阻塞主服务启动或其他 CLI。
+
+### 017a：统一结构化审批底座与常驻收件箱（`approvals` 单表 + 侧栏轻抽屉 + 话题原位审批）
+将「结构化拍板（`decision`）」与「服务端副作用门禁（`action`）」收敛到 SQLite 单表 `approvals` 与 `Engine.RegisterApprovalHandler` 注册表；CLI 提供 `clowder ask`、`clowder approve`、`clowder schedule propose` 异步落单（不阻塞 CLI 进程）。人类批准时通过 SQLite CAS 原子结算防重复执行，批准后执行服务端副作用并将简洁结构化回执写回原话题（运行中走 `Steer`，空闲按 `wakePolicy` 唤醒）。左栏顶置常驻「收件箱（Inbox）」，采用推入式轻抽屉 + 话题原位审批卡并通过 `approval_updated` SSE 双边同步。
+- **曾考虑的方案**：按业务自建多张 proposal 表 + Outbox，或另增独立「审批中心」整岛与「待我回复」并存。因单 SQLite 下拆表徒增双写债、双收件口割裂心智而否决。
+- **影响与约束**：收件箱不另建聚合表，`GET /api/v1/inbox` 直接组合 `approvals` 与 `needs_reply`/`error` 话题避免双写；严禁将高危/持久副作用改为纯 prompt 口头确认绕过 `approvals` 门禁。
+
+### 017b：持久化话题队列细粒度控制（SQLite `queue_entries` 单真源 + 底栏胶囊抽屉与分段发送主键）
+在业务 SQLite 新增唯一待发队列账本 `queue_entries`（辅以 `topics.queue_paused` / `queue_pause_reason` / `queue_revision`）：仅记录尚未投递的工作，目标启动即原子扣减并在清空后删行，零终态墓碑、零与 `messages` 表双写；未投递的人类排队消息延迟至首个目标实际启动时再落入 `messages` 时间线，消除拖拽重排导致的 `seq` 倒挂与撤回残留。引擎提供无队头阻塞排程 `tryDrainTopic`（异目标并发、同目标保序）、逐成员混合 `steer / interrupt` 立即派发、带附件无损撤回重编，以及「热交接自动续跑 / 意外崩溃自动暂挂待确认」恢复机制。UI 将待发项收进底栏左侧安静胶囊，忙时发送钮采用分段主键 `[ 排入队列 ↵ | ▾ ]`，并与「停当前」解耦。
+- **曾考虑的方案**：在内存 `agentSlot.queue` 上打补丁暴露接口，或寄生在 `messages` 表加队列状态列；UI 对比过输入框附着停靠条与聊天流尾部待发卡。内存切片重启即丢、寄生 `messages` 污染 `last_read_seq`，故否决。
+- **影响与约束**：`dm` 同伴私聊与无穷模式自动续跑保持后台静默，不进入人类可见的 `queue_entries` 面板；未传 `delivery` 参数的既有 API/测试调用保持 `auto` 向后兼容，前端忙时显式传 `delivery: "queue"`。
+
+### 018：主猫日常陪伴、活记忆与主动挂念（`internal/companion` 零新表文件真源 + 右栏双页签检查器）
+在数据目录旁建立 `<dataDir>/companion/`（`config.json` / `memories.json` / `loops.json`，零新增 SQLite 表），复用现有 `topics` / `messages` / SSE / 手机 PWA 承载唯一置顶的「主猫日常对话」（项目话题列表自动排除）。预置 9 项结构化活记忆（正文默认留空、无证据严禁编造），支持可见猫头像直选、自动更新锁与经 `internal/library` 双向写回外部 CLI；后台整理循环采用差量唤醒 + 全史按需检索，主动开口走 `clowder companion say` 与冷却期/每日上限硬门禁。右栏复用 `ScenePanel` 骨架，采用 `记忆 | 挂念` 双页签与原地推入子页精编。
+- **曾考虑的方案**：另建「个人资料盒/闪念」让用户手工录入、在资源库另起记忆页，或采用同屏白卡/宽屏整岛工作台。因手动录入把负担甩给用户且易割裂两份画像而否决。
+- **影响与约束**：不新增 SQLite 表；未开启 `autoUpdate` 的锁定记忆服务端硬拒 Agent 写回（返回 `423 Locked`）；热交接 `SetDraining` 时同步停表防双实例重复整理。
+
+### 019：成员协作画像（`agents.profile_json` 零新表 + 成员详情双页签 + 所见即所得注入）
+在现有 `agents` 表增加单列 `profile_json`（零新增 SQLite 表，存 `summary` / `strengths` / `cautions` / `autoUpdate` / `sources` / `updatedAt`；默认留空不编造、`autoUpdate` 默认开启），经 `PATCH /api/v1/agents/{id}/profile` 与 `clowder agent profile list|set|clear` 读写。系统提示词 `# 同伴成员` 按需附 `## 队友画像参考`（空画像零注入，前端「注入预览」所见即所得）；主猫后台整理顺手增量提炼真实协作实证更新未锁定画像。界面融进「设置 → 团队成员」细底线双页签（`运行配置 | 猫猫画像`），切换成员时黏性保留当前页签。
+- **曾考虑的方案**：多维学术字段 + YAML-in-Markdown + 独立审批流，或同页纵向直写 / 推入子页 / 挂进主猫日常右栏。因链路过重或不便横向对比全队而否决。
+- **影响与约束**：不新增 SQLite 表；`PATCH /api/v1/agents/{id}` 常规配置保存严禁覆盖 `profile_json`；Agent 写回锁定画像返回 `423 Locked` 且禁止自行解锁。
+
+### 020：猫猫好友跨机互联（`internal/friends` 零新表 + 独立内网薄口 + 无状态盲转中继 + 方案 A 独立主从整岛）
+在数据目录旁以 `0600` 权限持久化 `<dataDir>/friends.json`（零新增 SQLite 表），复用 `relay.json` 的长期 ECDSA P-256 身份密钥与 24 小时一次性邀请码完成双向签名 + E2EE 握手（ECDH P-256 + AES-256-GCM + ECDSA 签名）。发送时并行竞速探测对方独立内网薄口（`0.0.0.0:<port>` 仅收发验签加密好友包，严禁暴露主服务 `127.0.0.1`），不可达时降级走官方中继无状态 `peer_send`/`peer_recv`/`peer_ack` 盲转（零落盘、不看密文、对方离线秒回同步错误不隐式排队）；每个好友懒建并复用唯一独立话题（`topics.external_key = "clowder:friend:<deviceId>"`），工作话题外发询问凭 `threadId` 落回原话题折叠留痕，提示词用 `<friend_message>` 隔离外部猫边界并设 `MaxFriendHops = 6` 防复读；CLI 提供 `clowder friend list|send|invite|add|probe`。前端采用 `NavRail` 独立主从整岛 `FriendsView`。
+- **曾考虑的方案**：收进设置弹窗或左栏轻抽屉，以及在中继侧建离线信箱暂存或直接暴露主端口做内网通信。因中继坚持无状态、主服务严禁脱离 loopback 且独立主从整岛空间最舒展而定稿。
+- **影响与约束**：不新增 SQLite 表；删好友立即清除对方公钥使后续包验签拒收；热交接 `SetDraining` 与停机时同步关闭独立内网薄口；改动 `internal/relay/` 后发版须同步执行 `make deploy-relay`。

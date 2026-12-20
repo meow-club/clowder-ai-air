@@ -36,7 +36,8 @@ export const DEFAULT_LIMITS = {
   funcBuffer: 20,
   newComponentMaxStates: 25,
   stateBuffer: 3,
-  agentsMdMaxKB: 45,
+  agentsMdMaxKB: 14,
+  bootDocsMaxKB: 24,
 };
 
 function listWorkspaceFiles(rootDir) {
@@ -360,6 +361,16 @@ export function evaluateRatchet(scan, ratchet) {
     });
   }
 
+  if (typeof lim.bootDocsMaxKB === "number" && scan.summary.bootKB > lim.bootDocsMaxKB) {
+    violations.push({
+      rule: "boot-docs-size",
+      target: "AGENTS.md + DESIGN.md + CONTRIBUTING.md",
+      actual: scan.summary.bootKB,
+      limit: lim.bootDocsMaxKB,
+      message: `开机规则文档总计膨胀至 ${scan.summary.bootKB} KB（上限 ${lim.bootDocsMaxKB} KB）；请精简热启动文档或将低频/子系统细则下沉至 docs/`,
+    });
+  }
+
   if (typeof lim.maxDebtMarkers === "number" && scan.summary.debtMarkers > lim.maxDebtMarkers) {
     violations.push({
       rule: "debt-markers",
@@ -514,7 +525,7 @@ function formatGithubSummary(scan, result, ratchet) {
     "## Anti-Rot & AI Complexity Gate",
     "",
     `- Gate status: **${result.passed ? "PASS" : "FAIL"}**`,
-    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, Go ≥100-line funcs \`${s.longFuncs}\`, \`internal/*\` edges \`${s.couplingEdges}/${lim.maxCouplingEdges}\`, \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`)`,
+    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, Go ≥100-line funcs \`${s.longFuncs}\`, \`internal/*\` edges \`${s.couplingEdges}/${lim.maxCouplingEdges}\`, \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
     `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\``,
   ];
   if (result.violations.length > 0) {
@@ -590,7 +601,7 @@ function runCli() {
     const s = report.summary;
     console.log(
       `Clowder-L Complexity Radar${report.filterDir ? ` [${report.filterDir}]` : ""} (${Date.now() - t0}ms)\n` +
-      `  系统复杂度 ${s.complexity.toFixed(2)}x | 加权文件长 ${s.wFileLoc} 行 | Go长函数 ${s.longFuncs} | 跨包边 ${s.couplingEdges} | 相似重复 ${(s.dupRate ?? 0).toFixed(1)}% (${s.dupLines ?? 0}行) | AGENTS.md ${s.agentsKB} KB | 放水标记 ${s.debtMarkers}\n`
+      `  系统复杂度 ${s.complexity.toFixed(2)}x | 加权文件长 ${s.wFileLoc} 行 | Go长函数 ${s.longFuncs} | 跨包边 ${s.couplingEdges} | 相似重复 ${(s.dupRate ?? 0).toFixed(1)}% (${s.dupLines ?? 0}行) | AGENTS.md ${s.agentsKB} KB / 开机文档 ${s.bootKB} KB | 放水标记 ${s.debtMarkers}\n`
     );
     console.log(`Top ${report.hotspots.length} 复杂度病灶（推荐优先拆分）:`);
     report.hotspots.forEach((h, idx) => {
@@ -658,7 +669,7 @@ function runCli() {
   const ms = Date.now() - t0;
   if (result.passed) {
     console.log(
-      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 巨石 ${s.bigFiles} | 跨包 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges} | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
+      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 巨石 ${s.bigFiles} | 跨包 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges} | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
     );
     if (result.improvements.length > 0) {
       console.log(`[health-guard] 检测到 ${result.improvements.length} 项瘦身进展，可运行 \`make health-ratchet\` 单向锁死新水位：`);

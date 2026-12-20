@@ -361,3 +361,28 @@ test("DuplicationTracker detects normalized cross-file clones, stays exact acros
     repo.cleanup();
   }
 });
+
+test("ratchet gate blocks total boot docs bloat even when AGENTS.md alone is under limit", () => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# Rules\n" + "a".repeat(8 * 1024),
+    "DESIGN.md": "# Design\n" + "b".repeat(8 * 1024),
+    "CONTRIBUTING.md": "# Contributing\n" + "c".repeat(2 * 1024),
+    "internal/a/a.go": goFile("a", [{ name: "Small", lines: 20 }]),
+  });
+  try {
+    const baseScan = scanWorkspace(repo.dir, { files: repo.files });
+    const ratchet = buildInitialRatchet(baseScan, DEFAULT_LIMITS);
+    assert.equal(evaluateRatchet(baseScan, ratchet).passed, true);
+
+    // Grow DESIGN.md so total bootKB > 24 KB while AGENTS.md stays at 8 KB (< 14 KB)
+    fs.writeFileSync(path.join(repo.dir, "DESIGN.md"), "# Design\n" + "b".repeat(16 * 1024));
+    const bloatedScan = scanWorkspace(repo.dir, { files: repo.files });
+    const res = evaluateRatchet(bloatedScan, ratchet);
+    assert.equal(res.passed, false);
+    const rules = new Set(res.violations.map((v) => v.rule));
+    assert.equal(rules.has("agents-md-size"), false, "AGENTS.md alone is still under limit");
+    assert.equal(rules.has("boot-docs-size"), true, "total boot docs should trigger boot-docs-size");
+  } finally {
+    repo.cleanup();
+  }
+});

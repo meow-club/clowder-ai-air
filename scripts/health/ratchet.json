@@ -7,7 +7,8 @@
     "funcBuffer": 20,
     "newComponentMaxStates": 25,
     "stateBuffer": 3,
-    "agentsMdMaxKB": 45,
+    "agentsMdMaxKB": 14,
+    "bootDocsMaxKB": 24,
     "maxCouplingEdges": 111,
     "maxDebtMarkers": 40
   },
