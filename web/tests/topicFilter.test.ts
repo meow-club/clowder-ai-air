@@ -276,3 +276,21 @@ test("topic drag reorder helpers restrict dragging to pinned zone and float unpi
   });
   assert.ok(compareTopics(subB, subA) < 0);
 });
+
+test("unassigned counts and results exclude the companion in both scopes", () => {
+  const companion = makeTopic({ id: "daily", projects: [] });
+  const visible = makeTopic({ id: "visible", projects: [] });
+  for (const status of ["", "archived"] as const) {
+    for (const topics of [[companion], [visible], [companion, visible]]) {
+      const { pool, items } = filterTopics(
+        status ? [] : topics,
+        status ? topics : [],
+        "",
+        { ...EMPTY_TOPIC_FILTER, status, projectIds: [NO_PROJECT_FILTER] },
+        companion.id,
+      );
+      assert.deepEqual(items, topics.includes(visible) ? [visible] : []);
+      assert.equal(collectFilterProjects(pool).unassignedCount, items.length);
+    }
+  }
+});
