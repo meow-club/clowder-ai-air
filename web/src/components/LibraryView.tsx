@@ -23,9 +23,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
+import { memorySummary, errorText } from "./memoryViewUtils";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  api,
+  api, type Agent, type MemoryConfig, type LibraryProblem,
   subscribeGlobalEvents,
   type BrowserOpenResult,
   type BrowserStatus,
@@ -88,6 +90,8 @@ type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 interface LibraryViewProps {
   workspaceProjects: Project[];
   onSummaryChange?: (count: number) => void;
+  agents: Agent[];
+  onOpenMemorySettings: () => void;
   onOpenMemory?: () => void;
   onOpenWorks: () => void;
   onOpenCLITools: () => void;
@@ -147,7 +151,7 @@ function firstContentLine(text: string): string {
   return "";
 }
 
-export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, onOpenWorks, onOpenCLITools }: LibraryViewProps) {
+export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, onSummaryChange, onOpenMemory, onOpenWorks, onOpenCLITools }: LibraryViewProps) {
   const { L } = useI18n();
   const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
   const cachedBrowserStatus = getCached<BrowserStatus>(VIEW_CACHE_KEYS.browserStatus) ?? null;
@@ -213,7 +217,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
 
   // Built-in Clowder Browser MCP status, config & install/uninstall modals
   const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(cachedBrowserStatus);
-  const [memoryReady, setMemoryReady] = useState(false);
+  const [memoryConfig, setMemoryConfig] = useState<MemoryConfig>();
+  const [memoryError, setMemoryError] = useState("");
+  const [memoryRetry, setMemoryRetry] = useState(0);
+  const [memoryGuide, setMemoryGuide] = useState<"builtin" | "library">();
   const [browserOpen, setBrowserOpen] = useState(false);
   const [idleMinDraft, setIdleMinDraft] = useState(() =>
     String(Math.round((cachedBrowserStatus?.config?.idleTimeoutSec ?? 180) / 60)),
@@ -392,12 +399,14 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
   useEffect(() => {
     if (tab !== "mcp") return;
     let active = true;
+    setMemoryError("");
+    setMemoryConfig(undefined);
     void api.getMemoryStatus().then(
-      () => { if (active) setMemoryReady(true); },
-      () => { if (active) setMemoryReady(false); },
+      (res) => { if (active) setMemoryConfig(res.config); },
+      (err) => { if (active) setMemoryError(errorText(err)); },
     );
     return () => { active = false; };
-  }, [tab]);
+  }, [tab, memoryRetry]);
 
   const handleEnableBuiltInWebSearch = async () => {
     setBusy(true);
@@ -434,17 +443,6 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
     } finally {
       setBusy(false);
     }
-  };
-
-  const toggleBuiltInMemory = async (enable: boolean) => {
-    setBusy(true); setNotice(null);
-    try {
-      const res = await api.setMemoryMCP(enable);
-      applyView(res.view);
-      setNotice({ kind: "ok", text: enable ? L("已添加 Clowder Memory，外部 CLI 可通过 MCP 共享记忆", "Added Clowder Memory for external CLIs via MCP")
-        : L("已卸载外部 MCP，本机长尾记忆仍可用", "External MCP uninstalled. Local memory remains available.") });
-    } catch (e) { setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) }); }
-    finally { setBusy(false); }
   };
 
   const handleSaveWebSearchConfig = async (next: WebSearchConfig) => {
@@ -566,7 +564,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
 
   const runMutation = useCallback(
     async (
-      fn: () => Promise<{ sync?: { changed: number; problems?: { error: string }[] }; view: LibraryViewData }>,
+      fn: () => Promise<{ sync?: { changed: number; problems?: LibraryProblem[] }; view: LibraryViewData }>,
       okText?: string,
       opts?: { resetDrafts?: boolean },
     ) => {
@@ -574,8 +572,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
       setNotice(null);
       try {
         const res = await fn();
-        applyView(res.view, opts?.resetDrafts);
-        const probCount = res.view.problems?.length ?? res.sync?.problems?.length ?? 0;
+        const problems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
+        applyView({ ...res.view, problems }, opts?.resetDrafts);
+        const probCount = problems?.length ?? 0;
         if (probCount > 0) {
           setNotice({ kind: "warn", text: L(`已保存，但有 ${probCount} 项同步提示（详见下方）`, `Saved with ${probCount} sync warning(s) (see below)`) });
         } else if (okText) {
@@ -594,6 +593,35 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
 
   const instrTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canInstructions), [data]);
   const mcpTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canMcp), [data]);
+  const memoryServer = data?.mcp.find((m) => m.name === "clowder-memory");
+  const summaryStatus = memorySummary(memoryConfig, agents);
+  const memoryIssue = data?.problems?.find((p) => p.kind === "mcp" &&
+    mcpTargets.some((t) => (memoryServer?.allAgents || memoryServer?.agents.includes(t.id)) &&
+      !memoryServer.pausedAgents?.includes(t.id) && (p.scope === t.id || p.item === t.mcpPath)));
+  const memoryDot = <span className={`lib-browser-dot${memoryError || memoryIssue || summaryStatus.state === "unavailable"
+    ? " is-warn" : memoryConfig && !memoryServer?.disabled ? " is-on" : ""}`} />;
+  const memoryTags = <>
+    <span className="lib-tag">{memoryConfig && L("本机可用 · ", "Local · ")}{memoryIssue ? L("部分同步失败", "Sync incomplete") : !memoryServer ? L("外部未添加", "Not added")
+      : memoryServer.disabled ? L("外部已停用", "External sharing off") : L("外部已同步", "Synced externally")}</span>
+    <span className="lib-tag lib-memory-tag">{summaryStatus.agent && <AgentAvatar agent={summaryStatus.agent} size={AVATAR_SIZE.chip} />}
+      {memoryError ? L("记忆状态异常", "Status unavailable") : summaryStatus.label}</span>
+  </>;
+  const memoryHint = (where: "library" | "builtin") => {
+    if ((memoryGuide ?? (memoryServer ? "library" : "builtin")) !== where) return null;
+    const issue = memoryIssue?.error || memoryError;
+    if (!issue && (!memoryGuide || memoryServer?.disabled || !memoryServer || !memoryConfig || summaryStatus.agent)) return null;
+    return <div className="lib-memory-hint" role="status">
+      <span>{issue || (summaryStatus.state === "unavailable" ? summaryStatus.label :
+        L("自动摘要尚未开启，猫猫不会自动从对话中提炼记忆。", "Auto summary is off. Conversations won’t be summarized."))}</span>
+      {issue ? <button className="lib-btn" disabled={busy} onClick={() => memoryIssue ? void runMutation(() => api.syncLibrary()) : setMemoryRetry(n => n + 1)}>
+        {L("重试", "Retry")}</button> : <button className="lib-btn" onClick={onOpenMemorySettings}>{L("设置自动摘要", "Set up auto summary")}</button>}
+    </div>;
+  };
+  const toggleBuiltInMemory = async (enable: boolean) => {
+    const res = await runMutation(() => api.setMemoryMCP(enable), enable
+      ? L("已添加 Clowder Memory", "Added Clowder Memory") : L("已卸载外部 MCP，本机记忆仍可用", "External MCP removed. Local memory remains available."));
+    if (res) setMemoryGuide(enable ? "builtin" : undefined);
+  };
   const artifacts = data?.mcp.find((m) => m.name === "clowder-artifacts");
   const hasCLI = mcpTargets.some((t) => t.installed);
   const magpieActive = data?.mcp.some((m) => m.name === "magpie-artifacts" && !m.disabled);
@@ -1841,6 +1869,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                           setBrowserOpen(true);
                           document.getElementById("lib-built-in-browser")?.scrollIntoView({ block: "start" });
                         } : isBuiltInSearch ? () => setWebSearchOpen(true) : isBuiltInMemory ? onOpenMemory : isArtifacts ? onOpenWorks : undefined;
+                        const note = srv.note || (isBuiltInMemory && L("本机记忆可按需读写，自动摘要需单独设置。", "Local memory is available on demand. Set up auto summary separately."));
                         const summary = isRemote
                           ? srv.url
                           : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
@@ -1848,17 +1877,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                           <div
                             key={srv.name}
                             id={srv.name === "magpie-artifacts" ? "lib-magpie-artifacts" : undefined}
-                            role={isArtifacts ? "button" : undefined}
-                            tabIndex={isArtifacts ? 0 : undefined}
-                            onKeyDown={(e) => {
-                              if (isArtifacts && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                                e.preventDefault(); onOpenWorks();
-                              }
-                            }}
                             onClick={manage ? (e) => {
                               if (!(e.target as Element).closest("button, a, input, label, .lib-row-foot")) manage();
                             } : undefined}
-                            className={`lib-row is-stacked lib-mcp-row${manage ? " is-clickable" : ""}${srv.disabled ? " is-off" : ""}`}
+                            className={`lib-row is-stacked lib-mcp-row${isBuiltInMemory ? " lib-memory-server" : ""}${manage ? " is-clickable" : ""}${srv.disabled ? " is-off" : ""}`}
                           >
                             <div className="lib-row-main">
                               <span
@@ -1871,7 +1893,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                                 ) : (
                                   <Terminal size={14} />
                                 )}
-                                {isBuiltInMemory && <span className={`lib-browser-dot${memoryReady ? " is-on" : ""}`} />}
+                                {isBuiltInMemory && memoryDot}
                                 {isBuiltInBrowser && (
                                   <span
                                     className={`lib-browser-dot${browserStatus?.connected ? " is-on" : ""}`}
@@ -1889,6 +1911,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                                     {srv.name}
                                   </span>
                                   <span className="lib-tag">{srv.transport}</span>
+                                  {isBuiltInMemory && memoryTags}
                                   {isBuiltInBrowser && browserStatus && (
                                     <span
                                       className={`lib-tag${browserStatus.connected ? " is-green" : " is-warn"}`}
@@ -1918,15 +1941,15 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                                 <div className="lib-sub is-mono" title={summary}>
                                   {summary}
                                 </div>
-                                {srv.note && (
-                                  <div className="lib-sub" title={srv.note}>
-                                    {srv.note}
+                                {note && (
+                                  <div className="lib-sub" title={note}>
+                                    {note}
                                   </div>
                                 )}
                               </div>
 
                               <div className="lib-row-end">
-                                <div className="lib-rowacts">
+                                <div className={isBuiltInMemory ? "lib-rowacts is-visible" : "lib-rowacts"}>
                                   {manage ? (
                                     <button type="button" className="lib-btn" onClick={manage}>
                                       {L("管理", "Manage")}
@@ -1987,15 +2010,15 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                                   aria-label={L(`开关 ${srv.name}`, `Toggle ${srv.name}`)}
                                   className={`lib-switch${!srv.disabled ? " is-on" : ""}`}
                                   disabled={busy}
-                                  onClick={() =>
-                                    void runMutation(() =>
-                                      api.toggleLibraryMCP(srv.name, Boolean(srv.disabled)),
-                                    )
-                                  }
+                                  onClick={async () => {
+                                    const res = await runMutation(() => api.toggleLibraryMCP(srv.name, Boolean(srv.disabled)));
+                                    if (res && isBuiltInMemory) setMemoryGuide(srv.disabled ? "library" : undefined);
+                                  }}
                                 />
                               </div>
                             </div>
 
+                            {isBuiltInMemory && memoryHint("library")}
                             {srv.disabled ? (
                               <div className="lib-row-foot">{L("已停用", "Disabled")}</div>
                             ) : (
@@ -2374,26 +2397,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
 
                         {/* Built-in #3: Clowder Memory (built into Clowder, optional external CLI sync) */}
                         {(() => {
-                          const synced = data.mcp.some((m) => m.name === "clowder-memory");
+                          const synced = Boolean(memoryServer);
                           const openMemory = () => onOpenMemory?.();
                           return (
                             <div className="lib-group-item">
-                              <div className="lib-row is-clickable" role="button" tabIndex={0}
-                                aria-label={L("管理长尾记忆", "Manage long-tail memory")}
-                                onClick={openMemory}
-                                onKeyDown={(e) => {
-                                  if (e.target !== e.currentTarget) return;
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault(); openMemory();
-                                  }
-                                }}>
+                              <div className="lib-row is-clickable lib-memory" onClick={openMemory}>
                                 <span className="lib-glyph lib-browser-glyph"><Brain size={14} />
-                                  <span className={`lib-browser-dot${memoryReady ? " is-on" : ""}`} /></span>
+                                  {memoryDot}</span>
                                 <div className="lib-who">
                                   <div className="lib-name-line"><span className="lib-name">Clowder Memory</span>
                                     <span className="lib-tag">{L("内置", "Built-in")}</span>
-                                    <span className={memoryReady ? "lib-tag is-green" : "lib-tag"}>{memoryReady ? L("本机可用", "Available locally") : L("本机状态未知", "Local status unknown")}</span>
-                                    {synced && <span className="lib-tag">{L("外部已同步", "Synced externally")}</span>}</div>
+                                    {memoryTags}</div>
                                   <div className="lib-sub">{L("主猫日常默认注入固定主题。长尾记忆按需检索，平时不占上下文。本机 CLI 默认可用，添加 MCP 后可供外部 CLI 共享。", "Daily slots load by default. Long-tail memories only use context when retrieved. Local CLI access is built in. Add MCP for external CLIs.")}</div>
                                 </div>
                                 <div className="lib-browser-acts" onClick={(e) => e.stopPropagation()}
@@ -2410,7 +2424,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange, onOpenMemory, 
                                       onClick={() => void toggleBuiltInMemory(true)}>
                                       <Plus size={13} /><span>{L("添加", "Add")}</span></button>)}
                                 </div>
-                              </div></div>);
+                              </div>{memoryHint("builtin")}</div>);
                         })()}
                         <div className="lib-group-item">
                           <div className="lib-row is-clickable lib-artifacts" role="button" tabIndex={0}

@@ -219,6 +219,7 @@ func TestMemoryHTTPContractCompleterDreamAutoExtractAndPersistence(t *testing.T)
 	for _, m := range enable.View.MCP {
 		if m.Name == "clowder-memory" {
 			foundMCP = true
+			memTestMust(t, m.Note != "", "missing memory description")
 			memTestMust(t, m.AllAgents && len(m.Agents) == 0, "expected automatic distribution: %+v", m)
 			memTestMust(t, m.Command == "/usr/local/bin/clowder" && len(m.Args) == 2 && m.Args[0] == "mcp" && m.Args[1] == "memory", "mcp args: %+v", m)
 		}

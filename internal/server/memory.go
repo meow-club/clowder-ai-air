@@ -61,16 +61,14 @@ func (s *Server) initMemoryLocked(requireExisting bool) {
 	s.openMemoryLocked(dir)
 }
 func (s *Server) openMemoryLocked(dir string) {
-	events := make(chan memory.Event, 64)
-	svc, _ := memory.NewService(dir, memory.WithEvents(events), memory.WithCompleter(s.completeMemory))
-	old := s.memory
-	s.memory = svc
+	if s.memory != nil {
+		_ = s.memory.Close()
+	}
+	opts := []memory.Option{memory.WithCompleter(s.completeMemory)}
 	if s.engine != nil {
-		s.engine.SetMemoryNotifier(events)
+		opts = append(opts, memory.WithNotifier(s.engine.SetMemoryNotifier))
 	}
-	if old != nil {
-		_ = old.Close()
-	}
+	s.memory, _ = memory.NewService(dir, opts...)
 }
 func (s *Server) memoryService() *memory.Service {
 	s.memoryMu.RLock()
@@ -380,7 +378,11 @@ func (s *Server) toggleContextMCP(tool string, enable bool) (any, error) {
 	}
 	var res library.SyncResult
 	if enable {
-		res, err = mgr.UpsertBuiltinMCP(library.MCPServer{Name: name, Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", tool}, Local: true})
+		entry := library.MCPServer{Name: name, Transport: "stdio", Command: s.browserBinPath(), Args: []string{"mcp", tool}, Local: true}
+		if tool == "memory" {
+			entry.Note = "本机记忆可按需读写，自动摘要需单独设置。"
+		}
+		res, err = mgr.UpsertBuiltinMCP(entry)
 	} else {
 		for _, m := range view.MCP {
 			if m.Name == name {

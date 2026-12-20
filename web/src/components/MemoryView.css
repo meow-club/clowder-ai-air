@@ -3,10 +3,16 @@
 .mem-toolbar-right { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; min-width: 0; }
 .mem-island .data-live-pill { max-width: 100%; min-width: 0; }
 .mem-island .data-live-pill > span:last-child { min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.mem-island .data-topbar-right { max-width: 100%; }
+.mem-island .mem-banner.mem-warn { align-items: center; }
+.mem-inline { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 7px; }
+.mem-banner > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mem-island .data-live-dot.is-warn { background: var(--amber); }
+.mem-island .data-live-dot.is-idle { background: var(--ink-3); }
 .mem-search { width: clamp(150px, 24vw, 240px); }
 .mem-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 16px 18px 28px; display: flex; flex-direction: column; gap: 10px; }
 .mem-panel { width: 100%; max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.mem-banner { padding: 8px 11px; border-radius: 9px; font-size: 0.89286rem; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; background: var(--card); box-shadow: var(--card-shadow); color: var(--ink); }
+.mem-banner { padding: 8px 11px; border-radius: 8px; font-size: 0.89286rem; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; background: var(--card); box-shadow: var(--card-shadow); color: var(--ink); }
 .mem-banner.is-ok { background: var(--green-tint); color: var(--green); box-shadow: none; }
 .mem-banner.is-err { background: var(--danger-tint); color: var(--danger); box-shadow: none; }
 .mem-state { min-height: 220px; padding: 32px 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--ink-3); font-size: 0.89286rem; }
@@ -43,7 +49,7 @@
 @media (max-width: 720px) {
   .mem-body { padding: 12px 10px 24px; }
   .mem-toolbar-right { width: 100%; justify-content: space-between; }
-  .mem-search { flex: 1; width: auto; max-width: none; }
+  .mem-search { flex: 1 0 100%; flex-wrap: nowrap; width: auto; max-width: none; }
   .mem-item { padding: 11px 12px; }
   .mem-item-actions { justify-content: flex-start; }
 }

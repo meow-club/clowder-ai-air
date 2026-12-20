@@ -17,10 +17,11 @@ import { MemorySettingsDrawer } from "./MemorySettingsDrawer";
 import {
   agentName, buildMemoryProjectMap, errorText, findReadyMemoryAgent, formatMemoryDateTime, isMemoryKind,
   MEMORY_KINDS, MEMORY_SCOPES, memoryKindLabel, memoryScopeLabel,
-  memoryStatusLabel, readyMemoryAgents, withEditingMemoryItem,
+  memorySummary, readyMemoryAgents, withEditingMemoryItem,
 } from "./memoryViewUtils";
 import "./MemoryView.css";
 interface MemoryViewProps {
+  memorySettingsTick?: number; onMemorySettingsConsumed?: () => void;
   agents: Agent[]; projects: Project[]; scopeTabs: ReactNode;
   onOpenMemberSettings?: () => void;
 }
@@ -100,7 +101,7 @@ function ItemForm({ onOpenMemberSettings, item, agents, projects, onSubmit, onCa
     </form>
   );
 }
-export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }: MemoryViewProps) {
+export function MemoryView({ memorySettingsTick = 0, onMemorySettingsConsumed, agents, projects, scopeTabs, onOpenMemberSettings }: MemoryViewProps) {
   const { L } = useI18n();
   const [status, setStatus] = useState<MemoryStatus | null>(null);
   const [statusErr, setStatusErr] = useState<string | null>(null);
@@ -125,7 +126,16 @@ export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }
   const itemsSeq = useRef(0);
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const projectMap = useMemo(() => buildMemoryProjectMap(projects), [projects]);
+  const consumed = useRef(0);
+  useEffect(() => {
+    if (memorySettingsTick && consumed.current !== memorySettingsTick) {
+      setSettingsOpen(true);
+      onMemorySettingsConsumed?.();
+    }
+    consumed.current = memorySettingsTick;
+  }, [memorySettingsTick, onMemorySettingsConsumed]);
   const config = status?.config;
+  const summary = memorySummary(config, agents);
   const readyAgents = useMemo(() => readyMemoryAgents(agents), [agents]);
   const readyAgent = findReadyMemoryAgent(agents, config?.agentId ?? "");
   const boundAgentUnavailable = Boolean(config?.agentId) && !readyAgent;
@@ -219,7 +229,7 @@ export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }
   };
   const visibleItems = withEditingMemoryItem(items, editingItem);
   const staleError = view === "items"
-    ? visibleItems.length > 0 && itemsErr
+    ? itemsErr
     : dreams.length > 0 && dreamsErr;
   return (
     <div className="data-island mem-island" id="data-panel-memory" role="tabpanel" aria-labelledby="data-tab-memory">
@@ -229,8 +239,9 @@ export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }
           <span className="data-live-pill" title={config?.enabled && boundAgentUnavailable
             ? L("原负责整理的猫猫已不可用，当前仅本机手动管理记忆", "The selected cat is unavailable. Only manual local management is available.")
             : L("主猫「日常」的固定主题默认注入上下文。长尾记忆平时不占上下文，可通过 MCP 或 CLI 按需检索。", "Main Cat’s fixed Daily topics are included in context by default. Long-tail memories use context only when retrieved via MCP or CLI.")}>
-            <span className="data-live-dot" />
-            <span>{memoryStatusLabel(config, agents)}</span>
+            <span className={`data-live-dot ${statusErr || staleError || summary.state === "unavailable" ? "is-warn" : summary.state !== "on" ? "is-idle" : ""}`} />
+            {!statusErr && summary.agent && <AgentAvatar agent={summary.agent} size={AVATAR_SIZE.chip} />}
+            <span>{statusErr ? L("记忆状态异常", "Status unavailable") : summary.label}</span>
           </span>
           <button type="button" className={`icon-btn data-refresh-btn${refreshing ? " is-spinning" : ""}`}
             title={L("立即刷新", "Refresh")} aria-label={L("立即刷新", "Refresh")} onClick={() => void handleRefresh()}>
@@ -278,9 +289,18 @@ export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }
             <span>{notice.text}</span>
             <button type="button" className="btn btn-sm ghost" aria-label={L("关闭提示", "Dismiss")}
               onClick={() => setNotice(null)}><X size={12} /></button></div>)}
+        {statusErr && <div className="mem-banner is-err" role="alert">
+          <AlertTriangle size={15} /><span>{statusErr}</span>
+          <button className="btn btn-sm" onClick={() => void loadStatus()}>{L("重试", "Retry")}</button>
+        </div>}
+        {!statusErr && summary.state === "unavailable" && <div className="mem-banner mem-warn" role="alert">
+          <AlertTriangle size={15} /><span>{summary.label}</span>
+          <button className="btn btn-sm" onClick={readyAgents.length ? () => setSettingsOpen(true) : onOpenMemberSettings}>
+            {readyAgents.length ? L("重新选择", "Choose again") : L("添加成员", "Add member")}</button>
+        </div>}
         {staleError && (
           <div className="mem-banner is-err" role="alert">
-            <span>{L("刷新失败，以下仍是上次的结果。", "Refresh failed. Showing previous results.")} {staleError}</span>
+            <AlertTriangle size={15} /><span>{staleError}</span>
             <button type="button" className="btn btn-sm" disabled={view === "items" ? itemsLoading : dreamsLoading}
               onClick={() => void (view === "items" ? loadItems(debounced, scopeFilter) : loadDreams())}>
               {L("重试", "Retry")}
@@ -293,14 +313,24 @@ export function MemoryView({ agents, projects, scopeTabs, onOpenMemberSettings }
                 onCancel={() => setCreating(false)} />)}
             {itemsLoading && visibleItems.length === 0 ? (
               <State><RefreshCw size={17} className="is-spinning"/><span>{L("正在读取长尾记忆…", "Loading memories…")}</span></State>)
-            : itemsErr && visibleItems.length === 0 ? (
-              <State error><AlertTriangle size={18} /><span>{itemsErr}</span><button type="button"
-                className="btn btn-sm" onClick={() => void loadItems(debounced, scopeFilter)}>{L("重试", "Retry")}</button></State>)
+            : visibleItems.length === 0 && (itemsErr || statusErr) ? null
+            : visibleItems.length === 0 && !status ? <State>{summary.label}</State>
             : visibleItems.length === 0 ? (
               creating ? null : <State>
                 <Brain size={20} />
                 <strong>{debounced || scopeFilter ? L("没有匹配的记忆", "No matching memories") : L("还没有长尾记忆", "No long-tail memories yet")}</strong>
-                <span>{debounced || scopeFilter ? L("换个关键词或范围试试。", "Try a different keyword or scope.") : L("主猫「日常」的固定主题默认注入上下文。长尾记忆平时不占上下文，可通过 MCP 或 CLI 按需检索。", "Main Cat’s fixed Daily topics are included in context by default. Long-tail memories use context only when retrieved via MCP or CLI.")}</span>
+                {debounced || scopeFilter ? <span>{L("换个关键词或范围试试。", "Try a different keyword or scope.")}</span> : <>
+                  {summary.agent ? <span className="mem-inline"><AgentAvatar agent={summary.agent} size={AVATAR_SIZE.chip} />
+                    {L(`${agentName(summary.agent)} 会从后续符合条件的对话中提炼记忆。`, `${agentName(summary.agent)} will summarize eligible future conversations.`)}</span>
+                    : summary.state !== "unavailable" && <span>{readyAgents.length
+                      ? L("自动摘要尚未开启。你可以手动新建记忆，也可以让猫猫从后续对话中提炼。", "Auto summary is off. Add memories manually or summarize future conversations.")
+                      : L("添加可用成员后，才能自动提炼对话。", "Add an available member to summarize conversations.")}</span>}
+                  <div className="mem-inline">
+                    {summary.state === "off" && <button className="btn btn-sm primary" onClick={readyAgents.length ? () => setSettingsOpen(true) : onOpenMemberSettings}>
+                      {readyAgents.length ? L("设置自动摘要", "Set up auto summary") : L("添加成员", "Add member")}</button>}
+                    <button className="btn btn-sm" onClick={() => setCreating(true)}>{L("新建记忆", "New memory")}</button>
+                  </div>
+                </>}
                 {(debounced || scopeFilter) && <button type="button" className="btn btn-sm"
                   onClick={() => { setQuery(""); setScopeFilter(""); }}>{L("清空筛选", "Clear filters")}</button>}
               </State>)

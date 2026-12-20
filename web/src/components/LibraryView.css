@@ -624,6 +624,15 @@
   transition: opacity 130ms ease;
 }
 
+.lib-memory .lib-sub, .lib-memory-server .lib-sub:not(.is-mono) { white-space: normal; }
+.lib-memory-tag { max-width: 100%; height: auto; min-height: 20px; white-space: normal; overflow-wrap: anywhere; }
+.lib-memory-hint { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--blue-tint); color: var(--ink-2); }
+.lib-memory-hint > span { flex: 1 1 180px; overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .lib-memory { flex-wrap: wrap; }
+  .lib-memory .lib-browser-acts { margin-left: auto; }
+}
+.lib-rowacts.is-visible,
 .lib-row:hover .lib-rowacts,
 .lib-row:focus-within .lib-rowacts {
   opacity: 1;

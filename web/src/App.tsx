@@ -275,6 +275,7 @@ export function App() {
   const [commonsTableCount, setCommonsTableCount] = useState(0);
   const [commonsRevision, setCommonsRevision] = useState(0);
   const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
+  const [memorySettingsTick, setMemorySettingsTick] = useState(0);
   const [memoryFocusTick, setMemoryFocusTick] = useState(0);
   const commonsPulseTimerRef = useRef<number | null>(null);
   const commonsCountReqSeqRef = useRef(0);
@@ -2638,6 +2639,8 @@ export function App() {
             onTableCountChange={setCommonsTableCount}
             agents={agents}
             projects={projects}
+            memorySettingsTick={memorySettingsTick}
+            onMemorySettingsConsumed={() => setMemorySettingsTick(0)}
             memoryFocusTick={memoryFocusTick}
             onMemoryFocusConsumed={consumeMemoryFocus}
             onOpenMemberSettings={openMemberSettings}
@@ -2660,6 +2663,8 @@ export function App() {
           <LibraryView
             workspaceProjects={projects}
             onSummaryChange={setLibraryCount}
+            agents={agents}
+            onOpenMemorySettings={() => { setMemorySettingsTick((n) => n + 1); openLibraryMemory(); }}
             onOpenMemory={openLibraryMemory}
             onOpenWorks={() => openWorkLibrary()}
             onOpenCLITools={() => {
