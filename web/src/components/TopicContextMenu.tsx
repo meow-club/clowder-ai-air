@@ -498,7 +498,7 @@ export function TopicContextToast({
   if (!toast || typeof document === "undefined") return null;
   return createPortal(
     <div
-      className={`topic-ctx-toast${toast.isError ? " is-error" : ""}`}
+      className={`topic-ctx-toast${toast.isError ? " is-error" : ""}${toast.action ? " has-action" : ""}`}
       role="status"
       aria-live="polite"
     >

@@ -430,6 +430,7 @@ export function useTopicGroups(
                         key: `${project.id}::g::${name}`,
                         fromIndex: dragCfg.index,
                         totalInZone: dragCfg.total,
+                        projectId: project.id,
                         onCommit: (slot) => dragCfg.onReorderGroups(dragCfg.index, slot),
                       })
                   : undefined

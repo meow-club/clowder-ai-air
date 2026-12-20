@@ -507,13 +507,7 @@ export function canDragProjectGroups(
   return view.groupBy === "project";
 }
 
-export function canDragCrossGroupInProject(
-  view: SidebarViewPrefs,
-  opts: { filterActive: boolean; query: string; archivedOnly: boolean },
-): boolean {
-  if (opts.filterActive || opts.archivedOnly || opts.query.trim() !== "") return false;
-  return view.groupBy === "project";
-}
+export const canDragCrossGroupInProject = canDragProjectGroups;
 
 export function canDragUnitInZone(
   pinned: boolean,

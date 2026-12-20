@@ -109,6 +109,22 @@
   text-align: center;
 }
 
+.topic-ctx-toast.has-action {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.topic-ctx-toast .archive-toast-undo {
+  pointer-events: auto;
+}
+
+body.is-dragging-topic .topic-ctx-toast,
+body.is-dragging-topic .topic-ctx-toast * {
+  pointer-events: none !important;
+}
+
 .topic-ctx-toast.is-error {
   background: var(--danger);
   color: #fff;

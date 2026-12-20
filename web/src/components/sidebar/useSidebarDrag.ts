@@ -104,7 +104,46 @@ function resolveCrossGroupFromPoint(
   return null;
 }
 
-function resolveDragTarget(
+function isPointInRect(
+  x: number,
+  y: number,
+  rect: { left: number; right: number; top: number; bottom: number },
+): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+function isNonCrossGroupTargetAllowed(
+  container: HTMLDivElement,
+  clientX: number,
+  clientY: number,
+  cur: DragStateSnapshot,
+): boolean {
+  if (!isPointInRect(clientX, clientY, container.getBoundingClientRect())) {
+    return false;
+  }
+  const hit =
+    typeof document !== "undefined" && typeof document.elementFromPoint === "function"
+      ? (document.elementFromPoint(clientX, clientY) as HTMLElement | null)
+      : null;
+  if (hit) {
+    if (!container.contains(hit)) return false;
+    if (hit.closest(".sb-pinned-section")) return false;
+    if (cur.kind === "group" && cur.projectId) {
+      const projEl = hit.closest<HTMLElement>("[data-project-id]");
+      if (!projEl || projEl.dataset.projectId !== cur.projectId) return false;
+    }
+  } else if (cur.kind === "group" && cur.projectId) {
+    const owner = container.querySelector<HTMLElement>(
+      `[data-project-id="${escapeAttr(cur.projectId)}"]`,
+    );
+    if (!owner || !isPointInRect(clientX, clientY, owner.getBoundingClientRect())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function resolveDragTarget(
   container: HTMLDivElement | null,
   clientX: number,
   clientY: number,
@@ -121,6 +160,9 @@ function resolveDragTarget(
 
   if (!cur.allowCrossGroup || !cur.projectId) {
     if (cur.canReorderInZone && cur.totalInZone > 1) {
+      if (!isNonCrossGroupTargetAllowed(container, clientX, clientY, cur)) {
+        return { slot: null, groupEnd: cur.groupEnd, dropTargetGroup: null, blockedSameGroup: false };
+      }
       const { slot, groupEnd } = computeZoneDropSlot(container, clientY, cur.zoneId, cur.fromIndex);
       return { slot, groupEnd, dropTargetGroup: null, blockedSameGroup: false };
     }
@@ -168,7 +210,7 @@ interface DragCallbacks {
   applyResolved: (cur: DragStateSnapshot, res: ReturnType<typeof resolveDragTarget>) => void;
 }
 
-function bindDragSession(
+export function bindDragSession(
   listRef: RefObject<HTMLDivElement | null>,
   cb: DragCallbacks,
 ): (commit: boolean) => void {
@@ -271,7 +313,15 @@ function bindDragSession(
     }
   };
 
-  const onUp = () => cleanup(true);
+  const onUp = (ev: PointerEvent) => {
+    const cur = cb.dragStateRef.current;
+    if (cur?.active) {
+      cur.lastClientX = ev.clientX;
+      cur.lastClientY = ev.clientY;
+      cb.applyResolved(cur, resolveDragTarget(listRef.current, ev.clientX, ev.clientY, cur));
+    }
+    cleanup(true);
+  };
   const onCancel = () => cleanup(false);
   const onKeyDown = (ev: KeyboardEvent) => {
     if (ev.key === "Escape") {

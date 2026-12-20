@@ -54,6 +54,22 @@ export function useSidebarViewMenu({
   }, [filterBtnRef, sidebarRef, popRef]);
 
   useLayoutEffect(() => {
+    const sbEl = sidebarRef.current;
+    const listEl = listRef.current;
+    if (!sbEl || !listEl) return;
+    const syncGutter = () => {
+      const gutter = Math.max(0, Math.round(listEl.offsetWidth - listEl.clientWidth));
+      sbEl.style.setProperty("--sb-scroll-gutter", `${gutter}px`);
+    };
+    syncGutter();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncGutter);
+    ro.observe(listEl);
+    ro.observe(sbEl);
+    return () => ro.disconnect();
+  }, [sidebarRef, listRef, width]);
+
+  useLayoutEffect(() => {
     if (!filterOpen) return;
     updatePopoverPosition();
   }, [filterOpen, updatePopoverPosition, width, filter, filterProjectsCount, agentsCount]);
