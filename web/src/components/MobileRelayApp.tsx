@@ -1,3 +1,4 @@
+import { InlineApprovalCard } from "./InlineApprovalCard";
 import {
   Archive,
   ArrowDown,
@@ -222,7 +223,6 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   const [topicFilter, setTopicFilter] = useState<TopicQuickFilter>("all");
   const [inboxTab, setInboxTab] = useState<"pending" | "history">("pending");
   const [inboxScope, setInboxScope] = useState<"all" | "current">("all");
-  const [resolvingAprId, setResolvingAprId] = useState("");
 
   // Active host state
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -1258,11 +1258,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
   const handleResolveInboxApproval = async (
     entry: MultiHostInboxEntry,
-    body: { decision: "approve" | "reject" | "choose"; option?: string },
+    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
   ) => {
     const apr = entry.approval;
-    if (!apr || resolvingAprId) return;
-    setResolvingAprId(apr.id);
+    if (!apr) return;
     try {
       const payload = { ...body, decidedBy: L("手机端", "Mobile") };
       if (entry.hostId === activeHost?.deviceId) {
@@ -1278,22 +1277,30 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           },
           entry.hostId,
         );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          let message: string | undefined;
+          try {
+            message = res.json<{ error?: string }>()?.error;
+          } catch {
+            // A relay failure may have a non-JSON response.
+          }
+          throw new Error(message || `HTTP ${res.status}`);
+        }
       }
+      const selected = apr.options?.find((opt) => opt.id === body.option)?.label;
       showToast(
-        body.option
-          ? L(`已选：${body.option}`, `Selected: ${body.option}`)
+        selected
+          ? L(`已选：${selected}`, `Selected: ${selected}`)
           : body.decision === "approve"
             ? L("已批准", "Approved")
             : apr.kind === "decision"
-              ? L("已跳过", "Skipped")
+              ? body.reason?.trim() ? L("已回复", "Replied") : L("已跳过", "Skipped")
               : L("已拒绝", "Rejected"),
       );
       await refreshAllHostsInbox();
     } catch (e) {
       showToast(e instanceof Error ? e.message : L("操作失败", "Action failed"));
-    } finally {
-      setResolvingAprId("");
+      throw e;
     }
   };
 
@@ -2472,7 +2479,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             ) : (
               visibleInboxEntries.map((entry) => {
                 const apr = entry.approval;
-                const busy = Boolean(apr && resolvingAprId === apr.id);
+                const pending = apr?.status === "pending";
                 const jumpToEntry = () => {
                   selectTopic(entry.topicId, entry.hostId);
                 };
@@ -2483,80 +2490,19 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                         {entry.hostName} · {entry.topicTitle}
                       </span>
                       <span className={`m-inbox-kind${entry.kind === "error" ? " is-err" : ""}`}>
-                        {entry.badgeLabel}
+                        {pending ? L("进入话题 ›", "Open topic ›") : entry.badgeLabel}
                       </span>
                     </button>
-                    <button type="button" className="m-inbox-card-title" onClick={jumpToEntry}>
-                      {entry.title}
-                    </button>
-                    {apr?.summary && <div className="m-inbox-card-sub">{apr.summary}</div>}
-                    {apr && apr.status === "pending" && (
-                      <div className="m-inbox-actions">
-                        {apr.kind === "decision" && apr.options && apr.options.length > 0 ? (
-                          <>
-                            {apr.options.map((opt, idx) => (
-                              <button
-                                key={opt.id || opt.label}
-                                type="button"
-                                className={`btn btn-sm${opt.recommended || idx === 0 ? " primary" : " subtle"}`}
-                                disabled={busy}
-                                onClick={() =>
-                                  void handleResolveInboxApproval(entry, {
-                                    decision: "choose",
-                                    option: opt.label,
-                                  })
-                                }
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                            {apr.allowNote && (
-                              <button
-                                type="button"
-                                className="btn subtle btn-sm"
-                                disabled={busy}
-                                onClick={jumpToEntry}
-                              >
-                                {L("自行回复", "Write reply")}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn ghost btn-sm"
-                              disabled={busy}
-                              onClick={() =>
-                                void handleResolveInboxApproval(entry, { decision: "reject" })
-                              }
-                            >
-                              {L("跳过", "Skip")}
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              className="btn primary btn-sm"
-                              disabled={busy}
-                              onClick={() =>
-                                void handleResolveInboxApproval(entry, { decision: "approve" })
-                              }
-                            >
-                              <Check size={13} />
-                              <span>{L("批准", "Approve")}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="btn subtle btn-sm"
-                              disabled={busy}
-                              onClick={() =>
-                                void handleResolveInboxApproval(entry, { decision: "reject" })
-                              }
-                            >
-                              {L("拒绝", "Reject")}
-                            </button>
-                          </>
-                        )}
-                      </div>
+                    {pending ? (
+                      <InlineApprovalCard
+                        approval={apr}
+                        agents={entry.hostId === activeHost?.deviceId ? agents : []}
+                        onResolve={(_, body) => handleResolveInboxApproval(entry, body)}
+                      />
+                    ) : (
+                      <button type="button" className="m-inbox-card-title" onClick={jumpToEntry}>
+                        {entry.title}
+                      </button>
                     )}
                   </div>
                 );
@@ -2586,6 +2532,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                           if (st === "custom_reply") return L("已回复", "Responded");
                           if (st === "skipped") return L("已跳过", "Skipped");
                           if (st === "rejected") return L("已拒绝", "Rejected");
+                          if (st === "canceled") return L("已撤回", "Canceled");
                           return apr.status;
                         })()}
                     </span>

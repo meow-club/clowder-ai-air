@@ -870,17 +870,9 @@
   line-height: 1.42;
 }
 
-.m-inbox-card-sub {
-  font-size: 0.85714rem;
-  color: var(--ink-2);
-  line-height: 1.48;
-}
-
-.m-inbox-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 2px;
+.m-inbox-card > .inline-apr-card {
+  background: transparent;
+  padding: 0;
 }
 
 /* Pairing & Device Rows */
