@@ -176,6 +176,16 @@ func (s *Server) inspectProjectWorktrees(ctx context.Context, proj store.Project
 	return s.inspectWorktrees(ctx, proj, currentTopicID, "")
 }
 
+type worktreeAttrBucket struct {
+	agents          []worktreeAgentView
+	seenAgent       map[string]int
+	topicID         string
+	topicTitle      string
+	topicHasWorking bool
+	isCurrent       bool
+	workingActs     []string
+}
+
 // Keep all paths for attribution, but recheck Git state only on the requested tree.
 func (s *Server) inspectWorktrees(ctx context.Context, proj store.Project, currentTopicID, onlyPath string) projectWorktreesView {
 	res := projectWorktreesView{
@@ -205,12 +215,10 @@ func (s *Server) inspectWorktrees(ctx context.Context, proj store.Project, curre
 		if w.IsMain {
 			mainWT = w
 		}
-		c := canonicalPath(w.Path)
-		canonByIdx[i] = c
+		canonByIdx[i] = canonicalPath(w.Path)
 		wtPaths = append(wtPaths, w.Path)
 	}
 	res.MainBranch = mainWT.Branch
-	mainDirName := filepath.Base(mainWT.Path)
 
 	var signalErr error
 	var signals []engine.WorktreeAgentSignal
@@ -218,223 +226,236 @@ func (s *Server) inspectWorktrees(ctx context.Context, proj store.Project, curre
 		signals, signalErr = s.engine.SnapshotWorktreeSignals(ctx, wtPaths)
 	}
 
-	// Match each signal to its primary target worktree index.
-	type attrBucket struct {
-		agents          []worktreeAgentView
-		seenAgent       map[string]int
-		topicID         string
-		topicTitle      string
-		topicHasWorking bool
-		isCurrent       bool
-		workingActs     []string
-	}
-	buckets := make([]attrBucket, len(rawList))
-	for i := range buckets {
-		buckets[i].seenAgent = map[string]int{}
-	}
-
-	matchPathToWT := func(candidate string, allowMain bool) int {
-		c := canonicalPath(candidate)
-		if c == "" {
-			return -1
-		}
-		bestIdx := -1
-		bestLen := -1
-		for i, wtCanon := range canonByIdx {
-			if !allowMain && rawList[i].IsMain {
-				continue
-			}
-			if wtCanon == "" {
-				continue
-			}
-			if isPathWithin(c, wtCanon) && len(wtCanon) > bestLen {
-				bestIdx = i
-				bestLen = len(wtCanon)
-			}
-		}
-		return bestIdx
-	}
-
-	matchHintsToDerivedWT := func(hints []string) int {
-		if len(hints) == 0 {
-			return -1
-		}
-		// Inspect newest hint first.
-		for h := len(hints) - 1; h >= 0; h-- {
-			txt := hints[h]
-			if txt == "" {
-				continue
-			}
-			for i, w := range rawList {
-				if w.IsMain {
-					continue
-				}
-				dirBase := filepath.Base(w.Path)
-				if dirBase != "" && dirBase != mainDirName && len(dirBase) >= 4 && strings.Contains(txt, dirBase) {
-					return i
-				}
-				if !w.Detached && w.Branch != "" && len(w.Branch) >= 4 &&
-					w.Branch != mainWT.Branch && strings.Contains(txt, w.Branch) {
-					return i
-				}
-			}
-		}
-		return -1
-	}
-
-	for _, sig := range signals {
-		targetIdx := -1
-		// 1. Prefer most recent path matching any derived worktree.
-		for p := len(sig.Paths) - 1; p >= 0; p-- {
-			if idx := matchPathToWT(sig.Paths[p], false); idx >= 0 {
-				targetIdx = idx
-				break
-			}
-		}
-		// 2. Secondary fallback: explicit dir name or branch name mentioned in agent output.
-		if targetIdx < 0 {
-			targetIdx = matchHintsToDerivedWT(sig.TextHints)
-		}
-		// 3. If actively working and no derived worktree matched, attribute to main worktree.
-		if targetIdx < 0 && sig.Working {
-			for p := len(sig.Paths) - 1; p >= 0; p-- {
-				if idx := matchPathToWT(sig.Paths[p], true); idx >= 0 {
-					targetIdx = idx
-					break
-				}
-			}
-		}
-		if targetIdx < 0 {
-			continue
-		}
-
-		b := &buckets[targetIdx]
-		if existingIdx, exists := b.seenAgent[sig.AgentID]; exists {
-			if sig.Working && !b.agents[existingIdx].Working {
-				b.agents[existingIdx].Working = true
-				b.agents[existingIdx].Activity = sig.Activity
-			}
-		} else {
-			b.seenAgent[sig.AgentID] = len(b.agents)
-			b.agents = append(b.agents, worktreeAgentView{
-				AgentID:     sig.AgentID,
-				DisplayName: sig.DisplayName,
-				Adapter:     sig.Adapter,
-				Working:     sig.Working,
-				Activity:    sig.Activity,
-			})
-		}
-
-		if sig.Working {
-			b.workingActs = append(b.workingActs, formatAgentWorktreeActivity(sig.DisplayName, sig.Activity))
-		}
-
-		// Choose topic ownership: working current topic > working peer topic > idle current topic > newest idle topic.
-		isCur := currentTopicID != "" && sig.TopicID == currentTopicID
-		shouldReplaceTopic := false
-		switch {
-		case b.topicID == "":
-			shouldReplaceTopic = true
-		case sig.Working && !b.topicHasWorking:
-			shouldReplaceTopic = true
-		case sig.Working && b.topicHasWorking && isCur && !b.isCurrent:
-			shouldReplaceTopic = true
-		case !b.topicHasWorking && !sig.Working && isCur && !b.isCurrent:
-			shouldReplaceTopic = true
-		}
-		if shouldReplaceTopic {
-			b.topicID = sig.TopicID
-			b.topicTitle = sig.TopicTitle
-			b.topicHasWorking = sig.Working
-			b.isCurrent = isCur
-		}
-	}
-
+	buckets := attributeWorktreeSignals(rawList, canonByIdx, mainWT, signals, currentTopicID)
 	entries := make([]worktreeEntryView, 0, len(rawList))
 	for i, w := range rawList {
 		if onlyPath != "" && !w.IsMain && !procutil.SamePath(w.Path, onlyPath) {
 			continue
 		}
-		b := buckets[i]
-		agents := b.agents
-		if agents == nil {
-			agents = []worktreeAgentView{}
-		}
-		// Keep working agents first.
-		sort.Slice(agents, func(a, c int) bool {
-			if agents[a].Working != agents[c].Working {
-				return agents[a].Working
-			}
-			return agents[a].DisplayName < agents[c].DisplayName
-		})
+		entries = append(entries, buildWorktreeEntryView(ctx, w, mainWT, buckets[i], onlyPath, signalErr))
+	}
+	sortWorktreeEntries(entries)
+	res.Worktrees = entries
+	return res
+}
 
-		hasWorking := len(b.workingActs) > 0
-		activity := ""
-		if len(b.workingActs) == 1 {
-			activity = b.workingActs[0]
-		} else if len(b.workingActs) > 1 {
-			names := make([]string, 0, len(agents))
-			for _, ag := range agents {
-				if ag.Working {
-					names = append(names, ag.DisplayName)
-				}
-			}
-			activity = fmt.Sprintf("%s 正在并行处理", strings.Join(names, " · "))
-		}
+func attributeWorktreeSignals(
+	rawList []parsedWorktree,
+	canonByIdx []string,
+	mainWT parsedWorktree,
+	signals []engine.WorktreeAgentSignal,
+	currentTopicID string,
+) []worktreeAttrBucket {
+	buckets := make([]worktreeAttrBucket, len(rawList))
+	for i := range buckets {
+		buckets[i].seenAgent = map[string]int{}
+	}
+	mainDirName := filepath.Base(mainWT.Path)
 
-		lifecycle := "main"
-		removable := false
-		if !w.IsMain {
-			if signalErr != nil {
-				lifecycle = "check_failed"
-			} else if w.Locked {
-				lifecycle = "locked"
-			} else if w.Prunable {
-				lifecycle = "merged"
-				removable = !hasWorking
-			} else {
-				statusOut, stErr := runGit(ctx, w.Path, "status", "--porcelain=v1", "--untracked-files=normal")
-				isClean := stErr == nil && strings.TrimSpace(string(statusOut)) == ""
-				_, mergeErr := runGit(ctx, mainWT.Path, "merge-base", "--is-ancestor", w.Head, mainWT.Head)
-				var exitErr *exec.ExitError
-				isMerged := mergeErr == nil
-				switch {
-				case stErr != nil || (!isMerged && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() != 1)):
-					lifecycle = "check_failed"
-				case hasWorking:
-					lifecycle = "working"
-					removable = false
-				case onlyPath != "" && !isClean:
-					lifecycle = "dirty"
-				case onlyPath != "" && !isMerged:
-					lifecycle = "unmerged"
-				case isClean && isMerged:
-					lifecycle = "merged"
-					removable = true
-				default:
-					lifecycle = "pending"
-					removable = false
-				}
+	for _, sig := range signals {
+		targetIdx := matchSignalToWorktree(rawList, canonByIdx, mainWT.Branch, mainDirName, sig)
+		if targetIdx < 0 {
+			continue
+		}
+		mergeSignalIntoWorktreeBucket(&buckets[targetIdx], sig, currentTopicID)
+	}
+	return buckets
+}
+
+func matchSignalToWorktree(
+	rawList []parsedWorktree,
+	canonByIdx []string,
+	mainBranch, mainDirName string,
+	sig engine.WorktreeAgentSignal,
+) int {
+	matchPath := func(candidate string, allowMain bool) int {
+		c := canonicalPath(candidate)
+		if c == "" {
+			return -1
+		}
+		bestIdx, bestLen := -1, -1
+		for i, wtCanon := range canonByIdx {
+			if (!allowMain && rawList[i].IsMain) || wtCanon == "" {
+				continue
+			}
+			if isPathWithin(c, wtCanon) && len(wtCanon) > bestLen {
+				bestIdx, bestLen = i, len(wtCanon)
 			}
 		}
-
-		entries = append(entries, worktreeEntryView{
-			Path:           w.Path,
-			DirName:        filepath.Base(w.Path),
-			Branch:         w.Branch,
-			Head:           w.Head,
-			IsMain:         w.IsMain,
-			Lifecycle:      lifecycle,
-			Removable:      removable,
-			Prunable:       w.Prunable,
-			TopicID:        b.topicID,
-			TopicTitle:     b.topicTitle,
-			IsCurrentTopic: b.isCurrent,
-			Activity:       activity,
-			Agents:         agents,
-		})
+		return bestIdx
 	}
 
+	// 1. Prefer most recent path matching any derived worktree.
+	for p := len(sig.Paths) - 1; p >= 0; p-- {
+		if idx := matchPath(sig.Paths[p], false); idx >= 0 {
+			return idx
+		}
+	}
+	// 2. Secondary fallback: explicit dir name or branch name mentioned in agent output.
+	for h := len(sig.TextHints) - 1; h >= 0; h-- {
+		txt := sig.TextHints[h]
+		if txt == "" {
+			continue
+		}
+		for i, w := range rawList {
+			if w.IsMain {
+				continue
+			}
+			dirBase := filepath.Base(w.Path)
+			if dirBase != "" && dirBase != mainDirName && len(dirBase) >= 4 && strings.Contains(txt, dirBase) {
+				return i
+			}
+			if !w.Detached && w.Branch != "" && len(w.Branch) >= 4 && w.Branch != mainBranch && strings.Contains(txt, w.Branch) {
+				return i
+			}
+		}
+	}
+	// 3. If actively working and no derived worktree matched, attribute to main worktree.
+	if sig.Working {
+		for p := len(sig.Paths) - 1; p >= 0; p-- {
+			if idx := matchPath(sig.Paths[p], true); idx >= 0 {
+				return idx
+			}
+		}
+	}
+	return -1
+}
+
+func mergeSignalIntoWorktreeBucket(b *worktreeAttrBucket, sig engine.WorktreeAgentSignal, currentTopicID string) {
+	if existingIdx, exists := b.seenAgent[sig.AgentID]; exists {
+		if sig.Working && !b.agents[existingIdx].Working {
+			b.agents[existingIdx].Working = true
+			b.agents[existingIdx].Activity = sig.Activity
+		}
+	} else {
+		b.seenAgent[sig.AgentID] = len(b.agents)
+		b.agents = append(b.agents, worktreeAgentView{
+			AgentID:     sig.AgentID,
+			DisplayName: sig.DisplayName,
+			Adapter:     sig.Adapter,
+			Working:     sig.Working,
+			Activity:    sig.Activity,
+		})
+	}
+	if sig.Working {
+		b.workingActs = append(b.workingActs, formatAgentWorktreeActivity(sig.DisplayName, sig.Activity))
+	}
+
+	// Choose topic ownership: working current topic > working peer topic > idle current topic > newest idle topic.
+	isCur := currentTopicID != "" && sig.TopicID == currentTopicID
+	shouldReplaceTopic := false
+	switch {
+	case b.topicID == "":
+		shouldReplaceTopic = true
+	case sig.Working && !b.topicHasWorking:
+		shouldReplaceTopic = true
+	case sig.Working && b.topicHasWorking && isCur && !b.isCurrent:
+		shouldReplaceTopic = true
+	case !b.topicHasWorking && !sig.Working && isCur && !b.isCurrent:
+		shouldReplaceTopic = true
+	}
+	if shouldReplaceTopic {
+		b.topicID = sig.TopicID
+		b.topicTitle = sig.TopicTitle
+		b.topicHasWorking = sig.Working
+		b.isCurrent = isCur
+	}
+}
+
+func buildWorktreeEntryView(
+	ctx context.Context,
+	w parsedWorktree,
+	mainWT parsedWorktree,
+	b worktreeAttrBucket,
+	onlyPath string,
+	signalErr error,
+) worktreeEntryView {
+	agents := b.agents
+	if agents == nil {
+		agents = []worktreeAgentView{}
+	}
+	// Keep working agents first.
+	sort.Slice(agents, func(a, c int) bool {
+		if agents[a].Working != agents[c].Working {
+			return agents[a].Working
+		}
+		return agents[a].DisplayName < agents[c].DisplayName
+	})
+
+	hasWorking := len(b.workingActs) > 0
+	activity := ""
+	if len(b.workingActs) == 1 {
+		activity = b.workingActs[0]
+	} else if len(b.workingActs) > 1 {
+		names := make([]string, 0, len(agents))
+		for _, ag := range agents {
+			if ag.Working {
+				names = append(names, ag.DisplayName)
+			}
+		}
+		activity = fmt.Sprintf("%s 正在并行处理", strings.Join(names, " · "))
+	}
+
+	lifecycle, removable := classifyWorktreeLifecycle(ctx, w, mainWT, onlyPath, hasWorking, signalErr)
+	return worktreeEntryView{
+		Path:           w.Path,
+		DirName:        filepath.Base(w.Path),
+		Branch:         w.Branch,
+		Head:           w.Head,
+		IsMain:         w.IsMain,
+		Lifecycle:      lifecycle,
+		Removable:      removable,
+		Prunable:       w.Prunable,
+		TopicID:        b.topicID,
+		TopicTitle:     b.topicTitle,
+		IsCurrentTopic: b.isCurrent,
+		Activity:       activity,
+		Agents:         agents,
+	}
+}
+
+func classifyWorktreeLifecycle(
+	ctx context.Context,
+	w parsedWorktree,
+	mainWT parsedWorktree,
+	onlyPath string,
+	hasWorking bool,
+	signalErr error,
+) (string, bool) {
+	if w.IsMain {
+		return "main", false
+	}
+	if signalErr != nil {
+		return "check_failed", false
+	}
+	if w.Locked {
+		return "locked", false
+	}
+	if w.Prunable {
+		return "merged", !hasWorking
+	}
+	statusOut, stErr := runGit(ctx, w.Path, "status", "--porcelain=v1", "--untracked-files=normal")
+	isClean := stErr == nil && strings.TrimSpace(string(statusOut)) == ""
+	_, mergeErr := runGit(ctx, mainWT.Path, "merge-base", "--is-ancestor", w.Head, mainWT.Head)
+	var exitErr *exec.ExitError
+	isMerged := mergeErr == nil
+	switch {
+	case stErr != nil || (!isMerged && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() != 1)):
+		return "check_failed", false
+	case hasWorking:
+		return "working", false
+	case onlyPath != "" && !isClean:
+		return "dirty", false
+	case onlyPath != "" && !isMerged:
+		return "unmerged", false
+	case isClean && isMerged:
+		return "merged", true
+	default:
+		return "pending", false
+	}
+}
+
+func sortWorktreeEntries(entries []worktreeEntryView) {
 	// Order: derived worktrees (current topic -> working -> pending -> merged -> branch name), then main at bottom.
 	lifecycleRank := func(lc string) int {
 		switch lc {
@@ -461,9 +482,6 @@ func (s *Server) inspectWorktrees(ctx context.Context, proj store.Project, curre
 		}
 		return strings.ToLower(entries[i].Branch) < strings.ToLower(entries[j].Branch)
 	})
-
-	res.Worktrees = entries
-	return res
 }
 
 func (s *Server) topicWorktreeRoots(ctx context.Context, tp store.Topic) []string {

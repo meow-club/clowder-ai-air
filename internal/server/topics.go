@@ -1,0 +1,401 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+// --- Projects ---
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := s.store.ListProjects(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	p, err := s.store.EnsureProject(r.Context(), body.Name, body.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	err := s.store.DeleteProject(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.publishAgentsChanged(r.Context(), nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Topics ---
+
+func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
+	var (
+		topics []store.Topic
+		err    error
+	)
+	switch strings.TrimSpace(r.URL.Query().Get("archived")) {
+	case "only":
+		topics, err = s.store.ListArchivedTopics(r.Context())
+	case "all":
+		topics, err = s.store.ListAllTopics(r.Context())
+	default:
+		topics, err = s.store.ListTopics(r.Context())
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if activeByTopic := s.engine.ActiveAgentsByTopic(); len(activeByTopic) > 0 {
+		for i := range topics {
+			if active := activeByTopic[topics[i].ID]; len(active) > 0 {
+				topics[i].ActiveAgentIDs = active
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+}
+
+func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title             string            `json:"title"`
+		LeadAgentID       *string           `json:"leadAgentId"`
+		EndlessMode       bool              `json:"endlessMode"`
+		EndlessGoal       string            `json:"endlessGoal"`
+		Pinned            bool              `json:"pinned"`
+		ProjectIDs        []string          `json:"projectIds"`
+		ProjectPaths      []string          `json:"projectPaths"`
+		Tags              []string          `json:"tags"`
+		SourceTopicID     string            `json:"sourceTopicId"`
+		SourceMessageID   string            `json:"sourceMessageId"`
+		PreferredAgentIDs []string          `json:"preferredAgentIds"`
+		AgentEfforts      map[string]string `json:"agentEfforts"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	leadID := ""
+	if body.LeadAgentID != nil {
+		leadID = strings.TrimSpace(*body.LeadAgentID)
+	}
+	if body.EndlessMode && leadID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("开启无穷模式必须先指定统筹成员"))
+		return
+	}
+
+	pids := append([]string{}, body.ProjectIDs...)
+	for _, rawPath := range body.ProjectPaths {
+		if strings.TrimSpace(rawPath) == "" {
+			continue
+		}
+		p, err := s.store.EnsureProject(r.Context(), "", rawPath)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		pids = append(pids, p.ID)
+	}
+
+	titleSource := store.TitleSourceAuto
+	if strings.TrimSpace(body.Title) != "" {
+		titleSource = store.TitleSourceManual
+	}
+	endlessGoal := strings.TrimSpace(strings.ReplaceAll(body.EndlessGoal, "\r\n", "\n"))
+	endlessGoalSource := ""
+	if endlessGoal != "" {
+		endlessGoalSource = store.EndlessGoalSourceManual
+	}
+	created, err := s.store.CreateTopic(r.Context(), store.Topic{
+		Title:             body.Title,
+		TitleSource:       titleSource,
+		Status:            store.TopicIdle,
+		StatusNote:        "",
+		LeadAgentID:       leadID,
+		EndlessMode:       body.EndlessMode,
+		EndlessGoal:       endlessGoal,
+		EndlessGoalSource: endlessGoalSource,
+		Pinned:            body.Pinned,
+		Tags:              body.Tags,
+		SourceTopicID:     strings.TrimSpace(body.SourceTopicID),
+		SourceMessageID:   strings.TrimSpace(body.SourceMessageID),
+		PreferredAgentIDs: body.PreferredAgentIDs,
+		AgentEfforts:      body.AgentEfforts,
+	}, pids)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
+	tp, err := s.store.GetTopic(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	activeAgents := s.engine.ActiveAgents(tp.ID)
+	tp.ActiveAgentIDs = activeAgents
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topic":             tp,
+		"activeAgents":      activeAgents,
+		"activeAgentStates": s.engine.ActiveAgentStates(tp.ID),
+	})
+}
+
+type topicUpdatePayload struct {
+	Title             *string            `json:"title"`
+	Status            *store.TopicStatus `json:"status"`
+	StatusNote        *string            `json:"statusNote"`
+	LeadAgentID       *string            `json:"leadAgentId"`
+	EndlessMode       *bool              `json:"endlessMode"`
+	EndlessGoal       *string            `json:"endlessGoal"`
+	PreferredAgentIDs []string           `json:"preferredAgentIds"`
+	AgentEfforts      map[string]string  `json:"agentEfforts"`
+	Tags              *[]string          `json:"tags"`
+	Pinned            *bool              `json:"pinned"`
+	Archived          *bool              `json:"archived"`
+}
+
+func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	existing, err := s.store.GetTopic(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	wasEndless := existing.EndlessMode
+	var body topicUpdatePayload
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := applyTopicUpdatePatch(&existing, body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	if body.Archived != nil && *body.Archived && !existing.Archived {
+		if body.Title != nil || body.LeadAgentID != nil || body.PreferredAgentIDs != nil || body.AgentEfforts != nil {
+			if _, err := s.store.UpdateTopic(r.Context(), existing); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		updated, err := s.engine.ArchiveTopic(r.Context(), id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	}
+	if body.Archived != nil && !*body.Archived {
+		existing.Archived = false
+		existing.ArchivedAt = nil
+	}
+
+	updated, err := s.store.UpdateTopic(r.Context(), existing)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if body.Tags != nil {
+		updated, err = s.store.SetTopicTags(r.Context(), updated.ID, *body.Tags)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
+	s.engine.Broker().Publish(updated.ID, ev)
+	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+
+	updated = s.applyTopicEndlessTransition(r.Context(), wasEndless, updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error {
+	if body.Title != nil {
+		existing.Title = strings.TrimSpace(*body.Title)
+		if existing.Title != "" {
+			existing.TitleSource = store.TitleSourceManual
+		} else {
+			existing.TitleSource = store.TitleSourceAuto
+		}
+	}
+	if body.Status != nil {
+		existing.Status = *body.Status
+	}
+	if body.StatusNote != nil {
+		existing.StatusNote = strings.TrimSpace(*body.StatusNote)
+	}
+	if body.LeadAgentID != nil {
+		existing.LeadAgentID = strings.TrimSpace(*body.LeadAgentID)
+		if existing.LeadAgentID == "" && existing.EndlessMode {
+			existing.EndlessMode = false
+			existing.EndlessRounds = 0
+		}
+	}
+	if body.EndlessMode != nil {
+		if *body.EndlessMode {
+			if strings.TrimSpace(existing.LeadAgentID) == "" {
+				return errors.New("开启无穷模式必须先指定统筹成员")
+			}
+			existing.EndlessMode = true
+		} else {
+			existing.EndlessMode = false
+			existing.EndlessRounds = 0
+		}
+	}
+	if body.EndlessGoal != nil {
+		nextGoal := strings.TrimSpace(strings.ReplaceAll(*body.EndlessGoal, "\r\n", "\n"))
+		existing.EndlessGoal = nextGoal
+		if nextGoal != "" {
+			existing.EndlessGoalSource = store.EndlessGoalSourceManual
+		} else {
+			existing.EndlessGoalSource = ""
+		}
+	}
+	if body.PreferredAgentIDs != nil {
+		existing.PreferredAgentIDs = body.PreferredAgentIDs
+	}
+	if body.AgentEfforts != nil {
+		existing.AgentEfforts = body.AgentEfforts
+	}
+	if body.Pinned != nil {
+		existing.Pinned = *body.Pinned
+	}
+	return nil
+}
+
+func (s *Server) applyTopicEndlessTransition(ctx context.Context, wasEndless bool, updated store.Topic) store.Topic {
+	if !wasEndless && updated.EndlessMode {
+		if _, sErr := s.engine.StartEndlessTopic(context.Background(), updated.ID); sErr == nil {
+			if refreshed, gErr := s.store.GetTopic(ctx, updated.ID); gErr == nil {
+				return refreshed
+			}
+		}
+	} else if wasEndless && !updated.EndlessMode {
+		s.engine.OnEndlessDisabled(updated.ID)
+		if refreshed, gErr := s.store.GetTopic(ctx, updated.ID); gErr == nil {
+			return refreshed
+		}
+	}
+	return updated
+}
+
+func (s *Server) handleReorderTopics(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TopicIDs []string `json:"topicIds"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	topics, err := s.store.ReorderTopics(r.Context(), body.TopicIDs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	payload := map[string]any{"topics": topics}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "topics_reordered",
+		Data: payload,
+	})
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		ProjectIDs   []string `json:"projectIds"`
+		ProjectPaths []string `json:"projectPaths"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	pids := append([]string{}, body.ProjectIDs...)
+	for _, rawPath := range body.ProjectPaths {
+		if strings.TrimSpace(rawPath) == "" {
+			continue
+		}
+		p, err := s.store.EnsureProject(r.Context(), "", rawPath)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		pids = append(pids, p.ID)
+	}
+	updated, err := s.store.SetTopicProjects(r.Context(), id, pids)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
+	s.engine.Broker().Publish(updated.ID, ev)
+	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.engine.Cancel(id, "")
+	err := s.store.DeleteTopic(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if s.engine != nil {
+		s.engine.CleanupTopicDirs(id)
+		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
+		s.engine.Broker().Publish(id, ev)
+		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
