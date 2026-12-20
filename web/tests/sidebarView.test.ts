@@ -4,7 +4,9 @@ import type { Topic } from "../src/lib/api.ts";
 import {
   beginReorderAttempt,
   buildSidebarProjectGroups,
+  buildBatchTopicSections,
   selectedGroupTopics,
+  canDragCrossGroupInProject,
   canDragProjectGroups,
   canDragUnitInZone,
   collectReorderedTopicIdsForZone,
@@ -245,14 +247,29 @@ test("drag guards lock dragging during search/filter/archived and unlock unpinne
   const clean = { filterActive: false, query: "", archivedOnly: false };
 
   assert.equal(canDragProjectGroups({ groupBy: "project", sortBy: "manual" }, clean), true);
-  assert.equal(canDragProjectGroups({ groupBy: "project", sortBy: "activity" }, clean), false);
+  assert.equal(canDragProjectGroups({ groupBy: "project", sortBy: "activity" }, clean), true);
+  assert.equal(canDragProjectGroups({ groupBy: "project", sortBy: "created" }, clean), true);
   assert.equal(canDragProjectGroups({ groupBy: "none", sortBy: "manual" }, clean), false);
   assert.equal(
     canDragProjectGroups({ groupBy: "project", sortBy: "manual" }, { ...clean, filterActive: true }),
     false,
   );
   assert.equal(
+    canDragProjectGroups({ groupBy: "project", sortBy: "activity" }, { ...clean, archivedOnly: true }),
+    false,
+  );
+  assert.equal(
     canDragProjectGroups({ groupBy: "project", sortBy: "manual" }, { ...clean, query: "abc" }),
+    false,
+  );
+
+  // Cross-group drag in project view works under every sort mode when unfiltered.
+  assert.equal(canDragCrossGroupInProject({ groupBy: "project", sortBy: "activity" }, clean), true);
+  assert.equal(canDragCrossGroupInProject({ groupBy: "project", sortBy: "created" }, clean), true);
+  assert.equal(canDragCrossGroupInProject({ groupBy: "project", sortBy: "manual" }, clean), true);
+  assert.equal(canDragCrossGroupInProject({ groupBy: "none", sortBy: "activity" }, clean), false);
+  assert.equal(
+    canDragCrossGroupInProject({ groupBy: "project", sortBy: "activity" }, { ...clean, filterActive: true }),
     false,
   );
 
@@ -630,4 +647,84 @@ test("batch moves include selections hidden by search and exclude other projects
   const b = makeTopic({ id: "b", projects: [P_A] });
   const other = makeTopic({ id: "c", projects: [P_B] });
   assert.deepEqual(selectedGroupTopics([a, b, other], P_A.id, ["a", "b", "c"]), [a, b]);
+});
+
+test("projectOrder applies independently of sortBy and clearing restores default order", () => {
+  const a1 = makeTopic({
+    id: "a1",
+    projects: [P_A],
+    createdAt: "2026-12-10T00:00:00Z",
+    lastActivityAt: "2026-12-20T00:00:00Z",
+  });
+  const b1 = makeTopic({
+    id: "b1",
+    projects: [P_B],
+    createdAt: "2026-12-15T00:00:00Z",
+    lastActivityAt: "2026-12-10T00:00:00Z",
+  });
+  const none = makeTopic({
+    id: "n1",
+    projects: [],
+    lastActivityAt: "2026-12-25T00:00:00Z",
+  });
+
+  // In activity mode, saved projectOrder still places P_B above P_A and unassigned stays last.
+  const activityCustom = buildSidebarProjectGroups([a1, b1, none], {
+    sortBy: "activity",
+    projectOrder: [P_B.id, P_A.id],
+    collapsedProjectIds: {},
+    collapsedParentIds: {},
+  });
+  assert.deepEqual(activityCustom.map((g) => g.id), [P_B.id, P_A.id, NO_PROJECT_GROUP_ID]);
+
+  // Resetting projectOrder to [] restores default activity order (P_A before P_B).
+  const activityDefault = buildSidebarProjectGroups([a1, b1, none], {
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: {},
+    collapsedParentIds: {},
+  });
+  assert.deepEqual(activityDefault.map((g) => g.id), [P_A.id, P_B.id, NO_PROJECT_GROUP_ID]);
+
+  // In created mode, saved projectOrder still wins.
+  const createdCustom = buildSidebarProjectGroups([a1, b1], {
+    sortBy: "created",
+    projectOrder: [P_A.id, P_B.id],
+    collapsedProjectIds: {},
+    collapsedParentIds: {},
+  });
+  assert.deepEqual(createdCustom.map((g) => g.id), [P_A.id, P_B.id]);
+});
+
+test("buildBatchTopicSections puts ungrouped and unknown groups first and preserves group order", () => {
+  const ungrouped = makeTopic({ id: "u1", projects: [P_A], groupName: "" });
+  const stale = makeTopic({ id: "u2", projects: [P_A], groupName: "DeletedGroup" });
+  const g1 = makeTopic({ id: "g1", projects: [P_A], groupName: "Alpha" });
+  const g2 = makeTopic({ id: "g2", projects: [P_A], groupName: "Beta" });
+
+  const mixed = buildBatchTopicSections([g2, ungrouped, g1, stale], ["Alpha", "Beta"], "未分组");
+  assert.equal(mixed.hasMixed, true);
+  assert.equal(mixed.ungroupedCount, 2);
+  assert.equal(mixed.groupedCount, 2);
+  assert.deepEqual(
+    mixed.sections.map((s) => [s.key, s.isUngrouped, s.topics.map((t) => t.id)]),
+    [
+      ["", true, ["u1", "u2"]],
+      ["Alpha", false, ["g1"]],
+      ["Beta", false, ["g2"]],
+    ],
+  );
+
+  // Target group exclusion filters out topics already in target group from derived selection.
+  const selected = selectedGroupTopics(
+    [ungrouped, g1, g2],
+    P_A.id,
+    new Set(["u1", "g1", "g2"]),
+    "Alpha",
+  );
+  assert.deepEqual(selected.map((t) => t.id), ["u1", "g2"]);
+
+  const onlyGrouped = buildBatchTopicSections([g1, g2], ["Alpha", "Beta"], "未分组");
+  assert.equal(onlyGrouped.hasMixed, false);
+  assert.equal(onlyGrouped.ungroupedCount, 0);
 });

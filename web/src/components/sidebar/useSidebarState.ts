@@ -11,6 +11,7 @@ import {
   shouldShowPinnedOriginHint,
   splitPinnedTopics,
   writeCollapsedProjectIds,
+  writeSidebarProjectOrder,
   writeSidebarViewPrefs,
   type SidebarViewPrefs,
   type TopicGroupBy,
@@ -325,6 +326,13 @@ export function useSidebarState({
   };
   const resetFilters = () => setFilter(EMPTY_TOPIC_FILTER);
 
+  const resetProjectOrder = useCallback(() => {
+    setProjectOrder([]);
+    writeSidebarProjectOrder([]);
+  }, []);
+
+  const hasCustomProjectOrder = projectOrder.length > 0;
+
   return {
     query,
     setQuery,
@@ -335,6 +343,8 @@ export function useSidebarState({
     dragGuard,
     viewPrefs,
     setProjectOrder,
+    resetProjectOrder,
+    hasCustomProjectOrder,
     collapsedProjectIds,
     collapsedParentIds,
     handleChangeGroupBy,

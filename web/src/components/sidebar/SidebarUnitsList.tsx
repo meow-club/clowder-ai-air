@@ -8,17 +8,14 @@ import {
   Plus,
 } from "lucide-react";
 import { Fragment } from "react";
-import { STATUS_META, type Topic } from "../../lib/api";
+import { STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
-import {
-  canDragUnitInZone,
-  collectReorderedTopicIdsForZone,
-} from "../../lib/sidebarView";
-import { movePinnedUnit } from "../../lib/topicFilter";
+import { canDragUnitInZone } from "../../lib/sidebarView";
 import type { SidebarTopUnit } from "../../lib/topicTree";
 import { WorkingIndicator } from "../WorkingIndicator";
 import {
+  buildTopicDragProps,
   SidebarTopicRow,
   type SidebarRowContext,
   type UnitDragMeta,
@@ -28,18 +25,24 @@ export function SidebarUnitsList({
   units,
   hasTreeBranches,
   groupId,
+  project,
+  allowCrossGroup = false,
   showMultiProjectHint,
   ctx,
 }: {
   units: SidebarTopUnit[];
   hasTreeBranches: boolean;
   groupId: string;
+  project?: Project;
+  allowCrossGroup?: boolean;
   showMultiProjectHint: boolean;
   ctx: SidebarRowContext;
 }) {
   const { L } = useI18n();
   const pinnedZone = units.filter((u) => u.pinned);
   const unpinnedZone = units.filter((u) => !u.pinned);
+  const pinnedIdxMap = new Map(pinnedZone.map((u, i) => [u.key, i]));
+  const unpinnedIdxMap = new Map(unpinnedZone.map((u, i) => [u.key, i]));
 
   const renderTopicTitleContent = (topic: Topic) => {
     if (ctx.renamingTopicId === topic.id) {
@@ -75,22 +78,35 @@ export function SidebarUnitsList({
     <div className={hasTreeBranches ? "sb-tag-tree" : "sb-unit-list"}>
       {units.map((unit) => {
         const zoneUnits = unit.pinned ? pinnedZone : unpinnedZone;
+        const zoneIdx = (unit.pinned ? pinnedIdxMap : unpinnedIdxMap).get(unit.key) ?? -1;
         const zoneId = `unit:${groupId}:${unit.pinned ? "pin" : "unpin"}`;
-        const zoneDraggable =
+        const canReorderInZone =
           canDragUnitInZone(unit.pinned, ctx.viewPrefs, ctx.dragGuard) &&
-          zoneUnits.length > 1 &&
           Boolean(ctx.onReorderTopics);
-        const zoneIdx = zoneDraggable ? zoneUnits.findIndex((x) => x.key === unit.key) : -1;
-        const unitDrag: UnitDragMeta | undefined =
-          zoneIdx >= 0
-            ? {
-                zoneId,
-                key: `${groupId}::${unit.key}`,
-                index: zoneIdx,
-                zoneUnits,
-                pinnedZone: unit.pinned,
-              }
-            : undefined;
+        const unitAllowCrossGroup = Boolean(allowCrossGroup && project && !unit.pinned && ctx.onMoveTopicToGroup);
+        const showBlockedPrompt =
+          !canReorderInZone && !unit.pinned && zoneUnits.length > 1 && Boolean(ctx.onNotifyManualSortNeeded) &&
+          !ctx.dragGuard.filterActive && !ctx.dragGuard.archivedOnly && !ctx.dragGuard.query.trim();
+        const needsDragMeta =
+          zoneIdx >= 0 && ((canReorderInZone && zoneUnits.length > 1) || unitAllowCrossGroup || showBlockedPrompt);
+        const unitDrag: UnitDragMeta | undefined = needsDragMeta
+          ? {
+              zoneId,
+              key: `${groupId}::${unit.key}`,
+              index: zoneIdx,
+              zoneUnits,
+              pinnedZone: unit.pinned,
+              projectId: unitAllowCrossGroup ? project!.id : undefined,
+              sourceGroup: unitAllowCrossGroup ? "" : undefined,
+              canReorderInZone,
+              allowCrossGroup: unitAllowCrossGroup,
+              onCrossGroupDrop:
+                unitAllowCrossGroup && project
+                  ? (targetGroup, topic) => ctx.onMoveTopicToGroup?.(project, topic, targetGroup)
+                  : undefined,
+              onReorderBlocked: !canReorderInZone ? ctx.onNotifyManualSortNeeded : undefined,
+            }
+          : undefined;
 
         if (unit.kind === "topic" && unit.topic) {
           return (
@@ -128,11 +144,14 @@ export function SidebarUnitsList({
           const hasActiveCollapsed =
             row.collapsed && ctx.isTopicSelectionAllowed && row.descendantActive && !isSelected;
 
+          const rowDrag = buildTopicDragProps(unitDrag, t, ctx);
           return (
             <div
               key={`${groupId}:${row.key}`}
+              data-topic-id={t.id}
               className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
               style={{ paddingLeft: `${padLeft}px` }}
+              onPointerDown={rowDrag.onPointerDown}
               onClick={() => {
                 if (ctx.suppressClickRef.current) {
                   ctx.suppressClickRef.current = false;
@@ -311,26 +330,6 @@ export function SidebarUnitsList({
               key={`${groupId}:${unit.key}`}
               data-drag-zone={unitDrag.zoneId}
               className={`sb-drag-unit${isUnitDragging ? " is-dragging" : ""}${showUnitDropBefore ? " is-drop-before" : ""}${showUnitDropAfter ? " is-drop-after" : ""}`}
-              onPointerDown={(e) =>
-                ctx.startZonePointerDrag(e, {
-                  kind: "unit",
-                  zoneId: unitDrag.zoneId,
-                  key: unitDrag.key,
-                  fromIndex: unitDrag.index,
-                  totalInZone: unitDrag.zoneUnits.length,
-                  onCommit: (slot) => {
-                    const reordered = movePinnedUnit(unitDrag.zoneUnits, unitDrag.index, slot);
-                    if (!reordered) return;
-                    const orderedIds = collectReorderedTopicIdsForZone(
-                      reordered,
-                      unitDrag.pinnedZone,
-                    );
-                    if (orderedIds.length > 0) {
-                      ctx.onReorderTopicsRef.current?.(orderedIds);
-                    }
-                  },
-                })
-              }
             >
               {renderedRows}
             </div>

@@ -500,6 +500,11 @@ body.is-dragging-topic * {
   -webkit-user-select: none !important;
 }
 
+body.is-dragging-topic .archive-toast,
+body.is-dragging-topic .topic-ctx-toast {
+  pointer-events: none;
+}
+
 .topic-row.is-selected {
   background: var(--selected-strong);
 }
@@ -724,6 +729,10 @@ body.is-dragging-topic * {
   box-shadow: var(--shadow-pop);
   font-size: 0.89286rem;
   color: var(--ink);
+}
+
+.archive-toast.is-error {
+  color: var(--danger);
 }
 
 .archive-toast-text {

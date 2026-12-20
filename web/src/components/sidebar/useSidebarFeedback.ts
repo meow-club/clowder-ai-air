@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { Topic } from "../../lib/api";
 
+export interface CtxToastState {
+  text: string;
+  isError?: boolean;
+  action?: { label: string; onClick: () => void };
+}
+
 export function useSidebarFeedback({
   onTogglePin,
   onReorderTopics,
@@ -14,19 +20,42 @@ export function useSidebarFeedback({
   pinnedSectionRef: RefObject<HTMLDivElement | null>;
   L: (zh: string, en: string) => string;
 }) {
-  const [ctxToast, setCtxToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [ctxToast, setCtxToast] = useState<CtxToastState | null>(null);
   const ctxToastTimerRef = useRef<number | null>(null);
 
-  const showCtxToast = useCallback((text: string, isError = false) => {
+  const dismissCtxToast = useCallback(() => {
     if (ctxToastTimerRef.current !== null) {
       window.clearTimeout(ctxToastTimerRef.current);
-    }
-    setCtxToast({ text, isError });
-    ctxToastTimerRef.current = window.setTimeout(() => {
-      setCtxToast(null);
       ctxToastTimerRef.current = null;
-    }, 2200);
+    }
+    setCtxToast(null);
   }, []);
+
+  const showCtxToast = useCallback(
+    (text: string, isError = false, action?: { label: string; onClick: () => void }) => {
+      if (ctxToastTimerRef.current !== null) {
+        window.clearTimeout(ctxToastTimerRef.current);
+      }
+      setCtxToast({
+        text,
+        isError,
+        action: action
+          ? {
+              label: action.label,
+              onClick: () => {
+                dismissCtxToast();
+                action.onClick();
+              },
+            }
+          : undefined,
+      });
+      ctxToastTimerRef.current = window.setTimeout(() => {
+        setCtxToast(null);
+        ctxToastTimerRef.current = null;
+      }, action ? 5200 : 2200);
+    },
+    [dismissCtxToast],
+  );
 
   useEffect(() => {
     return () => {

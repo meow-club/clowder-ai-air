@@ -7,7 +7,7 @@ import {
   Plus,
 } from "lucide-react";
 import type { MutableRefObject, RefObject } from "react";
-import { STATUS_META, type Topic } from "../../lib/api";
+import { STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import {
@@ -25,6 +25,12 @@ export interface UnitDragMeta {
   index: number;
   zoneUnits: SidebarTopUnit[];
   pinnedZone: boolean;
+  projectId?: string;
+  sourceGroup?: string;
+  canReorderInZone?: boolean;
+  allowCrossGroup?: boolean;
+  onCrossGroupDrop?: (targetGroup: string, topic: Topic) => void;
+  onReorderBlocked?: () => void;
 }
 
 export interface SidebarRowContext {
@@ -42,12 +48,17 @@ export interface SidebarRowContext {
   onCancelRename: () => void;
   draggingKey: string | null;
   draggingZone: string | null;
+  draggingProjectId: string | null;
+  draggingSourceGroup: string | null;
   dropSlot: number | null;
+  dropTargetGroup: string | null;
   dragStateRef: MutableRefObject<DragStateSnapshot | null>;
   suppressClickRef: MutableRefObject<boolean>;
   startZonePointerDrag: (e: React.PointerEvent<HTMLElement>, opts: StartZoneDragOptions) => void;
   onReorderTopics?: (orderedMainIds: string[]) => void;
   onReorderTopicsRef: MutableRefObject<((orderedMainIds: string[]) => void) | undefined>;
+  onMoveTopicToGroup?: (project: Project, topic: Topic, targetGroup: string) => void;
+  onNotifyManualSortNeeded?: () => void;
   viewPrefs: SidebarViewPrefs;
   dragGuard: { filterActive: boolean; query: string; archivedOnly: boolean };
   onSelectTopic: (id: string) => void;
@@ -57,6 +68,59 @@ export interface SidebarRowContext {
   onUnarchiveTopic?: (t: Topic) => void;
   onSpawnSubtopic?: (sourceTopic: Topic) => void;
   onToggleParentCollapsed: (parentId: string) => void;
+}
+
+export function buildTopicDragProps(
+  unitDrag: UnitDragMeta | undefined,
+  topic: Topic,
+  ctx: SidebarRowContext,
+) {
+  if (!unitDrag) {
+    return {
+      isDragging: false,
+      showDropBefore: false,
+      showDropAfter: false,
+      onPointerDown: undefined as ((e: React.PointerEvent<HTMLElement>) => void) | undefined,
+    };
+  }
+  const dragCur = ctx.dragStateRef.current;
+  const inActiveZone = ctx.draggingZone === unitDrag.zoneId && dragCur !== null;
+  const isDragging = inActiveZone && ctx.draggingKey === unitDrag.key;
+  const showDropBefore =
+    inActiveZone &&
+    ctx.dropSlot !== null &&
+    ctx.dropSlot <= dragCur.groupEnd &&
+    ctx.dropSlot === unitDrag.index;
+  const showDropAfter =
+    inActiveZone &&
+    ctx.dropSlot !== null &&
+    ctx.dropSlot === dragCur.groupEnd + 1 &&
+    unitDrag.index === dragCur.groupEnd;
+  const onPointerDown = (e: React.PointerEvent<HTMLElement>) =>
+    ctx.startZonePointerDrag(e, {
+      kind: "unit",
+      zoneId: unitDrag.zoneId,
+      key: unitDrag.key,
+      fromIndex: unitDrag.index,
+      totalInZone: unitDrag.zoneUnits.length,
+      projectId: unitDrag.projectId,
+      sourceGroup: unitDrag.sourceGroup,
+      canReorderInZone: unitDrag.canReorderInZone,
+      allowCrossGroup: unitDrag.allowCrossGroup,
+      onCommit: (slot) => {
+        const reordered = movePinnedUnit(unitDrag.zoneUnits, unitDrag.index, slot);
+        if (!reordered) return;
+        const orderedIds = collectReorderedTopicIdsForZone(reordered, unitDrag.pinnedZone);
+        if (orderedIds.length > 0) {
+          ctx.onReorderTopicsRef.current?.(orderedIds);
+        }
+      },
+      onCrossGroupDrop: unitDrag.onCrossGroupDrop
+        ? (targetGroup) => unitDrag.onCrossGroupDrop?.(targetGroup, topic)
+        : undefined,
+      onReorderBlocked: unitDrag.onReorderBlocked,
+    });
+  return { isDragging, showDropBefore, showDropAfter, onPointerDown };
 }
 
 export interface PinnedOriginMeta {
@@ -158,17 +222,11 @@ export function SidebarTopicRow({
   const hasActiveSchedule = Boolean(ctx.activeScheduleTopicIds?.has(t.id));
 
   const isDraggable = Boolean(unitDrag);
-  const isDragging =
-    isDraggable && ctx.draggingZone === unitDrag!.zoneId && ctx.draggingKey === unitDrag!.key;
-  const dragCur = ctx.dragStateRef.current;
-  const inActiveZone = isDraggable && ctx.draggingZone === unitDrag!.zoneId && dragCur !== null;
-  const showDropBefore =
-    inActiveZone && ctx.dropSlot !== null && ctx.dropSlot <= dragCur.groupEnd && ctx.dropSlot === unitDrag!.index;
-  const showDropAfter =
-    inActiveZone &&
-    ctx.dropSlot !== null &&
-    ctx.dropSlot === dragCur.groupEnd + 1 &&
-    unitDrag!.index === dragCur.groupEnd;
+  const { isDragging, showDropBefore, showDropAfter, onPointerDown } = buildTopicDragProps(
+    unitDrag,
+    t,
+    ctx,
+  );
   const showRowMultiProj =
     showMultiProjectHint &&
     !(pinnedOrigin && pinnedOrigin.showSubtitle) &&
@@ -238,29 +296,7 @@ export function SidebarTopicRow({
       data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
       className={`topic-row is-compact${pinnedOrigin?.showSubtitle ? " has-origin" : ""}${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
       title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
-      onPointerDown={
-        isDraggable
-          ? (e) =>
-              ctx.startZonePointerDrag(e, {
-                kind: "unit",
-                zoneId: unitDrag!.zoneId,
-                key: unitDrag!.key,
-                fromIndex: unitDrag!.index,
-                totalInZone: unitDrag!.zoneUnits.length,
-                onCommit: (slot) => {
-                  const reordered = movePinnedUnit(unitDrag!.zoneUnits, unitDrag!.index, slot);
-                  if (!reordered) return;
-                  const orderedIds = collectReorderedTopicIdsForZone(
-                    reordered,
-                    unitDrag!.pinnedZone,
-                  );
-                  if (orderedIds.length > 0) {
-                    ctx.onReorderTopicsRef.current?.(orderedIds);
-                  }
-                },
-              })
-          : undefined
-      }
+      onPointerDown={onPointerDown}
       onClick={() => {
         if (ctx.suppressClickRef.current) {
           ctx.suppressClickRef.current = false;
