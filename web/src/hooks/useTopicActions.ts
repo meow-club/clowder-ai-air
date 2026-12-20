@@ -126,7 +126,7 @@ export function useTopicActions({
   );
 
   const handleReorderTopics = useCallback(
-    async (reorderedMainIds: string[]) => {
+    async (reorderedMainIds: string[]): Promise<boolean> => {
       const seq = ++reorderSeqRef.current;
       const fullOrder = applyManualTopicOrder(topicsRef.current, reorderedMainIds);
       const rankMap = new Map(fullOrder.map((id, idx) => [id, idx + 1]));
@@ -137,15 +137,17 @@ export function useTopicActions({
       );
       try {
         const saved = await api.reorderTopics(fullOrder);
-        if (reorderSeqRef.current !== seq) return;
+        if (reorderSeqRef.current !== seq) return true;
         for (const t of saved) {
           knownTopicsRef.current.set(t.id, t);
         }
         setTopics(saved);
+        return true;
       } catch {
         if (reorderSeqRef.current === seq) {
           void refreshTopics();
         }
+        return false;
       }
     },
     [refreshTopics, topicsRef, knownTopicsRef, setTopics],

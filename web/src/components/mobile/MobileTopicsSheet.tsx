@@ -2,6 +2,7 @@ import { Infinity as InfinityIcon, Pin, Plus, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Agent, Topic } from "../../lib/api";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
+import { splitPinnedTopics } from "../../lib/sidebarView";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { MobileBottomSheet } from "../MobileBottomSheet";
 import { SearchField } from "../SearchField";
@@ -66,13 +67,18 @@ export function MobileTopicsSheet({
     );
   }, [topics, searchQuery, topicFilter]);
 
-  const activeAttentionTopics = useMemo(
-    () => filteredTopics.filter((t) => t.status !== "idle"),
+  const { pinnedItems: pinnedTopics, regularItems: regularTopics } = useMemo(
+    () => splitPinnedTopics(filteredTopics, "activity"),
     [filteredTopics],
   );
+
+  const activeAttentionTopics = useMemo(
+    () => regularTopics.filter((t) => t.status !== "idle"),
+    [regularTopics],
+  );
   const recentIdleTopics = useMemo(
-    () => filteredTopics.filter((t) => t.status === "idle"),
-    [filteredTopics],
+    () => regularTopics.filter((t) => t.status === "idle"),
+    [regularTopics],
   );
 
   const renderTopicRow = (t: Topic, idx: number) => {
@@ -199,27 +205,49 @@ export function MobileTopicsSheet({
         ))}
       </div>
 
-      {activeAttentionTopics.length > 0 && (
-        <>
-          <div className="m-bs-sec">
-            <span>{L("进行中与待处理", "Active & Needs Attention")}</span>
-            <span>{activeAttentionTopics.length}</span>
-          </div>
+      {topicFilter === "pinned" ? (
+        pinnedTopics.length > 0 && (
           <div className="m-bs-group">
-            {activeAttentionTopics.map((t, idx) => renderTopicRow(t, idx))}
+            {pinnedTopics.map((t, idx) => renderTopicRow(t, idx))}
           </div>
-        </>
-      )}
+        )
+      ) : (
+        <>
+          {pinnedTopics.length > 0 && (
+            <>
+              <div className="m-bs-sec">
+                <span>{L("置顶", "Pinned")}</span>
+                <span>{pinnedTopics.length}</span>
+              </div>
+              <div className="m-bs-group">
+                {pinnedTopics.map((t, idx) => renderTopicRow(t, idx))}
+              </div>
+            </>
+          )}
 
-      {recentIdleTopics.length > 0 && (
-        <>
-          <div className="m-bs-sec">
-            <span>{L("最近话题", "Recent Topics")}</span>
-            <span>{recentIdleTopics.length}</span>
-          </div>
-          <div className="m-bs-group">
-            {recentIdleTopics.map((t, idx) => renderTopicRow(t, idx))}
-          </div>
+          {activeAttentionTopics.length > 0 && (
+            <>
+              <div className="m-bs-sec">
+                <span>{L("进行中与待处理", "Active & Needs Attention")}</span>
+                <span>{activeAttentionTopics.length}</span>
+              </div>
+              <div className="m-bs-group">
+                {activeAttentionTopics.map((t, idx) => renderTopicRow(t, idx))}
+              </div>
+            </>
+          )}
+
+          {recentIdleTopics.length > 0 && (
+            <>
+              <div className="m-bs-sec">
+                <span>{L("最近话题", "Recent Topics")}</span>
+                <span>{recentIdleTopics.length}</span>
+              </div>
+              <div className="m-bs-group">
+                {recentIdleTopics.map((t, idx) => renderTopicRow(t, idx))}
+              </div>
+            </>
+          )}
         </>
       )}
 

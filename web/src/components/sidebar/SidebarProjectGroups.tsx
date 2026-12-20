@@ -26,6 +26,8 @@ interface ManualGroupRenderer {
     collapsed: boolean,
     onToggle: () => void,
     children: ReactNode,
+    pinnedCount?: number,
+    onJumpToPinned?: () => void,
   ) => ReactNode;
 }
 
@@ -39,6 +41,7 @@ export function SidebarProjectGroups({
   onToggleProjectCollapsed,
   onReorderProjectOrder,
   onNewTopicWithProject,
+  onJumpToPinned,
   manual,
   rowCtx,
 }: {
@@ -51,6 +54,7 @@ export function SidebarProjectGroups({
   onToggleProjectCollapsed: (projectId: string) => void;
   onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
+  onJumpToPinned?: () => void;
   manual: ManualGroupRenderer;
   rowCtx: SidebarRowContext;
 }) {
@@ -142,7 +146,7 @@ export function SidebarProjectGroups({
                 ) : group.collapsed && group.hasWorking ? (
                   <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
                 ) : null}
-                <span>{group.count}</span>
+                <span className="sb-count">{group.count}</span>
               </span>
               {!archivedOnly && onNewTopicWithProject && (
                 <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
@@ -161,12 +165,16 @@ export function SidebarProjectGroups({
                   </button>
                 </div>
               )}
-              {group.project && manual.actions(group.project)}
+              {group.project ? (
+                manual.actions(group.project)
+              ) : (
+                <span className="sb-right-slot" aria-hidden="true" />
+              )}
             </div>
             {group.project && manual.progress(group.project)}
             {!group.collapsed && (
               <div className="sb-proj-group-body">
-                {group.sections.map(({ name, topics }) => {
+                {group.sections.map(({ name, topics, pinnedCount }) => {
                   const key = group.id + "::" + name;
                   return manual.section(
                     group.project!,
@@ -182,15 +190,37 @@ export function SidebarProjectGroups({
                         ctx={rowCtx}
                       />
                     )),
+                    pinnedCount,
+                    onJumpToPinned,
                   );
                 })}
-                <SidebarUnitsList
-                  units={group.tree.units}
-                  hasTreeBranches={group.tree.hasTreeBranches}
-                  groupId={group.id}
-                  showMultiProjectHint
-                  ctx={rowCtx}
-                />
+                {group.count === 0 && group.pinnedCount > 0 && group.sections.length === 0 ? (
+                  <div className="tg-all-pinned-note">
+                    <span>
+                      {L(
+                        `全部 ${group.pinnedCount} 个会话已置顶`,
+                        `All ${group.pinnedCount} pinned`,
+                      )}
+                    </span>
+                    {onJumpToPinned && (
+                      <button
+                        type="button"
+                        className="tg-all-pinned-link"
+                        onClick={onJumpToPinned}
+                      >
+                        {L("查看置顶", "View pinned")}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <SidebarUnitsList
+                    units={group.tree.units}
+                    hasTreeBranches={group.tree.hasTreeBranches}
+                    groupId={group.id}
+                    showMultiProjectHint
+                    ctx={rowCtx}
+                  />
+                )}
               </div>
             )}
           </div>

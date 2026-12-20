@@ -7,6 +7,11 @@ import {
   type NewTopicButtonPosition,
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import {
+  canDragUnitInZone,
+  formatPinnedOriginInfo,
+} from "../lib/sidebarView";
+import type { SidebarTopUnit } from "../lib/topicTree";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { SidebarFilterChips, SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
 import { SidebarProjectGroups } from "./sidebar/SidebarProjectGroups";
@@ -48,13 +53,13 @@ interface SidebarProps {
   onSelectTopic: (id: string) => void;
   onToggleInbox: () => void;
   onNewTopic: () => void;
-  onTogglePin: (t: Topic) => void;
+  onTogglePin: (t: Topic) => void | Promise<void>;
   onRenameTopic?: (t: Topic, nextTitle: string) => void | Promise<void>;
   onInsertTopicRef?: (t: Topic) => void;
   onMarkTopicUnread?: (t: Topic) => void;
   onMarkTopicRead?: (t: Topic) => void;
   manuallyUnreadTopicId?: string | null;
-  onReorderTopics?: (orderedMainIds: string[]) => void;
+  onReorderTopics?: (orderedMainIds: string[]) => void | Promise<boolean | void>;
   onArchiveTopic: (t: Topic) => void;
   onUnarchiveTopic?: (t: Topic) => void;
   onDeleteTopic?: (t: Topic) => void;
@@ -126,10 +131,10 @@ export function Sidebar({
   const renameCommittedRef = useRef(false);
   const sidebarRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const pinnedSectionRef = useRef<HTMLDivElement | null>(null);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
-  const onReorderTopicsRef = useRef(onReorderTopics);
-  onReorderTopicsRef.current = onReorderTopics;
+  const onReorderTopicsRef = useRef<((orderedMainIds: string[]) => void) | undefined>(undefined);
 
   const isTopicSelectionAllowed = !newTopicActive && chatViewActive;
   const companionTopicId = companion?.config.topicId || companionTopic?.id || "";
@@ -167,6 +172,42 @@ export function Sidebar({
     }, 2200);
   }, []);
 
+  const handleTogglePinSafe = useCallback(
+    (topic: Topic) => {
+      void Promise.resolve()
+        .then(() => onTogglePin(topic))
+        .catch(() => {
+          showCtxToast(L("置顶操作失败，请重试", "Failed to update pin. Retry."), true);
+        });
+    },
+    [onTogglePin, showCtxToast, L],
+  );
+
+  const handleReorderSafe = useCallback(
+    (orderedMainIds: string[]) => {
+      if (!onReorderTopics) return;
+      void Promise.resolve()
+        .then(() => onReorderTopics(orderedMainIds))
+        .then((ok) => {
+          if (ok === false) {
+            showCtxToast(L("排序保存失败，已回滚", "Failed to save order. Reverted."), true);
+          }
+        })
+        .catch(() => {
+          showCtxToast(L("排序保存失败，已回滚", "Failed to save order. Reverted."), true);
+        });
+    },
+    [onReorderTopics, showCtxToast, L],
+  );
+  onReorderTopicsRef.current = onReorderTopics ? handleReorderSafe : undefined;
+
+  const scrollToPinnedSection = useCallback(() => {
+    const el = pinnedSectionRef.current;
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       if (ctxToastTimerRef.current !== null) {
@@ -195,7 +236,7 @@ export function Sidebar({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeTopicId, isTopicSelectionAllowed, state.useProjectGroups]);
+  }, [activeTopicId, isTopicSelectionAllowed, state.useProjectGroups, state.activePinned]);
 
   const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {
     e.preventDefault();
@@ -268,6 +309,36 @@ export function Sidebar({
     archivedTopics.length > 0;
   const hasAnyTopicsInWorkspace =
     state.projectGroups.length > 0 || topics.length > 0 || archivedTopics.length > 0;
+  const showPinnedSection = !state.archivedOnly && !state.pinnedOnly && state.pinnedItems.length > 0;
+  const allActivePinned =
+    !state.filterActive &&
+    !state.query.trim() &&
+    state.pinnedItems.length > 0 &&
+    state.regularItems.length === 0 &&
+    state.projectGroups.length === 0;
+
+  const pinnedZoneUnits = useMemo<SidebarTopUnit[]>(
+    () =>
+      state.pinnedItems.map((tp) => ({
+        key: `pin::${tp.id}`,
+        kind: "topic",
+        pinned: true,
+        pinSortOrder: tp.sortOrder ?? 0,
+        pinTopicIds: [tp.id],
+        manualSortOrder: tp.sortOrder ?? 0,
+        allTopicIds: [tp.id],
+        latestCreatedAt: tp.createdAt || "",
+        latestActivity: tp.lastActivityAt || tp.updatedAt || tp.createdAt || "",
+        tieBreakId: tp.id,
+        topic: tp,
+        rows: [],
+      })),
+    [state.pinnedItems],
+  );
+  const canDragGlobalPinned =
+    canDragUnitInZone(true, state.viewPrefs, state.dragGuard) &&
+    state.pinnedItems.length > 1 &&
+    Boolean(onReorderTopics);
 
   const mainSectionTitle = state.archivedOnly
     ? L("已归档话题", "Archived topics")
@@ -278,7 +349,7 @@ export function Sidebar({
         : L("全部话题", "All topics");
   const mainSectionCount = state.filterActive
     ? `${state.mainList.length}/${state.pool.length}`
-    : `${state.mainList.length}`;
+    : `${state.regularItems.length}`;
 
   const rowCtx: SidebarRowContext = {
     activeTopicId,
@@ -299,18 +370,40 @@ export function Sidebar({
     dragStateRef: drag.dragStateRef,
     suppressClickRef: drag.suppressClickRef,
     startZonePointerDrag: drag.startZonePointerDrag,
-    onReorderTopics,
+    onReorderTopics: onReorderTopics ? handleReorderSafe : undefined,
     onReorderTopicsRef,
     viewPrefs: state.viewPrefs,
     dragGuard: state.dragGuard,
     onSelectTopic,
     onOpenContextMenu: openTopicContextMenu,
-    onTogglePin,
+    onTogglePin: handleTogglePinSafe,
     onArchiveTopic,
     onUnarchiveTopic,
     onSpawnSubtopic,
     onToggleParentCollapsed: state.toggleParentCollapsed,
   };
+
+  const renderPinnedRows = (enableDrag: boolean) =>
+    state.pinnedItems.map((topic, idx) => (
+      <SidebarTopicRow
+        key={topic.id}
+        topic={topic}
+        urgentStyle={state.filterActive}
+        pinnedOrigin={state.showPinnedOrigin ? formatPinnedOriginInfo(topic) : undefined}
+        unitDrag={
+          enableDrag
+            ? {
+                zoneId: "unit:__global__:pin",
+                key: `global::pin::${topic.id}`,
+                index: idx,
+                zoneUnits: pinnedZoneUnits,
+                pinnedZone: true,
+              }
+            : undefined
+        }
+        ctx={rowCtx}
+      />
+    ));
 
   return (
     <aside
@@ -389,8 +482,11 @@ export function Sidebar({
         >
           <Inbox size={15} strokeWidth={1.8} />
           <span>{t("nav.inbox")}</span>
-          <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
-            {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+          <span className="sb-inbox-right">
+            <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
+              {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+            </span>
+            <span className="sb-right-slot" aria-hidden="true" />
           </span>
         </button>
       </div>
@@ -402,6 +498,21 @@ export function Sidebar({
             {!hasAnyTopicsInWorkspace && !state.filterActive && (
               <div className="sb-empty">
                 {state.query.trim() ? L("没有匹配的话题", "No matching topics") : styleCopy.emptyTopicsLabel}
+              </div>
+            )}
+
+            {!state.filterActive && !state.archivedOnly && showPinnedSection && (
+              <div className="sb-section sb-pinned-section" ref={pinnedSectionRef}>
+                <div className="sb-section-head sb-pinned-head">
+                  <span className="sb-section-head-left">
+                    <span>{L("置顶", "Pinned")}</span>
+                  </span>
+                  <span className="sb-section-head-right">
+                    <span className="sb-count">{state.pinnedItems.length}</span>
+                    <span className="sb-right-slot" aria-hidden="true" />
+                  </span>
+                </div>
+                <div className="sb-unit-list">{renderPinnedRows(canDragGlobalPinned)}</div>
               </div>
             )}
 
@@ -417,7 +528,7 @@ export function Sidebar({
                     )}
                   </span>
                   <span className="sb-section-head-right">
-                    <span>{mainSectionCount}</span>
+                    <span className="sb-count">{mainSectionCount}</span>
                     <button
                       ref={filterBtnRef}
                       type="button"
@@ -445,7 +556,33 @@ export function Sidebar({
                   />
                 )}
 
-                {state.useProjectGroups && state.projectGroups.length > 0 ? (
+                {state.filterActive && !state.archivedOnly && showPinnedSection && (
+                  <div className="sb-pinned-section sb-pinned-in-filter" ref={pinnedSectionRef}>
+                    <div className="sb-section-head sb-pinned-head">
+                      <span className="sb-section-head-left">
+                        <span>{L("置顶", "Pinned")}</span>
+                      </span>
+                      <span className="sb-section-head-right">
+                        <span className="sb-count">{state.pinnedItems.length}</span>
+                        <span className="sb-right-slot" aria-hidden="true" />
+                      </span>
+                    </div>
+                    <div className="sb-unit-list">{renderPinnedRows(false)}</div>
+                  </div>
+                )}
+
+                {state.pinnedOnly ? (
+                  state.pinnedItems.length > 0 ? (
+                    <div className="sb-unit-list">{renderPinnedRows(false)}</div>
+                  ) : (
+                    <div className="sb-empty">
+                      <span>{L("当前条件下没有匹配的置顶话题", "No pinned topics match current filters")}</span>
+                      <button type="button" className="sb-empty-reset" onClick={state.resetFilters}>
+                        {L("清空筛选", "Clear filters")}
+                      </button>
+                    </div>
+                  )
+                ) : state.useProjectGroups && state.projectGroups.length > 0 ? (
                   <SidebarProjectGroups
                     projectGroups={state.projectGroups}
                     draggableProjectIds={state.draggableProjectIds}
@@ -456,6 +593,7 @@ export function Sidebar({
                     onToggleProjectCollapsed={state.toggleProjectCollapsed}
                     onReorderProjectOrder={state.setProjectOrder}
                     onNewTopicWithProject={onNewTopicWithProject}
+                    onJumpToPinned={scrollToPinnedSection}
                     manual={manual}
                     rowCtx={rowCtx}
                   />
@@ -467,8 +605,8 @@ export function Sidebar({
                     showMultiProjectHint={false}
                     ctx={rowCtx}
                   />
-                ) : state.mainList.length > 0 ? (
-                  state.mainList.map((topic) => (
+                ) : state.regularList.length > 0 ? (
+                  state.regularList.map((topic) => (
                     <SidebarTopicRow
                       key={topic.id}
                       topic={topic}
@@ -476,7 +614,7 @@ export function Sidebar({
                       ctx={rowCtx}
                     />
                   ))
-                ) : state.filterActive || state.query.trim() ? (
+                ) : allActivePinned ? null : state.filterActive && state.pinnedItems.length > 0 ? null : state.filterActive || state.query.trim() ? (
                   <div className="sb-empty">
                     <span>{L("当前条件下没有匹配的话题", "No topics match current filters")}</span>
                     {state.filterActive && (
@@ -556,7 +694,7 @@ export function Sidebar({
         )}
         isManuallyUnread={Boolean(ctxMenu && ctxMenu.topic.id === manuallyUnreadTopicId)}
         onClose={closeTopicContextMenu}
-        onTogglePin={onTogglePin}
+        onTogglePin={handleTogglePinSafe}
         onStartRename={startRenameTopic}
         onSpawnSubtopic={onSpawnSubtopic}
         onDetachTopic={onDetachTopic}

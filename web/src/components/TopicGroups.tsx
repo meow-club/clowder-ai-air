@@ -285,6 +285,8 @@ export function useTopicGroups(
     closed: boolean,
     toggle: () => void,
     children: React.ReactNode,
+    pinnedCount = 0,
+    onJumpToPinned?: () => void,
   ) {
     return (
       <div key={name} className="tg-section">
@@ -311,12 +313,12 @@ export function useTopicGroups(
           >
             <button type="button" onClick={toggle} aria-expanded={!closed}>
               <ChevronRight
-                size={13}
-                style={{ transform: closed ? "" : "rotate(90deg)" }}
+                size={11}
+                className={`tg-twisty${closed ? "" : " is-open"}`}
               />
-              <FolderOpen size={14} />
-              <span title={name}>{name}</span>
-              {topics.length}
+              <FolderOpen size={13} className="tg-ico" />
+              <span className="tg-name" title={name}>{name}</span>
+              <span className="sb-count">{topics.length}</span>
             </button>
             {actions(project, name)}
           </div>
@@ -324,6 +326,15 @@ export function useTopicGroups(
         {!closed &&
           (topics.length ? (
             <div className="tg-members">{children}</div>
+          ) : pinnedCount > 0 ? (
+            <div className="tg-all-pinned-note">
+              <span>{L(`${pinnedCount} 个会话已置顶`, `${pinnedCount} pinned`)}</span>
+              {onJumpToPinned && (
+                <button type="button" className="tg-all-pinned-link" onClick={onJumpToPinned}>
+                  {L("查看置顶", "View pinned")}
+                </button>
+              )}
+            </div>
           ) : (
             <button
               type="button"

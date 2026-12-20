@@ -168,10 +168,17 @@ export function getPrimaryProjectId(topic: Topic): string {
     : NO_PROJECT_GROUP_ID;
 }
 
+export interface SidebarProjectSection {
+  name: string;
+  topics: Topic[];
+  pinnedCount: number;
+}
+
 export interface SidebarProjectGroup {
   id: string;
   name: string;
   count: number;
+  pinnedCount: number;
   hasWorking: boolean;
   hasUrgent: boolean;
   hasActiveTopic: boolean;
@@ -180,7 +187,7 @@ export interface SidebarProjectGroup {
   latestCreatedAt: string;
   collapsed: boolean;
   project?: Topic["projects"][number];
-  sections: {name: string; topics: Topic[]}[];
+  sections: SidebarProjectSection[];
   tree: BuiltSidebarTree;
 }
 
@@ -188,6 +195,7 @@ export interface BuildProjectGroupsOptions {
   sortBy: TopicSortBy;
   projectOrder: string[];
   projects?: Topic["projects"];
+  pinnedTopics?: Topic[];
   hideEmpty?: boolean;
   collapsedProjectIds: Record<string, boolean>;
   collapsedParentIds: Record<string, boolean>;
@@ -195,9 +203,70 @@ export interface BuildProjectGroupsOptions {
 }
 
 /**
+ * Splits a topic list into globally pinned (non-archived, ordered by sortOrder ASC)
+ * and remaining topics without mutating the input array.
+ */
+export function splitPinnedTopics(
+  topics: Topic[],
+  sortBy: TopicSortBy = "activity",
+): { pinnedItems: Topic[]; regularItems: Topic[] } {
+  const pinnedItems: Topic[] = [];
+  const regularItems: Topic[] = [];
+  for (const t of topics) {
+    if (t.pinned && !t.archived) pinnedItems.push(t);
+    else regularItems.push(t);
+  }
+  pinnedItems.sort((a, b) => compareTopicsBySort(a, b, sortBy));
+  return { pinnedItems, regularItems };
+}
+
+/**
+ * Smart on-demand origin hint policy for the global Pinned section:
+ * - Stay quiet single-line when every pinned topic belongs to the same primary project
+ *   and all titles are unique.
+ * - Show compact origin subtitle once pinned topics span multiple projects, contain an
+ *   unassigned topic, or share duplicate titles.
+ */
+export function shouldShowPinnedOriginHint(pinnedTopics: Topic[]): boolean {
+  if (pinnedTopics.length === 0) return false;
+  const projectIds = new Set<string>();
+  const titles = new Set<string>();
+  for (const t of pinnedTopics) {
+    const pid = getPrimaryProjectId(t);
+    if (pid === NO_PROJECT_GROUP_ID) return true;
+    projectIds.add(pid);
+    if (projectIds.size > 1) return true;
+    const normTitle = t.title.trim().toLowerCase();
+    if (normTitle && titles.has(normTitle)) return true;
+    titles.add(normTitle);
+  }
+  return false;
+}
+
+export function formatPinnedOriginInfo(topic: Topic): {
+  label: string;
+  extraCount: number;
+  tooltip: string;
+} {
+  const hasProject = topic.projects.length > 0 && Boolean(topic.projects[0]?.id);
+  const baseName = hasProject
+    ? topic.projects[0].name || topic.projects[0].id
+    : tr("未关联项目", "No Project");
+  const extraCount = hasProject ? Math.max(0, topic.projects.length - 1) : 0;
+  const groupName = topic.groupName?.trim() || "";
+  const label = groupName ? `${baseName} · ${groupName}` : baseName;
+  const fullProjects = hasProject
+    ? topic.projects.map((p) => p.name || p.id).join(" + ")
+    : tr("未关联项目", "No Project");
+  const tooltip = groupName ? `${fullProjects} · ${groupName}` : fullProjects;
+  return { label, extraCount, tooltip };
+}
+
+/**
  * Pure pipeline stage: Group -> Bucket 1-level Tree -> Sort.
  * - Topics are placed strictly under their primary project (projects[0]).
- * - Pinned topics remain anchored at the top of their own project group.
+ * - Pinned topics are passed separately via `opts.pinnedTopics` so counts reflect
+ *   only remaining unpinned topics while keeping all-pinned projects/groups reachable.
  * - Within each project group, tag/subtopic trees remain enabled with visual depth capped at 1.
  * - Unassigned topics gather in a quiet trailing "未关联项目" bucket.
  */
@@ -206,6 +275,19 @@ export function buildSidebarProjectGroups(
   opts: BuildProjectGroupsOptions,
 ): SidebarProjectGroup[] {
   const buckets = new Map<string, { name: string; topics: Topic[] }>();
+  const pinnedByProject = new Map<string, number>();
+  const pinnedBySection = new Map<string, number>();
+
+  for (const t of opts.pinnedTopics ?? []) {
+    if (t.archived) continue;
+    const pid = getPrimaryProjectId(t);
+    pinnedByProject.set(pid, (pinnedByProject.get(pid) ?? 0) + 1);
+    const gname = t.groupName?.trim() || "";
+    if (gname) {
+      const skey = `${pid}::${gname}`;
+      pinnedBySection.set(skey, (pinnedBySection.get(skey) ?? 0) + 1);
+    }
+  }
 
   for (const t of topics) {
     const pid = getPrimaryProjectId(t);
@@ -223,7 +305,10 @@ export function buildSidebarProjectGroups(
 
   if (!opts.hideEmpty) {
     for (const p of opts.projects ?? []) {
-      if (p.topicGroups?.length && !buckets.has(p.id)) buckets.set(p.id, {name:p.name,topics:[]});
+      const hasPinned = (pinnedByProject.get(p.id) ?? 0) > 0;
+      if ((p.topicGroups?.length || hasPinned) && !buckets.has(p.id)) {
+        buckets.set(p.id, { name: p.name, topics: [] });
+      }
     }
   }
   const orderRank = new Map<string, number>();
@@ -257,13 +342,19 @@ export function buildSidebarProjectGroups(
       }
     }
 
-    const project = opts.projects?.find(p=>p.id===id) ?? bucket.topics[0]?.projects[0];
+    const project = opts.projects?.find((p) => p.id === id) ?? bucket.topics[0]?.projects[0];
     const names = project?.topicGroups ?? [];
-    const sections = names.map(name => ({
-      name, topics: bucket.topics.filter(t => t.groupName === name).sort((a,b) => compareTopicsBySort(a,b,opts.sortBy)),
-    })).filter(section => !opts.hideEmpty || section.topics.length);
+    const sections = names
+      .map((name) => ({
+        name,
+        topics: bucket.topics
+          .filter((t) => t.groupName === name)
+          .sort((a, b) => compareTopicsBySort(a, b, opts.sortBy)),
+        pinnedCount: pinnedBySection.get(`${id}::${name}`) ?? 0,
+      }))
+      .filter((section) => !opts.hideEmpty || section.topics.length);
     const tree = buildSidebarTreeRows(
-      bucket.topics.filter(t => !t.groupName || !names.includes(t.groupName)),
+      bucket.topics.filter((t) => !t.groupName || !names.includes(t.groupName)),
       opts.collapsedParentIds,
       opts.activeTopicId,
       {
@@ -275,8 +366,10 @@ export function buildSidebarProjectGroups(
     groups.push({
       id,
       name: bucket.name,
-      project, sections,
+      project,
+      sections,
       count: bucket.topics.length,
+      pinnedCount: pinnedByProject.get(id) ?? 0,
       hasWorking,
       hasUrgent,
       hasActiveTopic,

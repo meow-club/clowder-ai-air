@@ -8,10 +8,13 @@ import {
   canDragUnitInZone,
   collectReorderedTopicIdsForZone,
   computeSidebarViewMenuPosition,
+  formatPinnedOriginInfo,
   getPrimaryProjectId,
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
+  shouldShowPinnedOriginHint,
   SIDEBAR_VIEW_MENU_WIDTH,
+  splitPinnedTopics,
 } from "../src/lib/sidebarView.ts";
 import { applyManualTopicOrder, compareTopicsBySort } from "../src/lib/topicFilter.ts";
 import { buildSidebarTreeRows } from "../src/lib/topicTree.ts";
@@ -82,7 +85,7 @@ test("primary project grouping places M:N topics once under projects[0] and unas
   );
 });
 
-test("project groups keep pinned topics at the top of each project and cap nested tree depth at 1", () => {
+test("project groups exclude extracted pinned topics from counts and cap nested tree depth at 1", () => {
   const root = makeTopic({
     id: "a-root",
     projects: [P_A],
@@ -120,7 +123,18 @@ test("project groups keep pinned topics at the top of each project and cap neste
     lastActivityAt: "2026-12-17T00:00:00Z",
   });
 
-  const groups = buildSidebarProjectGroups([root, mid, deepChild, pinnedInA, pinnedInB], {
+  const { pinnedItems, regularItems } = splitPinnedTopics(
+    [root, mid, deepChild, pinnedInA, pinnedInB],
+    "activity",
+  );
+  assert.deepEqual(
+    pinnedItems.map((t) => t.id),
+    ["a-pin", "b-pin"],
+  );
+
+  const groups = buildSidebarProjectGroups(regularItems, {
+    projects: [P_A, P_B],
+    pinnedTopics: pinnedItems,
     sortBy: "activity",
     projectOrder: [],
     collapsedProjectIds: { "p-heinote": true },
@@ -130,9 +144,10 @@ test("project groups keep pinned topics at the top of each project and cap neste
   const groupA = groups.find((g) => g.id === "p-clowder")!;
   const groupB = groups.find((g) => g.id === "p-heinote")!;
 
-  // Pinned topic stays at top of its own project group, not pulled out globally.
-  assert.equal(groupA.tree.units[0].topic?.id, "a-pin");
-  assert.equal(groupA.tree.units[1].kind, "branch");
+  // Pinned topics are extracted into the global Pinned section; project counts remain exclusive.
+  assert.equal(groupA.count, 3);
+  assert.equal(groupA.pinnedCount, 1);
+  assert.equal(groupA.tree.units[0].kind, "branch");
   assert.equal(groupA.hasWorking, true);
 
   // Visual depth inside project group is strictly capped at 1 even for multi-level subtopics.
@@ -140,10 +155,24 @@ test("project groups keep pinned topics at the top of each project and cap neste
   assert.ok(deepRow);
   assert.equal(deepRow.visualDepth, 1);
 
-  // Collapsed project retains urgent badge metadata.
+  // All-pinned project B stays visible in normal mode with count=0, pinnedCount=1, and no leaked urgent dot.
   assert.equal(groupB.collapsed, true);
-  assert.equal(groupB.hasUrgent, true);
-  assert.equal(groupB.tree.units[0].topic?.id, "b-pin");
+  assert.equal(groupB.count, 0);
+  assert.equal(groupB.pinnedCount, 1);
+  assert.equal(groupB.hasUrgent, false);
+  assert.equal(groupB.tree.units.length, 0);
+
+  // During search/filter (hideEmpty: true), project B with 0 unpinned matches is hidden.
+  const filteredGroups = buildSidebarProjectGroups(regularItems, {
+    projects: [P_A, P_B],
+    pinnedTopics: pinnedItems,
+    hideEmpty: true,
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: {},
+    collapsedParentIds: {},
+  });
+  assert.equal(filteredGroups.some((g) => g.id === "p-heinote"), false);
 });
 
 test("manual sort freezes unpinned topic order on new activity and honors projectOrder", () => {
@@ -407,14 +436,93 @@ test("manual groups keep empty and single-topic sections without duplicating row
   assert.equal(buildSidebarProjectGroups([topic], {...opts,hideEmpty:true})[0].sections.length,1);
 });
 
-test("manual sections honor pinned topics and the selected sort",()=>{
- const project={...P_A,topicGroups:["A"]};
- const pool=["first","new","pin"].map((id,i)=>makeTopic({id,projects:[project],groupName:"A",pinned:i===2,sortOrder:i,createdAt:"2026-12-0"+(i+1)+"T00:00:00Z"}));
- const order=(sortBy:"manual"|"created")=>buildSidebarProjectGroups(pool,{sortBy,projectOrder:[],collapsedProjectIds:{},collapsedParentIds:{}})[0].sections[0].topics.map(t=>t.id);
- assert.deepEqual(order("created"),["pin","new","first"]);
- assert.deepEqual(order("manual"),["pin","first","new"]);
+test("manual sections track pinnedCount separately from unpinned members and honor selected sort", () => {
+  const project = { ...P_A, topicGroups: ["PinnedOnly", "Mixed", "Empty"] };
+  const pool = [
+    makeTopic({ id: "first", projects: [project], groupName: "Mixed", sortOrder: 1, createdAt: "2026-12-01T00:00:00Z" }),
+    makeTopic({ id: "new", projects: [project], groupName: "Mixed", sortOrder: 2, createdAt: "2026-12-02T00:00:00Z" }),
+    makeTopic({ id: "pin-only", projects: [project], groupName: "PinnedOnly", pinned: true, sortOrder: 0, createdAt: "2026-12-03T00:00:00Z" }),
+    makeTopic({ id: "pin-mixed", projects: [project], groupName: "Mixed", pinned: true, sortOrder: 1, createdAt: "2026-12-04T00:00:00Z" }),
+  ];
+  const { pinnedItems, regularItems } = splitPinnedTopics(pool, "activity");
+  const build = (sortBy: "manual" | "created") =>
+    buildSidebarProjectGroups(regularItems, {
+      projects: [project],
+      pinnedTopics: pinnedItems,
+      sortBy,
+      projectOrder: [],
+      collapsedProjectIds: {},
+      collapsedParentIds: {},
+    })[0];
+
+  assert.deepEqual(build("created").sections.find((s) => s.name === "Mixed")?.topics.map((t) => t.id), ["new", "first"]);
+  assert.deepEqual(build("manual").sections.find((s) => s.name === "Mixed")?.topics.map((t) => t.id), ["first", "new"]);
+  assert.equal(build("manual").sections.find((s) => s.name === "PinnedOnly")?.topics.length, 0);
+  assert.equal(build("manual").sections.find((s) => s.name === "PinnedOnly")?.pinnedCount, 1);
+  assert.equal(build("manual").sections.find((s) => s.name === "Empty")?.pinnedCount, 0);
+  assert.equal(build("manual").count, 2);
+  assert.equal(build("manual").pinnedCount, 2);
 });
-test("batch moves include selections hidden by search and exclude other projects",()=>{
- const a=makeTopic({id:"a",projects:[P_A]}),b=makeTopic({id:"b",projects:[P_A]}),other=makeTopic({id:"c",projects:[P_B]});
- assert.deepEqual(selectedGroupTopics([a,b,other],P_A.id,["a","b","c"]),[a,b]);
+
+test("splitPinnedTopics excludes archived items and keeps pinned items in global sortOrder ASC without duplicates", () => {
+  const p2 = makeTopic({ id: "p2", pinned: true, sortOrder: 2, status: "working", lastActivityAt: "2026-12-19T12:00:00Z" });
+  const p1 = makeTopic({ id: "p1", pinned: true, sortOrder: 1, status: "idle", lastActivityAt: "2026-12-10T00:00:00Z" });
+  const arch = makeTopic({ id: "arch", pinned: true, archived: true, sortOrder: 0 });
+  const reg = makeTopic({ id: "reg", pinned: false, status: "working" });
+
+  const { pinnedItems, regularItems } = splitPinnedTopics([p2, arch, reg, p1], "activity");
+  assert.deepEqual(pinnedItems.map((t) => t.id), ["p1", "p2"]);
+  assert.deepEqual(regularItems.map((t) => t.id), ["arch", "reg"]);
+  assert.equal(regularItems.some((t) => t.pinned && !t.archived), false);
+});
+
+test("smart pinned origin hint stays quiet for single project unique titles and activates otherwise", () => {
+  const a1 = makeTopic({ id: "a1", title: "Alpha", projects: [P_A], pinned: true, groupName: "Main" });
+  const a2 = makeTopic({ id: "a2", title: "Beta", projects: [P_A], pinned: true });
+  const dup = makeTopic({ id: "a3", title: "alpha", projects: [P_A], pinned: true });
+  const b1 = makeTopic({ id: "b1", title: "Gamma", projects: [P_B], pinned: true });
+  const solo = makeTopic({ id: "s1", title: "Solo", projects: [], pinned: true });
+  const multi = makeTopic({ id: "m1", title: "Multi", projects: [P_A, P_B], pinned: true });
+
+  assert.equal(shouldShowPinnedOriginHint([a1, a2]), false);
+  assert.equal(shouldShowPinnedOriginHint([a1, dup]), true);
+  assert.equal(shouldShowPinnedOriginHint([a1, b1]), true);
+  assert.equal(shouldShowPinnedOriginHint([a1, solo]), true);
+
+  assert.deepEqual(formatPinnedOriginInfo(a1), {
+    label: "clowder-ai-air · Main",
+    extraCount: 0,
+    tooltip: "clowder-ai-air · Main",
+  });
+  assert.deepEqual(formatPinnedOriginInfo(multi), {
+    label: "clowder-ai-air",
+    extraCount: 1,
+    tooltip: "clowder-ai-air + heinote",
+  });
+  assert.deepEqual(formatPinnedOriginInfo(solo), {
+    label: "未关联项目",
+    extraCount: 0,
+    tooltip: "未关联项目",
+  });
+});
+
+test("native parent-child tree degrades cleanly when parent or child is extracted as pinned", () => {
+  const parent = makeTopic({ id: "parent", projects: [P_A], pinned: true, sortOrder: 1 });
+  const child = makeTopic({ id: "child", projects: [P_A], sourceTopicId: "parent", pinned: false });
+  const { regularItems: afterParentPin } = splitPinnedTopics([parent, child], "activity");
+  const treeWithPinnedParent = buildSidebarTreeRows(afterParentPin, {}, null, { sortBy: "activity" });
+  assert.deepEqual(treeWithPinnedParent.rows.map((r) => [r.topic.id, r.hasChildren]), [["child", false]]);
+
+  const parent2 = makeTopic({ id: "parent2", projects: [P_A], pinned: false });
+  const child2 = makeTopic({ id: "child2", projects: [P_A], sourceTopicId: "parent2", pinned: true, sortOrder: 1 });
+  const { regularItems: afterChildPin } = splitPinnedTopics([parent2, child2], "activity");
+  const treeWithPinnedChild = buildSidebarTreeRows(afterChildPin, {}, null, { sortBy: "activity" });
+  assert.deepEqual(treeWithPinnedChild.rows.map((r) => [r.topic.id, r.hasChildren]), [["parent2", false]]);
+});
+
+test("batch moves include selections hidden by search and exclude other projects", () => {
+  const a = makeTopic({ id: "a", projects: [P_A] });
+  const b = makeTopic({ id: "b", projects: [P_A] });
+  const other = makeTopic({ id: "c", projects: [P_B] });
+  assert.deepEqual(selectedGroupTopics([a, b, other], P_A.id, ["a", "b", "c"]), [a, b]);
 });

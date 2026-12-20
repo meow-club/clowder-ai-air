@@ -51,15 +51,19 @@
 .tg-head,
 .tg-empty,
 .tg-rows label {
-  min-height: 32px;
+  min-height: 29px;
   padding: 0 6px;
   border-radius: 6px;
+}
+.tg-head {
+  height: 29px;
+  gap: 4px;
 }
 .tg-head:hover,
 .tg-rows label:hover {
   background: var(--hairline);
 }
-.tg-head span,
+.tg-head .tg-name,
 .tg-tip span,
 .tg-rows span,
 .tg-panel span {
@@ -70,7 +74,55 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tg-more,
+.tg-head .tg-name {
+  font-size: 0.89286rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+.tg-ico {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.tg-twisty {
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: transform 110ms ease;
+}
+.tg-twisty.is-open {
+  transform: rotate(90deg);
+}
+.tg-more {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  padding: 0;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--ink-3);
+}
+.tg-more:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+.tg-all-pinned-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 8px 4px 20px;
+  font-size: 0.78571rem;
+  color: var(--ink-3);
+}
+.tg-all-pinned-link {
+  font-size: 0.78571rem;
+  font-weight: 500;
+  color: var(--blue);
+  padding: 0;
+  background: transparent;
+}
+.tg-all-pinned-link:hover {
+  text-decoration: underline;
+}
 .tg-empty,
 .tg-tip {
   color: var(--ink-2);
@@ -144,6 +196,7 @@
 }
 .tg-head button:first-child {
   overflow: hidden;
+  gap: 4px;
 }
 
 .tg-members {

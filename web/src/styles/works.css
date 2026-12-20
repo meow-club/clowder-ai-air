@@ -16,7 +16,7 @@
 
 .sb-nav-item {
   height: 32px;
-  padding: 0 8px;
+  padding: 0 6px 0 8px;
   border-radius: 7px;
   display: flex;
   align-items: center;

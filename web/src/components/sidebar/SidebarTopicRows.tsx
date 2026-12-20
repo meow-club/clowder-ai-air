@@ -59,17 +59,25 @@ export interface SidebarRowContext {
   onToggleParentCollapsed: (parentId: string) => void;
 }
 
+export interface PinnedOriginMeta {
+  label: string;
+  extraCount: number;
+  tooltip: string;
+}
+
 export function SidebarTopicRow({
   topic: t,
   urgentStyle,
   unitDrag,
   showMultiProjectHint = false,
+  pinnedOrigin,
   ctx,
 }: {
   topic: Topic;
   urgentStyle: boolean;
   unitDrag?: UnitDragMeta;
   showMultiProjectHint?: boolean;
+  pinnedOrigin?: PinnedOriginMeta;
   ctx: SidebarRowContext;
 }) {
   const { L } = useI18n();
@@ -131,6 +139,7 @@ export function SidebarTopicRow({
     return (
       <div
         className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
+        title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
         onClick={() => ctx.onSelectTopic(t.id)}
         onContextMenu={(e) => ctx.onOpenContextMenu(e, t)}
       >
@@ -176,6 +185,14 @@ export function SidebarTopicRow({
         <div className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}>
           {t.needsReplyNote || t.statusNote || st.label}
         </div>
+        {pinnedOrigin && (
+          <div className="topic-row-origin" title={pinnedOrigin.tooltip}>
+            <span className="topic-row-origin-txt">{pinnedOrigin.label}</span>
+            {pinnedOrigin.extraCount > 0 && (
+              <span className="topic-row-multi-proj">+{pinnedOrigin.extraCount}</span>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -183,7 +200,8 @@ export function SidebarTopicRow({
   return (
     <div
       data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
-      className={`topic-row is-compact${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+      className={`topic-row is-compact${pinnedOrigin ? " has-origin" : ""}${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+      title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
       onPointerDown={
         isDraggable
           ? (e) =>
@@ -314,6 +332,14 @@ export function SidebarTopicRow({
           )}
         </div>
       </div>
+      {pinnedOrigin && (
+        <div className="topic-row-origin" title={pinnedOrigin.tooltip}>
+          <span className="topic-row-origin-txt">{pinnedOrigin.label}</span>
+          {pinnedOrigin.extraCount > 0 && (
+            <span className="topic-row-multi-proj">+{pinnedOrigin.extraCount}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
