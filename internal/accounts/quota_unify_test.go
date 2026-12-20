@@ -34,8 +34,9 @@ func TestClaudeQuotaDoesNotMultiplyOnePercentToHundredAndRefreshesOn401(t *testi
 			}
 			// 1.0 means 1% used (0..100 scale), NOT 100%!
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"five_hour": map[string]any{"utilization": 1.0, "resets_at": time.Now().Add(4 * time.Hour).UTC().Format(time.RFC3339)},
-				"seven_day": map[string]any{"utilization": 0.5, "resets_at": time.Now().Add(6 * 24 * time.Hour).UTC().Format(time.RFC3339)},
+				"extra_usage": map[string]any{"is_enabled": true, "used_credits": 2500, "monthly_limit": 10000, "currency": "USD"},
+				"five_hour":   map[string]any{"utilization": 1.0, "resets_at": time.Now().Add(4 * time.Hour).UTC().Format(time.RFC3339)},
+				"seven_day":   map[string]any{"utilization": 0.5, "resets_at": time.Now().Add(6 * 24 * time.Hour).UTC().Format(time.RFC3339)},
 			})
 		default:
 			http.NotFound(w, r)
@@ -71,8 +72,8 @@ func TestClaudeQuotaDoesNotMultiplyOnePercentToHundredAndRefreshesOn401(t *testi
 	if view.Lapsed != "" {
 		t.Fatalf("standby account should NOT be marked lapsed after successful refresh, got %q", view.Lapsed)
 	}
-	if view.Quota == nil || len(view.Quota.Windows) < 2 {
-		t.Fatalf("expected 2 quota windows, got %+v", view.Quota)
+	if view.Quota == nil || len(view.Quota.Windows) != 3 || view.Quota.Windows[2].UsedPercent != 25 {
+		t.Fatalf("expected 2 quota windows and extra credits, got %+v", view.Quota)
 	}
 	if view.Quota.Windows[0].UsedPercent != 1.0 {
 		t.Fatalf("expected 1%% used (1.0), NOT 100%%, got %.1f", view.Quota.Windows[0].UsedPercent)
@@ -287,7 +288,20 @@ func TestClaudePassiveHostOnlyAndRateLimitKeepsTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.ObserveClaudeRateLimit(clowderruntime.ClaudeRateLimitInfo{RateLimitType: "five_hour", Utilization: 0.32})
+	observe := m.BindClaudeRateLimit(ctx)
+	if observe == nil {
+		t.Fatal("missing host observer")
+	}
+	observe(clowderruntime.ClaudeRateLimitInfo{RateLimitType: "five_hour", Utilization: 0.32})
+	active := true
+	observe(clowderruntime.ClaudeRateLimitInfo{IsUsingOverage: &active})
+	for _, a := range m.Snapshot().Accounts {
+		if a.ID == host.ID && (a.Quota == nil || len(a.Quota.Windows) != 2 || a.Quota.Windows[1].Display == "") {
+			t.Fatal("overage not visible")
+		}
+	}
+	active = false
+	observe(clowderruntime.ClaudeRateLimitInfo{IsUsingOverage: &active})
 	var stamp *time.Time
 	for _, a := range m.Snapshot().Accounts {
 		if a.ID == standby.ID && a.Quota != nil && len(a.Quota.Windows) > 0 {
@@ -306,6 +320,29 @@ func TestClaudePassiveHostOnlyAndRateLimitKeepsTimestamp(t *testing.T) {
 	a, err := m.ProbeQuota(ctx, host.ID)
 	if err != nil || a.Quota == nil || a.Quota.Error == "" || a.Quota.ReadAt == nil || !a.Quota.ReadAt.Equal(*stamp) || len(a.Quota.Windows) != 1 || a.Quota.Windows[0].UsedPercent != 32 {
 		t.Fatalf("lost last reading: %+v %v", a.Quota, err)
+	}
+	if err := os.WriteFile(m.claudeProfilePathFn(), []byte(`{"oauthAccount":{"emailAddress":"other@example.com"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := m.ListFresh(ctx)
+	var switched string
+	for _, a := range next.Accounts {
+		if a.Adapter == AdapterClaude && a.Active {
+			switched = a.ID
+		}
+	}
+	if switched == "" || switched == host.ID {
+		t.Fatal("expected new host")
+	}
+	observe(clowderruntime.ClaudeRateLimitInfo{RateLimitType: "five_hour", Utilization: 0.88})
+	for _, a := range m.Snapshot().Accounts {
+		if a.Quota != nil {
+			for _, w := range a.Quota.Windows {
+				if w.UsedPercent == 88 {
+					t.Fatal("late event crossed a switch")
+				}
+			}
+		}
 	}
 }
 
@@ -360,4 +397,105 @@ func TestCodexQuota401PersistsRotatedCredentials(t *testing.T) {
 		return
 	}
 	t.Fatal("missing Codex account")
+}
+
+func TestClaudeEnterpriseUsageBased(t *testing.T) {
+	for _, profile := range []string{`{"seatTier":"enterprise_usage_based"}`, `{"billingType":"usage_based"}`} {
+		m, _, _, _ := newIsolatedTestManager(t)
+		m.claudeBaseURL = "http://127.0.0.1:0"
+		q, lapsed := (claudeDriver{}).ProbeQuota(context.Background(), m, Account{Auth: json.RawMessage(`{"claudeAiOauth":{"accessToken":"enterprise"}}`), Profile: json.RawMessage(profile)}, true, time.Now())
+		if lapsed || q.Error != "" || len(q.Windows) != 1 || q.Windows[0].Display == "" {
+			t.Fatalf("usage-based account: %+v", q)
+		}
+	}
+}
+
+func TestGrokQuota401Refresh(t *testing.T) {
+	m, _, _, _ := newIsolatedTestManager(t)
+	dir := t.TempDir()
+	m.grokHomeFn = func() string { return dir }
+	t.Setenv("GROK_BIN_DIR", dir)
+	for _, name := range []string{"grok", "grok.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("stub"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "auth.json")
+	original := []byte(`{"https://auth.x.ai::cid":{"key":"stale-tok","email":"g@x.ai"}}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		if len(args) == 0 || args[0] != "models" {
+			return nil, nil, os.ErrNotExist
+		}
+		return nil, nil, os.WriteFile(path, []byte(`{"https://auth.x.ai::cid":{"key":"fresh-tok","email":"g@x.ai"}}`), 0600)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fresh-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"config": map[string]any{"currentPeriod": map[string]any{"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)}, "creditUsagePercent": 22.5}})
+	}))
+	defer srv.Close()
+	m.grokBaseURL = srv.URL
+	q, lapsed := (grokDriver{}).ProbeQuota(context.Background(), m, Account{Auth: original}, true, time.Now())
+	if lapsed || q.Error != "" || len(q.Windows) == 0 || q.Windows[0].UsedPercent != 22.5 || !strings.Contains(string(q.UpdatedAuth), "fresh-tok") {
+		t.Fatalf("failed to refresh: %+v", q.Windows)
+	}
+}
+
+func TestBatchRetainsRawHistoryAndResetsElapsedViews(t *testing.T) {
+	m, _, _, _ := newIsolatedTestManager(t)
+	ctx := context.Background()
+	var ids []string
+	for _, name := range []string{"first", "second"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "auth.json"), makeCodexAuthJSON(name+"@example.com", "pro", name, name, ""), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a, err := m.ImportFromIsolatedDir(ctx, AdapterCodex, dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":83,"limit_window_seconds":18000,"reset_at":1600000000}}}`))
+	}))
+	defer srv.Close()
+	m.codexBaseURL = srv.URL
+	updates := make(chan []AccountView, 2)
+	m.SetQuotaObserver(func(_ context.Context, batch []AccountView) { updates <- batch })
+	m.ProbeBatch(ctx, ids, true, 0)
+	select {
+	case batch := <-updates:
+		if len(batch) != 2 {
+			t.Fatalf("incomplete update: %d accounts", len(batch))
+		}
+		for _, a := range batch {
+			if a.Quota == nil || len(a.Quota.Windows) != 1 || a.Quota.Windows[0].UsedPercent != 83 {
+				t.Fatalf("missing raw history sample: %+v", a.Quota)
+			}
+		}
+	default:
+		t.Fatal("missing batch update")
+	}
+	snap := m.Snapshot()
+	for _, id := range ids {
+		found := false
+		for _, a := range snap.Accounts {
+			if a.ID != id {
+				continue
+			}
+			found = true
+			if a.Quota == nil || len(a.Quota.Windows) != 1 || a.Quota.Windows[0].UsedPercent != 0 || a.Quota.Windows[0].ResetsAt != nil {
+				t.Fatalf("elapsed window: %+v", a.Quota)
+			}
+		}
+		if !found {
+			t.Fatalf("missing account %s", id)
+		}
+	}
 }

@@ -239,3 +239,15 @@
 
 .quota-error-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .quota-error-actions button { flex: none; color: var(--blue); background: none; border: 0; cursor: pointer; }
+
+.usage-quota-section :is(.usage-sec-head, .usage-sec-title, .usage-sec-actions),
+.usage-quota-top, .usage-quota-right, .usage-quota-win-head,
+.usage-quota-win-nums, .usage-quota-foot, .quota-error-actions {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.usage-quota-card, .usage-quota-right, .usage-quota-win-nums {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

@@ -32,8 +32,9 @@ import (
 type Manager struct {
 	vaultPath           string
 	probeInFlight       map[string]*quotaFlight
-	quotaObserver       func(AccountView)
+	quotaObserver       func(context.Context, []AccountView)
 	directQuotaObserver func(usage.QuotaCard)
+	goKeyFlights        map[string]*goKeyFlight
 
 	mu                  sync.Mutex
 	quotas              map[string]AccountQuota
@@ -691,7 +692,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh, snapshot bool) ListSna
 		time.Since(m.liveSyncedAt) < m.liveSyncTTL &&
 		m.liveSyncSpecSig == sig &&
 		m.cachedLiveIDs != nil
-	if snapshot || useCached {
+	if (snapshot && m.cachedLiveIDs != nil) || useCached {
 		liveIDs = make(map[string]string, len(m.cachedLiveIDs))
 		for k, val := range m.cachedLiveIDs {
 			liveIDs[k] = val
@@ -742,7 +743,10 @@ func (m *Manager) list(ctx context.Context, forceRefresh, snapshot bool) ListSna
 	}
 	probesCopy := m.copyProviderProbesLocked()
 	m.mu.Unlock()
-	m.notifySwitchAdapters(changedAdapters)
+	// Cold snapshots discover identity only. Switch hooks also schedule network probes.
+	if !snapshot {
+		m.notifySwitchAdapters(changedAdapters)
+	}
 
 	views := make([]AccountView, 0, len(v.Accounts))
 	for _, a := range v.Accounts {
@@ -792,6 +796,14 @@ func toAccountView(a Account, active bool, q AccountQuota) AccountView {
 	var qPtr *AccountQuota
 	if q.ReadAt != nil || len(q.Windows) > 0 || q.Error != "" {
 		cp := q
+		now := time.Now()
+		cp.Windows = append([]QuotaWindow(nil), q.Windows...)
+		for i, w := range q.Windows {
+			if w.ResetsAt != nil && !w.ResetsAt.After(now) {
+				cp.Windows[i].UsedPercent = 0
+				cp.Windows[i].ResetsAt = nil
+			}
+		}
 		qPtr = &cp
 	}
 	plan := a.Plan
@@ -1309,7 +1321,7 @@ func (m *Manager) SetDirectQuotaObserver(fn func(usage.QuotaCard)) {
 	m.directQuotaObserver = fn
 }
 
-func (m *Manager) SetQuotaObserver(fn func(AccountView)) {
+func (m *Manager) SetQuotaObserver(fn func(context.Context, []AccountView)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.quotaObserver = fn
@@ -1330,6 +1342,9 @@ func (m *Manager) ProbeBatch(ctx context.Context, ids []string, force bool, ttl 
 // Reserve all targets before starting network I/O. Only the owner of each
 // flight commits its result, so overlapping batches can wait without deadlock.
 func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, ttl time.Duration) (AccountView, error) {
+	if err := ctx.Err(); err != nil {
+		return AccountView{}, err
+	}
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	live, adapters, changed := m.syncLiveLocked(ctx, &v)
@@ -1370,86 +1385,11 @@ func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, t
 	}
 	m.mu.Unlock()
 	m.notifySwitchAdapters(adapters)
-	var wg sync.WaitGroup
-	for _, j := range jobs {
-		wg.Add(1)
-		go func() { defer wg.Done(); j.q, j.lapsed = j.drv.ProbeQuota(ctx, m, j.acc, j.active, time.Now().UTC()) }()
-	}
-	wg.Wait()
 	if len(jobs) > 0 {
-		m.mu.Lock()
-		v = m.readVaultLocked()
 		for _, j := range jobs {
-			i := findAccountIndex(v.Accounts, j.acc.ID, "")
-			if i < 0 {
-				j.err = fmt.Errorf("未找到账号 %q", j.acc.ID)
-				continue
-			}
-			acc, q, markLapsed := j.acc, j.q, j.lapsed
-			now := time.Now().UTC()
-			updatedAuth := q.UpdatedAuth
-			q.UpdatedAuth = nil
-			if len(bytes.TrimSpace(updatedAuth)) > 0 {
-				v.Accounts[i].Auth = updatedAuth
-				v.Accounts[i].UpdatedAt = now
-			}
-			if em := strings.TrimSpace(q.Email); em != "" && strings.Contains(em, "@") {
-				if strings.TrimSpace(v.Accounts[i].Email) == "" {
-					v.Accounts[i].Email = em
-				}
-				if strings.HasPrefix(v.Accounts[i].User, v.Accounts[i].Adapter+"-") {
-					v.Accounts[i].User = em
-				}
-			}
-			if markLapsed {
-				v.Accounts[i].Lapsed = q.Error
-			} else if q.Error == "" {
-				v.Accounts[i].Lapsed = ""
-				if q.Plan != "" {
-					v.Accounts[i].Plan = q.Plan
-				}
-				if q.Until != nil {
-					v.Accounts[i].Until = q.Until
-				}
-			}
-			if q.Error != "" && !markLapsed {
-				if prev, had := m.quotas[acc.ID]; had && (len(prev.Windows) > 0 || prev.Balance != "") && len(q.Windows) == 0 {
-					prev.Error = q.Error
-					q = prev
-				}
-			}
-			qPersist := q
-			qPersist.UpdatedAuth = nil
-			v.Accounts[i].LastQuota = &qPersist
-
-			m.quotas[acc.ID] = q
-			j.acc = v.Accounts[i]
-			j.view = toAccountView(j.acc, j.active, q)
+			waits = append(waits, j.quotaFlight)
 		}
-		writeErr := m.writeVaultLocked(v)
-		observe := m.quotaObserver
-		for _, j := range jobs {
-			if j.err == nil {
-				j.err = writeErr
-			}
-			delete(m.probeInFlight, j.acc.ID)
-			close(j.done)
-		}
-		m.mu.Unlock()
-		for _, j := range jobs {
-			view, err = j.view, j.err
-			if err != nil {
-				continue
-			}
-			if len(j.q.UpdatedAuth) > 0 && j.active {
-				if _, cur := j.drv.ReadLive(ctx, m); cur == j.acc.ID {
-					_ = j.drv.WriteLive(ctx, m, j.acc)
-				}
-			}
-			if observe != nil {
-				observe(view)
-			}
-		}
+		go m.runQuotaJobs(ctx, jobs)
 	}
 	for _, f := range waits {
 		select {
@@ -1460,6 +1400,106 @@ func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, t
 		}
 	}
 	return view, err
+}
+
+// Each caller can leave independently. A shared probe has its own deadline.
+func (m *Manager) runQuotaJobs(parent context.Context, jobs []*quotaJob) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), time.Minute)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		wg.Add(1)
+		go func() { defer wg.Done(); j.q, j.lapsed = j.drv.ProbeQuota(ctx, m, j.acc, j.active, time.Now().UTC()) }()
+	}
+	wg.Wait()
+
+	m.mu.Lock()
+	if ctx.Err() != nil {
+		for _, j := range jobs {
+			j.err = ctx.Err()
+			delete(m.probeInFlight, j.acc.ID)
+			close(j.done)
+		}
+		m.mu.Unlock()
+		return
+	}
+	v := m.readVaultLocked()
+	for _, j := range jobs {
+		i := findAccountIndex(v.Accounts, j.acc.ID, "")
+		if i < 0 {
+			j.err = fmt.Errorf("未找到账号 %q", j.acc.ID)
+			continue
+		}
+		acc, q, markLapsed := j.acc, j.q, j.lapsed
+		now := time.Now().UTC()
+		updatedAuth := q.UpdatedAuth
+		q.UpdatedAuth = nil
+		if len(bytes.TrimSpace(updatedAuth)) > 0 {
+			v.Accounts[i].Auth = updatedAuth
+			v.Accounts[i].UpdatedAt = now
+		}
+		if em := strings.TrimSpace(q.Email); em != "" && strings.Contains(em, "@") {
+			if strings.TrimSpace(v.Accounts[i].Email) == "" {
+				v.Accounts[i].Email = em
+			}
+			if strings.HasPrefix(v.Accounts[i].User, v.Accounts[i].Adapter+"-") {
+				v.Accounts[i].User = em
+			}
+		}
+		if markLapsed {
+			v.Accounts[i].Lapsed = q.Error
+		} else if q.Error == "" {
+			v.Accounts[i].Lapsed = ""
+			if q.Plan != "" {
+				v.Accounts[i].Plan = q.Plan
+			}
+			if q.Until != nil {
+				v.Accounts[i].Until = q.Until
+			}
+		}
+		if q.Error != "" && !markLapsed {
+			if prev, had := m.quotas[acc.ID]; had && (len(prev.Windows) > 0 || prev.Balance != "") && len(q.Windows) == 0 {
+				prev.Error = q.Error
+				q = prev
+			}
+		}
+		qPersist := q
+		qPersist.UpdatedAuth = nil
+		v.Accounts[i].LastQuota = &qPersist
+
+		m.quotas[acc.ID] = q
+		j.acc = v.Accounts[i]
+		j.view = toAccountView(j.acc, j.active, q)
+	}
+	writeErr := m.writeVaultLocked(v)
+	observe := m.quotaObserver
+	for _, j := range jobs {
+		if j.err == nil {
+			j.err = writeErr
+		}
+		delete(m.probeInFlight, j.acc.ID)
+	}
+	m.mu.Unlock()
+	var committed []AccountView
+	for _, j := range jobs {
+		if j.err != nil {
+			continue
+		}
+		if len(j.q.UpdatedAuth) > 0 && j.active {
+			if _, cur := j.drv.ReadLive(ctx, m); cur == j.acc.ID {
+				_ = j.drv.WriteLive(ctx, m, j.acc)
+			}
+		}
+		raw := j.view
+		raw.Quota = j.acc.LastQuota
+		committed = append(committed, raw)
+	}
+	if observe != nil && len(committed) > 0 {
+		observe(parent, committed)
+	}
+	for _, j := range jobs {
+		close(j.done)
+	}
 }
 
 func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {

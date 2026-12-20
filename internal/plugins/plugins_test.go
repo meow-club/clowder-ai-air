@@ -616,3 +616,20 @@ func TestLocalContentAndUnsupportedUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginQuotaHookCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		actions         []string
+		account, direct bool
+	}{
+		{[]string{"probe_quota"}, true, false},
+		{[]string{"fetch_usage"}, false, true},
+		{[]string{"probe_quota", "fetch_usage"}, true, true},
+	} {
+		p := loadedPlugin{Manifest: Manifest{ID: "quota-plugin", Accounts: &AccountsSpec{SupportsQuota: true}, Usage: &UsageSpec{Mode: "direct"}, Hook: &HookSpec{Command: []string{"quota-plugin"}, Actions: tc.actions}}}
+		cap := p.toAccountDriver().Capability(runtime.AdapterSpec{ID: p.Manifest.ID}, true)
+		if cap.SupportsQuota != tc.account || (p.toQuotaSpec().Probe != nil) != tc.direct {
+			t.Errorf("unexpected quota capabilities for %v", tc.actions)
+		}
+	}
+}

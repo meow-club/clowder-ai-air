@@ -28,3 +28,7 @@ export function focusQuotaCard(id: string) {
   card.animate([{ outline: "2px solid var(--blue)" }, { outline: "2px solid transparent" }], 2000);
   return true;
 }
+
+export function quotaTone(used: number) {
+  return used >= 90 ? "danger" : used >= 75 ? "warn" : "ok";
+}

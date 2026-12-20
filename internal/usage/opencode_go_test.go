@@ -54,7 +54,11 @@ func TestOpenCodeGoUsage(t *testing.T) {
 	if _, ok := qs.probeOpenCodeGo(ctx, now); ok {
 		t.Fatal("env-only 403 visible")
 	}
-	qs.SetAPIProviderKeyProvider(func(string) (string, string) { return "test", "" })
+	qs.SetBoundOpenCodeGo(func(ctx context.Context) (QuotaCard, bool) {
+		card, err := ProbeOpenCodeGoUsage(ctx, client, "", "test", now)
+		card.Error = OpenCodeGoErrorMessage(err)
+		return card, true
+	})
 	if c, ok := qs.probeOpenCodeGo(ctx, now); !ok || c.Error != OpenCodeGoErrorMessage(ErrGoEntitlement) {
 		t.Fatal(c)
 	}
@@ -72,7 +76,10 @@ func TestOpenCodeGoCredentialOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	qs.SetAPIProviderKeyProvider(func(string) (string, string) { return "vault", "" })
+	qs.SetBoundOpenCodeGo(func(ctx context.Context) (QuotaCard, bool) {
+		card, _ := ProbeOpenCodeGoUsage(ctx, qs.httpClient, "", "vault", time.Now())
+		return card, true
+	})
 	var auth string
 	qs.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		auth = req.Header.Get("Authorization")
@@ -86,7 +93,7 @@ func TestOpenCodeGoCredentialOrder(t *testing.T) {
 		}
 		switch want {
 		case "vault":
-			qs.SetAPIProviderKeyProvider(nil)
+			qs.SetBoundOpenCodeGo(nil)
 		case "pi":
 			if err := os.Remove(pi); err != nil {
 				t.Fatal(err)

@@ -1,4 +1,4 @@
-import type { UsageQuotaCard, UsageQuotaWindow, UsageQuotasResponse } from "./api.ts";
+import type { AccountsSnapshot, UsageQuotaCard, UsageQuotaWindow, UsageQuotasResponse } from "./api.ts";
 import { inferWindowSpanMs, quotaNotStarted } from "./quotaPace.ts";
 
 const HOUR = 3600000;
@@ -10,11 +10,27 @@ export type TrendRange = "cycle" | keyof typeof durations;
 const cardKey = (c: UsageQuotaCard) => c.accountId || [c.provider, c.account].join("|");
 const windowKey = (w: UsageQuotaWindow) => [w.group, w.name].join("|");
 
+function olderReading(previous?: string, incoming?: string) {
+  return previous && (!incoming || Date.parse(incoming) < Date.parse(previous));
+}
+
+export function mergeAccountReadings(prev: AccountsSnapshot | null, next: AccountsSnapshot) {
+  if (!prev) return next;
+  const old = new Map(prev.accounts.map(a => [a.id, a]));
+  const accounts = next.accounts.map(a => {
+    const last = old.get(a.id);
+    if (!last || !olderReading(last.quota?.readAt, a.quota?.readAt)) return a;
+    return { ...a, quota: last.quota, lapsed: last.lapsed };
+  });
+  return { ...next, accounts };
+}
+
 export function mergeQuotasPreservingHistory(prev: UsageQuotasResponse | null, next: UsageQuotasResponse) {
   if (!prev) return next;
   const old = new Map(prev.cards.map(c => [cardKey(c), c]));
   const cards = next.cards.map(c => {
     const previous = old.get(cardKey(c));
+    if (previous && olderReading(previous.readAt, c.readAt)) return previous;
     if (!previous || !c.windows?.length) return c;
     const windows = c.windows.map(w => {
       if (w.history?.length || w.display) return w;

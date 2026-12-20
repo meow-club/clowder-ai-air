@@ -252,6 +252,7 @@ func accountViewToQuotaCard(acc accounts.AccountView, provider, fallbackName str
 		Windows:   []usage.QuotaWindow{},
 	}
 	if acc.Lapsed != "" {
+		card.Lapsed = true
 		card.Error = "登录态已过期，请重新登录"
 	}
 	if acc.Quota != nil {

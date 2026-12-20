@@ -23,7 +23,8 @@ import {
   type Agent,
   type LoginFlowSnapshot,
 } from "../lib/api";
-import { focusQuotaCard, quotaTime, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
+import { mergeAccountReadings } from "../lib/quotaTrend";
+import { quotaTone, focusQuotaCard, quotaTime, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
 import { subscribeGlobalEvents } from "../lib/api";
 import { tr, useI18n } from "../lib/i18n";
 import {
@@ -36,11 +37,11 @@ import {
 } from "../lib/loginFlowView";
 import { openExternalLink } from "../lib/openRouter";
 import { computeQuotaPace } from "../lib/quotaPace";
-import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
+import { getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { AddAPIProviderForm, APIProviderWorkspace } from "./APIProviderWorkspace";
 import { ProviderGlyph } from "./ProviderGlyph";
-import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
+import { QuotaBar } from "./QuotaBar";
 import "./AccountsSettingsTab.css";
 import "./HarnessLoginModal.css";
 
@@ -104,11 +105,6 @@ function shortRailLabel(label: string): string {
   return label.replace(/\s*\(DSH\)$/, "");
 }
 
-function barTone(pct: number): QuotaBarTone {
-  if (pct >= 90) return "danger";
-  if (pct >= 70) return "warn";
-  return "ok";
-}
 
 function maxUsedPercent(acc: AccountView): number | null {
   const wins = acc.quota?.windows ?? [];
@@ -223,7 +219,7 @@ function QuotaDetails({ windows, compact = false }: { windows: AccountQuotaWindo
                     {textOnly ? w.display : pct}
                   </span>
                 </div>
-                {!textOnly && <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={barTone(w.usedPercent)} pace={pace} haloColor="var(--subtle)" />}
+                {!textOnly && <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={quotaTone(w.usedPercent)} pace={pace} haloColor="var(--subtle)" />}
               </div>
             );
           })}
@@ -247,7 +243,7 @@ function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
           {key.replace(/ models$/i, "").replace("Claude and GPT", "Claude & GPT")}
           {w.display && !w.usedPercent ? w.display : (
             <>
-              <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={barTone(w.usedPercent)} pace={null} />
+              <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={quotaTone(w.usedPercent)} pace={null} />
               <b>{remaining ? L("剩余 ", "Remaining ") : L("已用 ", "Used ")}{Math.round((remaining ? 100 - w.usedPercent : w.usedPercent) * 10) / 10}%</b>
             </>
           )}
@@ -313,7 +309,10 @@ export function AccountsSettingsTab({
   const autoOpenedFlowKeyRef = useRef("");
   const userToggledAddOutputRef = useRef(false);
 
-  const applySnap = useCallback((next: AccountsSnapshot) => {
+  const latestSnap = useRef(cachedSnap);
+  const applySnap = useCallback((incoming: AccountsSnapshot) => {
+    const next = mergeAccountReadings(latestSnap.current, incoming);
+    latestSnap.current = next;
     setCached(VIEW_CACHE_KEYS.accounts, next);
     setSnap(next);
   }, []);
@@ -328,12 +327,8 @@ export function AccountsSettingsTab({
   const loadAccounts = useCallback(
     async (preferAdapter?: string, forceRefresh = false) => {
       try {
-        const data = await fetchCached(
-          VIEW_CACHE_KEYS.accounts,
-          () => api.listAccounts(forceRefresh),
-          { force: true },
-        );
-        setSnap(data);
+        const data = await api.listAccounts(forceRefresh);
+        applySnap(data);
         const focus = pendingProvider.current;
         pendingProvider.current = undefined;
         if (focus?.kind === "add") {
@@ -364,7 +359,7 @@ export function AccountsSettingsTab({
         setLoading(false);
       }
     },
-    [],
+    [applySnap],
   );
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { focusQuotaCard, quotaTime, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
+import { quotaTone, focusQuotaCard, quotaTime, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -882,7 +882,7 @@ function OverviewTab({
     <>
       {/* Local Subscription Quotas (B part) */}
       {(cards.length > 0 || quotasLoading || onOpenAccountSettings) && (
-        <section>
+        <section className="usage-quota-section">
           <div className="usage-sec-head" style={{ marginBottom: 10 }}>
             <span className="usage-sec-title" style={{ cursor: "default" }}>
               {L("本机订阅额度", "Local Quotas")}
@@ -1485,7 +1485,7 @@ function QuotaCardView({
                 const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
                 const pctShown = showRemaining ? rem : Math.round(used * 10) / 10;
                 const fillPct = showRemaining ? rem : used;
-                const tone: QuotaBarTone = used >= 90 ? "danger" : used >= 75 ? "warn" : "ok";
+                const tone: QuotaBarTone = quotaTone(used);
                 const pace = computeQuotaPace(w, showRemaining, nowMs);
                 return (
                   <div key={`${sec.group}-${w.name}`} className="usage-quota-win" title={pace?.tooltip}>

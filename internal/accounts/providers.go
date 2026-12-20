@@ -997,6 +997,7 @@ func (m *Manager) probeProviderKey(ctx context.Context, providerID, keyID string
 			}
 		}
 	}
+	boundGo := prov.Preset == "opencode-go" && usage.IsOpenCodeGoURL(prov.BaseURL)
 	if matched.ID != "" {
 		start := time.Now()
 		var view AccountView
@@ -1019,12 +1020,20 @@ func (m *Manager) probeProviderKey(ctx context.Context, providerID, keyID string
 				probe.Status = fmt.Sprintf("连通 · %dms", probe.LatencyMs)
 			}
 		}
+	} else if boundGo {
+		var err error
+		probe, err = m.probeGoKey(ctx, prov, key, true)
+		if err != nil {
+			return APIProviderView{}, err
+		}
 	} else {
 		probe = m.probeProviderKeyHTTP(ctx, prov, key.APIKey)
 	}
 
 	m.mu.Lock()
-	m.providerProbes[providerKeyProbeCacheKey(providerID, keyID)] = probe
+	if !boundGo {
+		m.providerProbes[providerKeyProbeCacheKey(providerID, keyID)] = probe
+	}
 	v = m.readVaultLocked()
 	probes := m.copyProviderProbesLocked()
 	var latest APIProvider
@@ -1037,6 +1046,77 @@ func (m *Manager) probeProviderKey(ctx context.Context, providerID, keyID string
 	m.mu.Unlock()
 
 	return m.toProviderView(latest, probes), nil
+}
+
+type goKeyFlight struct {
+	done  chan struct{}
+	probe APIProviderKeyProbe
+}
+
+func (m *Manager) probeGoKey(ctx context.Context, p APIProvider, k APIProviderKey, fromSettings bool) (APIProviderKeyProbe, error) {
+	cacheKey := providerKeyProbeCacheKey(p.ID, k.ID)
+	m.mu.Lock()
+	if f := m.goKeyFlights[cacheKey]; f != nil {
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return APIProviderKeyProbe{}, ctx.Err()
+		case <-f.done:
+			return f.probe, nil
+		}
+	}
+	if m.goKeyFlights == nil {
+		m.goKeyFlights = make(map[string]*goKeyFlight)
+	}
+	f := &goKeyFlight{done: make(chan struct{})}
+	m.goKeyFlights[cacheKey] = f
+	m.mu.Unlock()
+	f.probe = m.probeProviderKeyHTTP(context.WithoutCancel(ctx), p, k.APIKey)
+	m.mu.Lock()
+	m.providerProbes[cacheKey] = f.probe
+	notify := m.directQuotaObserver
+	delete(m.goKeyFlights, cacheKey)
+	close(f.done)
+	m.mu.Unlock()
+	if fromSettings && notify != nil && f.probe.Error == "" {
+		if active, base := m.ActiveAPIProviderKey(p.Preset); active == k.APIKey && usage.IsOpenCodeGoURL(base) {
+			notify(goKeyCard(f.probe))
+		}
+	}
+	return f.probe, nil
+}
+
+func goKeyCard(probe APIProviderKeyProbe) usage.QuotaCard {
+	card := usage.QuotaCard{Provider: "opencode-go", Name: "OpenCode Go", ReadAt: probe.ReadAt, Error: probe.Error}
+	for _, w := range probe.Windows {
+		card.Windows = append(card.Windows, usage.QuotaWindow{Name: w.Name, UsedPercent: w.UsedPercent, SpanSeconds: w.SpanSeconds, ResetsAt: w.ResetsAt})
+	}
+	return card
+}
+
+// ProbeBoundOpenCodeGo leaves host-only credentials to the usage service.
+func (m *Manager) ProbeBoundOpenCodeGo(ctx context.Context) (usage.QuotaCard, bool) {
+	m.mu.Lock()
+	providers := m.readVaultLocked().Providers
+	m.mu.Unlock()
+	for _, p := range providers {
+		if p.Preset != "opencode-go" {
+			continue
+		}
+		k, ok := p.activeKey()
+		if !ok {
+			continue
+		}
+		if !usage.IsOpenCodeGoURL(p.BaseURL) {
+			return usage.QuotaCard{}, true
+		}
+		probe, err := m.probeGoKey(ctx, p, k, false)
+		if err != nil {
+			return usage.QuotaCard{}, true
+		}
+		return goKeyCard(probe), true
+	}
+	return usage.QuotaCard{}, false
 }
 
 func isOfficialDeepSeekURL(baseURL string) bool {
@@ -1059,14 +1139,6 @@ func (m *Manager) probeProviderKeyHTTP(ctx context.Context, prov APIProvider, ap
 			result.Invalid = errors.Is(err, usage.ErrGoInvalidKey)
 			result.Error = usage.OpenCodeGoErrorMessage(err)
 			return result
-		}
-		m.mu.Lock()
-		notify := m.directQuotaObserver
-		m.mu.Unlock()
-		if notify != nil {
-			if active, baseURL := m.ActiveAPIProviderKey(prov.Preset); active == apiKey && usage.IsOpenCodeGoURL(baseURL) {
-				notify(card)
-			}
 		}
 		result.Status = fmt.Sprintf("连通 · %dms", result.LatencyMs)
 		for _, w := range card.Windows {

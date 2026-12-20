@@ -77,10 +77,17 @@ func (qs *QuotaService) refreshOnDemand(provider string, direct bool) {
 	}()
 }
 
-func (qs *QuotaService) RecordAccountCard(card QuotaCard) {
+type quotaSweepKey struct{}
+
+func (qs *QuotaService) RecordAccountCards(ctx context.Context, cards []QuotaCard) {
 	now := time.Now().UTC()
-	qs.RecordCardSnapshots(qs.lifeCtx, card, now)
-	qs.emitUpdated(now)
+	for _, card := range cards {
+		qs.RecordCardSnapshots(qs.lifeCtx, card, now)
+	}
+	// A full sweep publishes after both direct and account probes finish.
+	if ctx.Value(quotaSweepKey{}) == nil || ctx.Err() != nil {
+		qs.emitUpdated(now)
+	}
 }
 
 func (qs *QuotaService) SeedDirectCard(card QuotaCard, now time.Time) {

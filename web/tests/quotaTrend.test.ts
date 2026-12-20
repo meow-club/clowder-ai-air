@@ -91,3 +91,24 @@ test("hover only reads inside sampled ranges and skips idle windows", () => {
   assert.equal(trendReading(s, now - hour)?.value, 70);
   assert.equal(trendReading({ ...s, state: "not_started" }, now), undefined);
 });
+
+test("delayed REST readings cannot replace fresher SSE readings on either page", async () => {
+  const { mergeAccountReadings } = await import("../src/lib/quotaTrend.ts");
+  const reading = (readAt: string, error = "") => ({ readAt, error, windows: [win] });
+  const usage = (readAt: string, error = "") => ({
+    cards: [{ provider: "codex", name: "Codex", accountId: "A", ...reading(readAt, error) }],
+    days: 1, fetchedAt: readAt,
+  });
+  const settings = (readAt: string, error = "") => ({
+    adapters: [], autoSwitch: {}, magpieAvailable: false, magpieImportCount: 0,
+    accounts: [{ id: "A", adapter: "codex", user: "A", alias: "", active: true, inPool: true,
+      authKind: "oauth", seenAt: readAt, updatedAt: readAt, quota: reading(readAt, error) }],
+  });
+  const delayed = Promise.resolve([usage(iso(-1)), settings(iso(-1))] as const);
+  const current = usage(iso(0)), accounts = settings(iso(0));
+  const [oldUsage, oldSettings] = await delayed;
+  assert.equal(mergeQuotasPreservingHistory(current, oldUsage).cards[0].readAt, iso(0));
+  assert.equal(mergeAccountReadings(accounts, oldSettings).accounts[0].quota?.readAt, iso(0));
+  assert.equal(mergeQuotasPreservingHistory(current, usage(iso(0), "offline")).cards[0].error, "offline");
+  assert.equal(mergeAccountReadings(accounts, settings(iso(0), "offline")).accounts[0].quota?.error, "offline");
+});

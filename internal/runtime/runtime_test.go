@@ -491,12 +491,15 @@ func TestResolveCLIBinaryPreferredDirs(t *testing.T) {
 
 func TestClaudeStreamParserRateLimitObserver(t *testing.T) {
 	var seen []ClaudeRateLimitInfo
-	SetClaudeRateLimitObserver(func(info ClaudeRateLimitInfo) {
-		seen = append(seen, info)
+	SetClaudeRateLimitObserver(func(context.Context) func(ClaudeRateLimitInfo) {
+		return func(info ClaudeRateLimitInfo) {
+			seen = append(seen, info)
+		}
 	})
 	t.Cleanup(func() { SetClaudeRateLimitObserver(nil) })
 
 	p := newClaudeStreamParser()
+	p.onRateLimit = bindClaudeRateLimit(context.Background())
 	line := []byte(`{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.34,"resetsAt":1790000000,"status":"allowed","isUsingOverage":false}}`)
 	p.HandleLine(line, func(Event) {})
 	if len(seen) != 1 || seen[0].RateLimitType != "five_hour" || seen[0].Utilization != 0.34 || seen[0].ResetsAt != 1790000000 {

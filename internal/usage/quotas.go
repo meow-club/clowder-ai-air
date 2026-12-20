@@ -113,7 +113,7 @@ type QuotaService struct {
 	// Overridable hooks for deterministic unit tests.
 	source                           AccountQuotaSource
 	zaiCNBaseURL, zaiGlobalURL       string
-	apiProviderKey                   func(string) (string, string)
+	boundOpenCodeGo                  func(context.Context) (QuotaCard, bool)
 	openCodeAuthPathFn, piAgentDirFn func() string
 	envLookupFn                      func(string) string
 }
@@ -657,7 +657,11 @@ func (qs *QuotaService) refreshSync(ctx context.Context, forceRefresh bool, only
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			src.RefreshAccountQuotas(ctx, onlyProvider, "", forceRefresh, qs.ttl, activeOnly)
+			sweep := ctx
+			if onlyKey == "" {
+				sweep = context.WithValue(ctx, quotaSweepKey{}, true)
+			}
+			src.RefreshAccountQuotas(sweep, onlyProvider, "", forceRefresh, qs.ttl, activeOnly)
 		}()
 	}
 	results := make([]*QuotaCard, len(specs))

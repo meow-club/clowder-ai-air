@@ -371,7 +371,7 @@ func (p *loadedPlugin) toAccountDriver() accounts.AccountDriver {
 		cfg.TokenLabel = ac.TokenLabel
 		cfg.TokenPlaceholder = ac.TokenPlaceholder
 		cfg.TokenHint = ac.TokenHint
-		cfg.SupportsQuota = ac.SupportsQuota
+		cfg.SupportsQuota = ac.SupportsQuota && m.Hook.SupportsAction("probe_quota")
 		cfg.SupportsAutoSwitch = ac.SupportsAutoSwitch
 		cfg.ManualAddHint = ac.ManualAddHint
 		cfg.ConfigDirEnv = ac.ConfigDirEnv

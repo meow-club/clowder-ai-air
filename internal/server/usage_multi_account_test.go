@@ -173,6 +173,7 @@ func TestAccountQuotaSharedAcrossEndpoints(t *testing.T) {
 	}
 	ctx := context.Background()
 	var calls atomic.Int32
+	var expired atomic.Bool
 	started := make(chan struct{})
 	release := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,12 +200,24 @@ func TestAccountQuotaSharedAcrossEndpoints(t *testing.T) {
 			}
 			defer resp.Body.Close()
 			reset := now.Add(time.Hour)
+			if expired.Load() {
+				return accounts.AccountQuota{ReadAt: &now, Error: "unauthorized", Windows: []accounts.QuotaWindow{{Name: "weekly", UsedPercent: 37, ResetsAt: &reset}}}, true, true
+			}
 			return accounts.AccountQuota{ReadAt: &now, Windows: []accounts.QuotaWindow{{Name: "weekly", UsedPercent: 37, ResetsAt: &reset}}}, false, true
 		}})
 	accounts.RegisterPluginDrivers([]accounts.AccountDriver{driver})
 	defer accounts.RegisterPluginDrivers(nil)
 	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
-	mgr.ListFresh(ctx)
+	cold := mgr.Snapshot()
+	found := false
+	for _, a := range cold.Accounts {
+		if a.ID == id && a.Active {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("first snapshot missing active account")
+	}
 	if _, err := mgr.SetAutoSwitch(adapter, true); err != nil {
 		t.Fatal(err)
 	}
@@ -221,13 +234,16 @@ func TestAccountQuotaSharedAcrossEndpoints(t *testing.T) {
 	events, stop := eng.Broker().Subscribe(engine.GlobalTopicKey)
 	defer stop()
 	var wg sync.WaitGroup
-	wg.Go(func() { s.quotas.GetQuotas(ctx, true, adapter, 1) })
+	leader, stopLeader := context.WithCancel(ctx)
+	defer stopLeader()
+	wg.Go(func() { s.quotas.GetQuotas(leader, true, adapter, 1) })
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
 		close(release)
 		t.Fatal("account probe did not reach upstream")
 	}
+	stopLeader()
 	wg.Go(func() { mgr.MaybeAutoSwitchForModel(ctx, adapter, "", false) })
 	// A cancelled waiter must leave the original request alive.
 	waiter, cancel := context.WithTimeout(ctx, time.Second)
@@ -283,5 +299,17 @@ func TestAccountQuotaSharedAcrossEndpoints(t *testing.T) {
 	get("usage/quotas?provider="+adapter, &quotas)
 	if len(quotas.Cards) != 1 || !quotas.Cards[0].ReadAt.After(*card.ReadAt) || calls.Load() != 2 {
 		t.Fatalf("manual refresh did not propagate: %+v, requests=%d", quotas, calls.Load())
+	}
+
+	expired.Store(true)
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/accounts/"+id+"/refresh", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	quotas = usage.QuotasResponse{}
+	get("usage/quotas?provider="+adapter, &quotas)
+	if len(quotas.Cards) != 1 || !quotas.Cards[0].Lapsed || len(quotas.Cards[0].Windows) == 0 {
+		t.Fatalf("missing lapsed state with cached windows: %+v", quotas)
 	}
 }

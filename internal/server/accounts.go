@@ -43,13 +43,17 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)
 	}
 	if s.quotas != nil {
-		s.quotas.SetAPIProviderKeyProvider(mgr.ActiveAPIProviderKey)
+		s.quotas.SetBoundOpenCodeGo(mgr.ProbeBoundOpenCodeGo)
 		mgr.OnProviderChange(s.refreshProviderQuota)
 		mgr.SetDirectQuotaObserver(func(card usage.QuotaCard) { s.quotas.SeedDirectCard(card, time.Now().UTC()) })
 		s.quotas.SetAccountQuotaSource(accountQuotaSource{mgr})
-		runtime.SetClaudeRateLimitObserver(mgr.ObserveClaudeRateLimit)
-		mgr.SetQuotaObserver(func(view accounts.AccountView) {
-			s.quotas.RecordAccountCard(accountViewToQuotaCard(view, adapterToUsageProvider(view.Adapter), ""))
+		runtime.SetClaudeRateLimitObserver(mgr.BindClaudeRateLimit)
+		mgr.SetQuotaObserver(func(ctx context.Context, views []accounts.AccountView) {
+			cards := make([]usage.QuotaCard, 0, len(views))
+			for _, view := range views {
+				cards = append(cards, accountViewToQuotaCard(view, adapterToUsageProvider(view.Adapter), ""))
+			}
+			s.quotas.RecordAccountCards(ctx, cards)
 		})
 	}
 	if s.engine != nil {
