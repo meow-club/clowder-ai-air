@@ -215,7 +215,7 @@ func isolateQuotaServiceForTest(t *testing.T, st *store.Store) *QuotaService {
 	t.Cleanup(qs.Close)
 
 	qs.piAgentDirFn = func() string { return emptyDir }
-
+	qs.openCodeAuthPathFn = func() string { return "" }
 	qs.envLookupFn = func(string) string { return "" }
 
 	return qs
