@@ -1,3 +1,4 @@
+import { SmartGroups, type SmartContext } from "./SmartGroups";
 import { selectedGroupTopics } from "../lib/sidebarView";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -27,11 +28,13 @@ export function useTopicGroups(
   items: Topic[],
   pool: Topic[],
   projects: Project[],
+  context: SmartContext,
   sync: (result: Project | import("../lib/api").GroupResult) => void,
   newTopic: (id: string) => void,
   expand: (id: string, name: string) => void,
 ) {
   const { L } = useI18n();
+  const [smart, setSmart] = useState<Project>();
   const [panel, setPanel] = useState<Panel>();
   const [batch, setBatch] = useState<Batch>();
   const [toast, setToast] = useState<{ text: string; undo?: () => void }>();
@@ -86,6 +89,7 @@ export function useTopicGroups(
       sync(result);
       if (!undo) {
         open();
+        setSmart(undefined);
         setBatch(undefined);
         expand(project.id, target);
       }
@@ -426,6 +430,11 @@ export function useTopicGroups(
                       : L("新建话题", "New topic"),
                     () => organize(project),
                   )}
+              {!name &&
+                button(L("智能分组", "Smart groups"), () => {
+                  open();
+                  setSmart(project);
+                })}
             </>
           )}
           {mode === "remove" && (
@@ -481,6 +490,23 @@ export function useTopicGroups(
     },
     overlay: (
       <>
+        {smart && (
+          <SmartGroups
+            {...context}
+            project={latest(smart)}
+            busy={busy}
+            error={error}
+            clearError={() => setError("")}
+            close={() => {
+              setSmart(undefined);
+              setError("");
+            }}
+            newTopic={() => newTopic(smart.id)}
+            apply={(changes) =>
+              save(latest(smart), "apply", changes, changes.assignments?.[0]?.groupName)
+            }
+          />
+        )}
         {panel && !(panel.mode === "edit" && panel.name) && popup(panel)}
         {toast && (
           <div className="archive-toast" role="status">

@@ -2471,6 +2471,7 @@ export function App() {
       />
 
       <Sidebar
+        onOpenMemberSettings={openMemberSettings}
         onGroupsChanged={applyGroups}
         projects={projects}
         width={effectiveSidebarWidth}

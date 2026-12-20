@@ -10,6 +10,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -129,24 +130,35 @@ func (s *Server) completeMemory(ctx context.Context, agentID, systemPrompt, user
 	if err != nil {
 		return "", fmt.Errorf("load memory agent: %w", err)
 	}
+	return s.isolatedCompletion(ctx, agent, systemPrompt, userPrompt, nil)
+}
+
+// isolatedCompletion uses an empty workdir and strips inherited workspace and topic access.
+func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, systemPrompt, userPrompt string, extraEnv map[string]string) (string, error) {
 	runner, err := s.runners.Get(agent.Adapter)
 	if err != nil {
-		return "", fmt.Errorf("memory agent runner: %w", err)
+		return "", fmt.Errorf("isolated agent runner: %w", err)
 	}
-	var extraEnv map[string]string
 	var stripEnv []string
 	if s.engine != nil {
-		if binding := s.engine.ResolveTurnAccountBinding(ctx, agent); binding != nil {
-			extraEnv = binding.ExtraEnv
+		binding, err := s.engine.ResolveTurnAccountBinding(ctx, agent)
+		if err != nil {
+			return "", fmt.Errorf("prepare isolated account: %w", err)
+		}
+		if binding != nil {
+			env := make(map[string]string, len(extraEnv)+len(binding.ExtraEnv))
+			maps.Copy(env, extraEnv)
+			maps.Copy(env, binding.ExtraEnv)
+			extraEnv = env
 			stripEnv = append(stripEnv, binding.StripEnv...)
 			if binding.Cleanup != nil {
 				defer binding.Cleanup()
 			}
 		}
 	}
-	dir, err := os.MkdirTemp("", "clowder-memory-")
+	dir, err := os.MkdirTemp("", "clowder-isolated-")
 	if err != nil {
-		return "", fmt.Errorf("memory workdir: %w", err)
+		return "", fmt.Errorf("isolated workdir: %w", err)
 	}
 	defer os.RemoveAll(dir)
 	handle, err := runner.Run(ctx, runtime.RunRequest{
@@ -156,32 +168,32 @@ func (s *Server) completeMemory(ctx context.Context, agentID, systemPrompt, user
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("memory agent run: %w", ctx.Err())
+			return "", fmt.Errorf("isolated agent run: %w", ctx.Err())
 		}
-		return "", fmt.Errorf("memory agent run: %w", err)
+		return "", fmt.Errorf("isolated agent run: %w", err)
 	}
 	var out strings.Builder
 	for {
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("memory agent run: %w", ctx.Err())
+			return "", fmt.Errorf("isolated agent run: %w", ctx.Err())
 		case ev, ok := <-handle.Events():
 			if !ok {
 				if err := ctx.Err(); err != nil {
-					return "", fmt.Errorf("memory agent run: %w", err)
+					return "", fmt.Errorf("isolated agent run: %w", err)
 				}
 				if text := strings.TrimSpace(out.String()); text != "" {
 					return text, nil
 				}
-				return "", errors.New("memory agent returned no text")
+				return "", errors.New("isolated agent returned no text")
 			}
 			if ev.Kind == runtime.EventTextDelta {
 				out.WriteString(ev.Text)
 			} else if ev.Kind == runtime.EventError {
 				if strings.TrimSpace(ev.Err) != "" {
-					return "", fmt.Errorf("memory agent run: %s", ev.Err)
+					return "", fmt.Errorf("isolated agent run: %s", ev.Err)
 				}
-				return "", errors.New("memory agent run failed")
+				return "", errors.New("isolated agent run failed")
 			}
 		}
 	}
