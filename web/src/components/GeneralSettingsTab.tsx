@@ -1379,7 +1379,7 @@ export function GeneralSettingsTab({
           <div
             className="general-row-copy"
             title={
-              updateState.status.available
+              updateState.checkError || (updateState.status.available
                 ? L(
                     `发现${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? " Beta " : ""}新版本 ${updateState.status.latestVersion}，可查看更新内容并一键升级`,
                     `${updateState.status.latestPrerelease || isPrereleaseVersion(updateState.status.latestVersion) ? "Beta " : ""}Update ${updateState.status.latestVersion} available — view release notes and upgrade`,
@@ -1394,7 +1394,7 @@ export function GeneralSettingsTab({
                         : L("桌面客户端支持应用内下载校验并自动重启更新", "Desktop app supports in-app download, verification, and auto-restart")
                       : (updateState.status.supportsHotHandover ?? true)
                         ? L("Web 服务支持检查更新与无中断热交接升级", "Web service supports seamless zero-downtime handover upgrades")
-                        : L("Web 服务支持检查更新与自动升级", "Web service supports automatic in-place upgrades")
+                        : L("Web 服务支持检查更新与自动升级", "Web service supports automatic in-place upgrades"))
             }
           >
             <div className="general-row-inline">
@@ -1425,6 +1425,7 @@ export function GeneralSettingsTab({
                         : L("支持应用内自动更新", "In-app updates supported")}
               </span>
             </div>
+            {updateState.checkError && <div className="general-row-feedback">{updateState.checkError}</div>}
           </div>
           <div className="general-row-ctrl">
             <button
@@ -1434,27 +1435,32 @@ export function GeneralSettingsTab({
             >
               <span>{L("更新日志", "Changelog")}</span>
             </button>
-            {updateState.autoCheck && updateState.status.available ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={
+                updateState.reloadNeeded ||
+                updateState.checking ||
+                updateState.status.state === "downloading" ||
+                updateState.status.state === "installing" ||
+                updateState.status.state === "restarting" ||
+                updateState.status.state === "waiting_idle"
+              }
+              onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
+            >
+              <RefreshCw
+                size={12}
+                className={updateState.checking ? "is-spinning" : undefined}
+              />
+              <span>{updateState.checking ? t("general.update.checking") : t("general.update.checkNow")}</span>
+            </button>
+            {updateState.autoCheck && updateState.status.available && (
               <button
                 type="button"
                 className="btn btn-sm primary"
                 onClick={() => openUpdateModal()}
               >
-                <RefreshCw size={12} />
                 <span>{L("查看更新", "View update")}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={updateState.checking}
-                onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
-              >
-                <RefreshCw
-                  size={12}
-                  className={updateState.checking ? "is-spinning" : undefined}
-                />
-                <span>{updateState.checking ? t("general.update.checking") : t("general.update.checkNow")}</span>
               </button>
             )}
           </div>

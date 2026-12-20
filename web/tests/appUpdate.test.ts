@@ -12,9 +12,11 @@ import {
   isPrereleaseVersion,
   openUpdateModal,
   openUpdateReleasePage,
+  refreshAppUpdateIfStale,
   resetAppUpdateForTest,
   setAutoCheck,
   setUpdateChannel,
+  startAppUpdateMonitor,
 } from "../src/lib/appUpdate.ts";
 import { onExternalLinkFailure } from "../src/lib/openRouter.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
@@ -333,4 +335,174 @@ test("Windows update modal copy explains waiting idle vs immediate restart with 
   assert.ok(zhHint.includes("安全保存进度") && zhHint.includes("自动续接"));
   const enHint = formatUpdateAvailableEmptyHint(false, "en");
   assert.ok(enHint.includes("resumed automatically after restart"));
+});
+
+test("refreshAppUpdateIfStale refreshes stale cached releases and honors autoCheck, freshness, and busy guards", async () => {
+  const calls: string[] = [];
+  let latestTag = "v2.0.27";
+  let checkedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+  const cleanup = installMockGlobals(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/update/auto-check") {
+      return Response.json(JSON.parse(String(init?.body)));
+    }
+    if (url === "/api/v1/update/apply") {
+      return Response.json(
+        {
+          managed: true,
+          runtimeKind: "server",
+          currentVersion: "v2.0.25",
+          state: "downloading",
+          available: true,
+          latestVersion: latestTag,
+          canSelfUpdate: true,
+          checkedAt,
+        },
+        { status: 202 },
+      );
+    }
+    calls.push(url);
+    return Response.json({
+      managed: true,
+      runtimeKind: "server",
+      currentVersion: "v2.0.25",
+      state: "available",
+      available: true,
+      latestVersion: latestTag,
+      canSelfUpdate: true,
+      checkedAt,
+    });
+  });
+
+  try {
+    resetAppUpdateForTest();
+    setDesktopBridgeForTest(null);
+
+    // Seed an older available release (v2.0.27) with autoCheck disabled.
+    await setAutoCheck(false);
+    await checkForAppUpdate();
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.27");
+
+    // Stale refresh must NOT contact GitHub while autoCheck is disabled.
+    latestTag = "v2.0.28";
+    const skippedDisabled = await refreshAppUpdateIfStale(0);
+    assert.equal(skippedDisabled, null);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.27");
+
+    // Manual recheck still works when an older update is already cached and autoCheck is off.
+    await checkForAppUpdate();
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.28");
+
+    // With autoCheck enabled, a fresh check (< maxAgeMs) is not duplicated.
+    await setAutoCheck(true);
+    latestTag = "v2.0.29";
+    const skippedFresh = await refreshAppUpdateIfStale(60_000);
+    assert.equal(skippedFresh, null);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.28");
+
+    // Once stale (maxAgeMs = 0), refreshAppUpdateIfStale silently fetches the newer release.
+    checkedAt = new Date().toISOString();
+    const pending = refreshAppUpdateIfStale(0);
+    assert.equal(getAppUpdateState().checking, true);
+    const refreshed = await pending;
+    assert.equal(getAppUpdateState().checking, false);
+    assert.equal(refreshed?.latestVersion, "v2.0.29");
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.29");
+
+    // Never refreshes while an update is actively downloading.
+    await applyAppUpdate();
+    assert.equal(getAppUpdateState().status.state, "downloading");
+    latestTag = "v2.0.30";
+    const skippedBusy = await refreshAppUpdateIfStale(0);
+    assert.equal(skippedBusy, null);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.29");
+
+    assert.deepEqual(calls, [
+      "/api/v1/update/check",
+      "/api/v1/update/check",
+      "/api/v1/update/check?automatic=1",
+    ]);
+  } finally {
+    resetAppUpdateForTest();
+    cleanup();
+  }
+});
+
+test("cached check failures are visible only for manual checks and clear on recovery", async () => {
+  let error = "network unavailable";
+  const cleanup = installMockGlobals(async (input, init) => {
+    if (String(input) === "/api/v1/update/auto-check") {
+      return Response.json(JSON.parse(String(init?.body)));
+    }
+    if (error === "offline") throw new Error(error);
+    return Response.json({
+      managed: true, runtimeKind: "server", currentVersion: "v2.0.25",
+      state: "available", available: true, latestVersion: "v2.0.27",
+      canSelfUpdate: true, checkedAt: new Date().toISOString(), error,
+    });
+  });
+  try {
+    resetAppUpdateForTest();
+    setDesktopBridgeForTest(null);
+    await setAutoCheck(true);
+    await refreshAppUpdateIfStale(0);
+    assert.equal(getAppUpdateState().checkError, "");
+    await checkForAppUpdate();
+    assert.match(getAppUpdateState().checkError, /network unavailable/);
+    assert.equal(getAppUpdateState().actionError, "");
+    const previousError = getAppUpdateState().checkError;
+    error = "offline";
+    await checkForAppUpdate();
+    assert.ok(getAppUpdateState().checkError);
+    assert.notEqual(getAppUpdateState().checkError, previousError);
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.27");
+    error = "";
+    await checkForAppUpdate();
+    assert.equal(getAppUpdateState().checkError, "");
+  } finally {
+    resetAppUpdateForTest();
+    cleanup();
+  }
+});
+
+test("a successful update_state push clears a manual failure, unlike stale or failed snapshots", async () => {
+  const cached = {
+    managed: true, runtimeKind: "server", currentVersion: "v2.0.25",
+    state: "available", available: true, latestVersion: "v2.0.27",
+    canSelfUpdate: true, checkedAt: "2026-12-19T08:00:00Z",
+  };
+  const cleanup = installMockGlobals(async (url) => {
+    if (String(url) === "/api/v1/update/check") return Response.json({ ...cached, error: "timeout" });
+    throw new Error("offline");
+  });
+  resetAppUpdateForTest();
+  setDesktopBridgeForTest(null);
+  const globals = globalThis as Record<string, unknown>;
+  const { document, EventSource } = globals;
+  let events: EventTarget;
+  globals.EventSource = class extends EventTarget {
+    constructor() { super(); events = this; }
+    close() {}
+  };
+  globals.document = new EventTarget();
+  Object.assign(window, { setInterval, clearInterval, addEventListener() {}, removeEventListener() {} });
+  const push = (status: object) => events.dispatchEvent(new MessageEvent("update_state", { data: JSON.stringify(status) }));
+  const stop = startAppUpdateMonitor();
+  try {
+    await checkForAppUpdate();
+    const failure = getAppUpdateState().checkError;
+    assert.ok(failure);
+    push(cached);
+    assert.equal(getAppUpdateState().checkError, failure);
+    push({ ...cached, checkedAt: "2026-12-19T08:01:00Z", error: "offline" });
+    assert.equal(getAppUpdateState().checkError, failure);
+    push({ ...cached, checkedAt: "2026-12-19T08:02:00Z", latestVersion: "v2.0.28" });
+    assert.equal(getAppUpdateState().status.latestVersion, "v2.0.28");
+    assert.equal(getAppUpdateState().checkError, "");
+  } finally {
+    stop();
+    Object.assign(globals, { document, EventSource });
+    resetAppUpdateForTest();
+    cleanup();
+  }
 });

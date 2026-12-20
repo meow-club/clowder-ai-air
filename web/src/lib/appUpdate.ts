@@ -23,6 +23,7 @@ export interface AppUpdateViewState {
   reloadNeeded: boolean;
   reloadVersion: string;
   checking: boolean;
+  checkError: string;
   actionError: string;
 }
 
@@ -38,6 +39,7 @@ const DEFAULT_STATUS: UpdateStatus = {
 const BG_CHECK_DELAY_MS = 12_000;
 const BG_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const MIN_FOCUS_CHECK_MS = 10 * 60_000;
+const MODAL_REFRESH_STALE_MS = 30_000;
 const RELOAD_POLL_MS = 900;
 const RELOAD_TIMEOUT_MS = 45_000;
 const DISMISS_STORAGE_KEY = "clowder-update-dismissed-v1";
@@ -86,6 +88,7 @@ let state: AppUpdateViewState = {
   reloadNeeded: false,
   reloadVersion: "",
   checking: false,
+  checkError: "",
   actionError: "",
 };
 
@@ -116,12 +119,15 @@ function applyIncomingStatus(next: UpdateStatus): void {
   const dismissed = Boolean(
     !forceVisible && next.available && latest && dismissedVer && dismissedVer === latest,
   );
-  if (next.checkedAt) {
-    const parsed = Date.parse(next.checkedAt);
-    if (Number.isFinite(parsed) && parsed > lastCheckedAtMs) {
-      lastCheckedAtMs = parsed;
-    }
-  }
+
+  const previousCheck = Date.parse(state.status.checkedAt || "") || 0;
+  const incomingCheck = Date.parse(next.checkedAt || "") || 0;
+  lastCheckedAtMs = Math.max(lastCheckedAtMs, incomingCheck);
+  const freshResult =
+    !next.error &&
+    (next.state === "available" || next.state === "up_to_date") &&
+    (incomingCheck > previousCheck ||
+      (incomingCheck === previousCheck && next.latestVersion !== state.status.latestVersion));
   const nextChannel =
     state.channel === null && (next.channel === "stable" || next.channel === "beta")
       ? next.channel
@@ -130,6 +136,7 @@ function applyIncomingStatus(next: UpdateStatus): void {
     channel: nextChannel,
     status: next,
     dismissed,
+    checkError: freshResult ? "" : state.checkError,
     checking: next.state === "checking",
     actionError: next.state === "error" && next.error ? next.error : "",
   });
@@ -240,6 +247,7 @@ export function resetAppUpdateForTest(): void {
     reloadNeeded: false,
     reloadVersion: "",
     checking: false,
+    checkError: "",
     actionError: "",
   };
   emit();
@@ -270,6 +278,7 @@ function applyUpdateChannel(channel: UpdateChannel): void {
     saveDismissedVersion("");
     setState({
       channel,
+      checkError: "",
       dismissed: false,
       actionError: "",
       status: {
@@ -407,6 +416,12 @@ function startReloadWatch(targetVersion: string): void {
   reloadPollingTimer = window.setTimeout(() => void tick(), RELOAD_POLL_MS);
 }
 
+function checkFailure(error: string): string {
+  return state.status.available
+    ? tr(`检查更新失败，仍显示上次结果：${error}`, `Update check failed. Showing the previous result: ${error}`)
+    : tr(`检查更新失败：${error}`, `Update check failed: ${error}`);
+}
+
 export async function checkForAppUpdate(options?: {
   silent?: boolean;
   openModalOnAvailable?: boolean;
@@ -415,7 +430,7 @@ export async function checkForAppUpdate(options?: {
   lastCheckedAtMs = Date.now();
   if (!options?.silent) {
     saveDismissedVersion("");
-    setState({ checking: true, actionError: "", dismissed: false });
+    setState({ checking: true, checkError: "", actionError: "", dismissed: false });
   }
   try {
     let next: UpdateStatus | null = null;
@@ -426,6 +441,11 @@ export async function checkForAppUpdate(options?: {
     }
     if (next) {
       applyIncomingStatus(next);
+      if (!options?.silent && next.error) {
+        setState({ checkError: checkFailure(next.error) });
+      } else if (!next.error) {
+        setState({ checkError: "" });
+      }
       if (next.available && options?.openModalOnAvailable) {
         setState({ modalOpen: true, modalMode: "update" });
       }
@@ -437,10 +457,39 @@ export async function checkForAppUpdate(options?: {
     const msg = err instanceof Error ? err.message : String(err);
     setState({
       checking: false,
-      actionError: options?.silent ? "" : msg,
+      ...(!options?.silent && { checkError: checkFailure(msg) }),
     });
     return null;
   }
+}
+
+/**
+ * Silently refreshes cached update metadata when opening the update modal,
+ * so consecutive releases (e.g. v2.0.27 -> v2.0.28) are picked up immediately
+ * without violating the auto-check opt-out or duplicating a recent check.
+ */
+export async function refreshAppUpdateIfStale(
+  maxAgeMs = MODAL_REFRESH_STALE_MS,
+): Promise<UpdateStatus | null> {
+  if (!state.autoCheck) return null;
+  if (
+    state.checking ||
+    state.reloadNeeded ||
+    isBusyState(state.status.state) ||
+    state.status.state === "waiting_idle"
+  ) {
+    return null;
+  }
+  const parsedCheckedAt = state.status.checkedAt ? Date.parse(state.status.checkedAt) : NaN;
+  const checkedAtMs = Math.max(
+    lastCheckedAtMs,
+    Number.isFinite(parsedCheckedAt) ? parsedCheckedAt : 0,
+  );
+  if (checkedAtMs > 0 && Date.now() - checkedAtMs < maxAgeMs) {
+    return null;
+  }
+  setState({ checking: true });
+  return checkForAppUpdate({ silent: true });
 }
 
 export async function applyAppUpdate(): Promise<void> {
@@ -449,7 +498,7 @@ export async function applyAppUpdate(): Promise<void> {
     return;
   }
 
-  setState({ actionError: "", dismissed: false });
+  setState({ checkError: "", actionError: "", dismissed: false });
 
   if (useDesktopBridgeUpdates()) {
     if (state.status.state === "waiting_idle") {
