@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import {
   BOOT_DOCS,
   COMPLEXITY_BASE,
+  DuplicationTracker,
   analyzeSourceBuffer,
   classifyFile,
   computeComplexityIndex,
@@ -373,6 +374,7 @@ async function main() {
   const authors = { ...KNOWN_AUTHORS };
   const fileLines = new Map();
   const fileAnalysis = new Map(); // filePath -> analyzeBlob result
+  const dupTracker = new DuplicationTracker();
 
   let curGoDeps = 0;
   let curWebDeps = 0;
@@ -408,6 +410,7 @@ async function main() {
         nextVal = Math.max(0, fileLines.get(oldP) + a - d);
         fileLines.delete(oldP);
         fileAnalysis.delete(oldP);
+        dupTracker.updateFile(oldP, null);
       } else {
         nextVal = Math.max(0, (fileLines.get(newP) || 0) + a - d);
       }
@@ -421,11 +424,13 @@ async function main() {
         const buf = blobs.get(`${c.hash}:${newP}`) ?? null;
         if (!buf) {
           fileAnalysis.delete(newP);
+          dupTracker.updateFile(newP, null);
         } else {
           const info = analyzeSourceBuffer(newP, buf);
           fileAnalysis.set(newP, info);
           if (!BOOT_DOCS.has(newP)) {
             commitWorksetBytes += info.bytes;
+            dupTracker.updateFile(newP, info.dup);
           }
         }
       }
@@ -499,6 +504,7 @@ async function main() {
     const bootKB = Number((bootBytes / 1024).toFixed(1));
 
     const complexity = computeComplexityIndex({ wFileLoc, longFuncs: totalLongFuncs, coupling, bootKB });
+    const dupSummary = dupTracker.getSummary();
 
     // Rolling 20-commit working set cognitive load estimate (k tokens)
     if (commitWorksetBytes > 0) {
@@ -576,6 +582,8 @@ async function main() {
       bootKB,
       wsKB,
       cogTokK,
+      dupRate: dupSummary.dupRate,
+      dupLines: dupSummary.dupLines,
       // Real CI timings
       testSec: ci ? ci.totalSec : null,
       goTestSec: ci ? ci.goSec : null,
@@ -629,6 +637,8 @@ async function main() {
     .sort((a, b) => b.score - a.score)
     .slice(0, 12);
 
+  const topDuplicates = dupTracker.getTopPairs({ top: 15 });
+
   const ciMeasuredCount = records.filter((r) => r.testSec !== null).length;
   const payload = {
     repo: args.repoSlug,
@@ -639,6 +649,7 @@ async function main() {
     authors: Object.values(authors),
     topBigFiles: topBigFiles.slice(0, 15),
     complexityHotspots,
+    topDuplicates,
     commits: records,
   };
 
@@ -656,7 +667,7 @@ async function main() {
   const last = records[records.length - 1];
   console.log(
     `[health] Built ${records.length} commits (${ciMeasuredCount} CI timings) in ${elapsed}s -> ${args.outDir}\n` +
-    `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}, edges=${last.coupling}, boot=${last.bootKB}KB, cog~${last.cogTokK}k tok)\n` +
+    `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}, edges=${last.coupling}, boot=${last.bootKB}KB, dup=${last.dupRate}%, cog~${last.cogTokK}k tok)\n` +
     `         Tests=${last.tests} | BigFiles=${last.bigFiles} | Tables=${last.tables} | FixRate20=${last.fixRate}%`
   );
 }

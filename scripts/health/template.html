@@ -620,6 +620,25 @@ a:hover { text-decoration: underline; }
   white-space: nowrap;
   flex-shrink: 0;
 }
+.dup-pair {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dup-link {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.dup-link:hover { color: var(--blue-ink); text-decoration: underline; }
+.dup-link.is-peer { color: var(--ink-2); }
+.dup-line { color: var(--ink-3); font-size: 11px; margin-left: 4px; }
 .bar-track {
   width: 84px;
   height: 5px;
@@ -743,6 +762,7 @@ a:hover { text-decoration: underline; }
         <div class="seg seg-sm" id="leftListTabs" role="tablist">
           <button class="seg-btn is-active" data-ltab="hotspots" role="tab">复杂度病灶 Top 12</button>
           <button class="seg-btn" data-ltab="bigfiles" role="tab">巨石文件 Top 12</button>
+          <button class="seg-btn" data-ltab="duplicates" role="tab">相似结构 Top 12</button>
         </div>
         <span class="section-sub num" id="leftListSub"></span>
       </div>
@@ -800,7 +820,7 @@ const KPI_METRICS = [
     fmt: v => v === null ? "—" : v.toLocaleString("zh-CN"),
     fmtShort: v => v >= 10000 ? (v / 1000).toFixed(0) + "k" : String(v),
     fmtDelta: d => (d > 0 ? "+" : "") + d.toLocaleString("zh-CN"),
-    sub: c => `业务 ${((c.goBiz + c.webBiz) / 1000).toFixed(1)}k · 测试占比 ${c.testRatio}%`
+    sub: c => `业务 ${((c.goBiz + c.webBiz) / 1000).toFixed(1)}k · 测试 ${c.testRatio}% · 重复 ${(c.dupRate ?? 0).toFixed(1)}%`
   },
   {
     key: "tests",
@@ -936,6 +956,19 @@ const COMPLEXITY_FACTORS = [
     fmt: v => v.toFixed(1) + "k",
     fmtShort: v => v.toFixed(0) + "k",
     fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(1) + "k",
+  },
+  {
+    key: "dupRate",
+    short: "相似重复",
+    name: "跨文件相似重复率",
+    color: "#d94343",
+    desc: "归一化 12 行滑窗跨文件重复占比（剥离注释/字符串/数字字面量，过滤通用样板），用来区分真肥肉与健康扩容",
+    threshold: 5,
+    thresholdLabel: "5% 警戒线",
+    higherIsWorse: true,
+    fmt: v => (v ?? 0).toFixed(1) + "%",
+    fmtShort: v => (v ?? 0).toFixed(1) + "%",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(2) + "%",
   },
 ];
 
@@ -1640,7 +1673,7 @@ function drawHeroChart(list, m1, m2) {
       extraRows = `
         <div class="tt-kv"><span class="tt-k">加权文件 / 规则</span><span class="tt-v mono">${c.wFileLoc}行 / ${c.bootKB}KB</span></div>
         <div class="tt-kv"><span class="tt-k">长函数 / 跨包边</span><span class="tt-v mono">${c.longFuncs} / ${c.coupling}</span></div>
-        <div class="tt-kv"><span class="tt-k">本次工作集</span><span class="tt-v mono">${c.wsKB} KB (~${c.cogTokK}k tok)</span></div>
+        <div class="tt-kv"><span class="tt-k">相似重复 / 工作集</span><span class="tt-v mono">${(c.dupRate ?? 0).toFixed(1)}% · ${c.wsKB}KB</span></div>
         <div class="tt-kv"><span class="tt-k">本次增删</span><span class="tt-v mono" style="color:${c.net >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">+${c.add} / -${c.del}</span></div>
       `;
     } else {
@@ -1691,6 +1724,7 @@ function renderInspector(list) {
   const inspList = [
     ALL_METRICS.complexity,
     ALL_METRICS.wFileLoc,
+    ALL_METRICS.dupRate,
     ALL_METRICS.total,
     ALL_METRICS.tests,
     ALL_METRICS.bigFiles,
@@ -1808,6 +1842,31 @@ function renderBottomTables(list) {
         </a>
       `;
     }).join("");
+  } else if (state.leftTab === "duplicates") {
+    const dups = (DATA.topDuplicates || []).slice(0, 12);
+    const maxDup = dups[0]?.dupLines || 1;
+    leftSub.textContent = `跨文件重复率 ${(latest.dupRate ?? 0).toFixed(1)}% · 共 ${(latest.dupLines ?? 0).toLocaleString("zh-CN")} 行（12 行滑窗）`;
+    if (dups.length === 0) {
+      leftBody.innerHTML = `<div class="clean-row" style="color:var(--ink-3);font-size:12.5px;">暂无跨文件相似结构热点</div>`;
+    } else {
+      leftBody.innerHTML = dups.map(d => {
+        const pct = Math.round((d.dupLines / maxDup) * 100);
+        const danger = d.dupLines >= 80 || d.similarity >= 45;
+        const hrefA = `${repoBase}/blob/${DATA.branch || "main"}/${encodeURI(d.fileA)}#L${d.sampleLineA}-L${d.sampleEndA}`;
+        const hrefB = `${repoBase}/blob/${DATA.branch || "main"}/${encodeURI(d.fileB)}#L${d.sampleLineB}-L${d.sampleEndB}`;
+        return `
+          <div class="clean-row">
+            <span class="badge ${d.kind === "Go" ? "badge-blue" : "badge-purple"}">${escapeHtml(d.kind)}</span>
+            <div class="dup-pair">
+              <a class="dup-link" href="${hrefA}" target="_blank" rel="noopener" title="${escapeHtml(d.fileA)}:${d.sampleLineA}-${d.sampleEndA}">${escapeHtml(d.fileA)}<span class="dup-line">L${d.sampleLineA}-${d.sampleEndA}</span></a>
+              <a class="dup-link is-peer" href="${hrefB}" target="_blank" rel="noopener" title="${escapeHtml(d.fileB)}:${d.sampleLineB}-${d.sampleEndB}">↔ ${escapeHtml(d.fileB)}<span class="dup-line">L${d.sampleLineB}-${d.sampleEndB}</span></a>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${danger ? "var(--danger)" : "var(--amber)"}"></div></div>
+            <span class="loc-num mono" style="color:${danger ? "var(--danger-ink)" : "var(--ink-strong)"}">${d.dupLines} 行 · ${d.similarity}%</span>
+          </div>
+        `;
+      }).join("");
+    }
   } else {
     const maxLoc = DATA.topBigFiles[0]?.loc || 1;
     leftSub.textContent = `共 ${latest.bigFiles} 个文件 ≥ 1,000 行`;

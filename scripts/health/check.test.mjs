@@ -4,6 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  DUP_MAX_IDIOM_FILES,
+  DuplicationTracker,
+  extractDupShingles,
+} from "./analyzer.mjs";
+import {
   DEFAULT_LIMITS,
   buildHotspotReport,
   buildInitialRatchet,
@@ -267,4 +272,92 @@ test("author run pins anchor at each run tail with cumulative batch delta and de
   assert.equal(laidOut.length, 3);
   assert.equal(laidOut.filter((x) => x.mode === "pill").length, 1);
   assert.equal(laidOut.filter((x) => x.mode === "dot").length, 2);
+});
+
+test("DuplicationTracker detects normalized cross-file clones, stays exact across incremental edits/deletes, and filters boilerplate", () => {
+  const mkBlock = (label, offset) =>
+    [
+      `// comment ${label}`,
+      `func render${label}(cfg *Config, items []string) string {`,
+      `\tvar sb strings.Builder`,
+      `\tsb.WriteString("Header ${label} section title\\n")`,
+      `\tfor idx, item := range items {`,
+      `\t\tif strings.TrimSpace(item) == "" {`,
+      `\t\t\tcontinue`,
+      `\t\t}`,
+      `\t\tweight := idx * ${offset + 3} + ${offset + 11}`,
+      `\t\tfmt.Fprintf(&sb, "- [%d] %s (w=%d)\\n", idx+1, item, weight)`,
+      `\t\tif weight > ${offset + 100} {`,
+      `\t\t\tsb.WriteString("overflow marker line for ${label}\\n")`,
+      `\t\t}`,
+      `\t}`,
+      `\tfooter := fmt.Sprintf("Total rendered entries: %d", len(items))`,
+      `\tsb.WriteString(footer + "\\n")`,
+      `\treturn sb.String()`,
+      `}`,
+    ].join("\n");
+
+  const dupA = extractDupShingles((`package a\n\n` + mkBlock("Zh", 1)).split("\n"));
+  const dupB = extractDupShingles((`package b\n\n` + mkBlock("En", 9)).split("\n"));
+  const uniqC = extractDupShingles(
+    [
+      "package c",
+      "func uniqueCalc(values []float64) float64 {",
+      "\tacc := 1.0",
+      "\tfor _, v := range values {",
+      "\t\tacc = acc*0.5 + math.Sqrt(math.Abs(v)+1.0)",
+      "\t}",
+      "\treturn acc",
+      "}",
+    ].join("\n").split("\n")
+  );
+
+  // Note: function name differs ("renderZh" vs "renderEn"), but the 12+ body lines match after string/num normalization
+  const tracker = new DuplicationTracker();
+  tracker.updateFile("internal/a/zh.go", dupA);
+  tracker.updateFile("internal/b/en.go", dupB);
+  tracker.updateFile("internal/c/uniq.go", uniqC);
+
+  const s1 = tracker.getSummary();
+  assert.ok(s1.dupLines >= 24, `expected >=24 dupLines across both files, got ${s1.dupLines}`);
+  assert.ok(s1.dupRate > 50, `expected >50% dupRate, got ${s1.dupRate}`);
+
+  const pairs = tracker.getTopPairs({ top: 5 });
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0].fileA, "internal/a/zh.go");
+  assert.equal(pairs[0].fileB, "internal/b/en.go");
+  assert.equal(pairs[0].kind, "Go");
+  assert.ok(pairs[0].dupLines >= 12);
+  assert.ok(pairs[0].similarity >= 70);
+
+  // Incremental delete of file B should drop dupLines back to 0
+  tracker.updateFile("internal/b/en.go", null);
+  assert.equal(tracker.getSummary().dupLines, 0);
+  assert.equal(tracker.getTopPairs({ top: 5 }).length, 0);
+
+  // Common boilerplate appearing in > DUP_MAX_IDIOM_FILES files must be ignored
+  const idiomTracker = new DuplicationTracker();
+  for (let i = 0; i < DUP_MAX_IDIOM_FILES + 2; i++) {
+    idiomTracker.updateFile(`internal/p${i}/f.go`, extractDupShingles((`package p${i}\n\n` + mkBlock("Same", i)).split("\n")));
+  }
+  assert.equal(idiomTracker.getSummary().dupLines, 0, "idiom across >max files should be excluded");
+  assert.equal(idiomTracker.getTopPairs({ top: 5 }).length, 0);
+
+  // End-to-end workspace scan + hotspot report directory filter
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/engine/zh.go": `package engine\n\n` + mkBlock("Zh", 1) + "\n",
+    "internal/engine/en.go": `package engine\n\n` + mkBlock("En", 9) + "\n",
+    "internal/other/x.go": `package other\nfunc Small() int { return 1 }\n`,
+  });
+  try {
+    const scan = scanWorkspace(repo.dir, { files: repo.files });
+    assert.ok(scan.summary.dupRate > 0);
+    const reportAll = buildHotspotReport(scan, { top: 10 });
+    assert.equal(reportAll.duplicates.length, 1);
+    const reportOther = buildHotspotReport(scan, { top: 10, dir: "internal/other" });
+    assert.equal(reportOther.duplicates.length, 0);
+  } finally {
+    repo.cleanup();
+  }
 });

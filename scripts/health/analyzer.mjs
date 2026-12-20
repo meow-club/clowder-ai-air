@@ -14,6 +14,275 @@ export const COMPLEXITY_BASE = {
 
 export const DEBT_MARKER_RE = /(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|t\.Skip)/g;
 
+export const DUP_WINDOW = 12;
+export const DUP_MIN_WINDOW_CHARS = 220;
+export const DUP_MAX_IDIOM_FILES = 8;
+
+const TRIVIAL_NORM_LINE_RE = /^(?:[{}\[\](),;:]+|(?:package|import)\b.*|\}\s*else\s*\{|if\s+err\s*!=\s*nil\s*\{|return(?:\s+(?:nil|err|null|false|true))?;?)$/;
+
+export function normalizeCodeLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*") || trimmed.startsWith("*/")) {
+    return "";
+  }
+  const s = trimmed
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, "STR")
+    .replace(/\/\/.*$/, "")
+    .replace(/\b\d+(?:\.\d+)?\b/g, "NUM")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s || TRIVIAL_NORM_LINE_RE.test(s)) return "";
+  return s;
+}
+
+function hashWindow64(text) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (c + i) & 0xffff;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  h1 ^= h1 >>> 16;
+  h2 ^= h2 >>> 13;
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+export function extractDupShingles(lines) {
+  const norm = [];
+  for (let i = 0; i < lines.length; i++) {
+    const n = normalizeCodeLine(lines[i]);
+    if (n) norm.push({ n, ln: i + 1 });
+  }
+  const normCount = norm.length;
+  const winCount = Math.max(0, normCount - DUP_WINDOW + 1);
+  const hashes = new Array(winCount);
+  const starts = new Int32Array(winCount);
+  const ends = new Int32Array(winCount);
+
+  for (let i = 0; i < winCount; i++) {
+    let joined = norm[i].n;
+    for (let j = 1; j < DUP_WINDOW; j++) {
+      joined += "\n" + norm[i + j].n;
+    }
+    starts[i] = norm[i].ln;
+    ends[i] = norm[i + DUP_WINDOW - 1].ln;
+    hashes[i] = joined.length >= DUP_MIN_WINDOW_CHARS ? hashWindow64(joined) : null;
+  }
+
+  return { normCount, hashes, starts, ends };
+}
+
+function mergeLineIntervals(intervals) {
+  if (!intervals.length) return [];
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [intervals[0].slice()];
+  for (let i = 1; i < intervals.length; i++) {
+    const cur = intervals[i];
+    const last = merged[merged.length - 1];
+    if (cur[0] <= last[1] + 2) {
+      if (cur[1] > last[1]) last[1] = cur[1];
+    } else {
+      merged.push(cur.slice());
+    }
+  }
+  return merged;
+}
+
+/**
+ * Incremental cross-file normalized-shingle duplication tracker.
+ * O(changed files) per update, exact non-overlapping duplicated normalized line count.
+ */
+export class DuplicationTracker {
+  constructor() {
+    this.files = new Map(); // path -> { normCount, hashes, starts, ends, uniqueHashes: Set<string> }
+    this.hashIndex = new Map(); // hash -> Set<filePath>
+    this.fileDupCount = new Map(); // path -> number of duplicated normalized lines
+    this.totalNormLines = 0;
+    this.totalDupLines = 0;
+  }
+
+  updateFile(filePath, dupInfo) {
+    const dirty = new Set();
+    const prev = this.files.get(filePath);
+    if (prev) {
+      this.totalNormLines -= prev.normCount;
+      this.totalDupLines -= this.fileDupCount.get(filePath) || 0;
+      this.fileDupCount.delete(filePath);
+      this.files.delete(filePath);
+      for (const h of prev.uniqueHashes) {
+        const set = this.hashIndex.get(h);
+        if (!set) continue;
+        const wasTracked = set.size <= DUP_MAX_IDIOM_FILES + 1;
+        set.delete(filePath);
+        if (set.size === 0) {
+          this.hashIndex.delete(h);
+        } else if (wasTracked || set.size <= DUP_MAX_IDIOM_FILES) {
+          for (const other of set) dirty.add(other);
+        }
+      }
+    }
+
+    if (dupInfo && dupInfo.normCount > 0) {
+      const uniqueHashes = new Set();
+      for (let i = 0; i < dupInfo.hashes.length; i++) {
+        const h = dupInfo.hashes[i];
+        if (h) uniqueHashes.add(h);
+      }
+      this.files.set(filePath, { ...dupInfo, uniqueHashes });
+      this.totalNormLines += dupInfo.normCount;
+      dirty.add(filePath);
+
+      for (const h of uniqueHashes) {
+        let set = this.hashIndex.get(h);
+        if (!set) {
+          set = new Set();
+          this.hashIndex.set(h, set);
+        }
+        set.add(filePath);
+        if (set.size >= 2 && set.size <= DUP_MAX_IDIOM_FILES + 1) {
+          for (const other of set) dirty.add(other);
+        }
+      }
+    }
+
+    for (const p of dirty) {
+      this._recalcFile(p);
+    }
+  }
+
+  _recalcFile(filePath) {
+    const info = this.files.get(filePath);
+    if (!info) return;
+    const oldDup = this.fileDupCount.get(filePath) || 0;
+    const { normCount, hashes } = info;
+    if (hashes.length === 0) {
+      if (oldDup !== 0) {
+        this.totalDupLines -= oldDup;
+        this.fileDupCount.set(filePath, 0);
+      }
+      return;
+    }
+
+    let newDup = 0;
+    let covered = null;
+    for (let i = 0; i < hashes.length; i++) {
+      const h = hashes[i];
+      if (!h) continue;
+      const set = this.hashIndex.get(h);
+      if (set && set.size >= 2 && set.size <= DUP_MAX_IDIOM_FILES) {
+        if (!covered) covered = new Uint8Array(normCount);
+        for (let j = i; j < i + DUP_WINDOW; j++) {
+          if (covered[j] === 0) {
+            covered[j] = 1;
+            newDup++;
+          }
+        }
+      }
+    }
+
+    if (newDup !== oldDup) {
+      this.totalDupLines += newDup - oldDup;
+      this.fileDupCount.set(filePath, newDup);
+    }
+  }
+
+  getSummary() {
+    const dupRate = this.totalNormLines > 0
+      ? Number(((this.totalDupLines / this.totalNormLines) * 100).toFixed(2))
+      : 0;
+    return {
+      dupLines: this.totalDupLines,
+      normLines: this.totalNormLines,
+      dupRate,
+    };
+  }
+
+  getTopPairs({ top = 15, filterFn = null } = {}) {
+    const pairHashes = new Map(); // "fileA\0fileB" -> Set<hash>
+    for (const [h, fileSet] of this.hashIndex.entries()) {
+      if (fileSet.size < 2 || fileSet.size > DUP_MAX_IDIOM_FILES) continue;
+      const arr = [...fileSet].sort();
+      for (let i = 0; i < arr.length; i++) {
+        for (let j = i + 1; j < arr.length; j++) {
+          const a = arr[i];
+          const b = arr[j];
+          if (filterFn && !filterFn(a) && !filterFn(b)) continue;
+          const key = `${a}\0${b}`;
+          let hs = pairHashes.get(key);
+          if (!hs) {
+            hs = new Set();
+            pairHashes.set(key, hs);
+          }
+          hs.add(h);
+        }
+      }
+    }
+
+    const pairs = [];
+    for (const [key, sharedHashes] of pairHashes.entries()) {
+      const [fileA, fileB] = key.split("\0");
+      const infoA = this.files.get(fileA);
+      const infoB = this.files.get(fileB);
+      if (!infoA || !infoB) continue;
+
+      const covA = new Uint8Array(infoA.normCount);
+      const covB = new Uint8Array(infoB.normCount);
+      const spansA = [];
+      const spansB = [];
+      let countA = 0;
+      let countB = 0;
+
+      for (let i = 0; i < infoA.hashes.length; i++) {
+        const h = infoA.hashes[i];
+        if (!h || !sharedHashes.has(h)) continue;
+        spansA.push([infoA.starts[i], infoA.ends[i]]);
+        for (let j = i; j < i + DUP_WINDOW; j++) {
+          if (covA[j] === 0) { covA[j] = 1; countA++; }
+        }
+      }
+      for (let i = 0; i < infoB.hashes.length; i++) {
+        const h = infoB.hashes[i];
+        if (!h || !sharedHashes.has(h)) continue;
+        spansB.push([infoB.starts[i], infoB.ends[i]]);
+        for (let j = i; j < i + DUP_WINDOW; j++) {
+          if (covB[j] === 0) { covB[j] = 1; countB++; }
+        }
+      }
+
+      const dupLines = Math.min(countA, countB);
+      if (dupLines < DUP_WINDOW) continue;
+
+      const mergedA = mergeLineIntervals(spansA);
+      const mergedB = mergeLineIntervals(spansB);
+      const bestA = mergedA.reduce((best, cur) => (cur[1] - cur[0] > best[1] - best[0] ? cur : best), mergedA[0]);
+      const bestB = mergedB.reduce((best, cur) => (cur[1] - cur[0] > best[1] - best[0] ? cur : best), mergedB[0]);
+      const minNorm = Math.max(1, Math.min(infoA.normCount, infoB.normCount));
+      const similarity = Math.min(100, Math.round((dupLines / minNorm) * 100));
+      const kind = fileA.endsWith(".go") && fileB.endsWith(".go") ? "Go" : "Web";
+
+      pairs.push({
+        fileA,
+        fileB,
+        kind,
+        dupLines,
+        windows: sharedHashes.size,
+        blocks: Math.min(mergedA.length, mergedB.length),
+        similarity,
+        sampleLineA: bestA[0],
+        sampleEndA: bestA[1],
+        sampleLineB: bestB[0],
+        sampleEndB: bestB[1],
+      });
+    }
+
+    pairs.sort((a, b) => b.dupLines - a.dupLines || b.similarity - a.similarity || a.fileA.localeCompare(b.fileA));
+    return pairs.slice(0, top);
+  }
+}
+
 export function classifyFile(filePath) {
   if (filePath.endsWith("_test.go")) return { cat: "go_test", isCode: true };
   if (filePath.endsWith(".go")) return { cat: "go_biz", isCode: true };
@@ -85,6 +354,7 @@ export function analyzeSourceBuffer(filePath, buf) {
       effects: 0,
       debtCount: 0,
       goFuncDetails: [],
+      dup: null,
     };
   }
 
@@ -169,7 +439,8 @@ export function analyzeSourceBuffer(filePath, buf) {
     effects = mEff ? mEff.length : 0;
   }
 
-  return { bytes, loc, longFuncs, edges, states, effects, debtCount, goFuncDetails };
+  const dup = extractDupShingles(lines);
+  return { bytes, loc, longFuncs, edges, states, effects, debtCount, goFuncDetails, dup };
 }
 
 export function computeComplexityIndex({ wFileLoc, longFuncs, coupling, bootKB }) {

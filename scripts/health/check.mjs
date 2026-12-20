@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BOOT_DOCS,
+  DuplicationTracker,
   analyzeSourceBuffer,
   classifyFile,
   computeComplexityIndex,
@@ -58,6 +59,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const bizFiles = new Map(); // path -> { loc, bytes, kind }
   const goFuncs = new Map();  // key -> { key, path, name, displayName, line, endLine, loc, branches }
   const webComponents = new Map(); // path -> { path, states, effects, loc }
+  const dupTracker = new DuplicationTracker();
   const edgeSet = new Set();
   const pkgFanIn = new Map();
   const pkgFanOut = new Map();
@@ -110,6 +112,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       bytes: info.bytes,
       kind: cat === "go_biz" ? "Go" : "Web",
     });
+    if (info.dup) dupTracker.updateFile(rel, info.dup);
 
     for (const fn of info.goFuncDetails) {
       goFuncs.set(fn.key, { ...fn, path: rel });
@@ -162,6 +165,8 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     }))
     .sort((a, b) => b.fanIn - a.fanIn || b.total - a.total);
 
+  const dupSummary = dupTracker.getSummary();
+
   return {
     summary: {
       complexity,
@@ -174,6 +179,8 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       debtMarkers,
       bizFileCount: bizFiles.size,
       bizLoc: locSum,
+      dupRate: dupSummary.dupRate,
+      dupLines: dupSummary.dupLines,
     },
     bizFiles,
     goFuncs,
@@ -181,6 +188,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     edgeSet,
     pkgHubs,
     debtByFile,
+    dupTracker,
   };
 }
 
@@ -485,12 +493,17 @@ export function buildHotspotReport(scan, { top = 15, dir = "" } = {}) {
     .filter((h) => matchDir(h.pkg))
     .slice(0, Math.min(top, 10));
 
+  const duplicates = scan.dupTracker
+    ? scan.dupTracker.getTopPairs({ top: Math.min(top, 15), filterFn: matchDir })
+    : [];
+
   return {
     summary: scan.summary,
     filterDir: prefix || null,
     hotspots: hotspots.slice(0, top),
     monoliths,
     pkgHubs,
+    duplicates,
   };
 }
 
@@ -502,7 +515,7 @@ function formatGithubSummary(scan, result, ratchet) {
     "",
     `- Gate status: **${result.passed ? "PASS" : "FAIL"}**`,
     `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, Go ≥100-line funcs \`${s.longFuncs}\`, \`internal/*\` edges \`${s.couplingEdges}/${lim.maxCouplingEdges}\`, \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`)`,
-    `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\``,
+    `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\``,
   ];
   if (result.violations.length > 0) {
     lines.push("", "### Violations", "");
@@ -577,7 +590,7 @@ function runCli() {
     const s = report.summary;
     console.log(
       `Clowder-L Complexity Radar${report.filterDir ? ` [${report.filterDir}]` : ""} (${Date.now() - t0}ms)\n` +
-      `  系统复杂度 ${s.complexity.toFixed(2)}x | 加权文件长 ${s.wFileLoc} 行 | Go长函数 ${s.longFuncs} | 跨包边 ${s.couplingEdges} | AGENTS.md ${s.agentsKB} KB | 放水标记 ${s.debtMarkers}\n`
+      `  系统复杂度 ${s.complexity.toFixed(2)}x | 加权文件长 ${s.wFileLoc} 行 | Go长函数 ${s.longFuncs} | 跨包边 ${s.couplingEdges} | 相似重复 ${(s.dupRate ?? 0).toFixed(1)}% (${s.dupLines ?? 0}行) | AGENTS.md ${s.agentsKB} KB | 放水标记 ${s.debtMarkers}\n`
     );
     console.log(`Top ${report.hotspots.length} 复杂度病灶（推荐优先拆分）:`);
     report.hotspots.forEach((h, idx) => {
@@ -591,6 +604,15 @@ function runCli() {
       console.log(`\nTop ${report.pkgHubs.length} 跨包耦合枢纽（internal/*）:`);
       report.pkgHubs.forEach((h, idx) => {
         console.log(`  ${String(idx + 1).padStart(2, " ")}. ${h.pkg.padEnd(24)} 被依赖(fan-in)=${String(h.fanIn).padStart(2)}  依赖外部(fan-out)=${String(h.fanOut).padStart(2)}`);
+      });
+    }
+    if (report.duplicates && report.duplicates.length > 0) {
+      console.log(`\nTop ${report.duplicates.length} 相似结构文件对（归一化 12 行滑窗）:`);
+      report.duplicates.forEach((d, idx) => {
+        console.log(
+          `  ${String(idx + 1).padStart(2, " ")}. [${d.kind.padEnd(3)}] ${d.dupLines} 行 (${d.similarity}% · ${d.blocks} 块)  ` +
+          `${d.fileA}:${d.sampleLineA}-${d.sampleEndA}  <->  ${d.fileB}:${d.sampleLineB}-${d.sampleEndB}`
+        );
       });
     }
     return;
@@ -636,7 +658,7 @@ function runCli() {
   const ms = Date.now() - t0;
   if (result.passed) {
     console.log(
-      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 巨石 ${s.bigFiles} | 跨包 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges} | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
+      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 巨石 ${s.bigFiles} | 跨包 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges} | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
     );
     if (result.improvements.length > 0) {
       console.log(`[health-guard] 检测到 ${result.improvements.length} 项瘦身进展，可运行 \`make health-ratchet\` 单向锁死新水位：`);
