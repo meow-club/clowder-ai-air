@@ -222,7 +222,34 @@ function countTestsAndDebt(hash) {
   return { goTests, webTests, debt };
 }
 
-function fetchRealCIDurations(repoSlug, cachePath, limit) {
+async function fetchGithubJSON(urlPath) {
+  const ghOut = tryExecText("gh", ["api", urlPath]);
+  if (ghOut) {
+    try {
+      return JSON.parse(ghOut);
+    } catch {
+      return null;
+    }
+  }
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "clowder-health-collector/1.0",
+  };
+  const tok = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (tok) headers.Authorization = `Bearer ${tok}`;
+  try {
+    const res = await fetch(`https://api.github.com/${urlPath}`, {
+      headers,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRealCIDurations(repoSlug, cachePath, limit) {
   let cache = {};
   if (fs.existsSync(cachePath)) {
     try {
@@ -231,62 +258,48 @@ function fetchRealCIDurations(repoSlug, cachePath, limit) {
       cache = {};
     }
   }
-  const ghCheck = tryExecText("gh", ["auth", "status"]);
-  if (!ghCheck && !process.env.GH_TOKEN && !process.env.GITHUB_TOKEN) {
-    console.error("[health] gh CLI unavailable or unauthenticated; using cached CI durations only.");
+
+  const runsData = await fetchGithubJSON(
+    `repos/${repoSlug}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=${Math.min(100, limit)}`
+  );
+  if (!runsData || !Array.isArray(runsData.workflow_runs)) {
+    console.error("[health] GitHub Actions API unavailable; using cached CI durations only.");
     return cache;
   }
 
-  const runsRaw = tryExecText("gh", [
-    "api",
-    `repos/${repoSlug}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=${Math.min(100, limit)}`,
-  ]);
-  if (!runsRaw) return cache;
-
-  let runs = [];
-  try {
-    runs = JSON.parse(runsRaw).workflow_runs || [];
-  } catch {
-    return cache;
-  }
-
+  const runs = runsData.workflow_runs;
   let fetched = 0;
   for (const r of runs) {
     if (r.conclusion !== "success") continue;
     const sha = r.head_sha;
     if (!sha || cache[sha]) continue;
-    const jobsRaw = tryExecText("gh", ["api", `repos/${repoSlug}/actions/runs/${r.id}/jobs`]);
-    if (!jobsRaw) continue;
-    try {
-      const jobs = JSON.parse(jobsRaw).jobs || [];
-      let goSec = null;
-      let webSec = null;
-      for (const j of jobs) {
-        if (j.name === "go-test (ubuntu-latest)" && Array.isArray(j.steps)) {
-          const st = j.steps.find((s) => /Run Go tests \(Linux/i.test(s.name || ""));
-          if (st?.started_at && st?.completed_at) {
-            goSec = Math.max(1, Math.round((Date.parse(st.completed_at) - Date.parse(st.started_at)) / 1000));
-          }
-        }
-        if (j.name === "web-test" && Array.isArray(j.steps)) {
-          const st = j.steps.find((s) => /unit test web/i.test(s.name || ""));
-          if (st?.started_at && st?.completed_at) {
-            webSec = Math.max(1, Math.round((Date.parse(st.completed_at) - Date.parse(st.started_at)) / 1000));
-          }
+    const jobsData = await fetchGithubJSON(`repos/${repoSlug}/actions/runs/${r.id}/jobs`);
+    if (!jobsData || !Array.isArray(jobsData.jobs)) continue;
+    let goSec = null;
+    let webSec = null;
+    for (const j of jobsData.jobs) {
+      if (j.name === "go-test (ubuntu-latest)" && Array.isArray(j.steps)) {
+        const st = j.steps.find((s) => /Run Go tests \(Linux/i.test(s.name || ""));
+        if (st?.started_at && st?.completed_at) {
+          goSec = Math.max(1, Math.round((Date.parse(st.completed_at) - Date.parse(st.started_at)) / 1000));
         }
       }
-      if (goSec !== null || webSec !== null) {
-        cache[sha] = {
-          runId: r.id,
-          goSec: goSec ?? 0,
-          webSec: webSec ?? 0,
-          totalSec: (goSec ?? 0) + (webSec ?? 0),
-          at: r.updated_at || r.created_at,
-        };
-        fetched++;
+      if (j.name === "web-test" && Array.isArray(j.steps)) {
+        const st = j.steps.find((s) => /unit test web/i.test(s.name || ""));
+        if (st?.started_at && st?.completed_at) {
+          webSec = Math.max(1, Math.round((Date.parse(st.completed_at) - Date.parse(st.started_at)) / 1000));
+        }
       }
-    } catch {
-      // ignore malformed response
+    }
+    if (goSec !== null || webSec !== null) {
+      cache[sha] = {
+        runId: r.id,
+        goSec: goSec ?? 0,
+        webSec: webSec ?? 0,
+        totalSec: (goSec ?? 0) + (webSec ?? 0),
+        at: r.updated_at || r.created_at,
+      };
+      fetched++;
     }
   }
 
@@ -305,7 +318,7 @@ function median(arr) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-function main() {
+async function main() {
   const t0 = Date.now();
   const args = parseArgs(process.argv);
 
@@ -355,7 +368,7 @@ function main() {
   const blobs = batchReadGitBlobs(blobSpecs);
   console.error(`[health] Batch-read ${blobs.size} tracked blobs in ${((Date.now() - tBatch) / 1000).toFixed(2)}s`);
 
-  const ciMap = args.skipCI ? {} : fetchRealCIDurations(args.repoSlug, args.ciCache, args.ciLimit);
+  const ciMap = args.skipCI ? {} : await fetchRealCIDurations(args.repoSlug, args.ciCache, args.ciLimit);
 
   const authors = { ...KNOWN_AUTHORS };
   const fileLines = new Map();
@@ -648,4 +661,7 @@ function main() {
   );
 }
 
-main();
+main().catch((err) => {
+  console.error("[health] Fatal:", err);
+  process.exit(1);
+});
