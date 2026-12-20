@@ -59,17 +59,61 @@ export interface SidebarRowContext {
   onToggleParentCollapsed: (parentId: string) => void;
 }
 
+export interface PinnedOriginMeta {
+  label: string;
+  extraCount: number;
+  tooltip: string;
+  showSubtitle: boolean;
+}
+
+function MultiProjBadge({
+  topic,
+  count,
+  L,
+}: {
+  topic: Topic;
+  count: number;
+  L: (zh: string, en: string) => string;
+}) {
+  if (count <= 0) return null;
+  return (
+    <span
+      className="topic-row-multi-proj"
+      title={L(
+        `关联多个项目（归属主项目下显示）：${topic.projects.map((p) => p.name).join(" + ")}`,
+        `Linked to multiple projects (shown under primary): ${topic.projects.map((p) => p.name).join(" + ")}`,
+      )}
+    >
+      +{count}
+    </span>
+  );
+}
+
+function PinnedOriginSub({ origin }: { origin?: PinnedOriginMeta }) {
+  if (!origin?.showSubtitle) return null;
+  return (
+    <div className="topic-row-origin" title={origin.tooltip}>
+      <span className="topic-row-origin-txt">{origin.label}</span>
+      {origin.extraCount > 0 && (
+        <span className="topic-row-multi-proj">+{origin.extraCount}</span>
+      )}
+    </div>
+  );
+}
+
 export function SidebarTopicRow({
   topic: t,
   urgentStyle,
   unitDrag,
   showMultiProjectHint = false,
+  pinnedOrigin,
   ctx,
 }: {
   topic: Topic;
   urgentStyle: boolean;
   unitDrag?: UnitDragMeta;
   showMultiProjectHint?: boolean;
+  pinnedOrigin?: PinnedOriginMeta;
   ctx: SidebarRowContext;
 }) {
   const { L } = useI18n();
@@ -125,18 +169,25 @@ export function SidebarTopicRow({
     ctx.dropSlot !== null &&
     ctx.dropSlot === dragCur.groupEnd + 1 &&
     unitDrag!.index === dragCur.groupEnd;
-  const extraProjectCount = showMultiProjectHint && t.projects.length > 1 ? t.projects.length - 1 : 0;
+  const showRowMultiProj =
+    showMultiProjectHint &&
+    !(pinnedOrigin && pinnedOrigin.showSubtitle) &&
+    t.projects.length > 1;
+  const extraProjectCount = showRowMultiProj ? t.projects.length - 1 : 0;
 
   if (urgentStyle && isUrgentStatus) {
     return (
       <div
+        data-topic-id={t.id}
         className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
+        title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
         onClick={() => ctx.onSelectTopic(t.id)}
         onContextMenu={(e) => ctx.onOpenContextMenu(e, t)}
       >
         <div className="topic-row-top">
           <span className="dot" style={{ background: st.color }} />
           {renderTopicTitleContent(t)}
+          <MultiProjBadge topic={t} count={extraProjectCount} L={L} />
           {t.endlessMode && !t.archived && (
             <InfinityIcon size={12} className="topic-row-endless" aria-label={L("无穷模式", "Endless mode")} />
           )}
@@ -176,14 +227,17 @@ export function SidebarTopicRow({
         <div className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}>
           {t.needsReplyNote || t.statusNote || st.label}
         </div>
+        <PinnedOriginSub origin={pinnedOrigin} />
       </div>
     );
   }
 
   return (
     <div
+      data-topic-id={t.id}
       data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
-      className={`topic-row is-compact${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+      className={`topic-row is-compact${pinnedOrigin?.showSubtitle ? " has-origin" : ""}${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+      title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
       onPointerDown={
         isDraggable
           ? (e) =>
@@ -222,17 +276,7 @@ export function SidebarTopicRow({
           <span className="dot" style={{ background: st.color }} title={st.label} aria-label={st.label} />
         )}
         {renderTopicTitleContent(t)}
-        {extraProjectCount > 0 && (
-          <span
-            className="topic-row-multi-proj"
-            title={L(
-              `关联多个项目（归属主项目下显示）：${t.projects.map((p) => p.name).join(" + ")}`,
-              `Linked to multiple projects (shown under primary): ${t.projects.map((p) => p.name).join(" + ")}`,
-            )}
-          >
-            +{extraProjectCount}
-          </span>
-        )}
+        <MultiProjBadge topic={t} count={extraProjectCount} L={L} />
         {t.endlessMode && !t.archived && (
           <InfinityIcon
             size={12}
@@ -314,6 +358,7 @@ export function SidebarTopicRow({
           )}
         </div>
       </div>
+      <PinnedOriginSub origin={pinnedOrigin} />
     </div>
   );
 }

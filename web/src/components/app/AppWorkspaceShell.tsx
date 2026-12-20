@@ -215,7 +215,7 @@ export function AppWorkspaceShell({
         onMarkTopicUnread={(t) => void workspace.handleMarkTopicUnread(t)}
         onMarkTopicRead={(t) => void workspace.handleMarkTopicRead(t)}
         manuallyUnreadTopicId={workspace.manuallyUnreadTopicId}
-        onReorderTopics={(ids) => void actions.handleReorderTopics(ids)}
+        onReorderTopics={(ids) => actions.handleReorderTopics(ids)}
         onArchiveTopic={(t) => void actions.handleArchiveTopic(t)}
         onUnarchiveTopic={(t) => void actions.handleUnarchiveTopic(t.id)}
         onDeleteTopic={(t) => void actions.handleDeleteTopicPermanently(t.id)}

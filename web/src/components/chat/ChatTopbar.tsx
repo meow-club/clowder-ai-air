@@ -21,6 +21,7 @@ import { isImeComposing } from "../../lib/ime";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { LeadRoster } from "../LeadRoster";
 import { TopicLineagePopover } from "../TopicLineagePopover";
+import { TopicContextToast } from "../TopicContextMenu";
 import { WorkingIndicator } from "../WorkingIndicator";
 import { WorktreePopover, type BrowsingWorktree } from "../WorktreePopover";
 import { ChatTopbarRepoMenu } from "./ChatTopbarRepoMenu";
@@ -63,6 +64,61 @@ interface ChatTopbarProps {
   onQuoteFile: (refText: string) => void;
   onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
   onJumpStreaming?: () => void;
+}
+
+function ChatPinButton({
+  pinned,
+  onTogglePin,
+  L,
+}: {
+  pinned: boolean;
+  onTogglePin: () => Promise<void>;
+  L: (zh: string, en: string) => string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`chat-pin-btn${pinned ? " is-pinned" : ""}`}
+        title={pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
+        aria-label={pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
+        aria-pressed={pinned}
+        disabled={busy}
+        onClick={async () => {
+          if (busy) return;
+          setBusy(true);
+          try {
+            await onTogglePin();
+          } catch {
+            if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+            setToast({
+              text: L("置顶操作失败，请重试", "Failed to update pin. Retry."),
+              isError: true,
+            });
+            timerRef.current = window.setTimeout(() => {
+              setToast(null);
+              timerRef.current = null;
+            }, 2200);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <Pin size={13.5} strokeWidth={1.8} fill={pinned ? "currentColor" : "none"} />
+      </button>
+      <TopicContextToast toast={toast} />
+    </>
+  );
 }
 
 export function ChatTopbar({
@@ -108,7 +164,6 @@ export function ChatTopbar({
   const [mainCatPopOpen, setMainCatPopOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
-  const [pinBusy, setPinBusy] = useState(false);
 
   const mainCatPopRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -368,25 +423,7 @@ export function ChatTopbar({
               </button>
             )}
             {onTogglePin && !topic.archived && (
-              <button
-                type="button"
-                className={`chat-pin-btn${topic.pinned ? " is-pinned" : ""}`}
-                title={topic.pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
-                aria-label={topic.pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
-                aria-pressed={Boolean(topic.pinned)}
-                disabled={pinBusy}
-                onClick={async () => {
-                  if (pinBusy) return;
-                  setPinBusy(true);
-                  try {
-                    await onTogglePin();
-                  } finally {
-                    setPinBusy(false);
-                  }
-                }}
-              >
-                <Pin size={13.5} strokeWidth={1.8} fill={topic.pinned ? "currentColor" : "none"} />
-              </button>
+              <ChatPinButton pinned={Boolean(topic.pinned)} onTogglePin={onTogglePin} L={L} />
             )}
             <WorktreePopover
               topic={topic}

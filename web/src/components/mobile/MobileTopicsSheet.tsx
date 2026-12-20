@@ -2,6 +2,7 @@ import { Infinity as InfinityIcon, Pin, Plus, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Agent, Topic } from "../../lib/api";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
+import { splitPinnedTopics } from "../../lib/sidebarView";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { MobileBottomSheet } from "../MobileBottomSheet";
 import { SearchField } from "../SearchField";
@@ -25,6 +26,29 @@ export interface MobileTopicsSheetProps {
   onSelectTopic: (tid: string) => void;
   onOpenNewTopic: () => void;
   onOpenDevices: () => void;
+}
+
+function MobileTopicSection({
+  title,
+  topics,
+  renderRow,
+}: {
+  title?: string;
+  topics: Topic[];
+  renderRow: (t: Topic, idx: number) => React.ReactNode;
+}) {
+  if (topics.length === 0) return null;
+  return (
+    <>
+      {title && (
+        <div className="m-bs-sec">
+          <span>{title}</span>
+          <span>{topics.length}</span>
+        </div>
+      )}
+      <div className="m-bs-group">{topics.map((t, idx) => renderRow(t, idx))}</div>
+    </>
+  );
 }
 
 export function MobileTopicsSheet({
@@ -66,13 +90,18 @@ export function MobileTopicsSheet({
     );
   }, [topics, searchQuery, topicFilter]);
 
-  const activeAttentionTopics = useMemo(
-    () => filteredTopics.filter((t) => t.status !== "idle"),
+  const { pinnedItems: pinnedTopics, regularItems: regularTopics } = useMemo(
+    () => splitPinnedTopics(filteredTopics, "activity"),
     [filteredTopics],
   );
+
+  const activeAttentionTopics = useMemo(
+    () => regularTopics.filter((t) => t.status !== "idle"),
+    [regularTopics],
+  );
   const recentIdleTopics = useMemo(
-    () => filteredTopics.filter((t) => t.status === "idle"),
-    [filteredTopics],
+    () => regularTopics.filter((t) => t.status === "idle"),
+    [regularTopics],
   );
 
   const renderTopicRow = (t: Topic, idx: number) => {
@@ -199,27 +228,25 @@ export function MobileTopicsSheet({
         ))}
       </div>
 
-      {activeAttentionTopics.length > 0 && (
+      {topicFilter === "pinned" ? (
+        <MobileTopicSection topics={pinnedTopics} renderRow={renderTopicRow} />
+      ) : (
         <>
-          <div className="m-bs-sec">
-            <span>{L("进行中与待处理", "Active & Needs Attention")}</span>
-            <span>{activeAttentionTopics.length}</span>
-          </div>
-          <div className="m-bs-group">
-            {activeAttentionTopics.map((t, idx) => renderTopicRow(t, idx))}
-          </div>
-        </>
-      )}
-
-      {recentIdleTopics.length > 0 && (
-        <>
-          <div className="m-bs-sec">
-            <span>{L("最近话题", "Recent Topics")}</span>
-            <span>{recentIdleTopics.length}</span>
-          </div>
-          <div className="m-bs-group">
-            {recentIdleTopics.map((t, idx) => renderTopicRow(t, idx))}
-          </div>
+          <MobileTopicSection
+            title={L("置顶", "Pinned")}
+            topics={pinnedTopics}
+            renderRow={renderTopicRow}
+          />
+          <MobileTopicSection
+            title={L("进行中与待处理", "Active & Needs Attention")}
+            topics={activeAttentionTopics}
+            renderRow={renderTopicRow}
+          />
+          <MobileTopicSection
+            title={L("最近话题", "Recent Topics")}
+            topics={recentIdleTopics}
+            renderRow={renderTopicRow}
+          />
         </>
       )}
 

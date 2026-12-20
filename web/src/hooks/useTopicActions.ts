@@ -3,6 +3,13 @@ import { api, type Project, type Topic, type Work, type WorkVersion } from "../l
 import { NEW_TOPIC_DRAFT_KEY, deleteTopicDraft, insertDraftInlineTokens } from "../lib/draftStore";
 import { tr } from "../lib/i18n";
 import { deleteTopicScrollSnapshot } from "../lib/scrollMemory";
+import {
+  beginReorderAttempt,
+  createReorderRollbackTracker,
+  restoreTopicSortOrders,
+  settleReorderFailure,
+  settleReorderSuccess,
+} from "../lib/sidebarView";
 import { applyManualTopicOrder, compareTopics } from "../lib/topicFilter";
 import { VIEW_CACHE_KEYS, deleteCached } from "../lib/viewCache";
 import { workQuote } from "../lib/works";
@@ -48,7 +55,7 @@ export function useTopicActions({
     null,
   );
   const archiveToastTimerRef = useRef<number | null>(null);
-  const reorderSeqRef = useRef(0);
+  const reorderTrackerRef = useRef(createReorderRollbackTracker());
 
   const showArchiveToast = useCallback((topicIds: string[], label: string) => {
     if (archiveToastTimerRef.current !== null) {
@@ -126,8 +133,9 @@ export function useTopicActions({
   );
 
   const handleReorderTopics = useCallback(
-    async (reorderedMainIds: string[]) => {
-      const seq = ++reorderSeqRef.current;
+    async (reorderedMainIds: string[]): Promise<boolean> => {
+      const tracker = reorderTrackerRef.current;
+      const seq = beginReorderAttempt(tracker, topicsRef.current);
       const fullOrder = applyManualTopicOrder(topicsRef.current, reorderedMainIds);
       const rankMap = new Map(fullOrder.map((id, idx) => [id, idx + 1]));
       setTopics((prev) =>
@@ -137,15 +145,18 @@ export function useTopicActions({
       );
       try {
         const saved = await api.reorderTopics(fullOrder);
-        if (reorderSeqRef.current !== seq) return;
+        if (!settleReorderSuccess(tracker, seq, saved)) return true;
         for (const t of saved) {
           knownTopicsRef.current.set(t.id, t);
         }
         setTopics(saved);
+        return true;
       } catch {
-        if (reorderSeqRef.current === seq) {
-          void refreshTopics();
-        }
+        const rollback = settleReorderFailure(tracker, seq);
+        if (!rollback) return true;
+        setTopics((prev) => restoreTopicSortOrders(prev, rollback));
+        void refreshTopics();
+        return false;
       }
     },
     [refreshTopics, topicsRef, knownTopicsRef, setTopics],

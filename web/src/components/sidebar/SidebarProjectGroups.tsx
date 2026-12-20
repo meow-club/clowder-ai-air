@@ -26,7 +26,87 @@ interface ManualGroupRenderer {
     collapsed: boolean,
     onToggle: () => void,
     children: ReactNode,
+    pinnedCount?: number,
+    onJumpToPinned?: (targetTopicId?: string) => void,
+    firstPinnedTopicId?: string,
   ) => ReactNode;
+}
+
+function ProjectGroupBody({
+  group,
+  filterActive,
+  collapsedProjectIds,
+  onToggleProjectCollapsed,
+  onJumpToPinned,
+  manual,
+  rowCtx,
+}: {
+  group: SidebarProjectGroup;
+  filterActive: boolean;
+  collapsedProjectIds: Record<string, boolean>;
+  onToggleProjectCollapsed: (projectId: string) => void;
+  onJumpToPinned?: (targetTopicId?: string) => void;
+  manual: ManualGroupRenderer;
+  rowCtx: SidebarRowContext;
+}) {
+  const { L } = useI18n();
+  const showUngroupedPinnedNotice =
+    group.ungroupedPinnedCount > 0 && group.tree.units.length === 0;
+
+  return (
+    <div className="sb-proj-group-body">
+      {group.sections.map(({ name, topics, pinnedCount, firstPinnedTopicId }) => {
+        const key = group.id + "::" + name;
+        return manual.section(
+          group.project!,
+          name,
+          topics,
+          !!collapsedProjectIds[key],
+          () => onToggleProjectCollapsed(key),
+          topics.map((t) => (
+            <SidebarTopicRow key={t.id} topic={t} urgentStyle={filterActive} ctx={rowCtx} />
+          )),
+          pinnedCount,
+          onJumpToPinned,
+          firstPinnedTopicId,
+        );
+      })}
+      {showUngroupedPinnedNotice ? (
+        <div className="tg-all-pinned-note">
+          <span>
+            {group.sections.length > 0
+              ? L(
+                  `${group.ungroupedPinnedCount} 个未分组会话已置顶`,
+                  `${group.ungroupedPinnedCount} ungrouped pinned`,
+                )
+              : L(
+                  `全部 ${group.ungroupedPinnedCount} 个会话已置顶`,
+                  `All ${group.ungroupedPinnedCount} pinned`,
+                )}
+          </span>
+          {onJumpToPinned && (
+            <button
+              type="button"
+              className="tg-all-pinned-link"
+              onClick={() =>
+                onJumpToPinned(group.firstUngroupedPinnedTopicId ?? group.firstPinnedTopicId)
+              }
+            >
+              {L("查看置顶", "View pinned")}
+            </button>
+          )}
+        </div>
+      ) : (
+        <SidebarUnitsList
+          units={group.tree.units}
+          hasTreeBranches={group.tree.hasTreeBranches}
+          groupId={group.id}
+          showMultiProjectHint
+          ctx={rowCtx}
+        />
+      )}
+    </div>
+  );
 }
 
 export function SidebarProjectGroups({
@@ -39,6 +119,7 @@ export function SidebarProjectGroups({
   onToggleProjectCollapsed,
   onReorderProjectOrder,
   onNewTopicWithProject,
+  onJumpToPinned,
   manual,
   rowCtx,
 }: {
@@ -51,6 +132,7 @@ export function SidebarProjectGroups({
   onToggleProjectCollapsed: (projectId: string) => void;
   onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
+  onJumpToPinned?: (targetTopicId?: string) => void;
   manual: ManualGroupRenderer;
   rowCtx: SidebarRowContext;
 }) {
@@ -142,7 +224,7 @@ export function SidebarProjectGroups({
                 ) : group.collapsed && group.hasWorking ? (
                   <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
                 ) : null}
-                <span>{group.count}</span>
+                <span className="sb-count">{group.count}</span>
               </span>
               {!archivedOnly && onNewTopicWithProject && (
                 <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
@@ -161,37 +243,23 @@ export function SidebarProjectGroups({
                   </button>
                 </div>
               )}
-              {group.project && manual.actions(group.project)}
+              {group.project ? (
+                manual.actions(group.project)
+              ) : (
+                <span className="sb-right-slot" aria-hidden="true" />
+              )}
             </div>
             {group.project && manual.progress(group.project)}
             {!group.collapsed && (
-              <div className="sb-proj-group-body">
-                {group.sections.map(({ name, topics }) => {
-                  const key = group.id + "::" + name;
-                  return manual.section(
-                    group.project!,
-                    name,
-                    topics,
-                    !!collapsedProjectIds[key],
-                    () => onToggleProjectCollapsed(key),
-                    topics.map((t) => (
-                      <SidebarTopicRow
-                        key={t.id}
-                        topic={t}
-                        urgentStyle={filterActive}
-                        ctx={rowCtx}
-                      />
-                    )),
-                  );
-                })}
-                <SidebarUnitsList
-                  units={group.tree.units}
-                  hasTreeBranches={group.tree.hasTreeBranches}
-                  groupId={group.id}
-                  showMultiProjectHint
-                  ctx={rowCtx}
-                />
-              </div>
+              <ProjectGroupBody
+                group={group}
+                filterActive={filterActive}
+                collapsedProjectIds={collapsedProjectIds}
+                onToggleProjectCollapsed={onToggleProjectCollapsed}
+                onJumpToPinned={onJumpToPinned}
+                manual={manual}
+                rowCtx={rowCtx}
+              />
             )}
           </div>
         );

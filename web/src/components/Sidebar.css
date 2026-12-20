@@ -32,8 +32,33 @@
   background: rgba(196, 127, 23, 0.16);
 }
 
-.sb-inbox-badge {
+.sb-inbox-right {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sb-right-slot {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sb-count {
+  font-size: 0.78571rem;
+  font-weight: 400;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.sb-inbox-badge {
   min-width: 19px;
   height: 18px;
   padding: 0 6px;
@@ -52,7 +77,8 @@
 .sb-inbox-badge.is-zero {
   background: transparent;
   color: var(--ink-3);
-  font-weight: 500;
+  font-weight: 400;
+  line-height: 1;
   padding: 0;
   min-width: 0;
 }
@@ -248,6 +274,16 @@
   gap: 2px;
 }
 
+.sb-pinned-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sb-pinned-in-filter {
+  margin-bottom: 4px;
+}
+
 .sb-section-head {
   height: 24px;
   padding: 0 6px 0 8px;
@@ -258,6 +294,10 @@
   font-size: 0.82143rem;
   font-weight: 600;
   color: var(--ink-3);
+}
+
+.sb-pinned-head {
+  height: 24px;
 }
 
 .sb-section-head-left {
@@ -399,6 +439,28 @@
   min-height: 30px;
   justify-content: center;
   padding: 4px 8px;
+}
+
+.topic-row.is-compact.has-origin {
+  padding: 5px 8px;
+}
+
+.topic-row-origin {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 0;
+  font-size: 0.78571rem;
+  line-height: 1.25;
+  color: var(--ink-3);
+}
+
+.topic-row-origin-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topic-row:hover {
@@ -751,11 +813,11 @@ body.is-dragging-topic * {
 .sb-proj-group-row {
   position: relative;
   height: 29px;
-  padding: 0 8px 0 6px;
+  padding: 0 6px;
   border-radius: 6px;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   color: var(--ink);
   cursor: pointer;
   user-select: none;
@@ -801,8 +863,9 @@ body.is-dragging-topic * {
 .sb-proj-group-meta {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-size: 0.78571rem;
+  font-weight: 400;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
