@@ -30,6 +30,7 @@ import {
   type UsageSettings,
   type UsageSummaryResponse,
 } from "../lib/api";
+import { trendSeries, trendTicks, labelIndices, bucketTime, bucketTotal, type TrendMetric } from "../lib/usageTrend";
 import { tr, useI18n } from "../lib/i18n";
 import { computeQuotaPace, quotaNotStarted } from "../lib/quotaPace";
 import { TOOLTIP_ANCHOR_GAP_PX, TOOLTIP_VIEWPORT_PAD_PX } from "../lib/tooltip";
@@ -49,7 +50,7 @@ type UsageTab = "overview" | "requests" | "topics";
 type PeriodPreset = "today" | "24h" | "7d" | "30d" | "all" | "custom";
 type SortKey = "tokens" | "cost" | "calls" | "name";
 type HeatMetric = "tokens" | "calls" | "cost";
-type TrendMetric = "tokens" | "cost" | "calls";
+
 type TrendStyle = "bars" | "line";
 type SplitBy = "model" | "agent" | "project";
 
@@ -285,6 +286,8 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
         ledgerCacheKey({ ...rangeParams, splitBy: "model", offset: 0 }),
       ) ?? null,
   );
+  const [ledgerError, setLedgerError] = useState("");
+  const ledgerRequest = useRef(0);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [heatmap, setHeatmap] = useState<UsageHeatmapResponse | null>(
     () => getCached<UsageHeatmapResponse>(heatmapCacheKey({ tz })) ?? null,
@@ -387,6 +390,8 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
       splitBy,
       offset: ledgerOffset,
     };
+    const request = ++ledgerRequest.current;
+    setLedgerError("");
     const cacheKey = ledgerCacheKey(query);
     const hit = getCached<UsageLedgerResponse>(cacheKey);
     if (hit) {
@@ -407,9 +412,13 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
           maxBucketEntries: 24,
         },
       );
-      setLedger(res);
+      if (request === ledgerRequest.current) setLedger(res);
+    } catch (error) {
+      if (request !== ledgerRequest.current) return;
+      setLedger(null);
+      setLedgerError(String(error));
     } finally {
-      setLedgerLoading(false);
+      if (request === ledgerRequest.current) setLedgerLoading(false);
     }
   }, [
     rangeParams,
@@ -496,7 +505,6 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
     setCached(VIEW_CACHE_KEYS.usageSettings, saved);
     setSettings(saved);
     void loadSummary();
-    if (tab === "requests") void loadLedger();
   };
 
   const handleSaveModelPrice = async (model: string, price: UsageModelPrice | null) => {
@@ -690,6 +698,8 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
 
           {tab === "requests" && (
             <RequestsTab
+              ledgerError={ledgerError}
+              onRetry={loadLedger}
               agentById={agentById}
               ledger={ledger}
               loading={ledgerLoading}
@@ -1678,6 +1688,8 @@ function OverviewBarChart({
 /* ==================== TAB 2: REQUESTS (LEDGER + HEATMAP + SPEEDS) ==================== */
 
 interface RequestsTabProps {
+  ledgerError: string;
+  onRetry: () => void;
   agentById: Map<string, Agent>;
   ledger: UsageLedgerResponse | null;
   loading: boolean;
@@ -1713,6 +1725,8 @@ interface RequestsTabProps {
 }
 
 function RequestsTab({
+  ledgerError,
+  onRetry,
   agentById,
   ledger,
   loading,
@@ -1865,8 +1879,9 @@ function RequestsTab({
       )}
 
       {/* Split Trend + Ranked Legend */}
-      {ledger && ledger.buckets.length > 0 && (
+      {ledger && ledger.buckets.length > 0 && ledger.series.length > 0 && (
         <SplitTrendSection
+          agentById={agentById}
           ledger={ledger}
           metric={trendMetric}
           onChangeMetric={onChangeTrendMetric}
@@ -1926,22 +1941,29 @@ function RequestsTab({
 
       {/* Request Ledger Table */}
       <section>
-        <div className="usage-pager" style={{ marginBottom: 6 }}>
-          <span>
-            {L("共 ", "Total ")}
-            <strong>{fmtExact(totalRows)}</strong>
-            {L(" 条调用", " calls")}
-            {ledger
-              ? L(
-                  ` · 总 Token ${fmtNum(ledger.totals.totalTokens)} · 估算 ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
-                  ` · ${fmtNum(ledger.totals.totalTokens)} tokens · Est. ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
-                )
-              : ""}
-          </span>
-          {loading && <span>{L("加载中…", "Loading…")}</span>}
-        </div>
+        {!ledgerError && (
+          <div className="usage-pager" style={{ marginBottom: 6 }}>
+            <span>
+              {L("共 ", "Total ")}
+              <strong>{fmtExact(totalRows)}</strong>
+              {L(" 条调用", " calls")}
+              {ledger
+                ? L(
+                    ` · 总 Token ${fmtNum(ledger.totals.totalTokens)} · 估算 ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
+                    ` · ${fmtNum(ledger.totals.totalTokens)} tokens · Est. ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
+                  )
+                : ""}
+            </span>
+            {loading && <span>{L("加载中…", "Loading…")}</span>}
+          </div>
+        )}
 
-        {rows.length === 0 ? (
+        {ledgerError ? (
+          <div role="alert" className="usage-empty" style={{ overflowWrap: "anywhere" }}>
+            {L("调用明细加载失败", "Failed to load requests")} · {ledgerError}{" "}
+            <button type="button" className="usage-pill-btn" onClick={onRetry}>{L("重试", "Retry")}</button>
+          </div>
+        ) : loading && !ledger ? null : rows.length === 0 ? (
           <div className="usage-empty">{L("没有符合筛选条件的调用记录", "No matching request records")}</div>
         ) : (
           <div className="usage-table-wrap">
@@ -2406,6 +2428,7 @@ function HeatmapSection({
 /* ==================== SPLIT TREND CHART ==================== */
 
 function SplitTrendSection({
+  agentById,
   ledger,
   metric,
   onChangeMetric,
@@ -2416,6 +2439,7 @@ function SplitTrendSection({
   currency,
   usdToCny,
 }: {
+  agentById: Map<string, Agent>;
   ledger: UsageLedgerResponse;
   metric: TrendMetric;
   onChangeMetric: (m: TrendMetric) => void;
@@ -2428,36 +2452,74 @@ function SplitTrendSection({
 }) {
   const { L } = useI18n();
   const buckets = ledger.buckets;
-  const topSeries = useMemo(() => ledger.series.slice(0, 7), [ledger.series]);
-  const n = Math.max(1, buckets.length);
-  const W = 760;
-  const H = 152;
-  const slot = W / n;
-  const barW = Math.max(3, Math.min(28, slot * 0.72));
+  const series = useMemo(() => trendSeries(ledger.series, metric).map((s, i) => ({
+    ...s, color: s.color || SERIES_PALETTE[i % SERIES_PALETTE.length],
+  })), [ledger.series, metric]);
+  const plot = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 760, height: 226 });
+  const [active, setActive] = useState<number | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const [hoveredSeriesKey, setHoveredSeriesKey] = useState<string | null>(null);
 
-  const valAt = (s: UsageLedgerResponse["series"][number], idx: number) =>
-    metric === "cost" ? s.costs[idx] || 0 : metric === "calls" ? s.counts[idx] || 0 : s.values[idx] || 0;
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) setSize({ width, height });
+    });
+    observer.observe(plot.current!);
+    return () => observer.disconnect();
+  }, []);
 
-  const totalAt = (idx: number) => topSeries.reduce((acc, s) => acc + valAt(s, idx), 0);
-  const maxY = useMemo(() => {
-    if (style === "line") {
-      let m = 0;
-      for (const s of topSeries) {
-        for (let i = 0; i < buckets.length; i++) {
-          m = Math.max(m, valAt(s, i));
-        }
-      }
-      return Math.max(1e-9, m);
-    }
-    let m = 0;
-    for (let i = 0; i < buckets.length; i++) {
-      m = Math.max(m, totalAt(i));
-    }
-    return Math.max(1e-9, m);
-  }, [topSeries, buckets, style, metric]);
+  useLayoutEffect(() => {
+    setActive(null);
+    setPinned(false);
+    setHoveredSeriesKey(null);
+  }, [ledger, metric, style, splitBy]);
 
-  const seriesColor = (s: UsageLedgerResponse["series"][number], idx: number) =>
-    s.color || SERIES_PALETTE[idx % SERIES_PALETTE.length];
+  useEffect(() => {
+    if (!pinned) return;
+    const dismiss = (event: PointerEvent) => {
+      if (plot.current?.contains(event.target as Node)) return;
+      setActive(null);
+      setPinned(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [pinned]);
+
+  const ticks = useMemo(() => trendTicks(buckets.map(b => bucketTotal(b, metric)),
+    style === "line" ? series.map(s => s.points) : [], metric !== "cost"), [buckets, metric, series, style]);
+  const format = (v: number) => metric === "cost" ? fmtMoney(v, currency, usdToCny)
+    : metric === "tokens" ? fmtNum(v) : fmtExact(v);
+  const axis = (v: number) => metric === "cost" ? format(v) : fmtNum(v);
+  const left = Math.max(42, ...ticks.map(t => axis(t).length * 7 + 10));
+  const width = Math.max(1, size.width - left - 6);
+  const bottom = Math.max(10, size.height - 22);
+  const slot = width / buckets.length;
+  const bar = Math.min(28, slot * 0.72);
+  const x = (i: number) => left + slot * (i + 0.5);
+  const y = (v: number) => bottom - (bottom - 10) * v / ticks[4];
+  const opacity = (key: string) => hoveredSeriesKey && hoveredSeriesKey !== key ? 0.2 : 1;
+  const tipWidth = Math.min(252, size.width);
+  const anchor = active === null ? 0 : x(active);
+  const tipLeft = anchor + 12 + tipWidth <= size.width ? anchor + 12 : Math.max(0, anchor - tipWidth - 12);
+  const row = (s: typeof series[number], value: number) => {
+    const label = s.isOther ? L("其他（" + s.label + " 项）", "Other (" + s.label + ")") : s.label;
+    return (
+      <>
+        <div className="usage-legend-left">
+          <span className="usage-legend-swatch" style={{ background: s.color }} />
+          {ledger.splitBy === "agent" && !s.isOther && (
+            <AgentAvatar size={AVATAR_SIZE.compact} agent={agentById.get(s.key) ?? {
+              name: label, displayName: label, adapter: "", color: s.color, avatar: "",
+            }} />
+          )}
+          <span className="usage-legend-label" title={label}>{label}</span>
+        </div>
+        <span className="usage-legend-val">{format(value)}</span>
+      </>
+    );
+  };
 
   return (
     <section className="usage-card">
@@ -2523,81 +2585,74 @@ function SplitTrendSection({
         </div>
       </div>
 
-      <div className="usage-trend-body">
-        <div>
-          <svg className="usage-bars-svg" style={{ height: 156 }} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
-            {style === "bars"
-              ? buckets.map((b, i) => {
-                  let accH = 0;
-                  const x = i * slot + (slot - barW) / 2;
-                  return (
-                    <g key={b.key}>
-                      {topSeries.map((s, si) => {
-                        const v = valAt(s, i);
-                        if (v <= 0) return null;
-                        const h = (v / maxY) * (H - 8);
-                        accH += h;
-                        const y = H - accH;
-                        return (
-                          <rect
-                            key={s.key}
-                            x={x}
-                            y={y}
-                            width={barW}
-                            height={Math.max(1.5, h)}
-                            fill={seriesColor(s, si)}
-                            opacity={0.86}
-                            rx={1.5}
-                          />
-                        );
-                      })}
-                    </g>
-                  );
-                })
-              : topSeries.map((s, si) => {
-                  const d = buckets
-                    .map((_, i) => {
-                      const x = n === 1 ? W / 2 : (i / (n - 1)) * (W - 12) + 6;
-                      const y = H - 6 - (valAt(s, i) / maxY) * (H - 14);
-                      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-                    })
-                    .join(" ");
-                  return (
-                    <path
-                      key={s.key}
-                      d={d}
-                      fill="none"
-                      stroke={seriesColor(s, si)}
-                      strokeWidth={2}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  );
-                })}
+      <div className="usage-trend-body" aria-busy={splitBy !== ledger.splitBy}>
+        <div className="usage-trend-plot" ref={plot}>
+          <svg width="100%" height="100%" viewBox={`0 0 ${size.width} ${size.height}`}
+            onPointerLeave={() => { if (!pinned) setActive(null); }}>
+            {ticks.map(t => (
+              <g key={t}>
+                <text x={left - 7} y={y(t) + 4} textAnchor="end">{axis(t)}</text>
+                <line x1={left} x2={left + width} y1={y(t)} y2={y(t)}
+                  stroke={t ? "var(--hairline)" : "var(--hairline-strong)"} strokeDasharray={t ? "3 4" : undefined} />
+              </g>
+            ))}
+            {labelIndices(buckets.length, width).map(i => (
+              <text key={i} x={Math.min(size.width - 20, x(i))} y={bottom + 17} textAnchor="middle">
+                {buckets[i].label}
+              </text>
+            ))}
+            {active !== null && (style === "bars"
+              ? <rect x={x(active) - slot / 2} width={slot} height={bottom} fill="var(--hover)" />
+              : <line x1={anchor} x2={anchor} y2={bottom} stroke="var(--ink-3)" strokeDasharray="3 3" />)}
+            {style === "bars" ? buckets.map((b, i) => {
+              let sum = 0;
+              return (
+                <g key={b.key} opacity={active === null || active === i ? 1 : 0.72}>
+                  {series.map(s => {
+                    const base = y(sum);
+                    sum += s.points[i];
+                    return <rect key={s.key} x={x(i) - bar / 2} y={y(sum)} width={bar}
+                      height={base - y(sum)} rx={1.5} fill={s.color} opacity={opacity(s.key)} />;
+                  })}
+                </g>
+              );
+            }) : series.map(s => (
+              <g key={s.key} opacity={opacity(s.key)}>
+                <polyline points={s.points.map((v, i) => x(i) + "," + y(v)).join(" ")}
+                  fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" />
+                {(active !== null || buckets.length === 1) && (
+                  <circle cx={x(active ?? 0)} cy={y(s.points[active ?? 0])} r={4}
+                    fill={s.color} stroke="var(--paper)" strokeWidth={1.5} />
+                )}
+              </g>
+            ))}
+            {buckets.map((b, i) => (
+              <rect key={b.key} x={left + slot * i} width={slot} height={bottom} fill="transparent"
+                onPointerEnter={() => { if (!pinned) setActive(i); }}
+                onClick={() => {
+                  if (!window.matchMedia("(max-width: 900px), (pointer: coarse)").matches) return;
+                  const close = pinned && active === i;
+                  setPinned(!close);
+                  setActive(close ? null : i);
+                }} />
+            ))}
           </svg>
-          <div className="usage-axis-labels">
-            <span>{buckets[0]?.label}</span>
-            <span>{buckets[Math.floor(buckets.length / 2)]?.label}</span>
-            <span>{buckets[buckets.length - 1]?.label}</span>
-          </div>
-        </div>
-
-        <div className="usage-trend-legend">
-          {topSeries.map((s, si) => (
-            <div key={s.key} className="usage-legend-item">
-              <div className="usage-legend-left">
-                <span className="usage-legend-swatch" style={{ background: seriesColor(s, si) }} />
-                <span className="usage-legend-label" title={s.label}>
-                  {s.label}
-                </span>
+          {active !== null && buckets[active] && (
+            <div className="usage-tooltip" style={{ left: tipLeft, width: tipWidth }}>
+              <div className="usage-tooltip-title">{bucketTime(buckets[active].key)}</div>
+              {series.filter(s => s.points[active] > 0).sort((a, b) => b.points[active] - a.points[active])
+                .map(s => <div key={s.key} className="usage-tooltip-row">{row(s, s.points[active])}</div>)}
+              <div className="usage-tooltip-row usage-trend-total">
+                <span>{L("合计", "Total")} · {buckets[active].calls} {L("次调用", "calls")}</span>
+                <strong>{format(bucketTotal(buckets[active], metric))}</strong>
               </div>
-              <span className="usage-legend-val">
-                {metric === "cost"
-                  ? fmtMoney(s.costUsd, currency, usdToCny)
-                  : metric === "calls"
-                    ? L(`${s.calls} 次`, `${s.calls}`)
-                    : fmtNum(s.tokens)}
-              </span>
+            </div>
+          )}
+        </div>
+        <div className="usage-trend-legend" onPointerLeave={() => setHoveredSeriesKey(null)}>
+          {series.map(s => (
+            <div key={s.key} className="usage-legend-item" onPointerEnter={() => setHoveredSeriesKey(s.key)}>
+              {row(s, s.total)}
             </div>
           ))}
         </div>
