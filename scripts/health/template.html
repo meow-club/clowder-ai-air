@@ -920,12 +920,12 @@ const COMPLEXITY_FACTORS = [
   },
   {
     key: "coupling",
-    short: "跨包耦合",
-    name: "内部跨包依赖边",
+    short: "净跨包耦合",
+    name: "内部净跨包耦合边",
     color: "#2383e2",
-    desc: "Go internal/* 包间去重 import 边数，衡量改动散射与跨包认知跳数（基线 60）",
-    threshold: 60,
-    thresholdLabel: "60 边基线",
+    desc: "Go internal/* 排除 server 总装与共享底座后的横向/反向依赖边数（基线 16）",
+    threshold: 16,
+    thresholdLabel: "16 边基线",
     higherIsWorse: true,
     fmt: v => String(v) + " 边",
     fmtShort: v => String(Math.round(v)),
@@ -1672,7 +1672,7 @@ function drawHeroChart(list, m1, m2) {
     if (FACTOR_KEYS.has(m1.key)) {
       extraRows = `
         <div class="tt-kv"><span class="tt-k">加权文件 / 规则</span><span class="tt-v mono">${c.wFileLoc}行 / ${c.bootKB}KB</span></div>
-        <div class="tt-kv"><span class="tt-k">长函数 / 跨包边</span><span class="tt-v mono">${c.longFuncs} / ${c.coupling}</span></div>
+        <div class="tt-kv"><span class="tt-k">长函数 / 净耦合</span><span class="tt-v mono">${c.longFuncs} / ${c.coupling}${c.totalCoupling ? ` (总${c.totalCoupling})` : ""}</span></div>
         <div class="tt-kv"><span class="tt-k">相似重复 / 工作集</span><span class="tt-v mono">${(c.dupRate ?? 0).toFixed(1)}% · ${c.wsKB}KB</span></div>
         <div class="tt-kv"><span class="tt-k">本次增删</span><span class="tt-v mono" style="color:${c.net >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">+${c.add} / -${c.del}</span></div>
       `;
@@ -1825,7 +1825,7 @@ function renderBottomTables(list) {
   if (state.leftTab === "hotspots") {
     const spots = DATA.complexityHotspots || [];
     const maxScore = spots[0]?.score || 1;
-    leftSub.textContent = `Go 长函数 ${latest.longFuncs} 个 · 跨包 ${latest.coupling} 边`;
+    leftSub.textContent = `Go 长函数 ${latest.longFuncs} 个 · 净耦合 ${latest.coupling} 边${latest.totalCoupling ? ` (总${latest.totalCoupling}·深${latest.maxChainDepth || 0}层)` : ""}`;
     leftBody.innerHTML = spots.map(h => {
       const pct = Math.round((h.score / maxScore) * 100);
       const isGo = h.kind.startsWith("Go");

@@ -7,7 +7,7 @@
  * - System Complexity (AI Cognitive Load):
  *     1) Weighted mean file LOC = sum(L^2)/sum(L) (baseline 600 LOC)
  *     2) Go long functions >= 100 LOC (baseline 80)
- *     3) Go internal/* cross-package import edges (baseline 60)
+ *     3) Go internal/* net cross-package coupling edges (excluding server assembly & shared foundations, baseline 16)
  *     4) Boot context docs AGENTS.md + DESIGN.md + CONTRIBUTING.md KB (baseline 24 KB)
  *   Combined via geometric mean -> dimensionless multiplier (1.00x baseline),
  *   plus rolling 20-commit working-set + boot-doc estimated cognitive load (k tokens).
@@ -24,6 +24,7 @@ import {
   BOOT_DOCS,
   COMPLEXITY_BASE,
   DuplicationTracker,
+  analyzeCouplingGraph,
   analyzeSourceBuffer,
   classifyFile,
   computeComplexityIndex,
@@ -500,7 +501,10 @@ async function main() {
     }
 
     const wFileLoc = bizNonCssSum > 0 ? Math.round(bizNonCssSqSum / bizNonCssSum) : 0;
-    const coupling = edgeSet.size;
+    const couplingGraph = analyzeCouplingGraph(edgeSet);
+    const coupling = couplingGraph.coupling;
+    const totalCoupling = couplingGraph.totalEdges;
+    const maxChainDepth = couplingGraph.maxDepth;
     const bootKB = Number((bootBytes / 1024).toFixed(1));
 
     const complexity = computeComplexityIndex({ wFileLoc, longFuncs: totalLongFuncs, coupling, bootKB });
@@ -579,6 +583,8 @@ async function main() {
       wFileLoc,
       longFuncs: totalLongFuncs,
       coupling,
+      totalCoupling,
+      maxChainDepth,
       bootKB,
       wsKB,
       cogTokK,
@@ -667,7 +673,7 @@ async function main() {
   const last = records[records.length - 1];
   console.log(
     `[health] Built ${records.length} commits (${ciMeasuredCount} CI timings) in ${elapsed}s -> ${args.outDir}\n` +
-    `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}, edges=${last.coupling}, boot=${last.bootKB}KB, dup=${last.dupRate}%, cog~${last.cogTokK}k tok)\n` +
+    `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}, netEdges=${last.coupling}/${last.totalCoupling ?? last.coupling}, depth=${last.maxChainDepth ?? 0}, boot=${last.bootKB}KB, dup=${last.dupRate}%, cog~${last.cogTokK}k tok)\n` +
     `         Tests=${last.tests} | BigFiles=${last.bigFiles} | Tables=${last.tables} | FixRate20=${last.fixRate}%`
   );
 }

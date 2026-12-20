@@ -8,9 +8,179 @@ export const BOOT_DOCS = new Set(["AGENTS.md", "DESIGN.md", "CONTRIBUTING.md"]);
 export const COMPLEXITY_BASE = {
   wFileLoc: 600,
   longFuncs: 80,
-  coupling: 60,
+  coupling: 16,
   bootKB: 24,
 };
+
+// Unique HTTP composition root; localserver->server is the thin startup handoff.
+export const ASSEMBLY_PKGS = new Set(["internal/server"]);
+
+// Pure leaf utility packages with no business-domain dependencies.
+export const LEAF_INFRA_PKGS = new Set([
+  "internal/procutil",
+  "internal/applog",
+  "internal/netproxy",
+  "internal/i18n",
+  "internal/opener",
+]);
+
+// Shared foundation packages intentionally centralized across all business modules.
+export const FOUNDATION_PKGS = new Set([
+  ...LEAF_INFRA_PKGS,
+  "internal/mcpstdio",
+  "internal/handoff",
+  "internal/runtime",
+  "internal/store",
+]);
+
+export function isHealthyStructuralEdge(edge) {
+  const [src, dst] = String(edge).split("->");
+  if (!src || !dst) return false;
+  if (ASSEMBLY_PKGS.has(src)) return true;
+  if (src === "internal/localserver" && dst === "internal/server") return true;
+  if (!FOUNDATION_PKGS.has(src) && FOUNDATION_PKGS.has(dst)) return true;
+  if (FOUNDATION_PKGS.has(src) && LEAF_INFRA_PKGS.has(dst)) return true;
+  return false;
+}
+
+/**
+ * Analyze deduplicated internal/* import edges into total count, net cross-module
+ * coupling edges (excluding composition root and shared foundation fan-in), and
+ * longest dependency chain depth.
+ */
+export function analyzeCouplingGraph(edgeSet) {
+  const allEdges = [...edgeSet].sort();
+  const netEdges = allEdges.filter((e) => !isHealthyStructuralEdge(e));
+
+  const adj = new Map();
+  const nodes = new Set();
+  for (const e of allEdges) {
+    const [src, dst] = e.split("->");
+    if (!src || !dst) continue;
+    nodes.add(src);
+    nodes.add(dst);
+    if (!adj.has(src)) adj.set(src, []);
+    adj.get(src).push(dst);
+  }
+
+  const memo = new Map();
+  const visiting = new Set();
+  function dfs(u) {
+    if (memo.has(u)) return memo.get(u);
+    if (visiting.has(u)) return [u];
+    visiting.add(u);
+    let best = [u];
+    for (const v of adj.get(u) || []) {
+      const candidate = [u, ...dfs(v)];
+      if (candidate.length > best.length) best = candidate;
+    }
+    visiting.delete(u);
+    memo.set(u, best);
+    return best;
+  }
+
+  let longestChain = [];
+  for (const n of [...nodes].sort()) {
+    const chain = dfs(n);
+    if (chain.length > longestChain.length) longestChain = chain;
+  }
+
+  return {
+    totalEdges: allEdges.length,
+    netEdges,
+    coupling: netEdges.length,
+    maxDepth: longestChain.length,
+    longestChain,
+  };
+}
+
+/**
+ * Extract real Go import paths targeting `internal/<pkg>` from Go source lines.
+ * Ignores comments and string literals outside import declarations.
+ */
+export function extractGoInternalImports(lines) {
+  const pkgs = [];
+  let inBlockComment = false;
+  let inImportBlock = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    // Strip block comments and line comments outside string quotes.
+    let clean = "";
+    let inStr = false;
+    let inRaw = false;
+    for (let j = 0; j < line.length; j++) {
+      const ch = line[j];
+      const next = line[j + 1];
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false;
+          j++;
+        }
+        continue;
+      }
+      if (inRaw) {
+        clean += ch;
+        if (ch === "`") inRaw = false;
+        continue;
+      }
+      if (inStr) {
+        clean += ch;
+        if (ch === "\\" && j + 1 < line.length) {
+          clean += next;
+          j++;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === "/" && next === "/") break;
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        j++;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === "`") inRaw = true;
+      clean += ch;
+    }
+
+    const trimmed = clean.trim();
+    if (!trimmed) continue;
+
+    if (inImportBlock) {
+      const closeIdx = trimmed.indexOf(")");
+      const segment = closeIdx >= 0 ? trimmed.slice(0, closeIdx) : trimmed;
+      const m = segment.match(/"[^"]+\/internal\/([^"/]+)(?:\/[^"]*)?"/);
+      if (m) pkgs.push(`internal/${m[1]}`);
+      if (closeIdx >= 0) inImportBlock = false;
+      continue;
+    }
+
+    if (/^package\b/.test(trimmed)) continue;
+
+    if (/^import\s*\(/.test(trimmed)) {
+      const rest = trimmed.replace(/^import\s*\(/, "");
+      const closeIdx = rest.indexOf(")");
+      const segment = closeIdx >= 0 ? rest.slice(0, closeIdx) : rest;
+      const m = segment.match(/"[^"]+\/internal\/([^"/]+)(?:\/[^"]*)?"/);
+      if (m) pkgs.push(`internal/${m[1]}`);
+      if (closeIdx < 0) inImportBlock = true;
+      continue;
+    }
+
+    if (/^import\b/.test(trimmed)) {
+      const m = trimmed.match(/"[^"]+\/internal\/([^"/]+)(?:\/[^"]*)?"/);
+      if (m) pkgs.push(`internal/${m[1]}`);
+      continue;
+    }
+
+    // First top-level non-import declaration ends the Go import section.
+    if (/^(?:func|type|var|const)\b/.test(trimmed)) break;
+  }
+
+  return pkgs;
+}
 
 export const DEBT_MARKER_RE = /(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|t\.Skip)/g;
 
@@ -418,11 +588,8 @@ export function analyzeSourceBuffer(filePath, buf) {
 
     if (filePath.startsWith("internal/")) {
       const srcPkg = filePath.split("/").slice(0, 2).join("/");
-      const reImp = /"[^"]+\/internal\/([^"/]+)/g;
-      let m;
       const seen = new Set();
-      while ((m = reImp.exec(text)) !== null) {
-        const dstPkg = `internal/${m[1]}`;
+      for (const dstPkg of extractGoInternalImports(lines)) {
         if (dstPkg !== srcPkg) {
           const key = `${srcPkg}->${dstPkg}`;
           if (!seen.has(key)) {

@@ -6,7 +6,9 @@ import test from "node:test";
 import {
   DUP_MAX_IDIOM_FILES,
   DuplicationTracker,
+  analyzeCouplingGraph,
   extractDupShingles,
+  extractGoInternalImports,
 } from "./analyzer.mjs";
 import {
   DEFAULT_LIMITS,
@@ -385,4 +387,41 @@ test("ratchet gate blocks total boot docs bloat even when AGENTS.md alone is und
   } finally {
     repo.cleanup();
   }
+});
+
+test("coupling analyzer ignores comments/strings and separates net cross-module edges from healthy assembly/foundation edges", () => {
+  const srcLines = [
+    "package relay",
+    "// -ldflags \"-X github.com/meow-club/clowder-ai-air/internal/relay.DefaultOfficialRelayURL=...\"",
+    "/* block comment github.com/meow-club/clowder-ai-air/internal/fake */",
+    'import alias "github.com/meow-club/clowder-ai-air/internal/procutil"',
+    "import (",
+    '\t// "github.com/meow-club/clowder-ai-air/internal/commented"',
+    '\t"github.com/meow-club/clowder-ai-air/internal/store"',
+    ")",
+    'const doc = "github.com/meow-club/clowder-ai-air/internal/notanimport"',
+  ];
+  assert.deepEqual(extractGoInternalImports(srcLines), ["internal/procutil", "internal/store"]);
+
+  const graph = analyzeCouplingGraph(
+    new Set([
+      "internal/server->internal/engine",
+      "internal/server->internal/accounts",
+      "internal/localserver->internal/server",
+      "internal/localserver->internal/accounts",
+      "internal/accounts->internal/procutil",
+      "internal/accounts->internal/usage",
+      "internal/store->internal/i18n",
+      "internal/store->internal/runtime",
+      "internal/runtime->internal/procutil",
+    ])
+  );
+  assert.equal(graph.totalEdges, 9);
+  assert.deepEqual(graph.netEdges, [
+    "internal/accounts->internal/usage",
+    "internal/localserver->internal/accounts",
+    "internal/store->internal/runtime",
+  ]);
+  assert.equal(graph.coupling, 3);
+  assert.equal(graph.maxDepth, 4);
 });
