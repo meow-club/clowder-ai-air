@@ -18,8 +18,10 @@ import {
   BOOT_DOCS,
   DuplicationTracker,
   analyzeCouplingGraph,
+  analyzeWebCouplingGraph,
   analyzeSourceBuffer,
   analyzeGoSources,
+  buildWebModuleEdgeSet,
   classifyFile,
   computeComplexityIndex,
   countDebtMarkers,
@@ -58,11 +60,16 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const files = opts.files || listWorkspaceFiles(rootDir);
   const bizFiles = new Map(); // path -> { loc, bytes, kind }
   const goFuncs = new Map();  // key -> { key, path, name, displayName, line, endLine, loc, branches }
+  const webFuncs = new Map(); // key -> { key, path, name, displayName, line, endLine, loc, branches }
   const webComponents = new Map(); // path -> { path, states, effects, loc }
+  const webImportsByFile = new Map(); // path -> string[]
+  const knownWebFiles = new Set();
   const dupTracker = new DuplicationTracker();
   const edgeSet = new Set();
   const pkgFanIn = new Map();
   const pkgFanOut = new Map();
+  const webPkgFanIn = new Map();
+  const webPkgFanOut = new Map();
   let bootBytes = 0;
   let agentsBytes = 0;
   let debtMarkers = 0;
@@ -124,6 +131,13 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     for (const fn of info.goFuncDetails) {
       goFuncs.set(fn.key, { ...fn, path: rel });
     }
+    for (const fn of info.webFuncDetails) {
+      webFuncs.set(fn.key, { ...fn, path: rel });
+    }
+    if (cat === "web_biz" && (rel.endsWith(".ts") || rel.endsWith(".tsx"))) {
+      knownWebFiles.add(rel);
+      if (info.webImports.length > 0) webImportsByFile.set(rel, info.webImports);
+    }
     if (info.states > 0 || info.effects > 0) {
       webComponents.set(rel, {
         path: rel,
@@ -143,6 +157,13 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     pkgFanIn.set(dst, (pkgFanIn.get(dst) || 0) + 1);
   }
 
+  const webEdgeSet = buildWebModuleEdgeSet(webImportsByFile, knownWebFiles);
+  for (const edge of webEdgeSet) {
+    const [src, dst] = edge.split("->");
+    webPkgFanOut.set(src, (webPkgFanOut.get(src) || 0) + 1);
+    webPkgFanIn.set(dst, (webPkgFanIn.get(dst) || 0) + 1);
+  }
+
   let locSum = 0;
   let locSqSum = 0;
   let bigFilesCount = 0;
@@ -152,17 +173,24 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     if (f.loc >= 1000) bigFilesCount++;
   }
   const wFileLoc = locSum > 0 ? Math.round(locSqSum / locSum) : 0;
-  const longFuncsCount = goFuncs.size;
+  const goLongFuncsCount = goFuncs.size;
+  const webLongFuncsCount = webFuncs.size;
+  const longFuncsCount = goLongFuncsCount + webLongFuncsCount;
   const couplingGraph = analyzeCouplingGraph(edgeSet);
+  const webCouplingGraph = analyzeWebCouplingGraph(webEdgeSet);
   const couplingEdges = couplingGraph.coupling;
   const totalCouplingEdges = couplingGraph.totalEdges;
   const maxChainDepth = couplingGraph.maxDepth;
+  const webCouplingEdges = webCouplingGraph.coupling;
+  const webTotalCouplingEdges = webCouplingGraph.totalEdges;
+  const webCycleNodes = webCouplingGraph.cycleNodes;
+  const totalNetCouplingEdges = couplingEdges + webCouplingEdges;
   const bootKB = bootBytes / 1024;
   const agentsKB = agentsBytes / 1024;
   const complexity = computeComplexityIndex({
     wFileLoc,
     longFuncs: longFuncsCount,
-    coupling: couplingEdges,
+    coupling: totalNetCouplingEdges,
     bootKB: Number(bootKB.toFixed(1)),
   });
 
@@ -175,6 +203,15 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     }))
     .sort((a, b) => b.fanIn - a.fanIn || b.total - a.total);
 
+  const webPkgHubs = [...new Set([...webPkgFanIn.keys(), ...webPkgFanOut.keys()])]
+    .map((pkg) => ({
+      pkg,
+      fanIn: webPkgFanIn.get(pkg) || 0,
+      fanOut: webPkgFanOut.get(pkg) || 0,
+      total: (webPkgFanIn.get(pkg) || 0) + (webPkgFanOut.get(pkg) || 0),
+    }))
+    .sort((a, b) => b.fanIn - a.fanIn || b.total - a.total);
+
   const dupSummary = dupTracker.getSummary();
 
   return {
@@ -182,10 +219,16 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       complexity,
       wFileLoc,
       longFuncs: longFuncsCount,
+      goLongFuncs: goLongFuncsCount,
+      webLongFuncs: webLongFuncsCount,
       bigFiles: bigFilesCount,
       couplingEdges,
       totalCouplingEdges,
       maxChainDepth,
+      webCouplingEdges,
+      webTotalCouplingEdges,
+      webCycleNodes,
+      totalNetCouplingEdges,
       bootKB,
       agentsKB,
       debtMarkers,
@@ -196,11 +239,17 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     },
     bizFiles,
     goFuncs,
+    webFuncs,
     webComponents,
     edgeSet,
     netCouplingEdges: couplingGraph.netEdges,
     longestChain: couplingGraph.longestChain,
+    webEdgeSet,
+    webNetCouplingEdges: webCouplingGraph.netEdges,
+    webCycles: webCouplingGraph.cycles,
+    webMutualPairs: webCouplingGraph.mutualPairs,
     pkgHubs,
+    webPkgHubs,
     debtByFile,
     dupTracker,
   };
@@ -220,6 +269,11 @@ export function buildInitialRatchet(scan, limits = DEFAULT_LIMITS) {
     if (fn.loc >= limits.newFuncMaxLoc) goFuncs[fn.key] = fn.loc;
   }
 
+  const webFuncs = {};
+  for (const fn of [...(scan.webFuncs?.values() || [])].sort((a, b) => a.key.localeCompare(b.key))) {
+    if (fn.loc >= limits.newFuncMaxLoc) webFuncs[fn.key] = fn.loc;
+  }
+
   const webStates = {};
   for (const c of [...scan.webComponents.values()].sort((a, b) => a.path.localeCompare(b.path))) {
     if (c.states >= limits.newComponentMaxStates) webStates[c.path] = c.states;
@@ -231,10 +285,13 @@ export function buildInitialRatchet(scan, limits = DEFAULT_LIMITS) {
       ...limits,
       maxCouplingEdges: scan.summary.couplingEdges,
       maxChainDepth: scan.summary.maxChainDepth,
+      maxWebCouplingEdges: scan.summary.webCouplingEdges ?? 0,
+      maxWebCycleNodes: scan.summary.webCycleNodes ?? 0,
       maxDebtMarkers: scan.summary.debtMarkers,
     },
     files,
     goFuncs,
+    webFuncs,
     webStates,
   };
 }
@@ -247,6 +304,7 @@ export function evaluateRatchet(scan, ratchet) {
   const lim = { ...DEFAULT_LIMITS, ...(ratchet.limits || {}) };
   const baseFiles = ratchet.files || {};
   const baseFuncs = ratchet.goFuncs || {};
+  const baseWebFuncs = ratchet.webFuncs || {};
   const baseStates = ratchet.webStates || {};
 
   const violations = [];
@@ -322,6 +380,41 @@ export function evaluateRatchet(scan, ratchet) {
     }
   }
 
+  // 2b. Web TypeScript/TSX long function ratchet (new func < newFuncMaxLoc; legacy func <= baseline + funcBuffer)
+  for (const fn of (scan.webFuncs?.values() || [])) {
+    if (Object.prototype.hasOwnProperty.call(baseWebFuncs, fn.key)) {
+      const base = baseWebFuncs[fn.key];
+      const maxAllowed = base + lim.funcBuffer;
+      if (fn.loc > maxAllowed) {
+        violations.push({
+          rule: "legacy-web-func-growth",
+          target: `${fn.path}:${fn.line}`,
+          actual: fn.loc,
+          limit: maxAllowed,
+          baseline: base,
+          message: `${fn.path}:${fn.line} ${fn.displayName}() 膨胀至 ${fn.loc} 行，超过水位 ${base}（+${lim.funcBuffer} 缓冲 = ${maxAllowed}）`,
+        });
+      } else if (fn.loc < lim.newFuncMaxLoc) {
+        improvements.push(`前端函数 ${fn.displayName}() 已拆至 ${fn.loc} 行（可移除豁免）`);
+      } else if (fn.loc <= base - 30) {
+        improvements.push(`前端函数 ${fn.displayName}() 已瘦身 ${base} -> ${fn.loc} 行`);
+      }
+    } else if (fn.loc >= lim.newFuncMaxLoc) {
+      violations.push({
+        rule: "new-web-long-func",
+        target: `${fn.path}:${fn.line}`,
+        actual: fn.loc,
+        limit: lim.newFuncMaxLoc - 1,
+        message: `新增超长前端函数 ${fn.path}:${fn.line} ${fn.displayName}() 达 ${fn.loc} 行（上限 < ${lim.newFuncMaxLoc} 行）`,
+      });
+    }
+  }
+  for (const oldKey of Object.keys(baseWebFuncs)) {
+    if (!scan.webFuncs?.has(oldKey)) {
+      improvements.push(`存量前端长函数 ${oldKey} 已拆解或移除（可收紧水位）`);
+    }
+  }
+
   // 3. Web component useState ratchet
   for (const c of scan.webComponents.values()) {
     if (Object.prototype.hasOwnProperty.call(baseStates, c.path)) {
@@ -375,6 +468,30 @@ export function evaluateRatchet(scan, ratchet) {
     });
   } else if (typeof lim.maxChainDepth === "number" && scan.summary.maxChainDepth < lim.maxChainDepth) {
     improvements.push(`最长依赖链缩短 ${lim.maxChainDepth} -> ${scan.summary.maxChainDepth} 层`);
+  }
+
+  if (typeof lim.maxWebCouplingEdges === "number" && (scan.summary.webCouplingEdges ?? 0) > lim.maxWebCouplingEdges) {
+    violations.push({
+      rule: "web-coupling-edges",
+      target: "web/src/*",
+      actual: scan.summary.webCouplingEdges,
+      limit: lim.maxWebCouplingEdges,
+      message: `web/src/* 净跨模块耦合边增至 ${scan.summary.webCouplingEdges} 条（水位上限 ${lim.maxWebCouplingEdges} 条，总边 ${scan.summary.webTotalCouplingEdges}），请勿引入新的反向或跨子域耦合`,
+    });
+  } else if (typeof lim.maxWebCouplingEdges === "number" && (scan.summary.webCouplingEdges ?? 0) < lim.maxWebCouplingEdges) {
+    improvements.push(`前端净跨模块耦合边减少 ${lim.maxWebCouplingEdges} -> ${scan.summary.webCouplingEdges}（总边 ${scan.summary.webTotalCouplingEdges}）`);
+  }
+
+  if (typeof lim.maxWebCycleNodes === "number" && (scan.summary.webCycleNodes ?? 0) > lim.maxWebCycleNodes) {
+    violations.push({
+      rule: "web-coupling-cycles",
+      target: "web/src/*",
+      actual: scan.summary.webCycleNodes,
+      limit: lim.maxWebCycleNodes,
+      message: `web/src/* 参与模块循环依赖的节点增至 ${scan.summary.webCycleNodes} 个（水位上限 ${lim.maxWebCycleNodes} 个），请勿扩大前端模块环`,
+    });
+  } else if (typeof lim.maxWebCycleNodes === "number" && (scan.summary.webCycleNodes ?? 0) < lim.maxWebCycleNodes) {
+    improvements.push(`前端循环依赖模块数减少 ${lim.maxWebCycleNodes} -> ${scan.summary.webCycleNodes}`);
   }
 
   if (typeof lim.agentsMdMaxKB === "number" && scan.summary.agentsKB > lim.agentsMdMaxKB) {
@@ -433,6 +550,14 @@ export function computeRatcheted(scan, ratchet) {
         typeof lim.maxChainDepth === "number"
           ? Math.min(lim.maxChainDepth, scan.summary.maxChainDepth)
           : scan.summary.maxChainDepth,
+      maxWebCouplingEdges:
+        typeof lim.maxWebCouplingEdges === "number"
+          ? Math.min(lim.maxWebCouplingEdges, scan.summary.webCouplingEdges ?? 0)
+          : (scan.summary.webCouplingEdges ?? 0),
+      maxWebCycleNodes:
+        typeof lim.maxWebCycleNodes === "number"
+          ? Math.min(lim.maxWebCycleNodes, scan.summary.webCycleNodes ?? 0)
+          : (scan.summary.webCycleNodes ?? 0),
       maxDebtMarkers:
         typeof lim.maxDebtMarkers === "number"
           ? Math.min(lim.maxDebtMarkers, scan.summary.debtMarkers)
@@ -440,6 +565,7 @@ export function computeRatcheted(scan, ratchet) {
     },
     files: {},
     goFuncs: {},
+    webFuncs: {},
     webStates: {},
   };
 
@@ -447,6 +573,8 @@ export function computeRatcheted(scan, ratchet) {
 
   if (next.limits.maxCouplingEdges < lim.maxCouplingEdges) tightened++;
   if (typeof lim.maxChainDepth === "number" && next.limits.maxChainDepth < lim.maxChainDepth) tightened++;
+  if (typeof lim.maxWebCouplingEdges === "number" && next.limits.maxWebCouplingEdges < lim.maxWebCouplingEdges) tightened++;
+  if (typeof lim.maxWebCycleNodes === "number" && next.limits.maxWebCycleNodes < lim.maxWebCycleNodes) tightened++;
   if (next.limits.maxDebtMarkers < lim.maxDebtMarkers) tightened++;
 
   for (const [p, base] of Object.entries(ratchet.files || {}).sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -469,6 +597,17 @@ export function computeRatcheted(scan, ratchet) {
     const nv = Math.min(base, cur.loc);
     if (nv < base) tightened++;
     next.goFuncs[k] = nv;
+  }
+
+  for (const [k, base] of Object.entries(ratchet.webFuncs || {}).sort((a, b) => a[0].localeCompare(b[0]))) {
+    const cur = scan.webFuncs?.get(k);
+    if (!cur || cur.loc < lim.newFuncMaxLoc) {
+      tightened++;
+      continue;
+    }
+    const nv = Math.min(base, cur.loc);
+    if (nv < base) tightened++;
+    next.webFuncs[k] = nv;
   }
 
   for (const [p, base] of Object.entries(ratchet.webStates || {}).sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -508,6 +647,21 @@ export function buildHotspotReport(scan, { top = 15, dir = "" } = {}) {
       score: fn.loc + fn.branches * 4,
     });
   }
+  for (const fn of (scan.webFuncs?.values() || [])) {
+    if (!matchDir(fn.path)) continue;
+    hotspots.push({
+      kind: "web-func",
+      location: `${fn.path}:${fn.line}-${fn.endLine}`,
+      path: fn.path,
+      line: fn.line,
+      endLine: fn.endLine,
+      symbol: `${fn.displayName}()`,
+      loc: fn.loc,
+      branches: fn.branches,
+      metric: `${fn.loc} 行 · ${fn.branches} 分支`,
+      score: fn.loc + fn.branches * 4,
+    });
+  }
   for (const c of scan.webComponents.values()) {
     if (!matchDir(c.path)) continue;
     if (c.states + c.effects < 12) continue;
@@ -535,11 +689,20 @@ export function buildHotspotReport(scan, { top = 15, dir = "" } = {}) {
     .filter((h) => matchDir(h.pkg))
     .slice(0, Math.min(top, 10));
 
+  const webPkgHubs = (scan.webPkgHubs || [])
+    .filter((h) => matchDir(h.pkg))
+    .slice(0, Math.min(top, 10));
+
   const duplicates = scan.dupTracker
     ? scan.dupTracker.getTopPairs({ top: Math.min(top, 15), filterFn: matchDir })
     : [];
 
   const netCouplingEdges = (scan.netCouplingEdges || []).filter((e) => {
+    const [src, dst] = e.split("->");
+    return matchDir(src) || matchDir(dst);
+  });
+
+  const webNetCouplingEdges = (scan.webNetCouplingEdges || []).filter((e) => {
     const [src, dst] = e.split("->");
     return matchDir(src) || matchDir(dst);
   });
@@ -550,8 +713,12 @@ export function buildHotspotReport(scan, { top = 15, dir = "" } = {}) {
     hotspots: hotspots.slice(0, top),
     monoliths,
     pkgHubs,
+    webPkgHubs,
     netCouplingEdges,
     longestChain: scan.longestChain || [],
+    webNetCouplingEdges,
+    webCycles: scan.webCycles || [],
+    webMutualPairs: scan.webMutualPairs || [],
     duplicates,
   };
 }
@@ -568,7 +735,7 @@ function formatGithubSummary(scan, result, ratchet) {
     "## Anti-Rot & AI Complexity Gate",
     "",
     `- Gate status: **${result.passed ? "PASS" : "FAIL"}**`,
-    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, Go ≥100-line funcs \`${s.longFuncs}\`, net \`internal/*\` coupling \`${s.couplingEdges}/${lim.maxCouplingEdges}\` [total \`${s.totalCouplingEdges}\`, depth \`${s.maxChainDepth}/${lim.maxChainDepth ?? s.maxChainDepth}\`], \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
+    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, ≥100-line funcs \`${s.longFuncs}\` [Go \`${s.goLongFuncs ?? 0}\` + Web \`${s.webLongFuncs ?? 0}\`], Go net coupling \`${s.couplingEdges}/${lim.maxCouplingEdges}\` [total \`${s.totalCouplingEdges}\`, depth \`${s.maxChainDepth}/${lim.maxChainDepth ?? s.maxChainDepth}\`], Web net coupling \`${s.webCouplingEdges ?? 0}/${lim.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}\` [total \`${s.webTotalCouplingEdges ?? 0}\`, cycle modules \`${s.webCycleNodes ?? 0}/${lim.maxWebCycleNodes ?? s.webCycleNodes ?? 0}\`], \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
     `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\``,
   ];
   if (result.violations.length > 0) {
@@ -630,7 +797,8 @@ function runCli() {
     console.log(
       `[health-guard] Initialized ${path.relative(DEFAULT_ROOT, opts.ratchetPath)} ` +
       `(files=${Object.keys(baseline.files).length}, goFuncs=${Object.keys(baseline.goFuncs).length}, ` +
-      `webStates=${Object.keys(baseline.webStates).length}, edges=${baseline.limits.maxCouplingEdges}, debt=${baseline.limits.maxDebtMarkers})`
+      `webFuncs=${Object.keys(baseline.webFuncs).length}, webStates=${Object.keys(baseline.webStates).length}, ` +
+      `goEdges=${baseline.limits.maxCouplingEdges}, webEdges=${baseline.limits.maxWebCouplingEdges}, webCycles=${baseline.limits.maxWebCycleNodes}, debt=${baseline.limits.maxDebtMarkers})`
     );
     return;
   }
@@ -644,7 +812,7 @@ function runCli() {
     const s = displaySummary(report.summary);
     console.log(
       `Clowder-L Complexity Radar${report.filterDir ? ` [${report.filterDir}]` : ""} (${Date.now() - t0}ms)\n` +
-      `  系统复杂度 ${s.complexity.toFixed(2)}x | 加权文件长 ${s.wFileLoc} 行 | Go长函数 ${s.longFuncs} | 净耦合 ${s.couplingEdges} 边 (总${s.totalCouplingEdges}边·深${s.maxChainDepth}层) | 相似重复 ${(s.dupRate ?? 0).toFixed(1)}% (${s.dupLines ?? 0}行) | AGENTS.md ${s.agentsKB} KB / 开机文档 ${s.bootKB} KB | 放水标记 ${s.debtMarkers}\n`
+      `  系统复杂度 ${s.complexity.toFixed(2)}x | 加权文件长 ${s.wFileLoc} 行 | 长函数 ${s.longFuncs} (Go ${s.goLongFuncs ?? 0} + Web ${s.webLongFuncs ?? 0}) | Go净耦合 ${s.couplingEdges} 边 (总${s.totalCouplingEdges}·深${s.maxChainDepth}层) | Web净耦合 ${s.webCouplingEdges ?? 0} 边 (总${s.webTotalCouplingEdges ?? 0}·环${s.webCycleNodes ?? 0}模块) | 相似重复 ${(s.dupRate ?? 0).toFixed(1)}% (${s.dupLines ?? 0}行) | AGENTS.md ${s.agentsKB} KB / 开机文档 ${s.bootKB} KB | 放水标记 ${s.debtMarkers}\n`
     );
     console.log(`Top ${report.hotspots.length} 复杂度病灶（推荐优先拆分）:`);
     report.hotspots.forEach((h, idx) => {
@@ -664,6 +832,21 @@ function runCli() {
       console.log(`\nTop ${report.pkgHubs.length} 跨包耦合枢纽（internal/*）:`);
       report.pkgHubs.forEach((h, idx) => {
         console.log(`  ${String(idx + 1).padStart(2, " ")}. ${h.pkg.padEnd(24)} 被依赖(fan-in)=${String(h.fanIn).padStart(2)}  依赖外部(fan-out)=${String(h.fanOut).padStart(2)}`);
+      });
+    }
+    if (report.webNetCouplingEdges && report.webNetCouplingEdges.length > 0) {
+      console.log(`\n前端净跨模块耦合边（排除入口总装与共享底座，共 ${report.webNetCouplingEdges.length} 条；循环依赖涉及 ${report.summary.webCycleNodes ?? 0} 个模块）:`);
+      report.webNetCouplingEdges.slice(0, 20).forEach((e, idx) => {
+        console.log(`  ${String(idx + 1).padStart(2, " ")}. ${e}`);
+      });
+      if (report.webNetCouplingEdges.length > 20) {
+        console.log(`  ... 其余 ${report.webNetCouplingEdges.length - 20} 条（使用 --json 查看全部）`);
+      }
+    }
+    if (report.webPkgHubs && report.webPkgHubs.length > 0) {
+      console.log(`\nTop ${report.webPkgHubs.length} 前端模块耦合枢纽（web/src/*）:`);
+      report.webPkgHubs.forEach((h, idx) => {
+        console.log(`  ${String(idx + 1).padStart(2, " ")}. ${h.pkg.padEnd(32)} 被依赖(fan-in)=${String(h.fanIn).padStart(2)}  依赖外部(fan-out)=${String(h.fanOut).padStart(2)}`);
       });
     }
     if (report.duplicates && report.duplicates.length > 0) {
@@ -718,7 +901,7 @@ function runCli() {
   const ms = Date.now() - t0;
   if (result.passed) {
     console.log(
-      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 巨石 ${s.bigFiles} | 净耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges} (总${s.totalCouplingEdges}边·深${s.maxChainDepth}/${ratchet.limits.maxChainDepth ?? s.maxChainDepth}层) | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
+      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 长函数 ${s.longFuncs}(Go ${s.goLongFuncs ?? 0}+Web ${s.webLongFuncs ?? 0}) | 巨石 ${s.bigFiles} | Go耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges}(深${s.maxChainDepth}/${ratchet.limits.maxChainDepth ?? s.maxChainDepth}) | Web耦合 ${s.webCouplingEdges ?? 0}/${ratchet.limits.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}(环${s.webCycleNodes ?? 0}/${ratchet.limits.maxWebCycleNodes ?? s.webCycleNodes ?? 0}) | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
     );
     if (result.improvements.length > 0) {
       console.log(`[health-guard] 检测到 ${result.improvements.length} 项瘦身进展，可运行 \`make health-ratchet\` 单向锁死新水位：`);

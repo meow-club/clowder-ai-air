@@ -6,8 +6,8 @@
  * - Size & Test shield: LOC (Go/Web biz & test), test count, real CI test durations
  * - System Complexity (AI Cognitive Load):
  *     1) Weighted mean file LOC = sum(L^2)/sum(L) (baseline 600 LOC)
- *     2) Go long functions >= 100 LOC (baseline 80)
- *     3) Go internal/* net cross-package coupling edges (excluding server assembly & shared foundations, baseline 16)
+ *     2) Go + Web (TS/TSX) long functions >= 100 LOC (baseline 80)
+ *     3) Go internal/* + Web web/src/* net cross-module coupling edges (excluding composition roots & shared foundations, baseline 16)
  *     4) Boot context docs AGENTS.md + DESIGN.md + CONTRIBUTING.md KB (baseline 24 KB)
  *   Combined via geometric mean -> dimensionless multiplier (1.00x baseline),
  *   plus rolling 20-commit working-set + boot-doc estimated cognitive load (k tokens).
@@ -25,8 +25,10 @@ import {
   COMPLEXITY_BASE,
   DuplicationTracker,
   analyzeCouplingGraph,
+  analyzeWebCouplingGraph,
   analyzeSourceBuffer,
   analyzeGoSources,
+  buildWebModuleEdgeSet,
   classifyFile,
   computeComplexityIndex,
   isComplexityTracked,
@@ -361,6 +363,8 @@ async function main() {
   const authors = { ...KNOWN_AUTHORS };
   const fileLines = new Map();
   const fileAnalysis = new Map(); // filePath -> analyzeBlob result
+  const knownWebFiles = new Set();
+  const webImportsByFile = new Map();
   const dupTracker = new DuplicationTracker();
 
   let curGoDeps = 0;
@@ -396,6 +400,8 @@ async function main() {
         nextVal = Math.max(0, fileLines.get(oldP) + a - d);
         fileLines.delete(oldP);
         fileAnalysis.delete(oldP);
+        knownWebFiles.delete(oldP);
+        webImportsByFile.delete(oldP);
         dupTracker.updateFile(oldP, null);
       } else {
         nextVal = Math.max(0, (fileLines.get(newP) || 0) + a - d);
@@ -411,6 +417,8 @@ async function main() {
         const buf = blobs.get(key);
         if (!buf) {
           fileAnalysis.delete(newP);
+          knownWebFiles.delete(newP);
+          webImportsByFile.delete(newP);
           dupTracker.updateFile(newP, null);
         } else {
           const info = analyzeSourceBuffer(newP, buf, go.get(key));
@@ -418,6 +426,12 @@ async function main() {
           if (!BOOT_DOCS.has(newP)) {
             commitWorksetBytes += info.bytes;
             dupTracker.updateFile(newP, info.dup);
+            const { cat } = classifyFile(newP);
+            if (cat === "web_biz" && (newP.endsWith(".ts") || newP.endsWith(".tsx"))) {
+              knownWebFiles.add(newP);
+              if (info.webImports && info.webImports.length > 0) webImportsByFile.set(newP, info.webImports);
+              else webImportsByFile.delete(newP);
+            }
           }
         }
       }
@@ -474,23 +488,32 @@ async function main() {
     }
 
     // Aggregate structural complexity factors from live fileAnalysis map
-    let totalLongFuncs = 0;
+    let goLongFuncs = 0;
+    let webLongFuncs = 0;
     let bootBytes = 0;
     const edgeSet = new Set();
     for (const [p, info] of fileAnalysis.entries()) {
       if (BOOT_DOCS.has(p)) {
         bootBytes += info.bytes;
       } else {
-        totalLongFuncs += info.longFuncs;
+        goLongFuncs += info.goLongFuncs || 0;
+        webLongFuncs += info.webLongFuncs || 0;
         for (const e of info.edges) edgeSet.add(e);
       }
     }
+    const totalLongFuncs = goLongFuncs + webLongFuncs;
 
     const wFileLoc = bizNonCssSum > 0 ? Math.round(bizNonCssSqSum / bizNonCssSum) : 0;
     const couplingGraph = analyzeCouplingGraph(edgeSet);
-    const coupling = couplingGraph.coupling;
+    const goCoupling = couplingGraph.coupling;
     const totalCoupling = couplingGraph.totalEdges;
     const maxChainDepth = couplingGraph.maxDepth;
+    const webEdgeSet = buildWebModuleEdgeSet(webImportsByFile, knownWebFiles);
+    const webCouplingGraph = analyzeWebCouplingGraph(webEdgeSet);
+    const webCoupling = webCouplingGraph.coupling;
+    const webTotalCoupling = webCouplingGraph.totalEdges;
+    const webCycleNodes = webCouplingGraph.cycleNodes;
+    const coupling = goCoupling + webCoupling;
     const bootKB = Number((bootBytes / 1024).toFixed(1));
 
     const complexity = computeComplexityIndex({ wFileLoc, longFuncs: totalLongFuncs, coupling, bootKB });
@@ -568,9 +591,15 @@ async function main() {
       complexity,
       wFileLoc,
       longFuncs: totalLongFuncs,
+      goLongFuncs,
+      webLongFuncs,
       coupling,
+      goCoupling,
+      webCoupling,
       totalCoupling,
+      webTotalCoupling,
       maxChainDepth,
+      webCycleNodes,
       bootKB,
       wsKB,
       cogTokK,
@@ -594,8 +623,9 @@ async function main() {
   }
   topBigFiles.sort((a, b) => b.loc - a.loc);
 
-  // Final HEAD complexity hotspots (longest Go functions + heaviest React state components)
+  // Final HEAD complexity hotspots (longest Go & Web functions + heaviest React state components)
   const goFuncHotspots = [];
+  const webFuncHotspots = [];
   const webStateHotspots = [];
   for (const [p, info] of fileAnalysis.entries()) {
     if (info.goFuncDetails && info.goFuncDetails.length > 0) {
@@ -604,7 +634,20 @@ async function main() {
           kind: "Go 函数",
           path: p,
           line: fn.line,
-          label: `${fn.name}()`,
+          label: `${fn.displayName}()`,
+          metric: `${fn.loc.toLocaleString("zh-CN")} 行`,
+          score: fn.loc,
+          severity: fn.loc >= 300 ? "high" : "med",
+        });
+      }
+    }
+    if (info.webFuncDetails && info.webFuncDetails.length > 0) {
+      for (const fn of info.webFuncDetails) {
+        webFuncHotspots.push({
+          kind: "Web 函数",
+          path: p,
+          line: fn.line,
+          label: `${fn.displayName}()`,
           metric: `${fn.loc.toLocaleString("zh-CN")} 行`,
           score: fn.loc,
           severity: fn.loc >= 300 ? "high" : "med",
@@ -624,8 +667,9 @@ async function main() {
     }
   }
   goFuncHotspots.sort((a, b) => b.score - a.score);
+  webFuncHotspots.sort((a, b) => b.score - a.score);
   webStateHotspots.sort((a, b) => b.score - a.score);
-  const complexityHotspots = [...goFuncHotspots.slice(0, 8), ...webStateHotspots.slice(0, 6)]
+  const complexityHotspots = [...goFuncHotspots.slice(0, 6), ...webFuncHotspots.slice(0, 8), ...webStateHotspots.slice(0, 4)]
     .sort((a, b) => b.score - a.score)
     .slice(0, 12);
 
@@ -659,7 +703,7 @@ async function main() {
   const last = records[records.length - 1];
   console.log(
     `[health] Built ${records.length} commits (${ciMeasuredCount} CI timings) in ${elapsed}s -> ${args.outDir}\n` +
-    `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}, netEdges=${last.coupling}/${last.totalCoupling ?? last.coupling}, depth=${last.maxChainDepth ?? 0}, boot=${last.bootKB}KB, dup=${last.dupRate}%, cog~${last.cogTokK}k tok)\n` +
+    `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}[Go ${last.goLongFuncs}+Web ${last.webLongFuncs}], netEdges=${last.coupling}[Go ${last.goCoupling}/${last.totalCoupling ?? last.goCoupling}·d${last.maxChainDepth ?? 0} + Web ${last.webCoupling}/${last.webTotalCoupling ?? last.webCoupling}·c${last.webCycleNodes ?? 0}], boot=${last.bootKB}KB, dup=${last.dupRate}%, cog~${last.cogTokK}k tok)\n` +
     `         Tests=${last.tests} | BigFiles=${last.bigFiles} | Tables=${last.tables} | FixRate20=${last.fixRate}%`
   );
 }

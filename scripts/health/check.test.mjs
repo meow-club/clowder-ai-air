@@ -77,7 +77,7 @@ test("real Git paths survive quoting, renames and dashboard embedding", (t) => {
 
   const scripts = path.join(repo.dir, "scripts/health");
   fs.mkdirSync(scripts, { recursive: true });
-  for (const f of ["collect.mjs", "analyzer.mjs", "template.html", "scan.go"]) {
+  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "scan.go"]) {
     fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
   }
   execFileSync(process.execPath, ["scripts/health/collect.mjs", "--skip-ci"], {
@@ -154,13 +154,13 @@ test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, s
     const r0 = evaluateRatchet(baseScan, ratchet);
     assert.equal(r0.passed, true, `expected pass, got: ${JSON.stringify(r0.violations)}`);
 
-    // 2. Legacy file growing within +50 buffer still passes
-    fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 930));
+    // 2. Legacy file growing within +50 buffer (without blowing +20 single-func buffer) still passes
+    fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 900) + "export const pad = 1;\n".repeat(30));
     const rBuf = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
     assert.equal(rBuf.passed, true);
 
     // 3. Legacy file growing past +50 buffer fails
-    fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 970));
+    fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 900) + "export const pad = 1;\n".repeat(70));
     const rGrow = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
     assert.equal(rGrow.passed, false);
     assert.ok(rGrow.violations.some((v) => v.rule === "legacy-file-growth"));
@@ -536,4 +536,122 @@ test("coupling analyzer ignores comments/strings and separates net cross-module 
   } finally {
     repo.cleanup();
   }
+});
+
+test("TS/TSX scanner handles JSX text, generics, callbacks and stable ratchet keys across line shifts", (t) => {
+  const makeBigTsx = (topCommentLines, extraEffectLines = 0, extraArrow = false) => {
+    const pad = (n, prefix = "  const v") => Array.from({ length: n }, (_, i) => `${prefix}${i} = ${i};`).join("\n");
+    return [
+      "// header\n".repeat(topCommentLines).trimEnd(),
+      'import { useEffect, useState } from "react";',
+      "export function monitor(): () => void {",
+      "  const ratio = 10 / 2 / 5;",
+      "  const re = /foo\\/bar/g;",
+      "  return () => { void ratio; void re; };",
+      "}",
+      "export function Widget(L: <T>(zh: T, en: T) => T) {",
+      "  const [n] = useState(0);",
+      "  useEffect(() => {",
+      pad(150 + extraEffectLines, "    const e"),
+      "    if (n > 0) { void L('a', 'b'); }",
+      "  }, [n]);",
+      "  return (",
+      "    <div>",
+      "      don't useState() // not a comment /* still text */",
+      "      {`tpl ${n > 0 ? `nested ${n}` : 'ok'}`}",
+      "    </div>",
+      "  );",
+      "}",
+      extraArrow
+        ? `export const NewBig = (flag: boolean) =>\n  flag ? (\n    <div>\n${Array.from({ length: 148 }, (_, i) => `      <span>${i}</span>`).join("\n")}\n    </div>\n  ) : null;`
+        : "",
+    ].join("\n") + "\n";
+  };
+
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "web/src/components/Widget.tsx": makeBigTsx(0),
+  });
+  t.after(repo.cleanup);
+
+  const baseScan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(baseScan.summary.webLongFuncs, 2, "Widget and its 153-line useEffect callback should both be tracked");
+  assert.equal(baseScan.webComponents.get("web/src/components/Widget.tsx").states, 1, "JSX text useState() must not be counted");
+  assert.equal(baseScan.webComponents.get("web/src/components/Widget.tsx").effects, 1);
+  assert.ok(baseScan.webFuncs.has("web/src/components/Widget.tsx::Widget"));
+  assert.ok(baseScan.webFuncs.has("web/src/components/Widget.tsx::useEffect()"));
+
+  const ratchet = buildInitialRatchet(baseScan, DEFAULT_LIMITS);
+  assert.equal(evaluateRatchet(baseScan, ratchet).passed, true);
+
+  // Inserting 10 comment lines at top shifts physical line numbers but must NOT trip the ratchet
+  fs.writeFileSync(path.join(repo.dir, "web/src/components/Widget.tsx"), makeBigTsx(10));
+  assert.equal(evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet).passed, true);
+
+  // Growing the legacy callback beyond +20 buffer trips legacy-web-func-growth
+  fs.writeFileSync(path.join(repo.dir, "web/src/components/Widget.tsx"), makeBigTsx(0, 25));
+  const growRes = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
+  assert.equal(growRes.passed, false);
+  assert.ok(growRes.violations.some((v) => v.rule === "legacy-web-func-growth"));
+
+  // Adding a brand-new >=150-line implicit-return arrow component trips new-web-long-func
+  fs.writeFileSync(path.join(repo.dir, "web/src/components/Widget.tsx"), makeBigTsx(0, 0, true));
+  const newRes = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
+  assert.equal(newRes.passed, false);
+  assert.ok(newRes.violations.some((v) => v.rule === "new-web-long-func"));
+
+  // Slimming down graduates webFuncs and computeRatcheted tightens downward
+  fs.writeFileSync(path.join(repo.dir, "web/src/components/Widget.tsx"), "export function Widget() { return null; }\n");
+  const slimScan = scanWorkspace(repo.dir, { files: repo.files });
+  const { next, tightened } = computeRatcheted(slimScan, ratchet);
+  assert.ok(tightened >= 2);
+  assert.deepEqual(next.webFuncs, {});
+});
+
+test("web module coupling gate separates healthy assembly/foundation edges from net coupling and cycles", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "web/src/App.tsx": 'import { Shell } from "./components/app/Shell";\nexport function App() { return Shell(); }\n',
+    "web/src/components/app/Shell.tsx": 'import { Chat } from "../chat/Chat";\nexport function Shell() { return Chat(); }\n',
+    "web/src/components/chat/Chat.tsx": [
+      'import { Btn } from "../ui/Btn";',
+      'import { fmt } from "@/lib/fmt";',
+      '// import { fake } from "../sidebar/Fake";',
+      'const s = "import \'../sidebar/Fake2\'";',
+      "export function Chat() { return Btn() + fmt() + s; }",
+    ].join("\n") + "\n",
+    "web/src/components/ui/Btn.tsx": 'import { fmt } from "../../lib/fmt";\nexport function Btn() { return fmt(); }\n',
+    "web/src/lib/fmt.ts": 'export function fmt() { return "ok"; }\n',
+  });
+  t.after(repo.cleanup);
+
+  const cleanScan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(cleanScan.summary.webTotalCouplingEdges, 5);
+  assert.equal(cleanScan.summary.webCouplingEdges, 0, "assembly -> domain -> ui/lib edges are all healthy");
+  assert.equal(cleanScan.summary.webCycleNodes, 0);
+
+  const cleanRatchet = buildInitialRatchet(cleanScan, DEFAULT_LIMITS);
+  assert.equal(evaluateRatchet(cleanScan, cleanRatchet).passed, true);
+
+  // Introduce inverted dependency lib -> chat (creates both a net coupling edge and a 2-node cycle)
+  fs.writeFileSync(
+    path.join(repo.dir, "web/src/lib/fmt.ts"),
+    'export { Chat } from "../components/chat/Chat";\nexport function fmt() { return "ok"; }\n'
+  );
+  const cyclicScan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(cyclicScan.summary.webCouplingEdges, 1);
+  assert.equal(cyclicScan.summary.webCycleNodes, 3, "chat, ui, and lib form a 3-node SCC");
+
+  const cyclicRes = evaluateRatchet(cyclicScan, cleanRatchet);
+  assert.equal(cyclicRes.passed, false);
+  const rules = new Set(cyclicRes.violations.map((v) => v.rule));
+  assert.ok(rules.has("web-coupling-edges"));
+  assert.ok(rules.has("web-coupling-cycles"));
+
+  // Ratchet tightens back to 0 when cycle is removed
+  const cyclicRatchet = buildInitialRatchet(cyclicScan, DEFAULT_LIMITS);
+  const { next, tightened } = computeRatcheted(cleanScan, cyclicRatchet);
+  assert.ok(tightened >= 2);
+  assert.equal(next.limits.maxWebCouplingEdges, 0);
+  assert.equal(next.limits.maxWebCycleNodes, 0);
 });

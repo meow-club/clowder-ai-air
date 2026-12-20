@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { analyzeTsSource } from "./ts_scan.mjs";
 
 /**
  * Shared static anti-rot & AI system-complexity analyzer (single source of truth).
@@ -97,6 +99,173 @@ export function analyzeCouplingGraph(edgeSet) {
   };
 }
 
+// Frontend composition roots (entry shell) and shared foundation modules.
+export const WEB_ASSEMBLY_PKGS = new Set(["web/src", "web/src/components/app"]);
+export const WEB_FOUNDATION_PKGS = new Set(["web/src/lib", "web/src/components/ui"]);
+
+const NON_CODE_ASSET_RE = /\.(css|scss|less|svg|png|jpg|jpeg|gif|webp|ico|json|woff2?|ttf|eot|wasm|md|txt)$/i;
+
+export function webModule(filePath) {
+  const parts = filePath.split("/");
+  if (parts[0] !== "web" || parts[1] !== "src") return topModule(filePath);
+  if (parts.length <= 3) return "web/src";
+  if (parts[2] === "components") {
+    return parts.length > 4 ? `web/src/components/${parts[3]}` : "web/src/components";
+  }
+  return `web/src/${parts[2]}`;
+}
+
+export function resolveWebImport(fromFile, spec, knownFiles = null) {
+  if (!spec || (!spec.startsWith(".") && !spec.startsWith("@/"))) return null;
+  if (NON_CODE_ASSET_RE.test(spec)) return null;
+  const base = spec.startsWith("@/")
+    ? path.posix.normalize("web/src/" + spec.slice(2))
+    : path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), spec));
+  if (!base.startsWith("web/src")) return null;
+  if (knownFiles) {
+    const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`];
+    for (const c of candidates) {
+      if (knownFiles.has(c)) return c;
+    }
+    return null;
+  }
+  return /\.(ts|tsx)$/.test(base) ? base : `${base}.ts`;
+}
+
+export function isHealthyWebStructuralEdge(edge) {
+  const [src, dst] = String(edge).split("->");
+  if (!src || !dst) return false;
+  if (WEB_ASSEMBLY_PKGS.has(src)) return true;
+  if (!WEB_FOUNDATION_PKGS.has(src) && WEB_FOUNDATION_PKGS.has(dst)) return true;
+  if (src === "web/src/components/ui" && dst === "web/src/lib") return true;
+  return false;
+}
+
+/**
+ * Analyze deduplicated web/src/* module import edges using deterministic Tarjan SCC
+ * to measure total edges, net cross-module coupling edges, cyclic module components,
+ * and condensed DAG chain depth.
+ */
+export function analyzeWebCouplingGraph(edgeSet) {
+  const allEdges = [...edgeSet].sort();
+  const netEdges = allEdges.filter((e) => !isHealthyWebStructuralEdge(e));
+
+  const adj = new Map();
+  const nodes = new Set();
+  for (const e of allEdges) {
+    const [src, dst] = e.split("->");
+    if (!src || !dst) continue;
+    nodes.add(src);
+    nodes.add(dst);
+    if (!adj.has(src)) adj.set(src, []);
+    adj.get(src).push(dst);
+  }
+
+  // Tarjan strongly connected components (deterministic node order)
+  let nextIdx = 0;
+  const stack = [];
+  const onStack = new Set();
+  const indices = new Map();
+  const lowlink = new Map();
+  const sccs = [];
+  const nodeToScc = new Map();
+
+  function strongconnect(v) {
+    indices.set(v, nextIdx);
+    lowlink.set(v, nextIdx);
+    nextIdx++;
+    stack.push(v);
+    onStack.add(v);
+    for (const w of adj.get(v) || []) {
+      if (!indices.has(w)) {
+        strongconnect(w);
+        lowlink.set(v, Math.min(lowlink.get(v), lowlink.get(w)));
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v), indices.get(w)));
+      }
+    }
+    if (lowlink.get(v) === indices.get(v)) {
+      const comp = [];
+      const sccId = sccs.length;
+      while (true) {
+        const w = stack.pop();
+        onStack.delete(w);
+        nodeToScc.set(w, sccId);
+        comp.push(w);
+        if (w === v) break;
+      }
+      comp.sort();
+      sccs.push(comp);
+    }
+  }
+
+  for (const n of [...nodes].sort()) {
+    if (!indices.has(n)) strongconnect(n);
+  }
+
+  const cycles = sccs.filter((c) => c.length > 1);
+  const cycleNodes = cycles.reduce((sum, c) => sum + c.length, 0);
+
+  const mutualPairs = [];
+  for (const e of allEdges) {
+    const [a, b] = e.split("->");
+    if (a < b && edgeSet.has(`${b}->${a}`)) mutualPairs.push(`${a} <-> ${b}`);
+  }
+
+  // Longest chain depth on condensation DAG
+  const dagAdj = Array.from({ length: sccs.length }, () => new Set());
+  for (const e of allEdges) {
+    const [src, dst] = e.split("->");
+    const u = nodeToScc.get(src);
+    const v = nodeToScc.get(dst);
+    if (u !== undefined && v !== undefined && u !== v) dagAdj[u].add(v);
+  }
+  const depthMemo = new Int32Array(sccs.length);
+  function dagDepth(u) {
+    if (depthMemo[u]) return depthMemo[u];
+    let best = 1;
+    for (const v of dagAdj[u]) {
+      const cand = 1 + dagDepth(v);
+      if (cand > best) best = cand;
+    }
+    depthMemo[u] = best;
+    return best;
+  }
+  let maxDepth = 0;
+  for (let u = 0; u < sccs.length; u++) {
+    const d = dagDepth(u);
+    if (d > maxDepth) maxDepth = d;
+  }
+
+  return {
+    totalEdges: allEdges.length,
+    netEdges,
+    coupling: netEdges.length,
+    cycles,
+    cycleNodes,
+    mutualPairs,
+    maxDepth,
+  };
+}
+
+/**
+ * Resolve raw web import specifiers across live files into deduplicated module edges.
+ */
+export function buildWebModuleEdgeSet(webImportsByFile, knownWebFiles) {
+  const edgeSet = new Set();
+  for (const [filePath, specs] of webImportsByFile.entries()) {
+    if (!specs || specs.length === 0) continue;
+    const srcMod = webModule(filePath);
+    for (const spec of specs) {
+      const resolved = resolveWebImport(filePath, spec, knownWebFiles);
+      if (!resolved) continue;
+      const dstMod = webModule(resolved);
+      if (dstMod !== srcMod) edgeSet.add(`${srcMod}->${dstMod}`);
+    }
+  }
+  return edgeSet;
+}
+
 // Run the standard Go parser once per scan, including for historical dashboards.
 export function analyzeGoSources(buffers, { historical = false } = {}) {
   const keys = [...buffers.keys()].filter(k => k.endsWith(".go") && buffers.get(k));
@@ -114,23 +283,7 @@ export function analyzeGoSources(buffers, { historical = false } = {}) {
   }));
 }
 
-// Count direct hook calls, including React.useState and named import aliases.
-// Keep the guard usable before the web dependency install in CI.
-function countHooks(text) {
-  const names = new Map([["useState", "states"], ["useEffect", "effects"]]);
-  const counts = { states: 0, effects: 0 };
-  const code = text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g, " ");
-  for (const [, specs] of code.matchAll(/\bimport\s*(?:\w+\s*,\s*)?\{([^}]*)\}\s*from\b/g)) {
-    for (const [, hook, alias] of specs.matchAll(/\b(useState|useEffect)\s+as\s+([\w$]+)/g)) {
-      names.set(alias, names.get(hook));
-    }
-  }
-  for (const [, id] of code.matchAll(/(?<![\w$])([\w$]+)\s*(?=[(<])/g)) {
-    const field = names.get(id);
-    if (field) counts[field]++;
-  }
-  return counts;
-}
+// TypeScript / TSX parsing is handled by the shared zero-dependency scanner in `./ts_scan.mjs`.
 
 export const DEBT_MARKER_RE = /(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|t\.Skip)/g;
 
@@ -469,11 +622,15 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       bytes,
       loc: 0,
       longFuncs: 0,
+      goLongFuncs: 0,
+      webLongFuncs: 0,
       edges: [],
+      webImports: [],
       states: 0,
       effects: 0,
       debtCount: 0,
       goFuncDetails: [],
+      webFuncDetails: [],
       dup: null,
     };
   }
@@ -481,9 +638,12 @@ export function analyzeSourceBuffer(filePath, buf, go) {
   const text = buf.toString("utf8");
   const lines = text.split("\n");
   const loc = text.endsWith("\n") ? lines.length - 1 : lines.length;
-  let longFuncs = 0;
+  let goLongFuncs = 0;
+  let webLongFuncs = 0;
   const edges = [];
+  let webImports = [];
   const goFuncDetails = [];
+  const webFuncDetails = [];
   let states = 0;
   let effects = 0;
   const debtCount = isDebtTracked(filePath) ? countDebtMarkers(text) : 0;
@@ -500,7 +660,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
         loc: fn.EndLine - fn.Line + 1, branches: fn.Branches,
       });
     }
-    longFuncs = goFuncDetails.length;
+    goLongFuncs = goFuncDetails.length;
     if (filePath.startsWith("internal/")) {
       const src = topModule(filePath);
       for (const dst of new Set(go.Imports)) {
@@ -508,11 +668,45 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       }
     }
   } else if (filePath.endsWith(".ts") || filePath.endsWith(".tsx")) {
-    ({ states, effects } = countHooks(text));
+    const tsInfo = analyzeTsSource(filePath, text);
+    states = tsInfo.states;
+    effects = tsInfo.effects;
+    webImports = tsInfo.imports.filter((s) => s.startsWith(".") || s.startsWith("@/"));
+    const seen = new Map();
+    for (const fn of tsInfo.functions) {
+      const displayName = fn.displayName;
+      const n = (seen.get(displayName) ?? 0) + 1;
+      seen.set(displayName, n);
+      webFuncDetails.push({
+        key: `${filePath}::${displayName}${n > 1 ? "#" + n : ""}`,
+        name: fn.name,
+        displayName,
+        line: fn.line,
+        endLine: fn.endLine,
+        loc: fn.loc,
+        branches: fn.branches,
+      });
+    }
+    webLongFuncs = webFuncDetails.length;
   }
 
+  const longFuncs = goLongFuncs + webLongFuncs;
   const dup = extractDupShingles(lines);
-  return { bytes, loc, longFuncs, edges, states, effects, debtCount, goFuncDetails, dup };
+  return {
+    bytes,
+    loc,
+    longFuncs,
+    goLongFuncs,
+    webLongFuncs,
+    edges,
+    webImports,
+    states,
+    effects,
+    debtCount,
+    goFuncDetails,
+    webFuncDetails,
+    dup,
+  };
 }
 
 export function computeComplexityIndex({ wFileLoc, longFuncs, coupling, bootKB }) {

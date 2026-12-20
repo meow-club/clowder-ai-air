@@ -908,9 +908,9 @@ const COMPLEXITY_FACTORS = [
   {
     key: "longFuncs",
     short: "超长函数",
-    name: "Go 超长函数数（≥100 行）",
+    name: "全仓超长函数数（≥100 行）",
     color: "#bd3b1a",
-    desc: "单作用域 ≥100 行的 Go 业务函数数，越长越消耗模型状态推演预算（基线 80）",
+    desc: "单作用域 ≥100 行的 Go 与前端 TS/TSX 业务函数总数，越长越消耗模型状态推演预算（基线 80）",
     threshold: 80,
     thresholdLabel: "80 个基线",
     higherIsWorse: true,
@@ -920,10 +920,10 @@ const COMPLEXITY_FACTORS = [
   },
   {
     key: "coupling",
-    short: "净跨包耦合",
-    name: "内部净跨包耦合边",
+    short: "净跨模块耦合",
+    name: "全仓净跨模块耦合边",
     color: "#2383e2",
-    desc: "Go internal/* 排除 server 总装与共享底座后的横向/反向依赖边数（基线 16）",
+    desc: "Go internal/* 与前端 web/src/* 排除总装入口与共享底座后的横向/反向依赖边总数（基线 16）",
     threshold: 16,
     thresholdLabel: "16 边基线",
     higherIsWorse: true,
@@ -1672,7 +1672,7 @@ function drawHeroChart(list, m1, m2) {
     if (FACTOR_KEYS.has(m1.key)) {
       extraRows = `
         <div class="tt-kv"><span class="tt-k">加权文件 / 规则</span><span class="tt-v mono">${c.wFileLoc}行 / ${c.bootKB}KB</span></div>
-        <div class="tt-kv"><span class="tt-k">长函数 / 净耦合</span><span class="tt-v mono">${c.longFuncs} / ${c.coupling}${c.totalCoupling ? ` (总${c.totalCoupling})` : ""}</span></div>
+        <div class="tt-kv"><span class="tt-k">长函数 / 净耦合</span><span class="tt-v mono">${c.longFuncs}${c.webLongFuncs !== undefined ? ` (Go ${c.goLongFuncs}+Web ${c.webLongFuncs})` : ""} / ${c.coupling}${c.webCoupling !== undefined ? ` (Go ${c.goCoupling}+Web ${c.webCoupling})` : (c.totalCoupling ? ` (总${c.totalCoupling})` : "")}</span></div>
         <div class="tt-kv"><span class="tt-k">相似重复 / 工作集</span><span class="tt-v mono">${(c.dupRate ?? 0).toFixed(1)}% · ${c.wsKB}KB</span></div>
         <div class="tt-kv"><span class="tt-k">本次增删</span><span class="tt-v mono" style="color:${c.net >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">+${c.add} / -${c.del}</span></div>
       `;
@@ -1825,17 +1825,24 @@ function renderBottomTables(list) {
   if (state.leftTab === "hotspots") {
     const spots = DATA.complexityHotspots || [];
     const maxScore = spots[0]?.score || 1;
-    leftSub.textContent = `Go 长函数 ${latest.longFuncs} 个 · 净耦合 ${latest.coupling} 边${latest.totalCoupling ? ` (总${latest.totalCoupling}·深${latest.maxChainDepth || 0}层)` : ""}`;
+    const funcSub = latest.webLongFuncs !== undefined
+      ? `长函数 ${latest.longFuncs} 个 (Go ${latest.goLongFuncs} + Web ${latest.webLongFuncs})`
+      : `Go 长函数 ${latest.longFuncs} 个`;
+    const coupSub = latest.webCoupling !== undefined
+      ? `净耦合 ${latest.coupling} 边 (Go ${latest.goCoupling}·深${latest.maxChainDepth || 0} / Web ${latest.webCoupling}·环${latest.webCycleNodes || 0})`
+      : `净耦合 ${latest.coupling} 边${latest.totalCoupling ? ` (总${latest.totalCoupling}·深${latest.maxChainDepth || 0}层)` : ""}`;
+    leftSub.textContent = `${funcSub} · ${coupSub}`;
     leftBody.innerHTML = spots.map(h => {
       const pct = Math.round((h.score / maxScore) * 100);
       const isGo = h.kind.startsWith("Go");
+      const isFunc = h.kind.endsWith("函数");
       const href = `${repoBase}/blob/${DATA.branch || "main"}/${encodeURI(h.path)}${h.line > 1 ? `#L${h.line}` : ""}`;
       return `
         <a class="clean-row" href="${href}" target="_blank" rel="noopener">
           <span class="badge ${isGo ? "badge-blue" : "badge-purple"}">${escapeHtml(h.kind)}</span>
           <div class="file-main">
             <span class="file-path" title="${escapeHtml(h.path)}">${escapeHtml(h.path)}</span>
-            ${isGo ? `<span class="file-sym">${escapeHtml(h.label)}</span>` : ""}
+            ${isFunc ? `<span class="file-sym">${escapeHtml(h.label)}</span>` : ""}
           </div>
           <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${h.severity === "high" ? "var(--danger)" : "var(--amber)"}"></div></div>
           <span class="loc-num mono" style="color:${h.severity === "high" ? "var(--danger-ink)" : "var(--ink-strong)"}">${escapeHtml(h.metric)}</span>
