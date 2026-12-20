@@ -14,6 +14,10 @@
   color: var(--ink-strong);
 }
 
+.work-doc-thumb-head {
+  order: -1;
+}
+
 .work-doc-thumb-head,
 .work-doc-thumb-foot {
   display: flex;
@@ -80,7 +84,7 @@
 }
 
 @container (height < 122px) {
-  .work-doc-thumb-page { gap: 3px; }
+  .work-doc-thumb-page { gap: 3px; padding-block: 8px; }
   .work-doc-thumb-copy { -webkit-line-clamp: 2; }
   .work-doc-thumb-foot { font-size: 0.78571rem; }
 }

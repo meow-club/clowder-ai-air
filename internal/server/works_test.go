@@ -342,6 +342,8 @@ func TestDocExcerpt(t *testing.T) {
 		raw, want string
 		md        bool
 	}{
+		{"**包含 `code` 的粗体**", "包含 code 的粗体", true},
+		{strings.Repeat("猫", 219) + "\n尾", strings.Repeat("猫", 219) + "…", true},
 		{"a\x00b", "", true}, {"a\xffb", "", true}, {"a\xe4", "", true},
 		{"\ufeff---\r\na: b\r\n...\r\n# 标题\r> - [x] **完成** [链接](u) ![图](p)", "标题\n完成 链接 图", true},
 		{"---\n1) __正文__ ~~旧~~ *斜体* `x`", "正文 旧 斜体 x", true},

@@ -28,9 +28,9 @@ export function resolveWorkFileKind(
 
 export function workDocPreview(fileName?: string, mimeType?: string, excerpt?: string) {
   const kind = resolveWorkFileKind(fileName, mimeType);
-  const lines = kind === "pdf" || isOfficeDocument(fileName ?? "")
+  const lines = kind !== "markdown" && kind !== "text"
     ? []
     : (excerpt ?? "").split("\n").map(line => line.trim()).filter(Boolean);
-  const lead = lines.length > 1 ? lines.shift() : "";
-  return { lead, body: lines.join("\n"), isPdf: kind === "pdf" };
+  const lead = kind === "markdown" && lines.length > 1 ? lines.shift() : "";
+  return { lead, body: lines.join("\n"), kind };
 }

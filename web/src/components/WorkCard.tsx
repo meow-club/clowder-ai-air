@@ -104,21 +104,22 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
   }
 
   if (work.kind === "doc") {
-    const { lead, body, isPdf } = workDocPreview(latest?.fileName, latest?.mimeType, latest?.excerpt);
+    const { lead, body, kind } = workDocPreview(latest?.fileName, latest?.mimeType, latest?.excerpt);
+    const showFooter = kind === "markdown" && !!body;
     const size = formatWorkSize(latest?.sizeBytes ?? 0);
     return (
       <div className="work-doc-thumb">
         <div className="work-doc-thumb-page">
           {lead && <div className="work-doc-thumb-lead">{lead}</div>}
           {body && <div className="work-doc-thumb-copy">{body}</div>}
-          <div className={body ? "work-doc-thumb-foot" : "work-doc-thumb-head"}>
+          <div className={showFooter ? "work-doc-thumb-foot" : "work-doc-thumb-head"}>
             <FileText size={13} style={{ color: "var(--amber)", flexShrink: 0 }} />
             <span>{latest?.fileName || work.title}</span>
-            {body && <small>{size}</small>}
+            {showFooter && <small>{size}</small>}
           </div>
           {!body && (
             <div className="work-doc-thumb-size">
-              {isPdf ? L("PDF 文档 · " + size, "PDF · " + size) : size}
+              {kind === "pdf" ? L("PDF 文档 · " + size, "PDF · " + size) : size}
             </div>
           )}
         </div>

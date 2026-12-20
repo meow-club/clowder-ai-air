@@ -138,7 +138,8 @@ func isTextExcerptCandidate(fileName, mimeType string) (ok, isMarkdown bool) {
 var (
 	excerptPrefix = regexp.MustCompile(`^(?:(?:#{1,6}|[-*+]|\d+[.)]|\[[ xX]\])\s+|>\s*)+`)
 	excerptLink   = regexp.MustCompile(`!?\[([^]]*)\]\([^)]*\)`)
-	excerptMarkup = regexp.MustCompile("`([^`]+)`|\\*\\*([^*]+)\\*\\*|__([^_]+)__|~~([^~]+)~~|\\*([^*]+)\\*")
+	excerptCode   = regexp.MustCompile("`([^`]+)`")
+	excerptMarkup = regexp.MustCompile("\\*\\*([^*]+)\\*\\*|__([^_]+)__|~~([^~]+)~~|\\*([^*]+)\\*")
 )
 
 func cleanExcerptLine(line string) string {
@@ -147,7 +148,8 @@ func cleanExcerptLine(line string) string {
 		return ""
 	}
 	line = excerptLink.ReplaceAllString(line, "$1")
-	line = excerptMarkup.ReplaceAllString(line, "$1$2$3$4$5")
+	line = excerptCode.ReplaceAllString(line, "$1")
+	line = excerptMarkup.ReplaceAllString(line, "$1$2$3$4")
 	if strings.Contains(line, "|") {
 		cells := strings.Split(line, "|")
 		nonempty := cells[:0]
@@ -222,7 +224,7 @@ func extractDocExcerpt(data []byte, truncated, isMarkdown bool) string {
 	joined := strings.Join(body, "\n")
 	runes := []rune(joined)
 	if len(runes) > 220 {
-		return string(runes[:220]) + "…"
+		return strings.TrimSpace(string(runes[:220])) + "…"
 	}
 	return joined
 }

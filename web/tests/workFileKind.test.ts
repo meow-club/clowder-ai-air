@@ -44,9 +44,13 @@ test("Office fallback offers plugin settings for current and legacy formats only
 });
 
 test("document cards preserve old paragraphs and separate multiline excerpts", () => {
-  assert.deepEqual(workDocPreview("a.md", "", " 标题\n\n正文\n结尾 "), { lead: "标题", body: "正文\n结尾", isPdf: false });
-  assert.deepEqual(workDocPreview("a.md", "", "旧摘要"), { lead: "", body: "旧摘要", isPdf: false });
-  assert.equal(workDocPreview("a.txt", "", "**原文**").body, "**原文**");
+  assert.deepEqual(workDocPreview("a.md", "", " 标题\n\n正文\n结尾 "), { lead: "标题", body: "正文\n结尾", kind: "markdown" });
+  assert.deepEqual(workDocPreview("a.md", "", "旧摘要"), { lead: "", body: "旧摘要", kind: "markdown" });
+  for (const name of ["a.log", "a.txt", "a.json"]) {
+    const body = "17:03 [info]\n**原文**";
+    assert.deepEqual(workDocPreview(name, "", body), { lead: "", body, kind: "text" });
+  }
+  assert.equal(workDocPreview("a.zip", "text/plain", "binary").body, "");
   assert.equal(workDocPreview("a.md", "", "  ").body, "");
-  assert.deepEqual(workDocPreview("a.pdf", "", "binary"), { lead: "", body: "", isPdf: true });
+  assert.deepEqual(workDocPreview("a.pdf", "", "binary"), { lead: "", body: "", kind: "pdf" });
 });
