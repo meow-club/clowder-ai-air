@@ -535,9 +535,23 @@ export function supportsEmbeddedBrowser() {
   return getDesktopBridgeInfo()?.supportsEmbeddedBrowser === true;
 }
 
+// All close paths (including topic removal) share this local bridge.
+const capacityWaiters = new Set<() => void>();
+
+export function retryLimitedPage(state: BrowserState | undefined, retry: (next: BrowserState) => void) {
+  if (!state?.limit || !state.url) return;
+  const resume = () => {
+    capacityWaiters.delete(resume);
+    retry({ ...state, limit: undefined, loading: true });
+  };
+  capacityWaiters.add(resume);
+  return () => { capacityWaiters.delete(resume); };
+}
+
 export async function browserCommand(action: string, tabId: string, data = {}): Promise<BrowserState> {
   const res = await bridgeFetch("/quick-browser/command", { method: "POST", body: { action, tabId, ...data } });
   if (!res?.ok) throw new Error((await res?.json().catch(() => null))?.error || "Desktop bridge unavailable");
+  if (action === "destroy") capacityWaiters.forEach(resume => resume());
   return res.json();
 }
 

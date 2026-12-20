@@ -9,6 +9,7 @@
 .browser-address input { width: 100%; height: 27px; padding: 0 8px; background: var(--paper); color: var(--ink); border: 1px solid var(--hairline); border-radius: 7px; font-size: .857rem; }
 .browser-address input:focus-visible { outline: none; border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-tint); }
 .browser-address span { position: absolute; inset: 2px 3px 2px auto; display: inline-flex; align-items: center; border-radius: 12px; padding: 0 7px; font-size: .857rem; color: var(--green); background: linear-gradient(var(--green-tint), var(--green-tint)), var(--paper); white-space: nowrap; pointer-events: none; }
+.browser-address span[data-warning] { color: var(--ink-2); background: var(--paper); border: 1px solid var(--hairline-strong); }
 .browser-progress { position: absolute; inset: auto 0 0; height: 2px; overflow: hidden; }
 .browser-progress::after { content: ""; display: block; width: 80%; height: 100%; background: var(--blue); }
 @media (prefers-reduced-motion: no-preference) {

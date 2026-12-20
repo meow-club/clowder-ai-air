@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { overlapsBrowser } from "../src/lib/browserViewport.ts";
 import { registerEmbeddedBrowser, tryQuickBrowser } from "../src/lib/openRouter.ts";
-import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
+import { browserCommand, retryLimitedPage, setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 
 test("only a non-empty intersection covers a web page", () => {
   const page = { left: 600, top: 80, right: 1000, bottom: 700 };
@@ -25,4 +25,25 @@ test("embedded routing validates links and delegates external fallback without a
   assert.equal(opened, "https://example.org/");
   off();
   assert.equal(await tryQuickBrowser("https://example.org/"), false);
+});
+
+test("closing B releases the limit on D without closing suggested A", async t => {
+  setDesktopBridgeForTest({ bridgeUrl: "http://localhost:1234", token: "test", platform: "windows",
+    canOpenSettings: false, supportsEmbeddedBrowser: true });
+  t.after(() => setDesktopBridgeForTest(null));
+  const commands: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    commands.push(JSON.parse(String(init.body)));
+    return Response.json({});
+  });
+  const url = "https://example.org/d";
+  const off = retryLimitedPage({ tabId: "D", url, title: "", navigationId: 0, loading: false,
+    canBack: false, canForward: false, limit: [{ tabId: "A", title: "A", pinned: false }] }, next => {
+    assert.equal(next.limit, undefined);
+    assert.ok(next.loading);
+    void browserCommand("create", next.tabId, { url: next.url });
+  });
+  t.after(() => off?.());
+  await browserCommand("destroy", "B");
+  assert.deepEqual(commands, [{ action: "destroy", tabId: "B" }, { action: "create", tabId: "D", url }]);
 });

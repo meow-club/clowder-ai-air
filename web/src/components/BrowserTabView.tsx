@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, Clock, Copy, ExternalLink, Globe, Layers, PauseCircle, WifiOff, MessageSquareQuote, RotateCw, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { browserCommand, triggerNativeResize, subscribeBrowser, supportsEmbeddedBrowser, type BrowserState } from "../lib/desktopBridge";
+import { browserCommand, retryLimitedPage, triggerNativeResize, subscribeBrowser, supportsEmbeddedBrowser, type BrowserState } from "../lib/desktopBridge";
 import { useI18n } from "../lib/i18n";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import { openExternalLink } from "../lib/openRouter";
@@ -18,7 +18,7 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
   const [state, setState] = useState<BrowserState>();
   const [error, setError] = useState("");
   const [slow, setSlow] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; warning?: boolean }>();
   const fail = useCallback((e: Error) => setError(e.message), []);
   const current = state?.url || tab.url;
   const initial = useRef(tab.url);
@@ -75,7 +75,7 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
   }, [loading, state?.navigationId]);
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(""), 1600);
+    const timer = setTimeout(() => setNotice(undefined), 1600);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -84,12 +84,16 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
     void browserCommand(action, tab.id, { url: target, pinned: pinned.current })
       .then(s => { if (s.limit) setState(s); }).catch(fail);
   }
+  useLayoutEffect(() => retryLimitedPage(state, next => {
+    setState(next);
+    run("create", next.url);
+  }), [state, tab.id]);
+
   async function replacePage(id: string) {
     setReleasing(true);
     try {
       await browserCommand("destroy", id);
       onReleased(id);
-      run("navigate");
     } catch (e) { fail(e as Error); }
     finally { setReleasing(false); }
   }
@@ -103,7 +107,8 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
     code === 6 || code === 12 ? L("无法连接到网站", "Could not connect to the site") :
     L("请检查网址或稍后重试", "Check the address or try again later.");
   const external = () => void openExternalLink(current);
-  const copy = async () => setNotice(await writeTextToClipboard(current) ? L("已复制", "Copied") : L("复制失败", "Copy failed"));
+  const copy = async () => setNotice(await writeTextToClipboard(current)
+    ? { text: L("已复制", "Copied") } : { text: L("复制失败", "Copy failed"), warning: true });
   const button = (label: string, icon: React.ReactNode, click: () => void, disabled = false, compact = false) =>
     <button className={compact ? "browser-extra" : ""} data-native-tooltip title={label} aria-label={label}
       disabled={disabled} onClick={click}>{icon}</button>;
@@ -130,17 +135,17 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
             const target = /^[a-z][a-z+.-]*:/i.test(raw) && !/^[^/]+:\d+/.test(raw) ? raw :
               (/^(localhost|127\.|\[::1\])/i.test(raw) ? "http://" : "https://") + raw;
             if (!/^https?:\/\//i.test(target)) {
-              setNotice(L("仅支持 HTTP(S) 网址", "HTTP(S) only"));
+              setNotice({ text: L("仅支持 HTTP(S) 网址", "HTTP(S) only"), warning: true });
               return;
             }
             e.currentTarget.blur();
             run("navigate", target);
           }} />
-        {notice && <span role="status">{notice}</span>}
+        {notice && <span role="status" data-warning={notice.warning}>{notice.text}</span>}
       </div>
       {button(L("复制链接","Copy link"), <Copy />, copy, !current, true)}
       {button(L("发到聊天","Send to chat"), <MessageSquareQuote />, () => {
-        onQuote(current, tab.title); setNotice(L("已插入输入框","Inserted into draft"));
+        onQuote(current, tab.title); setNotice({ text: L("已插入输入框","Inserted into draft") });
       }, !current, true)}
       {button(L("在默认浏览器打开","Open externally"), <ExternalLink />, external, !current)}
       {loading && !issue && <span className="browser-progress" role="progressbar" />}
