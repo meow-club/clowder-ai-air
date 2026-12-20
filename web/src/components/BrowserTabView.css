@@ -1,0 +1,28 @@
+.scene-col:has(.browser-view) { transition: none !important; }
+.browser-view { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; padding: 0 5px 5px 6px; }
+.browser-bar { height: 38px; display: flex; gap: 3px; align-items: center; position: relative; padding: 0 6px; border-bottom: 1px solid var(--hairline); }
+.browser-view button { display: inline-flex; align-items: center; justify-content: center; padding: 6px; color: var(--ink-2); border-radius: 6px; }
+.browser-view button:hover { background: var(--hover); }
+.browser-view button:disabled { opacity: .4; }
+.browser-bar svg { width: 15px; height: 15px; }
+.browser-address { flex: 1; min-width: 0; position: relative; }
+.browser-address input { width: 100%; height: 27px; padding: 0 8px; background: var(--paper); border: 1px solid var(--hairline); border-radius: 7px; font-size: .857rem; }
+.browser-address span { position: absolute; inset: 2px 3px 2px auto; padding: 3px; font-size: .857rem; background: var(--paper); }
+.browser-bar progress { position: absolute; bottom: 0; left: 0; width: 100%; height: 2px; accent-color: var(--blue); }
+.browser-slot { flex: 1; min-height: 0; display: grid; place-items: center; font-size: .929rem; text-align: center; color: var(--ink-2); overflow: auto; overflow-wrap: anywhere; }
+.browser-edge { position: fixed; z-index: 40; }
+.browser-edge[data-edge="e"] { inset: 0 0 5px auto; width: 5px; cursor: e-resize; }
+.browser-edge[data-edge="s"] { inset: auto 5px 0 6px; height: 5px; cursor: s-resize; }
+.browser-edge[data-edge="se"] { bottom: 0; right: 0; width: 5px; height: 5px; cursor: se-resize; }
+.browser-slot button { color: var(--blue); }
+@container scene (max-width: 440px) {
+  .browser-bar .browser-extra { display: none; }
+}
+@container scene (max-width: 300px) {
+  .browser-bar { gap: 0; padding: 0 2px; }
+  .browser-bar button { padding: 4px; }
+  .scene-head:has(.wb-tabs) { gap: 2px; padding-inline: 3px; }
+  .scene-head .wb-tab { padding-inline: 3px; gap: 2px; }
+  .scene-head .wb-tab .wb-tab-name { min-width: 0; }
+  .scene-head .scene-nav-compact { max-width: 56px; overflow: auto; scrollbar-width: none; }
+}

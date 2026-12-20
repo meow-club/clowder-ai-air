@@ -2,7 +2,7 @@
 
 .ext-link-toast {
   position: fixed;
-  right: 18px;
+  right: var(--browser-toast-right, 18px);
   bottom: 18px;
   z-index: calc(var(--z-toast) + 20);
   display: flex;

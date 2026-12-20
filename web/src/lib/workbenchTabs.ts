@@ -21,7 +21,10 @@ export type PreviewTab =
   // Unpublished visuals are session-only. Never serialize their source.
   | { id: string; kind: "visual"; title: string; html?: string; file?: string; pinned?: boolean };
 
+export type BrowserTab = { id: string; kind: "browser"; url: string; title: string; pinned?: boolean };
+
 export type WorkbenchTab =
+  | BrowserTab
   | PreviewTab
   | {
       id: string;
@@ -42,7 +45,7 @@ export type WorkbenchTab =
       pinned?: boolean;
     };
 
-export type DocumentTab = Exclude<WorkbenchTab, PreviewTab>;
+export type DocumentTab = Exclude<WorkbenchTab, PreviewTab | BrowserTab>;
 
 export function makeWorkCenterTab(
   work: Pick<Work, "id" | "title" | "slug" | "kind" | "latestVersion"> | string,
