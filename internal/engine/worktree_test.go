@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
@@ -81,5 +82,15 @@ func TestExtractPathsFromToolInput(t *testing.T) {
 				t.Fatalf("expected %q in %v", tc.want, got)
 			}
 		})
+	}
+}
+
+func TestWorktreeTopicDriveCase(t *testing.T) {
+	if goruntime.GOOS != "windows" {
+		t.Skip("Windows drive paths")
+	}
+	_, topics := selectRelatedWorktreeTopics([]store.Topic{{Projects: []store.Project{{Path: "e:/Repo"}}}}, buildWorktreeRootSet([]string{"E:/repo"}))
+	if len(topics) != 1 {
+		t.Fatal(topics)
 	}
 }

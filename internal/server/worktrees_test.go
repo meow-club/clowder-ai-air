@@ -153,11 +153,11 @@ func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
 	if byBranch["fix/already-merged"].Lifecycle != "merged" || !byBranch["fix/already-merged"].Removable {
 		t.Fatalf("expected merged worktree to be removable: %+v", byBranch["fix/already-merged"])
 	}
-	if byBranch["feat/dirty-wip"].Lifecycle != "pending" || byBranch["feat/dirty-wip"].Removable {
+	if byBranch["feat/dirty-wip"].Lifecycle != "dirty" || byBranch["feat/dirty-wip"].Removable {
 		t.Fatalf("expected dirty worktree to be pending and non-removable: %+v", byBranch["feat/dirty-wip"])
 	}
 	pendingWT := byBranch["feat/worktree-panel"]
-	if pendingWT.Lifecycle != "pending" || pendingWT.Removable {
+	if pendingWT.Lifecycle != "unmerged" || pendingWT.Removable {
 		t.Fatalf("expected unmerged worktree pending: %+v", pendingWT)
 	}
 	if pendingWT.TopicID != tp.ID || !pendingWT.IsCurrentTopic || len(pendingWT.Agents) != 1 || pendingWT.Agents[0].AgentID != "claude" {
@@ -209,5 +209,36 @@ func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
 	}
 	if len(rmPayload.Repos) != 1 || len(rmPayload.Repos[0].Worktrees) != 3 {
 		t.Fatalf("expected 3 remaining worktrees after removal, got %+v", rmPayload.Repos)
+	}
+}
+
+func TestParentRepoDiscoveryAndAccess(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"one", "two"} {
+		mustRunGit(t, base, "init", "-b", "main", name)
+		mustRunGit(t, filepath.Join(base, name), "commit", "--allow-empty", "-m", "start")
+	}
+	one := filepath.Join(base, "one")
+	outside := filepath.Join(t.TempDir(), "external")
+	for _, path := range []string{outside, filepath.Join(base, "inside")} {
+		mustRunGit(t, one, "worktree", "add", "--detach", path)
+	}
+	projects := []store.Project{{ID: "parent", Path: base}}
+	s := new(Server)
+	if roots := s.topicWorktreeRoots(t.Context(), store.Topic{Projects: projects}); len(roots) != 0 {
+		t.Fatal(roots)
+	}
+	views := s.inspectRepos(t.Context(), projects, "topic", "")
+	if len(views) != 2 || len(views[0].Worktrees) != 3 {
+		t.Fatal(views)
+	}
+	for _, w := range views[0].Worktrees {
+		if w.Browsable == (canonicalPath(w.Path) == canonicalPath(outside)) {
+			t.Fatal(w)
+		}
+	}
+	projects = append(projects, store.Project{ID: "exact", Path: one})
+	if repos := discoverRepos(t.Context(), projects); len(repos) != 2 || repos[0].project.ID != "exact" {
+		t.Fatal(repos)
 	}
 }

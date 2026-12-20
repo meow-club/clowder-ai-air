@@ -40,12 +40,13 @@ export interface WorktreeAgent {
 }
 
 export interface WorktreeEntry {
+  browsable?: boolean;
   path: string;
   dirName: string;
   branch: string;
   head?: string;
   isMain: boolean;
-  lifecycle: "main" | "working" | "pending" | "merged" | "locked" | "check_failed";
+  lifecycle: "main" | "working" | "pending" | "dirty" | "unmerged" | "merged" | "locked" | "check_failed";
   removable: boolean;
   prunable?: boolean;
   topicId?: string;
@@ -56,6 +57,8 @@ export interface WorktreeEntry {
 }
 
 export interface ProjectWorktrees {
+  repoPath: string;
+  repoName: string;
   projectId: string;
   projectName: string;
   projectPath: string;

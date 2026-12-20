@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -210,9 +211,9 @@ func buildWorktreeRootSet(projectRoots []string) map[string]struct{} {
 	rootSet := map[string]struct{}{}
 	for _, r := range projectRoots {
 		if c := cleanProjectPath(r); c != "" {
-			rootSet[c] = struct{}{}
+			rootSet[procutil.PathKey(c)] = struct{}{}
 			if eval, err := filepath.EvalSymlinks(c); err == nil && eval != "" {
-				rootSet[filepath.Clean(eval)] = struct{}{}
+				rootSet[procutil.PathKey(filepath.Clean(eval))] = struct{}{}
 			}
 		}
 	}
@@ -227,12 +228,12 @@ func selectRelatedWorktreeTopics(topics []store.Topic, rootSet map[string]struct
 		matched := false
 		for _, p := range tp.Projects {
 			cp := cleanProjectPath(p.Path)
-			if _, ok := rootSet[cp]; ok {
+			if _, ok := rootSet[procutil.PathKey(cp)]; ok {
 				matched = true
 				break
 			}
 			if eval, err := filepath.EvalSymlinks(cp); err == nil {
-				if _, ok := rootSet[filepath.Clean(eval)]; ok {
+				if _, ok := rootSet[procutil.PathKey(filepath.Clean(eval))]; ok {
 					matched = true
 					break
 				}

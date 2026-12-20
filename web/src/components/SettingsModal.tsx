@@ -403,6 +403,7 @@ export function SettingsModal({
         <section className="settings-content">
           {tab === "storage" ? (
             <StorageSettingsTab
+              hasProjects={projects.length > 0}
               agents={agents}
               onRegisterProject={onRegisterProject}
               onClose={handleCloseModal}

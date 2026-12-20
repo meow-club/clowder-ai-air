@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -47,19 +48,9 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 		return nil, err
 	}
 	var entries []storage.Entry
-	seen := map[string]bool{}
-	for _, p := range projects {
-		if ctx.Err() != nil {
-			break
-		}
-		view := s.inspectProjectWorktrees(ctx, p, "")
+	for _, view := range s.inspectRepos(ctx, projects, "", "") {
 		for _, wt := range view.Worktrees {
-			key := canonicalPath(wt.Path)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			e := storage.Entry{Path: wt.Path, Name: p.Name + " · " + wt.Branch, Group: "worktrees", ProjectID: p.ID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
+			e := storage.Entry{Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
 			for _, ag := range wt.Agents {
 				if ag.Working {
 					e.AgentIDs = append(e.AgentIDs, ag.AgentID)
@@ -83,45 +74,57 @@ func (s *Server) removeStorageWorktree(ctx context.Context, e storage.Entry) err
 		if p.ID != e.ProjectID {
 			continue
 		}
-		v := s.inspectWorktrees(ctx, p, "", e.Path)
-		main := p.Path
-		for _, wt := range v.Worktrees {
-			if wt.IsMain {
-				main = wt.Path
-			}
-		}
-		for _, wt := range v.Worktrees {
-			if !procutil.SamePath(wt.Path, e.Path) || wt.IsMain || wt.Prunable {
-				continue
-			}
-			if !wt.Removable {
-				r := storage.WorktreeResult{Reason: wt.Lifecycle, TopicID: wt.TopicID}
-				for _, a := range wt.Agents {
-					if a.Working {
-						r.AgentIDs = append(r.AgentIDs, a.AgentID)
-					}
+		for _, v := range s.inspectRepos(ctx, []store.Project{p}, "", e.Path) {
+			main := v.RepoPath
+			for _, wt := range v.Worktrees {
+				if wt.IsMain {
+					main = wt.Path
 				}
-				return &storage.WorktreeError{WorktreeResult: r, Err: storage.ErrUnsafe}
 			}
-			if err := removeWorktree(ctx, main, v.MainBranch, wt); err != nil {
-				return storage.DiagnoseRemoval(ctx, e.Path, err)
+			for _, wt := range v.Worktrees {
+				if !procutil.SamePath(wt.Path, e.Path) || wt.IsMain || wt.Prunable {
+					continue
+				}
+				if !wt.Removable {
+					r := storage.WorktreeResult{Reason: wt.Lifecycle, TopicID: wt.TopicID}
+					for _, a := range wt.Agents {
+						if a.Working {
+							r.AgentIDs = append(r.AgentIDs, a.AgentID)
+						}
+					}
+					return &storage.WorktreeError{WorktreeResult: r, Err: storage.ErrUnsafe}
+				}
+				if err := removeWorktree(ctx, main, v.MainBranch, wt); err != nil {
+					return storage.DiagnoseRemoval(ctx, e.Path, err)
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 	return storage.ErrUnsafe
 }
 
 func (s *Server) registerStorage() {
-	s.storage = storage.New(func(ctx context.Context, progress func(storage.Snapshot)) (storage.Snapshot, error) {
-		return s.storageSources().Scan(ctx, progress)
+	s.storage = storage.New(func(ctx context.Context, priority string, progress func(storage.Snapshot)) (storage.Snapshot, error) {
+		src := s.storageSources()
+		src.PriorityPath = priority
+		return src.Scan(ctx, progress)
 	}, func(v storage.Snapshot) {
 		if s.engine != nil {
 			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "storage_scan_updated", Data: v})
 		}
 	})
 	s.mux.HandleFunc("GET /api/v1/storage/snapshot", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.storage.Snapshot()) })
-	s.mux.HandleFunc("POST /api/v1/storage/scan", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusAccepted, s.storage.StartScan()) })
+	s.mux.HandleFunc("POST /api/v1/storage/scan", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PriorityPath string `json:"priorityPath"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, s.storage.StartScan(req.PriorityPath))
+	})
 	s.mux.HandleFunc("POST /api/v1/storage/scan/cancel", func(w http.ResponseWriter, r *http.Request) {
 		s.storage.CancelScan()
 		writeJSON(w, 200, s.storage.Snapshot())

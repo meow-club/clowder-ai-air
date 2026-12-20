@@ -382,7 +382,11 @@ export interface WorktreeCleanupResult {
   agentIds?: string[];
 }
 
+export type StorageSizeState = "complete" | "partial" | "unmeasured";
 export interface StorageEntry {
+  sizeState?: StorageSizeState;
+  repoName?: string;
+  repoPath?: string;
   group: "clowder" | "worktrees" | "cli";
   path: string;
   category: string;
@@ -476,7 +480,7 @@ export interface CommonsRowDetail {
 
 export const systemApi = {
   storageSnapshot: () => req<StorageSnapshot>("/api/v1/storage/snapshot"),
-  scanStorage: () => req<StorageSnapshot>("/api/v1/storage/scan", { method: "POST" }),
+  scanStorage: (priorityPath?: string) => req<StorageSnapshot>("/api/v1/storage/scan", { method: "POST", body: JSON.stringify({ priorityPath }) }),
   cancelStorage: () => req<StorageSnapshot>("/api/v1/storage/scan/cancel", { method: "POST" }),
   revealStorage: (path: string) => req<void>("/api/v1/storage/reveal", {
     method: "POST", body: JSON.stringify({ path }),
