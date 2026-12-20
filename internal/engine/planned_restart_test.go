@@ -453,7 +453,7 @@ func TestPlannedRestartPreservesThenReturnChain(t *testing.T) {
 }
 
 func TestPlannedRestartParallel(t *testing.T) {
-	for _, scenario := range []string{"reverse", "stagger", "human", "paused", "invalid", "late", "backfill", "summarized", "ping", "approval", "resolved", "handoff", "missing", "user", "archive", "cancel", "stop", "clear", "endless", "endlessFallback"} {
+	for _, scenario := range []string{"reverse", "stagger", "human", "paused", "invalid", "late", "backfill", "summarized", "ping", "approval", "approvalFinished", "resolved", "handoff", "missing", "user", "archive", "cancel", "stop", "clear", "endless", "endlessFallback"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			started := make(chan string, 4)
@@ -463,7 +463,7 @@ func TestPlannedRestartParallel(t *testing.T) {
 				if req.AgentID == "claude" {
 					reviews.Add(1)
 				} else {
-					if scenario == "approval" || scenario == "resolved" {
+					if scenario == "approval" || scenario == "approvalFinished" || scenario == "resolved" {
 						emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "working"})
 					}
 					started <- req.AgentID
@@ -516,7 +516,7 @@ func TestPlannedRestartParallel(t *testing.T) {
 				if _, err := old.PingHuman(ctx, PingHumanInput{TopicID: tp.ID, FromAgentID: "codex", Reason: "review"}); err != nil {
 					t.Fatal(err)
 				}
-			case "approval", "resolved":
+			case "approval", "approvalFinished", "resolved":
 				waitUntil(t, 5*time.Second, func() bool {
 					old.FlushActiveStreams()
 					for _, id := range targets {
@@ -530,6 +530,9 @@ func TestPlannedRestartParallel(t *testing.T) {
 				card, err := old.CreateApproval(ctx, CreateApprovalInput{TopicID: tp.ID, FromAgentID: "codex", Title: "review?"})
 				if err != nil {
 					t.Fatal(err)
+				}
+				if scenario == "approvalFinished" {
+					finishCodex()
 				}
 				if scenario == "resolved" {
 					if _, err := old.ResolveApproval(ctx, ResolveApprovalInput{ApprovalID: card.ID, Decision: "choose", Option: card.Options[0].ID}); err != nil {
@@ -666,7 +669,7 @@ func TestPlannedRestartParallel(t *testing.T) {
 				wantWorkers = 0
 			case "late", "reverse":
 				wantWorkers = 1
-			case "handoff", "missing":
+			case "handoff", "missing", "approvalFinished":
 				wantWorkers = 1
 				wantReviews = 0
 			case "archive", "user", "resolved":

@@ -297,10 +297,8 @@ func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest Planne
 	}
 	groups := map[int]*parallelGroup{}
 	for i, p := range manifest.ParallelGroups {
-		outcomes := maps.Clone(p.Outcomes)
-		if outcomes == nil {
-			outcomes = map[string]store.MessageStatus{}
-		}
+		outcomes := map[string]store.MessageStatus{}
+		maps.Copy(outcomes, p.Outcomes)
 		groups[i+1] = &parallelGroup{
 			topicID:        p.TopicID,
 			targets:        p.Targets,
@@ -321,16 +319,13 @@ func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest Planne
 		batchCreatedMsgIDs := make(map[string]bool, len(deduped))
 		// Check the whole batch before any backfill can trigger a summary.
 		completed := map[slotKey]*store.Message{}
-		pending := map[*parallelGroup]map[string]bool{}
+		pending := map[slotKey]*parallelGroup{}
 		for _, turn := range deduped {
 			g := groups[turn.ParallelGroup]
 			if g == nil {
 				continue
 			}
-			if pending[g] == nil {
-				pending[g] = map[string]bool{}
-			}
-			pending[g][turn.AgentID] = true
+			pending[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] = g
 			msg, ok := e.restartMessage(ctx, manifest, turn, g, manifestInterruptedMsgIDs, nil)
 			tp, err := e.store.GetTopic(ctx, turn.TopicID)
 			if !ok || err != nil || tp.Archived || skipTopics[turn.TopicID] || turn.TopicID != g.topicID || !slices.Contains(g.targets, turn.AgentID) {
@@ -344,7 +339,7 @@ func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest Planne
 		for _, g := range groups {
 			for _, id := range g.targets {
 				_, done := g.outcomes[id]
-				if done == pending[g][id] {
+				if done == (pending[slotKey{topicID: g.topicID, agentID: id}] == g) {
 					e.voidRestartGroup(g, id, "unmatched turn")
 				}
 			}
@@ -481,16 +476,6 @@ func (e *Engine) restartMessage(ctx context.Context, manifest PlannedRestartMani
 	}
 
 	for _, m := range msgs {
-		// A proposal belongs to the interrupted group. A decision receipt
-		// instead points at the card and has no ApprovalID.
-		if g != nil && m.SenderType == store.SenderSystem && m.ApprovalID != "" && m.TriggerMessageID != "" && slices.ContainsFunc(manifest.Turns, func(source PlannedRestartTurn) bool {
-			return source.ParallelGroup == turn.ParallelGroup && source.TopicID == turn.TopicID && source.InterruptedMessageID == m.TriggerMessageID && source.AgentID == m.AgentID
-		}) {
-			e.mu.Lock()
-			g.suppressReturn = true
-			e.mu.Unlock()
-			continue
-		}
 		if interruptedMsg != nil {
 			if m.Seq <= interruptedMsg.Seq {
 				continue
@@ -499,6 +484,13 @@ func (e *Engine) restartMessage(ctx context.Context, manifest PlannedRestartMani
 			continue
 		}
 		if manifestInterruptedMsgIDs[m.ID] || batchCreatedMsgIDs[m.ID] {
+			continue
+		}
+		// Completed siblings are absent from Turns. Only proposal cards carry ApprovalID.
+		if g != nil && m.SenderType == store.SenderSystem && m.ApprovalID != "" && slices.Contains(g.targets, m.AgentID) {
+			e.mu.Lock()
+			g.suppressReturn = true
+			e.mu.Unlock()
 			continue
 		}
 		if isSupersedingAfterRestart(m, turn.AgentID) {
