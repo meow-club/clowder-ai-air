@@ -60,6 +60,8 @@ interface DataViewProps {
   onTableCountChange?: (count: number) => void;
   agents?: Agent[];
   projects?: Project[];
+  memorySettingsTick?: number;
+  onMemorySettingsConsumed?: () => void;
   memoryFocusTick?: number;
   onMemoryFocusConsumed?: () => void;
   onOpenMemberSettings?: () => void;
@@ -296,6 +298,7 @@ export function DataView({
   onTableCountChange,
   agents = [],
   projects = [],
+  memorySettingsTick, onMemorySettingsConsumed,
   memoryFocusTick = 0,
   onMemoryFocusConsumed,
   onOpenMemberSettings,
@@ -315,7 +318,8 @@ export function DataView({
     </button>
   );
   const scopeTabs = <><DataScopeTabs tab={tab} onChange={setTab} />{storageButton}</>;
-  if (tab === "memory") return <MemoryView agents={agents} projects={projects} scopeTabs={scopeTabs}
+  if (tab === "memory") return <MemoryView memorySettingsTick={memorySettingsTick} onMemorySettingsConsumed={onMemorySettingsConsumed}
+    agents={agents} projects={projects} scopeTabs={scopeTabs}
     onOpenMemberSettings={onOpenMemberSettings} />;
   return (
     <div id="data-panel-commons" role="tabpanel" aria-labelledby="data-tab-commons" className="data-tabpanel">

@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   agentName, buildMemoryProjectMap, errorText, findMemoryAgent, formatMemoryDateTime, isMemoryConfigDirty,
   isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES, memoryKindLabel, memoryProjectAlias,
-  memoryScopeLabel, memoryStatusLabel, parsePositiveMinutes, readyMemoryAgents,
+  memoryScopeLabel, memorySummary, parsePositiveMinutes, readyMemoryAgents,
   findReadyMemoryAgent, toMemoryConfigDraft, withEditingMemoryItem,
 } from "../src/components/memoryViewUtils.ts";
 test("memory keeps the seven kinds and three scopes", () => {
@@ -78,14 +78,15 @@ test("memory member readiness uses shared agent readiness", () => {
   assert.deepEqual(readyMemoryAgents(agents).map((a) => a.id), ["ready"]);
   assert.equal(findReadyMemoryAgent(agents, "unavailable"), undefined);
   assert.equal(findReadyMemoryAgent(agents, "ready")?.id, "ready");
-  assert.equal(memoryStatusLabel(
+  assert.equal(memorySummary({ enabled: false, dreamEnabled: true, agentId: "ready", dreamIntervalMinutes: 60 }, agents).state, "off");
+  assert.equal(memorySummary(
     { enabled: true, dreamEnabled: false, dreamIntervalMinutes: 60, agentId: "unavailable" },
     agents,
-  ), "本机已启用");
-  assert.equal(memoryStatusLabel(
+  ).state, "unavailable");
+  assert.equal(memorySummary(
     { enabled: true, dreamEnabled: false, dreamIntervalMinutes: 60, agentId: "ready" },
     agents,
-  ), "自动摘要 · 可用猫");
+  ).agent?.id, "ready");
 });
 
 test("memory labels follow locale changes after import", (t) => {
@@ -94,5 +95,5 @@ test("memory labels follow locale changes after import", (t) => {
   setActiveLocale("en");
   assert.equal(memoryKindLabel("preference"), "Preference");
   assert.equal(memoryScopeLabel("agent"), "Member");
-  assert.equal(memoryStatusLabel(undefined, []), "Enabled locally");
+  assert.equal(memorySummary(undefined, []).state, "loading");
 });

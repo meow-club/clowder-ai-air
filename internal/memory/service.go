@@ -13,9 +13,9 @@ type Status struct {
 }
 type Option func(*Service)
 
-func WithCompleter(c Completer) Option   { return func(s *Service) { s.comp = c } }
-func WithEvents(ch <-chan Event) Option  { return func(s *Service) { s.events = ch } }
-func WithNow(fn func() time.Time) Option { return func(s *Service) { s.nowFn = fn } }
+func WithCompleter(c Completer) Option           { return func(s *Service) { s.comp = c } }
+func WithNotifier(set func(chan<- Event)) Option { return func(s *Service) { s.notify = set } }
+func WithNow(fn func() time.Time) Option         { return func(s *Service) { s.nowFn = fn } }
 
 type Service struct {
 	*Store
@@ -25,7 +25,7 @@ type Service struct {
 	closeErr error
 	cfg      Config
 	comp     Completer
-	events   <-chan Event
+	notify   func(chan<- Event)
 	nowFn    func() time.Time
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -66,11 +66,20 @@ func (s *Service) startWorkerLocked() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel, s.done = cancel, make(chan struct{})
-	go s.runWorker(ctx, s.done, s.Store, s.events, s.comp, s.nowFn)
+	var events chan Event
+	if s.notify != nil && s.cfg.Enabled && s.cfg.AgentID != "" {
+		events = make(chan Event, 64)
+		s.notify(events)
+	}
+	go s.runWorker(ctx, s.done, s.Store, events, s.comp, s.nowFn)
 }
 func (s *Service) stopWorkerLocked() {
 	if s.cancel == nil {
 		return
+	}
+	// Senders may still hold the old channel. Detach it without closing.
+	if s.notify != nil {
+		s.notify(nil)
 	}
 	cancel, done := s.cancel, s.done
 	s.cancel, s.done = nil, nil
@@ -106,11 +115,12 @@ func (s *Service) SetConfig(ctx context.Context, c Config) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if cfg.Enabled != s.cfg.Enabled || cfg.AgentID != s.cfg.AgentID || (!cfg.Enabled && !cfg.DreamEnabled) {
+		s.stopWorkerLocked()
+	}
 	s.cfg = cfg
 	if cfg.Enabled || cfg.DreamEnabled {
 		s.startWorkerLocked()
-	} else {
-		s.stopWorkerLocked()
 	}
 	return cfg, nil
 }

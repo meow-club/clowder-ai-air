@@ -125,7 +125,7 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	var mu sync.Mutex
 	extCalls, dreamCalls := 0, 0
 	var lastAgent, lastUser, lastSystem, proposal string
-	events := make(chan Event, 8)
+	var events chan<- Event
 	var nowMs atomic.Int64
 	nowMs.Store(time.Now().UnixMilli())
 	comp := func(_ context.Context, agentID, system, user string) (string, error) {
@@ -142,7 +142,7 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 		lastAgent, lastUser, lastSystem = agentID, user, system
 		return `{"summary":"整理摘要","facts":[{"text":"项目使用独立 memory.db","kind":"fact"},{"text":"api key: ` + leak + `"}]}`, nil
 	}
-	svc := openSvc(t, dir, WithEvents(events), WithCompleter(comp), WithNow(func() time.Time { return time.UnixMilli(nowMs.Load()) }))
+	svc := openSvc(t, dir, WithNotifier(func(ch chan<- Event) { events = ch }), WithCompleter(comp), WithNow(func() time.Time { return time.UnixMilli(nowMs.Load()) }))
 	lst := func(q string) []ItemView {
 		l, _ := svc.ListItems(ctx, q, ScopeProject)
 		return l
@@ -476,4 +476,40 @@ func TestSearchCJKAtScaleTwoThousandMemories(t *testing.T) {
 	elapsed := time.Since(start)
 	must(t, err == nil && len(res) > 0 && res[0].Text == target, "scale search %v len=%d", err, len(res))
 	t.Logf("2000-memory CJK multi-term search: hits=%d elapsed=%v", len(res), elapsed)
+}
+
+func TestSummarySubscription(t *testing.T) {
+	var events chan<- Event
+	prompts := make(chan string, 8)
+	svc := openSvc(t, t.TempDir(), WithNotifier(func(ch chan<- Event) { events = ch }), WithCompleter(func(_ context.Context, _, _, user string) (string, error) { prompts <- user; return "{}", nil }))
+	send := func(channel, msg string) {
+		select {
+		case events <- Event{Kind: "turn", AgentID: "agent-a", Channel: channel, UserText: msg}:
+		default:
+		}
+	}
+	for _, dream := range []bool{false, false, true} {
+		set := func(enabled bool) {
+			_, err := svc.SetConfig(context.Background(), Config{Enabled: enabled, DreamEnabled: dream, AgentID: "agent-a", DreamIntervalMinutes: 60})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		set(false)
+		send("public", "disabled")
+		if events != nil {
+			t.Fatal("still subscribed while disabled")
+		}
+		set(true)
+		send("dm", "private")
+		send("public", "fresh")
+		select {
+		case prompt := <-prompts:
+			if !strings.Contains(prompt, "fresh") || strings.Contains(prompt, "disabled") || strings.Contains(prompt, "private") {
+				t.Fatal(prompt)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing fresh turn")
+		}
+	}
 }

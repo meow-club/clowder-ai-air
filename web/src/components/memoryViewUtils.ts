@@ -48,9 +48,16 @@ export function readyMemoryAgents(agents: Agent[]): Agent[] {
 export function findReadyMemoryAgent(agents: Agent[], agentId: string): Agent | undefined {
   return findMemoryAgent(readyMemoryAgents(agents), agentId);
 }
-export function memoryStatusLabel(config: MemoryConfig | undefined, agents: Agent[]): string {
-  const agent = config?.enabled ? findReadyMemoryAgent(agents, config.agentId) : undefined;
-  return agent ? tr("自动摘要 · ", "Auto summary · ") + agentName(agent) : tr("本机已启用", "Enabled locally");
+export function memorySummary(config: MemoryConfig | undefined, agents: Agent[]) {
+  if (!config) return { state: "loading", label: tr("读取中…", "Loading…") } as const;
+  const agent = findReadyMemoryAgent(agents, config.agentId);
+  if (config.enabled && agent) {
+    return { state: "on", label: tr("自动摘要 · ", "Auto summary · ") + agentName(agent), agent } as const;
+  }
+  if (!agent && (config.enabled || config.dreamEnabled)) {
+    return { state: "unavailable", label: tr("负责猫猫已失效", "Assigned cat unavailable") } as const;
+  }
+  return { state: "off", label: tr("自动摘要未开启", "Auto summary off") } as const;
 }
 const WINDOWS_PROJECT_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 /**
