@@ -587,16 +587,6 @@
   color: var(--ink-3);
 }
 
-.cli-spin {
-  animation: cliSpin 0.9s linear infinite;
-}
-
-@keyframes cliSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes cliIndeterminate {
   0% {
     transform: translateX(-100%);
@@ -607,7 +597,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cli-spin,
   .cli-progress-fill.is-indeterminate {
     animation: none;
   }

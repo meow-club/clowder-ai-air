@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   HardDrive,
   Camera,
@@ -11,7 +12,6 @@ import {
   LogIn,
   Plus,
   Puzzle,
-  RefreshCw,
   RotateCcw,
   Send,
   Settings,
@@ -1343,7 +1343,7 @@ export function SettingsModal({
                         className="custom-pop-item"
                         onClick={() => void loadHarnesses(true)}
                       >
-                        <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
+                        <RefreshSpinner active={scanning} size={13} />
                         <span>{L("重新扫描本机 CLI", "Rescan local CLIs")}</span>
                       </button>
                     </div>
@@ -2328,7 +2328,7 @@ export function SettingsModal({
                             disabled={scanning || syncingDetected}
                             onClick={() => void loadHarnesses(true)}
                           >
-                            <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
+                            <RefreshSpinner active={scanning} size={13} />
                             <span>{L("重新扫描", "Rescan")}</span>
                           </button>
                         </div>
@@ -2349,10 +2349,7 @@ export function SettingsModal({
                             disabled={scanning || syncingDetected}
                             onClick={() => void handleSyncDetected()}
                           >
-                            <RefreshCw
-                              size={13}
-                              className={scanning || syncingDetected ? "is-spinning" : ""}
-                            />
+                            <RefreshSpinner active={scanning || syncingDetected} size={13} />
                             <span>
                               {scanning || syncingDetected ? L("正在扫描...", "Scanning...") : L("扫描本机 CLI", "Scan local CLIs")}
                             </span>

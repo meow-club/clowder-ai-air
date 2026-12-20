@@ -437,10 +437,6 @@
   color: var(--danger);
 }
 
-.wt-ico-btn.is-spinning svg {
-  animation: scene-spin 0.6s linear infinite;
-}
-
 .wt-orphan-btn {
   width: 24px;
   height: 24px;

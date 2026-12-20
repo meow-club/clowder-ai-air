@@ -1,9 +1,9 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   ChevronDown,
   ChevronRight,
   Folder,
   MessageSquare,
-  RefreshCw,
   Settings,
   Upload,
 } from "lucide-react";
@@ -283,7 +283,7 @@ export function NewTopicDraft({
                   disabled={scanningCLIs}
                   onClick={() => void handleRescanCLIs()}
                 >
-                  <RefreshCw size={13} className={scanningCLIs ? "is-spinning" : ""} />
+                  <RefreshSpinner active={scanningCLIs} size={13} />
                   <span>{scanningCLIs ? L("扫描中...", "Scanning…") : L("扫描本机 CLI", "Scan local CLIs")}</span>
                 </button>
                 {onOpenMemberSettings && (

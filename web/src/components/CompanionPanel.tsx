@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   Check,
   ChevronLeft,
@@ -5,7 +6,6 @@ import {
   Lock,
   MessageCircle,
   Plus,
-  RefreshCw,
   SlidersHorizontal,
   Terminal,
   Trash2,
@@ -798,7 +798,7 @@ export function CompanionPanel({
                 disabled={snapshot.organizing}
                 onClick={() => void handleOrganizeNow()}
               >
-                <RefreshCw size={14} className={snapshot.organizing ? "comp-spin" : undefined} />
+                <RefreshSpinner active={snapshot.organizing} size={14} />
               </button>
               <button
                 type="button"

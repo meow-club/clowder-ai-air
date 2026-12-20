@@ -3,7 +3,6 @@ import {
   GitBranch,
   GitFork,
   MessageSquareQuote,
-  RefreshCw,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +15,7 @@ import type {
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { shortenHomePath } from "./FolderPickerPopover";
-import { WorkingIndicator } from "./WorkingIndicator";
+import { WorkingIndicator, RefreshSpinner, WaitingDots } from "./WorkingIndicator";
 import { useI18n } from "../lib/i18n";
 import "./WorktreePopover.css";
 
@@ -194,11 +193,7 @@ export function WorktreePopover({
         aria-label={L("正在分派成员", "Assigning member")}
       >
         <WorkingIndicator size={12} />
-        <span className="working-routing-dots" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
+        <WaitingDots />
       </span>
     );
   }
@@ -505,11 +500,7 @@ export function WorktreePopover({
                 ))}
               </span>
             ) : (
-              <span className="working-routing-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
+              <WaitingDots />
             )}
             {extraWorkingCount > 0 && (
               <span className="working-avatar-more">+{extraWorkingCount}</span>
@@ -600,12 +591,12 @@ export function WorktreePopover({
               )}
               <button
                 type="button"
-                className={`wt-ico-btn${loading ? " is-spinning" : ""}`}
+                className="wt-ico-btn"
                 title={L("刷新 Worktree", "Refresh worktrees")}
                 aria-label={L("刷新 Worktree", "Refresh worktrees")}
                 onClick={() => void onRefresh()}
               >
-                <RefreshCw size={12.5} strokeWidth={1.9} />
+                <RefreshSpinner active={loading} size={12.5} strokeWidth={1.9} />
               </button>
             </div>
           </div>

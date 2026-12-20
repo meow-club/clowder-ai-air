@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   Check,
   ChevronDown,
@@ -814,12 +815,12 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
             </span>
             <button
               type="button"
-              className={`icon-btn data-refresh-btn${manualSpinning ? " is-spinning" : ""}`}
+              className="icon-btn data-refresh-btn"
               title={L("立即刷新", "Refresh now")}
               aria-label={L("立即刷新", "Refresh now")}
               onClick={() => void handleManualRefresh()}
             >
-              <RefreshCw size={14} />
+              <RefreshSpinner active={manualSpinning} size={14} />
             </button>
           </div>
         </div>
@@ -1169,12 +1170,12 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
 
               <button
                 type="button"
-                className={`icon-btn data-refresh-btn${manualSpinning ? " is-spinning" : ""}`}
+                className="icon-btn data-refresh-btn"
                 title={L("立即刷新", "Refresh now")}
                 aria-label={L("立即刷新", "Refresh now")}
                 onClick={() => void handleManualRefresh()}
               >
-                <RefreshCw size={14} />
+                <RefreshSpinner active={manualSpinning} size={14} />
               </button>
             </div>
           </div>

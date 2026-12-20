@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { createWorkingTicker } from "../src/lib/workingTicker.ts";
+import { createWorkingTicker, dotsPainter, progressPainter } from "../src/lib/workingTicker.ts";
 import { getEventListeners } from "node:events";
 import { STATUS_META } from "../src/lib/api.ts";
 
@@ -147,4 +147,50 @@ test("visibility and initial or live reduced motion independently pause and rese
   motion.dispatchEvent(new Event("change"));
   paused();
   off();
+});
+
+test("mixed indicators share phase and release inline styles on pause and completion", () => {
+  const { subscribe, node, timers, tick, doc, motion } = tickerFixture();
+  const ring = node();
+  const stopRing = subscribe(ring);
+  tick();
+  const element = (tagName = "I") => ({
+    tagName, isConnected: true, style: { transform: "", marginInline: "", opacity: "" },
+  } as HTMLElement);
+  const fill = element("DIV");
+  const hint = element("SPAN");
+  const dots = [element(), element(), element()];
+  const stopDots = subscribe(dots[0], dotsPainter([...dots, hint]));
+  const knownProgress = subscribe(fill, progressPainter(fill));
+  assert.equal(timers.size, 1);
+  const initial = fill.style.transform;
+  assert.equal(dots[0].style.opacity, "1");
+  tick();
+  assert.equal(dots[1].style.opacity, "1");
+  assert.equal(hint.style.opacity, "");
+  assert.notEqual(fill.style.transform, initial);
+  function reset() {
+    assert.equal(fill.style.transform, "");
+    assert.equal(fill.style.marginInline, "");
+    assert.ok(dots.every(dot => dot.style.opacity === ""));
+  }
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  reset();
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(fill.style.marginInline, "0");
+  motion.matches = true;
+  motion.dispatchEvent(new Event("change"));
+  reset();
+  motion.matches = false;
+  motion.dispatchEvent(new Event("change"));
+  tick();
+  assert.equal(fill.style.transform, initial);
+  knownProgress();
+  stopDots();
+  tick();
+  reset();
+  stopRing();
+  assert.equal(timers.size, 0);
 });

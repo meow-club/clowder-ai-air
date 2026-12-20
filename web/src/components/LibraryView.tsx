@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   AlertTriangle,
   BookOpen,
@@ -15,7 +16,6 @@ import {
   Pencil,
   Plug,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -1077,7 +1077,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
             disabled={busy || loading}
             onClick={() => void runMutation(() => api.syncLibrary(), L("全量同步完成", "Full sync complete"))}
           >
-            <RefreshCw size={13} className={busy ? "spin" : undefined} />
+            <RefreshSpinner active={busy} size={13} />
             <span>{L("立即同步", "Sync now")}</span>
           </button>
         </div>

@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import {
   AppWindow,
   Check,
@@ -19,7 +20,6 @@ import {
   PanelRight,
   Pin,
   Plus,
-  RefreshCw,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -1317,12 +1317,12 @@ export function ScenePanel({
             </button>
             <button
               type="button"
-              className={`scene-act-btn${refreshing ? " is-spinning" : ""}`}
+              className="scene-act-btn"
               title={L("刷新文件树", "Refresh file tree")}
               aria-label={L("刷新文件树", "Refresh file tree")}
               onClick={() => void handleRefresh()}
             >
-              <RefreshCw size={14} strokeWidth={1.7} />
+              <RefreshSpinner active={refreshing} size={14} strokeWidth={1.7} />
             </button>
           </div>
         </div>
@@ -1332,12 +1332,12 @@ export function ScenePanel({
           <div className="scene-actions">
             <button
               type="button"
-              className={`scene-act-btn${refreshing || gitLoading ? " is-spinning" : ""}`}
+              className="scene-act-btn"
               title={L("刷新更改", "Refresh changes")}
               aria-label={L("刷新更改", "Refresh changes")}
               onClick={() => void handleRefresh()}
             >
-              <RefreshCw size={14} strokeWidth={1.7} />
+              <RefreshSpinner active={refreshing || gitLoading} size={14} strokeWidth={1.7} />
             </button>
           </div>
         </div>

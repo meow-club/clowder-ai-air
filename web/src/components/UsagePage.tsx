@@ -1,3 +1,4 @@
+import { RefreshSpinner } from "./WorkingIndicator";
 import { quotaTone, focusQuotaCard, quotaTime, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
 import {
   ArrowUpRight,
@@ -6,7 +7,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  RefreshCw,
   Tag,
   X,
 } from "lucide-react";
@@ -641,7 +641,7 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
             disabled={summaryLoading || refreshingAllQuotas}
             title={L("刷新用量与本机额度", "Refresh usage and local quotas")}
           >
-            <RefreshCw size={12.5} className={summaryLoading || refreshingAllQuotas ? "usage-spin" : ""} />
+            <RefreshSpinner active={summaryLoading || refreshingAllQuotas} size={12.5} />
             <span>{L("刷新", "Refresh")}</span>
           </button>
 
@@ -1463,7 +1463,7 @@ function QuotaCardView({
             onClick={onRefresh}
             disabled={refreshing}
           >
-            <RefreshCw size={12.5} className={refreshing ? "usage-spin" : ""} />
+            <RefreshSpinner active={refreshing} size={12.5} />
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { WorkingIndicator, RefreshSpinner, ProgressFill } from "./WorkingIndicator";
 import {
   AlertTriangle,
   ArrowUp,
@@ -169,7 +170,7 @@ export function CLIToolsSettingsTab({
     if (c.state === "verifying") {
       return (
         <button type="button" className="cli-btn-soft" disabled>
-          <RefreshCw size={12} className="cli-spin" />
+          <WorkingIndicator tone="inherit" size={12} />
           <span>{L("校验中", "Verifying")}</span>
         </button>
       );
@@ -182,7 +183,7 @@ export function CLIToolsSettingsTab({
         disabled={isCancelling}
         onClick={() => void handleCancelOne(c.id)}
       >
-        {isCancelling ? <RefreshCw size={12} className="cli-spin" /> : <X size={12} />}
+        {isCancelling ? <WorkingIndicator tone="inherit" size={12} /> : <X size={12} />}
         <span>{isCancelling ? L("取消中…", "Canceling…") : L("取消", "Cancel")}</span>
       </button>
     );
@@ -235,7 +236,7 @@ export function CLIToolsSettingsTab({
               disabled={snapshot.checking}
               onClick={() => void checkCLIUpdatesNow(true)}
             >
-              <RefreshCw size={12} className={snapshot.checking ? "cli-spin" : undefined} />
+              <RefreshSpinner active={snapshot.checking} size={12} />
               <span>{snapshot.checking ? L("检测中…", "Checking…") : L("重新检测", "Check again")}</span>
             </button>
           </>
@@ -256,7 +257,7 @@ export function CLIToolsSettingsTab({
           <div className="cli-summary-bar" role="status">
             <div className="cli-summary-copy">
               <div className="cli-summary-line is-blue">
-                <RefreshCw size={13} className="cli-spin" />
+                <WorkingIndicator tone="inherit" size={13} />
                 <span>
                   {busyCLIs.length > 1
                     ? L(
@@ -666,10 +667,7 @@ export function CLIToolsSettingsTab({
                                         : L("正在安装…", "Installing…"))}
                                   </span>
                                   <div className="cli-progress-track">
-                                    <div
-                                      className={`cli-progress-fill${pct === 0 ? " is-indeterminate" : ""}`}
-                                      style={pct > 0 ? { width: `${pct}%` } : undefined}
-                                    />
+                                    <ProgressFill pct={pct} />
                                   </div>
                                 </div>
                               ) : copyCmd ? (

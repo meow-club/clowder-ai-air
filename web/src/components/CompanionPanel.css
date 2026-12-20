@@ -30,19 +30,6 @@
   flex-shrink: 0;
 }
 
-.comp-spin {
-  animation: comp-spin 0.9s linear infinite;
-}
-
-@keyframes comp-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Cat perspective filter bar */
 .comp-catbar {
   padding: 8px 12px 9px;

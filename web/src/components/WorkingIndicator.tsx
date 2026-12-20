@@ -1,10 +1,12 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, type ReactNode, useRef, type CSSProperties } from "react";
 import { isWindowsDesktopChrome } from "../lib/desktopBridge";
-import { subscribeWorkingTicker } from "../lib/workingTicker";
+import { RefreshCw } from "lucide-react";
+import { dotsPainter, progressPainter, subscribeWorkingTicker } from "../lib/workingTicker";
 
 export interface WorkingIndicatorProps {
   /** Pixel diameter of the ring (default 13, aligned with 13.5px sidebar titles). */
   size?: number;
+  tone?: "accent" | "inherit";
   className?: string;
   style?: CSSProperties;
   title?: string;
@@ -14,6 +16,7 @@ export interface WorkingIndicatorProps {
 /** Windows desktop steps a six-dot orbit. Other clients rotate a fixed arc. */
 export function WorkingIndicator({
   size = 13,
+  tone = "accent",
   className,
   style,
   title,
@@ -25,7 +28,7 @@ export function WorkingIndicator({
     if (windows && svg.current) return subscribeWorkingTicker(svg.current);
   }, [windows]);
 
-  const cls = className ? `working-ring ${className}` : "working-ring";
+  const cls = ["working-ring", tone === "inherit" && "is-inherit", className].filter(Boolean).join(" ");
   const isAnnounced = Boolean(ariaLabel);
   return (
     <span
@@ -77,4 +80,39 @@ export function WorkingIndicator({
       </svg>
     </span>
   );
+}
+
+export function RefreshSpinner({ active, strokeWidth, ...props }: WorkingIndicatorProps & {
+  active: boolean;
+  strokeWidth?: number;
+}) {
+  return active ? <WorkingIndicator {...props} tone="inherit" /> : <RefreshCw aria-hidden="true" {...props} strokeWidth={strokeWidth} />;
+}
+
+export function WaitingDots({ label, children }: { label?: string; children?: ReactNode }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && isWindowsDesktopChrome()) {
+      return subscribeWorkingTicker(el, dotsPainter(el.children));
+    }
+  }, []);
+  return (
+    <span ref={ref} className={label ? "msg-wait-dots" : "working-routing-dots"}
+      role={label ? "status" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
+      <i /><i /><i />
+      {children}
+    </span>
+  );
+}
+
+export function ProgressFill({ pct }: { pct: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const unknown = pct === 0;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (unknown && el && isWindowsDesktopChrome()) return subscribeWorkingTicker(el, progressPainter(el));
+  }, [unknown]);
+  return <div ref={ref} className={unknown ? "cli-progress-fill is-indeterminate" : "cli-progress-fill"}
+    style={pct > 0 ? { width: pct + "%" } : undefined} />;
 }

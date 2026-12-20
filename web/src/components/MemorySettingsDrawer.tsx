@@ -1,6 +1,7 @@
+import { WorkingIndicator } from "./WorkingIndicator";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
-import { AlertTriangle, Plus, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, type Agent, type MemoryConfig, type MemoryStatus } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
@@ -98,7 +99,7 @@ export function MemorySettingsDrawer(props: Props) {
           )}
           {!status ? (
             <div className="mem-state" role="status">
-              {statusLoading ? (<><RefreshCw size={17} className="is-spinning"/><span>{L("正在读取设置…", "Loading settings…")}</span></>)
+              {statusLoading ? (<><WorkingIndicator tone="inherit" size={17} /><span>{L("正在读取设置…", "Loading settings…")}</span></>)
                 : (<><span>{L("暂未读取到长尾记忆状态", "Memory status unavailable")}</span><button type="button" className="btn btn-sm"
                   onClick={onRetryStatus}>{L("重新读取", "Reload")}</button></>)}
             </div>
