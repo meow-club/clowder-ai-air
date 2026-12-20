@@ -1,5 +1,5 @@
 import { Archive, Check, Compass, Folder, Infinity as InfinityIcon, Pin, Plus, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Agent, type DetectedHarness, type Project, type Topic } from "../../lib/api";
 import type { RelayHostState } from "../../lib/relayClient";
 import { compareTopics } from "../../lib/topicFilter";
@@ -32,13 +32,15 @@ export function MobileNewTopicSheet({
   const [newTopicTitle, setNewTopicTitle] = useState("");
   const [newTopicProjectId, setNewTopicProjectId] = useState("");
   const [creatingTopic, setCreatingTopic] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setNewTopicTitle("");
       setNewTopicProjectId(activeTopic?.projects[0]?.id ?? "");
     }
-  }, [open, activeTopic?.projects]);
+    wasOpenRef.current = open;
+  }, [open, activeTopic]);
 
   const handleCreateTopicSubmit = async () => {
     if (!activeHost || creatingTopic) return;
@@ -158,9 +160,15 @@ export function MobileTopicSettingsSheet({
   const [titleDraft, setTitleDraft] = useState("");
   const [endlessGoalDraft, setEndlessGoalDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const initializedTopicIdRef = useRef("");
 
   useEffect(() => {
-    if (open && activeTopic) {
+    if (!open) {
+      initializedTopicIdRef.current = "";
+      return;
+    }
+    if (activeTopic && initializedTopicIdRef.current !== activeTopic.id) {
+      initializedTopicIdRef.current = activeTopic.id;
       setTitleDraft(activeTopic.title);
       setEndlessGoalDraft(activeTopic.endlessGoal ?? "");
     }

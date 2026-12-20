@@ -348,3 +348,32 @@ func TestCodexPartialUsageAndCounterReset(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexParserDuplicateItemStartedDedupesToolUse(t *testing.T) {
+	p := codexAppServerParser{}
+	p.SetRootThread("thr_root")
+	p.SetRootTurn("turn_root")
+
+	var events []Event
+	emit := func(e Event) { events = append(events, e) }
+
+	dupStarted := json.RawMessage(`{"threadId":"thr_root","turnId":"turn_root","item":{"id":"cmd_dup_1","type":"commandExecution","command":"echo hi"}}`)
+	p.HandleNotification("item/started", dupStarted, emit)
+	p.HandleNotification("item/started", dupStarted, emit)
+
+	otherStarted := json.RawMessage(`{"threadId":"thr_root","turnId":"turn_root","item":{"id":"cmd_dup_2","type":"commandExecution","command":"echo bye"}}`)
+	p.HandleNotification("item/started", otherStarted, emit)
+
+	var toolUses []Event
+	for _, ev := range events {
+		if ev.Kind == EventToolUse {
+			toolUses = append(toolUses, ev)
+		}
+	}
+	if len(toolUses) != 2 {
+		t.Fatalf("expected 2 tool_use events (duplicate id deduped), got %d: %+v", len(toolUses), toolUses)
+	}
+	if toolUses[0].ToolUseID != "cmd_dup_1" || toolUses[1].ToolUseID != "cmd_dup_2" {
+		t.Fatalf("unexpected tool IDs: %+v", toolUses)
+	}
+}

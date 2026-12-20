@@ -73,6 +73,9 @@ export function useMobileTopicSession({
   const [pageMeta, setPageMeta] = useState<PageMetaState>(EMPTY_PAGE_META);
 
   const topicCacheRef = useRef<Map<string, CachedTopicView>>(new Map());
+  const sessionEpochRef = useRef(0);
+  const activeSessionKeyRef = useRef("");
+  const loadingOlderEpochRef = useRef<number | null>(null);
 
   const activeTopic: Topic | undefined = useMemo(
     () => topics.find((t) => t.id === activeTopicId) ?? topics[0],
@@ -90,8 +93,12 @@ export function useMobileTopicSession({
   }, []);
 
   const resetForEmptyHost = useCallback(() => {
+    sessionEpochRef.current += 1;
+    activeSessionKeyRef.current = "";
+    loadingOlderEpochRef.current = null;
     setMessages([]);
     setActiveTopicId("");
+    setPageMeta(EMPTY_PAGE_META);
   }, []);
 
   const ensureDefaultTopic = useCallback((tpList: Topic[]) => {
@@ -103,7 +110,11 @@ export function useMobileTopicSession({
 
   useEffect(() => {
     const tid = activeTopic?.id;
+    const epoch = sessionEpochRef.current + 1;
+    sessionEpochRef.current = epoch;
+    loadingOlderEpochRef.current = null;
     if (!tid || !activeHostId) {
+      activeSessionKeyRef.current = "";
       setMessages([]);
       setMessagesTopicId("");
       setActiveAgents([]);
@@ -114,6 +125,9 @@ export function useMobileTopicSession({
       return;
     }
     const cacheKey = `${activeHostId}:${tid}`;
+    activeSessionKeyRef.current = cacheKey;
+    const isCurrentSession = () =>
+      sessionEpochRef.current === epoch && activeSessionKeyRef.current === cacheKey;
     const cached = topicCacheRef.current.get(cacheKey);
     if (cached) {
       setMessages(cached.messages);
@@ -148,7 +162,7 @@ export function useMobileTopicSession({
       api.listWorks({ topicId: tid, limit: 30 }).catch(() => ({ works: [] as Work[] })),
     ])
       .then(([res, aprRes, worksRes]) => {
-        if (cancelled) return;
+        if (cancelled || !isCurrentSession()) return;
         const list = res.messages ?? [];
         const aprMap: Record<string, Approval> = {};
         for (const a of aprRes.approvals ?? []) aprMap[a.id] = a;
@@ -185,7 +199,9 @@ export function useMobileTopicSession({
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
+        if (!cancelled && isCurrentSession()) {
+          setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
+        }
       });
 
     const unsub = subscribeTopicEvents(tid, {
@@ -217,7 +233,9 @@ export function useMobileTopicSession({
         );
         void api
           .listWorks({ topicId: tid, limit: 30 })
-          .then((r) => setTopicWorks(r.works ?? []))
+          .then((r) => {
+            if (!cancelled && isCurrentSession()) setTopicWorks(r.works ?? []);
+          })
           .catch(() => {});
       },
       onMessageUsageUpdated: (d) => {
@@ -268,15 +286,30 @@ export function useMobileTopicSession({
 
     return () => {
       cancelled = true;
+      sessionEpochRef.current += 1;
+      loadingOlderEpochRef.current = null;
       unsub();
     };
   }, [activeTopic?.id, activeHostId, activeHostSessionReady, refreshAllHostsInbox, saveTopicCache, setTopics]);
 
   const handleLoadOlderMessages = useCallback(async () => {
     const tid = activeTopic?.id;
-    if (!tid || !activeHostId || !pageMeta.hasMore || pageMeta.loadingOlder || pageMeta.oldestSeq <= 0) {
+    const reqEpoch = sessionEpochRef.current;
+    const reqKey = tid && activeHostId ? `${activeHostId}:${tid}` : "";
+    if (
+      !tid ||
+      !activeHostId ||
+      !pageMeta.hasMore ||
+      pageMeta.loadingOlder ||
+      pageMeta.oldestSeq <= 0 ||
+      activeSessionKeyRef.current !== reqKey ||
+      loadingOlderEpochRef.current === reqEpoch
+    ) {
       return;
     }
+    const isStale = () =>
+      sessionEpochRef.current !== reqEpoch || activeSessionKeyRef.current !== reqKey;
+    loadingOlderEpochRef.current = reqEpoch;
     setPageMeta((prev) => ({ ...prev, loadingOlder: true }));
     try {
       const res = await api.listMessages(tid, {
@@ -284,14 +317,16 @@ export function useMobileTopicSession({
         limit: MOBILE_PAGE_LIMIT,
         beforeSeq: pageMeta.oldestSeq,
       });
+      if (isStale()) return;
       const older = res.messages ?? [];
       const nextHasMore = Boolean(res.hasMore);
       const nextOldest = res.oldestSeq ?? older[0]?.seq ?? pageMeta.oldestSeq;
       onCapturePrependAnchor();
       setMessages((prev) => {
+        if (isStale()) return prev;
         const seen = new Set(prev.map((m) => m.id));
         const merged = [...older.filter((m) => !seen.has(m.id)), ...prev];
-        saveTopicCache(`${activeHostId}:${tid}`, {
+        saveTopicCache(reqKey, {
           messages: merged,
           approvals: topicApprovals,
           activeAgents,
@@ -302,16 +337,23 @@ export function useMobileTopicSession({
         });
         return merged;
       });
+      if (isStale()) return;
       setPageMeta((prev) => ({
         ...prev,
         hasMore: nextHasMore,
         oldestSeq: nextOldest,
       }));
     } catch {
+      if (isStale()) return;
       onClearPrependAnchor();
       showToast(L("加载更早消息失败", "Failed to load earlier messages"));
     } finally {
-      setPageMeta((prev) => ({ ...prev, loadingOlder: false }));
+      if (loadingOlderEpochRef.current === reqEpoch) {
+        loadingOlderEpochRef.current = null;
+      }
+      if (!isStale()) {
+        setPageMeta((prev) => ({ ...prev, loadingOlder: false }));
+      }
     }
   }, [
     activeTopic?.id,
@@ -337,6 +379,9 @@ export function useMobileTopicSession({
         relayClient.setActiveHost(targetHostId);
       }
       if (tid !== activeTopicId || (targetHostId && targetHostId !== activeHostId)) {
+        sessionEpochRef.current += 1;
+        activeSessionKeyRef.current = nextHostId && tid ? `${nextHostId}:${tid}` : "";
+        loadingOlderEpochRef.current = null;
         onResetScrollForTopic();
         const cached = nextHostId ? topicCacheRef.current.get(`${nextHostId}:${tid}`) : undefined;
         if (cached) {
