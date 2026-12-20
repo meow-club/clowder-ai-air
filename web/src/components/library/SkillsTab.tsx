@@ -220,16 +220,18 @@ export function SkillsTab({
           >
             {L("导入", "Import")}
           </button>
-          <button
-            type="button"
-            className="btn ghost btn-sm"
-            onClick={() => {
-              setPendingReplace(null);
-              setAddingSkill(false);
-            }}
-          >
-            {L("取消", "Cancel")}
-          </button>
+          {!pendingReplace && (
+            <button
+              type="button"
+              className="btn ghost btn-sm"
+              onClick={() => {
+                setPendingReplace(null);
+                setAddingSkill(false);
+              }}
+            >
+              {L("取消", "Cancel")}
+            </button>
+          )}
         </div>
 
         {pendingReplace && (

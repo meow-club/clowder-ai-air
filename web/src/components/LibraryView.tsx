@@ -30,6 +30,7 @@ import {
   PROBLEM_CODE_SKILL_UNMANAGED,
   libraryProblemKey,
   loadDismissedProblemKeys,
+  pruneDismissedProblemKeys,
   saveDismissedProblemKeys,
   type LibraryNotice,
   type LibraryTab,
@@ -87,6 +88,13 @@ export function LibraryView({
       };
       setCached(VIEW_CACHE_KEYS.library, normalized);
       setData(normalized);
+      setDismissedKeys((prev) => {
+        const { next, changed } = pruneDismissedProblemKeys(prev, normalized.problems ?? []);
+        if (changed) {
+          saveDismissedProblemKeys(next);
+        }
+        return next;
+      });
       const total = normalized.instrSets.length + normalized.skills.length + normalized.mcp.length;
       onSummaryChange?.(total);
       if (resetDrafts) {
@@ -219,10 +227,11 @@ export function LibraryView({
     () => visibleProblems.some((p) => p.code !== PROBLEM_CODE_SKILL_UNMANAGED),
     [visibleProblems],
   );
+  const hiddenCount = problemCount - visibleProblems.length;
   const bannerShowingHere =
     visibleProblems.length > 0 && (tab === "skills" || hasVisibleNonConflict);
   const showReopenButton =
-    problemCount > 0 && (!bannerShowingHere || (hasSkillConflict && tab !== "skills"));
+    problemCount > 0 && (hiddenCount > 0 || !bannerShowingHere || (hasSkillConflict && tab !== "skills"));
 
   const handleDismissProblems = useCallback(() => {
     const next = new Set(dismissedKeys);

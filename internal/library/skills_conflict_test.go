@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -83,11 +84,12 @@ func TestSkillConflictStructuredProblemAndTakeover(t *testing.T) {
 	if len(after.Problems) != 0 {
 		t.Fatalf("expected problems cleared after takeover, got %+v", after.Problems)
 	}
-	// Verify lossless backup retained .hidden and .git/objects/ro.
-	if b, err := os.ReadFile(filepath.Join(backups[0].Path, ".hidden")); err != nil || string(b) != "secret-dotfile" {
+	// Verify lossless backup retained .hidden and .git/objects/ro inside content/.
+	contentRoot := filepath.Join(backups[0].Path, skillBackupContentDir)
+	if b, err := os.ReadFile(filepath.Join(contentRoot, ".hidden")); err != nil || string(b) != "secret-dotfile" {
 		t.Fatalf("backup missing .hidden: err=%v content=%q", err, string(b))
 	}
-	if b, err := os.ReadFile(filepath.Join(backups[0].Path, ".git", "objects", "ro")); err != nil || string(b) != "git-object" {
+	if b, err := os.ReadFile(filepath.Join(contentRoot, ".git", "objects", "ro")); err != nil || string(b) != "git-object" {
 		t.Fatalf("backup missing .git/objects/ro: err=%v content=%q", err, string(b))
 	}
 	if !mgr.isManagedSkillEntry(claudeSkill, "demo-conflict") {
@@ -247,5 +249,144 @@ func TestProblemEqual(t *testing.T) {
 	}
 	if problemEqual(a, c) {
 		t.Fatal("expected problems with different Agents to differ")
+	}
+}
+
+func TestBackupTreeRawPreservesUserLinksFilenameAndIsolatesMetadata(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "src")
+	ext := filepath.Join(base, "ext")
+	dst := filepath.Join(base, "backup")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ext, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ext, "keep.txt"), []byte("EXTERNAL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Put a user file with the old metadata filename inside src.
+	userLinksFile := filepath.Join(src, ".clowder-backup-links.json")
+	if err := os.WriteFile(userLinksFile, []byte("USER"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Create an internal junction (Windows) or symlink (Unix) pointing to ext.
+	innerLink := filepath.Join(src, "j")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", innerLink, ext).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
+		}
+		t.Cleanup(func() { _ = os.Remove(innerLink) })
+	} else {
+		if err := os.Symlink(ext, innerLink); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := backupTreeRaw(src, dst); err != nil {
+		t.Fatalf("backupTreeRaw failed: %v", err)
+	}
+	// User file inside content/ must be preserved verbatim.
+	got, err := os.ReadFile(filepath.Join(dst, skillBackupContentDir, ".clowder-backup-links.json"))
+	if err != nil || string(got) != "USER" {
+		t.Fatalf("user .clowder-backup-links.json was altered or missing: err=%v body=%q", err, string(got))
+	}
+	// External target must remain untouched.
+	if b, err := os.ReadFile(filepath.Join(ext, "keep.txt")); err != nil || string(b) != "EXTERNAL" {
+		t.Fatalf("external target altered: err=%v body=%q", err, string(b))
+	}
+	// Either the link was recreated inside content/j OR recorded in sibling links.json.
+	if _, err := os.ReadFile(filepath.Join(dst, skillBackupLinksFile)); err != nil {
+		if _, isLink := readDirLink(filepath.Join(dst, skillBackupContentDir, "j")); !isLink {
+			t.Fatalf("internal link neither preserved nor recorded in %s", skillBackupLinksFile)
+		}
+	}
+}
+
+func TestWriteBackupLinkTargetRejectsEmpty(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "backup")
+	if err := writeBackupLinkTarget(dst, "   "); err == nil {
+		t.Fatal("expected error for empty link target")
+	}
+}
+
+func TestImportSkillsRejectsInBatchDuplicates(t *testing.T) {
+	mgr, home := setupTestEnv(t)
+	batch := filepath.Join(home, "batch")
+	for _, sub := range []string{"a", "b"} {
+		dir := filepath.Join(batch, sub, "demo")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: demo\ndescription: "+sub+"\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, _, err := mgr.ImportSkills(context.Background(), batch, []string{"claude"}, false)
+	if err == nil || !strings.Contains(err.Error(), "duplicate skill name") {
+		t.Fatalf("expected duplicate skill name error, got %v", err)
+	}
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Skills) != 0 {
+		t.Fatalf("expected zero skills written on in-batch duplicate, got %+v", view.Skills)
+	}
+	if _, statErr := os.Stat(mgr.skillPath("demo")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no disk dir created on in-batch duplicate, got err=%v", statErr)
+	}
+}
+
+func TestTakeoverSkillJunctionDetachesWithoutTouchingExternalTarget(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("NTFS junction test is Windows-only")
+	}
+	mgr, home := setupTestEnv(t)
+	src := filepath.Join(home, "src-junc")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: junc-conflict\ndescription: Junc\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ext := filepath.Join(home, "external-junc")
+	if err := os.MkdirAll(ext, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(ext, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("junc-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	codexLink := filepath.Join(home, ".codex", "skills", "junc-conflict")
+	if err := os.MkdirAll(filepath.Dir(codexLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", codexLink, ext).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
+	}
+
+	if _, _, err := mgr.ImportSkills(context.Background(), src, []string{"codex"}, false); err != nil {
+		t.Fatal(err)
+	}
+	backups, res, err := mgr.TakeoverSkill("junc-conflict", []string{"codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 junction backup, got %+v", backups)
+	}
+	if len(res.Problems) != 0 {
+		t.Fatalf("expected problems cleared after junction takeover, got %+v", res.Problems)
+	}
+	if b, err := os.ReadFile(filepath.Join(backups[0].Path, skillBackupLinkFile)); err != nil || !strings.Contains(string(b), "external-junc") {
+		t.Fatalf("expected junction target recorded in backup, err=%v body=%q", err, string(b))
+	}
+	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "junc-data" {
+		t.Fatalf("external junction target was modified: err=%v body=%q", err, string(b))
 	}
 }

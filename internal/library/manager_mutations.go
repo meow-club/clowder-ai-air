@@ -402,6 +402,15 @@ func (m *Manager) ImportSkillsWithReplace(ctx context.Context, source string, ag
 		}
 	}
 
+	// P1-2: Reject duplicate normalized skill names within the same import batch before any write.
+	seenBatch := map[string]string{}
+	for _, cand := range candidates {
+		if prevDir, dup := seenBatch[cand.Name]; dup {
+			return nil, SyncResult{}, fmt.Errorf("duplicate skill name %q in import batch (%s and %s)", cand.Name, prevDir, cand.SrcDir)
+		}
+		seenBatch[cand.Name] = cand.SrcDir
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -432,10 +441,46 @@ func (m *Manager) ImportSkillsWithReplace(ctx context.Context, source string, ag
 		return nil, SyncResult{}, err
 	}
 
-	var backupRoot string
-	now := time.Now().UTC().Format(time.RFC3339)
-	var imported []Skill
+	// P2-1: Stage and back up the entire batch before swapping any live directory.
+	type preparedImport struct {
+		cand         stagedSkillCandidate
+		dst          string
+		stageDir     string
+		oldDir       string
+		existsOnDisk bool
+		swapped      bool
+	}
+	prepared := make([]preparedImport, 0, len(candidates))
+	cleanupStages := func() {
+		for i := range prepared {
+			if prepared[i].stageDir != "" {
+				_ = removeAllForce(prepared[i].stageDir)
+			}
+		}
+	}
+	rollbackSwaps := func() []string {
+		var errs []string
+		for i := len(prepared) - 1; i >= 0; i-- {
+			p := &prepared[i]
+			if !p.swapped {
+				continue
+			}
+			if err := procutil.RenameWithRetry(p.dst, p.stageDir); err != nil {
+				errs = append(errs, fmt.Sprintf("revert %s: %v", p.cand.Name, err))
+				continue
+			}
+			if p.existsOnDisk && p.oldDir != "" {
+				if err := procutil.RenameWithRetry(p.oldDir, p.dst); err != nil {
+					errs = append(errs, fmt.Sprintf("restore %s: %v", p.cand.Name, err))
+					continue
+				}
+			}
+			p.swapped = false
+		}
+		return errs
+	}
 
+	var backupRoot string
 	for _, cand := range candidates {
 		dst := m.skillPath(cand.Name)
 		_, onDiskErr := os.Lstat(dst)
@@ -446,35 +491,62 @@ func (m *Manager) ImportSkillsWithReplace(ctx context.Context, source string, ag
 			}
 			backupDst := filepath.Join(backupRoot, "library-skills", cand.Name)
 			if err := backupTreeRaw(dst, backupDst); err != nil {
-				return imported, SyncResult{}, fmt.Errorf("backup existing library skill %s: %w", cand.Name, err)
+				cleanupStages()
+				return nil, SyncResult{}, fmt.Errorf("backup existing library skill %s: %w", cand.Name, err)
 			}
 		}
-
 		stageDir := filepath.Join(m.skillsRoot(), ".clowder-stage-"+cand.Name+"-"+generateShortID())
 		if err := copyDirContents(cand.SrcDir, stageDir); err != nil {
 			_ = removeAllForce(stageDir)
-			return imported, SyncResult{}, fmt.Errorf("copy skill %s: %w", cand.Name, err)
+			cleanupStages()
+			return nil, SyncResult{}, fmt.Errorf("copy skill %s: %w", cand.Name, err)
 		}
-
-		var oldDir string
+		oldDir := ""
 		if existsOnDisk {
 			oldDir = filepath.Join(m.skillsRoot(), ".clowder-old-"+cand.Name+"-"+generateShortID())
-			if err := procutil.RenameWithRetry(dst, oldDir); err != nil {
-				_ = removeAllForce(stageDir)
-				return imported, SyncResult{}, fmt.Errorf("replace library skill %s: %w", cand.Name, err)
-			}
 		}
-		if err := procutil.RenameWithRetry(stageDir, dst); err != nil {
-			if oldDir != "" {
-				_ = procutil.RenameWithRetry(oldDir, dst)
-			}
-			_ = removeAllForce(stageDir)
-			return imported, SyncResult{}, fmt.Errorf("commit library skill %s: %w", cand.Name, err)
-		}
-		if oldDir != "" {
-			_ = removeAllForce(oldDir)
-		}
+		prepared = append(prepared, preparedImport{
+			cand:         cand,
+			dst:          dst,
+			stageDir:     stageDir,
+			oldDir:       oldDir,
+			existsOnDisk: existsOnDisk,
+		})
+	}
 
+	for i := range prepared {
+		p := &prepared[i]
+		if p.existsOnDisk {
+			if err := procutil.RenameWithRetry(p.dst, p.oldDir); err != nil {
+				rbErrs := rollbackSwaps()
+				cleanupStages()
+				if len(rbErrs) > 0 {
+					return nil, SyncResult{}, fmt.Errorf("replace library skill %s: %w (rollback issues: %s)", p.cand.Name, err, strings.Join(rbErrs, "; "))
+				}
+				return nil, SyncResult{}, fmt.Errorf("replace library skill %s: %w", p.cand.Name, err)
+			}
+		}
+		if err := procutil.RenameWithRetry(p.stageDir, p.dst); err != nil {
+			var rbErrs []string
+			if p.existsOnDisk {
+				if rErr := procutil.RenameWithRetry(p.oldDir, p.dst); rErr != nil {
+					rbErrs = append(rbErrs, fmt.Sprintf("restore %s: %v", p.cand.Name, rErr))
+				}
+			}
+			rbErrs = append(rbErrs, rollbackSwaps()...)
+			cleanupStages()
+			if len(rbErrs) > 0 {
+				return nil, SyncResult{}, fmt.Errorf("commit library skill %s: %w (rollback issues: %s)", p.cand.Name, err, strings.Join(rbErrs, "; "))
+			}
+			return nil, SyncResult{}, fmt.Errorf("commit library skill %s: %w", p.cand.Name, err)
+		}
+		p.swapped = true
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	imported := make([]Skill, 0, len(prepared))
+	for i := range prepared {
+		cand := prepared[i].cand
 		if idx, inLib := existingByName[cand.Name]; inLib {
 			// Preserve existing distribution scope when re-importing an existing skill.
 			lib.Skills[idx].Description = cand.Description
@@ -498,16 +570,43 @@ func (m *Manager) ImportSkillsWithReplace(ctx context.Context, source string, ag
 	}
 
 	if err := m.materializeFreshBuiltinsLocked(lib, isFresh); err != nil {
-		return imported, SyncResult{}, err
+		rbErrs := rollbackSwaps()
+		cleanupStages()
+		if len(rbErrs) > 0 {
+			return nil, SyncResult{}, fmt.Errorf("%w (rollback issues: %s)", err, strings.Join(rbErrs, "; "))
+		}
+		return nil, SyncResult{}, err
 	}
 	if err := m.saveLocked(lib); err != nil {
-		return imported, SyncResult{}, err
+		rbErrs := rollbackSwaps()
+		cleanupStages()
+		if len(rbErrs) > 0 {
+			return nil, SyncResult{}, fmt.Errorf("%w (rollback issues: %s)", err, strings.Join(rbErrs, "; "))
+		}
+		return nil, SyncResult{}, err
+	}
+	for i := range prepared {
+		if prepared[i].oldDir != "" {
+			_ = removeAllForce(prepared[i].oldDir)
+		}
 	}
 	res := m.syncLocked(lib, m.targets())
 	if err := m.saveLocked(lib); err != nil {
 		return imported, res, err
 	}
 	return imported, res, nil
+}
+
+func newUnmanagedProblem(g *skillDirGroup, name, dst, msg string) Problem {
+	return Problem{
+		Scope:  g.primary.ID,
+		Kind:   "skill",
+		Item:   name,
+		Code:   ProblemCodeSkillUnmanaged,
+		Path:   dst,
+		Agents: nonNilStrings(g.memberIDs()),
+		Error:  msg,
+	}
 }
 
 // TakeoverSkill backs up unmanaged skill entries for the requested agents and replaces them
@@ -596,15 +695,7 @@ func (m *Manager) TakeoverSkill(name string, agents []string) ([]SkillBackup, Sy
 			continue
 		}
 		if err != nil {
-			takeoverProblems[probKey] = Problem{
-				Scope:  g.primary.ID,
-				Kind:   "skill",
-				Item:   name,
-				Code:   ProblemCodeSkillUnmanaged,
-				Path:   dst,
-				Agents: nonNilStrings(members),
-				Error:  fmt.Sprintf("inspect failed: %v", err),
-			}
+			takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, fmt.Sprintf("inspect failed: %v", err))
 			continue
 		}
 		if m.isManagedSkillEntry(dst, name) {
@@ -614,141 +705,57 @@ func (m *Manager) TakeoverSkill(name string, agents []string) ([]SkillBackup, Sy
 		backupDst := filepath.Join(backupRoot, "skills", g.primary.ID, name)
 		linkTarget, isLink := readDirLink(dst)
 		if isLink {
-			// Top-level symlink / junction / dangling link: record target only, never recurse external dir.
-			if err := writeBackupLinkTarget(backupDst, linkTarget); err != nil {
-				takeoverProblems[probKey] = Problem{
-					Scope:  g.primary.ID,
-					Kind:   "skill",
-					Item:   name,
-					Code:   ProblemCodeSkillUnmanaged,
-					Path:   dst,
-					Agents: nonNilStrings(members),
-					Error:  fmt.Sprintf("backup link failed: %v", err),
-				}
+			// P1-3: Top-level symlink / junction / dangling link: require non-empty target,
+			// back up target text only (never recurse external dir), and swap via same-volume
+			// oldPath so rollback restores the exact original link without symlink privileges.
+			if strings.TrimSpace(linkTarget) == "" {
+				takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, "backup link failed: link target is empty or unreadable")
 				continue
 			}
-			staged := filepath.Join(filepath.Dir(dst), ".clowder-stage-"+name+"-"+generateShortID())
-			if err := stageSkillEntry(src, staged, copyMode); err != nil {
-				takeoverProblems[probKey] = Problem{
-					Scope:  g.primary.ID,
-					Kind:   "skill",
-					Item:   name,
-					Code:   ProblemCodeSkillUnmanaged,
-					Path:   dst,
-					Agents: nonNilStrings(members),
-					Error:  fmt.Sprintf("stage managed skill failed: %v", err),
-				}
-				continue
-			}
-			if err := os.Remove(dst); err != nil {
-				_ = removeAllForce(staged)
-				takeoverProblems[probKey] = Problem{
-					Scope:  g.primary.ID,
-					Kind:   "skill",
-					Item:   name,
-					Code:   ProblemCodeSkillUnmanaged,
-					Path:   dst,
-					Agents: nonNilStrings(members),
-					Error:  fmt.Sprintf("detach link failed: %v", err),
-				}
-				continue
-			}
-			if err := procutil.RenameWithRetry(staged, dst); err != nil {
-				_ = removeAllForce(staged)
-				msg := fmt.Sprintf("replace failed: %v", err)
-				if linkTarget != "" {
-					if restoreErr := os.Symlink(linkTarget, dst); restoreErr != nil {
-						msg = fmt.Sprintf("replace failed: %v (restore link failed: %v)", err, restoreErr)
-					}
-				}
-				takeoverProblems[probKey] = Problem{
-					Scope:  g.primary.ID,
-					Kind:   "skill",
-					Item:   name,
-					Code:   ProblemCodeSkillUnmanaged,
-					Path:   dst,
-					Agents: nonNilStrings(members),
-					Error:  msg,
-				}
-				continue
-			}
-			backups = append(backups, SkillBackup{
-				Agent:  g.primary.ID,
-				Agents: nonNilStrings(members),
-				Path:   backupDst,
-			})
+		} else if !fi.IsDir() {
+			takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, "existing entry is not a directory or link; stop distributing instead")
 			continue
 		}
 
-		if !fi.IsDir() {
-			takeoverProblems[probKey] = Problem{
-				Scope:  g.primary.ID,
-				Kind:   "skill",
-				Item:   name,
-				Code:   ProblemCodeSkillUnmanaged,
-				Path:   dst,
-				Agents: nonNilStrings(members),
-				Error:  "existing entry is not a directory or link; stop distributing instead",
-			}
-			continue
-		}
-
-		// Regular unmanaged directory: stage -> lossless backup -> same-volume swap with rollback -> cleanup.
 		staged := filepath.Join(filepath.Dir(dst), ".clowder-stage-"+name+"-"+generateShortID())
 		if err := stageSkillEntry(src, staged, copyMode); err != nil {
-			takeoverProblems[probKey] = Problem{
-				Scope:  g.primary.ID,
-				Kind:   "skill",
-				Item:   name,
-				Code:   ProblemCodeSkillUnmanaged,
-				Path:   dst,
-				Agents: nonNilStrings(members),
-				Error:  fmt.Sprintf("stage managed skill failed: %v", err),
-			}
+			takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, fmt.Sprintf("stage managed skill failed: %v", err))
 			continue
 		}
-		if err := backupTreeRaw(dst, backupDst); err != nil {
-			_ = removeAllForce(staged)
-			takeoverProblems[probKey] = Problem{
-				Scope:  g.primary.ID,
-				Kind:   "skill",
-				Item:   name,
-				Code:   ProblemCodeSkillUnmanaged,
-				Path:   dst,
-				Agents: nonNilStrings(members),
-				Error:  fmt.Sprintf("backup failed: %v", err),
+		if isLink {
+			if err := writeBackupLinkTarget(backupDst, linkTarget); err != nil {
+				_ = removeAllForce(staged)
+				takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, fmt.Sprintf("backup link failed: %v", err))
+				continue
 			}
-			continue
+		} else {
+			if err := backupTreeRaw(dst, backupDst); err != nil {
+				_ = removeAllForce(staged)
+				takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, fmt.Sprintf("backup failed: %v", err))
+				continue
+			}
 		}
 		oldPath := filepath.Join(filepath.Dir(dst), ".clowder-old-"+name+"-"+generateShortID())
 		if err := procutil.RenameWithRetry(dst, oldPath); err != nil {
 			_ = removeAllForce(staged)
-			takeoverProblems[probKey] = Problem{
-				Scope:  g.primary.ID,
-				Kind:   "skill",
-				Item:   name,
-				Code:   ProblemCodeSkillUnmanaged,
-				Path:   dst,
-				Agents: nonNilStrings(members),
-				Error:  fmt.Sprintf("move existing directory failed: %v", err),
-			}
+			takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, fmt.Sprintf("move existing entry failed: %v", err))
 			continue
 		}
 		if err := procutil.RenameWithRetry(staged, dst); err != nil {
-			_ = procutil.RenameWithRetry(oldPath, dst)
-			_ = removeAllForce(staged)
-			takeoverProblems[probKey] = Problem{
-				Scope:  g.primary.ID,
-				Kind:   "skill",
-				Item:   name,
-				Code:   ProblemCodeSkillUnmanaged,
-				Path:   dst,
-				Agents: nonNilStrings(members),
-				Error:  fmt.Sprintf("place managed directory failed: %v", err),
+			msg := fmt.Sprintf("place managed entry failed: %v", err)
+			if restoreErr := procutil.RenameWithRetry(oldPath, dst); restoreErr != nil {
+				msg = fmt.Sprintf("place managed entry failed: %v (rollback failed, original kept at %s: %v)", err, oldPath, restoreErr)
 			}
+			_ = removeAllForce(staged)
+			takeoverProblems[probKey] = newUnmanagedProblem(g, name, dst, msg)
 			continue
 		}
-		_ = removeAllForce(oldPath)
+		if isLink {
+			// Detach the moved link/junction itself; never recurse into its external target.
+			_ = os.Remove(oldPath)
+		} else {
+			_ = removeAllForce(oldPath)
+		}
 		backups = append(backups, SkillBackup{
 			Agent:  g.primary.ID,
 			Agents: nonNilStrings(members),

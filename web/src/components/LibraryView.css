@@ -1001,7 +1001,8 @@
   gap: 8px;
 }
 
-.lib-conflict-card {
+.lib-banner.lib-conflict-card,
+.lib-banner.lib-import-confirm {
   color: var(--ink);
   gap: 6px;
 }
@@ -1023,8 +1024,13 @@
   flex-wrap: wrap;
 }
 
+.lib-banner-head {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
 .lib-banner-head b {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   color: var(--ink-strong);
   font-weight: 600;
@@ -1033,6 +1039,7 @@
 .lib-warn-icon {
   color: color-mix(in srgb, var(--amber), var(--ink) 35%);
   flex-shrink: 0;
+  margin-top: 3px;
 }
 
 .lib-conflict-desc {
@@ -1117,10 +1124,12 @@
 }
 
 .lib-conflict-card code,
-.lib-import-confirm code {
+.lib-import-confirm code,
+.lib-conflict-path code {
   font-family: var(--font-code);
   font-size: 0.82143rem;
   line-height: 1.5;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 

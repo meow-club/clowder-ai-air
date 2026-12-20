@@ -143,6 +143,26 @@ export function saveDismissedProblemKeys(keys: Set<string>): void {
   }
 }
 
+export function pruneDismissedProblemKeys(
+  dismissed: Set<string>,
+  problems: LibraryProblem[],
+): { next: Set<string>; changed: boolean } {
+  if (dismissed.size === 0) {
+    return { next: dismissed, changed: false };
+  }
+  const active = new Set(problems.map(libraryProblemKey));
+  const next = new Set<string>();
+  let changed = false;
+  for (const key of dismissed) {
+    if (active.has(key)) {
+      next.add(key);
+    } else {
+      changed = true;
+    }
+  }
+  return { next: changed ? next : dismissed, changed };
+}
+
 export function libraryProblemTargetAgents(p: LibraryProblem): string[] {
   if (p.agents && p.agents.length > 0) {
     return [...new Set(p.agents)];

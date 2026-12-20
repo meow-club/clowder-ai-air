@@ -1,6 +1,9 @@
 package library
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	// DefaultSetID is the built-in primary instruction set stored in instructions.md.
@@ -148,18 +151,7 @@ type SkillExistsError struct {
 }
 
 func (e *SkillExistsError) Error() string {
-	return "skill(s) already exist in library: " + joinStrings(e.Existing, ", ")
-}
-
-func joinStrings(xs []string, sep string) string {
-	if len(xs) == 0 {
-		return ""
-	}
-	out := xs[0]
-	for _, x := range xs[1:] {
-		out += sep + x
-	}
-	return out
+	return "skill(s) already exist in library: " + strings.Join(e.Existing, ", ")
 }
 
 type unmanagedSkillError struct {

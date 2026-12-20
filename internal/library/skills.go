@@ -495,8 +495,9 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 }
 
 const (
-	skillBackupLinksFile = ".clowder-backup-links.json"
-	skillBackupLinkFile  = "link-target.txt"
+	skillBackupLinksFile  = "links.json"
+	skillBackupContentDir = "content"
+	skillBackupLinkFile   = "link-target.txt"
 )
 
 type backupLinkRecord struct {
@@ -511,6 +512,9 @@ func (m *Manager) backupRootDir() string {
 
 // writeBackupLinkTarget records a top-level symlink or junction target without following it.
 func writeBackupLinkTarget(dst, target string) error {
+	if strings.TrimSpace(target) == "" {
+		return errors.New("link target is empty or unreadable")
+	}
 	tmp := dst + ".tmp-" + generateShortID()
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
 		return err
@@ -533,6 +537,8 @@ func writeBackupLinkTarget(dst, target string) error {
 
 // backupTreeRaw creates a lossless backup of a directory without filtering .git,
 // hidden files, or marker files, and without following symlinks or junctions.
+// Directory contents are stored under <dst>/content/ and any link metadata is
+// stored at <dst>/links.json so user files are never overwritten.
 // Writes to a temporary sibling directory first and atomically renames into place.
 func backupTreeRaw(src, dst string) error {
 	if target, isLink := readDirLink(src); isLink {
@@ -549,11 +555,12 @@ func backupTreeRaw(src, dst string) error {
 		return err
 	}
 	tmp := dst + ".tmp-" + generateShortID()
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
+	contentDst := filepath.Join(tmp, skillBackupContentDir)
+	if err := os.MkdirAll(contentDst, 0o755); err != nil {
 		return err
 	}
 	var links []backupLinkRecord
-	if err := copyTreeRawRecursive(src, src, tmp, &links); err != nil {
+	if err := copyTreeRawRecursive(src, src, contentDst, &links); err != nil {
 		_ = removeAllForce(tmp)
 		return err
 	}

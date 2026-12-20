@@ -50,7 +50,8 @@ export function LibrarySyncBanner({
   const { L } = useI18n();
   const [selectedBySkill, setSelectedBySkill] = useState<Record<string, string[]>>({});
   const [pathsOpenBySkill, setPathsOpenBySkill] = useState<Record<string, boolean>>({});
-  const [lastTakeoverMsg, setLastTakeoverMsg] = useState<string | null>(null);
+  const [lastTakeoverMsgBySkill, setLastTakeoverMsgBySkill] = useState<Record<string, string>>({});
+  const [failedKeysBySkill, setFailedKeysBySkill] = useState<Record<string, string[]>>({});
 
   const targetById = useMemo(() => {
     const map = new Map(data.targets.map((t) => [t.id, t]));
@@ -118,33 +119,57 @@ export function LibrarySyncBanner({
     const reqAgents = [...agentSet];
     if (reqAgents.length === 0) return;
 
+    const requestedKeys = new Set(selectedItems.map(libraryProblemKey));
     setBusy(true);
     setNotice(null);
-    setLastTakeoverMsg(null);
+    setLastTakeoverMsgBySkill((prev) => {
+      if (!(group.skillName in prev)) return prev;
+      const next = { ...prev };
+      delete next[group.skillName];
+      return next;
+    });
     try {
       const res = await api.takeoverLibrarySkill(group.skillName, reqAgents);
       const nextProblems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
       applyView({ ...res.view, problems: nextProblems });
       const backups: LibrarySkillBackup[] = res.backups ?? [];
-      const remainingForSkill = (nextProblems ?? []).filter(
-        (p) => p.code === PROBLEM_CODE_SKILL_UNMANAGED && p.item === group.skillName,
+      const failedFromThisRequest = (nextProblems ?? []).filter(
+        (p) =>
+          p.code === PROBLEM_CODE_SKILL_UNMANAGED &&
+          p.item === group.skillName &&
+          requestedKeys.has(libraryProblemKey(p)),
       );
       setSelectedBySkill((prev) => ({ ...prev, [group.skillName]: [] }));
+      setFailedKeysBySkill((prev) => ({
+        ...prev,
+        [group.skillName]: failedFromThisRequest.map(libraryProblemKey),
+      }));
 
       const okLabels = backups.map((b) => formatAgentsLabel(b.agents?.length ? b.agents : [b.agent]));
-      if (remainingForSkill.length > 0 && backups.length > 0) {
-        setLastTakeoverMsg(
-          L(
-            `已接管 ${backups.length} 项（${okLabels.join("、")}），仍有 ${remainingForSkill.length} 项未完成，请查看下方原因。`,
-            `Took over ${backups.length} target(s) (${okLabels.join(", ")}); ${remainingForSkill.length} failed — see below.`,
+      const actualBackupPaths = [...new Set(backups.map((b) => b.path).filter(Boolean))];
+      if (failedFromThisRequest.length > 0 && backups.length > 0) {
+        setLastTakeoverMsgBySkill((prev) => ({
+          ...prev,
+          [group.skillName]: L(
+            `已接管 ${backups.length} 项（${okLabels.join("、")}），本次有 ${failedFromThisRequest.length} 项未完成，请查看下方原因。`,
+            `Took over ${backups.length} target(s) (${okLabels.join(", ")}); ${failedFromThisRequest.length} selected target(s) failed — see below.`,
           ),
-        );
+        }));
+      } else if (failedFromThisRequest.length > 0) {
+        setLastTakeoverMsgBySkill((prev) => ({
+          ...prev,
+          [group.skillName]: L(
+            `本次有 ${failedFromThisRequest.length} 项接管未完成，原文件已保留，请查看下方原因。`,
+            `${failedFromThisRequest.length} selected target(s) failed to take over. Original files are kept — see below.`,
+          ),
+        }));
       } else if (backups.length > 0) {
+        const pathSummary = actualBackupPaths.length > 0 ? actualBackupPaths.join("、") : backupPath;
         setNotice({
           kind: "ok",
           text: L(
-            `${okLabels.join("、")} 已由猫咖托管。备份保存在 ${backupPath}`,
-            `${okLabels.join(", ")} now managed by Clowder. Backed up to ${backupPath}`,
+            `${okLabels.join("、")} 已由猫咖托管。备份保存在 ${pathSummary}`,
+            `${okLabels.join(", ")} now managed by Clowder. Backed up to ${pathSummary}`,
           ),
         });
       }
@@ -193,9 +218,10 @@ export function LibrarySyncBanner({
           const pathsOpen = Boolean(pathsOpenBySkill[group.skillName]);
           const skill = skillByName.get(group.skillName);
           const isAllAgents = Boolean(skill?.allAgents);
-          const hasFailureHint = group.items.some(
-            (p) => !p.error.includes("left untouched"),
-          );
+          const failedKeySet = new Set(failedKeysBySkill[group.skillName] ?? []);
+          const failedItems = group.items.filter((p) => failedKeySet.has(libraryProblemKey(p)));
+          const hasFailureHint = failedItems.length > 0;
+          const takeoverMsg = lastTakeoverMsgBySkill[group.skillName];
 
           return (
             <section
@@ -209,8 +235,8 @@ export function LibrarySyncBanner({
                 <b>
                   {hasFailureHint
                     ? L(
-                        `${group.skillName} 有 ${group.items.length} 项接管未完成`,
-                        `${group.skillName} has ${group.items.length} pending conflict(s)`,
+                        `${group.skillName} 有 ${failedItems.length} 项接管未完成`,
+                        `${group.skillName} has ${failedItems.length} failed takeover(s)`,
                       )
                     : L(
                         `${group.skillName} 在 ${group.items.length} 个 CLI 中已有同名技能`,
@@ -228,8 +254,8 @@ export function LibrarySyncBanner({
               </div>
 
               <div className="lib-conflict-desc">
-                {lastTakeoverMsg
-                  ? lastTakeoverMsg
+                {takeoverMsg
+                  ? takeoverMsg
                   : hasFailureHint
                     ? L(
                         "部分目标备份或替换未完成，原文件已保留，可排除问题后重试。",
@@ -321,7 +347,7 @@ export function LibrarySyncBanner({
               {hasFailureHint && (
                 <details className="lib-conflict-details">
                   <summary>{L("错误详情", "Error details")}</summary>
-                  {group.items.map((p) => (
+                  {failedItems.map((p) => (
                     <code key={libraryProblemKey(p)}>
                       {formatAgentsLabel(libraryProblemTargetAgents(p))}: {p.error}
                     </code>
