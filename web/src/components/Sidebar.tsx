@@ -17,7 +17,7 @@ import { SidebarUnitsList } from "./sidebar/SidebarUnitsList";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
 import { useSidebarState } from "./sidebar/useSidebarState";
-import { useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
+import { useSidebarScrollGutter, useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
 import { SidebarViewMenu, getSortLabel } from "./SidebarViewMenu";
 import {
   TopicContextMenu,
@@ -363,6 +363,7 @@ export function Sidebar({
     (id) => (onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic()),
     state.expandProjectSection,
   );
+  useSidebarScrollGutter(sidebarRef, listRef, width, !manual.batchList);
 
   const showMainSection =
     state.filterActive ||
@@ -389,6 +390,15 @@ export function Sidebar({
     ? `${state.mainList.length}/${state.pool.length}`
     : `${state.regularItems.length}`;
 
+  const handleNotifyManualSortNeeded = useCallback(() => {
+    const label = getSortLabel(state.viewPrefs.sortBy, resolvedLocale);
+    showCtxToast(
+      L(`当前按「${label}」排序，切为手动排序可调组内顺序`, `Sorted by "${label}". Switch to manual order to reorder.`),
+      false,
+      { label: L("切到手动排序", "Use manual order"), onClick: () => state.handleChangeSortBy("manual") },
+    );
+  }, [state.viewPrefs.sortBy, state.handleChangeSortBy, resolvedLocale, showCtxToast, L]);
+
   const rowCtx: SidebarRowContext = {
     activeTopicId,
     isTopicSelectionAllowed,
@@ -404,12 +414,17 @@ export function Sidebar({
     onCancelRename: cancelRenameTopic,
     draggingKey: drag.draggingKey,
     draggingZone: drag.draggingZone,
+    draggingProjectId: drag.draggingProjectId,
+    draggingSourceGroup: drag.draggingSourceGroup,
     dropSlot: drag.dropSlot,
+    dropTargetGroup: drag.dropTargetGroup,
     dragStateRef: drag.dragStateRef,
     suppressClickRef: drag.suppressClickRef,
     startZonePointerDrag: drag.startZonePointerDrag,
     onReorderTopics: onReorderTopics ? handleReorderSafe : undefined,
     onReorderTopicsRef,
+    onMoveTopicToGroup: manual.moveTopicToGroup,
+    onNotifyManualSortNeeded: handleNotifyManualSortNeeded,
     viewPrefs: state.viewPrefs,
     dragGuard: state.dragGuard,
     onSelectTopic,
@@ -659,6 +674,8 @@ export function Sidebar({
           onToggleProject={state.toggleProject}
           onToggleAgent={state.toggleAgent}
           onResetFilters={state.resetFilters}
+          hasCustomProjectOrder={state.hasCustomProjectOrder}
+          onResetProjectOrder={state.resetProjectOrder}
         />
       )}
       <TopicContextMenu

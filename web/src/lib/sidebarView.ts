@@ -480,13 +480,11 @@ export function buildSidebarProjectGroups(
     if (a.id === NO_PROJECT_GROUP_ID && b.id !== NO_PROJECT_GROUP_ID) return 1;
     if (b.id === NO_PROJECT_GROUP_ID && a.id !== NO_PROJECT_GROUP_ID) return -1;
 
-    if (opts.sortBy === "manual") {
-      const ra = orderRank.get(a.id);
-      const rb = orderRank.get(b.id);
-      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
-      if (ra !== undefined && rb === undefined) return -1;
-      if (ra === undefined && rb !== undefined) return 1;
-    }
+    const ra = orderRank.get(a.id);
+    const rb = orderRank.get(b.id);
+    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
+    if (ra !== undefined && rb === undefined) return -1;
+    if (ra === undefined && rb !== undefined) return 1;
 
     if (opts.sortBy === "created") {
       const crCmp = compareActivityTimestampsDesc(a.latestCreatedAt, b.latestCreatedAt);
@@ -506,8 +504,10 @@ export function canDragProjectGroups(
   opts: { filterActive: boolean; query: string; archivedOnly: boolean },
 ): boolean {
   if (opts.filterActive || opts.archivedOnly || opts.query.trim() !== "") return false;
-  return view.groupBy === "project" && view.sortBy === "manual";
+  return view.groupBy === "project";
 }
+
+export const canDragCrossGroupInProject = canDragProjectGroups;
 
 export function canDragUnitInZone(
   pinned: boolean,
@@ -569,6 +569,68 @@ export function mergeReorderedProjectOrder(
   return out;
 }
 
-export function selectedGroupTopics(pool: Topic[], projectId: string, ids: string[]) {
-  return pool.filter(t => t.projects[0]?.id === projectId && ids.includes(t.id));
+export function selectedGroupTopics(
+  pool: Topic[],
+  projectId: string,
+  ids: string[] | Set<string>,
+  targetGroup?: string,
+) {
+  const idSet = ids instanceof Set ? ids : new Set(ids);
+  return pool.filter(
+    (t) =>
+      t.projects[0]?.id === projectId &&
+      idSet.has(t.id) &&
+      (targetGroup === undefined || t.groupName !== targetGroup),
+  );
+}
+
+export interface BatchTopicSection {
+  key: string;
+  label: string;
+  isUngrouped: boolean;
+  topics: Topic[];
+}
+
+/**
+ * Single-pass bucketing for the Organize Topics batch list.
+ * Matches `buildSidebarProjectGroups`: topics with empty or unknown `groupName`
+ * fall into the leading ungrouped section; remaining topics follow `groupOrder`.
+ */
+export function buildBatchTopicSections(
+  rows: Topic[],
+  groupOrder: string[],
+  ungroupedLabel: string,
+): { sections: BatchTopicSection[]; hasMixed: boolean; ungroupedCount: number; groupedCount: number } {
+  const validGroups = new Set(groupOrder);
+  const ungrouped: Topic[] = [];
+  const byGroup = new Map<string, Topic[]>();
+  for (const name of groupOrder) byGroup.set(name, []);
+
+  for (const t of rows) {
+    const g = t.groupName;
+    if (!g || !validGroups.has(g)) {
+      ungrouped.push(t);
+    } else {
+      byGroup.get(g)!.push(t);
+    }
+  }
+
+  const sections: BatchTopicSection[] = [];
+  if (ungrouped.length > 0) {
+    sections.push({ key: "", label: ungroupedLabel, isUngrouped: true, topics: ungrouped });
+  }
+  let groupedCount = 0;
+  for (const name of groupOrder) {
+    const list = byGroup.get(name)!;
+    if (list.length > 0) {
+      groupedCount += list.length;
+      sections.push({ key: name, label: name, isUngrouped: false, topics: list });
+    }
+  }
+  return {
+    sections,
+    hasMixed: ungrouped.length > 0 && groupedCount > 0,
+    ungroupedCount: ungrouped.length,
+    groupedCount,
+  };
 }

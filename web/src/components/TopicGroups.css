@@ -215,3 +215,158 @@
 .sb-proj-group-row > .tg-more {
   flex: none;
 }
+
+.tg-section {
+  position: relative;
+}
+
+.tg-section.is-dragging {
+  opacity: 0.42;
+}
+
+.tg-section.is-drop-before::before,
+.tg-section.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--blue);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tg-section.is-drop-before::before {
+  top: -1px;
+}
+
+.tg-section.is-drop-after::after {
+  bottom: -1px;
+}
+
+.tg-section.is-drop-into > .tg-head,
+.tg-section.is-drop-into,
+.sb-ungrouped-drop-wrap.is-drop-into {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+}
+
+.sb-ungrouped-drop-wrap {
+  min-height: 2px;
+}
+
+.tg-ungrouped-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  margin: 2px 6px 2px 8px;
+  border-radius: 6px;
+  border: 1px dashed color-mix(in srgb, var(--blue) 45%, var(--hairline));
+  color: var(--ink-3);
+  font-size: 0.78571rem;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.tg-ungrouped-drop.is-drop-into {
+  background: var(--blue-tint);
+  border-color: var(--blue);
+  color: var(--blue);
+  font-weight: 500;
+}
+
+.tg-batch-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 6px;
+  flex: none;
+}
+
+.tg-batch-filter button {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 0.78571rem;
+  color: var(--ink-2);
+  background: transparent;
+}
+
+.tg-batch-filter button.is-active {
+  background: var(--blue-tint);
+  color: var(--blue);
+  font-weight: 500;
+}
+
+.tg-batch-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 6px;
+}
+
+.tg-batch-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 0.78571rem;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.tg-batch-sec-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tg-batch-sec-all {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--blue);
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.tg-batch-sec-all:hover {
+  background: var(--blue-tint);
+}
+
+.tg-rows label.is-disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tg-rows label.is-disabled:hover {
+  background: transparent;
+}
+
+.tg-batch-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tg-batch-row-tag {
+  font-style: normal;
+  font-size: 0.71429rem;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.tg-batch-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 8px;
+  font-size: 0.85714rem;
+  color: var(--ink-3);
+}
