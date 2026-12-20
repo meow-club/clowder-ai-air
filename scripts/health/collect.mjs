@@ -1,21 +1,36 @@
 #!/usr/bin/env node
 /**
- * Clowder-L Anti-Rot Health Metrics Collector (zero third-party dependencies).
+ * Clowder-L Anti-Rot & System Complexity Collector (zero third-party dependencies).
  *
- * Scans first-parent commits on HEAD, tracks exact file line counts, monoliths,
- * SQLite tables, dependencies, test counts, debt markers, rework rate, and
- * optionally merges real CI test durations from GitHub Actions (`ci.yml`).
+ * Scans first-parent commits on HEAD, tracks:
+ * - Size & Test shield: LOC (Go/Web biz & test), test count, real CI test durations
+ * - System Complexity (AI Cognitive Load):
+ *     1) Weighted mean file LOC = sum(L^2)/sum(L) (baseline 600 LOC)
+ *     2) Go long functions >= 100 LOC (baseline 80)
+ *     3) Go internal/* cross-package import edges (baseline 60)
+ *     4) Boot context docs AGENTS.md + DESIGN.md + CONTRIBUTING.md KB (baseline 24 KB)
+ *   Combined via geometric mean -> dimensionless multiplier (1.00x baseline),
+ *   plus rolling 20-commit working-set + boot-doc estimated cognitive load (k tokens).
+ * - Architecture guards: monolith files (>= 1,000 LOC), SQLite tables, dependencies, rework rate, debt markers
  *
  * Usage:
- *   node scripts/health/collect.mjs [--out dist/health] [--ci-cache .health-ci-cache.json] [--skip-ci] [--ci-limit 60]
+ *   node scripts/health/collect.mjs [--out dist/health] [--ci-cache ~/.cache/clowder-health/ci-cache.json] [--skip-ci] [--ci-limit 100]
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
+
+const BOOT_DOCS = new Set(["AGENTS.md", "DESIGN.md", "CONTRIBUTING.md"]);
+const COMPLEXITY_BASE = {
+  wFileLoc: 600,
+  longFuncs: 80,
+  coupling: 60,
+  bootKB: 24,
+};
 
 function parseArgs(argv) {
   const args = {
@@ -30,7 +45,7 @@ function parseArgs(argv) {
     if (k === "--out" && argv[i + 1]) args.outDir = path.resolve(argv[++i]);
     else if (k === "--ci-cache" && argv[i + 1]) args.ciCache = path.resolve(argv[++i]);
     else if (k === "--skip-ci") args.skipCI = true;
-    else if (k === "--ci-limit" && argv[i + 1]) args.ciLimit = parseInt(argv[++i], 10) || 60;
+    else if (k === "--ci-limit" && argv[i + 1]) args.ciLimit = parseInt(argv[++i], 10) || 100;
     else if (k === "--repo" && argv[i + 1]) args.repoSlug = argv[++i];
   }
   return args;
@@ -109,6 +124,12 @@ function classifyFile(filePath) {
   return { cat: "other", isCode: false };
 }
 
+function isComplexityTracked(filePath) {
+  if (BOOT_DOCS.has(filePath)) return true;
+  const { cat } = classifyFile(filePath);
+  return cat === "go_biz" || (cat === "web_biz" && !filePath.endsWith(".css"));
+}
+
 function topModule(filePath) {
   const parts = filePath.split("/");
   if (parts.length >= 2 && (parts[0] === "internal" || parts[0] === "cmd" || parts[0] === "web")) {
@@ -127,6 +148,113 @@ function parseRename(rawPath) {
   }
   const [oldP, newP] = rawPath.split(" => ", 2);
   return [oldP, newP];
+}
+
+/**
+ * Batch-read git blobs via a single `git cat-file --batch` invocation.
+ * Returns Map<spec, Buffer | null> where spec is `${commitHash}:${filePath}`.
+ */
+function batchReadGitBlobs(specs) {
+  const result = new Map();
+  if (specs.length === 0) return result;
+  const uniqueSpecs = [...new Set(specs)];
+  const input = uniqueSpecs.join("\n") + "\n";
+  const proc = spawnSync("git", ["cat-file", "--batch"], {
+    cwd: REPO_ROOT,
+    input,
+    maxBuffer: 512 * 1024 * 1024,
+  });
+  if (proc.error) throw proc.error;
+  const buf = proc.stdout;
+  let offset = 0;
+  let idx = 0;
+  while (offset < buf.length && idx < uniqueSpecs.length) {
+    const nl = buf.indexOf(10, offset);
+    if (nl === -1) break;
+    const header = buf.subarray(offset, nl).toString("utf8");
+    offset = nl + 1;
+    const spec = uniqueSpecs[idx++];
+    if (header.endsWith(" missing")) {
+      result.set(spec, null);
+      continue;
+    }
+    const parts = header.split(" ");
+    const size = parseInt(parts[2], 10);
+    if (Number.isNaN(size) || size < 0) {
+      result.set(spec, null);
+      continue;
+    }
+    const body = buf.subarray(offset, offset + size);
+    result.set(spec, body);
+    offset += size + 1; // skip trailing \n
+  }
+  return result;
+}
+
+/**
+ * Analyze a single source file buffer for AI complexity signals.
+ */
+function analyzeBlob(filePath, buf) {
+  if (!buf) return null;
+  const bytes = buf.length;
+  if (BOOT_DOCS.has(filePath)) {
+    return { bytes, longFuncs: 0, edges: [], states: 0, effects: 0, goFuncDetails: [] };
+  }
+  const text = buf.toString("utf8");
+  const lines = text.split("\n");
+  let longFuncs = 0;
+  const edges = [];
+  const goFuncDetails = [];
+  let states = 0;
+  let effects = 0;
+
+  if (filePath.endsWith(".go") && !filePath.endsWith("_test.go")) {
+    // 1. Go long functions >= 100 lines
+    const starts = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (/^func\s+/.test(lines[i])) starts.push(i);
+    }
+    for (let k = 0; k < starts.length; k++) {
+      const st = starts[k];
+      const en = k + 1 < starts.length ? starts[k + 1] : lines.length;
+      const flen = en - st;
+      if (flen >= 100) {
+        longFuncs++;
+        const sig = lines[st].replace(/^func\s+/, "").replace(/\{.*$/, "").trim();
+        const mName = sig.match(/^(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)/);
+        goFuncDetails.push({
+          name: mName ? mName[1] : sig.slice(0, 32),
+          line: st + 1,
+          loc: flen,
+        });
+      }
+    }
+
+    // 2. Go internal/* cross-package imports
+    if (filePath.startsWith("internal/")) {
+      const srcPkg = filePath.split("/").slice(0, 2).join("/");
+      const reImp = /"[^"]+\/internal\/([^"/]+)/g;
+      let m;
+      const seen = new Set();
+      while ((m = reImp.exec(text)) !== null) {
+        const dstPkg = `internal/${m[1]}`;
+        if (dstPkg !== srcPkg) {
+          const key = `${srcPkg}->${dstPkg}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            edges.push(key);
+          }
+        }
+      }
+    }
+  } else if (filePath.endsWith(".ts") || filePath.endsWith(".tsx")) {
+    const mState = text.match(/\buseState\b/g);
+    const mEff = text.match(/\buseEffect\b/g);
+    states = mState ? mState.length : 0;
+    effects = mEff ? mEff.length : 0;
+  }
+
+  return { bytes, longFuncs, edges, states, effects, goFuncDetails };
 }
 
 function countGoDeps(hash) {
@@ -196,7 +324,6 @@ function fetchRealCIDurations(repoSlug, cachePath, limit) {
       cache = {};
     }
   }
-  // Check gh availability
   const ghCheck = tryExecText("gh", ["auth", "status"]);
   if (!ghCheck && !process.env.GH_TOKEN && !process.env.GITHUB_TOKEN) {
     console.error("[health] gh CLI unavailable or unauthenticated; using cached CI durations only.");
@@ -264,6 +391,13 @@ function fetchRealCIDurations(repoSlug, cachePath, limit) {
   return cache;
 }
 
+function median(arr) {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
 function main() {
   const t0 = Date.now();
   const args = parseArgs(process.argv);
@@ -300,10 +434,26 @@ function main() {
   }
   if (cur) commitsRaw.push(cur);
 
+  // Collect all (commit:path) specs needed for incremental complexity analysis in ONE batch git call
+  const blobSpecs = [];
+  for (const c of commitsRaw) {
+    for (const [, , rawP] of c.files) {
+      const [, newP] = parseRename(rawP);
+      if (isComplexityTracked(newP)) {
+        blobSpecs.push(`${c.hash}:${newP}`);
+      }
+    }
+  }
+  const tBatch = Date.now();
+  const blobs = batchReadGitBlobs(blobSpecs);
+  console.error(`[health] Batch-read ${blobs.size} tracked blobs in ${((Date.now() - tBatch) / 1000).toFixed(2)}s`);
+
   const ciMap = args.skipCI ? {} : fetchRealCIDurations(args.repoSlug, args.ciCache, args.ciLimit);
 
   const authors = { ...KNOWN_AUTHORS };
   const fileLines = new Map();
+  const fileAnalysis = new Map(); // filePath -> analyzeBlob result
+
   let curGoDeps = 0;
   let curWebDeps = 0;
   let curTables = 0;
@@ -318,12 +468,14 @@ function main() {
   sampleIndices.add(n - 1);
 
   const fixWindow = [];
+  const wsBytesWindow = [];
   const records = [];
 
   for (let idx = 0; idx < n; idx++) {
     const c = commitsRaw[idx];
     let addedCode = 0;
     let deletedCode = 0;
+    let commitWorksetBytes = 0;
     const modules = new Set();
     let touchedGoMod = false;
     let touchedPkg = false;
@@ -335,11 +487,28 @@ function main() {
       if (oldP !== null && fileLines.has(oldP)) {
         nextVal = Math.max(0, fileLines.get(oldP) + a - d);
         fileLines.delete(oldP);
+        fileAnalysis.delete(oldP);
       } else {
         nextVal = Math.max(0, (fileLines.get(newP) || 0) + a - d);
       }
-      if (nextVal === 0) fileLines.delete(newP);
-      else fileLines.set(newP, nextVal);
+      if (nextVal === 0) {
+        fileLines.delete(newP);
+      } else {
+        fileLines.set(newP, nextVal);
+      }
+
+      if (isComplexityTracked(newP)) {
+        const buf = blobs.get(`${c.hash}:${newP}`) ?? null;
+        if (!buf) {
+          fileAnalysis.delete(newP);
+        } else {
+          const info = analyzeBlob(newP, buf);
+          fileAnalysis.set(newP, info);
+          if (!BOOT_DOCS.has(newP)) {
+            commitWorksetBytes += info.bytes;
+          }
+        }
+      }
 
       const { isCode } = classifyFile(newP);
       if (isCode) {
@@ -364,12 +533,17 @@ function main() {
       curDebt = snap.debt;
     }
 
+    // Aggregate file line metrics + weighted file LOC
     let goBiz = 0, goTest = 0, webBiz = 0, webTest = 0;
     let bigFiles = 0, maxLoc = 0, maxFile = "";
+    let bizNonCssSum = 0, bizNonCssSqSum = 0;
+
     for (const [p, ln] of fileLines.entries()) {
       const { cat } = classifyFile(p);
       if (cat === "go_biz") {
         goBiz += ln;
+        bizNonCssSum += ln;
+        bizNonCssSqSum += ln * ln;
         if (ln >= 1000) bigFiles++;
         if (ln > maxLoc) { maxLoc = ln; maxFile = p; }
       } else if (cat === "go_test") {
@@ -377,6 +551,8 @@ function main() {
       } else if (cat === "web_biz") {
         webBiz += ln;
         if (!p.endsWith(".css")) {
+          bizNonCssSum += ln;
+          bizNonCssSqSum += ln * ln;
           if (ln >= 1000) bigFiles++;
           if (ln > maxLoc) { maxLoc = ln; maxFile = p; }
         }
@@ -384,6 +560,41 @@ function main() {
         webTest += ln;
       }
     }
+
+    // Aggregate structural complexity factors from live fileAnalysis map
+    let totalLongFuncs = 0;
+    let bootBytes = 0;
+    const edgeSet = new Set();
+    for (const [p, info] of fileAnalysis.entries()) {
+      if (BOOT_DOCS.has(p)) {
+        bootBytes += info.bytes;
+      } else {
+        totalLongFuncs += info.longFuncs;
+        for (const e of info.edges) edgeSet.add(e);
+      }
+    }
+
+    const wFileLoc = bizNonCssSum > 0 ? Math.round(bizNonCssSqSum / bizNonCssSum) : 0;
+    const coupling = edgeSet.size;
+    const bootKB = Number((bootBytes / 1024).toFixed(1));
+
+    // Dimensionless geometric mean relative to healthy baseline (1.00x)
+    const rWFile = Math.max(0.2, wFileLoc / COMPLEXITY_BASE.wFileLoc);
+    const rFuncs = Math.max(0.2, Math.max(1, totalLongFuncs) / COMPLEXITY_BASE.longFuncs);
+    const rEdges = Math.max(0.2, Math.max(1, coupling) / COMPLEXITY_BASE.coupling);
+    const rBoot = Math.max(0.2, Math.max(1, bootKB) / COMPLEXITY_BASE.bootKB);
+    const complexity = Number(Math.pow(rWFile * rFuncs * rEdges * rBoot, 0.25).toFixed(2));
+
+    // Rolling 20-commit working set cognitive load estimate (k tokens)
+    if (commitWorksetBytes > 0) {
+      wsBytesWindow.push(commitWorksetBytes);
+      if (wsBytesWindow.length > 20) wsBytesWindow.shift();
+    }
+    const medWsBytes = median(wsBytesWindow);
+    const bootTok = bootBytes / 2.4;
+    const wsTok = medWsBytes / 3.5;
+    const cogTokK = Number(((bootTok + wsTok) / 1000).toFixed(1));
+    const wsKB = Number((commitWorksetBytes / 1024).toFixed(1));
 
     const bizLoc = goBiz + webBiz;
     const testLoc = goTest + webTest;
@@ -442,6 +653,15 @@ function main() {
       fixRate,
       isFix,
       isRefactor,
+      // System complexity & cognitive load fields
+      complexity,
+      wFileLoc,
+      longFuncs: totalLongFuncs,
+      coupling,
+      bootKB,
+      wsKB,
+      cogTokK,
+      // Real CI timings
       testSec: ci ? ci.totalSec : null,
       goTestSec: ci ? ci.goSec : null,
       webTestSec: ci ? ci.webSec : null,
@@ -449,6 +669,7 @@ function main() {
     });
   }
 
+  // Final HEAD top monolith files
   const topBigFiles = [];
   for (const [p, ln] of fileLines.entries()) {
     const { cat } = classifyFile(p);
@@ -458,14 +679,51 @@ function main() {
   }
   topBigFiles.sort((a, b) => b.loc - a.loc);
 
+  // Final HEAD complexity hotspots (longest Go functions + heaviest React state components)
+  const goFuncHotspots = [];
+  const webStateHotspots = [];
+  for (const [p, info] of fileAnalysis.entries()) {
+    if (info.goFuncDetails && info.goFuncDetails.length > 0) {
+      for (const fn of info.goFuncDetails) {
+        goFuncHotspots.push({
+          kind: "Go 函数",
+          path: p,
+          line: fn.line,
+          label: `${fn.name}()`,
+          metric: `${fn.loc.toLocaleString("zh-CN")} 行`,
+          score: fn.loc,
+          severity: fn.loc >= 300 ? "high" : "med",
+        });
+      }
+    }
+    if ((info.states + info.effects) >= 15) {
+      webStateHotspots.push({
+        kind: "Web 状态",
+        path: p,
+        line: 1,
+        label: p.split("/").pop(),
+        metric: `${info.states} state · ${info.effects} effect`,
+        score: (info.states + info.effects) * 12,
+        severity: info.states >= 30 ? "high" : "med",
+      });
+    }
+  }
+  goFuncHotspots.sort((a, b) => b.score - a.score);
+  webStateHotspots.sort((a, b) => b.score - a.score);
+  const complexityHotspots = [...goFuncHotspots.slice(0, 8), ...webStateHotspots.slice(0, 6)]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12);
+
   const ciMeasuredCount = records.filter((r) => r.testSec !== null).length;
   const payload = {
     repo: args.repoSlug,
     branch: "main",
     generatedAt: Math.floor(Date.now() / 1000),
     ciMeasuredCount,
+    complexityBaseline: COMPLEXITY_BASE,
     authors: Object.values(authors),
     topBigFiles: topBigFiles.slice(0, 15),
+    complexityHotspots,
     commits: records,
   };
 
@@ -475,7 +733,6 @@ function main() {
 
   const tplPath = path.join(__dirname, "template.html");
   const tpl = fs.readFileSync(tplPath, "utf8");
-  // Embed metrics.json inline as fallback for file:// preview while supporting live fetch('./metrics.json')
   const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
   const rendered = tpl.replace("__INLINE_METRICS__", safeJson);
   fs.writeFileSync(path.join(args.outDir, "index.html"), rendered, "utf8");
@@ -483,8 +740,9 @@ function main() {
   const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
   const last = records[records.length - 1];
   console.log(
-    `[health] Built ${records.length} commits (${ciMeasuredCount} with real CI test timings) in ${elapsed}s -> ${args.outDir}\n` +
-    `         LOC=${last.total} (test ${last.testRatio}%) | Tests=${last.tests} | BigFiles=${last.bigFiles} | Tables=${last.tables} | FixRate20=${last.fixRate}%`
+    `[health] Built ${records.length} commits (${ciMeasuredCount} CI timings) in ${elapsed}s -> ${args.outDir}\n` +
+    `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}, edges=${last.coupling}, boot=${last.bootKB}KB, cog~${last.cogTokK}k tok)\n` +
+    `         Tests=${last.tests} | BigFiles=${last.bigFiles} | Tables=${last.tables} | FixRate20=${last.fixRate}%`
   );
 }
 

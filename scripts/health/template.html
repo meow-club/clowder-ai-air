@@ -115,13 +115,8 @@ button {
   padding: 0;
   cursor: pointer;
 }
-a {
-  color: inherit;
-  text-decoration: none;
-}
-a:hover {
-  text-decoration: underline;
-}
+a { color: inherit; text-decoration: none; }
+a:hover { text-decoration: underline; }
 .num { font-variant-numeric: tabular-nums; }
 .mono {
   font-family: var(--font-mono);
@@ -210,6 +205,11 @@ a:hover {
   background: var(--card);
   color: var(--ink-strong);
   box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08), 0 0 0 1px rgba(15, 15, 15, 0.045);
+}
+.seg-sm .seg-btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
 }
 
 /* Author avatar selector */
@@ -404,7 +404,7 @@ a:hover {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   flex-wrap: wrap;
 }
 .chart-title-wrap {
@@ -429,6 +429,41 @@ a:hover {
   flex-wrap: wrap;
 }
 
+/* Complexity factor drill-down bar */
+.factor-bar {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--canvas);
+}
+.factor-bar.is-show { display: flex; }
+.factor-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.factor-btn:hover { background: var(--hover); color: var(--ink-strong); }
+.factor-btn.is-active {
+  background: var(--card);
+  color: var(--ink-strong);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.06), 0 0 0 1px rgba(15, 15, 15, 0.05);
+}
+.factor-val {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
 .chart-stage {
   position: relative;
   width: 100%;
@@ -445,7 +480,7 @@ a:hover {
   position: absolute;
   pointer-events: none;
   z-index: 30;
-  width: 304px;
+  width: 316px;
   background: var(--card);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-pop);
@@ -536,7 +571,7 @@ a:hover {
 /* Bottom 2-col breakdown */
 .grid-2 {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
+  grid-template-columns: 1.18fr 0.82fr;
   gap: 14px;
 }
 .section-head {
@@ -545,6 +580,7 @@ a:hover {
   justify-content: space-between;
   margin-bottom: 10px;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .section-title { font-size: 14px; font-weight: 600; color: var(--ink-strong); }
 .section-sub { font-size: 12px; color: var(--ink-3); }
@@ -561,18 +597,31 @@ a:hover {
 }
 .clean-row:first-child { border-top: none; }
 .clean-row:hover { background: var(--hover); text-decoration: none; }
+.file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+}
 .file-path {
   font-family: var(--font-mono);
   font-size: 12.5px;
   color: var(--ink-strong);
-  flex: 1;
-  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.file-sym {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .bar-track {
-  width: 96px;
+  width: 84px;
   height: 5px;
   border-radius: 999px;
   background: var(--seg-bg);
@@ -581,11 +630,12 @@ a:hover {
 }
 .bar-fill { height: 100%; border-radius: 999px; }
 .loc-num {
-  width: 58px;
+  min-width: 66px;
   text-align: right;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink-strong);
+  white-space: nowrap;
 }
 
 .author-row {
@@ -625,6 +675,7 @@ a:hover {
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wrap { padding: 14px 12px 36px; }
   .bar-track { display: none; }
+  .file-sym { display: none; }
 }
 </style>
 </head>
@@ -660,7 +711,7 @@ a:hover {
   <div class="card chart-card">
     <div class="chart-toolbar">
       <div class="chart-title-wrap">
-        <span class="chart-title" id="chartTitle">代码总量</span>
+        <span class="chart-title" id="chartTitle">系统复杂度</span>
         <span class="chart-subtitle" id="chartSub"></span>
       </div>
       <div class="chart-controls">
@@ -676,6 +727,8 @@ a:hover {
       </div>
     </div>
 
+    <div class="factor-bar" id="factorBar"></div>
+
     <div class="chart-stage" id="chartStage">
       <svg id="heroSvg" class="chart-svg" height="328"></svg>
       <div class="tooltip" id="tooltip"></div>
@@ -687,10 +740,13 @@ a:hover {
   <div class="grid-2">
     <div class="card card-pad">
       <div class="section-head">
-        <span class="section-title">巨石文件 Top 12（≥1,000 行）</span>
-        <span class="section-sub num" id="bigCount"></span>
+        <div class="seg seg-sm" id="leftListTabs" role="tablist">
+          <button class="seg-btn is-active" data-ltab="hotspots" role="tab">复杂度病灶 Top 12</button>
+          <button class="seg-btn" data-ltab="bigfiles" role="tab">巨石文件 Top 12</button>
+        </div>
+        <span class="section-sub num" id="leftListSub"></span>
       </div>
-      <div class="clean-list" id="bigFiles"></div>
+      <div class="clean-list" id="leftListBody"></div>
     </div>
 
     <div class="card card-pad">
@@ -719,7 +775,22 @@ function fmtSec(s) {
   return `${Math.round(s)}s`;
 }
 
-const METRICS = [
+// Primary 6 KPI cards
+const KPI_METRICS = [
+  {
+    key: "complexity",
+    name: "系统复杂度",
+    color: "#84259c",
+    desc: "AI 认知税结构指数（加权文件长 × 超长函数 × 跨包耦合 × 开机规则几何均值，1.0x 健康基线）",
+    threshold: 1.8,
+    thresholdLabel: "1.8x 过载线",
+    higherIsWorse: true,
+    hasFactors: true,
+    fmt: v => v === null ? "—" : v.toFixed(2) + "x",
+    fmtShort: v => v.toFixed(2) + "x",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(2) + "x",
+    sub: c => `单次 ~${c.cogTokK}k tok · 加权 ${c.wFileLoc} 行`
+  },
   {
     key: "total",
     name: "代码总量",
@@ -772,43 +843,127 @@ const METRICS = [
     sub: c => `最大 ${c.maxFile.split("/").pop()} (${c.maxLoc} 行)`
   },
   {
-    key: "tables",
-    name: "SQLite 表数",
-    color: "#84259c",
-    desc: "单机极简红线（对应 schema_guard_test）",
-    threshold: 22,
-    thresholdLabel: "22 表上限",
-    higherIsWorse: true,
-    fmt: v => v === null ? "—" : String(v),
-    fmtShort: v => String(v),
-    fmtDelta: d => (d > 0 ? "+" : "") + d,
-    sub: c => `外部依赖 ${c.deps}（Go ${c.goDeps} / Web ${c.webDeps}）`
-  },
-  {
     key: "fixRate",
     name: "返工修复比",
     color: "#bd3b1a",
-    desc: "近 20 次提交中 fix 修复占比（防补丁链）",
+    desc: "近 20 次提交 fix 占比 · 附 SQLite 表与依赖红线",
     threshold: 40,
     thresholdLabel: "40% 预警",
     higherIsWorse: true,
     fmt: v => v === null ? "—" : v.toFixed(0) + "%",
     fmtShort: v => v.toFixed(0) + "%",
     fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(1) + "%",
-    sub: c => `补丁/绕过标记 ${c.debt} 处`
+    sub: c => `${c.tables} 表 · ${c.deps} 依赖 · ${c.debt} 补丁`
   }
 ];
-const METRIC_MAP = Object.fromEntries(METRICS.map(m => [m.key, m]));
+
+// Drill-down sub-factors under "系统复杂度"
+const COMPLEXITY_FACTORS = [
+  {
+    key: "complexity",
+    short: "综合指数",
+    name: "系统复杂度",
+    color: "#84259c",
+    desc: "加权文件长 × 超长函数 × 跨包耦合 × 开机规则（1.0x 健康基线）",
+    threshold: 1.8,
+    thresholdLabel: "1.8x 过载线",
+    higherIsWorse: true,
+    fmt: v => v.toFixed(2) + "x",
+    fmtShort: v => v.toFixed(2) + "x",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(2) + "x",
+  },
+  {
+    key: "wFileLoc",
+    short: "加权文件长",
+    name: "加权平均文件长",
+    color: "#84259c",
+    desc: "ΣL²/ΣL：模型随机踩进业务代码某一行时所在文件的期望行数（基线 600 行）",
+    threshold: 600,
+    thresholdLabel: "600 行基线",
+    higherIsWorse: true,
+    fmt: v => v.toLocaleString("zh-CN") + " 行",
+    fmtShort: v => String(Math.round(v)),
+    fmtDelta: d => (d > 0 ? "+" : "") + Math.round(d) + " 行",
+  },
+  {
+    key: "longFuncs",
+    short: "超长函数",
+    name: "Go 超长函数数（≥100 行）",
+    color: "#bd3b1a",
+    desc: "单作用域 ≥100 行的 Go 业务函数数，越长越消耗模型状态推演预算（基线 80）",
+    threshold: 80,
+    thresholdLabel: "80 个基线",
+    higherIsWorse: true,
+    fmt: v => String(v) + " 个",
+    fmtShort: v => String(Math.round(v)),
+    fmtDelta: d => (d > 0 ? "+" : "") + Math.round(d),
+  },
+  {
+    key: "coupling",
+    short: "跨包耦合",
+    name: "内部跨包依赖边",
+    color: "#2383e2",
+    desc: "Go internal/* 包间去重 import 边数，衡量改动散射与跨包认知跳数（基线 60）",
+    threshold: 60,
+    thresholdLabel: "60 边基线",
+    higherIsWorse: true,
+    fmt: v => String(v) + " 边",
+    fmtShort: v => String(Math.round(v)),
+    fmtDelta: d => (d > 0 ? "+" : "") + Math.round(d),
+  },
+  {
+    key: "bootKB",
+    short: "开机规则税",
+    name: "开机规则文档体积",
+    color: "#c47f17",
+    desc: "AGENTS.md + DESIGN.md + CONTRIBUTING.md 体积，每个会话无条件吃掉的规则上下文（基线 24 KB）",
+    threshold: 24,
+    thresholdLabel: "24 KB 基线",
+    higherIsWorse: true,
+    fmt: v => v.toFixed(1) + " KB",
+    fmtShort: v => v.toFixed(0) + "K",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(1) + "KB",
+  },
+  {
+    key: "cogTokK",
+    short: "单次认知负荷",
+    name: "单次作业估算认知负荷",
+    color: "#0f7b6c",
+    desc: "开机规则 token + 近 20 次提交触碰源码整文件字节数中位数换算（估算 k tokens / 次）",
+    threshold: 40,
+    thresholdLabel: "40k 参考线",
+    higherIsWorse: true,
+    fmt: v => v.toFixed(1) + "k",
+    fmtShort: v => v.toFixed(0) + "k",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(1) + "k",
+  },
+];
+
+// Extra table metric for inspector
+const EXTRA_METRICS = {
+  tables: {
+    key: "tables", name: "SQLite 表数", color: "#84259c", higherIsWorse: true,
+    fmt: v => String(v), fmtShort: v => String(v), fmtDelta: d => (d > 0 ? "+" : "") + d
+  }
+};
+
+const ALL_METRICS = {
+  ...Object.fromEntries(KPI_METRICS.map(m => [m.key, m])),
+  ...Object.fromEntries(COMPLEXITY_FACTORS.map(m => [m.key, m])),
+  ...EXTRA_METRICS,
+};
+const FACTOR_KEYS = new Set(COMPLEXITY_FACTORS.map(f => f.key));
 
 const state = {
   axis: "commit",
   range: "180",
   authorFilter: null,
-  metric: "total",
+  metric: "complexity",
   compare: null,
   showAvatars: true,
   selectedIdx: 0,
   brush: null,
+  leftTab: "hotspots", // hotspots | bigfiles
 };
 
 function cssVar(name) {
@@ -847,7 +1002,7 @@ function deltaBadge(metric, delta) {
   if (delta === null || delta === undefined || Number.isNaN(delta)) {
     return `<span class="badge badge-neutral mono">—</span>`;
   }
-  if (delta === 0) return `<span class="badge badge-neutral mono">0</span>`;
+  if (Math.abs(delta) < 1e-6) return `<span class="badge badge-neutral mono">0</span>`;
   let cls = "badge-neutral";
   if (metric.higherIsWorse) cls = delta > 0 ? "badge-red" : "badge-green";
   else if (metric.higherIsGood) cls = delta > 0 ? "badge-green" : "badge-red";
@@ -881,37 +1036,57 @@ function findPrevMeasured(list, localIdx, key) {
   return null;
 }
 
-function pickAvatarPins(list, metricKey, xAt, minDistPx = 96) {
-  const isSparse = METRIC_MAP[metricKey].sparse;
+function pinLabelFor(m, c, prev, a) {
+  if (m.sparse) return { text: `${a.name} ${fmtSec(c.testSec)}`, isGood: false };
+  if (m.key === "complexity" || m.key === "wFileLoc" || m.key === "longFuncs" || m.key === "coupling" || m.key === "bootKB") {
+    const d = prev ? Number((c[m.key] - prev[m.key]).toFixed(2)) : 0;
+    if (Math.abs(d) > 1e-6) {
+      return { text: `${a.name} ${m.fmtDelta(d)}`, isGood: d < 0 };
+    }
+    return { text: `${a.name} ${m.fmt(c[m.key])}`, isGood: c.net < -200 };
+  }
+  const netStr = Math.abs(c.net) >= 1000
+    ? (c.net > 0 ? "+" : "") + (c.net / 1000).toFixed(1) + "k"
+    : (c.net > 0 ? "+" : "") + c.net;
+  return { text: `${a.name} ${netStr}`, isGood: c.net < -250 };
+}
+
+function pickAvatarPins(list, metricKey, xAt, minDistPx = 64) {
+  const m = ALL_METRICS[metricKey];
   const scored = [];
   for (let i = 1; i < list.length; i++) {
     const cur = list[i];
     if (state.authorFilter && cur.a !== state.authorFilter) continue;
-    if (isSparse) {
+    if (m.sparse) {
       if (cur[metricKey] === null) continue;
       const prevM = findPrevMeasured(list, i, metricKey);
       const dm = prevM ? Math.abs(cur[metricKey] - prevM[metricKey]) : 30;
-      scored.push({ localIdx: i, c: cur, score: dm * 20 + cur[metricKey] * 0.5, x: xAt(cur, i) });
+      scored.push({ localIdx: i, c: cur, prev: prevM, score: dm * 20 + cur[metricKey] * 0.5, x: xAt(cur, i) });
       continue;
     }
     const prev = list[i - 1];
     const dMetric = Math.abs(cur[metricKey] - prev[metricKey]);
     const absNet = Math.abs(cur.net);
     let score = 0;
-    if (metricKey === "total") score = absNet;
+    if (metricKey === "complexity") score = dMetric * 10000 + (cur[metricKey] < prev[metricKey] ? dMetric * 8000 : 0);
+    else if (metricKey === "wFileLoc") score = dMetric * 40 + (cur.wFileLoc < prev.wFileLoc ? dMetric * 30 : 0);
+    else if (metricKey === "longFuncs") score = dMetric * 600;
+    else if (metricKey === "coupling") score = dMetric * 800;
+    else if (metricKey === "bootKB") score = dMetric * 500;
+    else if (metricKey === "cogTokK") score = dMetric * 300;
+    else if (metricKey === "total") score = absNet;
     else if (metricKey === "tests") score = dMetric * 80 + absNet * 0.02;
     else if (metricKey === "bigFiles") score = dMetric * 2000 + absNet * 0.05;
-    else if (metricKey === "tables") score = dMetric * 5000 + absNet * 0.01;
     else if (metricKey === "fixRate") score = dMetric * 150 + (cur.isFix ? 80 : 0);
-    if (cur.net < -250) score += 900;
-    if (score > 0) scored.push({ localIdx: i, c: cur, score, x: xAt(cur, i) });
+    if (cur.net < -250) score += 600;
+    if (score > 0) scored.push({ localIdx: i, c: cur, prev, score, x: xAt(cur, i) });
   }
-  // Always try to include latest valid point
   for (let i = list.length - 1; i >= 0; i--) {
     const c = list[i];
     if (state.authorFilter && c.a !== state.authorFilter) continue;
     if (c[metricKey] === null) continue;
-    scored.push({ localIdx: i, c, score: 999999, x: xAt(c, i) });
+    const prev = i > 0 ? list[i - 1] : null;
+    scored.push({ localIdx: i, c, prev, score: 999999, x: xAt(c, i) });
     break;
   }
   scored.sort((a, b) => b.score - a.score);
@@ -920,9 +1095,8 @@ function pickAvatarPins(list, metricKey, xAt, minDistPx = 96) {
     if (picked.every(p => Math.abs(p.x - item.x) >= minDistPx)) {
       picked.push(item);
     }
-    if (picked.length >= 10) break;
+    if (picked.length >= 12) break;
   }
-  picked.sort((a, b) => a.localIdx - b.localIdx);
   return picked;
 }
 
@@ -967,14 +1141,13 @@ function renderAll() {
     state.selectedIdx = maxGlobal;
   }
 
-  // Latest & first non-null for sparse metrics
   const measuredInWindow = list.filter(c => c.testSec !== null);
   const latestMeasured = measuredInWindow[measuredInWindow.length - 1] || null;
   const firstMeasured = measuredInWindow[0] || null;
 
   // 1. KPI Strip
   const strip = document.getElementById("kpiStrip");
-  strip.innerHTML = METRICS.map(m => {
+  strip.innerHTML = KPI_METRICS.map(m => {
     let curVal = latest[m.key];
     let diff = null;
     if (m.sparse) {
@@ -983,9 +1156,9 @@ function renderAll() {
         ? Number((latestMeasured[m.key] - firstMeasured[m.key]).toFixed(1))
         : null;
     } else {
-      diff = Number((curVal - first[m.key]).toFixed(1));
+      diff = Number((curVal - first[m.key]).toFixed(2));
     }
-    const isSel = state.metric === m.key;
+    const isSel = state.metric === m.key || (m.key === "complexity" && FACTOR_KEYS.has(state.metric));
     const isCmp = state.compare === m.key;
     const warn = m.threshold && curVal !== null && curVal >= m.threshold;
     return `
@@ -1018,15 +1191,37 @@ function renderAll() {
     });
   });
 
+  // 2. Complexity factor drill-down bar
+  const factorBar = document.getElementById("factorBar");
+  const showFactors = FACTOR_KEYS.has(state.metric);
+  factorBar.classList.toggle("is-show", showFactors);
+  if (showFactors) {
+    factorBar.innerHTML = COMPLEXITY_FACTORS.map(f => {
+      const active = state.metric === f.key;
+      return `
+        <button class="factor-btn ${active ? "is-active" : ""}" data-factor="${f.key}">
+          <span>${f.short}</span>
+          <span class="factor-val mono">${f.fmt(latest[f.key])}</span>
+        </button>
+      `;
+    }).join("");
+    factorBar.querySelectorAll("[data-factor]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.metric = btn.dataset.factor;
+        renderAll();
+      });
+    });
+  }
+
   document.getElementById("toggleAvatars").classList.toggle("is-on", state.showAvatars);
   const cmpBtn = document.getElementById("toggleCompare");
   cmpBtn.classList.toggle("is-on", Boolean(state.compare));
   cmpBtn.innerHTML = state.compare
-    ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg> 对比：${METRIC_MAP[state.compare].name}`
+    ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg> 对比：${ALL_METRICS[state.compare].name}`
     : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg> 叠加对比`;
 
-  const m1 = METRIC_MAP[state.metric];
-  const m2 = state.compare ? METRIC_MAP[state.compare] : null;
+  const m1 = ALL_METRICS[state.metric];
+  const m2 = state.compare ? ALL_METRICS[state.compare] : null;
   document.getElementById("chartTitle").textContent = m2 ? `${m1.name} vs ${m2.name}` : m1.name;
   document.getElementById("chartSub").textContent = m1.desc
     + (m1.sparse ? ` · 窗口内实测 ${measuredInWindow.length} 次` : "")
@@ -1048,7 +1243,7 @@ function drawHeroChart(list, m1, m2) {
   const tooltip = document.getElementById("tooltip");
   const W = Math.max(320, stage.clientWidth || 960);
   const H = 328;
-  const padL = 56, padR = m2 ? 56 : 24, padT = 46, padB = 34;
+  const padL = 58, padR = m2 ? 56 : 24, padT = 46, padB = 34;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -1071,8 +1266,11 @@ function drawHeroChart(list, m1, m2) {
 
   let min1 = Math.min(...valid1.map(p => p.v));
   let max1 = Math.max(...valid1.map(p => p.v));
-  if (m1.threshold) max1 = Math.max(max1, m1.threshold * 1.05);
-  if (min1 === max1) { min1 -= 1; max1 += 1; }
+  if (m1.threshold) {
+    max1 = Math.max(max1, m1.threshold * 1.04);
+    min1 = Math.min(min1, m1.threshold * 0.96);
+  }
+  if (min1 === max1) { min1 -= 0.5; max1 += 0.5; }
   const padY1 = (max1 - min1) * 0.13;
   min1 = Math.max(0, min1 - padY1);
   max1 = max1 + padY1;
@@ -1082,7 +1280,6 @@ function drawHeroChart(list, m1, m2) {
   const linePath1 = validPts1.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
   const areaPath1 = `${linePath1} L${validPts1[validPts1.length - 1].x.toFixed(1)},${(padT + innerH).toFixed(1)} L${validPts1[0].x.toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
 
-  // Map every localIdx to an x (and y if measured else interpolated for crosshair)
   const ptByLocal = list.map((c, idx) => {
     const x = xAt(c, idx);
     const v = c[m1.key];
@@ -1096,7 +1293,7 @@ function drawHeroChart(list, m1, m2) {
     if (valid2.length > 0) {
       min2 = Math.min(...valid2.map(p => p.v));
       max2 = Math.max(...valid2.map(p => p.v));
-      if (min2 === max2) { min2 -= 1; max2 += 1; }
+      if (min2 === max2) { min2 -= 0.5; max2 += 0.5; }
       const padY2 = (max2 - min2) * 0.13;
       min2 = Math.max(0, min2 - padY2);
       max2 = max2 + padY2;
@@ -1110,11 +1307,13 @@ function drawHeroChart(list, m1, m2) {
     const frac = t / 4;
     const y = padT + innerH * (1 - frac);
     const v = min1 + (max1 - min1) * frac;
+    const vDisp = m1.key === "complexity" ? v : Math.round(v);
     gridHtml += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${gridStroke}" stroke-dasharray="${t === 0 ? "" : "2,3"}" />`;
-    gridHtml += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${axisInk}" font-size="11" class="mono">${m1.fmtShort(Math.round(v))}</text>`;
+    gridHtml += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${axisInk}" font-size="11" class="mono">${m1.fmtShort(vDisp)}</text>`;
     if (m2 && linePath2) {
       const v2 = min2 + (max2 - min2) * frac;
-      gridHtml += `<text x="${W - padR + 8}" y="${(y + 4).toFixed(1)}" text-anchor="start" fill="${m2.color}" font-size="11" opacity="0.82" class="mono">${m2.fmtShort(Math.round(v2))}</text>`;
+      const v2Disp = m2.key === "complexity" ? v2 : Math.round(v2);
+      gridHtml += `<text x="${W - padR + 8}" y="${(y + 4).toFixed(1)}" text-anchor="start" fill="${m2.color}" font-size="11" opacity="0.82" class="mono">${m2.fmtShort(v2Disp)}</text>`;
     }
   }
 
@@ -1133,8 +1332,8 @@ function drawHeroChart(list, m1, m2) {
     const ty = y1At(m1.threshold);
     threshHtml = `
       <line x1="${padL}" y1="${ty.toFixed(1)}" x2="${W - padR}" y2="${ty.toFixed(1)}" stroke="#d94343" stroke-width="1.2" stroke-dasharray="5,4" opacity="0.72" />
-      <rect x="${W - padR - 86}" y="${(ty - 19).toFixed(1)}" width="84" height="16" rx="4" fill="rgba(217,67,67,0.12)" />
-      <text x="${W - padR - 44}" y="${(ty - 7).toFixed(1)}" text-anchor="middle" fill="#d94343" font-size="10.5" font-weight="600">${m1.thresholdLabel}</text>
+      <rect x="${W - padR - 88}" y="${(ty - 19).toFixed(1)}" width="86" height="16" rx="4" fill="rgba(217,67,67,0.12)" />
+      <text x="${W - padR - 45}" y="${(ty - 7).toFixed(1)}" text-anchor="middle" fill="#d94343" font-size="10.5" font-weight="600">${m1.thresholdLabel}</text>
     `;
   }
 
@@ -1153,6 +1352,8 @@ function drawHeroChart(list, m1, m2) {
       if (pt.y === null) continue;
       if (state.authorFilter && c.a === state.authorFilter) {
         dotsHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.2" fill="${a.color}" stroke="${pinBg}" stroke-width="1.2" />`;
+      } else if (i > 0 && m1.higherIsWorse && c[m1.key] < list[i - 1][m1.key] && (m1.key === "complexity" ? list[i - 1].complexity - c.complexity >= 0.02 : true)) {
+        dotsHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.2" fill="#0f7b6c" stroke="${pinBg}" stroke-width="1.2" />`;
       } else if (c.net < -300) {
         dotsHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3" fill="#0f7b6c" stroke="${pinBg}" stroke-width="1.2" />`;
       }
@@ -1167,33 +1368,29 @@ function drawHeroChart(list, m1, m2) {
   `;
   let pinsHtml = "";
   if (state.showAvatars && W >= 480) {
-    const pins = pickAvatarPins(list, m1.key, xAt, 64);
+    const pins = pickAvatarPins(list, m1.key, xAt, 56);
     const placedBoxes = [];
-    // Prioritize highest-score pins (latest commit always first), then check actual clamped pill rects for zero overlap
     const byPriority = [...pins].sort((a, b) => b.score - a.score);
     const accepted = [];
     for (const p of byPriority) {
       const a = AUTHOR_MAP[p.c.a] || { name: p.c.a, color: "#666", initials: "?", avatar: "" };
       const pt = ptByLocal[p.localIdx];
       if (pt.y === null) continue;
-      const valLabel = m1.sparse
-        ? `${a.name} ${fmtSec(p.c.testSec)}`
-        : `${a.name} ${Math.abs(p.c.net) >= 1000 ? (p.c.net > 0 ? "+" : "") + (p.c.net / 1000).toFixed(1) + "k" : (p.c.net > 0 ? "+" : "") + p.c.net}`;
-      const pillW = Math.max(76, measurePillWidth(valLabel));
+      const { text: valLabel, isGood } = pinLabelFor(m1, p.c, p.prev, a);
+      const pillW = Math.max(78, measurePillWidth(valLabel));
       let pillX = pt.x - pillW / 2;
       if (pillX < padL + 2) pillX = padL + 2;
       if (pillX + pillW > W - padR - 2) pillX = W - padR - 2 - pillW;
       const x0 = pillX - 6, x1 = pillX + pillW + 6;
       if (placedBoxes.some(([b0, b1]) => !(x1 < b0 || x0 > b1))) continue;
       placedBoxes.push([x0, x1]);
-      accepted.push({ p, a, pt, valLabel, pillW, pillX });
+      accepted.push({ p, a, pt, valLabel, isGood, pillW, pillX });
     }
     accepted.sort((u, v) => u.p.localIdx - v.p.localIdx);
-    accepted.forEach(({ p, a, pt, valLabel, pillW, pillX }, k) => {
+    accepted.forEach(({ p, a, pt, valLabel, isGood, pillW, pillX }, k) => {
       const px = pt.x, py = pt.y;
       const pinY = Math.max(19, Math.min(py - 28, padT + innerH - 36));
-      const isSlim = p.c.net < -250;
-      const ringColor = isSlim ? "#0f7b6c" : a.color;
+      const ringColor = isGood ? "#0f7b6c" : a.color;
       const avCx = pillX + 12;
       const clipId = `clip-a-${k}`;
       defsHtml += `<clipPath id="${clipId}"><circle cx="${avCx.toFixed(1)}" cy="${pinY.toFixed(1)}" r="9" /></clipPath>`;
@@ -1205,7 +1402,7 @@ function drawHeroChart(list, m1, m2) {
           <circle cx="${avCx.toFixed(1)}" cy="${pinY.toFixed(1)}" r="9" fill="${a.color}" />
           <text x="${avCx.toFixed(1)}" y="${(pinY + 3.4).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="8.8" font-weight="600">${escapeHtml(a.initials)}</text>
           ${a.avatar ? `<image href="${a.avatar}" x="${(avCx - 9).toFixed(1)}" y="${(pinY - 9).toFixed(1)}" width="18" height="18" clip-path="url(#${clipId})" preserveAspectRatio="xMidYMid slice" />` : ""}
-          <text x="${(pillX + 25).toFixed(1)}" y="${(pinY + 3.6).toFixed(1)}" fill="${isSlim ? greenInk : inkStrong}" font-size="10.5" font-weight="600" class="num">${escapeHtml(valLabel)}</text>
+          <text x="${(pillX + 25).toFixed(1)}" y="${(pinY + 3.6).toFixed(1)}" fill="${isGood ? greenInk : inkStrong}" font-size="10.5" font-weight="600" class="num">${escapeHtml(valLabel)}</text>
         </g>
       `;
     });
@@ -1327,11 +1524,28 @@ function drawHeroChart(list, m1, m2) {
 
     const a = AUTHOR_MAP[c.a] || { name: c.a };
     const dm1 = (prev && c[m1.key] !== null && prev[m1.key] !== null)
-      ? Number((c[m1.key] - prev[m1.key]).toFixed(1))
+      ? Number((c[m1.key] - prev[m1.key]).toFixed(2))
       : null;
-    const timingExtra = c.testSec !== null
-      ? `<div class="tt-kv"><span class="tt-k">Go / Web</span><span class="tt-v mono">${fmtSec(c.goTestSec)} / ${fmtSec(c.webTestSec)}</span></div>`
-      : `<div class="tt-kv"><span class="tt-k">测试 / 巨石</span><span class="tt-v mono">${c.tests} / ${c.bigFiles}</span></div>`;
+
+    let extraRows = "";
+    if (FACTOR_KEYS.has(m1.key)) {
+      extraRows = `
+        <div class="tt-kv"><span class="tt-k">加权文件 / 规则</span><span class="tt-v mono">${c.wFileLoc}行 / ${c.bootKB}KB</span></div>
+        <div class="tt-kv"><span class="tt-k">长函数 / 跨包边</span><span class="tt-v mono">${c.longFuncs} / ${c.coupling}</span></div>
+        <div class="tt-kv"><span class="tt-k">本次工作集</span><span class="tt-v mono">${c.wsKB} KB (~${c.cogTokK}k tok)</span></div>
+        <div class="tt-kv"><span class="tt-k">本次增删</span><span class="tt-v mono" style="color:${c.net >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">+${c.add} / -${c.del}</span></div>
+      `;
+    } else {
+      const fourth = c.testSec !== null
+        ? `<div class="tt-kv"><span class="tt-k">Go / Web</span><span class="tt-v mono">${fmtSec(c.goTestSec)} / ${fmtSec(c.webTestSec)}</span></div>`
+        : `<div class="tt-kv"><span class="tt-k">复杂度</span><span class="tt-v mono">${c.complexity.toFixed(2)}x (~${c.cogTokK}k)</span></div>`;
+      extraRows = `
+        <div class="tt-kv"><span class="tt-k">${m1.name}</span><span class="tt-v mono">${m1.fmt(c[m1.key])}${dm1 !== null ? ` (${m1.fmtDelta(dm1)})` : ""}</span></div>
+        <div class="tt-kv"><span class="tt-k">本次增删</span><span class="tt-v mono" style="color:${c.net >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">+${c.add} / -${c.del}</span></div>
+        <div class="tt-kv"><span class="tt-k">触碰范围</span><span class="tt-v mono">${c.files} 文件 · ${c.mods} 模块</span></div>
+        ${fourth}
+      `;
+    }
 
     tooltip.innerHTML = `
       <div class="tt-top">
@@ -1340,21 +1554,16 @@ function drawHeroChart(list, m1, m2) {
         <span class="tt-meta mono">#${c.i} · ${c.h} · ${fmtDate(c.ts, true)}</span>
       </div>
       <div class="tt-subj">${escapeHtml(c.s)}</div>
-      <div class="tt-grid">
-        <div class="tt-kv"><span class="tt-k">${m1.name}</span><span class="tt-v mono">${m1.fmt(c[m1.key])}${dm1 !== null ? ` (${m1.fmtDelta(dm1)})` : ""}</span></div>
-        <div class="tt-kv"><span class="tt-k">本次增删</span><span class="tt-v mono" style="color:${c.net >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">+${c.add} / -${c.del}</span></div>
-        <div class="tt-kv"><span class="tt-k">触碰范围</span><span class="tt-v mono">${c.files} 文件 · ${c.mods} 模块</span></div>
-        ${timingExtra}
-      </div>
+      <div class="tt-grid">${extraRows}</div>
     `;
     tooltip.classList.add("is-show");
     const rect = stage.getBoundingClientRect();
     const xPct = pt.x / W;
     let left = xPct * rect.width + 14;
-    if (left + 312 > rect.width) left = xPct * rect.width - 318;
+    if (left + 324 > rect.width) left = xPct * rect.width - 330;
     tooltip.style.left = Math.max(8, left) + "px";
     const anchorY = pt.y !== null ? pt.y : padT + innerH / 2;
-    tooltip.style.top = Math.max(6, Math.min(anchorY - 24, H - 146)) + "px";
+    tooltip.style.top = Math.max(6, Math.min(anchorY - 24, H - 150)) + "px";
   });
 
   hit.addEventListener("mouseleave", () => {
@@ -1366,6 +1575,16 @@ function drawHeroChart(list, m1, m2) {
 function renderInspector(list) {
   const el = document.getElementById("inspector");
   const repoBase = `https://github.com/${DATA.repo}`;
+  const inspList = [
+    ALL_METRICS.complexity,
+    ALL_METRICS.wFileLoc,
+    ALL_METRICS.total,
+    ALL_METRICS.tests,
+    ALL_METRICS.bigFiles,
+    ALL_METRICS.tables,
+    ALL_METRICS.fixRate,
+  ];
+
   if (state.brush) {
     const c0 = DATA.commits[state.brush.startGlobalIdx];
     const c1 = DATA.commits[state.brush.endGlobalIdx];
@@ -1386,10 +1605,10 @@ function renderInspector(list) {
         <button class="pill-btn" id="clearBrush">清除框选</button>
       </div>
       <div class="insp-deltas">
-        ${METRICS.map(m => {
+        ${inspList.map(m => {
           const v0 = c0[m.key], v1 = c1[m.key];
-          const d = (v0 !== null && v1 !== null) ? Number((v1 - v0).toFixed(1)) : null;
-          return `<div class="delta-chip"><span class="dk">${m.name}</span><span class="dv mono">${m.fmt(v0)} → ${m.fmt(v1)}</span>${deltaBadge(m, d)}</div>`;
+          const d = (v0 !== null && v1 !== null) ? Number((v1 - v0).toFixed(2)) : null;
+          return `<div class="delta-chip"><span class="dk">${m.short || m.name}</span><span class="dv mono">${m.fmt(v0)} → ${m.fmt(v1)}</span>${deltaBadge(m, d)}</div>`;
         }).join("")}
       </div>
     `;
@@ -1416,7 +1635,7 @@ function renderInspector(list) {
       <a class="mono" style="font-size:12px;color:var(--ink-3);" href="${repoBase}/commit/${c.hash}" target="_blank" rel="noopener" title="在 GitHub 查看该次提交 diff">#${c.i} · ${c.h} · ${fmtDate(c.ts, true)} ↗</a>
       <a class="insp-title" href="${repoBase}/commit/${c.hash}" target="_blank" rel="noopener">${escapeHtml(c.s)}</a>
       <span class="badge ${c.net < 0 ? "badge-green" : "badge-blue"} mono">+${c.add} / -${c.del}</span>
-      <span class="badge badge-neutral mono">${c.files} 文件 · ${c.mods} 模块</span>
+      <span class="badge badge-neutral mono">${c.files} 文件 · 工作集 ${c.wsKB} KB</span>
       ${ciLink}
       <div class="insp-nav">
         <button class="icon-btn" id="prevCommit" ${state.selectedIdx <= minGlobal ? "disabled" : ""} title="上一条 commit (←)">
@@ -1428,15 +1647,11 @@ function renderInspector(list) {
       </div>
     </div>
     <div class="insp-deltas">
-      ${METRICS.map(m => {
+      ${inspList.map(m => {
         const curV = c[m.key];
-        let prevV = prev[m.key];
-        if (m.sparse && curV !== null) {
-          const prevM = findPrevMeasured(DATA.commits, state.selectedIdx, m.key);
-          prevV = prevM ? prevM[m.key] : null;
-        }
-        const d = (curV !== null && prevV !== null) ? Number((curV - prevV).toFixed(1)) : null;
-        return `<div class="delta-chip"><span class="dk">${m.name}</span><span class="dv mono">${m.fmt(curV)}</span>${deltaBadge(m, d)}</div>`;
+        const prevV = prev[m.key];
+        const d = (curV !== null && prevV !== null) ? Number((curV - prevV).toFixed(2)) : null;
+        return `<div class="delta-chip"><span class="dk">${m.short || m.name}</span><span class="dv mono">${m.fmt(curV)}</span>${deltaBadge(m, d)}</div>`;
       }).join("")}
     </div>
   `;
@@ -1450,39 +1665,78 @@ function renderInspector(list) {
 
 function renderBottomTables(list) {
   const repoBase = `https://github.com/${DATA.repo}`;
-  const maxLoc = DATA.topBigFiles[0]?.loc || 1;
-  document.getElementById("bigCount").textContent = `共 ${DATA.commits[DATA.commits.length - 1].bigFiles} 个文件 ≥ 1,000 行`;
-  document.getElementById("bigFiles").innerHTML = DATA.topBigFiles.slice(0, 12).map(f => {
-    const pct = Math.round((f.loc / maxLoc) * 100);
-    const danger = f.loc >= 3000;
-    return `
-      <a class="clean-row" href="${repoBase}/blob/${DATA.branch || "main"}/${encodeURI(f.path)}" target="_blank" rel="noopener">
-        <span class="badge ${f.kind === "Go" ? "badge-blue" : "badge-purple"}">${f.kind}</span>
-        <span class="file-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
-        <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${danger ? "var(--danger)" : "var(--amber)"}"></div></div>
-        <span class="loc-num mono" style="color:${danger ? "var(--danger-ink)" : "var(--ink-strong)"}">${f.loc.toLocaleString("zh-CN")}</span>
-      </a>
-    `;
-  }).join("");
+  const latest = DATA.commits[DATA.commits.length - 1];
 
+  // Update left card tabs
+  document.querySelectorAll("#leftListTabs [data-ltab]").forEach(btn => {
+    btn.classList.toggle("is-active", btn.dataset.ltab === state.leftTab);
+  });
+
+  const leftSub = document.getElementById("leftListSub");
+  const leftBody = document.getElementById("leftListBody");
+
+  if (state.leftTab === "hotspots") {
+    const spots = DATA.complexityHotspots || [];
+    const maxScore = spots[0]?.score || 1;
+    leftSub.textContent = `Go 长函数 ${latest.longFuncs} 个 · 跨包 ${latest.coupling} 边`;
+    leftBody.innerHTML = spots.map(h => {
+      const pct = Math.round((h.score / maxScore) * 100);
+      const isGo = h.kind.startsWith("Go");
+      const href = `${repoBase}/blob/${DATA.branch || "main"}/${encodeURI(h.path)}${h.line > 1 ? `#L${h.line}` : ""}`;
+      return `
+        <a class="clean-row" href="${href}" target="_blank" rel="noopener">
+          <span class="badge ${isGo ? "badge-blue" : "badge-purple"}">${escapeHtml(h.kind)}</span>
+          <div class="file-main">
+            <span class="file-path" title="${escapeHtml(h.path)}">${escapeHtml(h.path)}</span>
+            ${isGo ? `<span class="file-sym">${escapeHtml(h.label)}</span>` : ""}
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${h.severity === "high" ? "var(--danger)" : "var(--amber)"}"></div></div>
+          <span class="loc-num mono" style="color:${h.severity === "high" ? "var(--danger-ink)" : "var(--ink-strong)"}">${escapeHtml(h.metric)}</span>
+        </a>
+      `;
+    }).join("");
+  } else {
+    const maxLoc = DATA.topBigFiles[0]?.loc || 1;
+    leftSub.textContent = `共 ${latest.bigFiles} 个文件 ≥ 1,000 行`;
+    leftBody.innerHTML = DATA.topBigFiles.slice(0, 12).map(f => {
+      const pct = Math.round((f.loc / maxLoc) * 100);
+      const danger = f.loc >= 3000;
+      return `
+        <a class="clean-row" href="${repoBase}/blob/${DATA.branch || "main"}/${encodeURI(f.path)}" target="_blank" rel="noopener">
+          <span class="badge ${f.kind === "Go" ? "badge-blue" : "badge-purple"}">${f.kind}</span>
+          <div class="file-main">
+            <span class="file-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${danger ? "var(--danger)" : "var(--amber)"}"></div></div>
+          <span class="loc-num mono" style="color:${danger ? "var(--danger-ink)" : "var(--ink-strong)"}">${f.loc.toLocaleString("zh-CN")} 行</span>
+        </a>
+      `;
+    }).join("");
+  }
+
+  // Right card: Author ledger over current window (including complexity delta contribution!)
   const stats = {};
-  DATA.authors.forEach(a => { stats[a.id] = { id: a.id, commits: 0, add: 0, del: 0, net: 0, slim: 0, fixes: 0 }; });
-  list.forEach(c => {
+  DATA.authors.forEach(a => { stats[a.id] = { id: a.id, commits: 0, net: 0, slim: 0, fixes: 0, dComplex: 0 }; });
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
     const s = stats[c.a];
-    if (!s) return;
+    if (!s) continue;
     s.commits++;
-    s.add += c.add;
-    s.del += c.del;
     s.net += c.net;
     if (c.net < -80) s.slim++;
     if (c.isFix) s.fixes++;
-  });
+    const prevGlobal = c.i >= 2 ? DATA.commits[c.i - 2] : null;
+    if (prevGlobal) {
+      s.dComplex += (c.complexity - prevGlobal.complexity);
+    }
+  }
   const rows = Object.values(stats).filter(s => s.commits > 0).sort((a, b) => b.commits - a.commits);
   const ledger = document.getElementById("authorLedger");
   ledger.innerHTML = rows.map(s => {
     const a = AUTHOR_MAP[s.id];
     const fixPct = s.commits ? Math.round((s.fixes / s.commits) * 100) : 0;
     const isActive = state.authorFilter === s.id;
+    const dc = Number(s.dComplex.toFixed(2));
     return `
       <div class="author-row ${isActive ? "is-active" : ""}" data-aid="${s.id}">
         ${avatarHtml(s.id, "av-lg")}
@@ -1491,6 +1745,10 @@ function renderBottomTables(list) {
           <div class="author-sub mono">${s.commits} 次提交 · 减法瘦身 ${s.slim} 次</div>
         </div>
         <div class="author-stats">
+          <div class="stat-col">
+            <span class="sv mono" style="color:${dc > 0.01 ? "var(--danger-ink)" : dc < -0.01 ? "var(--green-ink)" : "var(--ink-strong)"}">${dc > 0 ? "+" : ""}${dc.toFixed(2)}x</span>
+            <span class="sk">复杂度影响</span>
+          </div>
           <div class="stat-col">
             <span class="sv mono" style="color:${s.net >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">${s.net >= 0 ? "+" : ""}${(s.net / 1000).toFixed(1)}k</span>
             <span class="sk">净增代码</span>
@@ -1519,7 +1777,6 @@ function initWithData(payload) {
   renderAll();
 }
 
-// Theme initialization (default quiet light)
 try {
   const saved = localStorage.getItem("clowder-health-theme");
   if (saved === "dark") document.documentElement.dataset.theme = "dark";
@@ -1556,8 +1813,15 @@ document.getElementById("toggleAvatars").addEventListener("click", () => {
 });
 
 document.getElementById("toggleCompare").addEventListener("click", () => {
-  state.compare = state.compare ? null : (state.metric === "tests" ? "total" : "tests");
+  state.compare = state.compare ? null : (state.metric === "tests" ? "complexity" : "tests");
   renderAll();
+});
+
+document.querySelectorAll("#leftListTabs [data-ltab]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.leftTab = btn.dataset.ltab;
+    renderAll();
+  });
 });
 
 window.addEventListener("keydown", (e) => {
@@ -1576,7 +1840,6 @@ window.addEventListener("keydown", (e) => {
 
 window.addEventListener("resize", () => renderAll());
 
-// Boot immediately from inline snapshot, then opportunistically refresh live metrics.json over HTTP(S)
 initWithData(INLINE_DATA);
 if (location.protocol === "http:" || location.protocol === "https:") {
   fetch("./metrics.json", { cache: "no-cache" })
