@@ -1,4 +1,4 @@
-.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report deploy-health
+.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -178,8 +178,3 @@ health-ratchet:
 # Generate local anti-rot health monitor page (with real Git history + CI test timings) into dist/health/.
 health-report:
 	node scripts/health/collect.mjs --out dist/health --ci-cache "$(HOME)/.cache/clowder-health/ci-cache.json"
-
-# Generate and atomically deploy the anti-rot health monitor to https://clowder.shrc.babelgo.cn/health/.
-# Usage: make deploy-health [RELAY_HOST=shanghaigo] [SKIP_CI=1]
-deploy-health:
-	bash scripts/health/deploy.sh "$(RELAY_HOST)"

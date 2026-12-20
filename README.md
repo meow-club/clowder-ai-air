@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-b85f2e" alt="Platform: macOS | Windows | Linux" />
   <img src="https://img.shields.io/badge/local--first-Go%20%2B%20SQLite-b85f2e" alt="Local-First: Go + SQLite" />
   <a href="https://linux.do/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/LINUX%20DO-Community-b85f2e" alt="LINUX DO Community" /></a>
-  <a href="https://clowder.shrc.babelgo.cn/health/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/anti--rot-live%20dashboard-b85f2e" alt="Anti-Rot Live Dashboard" /></a>
+  <a href="https://meow-club.github.io/clowder-ai-air/health/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/anti--rot-live%20dashboard-b85f2e" alt="Anti-Rot Live Dashboard" /></a>
 </p>
 
 <p align="center">
