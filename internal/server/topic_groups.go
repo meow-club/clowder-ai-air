@@ -51,6 +51,15 @@ func (s *Server) handleTopicGroups(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, err)
 		return
 	}
+	if apply {
+		id := r.PathValue("id")
+		s.suggestMu.Lock()
+		if t := s.suggestTasks[id]; t != nil && (t.Status == "done" || t.Status == "partial_error") {
+			delete(s.suggestTasks, id)
+			s.publishSuggestion(suggestProgress{ProjectID: id, RunID: t.RunID, Status: "idle"})
+		}
+		s.suggestMu.Unlock()
+	}
 	if s.engine != nil {
 		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_groups_changed", Data: result})
 	}

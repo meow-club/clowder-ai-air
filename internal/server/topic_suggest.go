@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,8 +18,11 @@ import (
 )
 
 type groupOptions struct {
-	Scope, Mode, Granularity, AgentID string
-	Resume                            bool
+	Scope       string `json:"scope"`
+	Mode        string `json:"mode"`
+	Granularity string `json:"granularity"`
+	AgentID     string `json:"agentId"`
+	Resume      bool   `json:"resume"`
 }
 type groupCandidate struct {
 	ID      string `json:"id"`
@@ -209,7 +213,7 @@ func (s *Server) suggestTopicGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	if opts.AgentID == "" {
 		for _, a := range agents {
-			if a.IsCallable() && slices.Contains([]string{"low", "minimal", "none"}, a.ReasoningEffort) {
+			if a.IsCallable() && slices.Contains([]string{"low", "minimal", "none", "off"}, a.ReasoningEffort) {
 				opts.AgentID = a.ID
 				break
 			}
@@ -243,6 +247,7 @@ func (s *Server) suggestTopicGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 type suggestProgress struct {
+	RunID     string `json:"runId"`
 	ProjectID string `json:"projectId"`
 	AgentID   string `json:"agentId"`
 	Status    string `json:"status"`
@@ -265,11 +270,12 @@ type suggestResult struct {
 }
 type suggestTask struct {
 	suggestResult
-	items     []groupCandidate
-	names     []string
-	lo, limit int
-	started   time.Time
-	cancel    context.CancelFunc
+	items      []groupCandidate
+	names      []string
+	lo, limit  int
+	started    time.Time
+	successful time.Duration
+	cancel     context.CancelFunc
 }
 
 func (s *Server) stopSuggestions() {
@@ -367,6 +373,7 @@ func (s *Server) startSuggestion(w http.ResponseWriter, r *http.Request, o group
 	if old != nil {
 		old.cancel()
 	}
+	t.RunID = uuid.NewString()
 	t.AgentID = a.ID
 	t.Options.AgentID = a.ID
 	t.Status = "running"
@@ -404,6 +411,7 @@ func (s *Server) startSuggestion(w http.ResponseWriter, r *http.Request, o group
 			}
 		}
 		for v.Completed < v.Batches {
+			batchStart := time.Now()
 			left := v.Batches - v.Completed
 			batch := t.items[v.Processed : v.Processed+(v.Total-v.Processed+left-1)/left]
 			var input []map[string]any
@@ -439,10 +447,11 @@ func (s *Server) startSuggestion(w http.ResponseWriter, r *http.Request, o group
 				rows, err = groupPreview(raw, batch, names, limit, v.Options.Mode == "existing_only", v.Other)
 				if err != nil {
 					v.Code = "parse_failed"
-					v.Message = "建议格式无效，请重试"
+					v.Message = "Invalid grouping response"
 				}
 			}
 			if err != nil {
+				v.ETA = nil
 				v.Status = "error"
 				if v.Completed > 0 {
 					v.Status = "partial_error"
@@ -450,7 +459,7 @@ func (s *Server) startSuggestion(w http.ResponseWriter, r *http.Request, o group
 				if v.Code == "" {
 					v.Code, v.Message, v.Detail = suggestionError(err)
 				} else {
-					v.Detail = "Invalid grouping JSON or no valid indices"
+					v.Detail = truncateFeedbackRunes(redactSingleLineFeedback(err.Error()), 400)
 				}
 				update(v.Stage)
 				return v
@@ -464,10 +473,11 @@ func (s *Server) startSuggestion(w http.ResponseWriter, r *http.Request, o group
 			}
 			v.Rows = append(v.Rows, rows...)
 			v.Processed += len(batch)
+			t.successful += time.Since(batchStart)
 			v.Completed++
 			if v.Completed < v.Batches {
-				ms := time.Since(t.started).Milliseconds()
-				estimateAt = ms + (ms*int64(v.Batches-v.Completed)+int64(v.Completed)/2)/int64(v.Completed)
+				ms := t.successful.Milliseconds()
+				estimateAt = time.Since(t.started).Milliseconds() + (ms*int64(v.Batches-v.Completed)+int64(v.Completed)/2)/int64(v.Completed)
 			}
 		}
 		v.Status = "done"
@@ -493,17 +503,22 @@ func (s *Server) startSuggestion(w http.ResponseWriter, r *http.Request, o group
 }
 
 func suggestionError(err error) (string, string, string) {
+	const limit = 400
+	detail := truncateFeedbackRunes(redactSingleLineFeedback(err.Error()), limit)
+	if errors.Is(err, errIsolatedAccount) {
+		return "auth_or_quota", "Account unavailable", detail
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout", "本批整理超时，请换用轻量成员或重试", "context deadline exceeded"
+		return "timeout", "Grouping timed out", detail
 	}
 	k := engine.ClassifyRuntimeError(err, "").Kind
 	switch k {
 	case engine.ErrorKindAuth, engine.ErrorKindQuotaExhausted, engine.ErrorKindRateLimit:
-		return "auth_or_quota", "请检查成员登录状态与可用额度", string(k)
+		return "auth_or_quota", "Check account access and quota", detail
 	case engine.ErrorKindInvalidModel, engine.ErrorKindPermission:
-		return "agent_unavailable", "当前成员或模型不可用", string(k)
+		return "agent_unavailable", "Member or model unavailable", detail
 	case engine.ErrorKindTransient:
-		return "network", "连接暂时中断，请重试", string(k)
+		return "network", "Connection interrupted", detail
 	}
-	return "runner_error", "成员运行失败，请重试或更换成员", fmt.Sprintf("%T (%s)", err, k)
+	return "runner_error", "Member run failed", detail
 }

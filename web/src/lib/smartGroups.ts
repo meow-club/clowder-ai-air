@@ -72,7 +72,7 @@ export function previewNames(
 }
 
 type Member = import("./api").Agent;
-export const lightMember = (a: Member) => /^(low|minimal|none)$/.test(a.reasoningEffort ?? "");
+export const lightMember = (a: Member) => /^(low|minimal|none|off)$/.test(a.reasoningEffort ?? "");
 export const heavyMember = (a: Member) => /^(high|xhigh|max|ultra)$/.test(a.reasoningEffort ?? "");
 export function suggestMember(ready: Member[], saved: string | null) {
   return ready.find(a => a.id === saved) ?? ready.find(lightMember) ??

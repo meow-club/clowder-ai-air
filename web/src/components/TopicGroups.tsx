@@ -1,6 +1,6 @@
 import { SmartGroups, type SmartContext } from "./SmartGroups";
 import { selectedGroupTopics } from "../lib/sidebarView";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -43,7 +43,25 @@ export function useTopicGroups(
   const { L } = useI18n();
   const [smart, setSmart] = useState<Project>();
   const [tasks, setTasks] = useState<Record<string, SuggestTask>>({});
+  const versions = useRef(new Map<string, number>()).current;
+  function advance(id: string) {
+    const n = (versions.get(id) ?? 0) + 1;
+    versions.set(id, n);
+    return n;
+  }
+  async function openSmart(project: Project) {
+    const id = project.id;
+    const n = advance(id);
+    try {
+      const v = await api.getSuggestGroupsStatus(id);
+      if (versions.get(id) === n) update(id, v);
+      setSmart(project);
+    } catch (e) {
+      setToast({ text: String(e) });
+    }
+  }
   function update(id: string, v?: SuggestTask) {
+    advance(id);
     setTasks((prev) => {
       const next = { ...prev };
       if (!v || v.status === "canceled" || v.status === "idle") delete next[id];
@@ -56,10 +74,9 @@ export function useTopicGroups(
     .join(",");
   useEffect(() => {
     let live = true;
-    const versions = new Map<string, number>();
+
     function refresh(id: string) {
-      const n = (versions.get(id) ?? 0) + 1;
-      versions.set(id, n);
+      const n = advance(id);
       api
         .getSuggestGroupsStatus(id)
         .then((v) => {
@@ -481,7 +498,7 @@ export function useTopicGroups(
               {!name &&
                 button(L("智能分组", "Smart groups"), () => {
                   open();
-                  setSmart(project);
+                  void openSmart(project);
                 })}
             </>
           )}
@@ -531,7 +548,22 @@ export function useTopicGroups(
       const v = tasks[project.id];
       if (!v) return null;
       return (
-        <button className="sg-reopen" onClick={() => setSmart(project)}>
+        <button
+          type="button"
+          className="sg-reopen"
+          onClick={() => void openSmart(project)}
+        >
+          <span
+            className={v.status === "running" ? "dot is-breathing" : "dot"}
+            style={{
+              background:
+                v.status === "done"
+                  ? "var(--green)"
+                  : v.status === "running"
+                    ? "var(--blue)"
+                    : "var(--amber)",
+            }}
+          />
           {v.status === "running"
             ? L("智能分组中", "Grouping") +
               " " +
@@ -560,6 +592,7 @@ export function useTopicGroups(
             {...context}
             project={latest(smart)}
             task={tasks[smart.id]}
+            beginTask={() => advance(smart.id)}
             updateTask={(v) => update(smart.id, v)}
             busy={busy}
             error={error}

@@ -78,7 +78,7 @@ const isMacPlatform =
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
 interface SidebarProps {
-  onOpenMemberSettings: () => void;
+  onOpenMemberSettings: (id?: string) => void;
   onGroupsChanged: (result: import("../lib/api").Project | import("../lib/api").GroupResult) => void;
   projects?: import("../lib/api").Project[];
   topics: Topic[];

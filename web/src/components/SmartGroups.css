@@ -180,9 +180,16 @@
   overflow-wrap: anywhere;
 }
 .sg-failed {
+  background: var(--danger-tint);
+}
+.sg-partial {
   background: var(--amber-tint);
 }
-.sg-fast {
+.sg .sg-fast {
+  color: var(--green);
+  font-size: 0.78571rem;
+  line-height: 1.2;
+  font-weight: 500;
   background: var(--green-tint);
   padding: 1px 4px;
   border-radius: 4px;
@@ -197,7 +204,20 @@
 .sg-line small {
   margin-left: auto;
 }
+.sg-line .dot {
+  background: var(--blue);
+}
+.sg-progress details {
+  font-family: var(--font-code);
+  background: var(--paper);
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.sg-steps [data-past="true"] {
+  color: var(--ink-2);
+}
 .sg-steps {
+  color: var(--ink-3);
   justify-content: space-between;
   font-size: 0.85em;
 }
@@ -206,8 +226,19 @@
   color: var(--blue);
 }
 .sg-reopen {
-  padding: 4px 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  border-radius: 6px;
+  padding: 4px 8px 4px 6px;
   font-size: 0.9em;
+}
+.sg-reopen:hover {
+  background: var(--hover);
+}
+.sg-partial .sg-meter div {
+  background: var(--amber);
 }
 .sg-meter {
   height: 5px;

@@ -202,7 +202,7 @@ func TestSuggestBatches(t *testing.T) {
 		if id == "heavy" {
 			effort = "high"
 		}
-		if _, err := st.CreateAgent(ctx, store.Agent{ID: id, Name: id, DisplayName: id, Adapter: "mock", Available: true, ReasoningEffort: effort}); err != nil {
+		if _, err := st.CreateAgent(ctx, store.Agent{ID: id, Name: id, DisplayName: id, Adapter: "mock", Model: "test", Available: true, ReasoningEffort: effort}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -211,6 +211,7 @@ func TestSuggestBatches(t *testing.T) {
 	reg.Register("mock", mock)
 	srv := New(st, engine.New(st, reg), reg)
 	defer srv.Close()
+	srv.harnessesCache = []runtime.DetectedHarness{{ID: "mock", ModelOptions: []runtime.ModelOption{{ID: "test", EffortLevels: []string{"minimal", "high"}}}}}
 	started, stopped := make(chan struct{}, 3), make(chan struct{}, 3)
 	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		var in struct {
@@ -222,7 +223,7 @@ func TestSuggestBatches(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if req.AgentID == "heavy" && req.ReasoningEffort != "low" || req.AgentID == "plain" && req.ReasoningEffort != "" {
+		if req.AgentID == "heavy" && req.ReasoningEffort != "minimal" || req.AgentID == "plain" && req.ReasoningEffort != "" {
 			t.Errorf("unexpected effort %q", req.ReasoningEffort)
 		}
 		if len(in.Topics) == 38 && req.AgentID == "plain" {
@@ -268,16 +269,32 @@ func TestSuggestBatches(t *testing.T) {
 		t.Fatal("task did not settle")
 		return suggestResult{}
 	}
-	if v := call("start", `{"agentId":"heavy"}`); v.ETA != nil || v.Status != "running" {
+	first := call("start", `{"agentId":"heavy"}`)
+	if v := first; v.RunID == "" || v.ETA != nil || v.Status != "running" {
 		t.Fatal(v)
 	}
-	if v := wait(); v.Status != "partial_error" || v.Processed != 38 || len(v.Rows) != 38 || v.Code != "parse_failed" {
+	if v := wait(); v.Status != "partial_error" || v.Processed != 38 || len(v.Rows) != 38 || v.ETA != nil || v.Code != "parse_failed" {
 		t.Fatal(v)
 	}
-	call("start", `{"agentId":"plain","resume":true}`)
+	if next := call("start", `{"agentId":"plain","resume":true}`); next.RunID == first.RunID {
+		t.Fatal("resume reused run ID")
+	}
 	if v := wait(); v.Status != "done" || len(v.Rows) != 75 || v.Processed != 75 {
 		t.Fatal(v)
 	}
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/projects/"+p.ID+"/topic-groups/apply", strings.NewReader(`{"addGroups":["Release"]}`)))
+	if w.Code != 200 || call("status", "").Status != "idle" {
+		t.Fatal(w.Code, w.Body)
+	}
+	srv.engine.SetBeforeRunHook(func(context.Context, store.Agent) (engine.TurnAccountBinding, error) {
+		return engine.TurnAccountBinding{}, errors.New("binding failed token=secret123")
+	})
+	call("start", `{"agentId":"heavy"}`)
+	if v := wait(); v.Code != "auth_or_quota" || !strings.Contains(v.Detail, "binding failed") || strings.Contains(v.Detail, "secret123") {
+		t.Fatal(v.Code, v.Detail)
+	}
+	srv.engine.SetBeforeRunHook(nil)
 	receive := func(ch chan struct{}) {
 		select {
 		case <-ch:

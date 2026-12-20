@@ -1,5 +1,5 @@
 import { SelectField } from "./SelectField";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight, Trash2, X } from "lucide-react";
 import {
@@ -29,10 +29,11 @@ import "./SmartGroups.css";
 export type SmartContext = {
   agents: Agent[];
   topics: Topic[];
-  onOpenMemberSettings: () => void;
+  onOpenMemberSettings: (id?: string) => void;
 };
 type Props = SmartContext & {
   task?: SuggestTask;
+  beginTask: () => void;
   updateTask: (v?: SuggestTask) => void;
   project: Project;
   close: () => void;
@@ -45,6 +46,7 @@ type Props = SmartContext & {
 export function SmartGroups({
   agents,
   task,
+  beginTask,
   updateTask,
   topics,
   onOpenMemberSettings,
@@ -64,10 +66,10 @@ export function SmartGroups({
   const agent = suggestMember(available, member);
   const fast = available.find(lightMember);
   const active = agents.find((a) => a.id === task?.agentId);
-  const [all, setAll] = useState(task?.options.Scope === "all");
-  const [only, setOnly] = useState(task?.options.Mode === "existing_only");
+  const [all, setAll] = useState(task?.options.scope === "all");
+  const [only, setOnly] = useState(task?.options.mode === "existing_only");
   const [grain, setGrain] = useState<Grain>(
-    task?.options.Granularity ?? "auto",
+    task?.options.granularity ?? "auto",
   );
   const [pending, setPending] = useState(false);
   const loading = task?.status === "running";
@@ -101,7 +103,13 @@ export function SmartGroups({
   const range = targetRange(count, grain).map((n) =>
     fixed ? Math.min(n, existing.length) : n,
   );
+  const loaded = useRef<string>("");
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (loading) closeButton.current?.focus();
+  }, [loading]);
   function preview(result: SuggestTask) {
+    loaded.current = result.runId;
     if (!result.assignments.length) {
       setNoMatch(true);
       updateTask();
@@ -114,11 +122,16 @@ export function SmartGroups({
     setRows(result.assignments.map((r) => ({ ...r, selected: true })));
   }
   useEffect(() => {
-    if (task?.status === "done") preview(task);
+    if (task && loaded.current !== task.runId) {
+      if (task.status === "done") {
+        preview(task);
+      } else setRows(undefined);
+    }
   }, [task]);
   async function generate(existingOnly = fixed, selected = agent) {
     if (!selected) return;
     setNoMatch(false);
+    beginTask();
     setPending(true);
     setFailure("");
     clearError();
@@ -147,6 +160,29 @@ export function SmartGroups({
       setFailure(String(e));
     }
   }
+  const messages: Record<string, string> = {
+    timeout: L(
+      "本批整理超时，请换用轻量成员或重试",
+      "Batch timed out. Retry or switch members.",
+    ),
+    auth_or_quota: L(
+      "请检查成员登录状态与可用额度",
+      "Check member sign-in and quota.",
+    ),
+    agent_unavailable: L(
+      "当前成员或模型不可用",
+      "Member or model unavailable.",
+    ),
+    network: L("连接暂时中断，请重试", "Connection interrupted. Please retry."),
+    parse_failed: L(
+      "建议格式无效，请重试",
+      "Invalid suggestions. Please retry.",
+    ),
+    runner_error: L(
+      "成员运行失败，请重试或更换成员",
+      "Member failed. Retry or switch members.",
+    ),
+  };
   const stages = ["preparing", "starting_member", "generating", "merging"];
   const labels = [
     L("准备候选", "Preparing"),
@@ -214,6 +250,7 @@ export function SmartGroups({
           </h3>
           <button
             type="button"
+            ref={closeButton}
             autoFocus
             disabled={busy}
             onClick={close}
@@ -224,39 +261,51 @@ export function SmartGroups({
         </header>
         {task && !rows && (loading || failed) ? (
           <div className="sg-config">
-            <div className={"sg-progress" + (failed ? " sg-failed" : "")}>
+            <div
+              className={
+                "sg-progress" +
+                (partial ? " sg-partial" : failed ? " sg-failed" : "")
+              }
+            >
               <div className="sg-line">
                 {active && (
                   <AgentAvatar agent={active} size={AVATAR_SIZE.control} />
                 )}{" "}
                 {active?.displayName || active?.name || task.agentId}
-                <small>
-                  {L("第", "Batch")} {task.completedBatches + 1} /{" "}
-                  {task.totalBatches} {L("批", "")}
-                </small>
+                {loading && <span className="dot is-breathing" />}
+                {task.totalBatches > 0 && (
+                  <small>
+                    {L("第", "Batch")}{" "}
+                    {Math.min(task.totalBatches, task.completedBatches + 1)} /{" "}
+                    {task.totalBatches} {L("批", "")}
+                  </small>
+                )}
               </div>
               <strong>
                 {failed
-                  ? task.errorMessage
+                  ? (messages[task.errorCode ?? ""] ?? messages.runner_error)
                   : labels[stages.indexOf(task.stage)]}
               </strong>
               <div>
                 {L("已处理", "Processed")} {task.processedTopics} /{" "}
                 {task.totalTopics} {L("条", "topics")}
               </div>
-              <div className="sg-meter">
-                <div
-                  style={{
-                    width:
-                      (100 * task.processedTopics) / task.totalTopics + "%",
-                  }}
-                />
-              </div>
+              {task.status !== "error" && (
+                <div className="sg-meter">
+                  <div
+                    style={{
+                      width:
+                        (100 * task.processedTopics) / task.totalTopics + "%",
+                    }}
+                  />
+                </div>
+              )}
               <div className="sg-line">
                 {L("已用", "Elapsed")} {elapsedClock(elapsed)}
                 {loading && task.totalBatches > 1 && (
                   <small>
-                    {task.estimatedRemainingMs == null
+                    {task.estimatedRemainingMs == null &&
+                    task.completedBatches === 0
                       ? L(
                           "首批完成后估算剩余时间",
                           "Estimate after first batch",
@@ -272,7 +321,11 @@ export function SmartGroups({
               {loading && (
                 <div className="sg-steps">
                   {labels.map((label, i) => (
-                    <span key={label} aria-current={task.stage === stages[i]}>
+                    <span
+                      key={label}
+                      data-past={i < stages.indexOf(task.stage)}
+                      aria-current={task.stage === stages[i]}
+                    >
                       {label}
                     </span>
                   ))}
@@ -285,7 +338,12 @@ export function SmartGroups({
                 </details>
               )}
             </div>
-            {failed && picker}
+            {failed && available.length > 0 && (
+              <>
+                <small>{L("切换其他成员", "Switch members")}</small>
+                {picker}
+              </>
+            )}
           </div>
         ) : !rows ? (
           <div className="sg-config">
@@ -331,6 +389,7 @@ export function SmartGroups({
                     {picker}
                     {fast && agent && heavyMember(agent) && (
                       <button
+                        type="button"
                         className="sg-link"
                         onClick={() => setMember(fast.id)}
                       >
@@ -573,7 +632,7 @@ export function SmartGroups({
                 disabled={busy}
                 onClick={() => {
                   setRows(undefined);
-                  updateTask();
+                  if (!partial) updateTask();
                 }}
               >
                 {L("返回修改", "Back")}
@@ -589,27 +648,28 @@ export function SmartGroups({
             </>
           ) : loading ? (
             <>
-              <button onClick={cancel}>
+              <button type="button" onClick={cancel}>
                 {L("取消整理", "Cancel grouping")}
               </button>
-              <button className="sg-primary" onClick={close}>
+              <button type="button" className="sg-primary" onClick={close}>
                 {L("后台继续", "Continue in background")}
               </button>
             </>
           ) : failed && task ? (
             <>
-              <button onClick={() => updateTask()}>
+              <button type="button" onClick={() => updateTask()}>
                 {L("返回修改", "Back")}
               </button>
               {partial && !!task.assignments.length && (
-                <button onClick={() => preview(task)}>
-                  {L("直接预览已完成 ", "Preview ")}
-                  {task.processedTopics}
+                <button type="button" onClick={() => preview(task)}>
+                  {L("预览建议 ", "Preview ")}
+                  {task.assignments.length}
                   {L(" 条", " topics")}
                 </button>
               )}
               {agent && (
                 <button
+                  type="button"
                   disabled={pending}
                   className={settings ? "" : "sg-primary"}
                   onClick={() => generate()}
@@ -625,6 +685,7 @@ export function SmartGroups({
               )}
               {fast && agent !== fast && !partial && (
                 <button
+                  type="button"
                   disabled={pending}
                   onClick={() => generate(fixed, fast)}
                 >
@@ -633,10 +694,11 @@ export function SmartGroups({
               )}
               {settings && (
                 <button
+                  type="button"
                   className="sg-primary"
                   onClick={() => {
                     close();
-                    onOpenMemberSettings();
+                    onOpenMemberSettings(active?.id);
                   }}
                 >
                   {L("前往成员与账号设置", "Members and accounts")}
