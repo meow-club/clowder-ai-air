@@ -12,6 +12,37 @@ const (
 	maxToolImagesPerResult   = 16
 )
 
+type toolResultObject struct {
+	Type        string          `json:"type"`
+	Text        string          `json:"text"`
+	Data        string          `json:"data"`
+	MimeType    string          `json:"mimeType"`
+	MimeTypeSnk string          `json:"mime_type"`
+	MediaType   string          `json:"media_type"`
+	URL         string          `json:"url"`
+	Name        string          `json:"name"`
+	Filename    string          `json:"filename"`
+	Content     json.RawMessage `json:"content"`
+	Result      json.RawMessage `json:"result"`
+	Output      json.RawMessage `json:"output"`
+	Attachments json.RawMessage `json:"attachments"`
+	Source      *struct {
+		Type      string `json:"type"`
+		MediaType string `json:"media_type"`
+		MimeType  string `json:"mimeType"`
+		Data      string `json:"data"`
+		URL       string `json:"url"`
+	} `json:"source"`
+	ImageURL json.RawMessage `json:"image_url"`
+	Resource *struct {
+		URI         string `json:"uri"`
+		MimeType    string `json:"mimeType"`
+		MimeTypeSnk string `json:"mime_type"`
+		Blob        string `json:"blob"`
+		Text        string `json:"text"`
+	} `json:"resource"`
+}
+
 // parseDataURIImage extracts MIME type and base64 payload from a "data:image/...;base64,..." string.
 func parseDataURIImage(raw string) (ToolImage, bool) {
 	s := strings.TrimSpace(raw)
@@ -93,7 +124,6 @@ func walkToolResultValue(raw json.RawMessage, depth int, texts *[]string, images
 			return
 		}
 		*texts = append(*texts, s)
-		return
 
 	case '[':
 		var arr []json.RawMessage
@@ -103,183 +133,171 @@ func walkToolResultValue(raw json.RawMessage, depth int, texts *[]string, images
 		for _, item := range arr {
 			walkToolResultValue(item, depth+1, texts, images)
 		}
-		return
 
 	case '{':
-		var obj struct {
-			Type        string          `json:"type"`
-			Text        string          `json:"text"`
-			Data        string          `json:"data"`
-			MimeType    string          `json:"mimeType"`
-			MimeTypeSnk string          `json:"mime_type"`
-			MediaType   string          `json:"media_type"`
-			URL         string          `json:"url"`
-			Name        string          `json:"name"`
-			Filename    string          `json:"filename"`
-			Content     json.RawMessage `json:"content"`
-			Result      json.RawMessage `json:"result"`
-			Output      json.RawMessage `json:"output"`
-			Attachments json.RawMessage `json:"attachments"`
-			Source      *struct {
-				Type      string `json:"type"`
-				MediaType string `json:"media_type"`
-				MimeType  string `json:"mimeType"`
-				Data      string `json:"data"`
-				URL       string `json:"url"`
-			} `json:"source"`
-			ImageURL json.RawMessage `json:"image_url"`
-			Resource *struct {
-				URI         string `json:"uri"`
-				MimeType    string `json:"mimeType"`
-				MimeTypeSnk string `json:"mime_type"`
-				Blob        string `json:"blob"`
-				Text        string `json:"text"`
-			} `json:"resource"`
-		}
+		var obj toolResultObject
 		if json.Unmarshal(trimmed, &obj) != nil {
 			return
 		}
+		walkToolResultObject(&obj, depth, texts, images)
+	}
+}
 
-		blockType := strings.ToLower(strings.TrimSpace(obj.Type))
-		imgName := firstNonEmptyStr(obj.Name, obj.Filename)
+func walkToolResultObject(obj *toolResultObject, depth int, texts *[]string, images *[]ToolImage) {
+	blockType := strings.ToLower(strings.TrimSpace(obj.Type))
+	imgName := firstNonEmptyStr(obj.Name, obj.Filename)
 
-		switch blockType {
-		case "image":
-			// 1. Standard MCP / ACP / Pi: {"type":"image","data":"...","mimeType":"image/png"}
-			if data := strings.TrimSpace(obj.Data); data != "" {
-				if parsed, ok := parseDataURIImage(data); ok {
-					if imgName != "" {
-						parsed.Name = imgName
-					}
-					appendExtractedToolImage(images, parsed)
-					return
-				}
-				mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.MimeType, obj.MimeTypeSnk, obj.MediaType))
-				appendExtractedToolImage(images, ToolImage{
-					MimeType: mimeType,
-					Data:     data,
-					Name:     imgName,
-				})
-				return
-			}
-			// 2. Anthropic / Claude: {"type":"image","source":{"type":"base64","media_type":"image/png","data":"..."}}
-			if obj.Source != nil {
-				if data := strings.TrimSpace(obj.Source.Data); data != "" {
-					mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.Source.MediaType, obj.Source.MimeType))
-					appendExtractedToolImage(images, ToolImage{
-						MimeType: mimeType,
-						Data:     data,
-						Name:     imgName,
-					})
-					return
-				}
-				if parsed, ok := parseDataURIImage(obj.Source.URL); ok {
-					if imgName != "" {
-						parsed.Name = imgName
-					}
-					appendExtractedToolImage(images, parsed)
-					return
-				}
-			}
-			// 3. Data URI on url field
-			if parsed, ok := parseDataURIImage(obj.URL); ok {
-				if imgName != "" {
-					parsed.Name = imgName
-				}
-				appendExtractedToolImage(images, parsed)
-				return
-			}
-			return
-
-		case "image_url":
-			var urlStr string
-			if len(obj.ImageURL) > 0 {
-				if json.Unmarshal(obj.ImageURL, &urlStr) != nil {
-					var nested struct {
-						URL string `json:"url"`
-					}
-					if json.Unmarshal(obj.ImageURL, &nested) == nil {
-						urlStr = nested.URL
-					}
-				}
-			}
-			if urlStr == "" {
-				urlStr = obj.URL
-			}
-			if parsed, ok := parseDataURIImage(urlStr); ok {
-				if imgName != "" {
-					parsed.Name = imgName
-				}
-				appendExtractedToolImage(images, parsed)
-			}
-			return
-
-		case "resource":
-			if obj.Resource != nil {
-				mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.Resource.MimeType, obj.Resource.MimeTypeSnk))
-				if blob := strings.TrimSpace(obj.Resource.Blob); blob != "" && mimeType != "" {
-					name := imgName
-					if name == "" && obj.Resource.URI != "" {
-						name = filepath.Base(obj.Resource.URI)
-					}
-					appendExtractedToolImage(images, ToolImage{
-						MimeType: mimeType,
-						Data:     blob,
-						Name:     name,
-					})
-					return
-				}
-				if obj.Resource.Text != "" {
-					*texts = append(*texts, obj.Resource.Text)
-				}
-			}
-			return
-
-		case "text":
-			if obj.Text != "" {
-				*texts = append(*texts, obj.Text)
-			}
-			return
-
-		case "file":
-			// OpenCode / generic file attachment part with data URI or mime+url.
-			if parsed, ok := parseDataURIImage(obj.URL); ok {
-				if imgName != "" {
-					parsed.Name = imgName
-				}
-				appendExtractedToolImage(images, parsed)
-				return
-			}
-			if data := strings.TrimSpace(obj.Data); data != "" {
-				if mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.MimeType, obj.MimeTypeSnk, obj.MediaType)); mimeType != "" {
-					appendExtractedToolImage(images, ToolImage{
-						MimeType: mimeType,
-						Data:     data,
-						Name:     imgName,
-					})
-					return
-				}
-			}
-		}
-
-		// Generic wrapper objects (ACP ToolCallContent {"type":"content","content":{...}},
-		// MCP CallToolResult {"content":[...]}, Pi {"content":[...]}, OpenCode attachments, etc.).
+	switch blockType {
+	case "image":
+		extractToolImageBlock(obj, imgName, images)
+		return
+	case "image_url":
+		extractToolImageURLBlock(obj, imgName, images)
+		return
+	case "resource":
+		extractToolResourceBlock(obj, imgName, texts, images)
+		return
+	case "text":
 		if obj.Text != "" {
 			*texts = append(*texts, obj.Text)
 		}
-		if len(obj.Content) > 0 {
-			walkToolResultValue(obj.Content, depth+1, texts, images)
-		}
-		if len(obj.Result) > 0 {
-			walkToolResultValue(obj.Result, depth+1, texts, images)
-		}
-		if len(obj.Output) > 0 {
-			walkToolResultValue(obj.Output, depth+1, texts, images)
-		}
-		if len(obj.Attachments) > 0 {
-			walkToolResultValue(obj.Attachments, depth+1, texts, images)
+		return
+	case "file":
+		if extractToolFileBlock(obj, imgName, images) {
+			return
 		}
 	}
+
+	// Generic wrapper objects (ACP ToolCallContent {"type":"content","content":{...}},
+	// MCP CallToolResult {"content":[...]}, Pi {"content":[...]}, OpenCode attachments, etc.).
+	if obj.Text != "" {
+		*texts = append(*texts, obj.Text)
+	}
+	if len(obj.Content) > 0 {
+		walkToolResultValue(obj.Content, depth+1, texts, images)
+	}
+	if len(obj.Result) > 0 {
+		walkToolResultValue(obj.Result, depth+1, texts, images)
+	}
+	if len(obj.Output) > 0 {
+		walkToolResultValue(obj.Output, depth+1, texts, images)
+	}
+	if len(obj.Attachments) > 0 {
+		walkToolResultValue(obj.Attachments, depth+1, texts, images)
+	}
+}
+
+func extractToolImageBlock(obj *toolResultObject, imgName string, images *[]ToolImage) {
+	// 1. Standard MCP / ACP / Pi: {"type":"image","data":"...","mimeType":"image/png"}
+	if data := strings.TrimSpace(obj.Data); data != "" {
+		if parsed, ok := parseDataURIImage(data); ok {
+			if imgName != "" {
+				parsed.Name = imgName
+			}
+			appendExtractedToolImage(images, parsed)
+			return
+		}
+		mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.MimeType, obj.MimeTypeSnk, obj.MediaType))
+		appendExtractedToolImage(images, ToolImage{
+			MimeType: mimeType,
+			Data:     data,
+			Name:     imgName,
+		})
+		return
+	}
+	// 2. Anthropic / Claude: {"type":"image","source":{"type":"base64","media_type":"image/png","data":"..."}}
+	if obj.Source != nil {
+		if data := strings.TrimSpace(obj.Source.Data); data != "" {
+			mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.Source.MediaType, obj.Source.MimeType))
+			appendExtractedToolImage(images, ToolImage{
+				MimeType: mimeType,
+				Data:     data,
+				Name:     imgName,
+			})
+			return
+		}
+		if parsed, ok := parseDataURIImage(obj.Source.URL); ok {
+			if imgName != "" {
+				parsed.Name = imgName
+			}
+			appendExtractedToolImage(images, parsed)
+			return
+		}
+	}
+	// 3. Data URI on url field
+	if parsed, ok := parseDataURIImage(obj.URL); ok {
+		if imgName != "" {
+			parsed.Name = imgName
+		}
+		appendExtractedToolImage(images, parsed)
+	}
+}
+
+func extractToolImageURLBlock(obj *toolResultObject, imgName string, images *[]ToolImage) {
+	var urlStr string
+	if len(obj.ImageURL) > 0 {
+		if json.Unmarshal(obj.ImageURL, &urlStr) != nil {
+			var nested struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(obj.ImageURL, &nested) == nil {
+				urlStr = nested.URL
+			}
+		}
+	}
+	if urlStr == "" {
+		urlStr = obj.URL
+	}
+	if parsed, ok := parseDataURIImage(urlStr); ok {
+		if imgName != "" {
+			parsed.Name = imgName
+		}
+		appendExtractedToolImage(images, parsed)
+	}
+}
+
+func extractToolResourceBlock(obj *toolResultObject, imgName string, texts *[]string, images *[]ToolImage) {
+	if obj.Resource == nil {
+		return
+	}
+	mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.Resource.MimeType, obj.Resource.MimeTypeSnk))
+	if blob := strings.TrimSpace(obj.Resource.Blob); blob != "" && mimeType != "" {
+		name := imgName
+		if name == "" && obj.Resource.URI != "" {
+			name = filepath.Base(obj.Resource.URI)
+		}
+		appendExtractedToolImage(images, ToolImage{
+			MimeType: mimeType,
+			Data:     blob,
+			Name:     name,
+		})
+		return
+	}
+	if obj.Resource.Text != "" {
+		*texts = append(*texts, obj.Resource.Text)
+	}
+}
+
+func extractToolFileBlock(obj *toolResultObject, imgName string, images *[]ToolImage) bool {
+	// OpenCode / generic file attachment part with data URI or mime+url.
+	if parsed, ok := parseDataURIImage(obj.URL); ok {
+		if imgName != "" {
+			parsed.Name = imgName
+		}
+		appendExtractedToolImage(images, parsed)
+		return true
+	}
+	if data := strings.TrimSpace(obj.Data); data != "" {
+		if mimeType := normalizeToolImageMIME(firstNonEmptyStr(obj.MimeType, obj.MimeTypeSnk, obj.MediaType)); mimeType != "" {
+			appendExtractedToolImage(images, ToolImage{
+				MimeType: mimeType,
+				Data:     data,
+				Name:     imgName,
+			})
+			return true
+		}
+	}
+	return false
 }
 
 func appendExtractedToolImage(images *[]ToolImage, img ToolImage) {

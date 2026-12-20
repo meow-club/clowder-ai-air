@@ -11,6 +11,16 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+type turnSlotSignals struct {
+	pingReason       string
+	proposedApproval bool
+	act              *store.ActionIntent
+	explicit         bool
+	suppressReturn   bool
+	cancelReason     string
+	cancelTopicNote  string
+}
+
 func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn bool) {
 	e := tr.e
 	task := tr.task
@@ -18,22 +28,11 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 	tr.stopFlusher()
 	msg, initialSeq, rawReply, finalThinking, finalTools, segHasProgress, didSplit, allSegMsgIDs := tr.seg.finish()
 	cleanReply := strings.TrimSpace(rawReply)
-
-	e.mu.Lock()
-	turnPingReason := tr.slot.pingReason
-	turnProposedApproval := tr.slot.proposedApproval
-	act := tr.slot.pendingAction
-	explicit := act != nil && (act.Action == "handoff" || act.Action == "parallel")
-	suppressReturn = turnProposedApproval || turnPingReason != "" || explicit
-	tr.slot.pendingAction = nil
-	cancelReason := tr.slot.cancelReason
-	cancelTopicNote := tr.slot.cancelTopicNote
-	tr.slot.cancelReason = ""
-	tr.slot.cancelTopicNote = ""
-	e.mu.Unlock()
+	sig := tr.consumeSlotSignals()
+	suppressReturn = sig.suppressReturn
 
 	if didSplit && !segHasProgress && tr.errText == "" && tr.ctx.Err() == nil {
-		if tr.tryDiscardEmptySplitTail(msg, allSegMsgIDs, act, explicit, turnProposedApproval) {
+		if tr.tryDiscardEmptySplitTail(msg, allSegMsgIDs, sig.act, sig.explicit, sig.proposedApproval) {
 			return store.StatusComplete, suppressReturn
 		}
 	}
@@ -43,13 +42,13 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 	msg.Content = cleanReply
 	msg.Thinking = finalThinking
 	msg.ToolEvents = finalTools
-	msg.Action = act
-	msg.PingReason = turnPingReason
+	msg.Action = sig.act
+	msg.PingReason = sig.pingReason
 	msg.Usage = usage
 	msg.PreserveSeq = segHasProgress
 
 	totalRetries := tr.transientRetries + tr.emptyReplyRetries
-	tr.applyFinalStatus(&msg, cancelReason, resolvedModel, wallMS, ttftMS, totalRetries, act, turnPingReason)
+	tr.applyFinalStatus(&msg, sig.cancelReason, resolvedModel, wallMS, ttftMS, totalRetries, sig.act, sig.pingReason)
 	status = msg.Status
 
 	if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
@@ -60,7 +59,51 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 	e.unregisterStream(msg.ID)
 
 	tr.persistSessionBinding(msg, initialSeq, didSplit, allSegMsgIDs)
+	tr.publishMessageDoneAndIdle(msg)
 
+	if tr.handleNonCompleteFinalStatus(msg, sig.cancelTopicNote, totalRetries) {
+		return status, suppressReturn
+	}
+	if tr.channel == store.ChannelDM {
+		tr.mirrorQuietDMReply(msg)
+		e.settleTopicWhenIdle(task.topicID, tr.agent.ID, "")
+		return status, suppressReturn
+	}
+
+	if sig.act != nil && sig.act.Title != "" {
+		e.maybeApplyAgentTopicTitle(task.topicID, sig.act.Title)
+	}
+
+	// Post-completion trigger chain: explicit action -> optional single-handoff return -> quiet idle.
+	if task.parallel == nil || sig.explicit {
+		e.handlePostCompletionWithReturn(task.topicID, tr.agent, msg, tr.allAgents, task.returnToAgentID, sig.proposedApproval)
+	}
+	return status, suppressReturn
+}
+
+func (tr *turnRunner) consumeSlotSignals() turnSlotSignals {
+	tr.e.mu.Lock()
+	defer tr.e.mu.Unlock()
+	act := tr.slot.pendingAction
+	explicit := act != nil && (act.Action == "handoff" || act.Action == "parallel")
+	sig := turnSlotSignals{
+		pingReason:       tr.slot.pingReason,
+		proposedApproval: tr.slot.proposedApproval,
+		act:              act,
+		explicit:         explicit,
+		suppressReturn:   tr.slot.proposedApproval || tr.slot.pingReason != "" || explicit,
+		cancelReason:     tr.slot.cancelReason,
+		cancelTopicNote:  tr.slot.cancelTopicNote,
+	}
+	tr.slot.pendingAction = nil
+	tr.slot.cancelReason = ""
+	tr.slot.cancelTopicNote = ""
+	return sig
+}
+
+func (tr *turnRunner) publishMessageDoneAndIdle(msg store.Message) {
+	e := tr.e
+	task := tr.task
 	e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
 	e.mu.Lock()
 	hasQueued := len(tr.slot.queue) > 0
@@ -68,7 +111,11 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 	if !(msg.Status == store.StatusInterrupted && hasQueued) {
 		e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": tr.agent.ID, "status": "idle"}})
 	}
+}
 
+func (tr *turnRunner) handleNonCompleteFinalStatus(msg store.Message, cancelTopicNote string, totalRetries int) bool {
+	e := tr.e
+	task := tr.task
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {
 		e.updateTopicStatus(task.topicID, store.TopicError, formatTopicErrorNote(tr.agent.DisplayName, tr.errPhase, tr.finalCls, tr.errText, totalRetries))
@@ -85,7 +132,7 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 				},
 			})
 		}
-		return status, suppressReturn
+		return true
 	}
 	if msg.Status == store.StatusInterrupted && cancelTopicNote != "" && tr.channel != store.ChannelDM {
 		ctxBg := context.Background()
@@ -95,25 +142,7 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 			}
 		}
 	}
-	if msg.Status != store.StatusComplete || tr.ctx.Err() != nil {
-		return status, suppressReturn
-	}
-
-	if tr.channel == store.ChannelDM {
-		tr.mirrorQuietDMReply(msg)
-		e.settleTopicWhenIdle(task.topicID, tr.agent.ID, "")
-		return status, suppressReturn
-	}
-
-	if act != nil && act.Title != "" {
-		e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
-	}
-
-	// Post-completion trigger chain: explicit action -> optional single-handoff return -> quiet idle.
-	if task.parallel == nil || explicit {
-		e.handlePostCompletionWithReturn(task.topicID, tr.agent, msg, tr.allAgents, task.returnToAgentID, turnProposedApproval)
-	}
-	return status, suppressReturn
+	return msg.Status != store.StatusComplete || tr.ctx.Err() != nil
 }
 
 // tryDiscardEmptySplitTail cleans up an empty trailing segment created when a

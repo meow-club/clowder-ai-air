@@ -265,10 +265,33 @@ func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest Planne
 		}
 	}
 
-	seen := make(map[slotKey]bool, len(manifest.Turns))
-	deduped := make([]PlannedRestartTurn, 0, len(manifest.Turns))
-	manifestInterruptedMsgIDs := make(map[string]bool, len(manifest.Turns))
-	for _, turn := range manifest.Turns {
+	deduped, manifestInterruptedMsgIDs := dedupePlannedRestartTurns(manifest.Turns)
+	if len(deduped) == 0 {
+		return
+	}
+
+	e.mu.Lock()
+	if e.shuttingDown {
+		e.mu.Unlock()
+		return
+	}
+	groups := e.initPlannedRestartGroupsLocked(manifest)
+	stagger := e.plannedRestartStagger
+	shutdownCh := e.shutdownCh
+	e.wg.Add(1)
+	e.mu.Unlock()
+
+	go func() {
+		defer e.wg.Done()
+		e.runPlannedRestartRecovery(ctx, manifest, deduped, groups, skipTopics, manifestInterruptedMsgIDs, deferredEndless, stagger, shutdownCh)
+	}()
+}
+
+func dedupePlannedRestartTurns(turns []PlannedRestartTurn) ([]PlannedRestartTurn, map[string]bool) {
+	seen := make(map[slotKey]bool, len(turns))
+	deduped := make([]PlannedRestartTurn, 0, len(turns))
+	manifestInterruptedMsgIDs := make(map[string]bool, len(turns))
+	for _, turn := range turns {
 		turn.TopicID = strings.TrimSpace(turn.TopicID)
 		turn.AgentID = strings.TrimSpace(turn.AgentID)
 		turn.InterruptedMessageID = strings.TrimSpace(turn.InterruptedMessageID)
@@ -286,15 +309,10 @@ func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest Planne
 		seen[key] = true
 		deduped = append(deduped, turn)
 	}
-	if len(deduped) == 0 {
-		return
-	}
+	return deduped, manifestInterruptedMsgIDs
+}
 
-	e.mu.Lock()
-	if e.shuttingDown {
-		e.mu.Unlock()
-		return
-	}
+func (e *Engine) initPlannedRestartGroupsLocked(manifest PlannedRestartManifest) map[int]*parallelGroup {
 	groups := map[int]*parallelGroup{}
 	for i, p := range manifest.ParallelGroups {
 		outcomes := map[string]store.MessageStatus{}
@@ -309,114 +327,132 @@ func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest Planne
 			stopEpoch:      e.topicStopEpoch[p.TopicID],
 		}
 	}
-	stagger := e.plannedRestartStagger
-	shutdownCh := e.shutdownCh
-	e.wg.Add(1)
-	e.mu.Unlock()
+	return groups
+}
 
-	go func() {
-		defer e.wg.Done()
-		batchCreatedMsgIDs := make(map[string]bool, len(deduped))
-		// Check the whole batch before any backfill can trigger a summary.
-		completed := map[slotKey]*store.Message{}
-		pending := map[slotKey]*parallelGroup{}
-		for _, turn := range deduped {
-			g := groups[turn.ParallelGroup]
-			if g == nil {
-				continue
-			}
-			pending[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] = g
-			msg, ok := e.restartMessage(ctx, manifest, turn, g, manifestInterruptedMsgIDs, nil)
-			tp, err := e.store.GetTopic(ctx, turn.TopicID)
-			if !ok || err != nil || tp.Archived || skipTopics[turn.TopicID] || turn.TopicID != g.topicID || !slices.Contains(g.targets, turn.AgentID) {
-				e.voidRestartGroup(g, turn.AgentID, "superseded or unavailable")
-				continue
-			}
-			if msg != nil && (msg.Status == store.StatusComplete || msg.Status == store.StatusError) {
-				completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] = msg
+func (e *Engine) precheckPlannedRestartGroups(
+	ctx context.Context,
+	manifest PlannedRestartManifest,
+	deduped []PlannedRestartTurn,
+	groups map[int]*parallelGroup,
+	skipTopics, manifestInterruptedMsgIDs, deferredEndless map[string]bool,
+) (map[slotKey]*store.Message, map[*parallelGroup]int) {
+	// Check the whole batch before any backfill can trigger a summary.
+	completed := map[slotKey]*store.Message{}
+	pending := map[slotKey]*parallelGroup{}
+	for _, turn := range deduped {
+		g := groups[turn.ParallelGroup]
+		if g == nil {
+			continue
+		}
+		pending[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] = g
+		msg, ok := e.restartMessage(ctx, manifest, turn, g, manifestInterruptedMsgIDs, nil)
+		tp, err := e.store.GetTopic(ctx, turn.TopicID)
+		if !ok || err != nil || tp.Archived || skipTopics[turn.TopicID] || turn.TopicID != g.topicID || !slices.Contains(g.targets, turn.AgentID) {
+			e.voidRestartGroup(g, turn.AgentID, "superseded or unavailable")
+			continue
+		}
+		if msg != nil && (msg.Status == store.StatusComplete || msg.Status == store.StatusError) {
+			completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] = msg
+		}
+	}
+	for _, g := range groups {
+		for _, id := range g.targets {
+			_, done := g.outcomes[id]
+			if done == (pending[slotKey{topicID: g.topicID, agentID: id}] == g) {
+				e.voidRestartGroup(g, id, "unmatched turn")
 			}
 		}
-		for _, g := range groups {
-			for _, id := range g.targets {
-				_, done := g.outcomes[id]
-				if done == (pending[slotKey{topicID: g.topicID, agentID: id}] == g) {
-					e.voidRestartGroup(g, id, "unmatched turn")
-				}
-			}
-		}
-		for _, turn := range deduped {
-			if msg := completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}]; msg != nil {
-				e.mu.Lock()
-				g := groups[turn.ParallelGroup]
-				e.finishLocked(queuedTask{agentID: turn.AgentID, parallel: g}, msg.Status, msg.PingReason != "" || (msg.Action != nil && msg.Action.Action != "done"))
-				if g.finalized {
-					delete(deferredEndless, g.topicID)
-				}
-				e.mu.Unlock()
-			}
-		}
-		// Keep the topic busy across gaps between staggered siblings.
-		last := map[*parallelGroup]int{}
-		for i, turn := range deduped {
-			if g := groups[turn.ParallelGroup]; g != nil && !g.voided && !g.finalized && completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] == nil {
-				last[g] = i
-			}
-		}
-		e.mu.Lock()
-		for g := range last {
-			e.pendingParallelFinals[g.topicID]++
-		}
-		e.mu.Unlock()
-		defer func() {
-			for g := range last {
-				e.voidRestartGroup(g, "", "recovery interrupted")
-				e.releaseParallelTopic(g.topicID)
-			}
-		}()
-		dispatched := 0
-		for idx, turn := range deduped {
-			g := groups[turn.ParallelGroup]
-			if completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] != nil {
-				continue
-			}
-			if dispatched > 0 && stagger > 0 {
-				timer := time.NewTimer(stagger)
-				select {
-				case <-timer.C:
-				case <-shutdownCh:
-					timer.Stop()
-					return
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				}
-			}
-			if e.recoverOnePlannedRestartTurn(ctx, manifest, turn, skipTopics, manifestInterruptedMsgIDs, batchCreatedMsgIDs, g) {
-				dispatched++
-				delete(deferredEndless, turn.TopicID)
-			} else if g != nil {
-				e.voidRestartGroup(g, turn.AgentID, "resume skipped or failed")
-			}
-			if end, held := last[g]; held && idx == end {
-				delete(last, g)
-				e.releaseParallelTopic(g.topicID)
-			}
-		}
-		// No worker or summary took over. Restore normal startup for an eligible
-		// endless topic, unless the user stopped it during staggered recovery.
-		for _, g := range groups {
-			if !deferredEndless[g.topicID] {
-				continue
-			}
-			delete(deferredEndless, g.topicID)
+	}
+	for _, turn := range deduped {
+		if msg := completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}]; msg != nil {
 			e.mu.Lock()
-			stopped := e.shuttingDown || e.draining || e.topicStopEpoch[g.topicID] != g.stopEpoch
-			e.mu.Unlock()
-			if !stopped && ctx.Err() == nil {
-				_, _ = e.StartEndlessTopic(ctx, g.topicID)
+			g := groups[turn.ParallelGroup]
+			e.finishLocked(queuedTask{agentID: turn.AgentID, parallel: g}, msg.Status, msg.PingReason != "" || (msg.Action != nil && msg.Action.Action != "done"))
+			if g.finalized {
+				delete(deferredEndless, g.topicID)
 			}
+			e.mu.Unlock()
+		}
+	}
+	// Keep the topic busy across gaps between staggered siblings.
+	last := map[*parallelGroup]int{}
+	for i, turn := range deduped {
+		if g := groups[turn.ParallelGroup]; g != nil && !g.voided && !g.finalized && completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] == nil {
+			last[g] = i
+		}
+	}
+	return completed, last
+}
+
+func (e *Engine) runPlannedRestartRecovery(
+	ctx context.Context,
+	manifest PlannedRestartManifest,
+	deduped []PlannedRestartTurn,
+	groups map[int]*parallelGroup,
+	skipTopics, manifestInterruptedMsgIDs, deferredEndless map[string]bool,
+	stagger time.Duration,
+	shutdownCh chan struct{},
+) {
+	batchCreatedMsgIDs := make(map[string]bool, len(deduped))
+	completed, last := e.precheckPlannedRestartGroups(ctx, manifest, deduped, groups, skipTopics, manifestInterruptedMsgIDs, deferredEndless)
+
+	e.mu.Lock()
+	for g := range last {
+		e.pendingParallelFinals[g.topicID]++
+	}
+	e.mu.Unlock()
+	defer func() {
+		for g := range last {
+			e.voidRestartGroup(g, "", "recovery interrupted")
+			e.releaseParallelTopic(g.topicID)
 		}
 	}()
+
+	dispatched := 0
+	for idx, turn := range deduped {
+		g := groups[turn.ParallelGroup]
+		if completed[slotKey{topicID: turn.TopicID, agentID: turn.AgentID}] != nil {
+			continue
+		}
+		if dispatched > 0 && stagger > 0 {
+			timer := time.NewTimer(stagger)
+			select {
+			case <-timer.C:
+			case <-shutdownCh:
+				timer.Stop()
+				return
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+		}
+		if e.recoverOnePlannedRestartTurn(ctx, manifest, turn, skipTopics, manifestInterruptedMsgIDs, batchCreatedMsgIDs, g) {
+			dispatched++
+			delete(deferredEndless, turn.TopicID)
+		} else if g != nil {
+			e.voidRestartGroup(g, turn.AgentID, "resume skipped or failed")
+		}
+		if end, held := last[g]; held && idx == end {
+			delete(last, g)
+			e.releaseParallelTopic(g.topicID)
+		}
+	}
+
+	// No worker or summary took over. Restore normal startup for an eligible
+	// endless topic, unless the user stopped it during staggered recovery.
+	for _, g := range groups {
+		if !deferredEndless[g.topicID] {
+			continue
+		}
+		delete(deferredEndless, g.topicID)
+		e.mu.Lock()
+		stopped := e.shuttingDown || e.draining || e.topicStopEpoch[g.topicID] != g.stopEpoch
+		e.mu.Unlock()
+		if !stopped && ctx.Err() == nil {
+			_, _ = e.StartEndlessTopic(ctx, g.topicID)
+		}
+	}
 }
 
 func (e *Engine) hasSlotBusyOrQueued(topicID, agentID string) bool {

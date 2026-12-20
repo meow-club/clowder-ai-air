@@ -56,6 +56,59 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 		return store.Topic{}, store.Message{}, err
 	}
 
+	targetIDs := resolveNamedTargets(sched.AgentIDs, agents)
+	tp, err := e.resolveScheduleTopic(ctx, sched, name, triggerAt, targetIDs)
+	if err != nil {
+		return store.Topic{}, store.Message{}, err
+	}
+
+	if len(targetIDs) == 0 {
+		history, _ := e.store.ListMessages(ctx, tp.ID, 0)
+		dec := ResolveExplicitOrFallback(prompt, tp, agents, history, true)
+		targetIDs = dec.TargetAgentIDs
+	}
+	if len(targetIDs) == 0 {
+		return tp, store.Message{}, errors.New("没有可用的执行成员")
+	}
+
+	tp = e.prepareScheduleTopicBeforeTrigger(ctx, sched, tp, targetIDs)
+
+	schedMsg, err := e.store.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderSchedule,
+		SenderName: name,
+		Content:    prompt,
+		ScheduleMeta: &store.ScheduleMeta{
+			ScheduleID:   sched.ID,
+			ScheduleName: name,
+			CronExpr:     sched.CronExpr,
+			Manual:       manual,
+			CheckOutput:  attachedCheckOut,
+		},
+		Status: store.StatusComplete,
+	})
+	if err != nil {
+		return tp, store.Message{}, err
+	}
+
+	if fresh, fErr := e.store.GetTopic(ctx, tp.ID); fErr == nil {
+		tp = fresh
+	}
+	e.publishTopicUpdated(tp)
+	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: schedMsg})
+
+	schedMsg, err = e.deliverScheduleMessage(ctx, tp, schedMsg, name, prompt, attachedCheckOut, targetIDs, agents, manual, loc)
+	return tp, schedMsg, err
+}
+
+func (e *Engine) resolveScheduleTopic(
+	ctx context.Context,
+	sched store.Schedule,
+	name string,
+	triggerAt time.Time,
+	targetIDs []string,
+) (store.Topic, error) {
 	var projectIDs []string
 	for _, rawPath := range sched.ProjectPaths {
 		p := expandSchedulePath(rawPath)
@@ -67,14 +120,10 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 		}
 	}
 
-	targetIDs := resolveNamedTargets(sched.AgentIDs, agents)
-
-	var tp store.Topic
-	var needCreate bool
 	if sched.TopicMode == store.ScheduleTopicReuse && strings.TrimSpace(sched.TopicID) != "" {
 		existing, gErr := e.store.GetTopic(ctx, strings.TrimSpace(sched.TopicID))
 		if gErr == nil {
-			tp = existing
+			tp := existing
 			changed := false
 			if tp.Archived {
 				tp.Archived = false
@@ -91,84 +140,57 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 					e.publishTopicUpdated(tp)
 				}
 			}
-		} else if errors.Is(gErr, store.ErrNotFound) {
-			needCreate = true
-		} else {
-			return store.Topic{}, store.Message{}, gErr
+			return tp, nil
 		}
-	} else {
-		needCreate = true
+		if !errors.Is(gErr, store.ErrNotFound) {
+			return store.Topic{}, gErr
+		}
 	}
 
-	if needCreate {
-		title := name
-		if sched.TopicMode == store.ScheduleTopicNew {
-			title = fmt.Sprintf("%s · %s", name, triggerAt.Local().Format("01-02"))
-		}
-		created, cErr := e.store.CreateTopic(ctx, store.Topic{
-			Title:             title,
-			TitleSource:       store.TitleSourceManual,
-			ScheduleID:        sched.ID,
-			Status:            store.TopicIdle,
-			PreferredAgentIDs: targetIDs,
-		}, projectIDs)
-		if cErr != nil {
-			return store.Topic{}, store.Message{}, cErr
-		}
-		tp = created
+	title := name
+	if sched.TopicMode == store.ScheduleTopicNew {
+		title = fmt.Sprintf("%s · %s", name, triggerAt.Local().Format("01-02"))
 	}
+	return e.store.CreateTopic(ctx, store.Topic{
+		Title:             title,
+		TitleSource:       store.TitleSourceManual,
+		ScheduleID:        sched.ID,
+		Status:            store.TopicIdle,
+		PreferredAgentIDs: targetIDs,
+	}, projectIDs)
+}
 
-	if len(targetIDs) == 0 {
-		history, _ := e.store.ListMessages(ctx, tp.ID, 0)
-		dec := ResolveExplicitOrFallback(prompt, tp, agents, history, true)
-		targetIDs = dec.TargetAgentIDs
+func (e *Engine) prepareScheduleTopicBeforeTrigger(ctx context.Context, sched store.Schedule, tp store.Topic, targetIDs []string) store.Topic {
+	if len(e.ActiveAgents(tp.ID)) != 0 {
+		return tp
 	}
-	if len(targetIDs) == 0 {
-		return tp, store.Message{}, errors.New("没有可用的执行成员")
-	}
-
 	// Reset CLI session bindings when reusing a fixed topic with freshSession enabled
 	// so each scheduled cycle starts with a clean CLI context window.
-	if sched.TopicMode == store.ScheduleTopicReuse && sched.FreshSession && len(e.ActiveAgents(tp.ID)) == 0 {
+	if sched.TopicMode == store.ScheduleTopicReuse && sched.FreshSession {
 		for _, aid := range targetIDs {
 			_ = e.store.ClearAgentSession(ctx, tp.ID, aid)
 		}
 	}
-
-	if len(e.ActiveAgents(tp.ID)) == 0 && tp.DMCountUsed > 0 {
+	if tp.DMCountUsed > 0 {
 		tp.DMCountUsed = 0
 		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 			tp = updated
 			e.publishTopicUpdated(tp)
 		}
 	}
+	return tp
+}
 
-	meta := &store.ScheduleMeta{
-		ScheduleID:   sched.ID,
-		ScheduleName: name,
-		CronExpr:     sched.CronExpr,
-		Manual:       manual,
-		CheckOutput:  attachedCheckOut,
-	}
-	schedMsg, err := e.store.CreateMessage(ctx, store.Message{
-		TopicID:      tp.ID,
-		Channel:      store.ChannelPublic,
-		SenderType:   store.SenderSchedule,
-		SenderName:   name,
-		Content:      prompt,
-		ScheduleMeta: meta,
-		Status:       store.StatusComplete,
-	})
-	if err != nil {
-		return tp, store.Message{}, err
-	}
-
-	if fresh, fErr := e.store.GetTopic(ctx, tp.ID); fErr == nil {
-		tp = fresh
-	}
-	e.publishTopicUpdated(tp)
-	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: schedMsg})
-
+func (e *Engine) deliverScheduleMessage(
+	ctx context.Context,
+	tp store.Topic,
+	schedMsg store.Message,
+	name, prompt, attachedCheckOut string,
+	targetIDs []string,
+	agents []store.Agent,
+	manual bool,
+	loc i18n.Locale,
+) (store.Message, error) {
 	agentNames := make(map[string]string, len(agents))
 	for _, a := range agents {
 		agentNames[a.ID] = a.DisplayName
@@ -217,36 +239,46 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 	_ = e.store.UpdateMessage(context.Background(), schedMsg)
 	e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: schedMsg})
 
-	if len(queuedIDs) > 0 {
-		var idleIDs, busyIDs []string
-		qs, qErr := e.store.GetTopicQueueState(ctx, tp.ID)
-		queuePaused := qErr == nil && qs.Paused
-		for _, id := range queuedIDs {
-			if queuePaused || e.isAgentActive(tp.ID, id) {
-				busyIDs = append(busyIDs, id)
-			} else {
-				idleIDs = append(idleIDs, id)
-			}
-		}
-		if len(busyIDs) > 0 {
-			_, _ = e.enqueuePersistentEntry(ctx, store.QueueEntry{
-				TopicID:         tp.ID,
-				SourceType:      store.QueueSourceSchedule,
-				SourceMessageID: schedMsg.ID,
-				SenderName:      "定时任务 · " + name,
-				Content:         fmt.Sprintf("[%s] %s", name, prompt),
-				PendingTargets:  busyIDs,
-				Mode:            string(routingMode),
-				RoutingNote:     routingNote,
-				Priority:        0,
-			})
-		}
-		if len(idleIDs) > 0 {
-			if err := e.dispatchTargets(tp.ID, idleIDs, routingMode, schedMsg, false, "", routingNote, 0, ""); err != nil {
-				return tp, schedMsg, err
-			}
+	if len(queuedIDs) == 0 {
+		return schedMsg, nil
+	}
+	return schedMsg, e.dispatchScheduleQueuedTargets(ctx, tp.ID, schedMsg, name, prompt, routingMode, routingNote, queuedIDs)
+}
+
+func (e *Engine) dispatchScheduleQueuedTargets(
+	ctx context.Context,
+	topicID string,
+	schedMsg store.Message,
+	name, prompt string,
+	routingMode RoutingMode,
+	routingNote string,
+	queuedIDs []string,
+) error {
+	var idleIDs, busyIDs []string
+	qs, qErr := e.store.GetTopicQueueState(ctx, topicID)
+	queuePaused := qErr == nil && qs.Paused
+	for _, id := range queuedIDs {
+		if queuePaused || e.isAgentActive(topicID, id) {
+			busyIDs = append(busyIDs, id)
+		} else {
+			idleIDs = append(idleIDs, id)
 		}
 	}
-
-	return tp, schedMsg, nil
+	if len(busyIDs) > 0 {
+		_, _ = e.enqueuePersistentEntry(ctx, store.QueueEntry{
+			TopicID:         topicID,
+			SourceType:      store.QueueSourceSchedule,
+			SourceMessageID: schedMsg.ID,
+			SenderName:      "定时任务 · " + name,
+			Content:         fmt.Sprintf("[%s] %s", name, prompt),
+			PendingTargets:  busyIDs,
+			Mode:            string(routingMode),
+			RoutingNote:     routingNote,
+			Priority:        0,
+		})
+	}
+	if len(idleIDs) > 0 {
+		return e.dispatchTargets(topicID, idleIDs, routingMode, schedMsg, false, "", routingNote, 0, "")
+	}
+	return nil
 }

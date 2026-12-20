@@ -334,58 +334,7 @@ func ResolveExplicitOrFallback(
 
 	if !explicit && allowFallback {
 		layer = "fallback"
-		var validPreferred []string
-		for _, id := range topic.PreferredAgentIDs {
-			if availSet[id] {
-				validPreferred = append(validPreferred, id)
-			}
-		}
-		if ideateTag && len(validPreferred) > 1 {
-			targets = validPreferred
-			reason = "按 #ideate 并行交给偏好成员"
-		}
-		if len(targets) == 0 {
-			if leadID := strings.TrimSpace(topic.LeadAgentID); leadID != "" && availSet[leadID] {
-				targets = []string{leadID}
-				reason = "默认交给话题统筹"
-			}
-		}
-		if len(targets) == 0 {
-			for i := len(history) - 1; i >= 0; i-- {
-				if history[i].Channel == store.ChannelDM {
-					continue
-				}
-				if history[i].SenderType == store.SenderUser {
-					prev := ParseUserMentions(history[i].Content, agents, participants)
-					if len(prev) > 0 {
-						targets = []string{prev[0]}
-						reason = "沿用上次 @ 的首位成员"
-						break
-					}
-				}
-			}
-		}
-		if len(targets) == 0 {
-			for i := len(history) - 1; i >= 0; i-- {
-				m := history[i]
-				if m.Channel == store.ChannelDM {
-					continue
-				}
-				if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && availSet[m.AgentID] {
-					targets = []string{m.AgentID}
-					reason = "沿用最近回复的成员"
-					break
-				}
-			}
-		}
-		if len(targets) == 0 && len(validPreferred) > 0 {
-			targets = []string{validPreferred[0]}
-			reason = "默认交给话题偏好成员"
-		}
-		if len(targets) == 0 && firstAvail != "" {
-			targets = []string{firstAvail}
-			reason = "默认交给可用成员"
-		}
+		targets, reason = resolveFallbackTargets(topic, agents, history, participants, availSet, firstAvail, ideateTag)
 	}
 
 	mode := ModeExecute
@@ -411,4 +360,54 @@ func ResolveExplicitOrFallback(
 		Layer:          layer,
 		Reason:         reason,
 	}
+}
+
+func resolveFallbackTargets(
+	topic store.Topic,
+	agents []store.Agent,
+	history []store.Message,
+	participants []string,
+	availSet map[string]bool,
+	firstAvail string,
+	ideateTag bool,
+) ([]string, string) {
+	var validPreferred []string
+	for _, id := range topic.PreferredAgentIDs {
+		if availSet[id] {
+			validPreferred = append(validPreferred, id)
+		}
+	}
+	if ideateTag && len(validPreferred) > 1 {
+		return validPreferred, "按 #ideate 并行交给偏好成员"
+	}
+	if leadID := strings.TrimSpace(topic.LeadAgentID); leadID != "" && availSet[leadID] {
+		return []string{leadID}, "默认交给话题统筹"
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Channel == store.ChannelDM {
+			continue
+		}
+		if history[i].SenderType == store.SenderUser {
+			prev := ParseUserMentions(history[i].Content, agents, participants)
+			if len(prev) > 0 {
+				return []string{prev[0]}, "沿用上次 @ 的首位成员"
+			}
+		}
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		m := history[i]
+		if m.Channel == store.ChannelDM {
+			continue
+		}
+		if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && availSet[m.AgentID] {
+			return []string{m.AgentID}, "沿用最近回复的成员"
+		}
+	}
+	if len(validPreferred) > 0 {
+		return []string{validPreferred[0]}, "默认交给话题偏好成员"
+	}
+	if firstAvail != "" {
+		return []string{firstAvail}, "默认交给可用成员"
+	}
+	return nil, ""
 }

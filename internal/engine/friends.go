@@ -254,61 +254,72 @@ func (e *Engine) DeliverFriendIncoming(ctx context.Context, in FriendIncomingDel
 
 	// Route 1: Reply to an active/existing work topic that originated this thread.
 	// Always prefer the originating cat (in.MatchedAgentID) over the default reception cat.
-	if in.MatchedOrigin && strings.TrimSpace(in.MatchedTopicID) != "" {
-		if tp, terr := e.store.GetTopic(ctx, in.MatchedTopicID); terr == nil && !tp.Archived && !store.IsFriendTopicExternalKey(tp.ExternalKey) {
-			replyTargetID := resolveFriendTargetAgent(in.TargetAgentID, in.MatchedAgentID, agents)
-			if replyTargetID == "" {
-				return FriendIncomingOutcome{}, fmt.Errorf("no callable cat available to handle friend reply")
-			}
-			replyTargetName := agentDisplayNameByID(agents, replyTargetID)
-			dmMsg, cerr := e.store.CreateMessage(ctx, store.Message{
-				TopicID:          tp.ID,
-				Channel:          store.ChannelDM,
-				SenderType:       store.SenderEvent,
-				SenderName:       senderLabel,
-				RecipientAgentID: replyTargetID,
-				PeerTopicID:      "friend:" + strings.TrimSpace(in.FriendDeviceID),
-				PeerTopicTitle:   formatFriendPeerTitle(cleanFriendName, fromCat, in.Via, 0, loc),
-				PeerDirection:    store.PeerDirIn,
-				Content:          strings.TrimSpace(in.Text),
-				Status:           store.StatusComplete,
-				HopDepth:         in.Hop,
-				EventMeta:        meta,
-			})
-			if cerr != nil {
-				return FriendIncomingOutcome{}, cerr
-			}
-			e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: dmMsg})
-
-			steerText := formatFriendMessagePrompt(dmMsg, in.FriendDeviceID, cleanFriendName, fromCat, in.Via, safeThread, true, loc)
-			if e.isAgentActive(tp.ID, replyTargetID) {
-				if ok, _ := e.trySteerActive(tp.ID, replyTargetID, steerText, dmMsg.ID, nil); ok {
-					return FriendIncomingOutcome{
-						TopicID:       tp.ID,
-						AgentID:       replyTargetID,
-						TargetCatName: replyTargetName,
-						MessageID:     dmMsg.ID,
-					}, nil
-				}
-			}
-			_ = e.enqueue(queuedTask{
-				topicID:     tp.ID,
-				agentID:     replyTargetID,
-				trigger:     dmMsg,
-				hopDepth:    in.Hop,
-				routingNote: steerText,
-			})
-			return FriendIncomingOutcome{
-				TopicID:       tp.ID,
-				AgentID:       replyTargetID,
-				TargetCatName: replyTargetName,
-				MessageID:     dmMsg.ID,
-			}, nil
-		}
+	if outcome, handled, rErr := e.deliverFriendReplyToWorkTopic(ctx, in, agents, meta, cleanFriendName, fromCat, senderLabel, safeThread, loc); handled || rErr != nil {
+		return outcome, rErr
 	}
 
 	// Route 2: Unsolicited incoming message (or ongoing friend topic conversation) -> dedicated per-friend topic.
 	// Strictly honor the exposed reception cat resolved by friends.Manager (do not fall back to unexposed cats).
+	return e.deliverFriendToDedicatedTopic(ctx, in, agents, meta, cleanFriendName, fromCat, senderLabel, safeThread, loc)
+}
+
+func (e *Engine) deliverFriendReplyToWorkTopic(
+	ctx context.Context,
+	in FriendIncomingDelivery,
+	agents []store.Agent,
+	meta *store.EventMeta,
+	cleanFriendName, fromCat, senderLabel, safeThread string,
+	loc i18n.Locale,
+) (FriendIncomingOutcome, bool, error) {
+	if !in.MatchedOrigin || strings.TrimSpace(in.MatchedTopicID) == "" {
+		return FriendIncomingOutcome{}, false, nil
+	}
+	tp, terr := e.store.GetTopic(ctx, in.MatchedTopicID)
+	if terr != nil || tp.Archived || store.IsFriendTopicExternalKey(tp.ExternalKey) {
+		return FriendIncomingOutcome{}, false, nil
+	}
+	replyTargetID := resolveFriendTargetAgent(in.TargetAgentID, in.MatchedAgentID, agents)
+	if replyTargetID == "" {
+		return FriendIncomingOutcome{}, true, fmt.Errorf("no callable cat available to handle friend reply")
+	}
+	replyTargetName := agentDisplayNameByID(agents, replyTargetID)
+	dmMsg, cerr := e.store.CreateMessage(ctx, store.Message{
+		TopicID:          tp.ID,
+		Channel:          store.ChannelDM,
+		SenderType:       store.SenderEvent,
+		SenderName:       senderLabel,
+		RecipientAgentID: replyTargetID,
+		PeerTopicID:      "friend:" + strings.TrimSpace(in.FriendDeviceID),
+		PeerTopicTitle:   formatFriendPeerTitle(cleanFriendName, fromCat, in.Via, 0, loc),
+		PeerDirection:    store.PeerDirIn,
+		Content:          strings.TrimSpace(in.Text),
+		Status:           store.StatusComplete,
+		HopDepth:         in.Hop,
+		EventMeta:        meta,
+	})
+	if cerr != nil {
+		return FriendIncomingOutcome{}, true, cerr
+	}
+	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: dmMsg})
+
+	steerText := formatFriendMessagePrompt(dmMsg, in.FriendDeviceID, cleanFriendName, fromCat, in.Via, safeThread, true, loc)
+	e.steerOrEnqueueFriendMessage(tp.ID, replyTargetID, dmMsg, in.Hop, steerText)
+	return FriendIncomingOutcome{
+		TopicID:       tp.ID,
+		AgentID:       replyTargetID,
+		TargetCatName: replyTargetName,
+		MessageID:     dmMsg.ID,
+	}, true, nil
+}
+
+func (e *Engine) deliverFriendToDedicatedTopic(
+	ctx context.Context,
+	in FriendIncomingDelivery,
+	agents []store.Agent,
+	meta *store.EventMeta,
+	cleanFriendName, fromCat, senderLabel, safeThread string,
+	loc i18n.Locale,
+) (FriendIncomingOutcome, error) {
 	targetID := resolveFriendTargetAgent(in.TargetAgentID, "", agents)
 	if targetID == "" {
 		return FriendIncomingOutcome{}, fmt.Errorf("no callable cat available to handle friend message")
@@ -334,29 +345,28 @@ func (e *Engine) DeliverFriendIncoming(ctx context.Context, in FriendIncomingDel
 	e.broker.Publish(friendTopic.ID, SSEEvent{Type: "message_created", Data: msg})
 
 	promptNote := formatFriendMessagePrompt(msg, in.FriendDeviceID, cleanFriendName, fromCat, in.Via, safeThread, false, loc)
-	if e.isAgentActive(friendTopic.ID, targetID) {
-		if ok, _ := e.trySteerActive(friendTopic.ID, targetID, promptNote, msg.ID, nil); ok {
-			return FriendIncomingOutcome{
-				TopicID:       friendTopic.ID,
-				AgentID:       targetID,
-				TargetCatName: targetName,
-				MessageID:     msg.ID,
-			}, nil
-		}
-	}
-	_ = e.enqueue(queuedTask{
-		topicID:     friendTopic.ID,
-		agentID:     targetID,
-		trigger:     msg,
-		hopDepth:    in.Hop,
-		routingNote: promptNote,
-	})
+	e.steerOrEnqueueFriendMessage(friendTopic.ID, targetID, msg, in.Hop, promptNote)
 	return FriendIncomingOutcome{
 		TopicID:       friendTopic.ID,
 		AgentID:       targetID,
 		TargetCatName: targetName,
 		MessageID:     msg.ID,
 	}, nil
+}
+
+func (e *Engine) steerOrEnqueueFriendMessage(topicID, agentID string, msg store.Message, hop int, promptText string) {
+	if e.isAgentActive(topicID, agentID) {
+		if ok, _ := e.trySteerActive(topicID, agentID, promptText, msg.ID, nil); ok {
+			return
+		}
+	}
+	_ = e.enqueue(queuedTask{
+		topicID:     topicID,
+		agentID:     agentID,
+		trigger:     msg,
+		hopDepth:    hop,
+		routingNote: promptText,
+	})
 }
 
 func agentDisplayNameByID(agents []store.Agent, id string) string {

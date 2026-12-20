@@ -45,6 +45,22 @@ type piRunHandle struct {
 	nextID        atomic.Int64
 }
 
+type piRunSession struct {
+	ctx        context.Context
+	proc       *managedProcess
+	procCancel context.CancelFunc
+	handle     *piRunHandle
+	parser     *piEventParser
+	eventsCh   chan Event
+	readerDone chan struct{}
+	settledCh  chan struct{}
+	settleOnce sync.Once
+	sawError   atomic.Bool
+	// State recovery can publish concurrently with EOF or the cancellation fallback.
+	eventsMu     sync.RWMutex
+	eventsClosed bool
+}
+
 func (h *piRunHandle) Events() <-chan Event { return h.events }
 
 func (h *piRunHandle) writeJSON(v any) error {
@@ -195,6 +211,24 @@ func buildPiArgs(req RunRequest, sessionDir, sysPromptFile string) []string {
 	return args
 }
 
+func writePiSystemPromptFile(sysPrompt string) (string, error) {
+	if strings.TrimSpace(sysPrompt) == "" {
+		return "", nil
+	}
+	f, err := os.CreateTemp("", "clowder-pi-sys-*.md")
+	if err != nil {
+		return "", fmt.Errorf("create pi system prompt file: %w", err)
+	}
+	tmpPath := f.Name()
+	if _, err := f.WriteString(sysPrompt); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	_ = f.Close()
+	return tmpPath, nil
+}
+
 func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	bin := r.Binary
 	if bin == "" {
@@ -207,19 +241,9 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	}
 	_ = os.MkdirAll(sessionDir, 0o755)
 
-	var tmpPath string
-	if strings.TrimSpace(req.SystemPrompt) != "" {
-		f, err := os.CreateTemp("", "clowder-pi-sys-*.md")
-		if err != nil {
-			return nil, fmt.Errorf("create pi system prompt file: %w", err)
-		}
-		tmpPath = f.Name()
-		if _, err := f.WriteString(req.SystemPrompt); err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmpPath)
-			return nil, err
-		}
-		_ = f.Close()
+	tmpPath, err := writePiSystemPromptFile(req.SystemPrompt)
+	if err != nil {
+		return nil, err
 	}
 
 	args := buildPiArgs(req, sessionDir, tmpPath)
@@ -241,653 +265,242 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		stdin:   proc.stdin,
 		pending: map[string]chan piRPCResponse{},
 	}
-
-	parser := &piEventParser{}
-	readerDone := make(chan struct{})
-	settledCh := make(chan struct{})
-	var settleOnce sync.Once
-	markSettled := func() {
-		settleOnce.Do(func() { close(settledCh) })
+	sess := &piRunSession{
+		ctx:        ctx,
+		proc:       proc,
+		procCancel: procCancel,
+		handle:     handle,
+		parser:     &piEventParser{},
+		eventsCh:   eventsCh,
+		readerDone: make(chan struct{}),
+		settledCh:  make(chan struct{}),
 	}
 
-	var sawError atomic.Bool
-	// State recovery can publish concurrently with EOF or the cancellation fallback.
-	var eventsMu sync.RWMutex
-	var eventsClosed bool
-	send := func(ev Event, terminal bool) {
-		eventsMu.RLock()
-		defer eventsMu.RUnlock()
-		if eventsClosed {
-			return
-		}
-		if ev.Kind == EventError {
-			sawError.Store(true)
-		}
-		if terminal {
-			emitTerminalEvent(eventsCh, ev)
-			return
-		}
-		select {
-		case eventsCh <- ev:
-		case <-ctx.Done():
-		case <-settledCh:
-		}
-	}
-	emit := func(ev Event) { send(ev, false) }
-	emitFinal := func(ev Event) { send(ev, true) }
-	finishEvents := func() {
-		markSettled()
-		eventsMu.Lock()
-		defer eventsMu.Unlock()
-		if !eventsClosed {
-			eventsClosed = true
-			close(eventsCh)
-		}
-	}
+	go sess.runReaderLoop()
 
-	go func() {
-		defer close(readerDone)
-		defer finishEvents()
-		defer handle.closeStdin()
-		defer markSettled()
-		defer procCancel()
-
-		scanner := bufio.NewScanner(proc.stdout)
-		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
-		var sawSettled bool
-
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-
-			var env struct {
-				ID      string          `json:"id"`
-				Type    string          `json:"type"`
-				Success bool            `json:"success"`
-				Error   string          `json:"error"`
-				Data    json.RawMessage `json:"data"`
-			}
-			if err := json.Unmarshal(line, &env); err != nil {
-				continue
-			}
-
-			if env.Type == "response" && env.ID != "" {
-				handle.pendingMu.Lock()
-				ch, ok := handle.pending[env.ID]
-				if ok {
-					delete(handle.pending, env.ID)
-				}
-				handle.pendingMu.Unlock()
-				if ok {
-					ch <- piRPCResponse{Success: env.Success, Error: env.Error, Data: env.Data}
-				}
-				continue
-			}
-
-			if ctx.Err() != nil {
-				continue
-			}
-			if parser.HandleEvent(line, emit) {
-				sawSettled = true
-				markSettled()
-				handle.closeStdin()
-				break
-			}
-		}
-
-		waitErr := proc.waitAndFinish()
-		if ctx.Err() != nil {
-			emitFinal(Event{Kind: EventError, Err: "已取消执行"})
-			emitFinal(Event{Kind: EventDone})
-			return
-		}
-		if msg := parser.FlushPendingError(); msg != "" {
-			emitFinal(Event{Kind: EventError, Err: msg})
-		}
-		if !sawError.Load() && !sawSettled {
-			msg := "Pi 进程未返回回合结束信号即提前退出"
-			if waitErr != nil {
-				msg = waitErr.Error()
-			}
-			if tail := proc.stderrTail.String(); tail != "" {
-				msg = fmt.Sprintf("%s: %s", msg, tail)
-			}
-			emitFinal(Event{Kind: EventError, Err: msg})
-		}
-		emitFinal(Event{Kind: EventDone})
-	}()
-
-	active := func() bool {
-		select {
-		case <-settledCh:
-			return false
-		case <-ctx.Done():
-			return false
-		default:
-			return true
-		}
-	}
-	captureState := func() bool {
-		stateCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		resp, err := handle.request(stateCtx, "get_state", nil)
-		if err != nil || !active() {
-			return false
-		}
-		var st struct {
-			SessionID string `json:"sessionId"`
-			Model     struct {
-				ID string `json:"id"`
-			} `json:"model"`
-		}
-		if json.Unmarshal(resp.Data, &st) != nil {
-			return false
-		}
-		model := strings.TrimSpace(st.Model.ID)
-		if model == "unknown" {
-			model = ""
-		}
-		if model != "" {
-			parser.setModel(model)
-		}
-		if st.SessionID == "" {
-			return false
-		}
-		emit(Event{Kind: EventSessionInit, SessionID: st.SessionID, Model: model})
-		return true
-	}
-	haveSession := captureState()
+	haveSession := sess.captureState()
 	if !haveSession && req.SessionID != "" {
-		emit(Event{Kind: EventSessionInit, SessionID: req.SessionID})
+		sess.emit(Event{Kind: EventSessionInit, SessionID: req.SessionID})
 		haveSession = true
 	}
 
+	promptErr := sess.sendInitialPrompt(req)
+	if promptErr != nil {
+		return nil, promptErr
+	}
+
+	if !haveSession && sess.isActive() {
+		// Let Run return so the caller can drain events while Pi answers get_state.
+		go sess.captureState()
+	}
+
+	go sess.watchCancel()
+	return handle, nil
+}
+
+func (s *piRunSession) markSettled() {
+	s.settleOnce.Do(func() { close(s.settledCh) })
+}
+
+func (s *piRunSession) isActive() bool {
+	select {
+	case <-s.settledCh:
+		return false
+	case <-s.ctx.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *piRunSession) send(ev Event, terminal bool) {
+	s.eventsMu.RLock()
+	defer s.eventsMu.RUnlock()
+	if s.eventsClosed {
+		return
+	}
+	if ev.Kind == EventError {
+		s.sawError.Store(true)
+	}
+	if terminal {
+		emitTerminalEvent(s.eventsCh, ev)
+		return
+	}
+	select {
+	case s.eventsCh <- ev:
+	case <-s.ctx.Done():
+	case <-s.settledCh:
+	}
+}
+
+func (s *piRunSession) emit(ev Event)      { s.send(ev, false) }
+func (s *piRunSession) emitFinal(ev Event) { s.send(ev, true) }
+
+func (s *piRunSession) finishEvents() {
+	s.markSettled()
+	s.eventsMu.Lock()
+	defer s.eventsMu.Unlock()
+	if !s.eventsClosed {
+		s.eventsClosed = true
+		close(s.eventsCh)
+	}
+}
+
+func (s *piRunSession) runReaderLoop() {
+	defer close(s.readerDone)
+	defer s.finishEvents()
+	defer s.handle.closeStdin()
+	defer s.markSettled()
+	defer s.procCancel()
+
+	scanner := bufio.NewScanner(s.proc.stdout)
+	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
+	var sawSettled bool
+
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+
+		var env struct {
+			ID      string          `json:"id"`
+			Type    string          `json:"type"`
+			Success bool            `json:"success"`
+			Error   string          `json:"error"`
+			Data    json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(line, &env); err != nil {
+			continue
+		}
+
+		if env.Type == "response" && env.ID != "" {
+			s.handle.pendingMu.Lock()
+			ch, ok := s.handle.pending[env.ID]
+			if ok {
+				delete(s.handle.pending, env.ID)
+			}
+			s.handle.pendingMu.Unlock()
+			if ok {
+				ch <- piRPCResponse{Success: env.Success, Error: env.Error, Data: env.Data}
+			}
+			continue
+		}
+
+		if s.ctx.Err() != nil {
+			continue
+		}
+		if s.parser.HandleEvent(line, s.emit) {
+			sawSettled = true
+			s.markSettled()
+			s.handle.closeStdin()
+			break
+		}
+	}
+
+	waitErr := s.proc.waitAndFinish()
+	if s.ctx.Err() != nil {
+		s.emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+		s.emitFinal(Event{Kind: EventDone})
+		return
+	}
+	if msg := s.parser.FlushPendingError(); msg != "" {
+		s.emitFinal(Event{Kind: EventError, Err: msg})
+	}
+	if !s.sawError.Load() && !sawSettled {
+		msg := "Pi 进程未返回回合结束信号即提前退出"
+		if waitErr != nil {
+			msg = waitErr.Error()
+		}
+		if tail := s.proc.stderrTail.String(); tail != "" {
+			msg = fmt.Sprintf("%s: %s", msg, tail)
+		}
+		s.emitFinal(Event{Kind: EventError, Err: msg})
+	}
+	s.emitFinal(Event{Kind: EventDone})
+}
+
+func (s *piRunSession) captureState() bool {
+	stateCtx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	resp, err := s.handle.request(stateCtx, "get_state", nil)
+	if err != nil || !s.isActive() {
+		return false
+	}
+	var st struct {
+		SessionID string `json:"sessionId"`
+		Model     struct {
+			ID string `json:"id"`
+		} `json:"model"`
+	}
+	if json.Unmarshal(resp.Data, &st) != nil {
+		return false
+	}
+	model := strings.TrimSpace(st.Model.ID)
+	if model == "unknown" {
+		model = ""
+	}
+	if model != "" {
+		s.parser.setModel(model)
+	}
+	if st.SessionID == "" {
+		return false
+	}
+	s.emit(Event{Kind: EventSessionInit, SessionID: st.SessionID, Model: model})
+	return true
+}
+
+func (s *piRunSession) sendInitialPrompt(req RunRequest) error {
 	// Send initial prompt command; keep stdin open so mid-turn Steer() works.
 	promptFields := map[string]any{"message": req.Prompt}
 	if imgs := buildPiInlineImages(req.Attachments); len(imgs) > 0 {
 		promptFields["images"] = imgs
 	}
-	promptCtx, promptCancel := context.WithTimeout(ctx, 15*time.Second)
-	_, promptErr := handle.request(promptCtx, "prompt", promptFields)
+	promptCtx, promptCancel := context.WithTimeout(s.ctx, 15*time.Second)
+	_, promptErr := s.handle.request(promptCtx, "prompt", promptFields)
 	promptCancel()
-	if promptErr != nil {
-		// If the turn already settled fast before the response arrived, let events drain cleanly.
+	if promptErr == nil {
+		return nil
+	}
+	// If the turn already settled fast before the response arrived, let events drain cleanly.
+	select {
+	case <-s.settledCh:
+		return nil
+	default:
+		s.handle.closeStdin()
+		s.procCancel()
+		s.proc.killNow()
+		timer := time.NewTimer(2 * time.Second)
 		select {
-		case <-settledCh:
-		default:
-			handle.closeStdin()
-			procCancel()
-			proc.killNow()
-			timer := time.NewTimer(2 * time.Second)
-			select {
-			case <-readerDone:
-				timer.Stop()
-			case <-timer.C:
-			}
-			return nil, fmt.Errorf("pi prompt: %w", promptErr)
+		case <-s.readerDone:
+			timer.Stop()
+		case <-timer.C:
 		}
+		return fmt.Errorf("pi prompt: %w", promptErr)
 	}
+}
 
-	if promptErr == nil && !haveSession && active() {
-		// Let Run return so the caller can drain events while Pi answers get_state.
-		go captureState()
-	}
-
+func (s *piRunSession) watchCancel() {
 	// On cancellation, snapshot descendants, politely request abort while stdin is
 	// still open, then force-kill the full process tree / Job Object.
-	go func() {
+	select {
+	case <-s.ctx.Done():
+		s.proc.snapshotTree()
+		abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		_, _ = s.handle.request(abortCtx, "abort", nil)
+		cancel()
+		s.handle.closeStdin()
+		s.procCancel()
+		s.proc.killNow()
+		timer := time.NewTimer(2 * time.Second)
 		select {
-		case <-ctx.Done():
-			proc.snapshotTree()
-			abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-			_, _ = handle.request(abortCtx, "abort", nil)
-			cancel()
-			handle.closeStdin()
-			procCancel()
-			proc.killNow()
-			timer := time.NewTimer(2 * time.Second)
-			select {
-			case <-readerDone:
-				timer.Stop()
-			case <-timer.C:
-				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
-				emitFinal(Event{Kind: EventDone})
-				finishEvents()
-			}
-		case <-settledCh:
+		case <-s.readerDone:
+			timer.Stop()
+		case <-timer.C:
+			s.emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+			s.emitFinal(Event{Kind: EventDone})
+			s.finishEvents()
 		}
-	}()
-
-	return handle, nil
-}
-
-type piEventParser struct {
-	pendingErr       string
-	streamedText     string
-	streamedThinking string
-	modelMu          sync.RWMutex
-	model            string
-	accIn            int
-	accOut           int
-	accCacheRead     int
-	accCacheWrite    int
-	accCost          float64
-}
-
-func (p *piEventParser) setModel(m string) {
-	p.modelMu.Lock()
-	p.model = m
-	p.modelMu.Unlock()
-}
-
-func (p *piEventParser) getModel() string {
-	p.modelMu.RLock()
-	defer p.modelMu.RUnlock()
-	return p.model
-}
-
-func (p *piEventParser) FlushPendingError() string {
-	msg := p.pendingErr
-	p.pendingErr = ""
-	return msg
-}
-
-// HandleEvent maps one Pi JSONL RPC event into normalized Events.
-// Returns true when the turn has settled (`agent_end` or `agent_settled`).
-func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
-	var env struct {
-		Type                  string          `json:"type"`
-		WillRetry             *bool           `json:"willRetry"`
-		ToolCallID            string          `json:"toolCallId"`
-		ToolName              string          `json:"toolName"`
-		Args                  json.RawMessage `json:"args"`
-		PartialResult         json.RawMessage `json:"partialResult"`
-		Result                json.RawMessage `json:"result"`
-		IsError               bool            `json:"isError"`
-		Aborted               bool            `json:"aborted"`
-		Attempt               int             `json:"attempt"`
-		MaxAttempts           int             `json:"maxAttempts"`
-		DelayMS               int64           `json:"delayMs"`
-		Success               bool            `json:"success"`
-		ErrorMessage          string          `json:"errorMessage"`
-		FinalError            string          `json:"finalError"`
-		AssistantMessageEvent *struct {
-			Type  string `json:"type"`
-			Delta string `json:"delta"`
-		} `json:"assistantMessageEvent"`
-		Message *struct {
-			Role         string `json:"role"`
-			Model        string `json:"model"`
-			StopReason   string `json:"stopReason"`
-			ErrorMessage string `json:"errorMessage"`
-			Content      []struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				Thinking string `json:"thinking"`
-			} `json:"content"`
-			Usage *struct {
-				Input      int `json:"input"`
-				Output     int `json:"output"`
-				CacheRead  int `json:"cacheRead"`
-				CacheWrite int `json:"cacheWrite"`
-				Cost       *struct {
-					Total float64 `json:"total"`
-				} `json:"cost"`
-			} `json:"usage"`
-		} `json:"message"`
+	case <-s.settledCh:
 	}
-	if err := json.Unmarshal(line, &env); err != nil {
-		return false
-	}
-
-	switch env.Type {
-	case "message_start":
-		if env.Message != nil && env.Message.Role == "assistant" {
-			p.streamedText = ""
-			p.streamedThinking = ""
-		}
-
-	case "message_update":
-		if env.AssistantMessageEvent == nil || env.AssistantMessageEvent.Delta == "" {
-			return false
-		}
-		switch env.AssistantMessageEvent.Type {
-		case "text_delta":
-			p.streamedText += env.AssistantMessageEvent.Delta
-			emit(Event{Kind: EventTextDelta, Text: env.AssistantMessageEvent.Delta})
-		case "thinking_delta":
-			p.streamedThinking += env.AssistantMessageEvent.Delta
-			emit(Event{Kind: EventThinkingDelta, Text: env.AssistantMessageEvent.Delta})
-		}
-
-	case "message_end":
-		if env.Message == nil || env.Message.Role != "assistant" {
-			return false
-		}
-		if m := strings.TrimSpace(env.Message.Model); m != "" && m != "unknown" {
-			p.setModel(m)
-		}
-		if env.Message.Usage != nil {
-			u := env.Message.Usage
-			var cost float64
-			if u.Cost != nil {
-				cost = u.Cost.Total
-			}
-			if u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0 || cost > 0 {
-				p.accIn += u.Input
-				p.accOut += u.Output
-				p.accCacheRead += u.CacheRead
-				p.accCacheWrite += u.CacheWrite
-				p.accCost += cost
-				emit(Event{
-					Kind:             EventUsage,
-					Model:            p.getModel(),
-					InputTokens:      p.accIn,
-					OutputTokens:     p.accOut,
-					CacheReadTokens:  p.accCacheRead,
-					CacheWriteTokens: p.accCacheWrite,
-					CostUSD:          p.accCost,
-				})
-			}
-		}
-		if env.Message.StopReason == "error" || env.Message.StopReason == "aborted" {
-			msg := strings.TrimSpace(env.Message.ErrorMessage)
-			if msg == "" {
-				msg = "Pi 执行失败 (" + env.Message.StopReason + ")"
-			}
-			p.pendingErr = msg
-			return false
-		}
-		p.pendingErr = ""
-		// Flush any final text/thinking not already streamed via deltas.
-		var fullText, fullThinking strings.Builder
-		for _, blk := range env.Message.Content {
-			switch blk.Type {
-			case "text":
-				fullText.WriteString(blk.Text)
-			case "thinking":
-				if blk.Thinking != "" {
-					fullThinking.WriteString(blk.Thinking)
-				} else {
-					fullThinking.WriteString(blk.Text)
-				}
-			}
-		}
-		if ft := fullThinking.String(); ft != "" {
-			if strings.HasPrefix(ft, p.streamedThinking) {
-				if rem := ft[len(p.streamedThinking):]; rem != "" {
-					emit(Event{Kind: EventThinkingDelta, Text: rem})
-				}
-			} else if strings.TrimSpace(p.streamedThinking) == "" {
-				emit(Event{Kind: EventThinkingDelta, Text: ft})
-			}
-		}
-		if tx := fullText.String(); tx != "" {
-			if strings.HasPrefix(tx, p.streamedText) {
-				if rem := tx[len(p.streamedText):]; rem != "" {
-					emit(Event{Kind: EventTextDelta, Text: rem})
-				}
-			} else if strings.TrimSpace(p.streamedText) == "" {
-				emit(Event{Kind: EventTextDelta, Text: tx})
-			}
-		}
-		if strings.EqualFold(strings.TrimSpace(env.Message.StopReason), "length") {
-			emit(Event{Kind: EventError, Err: "模型输出达到单次上限被截断 (stopReason=length)"})
-		}
-
-	case "tool_execution_start":
-		name := strings.TrimSpace(env.ToolName)
-		if name == "" {
-			name = "tool"
-		}
-		emit(Event{
-			Kind:      EventToolUse,
-			ToolUseID: env.ToolCallID,
-			ToolName:  name,
-			ToolInput: compactJSONOrEmpty(env.Args),
-		})
-
-	case "tool_execution_update":
-		rawPartial := env.PartialResult
-		if len(bytes.TrimSpace(rawPartial)) == 0 {
-			rawPartial = env.Result
-		}
-		out, _ := extractToolResultTextAndImages(rawPartial)
-		if out == "" {
-			out = compactJSONOrEmpty(rawPartial)
-		}
-		emit(Event{
-			Kind:              EventToolProgress,
-			ToolUseID:         env.ToolCallID,
-			ToolName:          strings.TrimSpace(env.ToolName),
-			ToolOutput:        out,
-			ToolOutputReplace: true,
-		})
-
-	case "tool_execution_end":
-		status := "ok"
-		if env.IsError {
-			status = "error"
-		}
-		out, imgs := extractToolResultTextAndImages(env.Result)
-		if out == "" && len(imgs) == 0 {
-			out = compactJSONOrEmpty(env.Result)
-		}
-		emit(Event{
-			Kind:       EventToolResult,
-			ToolUseID:  env.ToolCallID,
-			ToolName:   env.ToolName,
-			ToolOutput: out,
-			ToolStatus: status,
-			ToolImages: imgs,
-		})
-
-	case "auto_retry_start":
-		emit(Event{
-			Kind:             EventRetry,
-			RetryPhase:       "start",
-			RetryAttempt:     env.Attempt,
-			RetryMaxAttempts: env.MaxAttempts,
-			RetryDelayMS:     env.DelayMS,
-			Err:              strings.TrimSpace(env.ErrorMessage),
-		})
-
-	case "auto_retry_end":
-		errMsg := strings.TrimSpace(env.FinalError)
-		if errMsg == "" {
-			errMsg = strings.TrimSpace(env.ErrorMessage)
-		}
-		if env.Success {
-			p.pendingErr = ""
-		} else if errMsg != "" {
-			p.pendingErr = errMsg
-		}
-		emit(Event{
-			Kind:         EventRetry,
-			RetryPhase:   "end",
-			RetryAttempt: env.Attempt,
-			RetrySuccess: env.Success,
-			Err:          errMsg,
-		})
-
-	case "agent_end":
-		if env.WillRetry != nil && *env.WillRetry {
-			return false
-		}
-		fallthrough
-	case "agent_settled":
-		if msg := p.FlushPendingError(); msg != "" {
-			emit(Event{Kind: EventError, Err: msg})
-		}
-		return true
-	}
-
-	return false
-}
-
-// probePiModels queries `pi --mode rpc --no-session` for its live model catalog,
-// active default model, and supported thinking effort levels.
-func probePiModels(ctx context.Context, binPath string) (probedModelsResult, bool) {
-	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
-	defer cancel()
-
-	cmd, cleanup := startProbeCmd(tctx, binPath, "--mode", "rpc", "--no-session")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return probedModelsResult{}, false
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return probedModelsResult{}, false
-	}
-	cmd.Stderr = nil
-
-	if err := cmd.Start(); err != nil {
-		return probedModelsResult{}, false
-	}
-	defer cleanup()
-
-	reqs := []string{
-		`{"id":"1","type":"get_state"}`,
-		`{"id":"2","type":"get_available_models"}`,
-		`{"id":"3","type":"get_available_thinking_levels"}`,
-	}
-	if _, err := io.WriteString(stdin, strings.Join(reqs, "\n")+"\n"); err != nil {
-		return probedModelsResult{}, false
-	}
-
-	lineCh := make(chan []byte, 16)
-	go func() {
-		defer close(lineCh)
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-		for scanner.Scan() {
-			cp := append([]byte(nil), scanner.Bytes()...)
-			select {
-			case lineCh <- cp:
-			case <-tctx.Done():
-				return
-			}
-		}
-	}()
-
-	responses := map[string]json.RawMessage{}
-	for len(responses) < 3 {
-		select {
-		case <-tctx.Done():
-			goto done
-		case line, ok := <-lineCh:
-			if !ok {
-				goto done
-			}
-			var env struct {
-				ID      string          `json:"id"`
-				Type    string          `json:"type"`
-				Success bool            `json:"success"`
-				Data    json.RawMessage `json:"data"`
-			}
-			if json.Unmarshal(bytes.TrimSpace(line), &env) != nil || env.Type != "response" || env.ID == "" {
-				continue
-			}
-			if env.Success {
-				responses[env.ID] = env.Data
-			} else {
-				responses[env.ID] = nil
-			}
-		}
-	}
-done:
-	_ = stdin.Close()
-	return parsePiProbeResponses(responses["1"], responses["2"], responses["3"])
-}
-
-func parsePiProbeResponses(stateRaw, modelsRaw, thinkingRaw json.RawMessage) (probedModelsResult, bool) {
-	var state struct {
-		ThinkingLevel string `json:"thinkingLevel"`
-		Model         *struct {
-			Provider string `json:"provider"`
-			ID       string `json:"id"`
-			Name     string `json:"name"`
-		} `json:"model"`
-	}
-	_ = json.Unmarshal(stateRaw, &state)
-
-	var thinking struct {
-		Levels []string `json:"levels"`
-	}
-	_ = json.Unmarshal(thinkingRaw, &thinking)
-	efforts := normalizeEffortLevels(thinking.Levels)
-
-	var catalog struct {
-		Models []struct {
-			Provider  string `json:"provider"`
-			ID        string `json:"id"`
-			Name      string `json:"name"`
-			Reasoning bool   `json:"reasoning"`
-		} `json:"models"`
-	}
-	_ = json.Unmarshal(modelsRaw, &catalog)
-
-	defaultID := ""
-	defaultLabel := ""
-	if state.Model != nil && state.Model.Provider != "" && state.Model.ID != "" &&
-		!strings.EqualFold(state.Model.Provider, "unknown") && !strings.EqualFold(state.Model.ID, "unknown") {
-		defaultID = state.Model.Provider + "/" + state.Model.ID
-		defaultLabel = strings.TrimSpace(state.Model.Name)
-		if defaultLabel == "" {
-			defaultLabel = defaultID
-		}
-	}
-
-	var res probedModelsResult
-	res.DefaultModel = defaultID
-	res.DefaultModelLabel = defaultLabel
-	res.DefaultEffortLevels = efforts
-	res.DefaultEffort = strings.TrimSpace(state.ThinkingLevel)
-
-	seen := map[string]bool{}
-	for _, m := range catalog.Models {
-		prov := strings.TrimSpace(m.Provider)
-		mid := strings.TrimSpace(m.ID)
-		if prov == "" || mid == "" || strings.EqualFold(prov, "unknown") || strings.EqualFold(mid, "unknown") {
-			continue
-		}
-		fullID := prov + "/" + mid
-		if seen[fullID] {
-			continue
-		}
-		seen[fullID] = true
-		label := strings.TrimSpace(m.Name)
-		if label == "" {
-			label = fullID
-		}
-		var optEfforts []string
-		if m.Reasoning && len(efforts) > 0 {
-			optEfforts = append([]string{}, efforts...)
-		}
-		res.Options = append(res.Options, ModelOption{
-			ID:            fullID,
-			Label:         label,
-			Group:         prov,
-			IsDefault:     defaultID != "" && fullID == defaultID,
-			EffortLevels:  optEfforts,
-			DefaultEffort: res.DefaultEffort,
-		})
-	}
-
-	if len(res.Options) == 0 && defaultID != "" {
-		res.Options = append(res.Options, ModelOption{
-			ID:            defaultID,
-			Label:         defaultLabel,
-			IsDefault:     true,
-			EffortLevels:  append([]string{}, efforts...),
-			DefaultEffort: res.DefaultEffort,
-		})
-	}
-	if len(res.Options) == 0 {
-		return probedModelsResult{}, false
-	}
-	return res, true
 }

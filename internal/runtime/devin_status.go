@@ -41,6 +41,42 @@ type DevinUserStatus struct {
 	LimitReached bool
 }
 
+type devinPlanStatus struct {
+	PlanInfo                    *devinPlanInfo `json:"planInfo"`
+	PlanStart                   string         `json:"planStart"`
+	PlanEnd                     string         `json:"planEnd"`
+	AvailablePromptCredits      *float64       `json:"availablePromptCredits"`
+	UsedPromptCredits           *float64       `json:"usedPromptCredits"`
+	DailyQuotaRemainingPercent  *float64       `json:"dailyQuotaRemainingPercent"`
+	WeeklyQuotaRemainingPercent *float64       `json:"weeklyQuotaRemainingPercent"`
+	DailyQuotaResetAtUnix       any            `json:"dailyQuotaResetAtUnix"`
+	WeeklyQuotaResetAtUnix      any            `json:"weeklyQuotaResetAtUnix"`
+	AcuConsumed                 *float64       `json:"acuConsumed"`
+	AcuLimit                    *float64       `json:"acuLimit"`
+	DollarsConsumed             *float64       `json:"dollarsConsumed"`
+	DollarsLimit                *float64       `json:"dollarsLimit"`
+}
+
+type devinGetUserStatusResp struct {
+	UserStatus *struct {
+		Name       string           `json:"name"`
+		Email      string           `json:"email"`
+		TeamStatus string           `json:"teamStatus"`
+		TeamsTier  string           `json:"teamsTier"`
+		PlanStatus *devinPlanStatus `json:"planStatus"`
+	} `json:"userStatus"`
+	PlanInfo *devinPlanInfo `json:"planInfo"`
+}
+
+type devinPlanInfo struct {
+	TeamsTier            string   `json:"teamsTier"`
+	PlanName             string   `json:"planName"`
+	MonthlyPromptCredits *float64 `json:"monthlyPromptCredits"`
+	HideDailyQuota       bool     `json:"hideDailyQuota"`
+	HideWeeklyQuota      bool     `json:"hideWeeklyQuota"`
+	BillingStrategy      string   `json:"billingStrategy"`
+}
+
 // ParseDevinCredentialsTOML extracts API key and server URL from Devin's credentials.toml.
 func ParseDevinCredentialsTOML(raw []byte) DevinCredentials {
 	var out DevinCredentials
@@ -165,40 +201,6 @@ func FetchDevinUserStatus(ctx context.Context, client *http.Client, cred DevinCr
 	return st, resp.StatusCode, nil
 }
 
-type devinGetUserStatusResp struct {
-	UserStatus *struct {
-		Name       string `json:"name"`
-		Email      string `json:"email"`
-		TeamStatus string `json:"teamStatus"`
-		TeamsTier  string `json:"teamsTier"`
-		PlanStatus *struct {
-			PlanInfo                    *devinPlanInfo `json:"planInfo"`
-			PlanStart                   string         `json:"planStart"`
-			PlanEnd                     string         `json:"planEnd"`
-			AvailablePromptCredits      *float64       `json:"availablePromptCredits"`
-			UsedPromptCredits           *float64       `json:"usedPromptCredits"`
-			DailyQuotaRemainingPercent  *float64       `json:"dailyQuotaRemainingPercent"`
-			WeeklyQuotaRemainingPercent *float64       `json:"weeklyQuotaRemainingPercent"`
-			DailyQuotaResetAtUnix       any            `json:"dailyQuotaResetAtUnix"`
-			WeeklyQuotaResetAtUnix      any            `json:"weeklyQuotaResetAtUnix"`
-			AcuConsumed                 *float64       `json:"acuConsumed"`
-			AcuLimit                    *float64       `json:"acuLimit"`
-			DollarsConsumed             *float64       `json:"dollarsConsumed"`
-			DollarsLimit                *float64       `json:"dollarsLimit"`
-		} `json:"planStatus"`
-	} `json:"userStatus"`
-	PlanInfo *devinPlanInfo `json:"planInfo"`
-}
-
-type devinPlanInfo struct {
-	TeamsTier            string   `json:"teamsTier"`
-	PlanName             string   `json:"planName"`
-	MonthlyPromptCredits *float64 `json:"monthlyPromptCredits"`
-	HideDailyQuota       bool     `json:"hideDailyQuota"`
-	HideWeeklyQuota      bool     `json:"hideWeeklyQuota"`
-	BillingStrategy      string   `json:"billingStrategy"`
-}
-
 // ParseDevinUserStatusResponse parses a Connect-RPC GetUserStatusResponse JSON payload.
 func ParseDevinUserStatusResponse(raw []byte) (DevinUserStatus, error) {
 	var resp devinGetUserStatusResp
@@ -234,101 +236,8 @@ func ParseDevinUserStatusResponse(raw []byte) (DevinUserStatus, error) {
 		Windows:    []DevinQuotaWindow{},
 	}
 
-	if ps := us.PlanStatus; ps != nil {
-		if ts := strings.TrimSpace(ps.PlanEnd); ts != "" {
-			if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-				utc := t.UTC()
-				out.Until = &utc
-			}
-		}
-
-		isQuotaStrategy := pi != nil && strings.EqualFold(pi.BillingStrategy, "BILLING_STRATEGY_QUOTA")
-		hideDaily := pi != nil && pi.HideDailyQuota
-		hideWeekly := pi != nil && pi.HideWeeklyQuota
-		dailyReset := parseDevinUnixTime(ps.DailyQuotaResetAtUnix)
-		weeklyReset := parseDevinUnixTime(ps.WeeklyQuotaResetAtUnix)
-
-		// Proto3 JSON omits scalar 0 values (which happens at 0% remaining / 100% used),
-		// so a non-zero reset timestamp under quota billing also indicates an active window.
-		if !hideDaily && (ps.DailyQuotaRemainingPercent != nil || (isQuotaStrategy && dailyReset != nil)) {
-			rem := 0.0
-			if ps.DailyQuotaRemainingPercent != nil {
-				rem = *ps.DailyQuotaRemainingPercent
-			}
-			used := clampDevinPercent(100.0 - rem)
-			if used >= 100 {
-				out.LimitReached = true
-			}
-			out.Windows = append(out.Windows, DevinQuotaWindow{
-				Name:        "1 天",
-				UsedPercent: used,
-				SpanSeconds: 86400,
-				ResetsAt:    dailyReset,
-			})
-		}
-
-		if !hideWeekly && (ps.WeeklyQuotaRemainingPercent != nil || (isQuotaStrategy && weeklyReset != nil)) {
-			rem := 0.0
-			if ps.WeeklyQuotaRemainingPercent != nil {
-				rem = *ps.WeeklyQuotaRemainingPercent
-			}
-			used := clampDevinPercent(100.0 - rem)
-			if used >= 100 {
-				out.LimitReached = true
-			}
-			out.Windows = append(out.Windows, DevinQuotaWindow{
-				Name:        "7 天",
-				UsedPercent: used,
-				SpanSeconds: 7 * 86400,
-				ResetsAt:    weeklyReset,
-			})
-		}
-
-		if ps.AcuLimit != nil && *ps.AcuLimit > 0 {
-			consumed := 0.0
-			if ps.AcuConsumed != nil && *ps.AcuConsumed > 0 {
-				consumed = *ps.AcuConsumed
-			}
-			used := clampDevinPercent((consumed / *ps.AcuLimit) * 100.0)
-			if used >= 100 {
-				out.LimitReached = true
-			}
-			out.Windows = append(out.Windows, DevinQuotaWindow{
-				Name:        "ACU 额度",
-				UsedPercent: used,
-			})
-		} else if ps.DollarsLimit != nil && *ps.DollarsLimit > 0 {
-			consumed := 0.0
-			if ps.DollarsConsumed != nil && *ps.DollarsConsumed > 0 {
-				consumed = *ps.DollarsConsumed
-			}
-			used := clampDevinPercent((consumed / *ps.DollarsLimit) * 100.0)
-			if used >= 100 {
-				out.LimitReached = true
-			}
-			out.Windows = append(out.Windows, DevinQuotaWindow{
-				Name:        "消费额度",
-				UsedPercent: used,
-			})
-		} else if len(out.Windows) == 0 && pi != nil && pi.MonthlyPromptCredits != nil && *pi.MonthlyPromptCredits > 0 && ps.AvailablePromptCredits != nil && *ps.AvailablePromptCredits >= 0 {
-			monthly := *pi.MonthlyPromptCredits
-			usedCreds := 0.0
-			if ps.UsedPromptCredits != nil && *ps.UsedPromptCredits > 0 {
-				usedCreds = *ps.UsedPromptCredits
-			} else if monthly >= *ps.AvailablePromptCredits {
-				usedCreds = monthly - *ps.AvailablePromptCredits
-			}
-			used := clampDevinPercent((usedCreds / monthly) * 100.0)
-			if used >= 100 {
-				out.LimitReached = true
-			}
-			out.Windows = append(out.Windows, DevinQuotaWindow{
-				Name:        "月度积分",
-				UsedPercent: used,
-				SpanSeconds: 30 * 86400,
-				ResetsAt:    out.Until,
-			})
-		}
+	if us.PlanStatus != nil {
+		appendDevinQuotaWindows(&out, us.PlanStatus, pi)
 	}
 
 	if len(out.Windows) == 0 {
@@ -344,6 +253,74 @@ func ParseDevinUserStatusResponse(raw []byte) (DevinUserStatus, error) {
 		})
 	}
 	return out, nil
+}
+
+func appendDevinQuotaWindows(out *DevinUserStatus, ps *devinPlanStatus, pi *devinPlanInfo) {
+	if ts := strings.TrimSpace(ps.PlanEnd); ts != "" {
+		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+			utc := t.UTC()
+			out.Until = &utc
+		}
+	}
+
+	isQuotaStrategy := pi != nil && strings.EqualFold(pi.BillingStrategy, "BILLING_STRATEGY_QUOTA")
+	hideDaily := pi != nil && pi.HideDailyQuota
+	hideWeekly := pi != nil && pi.HideWeeklyQuota
+	dailyReset := parseDevinUnixTime(ps.DailyQuotaResetAtUnix)
+	weeklyReset := parseDevinUnixTime(ps.WeeklyQuotaResetAtUnix)
+
+	// Proto3 JSON omits scalar 0 values (which happens at 0% remaining / 100% used),
+	// so a non-zero reset timestamp under quota billing also indicates an active window.
+	if !hideDaily && (ps.DailyQuotaRemainingPercent != nil || (isQuotaStrategy && dailyReset != nil)) {
+		rem := 0.0
+		if ps.DailyQuotaRemainingPercent != nil {
+			rem = *ps.DailyQuotaRemainingPercent
+		}
+		appendDevinUsedWindow(out, "1 天", 100.0-rem, 86400, dailyReset)
+	}
+	if !hideWeekly && (ps.WeeklyQuotaRemainingPercent != nil || (isQuotaStrategy && weeklyReset != nil)) {
+		rem := 0.0
+		if ps.WeeklyQuotaRemainingPercent != nil {
+			rem = *ps.WeeklyQuotaRemainingPercent
+		}
+		appendDevinUsedWindow(out, "7 天", 100.0-rem, 7*86400, weeklyReset)
+	}
+
+	if ps.AcuLimit != nil && *ps.AcuLimit > 0 {
+		consumed := 0.0
+		if ps.AcuConsumed != nil && *ps.AcuConsumed > 0 {
+			consumed = *ps.AcuConsumed
+		}
+		appendDevinUsedWindow(out, "ACU 额度", (consumed / *ps.AcuLimit)*100.0, 0, nil)
+	} else if ps.DollarsLimit != nil && *ps.DollarsLimit > 0 {
+		consumed := 0.0
+		if ps.DollarsConsumed != nil && *ps.DollarsConsumed > 0 {
+			consumed = *ps.DollarsConsumed
+		}
+		appendDevinUsedWindow(out, "消费额度", (consumed / *ps.DollarsLimit)*100.0, 0, nil)
+	} else if len(out.Windows) == 0 && pi != nil && pi.MonthlyPromptCredits != nil && *pi.MonthlyPromptCredits > 0 && ps.AvailablePromptCredits != nil && *ps.AvailablePromptCredits >= 0 {
+		monthly := *pi.MonthlyPromptCredits
+		usedCreds := 0.0
+		if ps.UsedPromptCredits != nil && *ps.UsedPromptCredits > 0 {
+			usedCreds = *ps.UsedPromptCredits
+		} else if monthly >= *ps.AvailablePromptCredits {
+			usedCreds = monthly - *ps.AvailablePromptCredits
+		}
+		appendDevinUsedWindow(out, "月度积分", (usedCreds/monthly)*100.0, 30*86400, out.Until)
+	}
+}
+
+func appendDevinUsedWindow(out *DevinUserStatus, name string, rawPct float64, span int64, resetsAt *time.Time) {
+	used := clampDevinPercent(rawPct)
+	if used >= 100 {
+		out.LimitReached = true
+	}
+	out.Windows = append(out.Windows, DevinQuotaWindow{
+		Name:        name,
+		UsedPercent: used,
+		SpanSeconds: span,
+		ResetsAt:    resetsAt,
+	})
 }
 
 func formatDevinPlanName(userTier string, pi *devinPlanInfo) string {

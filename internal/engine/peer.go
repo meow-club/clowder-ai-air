@@ -23,33 +23,6 @@ const (
 	AgentSilentThreshold = 2 * time.Minute
 )
 
-// FormatSilentDuration returns an objective silence label (e.g. "已 5m 无新输出")
-// when an active agent has not emitted any real CLI protocol event for at least threshold.
-// Returns "" when below threshold or no reference timestamp is available.
-func FormatSilentDuration(now time.Time, startedAt time.Time, lastEventAt *time.Time, threshold time.Duration) string {
-	ref := startedAt
-	if lastEventAt != nil && !lastEventAt.IsZero() {
-		ref = *lastEventAt
-	}
-	if ref.IsZero() || threshold <= 0 {
-		return ""
-	}
-	elapsed := now.Sub(ref)
-	if elapsed < threshold {
-		return ""
-	}
-	totalMins := int(elapsed / time.Minute)
-	if totalMins < 60 {
-		return fmt.Sprintf("已 %dm 无新输出", totalMins)
-	}
-	hrs := totalMins / 60
-	rem := totalMins % 60
-	if rem > 0 {
-		return fmt.Sprintf("已 %dh%dm 无新输出", hrs, rem)
-	}
-	return fmt.Sprintf("已 %dh 无新输出", hrs)
-}
-
 // ActiveAgentSnapshot captures what an active agent in a topic is doing right now.
 type ActiveAgentSnapshot struct {
 	AgentID     string               `json:"agentId"`
@@ -131,6 +104,33 @@ type slotActivitySnapshot struct {
 	liveTail    string
 	startedAt   time.Time
 	lastEventAt time.Time
+}
+
+// FormatSilentDuration returns an objective silence label (e.g. "已 5m 无新输出")
+// when an active agent has not emitted any real CLI protocol event for at least threshold.
+// Returns "" when below threshold or no reference timestamp is available.
+func FormatSilentDuration(now time.Time, startedAt time.Time, lastEventAt *time.Time, threshold time.Duration) string {
+	ref := startedAt
+	if lastEventAt != nil && !lastEventAt.IsZero() {
+		ref = *lastEventAt
+	}
+	if ref.IsZero() || threshold <= 0 {
+		return ""
+	}
+	elapsed := now.Sub(ref)
+	if elapsed < threshold {
+		return ""
+	}
+	totalMins := int(elapsed / time.Minute)
+	if totalMins < 60 {
+		return fmt.Sprintf("已 %dm 无新输出", totalMins)
+	}
+	hrs := totalMins / 60
+	rem := totalMins % 60
+	if rem > 0 {
+		return fmt.Sprintf("已 %dh%dm 无新输出", hrs, rem)
+	}
+	return fmt.Sprintf("已 %dh 无新输出", hrs)
 }
 
 func (e *Engine) snapshotActiveByTopic() map[string][]slotActivitySnapshot {
@@ -221,77 +221,14 @@ func (e *Engine) ListPeerTopics(ctx context.Context, opts ListPeerTopicsOptions)
 		agentNames[a.ID] = a.DisplayName
 	}
 
-	currentPaths := map[string]struct{}{}
-	if curID := strings.TrimSpace(opts.CurrentTopicID); curID != "" {
-		for _, t := range topics {
-			if t.ID == curID {
-				for _, p := range t.Projects {
-					if cp := cleanProjectPath(p.Path); cp != "" {
-						currentPaths[cp] = struct{}{}
-					}
-				}
-				break
-			}
-		}
-	}
-
+	currentPaths := collectTopicProjectPaths(topics, opts.CurrentTopicID)
 	activeByTopic := e.snapshotActiveByTopic()
 
 	summaries := make([]PeerTopicSummary, 0, len(topics))
 	for _, t := range topics {
-		isCurrent := opts.CurrentTopicID != "" && t.ID == opts.CurrentTopicID
-		if isCurrent && !opts.IncludeCurrent {
-			continue
+		if summary, ok := e.buildPeerTopicSummary(t, opts, currentPaths, activeByTopic, agentNames, latestMsgs); ok {
+			summaries = append(summaries, summary)
 		}
-
-		activeAgents := e.materializeActiveAgents(activeByTopic[t.ID], agentNames, false)
-		sameProject := false
-		projNames := make([]string, 0, len(t.Projects))
-		projPaths := make([]string, 0, len(t.Projects))
-		for _, p := range t.Projects {
-			if p.Name != "" {
-				projNames = append(projNames, p.Name)
-			}
-			if p.Path != "" {
-				projPaths = append(projPaths, p.Path)
-			}
-			if _, ok := currentPaths[cleanProjectPath(p.Path)]; ok {
-				sameProject = true
-			}
-		}
-
-		if opts.OnlyActive && len(activeAgents) == 0 {
-			continue
-		}
-		if opts.OnlySameProject && !sameProject {
-			continue
-		}
-
-		status := t.Status
-		if len(activeAgents) > 0 {
-			status = store.TopicWorking
-		}
-
-		var lastSummary *PeerMessageSummary
-		if m, ok := latestMsgs[t.ID]; ok {
-			s := summarizePeerMessage(m, agentNames, 140)
-			lastSummary = &s
-		}
-
-		summaries = append(summaries, PeerTopicSummary{
-			TopicID:      t.ID,
-			Title:        t.Title,
-			Status:       status,
-			StatusNote:   t.StatusNote,
-			Projects:     projNames,
-			ProjectPaths: projPaths,
-			SameProject:  sameProject,
-			IsCurrent:    isCurrent,
-			LeadAgentID:  t.LeadAgentID,
-			ActiveAgents: activeAgents,
-			LastMessage:  lastSummary,
-			UpdatedAt:    t.UpdatedAt,
-		})
 	}
 
 	sort.SliceStable(summaries, func(i, j int) bool {
@@ -314,6 +251,88 @@ func (e *Engine) ListPeerTopics(ctx context.Context, opts ListPeerTopicsOptions)
 		summaries = summaries[:limit]
 	}
 	return summaries, nil
+}
+
+func collectTopicProjectPaths(topics []store.Topic, currentTopicID string) map[string]struct{} {
+	currentPaths := map[string]struct{}{}
+	curID := strings.TrimSpace(currentTopicID)
+	if curID == "" {
+		return currentPaths
+	}
+	for _, t := range topics {
+		if t.ID == curID {
+			for _, p := range t.Projects {
+				if cp := cleanProjectPath(p.Path); cp != "" {
+					currentPaths[cp] = struct{}{}
+				}
+			}
+			break
+		}
+	}
+	return currentPaths
+}
+
+func (e *Engine) buildPeerTopicSummary(
+	t store.Topic,
+	opts ListPeerTopicsOptions,
+	currentPaths map[string]struct{},
+	activeByTopic map[string][]slotActivitySnapshot,
+	agentNames map[string]string,
+	latestMsgs map[string]store.Message,
+) (PeerTopicSummary, bool) {
+	isCurrent := opts.CurrentTopicID != "" && t.ID == opts.CurrentTopicID
+	if isCurrent && !opts.IncludeCurrent {
+		return PeerTopicSummary{}, false
+	}
+
+	activeAgents := e.materializeActiveAgents(activeByTopic[t.ID], agentNames, false)
+	sameProject := false
+	projNames := make([]string, 0, len(t.Projects))
+	projPaths := make([]string, 0, len(t.Projects))
+	for _, p := range t.Projects {
+		if p.Name != "" {
+			projNames = append(projNames, p.Name)
+		}
+		if p.Path != "" {
+			projPaths = append(projPaths, p.Path)
+		}
+		if _, ok := currentPaths[cleanProjectPath(p.Path)]; ok {
+			sameProject = true
+		}
+	}
+
+	if opts.OnlyActive && len(activeAgents) == 0 {
+		return PeerTopicSummary{}, false
+	}
+	if opts.OnlySameProject && !sameProject {
+		return PeerTopicSummary{}, false
+	}
+
+	status := t.Status
+	if len(activeAgents) > 0 {
+		status = store.TopicWorking
+	}
+
+	var lastSummary *PeerMessageSummary
+	if m, ok := latestMsgs[t.ID]; ok {
+		s := summarizePeerMessage(m, agentNames, 140)
+		lastSummary = &s
+	}
+
+	return PeerTopicSummary{
+		TopicID:      t.ID,
+		Title:        t.Title,
+		Status:       status,
+		StatusNote:   t.StatusNote,
+		Projects:     projNames,
+		ProjectPaths: projPaths,
+		SameProject:  sameProject,
+		IsCurrent:    isCurrent,
+		LeadAgentID:  t.LeadAgentID,
+		ActiveAgents: activeAgents,
+		LastMessage:  lastSummary,
+		UpdatedAt:    t.UpdatedAt,
+	}, true
 }
 
 func peerTopicRank(s PeerTopicSummary) int {

@@ -286,44 +286,24 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	e.mu.Unlock()
 
 	tp, err := e.store.GetTopic(ctx, topicID)
-	if err != nil || tp.Archived || !tp.EndlessMode || strings.TrimSpace(tp.LeadAgentID) == "" {
-		return false
-	}
-	if tp.Status == store.TopicError {
+	if err != nil || tp.Archived || !tp.EndlessMode || strings.TrimSpace(tp.LeadAgentID) == "" || tp.Status == store.TopicError {
 		return false
 	}
 
-	e.mu.Lock()
-	otherBusy := e.topicHasBusyLocked(topicID, finishingAgentID)
-	_, timerPending := e.endlessTimers[topicID]
-	cancelled := e.endlessCancelEpoch[topicID] != startEpoch
-	var claimID uint64
-	if !cancelled && !otherBusy && !timerPending {
-		// Atomically claim the topic's endless transition slot while holding e.mu so no
-		// concurrent settlement or dispatch can double-increment EndlessRounds.
-		e.endlessTimerSeq++
-		claimID = e.endlessTimerSeq
-		e.endlessTimers[topicID] = endlessTimerEntry{id: claimID, cancel: func() {}}
-	}
-	e.mu.Unlock()
+	claimID, cancelled, deferToExisting := e.claimEndlessTransition(topicID, finishingAgentID, startEpoch)
 	if cancelled {
 		return true
 	}
-	if otherBusy || timerPending {
+	if deferToExisting {
 		e.publishTopicUpdated(tp)
 		return true
 	}
 
 	claimed := true
 	defer func() {
-		if !claimed {
-			return
+		if claimed {
+			e.releaseEndlessClaim(topicID, claimID)
 		}
-		e.mu.Lock()
-		if cur, ok := e.endlessTimers[topicID]; ok && cur.id == claimID {
-			delete(e.endlessTimers, topicID)
-		}
-		e.mu.Unlock()
 	}()
 
 	if e.isDraining() {
@@ -354,6 +334,46 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 		return true
 	}
 
+	e.launchNextEndlessRound(ctx, topicID, lead, tp, reply, startEpoch, &claimed)
+	return true
+}
+
+func (e *Engine) claimEndlessTransition(topicID, finishingAgentID string, startEpoch uint64) (claimID uint64, cancelled, deferToExisting bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	otherBusy := e.topicHasBusyLocked(topicID, finishingAgentID)
+	_, timerPending := e.endlessTimers[topicID]
+	if e.endlessCancelEpoch[topicID] != startEpoch {
+		return 0, true, false
+	}
+	if otherBusy || timerPending {
+		return 0, false, true
+	}
+	// Atomically claim the topic's endless transition slot while holding e.mu so no
+	// concurrent settlement or dispatch can double-increment EndlessRounds.
+	e.endlessTimerSeq++
+	claimID = e.endlessTimerSeq
+	e.endlessTimers[topicID] = endlessTimerEntry{id: claimID, cancel: func() {}}
+	return claimID, false, false
+}
+
+func (e *Engine) releaseEndlessClaim(topicID string, claimID uint64) {
+	e.mu.Lock()
+	if cur, ok := e.endlessTimers[topicID]; ok && cur.id == claimID {
+		delete(e.endlessTimers, topicID)
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) launchNextEndlessRound(
+	ctx context.Context,
+	topicID string,
+	lead store.Agent,
+	tp store.Topic,
+	reply *store.Message,
+	startEpoch uint64,
+	claimed *bool,
+) {
 	tuning := e.getEndlessTuning()
 	freshSession := false
 	if tuning.sessionResetKeep > 0 && tp.EndlessRounds > 1 && tp.EndlessRounds%tuning.sessionResetKeep == 0 {
@@ -369,7 +389,7 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	)
 	saved, updatedEndless, uErr := e.store.UpdateTopicStatusIfEndless(ctx, topicID, store.TopicWorking, statusNote)
 	if uErr != nil || !updatedEndless {
-		return true
+		return
 	}
 	tp = saved
 	e.publishTopicUpdated(tp)
@@ -389,10 +409,9 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	}
 
 	nextRound := tp.EndlessRounds
-	claimed = false
+	*claimed = false
 	applog.Info("engine", "endless.next", "topic", applog.ShortID(topicID), "lead", lead.ID, "round", nextRound, "fresh", freshSession, "delay", cooldown)
 	e.scheduleEndlessDispatch(topicID, lead.ID, lead.DisplayName, trigger, nextRound, freshSession, cooldown, startEpoch)
-	return true
 }
 
 func (e *Engine) scheduleEndlessDispatch(

@@ -44,70 +44,24 @@ var (
 	geminiModelNotFoundRe = regexp.MustCompile(
 		`(?i)\bmodels/[a-z0-9._-]+\s+(?:is\s+)?not\s+found\b`,
 	)
-)
 
-// ClassifyRuntimeError maps any adapter start error or async EventError text into a
-// normalized classification. Fatal categories are checked before transient ones so
-// permanent errors (auth, billing/quota, invalid model, CLI missing) never retry.
-func ClassifyRuntimeError(err error, errText string) ClassifiedError {
-	if err != nil && errors.Is(err, runtime.ErrSessionExpired) {
-		return ClassifiedError{
-			Kind:           ErrorKindSessionExpired,
-			SessionExpired: true,
-			Summary:        "会话已过期",
-			Hint:           "将自动重建完整上下文会话",
-		}
-	}
-
-	raw := strings.TrimSpace(errText)
-	if raw == "" && err != nil {
-		raw = strings.TrimSpace(err.Error())
-	}
-	lower := strings.ToLower(raw)
-	if lower == "" {
-		return ClassifiedError{Kind: ErrorKindUnknown}
-	}
-
-	if isSessionResumeError(raw) {
-		return ClassifiedError{
-			Kind:           ErrorKindSessionExpired,
-			SessionExpired: true,
-			Summary:        "历史会话不可恢复",
-			Hint:           "将自动清理旧绑定并用完整历史重建",
-		}
-	}
-
-	// Fatal: CLI missing or explicit permission rejection.
-	if containsAny(lower,
+	permissionErrorPatterns = []string{
 		"not found in path",
 		"executable file not found",
 		"permission denied",
 		"权限被拒",
 		"eacces",
-	) {
-		return ClassifiedError{
-			Kind:    ErrorKindPermission,
-			Summary: "CLI 不可用或权限受限",
-			Hint:    "请检查对应 CLI 安装与权限设置",
-		}
 	}
 
-	// When Antigravity fails to fetch its remote model catalog at startup
-	// (e.g. `FetchAvailableModels failed: ... loadCodeAssist: EOF`), its empty
-	// in-memory catalog produces a secondary `unknown model key ...: model not found`.
-	// Do not short-circuit those cascading model-lookup errors as ErrorKindInvalidModel
-	// so auth/quota errors still classify accurately and transient failures retry.
-	isModelCatalogFetchFailure := strings.Contains(lower, "fetchavailablemodels failed")
-
-	// Fatal: invalid/unavailable model or context window overflow.
-	isContextOverflow := containsAny(lower,
+	contextOverflowPatterns = []string{
 		"context_length_exceeded",
 		"context window",
 		"prompt is too long",
 		"input is too long",
 		"maximum context length",
-	)
-	isModelLookupError := !isModelCatalogFetchFailure && (geminiModelNotFoundRe.MatchString(raw) || containsAny(lower,
+	}
+
+	modelLookupErrorPatterns = []string{
 		"invalid model",
 		"model not found",
 		"model_not_found",
@@ -116,17 +70,9 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"unknown model",
 		"unsupported model",
 		"not supported for generatecontent",
-	))
-	if isContextOverflow || isModelLookupError {
-		return ClassifiedError{
-			Kind:    ErrorKindInvalidModel,
-			Summary: "模型配置或上下文受限",
-			Hint:    "请检查成员模型设置或缩短上下文",
-		}
 	}
 
-	// Fatal: authentication / missing API key / login or subscription expired.
-	if containsAny(lower,
+	authErrorPatterns = []string{
 		"no api key",
 		"missing api key",
 		"api key not found",
@@ -161,28 +107,24 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"code: 401",
 		"403 forbidden",
 		"permission_denied",
-	) {
-		summary := "登录或鉴权失效"
-		hint := "请重新登录对应 CLI 或检查凭证"
-		if containsAny(lower, "no api key", "missing api key", "api key not found", "api key is required", "api_key is required", "no valid api key") {
-			summary = "未配置有效 API Key"
-			hint = "请在「设置 → 账号」配置有效的 API Key 后重试"
-		} else if containsAny(lower, "subscription required", "subscription expired", "no active subscription") {
-			summary = "订阅无效或已过期"
-			hint = "请检查对应账号订阅状态或切换有效账号"
-		}
-		return ClassifiedError{
-			Kind:    ErrorKindAuth,
-			Summary: summary,
-			Hint:    hint,
-		}
 	}
 
-	// Fatal: hard quota / billing / plan exhaustion (never retry).
-	// Strip Claude Code's "(not your usage limit)" note so temporary usage-page throttling
-	// is classified as retryable rate-limit rather than hard quota exhaustion.
-	quotaCheckLower := strings.ReplaceAll(lower, "(not your usage limit)", "")
-	if containsAny(quotaCheckLower,
+	missingAPIKeyPatterns = []string{
+		"no api key",
+		"missing api key",
+		"api key not found",
+		"api key is required",
+		"api_key is required",
+		"no valid api key",
+	}
+
+	subscriptionErrorPatterns = []string{
+		"subscription required",
+		"subscription expired",
+		"no active subscription",
+	}
+
+	quotaExhaustedPatterns = []string{
 		"insufficient_quota",
 		"credit balance",
 		"usage limit",
@@ -199,40 +141,16 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"payment required",
 		"http 402",
 		"code 402",
-	) {
-		return ClassifiedError{
-			Kind:    ErrorKindQuotaExhausted,
-			Summary: "配额或额度已用尽",
-			Hint:    "请检查账号用量配额或切换成员",
-		}
 	}
 
-	// Fatal: explicit model refusal (never retry).
-	if containsAny(lower, "stopreason=refusal", "模型拒绝响应") {
-		return ClassifiedError{
-			Kind:    ErrorKindPermission,
-			Summary: "模型拒绝响应",
-			Hint:    "上游模型拒绝生成回复，请调整请求或切换成员",
-		}
-	}
-
-	// Retryable: output/turn limit truncation (can safely continue from saved session).
-	if containsAny(lower,
+	truncationErrorPatterns = []string{
 		"stopreason=max_tokens",
 		"stopreason=length",
 		"stopreason=max_turn_requests",
 		"status=incomplete",
-	) {
-		return ClassifiedError{
-			Kind:      ErrorKindTransient,
-			Retryable: true,
-			Summary:   "输出达到单次上限截断",
-			Hint:      "将自动接着截断处续跑",
-		}
 	}
 
-	// Retryable: transient rate limit or upstream overload.
-	if containsAny(lower,
+	rateLimitErrorPatterns = []string{
 		"429",
 		"too many requests",
 		"rate limit",
@@ -244,19 +162,9 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"high demand",
 		"at capacity",
 		"server is busy",
-	) {
-		return ClassifiedError{
-			Kind:      ErrorKindRateLimit,
-			Retryable: true,
-			Summary:   "上游繁忙或限流",
-			Hint:      "稍后重试通常可恢复",
-		}
 	}
 
-	// Retryable: transient upstream/transport errors, including Google/AGY
-	// intermittent `NOT_FOUND (code 404): Requested entity was not found.`,
-	// HTTP 5xx, gRPC unavailable/internal, TLS/EOF/stream drops.
-	if containsAny(lower,
+	transientErrorPatterns = []string{
 		"requested entity was not found",
 		"transport error (notfound, http 404)",
 		"http 500",
@@ -323,16 +231,154 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"未返回结果事件即提前退出",
 		"未返回回合结束信号即提前退出",
 		"上游以异常状态提前结束回合",
-	) || lower == "eof" || strings.HasSuffix(lower, " eof") || isModelCatalogFetchFailure {
+	}
+)
+
+// ClassifyRuntimeError maps any adapter start error or async EventError text into a
+// normalized classification. Fatal categories are checked before transient ones so
+// permanent errors (auth, billing/quota, invalid model, CLI missing) never retry.
+func ClassifyRuntimeError(err error, errText string) ClassifiedError {
+	if err != nil && errors.Is(err, runtime.ErrSessionExpired) {
+		return ClassifiedError{
+			Kind:           ErrorKindSessionExpired,
+			SessionExpired: true,
+			Summary:        "会话已过期",
+			Hint:           "将自动重建完整上下文会话",
+		}
+	}
+
+	raw := strings.TrimSpace(errText)
+	if raw == "" && err != nil {
+		raw = strings.TrimSpace(err.Error())
+	}
+	lower := strings.ToLower(raw)
+	if lower == "" {
+		return ClassifiedError{Kind: ErrorKindUnknown}
+	}
+
+	if isSessionResumeError(raw) {
+		return ClassifiedError{
+			Kind:           ErrorKindSessionExpired,
+			SessionExpired: true,
+			Summary:        "历史会话不可恢复",
+			Hint:           "将自动清理旧绑定并用完整历史重建",
+		}
+	}
+
+	// When Antigravity fails to fetch its remote model catalog at startup
+	// (e.g. `FetchAvailableModels failed: ... loadCodeAssist: EOF`), its empty
+	// in-memory catalog produces a secondary `unknown model key ...: model not found`.
+	// Do not short-circuit those cascading model-lookup errors as ErrorKindInvalidModel
+	// so auth/quota errors still classify accurately and transient failures retry.
+	isModelCatalogFetchFailure := strings.Contains(lower, "fetchavailablemodels failed")
+
+	if classified, ok := classifyFatalRuntimeError(raw, lower, isModelCatalogFetchFailure); ok {
+		return classified
+	}
+	if classified, ok := classifyRetryableRuntimeError(lower, isModelCatalogFetchFailure); ok {
+		return classified
+	}
+
+	return ClassifiedError{Kind: ErrorKindUnknown}
+}
+
+func classifyFatalRuntimeError(raw, lower string, isModelCatalogFetchFailure bool) (ClassifiedError, bool) {
+	// Fatal: CLI missing or explicit permission rejection.
+	if containsAny(lower, permissionErrorPatterns...) {
+		return ClassifiedError{
+			Kind:    ErrorKindPermission,
+			Summary: "CLI 不可用或权限受限",
+			Hint:    "请检查对应 CLI 安装与权限设置",
+		}, true
+	}
+
+	// Fatal: invalid/unavailable model or context window overflow.
+	isContextOverflow := containsAny(lower, contextOverflowPatterns...)
+	isModelLookupError := !isModelCatalogFetchFailure && (geminiModelNotFoundRe.MatchString(raw) || containsAny(lower, modelLookupErrorPatterns...))
+	if isContextOverflow || isModelLookupError {
+		return ClassifiedError{
+			Kind:    ErrorKindInvalidModel,
+			Summary: "模型配置或上下文受限",
+			Hint:    "请检查成员模型设置或缩短上下文",
+		}, true
+	}
+
+	// Fatal: authentication / missing API key / login or subscription expired.
+	if containsAny(lower, authErrorPatterns...) {
+		summary := "登录或鉴权失效"
+		hint := "请重新登录对应 CLI 或检查凭证"
+		if containsAny(lower, missingAPIKeyPatterns...) {
+			summary = "未配置有效 API Key"
+			hint = "请在「设置 → 账号」配置有效的 API Key 后重试"
+		} else if containsAny(lower, subscriptionErrorPatterns...) {
+			summary = "订阅无效或已过期"
+			hint = "请检查对应账号订阅状态或切换有效账号"
+		}
+		return ClassifiedError{
+			Kind:    ErrorKindAuth,
+			Summary: summary,
+			Hint:    hint,
+		}, true
+	}
+
+	// Fatal: hard quota / billing / plan exhaustion (never retry).
+	// Strip Claude Code's "(not your usage limit)" note so temporary usage-page throttling
+	// is classified as retryable rate-limit rather than hard quota exhaustion.
+	quotaCheckLower := strings.ReplaceAll(lower, "(not your usage limit)", "")
+	if containsAny(quotaCheckLower, quotaExhaustedPatterns...) {
+		return ClassifiedError{
+			Kind:    ErrorKindQuotaExhausted,
+			Summary: "配额或额度已用尽",
+			Hint:    "请检查账号用量配额或切换成员",
+		}, true
+	}
+
+	// Fatal: explicit model refusal (never retry).
+	if containsAny(lower, "stopreason=refusal", "模型拒绝响应") {
+		return ClassifiedError{
+			Kind:    ErrorKindPermission,
+			Summary: "模型拒绝响应",
+			Hint:    "上游模型拒绝生成回复，请调整请求或切换成员",
+		}, true
+	}
+
+	return ClassifiedError{}, false
+}
+
+func classifyRetryableRuntimeError(lower string, isModelCatalogFetchFailure bool) (ClassifiedError, bool) {
+	// Retryable: output/turn limit truncation (can safely continue from saved session).
+	if containsAny(lower, truncationErrorPatterns...) {
+		return ClassifiedError{
+			Kind:      ErrorKindTransient,
+			Retryable: true,
+			Summary:   "输出达到单次上限截断",
+			Hint:      "将自动接着截断处续跑",
+		}, true
+	}
+
+	// Retryable: transient rate limit or upstream overload.
+	if containsAny(lower, rateLimitErrorPatterns...) {
+		return ClassifiedError{
+			Kind:      ErrorKindRateLimit,
+			Retryable: true,
+			Summary:   "上游繁忙或限流",
+			Hint:      "稍后重试通常可恢复",
+		}, true
+	}
+
+	// Retryable: transient upstream/transport errors, including Google/AGY
+	// intermittent `NOT_FOUND (code 404): Requested entity was not found.`,
+	// HTTP 5xx, gRPC unavailable/internal, TLS/EOF/stream drops.
+	if containsAny(lower, transientErrorPatterns...) || lower == "eof" || strings.HasSuffix(lower, " eof") || isModelCatalogFetchFailure {
 		return ClassifiedError{
 			Kind:      ErrorKindTransient,
 			Retryable: true,
 			Summary:   "上游临时波动",
 			Hint:      "网络或上游服务瞬时异常，重试通常可恢复",
-		}
+		}, true
 	}
 
-	return ClassifiedError{Kind: ErrorKindUnknown}
+	return ClassifiedError{}, false
 }
 
 func isSessionResumeError(errText string) bool {

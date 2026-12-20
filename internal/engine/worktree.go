@@ -34,6 +34,19 @@ type WorktreeAgentSignal struct {
 	UpdatedAt   time.Time
 }
 
+type worktreeSigKey struct {
+	topicID string
+	agentID string
+}
+
+type rawLiveWorktreeSlot struct {
+	topicID   string
+	agentID   string
+	activity  string
+	paths     []string
+	startedAt time.Time
+}
+
 var (
 	reShellCD         = regexp.MustCompile(`(?m)(?:^|[;&|]\s*)cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
 	reGitDashC        = regexp.MustCompile(`\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
@@ -149,15 +162,7 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 	if e == nil || e.store == nil {
 		return nil, errors.New("worktree signals unavailable")
 	}
-	rootSet := map[string]struct{}{}
-	for _, r := range projectRoots {
-		if c := cleanProjectPath(r); c != "" {
-			rootSet[c] = struct{}{}
-			if eval, err := filepath.EvalSymlinks(c); err == nil && eval != "" {
-				rootSet[filepath.Clean(eval)] = struct{}{}
-			}
-		}
-	}
+	rootSet := buildWorktreeRootSet(projectRoots)
 
 	topics, err := e.store.ListTopics(ctx)
 	if err != nil {
@@ -172,6 +177,49 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 		agentMap[a.ID] = a
 	}
 
+	topicMap, relatedTopics := selectRelatedWorktreeTopics(topics, rootSet)
+	signalsByKey := map[worktreeSigKey]*WorktreeAgentSignal{}
+
+	// 1. Live active slots (highest priority).
+	e.collectLiveWorktreeSignals(topicMap, agentMap, signalsByKey)
+
+	// 2. Historical signals from recent messages in related topics (so idle / merged worktrees
+	// keep their topic & agent attribution even across restarts).
+	if err := e.mergeHistoricalWorktreeSignals(ctx, relatedTopics, agentMap, signalsByKey); err != nil {
+		return nil, err
+	}
+
+	out := make([]WorktreeAgentSignal, 0, len(signalsByKey))
+	for _, sig := range signalsByKey {
+		out = append(out, *sig)
+	}
+	// Deterministic order: working first, then most recently updated.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Working != out[j].Working {
+			return out[i].Working
+		}
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].TopicID < out[j].TopicID
+	})
+	return out, nil
+}
+
+func buildWorktreeRootSet(projectRoots []string) map[string]struct{} {
+	rootSet := map[string]struct{}{}
+	for _, r := range projectRoots {
+		if c := cleanProjectPath(r); c != "" {
+			rootSet[c] = struct{}{}
+			if eval, err := filepath.EvalSymlinks(c); err == nil && eval != "" {
+				rootSet[filepath.Clean(eval)] = struct{}{}
+			}
+		}
+	}
+	return rootSet
+}
+
+func selectRelatedWorktreeTopics(topics []store.Topic, rootSet map[string]struct{}) (map[string]store.Topic, []store.Topic) {
 	topicMap := make(map[string]store.Topic, len(topics))
 	relatedTopics := make([]store.Topic, 0, len(topics))
 	for _, tp := range topics {
@@ -202,23 +250,16 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 	if len(relatedTopics) > maxHistoryTopicsScan {
 		relatedTopics = relatedTopics[:maxHistoryTopicsScan]
 	}
+	return topicMap, relatedTopics
+}
 
-	type sigKey struct {
-		topicID string
-		agentID string
-	}
-	signalsByKey := map[sigKey]*WorktreeAgentSignal{}
-
-	// 1. Live active slots (highest priority).
+func (e *Engine) collectLiveWorktreeSignals(
+	topicMap map[string]store.Topic,
+	agentMap map[string]store.Agent,
+	signalsByKey map[worktreeSigKey]*WorktreeAgentSignal,
+) {
 	e.mu.Lock()
-	type rawLiveSlot struct {
-		topicID   string
-		agentID   string
-		activity  string
-		paths     []string
-		startedAt time.Time
-	}
-	var liveSlots []rawLiveSlot
+	var liveSlots []rawLiveWorktreeSlot
 	for k, s := range e.slots {
 		if !s.busy {
 			continue
@@ -227,7 +268,7 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 		if len(s.recentPaths) > 0 {
 			pathsCopy = append([]string(nil), s.recentPaths...)
 		}
-		liveSlots = append(liveSlots, rawLiveSlot{
+		liveSlots = append(liveSlots, rawLiveWorktreeSlot{
 			topicID:   k.topicID,
 			agentID:   k.agentID,
 			activity:  s.lastActivity,
@@ -254,7 +295,7 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 				paths = append([]string{cp}, paths...)
 			}
 		}
-		signalsByKey[sigKey{topicID: ls.topicID, agentID: ls.agentID}] = &WorktreeAgentSignal{
+		signalsByKey[worktreeSigKey{topicID: ls.topicID, agentID: ls.agentID}] = &WorktreeAgentSignal{
 			TopicID:     tp.ID,
 			TopicTitle:  tp.Title,
 			AgentID:     ls.agentID,
@@ -266,13 +307,18 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 			UpdatedAt:   time.Now().UTC(),
 		}
 	}
+}
 
-	// 2. Historical signals from recent messages in related topics (so idle / merged worktrees
-	// keep their topic & agent attribution even across restarts).
+func (e *Engine) mergeHistoricalWorktreeSignals(
+	ctx context.Context,
+	relatedTopics []store.Topic,
+	agentMap map[string]store.Agent,
+	signalsByKey map[worktreeSigKey]*WorktreeAgentSignal,
+) error {
 	for _, tp := range relatedTopics {
 		msgs, mErr := e.store.ListMessages(ctx, tp.ID, 0)
 		if mErr != nil {
-			return nil, mErr
+			return mErr
 		}
 		if len(msgs) == 0 {
 			continue
@@ -286,70 +332,63 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 			start = len(msgs) - maxHistoryMsgsPerScan
 		}
 		for i := start; i < len(msgs); i++ {
-			m := msgs[i]
-			if m.SenderType != store.SenderAgent || m.AgentID == "" {
-				continue
-			}
-			var msgPaths []string
-			for _, te := range m.ToolEvents {
-				if te.Type == "tool_use" && te.Input != "" {
-					msgPaths = appendRecentPaths(msgPaths, extractPathsFromToolInput(te.ToolName, te.Input, primaryCwd), maxRecentPathsPerSlot)
-				}
-			}
-			contentPaths := extractPathsFromCommand(m.Content, primaryCwd)
-			if len(contentPaths) > 0 {
-				msgPaths = appendRecentPaths(msgPaths, contentPaths, maxRecentPathsPerSlot)
-			}
-
-			key := sigKey{topicID: tp.ID, agentID: m.AgentID}
-			sig, exists := signalsByKey[key]
-			if !exists {
-				ag := agentMap[m.AgentID]
-				displayName := ag.DisplayName
-				if displayName == "" {
-					displayName = m.AgentID
-				}
-				sig = &WorktreeAgentSignal{
-					TopicID:     tp.ID,
-					TopicTitle:  tp.Title,
-					AgentID:     m.AgentID,
-					DisplayName: displayName,
-					Adapter:     ag.Adapter,
-					Working:     false,
-					UpdatedAt:   m.CreatedAt,
-				}
-				signalsByKey[key] = sig
-			}
-			if len(msgPaths) > 0 {
-				// Prepend historical paths before live paths so live paths keep highest recency.
-				if sig.Working {
-					sig.Paths = appendRecentPaths(msgPaths, sig.Paths, maxRecentPathsPerSlot*2)
-				} else {
-					sig.Paths = appendRecentPaths(sig.Paths, msgPaths, maxRecentPathsPerSlot)
-				}
-			}
-			if strings.TrimSpace(m.Content) != "" {
-				sig.TextHints = append(sig.TextHints, truncateRunes(m.Content, 320))
-			}
-			if !sig.Working && m.CreatedAt.After(sig.UpdatedAt) {
-				sig.UpdatedAt = m.CreatedAt
-			}
+			mergeMessageWorktreeSignal(tp, msgs[i], primaryCwd, agentMap, signalsByKey)
 		}
 	}
+	return nil
+}
 
-	out := make([]WorktreeAgentSignal, 0, len(signalsByKey))
-	for _, sig := range signalsByKey {
-		out = append(out, *sig)
+func mergeMessageWorktreeSignal(
+	tp store.Topic,
+	m store.Message,
+	primaryCwd string,
+	agentMap map[string]store.Agent,
+	signalsByKey map[worktreeSigKey]*WorktreeAgentSignal,
+) {
+	if m.SenderType != store.SenderAgent || m.AgentID == "" {
+		return
 	}
-	// Deterministic order: working first, then most recently updated.
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Working != out[j].Working {
-			return out[i].Working
+	var msgPaths []string
+	for _, te := range m.ToolEvents {
+		if te.Type == "tool_use" && te.Input != "" {
+			msgPaths = appendRecentPaths(msgPaths, extractPathsFromToolInput(te.ToolName, te.Input, primaryCwd), maxRecentPathsPerSlot)
 		}
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	}
+	if contentPaths := extractPathsFromCommand(m.Content, primaryCwd); len(contentPaths) > 0 {
+		msgPaths = appendRecentPaths(msgPaths, contentPaths, maxRecentPathsPerSlot)
+	}
+
+	key := worktreeSigKey{topicID: tp.ID, agentID: m.AgentID}
+	sig, exists := signalsByKey[key]
+	if !exists {
+		ag := agentMap[m.AgentID]
+		displayName := ag.DisplayName
+		if displayName == "" {
+			displayName = m.AgentID
 		}
-		return out[i].TopicID < out[j].TopicID
-	})
-	return out, nil
+		sig = &WorktreeAgentSignal{
+			TopicID:     tp.ID,
+			TopicTitle:  tp.Title,
+			AgentID:     m.AgentID,
+			DisplayName: displayName,
+			Adapter:     ag.Adapter,
+			Working:     false,
+			UpdatedAt:   m.CreatedAt,
+		}
+		signalsByKey[key] = sig
+	}
+	if len(msgPaths) > 0 {
+		// Prepend historical paths before live paths so live paths keep highest recency.
+		if sig.Working {
+			sig.Paths = appendRecentPaths(msgPaths, sig.Paths, maxRecentPathsPerSlot*2)
+		} else {
+			sig.Paths = appendRecentPaths(sig.Paths, msgPaths, maxRecentPathsPerSlot)
+		}
+	}
+	if strings.TrimSpace(m.Content) != "" {
+		sig.TextHints = append(sig.TextHints, truncateRunes(m.Content, 320))
+	}
+	if !sig.Working && m.CreatedAt.After(sig.UpdatedAt) {
+		sig.UpdatedAt = m.CreatedAt
+	}
 }

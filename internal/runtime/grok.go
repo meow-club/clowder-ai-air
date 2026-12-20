@@ -16,6 +16,31 @@ type GrokRunner struct {
 	Binary string // defaults to "grok"
 }
 
+type grokACPModelMeta struct {
+	SupportsReasoningEffort bool   `json:"supportsReasoningEffort"`
+	ReasoningEffort         string `json:"reasoningEffort"`
+	ReasoningEfforts        []struct {
+		ID      string `json:"id"`
+		Value   string `json:"value"`
+		Default bool   `json:"default"`
+	} `json:"reasoningEfforts"`
+}
+
+type grokACPInitResponse struct {
+	Meta *struct {
+		ModelState *struct {
+			CurrentModelID  string `json:"currentModelId"`
+			AvailableModels []struct {
+				ModelID     string            `json:"modelId"`
+				ID          string            `json:"id"`
+				Name        string            `json:"name"`
+				Description string            `json:"description"`
+				Meta        *grokACPModelMeta `json:"_meta"`
+			} `json:"availableModels"`
+		} `json:"modelState"`
+	} `json:"_meta"`
+}
+
 func buildGrokACPArgs(req RunRequest) []string {
 	args := []string{
 		"agent",
@@ -82,28 +107,7 @@ func probeGrokModelsViaACPInit(ctx context.Context, binPath string) (probedModel
 }
 
 func parseGrokACPInitModels(raw json.RawMessage) (probedModelsResult, bool) {
-	var initResp struct {
-		Meta *struct {
-			ModelState *struct {
-				CurrentModelID  string `json:"currentModelId"`
-				AvailableModels []struct {
-					ModelID     string `json:"modelId"`
-					ID          string `json:"id"`
-					Name        string `json:"name"`
-					Description string `json:"description"`
-					Meta        *struct {
-						SupportsReasoningEffort bool   `json:"supportsReasoningEffort"`
-						ReasoningEffort         string `json:"reasoningEffort"`
-						ReasoningEfforts        []struct {
-							ID      string `json:"id"`
-							Value   string `json:"value"`
-							Default bool   `json:"default"`
-						} `json:"reasoningEfforts"`
-					} `json:"_meta"`
-				} `json:"availableModels"`
-			} `json:"modelState"`
-		} `json:"_meta"`
-	}
+	var initResp grokACPInitResponse
 	if err := json.Unmarshal(raw, &initResp); err != nil {
 		return probedModelsResult{}, false
 	}
@@ -117,40 +121,14 @@ func parseGrokACPInitModels(raw json.RawMessage) (probedModelsResult, bool) {
 	var res probedModelsResult
 
 	for _, m := range ms.AvailableModels {
-		id := strings.TrimSpace(m.ModelID)
-		if id == "" {
-			id = strings.TrimSpace(m.ID)
-		}
+		id := firstNonEmptyStr(m.ModelID, m.ID)
 		if id == "" || seen[id] {
 			continue
 		}
 		seen[id] = true
 
-		label := strings.TrimSpace(m.Name)
-		if label == "" {
-			label = id
-		}
-
-		var efforts []string
-		var defaultEffort string
-		if m.Meta != nil {
-			defaultEffort = strings.TrimSpace(m.Meta.ReasoningEffort)
-			for _, eff := range m.Meta.ReasoningEfforts {
-				v := strings.TrimSpace(eff.Value)
-				if v == "" {
-					v = strings.TrimSpace(eff.ID)
-				}
-				if v == "" {
-					continue
-				}
-				efforts = append(efforts, v)
-				if eff.Default && defaultEffort == "" {
-					defaultEffort = v
-				}
-			}
-			efforts = sortEffortLevelsAsc(normalizeEffortLevels(efforts))
-		}
-
+		label := firstNonEmptyStr(m.Name, id)
+		efforts, defaultEffort := parseGrokModelEfforts(m.Meta)
 		isDef := cur != "" && id == cur
 		opt := ModelOption{
 			ID:            id,
@@ -194,6 +172,25 @@ func parseGrokACPInitModels(raw json.RawMessage) (probedModelsResult, bool) {
 		}
 	}
 	return res, true
+}
+
+func parseGrokModelEfforts(meta *grokACPModelMeta) ([]string, string) {
+	if meta == nil {
+		return nil, ""
+	}
+	defaultEffort := strings.TrimSpace(meta.ReasoningEffort)
+	var efforts []string
+	for _, eff := range meta.ReasoningEfforts {
+		v := firstNonEmptyStr(eff.Value, eff.ID)
+		if v == "" {
+			continue
+		}
+		efforts = append(efforts, v)
+		if eff.Default && defaultEffort == "" {
+			defaultEffort = v
+		}
+	}
+	return sortEffortLevelsAsc(normalizeEffortLevels(efforts)), defaultEffort
 }
 
 func sortEffortLevelsAsc(levels []string) []string {
