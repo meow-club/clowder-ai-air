@@ -37,6 +37,10 @@ type browserTab struct {
 
 var browser *browserHost
 
+func supportsEmbeddedBrowserPlatform() bool { return true }
+
+func embeddedBrowserHandleReload() bool { return false }
+
 func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
 	browser = &browserHost{win: win, bridge: b, tabs: make(map[string]*browserTab)}
 	b.quickBrowserMu.Lock()

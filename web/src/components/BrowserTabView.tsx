@@ -1,7 +1,8 @@
 import { ArrowLeft, ArrowRight, Clock, Copy, ExternalLink, Globe, Layers, PauseCircle, WifiOff, MessageSquareQuote, RotateCw, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { browserCommand, retryLimitedPage, triggerNativeResize, subscribeBrowser, supportsEmbeddedBrowser, type BrowserState } from "../lib/desktopBridge";
+import { browserCommand, isWindowsDesktopChrome, retryLimitedPage, triggerNativeResize, subscribeBrowser, supportsEmbeddedBrowser, type BrowserState } from "../lib/desktopBridge";
+import { classifyBrowserError } from "../lib/browserViewport";
 import { useI18n } from "../lib/i18n";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import { openExternalLink } from "../lib/openRouter";
@@ -32,9 +33,11 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
   const waiting = loading && ((!state?.canBack && !state?.title) || slow);
   const { slot, covered } = useBrowserViewport(tab.id, supported && !!current && !issue && !waiting && !limit, fail);
 
+  const useEdgeResize = supported && isWindowsDesktopChrome() && !windowFixed;
+
   useLayoutEffect(() => {
     const node = slot.current;
-    if (!node || windowFixed) return;
+    if (!node || !useEdgeResize) return;
     const measure = () => {
       const { left, top } = node.getBoundingClientRect();
       setEdge({ left, top });
@@ -44,7 +47,7 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
     window.addEventListener("resize", measure);
     measure();
     return () => { resize.disconnect(); window.removeEventListener("resize", measure); };
-  }, [slot, windowFixed]);
+  }, [slot, useEdgeResize]);
 
   useEffect(() => {
     if (!supported) return;
@@ -98,13 +101,13 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
     finally { setReleasing(false); }
   }
 
-  const code = Number(issue?.match(/WebErrorStatus (\d+)/)?.[1]);
-  const reason = code >= 1 && code <= 5 ? L("无法验证此网站的安全证书", "The site certificate could not be verified") :
-    code === 7 ? L("连接超时，请稍后重试", "Connection timed out. Try again later.") :
-    code === 9 || code === 10 ? L("连接已中断，请重试", "Connection interrupted. Try again.") :
-    code === 11 ? L("网络已断开，请检查连接", "You appear to be offline.") :
-    code === 13 ? L("找不到网站，请检查网址", "Site not found. Check the address.") :
-    code === 6 || code === 12 ? L("无法连接到网站", "Could not connect to the site") :
+  const errorKind = classifyBrowserError(issue);
+  const reason = errorKind === "cert" ? L("无法验证此网站的安全证书", "The site certificate could not be verified") :
+    errorKind === "timeout" ? L("连接超时，请稍后重试", "Connection timed out. Try again later.") :
+    errorKind === "interrupted" ? L("连接已中断，请重试", "Connection interrupted. Try again.") :
+    errorKind === "offline" ? L("网络已断开，请检查连接", "You appear to be offline.") :
+    errorKind === "not_found" ? L("找不到网站，请检查网址", "Site not found. Check the address.") :
+    errorKind === "connect" ? L("无法连接到网站", "Could not connect to the site") :
     L("请检查网址或稍后重试", "Check the address or try again later.");
   const external = () => void openExternalLink(current);
   const copy = async () => setNotice(await writeTextToClipboard(current)
@@ -113,7 +116,7 @@ export function BrowserTabView({ tab, onQuote, onReleased, windowFixed }: {
     <button className={compact ? "browser-extra" : ""} data-native-tooltip title={label} aria-label={label}
       disabled={disabled} onClick={click}>{icon}</button>;
   return <div className="browser-view">
-    {supported && !windowFixed && edge && createPortal((["e", "s", "se"] as const).map(side =>
+    {useEdgeResize && edge && createPortal((["e", "s", "se"] as const).map(side =>
       <div key={side} className="browser-edge" data-edge={side}
         style={side === "e" ? { top: edge.top } : side === "s" ? { left: edge.left } : undefined}
         onMouseDown={event => {

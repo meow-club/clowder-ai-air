@@ -1,0 +1,640 @@
+//go:build darwin && !ios && !purego
+
+package main
+
+/*
+#cgo LDFLAGS: -framework Cocoa -framework WebKit
+#include <stdint.h>
+#include <stdlib.h>
+
+void *clowderEBInstall(void *nsWindowPtr, uintptr_t handleID);
+int clowderEBHostFrame(void *hostPtr, double *outX, double *outY, double *outW, double *outH, int *outFlipped);
+int clowderEBCreateTab(void *hostPtr, const char *tabIDC, const char *urlC);
+void clowderEBNavigate(void *hostPtr, const char *tabIDC, const char *urlC);
+void clowderEBPresent(void *hostPtr, const char *tabIDC, double x, double y, double w, double h);
+void clowderEBHideAll(void *hostPtr);
+void clowderEBSuspendMedia(void *hostPtr, const char *tabIDC);
+void clowderEBAction(void *hostPtr, const char *tabIDC, int kind);
+void clowderEBDestroyTab(void *hostPtr, const char *tabIDC);
+int clowderEBReloadIfFocused(void *hostPtr);
+void clowderEBClose(void *hostPtr);
+*/
+import "C"
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+const (
+	darwinEBActionReload  = 1
+	darwinEBActionBack    = 2
+	darwinEBActionForward = 3
+	darwinEBActionStop    = 4
+)
+
+type darwinEBEvent struct {
+	Kind       string
+	TabID      string
+	NavID      uint64
+	URL        string
+	Title      string
+	CanBack    bool
+	CanForward bool
+	OK         bool
+	ErrCode    int
+	ErrDomain  string
+	ErrDesc    string
+}
+
+type darwinBrowserNative interface {
+	Install(nsWindow unsafe.Pointer, handleID uintptr) bool
+	HostFrame() (originX, originY, width, height int32, flipped bool, ok bool)
+	CreateTab(tabID, rawURL string) bool
+	Navigate(tabID, rawURL string)
+	Present(tabID string, x, y, w, h int32)
+	HideAll()
+	SuspendMedia(tabID string)
+	Action(tabID string, kind int)
+	DestroyTab(tabID string)
+	ReloadIfFocused() bool
+	Close()
+}
+
+type cgoDarwinBrowserNative struct {
+	ptr unsafe.Pointer
+}
+
+func (n *cgoDarwinBrowserNative) Install(nsWindow unsafe.Pointer, handleID uintptr) bool {
+	if nsWindow == nil {
+		return false
+	}
+	n.ptr = C.clowderEBInstall(nsWindow, C.uintptr_t(handleID))
+	return n.ptr != nil
+}
+
+func (n *cgoDarwinBrowserNative) HostFrame() (int32, int32, int32, int32, bool, bool) {
+	if n.ptr == nil {
+		return 0, 0, 0, 0, false, false
+	}
+	var x, y, w, h C.double
+	var flipped C.int
+	if C.clowderEBHostFrame(n.ptr, &x, &y, &w, &h, &flipped) == 0 {
+		return 0, 0, 0, 0, false, false
+	}
+	return int32(math.Round(float64(x))),
+		int32(math.Round(float64(y))),
+		int32(math.Round(float64(w))),
+		int32(math.Round(float64(h))),
+		flipped != 0,
+		true
+}
+
+func (n *cgoDarwinBrowserNative) CreateTab(tabID, rawURL string) bool {
+	if n.ptr == nil {
+		return false
+	}
+	cID := C.CString(tabID)
+	cURL := C.CString(rawURL)
+	defer C.free(unsafe.Pointer(cID))
+	defer C.free(unsafe.Pointer(cURL))
+	return C.clowderEBCreateTab(n.ptr, cID, cURL) != 0
+}
+
+func (n *cgoDarwinBrowserNative) Navigate(tabID, rawURL string) {
+	if n.ptr == nil {
+		return
+	}
+	cID := C.CString(tabID)
+	cURL := C.CString(rawURL)
+	defer C.free(unsafe.Pointer(cID))
+	defer C.free(unsafe.Pointer(cURL))
+	C.clowderEBNavigate(n.ptr, cID, cURL)
+}
+
+func (n *cgoDarwinBrowserNative) Present(tabID string, x, y, w, h int32) {
+	if n.ptr == nil {
+		return
+	}
+	cID := C.CString(tabID)
+	defer C.free(unsafe.Pointer(cID))
+	C.clowderEBPresent(n.ptr, cID, C.double(x), C.double(y), C.double(w), C.double(h))
+}
+
+func (n *cgoDarwinBrowserNative) HideAll() {
+	if n.ptr != nil {
+		C.clowderEBHideAll(n.ptr)
+	}
+}
+
+func (n *cgoDarwinBrowserNative) SuspendMedia(tabID string) {
+	if n.ptr == nil {
+		return
+	}
+	cID := C.CString(tabID)
+	defer C.free(unsafe.Pointer(cID))
+	C.clowderEBSuspendMedia(n.ptr, cID)
+}
+
+func (n *cgoDarwinBrowserNative) Action(tabID string, kind int) {
+	if n.ptr == nil {
+		return
+	}
+	cID := C.CString(tabID)
+	defer C.free(unsafe.Pointer(cID))
+	C.clowderEBAction(n.ptr, cID, C.int(kind))
+}
+
+func (n *cgoDarwinBrowserNative) DestroyTab(tabID string) {
+	if n.ptr == nil {
+		return
+	}
+	cID := C.CString(tabID)
+	defer C.free(unsafe.Pointer(cID))
+	C.clowderEBDestroyTab(n.ptr, cID)
+}
+
+func (n *cgoDarwinBrowserNative) ReloadIfFocused() bool {
+	if n.ptr == nil {
+		return false
+	}
+	return C.clowderEBReloadIfFocused(n.ptr) != 0
+}
+
+func (n *cgoDarwinBrowserNative) Close() {
+	if n.ptr != nil {
+		C.clowderEBClose(n.ptr)
+		n.ptr = nil
+	}
+}
+
+var (
+	darwinEBSeq  atomic.Uintptr
+	darwinEBMu   sync.RWMutex
+	darwinEBHost = make(map[uintptr]*browserHost)
+)
+
+//export clowderEBEventCallback
+func clowderEBEventCallback(
+	handleID C.uintptr_t,
+	kindC *C.char,
+	tabIDC *C.char,
+	navID C.uint64_t,
+	urlC *C.char,
+	titleC *C.char,
+	canBack C.int,
+	canForward C.int,
+	ok C.int,
+	errCode C.int,
+	errDomainC *C.char,
+	errDescC *C.char,
+) {
+	darwinEBMu.RLock()
+	h := darwinEBHost[uintptr(handleID)]
+	darwinEBMu.RUnlock()
+	if h == nil {
+		return
+	}
+	ev := darwinEBEvent{
+		Kind:       C.GoString(kindC),
+		TabID:      C.GoString(tabIDC),
+		NavID:      uint64(navID),
+		URL:        C.GoString(urlC),
+		Title:      C.GoString(titleC),
+		CanBack:    canBack != 0,
+		CanForward: canForward != 0,
+		OK:         ok != 0,
+		ErrCode:    int(errCode),
+		ErrDomain:  C.GoString(errDomainC),
+		ErrDesc:    C.GoString(errDescC),
+	}
+	application.InvokeAsync(func() {
+		h.handleEvent(ev)
+	})
+}
+
+// All host and tab mutations run on the Wails UI thread.
+type browserHost struct {
+	win      *application.WebviewWindow
+	bridge   *desktopBridge
+	native   darwinBrowserNative
+	handleID uintptr
+	started  bool
+	hidden   bool
+	closed   bool
+	tabs     map[string]*browserTab
+	view     browserCommand
+	active   *browserTab
+}
+
+type browserTab struct {
+	browserState
+	host    *browserHost
+	pinned  bool
+	created bool
+	used    time.Time
+	suspend *time.Timer
+}
+
+var browser *browserHost
+
+func supportsEmbeddedBrowserPlatform() bool { return true }
+
+func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
+	browser = &browserHost{
+		win:    win,
+		bridge: b,
+		native: &cgoDarwinBrowserNative{},
+		tabs:   make(map[string]*browserTab),
+	}
+	b.quickBrowserMu.Lock()
+	b.embedded = browser.command
+	b.quickBrowserMu.Unlock()
+
+	if win == nil {
+		return
+	}
+	// Browser tabs are session-only. A main document reload unmounts React
+	// without guaranteeing cleanup effects or outstanding HTTP calls run.
+	win.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
+		application.InvokeAsync(func() {
+			browser.resetSessionTabs()
+		})
+	})
+	win.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) {
+		application.InvokeAsync(func() {
+			browser.setWindowHidden(true)
+		})
+	})
+	win.OnWindowEvent(events.Common.WindowMinimise, func(*application.WindowEvent) {
+		application.InvokeAsync(func() {
+			browser.setWindowHidden(true)
+		})
+	})
+	win.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		application.InvokeAsync(func() {
+			browser.setWindowHidden(false)
+		})
+	})
+	win.OnWindowEvent(events.Common.WindowRestore, func(*application.WindowEvent) {
+		application.InvokeAsync(func() {
+			browser.setWindowHidden(false)
+		})
+	})
+	win.OnWindowEvent(events.Common.WindowDidResize, func(*application.WindowEvent) {
+		application.InvokeAsync(func() {
+			if !browser.closed && browser.active != nil {
+				_ = browser.layout()
+			}
+		})
+	})
+}
+
+func browserWindowProc(uintptr, uint32, uintptr, uintptr) (uintptr, bool) { return 0, false }
+
+func embeddedBrowserHandleReload() bool {
+	h := browser
+	if h == nil || h.closed || !h.started || h.native == nil {
+		return false
+	}
+	return h.native.ReloadIfFocused()
+}
+
+func (t *browserTab) live() bool { return t.host != nil && t.host.tabs[t.TabID] == t }
+
+func (t *browserTab) emit() {
+	if t.live() && t.host.bridge != nil {
+		t.host.bridge.emitSSE("browser_state", t.browserState)
+	}
+}
+
+func (t *browserTab) dispose() {
+	delete(t.host.tabs, t.TabID)
+	if t.suspend != nil {
+		t.suspend.Stop()
+		t.suspend = nil
+	}
+	if t.created && t.host.native != nil {
+		t.host.native.DestroyTab(t.TabID)
+	}
+	t.created = false
+}
+
+func (h *browserHost) resetSessionTabs() {
+	if h == nil || h.closed || len(h.tabs) == 0 {
+		return
+	}
+	h.hide()
+	for _, t := range h.tabs {
+		t.dispose()
+	}
+}
+
+func (h *browserHost) setWindowHidden(hidden bool) {
+	if h == nil || h.closed || h.hidden == hidden {
+		return
+	}
+	h.hidden = hidden
+	_ = h.layout()
+}
+
+func (h *browserHost) start() error {
+	if h.started {
+		return nil
+	}
+	if h.native == nil {
+		return fmt.Errorf("embedded browser unavailable")
+	}
+	var nsWin unsafe.Pointer
+	if h.win != nil {
+		nsWin = h.win.NativeWindow()
+	}
+	id := darwinEBSeq.Add(1)
+	darwinEBMu.Lock()
+	darwinEBHost[id] = h
+	darwinEBMu.Unlock()
+	if !h.native.Install(nsWin, id) {
+		darwinEBMu.Lock()
+		delete(darwinEBHost, id)
+		darwinEBMu.Unlock()
+		return fmt.Errorf("failed to attach macOS embedded browser")
+	}
+	h.handleID = id
+	h.started = true
+	return nil
+}
+
+func (h *browserHost) choices() []browserChoice {
+	var choices []browserChoice
+	for _, t := range h.tabs {
+		title := t.Title
+		if title == "" {
+			title = t.URL
+		}
+		choices = append(choices, browserChoice{t.TabID, title, t.pinned})
+	}
+	sort.Slice(choices, func(i, j int) bool {
+		a, b := choices[i], choices[j]
+		if a.Pinned != b.Pinned {
+			return !a.Pinned
+		}
+		return h.tabs[a.TabID].used.Before(h.tabs[b.TabID].used)
+	})
+	if len(choices) > 0 && !choices[0].Pinned {
+		return choices[:1]
+	}
+	return choices
+}
+
+func darwinContentFrame(r [4]int32, originX, originY, hostHeight int32, flipped bool) (x, y, w, h int32) {
+	x = originX + r[0]
+	w = r[2] - r[0]
+	h = r[3] - r[1]
+	if flipped {
+		y = originY + r[1]
+	} else {
+		y = originY + (hostHeight - r[3])
+	}
+	return x, y, w, h
+}
+
+func (h *browserHost) hide() {
+	if h.started && h.native != nil {
+		h.native.HideAll()
+	}
+	t := h.active
+	h.active = nil
+	if t == nil || !t.created {
+		return
+	}
+	if t.suspend != nil {
+		t.suspend.Stop()
+	}
+	t.suspend = time.AfterFunc(4*time.Second, func() {
+		application.InvokeAsync(func() {
+			if !t.live() || h.closed || h.active == t || t.Loading || h.native == nil {
+				return
+			}
+			h.native.SuspendMedia(t.TabID)
+		})
+	})
+}
+
+func (h *browserHost) layout() error {
+	t := h.tabs[h.view.TabID]
+	if h.hidden || h.view.Action != "present" || t == nil || !t.created || !h.started || h.native == nil {
+		h.hide()
+		return nil
+	}
+	ox, oy, hw, hh, flipped, ok := h.native.HostFrame()
+	if !ok {
+		h.hide()
+		return nil
+	}
+	r, valid := h.view.bounds(hw, hh)
+	if !valid {
+		h.hide()
+		return nil
+	}
+	if h.active != t {
+		if h.active != nil {
+			h.hide()
+		}
+		if t.suspend != nil {
+			t.suspend.Stop()
+			t.suspend = nil
+		}
+		h.active = t
+		t.used = time.Now()
+	}
+	x, y, w, height := darwinContentFrame(r, ox, oy, hh, flipped)
+	h.native.Present(t.TabID, x, y, w, height)
+	return nil
+}
+
+func formatDarwinNavigationError(domain string, code int) string {
+	// NSURLErrorCancelled (-999) and WebKitErrorFrameLoadInterruptedByPolicyChange (102)
+	// are expected cancellations when stopping, redirecting, or opening in a new tab.
+	if (domain == "NSURLErrorDomain" && code == -999) || (domain == "WebKitErrorDomain" && code == 102) {
+		return ""
+	}
+	if domain == "" || domain == "NSURLErrorDomain" {
+		return fmt.Sprintf("WKWebView (NSURLError %d)", code)
+	}
+	return fmt.Sprintf("WKWebView (%s %d)", domain, code)
+}
+
+func (h *browserHost) handleEvent(ev darwinEBEvent) {
+	if h == nil || h.closed {
+		return
+	}
+	t := h.tabs[ev.TabID]
+	if t == nil || !t.live() {
+		return
+	}
+	switch ev.Kind {
+	case "open":
+		if u, err := browserURL(ev.URL); err == nil && h.bridge != nil {
+			h.bridge.emitSSE("browser_open", map[string]string{"url": u, "tabId": t.TabID})
+		}
+	case "key":
+		if ev.Title != "" && h.bridge != nil {
+			h.bridge.emitSSE("browser_key", map[string]any{"tabId": t.TabID, "key": ev.Title})
+		}
+	case "nav_start":
+		if ev.NavID > 0 {
+			t.NavigationID = ev.NavID
+		}
+		if u, err := browserURL(ev.URL); err == nil {
+			t.URL = u
+		}
+		t.Loading = true
+		t.Error = ""
+		t.CanBack = ev.CanBack
+		t.CanForward = ev.CanForward
+		t.emit()
+	case "metadata":
+		changed := false
+		if u, err := browserURL(ev.URL); err == nil && u != t.URL {
+			t.URL = u
+			changed = true
+		}
+		if ev.Title != t.Title {
+			t.Title = ev.Title
+			changed = true
+		}
+		if ev.CanBack != t.CanBack {
+			t.CanBack = ev.CanBack
+			changed = true
+		}
+		if ev.CanForward != t.CanForward {
+			t.CanForward = ev.CanForward
+			changed = true
+		}
+		if changed {
+			t.emit()
+		}
+	case "nav_complete":
+		if ev.NavID > 0 && t.NavigationID > 0 && ev.NavID != t.NavigationID {
+			return
+		}
+		if u, err := browserURL(ev.URL); err == nil {
+			t.URL = u
+		}
+		if ev.Title != "" {
+			t.Title = ev.Title
+		}
+		t.CanBack = ev.CanBack
+		t.CanForward = ev.CanForward
+		t.Loading = false
+		if ev.OK {
+			t.Error = ""
+		} else {
+			t.Error = formatDarwinNavigationError(ev.ErrDomain, ev.ErrCode)
+		}
+		t.emit()
+	}
+}
+
+func (h *browserHost) command(c browserCommand) (browserState, error) {
+	var empty browserState
+	if h.closed {
+		return empty, fmt.Errorf("browser closed")
+	}
+	t := h.tabs[c.TabID]
+	switch c.Action {
+	case "create", "navigate":
+		u, err := browserURL(c.URL)
+		if err != nil {
+			return empty, err
+		}
+		if t == nil {
+			if len(h.tabs) >= 3 {
+				s := browserState{TabID: c.TabID, URL: u, Limit: h.choices()}
+				if h.bridge != nil {
+					h.bridge.emitSSE("browser_state", s)
+				}
+				return s, nil
+			}
+			t = &browserTab{
+				host:         h,
+				browserState: browserState{TabID: c.TabID},
+				used:         time.Now(),
+			}
+			h.tabs[c.TabID] = t
+		}
+		t.pinned = c.Pinned
+		if t.created && c.Action == "create" {
+			return t.browserState, nil
+		}
+		t.URL = u
+		t.Loading = true
+		t.Error = ""
+		t.emit()
+
+		if err := h.start(); err != nil {
+			t.Loading = false
+			t.Error = err.Error()
+			t.emit()
+			return t.browserState, err
+		}
+		if !t.created {
+			if !h.native.CreateTab(t.TabID, t.URL) {
+				err := fmt.Errorf("failed to create WKWebView tab")
+				t.Loading = false
+				t.Error = err.Error()
+				t.emit()
+				return t.browserState, err
+			}
+			t.created = true
+			_ = h.layout()
+		} else {
+			h.native.Navigate(t.TabID, t.URL)
+		}
+		return t.browserState, nil
+	case "hide", "present":
+		if c.Seq <= h.view.Seq {
+			return empty, nil
+		}
+		h.view = c
+		return empty, h.layout()
+	case "stop":
+		if t == nil || !t.created {
+			return empty, nil
+		}
+		h.native.Action(t.TabID, darwinEBActionStop)
+		return t.browserState, nil
+	case "destroy":
+		if t != nil {
+			if t == h.active {
+				h.hide()
+			}
+			t.dispose()
+		}
+		return empty, nil
+	case "state":
+		if t == nil {
+			return empty, nil
+		}
+		t.pinned = c.Pinned
+		return t.browserState, nil
+	}
+	kind, ok := map[string]int{
+		"reload":  darwinEBActionReload,
+		"back":    darwinEBActionBack,
+		"forward": darwinEBActionForward,
+	}[c.Action]
+	if !ok || t == nil || !t.created {
+		return empty, fmt.Errorf("invalid browser command or missing tab")
+	}
+	h.native.Action(t.TabID, kind)
+	return t.browserState, nil
+}

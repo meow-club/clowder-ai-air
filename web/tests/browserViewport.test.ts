@@ -1,8 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { overlapsBrowser } from "../src/lib/browserViewport.ts";
+import { classifyBrowserError, overlapsBrowser } from "../src/lib/browserViewport.ts";
 import { registerEmbeddedBrowser, tryQuickBrowser } from "../src/lib/openRouter.ts";
 import { browserCommand, retryLimitedPage, setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
+
+test("classifyBrowserError maps both WebView2 and macOS WKWebView error codes", () => {
+  assert.equal(classifyBrowserError("WebView2 (WebErrorStatus 3)"), "cert");
+  assert.equal(classifyBrowserError("WebView2 (WebErrorStatus 7)"), "timeout");
+  assert.equal(classifyBrowserError("WebView2 (WebErrorStatus 11)"), "offline");
+  assert.equal(classifyBrowserError("WebView2 (WebErrorStatus 13)"), "not_found");
+  assert.equal(classifyBrowserError("WKWebView (NSURLError -1202)"), "cert");
+  assert.equal(classifyBrowserError("WKWebView (NSURLError -1001)"), "timeout");
+  assert.equal(classifyBrowserError("WKWebView (NSURLError -1005)"), "interrupted");
+  assert.equal(classifyBrowserError("WKWebView (NSURLError -1009)"), "offline");
+  assert.equal(classifyBrowserError("WKWebView (NSURLError -1003)"), "not_found");
+  assert.equal(classifyBrowserError("WKWebView (NSURLError -1004)"), "connect");
+  assert.equal(classifyBrowserError("unknown"), "unknown");
+});
 
 test("only a non-empty intersection covers a web page", () => {
   const page = { left: 600, top: 80, right: 1000, bottom: 700 };

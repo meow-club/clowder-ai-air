@@ -1,0 +1,248 @@
+//go:build darwin && !ios && !purego
+
+package main
+
+import (
+	"testing"
+	"time"
+	"unsafe"
+)
+
+type fakeDarwinBrowserNative struct {
+	installed      bool
+	failInstall    bool
+	failCreate     bool
+	originX        int32
+	originY        int32
+	hostW          int32
+	hostH          int32
+	flipped        bool
+	focusedReload  bool
+	created        map[string]string
+	navigated      map[string]string
+	presentedTab   string
+	presentedFrame [4]int32
+	hideCount      int
+	actions        []string
+	destroyed      []string
+	reloadChecks   int
+}
+
+func newFakeDarwinBrowserNative() *fakeDarwinBrowserNative {
+	return &fakeDarwinBrowserNative{
+		hostW:     1200,
+		hostH:     800,
+		created:   make(map[string]string),
+		navigated: make(map[string]string),
+	}
+}
+
+func (f *fakeDarwinBrowserNative) Install(_ unsafe.Pointer, _ uintptr) bool {
+	if f.failInstall {
+		return false
+	}
+	f.installed = true
+	return true
+}
+
+func (f *fakeDarwinBrowserNative) HostFrame() (int32, int32, int32, int32, bool, bool) {
+	if f.hostW <= 0 || f.hostH <= 0 {
+		return 0, 0, 0, 0, false, false
+	}
+	return f.originX, f.originY, f.hostW, f.hostH, f.flipped, true
+}
+
+func (f *fakeDarwinBrowserNative) CreateTab(tabID, rawURL string) bool {
+	if f.failCreate {
+		return false
+	}
+	f.created[tabID] = rawURL
+	return true
+}
+
+func (f *fakeDarwinBrowserNative) Navigate(tabID, rawURL string) {
+	f.navigated[tabID] = rawURL
+}
+
+func (f *fakeDarwinBrowserNative) Present(tabID string, x, y, w, h int32) {
+	f.presentedTab = tabID
+	f.presentedFrame = [4]int32{x, y, w, h}
+}
+
+func (f *fakeDarwinBrowserNative) HideAll() {
+	f.hideCount++
+	f.presentedTab = ""
+}
+
+func (f *fakeDarwinBrowserNative) SuspendMedia(_ string) {}
+
+func (f *fakeDarwinBrowserNative) Action(tabID string, kind int) {
+	f.actions = append(f.actions, tabID+":"+string(rune('0'+kind)))
+}
+
+func (f *fakeDarwinBrowserNative) DestroyTab(tabID string) {
+	f.destroyed = append(f.destroyed, tabID)
+	delete(f.created, tabID)
+}
+
+func (f *fakeDarwinBrowserNative) ReloadIfFocused() bool {
+	f.reloadChecks++
+	return f.focusedReload
+}
+
+func (f *fakeDarwinBrowserNative) Close() {}
+
+func TestDarwinContentFrame(t *testing.T) {
+	r := [4]int32{600, 80, 1180, 790}
+	// Standard AppKit (bottom-left origin): y = hostHeight - bottom = 800 - 790 = 10.
+	x, y, w, h := darwinContentFrame(r, 0, 0, 800, false)
+	if x != 600 || y != 10 || w != 580 || h != 710 {
+		t.Fatalf("non-flipped frame = (%d,%d,%d,%d), want (600,10,580,710)", x, y, w, h)
+	}
+	// Flipped view (top-left origin): y = top = 80.
+	x, y, w, h = darwinContentFrame(r, 12, 24, 800, true)
+	if x != 612 || y != 104 || w != 580 || h != 710 {
+		t.Fatalf("flipped frame = (%d,%d,%d,%d), want (612,104,580,710)", x, y, w, h)
+	}
+}
+
+func TestFormatDarwinNavigationError(t *testing.T) {
+	if got := formatDarwinNavigationError("NSURLErrorDomain", -999); got != "" {
+		t.Fatalf("cancelled should be empty, got %q", got)
+	}
+	if got := formatDarwinNavigationError("WebKitErrorDomain", 102); got != "" {
+		t.Fatalf("frame load interrupted should be empty, got %q", got)
+	}
+	if got := formatDarwinNavigationError("NSURLErrorDomain", -1003); got != "WKWebView (NSURLError -1003)" {
+		t.Fatalf("unexpected NSURLError format: %q", got)
+	}
+	if got := formatDarwinNavigationError("NSPOSIXErrorDomain", 61); got != "WKWebView (NSPOSIXErrorDomain 61)" {
+		t.Fatalf("unexpected custom domain format: %q", got)
+	}
+}
+
+func TestDarwinBrowserStopDuringStartup(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	h := &browserHost{tabs: map[string]*browserTab{}, native: fn}
+	stop := browserCommand{Action: "stop", TabID: "a"}
+	if _, err := h.command(stop); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.command(browserCommand{Action: "create", TabID: "a", URL: "https://example.org/"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.command(stop); err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.command(browserCommand{Action: "state", TabID: "a"})
+	if err != nil || s.Error != "" {
+		t.Fatalf("stop poisoned tab: err=%v state=%+v", err, s)
+	}
+}
+
+func TestDarwinBrowserViewportOrderAndLayout(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	h := &browserHost{tabs: map[string]*browserTab{}, native: fn}
+	if _, err := h.command(browserCommand{Action: "create", TabID: "t1", URL: "https://example.org/"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.command(browserCommand{
+		Action: "present", TabID: "t1", Seq: 10,
+		Rect: [4]float64{600, 80, 1180, 790}, Width: 1200, Height: 800,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fn.presentedTab != "t1" || fn.presentedFrame != [4]int32{600, 10, 580, 710} {
+		t.Fatalf("unexpected present: tab=%q frame=%v", fn.presentedTab, fn.presentedFrame)
+	}
+	// Stale seq must not override newer hide.
+	if _, err := h.command(browserCommand{Action: "hide", TabID: "t1", Seq: 12}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.command(browserCommand{
+		Action: "present", TabID: "t1", Seq: 11,
+		Rect: [4]float64{600, 80, 1180, 790}, Width: 1200, Height: 800,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.view.Action != "hide" || fn.presentedTab != "" {
+		t.Fatalf("stale present won: view=%+v presentedTab=%q", h.view, fn.presentedTab)
+	}
+}
+
+func TestDarwinBrowserCapacity(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		fn := newFakeDarwinBrowserNative()
+		h := &browserHost{tabs: map[string]*browserTab{}, native: fn, started: true}
+		for i, id := range []string{"current", "pinned", "other"} {
+			h.tabs[id] = &browserTab{
+				host:         h,
+				browserState: browserState{TabID: id, URL: "https://example.org/" + id},
+				used:         time.Unix(int64(i), 0),
+				pinned:       id == "pinned" || pinned,
+				created:      true,
+			}
+		}
+		h.active = h.tabs["current"]
+		fourth := browserCommand{Action: "create", TabID: "fourth", URL: "https://example.org/fourth"}
+		state, err := h.command(fourth)
+		if err != nil || len(h.tabs) != 3 || h.tabs["current"] != h.active || h.tabs["pinned"] == nil || h.tabs["other"] == nil {
+			t.Fatalf("existing page lost: err=%v len=%d", err, len(h.tabs))
+		}
+		if pinned {
+			if len(state.Limit) != 3 {
+				t.Fatalf("expected all 3 pinned choices, got %+v", state.Limit)
+			}
+		} else if len(state.Limit) != 1 || state.Limit[0].TabID != "current" {
+			t.Fatalf("expected oldest non-pinned choice, got %+v", state.Limit)
+		}
+		if _, err := h.command(browserCommand{Action: "destroy", TabID: "other"}); err != nil {
+			t.Fatal(err)
+		}
+		state, err = h.command(fourth)
+		if err != nil || len(state.Limit) > 0 || !state.Loading || h.tabs["fourth"] == nil {
+			t.Fatalf("slot not released: err=%v state=%+v", err, state)
+		}
+	}
+}
+
+func TestDarwinBrowserNavigationEventsAndReset(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	h := &browserHost{tabs: map[string]*browserTab{}, native: fn}
+	if _, err := h.command(browserCommand{Action: "create", TabID: "t1", URL: "https://example.org/"}); err != nil {
+		t.Fatal(err)
+	}
+	h.handleEvent(darwinEBEvent{Kind: "nav_start", TabID: "t1", NavID: 2, URL: "https://example.org/"})
+	// Late failure from stale navigation 1 must be ignored.
+	h.handleEvent(darwinEBEvent{Kind: "nav_complete", TabID: "t1", NavID: 1, OK: false, ErrDomain: "NSURLErrorDomain", ErrCode: -1001})
+	if !h.tabs["t1"].Loading || h.tabs["t1"].Error != "" {
+		t.Fatalf("stale nav_complete mutated state: %+v", h.tabs["t1"].browserState)
+	}
+	// Current navigation finishes successfully.
+	h.handleEvent(darwinEBEvent{Kind: "nav_complete", TabID: "t1", NavID: 2, URL: "https://example.org/", Title: "Example", CanBack: true, OK: true})
+	st := h.tabs["t1"].browserState
+	if st.Loading || st.Error != "" || st.Title != "Example" || !st.CanBack {
+		t.Fatalf("unexpected state after finish: %+v", st)
+	}
+	// Reset clears session tabs.
+	h.resetSessionTabs()
+	if len(h.tabs) != 0 || len(fn.destroyed) != 1 {
+		t.Fatalf("resetSessionTabs did not clean tabs: tabs=%d destroyed=%v", len(h.tabs), fn.destroyed)
+	}
+}
+
+func TestDarwinEmbeddedBrowserReloadHook(t *testing.T) {
+	prev := browser
+	defer func() { browser = prev }()
+
+	fn := newFakeDarwinBrowserNative()
+	fn.focusedReload = true
+	browser = &browserHost{tabs: map[string]*browserTab{}, native: fn, started: true}
+	if !embeddedBrowserHandleReload() {
+		t.Fatal("expected reload hook to claim shortcut when embedded webview is focused")
+	}
+	fn.focusedReload = false
+	if embeddedBrowserHandleReload() {
+		t.Fatal("expected reload hook to pass through when embedded webview is not focused")
+	}
+}

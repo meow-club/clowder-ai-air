@@ -399,7 +399,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		SupportsUpdate:          true,
 		SupportsFileDrop:        true,
 		SupportsBadge:           true,
-		SupportsEmbeddedBrowser: runtime.GOOS == "windows",
+		SupportsEmbeddedBrowser: supportsEmbeddedBrowserPlatform(),
 		SupportsQuickBrowser:    runtime.GOOS != "linux",
 		CustomTitlebar:          supportsCustomTitlebar(),
 	})

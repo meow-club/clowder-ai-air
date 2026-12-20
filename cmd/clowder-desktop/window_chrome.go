@@ -83,6 +83,9 @@ func buildMainWindowOptionsForOS(goos, windowURL string) application.WebviewWind
 		},
 		KeyBindings: map[string]func(window application.Window){
 			"CmdOrCtrl+R": func(w application.Window) {
+				if embeddedBrowserHandleReload() {
+					return
+				}
 				if ww, ok := w.(*application.WebviewWindow); ok {
 					ww.Reload()
 				}

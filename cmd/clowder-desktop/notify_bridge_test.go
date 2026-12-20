@@ -95,7 +95,7 @@ func TestDesktopBridgeWindowURLAndAuth(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &boot); err != nil {
 		t.Fatalf("unmarshal bootstrap: %v", err)
 	}
-	if boot.BridgeURL != b.baseURL || boot.Token != b.token || !boot.CanOpenSettings {
+	if boot.BridgeURL != b.baseURL || boot.Token != b.token || !boot.CanOpenSettings || boot.SupportsEmbeddedBrowser != supportsEmbeddedBrowserPlatform() {
 		t.Fatalf("unexpected bootstrap payload: %+v", boot)
 	}
 
