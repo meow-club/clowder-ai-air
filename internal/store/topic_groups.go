@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -22,6 +23,7 @@ func (g groupList) Scan(src any) error {
 
 const primaryProject = "(SELECT tp.project_id FROM topic_projects tp JOIN projects p ON p.id=tp.project_id WHERE tp.topic_id=topics.id ORDER BY tp.position,tp.added_at,p.name LIMIT 1)"
 
+var ErrInvalidGroupName = errors.New("Invalid group name")
 var ErrGroupConflict = errors.New("Group changed or name already exists")
 
 type Assignment struct {
@@ -58,6 +60,9 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 	p := &out.Project
 	var created string
 	if err = tx.QueryRowContext(ctx, "SELECT id,name,path,created_at,topic_groups_json FROM projects WHERE id=?", id).Scan(&p.ID, &p.Name, &p.Path, &created, groupList{&p.TopicGroups}); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, ErrNotFound
+		}
 		return out, err
 	}
 	p.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
@@ -66,6 +71,13 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 		return out, ErrGroupConflict
 	}
 	if op.ReplaceGroup != "" {
+		if op.ReplaceGroup == op.Replacement {
+			if !slices.Contains(before, op.ReplaceGroup) {
+				return out, ErrGroupConflict
+			}
+			out.Updated = []Assignment{}
+			return out, nil
+		}
 		op.Remove = []string{op.ReplaceGroup}
 		if op.Replacement != "" {
 			op.Add = []string{op.Replacement}
@@ -86,7 +98,7 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 	for _, raw := range op.Add {
 		name := strings.TrimSpace(raw)
 		if name == "" || utf8.RuneCountInString(name) > 60 {
-			return out, errors.New("Invalid group name")
+			return out, ErrInvalidGroupName
 		}
 		if slices.Contains(p.TopicGroups, name) {
 			return out, ErrGroupConflict

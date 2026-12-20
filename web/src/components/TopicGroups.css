@@ -145,3 +145,21 @@
 .tg-head button:first-child {
   overflow: hidden;
 }
+
+.tg-members {
+  margin-left: 14px;
+  border-left: 1px solid var(--hairline);
+}
+:is(.tg-panel, .tg-inline) input:focus {
+  outline: none;
+  border-color: var(--blue);
+}
+.tg-panel [data-danger] {
+  color: var(--danger);
+}
+.tg-panel button + form {
+  border-top: 1px solid var(--hairline);
+}
+.sb-proj-group-row > .tg-more {
+  flex: none;
+}

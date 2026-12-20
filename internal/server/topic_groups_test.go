@@ -52,10 +52,19 @@ func TestTopicGroupHTTP(t *testing.T) {
 		}
 		return result
 	}
+	id := p.ID
+	p.ID = "missing"
+	call("POST", "", map[string]string{"name": "A"}, 404)
+	p.ID = id
+	call("POST", "", map[string]string{"name": " "}, 400)
 	call("POST", "", map[string]string{"name": "A"}, 201)
 	call("POST", "", map[string]string{"name": " A "}, 409)
 	call("PATCH", "", map[string]string{"fromName": "A", "toName": " "}, 400)
 	moved := call("POST", "/apply", store.GroupChanges{Add: []string{"B"}, Assignments: []store.Assignment{{TopicID: topic.ID, GroupName: "B"}}}, 200)
+	same := call("PATCH", "", map[string]string{"fromName": "B", "toName": " B "}, 200)
+	if len(same.Updated) != 0 || len(same.Previous.Add)+len(same.Previous.Remove)+len(same.Previous.Assignments) != 0 {
+		t.Fatal(same)
+	}
 	call("PATCH", "", map[string]string{"fromName": "B", "toName": "C"}, 200)
 	call("POST", "/apply", moved.Previous, 409)
 	removed := call("DELETE", "", map[string]string{"name": "C"}, 200)
@@ -63,4 +72,6 @@ func TestTopicGroupHTTP(t *testing.T) {
 	if len(restored.Updated) != 1 || restored.Updated[0].GroupName != "C" {
 		t.Fatal(restored)
 	}
+	st.Close()
+	call("POST", "", map[string]string{"name": "D"}, 500)
 }

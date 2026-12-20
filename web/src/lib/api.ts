@@ -91,6 +91,8 @@ export function isAgentReady(a: Pick<Agent, "available" | "runtimeUnavailable">)
 }
 
 export type GroupChanges = {
+  order?: string[];
+  expectedOrder?: string[];
   addGroups?: string[];
   removeGroups?: string[];
   assignments?: {topicId:string; groupName:string; expectedGroupName?:string}[];

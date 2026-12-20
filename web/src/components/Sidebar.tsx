@@ -78,6 +78,7 @@ const isMacPlatform =
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
 interface SidebarProps {
+  onGroupsChanged: (result: import("../lib/api").Project | import("../lib/api").GroupResult) => void;
   projects?: import("../lib/api").Project[];
   topics: Topic[];
   archivedTopics?: Topic[];
@@ -139,6 +140,7 @@ function getStatusChipMeta(
 }
 
 export function Sidebar({
+  onGroupsChanged,
   projects = [],
   topics,
   archivedTopics = [],
@@ -372,7 +374,7 @@ export function Sidebar({
   );
   const mainList = sortedFlatItems;
 
-  const manual = useTopicGroups(mainList, (id, name) => {
+  const manual = useTopicGroups(mainList, pool, projects, onGroupsChanged, id => onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic(), (id, name) => {
     setCollapsedProjectIds(prev => {
       const next = {...prev, [id]: false, [id+"::"+name]: false};
       writeCollapsedProjectIds(next);
@@ -418,7 +420,7 @@ export function Sidebar({
   // Auto-expand ancestor tags and primary project when activeTopicId changes.
   useEffect(() => {
     if (!activeTopicId) return;
-    const active = topics.find((t) => t.id === activeTopicId);
+    const active = topics.find((t) => t.id === activeTopicId) ?? archivedTopics.find(t => t.id === activeTopicId);
     if (!active) return;
 
     if (useProjectGroups) {
@@ -452,7 +454,7 @@ export function Sidebar({
       }
       return next;
     });
-  }, [activeTopicId, useProjectGroups, topics]);
+  }, [activeTopicId, useProjectGroups, topics, archivedTopics]);
 
   // Keep the selected topic row visible inside the sidebar scroll viewport when switching topics.
   useEffect(() => {
@@ -1768,7 +1770,6 @@ export function Sidebar({
                         <span className="sb-proj-group-name" title={group.name}>
                           {group.name}
                         </span>
-                        {group.project && manual.actions(group.project)}
                         <span className="sb-proj-group-meta">
                           {projHasActiveCollapsed && (
                             <span className="sb-collapsed-active-dot" title={L("当前会话在此项目内", "Active topic is inside this project")} />
@@ -1799,6 +1800,7 @@ export function Sidebar({
                             </button>
                           </div>
                         )}
+                        {group.project && manual.actions(group.project)}
                       </div>
                       {!group.collapsed && (
                         <div className="sb-proj-group-body">

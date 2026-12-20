@@ -2,6 +2,7 @@ import type { Topic } from "./api";
 import { formatLocaleTag, tr } from "./i18n.ts";
 import {
   compareActivityTimestampsDesc,
+  compareTopicsBySort,
   getTopicActivityTimestamp,
   type TopicSortBy,
 } from "./topicFilter.ts";
@@ -259,7 +260,7 @@ export function buildSidebarProjectGroups(
     const project = opts.projects?.find(p=>p.id===id) ?? bucket.topics[0]?.projects[0];
     const names = project?.topicGroups ?? [];
     const sections = names.map(name => ({
-      name, topics: bucket.topics.filter(t => t.groupName === name),
+      name, topics: bucket.topics.filter(t => t.groupName === name).sort((a,b) => compareTopicsBySort(a,b,opts.sortBy)),
     })).filter(section => !opts.hideEmpty || section.topics.length);
     const tree = buildSidebarTreeRows(
       bucket.topics.filter(t => !t.groupName || !names.includes(t.groupName)),
@@ -378,4 +379,8 @@ export function mergeReorderedProjectOrder(
     out.push(cleaned[cursor++]);
   }
   return out;
+}
+
+export function selectedGroupTopics(pool: Topic[], projectId: string, ids: string[]) {
+  return pool.filter(t => t.projects[0]?.id === projectId && ids.includes(t.id));
 }

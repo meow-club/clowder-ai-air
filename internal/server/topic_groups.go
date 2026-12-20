@@ -33,15 +33,20 @@ func (s *Server) handleTopicGroups(w http.ResponseWriter, r *http.Request) {
 			op.Replacement = strings.TrimSpace(body.To)
 		}
 		if op.ReplaceGroup == "" || r.Method == "PATCH" && op.Replacement == "" {
-			writeErr(w, 400, errors.New("Invalid group name"))
+			writeErr(w, 400, store.ErrInvalidGroupName)
 			return
 		}
 	}
 	result, err := s.store.ChangeGroups(r.Context(), r.PathValue("id"), op)
 	if err != nil {
-		code := 400
-		if errors.Is(err, store.ErrGroupConflict) {
-			code = 409
+		code := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			code = http.StatusNotFound
+		case errors.Is(err, store.ErrInvalidGroupName):
+			code = http.StatusBadRequest
+		case errors.Is(err, store.ErrGroupConflict):
+			code = http.StatusConflict
 		}
 		writeErr(w, code, err)
 		return
