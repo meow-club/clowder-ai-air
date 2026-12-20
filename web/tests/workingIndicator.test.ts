@@ -26,7 +26,12 @@ test("WorkingIndicator renders unified theme-colored cat paw with decorative and
   assert.match(tsx, /role=\{isAnnounced \? "status" : undefined\}/);
   assert.match(tsx, /aria-hidden=\{isAnnounced \? undefined : true\}/);
 
-  const sidebarTsx = readFileSync(path.join(SRC_DIR, "components/Sidebar.tsx"), "utf8");
+  const sidebarTsx =
+    readFileSync(path.join(SRC_DIR, "components/Sidebar.tsx"), "utf8") +
+    "\n" +
+    readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarTopicRows.tsx"), "utf8") +
+    "\n" +
+    readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarUnitsList.tsx"), "utf8");
   assert.match(sidebarTsx, /<WorkingIndicator\b/);
   assert.doesNotMatch(sidebarTsx, /className="dot is-breathing/);
   assert.doesNotMatch(

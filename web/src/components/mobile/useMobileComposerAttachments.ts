@@ -1,0 +1,183 @@
+import { useCallback, type ChangeEvent, type ClipboardEvent, type MutableRefObject } from "react";
+import { api, type Agent, type DetectedHarness } from "../../lib/api";
+import type { DraftAttachment, TopicDraft } from "../../lib/draftStore";
+import { useI18n } from "../../lib/i18n";
+import { resolveAgentEffortMeta } from "../../lib/topicEffort";
+
+const MAX_ATTACHMENTS_PER_MSG = 16;
+const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+
+export function makeLocalAttachmentId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function buildEffortCapableAgents(
+  displayTargetAgents: Agent[],
+  readyAgents: Agent[],
+  effortMetaById: Map<string, ReturnType<typeof resolveAgentEffortMeta>>,
+  agentEfforts: Record<string, string>,
+): Agent[] {
+  const ordered: Agent[] = [];
+  const seen = new Set<string>();
+  const addIfEligible = (a: Agent) => {
+    if (seen.has(a.id)) return;
+    const meta = effortMetaById.get(a.id);
+    const hasOverride = Boolean((agentEfforts[a.id] ?? "").trim());
+    if ((meta?.efforts.length ?? 0) > 0 || hasOverride) {
+      seen.add(a.id);
+      ordered.push(a);
+    }
+  };
+  for (const a of displayTargetAgents) addIfEligible(a);
+  for (const a of readyAgents) addIfEligible(a);
+  return ordered;
+}
+
+export function useMobileComposerAttachments({
+  topicId,
+  draftRef,
+  onDraftChange,
+  onToast,
+}: {
+  topicId: string;
+  draftRef: MutableRefObject<TopicDraft>;
+  onDraftChange: (next: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
+  onToast: (msg: string) => void;
+}) {
+  const { L } = useI18n();
+
+  const uploadFiles = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return;
+      const currentCount = draftRef.current.attachments.length;
+      const room = Math.max(0, MAX_ATTACHMENTS_PER_MSG - currentCount);
+      if (room <= 0) {
+        onToast(
+          L(
+            `单条消息最多附加 ${MAX_ATTACHMENTS_PER_MSG} 个文件`,
+            `Up to ${MAX_ATTACHMENTS_PER_MSG} attachments per message`,
+          ),
+        );
+        return;
+      }
+      const picked = files.slice(0, room);
+      for (const file of picked) {
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          onToast(L(`${file.name} 超过 32MB 上限`, `${file.name} exceeds the 32MB limit`));
+          continue;
+        }
+        const localId = makeLocalAttachmentId();
+        const isImage = file.type.startsWith("image/");
+        const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
+        const placeholder: DraftAttachment = {
+          localId,
+          name: file.name || (isImage ? "photo.jpg" : "file"),
+          size: file.size,
+          mimeType: file.type || "application/octet-stream",
+          isImage,
+          isText: file.type.startsWith("text/"),
+          status: "uploading",
+          previewUrl,
+        };
+        onDraftChange((prev) => ({
+          ...prev,
+          attachments: [...prev.attachments, placeholder],
+        }));
+
+        void api
+          .uploadAttachment(file, topicId)
+          .then((serverAtt) => {
+            onDraftChange((prev) => ({
+              ...prev,
+              attachments: prev.attachments.map((a) =>
+                a.localId === localId
+                  ? {
+                      ...a,
+                      name: serverAtt.name,
+                      size: serverAtt.size,
+                      mimeType: serverAtt.mimeType,
+                      isImage: Boolean(serverAtt.isImage),
+                      isText: Boolean(serverAtt.isText),
+                      lines: serverAtt.lines,
+                      status: "ready",
+                      previewUrl: previewUrl ?? (serverAtt.isImage ? serverAtt.url : undefined),
+                      server: serverAtt,
+                    }
+                  : a,
+              ),
+            }));
+          })
+          .catch((err) => {
+            onDraftChange((prev) => ({
+              ...prev,
+              attachments: prev.attachments.map((a) =>
+                a.localId === localId
+                  ? {
+                      ...a,
+                      status: "error",
+                      error: err instanceof Error ? err.message : L("上传失败", "Upload failed"),
+                    }
+                  : a,
+              ),
+            }));
+          });
+      }
+    },
+    [topicId, draftRef, onDraftChange, onToast, L],
+  );
+
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files ? Array.from(e.target.files) : [];
+    if (picked.length > 0) uploadFiles(picked);
+    e.target.value = "";
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const files: File[] = [];
+    if (dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i += 1) {
+        const f = dt.files[i];
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      uploadFiles(files);
+    }
+  };
+
+  const removeDraftAttachment = (att: DraftAttachment) => {
+    if (att.previewUrl?.startsWith("blob:")) {
+      URL.revokeObjectURL(att.previewUrl);
+    }
+    if (att.server?.id) {
+      void api.deleteAttachment(att.server.id, topicId).catch(() => {});
+    }
+    onDraftChange((prev) => ({
+      ...prev,
+      attachments: prev.attachments.filter((a) => a.localId !== att.localId),
+    }));
+  };
+
+  return {
+    handleFileInputChange,
+    handlePaste,
+    removeDraftAttachment,
+  };
+}
+
+export function buildEffortMetaMap(
+  readyAgents: Agent[],
+  harnesses: DetectedHarness[],
+): Map<string, ReturnType<typeof resolveAgentEffortMeta>> {
+  const map = new Map<string, ReturnType<typeof resolveAgentEffortMeta>>();
+  for (const a of readyAgents) {
+    map.set(a.id, resolveAgentEffortMeta(a, harnesses));
+  }
+  return map;
+}
