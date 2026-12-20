@@ -33,7 +33,14 @@ test("collectActiveScheduleTopicIds keeps topic when at least one bound schedule
 
 test("Sidebar does not use historical topic.scheduleId to render the schedule clock icon", () => {
   const sidebarPath = path.resolve(import.meta.dirname, "../src/components/Sidebar.tsx");
-  const src = fs.readFileSync(sidebarPath, "utf8");
+  const rowsPath = path.resolve(import.meta.dirname, "../src/components/sidebar/SidebarTopicRows.tsx");
+  const unitsPath = path.resolve(import.meta.dirname, "../src/components/sidebar/SidebarUnitsList.tsx");
+  const src =
+    fs.readFileSync(sidebarPath, "utf8") +
+    "\n" +
+    fs.readFileSync(rowsPath, "utf8") +
+    "\n" +
+    fs.readFileSync(unitsPath, "utf8");
   assert.equal(
     src.includes("t.scheduleId"),
     false,

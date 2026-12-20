@@ -105,10 +105,16 @@ test("findInlineTokensInText, markdownUrlTransform, and classifyMarkdownHref han
 });
 
 test("CompanionPanel wires lightweight source-topic jump link with bilingual copy", () => {
-  const panelSrc = readFileSync(
-    resolve(import.meta.dirname, "../src/components/CompanionPanel.tsx"),
-    "utf8",
-  );
+  const panelSrc =
+    readFileSync(
+      resolve(import.meta.dirname, "../src/components/CompanionPanel.tsx"),
+      "utf8",
+    ) +
+    "\n" +
+    readFileSync(
+      resolve(import.meta.dirname, "../src/components/companion/CompanionLoopsTab.tsx"),
+      "utf8",
+    );
   const appSrc = readFileSync(resolve(import.meta.dirname, "../src/App.tsx"), "utf8");
   const apiSrc = readFileSync(resolve(import.meta.dirname, "../src/lib/api/system.ts"), "utf8");
 
