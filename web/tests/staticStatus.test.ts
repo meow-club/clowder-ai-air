@@ -8,6 +8,10 @@ const css = (path: string) => readFileSync(new URL(path.replaceAll("\\", "/"), s
 const status = css("styles/staticStatus.css");
 const selectors = (list: string) => list.trim().split(/,\s*/);
 
+// Primary working indicator (kneading cat paw) stays animated on Windows desktop;
+// all other secondary status animations remain static on Windows, and reduced-motion stops all.
+const WINDOWS_EXEMPT = new Set([".working-paw-pad", ".working-paw-toe"]);
+
 for (const scope of ['html[data-desktop-chrome="windows"]', "@media (prefers-reduced-motion: reduce)"]) {
   test(`${scope} stops all infinite status animations, including pseudo-elements`, () => {
     const start = status.indexOf(scope);
@@ -17,10 +21,12 @@ for (const scope of ['html[data-desktop-chrome="windows"]', "@media (prefers-red
     for (const rule of block.matchAll(/([^{}]+)\{[^{}]*animation:\s*none\s*;[^{}]*\}/g)) {
       for (const selector of selectors(rule[1])) stopped.add(selector);
     }
+    const isWindowsScope = scope.includes("windows");
     for (const file of readdirSync(src, { recursive: true })) {
       if (!file.endsWith(".css")) continue;
       for (const rule of css(file).matchAll(/([^{}]+)\{[^{}]*animation(?:-iteration-count)?:[^;{}]*\binfinite\b[^{}]*\}/g)) {
         for (const selector of selectors(rule[1])) {
+          if (isWindowsScope && WINDOWS_EXEMPT.has(selector)) continue;
           assert.ok(stopped.has(selector), `${file}: ${selector}`);
         }
       }

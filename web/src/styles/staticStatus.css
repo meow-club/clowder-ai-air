@@ -30,13 +30,10 @@ html[data-desktop-chrome="windows"] {
   .wt-ico-btn.is-spinning svg,
   .wt-agent-working-dot,
   .dot.is-breathing,
-  .working-ring-svg,
   .is-spinning,
   .spin {
     animation: none;
   }
-
-  .working-ring-svg { will-change: auto; }
 
   .mention-steer-dot,
   .dot.is-breathing,
@@ -97,11 +94,14 @@ html[data-desktop-chrome="windows"] {
   .wt-ico-btn.is-spinning svg,
   .wt-agent-working-dot,
   .dot.is-breathing,
-  .working-ring-svg,
+  .working-paw-pad,
+  .working-paw-toe,
   .is-spinning,
   .spin {
     animation: none;
   }
 
-  .working-ring-svg { will-change: auto; }
+  .working-paw-pad,
+  .working-paw-toe { will-change: auto; }
+  .working-paw-toe { opacity: 0.85; }
 }
