@@ -93,8 +93,8 @@
 }
 
 .settings-head {
-  height: 56px;
-  padding: 0 24px;
+  min-height: 56px;
+  padding: 8px 24px;
   background: var(--canvas);
   border-bottom: 1px solid var(--hairline);
   display: flex;

@@ -672,7 +672,6 @@
 .plg-exp-foot,
 .plg-exp-actions {
   flex-wrap: wrap;
-  height: auto;
 }
 
 .plg-row:not(.is-open) .plg-name {

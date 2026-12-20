@@ -180,6 +180,21 @@ test("settings modal scrollable bodies keep flex scroll container rules", () => 
     /\.settings-body\.settings-body-general\s*\{/,
     "GeneralSettingsTab.css must override .settings-body spacing with higher specificity",
   );
+
+  const headMatch = modalCss.match(/\.settings-head\s*\{([\s\S]*?)\}/);
+  assert.ok(headMatch, "SettingsModal.css must define .settings-head");
+  assert.match(headMatch[1], /min-height:\s*56px\b/, ".settings-head must use min-height: 56px so wrapping headers do not collapse");
+  assert.doesNotMatch(headMatch[1], /\bpadding:\s*0\s/, ".settings-head must keep non-zero vertical padding when wrapping");
+
+  const pluginsCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/PluginsSettingsTab.css"),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    pluginsCss,
+    /\.plg-tab-wrap\s+\.settings-head[^{]*\{[^}]*\bheight\s*:\s*auto\b/,
+    "PluginsSettingsTab.css must not collapse .settings-head height with height: auto",
+  );
 });
 
 test("composer editor, pills, and textareas prevent horizontal scrollbars", () => {
