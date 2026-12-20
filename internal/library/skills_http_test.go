@@ -50,9 +50,12 @@ func TestImportSkillFromGitHubHTTPWithoutGit(t *testing.T) {
 	t.Cleanup(func() { skillGitHubCodeloadBase = orig })
 
 	mgr, _ := setupTestEnv(t)
-	imported, err := mgr.importSkillFromSource(context.Background(), "meow-club/demo-skills", nil)
+	imported, cleanup, err := mgr.prepareSkillImport(context.Background(), "meow-club/demo-skills")
 	if err != nil {
-		t.Fatalf("importSkillFromSource without git failed: %v", err)
+		t.Fatalf("prepareSkillImport without git failed: %v", err)
+	}
+	if cleanup != nil {
+		defer cleanup()
 	}
 	if len(imported) != 1 || imported[0].Name != "demo-http-skill" {
 		t.Fatalf("unexpected imported skills: %+v", imported)

@@ -137,6 +137,14 @@ func (m *Manager) syncSkills(lib *Library, targets []*Target, res *SyncResult) {
 	}
 }
 
+func (g *skillDirGroup) memberIDs() []string {
+	ids := make([]string, 0, len(g.members))
+	for _, member := range g.members {
+		ids = append(ids, member.ID)
+	}
+	return uniqueSortedStrings(ids)
+}
+
 func groupSkillTargets(targets []*Target) []*skillDirGroup {
 	// Group installed targets by canonical skills directory so twins (agy + antigravity) sync once.
 	var groups []*skillDirGroup
@@ -145,7 +153,7 @@ func groupSkillTargets(targets []*Target) []*skillDirGroup {
 		if !t.Installed || t.SkillsDir == "" {
 			continue
 		}
-		key := filepath.Clean(t.SkillsDir)
+		key := procutil.PathKey(t.SkillsDir)
 		g, ok := byDir[key]
 		if !ok {
 			g = &skillDirGroup{primary: t}
@@ -196,7 +204,7 @@ func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, 
 			}
 		}
 	}
-	placed := m.placeDesiredSkills(t, desired, copyMode, res)
+	placed := m.placeDesiredSkills(g, desired, copyMode, res)
 	for _, member := range g.members {
 		ap := lib.Applied[member.ID]
 		ap.Skills = append([]string(nil), placed...)
@@ -204,7 +212,9 @@ func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, 
 	}
 }
 
-func (m *Manager) placeDesiredSkills(t *Target, desired map[string]bool, copyMode bool, res *SyncResult) []string {
+func (m *Manager) placeDesiredSkills(g *skillDirGroup, desired map[string]bool, copyMode bool, res *SyncResult) []string {
+	t := g.primary
+	agents := g.memberIDs()
 	names := make([]string, 0, len(desired))
 	for name := range desired {
 		names = append(names, name)
@@ -219,7 +229,14 @@ func (m *Manager) placeDesiredSkills(t *Target, desired map[string]bool, copyMod
 		}
 		changed, err := m.placeSkill(src, filepath.Join(t.SkillsDir, name), name, copyMode)
 		if err != nil {
-			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()})
+			prob := Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()}
+			var uerr *unmanagedSkillError
+			if errors.As(err, &uerr) {
+				prob.Code = ProblemCodeSkillUnmanaged
+				prob.Path = uerr.Path
+				prob.Agents = nonNilStrings(agents)
+			}
+			res.Problems = append(res.Problems, prob)
 			continue
 		}
 		if changed {
@@ -244,14 +261,14 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 			target = filepath.Join(filepath.Dir(dst), target)
 		}
 		clean := filepath.Clean(target)
-		if clean == filepath.Clean(m.skillPath(name)) {
+		if procutil.SamePath(target, m.skillPath(name)) {
 			return true
 		}
 		// Seamless takeover of legacy .clowder-v2 and Magpie skill symlinks
 		if strings.Contains(clean, filepath.Join(".clowder-v2", "library", "skills", name)) {
 			return true
 		}
-		if m.magpieDir != "" && clean == filepath.Clean(filepath.Join(m.magpieDir, "library", "skills", name)) {
+		if m.magpieDir != "" && procutil.SamePath(target, filepath.Join(m.magpieDir, "library", "skills", name)) {
 			return true
 		}
 		if strings.Contains(clean, filepath.Join("magpie", "library", "skills", name)) {
@@ -282,10 +299,10 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 
 	if exists {
 		if !m.isManagedSkillEntry(dst, name) {
-			return false, fmt.Errorf("existing unmanaged skill at %s (left untouched)", dst)
+			return false, &unmanagedSkillError{Path: dst}
 		}
 		if !asCopy && fi.Mode()&os.ModeSymlink != 0 {
-			if cur, rerr := os.Readlink(dst); rerr == nil && filepath.Clean(cur) == filepath.Clean(src) {
+			if cur, rerr := os.Readlink(dst); rerr == nil && procutil.SamePath(cur, src) {
 				return false, nil
 			}
 			_ = os.Remove(dst)
@@ -476,29 +493,36 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 	return out.Close()
 }
 
-// importSkillFromSource imports one or more skills from a local directory or git/GitHub repo.
-func (m *Manager) importSkillFromSource(ctx context.Context, source string, agents []string) ([]Skill, error) {
+type stagedSkillCandidate struct {
+	Name        string
+	Description string
+	Source      string
+	Subpath     string
+	SrcDir      string
+}
+
+// prepareSkillImport fetches/scans the source outside m.mu and returns discovered skills.
+func (m *Manager) prepareSkillImport(ctx context.Context, source string) ([]stagedSkillCandidate, func(), error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
-		return nil, errors.New("skill source is required")
+		return nil, nil, errors.New("skill source is required")
 	}
 
 	scanRoot, resolvedSource, cleanup, err := m.resolveSkillImportRoot(ctx, source)
 	if err != nil {
-		return nil, err
-	}
-	if cleanup != nil {
-		defer cleanup()
+		return nil, nil, err
 	}
 
 	foundDirs := discoverSkillDirs(scanRoot)
 	if len(foundDirs) == 0 {
-		return nil, fmt.Errorf("no SKILL.md found in %s", source)
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, fmt.Errorf("no SKILL.md found in %s", source)
 	}
 	sort.Strings(foundDirs)
 
-	var imported []Skill
-	now := time.Now().UTC().Format(time.RFC3339)
+	var candidates []stagedSkillCandidate
 	for _, dir := range foundDirs {
 		metaName, desc, _ := readSkillMeta(dir)
 		skillName := filepath.Base(dir)
@@ -509,26 +533,25 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 		if err := validateSkillName(skillName); err != nil {
 			continue
 		}
-		dst := m.skillPath(skillName)
-		if _, err := os.Stat(dst); err == nil {
-			_ = os.RemoveAll(dst)
-		}
-		if err := copyDirContents(dir, dst); err != nil {
-			return imported, fmt.Errorf("copy skill %s: %w", skillName, err)
-		}
 		rel, _ := filepath.Rel(scanRoot, dir)
 		if rel == "." {
 			rel = ""
 		}
-		imported = append(imported, Skill{
-			Name: skillName, Description: desc, Agents: append([]string(nil), agents...),
-			Source: resolvedSource, Subpath: rel, UpdatedAt: now,
+		candidates = append(candidates, stagedSkillCandidate{
+			Name:        skillName,
+			Description: desc,
+			Source:      resolvedSource,
+			Subpath:     rel,
+			SrcDir:      dir,
 		})
 	}
-	if len(imported) == 0 {
-		return nil, fmt.Errorf("no valid skills could be imported from %s", source)
+	if len(candidates) == 0 {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, fmt.Errorf("no valid skills could be imported from %s", source)
 	}
-	return imported, nil
+	return candidates, cleanup, nil
 }
 
 func (m *Manager) resolveSkillImportRoot(ctx context.Context, source string) (scanRoot, resolvedSource string, cleanup func(), err error) {

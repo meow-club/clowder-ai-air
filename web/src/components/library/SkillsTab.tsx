@@ -1,36 +1,127 @@
 import {
   FileText,
-  FolderPlus,
   Plus,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { api, type LibraryViewData } from "../../lib/api";
-import { isImeComposing } from "../../lib/ime";
+import { ApiError, api, type LibraryViewData } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AgentHandChips } from "../LibraryAgentIcons";
 import { SearchField } from "../SearchField";
 import { SelectField } from "../SelectField";
-import type { LibraryNotice, RunLibraryMutation } from "./helpers";
+import { SkillImportPanel } from "./SkillImportPanel";
+import {
+  ERR_CODE_SKILL_EXISTS,
+  libraryBackupHint,
+  type LibraryNotice,
+  type RunLibraryMutation,
+} from "./helpers";
 
 interface SkillsTabProps {
   data: LibraryViewData;
   busy: boolean;
+  setBusy: (busy: boolean) => void;
   setNotice: (notice: LibraryNotice | null) => void;
+  applyView: (view: LibraryViewData, resetDrafts?: boolean) => void;
   runMutation: RunLibraryMutation;
 }
 
-export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps) {
+async function submitSkillImport(
+  source: string,
+  replaceNames: string[] | undefined,
+  deps: {
+    setBusy: (busy: boolean) => void;
+    setNotice: (notice: LibraryNotice | null) => void;
+    applyView: (view: LibraryViewData, resetDrafts?: boolean) => void;
+    setPendingReplace: (v: { source: string; existing: string[] } | null) => void;
+    setSkillSource: (v: string) => void;
+    setAddingSkill: (v: boolean) => void;
+    L: <T>(zh: T, en: T) => T;
+  },
+) {
+  const trimmed = source.trim();
+  if (!trimmed) return;
+  deps.setBusy(true);
+  deps.setNotice(null);
+  try {
+    const res = await api.importLibrarySkills(trimmed, [], true, replaceNames);
+    const problems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
+    deps.applyView({ ...res.view, problems });
+    deps.setPendingReplace(null);
+    deps.setSkillSource("");
+    deps.setAddingSkill(false);
+    if ((problems?.length ?? 0) === 0) {
+      deps.setNotice({
+        kind: "ok",
+        text:
+          replaceNames && replaceNames.length > 0
+            ? deps.L(
+                `库内 ${replaceNames.join("、")} 已备份并更新，分发范围未变。`,
+                `Backed up and updated ${replaceNames.join(", ")}. Distribution scope unchanged.`,
+              )
+            : deps.L("技能导入并同步完成", "Skill imported and synced"),
+      });
+    }
+  } catch (e) {
+    if (
+      e instanceof ApiError &&
+      e.status === 409 &&
+      e.code === ERR_CODE_SKILL_EXISTS &&
+      e.existing &&
+      e.existing.length > 0
+    ) {
+      deps.setPendingReplace({ source: trimmed, existing: e.existing });
+    } else {
+      deps.setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    }
+  } finally {
+    deps.setBusy(false);
+  }
+}
+
+export function SkillsTab({
+  data,
+  busy,
+  setBusy,
+  setNotice,
+  applyView,
+  runMutation,
+}: SkillsTabProps) {
   const { L } = useI18n();
   const [skillQuery, setSkillQuery] = useState("");
   const [skillAgentFilter, setSkillAgentFilter] = useState<string>("all");
   const [addingSkill, setAddingSkill] = useState(false);
   const [skillSource, setSkillSource] = useState("");
+  const [pendingReplace, setPendingReplace] = useState<{ source: string; existing: string[] } | null>(null);
   const [skillPreview, setSkillPreview] = useState<{ name: string; content: string } | null>(null);
 
   const skillTargets = useMemo(() => data.targets.filter((t) => t.canSkills), [data]);
+  const targetById = useMemo(() => new Map(data.targets.map((t) => [t.id, t])), [data.targets]);
+  const backupPath = libraryBackupHint(data.dir);
+
+  const handleImportSkills = (source: string, replaceNames?: string[]) =>
+    submitSkillImport(source, replaceNames, {
+      setBusy,
+      setNotice,
+      applyView,
+      setPendingReplace,
+      setSkillSource,
+      setAddingSkill,
+      L,
+    });
+
+  const describeExistingScope = (names: string[]) => {
+    const parts = names.map((name) => {
+      const sk = data.skills.find((s) => s.name === name);
+      if (!sk) return L("默认", "default");
+      if (sk.allAgents) return L("全部", "All");
+      if (!sk.agents?.length) return L("无", "None");
+      return sk.agents.map((id) => targetById.get(id)?.name ?? id).join("、");
+    });
+    return [...new Set(parts)].join("；");
+  };
 
   const filteredSkills = useMemo(() => {
     const q = skillQuery.trim().toLowerCase();
@@ -102,7 +193,10 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
         <button
           type="button"
           className="btn btn-sm"
-          onClick={() => setAddingSkill((v) => !v)}
+          onClick={() => {
+            setAddingSkill((v) => !v);
+            setPendingReplace(null);
+          }}
         >
           <Plus size={13} />
           <span>{L("导入技能", "Import skill")}</span>
@@ -111,50 +205,23 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
     </div>
 
     {addingSkill && (
-      <div className="lib-card">
-        <div className="lib-find-row">
-          <input
-            className="lib-find-input"
-            autoFocus
-            value={skillSource}
-            onChange={(e) => setSkillSource(e.target.value)}
-            placeholder={L("输入本地技能目录路径 或 GitHub 仓库（如 owner/repo）...", "Enter a local skill directory or GitHub repo (e.g. owner/repo)...")}
-          />
-          <button
-            type="button"
-            className="btn ghost btn-sm"
-            onClick={async () => {
-              try {
-                const r = await api.pickFolder();
-                if (r.path) setSkillSource(r.path);
-              } catch {
-                // user cancelled
-              }
-            }}
-          >
-            <FolderPlus size={13} />
-            <span>{L("选目录", "Browse")}</span>
-          </button>
-          <button
-            type="button"
-            className="btn primary btn-sm"
-            disabled={busy || !skillSource.trim()}
-            onClick={async () => {
-              const res = await runMutation(
-                () =>
-                  api.importLibrarySkills(skillSource.trim(), [], true),
-                L("技能导入并同步完成", "Skill imported and synced"),
-              );
-              if (res) {
-                setSkillSource("");
-                setAddingSkill(false);
-              }
-            }}
-          >
-            {L("导入", "Import")}
-          </button>
-        </div>
-      </div>
+      <SkillImportPanel
+        skillSource={skillSource}
+        pendingReplace={pendingReplace}
+        backupPath={backupPath}
+        busy={busy}
+        existingScopeText={pendingReplace ? describeExistingScope(pendingReplace.existing) : ""}
+        onSourceChange={(value) => {
+          setSkillSource(value);
+          if (pendingReplace) setPendingReplace(null);
+        }}
+        onImport={(source, replaceNames) => void handleImportSkills(source, replaceNames)}
+        onCancelPending={() => setPendingReplace(null)}
+        onClose={() => {
+          setPendingReplace(null);
+          setAddingSkill(false);
+        }}
+      />
     )}
 
     {filteredSkills.length === 0 ? (

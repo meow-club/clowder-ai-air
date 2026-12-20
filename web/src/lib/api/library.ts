@@ -216,7 +216,16 @@ export interface LibraryProblem {
   scope: string;
   kind: string;
   item?: string;
+  code?: string;
+  path?: string;
+  agents?: string[];
   error: string;
+}
+
+export interface LibrarySkillBackup {
+  agent: string;
+  agents?: string[];
+  path: string;
 }
 
 export interface LibrarySyncResult {
@@ -338,11 +347,29 @@ export const libraryApi = {
     req<{ view: LibraryViewData }>("/api/v1/library/mcp/router/refresh", {
       method: "POST",
     }),
-  importLibrarySkills: (source: string, agents: string[], allAgents = false) =>
+  importLibrarySkills: (
+    source: string,
+    agents: string[],
+    allAgents = false,
+    replaceNames?: string[],
+  ) =>
     req<LibraryMutationResponse & { imported: LibrarySkill[] }>("/api/v1/library/skills/import", {
       method: "POST",
-      body: JSON.stringify({ source, agents, allAgents }),
+      body: JSON.stringify({
+        source,
+        agents,
+        allAgents,
+        ...(replaceNames && replaceNames.length > 0 ? { replaceNames } : {}),
+      }),
     }),
+  takeoverLibrarySkill: (name: string, agents: string[]) =>
+    req<LibraryMutationResponse & { backups?: LibrarySkillBackup[] }>(
+      `/api/v1/library/skills/${encodeURIComponent(name)}/takeover`,
+      {
+        method: "POST",
+        body: JSON.stringify({ agents }),
+      },
+    ),
   setLibrarySkillAgents: (name: string, agents: string[], allAgents = false) =>
     req<LibraryMutationResponse>(`/api/v1/library/skills/${encodeURIComponent(name)}/agents`, {
       method: "POST",

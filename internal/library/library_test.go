@@ -3,8 +3,10 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -707,10 +709,15 @@ func TestFollowInstalledTargets(t *testing.T) {
 	check(err)
 	mkdir("demo")
 	write("demo/SKILL.md", "---\nname: demo\ndescription: Test\n---\n")
-	for range 2 {
-		_, _, err = mgr.ImportSkills(context.Background(), filepath.Join(home, "demo"), nil, true)
-		check(err)
+	_, _, err = mgr.ImportSkills(context.Background(), filepath.Join(home, "demo"), nil, true)
+	check(err)
+	_, _, err = mgr.ImportSkills(context.Background(), filepath.Join(home, "demo"), nil, true)
+	var existsErr *SkillExistsError
+	if !errors.As(err, &existsErr) || !slices.Equal(existsErr.Existing, []string{"demo"}) {
+		t.Fatalf("expected SkillExistsError for demo, got %v", err)
 	}
+	_, _, err = mgr.ImportSkillsWithReplace(context.Background(), filepath.Join(home, "demo"), nil, true, []string{"demo"})
+	check(err)
 	defer RegisterPluginTargets(snapshotPluginTargets())
 	mkdir("plugin")
 	write("plugin/config.json", "{")

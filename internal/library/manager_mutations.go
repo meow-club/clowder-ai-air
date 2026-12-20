@@ -1,7 +1,6 @@
 package library
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -373,38 +372,6 @@ func (m *Manager) DeleteMCP(name string) (SyncResult, error) {
 // ============================================================================
 // Skills Mutations
 // ============================================================================
-
-func (m *Manager) ImportSkills(ctx context.Context, source string, agents []string, all bool) ([]Skill, SyncResult, error) {
-	cleanedAgents := resourceAgents(agents, all)
-	imported, err := m.importSkillFromSource(ctx, source, cleanedAgents)
-	if err != nil {
-		return nil, SyncResult{}, err
-	}
-	res, err := m.mutateAndSync(func(lib *Library) error {
-		for idx := range imported {
-			imported[idx].AllAgents = all
-			sk := imported[idx]
-			found := false
-			for i := range lib.Skills {
-				if lib.Skills[i].Name == sk.Name {
-					lib.Skills[i].Agents = cleanedAgents
-					lib.Skills[i].AllAgents = all
-					lib.Skills[i].Description = sk.Description
-					lib.Skills[i].Source = sk.Source
-					lib.Skills[i].Subpath = sk.Subpath
-					lib.Skills[i].UpdatedAt = sk.UpdatedAt
-					found = true
-					break
-				}
-			}
-			if !found {
-				lib.Skills = append(lib.Skills, sk)
-			}
-		}
-		return nil
-	})
-	return imported, res, err
-}
 
 func (m *Manager) SetSkillAgents(name string, agents []string, all bool) (SyncResult, error) {
 	cleaned := resourceAgents(agents, all)

@@ -210,6 +210,16 @@ func resourceAgents(ids []string, all bool) []string {
 	return uniqueSortedStrings(ids)
 }
 
+func problemEqual(a, b Problem) bool {
+	return a.Scope == b.Scope &&
+		a.Kind == b.Kind &&
+		a.Item == b.Item &&
+		a.Code == b.Code &&
+		a.Path == b.Path &&
+		a.Error == b.Error &&
+		slices.Equal(a.Agents, b.Agents)
+}
+
 // SyncIfMissingForAllAgents only reconciles new assignments after detection.
 func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err error) {
 	m.mu.Lock()
@@ -259,7 +269,7 @@ func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err
 	res = m.syncLocked(lib, targets)
 	if res.Changed == 0 {
 		// A user-owned skill remains a visible conflict, but only notify on a new warning.
-		if len(res.Problems) == 0 || slices.Equal(previous, res.Problems) {
+		if len(res.Problems) == 0 || slices.EqualFunc(previous, res.Problems, problemEqual) {
 			ids = nil
 		}
 		return ids, res, nil
