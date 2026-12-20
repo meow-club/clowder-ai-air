@@ -435,12 +435,12 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                 <div className="devices-row-copy">
                   <span className="devices-row-title">{L("中继模式", "Relay mode")}</span>
                 </div>
-                <div className="devices-seg" role="radiogroup" aria-label={L("中继模式", "Relay mode")}>
+                <div className="seg" role="radiogroup" aria-label={L("中继模式", "Relay mode")}>
                   <button
                     type="button"
                     role="radio"
                     aria-checked={relayMode === "official"}
-                    className={`devices-seg-btn${relayMode === "official" ? " is-active" : ""}`}
+                    className={`seg-btn${relayMode === "official" ? " is-active" : ""}`}
                     onClick={() => {
                       setError("");
                       setRelayMode("official");
@@ -452,7 +452,7 @@ export function DevicesSettingsTab({ onClose }: DevicesSettingsTabProps) {
                     type="button"
                     role="radio"
                     aria-checked={relayMode === "custom"}
-                    className={`devices-seg-btn${relayMode === "custom" ? " is-active" : ""}`}
+                    className={`seg-btn${relayMode === "custom" ? " is-active" : ""}`}
                     onClick={() => {
                       setError("");
                       setRelayMode("custom");

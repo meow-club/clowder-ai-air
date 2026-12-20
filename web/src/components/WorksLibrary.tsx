@@ -136,12 +136,12 @@ export function WorksLibrary({
             ariaLabel={L("搜索作品", "Search works")}
           />
 
-          <div className="works-seg" role="tablist" aria-label={L("切换画廊或清单视图", "Switch grid or list view")}>
+          <div className="seg seg-sm" role="tablist" aria-label={L("切换画廊或清单视图", "Switch grid or list view")}>
             <button
               type="button"
               role="tab"
               aria-selected={viewMode === "grid"}
-              className={viewMode === "grid" ? "is-active" : ""}
+              className={`seg-btn${viewMode === "grid" ? " is-active" : ""}`}
               onClick={() => setViewMode("grid")}
               title={L("画廊视图", "Grid view")}
               aria-label={L("画廊视图", "Grid view")}
@@ -152,7 +152,7 @@ export function WorksLibrary({
               type="button"
               role="tab"
               aria-selected={viewMode === "list"}
-              className={viewMode === "list" ? "is-active" : ""}
+              className={`seg-btn${viewMode === "list" ? " is-active" : ""}`}
               onClick={() => setViewMode("list")}
               title={L("清单视图", "List view")}
               aria-label={L("清单视图", "List view")}

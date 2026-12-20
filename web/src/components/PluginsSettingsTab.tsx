@@ -462,12 +462,12 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         title={L("插件", "Plugins")}
         onClose={onClose}
         extra={
-          <div className="plg-seg" role="tablist" aria-label={L("插件视图切换", "Plugins view")}>
+          <div className="seg" role="tablist" aria-label={L("插件视图切换", "Plugins view")}>
             <button
               type="button"
               role="tab"
               aria-selected={view === "installed"}
-              className={`plg-seg-btn${view === "installed" ? " is-active" : ""}`}
+              className={`seg-btn${view === "installed" ? " is-active" : ""}`}
               onClick={() => {
                 setView("installed");
                 setAddOpen(false);
@@ -480,7 +480,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
               type="button"
               role="tab"
               aria-selected={view === "discover"}
-              className={`plg-seg-btn${view === "discover" ? " is-active" : ""}`}
+              className={`seg-btn${view === "discover" ? " is-active" : ""}`}
               onClick={() => {
                 setView("discover");
                 setAddOpen(false);

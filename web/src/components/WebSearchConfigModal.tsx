@@ -573,14 +573,14 @@ export function WebSearchConfigModal({
           </div>
           <div className="ws-modal-head-right">
             <span className="ws-count-label">{L("默认条数", "Default results")}</span>
-            <div className="lib-tabs ws-seg" role="radiogroup" aria-label={L("默认返回条数", "Default result count")}>
+            <div className="seg seg-sm ws-count-seg" role="radiogroup" aria-label={L("默认返回条数", "Default result count")}>
               {countChoices.map((n) => (
                 <button
                   key={n}
                   type="button"
                   role="radio"
                   aria-checked={curCount === n}
-                  className={`lib-tab ws-seg-btn${curCount === n ? " is-active" : ""}`}
+                  className={`seg-btn${curCount === n ? " is-active" : ""}`}
                   disabled={saving}
                   onClick={() => {
                     if (curCount === n) return;
@@ -722,7 +722,7 @@ export function WebSearchConfigModal({
                   />
                   <button
                     type="button"
-                    className="lib-btn is-primary"
+                    className="btn primary btn-sm"
                     disabled={testBusy}
                     onClick={() => void handleRunChainTest()}
                   >
@@ -843,14 +843,14 @@ export function WebSearchConfigModal({
                   <div className="ws-pane-foot-acts">
                     <button
                       type="button"
-                      className="lib-btn is-ghost"
+                      className="btn ghost btn-sm"
                       onClick={() => setView("test")}
                     >
                       {L("取消", "Cancel")}
                     </button>
                     <button
                       type="button"
-                      className="lib-btn is-primary"
+                      className="btn primary btn-sm"
                       disabled={saving}
                       onClick={() => void handleAddCustomSource()}
                     >
@@ -890,7 +890,7 @@ export function WebSearchConfigModal({
                   <div className="ws-kv-acts">
                     <button
                       type="button"
-                      className="lib-btn"
+                      className="btn btn-sm"
                       disabled={saving || selectedIndex <= 0}
                       onClick={() => moveSource(selectedSource.id, -1)}
                     >
@@ -899,7 +899,7 @@ export function WebSearchConfigModal({
                     </button>
                     <button
                       type="button"
-                      className="lib-btn"
+                      className="btn btn-sm"
                       disabled={saving || selectedIndex >= sources.length - 1}
                       onClick={() => moveSource(selectedSource.id, 1)}
                     >
@@ -952,7 +952,7 @@ export function WebSearchConfigModal({
                       {credDirty && (
                         <button
                           type="button"
-                          className="lib-btn is-primary"
+                          className="btn primary btn-sm"
                           disabled={saving}
                           onClick={() => handleSaveCustomCredential(selectedSource)}
                         >
@@ -983,7 +983,7 @@ export function WebSearchConfigModal({
                   ) : (
                     <button
                       type="button"
-                      className="lib-btn is-ghost is-danger"
+                      className="btn danger-ghost btn-sm"
                       disabled={saving}
                       onClick={() => handleDeleteCustomSource(selectedSource)}
                     >
@@ -993,7 +993,7 @@ export function WebSearchConfigModal({
                   )}
                   <button
                     type="button"
-                    className="lib-btn"
+                    className="btn btn-sm"
                     disabled={singleTestBusy || credDirty}
                     title={
                       credDirty

@@ -424,39 +424,6 @@
   flex-shrink: 0;
 }
 
-.endless-goal-btn-ghost {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--r-sm);
-  font-size: 0.85714rem;
-  color: var(--ink-2);
-}
-
-.endless-goal-btn-ghost:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.endless-goal-btn-primary {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: var(--r-sm);
-  font-size: 0.85714rem;
-  font-weight: 500;
-  background: var(--blue);
-  color: #ffffff;
-}
-
-.endless-goal-btn-primary:hover {
-  background: var(--blue-hover);
-}
-
-.endless-goal-btn-primary:disabled,
-.endless-goal-btn-ghost:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 .lead-pill:hover {
   background: var(--selected);
 }

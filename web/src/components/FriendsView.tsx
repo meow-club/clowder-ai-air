@@ -478,7 +478,7 @@ export function FriendsView({
           <div className="friends-head-actions">
             <button
               type="button"
-              className="friends-btn friends-btn-soft"
+              className="btn btn-sm"
               onClick={() => void handleOpenInvite()}
               disabled={creatingInvite}
               title={L("生成一次性好友邀请码", "Create one-time invite code")}
@@ -487,7 +487,7 @@ export function FriendsView({
             </button>
             <button
               type="button"
-              className="friends-btn friends-btn-primary"
+              className="btn primary btn-sm"
               onClick={() => setAddModalOpen(true)}
             >
               <Plus size={14} strokeWidth={2} />
@@ -634,7 +634,7 @@ export function FriendsView({
                 <div className="friends-hero-actions">
                   <button
                     type="button"
-                    className="friends-btn friends-btn-primary"
+                    className="btn primary btn-sm"
                     onClick={() => void handleOpenInvite()}
                     disabled={creatingInvite}
                   >
@@ -812,7 +812,7 @@ export function FriendsView({
                       </div>
                       <button
                         type="button"
-                        className="friends-btn friends-btn-ghost"
+                        className="btn ghost btn-sm"
                         onClick={() => void refresh()}
                       >
                         <RefreshCw size={13} strokeWidth={1.85} />
@@ -866,7 +866,7 @@ export function FriendsView({
                 <div className="friends-hero-actions">
                   <button
                     type="button"
-                    className="friends-btn friends-btn-soft"
+                    className="btn btn-sm"
                     disabled={probingId === selectedFriend.deviceId}
                     onClick={() => void handleProbe(selectedFriend.deviceId)}
                   >
@@ -879,7 +879,7 @@ export function FriendsView({
                   </button>
                   <button
                     type="button"
-                    className="friends-btn friends-btn-primary"
+                    className="btn primary btn-sm"
                     disabled={openingTopicId === selectedFriend.deviceId}
                     onClick={() => void handleOpenTopic(selectedFriend.deviceId)}
                   >
@@ -926,7 +926,7 @@ export function FriendsView({
                         </div>
                         <button
                           type="button"
-                          className="friends-btn friends-btn-ghost"
+                          className="btn ghost btn-sm"
                           onClick={() =>
                             void handleCopyText(cmd, L("点名命令已复制", "Command copied"))
                           }
@@ -1024,7 +1024,7 @@ export function FriendsView({
                   </div>
                   <button
                     type="button"
-                    className="friends-btn friends-btn-danger"
+                    className="btn danger-ghost btn-sm"
                     onClick={() => void handleRemoveFriend(selectedFriend.deviceId, selectedFriend.name)}
                   >
                     <Trash2 size={13} strokeWidth={1.85} />
@@ -1056,7 +1056,7 @@ export function FriendsView({
               </div>
               <button
                 type="button"
-                className="friends-btn friends-btn-ghost"
+                className="btn ghost btn-sm"
                 onClick={() => setInviteModal(null)}
                 aria-label={L("关闭", "Close")}
               >
@@ -1168,7 +1168,7 @@ export function FriendsView({
                 <div className="friends-pass-foot-left">
                   <button
                     type="button"
-                    className="friends-btn friends-btn-ghost"
+                    className="btn ghost btn-sm"
                     disabled={creatingInvite}
                     onClick={() => void handleOpenInvite()}
                   >
@@ -1197,7 +1197,7 @@ export function FriendsView({
                 <div className="friends-pass-foot-right">
                   <button
                     type="button"
-                    className="friends-btn friends-btn-soft"
+                    className="btn btn-sm"
                     onClick={() => {
                       const msg = L(
                         `来我的猫咖串门，在「好友 → 添加」粘贴邀请码：${activeInviteDisplay.code}`,
@@ -1215,7 +1215,7 @@ export function FriendsView({
                   </button>
                   <button
                     type="button"
-                    className="friends-btn friends-btn-primary"
+                    className="btn primary btn-sm"
                     onClick={() => {
                       setInviteCopied(true);
                       void handleCopyText(
@@ -1252,7 +1252,7 @@ export function FriendsView({
               <h3 className="friends-modal-title">{L("添加猫猫好友", "Add Cat Friend")}</h3>
               <button
                 type="button"
-                className="friends-btn friends-btn-ghost"
+                className="btn ghost btn-sm"
                 onClick={() => setAddModalOpen(false)}
                 aria-label={L("关闭", "Close")}
               >
@@ -1328,14 +1328,14 @@ export function FriendsView({
               <div className="friends-modal-foot">
                 <button
                   type="button"
-                  className="friends-btn friends-btn-ghost"
+                  className="btn ghost btn-sm"
                   onClick={() => setAddModalOpen(false)}
                 >
                   {L("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
-                  className="friends-btn friends-btn-primary"
+                  className="btn primary btn-sm"
                   disabled={addingFriend || !addCode.trim()}
                   onClick={() => void handleConfirmAdd()}
                 >

@@ -824,7 +824,7 @@ export function AgentProfilePane({
               {autoUpdate && onOrganizeNow && (
                 <button
                   type="button"
-                  className="agent-profile-empty-btn-primary"
+                  className="btn primary"
                   disabled={organizeDisabled}
                   onClick={() => void handleOrganizeNow()}
                 >
@@ -838,7 +838,7 @@ export function AgentProfilePane({
               )}
               <button
                 type="button"
-                className="agent-profile-empty-btn"
+                className="btn subtle"
                 onClick={() => {
                   setEditingEmpty(true);
                   window.requestAnimationFrame(() => summaryInputRef.current?.focus());

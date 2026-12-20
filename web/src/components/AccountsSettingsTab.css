@@ -746,25 +746,6 @@
   color: var(--danger);
 }
 
-.btn.danger-ghost {
-  background: transparent;
-  color: var(--danger);
-}
-
-.btn.danger-ghost:hover {
-  background: var(--danger-tint);
-}
-
-.acct-remove-confirm .btn.danger {
-  background: var(--danger);
-  color: #fff;
-}
-
-.acct-remove-confirm .btn.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 85%, #000);
-  color: #fff;
-}
-
 .acct-dismissed-bar {
   display: flex;
   align-items: center;
@@ -776,12 +757,6 @@
   background: var(--subtle);
   font-size: 0.85714rem;
   color: var(--ink-3);
-}
-
-.btn.xs {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 0.85714rem;
 }
 
 /* Add Account Submodal */
@@ -892,33 +867,6 @@
 
 .acct-submodal-body > * {
   flex-shrink: 0;
-}
-
-.acct-seg {
-  display: flex;
-  padding: 3px;
-  border-radius: 8px;
-  background: var(--subtle);
-  gap: 3px;
-}
-
-.acct-seg-btn {
-  flex: 1;
-  height: 32px;
-  border-radius: 6px;
-  font-size: 0.92857rem;
-  font-weight: 500;
-  color: var(--ink-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-}
-
-.acct-seg-btn.is-active {
-  background: var(--paper);
-  color: var(--ink-strong);
-  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08);
 }
 
 .acct-field-label {

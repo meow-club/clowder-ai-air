@@ -554,12 +554,12 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
             <div className="inset-group">
               <div className="inset-row">
                 <span className="inset-label">{L("默认处理方式", "Default handling")}</span>
-                <div className="theme-seg">
+                <div className="seg">
                   {(["wake", "record", "notify"] as EventMode[]).map((m) => (
                     <button
                       key={m}
                       type="button"
-                      className={`theme-seg-btn${draft.defaultMode === m ? " is-active" : ""}`}
+                      className={`seg-btn${draft.defaultMode === m ? " is-active" : ""}`}
                       onClick={() => setDraft({ ...draft, defaultMode: m })}
                     >
                       {modeMeta[m].label}

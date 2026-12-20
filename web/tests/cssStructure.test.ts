@@ -800,17 +800,42 @@ test("settings/accounts flex scroll panes keep flex-shrink: 0, valid button clas
   const btnRule = primitivesCss.match(/(?:^|\n)\.btn\s*\{([\s\S]*?)\}/);
   assert.ok(btnRule, "primitives.css must define .btn");
   assert.match(btnRule[1], /\bline-height\s*:\s*1\b/, ".btn must set line-height: 1 so CJK labels stay vertically centered with icons");
+  const btnSmRule = primitivesCss.match(/(?:^|\n)\.btn\.btn-sm\s*\{([\s\S]*?)\}/);
+  assert.ok(btnSmRule, "primitives.css must define .btn.btn-sm");
+  assert.match(btnSmRule[1], /\bmin-height\s*:\s*28px\b/);
+  assert.match(btnSmRule[1], /\bpadding\s*:\s*0\s+11px\b/);
+  const segBtnRule = primitivesCss.match(/(?:^|\n)\.seg-btn\s*\{([\s\S]*?)\}/);
+  assert.ok(segBtnRule, "primitives.css must define .seg-btn");
+  assert.match(segBtnRule[1], /\bline-height\s*:\s*1\b/, ".seg-btn must set line-height: 1 so segmented labels stay vertically centered");
 
   const settingsModalCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "components/SettingsModal.css"), "utf8"));
   assert.doesNotMatch(
     settingsModalCss,
     /\.settings-content\s+\.btn:not\(\.xs\)\s*\{/,
-    "SettingsModal.css must not let .settings-content .btn:not(.xs) override .btn.btn-sm height/font without excluding .btn-sm",
+    "SettingsModal.css must not let .settings-content .btn:not(.xs) override .btn.btn-sm",
   );
-  const settingsBtnSmRule = settingsModalCss.match(/\.settings-content\s+\.btn\.btn-sm\s*\{([\s\S]*?)\}/);
-  assert.ok(settingsBtnSmRule, "SettingsModal.css must define .settings-content .btn.btn-sm");
-  assert.match(settingsBtnSmRule[1], /\bmin-height\s*:\s*28px\b/);
-  assert.match(settingsBtnSmRule[1], /\bpadding\s*:\s*0\s+11px\b/);
+  assert.match(
+    settingsModalCss,
+    /\.settings-content\s+\.btn:not\(\.btn-sm\)\s*\{/,
+    "SettingsModal.css must only scale non-compact .btn inside .settings-content",
+  );
+
+  // Guard: no reintroduction of fragmented button families or hand-rolled segmented controls outside primitives.css.
+  const FORBIDDEN_BTN_RE =
+    /\.(?:btn\.xs|btn\.danger-ghost|lib-btn|friends-btn|sched-btn|cli-btn-soft|agent-profile-empty-btn|[a-z0-9-]+-btn-(?:primary|ghost))(?=$|[^a-zA-Z0-9_-])/;
+  const FORBIDDEN_SEG_RE =
+    /\.(?:theme-seg(?:-btn)?|plg-seg(?:-btn)?|devices-seg(?:-btn)?|data-mode-seg|inbox-seg(?:-btn)?|works-seg|sched-seg|ws-seg(?:-btn)?|m-seg(?:-btn)?|center-viewer-seg(?:-btn)?|acct-seg(?:-btn)?|comp-seg(?:-btn)?|[a-z0-9-]+-seg-btn)(?=$|[^a-zA-Z0-9_-])/;
+  const styleViolations: string[] = [];
+  for (const file of walkFiles(SRC_DIR, [".css"])) {
+    const rel = relSrc(file);
+    if (rel === "styles/primitives.css") continue;
+    const withoutDecls = stripCssComments(fs.readFileSync(file, "utf8")).replace(/\{[^{}]*\}/g, "{}");
+    const btnHit = withoutDecls.match(FORBIDDEN_BTN_RE);
+    if (btnHit) styleViolations.push(`${rel}: duplicate button selector ${btnHit[0]} (use .btn / .btn-sm from primitives.css)`);
+    const segHit = withoutDecls.match(FORBIDDEN_SEG_RE);
+    if (segHit) styleViolations.push(`${rel}: duplicate segmented selector ${segHit[0]} (use .seg / .seg-btn from primitives.css)`);
+  }
+  assert.deepEqual(styleViolations, [], styleViolations.join("\n"));
 
   const codexSvg = fs.readFileSync(path.join(SRC_DIR, "assets/agent-icons/codex-color.svg"), "utf8");
   assert.doesNotMatch(codexSvg, /fill="#fff"/i, "codex-color.svg must not embed an opaque white background box");

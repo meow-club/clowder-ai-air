@@ -135,12 +135,6 @@
   color: var(--ink-3);
 }
 
-.update-modal__seg .theme-seg-btn {
-  height: 24px;
-  padding: 0 9px;
-  font-size: 0.85714rem;
-}
-
 .changelog-groups {
   display: grid;
   gap: 20px;

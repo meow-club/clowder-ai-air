@@ -765,29 +765,6 @@
   justify-content: center;
 }
 
-.m-seg {
-  display: inline-flex;
-  background: var(--subtle);
-  padding: 2px;
-  border-radius: 8px;
-  gap: 1px;
-}
-
-.m-seg-btn {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: 0.85714rem;
-  font-weight: 500;
-  color: var(--ink-2);
-}
-
-.m-seg-btn.is-active {
-  background: var(--card);
-  color: var(--ink-strong);
-  box-shadow: var(--card-shadow);
-}
-
 /* Inbox Approval Cards */
 .m-inbox-card {
   background: var(--card);

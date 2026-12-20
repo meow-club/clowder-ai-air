@@ -771,10 +771,10 @@ export function GeneralSettingsTab({
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label={L("新话题按钮位置", "New Topic button position")}>
+            <div className="seg" role="group" aria-label={L("新话题按钮位置", "New Topic button position")}>
               <button
                 type="button"
-                className={`theme-seg-btn${newTopicButtonPosition === "top" ? " is-active" : ""}`}
+                className={`seg-btn${newTopicButtonPosition === "top" ? " is-active" : ""}`}
                 aria-pressed={newTopicButtonPosition === "top"}
                 onClick={() => onChangeNewTopicButtonPosition("top")}
               >
@@ -782,7 +782,7 @@ export function GeneralSettingsTab({
               </button>
               <button
                 type="button"
-                className={`theme-seg-btn${newTopicButtonPosition === "bottom" ? " is-active" : ""}`}
+                className={`seg-btn${newTopicButtonPosition === "bottom" ? " is-active" : ""}`}
                 aria-pressed={newTopicButtonPosition === "bottom"}
                 onClick={() => onChangeNewTopicButtonPosition("bottom")}
               >
@@ -822,10 +822,10 @@ export function GeneralSettingsTab({
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label={L("长回复显示", "Long replies")}>
+            <div className="seg" role="group" aria-label={L("长回复显示", "Long replies")}>
               <button
                 type="button"
-                className={`theme-seg-btn${replyFoldMode === "expanded" ? " is-active" : ""}`}
+                className={`seg-btn${replyFoldMode === "expanded" ? " is-active" : ""}`}
                 aria-pressed={replyFoldMode === "expanded"}
                 onClick={() => onChangeReplyFoldMode("expanded")}
               >
@@ -833,7 +833,7 @@ export function GeneralSettingsTab({
               </button>
               <button
                 type="button"
-                className={`theme-seg-btn${replyFoldMode === "first-only" ? " is-active" : ""}`}
+                className={`seg-btn${replyFoldMode === "first-only" ? " is-active" : ""}`}
                 aria-pressed={replyFoldMode === "first-only"}
                 onClick={() => onChangeReplyFoldMode("first-only")}
               >
@@ -917,10 +917,10 @@ export function GeneralSettingsTab({
                 }}
               />
             )}
-            <div className="theme-seg">
+            <div className="seg">
               <button
                 type="button"
-                className={`theme-seg-btn${autoArchive.enabled ? " is-active" : ""}`}
+                className={`seg-btn${autoArchive.enabled ? " is-active" : ""}`}
                 disabled={!autoArchiveLoaded || autoArchiveSaving}
                 onClick={() => {
                   if (!autoArchive.enabled) {
@@ -935,7 +935,7 @@ export function GeneralSettingsTab({
               </button>
               <button
                 type="button"
-                className={`theme-seg-btn${!autoArchive.enabled ? " is-active" : ""}`}
+                className={`seg-btn${!autoArchive.enabled ? " is-active" : ""}`}
                 disabled={!autoArchiveLoaded || autoArchiveSaving}
                 onClick={() => {
                   if (autoArchive.enabled) {
@@ -1008,10 +1008,10 @@ export function GeneralSettingsTab({
                     <span>{testSent ? L("已发出", "Sent") : L("测试", "Test")}</span>
                   </button>
                 )}
-                <div className="theme-seg">
+                <div className="seg">
                   <button
                     type="button"
-                    className={`theme-seg-btn${notificationPrefs.desktopEnabled ? " is-active" : ""}`}
+                    className={`seg-btn${notificationPrefs.desktopEnabled ? " is-active" : ""}`}
                     onClick={() =>
                       onChangeNotificationPrefs({
                         ...notificationPrefs,
@@ -1023,7 +1023,7 @@ export function GeneralSettingsTab({
                   </button>
                   <button
                     type="button"
-                    className={`theme-seg-btn${!notificationPrefs.desktopEnabled ? " is-active" : ""}`}
+                    className={`seg-btn${!notificationPrefs.desktopEnabled ? " is-active" : ""}`}
                     onClick={() =>
                       onChangeNotificationPrefs({
                         ...notificationPrefs,
@@ -1092,13 +1092,13 @@ export function GeneralSettingsTab({
                 )}
               </div>
               <div className="general-row-ctrl">
-                <div className="theme-seg">
+                <div className="seg">
                   {[true, false].map((enabled) => (
                     <button
                       key={String(enabled)}
                       type="button"
                       aria-pressed={notificationPrefs.desktopBadgeEnabled === enabled}
-                      className={notificationPrefs.desktopBadgeEnabled === enabled ? "theme-seg-btn is-active" : "theme-seg-btn"}
+                      className={notificationPrefs.desktopBadgeEnabled === enabled ? "seg-btn is-active" : "seg-btn"}
                       onClick={() => onChangeNotificationPrefs({ ...notificationPrefs, desktopBadgeEnabled: enabled })}
                     >
                       {enabled ? L("开启", "On") : L("关闭", "Off")}
@@ -1126,7 +1126,7 @@ export function GeneralSettingsTab({
               </span>
             </div>
           </div>
-          <div className="theme-seg">
+          <div className="seg">
             {(
               [
                 { id: "off", label: L("关闭", "Off") },
@@ -1144,7 +1144,7 @@ export function GeneralSettingsTab({
                 <button
                   key={opt.id}
                   type="button"
-                  className={`theme-seg-btn${active ? " is-active" : ""}`}
+                  className={`seg-btn${active ? " is-active" : ""}`}
                   onClick={() => handleSoundSelect(opt.id)}
                 >
                   <span>{opt.label}</span>
@@ -1173,10 +1173,10 @@ export function GeneralSettingsTab({
               </span>
             </div>
           </div>
-          <div className="theme-seg">
+          <div className="seg">
             <button
               type="button"
-              className={`theme-seg-btn${notificationPrefs.scope === "unfocused" ? " is-active" : ""}`}
+              className={`seg-btn${notificationPrefs.scope === "unfocused" ? " is-active" : ""}`}
               onClick={() =>
                 onChangeNotificationPrefs({ ...notificationPrefs, scope: "unfocused" })
               }
@@ -1185,7 +1185,7 @@ export function GeneralSettingsTab({
             </button>
             <button
               type="button"
-              className={`theme-seg-btn${notificationPrefs.scope === "always" ? " is-active" : ""}`}
+              className={`seg-btn${notificationPrefs.scope === "always" ? " is-active" : ""}`}
               onClick={() =>
                 onChangeNotificationPrefs({ ...notificationPrefs, scope: "always" })
               }
@@ -1246,10 +1246,10 @@ export function GeneralSettingsTab({
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label={t("general.language.title")}>
+            <div className="seg" role="group" aria-label={t("general.language.title")}>
               <button
                 type="button"
-                className={`theme-seg-btn${localePref === "auto" ? " is-active" : ""}`}
+                className={`seg-btn${localePref === "auto" ? " is-active" : ""}`}
                 aria-pressed={localePref === "auto"}
                 disabled={switchingStyle}
                 onClick={() => void onSelectLocale("auto")}
@@ -1258,7 +1258,7 @@ export function GeneralSettingsTab({
               </button>
               <button
                 type="button"
-                className={`theme-seg-btn${localePref === "zh-CN" ? " is-active" : ""}`}
+                className={`seg-btn${localePref === "zh-CN" ? " is-active" : ""}`}
                 aria-pressed={localePref === "zh-CN"}
                 disabled={switchingStyle}
                 onClick={() => void onSelectLocale("zh-CN")}
@@ -1267,7 +1267,7 @@ export function GeneralSettingsTab({
               </button>
               <button
                 type="button"
-                className={`theme-seg-btn${localePref === "en" ? " is-active" : ""}`}
+                className={`seg-btn${localePref === "en" ? " is-active" : ""}`}
                 aria-pressed={localePref === "en"}
                 disabled={switchingStyle}
                 onClick={() => void onSelectLocale("en")}
@@ -1294,12 +1294,12 @@ export function GeneralSettingsTab({
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label={L("自动检查更新", "Auto-check updates")}>
+            <div className="seg" role="group" aria-label={L("自动检查更新", "Auto-check updates")}>
               {[true, false].map((enabled) => (
                 <button
                   key={String(enabled)}
                   type="button"
-                  className={`theme-seg-btn${updateState.autoCheck === enabled ? " is-active" : ""}`}
+                  className={`seg-btn${updateState.autoCheck === enabled ? " is-active" : ""}`}
                   aria-pressed={updateState.autoCheck === enabled}
                   disabled={savingAutoCheck}
                   onClick={() => void saveAutoCheck(enabled)}
@@ -1327,7 +1327,7 @@ export function GeneralSettingsTab({
             </div>
           </div>
           <div className="general-row-ctrl">
-            <div className="theme-seg" role="group" aria-label={L("更新频道", "Release channel")}>
+            <div className="seg" role="group" aria-label={L("更新频道", "Release channel")}>
               {(
                 [
                   ["stable", L("正式版", "Stable")],
@@ -1337,7 +1337,7 @@ export function GeneralSettingsTab({
                 <button
                   key={ch}
                   type="button"
-                  className={`theme-seg-btn${updateState.channel === ch ? " is-active" : ""}`}
+                  className={`seg-btn${updateState.channel === ch ? " is-active" : ""}`}
                   aria-pressed={updateState.channel === ch}
                   disabled={savingChannel}
                   onClick={() => void saveUpdateChannel(ch)}

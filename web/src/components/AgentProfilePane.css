@@ -279,47 +279,6 @@
   gap: 8px;
 }
 
-.agent-profile-empty-btn-primary {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 7px;
-  background: var(--ink-strong);
-  color: var(--paper);
-  font-size: 0.85714rem;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: opacity 120ms ease;
-}
-
-.agent-profile-empty-btn-primary:hover:not(:disabled) {
-  opacity: 0.88;
-}
-
-.agent-profile-empty-btn-primary:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
-.agent-profile-empty-btn {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 7px;
-  background: var(--subtle);
-  color: var(--ink-strong);
-  font-size: 0.85714rem;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: background 120ms ease;
-}
-
-.agent-profile-empty-btn:hover {
-  background: var(--selected);
-}
-
 .agent-profile-preview-card {
   padding: 10px 13px 11px;
   display: flex;

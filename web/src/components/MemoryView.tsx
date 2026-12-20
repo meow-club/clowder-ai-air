@@ -253,11 +253,11 @@ export function MemoryView({ memorySettingsTick = 0, onMemorySettingsConsumed, a
             <SlidersHorizontal size={13} /><span>{L("设置", "Settings")}</span></button></div>
       </div>
       <div className="data-topbar mem-toolbar">
-        <div className="data-mode-seg" role="tablist" aria-label={L("长尾记忆内容", "Long-tail memory content")} onKeyDown={onTabKeyDown}>
+        <div className="seg seg-sm" role="tablist" aria-label={L("长尾记忆内容", "Long-tail memory content")} onKeyDown={onTabKeyDown}>
           {(["items", "dreams"] as const).map((tab) => (
             <button key={tab} id={`mem-tab-${tab}`} type="button" role="tab" aria-selected={view === tab}
               aria-controls={`mem-panel-${tab}`} tabIndex={view === tab ? 0 : -1}
-              className={view === tab ? "is-active" : ""} onClick={() => selectView(tab)}>
+              className={`seg-btn${view === tab ? " is-active" : ""}`} onClick={() => selectView(tab)}>
               {tab === "items" ? L("记忆条目", "Memories") : L("做梦日志", "Dream log")}</button>))}
         </div>
         {view === "items" ? (

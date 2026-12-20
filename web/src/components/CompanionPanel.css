@@ -686,34 +686,6 @@
   color: var(--ink-strong);
 }
 
-.comp-seg {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--hover);
-  gap: 2px;
-  width: 100%;
-}
-
-.comp-seg-btn {
-  flex: 1;
-  height: 24px;
-  border-radius: 5px;
-  font-size: 0.82143rem;
-  font-weight: 500;
-  color: var(--ink-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.comp-seg-btn.is-active {
-  background: var(--card);
-  color: var(--ink-strong);
-  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.06);
-}
-
 /* Modal overlay (Portal) */
 .comp-modal-scrim {
   position: fixed;
@@ -752,34 +724,6 @@
   justify-content: flex-end;
   gap: 8px;
   margin-top: 2px;
-}
-
-.comp-btn-primary {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 7px;
-  background: var(--blue);
-  color: #fff;
-  font-size: 0.89286rem;
-  font-weight: 500;
-}
-
-.comp-btn-primary:hover {
-  background: var(--blue-hover);
-}
-
-.comp-btn-ghost {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  background: var(--subtle);
-  color: var(--ink);
-  font-size: 0.89286rem;
-  font-weight: 500;
-}
-
-.comp-btn-ghost:hover {
-  background: var(--selected);
 }
 
 /* Companion daily topic topbar */

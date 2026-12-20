@@ -438,38 +438,6 @@
 }
 
 /* Segmented mini switch */
-.sched-seg {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--subtle);
-  gap: 2px;
-}
-
-:root[data-theme="dark"] .sched-seg {
-  background: rgba(0, 0, 0, 0.26);
-}
-
-.sched-seg button {
-  height: 23px;
-  padding: 0 9px;
-  border-radius: 5px;
-  font-size: 0.85714rem;
-  color: var(--ink-2);
-}
-
-.sched-seg button.is-on {
-  background: var(--card);
-  color: var(--ink-strong);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08), 0 0 0 0.5px var(--hairline);
-}
-
-:root[data-theme="dark"] .sched-seg button.is-on {
-  background: rgba(255, 255, 255, 0.12);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-}
-
 .sched-toggle-chip {
   height: 25px;
   padding: 0 9px;
@@ -791,60 +759,4 @@
   box-shadow: inset 0 0 0 1px var(--hairline);
   display: inline-flex;
   align-items: center;
-}
-
-/* Buttons */
-.sched-btn {
-  height: 27px;
-  padding: 0 10px;
-  border-radius: 7px;
-  font-size: 0.89286rem;
-  font-weight: 500;
-  border: 1px solid var(--hairline);
-  background: var(--card);
-  color: var(--ink);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.sched-btn:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.sched-btn:disabled {
-  opacity: 0.48;
-  cursor: default;
-}
-
-.sched-btn.is-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--ink-2);
-}
-
-.sched-btn.is-ghost:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.sched-btn.is-primary {
-  background: var(--blue);
-  color: #fff;
-  border-color: transparent;
-}
-
-.sched-btn.is-primary:hover:not(:disabled) {
-  background: var(--blue-hover);
-  color: #fff;
-}
-
-.sched-btn.is-danger {
-  color: var(--danger);
-  border-color: rgba(217, 67, 67, 0.25);
-}
-
-.sched-btn.is-danger:hover:not(:disabled) {
-  background: var(--danger-tint);
 }

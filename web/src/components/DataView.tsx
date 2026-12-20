@@ -88,12 +88,12 @@ function DataScopeTabs({ tab, onChange }: { tab: DataScope; onChange: (tab: Data
   return (
     <>
       <span className="data-title data-scope-title">{L("数据", "Data")}</span>
-      <div className="data-mode-seg data-scope-tabs" role="tablist" aria-label={L("数据页签", "Data tabs")}
+      <div className="seg seg-sm data-scope-tabs" role="tablist" aria-label={L("数据页签", "Data tabs")}
         onKeyDown={handleKeyDown}>
         {DATA_SCOPE_TABS.map((item) => <button key={item.id} id={`data-tab-${item.id}`} type="button"
           title={item.id === "memory" ? L("主猫日常的固定主题默认注入上下文，长尾记忆通过 MCP 或 CLI 按需检索，平时不占上下文。", "Daily topics load by default. Long-tail memories use context only when retrieved via MCP or CLI.") : undefined}
           role="tab" aria-selected={tab === item.id} aria-controls={`data-panel-${item.id}`}
-          tabIndex={tab === item.id ? 0 : -1} className={tab === item.id ? "is-active" : ""}
+          tabIndex={tab === item.id ? 0 : -1} className={`seg-btn${tab === item.id ? " is-active" : ""}`}
           onClick={() => onChange(item.id)}>{item.label}</button>)}
       </div>
     </>);
@@ -1045,12 +1045,12 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
                 </span>
               )}
 
-              <div className="data-mode-seg" role="tablist" aria-label={L("视图模式", "View mode")}>
+              <div className="seg seg-sm" role="tablist" aria-label={L("视图模式", "View mode")}>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={mode === "data"}
-                  className={mode === "data" ? "is-active" : ""}
+                  className={`seg-btn${mode === "data" ? " is-active" : ""}`}
                   onClick={() => setMode("data")}
                 >
                   {L("数据", "Data")}
@@ -1059,7 +1059,7 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
                   type="button"
                   role="tab"
                   aria-selected={mode === "schema"}
-                  className={mode === "schema" ? "is-active" : ""}
+                  className={`seg-btn${mode === "schema" ? " is-active" : ""}`}
                   onClick={() => setMode("schema")}
                 >
                   {L("结构", "Schema")}
@@ -1084,10 +1084,10 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
                     ariaLabel={L("搜本表内容", "Search rows")}
                   />
 
-                  <div className="data-mode-seg" role="group" aria-label={L("行高显示", "Row density")}>
+                  <div className="seg seg-sm" role="group" aria-label={L("行高显示", "Row density")}>
                     <button
                       type="button"
-                      className={!wrapRows ? "is-active" : ""}
+                      className={`seg-btn${!wrapRows ? " is-active" : ""}`}
                       onClick={() => setWrapRows(false)}
                       title={L("单行紧凑显示", "Single-line compact view")}
                     >
@@ -1095,7 +1095,7 @@ function CommonsDataView({ refreshRevision, justUpdated, onTableCountChange, sco
                     </button>
                     <button
                       type="button"
-                      className={wrapRows ? "is-active" : ""}
+                      className={`seg-btn${wrapRows ? " is-active" : ""}`}
                       onClick={() => setWrapRows(true)}
                       title={L("长文本双行折行显示", "Wrap long text across two lines")}
                     >

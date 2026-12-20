@@ -168,7 +168,7 @@ export function CLIToolsSettingsTab({
   const renderBusyAction = (c: CLIUpdateStatus) => {
     if (c.state === "verifying") {
       return (
-        <button type="button" className="cli-btn-soft" disabled>
+        <button type="button" className="btn soft btn-sm" disabled>
           <RefreshCw size={12} className="cli-spin" />
           <span>{L("校验中", "Verifying")}</span>
         </button>
@@ -178,7 +178,7 @@ export function CLIToolsSettingsTab({
     return (
       <button
         type="button"
-        className="cli-btn-soft"
+        className="btn soft btn-sm"
         disabled={isCancelling}
         onClick={() => void handleCancelOne(c.id)}
       >
@@ -460,7 +460,7 @@ export function CLIToolsSettingsTab({
                               type="button"
                               className={
                                 hasTopPrimaryCTA || isWorking
-                                  ? "cli-btn-soft"
+                                  ? "btn soft btn-sm"
                                   : "btn primary btn-sm"
                               }
                               title={
@@ -717,7 +717,7 @@ export function CLIToolsSettingsTab({
                                   )}
                                   <button
                                     type="button"
-                                    className={isConfirming ? "cli-btn-soft" : "btn primary btn-sm"}
+                                    className={isConfirming ? "btn soft btn-sm" : "btn primary btn-sm"}
                                     onClick={() =>
                                       setInstallConfirmId(isConfirming ? null : c.id)
                                     }

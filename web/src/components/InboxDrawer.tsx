@@ -176,12 +176,12 @@ export function InboxDrawer({
         <div className="inbox-drawer-title-row">
           <h2 className="inbox-drawer-title">{L("收件箱", "Inbox")}</h2>
           <div className="inbox-drawer-controls">
-            <div className="inbox-seg" role="tablist" aria-label={L("收件箱视图", "Inbox view")}>
+            <div className="seg seg-sm" role="tablist" aria-label={L("收件箱视图", "Inbox view")}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={tab === "pending"}
-                className={`inbox-seg-btn${tab === "pending" ? " is-active" : ""}`}
+                className={`seg-btn${tab === "pending" ? " is-active" : ""}`}
                 onClick={() => {
                   setTab("pending");
                   setFilter("all");
@@ -193,7 +193,7 @@ export function InboxDrawer({
                 type="button"
                 role="tab"
                 aria-selected={tab === "handled"}
-                className={`inbox-seg-btn${tab === "handled" ? " is-active" : ""}`}
+                className={`seg-btn${tab === "handled" ? " is-active" : ""}`}
                 onClick={() => {
                   setTab("handled");
                   setFilter("all");

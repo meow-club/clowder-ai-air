@@ -1194,7 +1194,7 @@ export function CompanionPanel({
             <div className="comp-field-label">
               <span>{L("自动整理频率", "Organize frequency")}</span>
             </div>
-            <div className="comp-seg">
+            <div className="seg seg-sm seg-full">
               {[
                 { label: L("每 2 小时", "Every 2h"), hours: 2 },
                 { label: L("每 4 小时", "Every 4h"), hours: 4 },
@@ -1203,7 +1203,7 @@ export function CompanionPanel({
                 <button
                   key={opt.hours}
                   type="button"
-                  className={`comp-seg-btn${snapshot.config.intervalHours === opt.hours ? " is-active" : ""}`}
+                  className={`seg-btn${snapshot.config.intervalHours === opt.hours ? " is-active" : ""}`}
                   onClick={() => void handlePatchConfig({ intervalHours: opt.hours })}
                 >
                   {opt.label}
@@ -1221,7 +1221,7 @@ export function CompanionPanel({
             <div className="comp-field-label">
               <span>{L("每日主动开口上限", "Daily proactive check-in limit")}</span>
             </div>
-            <div className="comp-seg">
+            <div className="seg seg-sm seg-full">
               {[
                 { label: L("关闭", "Off"), val: 0 },
                 { label: L("1 次", "1 / day"), val: 1 },
@@ -1231,7 +1231,7 @@ export function CompanionPanel({
                 <button
                   key={opt.val}
                   type="button"
-                  className={`comp-seg-btn${snapshot.config.maxProactivePerDay === opt.val ? " is-active" : ""}`}
+                  className={`seg-btn${snapshot.config.maxProactivePerDay === opt.val ? " is-active" : ""}`}
                   onClick={() => void handlePatchConfig({ maxProactivePerDay: opt.val })}
                 >
                   {opt.label}
@@ -1383,14 +1383,14 @@ export function CompanionPanel({
               <div className="comp-modal-foot">
                 <button
                   type="button"
-                  className="comp-btn-ghost"
+                  className="btn subtle"
                   onClick={() => setNewMemOpen(false)}
                 >
                   {L("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
-                  className="comp-btn-primary"
+                  className="btn primary"
                   disabled={!nmTitle.trim()}
                   onClick={() => void handleCreateMemory()}
                 >

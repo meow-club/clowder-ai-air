@@ -509,7 +509,7 @@ export function LeadRoster({
                     <div className="endless-goal-btn-row">
                       <button
                         type="button"
-                        className="endless-goal-btn-ghost"
+                        className="btn ghost btn-sm"
                         disabled={goalSaving}
                         onClick={() => {
                           setGoalEditing(false);
@@ -520,7 +520,7 @@ export function LeadRoster({
                       </button>
                       <button
                         type="button"
-                        className="endless-goal-btn-primary"
+                        className="btn primary btn-sm"
                         disabled={goalSaving}
                         onClick={() => void handleSaveGoal()}
                       >

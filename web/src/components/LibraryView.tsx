@@ -646,8 +646,8 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
     return <div className="lib-memory-hint" role="status">
       <span>{issue || (summaryStatus.state === "unavailable" ? summaryStatus.label :
         L("自动摘要尚未开启，猫猫不会自动从对话中提炼记忆。", "Auto summary is off. Conversations won’t be summarized."))}</span>
-      {issue ? <button className="lib-btn" disabled={busy} onClick={() => memoryIssue ? void runMutation(() => api.syncLibrary()) : setMemoryRetry(n => n + 1)}>
-        {L("重试", "Retry")}</button> : <button className="lib-btn" onClick={onOpenMemorySettings}>{L("设置自动摘要", "Set up auto summary")}</button>}
+      {issue ? <button className="btn btn-sm" disabled={busy} onClick={() => memoryIssue ? void runMutation(() => api.syncLibrary()) : setMemoryRetry(n => n + 1)}>
+        {L("重试", "Retry")}</button> : <button className="btn btn-sm" onClick={onOpenMemorySettings}>{L("设置自动摘要", "Set up auto summary")}</button>}
     </div>;
   };
   const toggleBuiltInMemory = async (enable: boolean) => {
@@ -969,7 +969,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
               <div className="lib-detail-acts" style={{ justifyContent: "flex-end" }}>
                 <button
                   type="button"
-                  className="lib-btn is-primary"
+                  className="btn primary btn-sm"
                   disabled={busy || draftInstr === p.instr}
                   onClick={() =>
                     void runMutation(
@@ -1095,7 +1095,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
           {data?.magpieDetected && (
             <button
               type="button"
-              className="lib-btn"
+              className="btn btn-sm"
               disabled={busy}
               onClick={() => void handleOpenMagpieImport()}
               title={L("从 ~/.config/magpie 导入指令集、MCP 与 Skills", "Import instructions, MCPs, and Skills from ~/.config/magpie")}
@@ -1106,7 +1106,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
           )}
           <button
             type="button"
-            className="lib-btn is-primary"
+            className="btn primary btn-sm"
             disabled={busy || loading}
             onClick={() => void runMutation(() => api.syncLibrary(), L("全量同步完成", "Full sync complete"))}
           >
@@ -1130,7 +1130,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
           {data && data.targets.length === 0 && (
             <div className="lib-banner">
               <span>{L("尚未检测到可用的 CLI", "No available CLI detected")}</span>
-              <button type="button" className="lib-btn" onClick={onOpenCLITools}>{L("前往安装 CLI", "Install CLI")}</button>
+              <button type="button" className="btn btn-sm" onClick={onOpenCLITools}>{L("前往安装 CLI", "Install CLI")}</button>
             </div>
           )}
 
@@ -1139,7 +1139,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
               <div className="lib-banner-head">
                 <AlertTriangle size={14} />
                 <span>{L(`同步提醒（${data.problems.length}）`, `Sync warnings (${data.problems.length})`)}</span>
-                <button type="button" className="lib-btn" disabled={busy} onClick={() => void runMutation(() => api.syncLibrary())}>{L("重试", "Retry")}</button>
+                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void runMutation(() => api.syncLibrary())}>{L("重试", "Retry")}</button>
               </div>
               {data.problems.map((p, idx) => (
                 <div key={idx} className="lib-mono">
@@ -1328,7 +1328,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                       <>
                                         <button
                                           type="button"
-                                          className="lib-btn is-primary"
+                                          className="btn primary btn-sm"
                                           disabled={busy}
                                           onClick={() => {
                                             setConfirmResetSetId(null);
@@ -1343,7 +1343,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                         </button>
                                         <button
                                           type="button"
-                                          className="lib-btn is-ghost"
+                                          className="btn ghost btn-sm"
                                           onClick={() => setConfirmResetSetId(null)}
                                         >
                                           {L("取消", "Cancel")}
@@ -1352,7 +1352,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                     ) : (
                                       <button
                                         type="button"
-                                        className="lib-btn is-ghost"
+                                        className="btn ghost btn-sm"
                                         disabled={busy}
                                         onClick={() => {
                                           setConfirmRemoveSetId(null);
@@ -1367,7 +1367,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                     <>
                                       <button
                                         type="button"
-                                        className="lib-btn is-danger-fill"
+                                        className="btn danger-fill btn-sm"
                                         disabled={busy}
                                         onClick={() => {
                                           setConfirmRemoveSetId(null);
@@ -1384,7 +1384,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                       </button>
                                       <button
                                         type="button"
-                                        className="lib-btn is-ghost"
+                                        className="btn ghost btn-sm"
                                         onClick={() => setConfirmRemoveSetId(null)}
                                       >
                                         {L("取消", "Cancel")}
@@ -1393,7 +1393,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                   ) : (
                                     <button
                                       type="button"
-                                      className="lib-btn is-ghost is-danger"
+                                      className="btn danger-ghost btn-sm"
                                       disabled={busy}
                                       onClick={() => {
                                         setConfirmResetSetId(null);
@@ -1441,7 +1441,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         />
                         <button
                           type="button"
-                          className="lib-btn is-ghost"
+                          className="btn ghost btn-sm"
                           onClick={() => {
                             setAddingSet(false);
                             setNewSetName("");
@@ -1451,7 +1451,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         </button>
                         <button
                           type="button"
-                          className="lib-btn is-primary"
+                          className="btn primary btn-sm"
                           disabled={busy || !newSetName.trim()}
                           onClick={async () => {
                             const name = newSetName.trim();
@@ -1627,7 +1627,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                       <div className="lib-savebar-acts">
                         <button
                           type="button"
-                          className="lib-btn is-ghost"
+                          className="btn ghost btn-sm"
                           disabled={busy}
                           onClick={handleDiscardDirtyInstructions}
                         >
@@ -1635,7 +1635,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         </button>
                         <button
                           type="button"
-                          className="lib-btn is-primary"
+                          className="btn primary btn-sm"
                           disabled={busy}
                           onClick={() => void handleSaveDirtyInstructions()}
                         >
@@ -1705,7 +1705,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                       </div>
                       <button
                         type="button"
-                        className="lib-btn"
+                        className="btn btn-sm"
                         onClick={() => setAddingSkill((v) => !v)}
                       >
                         <Plus size={13} />
@@ -1726,7 +1726,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         />
                         <button
                           type="button"
-                          className="lib-btn is-ghost"
+                          className="btn ghost btn-sm"
                           onClick={async () => {
                             try {
                               const r = await api.pickFolder();
@@ -1741,7 +1741,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         </button>
                         <button
                           type="button"
-                          className="lib-btn is-primary"
+                          className="btn primary btn-sm"
                           disabled={busy || !skillSource.trim()}
                           onClick={async () => {
                             const res = await runMutation(
@@ -1891,7 +1891,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         <span className="lib-group-right">
                           <button
                             type="button"
-                            className="lib-btn is-ghost"
+                            className="btn ghost btn-sm"
                             disabled={busy}
                             onClick={() =>
                               void runMutation(
@@ -1964,7 +1964,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                 </div>
                                 <div className="lib-row-end">
                                   <div
-                                    className="lib-mode-seg"
+                                    className="seg seg-sm"
                                     role="radiogroup"
                                     aria-label={L(`${g.label} 路由策略`, `${g.label} routing mode`)}
                                   >
@@ -1979,7 +1979,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                         key={opt.id}
                                         type="button"
                                         disabled={busy}
-                                        className={`lib-mode-seg-btn${mode === opt.id ? " is-active" : ""}`}
+                                        className={`seg-btn${mode === opt.id ? " is-active" : ""}`}
                                         onClick={() =>
                                           void runMutation(() => api.setLibraryMCPRouterAgentMode(id, opt.id))
                                         }
@@ -2071,7 +2071,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                             </div>
                             <button
                               type="button"
-                              className="lib-btn"
+                              className="btn btn-sm"
                               onClick={() => setRouterSubpage(true)}
                             >
                               <span>{L("按端配置", "Per-agent")}</span>
@@ -2112,7 +2112,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                       {routerEnabled && (
                         <button
                           type="button"
-                          className="lib-btn is-ghost"
+                          className="btn ghost btn-sm"
                           disabled={busy || routerRefreshing}
                           title={L("重新探测已收进路由的服务工具目录", "Re-probe tool catalog for routed servers")}
                           onClick={() => void handleRefreshRouterCatalog()}
@@ -2121,7 +2121,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                           <span>{routerRefreshing ? L("刷新中…", "Refreshing…") : L("刷新目录", "Refresh catalog")}</span>
                         </button>
                       )}
-                      <button type="button" className="lib-btn" onClick={() => openNewMCPForm()}>
+                      <button type="button" className="btn btn-sm" onClick={() => openNewMCPForm()}>
                         <Plus size={13} />
                         <span>{L("添加 MCP", "Add MCP")}</span>
                       </button>
@@ -2239,7 +2239,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                               <div className="lib-row-end">
                                 <div className={isBuiltInMemory ? "lib-rowacts is-visible" : "lib-rowacts"}>
                                   {manage ? (
-                                    <button type="button" className="lib-btn" onClick={manage}>
+                                    <button type="button" className="btn btn-sm" onClick={manage}>
                                       {L("管理", "Manage")}
                                     </button>
                                   ) : (
@@ -2379,7 +2379,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                             </div>
                             <button
                               type="button"
-                              className="lib-btn"
+                              className="btn btn-sm"
                               onClick={() => openNewMCPForm(d)}
                             >
                               <Plus size={12} />
@@ -2454,7 +2454,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                               {managedCount > 0 && (
                                 <button
                                   type="button"
-                                  className="lib-btn is-ghost is-danger"
+                                  className="btn danger-ghost btn-sm"
                                   disabled={busy}
                                   onClick={async () => {
                                     setBusy(true);
@@ -2483,7 +2483,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                   {!connected && (
                                     <button
                                       type="button"
-                                      className="lib-btn"
+                                      className="btn btn-sm"
                                       disabled={busy}
                                       onClick={() => void handleOpenBrowserGuide()}
                                     >
@@ -2493,7 +2493,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                   )}
                                   <button
                                     type="button"
-                                    className="lib-btn is-ghost is-danger"
+                                    className="btn danger-ghost btn-sm"
                                     disabled={busy}
                                     onClick={() =>
                                       setBrowserUninstallModal({
@@ -2508,7 +2508,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                               ) : (
                                 <button
                                   type="button"
-                                  className="lib-btn is-primary"
+                                  className="btn primary btn-sm"
                                   disabled={busy}
                                   onClick={() => void handleAddBuiltInBrowser()}
                                 >
@@ -2533,7 +2533,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                 <div className="lib-detail-acts">
                                   <button
                                     type="button"
-                                    className="lib-btn is-ghost"
+                                    className="btn ghost btn-sm"
                                     disabled={busy}
                                     onClick={() => void handleOpenBrowserGuide()}
                                   >
@@ -2589,7 +2589,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                 </div>
                                 <button
                                   type="button"
-                                  className="lib-btn"
+                                  className="btn btn-sm"
                                   disabled={busy}
                                   onClick={async () => {
                                     setBusy(true);
@@ -2667,14 +2667,14 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                     <>
                                       <button
                                         type="button"
-                                        className="lib-btn"
+                                        className="btn btn-sm"
                                         onClick={() => setWebSearchOpen(true)}
                                       >
                                         {L("配置搜索源", "Configure")}
                                       </button>
                                       <button
                                         type="button"
-                                        className="lib-btn is-ghost is-danger"
+                                        className="btn danger-ghost btn-sm"
                                         disabled={busy}
                                         onClick={() => void handleUninstallBuiltInWebSearch()}
                                       >
@@ -2685,14 +2685,14 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                     <>
                                       <button
                                         type="button"
-                                        className="lib-btn is-ghost"
+                                        className="btn ghost btn-sm"
                                         onClick={() => setWebSearchOpen(true)}
                                       >
                                         {L("配置", "Configure")}
                                       </button>
                                       <button
                                         type="button"
-                                        className="lib-btn is-primary"
+                                        className="btn primary btn-sm"
                                         disabled={busy}
                                         onClick={() => void handleEnableBuiltInWebSearch()}
                                       >
@@ -2724,15 +2724,15 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                                 </div>
                                 <div className="lib-browser-acts" onClick={(e) => e.stopPropagation()}
                                   onKeyDown={(e) => e.stopPropagation()}>
-                                  <button type="button" className="lib-btn" onClick={openMemory}>
+                                  <button type="button" className="btn btn-sm" onClick={openMemory}>
                                     {L("管理", "Manage")}
                                   </button>
                                   {synced ? (
-                                    <button type="button" className="lib-btn is-ghost is-danger"
+                                    <button type="button" className="btn danger-ghost btn-sm"
                                       disabled={busy} onClick={() => void toggleBuiltInMemory(false)}>
                                       {L("卸载", "Uninstall")}</button>
                                   ) : (
-                                    <button type="button" className="lib-btn is-primary" disabled={busy}
+                                    <button type="button" className="btn primary btn-sm" disabled={busy}
                                       onClick={() => void toggleBuiltInMemory(true)}>
                                       <Plus size={13} /><span>{L("添加", "Add")}</span></button>)}
                                 </div>
@@ -2758,20 +2758,20 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                               <div className="lib-sub">{artifacts
                                 ? L("本机作品库和 CLI 仍可用。卸载只撤回外部配置，保留所有作品。", "Local works and CLI remain available. Uninstalling removes only external configuration.")
                                 : L("本机作品库和 CLI 默认可用。添加后，外部 CLI 可发布、列出、读取、打开和删除作品。", "Local works and CLI are built in. Add MCP to publish, list, read, open and delete works from external CLIs.")}</div>
-                              {artifacts?.disabled ? <button type="button" className="lib-btn is-ghost" disabled={busy}
+                              {artifacts?.disabled ? <button type="button" className="btn ghost btn-sm" disabled={busy}
                                 onClick={() => void runMutation(() => api.toggleLibraryMCP("clowder-artifacts", true))}>{L("重新启用", "Resume")}</button>
-                                : syncIssue && <div className="lib-sub">{syncIssue.error} <button type="button" className="lib-btn is-ghost" disabled={busy}
+                                : syncIssue && <div className="lib-sub">{syncIssue.error} <button type="button" className="btn ghost btn-sm" disabled={busy}
                                   onClick={() => void runMutation(() => api.syncLibrary())}>{L("重试同步", "Retry sync")}</button></div>}
                               {!hasCLI && <div className="lib-sub">{L("暂无可用 CLI", "No CLI available")}</div>}
                               {magpieActive && <div className="lib-sub">{L("Magpie Artifacts 已启用，作品可能发往 Magpie。", "Magpie Artifacts is enabled and may receive works.")}
-                                <button type="button" className="lib-btn is-ghost" onClick={locateMagpie}>{L("定位 magpie-artifacts", "Locate magpie-artifacts")}</button></div>}
+                                <button type="button" className="btn ghost btn-sm" onClick={locateMagpie}>{L("定位 magpie-artifacts", "Locate magpie-artifacts")}</button></div>}
                             </div>
                             <div className="lib-browser-acts">
-                              <button type="button" className="lib-btn" onClick={onOpenWorks}>{L("管理", "Manage")}</button>
-                              {(!hasCLI || (artifacts && artifacts.agents?.length > 0 && !assigned.length)) && <button type="button" className="lib-btn" onClick={onOpenCLITools}>{L("前往 CLI 工具", "Go to CLI tools")}</button>}
-                              {artifacts ? <button type="button" className="lib-btn is-ghost is-danger" disabled={busy}
+                              <button type="button" className="btn btn-sm" onClick={onOpenWorks}>{L("管理", "Manage")}</button>
+                              {(!hasCLI || (artifacts && artifacts.agents?.length > 0 && !assigned.length)) && <button type="button" className="btn btn-sm" onClick={onOpenCLITools}>{L("前往 CLI 工具", "Go to CLI tools")}</button>}
+                              {artifacts ? <button type="button" className="btn danger-ghost btn-sm" disabled={busy}
                                 onClick={() => void toggleArtifacts(false)}>{L("卸载", "Uninstall")}</button>
-                                : hasCLI && <button type="button" className="lib-btn is-primary" disabled={busy}
+                                : hasCLI && <button type="button" className="btn primary btn-sm" disabled={busy}
                                   onClick={() => void toggleArtifacts(true)}><Plus size={13} />{L("添加", "Add")}</button>}
                             </div>
                           </div>
@@ -2803,7 +2803,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                       />
                       <button
                         type="button"
-                        className="lib-btn is-ghost"
+                        className="btn ghost btn-sm"
                         onClick={async () => {
                           try {
                             const r = await api.pickFolder();
@@ -2818,7 +2818,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                       </button>
                       <button
                         type="button"
-                        className="lib-btn is-primary"
+                        className="btn primary btn-sm"
                         disabled={busy || !projPathInput.trim()}
                         onClick={async () => {
                           const dir = projPathInput.trim();
@@ -2999,12 +2999,12 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                 <span>{L("仅本机有效（local）", "Local only")}</span>
               </label>
               <div className="lib-modal-foot-acts">
-                <button type="button" className="lib-btn is-ghost" onClick={() => setMcpFormOpen(false)}>
+                <button type="button" className="btn ghost btn-sm" onClick={() => setMcpFormOpen(false)}>
                   {L("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
-                  className="lib-btn is-primary"
+                  className="btn primary btn-sm"
                   disabled={busy || !mcpName.trim()}
                   onClick={() => void handleSaveMCP()}
                 >
@@ -3207,7 +3207,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                             <span className="lib-mono lib-guide-url-text">{targetUrl}</span>
                             <button
                               type="button"
-                              className="lib-btn"
+                              className="btn btn-sm"
                               onClick={() => void copyGuideText(targetUrl, "url")}
                             >
                               {guideCopiedKey === "url" || copiedAutomatically ? (
@@ -3245,7 +3245,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                       <div className="lib-detail-acts" style={{ marginTop: 8 }}>
                         <button
                           type="button"
-                          className={`lib-btn${openedDirectly ? "" : " is-primary"}`}
+                          className={`btn btn-sm${openedDirectly ? "" : " primary"}`}
                           onClick={() => void openTargetBrowserAndFolder()}
                         >
                           <ExternalLink size={12} />
@@ -3257,7 +3257,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                         </button>
                         <button
                           type="button"
-                          className="lib-btn is-ghost"
+                          className="btn ghost btn-sm"
                           onClick={() => void revealFolderOnly()}
                         >
                           <FolderOpen size={12} />
@@ -3291,7 +3291,7 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
                 <div className="lib-modal-foot">
                   <button
                     type="button"
-                    className={`lib-btn${browserStatus?.connected ? " is-primary" : ""}`}
+                    className={`btn btn-sm${browserStatus?.connected ? " primary" : ""}`}
                     onClick={() => setBrowserGuideOpen(false)}
                   >
                     {browserStatus?.connected ? L("完成", "Done") : L("稍后再装", "Install later")}
@@ -3358,14 +3358,14 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
             <div className="lib-modal-foot">
               <button
                 type="button"
-                className="lib-btn is-ghost"
+                className="btn ghost btn-sm"
                 onClick={() => setBrowserUninstallModal(null)}
               >
                 {L("取消", "Cancel")}
               </button>
               <button
                 type="button"
-                className="lib-btn is-danger-fill"
+                className="btn danger-fill btn-sm"
                 disabled={busy}
                 onClick={() => void handleConfirmUninstallBrowser()}
               >
@@ -3431,12 +3431,12 @@ export function LibraryView({ agents, onOpenMemorySettings, workspaceProjects, o
               </label>
             </div>
             <div className="lib-modal-foot">
-              <button type="button" className="lib-btn is-ghost" onClick={() => setMagpieModal(null)}>
+              <button type="button" className="btn ghost btn-sm" onClick={() => setMagpieModal(null)}>
                 {L("取消", "Cancel")}
               </button>
               <button
                 type="button"
-                className="lib-btn is-primary"
+                className="btn primary btn-sm"
                 onClick={() => void handleConfirmMagpieImport()}
               >
                 {L("确认导入", "Confirm import")}

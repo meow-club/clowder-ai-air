@@ -2414,17 +2414,17 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             <>
               <h3>{L("收件箱", "Inbox")}</h3>
               <div className="m-bs-head-right">
-                <span className="m-seg">
+                <span className="seg">
                   <button
                     type="button"
-                    className={`m-seg-btn${inboxTab === "pending" ? " is-active" : ""}`}
+                    className={`seg-btn${inboxTab === "pending" ? " is-active" : ""}`}
                     onClick={() => setInboxTab("pending")}
                   >
                     {L("待办", "Pending")}
                   </button>
                   <button
                     type="button"
-                    className={`m-seg-btn${inboxTab === "history" ? " is-active" : ""}`}
+                    className={`seg-btn${inboxTab === "history" ? " is-active" : ""}`}
                     onClick={() => setInboxTab("history")}
                   >
                     {L("历史", "History")}
@@ -2667,24 +2667,24 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           <div className="m-bs-group">
             <div className="m-dev-row">
               <span className="m-dev-label">{L("外观主题", "Theme")}</span>
-              <span className="m-seg">
+              <span className="seg">
                 <button
                   type="button"
-                  className={`m-seg-btn${themeChoice === "system" ? " is-active" : ""}`}
+                  className={`seg-btn${themeChoice === "system" ? " is-active" : ""}`}
                   onClick={() => setThemeChoice("system")}
                 >
                   {L("自动", "Auto")}
                 </button>
                 <button
                   type="button"
-                  className={`m-seg-btn${themeChoice === "light" ? " is-active" : ""}`}
+                  className={`seg-btn${themeChoice === "light" ? " is-active" : ""}`}
                   onClick={() => setThemeChoice("light")}
                 >
                   {L("浅色", "Light")}
                 </button>
                 <button
                   type="button"
-                  className={`m-seg-btn${themeChoice === "dark" ? " is-active" : ""}`}
+                  className={`seg-btn${themeChoice === "dark" ? " is-active" : ""}`}
                   onClick={() => setThemeChoice("dark")}
                 >
                   {L("深色", "Dark")}

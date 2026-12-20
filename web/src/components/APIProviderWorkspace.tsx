@@ -454,7 +454,7 @@ export function APIProviderWorkspace({
                       {!k.active && (
                         <button
                           type="button"
-                          className="btn primary xs"
+                          className="btn primary btn-sm"
                           disabled={busyActiveKeyId !== ""}
                           onClick={() => void handleSetActiveKey(k)}
                         >
@@ -569,7 +569,7 @@ export function APIProviderWorkspace({
                         {rotateKeyDraft.trim() && (
                           <button
                             type="button"
-                            className="btn primary xs"
+                            className="btn primary btn-sm"
                             onClick={() => void handleRotateKey(k)}
                           >
                             {L("保存", "Save")}
@@ -615,14 +615,14 @@ export function APIProviderWorkspace({
                           <span>{L("确认移除此 Key？", "Remove this key?")}</span>
                           <button
                             type="button"
-                            className="btn danger xs"
+                            className="btn danger-fill btn-sm"
                             onClick={() => void handleDeleteKey(k)}
                           >
                             {L("移除", "Remove")}
                           </button>
                           <button
                             type="button"
-                            className="btn ghost xs"
+                            className="btn ghost btn-sm"
                             onClick={() => setConfirmRemoveKeyId("")}
                           >
                             {L("取消", "Cancel")}
@@ -631,7 +631,7 @@ export function APIProviderWorkspace({
                       ) : (
                         <button
                           type="button"
-                          className="btn danger-ghost xs"
+                          className="btn danger-ghost btn-sm"
                           onClick={() => setConfirmRemoveKeyId(k.id)}
                         >
                           <Trash2 size={12} />
@@ -657,14 +657,14 @@ export function APIProviderWorkspace({
               </span>
               <button
                 type="button"
-                className="btn danger xs"
+                className="btn danger-fill btn-sm"
                 onClick={() => void handleDeleteProvider()}
               >
                 {L("确认移除", "Confirm remove")}
               </button>
               <button
                 type="button"
-                className="btn ghost xs"
+                className="btn ghost btn-sm"
                 onClick={() => setConfirmRemoveProvider(false)}
               >
                 {L("取消", "Cancel")}
@@ -673,7 +673,7 @@ export function APIProviderWorkspace({
           ) : (
             <button
               type="button"
-              className="btn danger-ghost xs"
+              className="btn danger-ghost btn-sm"
               onClick={() => setConfirmRemoveProvider(true)}
             >
               <Trash2 size={12} />

@@ -674,14 +674,14 @@ export function SchedulesView({
           {unimportedPaseoCount > 0 && (
             <button
               type="button"
-              className="sched-btn"
+              className="btn btn-sm"
               disabled={importing}
               onClick={() => void handleImportPaseo()}
             >
               {L(`导入 Paseo (${unimportedPaseoCount})`, `Import Paseo (${unimportedPaseoCount})`)}
             </button>
           )}
-          <button type="button" className="sched-btn is-primary" onClick={handleStartNew}>
+          <button type="button" className="btn primary btn-sm" onClick={handleStartNew}>
             <Plus size={14} />
             <span>{L("新建定时任务", "New Schedule")}</span>
           </button>
@@ -761,13 +761,13 @@ export function SchedulesView({
                 {unimportedPaseoCount > 0 && (
                   <button
                     type="button"
-                    className="sched-btn"
+                    className="btn btn-sm"
                     onClick={() => void handleImportPaseo()}
                   >
                     {L(`导入 Paseo (${unimportedPaseoCount})`, `Import Paseo (${unimportedPaseoCount})`)}
                   </button>
                 )}
-                <button type="button" className="sched-btn is-primary" onClick={handleStartNew}>
+                <button type="button" className="btn primary btn-sm" onClick={handleStartNew}>
                   <Plus size={14} />
                   <span>{L("新建定时任务", "New Schedule")}</span>
                 </button>
@@ -813,7 +813,7 @@ export function SchedulesView({
                   {!draft.isNew && (
                     <button
                       type="button"
-                      className="sched-btn"
+                      className="btn btn-sm"
                       disabled={runningNow}
                       onClick={() => void handleRunNow(false)}
                     >
@@ -831,7 +831,7 @@ export function SchedulesView({
                   />
                   <button
                     type="button"
-                    className={`sched-btn${confirmDelete ? " is-danger" : " is-ghost"}`}
+                    className={`btn btn-sm${confirmDelete ? " danger" : " ghost"}`}
                     onClick={() => void handleDelete()}
                   >
                     <span>
@@ -973,10 +973,10 @@ export function SchedulesView({
                     </span>
                   </span>
                   <div className="sched-inset-ctrl">
-                    <div className="sched-seg" role="group" aria-label={L("目标话题模式", "Target topic mode")}>
+                    <div className="seg seg-sm" role="group" aria-label={L("目标话题模式", "Target topic mode")}>
                       <button
                         type="button"
-                        className={draft.topicMode === "reuse" ? "is-on" : ""}
+                        className={`seg-btn${draft.topicMode === "reuse" ? " is-active" : ""}`}
                         onClick={() =>
                           updateDraftImmediate((prev) => ({ ...prev, topicMode: "reuse" }))
                         }
@@ -985,7 +985,7 @@ export function SchedulesView({
                       </button>
                       <button
                         type="button"
-                        className={draft.topicMode === "new" ? "is-on" : ""}
+                        className={`seg-btn${draft.topicMode === "new" ? " is-active" : ""}`}
                         onClick={() =>
                           updateDraftImmediate((prev) => ({ ...prev, topicMode: "new" }))
                         }
@@ -1106,7 +1106,7 @@ export function SchedulesView({
                     )}
                     <button
                       type="button"
-                      className="sched-btn"
+                      className="btn btn-sm"
                       onClick={() => void handlePickProjectDir()}
                     >
                       <FolderPlus size={13} />
@@ -1184,7 +1184,7 @@ export function SchedulesView({
                         </div>
                         <button
                           type="button"
-                          className="sched-btn"
+                          className="btn btn-sm"
                           disabled={testingCheck || !draft.checkCmd.trim()}
                           onClick={() => void handleTestCheck()}
                         >
@@ -1331,14 +1331,14 @@ export function SchedulesView({
                 <div className="sched-create-bar">
                   <button
                     type="button"
-                    className="sched-btn"
+                    className="btn btn-sm"
                     onClick={() => void handleDelete()}
                   >
                     {L("取消", "Cancel")}
                   </button>
                   <button
                     type="button"
-                    className="sched-btn is-primary"
+                    className="btn primary btn-sm"
                     disabled={saveState === "saving"}
                     onClick={() => void handleCreateNew()}
                   >

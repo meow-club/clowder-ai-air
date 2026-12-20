@@ -720,14 +720,14 @@ export function WorkPreviewSurface({
               }}
             />
           ) : versions.length > 1 ? (
-            <div className="works-seg" role="tablist" aria-label={L("切换版本", "Switch version")}>
+            <div className="seg seg-sm" role="tablist" aria-label={L("切换版本", "Switch version")}>
               {versions.map((v) => (
                 <button
                   key={v.id}
                   type="button"
                   role="tab"
                   aria-selected={v.version === activeVer.version}
-                  className={v.version === activeVer.version ? "is-active" : ""}
+                  className={`seg-btn${v.version === activeVer.version ? " is-active" : ""}`}
                   onClick={() => {
                     setSelectedVersion(v.version);
                     onVersionChange?.(v.version);
@@ -743,10 +743,10 @@ export function WorkPreviewSurface({
           )}
 
           {work.kind === "html" && (
-            <div className="works-seg" role="tablist" aria-label={L("视图模式", "View mode")}>
+            <div className="seg seg-sm" role="tablist" aria-label={L("视图模式", "View mode")}>
               <button
                 type="button"
-                className={htmlMode === "preview" ? "is-active" : ""}
+                className={`seg-btn${htmlMode === "preview" ? " is-active" : ""}`}
                 onClick={() => setHtmlMode("preview")}
                 aria-label={L("预览", "Preview")}
                 title={L("交互预览", "Interactive preview")}
@@ -756,7 +756,7 @@ export function WorkPreviewSurface({
               </button>
               <button
                 type="button"
-                className={htmlMode === "source" ? "is-active" : ""}
+                className={`seg-btn${htmlMode === "source" ? " is-active" : ""}`}
                 onClick={() => setHtmlMode("source")}
                 aria-label={L("源码", "Source")}
                 title={L("查看源码", "View source")}

@@ -352,7 +352,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                   <span className="update-modal__summary">{summaryText}</span>
                   {canToggleViews && (
                     <div
-                      className="theme-seg update-modal__seg"
+                      className="seg seg-sm"
                       role="radiogroup"
                       aria-label={L("更新日志视图", "Changelog view")}
                     >
@@ -360,7 +360,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                         type="button"
                         role="radio"
                         aria-checked={effectiveView === "category"}
-                        className={`theme-seg-btn${effectiveView === "category" ? " is-active" : ""}`}
+                        className={`seg-btn${effectiveView === "category" ? " is-active" : ""}`}
                         onClick={() => setView("category")}
                       >
                         {L("按类别", "By category")}
@@ -369,7 +369,7 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
                         type="button"
                         role="radio"
                         aria-checked={effectiveView === "version"}
-                        className={`theme-seg-btn${effectiveView === "version" ? " is-active" : ""}`}
+                        className={`seg-btn${effectiveView === "version" ? " is-active" : ""}`}
                         onClick={() => setView("version")}
                       >
                         {L("按版本", "By version")}

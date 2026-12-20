@@ -468,62 +468,6 @@
   white-space: nowrap;
 }
 
-.friends-btn {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 7px;
-  font-size: 0.89286rem;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-
-.friends-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.friends-btn-primary {
-  background: var(--ink-strong);
-  color: var(--paper);
-}
-
-.friends-btn-primary:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.friends-btn-soft {
-  background: var(--card);
-  color: var(--ink-strong);
-  box-shadow: var(--card-shadow);
-}
-
-.friends-btn-soft:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.friends-btn-ghost {
-  color: var(--ink-2);
-  padding: 0 8px;
-}
-
-.friends-btn-ghost:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.friends-btn-danger {
-  color: var(--danger);
-  padding: 0 8px;
-}
-
-.friends-btn-danger:hover:not(:disabled) {
-  background: var(--danger-tint);
-}
-
 .friends-toggle {
   width: 34px;
   height: 19px;

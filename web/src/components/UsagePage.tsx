@@ -3102,19 +3102,19 @@ function ModelPriceModal({
         </div>
         <div className="usage-modal-foot">
           {model.priceSource === "custom" ? (
-            <button type="button" className="usage-btn-ghost" onClick={() => onSave(null)}>
+            <button type="button" className="btn" onClick={() => onSave(null)}>
               {L("恢复默认标价", "Reset to Default")}
             </button>
           ) : (
             <span />
           )}
           <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="usage-btn-ghost" onClick={onClose}>
+            <button type="button" className="btn" onClick={onClose}>
               {L("取消", "Cancel")}
             </button>
             <button
               type="button"
-              className="usage-btn-primary"
+              className="btn primary"
               onClick={() =>
                 onSave({
                   input: parseNum(input),

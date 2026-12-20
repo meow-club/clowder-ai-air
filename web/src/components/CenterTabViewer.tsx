@@ -380,12 +380,12 @@ function FileTabContent({
             <SaveWorkButton iconSize={13.5} className="center-viewer-icon-btn" source={{ src: data.downloadUrl || topicFileDownloadUrl(topicId, data.path), name: data.name }} />
           )}
           {(isMd || isHtmlPreviewable) && (
-            <div className="center-viewer-seg" role="tablist" aria-label={L("视图模式", "View mode")}>
+            <div className="seg seg-sm center-viewer-seg-wrap" role="tablist" aria-label={L("视图模式", "View mode")}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={richMode === "render"}
-                className={`center-viewer-seg-btn${richMode === "render" ? " is-active" : ""}`}
+                className={`seg-btn${richMode === "render" ? " is-active" : ""}`}
                 onClick={() => setRichMode("render")}
               >
                 {isHtmlPreviewable ? L("预览", "Preview") : L("阅读", "Read")}
@@ -394,7 +394,7 @@ function FileTabContent({
                 type="button"
                 role="tab"
                 aria-selected={richMode === "source"}
-                className={`center-viewer-seg-btn${richMode === "source" ? " is-active" : ""}`}
+                className={`seg-btn${richMode === "source" ? " is-active" : ""}`}
                 onClick={() => setRichMode("source")}
               >
                 {L("源码", "Source")}
@@ -827,11 +827,11 @@ function DiffTabContent({
 
         <div className="center-viewer-actions">
           {data && !data.isBinary && parsed.length > 0 && (
-            <div className="center-viewer-seg" role="group" aria-label={L("差异视图", "Diff view")}>
+            <div className="seg seg-sm center-viewer-seg-wrap" role="group" aria-label={L("差异视图", "Diff view")}>
               <button
                 type="button"
                 aria-pressed={diffView === "unified"}
-                className={`center-viewer-seg-btn${diffView === "unified" ? " is-active" : ""}`}
+                className={`seg-btn${diffView === "unified" ? " is-active" : ""}`}
                 onClick={() => setDiffView("unified")}
                 title={L("统一差异视图", "Unified diff view")}
               >
@@ -840,7 +840,7 @@ function DiffTabContent({
               <button
                 type="button"
                 aria-pressed={diffView === "side-by-side"}
-                className={`center-viewer-seg-btn${diffView === "side-by-side" ? " is-active" : ""}`}
+                className={`seg-btn${diffView === "side-by-side" ? " is-active" : ""}`}
                 onClick={() => setDiffView("side-by-side")}
                 title={L("左右并排对比", "Side-by-side comparison")}
               >

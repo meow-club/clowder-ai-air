@@ -1358,7 +1358,7 @@ export function AccountsSettingsTab({
                       </span>
                       <button
                         type="button"
-                        className="btn xs"
+                        className="btn btn-sm"
                         disabled={busyRediscover}
                         onClick={() => void handleRediscoverLive(currentCap.id)}
                       >
@@ -1445,7 +1445,7 @@ export function AccountsSettingsTab({
                               {acc.lapsed ? (
                                 <button
                                   type="button"
-                                  className="btn primary xs"
+                                  className="btn primary btn-sm"
                                   onClick={() =>
                                     openAddModal(
                                       acc.adapter,
@@ -1465,7 +1465,7 @@ export function AccountsSettingsTab({
                               ) : !acc.active ? (
                                 <button
                                   type="button"
-                                  className="btn primary xs"
+                                  className="btn primary btn-sm"
                                   disabled={busySwitchId !== ""}
                                   onClick={() => void handleSwitch(acc.id)}
                                 >
@@ -1590,7 +1590,7 @@ export function AccountsSettingsTab({
                                   <span>{L("确认移除？", "Confirm remove?")}</span>
                                   <button
                                     type="button"
-                                    className="btn danger xs"
+                                    className="btn danger-fill btn-sm"
                                     disabled={busyRemoveId === acc.id}
                                     onClick={() => void handleDelete(acc)}
                                   >
@@ -1598,7 +1598,7 @@ export function AccountsSettingsTab({
                                   </button>
                                   <button
                                     type="button"
-                                    className="btn ghost xs"
+                                    className="btn ghost btn-sm"
                                     disabled={busyRemoveId === acc.id}
                                     onClick={() => setConfirmRemoveId("")}
                                   >
@@ -1608,7 +1608,7 @@ export function AccountsSettingsTab({
                               ) : (
                                 <button
                                   type="button"
-                                  className="btn danger-ghost xs"
+                                  className="btn danger-ghost btn-sm"
                                   onClick={() => setConfirmRemoveId(acc.id)}
                                 >
                                   <Trash2 size={12} />
@@ -1668,10 +1668,10 @@ export function AccountsSettingsTab({
 
             <div className="acct-submodal-body">
               {!addKeyTargetProvider && !addAdapterLocked && (
-                <div className="acct-seg">
+                <div className="seg seg-full">
                   <button
                     type="button"
-                    className={`acct-seg-btn${addEntityKind === "account" ? " is-active" : ""}`}
+                    className={`seg-btn${addEntityKind === "account" ? " is-active" : ""}`}
                     onClick={() => {
                       setAddEntityKind("account");
                       setAddErr("");
@@ -1681,7 +1681,7 @@ export function AccountsSettingsTab({
                   </button>
                   <button
                     type="button"
-                    className={`acct-seg-btn${addEntityKind === "provider" ? " is-active" : ""}`}
+                    className={`seg-btn${addEntityKind === "provider" ? " is-active" : ""}`}
                     onClick={() => {
                       void cancelAddFlow();
                       setAddFlow(null);
@@ -1739,11 +1739,11 @@ export function AccountsSettingsTab({
               )}
 
               {/* Dynamic add-mode tabs for the selected CLI */}
-              <div className="acct-seg">
+              <div className="seg seg-full">
                 {addCap?.canOAuthAdd && (
                   <button
                     type="button"
-                    className={`acct-seg-btn${addMode === "oauth" ? " is-active" : ""}`}
+                    className={`seg-btn${addMode === "oauth" ? " is-active" : ""}`}
                     onClick={() => {
                       setAddMode("oauth");
                       setAddErr("");
@@ -1755,7 +1755,7 @@ export function AccountsSettingsTab({
                 {addCap?.canTokenAdd && (
                   <button
                     type="button"
-                    className={`acct-seg-btn${addMode === "token" ? " is-active" : ""}`}
+                    className={`seg-btn${addMode === "token" ? " is-active" : ""}`}
                     onClick={() => {
                       void cancelAddFlow();
                       setAddFlow(null);
@@ -1768,7 +1768,7 @@ export function AccountsSettingsTab({
                 )}
                 <button
                   type="button"
-                  className={`acct-seg-btn${addMode === "import" ? " is-active" : ""}`}
+                  className={`seg-btn${addMode === "import" ? " is-active" : ""}`}
                   onClick={() => {
                     void cancelAddFlow();
                     setAddFlow(null);
