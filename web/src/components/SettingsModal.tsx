@@ -134,6 +134,7 @@ interface SettingsModalProps {
   initialProvider?: import("../lib/api").ProviderFocus;
   initialTab?: SettingsTab;
   initialPluginId?: string;
+  initialMemberId?: string;
   initialFocusMemberAdd?: boolean;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
@@ -191,6 +192,7 @@ export function SettingsModal({
   initialProvider,
   initialTab = "general",
   initialPluginId,
+  initialMemberId,
   initialFocusMemberAdd = false,
   harnessesRefreshTick = 0,
   onChangeTheme,
@@ -250,7 +252,7 @@ export function SettingsModal({
   const [scanFeedback, setScanFeedback] = useState("");
 
   // Plan C Master-Detail member state + popovers
-  const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
+  const [selectedId, setSelectedId] = useState<string>(() => initialMemberId ?? agents[0]?.id ?? "");
   const [memberDetailTab, setMemberDetailTab] = useState<"config" | "profile">("config");
   const [draft, setDraft] = useState<Agent | null>(null);
   const [aliasesText, setAliasesText] = useState("");
@@ -1165,6 +1167,7 @@ export function SettingsModal({
                           key={a.id}
                           type="button"
                           data-member-row-id={a.id}
+                          autoFocus={initialMemberId === a.id}
                           className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!isAgentReady(a) ? " is-dim" : ""}${isDragging ? " is-dragging" : ""}${dragState && !isDragging ? " is-reordering" : ""}${displayedAgents.length > 1 ? " is-draggable" : ""}`}
                           style={
                             translateY !== 0

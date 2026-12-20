@@ -420,6 +420,7 @@ export function App() {
     setSettingsInitialTab("plugins");
     setSettingsOpen(true);
   };
+  const [settingsMemberId, setSettingsMemberId] = useState<string>();
   const [settingsFocusMemberAdd, setSettingsFocusMemberAdd] = useState(false);
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState,
@@ -1001,9 +1002,10 @@ export function App() {
     setMemoryFocusTick((n) => n + 1);
     openDataView();
   }, [openDataView]);
-  const openMemberSettings = useCallback(() => {
+  const openMemberSettings = useCallback((id?: string) => {
+    setSettingsMemberId(id);
     setSettingsInitialTab("members");
-    setSettingsFocusMemberAdd(true);
+    setSettingsFocusMemberAdd(!id);
     setSettingsOpen(true);
   }, []);
 
@@ -2713,7 +2715,7 @@ export function App() {
             onMemorySettingsConsumed={() => setMemorySettingsTick(0)}
             memoryFocusTick={memoryFocusTick}
             onMemoryFocusConsumed={consumeMemoryFocus}
-            onOpenMemberSettings={openMemberSettings}
+            onOpenMemberSettings={() => openMemberSettings()}
           />
         ) : usageOpen ? (
           <UsagePage
@@ -3267,6 +3269,7 @@ export function App() {
           initialTab={settingsInitialTab}
           initialProvider={settingsInitialTab === "accounts" ? settingsProvider : undefined}
           initialPluginId={settingsInitialTab === "plugins" ? settingsPluginId : undefined}
+          initialMemberId={settingsMemberId}
           initialFocusMemberAdd={settingsFocusMemberAdd}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
@@ -3283,7 +3286,7 @@ export function App() {
           onOpenCompanionSettings={handleOpenCompanionSettings}
           onFeedbackOpenTopic={handleFeedbackOpenTopic}
           onFeedbackCreateAnalysisTopic={handleFeedbackCreateAnalysisTopic}
-          onClose={() => { setSettingsOpen(false); setSettingsProvider(undefined); setSettingsFocusMemberAdd(false); }}
+          onClose={() => { setSettingsOpen(false); setSettingsProvider(undefined); setSettingsMemberId(undefined); setSettingsFocusMemberAdd(false); }}
         />
       )}
 

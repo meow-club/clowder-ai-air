@@ -90,8 +90,13 @@ func TestTopicGroupSuggestReadOnly(t *testing.T) {
 				t.Errorf("not stripped: %s", key)
 			}
 		}
-		var in struct{ Topics []groupCandidate }
-		if json.Unmarshal([]byte(req.Prompt), &in) != nil || len(in.Topics) != 1 || in.Topics[0].ID != topic.ID {
+		var in struct {
+			Topics []struct {
+				I int
+				T string
+			}
+		}
+		if json.Unmarshal([]byte(req.Prompt), &in) != nil || len(in.Topics) != 1 || in.Topics[0].I != 1 || in.Topics[0].T != topic.Title {
 			t.Error(req.Prompt)
 		}
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"assignments":[{"topicId":"` + topic.ID + `","groupName":"Release"}]}`})
@@ -174,4 +179,138 @@ func TestTopicGroupExistingAndEmpty(t *testing.T) {
 	if otherGroup(nil, "en") != "Other" || otherGroup([]string{"其他"}, "en") != "其他" || otherGroup([]string{"Other"}, "zh") != "Other" {
 		t.Fatal("fallback")
 	}
+}
+
+func TestSuggestBatches(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "groups.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	p, err := st.EnsureProject(ctx, "project", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 75 {
+		if _, err := st.CreateTopic(ctx, store.Topic{Title: fmt.Sprint("Title ", i)}, []string{p.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"heavy", "plain"} {
+		effort := ""
+		if id == "heavy" {
+			effort = "high"
+		}
+		if _, err := st.CreateAgent(ctx, store.Agent{ID: id, Name: id, DisplayName: id, Adapter: "mock", Model: "test", Available: true, ReasoningEffort: effort}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := runtime.NewDefaultRegistry()
+	mock := runtime.NewMockRunner()
+	reg.Register("mock", mock)
+	srv := New(st, engine.New(st, reg), reg)
+	defer srv.Close()
+	srv.harnessesCache = []runtime.DetectedHarness{{ID: "mock", ModelOptions: []runtime.ModelOption{{ID: "test", EffortLevels: []string{"minimal", "high"}}}}}
+	started, stopped := make(chan struct{}, 3), make(chan struct{}, 3)
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		var in struct {
+			Topics    []struct{ I int }
+			Groups    []string
+			MaxGroups int
+		}
+		if err := json.Unmarshal([]byte(req.Prompt), &in); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.AgentID == "heavy" && req.ReasoningEffort != "minimal" || req.AgentID == "plain" && req.ReasoningEffort != "" {
+			t.Errorf("unexpected effort %q", req.ReasoningEffort)
+		}
+		if len(in.Topics) == 38 && req.AgentID == "plain" {
+			started <- struct{}{}
+			<-ctx.Done()
+			stopped <- struct{}{}
+			return
+		}
+		if len(in.Topics) == 37 {
+			if !slices.Contains(in.Groups, "Release") || in.MaxGroups >= 8 {
+				t.Error(req.Prompt)
+			}
+			if req.AgentID == "heavy" {
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "bad"})
+				return
+			}
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"groups":[{"name":"Release","ids":[1,1,99]}]}`})
+	}
+	call := func(path, body string) suggestResult {
+		method := "POST"
+		if path == "status" {
+			method = "GET"
+		}
+		r := httptest.NewRequest(method, "/api/v1/projects/"+p.ID+"/topic-groups/suggest/"+path, strings.NewReader(body))
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		var v suggestResult
+		if w.Code >= 300 || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatal(w.Code, w.Body)
+		}
+		return v
+	}
+	wait := func() suggestResult {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			v := call("status", "")
+			if v.Status != "running" {
+				return v
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("task did not settle")
+		return suggestResult{}
+	}
+	first := call("start", `{"agentId":"heavy"}`)
+	if v := first; v.RunID == "" || v.ETA != nil || v.Status != "running" {
+		t.Fatal(v)
+	}
+	if v := wait(); v.Status != "partial_error" || v.Processed != 38 || len(v.Rows) != 38 || v.ETA != nil || v.Code != "parse_failed" {
+		t.Fatal(v)
+	}
+	if next := call("start", `{"agentId":"plain","resume":true}`); next.RunID == first.RunID {
+		t.Fatal("resume reused run ID")
+	}
+	if v := wait(); v.Status != "done" || len(v.Rows) != 75 || v.Processed != 75 {
+		t.Fatal(v)
+	}
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/projects/"+p.ID+"/topic-groups/apply", strings.NewReader(`{"addGroups":["Release"]}`)))
+	if w.Code != 200 || call("status", "").Status != "idle" {
+		t.Fatal(w.Code, w.Body)
+	}
+	srv.engine.SetBeforeRunHook(func(context.Context, store.Agent) (engine.TurnAccountBinding, error) {
+		return engine.TurnAccountBinding{}, errors.New("binding failed token=secret123")
+	})
+	call("start", `{"agentId":"heavy"}`)
+	if v := wait(); v.Code != "auth_or_quota" || !strings.Contains(v.Detail, "binding failed") || strings.Contains(v.Detail, "secret123") {
+		t.Fatal(v.Code, v.Detail)
+	}
+	srv.engine.SetBeforeRunHook(nil)
+	receive := func(ch chan struct{}) {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("runner signal missing")
+		}
+	}
+	start := func() { call("start", `{"agentId":"plain"}`); receive(started) }
+	start()
+	start()
+	receive(stopped)
+	if v := call("cancel", ""); v.Status != "canceled" {
+		t.Fatal(v)
+	}
+	receive(stopped)
+	start()
+	srv.Close()
+	receive(stopped)
 }

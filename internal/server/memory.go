@@ -133,8 +133,10 @@ func (s *Server) completeMemory(ctx context.Context, agentID, systemPrompt, user
 	return s.isolatedCompletion(ctx, agent, systemPrompt, userPrompt, nil)
 }
 
+var errIsolatedAccount = errors.New("prepare isolated account")
+
 // isolatedCompletion uses an empty workdir and strips inherited workspace and topic access.
-func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, systemPrompt, userPrompt string, extraEnv map[string]string) (string, error) {
+func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, systemPrompt, userPrompt string, extraEnv map[string]string, hooks ...func(runtime.Event)) (string, error) {
 	runner, err := s.runners.Get(agent.Adapter)
 	if err != nil {
 		return "", fmt.Errorf("isolated agent runner: %w", err)
@@ -143,7 +145,7 @@ func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, syst
 	if s.engine != nil {
 		binding, err := s.engine.ResolveTurnAccountBinding(ctx, agent)
 		if err != nil {
-			return "", fmt.Errorf("prepare isolated account: %w", err)
+			return "", fmt.Errorf("%w: %w", errIsolatedAccount, err)
 		}
 		if binding != nil {
 			env := make(map[string]string, len(extraEnv)+len(binding.ExtraEnv))
@@ -186,6 +188,9 @@ func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, syst
 					return text, nil
 				}
 				return "", errors.New("isolated agent returned no text")
+			}
+			for _, hook := range hooks {
+				hook(ev)
 			}
 			if ev.Kind == runtime.EventTextDelta {
 				out.WriteString(ev.Text)

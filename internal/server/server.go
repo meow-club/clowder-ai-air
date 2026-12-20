@@ -74,6 +74,9 @@ type Server struct {
 	version       string
 
 	commonsMu           sync.Mutex
+	suggestMu           sync.Mutex
+	suggestTasks        map[string]*suggestTask
+	suggestClosed       bool
 	commonsPathOverride string
 	commonsWatcher      *commonsWatcher
 
@@ -296,6 +299,7 @@ func (s *Server) StopScheduler() {
 // and long-lived SSE / WebSocket streams disconnect cleanly to reconnect to the successor.
 func (s *Server) SetDraining() {
 	s.draining.Store(true)
+	s.stopSuggestions()
 	s.closeMemory()
 	s.StopScheduler()
 	s.StopStreams()
@@ -320,6 +324,7 @@ func (s *Server) StopStreams() {
 }
 
 func (s *Server) Close() error {
+	s.stopSuggestions()
 	if s.storage != nil {
 		s.storage.Close()
 	}
@@ -490,6 +495,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/projects/{id}/topic-groups", s.handleTopicGroups)
 	s.mux.HandleFunc("DELETE /api/v1/projects/{id}/topic-groups", s.handleTopicGroups)
 	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/suggest", s.suggestTopicGroups)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/suggest/start", s.suggestTopicGroups)
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/topic-groups/suggest/status", s.suggestionStatus)
+	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/suggest/cancel", s.suggestionStatus)
 	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/apply", s.handleTopicGroups)
 	s.mux.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
 
