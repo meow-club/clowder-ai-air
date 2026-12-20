@@ -1,3 +1,4 @@
+import type { OpenWork } from "./MessageWorkCard";
 import { InboxFeedback, ApprovalWorks, ApprovalPreview } from "./ApprovalWorks";
 import type { WorkCardRef } from "../lib/api";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -19,6 +20,7 @@ type Props = (
   | { hostId: string; hostName?: string; onFillComposer?: never }
   | { hostId?: never; hostName?: never; onFillComposer?: (text: string) => void }
 ) & {
+  onOpenWork?: OpenWork;
   approval: Approval;
   agents: Agent[];
   onResolve: (
@@ -31,7 +33,7 @@ export function InlineApprovalCard(props: Props) {
   return <ApprovalCard key={props.approval.id} {...props} />;
 }
 
-function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillComposer }: Props) {
+function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillComposer, onOpenWork }: Props) {
   const [preview, setPreview] = useState<WorkCardRef | null>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const { L } = useI18n();
@@ -177,7 +179,10 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
       </div>
 
       {approval.summary && <div className="inline-apr-summary">{approval.summary}</div>}
-      <ApprovalWorks approval={approval} onOpen={setPreview} />
+      <ApprovalWorks approval={approval} onOpen={item => {
+        if (onOpenWork) onOpenWork(item.workId, item.version, item, approval.id);
+        else setPreview(item);
+      }} />
       {preview && <ApprovalPreview item={preview} agents={agents} hostId={hostId} hostName={hostName}
         onFillComposer={onFillComposer} onClose={() => setPreview(null)}
         onFeedback={isPending && approval.allowNote ? () => requestReplacement(preview) : undefined} />}

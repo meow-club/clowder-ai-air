@@ -1,9 +1,11 @@
-import type { Work, WorkKind } from "./api.ts";
+import type { Work, WorkCardRef, WorkKind } from "./api.ts";
 import { tr } from "./i18n.ts";
 import { SCENE_WIDTH_SPEC, clampPaneWidth, type StorageLike } from "./paneWidth.ts";
 
 export const WORKBENCH_STORAGE_KEY = "clowder-workbench-v1";
 export const WORKBENCH_STORAGE_VERSION = 1;
+
+export type ApprovalPin = { approvalId: string; ref: WorkCardRef };
 
 export type PreviewTab =
   // Until the detail request succeeds, a plugin may only have supplied the id.
@@ -16,6 +18,7 @@ export type PreviewTab =
       version?: number;
       slug?: string;
       kindTag?: WorkKind;
+      approvalPin?: ApprovalPin;
       pinned?: boolean;
     }
   // Unpublished visuals are session-only. Never serialize their source.
@@ -50,9 +53,10 @@ export type DocumentTab = Exclude<WorkbenchTab, PreviewTab | BrowserTab>;
 export function makeWorkCenterTab(
   work: Pick<Work, "id" | "title" | "slug" | "kind" | "latestVersion"> | string,
   version?: number,
+  approvalPin?: ApprovalPin,
 ): Extract<PreviewTab, { kind: "work" }> {
   const workId = typeof work === "string" ? work : work.id;
-  const tab = { id: `work:${workId}`, kind: "work" as const, workId };
+  const tab = { id: `work:${workId}`, kind: "work" as const, workId, ...(approvalPin && { approvalPin }) };
   return typeof work === "string"
     ? { ...tab, title: tr("作品预览", "Work preview"), version }
     : {
@@ -112,7 +116,7 @@ function sanitizeTab(raw: unknown): WorkbenchTab | null {
     if (
       !isNonEmptyString(workId) ||
       id !== `work:${workId}` ||
-      !isNonEmptyString(slug) ||
+      (!isNonEmptyString(slug) && !("approvalPin" in raw && (slug === undefined || slug === ""))) ||
       typeof version !== "number" ||
       !Number.isSafeInteger(version) ||
       version < 1 ||
@@ -120,7 +124,19 @@ function sanitizeTab(raw: unknown): WorkbenchTab | null {
     ) {
       return null;
     }
-    return { id, kind, workId, title, version, slug, kindTag, ...pinned };
+    const tab = { id, kind, workId, title, version, slug, kindTag, ...pinned } as const;
+    if (!("approvalPin" in raw)) return tab;
+    const pin = raw.approvalPin;
+    if (!isRecord(pin) || !isNonEmptyString(pin.approvalId) || !isRecord(pin.ref)) return null;
+    const ref = pin.ref;
+    if (ref.workId !== workId || ref.version !== version || ref.kind !== kindTag ||
+        !isNonEmptyString(ref.title) || (ref.agentName != null && typeof ref.agentName !== "string") ||
+        (ref.slug != null && typeof ref.slug !== "string") ||
+        (ref.fileName != null && typeof ref.fileName !== "string")) return null;
+    return { ...tab, approvalPin: { approvalId: pin.approvalId, ref: {
+      workId, version, kind: kindTag, title: ref.title, slug: ref.slug ?? "", fileName: ref.fileName ?? "",
+      ...(typeof ref.agentName === "string" && { agentName: ref.agentName }),
+    } } };
   }
   if (kind === "file") {
     if (!isNonEmptyString(raw.fileRef)) return null;
@@ -424,4 +440,12 @@ export function sceneWidthFromRatio(
   const validRatio = sanitizeWidthRatio(ratio);
   const raw = validRatio !== undefined ? vp * validRatio : SCENE_WIDTH_SPEC.defaultWidth;
   return clampPaneWidth(raw, SCENE_WIDTH_SPEC, effectiveMaxWidth);
+}
+
+export function returnToApproval(state: TopicWorkbench, overlay: boolean, tabId?: string) {
+  if (overlay) return setSceneOpen(state, false);
+  if (!tabId) return state;
+  return state.tabs.find(tab => tab.id === tabId)?.pinned
+    ? setSceneOpen(state, false)
+    : closeTab(state, tabId);
 }

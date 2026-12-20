@@ -5,6 +5,7 @@ import {
   WORKBENCH_STORAGE_KEY,
   WORKBENCH_STORAGE_VERSION,
   closeTab,
+  returnToApproval,
   isTabPinned,
   makeWorkCenterTab,
   sanitizeTopicWorkbench,
@@ -421,4 +422,33 @@ test("browser tabs are session-only even when pinned", () => {
   assert.equal(state.activeTabId, "browser:1");
   assert.doesNotMatch(storage.data.get(WORKBENCH_STORAGE_KEY)!, /private title|secret|browser:1/);
   assert.deepEqual(readTopicWorkbench("topic", storage).tabs, []);
+});
+test("approval snapshot survives resolution and storage until ordinary reopen", () => {
+  const work = { id: "wk", title: "UX", kind: "html" as const, latestVersion: 2, slug: "ux" };
+  const ref = { workId: work.id, title: work.title, kind: work.kind, version: 1, slug: "", fileName: "ux.html" };
+  const pin = { approvalId: "apr", ref };
+  const latest = makeWorkCenterTab(work);
+  const initial = upsertTab(EMPTY_TOPIC_WORKBENCH, { ...latest, pinned: true });
+  const locked = makeWorkCenterTab({ ...work, slug: "" }, 1, pin);
+  const state = upsertTab(initial, locked);
+  const mem = makeMemoryStorage();
+  writeTopicWorkbench("t", state, mem);
+  const restored = readTopicWorkbench("t", mem);
+  assert.deepEqual(restored.tabs, [{ ...locked, pinned: true }]);
+  const resolved = upsertTab(restored, makeWorkCenterTab(work, 1, locked.approvalPin));
+  assert.deepEqual(resolved.tabs, [{ ...locked, slug: "ux", pinned: true }]);
+  assert.deepEqual(upsertTab(resolved, latest).tabs, initial.tabs);
+  for (const approvalPin of [null, {}, { ref }, { ...pin, ref: { ...ref, version: 2 } }, { ...pin, ref: { ...ref, workId: "other" } }]) {
+    assert.deepEqual(sanitizeTopicWorkbench({ ...state, tabs: [{ ...latest, version: 1, approvalPin }] }).tabs, []);
+  }
+});
+
+test("inbox navigation hides overlays and returning from a failed preview respects fixed tabs", () => {
+  const state = upsertTab(EMPTY_TOPIC_WORKBENCH, makeWorkCenterTab("wk"));
+  const fixed = toggleTabPinned(state, "work:wk");
+  for (const next of [returnToApproval(fixed, true), returnToApproval(fixed, false, "work:wk")]) {
+    assert.equal(next.sceneOpen, false);
+    assert.deepEqual(next.tabs, fixed.tabs);
+  }
+  assert.deepEqual(returnToApproval(state, false, "work:wk").tabs, []);
 });

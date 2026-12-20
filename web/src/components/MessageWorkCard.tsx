@@ -5,7 +5,7 @@ import type { Locale, Work, WorkCardRef } from "../lib/api";
 import { getActiveLocale, tr, useI18n } from "../lib/i18n";
 import "./MessageWorkCard.css";
 
-export type OpenWork = (workId: string, version?: number, ref?: WorkCardRef) => void;
+export type OpenWork = (workId: string, version?: number, ref?: WorkCardRef, approvalId?: string) => void;
 
 interface MessageWorkCardProps {
   workRef: WorkCardRef;
