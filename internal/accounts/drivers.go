@@ -1,11 +1,19 @@
 package accounts
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
 	"time"
 
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 // AccountDriver encapsulates one built-in CLI harness's multi-account discovery,
@@ -73,4 +81,104 @@ func BuiltinDrivers() []AccountDriver {
 func isHarnessInstalled(spec clowderruntime.AdapterSpec) bool {
 	p, ok := clowderruntime.ResolveSpecBinary(spec)
 	return ok && p != ""
+}
+
+// --- Default path helpers for all non-Codex/Claude CLIs ---
+
+func defaultAgyTokenPath() string     { return clowderruntime.AgyTokenPath() }
+func defaultGrokHome() string         { return clowderruntime.GrokHomeDir() }
+func defaultDevinCredPath() string    { return clowderruntime.DevinCredPath() }
+func defaultKimiHome() string         { return clowderruntime.KimiHomeDir() }
+func defaultGeminiHome() string       { return clowderruntime.GeminiConfigDir() }
+func defaultDSHHome() string          { return clowderruntime.DSHHomeDir() }
+func defaultOpenCodeAuthPath() string { return clowderruntime.OpenCodeAuthPath() }
+func defaultPiAgentDir() string       { return clowderruntime.PiAgentDir() }
+
+func methodsOf(spec clowderruntime.AdapterSpec) []clowderruntime.AuthMethodSpec {
+	if spec.Auth == nil || len(spec.Auth.Methods) == 0 {
+		return nil
+	}
+	return append([]clowderruntime.AuthMethodSpec{}, spec.Auth.Methods...)
+}
+
+func shortHash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:5])
+}
+
+func convertUsageWindows(in []usage.QuotaWindow) []QuotaWindow {
+	out := make([]QuotaWindow, 0, len(in))
+	for _, w := range in {
+		out = append(out, QuotaWindow{
+			Name:        w.Name,
+			Group:       w.Group,
+			UsedPercent: w.UsedPercent,
+			SpanSeconds: w.SpanSeconds,
+			ResetsAt:    w.ResetsAt,
+			Display:     w.Display,
+		})
+	}
+	return out
+}
+
+func summarizeProviderMap(raw []byte) (label string, ok bool) {
+	var entries map[string]map[string]any
+	if json.Unmarshal(bytes.TrimSpace(raw), &entries) != nil || len(entries) == 0 {
+		return "", false
+	}
+	var provs []string
+	for k, v := range entries {
+		if len(v) > 0 {
+			provs = append(provs, k)
+		}
+	}
+	if len(provs) == 0 {
+		return "", false
+	}
+	sort.Strings(provs)
+	if len(provs) > 2 {
+		return fmt.Sprintf("%s, %s +%d", provs[0], provs[1], len(provs)-2), true
+	}
+	return strings.Join(provs, ", "), true
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func strField(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func emailIfContainsAt(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "@") {
+		return s
+	}
+	return ""
+}
+
+func envWithOverrides(extra map[string]string) []string {
+	override := map[string]bool{}
+	for k := range extra {
+		override[strings.ToUpper(k)] = true
+	}
+	out := make([]string, 0, len(os.Environ())+len(extra))
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || override[strings.ToUpper(k)] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for k, v := range extra {
+		out = append(out, k+"="+v)
+	}
+	return out
 }
