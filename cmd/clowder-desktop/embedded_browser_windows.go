@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"sort"
 	"syscall"
 	"time"
 	"unsafe"
@@ -92,22 +93,26 @@ func (t *browserTab) dispose() {
 	}
 }
 
-func (h *browserHost) evict() {
-	if len(h.tabs) < 3 {
-		return
-	}
-	var victim *browserTab
+func (h *browserHost) choices() []browserChoice {
+	var choices []browserChoice
 	for _, t := range h.tabs {
-		if t == h.active {
-			continue
+		title := t.Title
+		if title == "" {
+			title = t.URL
 		}
-		if victim == nil || victim.pinned && !t.pinned || victim.pinned == t.pinned && t.used.Before(victim.used) {
-			victim = t
+		choices = append(choices, browserChoice{t.TabID, title, t.pinned})
+	}
+	sort.Slice(choices, func(i, j int) bool {
+		a, b := choices[i], choices[j]
+		if a.Pinned != b.Pinned {
+			return !a.Pinned
 		}
+		return h.tabs[a.TabID].used.Before(h.tabs[b.TabID].used)
+	})
+	if len(choices) > 0 && !choices[0].Pinned {
+		return choices[:1]
 	}
-	if victim != nil {
-		victim.dispose()
-	}
+	return choices
 }
 
 func (h *browserHost) hide() {
@@ -165,7 +170,7 @@ func (h *browserHost) layout() error {
 		}
 		if t.ext != nil {
 			if err := t.ext.call(69); err != nil {
-				return err
+				log.Printf("WebView2 Resume: %v", err)
 			}
 		}
 		h.active = t
@@ -269,7 +274,11 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			return empty, err
 		}
 		if t == nil {
-			h.evict()
+			if len(h.tabs) >= 3 {
+				s := browserState{TabID: c.TabID, URL: u, Limit: h.choices()}
+				h.bridge.emitSSE("browser_state", s)
+				return s, nil
+			}
 			t = &browserTab{host: h, browserState: browserState{TabID: c.TabID}, used: time.Now()}
 			h.tabs[c.TabID] = t
 		}
@@ -293,10 +302,12 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			return empty, nil
 		}
 		h.view = c
-		if t != nil {
-			t.pinned = c.Pinned
-		}
 		return empty, h.layout()
+	case "stop":
+		if t == nil || t.web == nil {
+			return empty, nil
+		}
+		return t.browserState, t.web.call(43)
 	case "destroy":
 		if t != nil {
 			if t == h.active {
@@ -312,7 +323,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		t.pinned = c.Pinned
 		return t.browserState, nil
 	}
-	slot, ok := map[string]int{"reload": 31, "back": 40, "forward": 41, "stop": 43}[c.Action]
+	slot, ok := map[string]int{"reload": 31, "back": 40, "forward": 41}[c.Action]
 	if !ok || t == nil || t.web == nil {
 		return empty, fmt.Errorf("invalid browser command or missing tab")
 	}

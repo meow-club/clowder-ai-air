@@ -72,12 +72,19 @@ type wvCallback struct {
 
 var wvHandles sync.Map
 
-func retain(c *wvCallback) uintptr { return uintptr(c.refs.Add(1)) }
+func (c *wvCallback) owner() (any, *atomic.Int32) {
+	if c.options != nil {
+		return c.options, &c.options.refs
+	}
+	return c, &c.refs
+}
+func retain(c *wvCallback) uintptr { _, refs := c.owner(); return uintptr(refs.Add(1)) }
 
 func drop(c *wvCallback) uintptr {
-	n := c.refs.Add(-1)
+	root, refs := c.owner()
+	n := refs.Add(-1)
 	if n == 0 {
-		wvHandles.Delete(c)
+		wvHandles.Delete(root)
 	}
 	return uintptr(n)
 }
@@ -122,6 +129,7 @@ func callback(fn func(uintptr, *wvObject)) *wvCallback {
 }
 
 type wvOptions struct {
+	refs    atomic.Int32
 	parts   [3]*wvCallback
 	style   uint32
 	overlay atomic.Bool
@@ -153,15 +161,19 @@ var optionTables = [3][11]uintptr{
 		syscall.NewCallback(func(c *wvCallback, v uint32) uintptr { c.options.style = v; return 0 })},
 }
 
+func init() {
+	for i := range optionTables {
+		copy(optionTables[i][:3], callbackTable[:3])
+	}
+}
+
 func newOptions() *wvOptions {
 	opts := &wvOptions{style: 1} // FLUENT_OVERLAY
-	for i, t := range optionTables {
-		copy(t[:3], callbackTable[:3])
-		c := callback(nil)
-		c.table = &t
-		c.options = opts
-		opts.parts[i] = c
+	for i := range optionTables {
+		opts.parts[i] = &wvCallback{table: &optionTables[i], options: opts}
 	}
+	opts.refs.Store(1)
+	wvHandles.Store(opts, true)
 	return opts
 }
 
@@ -185,9 +197,7 @@ func createBrowserEnvironment(done func(*wvObject, bool, error)) error {
 		return err
 	}
 	opts := newOptions()
-	for _, part := range opts.parts {
-		defer drop(part)
-	}
+	defer drop(opts.parts[0])
 	cb := callback(func(hr uintptr, env *wvObject) {
 		if err := hresult(hr); err != nil {
 			done(nil, false, err)

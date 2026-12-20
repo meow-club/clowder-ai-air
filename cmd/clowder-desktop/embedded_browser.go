@@ -18,15 +18,22 @@ type browserCommand struct {
 	Width, Height      float64
 	Pinned             bool
 }
+type browserChoice struct {
+	TabID  string `json:"tabId"`
+	Title  string `json:"title"`
+	Pinned bool   `json:"pinned"`
+}
+
 type browserState struct {
-	TabID        string `json:"tabId"`
-	URL          string `json:"url"`
-	Title        string `json:"title"`
-	NavigationID uint64 `json:"navigationId"`
-	Loading      bool   `json:"loading"`
-	CanBack      bool   `json:"canBack"`
-	CanForward   bool   `json:"canForward"`
-	Error        string `json:"error,omitempty"`
+	Limit        []browserChoice `json:"limit,omitempty"`
+	TabID        string          `json:"tabId"`
+	URL          string          `json:"url"`
+	Title        string          `json:"title"`
+	NavigationID uint64          `json:"navigationId"`
+	Loading      bool            `json:"loading"`
+	CanBack      bool            `json:"canBack"`
+	CanForward   bool            `json:"canForward"`
+	Error        string          `json:"error,omitempty"`
 }
 
 func (b *desktopBridge) browserCommand(w http.ResponseWriter, r *http.Request) {

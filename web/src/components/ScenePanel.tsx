@@ -978,7 +978,7 @@ export function ScenePanel({
     >
       {!(expanded && isViewingTab) && resizer}
       {/* Row 1: Unified Workbench Tabs + Compact Browse Nav (or full Browse Tabs when no tabs open) */}
-      <div className="scene-head">
+      <div className="scene-head" data-native-tooltip={activeWorkbenchTab?.kind === "browser" || undefined}>
         {hasWorkbenchTabs ? (
           <>
             <div

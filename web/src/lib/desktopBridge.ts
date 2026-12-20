@@ -520,6 +520,7 @@ export function triggerNativeTitlebarDoubleClick(): boolean {
 }
 
 export interface BrowserState {
+  limit?: { tabId: string; title: string; pinned: boolean }[];
   tabId: string;
   url: string;
   title: string;
@@ -584,8 +585,13 @@ function ensureSharedDesktopBridgeES(url: string): void {
   });
   for (const name of ["browser_state", "browser_key", "browser_open"] as const) {
     es.addEventListener(name, (event) => {
-      const data = JSON.parse((event as MessageEvent<string>).data);
-      for (const sub of desktopBridgeSubs) sub[name]?.(data);
+      try {
+        const data = JSON.parse((event as MessageEvent<string>).data);
+        if (!data || typeof data.tabId !== "string") return;
+        for (const sub of desktopBridgeSubs) sub[name]?.(data);
+      } catch (err) {
+        console.warn("Invalid desktop browser event", err);
+      }
     });
   }
 

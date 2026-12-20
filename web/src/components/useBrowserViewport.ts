@@ -4,7 +4,7 @@ import { overlapsBrowser } from "../lib/browserViewport";
 
 let seq = Date.now() * 1000;
 
-export function useBrowserViewport(tabId: string, pinned: boolean, enabled: boolean, fail: (e: Error) => void) {
+export function useBrowserViewport(tabId: string, enabled: boolean, fail: (e: Error) => void) {
   const slot = useRef<HTMLDivElement>(null);
   const [covered, setCovered] = useState(false);
   useLayoutEffect(() => {
@@ -40,7 +40,7 @@ export function useBrowserViewport(tabId: string, pinned: boolean, enabled: bool
       if (previous === key) return;
       previous = key;
       void browserCommand(blocked ? "hide" : "present", tabId, {
-        seq: ++seq, rect, width: innerWidth, height: innerHeight, pinned,
+        seq: ++seq, rect, width: innerWidth, height: innerHeight,
       }).catch(fail);
     }
     function schedule() { if (!frame) frame = requestAnimationFrame(sync); }
@@ -74,6 +74,6 @@ export function useBrowserViewport(tabId: string, pinned: boolean, enabled: bool
       body.style.removeProperty("--browser-toast-right");
       void browserCommand("hide", tabId, { seq: ++seq }).catch(console.error);
     };
-  }, [tabId, pinned, enabled, fail]);
+  }, [tabId, enabled, fail]);
   return { slot, covered };
 }

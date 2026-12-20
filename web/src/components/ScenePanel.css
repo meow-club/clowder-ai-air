@@ -188,7 +188,7 @@
     display: none;
   }
   .wb-tab {
-    max-width: 150px;
+    max-width: min(150px, 100%);
   }
 }
 

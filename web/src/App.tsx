@@ -716,6 +716,7 @@ export function App() {
     return map;
   }, [topicApprovals, pendingApprovals, handledApprovals]);
 
+  const [windowFixed, setWindowFixed] = useState(false);
   const [windowFocused, setWindowFocused] = useState<boolean>(() => {
     if (typeof document === "undefined") return true;
     if (isDesktopApp()) return document.visibilityState === "visible";
@@ -732,10 +733,12 @@ export function App() {
       };
       void fetchDesktopWindowState().then((st) => {
         if (!st) return;
+        setWindowFixed(st.maximised || st.fullscreen);
         nativeFocused = st.focused;
         sync();
       });
       const unsub = subscribeDesktopWindowState((st) => {
+        setWindowFixed(st.maximised || st.fullscreen);
         nativeFocused = st.focused;
         sync();
       });
@@ -3015,7 +3018,16 @@ export function App() {
                 onToggleExpanded={() => setSceneExpanded((v) => !v)}
                 activeTabContent={
                   activeWorkbenchTab?.kind === "browser" ? (
-                    <BrowserTabView key={activeWorkbenchTab.id} tab={activeWorkbenchTab}
+                    <BrowserTabView key={activeWorkbenchTab.id} tab={activeWorkbenchTab} windowFixed={windowFixed}
+                      onReleased={id => {
+                        for (const [topic, state] of Object.entries(workbenchByTopicRef.current)) {
+                          const tab = state.tabs.find(t => t.id === id);
+                          if (tab?.kind === "browser") {
+                            applyTopicWorkbench(topic, curr => closeTab(tab.pinned ? toggleTabPinned(curr, id) : curr, id));
+                            break;
+                          }
+                        }
+                      }}
                       onQuote={(url, title) => quoteInlineInChatRef.current(formatQuickBrowserQuote(url, title))} />
                   ) : activeWorkbenchTab?.kind === "work" ? (
                     <WorkPreviewSurface
