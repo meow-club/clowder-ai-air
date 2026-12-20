@@ -67,6 +67,13 @@ function walkHastNormalizeFileHrefs(node: HastLikeNode | null | undefined): void
       node.properties.href = normalizeLocalFileHrefForSanitize(node.properties.href);
     } else if (node.tagName === "img" && typeof node.properties.src === "string") {
       node.properties.src = normalizeLocalFileHrefForSanitize(node.properties.src);
+    } else if (node.tagName === "video") {
+      if (typeof node.properties.src === "string") {
+        node.properties.src = normalizeLocalFileHrefForSanitize(node.properties.src);
+      }
+      if (typeof node.properties.poster === "string") {
+        node.properties.poster = normalizeLocalFileHrefForSanitize(node.properties.poster);
+      }
     } else if (node.tagName === "source" && typeof node.properties.srcSet === "string") {
       node.properties.srcSet = node.properties.srcSet
         .split(/(?<=\s\d+(?:\.\d+)?[wx])\s*,\s*|\s*,\s+/)

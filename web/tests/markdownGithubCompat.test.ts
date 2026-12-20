@@ -10,6 +10,7 @@ import {
   resolveImageSrcSet,
   type HastLikeNode,
 } from "../src/components/markdown/githubCompat.ts";
+import { preprocessMarkdown } from "../src/components/markdown/preprocess.ts";
 import { rehypeNormalizeLocalFileHrefs } from "../src/lib/fileRef.ts";
 
 test("githubHeadingSlug matches GitHub slug rules for CJK, punctuation, and ASCII", () => {
@@ -170,4 +171,120 @@ test("MarkdownContent and markdown.css preserve GitHub HTML layout primitives", 
   assert.match(css, /\.md-img\s*\{[^}]*display:\s*inline-block;/s, ".md-img must default to inline-block for badge rows and centered paragraphs");
   assert.match(css, /\.md-root\s+\[align="center"\]/, "markdown.css must support HTML align=center");
   assert.match(css, /\.md-root\s+\.sr-only\s*\{/, "markdown.css must define .sr-only for GFM footnotes heading");
+  assert.doesNotMatch(
+    css,
+    /\.md-root\s+li\.task-list-item\s*\{[^}]*display:\s*flex/s,
+    "nested task lists must not use row flex layout on li.task-list-item",
+  );
+  assert.match(css, /\.md-root\s+th\s*\{/, "markdown.css must style table headers even without <thead>");
+  assert.match(css, /\.md-root\s+th:has\(img,\s*picture\)/, "media table cells must relax max-width cap");
+  assert.match(css, /\.md-root\s+dl\s*\{/, "markdown.css must style <dl>/<dt>/<dd>");
+});
+
+test("preprocessMarkdown extracts valid leading YAML frontmatter without swallowing horizontal rules", () => {
+  const skillDoc = [
+    "---",
+    "name: my-skill",
+    "description: |",
+    "  First line",
+    "  Second line",
+    "tags:",
+    "  - ai",
+    "  - markdown",
+    "---",
+    "",
+    "# 正文标题",
+  ].join("\n");
+
+  const res = preprocessMarkdown(skillDoc);
+  assert.equal(res.segments.length, 2);
+  assert.equal(res.segments[0].kind, "frontmatter");
+  if (res.segments[0].kind === "frontmatter") {
+    assert.deepEqual(
+      res.segments[0].entries.map((e) => e.key),
+      ["name", "description", "tags"],
+    );
+    assert.equal(res.segments[0].entries[0].value, "my-skill");
+    assert.equal(res.segments[0].entries[1].value, "First line\nSecond line");
+    assert.equal(res.segments[0].entries[2].value, "• ai\n• markdown");
+  }
+  assert.equal(res.segments[1].kind, "markdown");
+  if (res.segments[1].kind === "markdown") {
+    assert.equal(res.segments[1].text.trim(), "# 正文标题");
+  }
+
+  // Plain prose separated by `---` horizontal rules must NOT be treated as frontmatter.
+  const hrDoc = "---\n\n第一段普通中文\n\n---\n\n第二段";
+  const hrRes = preprocessMarkdown(hrDoc);
+  assert.equal(hrRes.segments.length, 1);
+  assert.equal(hrRes.segments[0].kind, "markdown");
+});
+
+test("preprocessMarkdown guards currency and env-var dollars while keeping real inline math", () => {
+  const mdText = (raw: string) =>
+    preprocessMarkdown(raw)
+      .segments.filter((s) => s.kind === "markdown")
+      .map((s) => s.text)
+      .join("\n");
+
+  // Currencies & env vars escaped so remark-math won't hijack prose
+  assert.equal(
+    mdText("这个方案只要 $10，比之前的 $20 便宜一半。"),
+    "这个方案只要 \\$10，比之前的 \\$20 便宜一半。",
+  );
+  assert.equal(mdText("预算 $100-$200 之间"), "预算 \\$100-\\$200 之间");
+  assert.equal(mdText("检查 $HOME 和 $PATH 变量"), "检查 \\$HOME 和 \\$PATH 变量");
+  assert.equal(mdText("路径 $HOME:$PATH"), "路径 \\$HOME:\\$PATH");
+
+  // Mixed currency + real inline math on the same line
+  assert.equal(
+    mdText("这套方案只要 $10，复杂度仍是 $O(n \\log n)$。"),
+    "这套方案只要 \\$10，复杂度仍是 $O(n \\log n)$。",
+  );
+
+  // Valid inline & display math untouched
+  assert.equal(mdText("设$x=1$，则$y=2x+1$。"), "设$x=1$，则$y=2x+1$。");
+  assert.equal(mdText("公式 $\\text{总价} = 10$ 成立"), "公式 $\\text{总价} = 10$ 成立");
+  assert.equal(mdText("反引号 `$10` 和 `$20` 不动"), "反引号 `$10` 和 `$20` 不动");
+});
+
+test("preprocessMarkdown preserves blockquote prefixes around \\[...\\] display math", () => {
+  const input = "> 推导如下：\n> \\[a^2 + b^2 = c^2\\]\n> 证毕。";
+  const out = preprocessMarkdown(input).segments[0];
+  assert.equal(out.kind, "markdown");
+  if (out.kind === "markdown") {
+    assert.equal(out.text, "> 推导如下：\n> $$\n> a^2 + b^2 = c^2\n> $$\n> 证毕。");
+  }
+});
+
+test("rehypeNormalizeLocalFileHrefs normalizes Windows paths on <video src/poster>", () => {
+  const tree: HastLikeNode = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "video",
+        properties: {
+          src: "C:\\demo\\clip.mp4",
+          poster: "C:\\demo\\cover.png",
+        },
+      },
+    ],
+  };
+  rehypeNormalizeLocalFileHrefs()(tree);
+  assert.equal(tree.children?.[0].properties?.src, "file:///C:/demo/clip.mp4");
+  assert.equal(tree.children?.[0].properties?.poster, "file:///C:/demo/cover.png");
+});
+
+test("document readers disable chat @mention decoration and CodeBlock registers extra dev languages", () => {
+  const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../src/components");
+  const centerViewer = fs.readFileSync(path.join(rootDir, "CenterTabViewer.tsx"), "utf8");
+  const workPreview = fs.readFileSync(path.join(rootDir, "WorkPreviewSurface.tsx"), "utf8");
+  const codeBlock = fs.readFileSync(path.join(rootDir, "markdown/CodeBlock.tsx"), "utf8");
+
+  assert.match(centerViewer, /<MarkdownContent[\s\S]*?disableMentions/);
+  assert.match(workPreview, /<MarkdownContent[\s\S]*?disableMentions/);
+  for (const lang of ["dockerfile", "protobuf", "powershell", "nginx", "nix", "latex"]) {
+    assert.match(codeBlock, new RegExp(`registerLanguage\\("${lang}"`), `CodeBlock must register ${lang}`);
+  }
 });

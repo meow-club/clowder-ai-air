@@ -1083,7 +1083,7 @@ export function WorkPreviewSurface({
               <MarkdownContent
                 content={textContent ?? ""}
                 topicId={work.topicId || ""}
-                agents={agents}
+                disableMentions
               />
             </div>
           ) : (

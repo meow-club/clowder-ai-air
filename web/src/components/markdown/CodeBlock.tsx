@@ -1,5 +1,15 @@
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
+import cmakeLang from "highlight.js/lib/languages/cmake";
+import dartLang from "highlight.js/lib/languages/dart";
+import dockerfileLang from "highlight.js/lib/languages/dockerfile";
+import elixirLang from "highlight.js/lib/languages/elixir";
+import httpLang from "highlight.js/lib/languages/http";
+import latexLang from "highlight.js/lib/languages/latex";
+import nginxLang from "highlight.js/lib/languages/nginx";
+import nixLang from "highlight.js/lib/languages/nix";
+import powershellLang from "highlight.js/lib/languages/powershell";
+import protobufLang from "highlight.js/lib/languages/protobuf";
 import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, Eye, Maximize2 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../../lib/i18n";
@@ -7,6 +17,17 @@ import { HtmlVisualFrame } from "./HtmlVisualFrame";
 import { ZoomableLightbox } from "./MediaLightbox";
 import { MermaidBlock } from "./MermaidBlock";
 import { prepareSvgForCanvas } from "./svgNormalize";
+
+hljs.registerLanguage("cmake", cmakeLang);
+hljs.registerLanguage("dart", dartLang);
+hljs.registerLanguage("dockerfile", dockerfileLang);
+hljs.registerLanguage("elixir", elixirLang);
+hljs.registerLanguage("http", httpLang);
+hljs.registerLanguage("latex", latexLang);
+hljs.registerLanguage("nginx", nginxLang);
+hljs.registerLanguage("nix", nixLang);
+hljs.registerLanguage("powershell", powershellLang);
+hljs.registerLanguage("protobuf", protobufLang);
 
 interface CodeBlockProps {
   className?: string;
