@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -110,5 +112,50 @@ func TestWorktreeBranchMovedOrDetached(t *testing.T) {
 	finishBranch(ctx, repo, "main", w, &storage.BranchResult{})
 	if ref, err := runGit(ctx, repo, "rev-parse", "refs/heads/feature"); err != nil || string(ref) != string(newHead) {
 		t.Fatal(string(ref), err)
+	}
+}
+
+func TestWorktreeMixedRemovalRechecksActivity(t *testing.T) {
+	ctx := t.Context()
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "-b", "main")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+	mustRunGit(t, repo, "remote", "add", "origin", "git@github.com:meow-club/clowder-ai-air.git")
+	paths := []string{}
+	for _, name := range []string{"busy", "idle", "squash"} {
+		path := filepath.Join(t.TempDir(), name)
+		mustRunGit(t, repo, "worktree", "add", "-b", name, path)
+		paths = append(paths, canonicalPath(path))
+	}
+	mustRunGit(t, paths[2], "commit", "--allow-empty", "-m", "feature")
+	mustRunGit(t, repo, "config", "branch.idle.description", "cleanup")
+	ins, err := new(Server).prepareRepos(ctx, []store.Project{{ID: "p", Path: repo}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live []engine.WorktreeAgentSignal
+	ins.signals = func() ([]engine.WorktreeAgentSignal, error) { return live, nil }
+	v := ins.views(ctx, "", nil)[0]
+	heads := map[string]string{}
+	for _, w := range v.Worktrees {
+		if w.Branch == "squash" {
+			heads[w.Path] = w.Head
+		}
+	}
+	removed, failed, results := ins.removeTopicWorktreeBatch(ctx, v, paths, heads, func(_ context.Context, keys []storage.PRKey) storage.Verification {
+		if len(keys) == 0 {
+			t.Fatal("missing PR candidate")
+		}
+		live = []engine.WorktreeAgentSignal{{TopicID: "t", AgentID: "a", Working: true, Activity: "editing", Paths: paths[:1]}}
+		return storage.Verification{}
+	})
+	if len(removed) != 1 || len(failed) != 2 || results[0].BranchStatus != "deleted" {
+		t.Fatal(removed, failed, results)
+	}
+	if _, err := os.Stat(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repo, "config", "--get", "branch.idle.description"); err == nil {
+		t.Fatal("branch config retained")
 	}
 }

@@ -276,7 +276,10 @@
 
 .wt-verify { margin-left: auto; flex-shrink: 0; position: sticky; right: 0; background: var(--elevated); }
 
+.wt-repo-tabs small { color: var(--ink-3); }
+
 .wt-receipt, .wt-pop-error {
+  overflow-x: hidden;
   overflow-wrap: anywhere;
   max-height: 8rem;
   overflow-y: auto;

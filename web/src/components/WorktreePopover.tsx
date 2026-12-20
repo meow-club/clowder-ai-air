@@ -86,9 +86,32 @@ function usePRVerification(open: boolean, topic: Topic, selected: ProjectWorktre
   setBusyPath: (value: string | null) => void, setRemoveErr: (value: string | null) => void) {
   const { L } = useI18n();
   const request = useRef<AbortController | null>(null);
-  const [verified, setVerified] = useState<{ source: ProjectWorktrees; repo: ProjectWorktrees; hint: PRHint }>();
-  const activeRepo = verified && verified.source === selected ? verified.repo : selected;
-  useEffect(() => () => { request.current?.abort(); }, [open, selected, topic.id]);
+  const [verified, setVerified] = useState<{ repo: ProjectWorktrees; hint: PRHint }>();
+  useEffect(() => {
+    setVerified(undefined);
+    return () => { request.current?.abort(); };
+  }, [open, selected?.repoPath, topic.id]);
+
+  const activeRepo = useMemo(() => {
+    if (!verified || !selected?.github || selected.repoPath !== verified.repo.repoPath ||
+        selected.mainBranch !== verified.repo.mainBranch) return selected;
+    const proofs = new Map(verified.repo.worktrees.filter(w => w.prNumber).map(w => [w.path, w]));
+    return { ...selected, worktrees: selected.worktrees.map(w => {
+      const proof = proofs.get(w.path);
+      if (!proof || !w.head || w.head !== proof.head || w.branch !== proof.branch ||
+          w.lifecycle !== "unmerged" || w.isMain || w.prunable) return w;
+      return { ...w, lifecycle: proof.lifecycle, removable: proof.removable, prNumber: proof.prNumber };
+    }) };
+  }, [verified, selected]);
+
+  useEffect(() => {
+    if (!verified || !activeRepo) return;
+    if (!activeRepo.github || verified.repo.mainBranch !== activeRepo.mainBranch) { setVerified(undefined); return; }
+    const valid = new Set(activeRepo.worktrees.filter(w => w.prNumber).map(w => w.path));
+    if (verified.repo.worktrees.some(w => w.prNumber && !valid.has(w.path))) {
+      setVerified({ ...verified, repo: activeRepo });
+    }
+  }, [selected, activeRepo, verified]);
 
   async function verify() {
     if (!selected || request.current) return;
@@ -99,14 +122,14 @@ function usePRVerification(open: boolean, topic: Topic, selected: ProjectWorktre
     try {
       const result = await api.verifyTopicWorktrees(topic.id, selected.projectId, selected.repoPath, controller.signal);
       const repo = selectedRepository(result.repos, selected.repoPath);
-      if (!controller.signal.aborted && repo?.repoPath === selected.repoPath) setVerified({ source: selected, repo, hint: { prVerifyHint: result.prVerifyHint, prUnverifiedCount: result.prUnverifiedCount } });
+      if (!controller.signal.aborted && repo?.repoPath === selected.repoPath) setVerified({ repo, hint: { prVerifyHint: result.prVerifyHint, prUnverifiedCount: result.prUnverifiedCount } });
     } catch (err) {
       if (!controller.signal.aborted) setRemoveErr(err instanceof ApiError && err.status === 403
         ? L("仅本机支持核验", "Verify on the local desktop") : String(err));
     } finally { request.current = null; setBusyPath(null); }
   }
 
-  return { activeRepo, hint: verified?.source === selected ? verified?.hint : undefined, verify, resetVerification: () => setVerified(undefined) };
+  return { activeRepo, hint: verified?.hint, verify, resetVerification: () => setVerified(undefined) };
 }
 
 export function WorktreePopover({
@@ -290,7 +313,7 @@ export function WorktreePopover({
     setRemoveErr(null);
     try {
       const result = await onRemoveWorktrees(activeRepo.projectId, paths, verifiedHeads(derived));
-      setKept((result.results ?? []).filter(r => r.branchStatus === "kept").map(r => r.path + " · " + branchReceipt(r)));
+      setKept((result.results ?? []).filter(r => r.branchStatus === "kept").map(r => (derived.find(w => w.path === r.path)?.branch || shortenHomePath(r.path)) + " · " + branchReceipt(r)));
       setRemoveErr(result.failed.map(f => f.error).join("；") || null);
       setConfirmPath(null);
       setConfirmCleanAll(false);

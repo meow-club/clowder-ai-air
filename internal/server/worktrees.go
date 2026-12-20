@@ -545,7 +545,7 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 403, errors.New("仅本机支持核验"))
 		return
 	}
-	removed, failed, results := inspection.removeTopicWorktreeBatch(r.Context(), current, reqPaths, body.VerifiedHeads)
+	removed, failed, results := inspection.removeTopicWorktreeBatch(r.Context(), current, reqPaths, body.VerifiedHeads, verifyPRs)
 
 	// Return fresh worktree list for all attached projects.
 	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID)
@@ -592,7 +592,7 @@ type topicRemoval struct {
 	storage.BranchResult
 }
 
-func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, current projectWorktreesView, reqPaths []string, heads map[string]string) ([]string, []worktreeRemoveFailure, []topicRemoval) {
+func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, current projectWorktreesView, reqPaths []string, heads map[string]string, verify func(context.Context, []storage.PRKey) storage.Verification) ([]string, []worktreeRemoveFailure, []topicRemoval) {
 	mainPath := current.RepoPath
 	results := []topicRemoval{}
 	byCanon := map[string]worktreeEntryView{}
@@ -612,7 +612,7 @@ func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, c
 			keys = append(keys, current.prKey(wt))
 		}
 	}
-	proofs := verifyPRs(ctx, keys).Proofs
+	proofs := verify(ctx, keys).Proofs
 	pruned := false
 	for _, rawPath := range reqPaths {
 		wt, ok := byCanon[removalPathKey(rawPath)]
@@ -624,31 +624,30 @@ func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, c
 			failed = append(failed, worktreeRemoveFailure{Path: wt.Path, Error: "不能移除主仓"})
 			continue
 		}
-		if expected := heads[wt.Path]; expected != "" {
-			k := current.prKey(wt)
-			target := storage.Entry{RepoPath: current.RepoPath, ProjectID: current.ProjectID, Path: wt.Path}
-			verified := false
-			if proof, ok := proofs[k]; ok && wt.Head == expected {
-				for _, fresh := range inspection.views(ctx, "", &target) {
-					for _, candidate := range fresh.Worktrees {
-						if removalPathKey(candidate.Path) == removalPathKey(wt.Path) && candidate.Branch == wt.Branch && applyProof(ctx, fresh, &candidate, k, proof) {
-							wt = candidate
-							verified = true
-						}
-					}
-				}
-			}
-			if !verified {
-				failed = append(failed, worktreeRemoveFailure{Path: rawPath, Error: "无法重新确认合入状态，请刷新后重试"})
+		if wt.Prunable && pruned {
+			removed = append(removed, wt.Path)
+			continue
+		}
+		target := storage.Entry{RepoPath: current.RepoPath, ProjectID: current.ProjectID, Path: wt.Path}
+		expected := heads[wt.Path]
+		k := current.prKey(wt)
+		wt.Removable = false
+		for _, fresh := range inspection.views(ctx, "", &target) {
+			if fresh.MainBranch != current.MainBranch {
 				continue
+			}
+			for _, candidate := range fresh.Worktrees {
+				if removalPathKey(candidate.Path) != removalPathKey(wt.Path) || candidate.Branch != wt.Branch || candidate.Head != wt.Head || candidate.Prunable != wt.Prunable {
+					continue
+				}
+				if expected != "" && (expected != wt.Head || !applyProof(ctx, fresh, &candidate, k, proofs[k])) {
+					continue
+				}
+				wt = candidate
 			}
 		}
 		if !wt.Removable {
-			failed = append(failed, worktreeRemoveFailure{Path: wt.Path, Error: "该 worktree 仍有活跃成员或未合并改动，暂不可移除"})
-			continue
-		}
-		if wt.Prunable && pruned {
-			removed = append(removed, wt.Path)
+			failed = append(failed, worktreeRemoveFailure{Path: rawPath, Error: "无法确认工位空闲且已合入，请刷新后重试"})
 			continue
 		}
 		result := topicRemoval{Path: wt.Path}
@@ -707,7 +706,20 @@ func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeE
 			return
 		}
 	}
-	if _, err := runGit(ctx, mainPath, "update-ref", "-d", "refs/heads/"+wt.Branch, wt.Head); err != nil {
+	ref := "refs/heads/" + wt.Branch
+	if wt.PRNumber > 0 {
+		_, err = runGit(ctx, mainPath, "update-ref", "-d", ref, wt.Head)
+	} else {
+		var head []byte
+		head, err = runGit(ctx, mainPath, "rev-parse", "--verify", ref)
+		if err == nil && strings.TrimSpace(string(head)) != wt.Head {
+			err = storage.ErrUnsafe
+		}
+		if err == nil {
+			_, err = runGit(ctx, mainPath, "branch", "-d", "--", wt.Branch)
+		}
+	}
+	if err != nil {
 		branch.BranchReason = "changed_or_failed"
 		return
 	}
