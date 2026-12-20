@@ -101,6 +101,9 @@ test("InboxDrawer renders as floating portal popover and App closes it on naviga
   const drawerCss = fs.readFileSync(path.join(SRC_DIR, "components/InboxDrawer.css"), "utf8");
   const appSrc = fs.readFileSync(path.join(SRC_DIR, "App.tsx"), "utf8");
 
+  assert.doesNotMatch(drawerSrc, /ApprovalWorks|ApprovalPreview|onPreview/);
+  assert.match(drawerSrc, /onSelectEntry\(\{[^}]*topicId: entry.topicId/);
+  assert.match(drawerSrc, /onSelectEntry\(\{[^}]*topicId: a.topicId/);
   assert.match(drawerSrc, /createPortal\(/, "InboxDrawer must portal to body so it overlays without shrinking chat");
   assert.match(drawerSrc, /pointerdown/, "InboxDrawer must close on outside pointerdown");
   assert.match(drawerSrc, /e\.key === "Escape"/, "InboxDrawer must close on Escape");

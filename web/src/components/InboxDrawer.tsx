@@ -1,8 +1,7 @@
-import { ApprovalWorks } from "./ApprovalWorks";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, Bell, Check, CheckSquare, ShieldCheck, X } from "lucide-react";
-import type { Agent, Approval, Topic, WorkCardRef } from "../lib/api";
+import type { Agent, Approval, Topic } from "../lib/api";
 import {
   buildInboxPendingEntries,
   computeInboxPopoverPosition,
@@ -42,8 +41,6 @@ function formatRelativeTime(iso: string, locale?: Locale): string {
 }
 
 interface Props {
-  previewOpen: boolean;
-  onPreview: (item: WorkCardRef, approval?: Approval) => void;
   pendingApprovals: Approval[];
   handledApprovals: Approval[];
   topics: Topic[];
@@ -68,7 +65,6 @@ export function InboxDrawer({
   activeTopicId,
   activeApprovalKey,
   anchorRef,
-  previewOpen, onPreview,
   onSelectEntry,
   onDismissTopicAttention,
   onClose,
@@ -100,7 +96,6 @@ export function InboxDrawer({
   }, [anchorRef]);
 
   useEffect(() => {
-    if (previewOpen) return;
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -120,7 +115,7 @@ export function InboxDrawer({
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [anchorRef, onClose, previewOpen]);
+  }, [anchorRef, onClose]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
@@ -316,7 +311,6 @@ export function InboxDrawer({
                         {L("知晓", "Dismiss")}
                       </button>
                     )}
-                  <ApprovalWorks approval={entry.approval} onOpen={item => onPreview(item, entry.approval)} />
                 </div>
               );
             })
@@ -385,7 +379,6 @@ export function InboxDrawer({
                   <span className="inbox-item-topic">{a.topicTitle || L("未命名话题", "Untitled topic")}</span>
                 </div>
               </button>
-              <ApprovalWorks approval={a} onOpen={onPreview} />
               </div>
             );
           })

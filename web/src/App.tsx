@@ -1,4 +1,4 @@
-import { ApprovalPreview, InboxFeedback } from "./components/ApprovalWorks";
+import { InboxFeedback } from "./components/ApprovalWorks";
 import { SaveWorkProvider } from "./components/SaveWork";
 import { ExternalLinkToast } from "./components/ExternalLinkToast";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -85,6 +85,7 @@ import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
 import {
   EMPTY_TOPIC_WORKBENCH,
   closeTab,
+  returnToApproval,
   type PreviewTab,
   type WorkbenchTab,
   removeTopicWorkbench,
@@ -268,10 +269,6 @@ export function App() {
   const [friendsSnapshot, setFriendsSnapshot] = useState<FriendsSnapshot | null>(null);
   const [pluginNavKey, setPluginNavKey] = useState<string | null>(null);
   const activeSidebarSlot = usePluginSlots("sidebar_nav").find((slot) => slot.key === pluginNavKey) ?? null;
-  const [inboxWork, setInboxWork] = useState<{
-    item: import("./lib/api").WorkCardRef;
-    approval?: import("./lib/api").Approval;
-  } | null>(null);
   const [feedback, setFeedback] = useState<React.ContextType<typeof InboxFeedback>>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const inboxButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -2013,13 +2010,27 @@ export function App() {
     [activeTopicId, openWorkbenchTab],
   );
 
-  const openWorkView: OpenWork = (workId, version, ref) => {
+  const openWorkView: OpenWork = (workId, version, ref, approvalId) => {
     if (!activeTopicId) return;
     const work =
       works.find((w) => w.id === workId || w.slug === workId) ??
       (ref && { ...ref, id: workId, latestVersion: ref.version });
     // A plugin can publish before the works list refreshes. The surface owns loading and retries.
-    openWorkbenchTab(activeTopicId, makeWorkCenterTab(work ?? workId, version));
+    openWorkbenchTab(activeTopicId, makeWorkCenterTab(work ?? workId, version,
+      approvalId && ref ? { approvalId, ref } : undefined));
+  };
+
+  const approvalPin = activeWorkbenchTab?.kind === "work" ? activeWorkbenchTab.approvalPin : undefined;
+  const sourceApproval = approvalPin && approvalsById.get(approvalPin.approvalId);
+  const focusApproval = (withNote: boolean) => {
+    if (!sourceApproval || !approvalPin) return;
+    if (withNote) {
+      setFeedback({ approvalId: sourceApproval.id, item: approvalPin.ref, consume: () => setFeedback(null) });
+    }
+    setSceneExpanded(false);
+    applyTopicWorkbench(sourceApproval.topicId, curr =>
+      returnToApproval(curr, viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX, withNote ? undefined : activeWorkbenchTab?.id));
+    setFocusMessageId(sourceApproval.cardMessageId || sourceApproval.sourceMessageId || null);
   };
 
   const finishQuoteToChat = (topicId: string) => {
@@ -3047,7 +3058,11 @@ export function App() {
                       key={activeWorkbenchTab.id}
                       workId={activeWorkbenchTab.workId}
                       initialVersion={activeWorkbenchTab.version}
-                      initialWork={works.find((w) => w.id === activeWorkbenchTab.workId)}
+                      initialWork={approvalPin ? undefined : works.find((w) => w.id === activeWorkbenchTab.workId)}
+                      fallbackRef={approvalPin?.ref}
+                      onReturn={sourceApproval ? () => focusApproval(false) : undefined}
+                      onFeedback={sourceApproval?.status === "pending" && sourceApproval.allowNote
+                        ? () => focusApproval(true) : undefined}
                       agents={agents}
                       onVersionChange={(version) =>
                         applyTopicWorkbench(activeTopic.id, (curr) =>
@@ -3061,7 +3076,7 @@ export function App() {
                           : (work, version) =>
                               applyTopicWorkbench(activeTopic.id, (curr) =>
                                 curr.activeTabId === activeWorkbenchTab.id
-                                  ? upsertTab(curr, makeWorkCenterTab(work, version))
+                                  ? upsertTab(curr, makeWorkCenterTab(work, version, activeWorkbenchTab.approvalPin))
                                   : curr,
                               )
                       }
@@ -3214,7 +3229,7 @@ export function App() {
       </main>
 
       {inboxOpen && (
-        <InboxDrawer previewOpen={!!inboxWork} onPreview={(item, approval) => setInboxWork({ item, approval })}
+        <InboxDrawer
           pendingApprovals={pendingApprovals}
           handledApprovals={handledApprovals}
           topics={topics}
@@ -3225,6 +3240,9 @@ export function App() {
           onSelectEntry={(entry) => {
             setActiveInboxKey(entry.key);
             openTopicById(entry.topicId);
+            if (viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+              applyTopicWorkbench(entry.topicId, curr => returnToApproval(curr, true));
+            }
             setSceneExpanded(false);
             if (entry.focusMessageId) {
               setFocusMessageId(entry.focusMessageId);
@@ -3237,17 +3255,6 @@ export function App() {
           onClose={() => setInboxOpen(false)}
         />
       )}
-
-      {inboxWork && <ApprovalPreview item={inboxWork.item} agents={agents} onClose={() => setInboxWork(null)}
-        onFeedback={inboxWork.approval?.allowNote ? () => {
-          const a = inboxWork.approval!;
-          setFeedback({ approvalId: a.id, item: inboxWork.item, consume: () => setFeedback(null) });
-          setInboxWork(null);
-          setInboxOpen(false);
-          openTopicById(a.topicId);
-          setSceneExpanded(false);
-          setFocusMessageId(a.cardMessageId || a.sourceMessageId || null);
-        } : undefined} />}
 
       {settingsOpen && (
         <SettingsModal

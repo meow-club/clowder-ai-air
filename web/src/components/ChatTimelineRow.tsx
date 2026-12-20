@@ -826,7 +826,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           </div>
         )}
         {approval && onResolveApproval && (
-          <InlineApprovalCard onFillComposer={onFillComposer} approval={approval} agents={agents} onResolve={onResolveApproval} />
+          <InlineApprovalCard onOpenWork={onOpenWork} onFillComposer={onFillComposer} approval={approval} agents={agents} onResolve={onResolveApproval} />
         )}
         {m.decision && (
           <div
@@ -1207,7 +1207,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         )}
 
         {approval && onResolveApproval && (
-          <InlineApprovalCard onFillComposer={onFillComposer} approval={approval} agents={agents} onResolve={onResolveApproval} />
+          <InlineApprovalCard onOpenWork={onOpenWork} onFillComposer={onFillComposer} approval={approval} agents={agents} onResolve={onResolveApproval} />
         )}
         {m.decision && (
           <div className={`decision-box${m.decision.resolved ? " is-done" : ""}`}>

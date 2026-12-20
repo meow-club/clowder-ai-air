@@ -1,6 +1,7 @@
+import type { OpenWork } from "./MessageWorkCard";
 import { InboxFeedback, ApprovalWorks, ApprovalPreview } from "./ApprovalWorks";
 import type { WorkCardRef } from "../lib/api";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckSquare, Pencil, ShieldCheck, X } from "lucide-react";
 import type { Agent, Approval } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
@@ -19,6 +20,7 @@ type Props = (
   | { hostId: string; hostName?: string; onFillComposer?: never }
   | { hostId?: never; hostName?: never; onFillComposer?: (text: string) => void }
 ) & {
+  onOpenWork?: OpenWork;
   approval: Approval;
   agents: Agent[];
   onResolve: (
@@ -31,7 +33,7 @@ export function InlineApprovalCard(props: Props) {
   return <ApprovalCard key={props.approval.id} {...props} />;
 }
 
-function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillComposer }: Props) {
+function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillComposer, onOpenWork }: Props) {
   const [preview, setPreview] = useState<WorkCardRef | null>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const { L } = useI18n();
@@ -47,6 +49,17 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
   });
   const [customNote, setCustomNote] = useState("");
   const feedback = useContext(InboxFeedback);
+  useLayoutEffect(() => {
+    const el = noteRef.current;
+    if (!el) return;
+    if (!customNote) {
+      el.style.height = "";
+      return;
+    }
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [customNote]);
+
   function requestReplacement(item: WorkCardRef) {
     const name = item.title + " v" + item.version;
     const line = L("请补发《" + name + "》", "Please resend " + name);
@@ -177,7 +190,10 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
       </div>
 
       {approval.summary && <div className="inline-apr-summary">{approval.summary}</div>}
-      <ApprovalWorks approval={approval} onOpen={setPreview} />
+      <ApprovalWorks approval={approval} onOpen={item => {
+        if (onOpenWork) onOpenWork(item.workId, item.version, item, approval.id);
+        else setPreview(item);
+      }} />
       {preview && <ApprovalPreview item={preview} agents={agents} hostId={hostId} hostName={hostName}
         onFillComposer={onFillComposer} onClose={() => setPreview(null)}
         onFeedback={isPending && approval.allowNote ? () => requestReplacement(preview) : undefined} />}
@@ -241,12 +257,7 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
                   aria-label={L("补充意见或直接回复", "Comment or reply")}
                   aria-invalid={excess > 0}
                   value={customNote}
-                  onChange={(e) => {
-                    const el = e.currentTarget;
-                    setCustomNote(el.value);
-                    el.style.height = "auto";
-                    el.style.height = `${el.scrollHeight}px`;
-                  }}
+                  onChange={(e) => setCustomNote(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();

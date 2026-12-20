@@ -295,7 +295,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [workId, initialVersion, initialWork, retry, hostId, fallbackRef]);
+  }, [workId, initialVersion, initialWork, retry, hostId, fallbackRef?.workId, fallbackRef?.version]);
 
   const versions = fallbackRef
     ? work?.versions?.filter(v => v.version === initialVersion) ?? []
@@ -523,7 +523,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [work?.id, activeVer?.version, needsTextFetch, media.resolvedUrl, hostId, retry, fallbackRef]);
+  }, [work?.id, activeVer?.version, needsTextFetch, media.resolvedUrl, hostId, retry, fallbackRef?.workId, fallbackRef?.version]);
 
   const commitTitle = async () => {
     if (!work) return;
@@ -739,7 +739,7 @@ export function WorkPreviewSurface({
               ))}
             </div>
           ) : (
-            <span className="work-ver-pill">v{activeVer.version}</span>
+            <span className="work-ver-pill">{fallbackRef && L("锁定 ", "Pinned ")}v{activeVer.version}</span>
           )}
 
           {work.kind === "html" && (
