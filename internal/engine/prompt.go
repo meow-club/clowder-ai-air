@@ -107,6 +107,9 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			fmt.Fprintf(&b, "- 当前话题 ID：`%s`\n", topic.ID)
 		}
 	}
+	if goos == "windows" {
+		b.WriteString("- Windows 后台静默约束：后台命令、测试与自动化任务默认无窗且不得抢焦点。启动脚本或自建临时程序优先直接调用，或用 ProcessStartInfo（UseShellExecute=false、CreateNoWindow=true），避免 Start-Process / cmd /c start 引发黑窗闪烁或 Shell 安全弹窗；Playwright/Chrome 等默认 headless 或后台标签，GUI 压测须自隐藏窗口。未经用户明确要求不弹可见窗；遇系统安全确认或交互授权时暂停说明，严禁绕过系统安全检查。\n")
+	}
 	if cliEnabled {
 		fmt.Fprintf(&b, "- 本机 CLI：猫咖已将当前二进制目录并入 `PATH` 并注入上下文环境变量（`CLOWDER_BIN`、`CLOWDER_API_URL`、`CLOWDER_TOPIC_ID`、`CLOWDER_AGENT_ID`、`CLOWDER_DATA_PATH`）；在终端中可直接运行 `clowder ...`（或 `%s ...`）%s，完整用法随时可查 `clowder help` / `clowder <子命令> --help`。\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` 能力速览：\n")

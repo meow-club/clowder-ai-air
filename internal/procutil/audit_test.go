@@ -62,13 +62,13 @@ var allowedDynamicExecFuncs = map[string]bool{
 	"internal/updater/retire.go:LaunchDesktopBeside":     true,
 	"internal/updater/desktop.go:launchDesktopAppOS":     true,
 	"internal/server/server.go:pickLocalFolderOS":        true, // macOS/Linux branches; Windows uses native IFileOpenDialog COM
-	"internal/updater/desktop.go:buildDesktopFromSource": true, // macOS/Linux branches; Windows branch uses HideWindow
 }
 
 // TestWindowsCompatSubprocessHideAudit is a structural enforcement guard:
 // every background exec.Command / exec.CommandContext call reachable on Windows
-// must either use procutil.Command* / procutil.HideWindow or configureProcessGroup /
-// configureDetachedServer so GUI desktop builds never flash console black windows.
+// must either use procutil.Command* or pass its bound command variable to
+// procutil.HideWindow / configureProcessGroup / configureDetachedServer in the
+// same function, so GUI desktop builds never flash console black windows.
 func TestWindowsCompatSubprocessHideAudit(t *testing.T) {
 	root := repoRootDir(t)
 	fset := token.NewFileSet()
@@ -115,55 +115,224 @@ func TestWindowsCompatSubprocessHideAudit(t *testing.T) {
 
 func auditFuncExecCalls(t *testing.T, fset *token.FileSet, rel, funcName string, body *ast.BlockStmt) {
 	t.Helper()
-	var execCalls []*ast.CallExpr
-	hasHideGuard := false
+	if allowedDynamicExecFuncs[rel+":"+funcName] {
+		return
+	}
+	for _, pos := range findUnhiddenExecCalls(body) {
+		p := fset.Position(pos)
+		t.Errorf("%s:%d (%s): exec.Command* without procutil.HideWindow / procutil.Command* (will flash a console window on Windows)",
+			rel, p.Line, funcName)
+	}
+}
+
+var execHideVarGuards = map[string]bool{
+	"configureProcessGroup":   true,
+	"configureDetachedServer": true,
+}
+
+func isExecCommandCall(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == "exec" && (sel.Sel.Name == "Command" || sel.Sel.Name == "CommandContext")
+}
+
+func isExemptExecLiteral(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	nameArgIdx := 0
+	if sel.Sel.Name == "CommandContext" {
+		nameArgIdx = 1
+	}
+	if len(call.Args) <= nameArgIdx {
+		return false
+	}
+	lit, ok := call.Args[nameArgIdx].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return false
+	}
+	return nonConsoleOrUnixExecLiterals[strings.Trim(lit.Value, "\"`")]
+}
+
+// findUnhiddenExecCalls returns every exec.Command / exec.CommandContext call in
+// body that is not literal-exempt and whose bound command variable is not passed
+// to procutil.HideWindow / configureProcessGroup / configureDetachedServer in the
+// same function. Calls not assigned to a variable (for example chained directly
+// into .Run()) are reported as violations.
+func findUnhiddenExecCalls(body *ast.BlockStmt) []token.Pos {
+	guardedVars := map[string]bool{}
+	boundVars := map[*ast.CallExpr]string{}
 
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok {
+		if !ok || len(call.Args) == 0 {
 			return true
 		}
+		isGuard := false
 		switch fun := call.Fun.(type) {
 		case *ast.SelectorExpr:
-			if id, ok := fun.X.(*ast.Ident); ok {
-				if id.Name == "exec" && (fun.Sel.Name == "Command" || fun.Sel.Name == "CommandContext") {
-					execCalls = append(execCalls, call)
-				}
-				if id.Name == "procutil" && (fun.Sel.Name == "HideWindow" || fun.Sel.Name == "Command" || fun.Sel.Name == "CommandContext") {
-					hasHideGuard = true
-				}
+			if id, ok := fun.X.(*ast.Ident); ok && id.Name == "procutil" && fun.Sel.Name == "HideWindow" {
+				isGuard = true
 			}
 		case *ast.Ident:
-			if fun.Name == "configureProcessGroup" || fun.Name == "configureDetachedServer" {
-				hasHideGuard = true
+			isGuard = execHideVarGuards[fun.Name]
+		}
+		if isGuard {
+			if arg, ok := call.Args[0].(*ast.Ident); ok {
+				guardedVars[arg.Name] = true
 			}
 		}
 		return true
 	})
 
-	if len(execCalls) == 0 || hasHideGuard {
-		return
-	}
-	if allowedDynamicExecFuncs[rel+":"+funcName] {
-		return
-	}
-
-	for _, call := range execCalls {
-		nameArgIdx := 0
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "CommandContext" {
-			nameArgIdx = 1
+	ast.Inspect(body, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			return true
 		}
-		if len(call.Args) > nameArgIdx {
-			if lit, ok := call.Args[nameArgIdx].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				val := strings.Trim(lit.Value, "\"`")
-				if nonConsoleOrUnixExecLiterals[val] {
-					continue
-				}
+		for i, rhs := range assign.Rhs {
+			call, ok := rhs.(*ast.CallExpr)
+			if !ok || !isExecCommandCall(call) {
+				continue
+			}
+			if id, ok := assign.Lhs[i].(*ast.Ident); ok {
+				boundVars[call] = id.Name
 			}
 		}
-		pos := fset.Position(call.Pos())
-		t.Errorf("%s:%d (%s): exec.Command* without procutil.HideWindow / procutil.Command* (will flash a console window on Windows)",
-			rel, pos.Line, funcName)
+		return true
+	})
+
+	var violations []token.Pos
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !isExecCommandCall(call) || isExemptExecLiteral(call) {
+			return true
+		}
+		if name, ok := boundVars[call]; ok && guardedVars[name] {
+			return true
+		}
+		violations = append(violations, call.Pos())
+		return true
+	})
+	return violations
+}
+
+func TestFindUnhiddenExecCalls(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		wantBad int
+	}{
+		{
+			name: "hidden command variable passes",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func good() {
+	cmd := exec.Command("go", "version")
+	procutil.HideWindow(cmd)
+	_ = cmd
+}`,
+			wantBad: 0,
+		},
+		{
+			name: "hidden sibling does not mask bare exec.Command",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func bad() {
+	cmd1 := exec.Command("go", "version")
+	procutil.HideWindow(cmd1)
+	cmd2 := exec.Command("go", "version")
+	_ = cmd2
+}`,
+			wantBad: 1,
+		},
+		{
+			name: "procutil.Command sibling does not mask bare exec.Command",
+			src: `package sample
+import (
+	"os/exec"
+	"clowder/internal/procutil"
+)
+func bad() {
+	_ = procutil.Command("go", "version")
+	cmd2 := exec.Command("go", "version")
+	_ = cmd2
+}`,
+			wantBad: 1,
+		},
+		{
+			name: "chained exec.Command without variable flagged",
+			src: `package sample
+import "os/exec"
+func bad() {
+	_ = exec.Command("go", "version").Run()
+}`,
+			wantBad: 1,
+		},
+		{
+			name: "process group guard passes",
+			src: `package sample
+import "os/exec"
+func good() {
+	cmd := exec.Command("go", "version")
+	configureProcessGroup(cmd)
+	_ = cmd
+}`,
+			wantBad: 0,
+		},
+		{
+			name: "detached server guard passes",
+			src: `package sample
+import "os/exec"
+func good() {
+	cmd := exec.Command("go", "version")
+	configureDetachedServer(cmd)
+	_ = cmd
+}`,
+			wantBad: 0,
+		},
+		{
+			name: "exempt literal passes",
+			src: `package sample
+import "os/exec"
+func good() {
+	_ = exec.Command("launchctl", "list").Run()
+}`,
+			wantBad: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "sample.go", tc.src, 0)
+			if err != nil {
+				t.Fatalf("parse sample: %v", err)
+			}
+			var body *ast.BlockStmt
+			for _, decl := range file.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+					body = fn.Body
+					break
+				}
+			}
+			if body == nil {
+				t.Fatal("sample function not found")
+			}
+			if got := len(findUnhiddenExecCalls(body)); got != tc.wantBad {
+				t.Fatalf("findUnhiddenExecCalls = %d, want %d", got, tc.wantBad)
+			}
+		})
 	}
 }
 

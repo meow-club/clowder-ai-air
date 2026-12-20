@@ -376,7 +376,7 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
 		}
 		desktopBin := filepath.Join(tmpDir, "clowder-desktop")
-		cmd := exec.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+		cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
 		cmd.Dir = opts.RepoRoot
 		cmd.Env = append(os.Environ(),
 			"MACOSX_DEPLOYMENT_TARGET=13.0",
@@ -406,8 +406,7 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
 		}
 		desktopBin := filepath.Join(tmpDir, "clowder-desktop.exe")
-		cmd := exec.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags+" -H windowsgui", "-o", desktopBin, "./cmd/clowder-desktop")
-		procutil.HideWindow(cmd)
+		cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags+" -H windowsgui", "-o", desktopBin, "./cmd/clowder-desktop")
 		cmd.Dir = opts.RepoRoot
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		cmd.Stdout = opts.Out
@@ -432,13 +431,13 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
 		}
 		desktopBin := filepath.Join(tmpDir, "clowder-desktop")
-		cmd := exec.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+		cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
 		cmd.Dir = opts.RepoRoot
 		cmd.Stdout = opts.Out
 		cmd.Stderr = opts.Out
 		if err := cmd.Run(); err != nil {
 			// Fall back to purego build if GTK4 development headers are not installed locally.
-			cmd2 := exec.Command("go", "build", "-tags", "production,purego", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+			cmd2 := procutil.Command("go", "build", "-tags", "production,purego", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
 			cmd2.Dir = opts.RepoRoot
 			cmd2.Env = append(os.Environ(), "CGO_ENABLED=0")
 			cmd2.Stdout = opts.Out

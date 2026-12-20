@@ -67,6 +67,9 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 			fmt.Fprintf(&b, "- Current topic ID: `%s`\n", topic.ID)
 		}
 	}
+	if goos == "windows" {
+		b.WriteString("- Windows silent-background rule: Keep background commands, tests, and automation windowless and never steal focus. Launch scripts or self-built temp binaries directly or via ProcessStartInfo (UseShellExecute=false, CreateNoWindow=true) instead of Start-Process / cmd /c start to avoid console flashes or Shell security prompts; keep Playwright/Chrome headless or in background tabs and self-hide GUI benchmarks. Never open visible windows unless explicitly requested; pause and explain when OS security/auth prompts are needed, and never bypass OS security checks.\n")
+	}
 	if cliEnabled {
 		fmt.Fprintf(&b, "- Local CLI: Clowder adds its binary directory to `PATH` and injects context env vars (`CLOWDER_BIN`, `CLOWDER_API_URL`, `CLOWDER_TOPIC_ID`, `CLOWDER_AGENT_ID`, `CLOWDER_DATA_PATH`, `CLOWDER_LOCALE`). Run `clowder ...` (or `%s ...`)%s directly; check `clowder help` / `clowder <subcommand> --help` anytime.\n", cliCmd, winShellNote)
 		b.WriteString("- `clowder` quick reference:\n")

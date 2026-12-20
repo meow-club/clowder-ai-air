@@ -53,6 +53,79 @@ func TestBuildSystemPromptOSCLISyntax(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPromptWindowsSilentBackgroundRule(t *testing.T) {
+	self := store.Agent{ID: "codex", Name: "codex", DisplayName: "砚砚", Adapter: "codex", Available: true}
+	topic := store.Topic{ID: "t1", Title: "后台静默"}
+
+	cases := []struct {
+		name       string
+		goos       string
+		cliEnabled bool
+		english    bool
+		heading    string
+		rule       string
+		keywords   []string
+	}{
+		{
+			name: "zh windows with cli", goos: "windows", cliEnabled: true,
+			heading: "# 你的身份与运行环境", rule: "- Windows 后台静默约束：",
+			keywords: []string{"ProcessStartInfo", "UseShellExecute=false", "CreateNoWindow=true", "Start-Process / cmd /c start", "Playwright/Chrome", "headless", "严禁绕过系统安全检查"},
+		},
+		{
+			name: "zh windows without cli", goos: "windows", cliEnabled: false,
+			heading: "# 你的身份与运行环境", rule: "- Windows 后台静默约束：",
+			keywords: []string{"ProcessStartInfo", "headless", "严禁绕过系统安全检查"},
+		},
+		{
+			name: "en windows with cli", goos: "windows", cliEnabled: true, english: true,
+			heading: "# Identity & Runtime Environment", rule: "- Windows silent-background rule:",
+			keywords: []string{"ProcessStartInfo", "UseShellExecute=false", "CreateNoWindow=true", "Start-Process / cmd /c start", "Playwright/Chrome", "headless", "never bypass OS security checks"},
+		},
+		{
+			name: "en windows without cli", goos: "windows", cliEnabled: false, english: true,
+			heading: "# Identity & Runtime Environment", rule: "- Windows silent-background rule:",
+			keywords: []string{"ProcessStartInfo", "headless", "never bypass OS security checks"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var prompt string
+			if tc.english {
+				prompt = buildSystemPromptForOSEn(self, topic, []store.Agent{self}, tc.cliEnabled, nil, "", TopicLineageContext{}, tc.goos)
+			} else {
+				prompt = buildSystemPromptForOS(self, topic, []store.Agent{self}, tc.cliEnabled, nil, "", TopicLineageContext{}, tc.goos)
+			}
+			if got := strings.Count(prompt, tc.rule); got != 1 {
+				t.Fatalf("rule occurrence = %d, want 1", got)
+			}
+			envStart := strings.Index(prompt, tc.heading)
+			rulePos := strings.Index(prompt, tc.rule)
+			if envStart < 0 || rulePos < envStart {
+				t.Fatalf("rule not inside runtime environment section (envStart=%d rulePos=%d)", envStart, rulePos)
+			}
+			if nextSection := strings.Index(prompt[envStart+1:], "\n# "); nextSection >= 0 && envStart+1+nextSection < rulePos {
+				t.Fatalf("rule appears after runtime environment section")
+			}
+			for _, kw := range tc.keywords {
+				if !strings.Contains(prompt, kw) {
+					t.Errorf("windows prompt missing %q", kw)
+				}
+			}
+		})
+	}
+
+	for _, goos := range []string{"darwin", "linux"} {
+		zh := buildSystemPromptForOS(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, goos)
+		if strings.Contains(zh, "Windows 后台静默约束") {
+			t.Errorf("%s zh prompt should not contain Windows silent-background rule", goos)
+		}
+		en := buildSystemPromptForOSEn(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, goos)
+		if strings.Contains(en, "Windows silent-background rule") {
+			t.Errorf("%s en prompt should not contain Windows silent-background rule", goos)
+		}
+	}
+}
+
 func TestBuildSystemPromptWithFallbackInstructions(t *testing.T) {
 	self := store.Agent{ID: "codex", Name: "codex", DisplayName: "砚砚", Adapter: "codex", Available: true}
 	topic := store.Topic{ID: "t1"}
