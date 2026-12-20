@@ -4,9 +4,6 @@
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
-.storage-body > :not(.storage-empty) {
-  max-width: 720px;
-}
 .storage-body small, .storage-volumes {
   color: var(--ink-3);
   font-size: 0.89286rem;

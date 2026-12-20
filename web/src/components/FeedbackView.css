@@ -1,7 +1,6 @@
 /* 问题反馈 — compact white cards inside settings-content */
 
-.settings-body.feedback-body { padding: 20px 24px 24px; gap: 14px; }
-.settings-body.feedback-body > * { max-width: 720px; }
+.settings-body.feedback-body { padding: 18px 14px 22px 24px; gap: 14px; }
 .feedback-card { padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
 .feedback-field { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }

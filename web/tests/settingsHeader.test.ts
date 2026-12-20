@@ -101,3 +101,32 @@ test("guard: every standalone *SettingsTab.tsx and SettingsModal.tsx uses <Setti
     `Settings tabs must render the shared <SettingsHeader />:\n${missing.join("\n")}`,
   );
 });
+
+test("guard: settings tab scroll bodies fill the modal width without narrow left-pinned max-width caps", () => {
+  const settingsCssFiles = [
+    "components/SettingsModal.css",
+    "components/GeneralSettingsTab.css",
+    "components/AccountsSettingsTab.css",
+    "components/CLIToolsSettingsTab.css",
+    "components/PluginsSettingsTab.css",
+    "components/IngressSettingsTab.css",
+    "components/DevicesSettingsTab.css",
+    "components/StorageSettingsTab.css",
+    "components/FeedbackView.css",
+  ];
+  const BODY_CHILD_CAP_RE =
+    /(?:\.settings-body(?:[a-z0-9_.-]*)|\.ingress-scroll|\.storage-body|\.cli-body|\.plg-body|\.devices-scroll|\.member-detail-scroll)\s*>\s*(?:\*|:not\([^)]*\))\s*\{[^{}]*\bmax-width\s*:\s*\d+(?:\.\d+)?px/g;
+
+  const violations: string[] = [];
+  for (const rel of settingsCssFiles) {
+    const css = stripCssComments(fs.readFileSync(path.join(SRC_DIR, rel), "utf8"));
+    for (const m of css.matchAll(BODY_CHILD_CAP_RE)) {
+      violations.push(`${rel}: ${m[0].replace(/\s+/g, " ").trim()}`);
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `Settings scroll bodies must adapt fluidly to .settings-content width instead of hardcoding narrow max-width on children:\n${violations.join("\n")}`,
+  );
+});

@@ -24,10 +24,6 @@
   flex-shrink: 0;
 }
 
-.ingress-scroll > :not(.ingress-empty-stage) {
-  max-width: 720px;
-}
-
 .ingress-inline-actions {
   display: inline-flex;
   align-items: center;
