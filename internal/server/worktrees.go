@@ -13,6 +13,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -25,12 +26,13 @@ type worktreeAgentView struct {
 }
 
 type worktreeEntryView struct {
+	Browsable      bool                `json:"browsable"`
 	Path           string              `json:"path"`
 	DirName        string              `json:"dirName"`
 	Branch         string              `json:"branch"`
 	Head           string              `json:"head,omitempty"`
 	IsMain         bool                `json:"isMain"`
-	Lifecycle      string              `json:"lifecycle"` // main | working | pending | merged
+	Lifecycle      string              `json:"lifecycle"` // main | working | dirty | unmerged | merged | locked | check_failed
 	Removable      bool                `json:"removable"`
 	Prunable       bool                `json:"prunable,omitempty"`
 	TopicID        string              `json:"topicId,omitempty"`
@@ -41,6 +43,8 @@ type worktreeEntryView struct {
 }
 
 type projectWorktreesView struct {
+	RepoName    string              `json:"repoName"`
+	RepoPath    string              `json:"repoPath"`
 	ProjectID   string              `json:"projectId"`
 	ProjectName string              `json:"projectName"`
 	ProjectPath string              `json:"projectPath"`
@@ -150,10 +154,16 @@ func parseGitWorktreePorcelain(raw string) []parsedWorktree {
 }
 
 func listProjectGitWorktrees(ctx context.Context, projectPath string) (isGit bool, entries []parsedWorktree, err error) {
-	if out, gErr := runGit(ctx, projectPath, "rev-parse", "--is-inside-work-tree"); gErr != nil || strings.TrimSpace(string(out)) != "true" {
+	out, gErr := runGit(ctx, projectPath, "rev-parse", "--is-inside-work-tree")
+	if gErr != nil {
+		if _, err := os.Lstat(filepath.Join(projectPath, ".git")); !os.IsNotExist(err) {
+			return false, nil, gErr
+		}
+	}
+	if gErr != nil || strings.TrimSpace(string(out)) != "true" {
 		return false, nil, nil
 	}
-	out, gErr := runGit(ctx, projectPath, "worktree", "list", "--porcelain")
+	out, gErr = runGit(ctx, projectPath, "worktree", "list", "--porcelain")
 	if gErr != nil {
 		return true, nil, gErr
 	}
@@ -172,10 +182,6 @@ func formatAgentWorktreeActivity(displayName, rawActivity string) string {
 	return fmt.Sprintf("%s · %s", displayName, act)
 }
 
-func (s *Server) inspectProjectWorktrees(ctx context.Context, proj store.Project, currentTopicID string) projectWorktreesView {
-	return s.inspectWorktrees(ctx, proj, currentTopicID, "")
-}
-
 type worktreeAttrBucket struct {
 	agents          []worktreeAgentView
 	seenAgent       map[string]int
@@ -184,59 +190,6 @@ type worktreeAttrBucket struct {
 	topicHasWorking bool
 	isCurrent       bool
 	workingActs     []string
-}
-
-// Keep all paths for attribution, but recheck Git state only on the requested tree.
-func (s *Server) inspectWorktrees(ctx context.Context, proj store.Project, currentTopicID, onlyPath string) projectWorktreesView {
-	res := projectWorktreesView{
-		ProjectID:   proj.ID,
-		ProjectName: proj.Name,
-		ProjectPath: proj.Path,
-		Worktrees:   []worktreeEntryView{},
-	}
-
-	isGit, rawList, err := listProjectGitWorktrees(ctx, proj.Path)
-	res.IsGitRepo = isGit
-	if !isGit {
-		return res
-	}
-	if err != nil {
-		res.Error = "无法读取 Git Worktree 列表"
-		return res
-	}
-	if len(rawList) == 0 {
-		return res
-	}
-
-	var mainWT parsedWorktree
-	wtPaths := make([]string, 0, len(rawList))
-	canonByIdx := make([]string, len(rawList))
-	for i, w := range rawList {
-		if w.IsMain {
-			mainWT = w
-		}
-		canonByIdx[i] = canonicalPath(w.Path)
-		wtPaths = append(wtPaths, w.Path)
-	}
-	res.MainBranch = mainWT.Branch
-
-	var signalErr error
-	var signals []engine.WorktreeAgentSignal
-	if s.engine != nil {
-		signals, signalErr = s.engine.SnapshotWorktreeSignals(ctx, wtPaths)
-	}
-
-	buckets := attributeWorktreeSignals(rawList, canonByIdx, mainWT, signals, currentTopicID)
-	entries := make([]worktreeEntryView, 0, len(rawList))
-	for i, w := range rawList {
-		if onlyPath != "" && !w.IsMain && !procutil.SamePath(w.Path, onlyPath) {
-			continue
-		}
-		entries = append(entries, buildWorktreeEntryView(ctx, w, mainWT, buckets[i], onlyPath, signalErr))
-	}
-	sortWorktreeEntries(entries)
-	res.Worktrees = entries
-	return res
 }
 
 func attributeWorktreeSignals(
@@ -367,7 +320,6 @@ func buildWorktreeEntryView(
 	w parsedWorktree,
 	mainWT parsedWorktree,
 	b worktreeAttrBucket,
-	onlyPath string,
 	signalErr error,
 ) worktreeEntryView {
 	agents := b.agents
@@ -396,7 +348,7 @@ func buildWorktreeEntryView(
 		activity = fmt.Sprintf("%s 正在并行处理", strings.Join(names, " · "))
 	}
 
-	lifecycle, removable := classifyWorktreeLifecycle(ctx, w, mainWT, onlyPath, hasWorking, signalErr)
+	lifecycle, removable := classifyWorktreeLifecycle(ctx, w, mainWT, hasWorking, signalErr)
 	return worktreeEntryView{
 		Path:           w.Path,
 		DirName:        filepath.Base(w.Path),
@@ -418,7 +370,6 @@ func classifyWorktreeLifecycle(
 	ctx context.Context,
 	w parsedWorktree,
 	mainWT parsedWorktree,
-	onlyPath string,
 	hasWorking bool,
 	signalErr error,
 ) (string, bool) {
@@ -434,25 +385,25 @@ func classifyWorktreeLifecycle(
 	if w.Prunable {
 		return "merged", !hasWorking
 	}
-	statusOut, stErr := runGit(ctx, w.Path, "status", "--porcelain=v1", "--untracked-files=normal")
-	isClean := stErr == nil && strings.TrimSpace(string(statusOut)) == ""
+	statusOut, stErr := runGit(ctx, w.Path, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal")
+	if stErr != nil {
+		return "check_failed", false
+	}
+	if hasWorking {
+		return "working", false
+	}
+	if strings.TrimSpace(string(statusOut)) != "" {
+		return "dirty", false
+	}
 	_, mergeErr := runGit(ctx, mainWT.Path, "merge-base", "--is-ancestor", w.Head, mainWT.Head)
 	var exitErr *exec.ExitError
-	isMerged := mergeErr == nil
-	switch {
-	case stErr != nil || (!isMerged && (!errors.As(mergeErr, &exitErr) || exitErr.ExitCode() != 1)):
-		return "check_failed", false
-	case hasWorking:
-		return "working", false
-	case onlyPath != "" && !isClean:
-		return "dirty", false
-	case onlyPath != "" && !isMerged:
-		return "unmerged", false
-	case isClean && isMerged:
+	if mergeErr == nil {
 		return "merged", true
-	default:
-		return "pending", false
 	}
+	if errors.As(mergeErr, &exitErr) && exitErr.ExitCode() == 1 {
+		return "unmerged", false
+	}
+	return "check_failed", false
 }
 
 func sortWorktreeEntries(entries []worktreeEntryView) {
@@ -461,7 +412,7 @@ func sortWorktreeEntries(entries []worktreeEntryView) {
 		switch lc {
 		case "working":
 			return 0
-		case "pending":
+		case "pending", "dirty", "unmerged":
 			return 1
 		case "merged":
 			return 2
@@ -532,10 +483,7 @@ func (s *Server) handleTopicWorktrees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	repos := make([]projectWorktreesView, 0, len(tp.Projects))
-	for _, proj := range tp.Projects {
-		repos = append(repos, s.inspectProjectWorktrees(r.Context(), proj, tp.ID))
-	}
+	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
 
@@ -572,18 +520,24 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Re-inspect live state on server before removing anything.
-	current := s.inspectProjectWorktrees(r.Context(), *targetProj, tp.ID)
+	requested := removalPathKey(reqPaths[0])
+	var current projectWorktreesView
+	for _, repo := range s.inspectRepos(r.Context(), []store.Project{*targetProj}, tp.ID) {
+		for _, wt := range repo.Worktrees {
+			if removalPathKey(wt.Path) == requested {
+				current = repo
+				break
+			}
+		}
+	}
 	if !current.IsGitRepo {
 		writeErr(w, http.StatusBadRequest, errors.New("project is not a git repository"))
 		return
 	}
-	removed, failed := removeTopicWorktreeBatch(r.Context(), targetProj.Path, current, reqPaths)
+	removed, failed := removeTopicWorktreeBatch(r.Context(), current.RepoPath, current, reqPaths)
 
 	// Return fresh worktree list for all attached projects.
-	repos := make([]projectWorktreesView, 0, len(tp.Projects))
-	for _, proj := range tp.Projects {
-		repos = append(repos, s.inspectProjectWorktrees(r.Context(), proj, tp.ID))
-	}
+	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "failed": failed, "repos": repos})
 }
 
@@ -614,6 +568,14 @@ func findTopicProject(projects []store.Project, projectID string) *store.Project
 	return nil
 }
 
+// Missing (prunable) worktrees still need parent-based matching.
+func removalPathKey(path string) string {
+	if key := storage.RootKey(path); key != "" {
+		return key
+	}
+	return canonicalPath(path)
+}
+
 func removeTopicWorktreeBatch(ctx context.Context, fallbackMain string, current projectWorktreesView, reqPaths []string) ([]string, []worktreeRemoveFailure) {
 	mainPath := fallbackMain
 	byCanon := map[string]worktreeEntryView{}
@@ -621,14 +583,14 @@ func removeTopicWorktreeBatch(ctx context.Context, fallbackMain string, current 
 		if wt.IsMain {
 			mainPath = wt.Path
 		}
-		byCanon[canonicalPath(wt.Path)] = wt
+		byCanon[removalPathKey(wt.Path)] = wt
 	}
 
 	removed := []string{}
 	failed := []worktreeRemoveFailure{}
 	pruned := false
 	for _, rawPath := range reqPaths {
-		wt, ok := byCanon[canonicalPath(rawPath)]
+		wt, ok := byCanon[removalPathKey(rawPath)]
 		if !ok {
 			failed = append(failed, worktreeRemoveFailure{Path: rawPath, Error: "未找到该 worktree"})
 			continue

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { SearchField } from "./SearchField";
@@ -10,7 +10,18 @@ import { SelectField } from "./SelectField";
 import { SettingsHeader } from "./SettingsHeader";
 import "./StorageSettingsTab.css";
 
+function ScanProgress({ snapshot, update }: {
+  snapshot: StorageSnapshot;
+  update: React.Ref<(next: StorageSnapshot) => void>;
+}) {
+  const { L } = useI18n();
+  const [progress, setProgress] = useState(snapshot);
+  useImperativeHandle(update, () => setProgress, []);
+  return <span>{progress.files.toLocaleString()} {L("个文件", "files")} · {size(progress.bytes)}</span>;
+}
+
 interface Props {
+  hasProjects: boolean;
   agents: Agent[];
   onRegisterProject: (path: string) => Promise<unknown>;
   onClose: () => void;
@@ -19,7 +30,7 @@ interface Props {
   onTopic: (id: string) => void;
 }
 
-export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks, onPlugins, onTopic }: Props) {
+export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onClose, onWorks, onPlugins, onTopic }: Props) {
   const { L, t } = useI18n();
   const [snapshot, setSnapshot] = useState<StorageSnapshot>();
   const [query, setQuery] = useState("");
@@ -42,6 +53,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
     feedback.current?.focus({ preventScroll: true });
     feedback.current?.scrollIntoView({ block: "start" });
   }, [receipt, operation === "cleaning"]);
+  const progress = useRef<((next: StorageSnapshot) => void) | null>(null);
   const revision = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++revision.current;
@@ -56,8 +68,12 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
     const unsubscribe = subscribeGlobalEvents({
       onReconnect: refresh,
       onStorageScanUpdated: next => {
+        if (next.status === "scanning" && !next.entries && progress.current) {
+          progress.current(next);
+          return;
+        }
         revision.current++;
-        setSnapshot(next);
+        setSnapshot(prev => next.status === "scanning" && !next.entries && prev?.status === "scanning" ? { ...next, entries: prev.entries } : next);
       },
     });
     void refresh();
@@ -89,8 +105,8 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
   };
   const reasons: Record<string, string> = {
     ...lifecycle,
-    dirty: L("有未提交或未跟踪的文件", "Uncommitted or untracked files"),
-    unmerged: L("尚未合入主工作树", "Not merged into the main worktree"),
+    dirty: L("有未提交改动", "Uncommitted or untracked files"),
+    unmerged: L("未合并", "Not merged into the main worktree"),
     in_use: L("文件被占用，目录可能已部分移除。关闭相关程序后重新扫描", "File in use. Folder may be partially removed. Close the program and rescan"),
     remove_failed: L("移除失败，未能确定占用者。目录可能已部分移除，请重新扫描。", "Removal failed. Owner unknown. The folder may be partially removed. Rescan to check."),
   };
@@ -102,7 +118,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
     merged_worktree: L("将移除所列工作树（包括 Git 忽略的文件），并尝试删除已合入的本地分支。", "Removes the listed worktrees, including Git-ignored files, and attempts to delete merged local branches."),
   };
   const entries = (snapshot?.entries ?? []).map(e => ({
-    ...e, name: e.cleanKind === "orphan_topic_dir"
+    ...e, name: e.orphan || e.cleanKind === "orphan_topic_dir"
       ? (e.category === "works" ? L("已删除作品的遗留目录", "Deleted work files") : L("已删除话题的遗留目录", "Deleted topic files"))
       : e.group === "clowder" && e.name ? labels[e.category] + " · " + e.name : e.name || labels[e.category] || e.category,
   }));
@@ -120,14 +136,14 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
     setError("");
     try { await fn(); } catch (err) { setError(String(err)); } finally { setOperation(undefined); }
   }
-  function scan() {
+  function scan(priorityPath?: string) {
     setReceipt(undefined);
     setOnly(false);
     setQuery("");
     setGroup("");
     setExpanded([]);
     void run(async () => {
-      await api.scanStorage();
+      await api.scanStorage(priorityPath);
       await refresh();
     });
   }
@@ -151,7 +167,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
       if (snapshot?.cleanBytes === target.bytes) setOnly(false);
     }, "cleaning");
   }
-  const scanButton = <button className={hasResults ? "btn" : "btn primary"} disabled={busy} onClick={scan}>
+  const scanButton = <button className={hasResults ? "btn" : "btn primary"} disabled={busy} onClick={() => scan()}>
     <RefreshCw size={14} />{L("扫描占用", "Scan storage")}
   </button>;
   const reveal = L("在文件夹中显示", "Show in folder");
@@ -184,7 +200,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
       {receipt && <div ref={feedback} tabIndex={-1} role="status" className="storage-receipt">
         <div className="storage-line">
           <strong>{L("已移除 ", "Removed ") + receipt.removed + L(" 项，跳过 ", ", skipped ") + receipt.skipped.length + L(" 项", "")}</strong>
-          {!!receipt.skipped.length && <button className="storage-link" disabled={busy || scanning} onClick={scan}>{L("重新扫描", "Rescan")}</button>}
+          {!!receipt.skipped.length && <button className="storage-link" disabled={busy || scanning} onClick={() => scan()}>{L("重新扫描", "Rescan")}</button>}
         </div>
         {receipt.skipped.map(r => <div key={r.targetId}>
           {r.name} · {reasons[r.reason ?? ""] ?? reasons.check_failed} {r.file} {r.process} {r.pid}
@@ -196,19 +212,25 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
       {toast && <div className="storage-toast" role="status">{toast}</div>}
       {snapshot?.error && <div role="alert">{L("操作失败", "Operation failed")} · {snapshot.error}</div>}
       {snapshot?.status === "canceled" && <small>{L("已取消扫描", "Scan canceled")}</small>}
-      {scanning ? <div className="storage-empty" role="status">
+      {scanning && <div className="storage-line" role="status">
         <progress aria-label={L("正在扫描", "Scanning")} />
-        <strong>{L("正在扫描", "Scanning")} {groups.find(g => g.value === snapshot.current)?.label}</strong>
-        <span>{snapshot.files.toLocaleString()} {L("个文件", "files")} · {size(snapshot.bytes)}</span>
+        <strong>{L("正在扫描", "Scanning")}</strong>
+        <ScanProgress snapshot={snapshot} update={progress} />
         <button className="btn" disabled={busy} onClick={() => void run(async () => { await api.cancelStorage(); await refresh(); })}>{L("取消扫描", "Cancel scan")}</button>
-      </div> : !hasResults ? <div className="storage-empty">
+      </div>}
+      {!hasResults ? scanning ? null : <div className="storage-empty">
         <HardDrive size={32} />
         <strong>{L("查看本机存储占用", "Check local storage")}</strong>
         <small>{L("按需扫描猫咖数据、项目工作树和 CLI 本地目录。扫描不会删除文件。", "Scan Clowder, worktrees and CLI folders on demand. Scanning never deletes files.")}</small>
         {scanButton}
       </div> : <>
-        <div className="storage-line"><small>{L("按文件大小统计，实际占用以磁盘为准", "File sizes may differ from disk usage")}</small>{scanButton}</div>
-        {snapshot.truncated && <div role="alert">{L("扫描已截断，达到 50 万个文件或 30 秒上限，仅显示已扫描的内容。", "Partial results. Reached 500,000 files or 30 seconds.")}</div>}
+        {!scanning && <>
+        <div className="storage-line"><small>{L("按文件大小统计，实际占用以磁盘为准", "File sizes may differ from disk usage")}</small>{!snapshot.worktreeCheckFailed && scanButton}</div>
+        {snapshot.worktreeCheckFailed && <div className="storage-line" role="alert">
+          <span>{L("部分项目或 Git 仓库无法读取，工作树清单可能不完整。", "Some projects or Git repositories could not be read. The worktree list may be incomplete.")}</span>
+          <button className="storage-link" disabled={busy} onClick={() => scan()}>{L("重新扫描", "Rescan")}</button>
+        </div>}
+        {snapshot.truncated && <div role="alert">{L("大小统计已达上限，可优先统计未完成的项目。", "Partial results. Reached 500,000 files or 30 seconds.")}</div>}
         {!!snapshot.unreadableCount && <div role="alert">{L("无法读取的项目", "Unreadable items")} · {snapshot.unreadableCount}</div>}
         <div className="storage-card">
           <div className="storage-line">
@@ -224,6 +246,7 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
             {snapshot.volumes?.map(v => <span key={v.name}>{v.name} {size(v.free)} / {size(v.total)}</span>)}
           </div>
         </div>
+        </>}
         <div className="storage-filter-bar">
           <SearchField
             variant="card"
@@ -248,10 +271,10 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
         {groups.map(g => {
           if (group && group !== g.value) return null;
           const items = rows.filter(e => e.group === g.value);
-          if (!items.length) return g.value === "worktrees" && !query && !only && !snapshot.truncated
+          if (!items.length) return g.value === "worktrees" && !query && !only && !scanning && !snapshot.worktreeCheckFailed
             ? <div className="storage-line" key={g.value}>
-                <small>{L("暂无关联的 Git 项目", "No linked Git projects")}</small>
-                <button className="storage-link" onClick={() => setPicking(true)}>{L("关联项目", "Link project")}</button>
+                <small>{hasProjects ? L("关联目录及其一级子目录中未发现 Git 仓库", "No Git repositories in linked folders or their immediate children") : L("暂无关联的 Git 项目", "No linked Git projects")}</small>
+                <button className="storage-link" onClick={() => setPicking(true)}>{hasProjects ? L("重新选择目录", "Choose another folder") : L("关联项目", "Link project")}</button>
               </div> : null;
           const merged = mergedWorktrees(items);
           return <section key={g.value}>
@@ -262,33 +285,37 @@ export function StorageSettingsTab({ agents, onRegisterProject, onClose, onWorks
               </button>}
             </div>
             {g.value === "cli" && <small>{L("CLI 目录可能包含历史记录和凭证，仅供查看。", "CLI folders may contain history and credentials. Read only.")}</small>}
-            <div className="storage-list">{items.map(e => {
+            <div className="storage-list">{Array.from(storageRepos(items), ([path, list]) => <div key={path}>
+              {path && <h4 title={path}><GitBranch size={14} /> {list[0].repoName} · {list.length}</h4>}
+              {list.map(e => {
               const open = expanded.includes(e.path);
+              const active = open ? agents.filter(a => e.agentIds?.includes(a.id)) : [];
               return <div className="storage-item" key={e.path}>
-                <div className="storage-line">
+                <div className="storage-line storage-main">
                   <button className="storage-row" aria-expanded={open} onClick={() => setExpanded(open ? expanded.filter(p => p !== e.path) : [...expanded, e.path])}>
                     <ChevronRight size={14} />
-                    <span><b>{e.name}{e.lifecycle && " · " + reasons[e.lifecycle]}</b><small title={e.path}>{e.path}</small></span>
-                    {agents.filter(a => e.agentIds?.includes(a.id)).map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
-                    <b>{size(e.bytes)}</b>
+                    <span><b>{e.name}{e.lifecycle && <span className={"is-" + e.lifecycle}> · {reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
+                    <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
                   </button>
-                  <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || !!e.unreadableCount && !e.dirs}
+                  <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !!e.unreadableCount && !e.dirs}
                     onClick={() => void run(() => api.revealStorage(e.path))}><FolderOpen size={15} /></button>
-                  {e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={() => setTargets([e])}>{L("清理", "Clean")}</button>}
+                  {!scanning && canPrioritize(e) ? <button className="storage-link" disabled={busy} onClick={() => scan(e.path)}>{L("优先统计", "Prioritize")}</button> : e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={() => setTargets([e])}>{L("清理", "Clean")}</button>}
                 </div>
-                {e.topicId && <button className="storage-link" onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}
                 {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
                 {open && <div className="storage-detail">
-                  <div>{e.path}</div>
-                  <small>{reasons[e.lifecycle]} {e.files} {L("个文件", "files")} · {L("跳过", "Skipped")} {e.skippedCount}</small>
+                  {(active.length > 0 || e.topicId) && <div className="storage-line">
+                    {active.map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
+                    {e.topicId && <button className="storage-link" onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}
+                  </div>}
+                  <small>{e.files} {L("个文件", "files")} · {L("跳过", "Skipped")} {e.skippedCount}</small>
                   {e.topChildren?.map(c => <div className="storage-line" key={c.name}><span>{c.name || L("其他", "Other")}</span>{size(c.bytes)}</div>)}
-                  <div className="storage-line">
+                  {(e.category === "works" || e.category === "plugins") && <div className="storage-line">
                     {e.category === "works" && <button onClick={onWorks}>{L("前往作品库", "Open works")}</button>}
                     {e.category === "plugins" && <button onClick={onPlugins}>{L("前往插件设置", "Plugin settings")}</button>}
-                  </div>
+                  </div>}
                 </div>}
               </div>;
-            })}</div>
+            })}</div>)}</div>
           </section>;
         })}
         {!rows.length && (query || only || (group && group !== "worktrees")) && <small>{L("没有匹配的项目", "No matches")}</small>}

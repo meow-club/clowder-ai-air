@@ -138,7 +138,7 @@ func TestCleaning(t *testing.T) {
 
 func TestCancel(t *testing.T) {
 	started := make(chan struct{}, 10)
-	m := New(func(ctx context.Context, _ func(Snapshot)) (Snapshot, error) {
+	m := New(func(ctx context.Context, _ string, _ func(Snapshot)) (Snapshot, error) {
 		started <- struct{}{}
 		<-ctx.Done()
 		return Snapshot{}, ctx.Err()
@@ -148,7 +148,7 @@ func TestCancel(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 10 {
-		wg.Go(func() { m.StartScan() })
+		wg.Go(func() { m.StartScan("") })
 	}
 	wg.Wait()
 	select {
@@ -319,5 +319,85 @@ func TestAntigravityRoots(t *testing.T) {
 	v := scanRoots(t.Context(), Sources{}, entries, 100, nil)
 	if v.SkippedCount != 0 || v.Files != 1 {
 		t.Fatal(v)
+	}
+}
+
+func TestInventorySurvivesBudget(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "server.log.1")
+	file(t, log)
+	cli, tree := t.TempDir(), t.TempDir()
+	for _, p := range []string{cli, tree} {
+		file(t, filepath.Join(p, "a"))
+		file(t, filepath.Join(p, "b"))
+	}
+	entries := []Entry{{Group: "worktrees", Path: tree, CleanKind: "merged_worktree"}, {Group: "cli", Path: cli}, {Group: "clowder", Path: log, CleanKind: "rotated_log"}}
+	v := scanRoots(t.Context(), Sources{PriorityPath: t.TempDir()}, entries, 2, nil)
+	if !v.Truncated || len(v.Entries) != 3 || v.Entries[0].CleanTargetID == "" || v.Entries[1].SizeState != SizePartial || v.Entries[2].SizeState != SizeUnmeasured || v.Entries[2].CleanTargetID != "" {
+		t.Fatal(v)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	directoryLink(t, tree, alias)
+	m := Manager{current: v}
+	if err := m.Reveal(alias, func(path string) error {
+		if path != v.Entries[2].Path {
+			t.Fatalf("revealed %q instead of snapshot path", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v = scanRoots(t.Context(), Sources{PriorityPath: alias}, entries, 1, nil)
+	if v.Entries[0].Group != "worktrees" || v.Entries[0].Files != 1 {
+		t.Fatal(v)
+	}
+}
+
+func TestProgressKeepsInventory(t *testing.T) {
+	ready := make(chan struct{})
+	m := New(func(ctx context.Context, _ string, emit func(Snapshot)) (Snapshot, error) {
+		emit(Snapshot{Status: "scanning", Entries: []Entry{{Path: "repo"}}})
+		emit(Snapshot{Status: "scanning", Counts: Counts{Files: 1}})
+		close(ready)
+		<-ctx.Done()
+		return Snapshot{}, ctx.Err()
+	}, func(Snapshot) {})
+	m.StartScan("")
+	defer m.Close()
+	<-ready
+	if v := m.Snapshot(); v.Files != 1 || len(v.Entries) != 1 {
+		t.Fatal(v)
+	}
+}
+
+func TestOrphanSizeAndCleanupEligibility(t *testing.T) {
+	for _, cat := range []string{"works", "attachments", "visuals"} {
+		t.Run(cat, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "clowder.db."+cat)
+			id := "a7634eaa-1234-1234-1234-123456789abc"
+			if cat == "works" {
+				id = "wk_1180bc0d-0"
+			}
+			for _, name := range []string{"a", "b"} {
+				file(t, filepath.Join(root, id, name))
+			}
+			src := Sources{Orphan: func(context.Context, string, string) bool { return true }}
+			for _, limit := range []int{10, 1} {
+				v := scanRoots(t.Context(), src, []Entry{{Group: "clowder", Category: cat, Path: root}}, limit, nil)
+				if len(v.Entries) != 2 {
+					t.Fatal(v)
+				}
+				child := v.Entries[0]
+				if !child.Orphan || v.Entries[1].Orphan {
+					t.Fatal(v.Entries)
+				}
+				if limit == 1 {
+					if child.SizeState != SizePartial || child.CleanKind != "" || child.CleanTargetID != "" {
+						t.Fatal(child)
+					}
+				} else if child.SizeState != SizeComplete || child.CleanTargetID == "" || child.CleanKind != "orphan_topic_dir" {
+					t.Fatal(child)
+				}
+			}
+		})
 	}
 }

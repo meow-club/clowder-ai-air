@@ -6,13 +6,14 @@ import (
 )
 
 type Snapshot struct {
-	Status     string   `json:"status"`
-	Current    string   `json:"current"`
-	Error      string   `json:"error"`
-	Truncated  bool     `json:"truncated"`
-	Volumes    []Volume `json:"volumes"`
-	Entries    []Entry  `json:"entries"`
-	CleanBytes int64    `json:"cleanBytes"`
+	WorktreeCheckFailed bool     `json:"worktreeCheckFailed,omitempty"`
+	Status              string   `json:"status"`
+	Current             string   `json:"current"`
+	Error               string   `json:"error"`
+	Truncated           bool     `json:"truncated"`
+	Volumes             []Volume `json:"volumes"`
+	Entries             []Entry  `json:"entries"`
+	CleanBytes          int64    `json:"cleanBytes"`
 	Counts
 }
 
@@ -35,7 +36,17 @@ type Child struct {
 	Bytes int64  `json:"bytes"`
 }
 
+const (
+	SizeComplete   = "complete"
+	SizePartial    = "partial"
+	SizeUnmeasured = "unmeasured"
+)
+
 type Entry struct {
+	Orphan        bool     `json:"orphan,omitempty"`
+	RepoName      string   `json:"repoName,omitempty"`
+	RepoPath      string   `json:"repoPath,omitempty"`
+	SizeState     string   `json:"sizeState"`
 	Group         string   `json:"group"`
 	Category      string   `json:"category"`
 	Name          string   `json:"name"`
@@ -58,6 +69,7 @@ type Target struct {
 }
 
 type Sources struct {
+	PriorityPath   string
 	DataPath       string
 	Worktrees      func(context.Context) ([]Entry, error)
 	RemoveWorktree func(context.Context, Entry) error

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -89,8 +90,6 @@ func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
 }
 
 func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	if !filepath.IsAbs(s.DataPath) {
 		return Snapshot{}, errors.New("missing database path")
 	}
@@ -105,17 +104,32 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 	if s.Worktrees != nil {
 		trees, err = s.Worktrees(ctx)
 	}
-	if err != nil && ctx.Err() == nil {
-		return Snapshot{}, err
+	result := scanRoots(ctx, s, append(append(entries, trees...), cliEntries()...), 500000, progress)
+	result.WorktreeCheckFailed = err != nil
+	return result, nil
+}
+
+// RootKey resolves aliases for matching only. Never add a caller-supplied path to the inventory.
+func RootKey(p string) string {
+	if !filepath.IsAbs(p) {
+		return ""
 	}
-	return scanRoots(ctx, s, append(append(entries, trees...), cliEntries()...), 500000, progress), nil
+	fi, err := os.Stat(p)
+	if err != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+		return ""
+	}
+	resolved, err := resolveRoot(p)
+	if err != nil {
+		return ""
+	}
+	return procutil.PathKey(resolved)
 }
 
 func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progress func(Snapshot)) Snapshot {
 	w := walker{ctx: ctx, sources: s, limit: limit, progress: progress, roots: map[string]bool{}, volumes: map[string]bool{}}
 	var roots []Entry
 	for _, e := range entries {
-		if w.stop() {
+		if ctx.Err() != nil {
 			break
 		}
 		if !filepath.IsAbs(e.Path) {
@@ -153,13 +167,6 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 		}
 		w.roots[key] = true
 		e.Path = p
-		roots = append(roots, e)
-	}
-	for _, e := range roots {
-		if w.stop() {
-			break
-		}
-		w.result.Current = e.Group
 		fi, err := os.Lstat(e.Path)
 		if err != nil {
 			e.UnreadableCount++
@@ -170,6 +177,39 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 		if e.CleanKind == "rotated_log" && !fi.Mode().IsRegular() || e.CleanKind != "rotated_log" && !fi.IsDir() {
 			e.CleanKind = ""
 		}
+		e.SizeState = SizeUnmeasured
+		roots = append(roots, e)
+	}
+	priority := RootKey(s.PriorityPath)
+	rank := func(e Entry) int {
+		if priority != "" && procutil.PathKey(e.Path) == priority {
+			return 0
+		}
+		switch e.Group {
+		case "clowder":
+			return 1
+		case "cli":
+			return 2
+		}
+		if e.CleanKind == "merged_worktree" {
+			return 3
+		}
+		return 4
+	}
+	sort.SliceStable(roots, func(i, j int) bool { return rank(roots[i]) < rank(roots[j]) })
+	if progress != nil {
+		progress(Snapshot{Status: "scanning", Entries: append(append([]Entry{}, w.result.Entries...), roots...)})
+	}
+	walkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	w.ctx = walkCtx
+	for _, e := range roots {
+		if w.stop() {
+			w.finish(e)
+			continue
+		}
+		w.result.Current = e.Group
+		fi := e.original
 		w.dev = device(e.Path, fi)
 		if !w.volumes[w.dev] {
 			w.volumes[w.dev] = true
@@ -178,18 +218,26 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 			}
 		}
 		w.seen = map[uint64]bool{}
-		w.walk(&e, e.Path, fi, 0)
-		w.finish(e)
+		w.measure(e)
 	}
 	w.result.Status = "done"
 	return w.result
+}
+
+func (w *walker) measure(e Entry) {
+	w.walk(&e, e.Path, e.original, 0)
+	e.SizeState = SizeComplete
+	if w.result.Truncated {
+		e.SizeState = SizePartial
+	}
+	w.finish(e)
 }
 
 func (w *walker) finish(e Entry) {
 	w.result.Dirs += e.Dirs
 	w.result.SkippedCount += e.SkippedCount
 	w.result.UnreadableCount += e.UnreadableCount
-	if (e.CleanKind != "merged_worktree" && e.UnreadableCount+e.SkippedCount > 0) || w.result.Truncated || e.original == nil {
+	if (e.CleanKind != "merged_worktree" && e.UnreadableCount+e.SkippedCount > 0) || e.SizeState != SizeComplete || e.original == nil {
 		e.CleanKind = ""
 	}
 	if e.Bytes == 0 && e.CleanKind != "merged_worktree" {

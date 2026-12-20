@@ -1,3 +1,4 @@
+import { canBrowseWorktree, selectedRepository } from "../lib/worktree";
 import {
   FolderOpen,
   GitBranch,
@@ -91,14 +92,7 @@ export function WorktreePopover({
     [repos],
   );
 
-  const activeRepo = useMemo(() => {
-    if (gitRepos.length === 0) return null;
-    if (selectedRepoId) {
-      const hit = gitRepos.find((r) => r.projectId === selectedRepoId);
-      if (hit) return hit;
-    }
-    return gitRepos[0];
-  }, [gitRepos, selectedRepoId]);
+  const activeRepo = selectedRepository(gitRepos, selectedRepoId);
 
   // Reset transient popover states when switching topics.
   useEffect(() => {
@@ -267,8 +261,8 @@ export function WorktreePopover({
       tagNode = <span className="wt-tag is-merged">{L("已合并", "Merged")}</span>;
     } else if (wt.lifecycle === "locked" || wt.lifecycle === "check_failed") {
       tagNode = <span className="wt-tag is-pending">{wt.lifecycle === "locked" ? L("Git 已锁定", "Git locked") : L("无法核实状态", "Check failed")}</span>;
-    } else if (wt.lifecycle === "pending") {
-      tagNode = <span className="wt-tag is-pending">{L("待合并", "Pending")}</span>;
+    } else if (["pending", "dirty", "unmerged"].includes(wt.lifecycle)) {
+      tagNode = <span className="wt-tag is-pending">{wt.lifecycle === "dirty" ? L("有改动", "Changed") : L("待合并", "Pending")}</span>;
     }
 
     const handleRowClick = () => {
@@ -278,7 +272,7 @@ export function WorktreePopover({
         onSelectTopic(wt.topicId);
         return;
       }
-      if (!wt.prunable) {
+      if (canBrowseWorktree(wt)) {
         setOpen(false);
         onBrowseWorktree({
           projectId: activeRepo.projectId,
@@ -312,7 +306,7 @@ export function WorktreePopover({
           {tagNode}
           <span className="wt-item-right">
             <span className="wt-item-acts">
-              {!wt.prunable && (
+              {canBrowseWorktree(wt) && (
                 <button
                   type="button"
                   className="wt-ico-btn"
@@ -482,8 +476,8 @@ export function WorktreePopover({
                 `${workingNamesLabel || "Members"} active · View worktrees`,
               )
             : L(
-                `查看 ${activeRepo.projectName} 的 Worktree 与成员分布`,
-                `View worktrees and active members for ${activeRepo.projectName}`,
+                `查看 ${activeRepo.repoName} 的 Worktree 与成员分布`,
+                `View worktrees and active members for ${activeRepo.repoName}`,
               )
         }
         onClick={handleToggle}
@@ -553,7 +547,7 @@ export function WorktreePopover({
           <div className="wt-pop-head">
             <span className="wt-pop-title">
               <GitFork size={13.5} strokeWidth={1.9} />
-              <span className="wt-pop-repo-name">{activeRepo.projectName}</span>
+              <span className="wt-pop-repo-name">{activeRepo.repoName}</span>
               <span className="wt-pop-dot">·</span>
               <span>Worktree</span>
             </span>
@@ -605,17 +599,17 @@ export function WorktreePopover({
             <div className="wt-repo-tabs">
               {gitRepos.map((r) => (
                 <button
-                  key={r.projectId}
+                  key={r.repoPath}
                   type="button"
-                  className={`wt-filter-btn${r.projectId === activeRepo.projectId ? " is-active" : ""}`}
+                  className={`wt-filter-btn${r.repoPath === activeRepo.repoPath ? " is-active" : ""}`}
                   onClick={() => {
-                    setSelectedRepoId(r.projectId);
+                    setSelectedRepoId(r.repoPath);
                     setFilter("all");
                     setConfirmPath(null);
                     setConfirmCleanAll(false);
                   }}
                 >
-                  {r.projectName}
+                  {r.repoName}
                 </button>
               ))}
             </div>

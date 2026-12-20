@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -153,11 +155,11 @@ func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
 	if byBranch["fix/already-merged"].Lifecycle != "merged" || !byBranch["fix/already-merged"].Removable {
 		t.Fatalf("expected merged worktree to be removable: %+v", byBranch["fix/already-merged"])
 	}
-	if byBranch["feat/dirty-wip"].Lifecycle != "pending" || byBranch["feat/dirty-wip"].Removable {
+	if byBranch["feat/dirty-wip"].Lifecycle != "dirty" || byBranch["feat/dirty-wip"].Removable {
 		t.Fatalf("expected dirty worktree to be pending and non-removable: %+v", byBranch["feat/dirty-wip"])
 	}
 	pendingWT := byBranch["feat/worktree-panel"]
-	if pendingWT.Lifecycle != "pending" || pendingWT.Removable {
+	if pendingWT.Lifecycle != "unmerged" || pendingWT.Removable {
 		t.Fatalf("expected unmerged worktree pending: %+v", pendingWT)
 	}
 	if pendingWT.TopicID != tp.ID || !pendingWT.IsCurrentTopic || len(pendingWT.Agents) != 1 || pendingWT.Agents[0].AgentID != "claude" {
@@ -174,10 +176,19 @@ func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
 		t.Fatalf("expected 200 previewing worktree file, got %d", fileResp.StatusCode)
 	}
 
+	alias := filepath.Join(t.TempDir(), "repo-alias")
+	if err := os.Symlink(mainRepo, alias); err != nil {
+		if goruntime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		if out, err := procutil.Command("cmd", "/c", "mklink", "/J", alias, mainRepo).CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+	}
 	// Attempt to remove main, dirty, and merged in one call: only merged should be removed!
 	reqBody, _ := json.Marshal(map[string]any{
 		"projectId": proj.ID,
-		"paths":     []string{mainRepo, wtDirty, wtMerged},
+		"paths":     []string{alias, wtDirty, wtMerged},
 	})
 	rmResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/worktrees/remove", "application/json", bytes.NewReader(reqBody))
 	if err != nil {
@@ -209,5 +220,55 @@ func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
 	}
 	if len(rmPayload.Repos) != 1 || len(rmPayload.Repos[0].Worktrees) != 3 {
 		t.Fatalf("expected 3 remaining worktrees after removal, got %+v", rmPayload.Repos)
+	}
+}
+
+func TestParentRepoDiscoveryAndAccess(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"one", "two"} {
+		mustRunGit(t, base, "init", "-b", "main", name)
+		mustRunGit(t, filepath.Join(base, name), "commit", "--allow-empty", "-m", "start")
+	}
+	one := filepath.Join(base, "one")
+	outside := filepath.Join(t.TempDir(), "external")
+	for _, path := range []string{outside, filepath.Join(base, "inside")} {
+		mustRunGit(t, one, "worktree", "add", "--detach", path)
+	}
+	projects := []store.Project{{ID: "parent", Path: base}}
+	s := new(Server)
+	if roots := s.topicWorktreeRoots(t.Context(), store.Topic{Projects: projects}); len(roots) != 0 {
+		t.Fatal(roots)
+	}
+	views := s.inspectRepos(t.Context(), projects, "topic")
+	if len(views) != 2 || len(views[0].Worktrees) != 3 {
+		t.Fatal(views)
+	}
+	for _, w := range views[0].Worktrees {
+		if w.Browsable == (canonicalPath(w.Path) == canonicalPath(outside)) {
+			t.Fatal(w)
+		}
+	}
+	projects = append(projects, store.Project{ID: "exact", Path: one})
+	if repos, err := discoverRepos(t.Context(), projects); err != nil || len(repos) != 2 || repos[0].project.ID != "exact" {
+		t.Fatal(repos)
+	}
+}
+
+func TestRepoDiscoveryIsolatesFailures(t *testing.T) {
+	base := t.TempDir()
+	projects := []store.Project{{Path: base}}
+	if repos, err := discoverRepos(t.Context(), projects); err != nil || len(repos) != 0 {
+		t.Fatal(repos, err)
+	}
+	mustRunGit(t, base, "init", "-b", "main", "valid")
+	broken := filepath.Join(base, "broken")
+	if err := os.Mkdir(broken, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: missing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if repos, err := discoverRepos(t.Context(), projects); err == nil || len(repos) != 1 || filepath.Base(repos[0].path) != "valid" {
+		t.Fatal(repos, err)
 	}
 }

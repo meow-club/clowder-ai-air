@@ -20,3 +20,18 @@ export function storageSize(bytes: number) {
   }
   return Number(bytes.toFixed(1)) + " " + units[index];
 }
+
+export function storageRepos(items: StorageEntry[]) {
+  const repos = new Map<string, StorageEntry[]>();
+  for (const item of items) {
+    const key = item.repoPath || "";
+    const list = repos.get(key);
+    if (list) list.push(item);
+    else repos.set(key, [item]);
+  }
+  return repos;
+}
+
+export function canPrioritize(e: StorageEntry) {
+  return !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
+}

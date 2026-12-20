@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
-import type { StorageEntry } from "../src/lib/api.ts";
+import { storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
+import type { ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
 
 test("batch cleanup includes only visible worktrees with scan credentials", () => {
   const row = { group: "worktrees", cleanKind: "merged_worktree", projectId: "project", cleanTargetId: "a",
@@ -39,4 +40,37 @@ test("storage filter bar uses shared SearchField and height-matches the category
   const selectMatch = css.match(/\.storage-filter-select\.sf-trigger\.is-filter\s*\{([\s\S]*?)\}/);
   assert.ok(selectMatch, "StorageSettingsTab.css must define .storage-filter-select.sf-trigger.is-filter");
   assert.match(selectMatch[1], /\bheight\s*:\s*32px\b/);
+});
+
+test("same-project repositories stay separate and incomplete roots can be prioritized", () => {
+  const rows = ["partial", "complete", "unmeasured"].map((sizeState, i) => ({
+    projectId: "parent", repoPath: i === 1 ? "/b" : "/a", sizeState,
+  })) as StorageEntry[];
+  const repos = storageRepos(rows);
+  assert.deepEqual(repos.get("/a"), [rows[0], rows[2]]);
+  assert.deepEqual(rows.filter(canPrioritize), repos.get("/a"));
+});
+
+test("storage actions share a grid with aligned sizes", () => {
+  const component = (file: string) => fs.readFileSync(path.resolve(import.meta.dirname, "../src/components", file), "utf8");
+  const css = component("StorageSettingsTab.css");
+  assert.match(css, /\.storage-main\s*\{[^}]*grid-template-columns:/);
+  assert.match(css, /\.storage-row > b\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
+});
+
+test("switching siblings uses repository paths and respects file access", () => {
+  const repos = ["/a", "/b"].map(repoPath => ({ projectId: "parent", repoPath })) as ProjectWorktrees[];
+  assert.equal(selectedRepository(repos, "/b"), repos[1]);
+  assert.equal(selectedRepository(repos, "/gone"), repos[0]);
+  assert.equal(canBrowseWorktree({ browsable: false }), false);
+  assert.equal(canBrowseWorktree({ browsable: true, prunable: true }), false);
+  assert.equal(canBrowseWorktree({}), true);
+});
+
+test("truncated orphan folders cannot be prioritized independently of their scan root", () => {
+  for (const category of ["works", "attachments", "visuals"]) {
+    const root = { group: "clowder", category, sizeState: "partial", cleanKind: "", cleanTargetId: "" } as StorageEntry;
+    assert.equal(canPrioritize(root), true);
+    assert.equal(canPrioritize({ ...root, orphan: true }), false);
+  }
 });

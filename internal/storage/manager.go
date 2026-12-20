@@ -12,7 +12,7 @@ import (
 
 type Manager struct {
 	mu               sync.Mutex
-	scan             func(context.Context, func(Snapshot)) (Snapshot, error)
+	scan             func(context.Context, string, func(Snapshot)) (Snapshot, error)
 	notify           func(Snapshot)
 	last, current    Snapshot
 	cancel           context.CancelFunc
@@ -20,7 +20,7 @@ type Manager struct {
 	wg               sync.WaitGroup
 }
 
-func New(scan func(context.Context, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
+func New(scan func(context.Context, string, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
 	return &Manager{scan: scan, notify: notify, current: Snapshot{Status: "idle"}}
 }
 
@@ -30,7 +30,7 @@ func (m *Manager) Snapshot() Snapshot {
 	return m.current
 }
 
-func (m *Manager) StartScan() Snapshot {
+func (m *Manager) StartScan(priority string) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cancel != nil || m.closed || m.cleaning {
@@ -43,9 +43,13 @@ func (m *Manager) StartScan() Snapshot {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		result, err := m.scan(ctx, func(p Snapshot) {
+		result, err := m.scan(ctx, priority, func(p Snapshot) {
 			m.mu.Lock()
+			entries := m.current.Entries
 			m.current = p
+			if p.Entries == nil {
+				m.current.Entries = entries
+			}
 			m.mu.Unlock()
 			m.notify(p)
 		})
@@ -86,8 +90,12 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) Reveal(p string, fn func(string) error) error {
+	key := RootKey(p)
+	if key == "" {
+		return ErrUnsafe
+	}
 	for _, e := range m.Snapshot().Entries {
-		if procutil.SamePath(p, e.Path) && unchanged(e) {
+		if key == procutil.PathKey(e.Path) && unchanged(e) {
 			return fn(e.Path)
 		}
 	}
