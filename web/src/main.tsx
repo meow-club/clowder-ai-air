@@ -21,6 +21,13 @@ initFonts();
 document.documentElement.dataset.uiStyle = readCachedUIStyle();
 syncDocumentLang(readCachedLocale("local").resolvedLocale);
 installGlobalErrorHandlers();
+if (
+  import.meta.env.DEV ||
+  window.location.search.includes("layout-audit") ||
+  window.location.search.includes("stress=long")
+) {
+  void import("./lib/layoutAudit").then((m) => m.initLayoutAudit());
+}
 
 function RootEntry() {
   const [boot, setBoot] = useState<{

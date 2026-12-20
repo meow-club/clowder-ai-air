@@ -853,3 +853,102 @@ test("HTML thumbnail scale follows the measured container", () => {
     assert.doesNotMatch(css, /\.work-html-thumb-frame\b[^{}]*\{[^{}]*transform\s*:\s*scale\(\s*[\d.]/i, file);
   }
 });
+
+test("CSS guard: custom-pop primitives and menu rows prevent long-text wrap overflow", () => {
+  const primitives = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "styles/primitives.css"), "utf8"));
+  const popRule = primitives.match(/(?:^|\n)\.custom-pop\s*\{([\s\S]*?)\}/);
+  assert.ok(popRule, "primitives.css must define .custom-pop");
+  assert.match(popRule[1], /\bmax-width\s*:\s*calc\(100vw\s*-/, ".custom-pop must clamp max-width to viewport");
+
+  const popItemRule = primitives.match(/(?:^|\n)\.custom-pop-item\s*\{([\s\S]*?)\}/);
+  assert.ok(popItemRule, "primitives.css must define .custom-pop-item");
+  assert.match(popItemRule[1], /\bmin-height\s*:/, ".custom-pop-item must use min-height instead of rigid height");
+  assert.doesNotMatch(popItemRule[1], /(?<![a-z-])height\s*:\s*\d+px/, ".custom-pop-item must not hardcode fixed height");
+
+  const popLabelRule = primitives.match(/(?:^|\n)\.custom-pop-label\s*\{([\s\S]*?)\}/);
+  assert.ok(popLabelRule, "primitives.css must define .custom-pop-label");
+  assert.match(popLabelRule[1], /\bmin-width\s*:\s*0\b/);
+  assert.match(popLabelRule[1], /\btext-overflow\s*:\s*ellipsis\b/);
+  assert.match(popLabelRule[1], /\bwhite-space\s*:\s*nowrap\b/);
+
+  const popMetaRule = primitives.match(/(?:^|\n)\.custom-pop-meta\s*\{([\s\S]*?)\}/);
+  assert.ok(popMetaRule, "primitives.css must define .custom-pop-meta");
+  assert.match(popMetaRule[1], /\bflex-shrink\s*:\s*0\b/);
+  assert.match(popMetaRule[1], /\bwhite-space\s*:\s*nowrap\b/);
+
+  const tooltipCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "components/GlobalTooltip.css"), "utf8"));
+  assert.match(
+    tooltipCss,
+    /\.clowder-tooltip\s*\{[\s\S]*?\bmax-width\s*:\s*min\([^)]*100vw/,
+    "GlobalTooltip must clamp max-width to viewport width",
+  );
+
+  // Menu/popover rows across all stylesheets must not combine rigid small height with unrestricted wrapping.
+  const MENU_ROW_RE = /\.[a-z0-9-]*(?:pop|menu|ctx|opt|sort)-(?:item|opt|row|action)\b/i;
+  const menuViolations: string[] = [];
+  for (const file of walkFiles(SRC_DIR, [".css"])) {
+    const rel = relSrc(file);
+    const css = stripCssComments(fs.readFileSync(file, "utf8"));
+    const blockRe = /([^{}@]+)\{([^{}]+)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = blockRe.exec(css))) {
+      const sel = m[1].trim().replace(/\s+/g, " ");
+      const body = m[2];
+      if (!MENU_ROW_RE.test(sel)) continue;
+      const hm = body.match(/(?<![a-z-])height\s*:\s*(\d+(?:\.\d+)?)px/);
+      if (!hm) continue;
+      const h = parseFloat(hm[1]);
+      if (h >= 22 && h <= 42 && !/white-space\s*:\s*nowrap/.test(body)) {
+        menuViolations.push(`${rel}: ${sel} sets rigid height:${h}px without white-space: nowrap (use min-height or nowrap)`);
+      }
+    }
+  }
+  assert.deepEqual(menuViolations, [], menuViolations.join("\n"));
+});
+
+test("TSX/CSS guard: disallow bare flex:1 text spans and narrow fixed-width custom-pop menus", () => {
+  const bareFlexViolations: string[] = [];
+  const fixedPopViolations: string[] = [];
+
+  for (const file of walkFiles(SRC_DIR, [".tsx"])) {
+    const rel = relSrc(file);
+    const content = fs.readFileSync(file, "utf8");
+    const lines = content.split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      // Disallow non-self-closing <span style={{ flex: 1 ... }}> text slots without minWidth: 0.
+      if (
+        /<span\b[^>]*style=\{\{[^}]*\bflex:\s*1\b[^}]*\}\}[^>]*>(?!\s*$|\s*<\/span>)/.test(line) ||
+        (/<span\b[^>]*style=\{\{[^}]*\bflex:\s*1\b[^}]*\}\}[^>]*>$/.test(line) && !/\/>\s*$/.test(line))
+      ) {
+        if (!/minWidth\s*:\s*0/.test(line)) {
+          bareFlexViolations.push(`${rel}:${i + 1}: ${line.trim()}`);
+        }
+      }
+    }
+
+    // Disallow narrow hardcoded inline width on className="custom-pop ..." containers.
+    const popInlineRe = /className="[^"]*\bcustom-pop\b[^"]*"[\s\S]{0,120}?style=\{\{[^}]*\bwidth:\s*(\d+)\b/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = popInlineRe.exec(content))) {
+      fixedPopViolations.push(`${rel}: custom-pop hardcodes inline width: ${pm[1]} (use min-width + max-width CSS class)`);
+    }
+  }
+
+  assert.deepEqual(
+    bareFlexViolations,
+    [],
+    `Use .custom-pop-label or a class with min-width:0 + truncation instead of bare <span style={{ flex: 1 }}>:\n${bareFlexViolations.join("\n")}`,
+  );
+  assert.deepEqual(fixedPopViolations, [], fixedPopViolations.join("\n"));
+
+  const settingsCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "components/SettingsModal.css"), "utf8"));
+  for (const cls of [".member-add-pop", ".member-harness-pop", ".member-acct-pop"]) {
+    const escaped = cls.replace(".", "\\.");
+    const rule = settingsCss.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([\\s\\S]*?)\\}`));
+    assert.ok(rule, `SettingsModal.css must define ${cls}`);
+    assert.match(rule[1], /\bmin-width\s*:/, `${cls} must use elastic min-width`);
+    assert.match(rule[1], /\bmax-width\s*:/, `${cls} must clamp max-width`);
+    assert.doesNotMatch(rule[1], /(?<![a-z-])width\s*:\s*\d+px/, `${cls} must not lock width to a fixed px value`);
+  }
+});
