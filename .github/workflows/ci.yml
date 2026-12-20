@@ -28,6 +28,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Anti-rot complexity ratchet gate
+        run: |
+          node --test scripts/health/check.test.mjs
+          node scripts/health/check.mjs --github-summary
+
       - name: Run Go tests (Linux with race detector)
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -88,6 +98,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Anti-rot complexity ratchet gate
+        run: |
+          node --test scripts/health/check.test.mjs
+          node scripts/health/check.mjs --github-summary
+
       - name: Check formatting, PR quality and architecture boundaries
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -143,7 +163,7 @@ jobs:
             SCHEMA_FLAG=1
           fi
 
-          GUARD_FILES="$(printf '%s\n' "$CHANGED_FILES" | grep -E '^(internal/store/schema_guard_test\.go|internal/procutil/audit_test\.go|internal/.+/parity_test\.go)$' || true)"
+          GUARD_FILES="$(printf '%s\n' "$CHANGED_FILES" | grep -E '^(internal/store/schema_guard_test\.go|internal/procutil/audit_test\.go|internal/.+/parity_test\.go|scripts/health/ratchet\.json|scripts/health/check\.mjs)$' || true)"
           ENGINE_ADDED="$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" -- 'internal/engine/*.go' ':(exclude)*_test.go' | awk '{sum += $1} END {print sum + 0}')"
 
           {

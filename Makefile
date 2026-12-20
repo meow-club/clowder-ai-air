@@ -1,4 +1,4 @@
-.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-report deploy-health
+.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report deploy-health
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -15,7 +15,7 @@ MAC_CLANG_ARCH := $(if $(filter amd64,$(MAC_ARCH)),x86_64,$(MAC_ARCH))
 WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
-test: test-windows-compile
+test: health-check test-windows-compile
 	go vet ./cmd/clowder ./internal/...
 	go test -race ./...
 
@@ -161,6 +161,19 @@ deploy-relay: $(WEB_BUILD_DEP)
 	scp bin/clowder-linux-amd64 "$(RELAY_HOST):/tmp/clowder-linux-amd64"
 	ssh "$(RELAY_HOST)" 'set -euo pipefail; sudo install -m 0755 /tmp/clowder-linux-amd64 /usr/local/bin/.clowder.tmp; sudo mv -f /usr/local/bin/.clowder.tmp /usr/local/bin/clowder; rm -f /tmp/clowder-linux-amd64; sudo systemctl restart clowder-relay.service; sleep 1; sudo systemctl is-active clowder-relay.service; curl -fsS http://127.0.0.1:8787/relay/health; echo ""'
 	rm -f bin/clowder-linux-amd64
+
+# Run fast (~60ms) anti-rot ratchet guard against current workspace (hard-fail on new bloat/regression).
+health-check:
+	node scripts/health/check.mjs
+
+# Print Top N AI complexity hotspots, monoliths, and package hubs for refactoring discovery.
+# Usage: make health-hotspots [TOP=15] [DIR=internal/engine] [FLAGS="--json"]
+health-hotspots:
+	node scripts/health/check.mjs --hotspots $(if $(TOP),$(TOP),15) $(if $(DIR),--dir "$(DIR)") $(FLAGS)
+
+# Strictly one-way tighten scripts/health/ratchet.json downward after refactoring slim-downs.
+health-ratchet:
+	node scripts/health/check.mjs --ratchet
 
 # Generate local anti-rot health monitor page (with real Git history + CI test timings) into dist/health/.
 health-report:

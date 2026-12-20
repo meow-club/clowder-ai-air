@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  DEFAULT_LIMITS,
+  buildHotspotReport,
+  buildInitialRatchet,
+  computeRatcheted,
+  evaluateRatchet,
+  scanWorkspace,
+} from "./check.mjs";
+
+function makeTempRepo(fileMap) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clowder-health-test-"));
+  const files = [];
+  for (const [rel, content] of Object.entries(fileMap)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, "utf8");
+    files.push(rel);
+  }
+  return { dir, files, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+function goFile(pkg, funcs, imports = []) {
+  const imp = imports.length
+    ? `import (\n${imports.map((i) => `\t"github.com/meow-club/clowder-ai-air/${i}"`).join("\n")}\n)\n`
+    : "";
+  const body = funcs
+    .map(({ name, lines, branches = 0 }) => {
+      const b = [];
+      for (let i = 0; i < branches; i++) b.push("\tif x > 0 { x++ }");
+      while (b.length < Math.max(0, lines - 2)) b.push("\tx++");
+      return `func ${name}(x int) int {\n${b.join("\n")}\n\treturn x\n}`;
+    })
+    .join("\n\n");
+  return `package ${pkg}\n\n${imp}\n${body}\n`;
+}
+
+function tsxComponent(states, effects = 0, extraLines = 0) {
+  const lines = ['import { useState, useEffect } from "react";', "export function Comp() {"];
+  for (let i = 0; i < states; i++) lines.push(`  const [s${i}, setS${i}] = useState(0);`);
+  for (let i = 0; i < effects; i++) lines.push(`  useEffect(() => {}, []);`);
+  for (let i = 0; i < extraLines; i++) lines.push(`  const v${i} = ${i};`);
+  lines.push("  return null;", "}");
+  return lines.join("\n") + "\n";
+}
+
+test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, state overload, edges, AGENTS bloat, and debt", () => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# Rules\n" + "a".repeat(2000),
+    "internal/a/a.go": goFile("a", [{ name: "LegacyBig", lines: 180, branches: 12 }], ["internal/b"]),
+    "internal/b/b.go": goFile("b", [{ name: "Small", lines: 30 }]),
+    "web/src/Legacy.tsx": tsxComponent(30, 5, 900),
+  });
+  try {
+    const baseScan = scanWorkspace(repo.dir, { files: repo.files });
+    const ratchet = buildInitialRatchet(baseScan, DEFAULT_LIMITS);
+
+    // 1. Baseline itself passes
+    const r0 = evaluateRatchet(baseScan, ratchet);
+    assert.equal(r0.passed, true, `expected pass, got: ${JSON.stringify(r0.violations)}`);
+
+    // 2. Legacy file growing within +50 buffer still passes
+    fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 930));
+    const rBuf = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
+    assert.equal(rBuf.passed, true);
+
+    // 3. Legacy file growing past +50 buffer fails
+    fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 970));
+    const rGrow = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
+    assert.equal(rGrow.passed, false);
+    assert.ok(rGrow.violations.some((v) => v.rule === "legacy-file-growth"));
+
+    // Restore Legacy.tsx and test new-file, new-long-func, new-web-state, coupling, AGENTS.md, debt
+    fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 900));
+    const newFiles = [...repo.files];
+
+    // New >800 line file + >=150 line Go func + new cross-pkg edge + debt marker
+    const badGo = "internal/c/c.go";
+    fs.mkdirSync(path.join(repo.dir, "internal/c"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo.dir, badGo),
+      "// TODO: quick hack\n" +
+        goFile(
+          "c",
+          [
+            { name: "TooLong", lines: 160, branches: 10 },
+            { name: "Pad1", lines: 120 },
+            { name: "Pad2", lines: 120 },
+            { name: "Pad3", lines: 120 },
+            { name: "Pad4", lines: 120 },
+            { name: "Pad5", lines: 120 },
+            { name: "Pad6", lines: 120 },
+          ],
+          ["internal/b"]
+        )
+    );
+    newFiles.push(badGo);
+
+    // New high-state React component
+    const badTsx = "web/src/BadComp.tsx";
+    fs.writeFileSync(path.join(repo.dir, badTsx), tsxComponent(26, 2));
+    newFiles.push(badTsx);
+
+    // Bloated AGENTS.md (>45KB)
+    fs.writeFileSync(path.join(repo.dir, "AGENTS.md"), "x".repeat(47 * 1024));
+
+    const rAll = evaluateRatchet(scanWorkspace(repo.dir, { files: newFiles }), ratchet);
+    const rules = new Set(rAll.violations.map((v) => v.rule));
+    assert.equal(rAll.passed, false);
+    assert.ok(rules.has("new-file-size"), "should catch new-file-size");
+    assert.ok(rules.has("new-long-func"), "should catch new-long-func");
+    assert.ok(rules.has("new-web-state-overload"), "should catch new-web-state-overload");
+    assert.ok(rules.has("coupling-edges"), "should catch coupling-edges");
+    assert.ok(rules.has("agents-md-size"), "should catch agents-md-size");
+    assert.ok(rules.has("debt-markers"), "should catch debt-markers");
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test("computeRatcheted strictly tightens downward, graduates slimmed files, and never raises limits", () => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/a/a.go": goFile("a", [{ name: "Giant", lines: 220 }], ["internal/b"]),
+    "internal/b/b.go": goFile("b", [{ name: "Small", lines: 20 }]),
+    "web/src/Big.tsx": tsxComponent(32, 4, 1100),
+  });
+  try {
+    const baseScan = scanWorkspace(repo.dir, { files: repo.files });
+    const ratchet = buildInitialRatchet(baseScan, DEFAULT_LIMITS);
+    const initialGiantLoc = baseScan.goFuncs.get("internal/a/a.go::Giant").loc;
+    assert.ok(ratchet.files["web/src/Big.tsx"] > 1100);
+    assert.equal(ratchet.goFuncs["internal/a/a.go::Giant"], initialGiantLoc);
+
+    // Slim down Big.tsx below 800 lines & 25 states, slim Giant from 220 -> 170, remove import edge
+    fs.writeFileSync(path.join(repo.dir, "web/src/Big.tsx"), tsxComponent(10, 2, 200));
+    fs.writeFileSync(path.join(repo.dir, "internal/a/a.go"), goFile("a", [{ name: "Giant", lines: 170 }], []));
+
+    const slimScan = scanWorkspace(repo.dir, { files: repo.files });
+    const slimGiantLoc = slimScan.goFuncs.get("internal/a/a.go::Giant").loc;
+    assert.ok(slimGiantLoc < initialGiantLoc);
+    const { next, tightened } = computeRatcheted(slimScan, ratchet);
+    assert.ok(tightened >= 4, `expected >=4 tightened items, got ${tightened}`);
+    assert.equal(next.files["web/src/Big.tsx"], undefined, "Big.tsx should graduate out of exemptions");
+    assert.equal(next.webStates["web/src/Big.tsx"], undefined, "Big.tsx state exemption should graduate");
+    assert.equal(next.goFuncs["internal/a/a.go::Giant"], slimGiantLoc, "Giant should tighten downward");
+    assert.equal(next.limits.maxCouplingEdges, 0, "coupling edges should tighten to 0");
+
+    // Now grow Giant back to 210 -> computeRatcheted MUST NOT raise slimGiantLoc back up
+    fs.writeFileSync(path.join(repo.dir, "internal/a/a.go"), goFile("a", [{ name: "Giant", lines: 210 }], []));
+    const worseScan = scanWorkspace(repo.dir, { files: repo.files });
+    const { next: afterWorse, tightened: t2 } = computeRatcheted(worseScan, next);
+    assert.equal(t2, 0);
+    assert.equal(afterWorse.goFuncs["internal/a/a.go::Giant"], slimGiantLoc);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test("buildHotspotReport filters accurately by directory and returns line ranges", () => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/engine/run.go": goFile("engine", [{ name: "RunLoop", lines: 140, branches: 20 }]),
+    "internal/store/db.go": goFile("store", [{ name: "Migrate", lines: 130, branches: 10 }]),
+    "web/src/App.tsx": tsxComponent(20, 8),
+  });
+  try {
+    const scan = scanWorkspace(repo.dir, { files: repo.files });
+    const engReport = buildHotspotReport(scan, { top: 10, dir: "internal/engine" });
+    assert.equal(engReport.hotspots.length, 1);
+    assert.equal(engReport.hotspots[0].symbol, "RunLoop()");
+    assert.equal(engReport.hotspots[0].branches, 20);
+    assert.match(engReport.hotspots[0].location, /^internal\/engine\/run\.go:\d+-\d+$/);
+  } finally {
+    repo.cleanup();
+  }
+});
