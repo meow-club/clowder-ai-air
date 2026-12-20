@@ -1,7 +1,7 @@
 import type { OpenWork } from "./MessageWorkCard";
 import { InboxFeedback, ApprovalWorks, ApprovalPreview } from "./ApprovalWorks";
 import type { WorkCardRef } from "../lib/api";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckSquare, Pencil, ShieldCheck, X } from "lucide-react";
 import type { Agent, Approval } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
@@ -49,21 +49,23 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
   });
   const [customNote, setCustomNote] = useState("");
   const feedback = useContext(InboxFeedback);
-  function resizeNote(el: HTMLTextAreaElement) {
+  useLayoutEffect(() => {
+    const el = noteRef.current;
+    if (!el) return;
+    if (!customNote) {
+      el.style.height = "";
+      return;
+    }
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
-  }
+  }, [customNote]);
+
   function requestReplacement(item: WorkCardRef) {
     const name = item.title + " v" + item.version;
     const line = L("请补发《" + name + "》", "Please resend " + name);
     setCustomNote(old => appendReplacementRequest(old, line));
     setPreview(null);
-    requestAnimationFrame(() => {
-      const el = noteRef.current;
-      if (!el) return;
-      resizeNote(el);
-      el.focus();
-    });
+    requestAnimationFrame(() => noteRef.current?.focus());
   }
   useEffect(() => {
     if (feedback?.approvalId === approval.id) {
@@ -255,11 +257,7 @@ function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillCom
                   aria-label={L("补充意见或直接回复", "Comment or reply")}
                   aria-invalid={excess > 0}
                   value={customNote}
-                  onChange={(e) => {
-                    const el = e.currentTarget;
-                    setCustomNote(el.value);
-                    resizeNote(el);
-                  }}
+                  onChange={(e) => setCustomNote(e.currentTarget.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
