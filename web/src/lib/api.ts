@@ -292,7 +292,7 @@ export interface APIProviderPreset {
   supportsQuota: boolean;
 }
 
-export interface ProviderFocus {
+export type ProviderFocus = { kind: "add" } | { kind: "account"; id: string } | {
   kind: "provider";
   id?: string;
   preset?: string;
@@ -2283,8 +2283,8 @@ export const api = {
     ),
 
   // Multi-Account Vault
-  listAccounts: (refresh = false) =>
-    req<AccountsSnapshot>(`/api/v1/accounts${refresh ? "?refresh=1" : ""}`),
+  listAccounts: (refresh = false, snapshot = false) =>
+    req<AccountsSnapshot>(`/api/v1/accounts${snapshot ? "?snapshot=1" : refresh ? "?refresh=1" : ""}`),
 
   switchAccount: (id: string) =>
     req<{ account: AccountView; snapshot: AccountsSnapshot }>("/api/v1/accounts/switch", {
@@ -3542,6 +3542,7 @@ export interface UsageQuotaCard {
   windows: UsageQuotaWindow[];
   readAt?: string;
   error?: string;
+  lapsed?: boolean;
   held?: boolean;
 }
 

@@ -1,3 +1,4 @@
+import { quotaTone, focusQuotaCard, quotaTime, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -173,6 +174,8 @@ function QuotaProviderIcon({ provider, size = 18 }: { provider: string; size?: n
 }
 
 interface UsagePageProps {
+  quotaTarget?: string;
+  onQuotaLocated?: () => void;
   onOpenAccountSettings?: (target: import("../lib/api").ProviderFocus) => void;
   agents?: Agent[];
   onJumpToTopic: (topicId: string, msgId?: string) => void;
@@ -209,7 +212,7 @@ function heatmapCacheKey(params: {
   return `${VIEW_CACHE_KEYS.usageHeatmapPrefix}${params.tz ?? ""}|${params.agentId ?? ""}|${params.model ?? ""}|${params.projectId ?? ""}|${params.status ?? ""}`;
 }
 
-export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccountSettings }: UsagePageProps) {
+export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [], onJumpToTopic, onOpenAccountSettings }: UsagePageProps) {
   const { L } = useI18n();
   const agentById = useMemo(() => {
     const m = new Map<string, Agent>();
@@ -240,6 +243,7 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
   const [summary, setSummary] = useState<UsageSummaryResponse | null>(initialSummary);
   const [summaryLoading, setSummaryLoading] = useState(!initialSummary);
   const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(initialQuotas);
+  const quotaRequest = useRef(0);
   const lastQuotas = useRef(initialQuotas);
   const applyQuotas = useCallback((next: UsageQuotasResponse) => {
     const merged = mergeQuotasPreservingHistory(lastQuotas.current, next);
@@ -251,7 +255,12 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
   const [quotasInitialLoading, setQuotasInitialLoading] = useState(!initialQuotas);
   const [refreshingAllQuotas, setRefreshingAllQuotas] = useState(false);
   const [refreshingProviders, setRefreshingProviders] = useState<Record<string, boolean>>({});
-  const [quotaShowRemaining, setQuotaShowRemaining] = useState<boolean>(true);
+  const quotaShowRemaining = useQuotaDisplay();
+  useEffect(() => {
+    if (!quotaTarget) return;
+    if (tab !== "overview") setTab("overview");
+    else if (focusQuotaCard("quota-" + quotaTarget)) onQuotaLocated?.();
+  }, [tab, quotaTarget, quotas, onQuotaLocated]);
   const [maskAccounts, setMaskAccounts] = useState<boolean>(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -339,19 +348,15 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
       setQuotasInitialLoading(true);
     }
     try {
+      const request = ++quotaRequest.current;
       const res = refresh
-        ? await fetchCached(
-            VIEW_CACHE_KEYS.usageQuotas,
-            () =>
-              api.refreshUsageQuotas({
-                provider: cleanProv || undefined,
-                accountId: cleanAccId || undefined,
-                days: 30,
-              }),
-            { force: true },
-          )
-        : await fetchCached(VIEW_CACHE_KEYS.usageQuotas, () => api.getUsageQuotas({ days: 30 }));
-      applyQuotas(res);
+        ? await api.refreshUsageQuotas({
+            provider: cleanProv || undefined,
+            accountId: cleanAccId || undefined,
+            days: 30,
+          })
+        : await api.getUsageQuotas({ days: 30 });
+      if (request === quotaRequest.current) applyQuotas(res);
     } finally {
       if (refresh) {
         if (refreshKey) {
@@ -456,7 +461,7 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
 
   useEffect(() => {
     return subscribeGlobalEvents({
-      onUsageQuotasUpdated: applyQuotas,
+      onUsageQuotasUpdated: next => { quotaRequest.current++; applyQuotas(next); },
     });
   }, [applyQuotas]);
 
@@ -653,7 +658,7 @@ export function UsagePage({ agents: knownAgents = [], onJumpToTopic, onOpenAccou
               refreshingProviders={refreshingProviders}
               nowMs={nowMs}
               quotaShowRemaining={quotaShowRemaining}
-              onToggleQuotaMode={() => setQuotaShowRemaining((v) => !v)}
+              onToggleQuotaMode={toggleQuotaDisplay}
               maskAccounts={maskAccounts}
               onToggleMask={() => setMaskAccounts((v) => !v)}
               onRefreshQuota={(prov, accId) => void loadQuotas(true, prov, accId)}
@@ -874,7 +879,7 @@ function OverviewTab({
     <>
       {/* Local Subscription Quotas (B part) */}
       {(cards.length > 0 || quotasLoading || onOpenAccountSettings) && (
-        <section>
+        <section className="usage-quota-section">
           <div className="usage-sec-head" style={{ marginBottom: 10 }}>
             <span className="usage-sec-title" style={{ cursor: "default" }}>
               {L("本机订阅额度", "Local Quotas")}
@@ -923,6 +928,11 @@ function OverviewTab({
               onClick={() => onOpenAccountSettings({ kind: "provider", preset: "opencode-go" })}>
               <QuotaProviderIcon provider="opencode-go" size={14} />
               {L("添加 OpenCode Go", "Add OpenCode Go")}
+            </button>
+          )}
+          {!cards.length && !quotasLoading && onOpenAccountSettings && (
+            <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "add" })}>
+              {L("去设置页添加账号", "Add an account in Settings")}
             </button>
           )}
           <div className="usage-quotas-grid">
@@ -1401,7 +1411,7 @@ function QuotaCardView({
   }, [card.account, card.alias, maskAccountName]);
 
   return (
-    <div className="usage-quota-card">
+    <div className="usage-quota-card" id={card.accountId ? "quota-" + card.accountId : undefined}>
       <div className="usage-quota-top">
         <div className="usage-quota-brand">
           <span className="usage-quota-brand-icon">
@@ -1423,6 +1433,11 @@ function QuotaCardView({
           </div>
         </div>
         <div className="usage-quota-right">
+        {card.accountId && onOpenAccountSettings && (
+          <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "account", id: card.accountId! })}>
+            {L("管理", "Manage")}
+          </button>
+        )}
         {card.provider === "opencode-go" && onOpenAccountSettings && (
           <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "provider", preset: card.provider })}>
             {L("管理密钥", "Manage keys")}
@@ -1442,7 +1457,11 @@ function QuotaCardView({
         </div>
       </div>
 
-      {card.error && <div className="usage-quota-err">{card.error}
+      {card.error && <div className="usage-quota-err quota-error-actions">
+        <span title={card.error}>{grouped.length && !card.lapsed ? L("网络异常，保留旧值", "Refresh failed, showing previous values") : card.error}</span>
+        {card.accountId && onOpenAccountSettings && card.lapsed ?
+          <button type="button" onClick={() => onOpenAccountSettings({ kind: "account", id: card.accountId! })}>{L("去重登", "Sign in")}</button> :
+          <button type="button" disabled={refreshing} onClick={onRefresh}>{L("重试", "Retry")}</button>}
       </div>}
 
       {grouped.length === 0 && !card.error && !card.balance && (
@@ -1463,7 +1482,7 @@ function QuotaCardView({
                 const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
                 const pctShown = showRemaining ? rem : Math.round(used * 10) / 10;
                 const fillPct = showRemaining ? rem : used;
-                const tone: QuotaBarTone = used >= 90 ? "danger" : used >= 75 ? "warn" : "ok";
+                const tone: QuotaBarTone = quotaTone(used);
                 const pace = computeQuotaPace(w, showRemaining, nowMs);
                 return (
                   <div key={`${sec.group}-${w.name}`} className="usage-quota-win" title={pace?.tooltip}>
@@ -1478,7 +1497,7 @@ function QuotaCardView({
                           </span>
                         )}
                         <span className="usage-quota-pct">
-                          {w.display ? w.display : `${pctShown}%`}
+                          {w.display ? w.display : (showRemaining ? L("剩余 ", "Remaining ") : L("已用 ", "Used ")) + `${pctShown}%`}
                         </span>
                       </span>
                     </div>
@@ -1501,7 +1520,8 @@ function QuotaCardView({
       <QuotaTrendChart card={card} nowMs={nowMs} showRemaining={showRemaining} />
       {card.readAt && (
         <div className="usage-quota-foot">
-          <span>{L(`更新于 ${fmtTimeShort(card.readAt)}`, `Updated ${fmtTimeShort(card.readAt)}`)}</span>
+          <span>{L(`更新于 ${quotaTime(card.readAt)}`, `Updated ${quotaTime(card.readAt)}`)}</span>
+          {(refreshing || bgRefreshing) && <span>{L("更新中…", "Updating…")}</span>}
           {card.until && (
             <span>{L(`有效至 ${card.until.slice(0, 10)}`, `Valid until ${card.until.slice(0, 10)}`)}</span>
           )}

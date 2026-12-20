@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +50,7 @@ func TestAllBuiltinHarnessesUsageParity(t *testing.T) {
 		}
 		switch qsp.Mode {
 		case QuotaModeDirect:
-			if strings.TrimSpace(qsp.ProviderID) == "" || qsp.Probe == nil {
+			if strings.TrimSpace(qsp.ProviderID) == "" || (!qsp.AccountBacked && qsp.Probe == nil) {
 				t.Errorf("CLI %q 声明 QuotaModeDirect，但缺少 ProviderID 或 Probe 函数", sp.ID)
 			}
 		case QuotaModeDelegated:
@@ -141,29 +139,11 @@ func TestProbeGeminiQuota(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	gemDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(gemDir, "oauth_creds.json"), []byte(`{"access_token":"gem-access-123"}`), 0o600); err != nil {
-		t.Fatal(err)
+	plan, windows, _, err := ProbeGeminiCodeAssist(context.Background(), srv.Client(), srv.URL, "gem-access-123", "", time.Now())
+	if err != nil || plan != "Code Assist Standard" {
+		t.Fatal(plan, err)
 	}
-	if err := os.WriteFile(filepath.Join(gemDir, "google_accounts.json"), []byte(`{"active":"dev@example.com"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	svc := NewQuotaService(nil)
-	svc.geminiBaseURL = srv.URL
-	svc.geminiHomeFn = func() string { return gemDir }
-	svc.envLookupFn = func(string) string { return "" }
-
-	card, ok := svc.probeGemini(context.Background(), time.Now().UTC())
-	if !ok {
-		t.Fatalf("expected gemini card present")
-	}
-	if card.Error != "" {
-		t.Fatalf("unexpected gemini error: %s", card.Error)
-	}
-	if card.Account != "dev@example.com" || card.Plan != "Code Assist Standard" {
-		t.Fatalf("unexpected account/plan: %+v", card)
-	}
+	card := QuotaCard{Windows: windows}
 	if len(card.Windows) != 1 || card.Windows[0].Name != "gemini-2.5-pro" || card.Windows[0].UsedPercent != 28 {
 		t.Fatalf("unexpected gemini windows: %+v", card.Windows)
 	}

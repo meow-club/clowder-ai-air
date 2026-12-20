@@ -14,7 +14,6 @@ import (
 // TestKeychainCommandCallsAreGated enforces at `go test` time that no non-test Go file
 // invokes macOS `security` directly outside the two allowKeychain-gated helper functions:
 //   - internal/accounts/keyring.go: (*Manager).runDarwinSecurity
-//   - internal/usage/quotas.go:     (*QuotaService).readCodexAuthBytes
 //
 // This prevents future CLI adapters from bypassing the test guard and polluting or
 // prompting the developer's host macOS Keychain during `go test`.
@@ -26,7 +25,6 @@ func TestKeychainCommandCallsAreGated(t *testing.T) {
 
 	allowed := map[string]bool{
 		"internal/accounts/keyring.go:runDarwinSecurity": true,
-		"internal/usage/quotas.go:readCodexAuthBytes":    true,
 	}
 
 	fset := token.NewFileSet()

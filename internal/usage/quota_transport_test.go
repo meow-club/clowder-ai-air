@@ -6,8 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,7 +13,7 @@ import (
 )
 
 func TestQuotaHTTPClientDefaults(t *testing.T) {
-	c := newQuotaHTTPClient()
+	c := NewQuotaHTTPClient()
 	if c.Timeout != 12*time.Second {
 		t.Fatalf("timeout = %v, want 12s", c.Timeout)
 	}
@@ -55,21 +53,21 @@ func TestQuotaRetryTransportRecoversFromRealEOFAndPreservesCache(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":23.5,"limit_window_seconds":18000,"reset_at":4102444800}}}`)
+		_, _ = io.WriteString(w, `{"data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":23.5,"nextResetTime":4102444800000}]}}`)
 	}))
 	defer srv.Close()
 
-	codexDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"tokens":{"access_token":"tok-1"}}`), 0o600); err != nil {
-		t.Fatal(err)
+	qs := isolateQuotaServiceForTest(t, nil)
+	qs.zaiCNBaseURL = srv.URL
+	qs.envLookupFn = func(k string) string {
+		if k == "ZHIPU_API_KEY" {
+			return "tok-1"
+		}
+		return ""
 	}
 
-	qs := isolateQuotaServiceForTest(t, nil)
-	qs.codexBaseURL = srv.URL
-	qs.codexHomeFn = func() string { return codexDir }
-
 	// First request drops the TCP connection (EOF), second succeeds transparently.
-	resp := qs.GetQuotas(context.Background(), true, "codex", 0)
+	resp := qs.GetQuotas(context.Background(), true, "zai", 0)
 	if len(resp.Cards) != 1 {
 		t.Fatalf("cards = %d, want 1", len(resp.Cards))
 	}
@@ -83,14 +81,14 @@ func TestQuotaRetryTransportRecoversFromRealEOFAndPreservesCache(t *testing.T) {
 	if hits.Load() != 2 {
 		t.Fatalf("server hits = %d, want 2", hits.Load())
 	}
-	if got, _ := lastAuth.Load().(string); got != "Bearer tok-1" {
-		t.Fatalf("Authorization header = %q, want Bearer tok-1", got)
+	if got, _ := lastAuth.Load().(string); got != "tok-1" {
+		t.Fatalf("Authorization header = %q, want tok-1", got)
 	}
 
 	// Persistent EOF stops after one retry, keeps cached windows, and preserves the underlying error.
 	hits.Store(0)
 	dropLimit.Store(10)
-	resp = qs.GetQuotas(context.Background(), true, "codex", 0)
+	resp = qs.GetQuotas(context.Background(), true, "zai", 0)
 	if len(resp.Cards) != 1 {
 		t.Fatalf("cards = %d, want 1", len(resp.Cards))
 	}

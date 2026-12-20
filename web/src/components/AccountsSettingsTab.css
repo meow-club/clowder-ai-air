@@ -1186,3 +1186,7 @@
   .acct-plat-top, .acct-plat-policy, .acct-head-actions { flex-wrap: wrap; }
   .acct-body { padding: 10px 10px 14px 12px; }
 }
+
+@media (max-width: 520px) {
+  .acct-wrap .settings-head, .acct-head-actions { flex-wrap: wrap; }
+}

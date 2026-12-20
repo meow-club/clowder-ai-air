@@ -96,3 +96,21 @@
   color: var(--ink-3);
   font-weight: 500;
 }
+
+.acct-quota-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--ink-2);
+  font-size: 0.78571rem;
+  margin-top: 6px;
+}
+.acct-quota-footer button {
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--blue);
+}
+.acct-trend-link { margin-left: auto; }

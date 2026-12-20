@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,7 +30,7 @@ func writeMultiAcctTestFile(t *testing.T, p, body string) {
 	}
 }
 
-func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *testing.T) {
+func TestQuotaSnapshotIncludesSecondaryAccountsAcrossHarnesses(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -82,37 +85,17 @@ func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *tes
 	defer s.Close()
 	s.SetAccountsManager(mgr)
 
-	now := time.Now().UTC()
-	base := usage.QuotasResponse{
-		Cards: []usage.QuotaCard{
-			{
-				Provider: "codex",
-				Name:     "Codex · ChatGPT",
-				Account:  "acct-1",
-				Plan:     "Pro",
-				Windows:  []usage.QuotaWindow{{Name: "7 天", UsedPercent: 25}},
-				ReadAt:   &now,
-			},
-			{
-				Provider: "agy",
-				Name:     "Antigravity",
-				Account:  "first@gmail.com",
-				Windows:  []usage.QuotaWindow{{Name: "5 小时", Group: "Gemini Models", UsedPercent: 10}},
-				ReadAt:   &now,
-			},
-		},
-		FetchedAt: now,
+	enriched := s.quotas.Snapshot(ctx, 0)
+	// The OS credential store may also contain unrelated adapters.
+	var imported []usage.QuotaCard
+	for _, card := range enriched.Cards {
+		if card.Provider == "codex" || card.Provider == "agy" {
+			imported = append(imported, card)
+		}
 	}
-
-	base.Days = usage.DefaultQuotaHistoryDays
-	base.Cards[0].Windows[0].History = []usage.QuotaPoint{{At: now, UsedPercent: 25}}
-	s.quotas.RecordCardSnapshots(ctx, base.Cards[1], now)
-	enriched := s.enrichQuotasWithAccounts(ctx, base, false)
+	enriched.Cards = imported
 	if len(enriched.Cards) != 4 {
-		t.Fatalf("expected 4 quota cards (2 codex + 2 agy), got %d: %+v", len(enriched.Cards), enriched.Cards)
-	}
-	if len(enriched.Cards[0].Windows[0].History) != 1 || len(enriched.Cards[2].Windows[0].History) != 1 {
-		t.Fatal("enrichment dropped history")
+		t.Fatalf("unexpected account cards: %+v", enriched.Cards)
 	}
 	if enriched.Cards[0].Provider != "codex" || enriched.Cards[0].AccountID != c1.ID || enriched.Cards[0].Alias != "" {
 		t.Fatalf("card[0] mismatch: %+v", enriched.Cards[0])
@@ -128,7 +111,7 @@ func TestEnrichQuotasWithAccountsIncludesSecondaryAccountsAcrossHarnesses(t *tes
 	}
 
 	// Verify HTTP endpoint GET /api/v1/usage/quotas returns valid JSON with accountId.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage/quotas?days=0", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/usage/quotas?days=0&provider=codex", nil)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -180,5 +163,153 @@ func TestQuotaHistorySSEAndDefaults(t *testing.T) {
 		if json.Unmarshal(w.Body.Bytes(), &res) != nil || len(res.Cards) != 1 || len(res.Cards[0].Windows[0].History) != want {
 			t.Fatal(w.Body.String())
 		}
+	}
+}
+
+func TestAccountQuotaSharedAcrossEndpoints(t *testing.T) {
+	tmp := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CLOWDER_HOST_HOME"} {
+		t.Setenv(key, tmp)
+	}
+	ctx := context.Background()
+	var calls atomic.Int32
+	var expired atomic.Bool
+	started := make(chan struct{})
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	const adapter = "quota-test"
+	const id = "quota-test-user"
+	runtime.RegisterPluginSpecs([]runtime.AdapterSpec{{ID: adapter}})
+	defer runtime.RegisterPluginSpecs(nil)
+	driver := accounts.NewPluginDriver(accounts.PluginDriverConfig{ID: adapter, AccountKind: "account", SupportsQuota: true, SupportsAutoSwitch: true,
+		ReadLiveHook: func(context.Context, string) ([]accounts.Account, string, bool) {
+			return []accounts.Account{{ID: id, User: "user", Auth: json.RawMessage("{}")}}, id, true
+		},
+		ProbeQuotaHook: func(ctx context.Context, acc accounts.Account, active bool, now time.Time) (accounts.AccountQuota, bool, bool) {
+			req, _ := http.NewRequestWithContext(ctx, "GET", upstream.URL, nil)
+			resp, err := upstream.Client().Do(req)
+			if err != nil {
+				return accounts.AccountQuota{Error: err.Error()}, false, true
+			}
+			defer resp.Body.Close()
+			reset := now.Add(time.Hour)
+			if expired.Load() {
+				return accounts.AccountQuota{ReadAt: &now, Error: "unauthorized", Windows: []accounts.QuotaWindow{{Name: "weekly", UsedPercent: 37, ResetsAt: &reset}}}, true, true
+			}
+			return accounts.AccountQuota{ReadAt: &now, Windows: []accounts.QuotaWindow{{Name: "weekly", UsedPercent: 37, ResetsAt: &reset}}}, false, true
+		}})
+	accounts.RegisterPluginDrivers([]accounts.AccountDriver{driver})
+	defer accounts.RegisterPluginDrivers(nil)
+	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
+	cold := mgr.Snapshot()
+	found := false
+	for _, a := range cold.Accounts {
+		if a.ID == id && a.Active {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("first snapshot missing active account")
+	}
+	if _, err := mgr.SetAutoSwitch(adapter, true); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	s := New(st, eng, reg)
+	defer s.Close()
+	s.SetAccountsManager(mgr)
+	events, stop := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer stop()
+	var wg sync.WaitGroup
+	leader, stopLeader := context.WithCancel(ctx)
+	defer stopLeader()
+	wg.Go(func() { s.quotas.GetQuotas(leader, true, adapter, 1) })
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("account probe did not reach upstream")
+	}
+	stopLeader()
+	wg.Go(func() { mgr.MaybeAutoSwitchForModel(ctx, adapter, "", false) })
+	// A cancelled waiter must leave the original request alive.
+	waiter, cancel := context.WithTimeout(ctx, time.Second)
+	_, waitErr := mgr.ProbeQuota(waiter, id)
+	cancel()
+	if !errors.Is(waitErr, context.DeadlineExceeded) {
+		t.Errorf("waiting probe: %v", waitErr)
+	}
+	close(release)
+	wg.Wait()
+	select {
+	case event := <-events:
+		if event.Type != "usage_quotas_updated" {
+			t.Errorf("unexpected event: %s", event.Type)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing quota update")
+	}
+	get := func(path string, dst any) {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/"+path, nil))
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), dst) != nil {
+			t.Fatal(w.Body.String())
+		}
+	}
+	var snap accounts.ListSnapshot
+	get("accounts?snapshot=1", &snap)
+	var quotas usage.QuotasResponse
+	get("usage/quotas?provider="+adapter+"&days=1", &quotas)
+	var q *accounts.AccountQuota
+	for _, a := range snap.Accounts {
+		if a.ID == id {
+			q = a.Quota
+		}
+	}
+	if q == nil || len(q.Windows) != 1 || len(quotas.Cards) != 1 || len(quotas.Cards[0].Windows) != 1 {
+		t.Fatalf("missing shared reading: %+v %+v", q, quotas)
+	}
+	card := quotas.Cards[0]
+	win := card.Windows[0]
+	if card.AccountID != id || !q.ReadAt.Equal(*card.ReadAt) || win.UsedPercent != q.Windows[0].UsedPercent || !win.ResetsAt.Equal(*q.Windows[0].ResetsAt) || len(win.History) == 0 {
+		t.Fatalf("inconsistent reading or missing history: %+v %+v", q, card)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("upstream requests: %d", calls.Load())
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/accounts/"+id+"/refresh", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	quotas = usage.QuotasResponse{}
+	get("usage/quotas?provider="+adapter, &quotas)
+	if len(quotas.Cards) != 1 || !quotas.Cards[0].ReadAt.After(*card.ReadAt) || calls.Load() != 2 {
+		t.Fatalf("manual refresh did not propagate: %+v, requests=%d", quotas, calls.Load())
+	}
+
+	expired.Store(true)
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/accounts/"+id+"/refresh", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	quotas = usage.QuotasResponse{}
+	get("usage/quotas?provider="+adapter, &quotas)
+	if len(quotas.Cards) != 1 || !quotas.Cards[0].Lapsed || len(quotas.Cards[0].Windows) == 0 {
+		t.Fatalf("missing lapsed state with cached windows: %+v", quotas)
 	}
 }

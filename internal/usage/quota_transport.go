@@ -9,10 +9,10 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
-// newQuotaHTTPClient builds the shared HTTP client for low-frequency quota probes.
+// NewQuotaHTTPClient builds the shared HTTP client for low-frequency quota probes.
 // Keep-alives are disabled so proxies/CDNs cannot leave stale half-closed sockets
 // between periodic refreshes, and idempotent GET requests retry once on transient EOF/reset.
-func newQuotaHTTPClient() *http.Client {
+func NewQuotaHTTPClient() *http.Client {
 	tr := netproxy.NewTransport()
 	tr.DisableKeepAlives = true
 	return &http.Client{

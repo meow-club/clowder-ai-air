@@ -3,13 +3,17 @@ package accounts
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestOpenCodeGoTargetsAndIsolation(t *testing.T) {
@@ -120,4 +124,127 @@ func TestOpenCodeGoProbeErrors(t *testing.T) {
 			t.Fatalf("incorrect probe result for %d", code)
 		}
 	}
+}
+
+type goProbeRedirect struct{ endpoint string }
+
+func (r goProbeRedirect) RoundTrip(req *http.Request) (*http.Response, error) {
+	next, err := http.NewRequestWithContext(req.Context(), req.Method, r.endpoint+req.URL.Path, nil)
+	if err != nil {
+		return nil, err
+	}
+	next.Header = req.Header.Clone()
+	return http.DefaultTransport.RoundTrip(next)
+}
+
+func TestOpenCodeGoProbeSharesReading(t *testing.T) {
+	m, _ := newIsolatedProviderManager(t)
+	ctx := context.Background()
+	p, err := m.CreateProvider(ctx, CreateAPIProviderRequest{Preset: "opencode-go", APIKey: "oc_sk_0123456789"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) > 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if r.URL.Path != "/inference/go/v1/usage" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		io.WriteString(w, `{"usage":{"rolling":{"percent":31},"weekly":{"percent":42},"monthly":{"percent":50}}}`)
+	}))
+	defer srv.Close()
+	m.httpClient = &http.Client{Transport: goProbeRedirect{srv.URL}}
+	var card usage.QuotaCard
+	qs := usage.NewQuotaService(nil)
+	defer qs.Close()
+	qs.SetBoundOpenCodeGo(m.ProbeBoundOpenCodeGo)
+	qs.SetOnUpdated(func(res usage.QuotasResponse) {
+		for _, c := range res.Cards {
+			if c.Provider == "opencode-go" {
+				card = c
+			}
+		}
+	})
+	m.SetDirectQuotaObserver(func(c usage.QuotaCard) { qs.SeedDirectCard(c, time.Now().UTC()) })
+	view, err := m.ProbeProviderKey(ctx, p.ID, p.Keys[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := view.Keys[0].Probe
+	if requests.Load() != 1 || card.Provider != "opencode-go" || len(card.Windows) != 3 || card.Windows[0].UsedPercent != 31 || probe == nil || !card.ReadAt.Equal(*probe.ReadAt) {
+		t.Fatalf("requests=%d card=%+v probe=%+v", requests.Load(), card, probe)
+	}
+
+	for _, origin := range []string{"settings", "usage"} {
+		card = usage.QuotaCard{}
+		if origin == "settings" {
+			if _, err := m.ProbeProviderKey(ctx, p.ID, p.Keys[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			qs.GetQuotas(ctx, true, "opencode-go", 0)
+		}
+		var failed *APIProviderKeyProbe
+		for _, provider := range m.Snapshot().Providers {
+			if provider.ID == p.ID {
+				failed = provider.Keys[0].Probe
+			}
+		}
+		if failed == nil || failed.Error == "" || failed.Error != card.Error || len(failed.Windows) != 3 || len(card.Windows) != 3 || failed.Windows[0].UsedPercent != 31 || card.Windows[0].UsedPercent != 31 || failed.ReadAt == nil || card.ReadAt == nil || !failed.ReadAt.Equal(*probe.ReadAt) || !card.ReadAt.Equal(*probe.ReadAt) {
+			t.Fatalf("%s 429: settings=%+v usage=%+v", origin, failed, card)
+		}
+	}
+}
+
+func TestOpenCodeGoUsageRefreshSharesWithSettings(t *testing.T) {
+	m, _ := newIsolatedProviderManager(t)
+	ctx := context.Background()
+	p, err := m.CreateProvider(ctx, CreateAPIProviderRequest{Preset: "opencode-go", APIKey: "oc_sk_0123456789"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		io.WriteString(w, `{"usage":{"rolling":{"percent":31},"weekly":{"percent":42},"monthly":{"percent":50}}}`)
+	}))
+	defer srv.Close()
+	m.httpClient = &http.Client{Transport: goProbeRedirect{srv.URL}}
+	qs := usage.NewQuotaService(nil)
+	defer qs.Close()
+	qs.SetBoundOpenCodeGo(m.ProbeBoundOpenCodeGo)
+	done := make(chan usage.QuotasResponse, 1)
+	go func() { done <- qs.GetQuotas(ctx, true, "opencode-go", 0) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("no usage probe")
+	}
+	waiter, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_, err = m.ProbeProviderKey(waiter, p.ID, p.Keys[0].ID)
+	close(release)
+	res := <-done
+	if !errors.Is(err, context.DeadlineExceeded) || requests.Load() != 1 || len(res.Cards) != 1 {
+		t.Fatalf("wait err=%v requests=%d cards=%d", err, requests.Load(), len(res.Cards))
+	}
+	for _, v := range m.Snapshot().Providers {
+		if v.ID != p.ID {
+			continue
+		}
+		probe := v.Keys[0].Probe
+		if probe == nil || len(probe.Windows) != 3 || probe.Windows[0].UsedPercent != 31 || !probe.ReadAt.Equal(*res.Cards[0].ReadAt) {
+			t.Fatalf("settings did not receive usage reading: %+v", probe)
+		}
+		return
+	}
+	t.Fatal("missing provider")
 }

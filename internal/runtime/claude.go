@@ -28,24 +28,25 @@ type ClaudeRateLimitInfo struct {
 
 var (
 	claudeRateLimitMu       sync.RWMutex
-	claudeRateLimitObserver func(ClaudeRateLimitInfo)
+	claudeRateLimitObserver func(context.Context) func(ClaudeRateLimitInfo)
 )
 
 // SetClaudeRateLimitObserver registers a passive listener notified whenever Claude Code
 // emits a `rate_limit_event` during a normal turn.
-func SetClaudeRateLimitObserver(fn func(ClaudeRateLimitInfo)) {
+func SetClaudeRateLimitObserver(fn func(context.Context) func(ClaudeRateLimitInfo)) {
 	claudeRateLimitMu.Lock()
 	claudeRateLimitObserver = fn
 	claudeRateLimitMu.Unlock()
 }
 
-func notifyClaudeRateLimit(info ClaudeRateLimitInfo) {
+func bindClaudeRateLimit(ctx context.Context) func(ClaudeRateLimitInfo) {
 	claudeRateLimitMu.RLock()
 	fn := claudeRateLimitObserver
 	claudeRateLimitMu.RUnlock()
 	if fn != nil {
-		fn(info)
+		return fn(ctx)
 	}
+	return nil
 }
 
 // ClaudeRunner invokes `claude -p --input-format stream-json --output-format stream-json`
@@ -204,6 +205,10 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 	args := buildClaudeArgs(req, tmpPath)
 
 	env := sanitizeEnvForRequest(req, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+	parser := newClaudeStreamParser()
+	if strings.TrimSpace(req.Env["CLAUDE_CONFIG_DIR"]) == "" && strings.TrimSpace(req.Env["CLAUDE_CODE_OAUTH_TOKEN"]) == "" {
+		parser.onRateLimit = bindClaudeRateLimit(ctx)
+	}
 	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
 			_ = os.Remove(tmpPath)
@@ -231,11 +236,6 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		handle.closeStdin()
 		_ = proc.waitAndFinish()
 		return nil, fmt.Errorf("write claude initial prompt: %w", err)
-	}
-
-	parser := newClaudeStreamParser()
-	if strings.TrimSpace(req.Env["CLAUDE_CONFIG_DIR"]) != "" || strings.TrimSpace(req.Env["CLAUDE_CODE_OAUTH_TOKEN"]) != "" {
-		parser.skipGlobalRateLimit = true
 	}
 
 	go func() {
@@ -307,7 +307,7 @@ type claudeStreamParser struct {
 	defaultErrMsg         string
 	lastSyntheticAPIError string
 	emittedSessionInit    bool
-	skipGlobalRateLimit   bool
+	onRateLimit           func(ClaudeRateLimitInfo)
 }
 
 func newClaudeStreamParser() *claudeStreamParser {
@@ -464,8 +464,8 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			if overage == nil {
 				overage = rl.IsUsingOverageSnk
 			}
-			if (kind != "" || overage != nil) && !p.skipGlobalRateLimit {
-				notifyClaudeRateLimit(ClaudeRateLimitInfo{
+			if (kind != "" || overage != nil) && p.onRateLimit != nil {
+				p.onRateLimit(ClaudeRateLimitInfo{
 					RateLimitType:  kind,
 					Utilization:    rl.Utilization,
 					ResetsAt:       resetsAt,

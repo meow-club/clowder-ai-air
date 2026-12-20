@@ -60,9 +60,9 @@ func TestQuotaHistoryEmitted(t *testing.T) {
 	qs := NewQuotaService(openTestStore(t))
 	defer qs.Close()
 	now := time.Now().UTC()
-	card := QuotaCard{Provider: "codex", Windows: []QuotaWindow{{Name: "5h", UsedPercent: 11}}}
+	card := QuotaCard{Provider: "zai", Windows: []QuotaWindow{{Name: "5h", UsedPercent: 11}}}
 	qs.RecordCardSnapshots(context.Background(), card, now.AddDate(0, 0, -20))
-	qs.cached["codex"] = card
+	qs.cached["zai"] = card
 	var got QuotasResponse
 	qs.SetOnUpdated(func(r QuotasResponse) { got = r })
 	qs.emitUpdated(now)

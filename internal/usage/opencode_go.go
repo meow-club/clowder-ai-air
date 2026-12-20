@@ -98,24 +98,23 @@ func OpenCodeGoErrorMessage(err error) string {
 	}
 }
 
-func (qs *QuotaService) SetAPIProviderKeyProvider(fn func(string) (string, string)) {
+func (qs *QuotaService) SetBoundOpenCodeGo(fn func(context.Context) (QuotaCard, bool)) {
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
-	qs.apiProviderKey = fn
+	qs.boundOpenCodeGo = fn
 }
 
 func (qs *QuotaService) probeOpenCodeGo(ctx context.Context, now time.Time) (QuotaCard, bool) {
 	qs.mu.Lock()
-	provider := qs.apiProviderKey
+	bound := qs.boundOpenCodeGo
 	qs.mu.Unlock()
-	var key, base string
-	if provider != nil {
-		key, base = provider("opencode-go")
+	if bound != nil {
+		if card, handled := bound(ctx); handled {
+			return card, card.Provider != ""
+		}
 	}
-	if !IsOpenCodeGoURL(base) {
-		return QuotaCard{}, false
-	}
-	if key == "" {
+	var key string
+	{
 		paths := []string{}
 		if dir := qs.piAgentDirFn(); dir != "" {
 			paths = append(paths, filepath.Join(dir, "auth.json"))
@@ -148,7 +147,7 @@ func (qs *QuotaService) probeOpenCodeGo(ctx context.Context, now time.Time) (Quo
 	if key == "" {
 		return QuotaCard{}, false
 	}
-	card, err := ProbeOpenCodeGoUsage(ctx, qs.httpClient, base, key, now)
+	card, err := ProbeOpenCodeGoUsage(ctx, qs.httpClient, "", key, now)
 	if env && (errors.Is(err, ErrGoEntitlement) || errors.Is(err, ErrGoForbidden)) {
 		return QuotaCard{}, false
 	}

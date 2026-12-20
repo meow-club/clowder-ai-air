@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 	"io"
 	"math"
 	"net/http"
@@ -39,6 +40,8 @@ type claudeCredentialsPayload struct {
 }
 
 type claudeProfilePayload struct {
+	SeatTier         string `json:"seatTier,omitempty"`
+	BillingType      string `json:"billingType,omitempty"`
 	EmailAddress     string `json:"emailAddress,omitempty"`
 	OrganizationUUID string `json:"organizationUuid,omitempty"`
 	OrganizationName string `json:"organizationName,omitempty"`
@@ -443,6 +446,10 @@ func (m *Manager) probeClaudeAccountQuota(ctx context.Context, acc Account, now 
 		return AccountQuota{Error: "凭据缺失或格式无效", ReadAt: &now}, true
 	}
 
+	var profile claudeProfilePayload
+	if json.Unmarshal(acc.Profile, &profile) == nil && (profile.SeatTier == "enterprise_usage_based" || profile.BillingType == "usage_based") {
+		return AccountQuota{Plan: plan, Windows: []QuotaWindow{{Name: "限额", Display: "按量计费（无固定窗口）"}}, ReadAt: &now}, false
+	}
 	var cred claudeCredentialsPayload
 	_ = json.Unmarshal(bytes.TrimSpace(acc.Auth), &cred)
 	refreshTok := ""
@@ -740,4 +747,49 @@ func (claudeDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
 
 func (claudeDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
 	return m.probeClaudeAccountQuota(ctx, acc, now)
+}
+
+// BindClaudeRateLimit captures the host identity before the CLI starts.
+func (m *Manager) BindClaudeRateLimit(ctx context.Context) func(clowderruntime.ClaudeRateLimitInfo) {
+	_, owner := (claudeDriver{}).ReadLive(ctx, m)
+	if owner == "" {
+		return nil
+	}
+	return func(info clowderruntime.ClaudeRateLimitInfo) { m.observeClaudeRateLimit(owner, info) }
+}
+
+func (m *Manager) observeClaudeRateLimit(owner string, info clowderruntime.ClaudeRateLimitInfo) {
+	now := time.Now().UTC()
+	if len(usage.MergeClaudeRateLimit(nil, info, now)) == 0 && info.IsUsingOverage == nil {
+		return
+	}
+	_, id := (claudeDriver{}).ReadLive(context.Background(), m)
+	if id != owner {
+		return
+	}
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	i := findAccountIndex(v.Accounts, id, AdapterClaude)
+	if id == "" || i < 0 || v.Accounts[i].Adapter != AdapterClaude || (m.cachedLiveIDs[AdapterClaude] != "" && m.cachedLiveIDs[AdapterClaude] != id) {
+		m.mu.Unlock()
+		return
+	}
+	q := m.quotas[id]
+	var windows []usage.QuotaWindow
+	for _, w := range q.Windows {
+		windows = append(windows, usage.QuotaWindow{Name: w.Name, Group: w.Group, UsedPercent: w.UsedPercent, SpanSeconds: w.SpanSeconds, ResetsAt: w.ResetsAt, Display: w.Display})
+	}
+	q.Windows = convertUsageWindows(usage.MergeClaudeRateLimit(windows, info, now))
+	q.ReadAt = &now
+	q.Error = ""
+	v.Accounts[i].LastQuota = &q
+	m.quotas[id] = q
+	err := m.writeVaultLocked(v)
+	notify := m.quotaObserver
+	m.mu.Unlock()
+	if err == nil && notify != nil {
+		sample := toAccountView(v.Accounts[i], true, q)
+		sample.Quota = &q
+		notify(context.Background(), []AccountView{sample})
+	}
 }

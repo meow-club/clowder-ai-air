@@ -1,4 +1,4 @@
-import type { UsageQuotaCard, UsageQuotaWindow, UsageQuotasResponse } from "./api.ts";
+import type { AccountsSnapshot, UsageQuotaCard, UsageQuotaWindow, UsageQuotasResponse } from "./api.ts";
 import { inferWindowSpanMs, quotaNotStarted } from "./quotaPace.ts";
 
 const HOUR = 3600000;
@@ -10,11 +10,43 @@ export type TrendRange = "cycle" | keyof typeof durations;
 const cardKey = (c: UsageQuotaCard) => c.accountId || [c.provider, c.account].join("|");
 const windowKey = (w: UsageQuotaWindow) => [w.group, w.name].join("|");
 
+type Reading = { readAt?: string; error?: string };
+
+// Failures retain the last successful readAt. Only a new reading can clear
+// the failure; an older REST snapshot may still contain that same success.
+function keepReading(previous?: Reading, incoming?: Reading) {
+  if (!previous?.readAt) return false;
+  if (!incoming?.readAt) return true;
+  if (previous.readAt === incoming.readAt) return !!previous.error && !incoming.error;
+  return Date.parse(incoming.readAt) < Date.parse(previous.readAt);
+}
+
+export function mergeAccountReadings(prev: AccountsSnapshot | null, next: AccountsSnapshot) {
+  if (!prev) return next;
+  const old = new Map(prev.accounts.map(a => [a.id, a]));
+  const accounts = next.accounts.map(a => {
+    const last = old.get(a.id);
+    if (!last || !keepReading(last.quota, a.quota)) return a;
+    return { ...a, quota: last.quota, lapsed: last.lapsed };
+  });
+  const oldProviders = new Map(prev.providers?.map(p => [p.id, p]));
+  const providers = next.providers?.map(provider => {
+    const keys = new Map(oldProviders.get(provider.id)?.keys.map(k => [k.id, k]));
+    return { ...provider, keys: provider.keys.map(key => {
+      const last = keys.get(key.id);
+      if (!last || last.maskedKey !== key.maskedKey || !keepReading(last.probe, key.probe)) return key;
+      return { ...key, probe: last.probe };
+    }) };
+  });
+  return { ...next, accounts, providers };
+}
+
 export function mergeQuotasPreservingHistory(prev: UsageQuotasResponse | null, next: UsageQuotasResponse) {
   if (!prev) return next;
   const old = new Map(prev.cards.map(c => [cardKey(c), c]));
   const cards = next.cards.map(c => {
     const previous = old.get(cardKey(c));
+    if (previous && keepReading(previous, c)) return previous;
     if (!previous || !c.windows?.length) return c;
     const windows = c.windows.map(w => {
       if (w.history?.length || w.display) return w;
