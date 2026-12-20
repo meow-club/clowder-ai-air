@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -90,6 +91,16 @@ func TestLibraryCLIWorkflow(t *testing.T) {
 }
 
 func TestLibraryCLIUsesClowderHostHomeUnderIsolatedHome(t *testing.T) {
+	binDir := t.TempDir()
+	name, content := "codex", "#!/bin/sh\nexit 0\n"
+	if runtime.GOOS == "windows" {
+		name, content = "codex.cmd", "@echo off\r\nexit /b 0\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, name), []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
 	isoHome := filepath.Join(t.TempDir(), "isolated")
 	hostHome := filepath.Join(t.TempDir(), "host")
 	if err := os.MkdirAll(isoHome, 0o755); err != nil {

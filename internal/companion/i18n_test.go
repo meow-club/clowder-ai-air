@@ -2,6 +2,7 @@ package companion
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,6 +10,13 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+func TestMain(m *testing.M) {
+	restore := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
 
 func TestParseDueAtStructuredAndRejectsInvalid(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
