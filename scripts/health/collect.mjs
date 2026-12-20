@@ -26,6 +26,7 @@ import {
   DuplicationTracker,
   analyzeCouplingGraph,
   analyzeSourceBuffer,
+  analyzeGoSources,
   classifyFile,
   computeComplexityIndex,
   isComplexityTracked,
@@ -113,18 +114,6 @@ function normAuthor(name, email) {
   return name || "unknown";
 }
 
-function parseRename(rawPath) {
-  if (!rawPath.includes(" => ")) return [null, rawPath];
-  const m = rawPath.match(/^(.*)\{(.*) => (.*)\}(.*)$/);
-  if (m) {
-    const oldP = (m[1] + m[2] + m[4]).replace(/\/+/g, "/");
-    const newP = (m[1] + m[3] + m[4]).replace(/\/+/g, "/");
-    return [oldP, newP];
-  }
-  const [oldP, newP] = rawPath.split(" => ", 2);
-  return [oldP, newP];
-}
-
 /**
  * Batch-read git blobs via a single `git cat-file --batch` invocation.
  * Returns Map<spec, Buffer | null> where spec is `${commitHash}:${filePath}`.
@@ -133,18 +122,19 @@ function batchReadGitBlobs(specs) {
   const result = new Map();
   if (specs.length === 0) return result;
   const uniqueSpecs = [...new Set(specs)];
-  const input = uniqueSpecs.join("\n") + "\n";
-  const proc = spawnSync("git", ["cat-file", "--batch"], {
+  const input = uniqueSpecs.join("\0") + "\0";
+  const proc = spawnSync("git", ["cat-file", "--batch", "-Z"], {
     cwd: REPO_ROOT,
     input,
     maxBuffer: 512 * 1024 * 1024,
   });
   if (proc.error) throw proc.error;
+  if (proc.status !== 0) throw new Error(proc.stderr.toString());
   const buf = proc.stdout;
   let offset = 0;
   let idx = 0;
   while (offset < buf.length && idx < uniqueSpecs.length) {
-    const nl = buf.indexOf(10, offset);
+    const nl = buf.indexOf(0, offset);
     if (nl === -1) break;
     const header = buf.subarray(offset, nl).toString("utf8");
     offset = nl + 1;
@@ -161,8 +151,9 @@ function batchReadGitBlobs(specs) {
     }
     const body = buf.subarray(offset, offset + size);
     result.set(spec, body);
-    offset += size + 1; // skip trailing \n
+    offset += size + 1; // skip trailing NUL
   }
+  if (result.size !== uniqueSpecs.length) throw new Error("Incomplete git cat-file batch");
   return result;
 }
 
@@ -326,41 +317,35 @@ async function main() {
 
   const rawLog = execText("git", [
     "log", "--first-parent", "--reverse",
-    "--format=@@@%H|%h|%at|%an|%ae|%s",
-    "--numstat",
+    "--format=@@@%H%x00%h%x00%at%x00%an%x00%ae%x00%s",
+    "--numstat", "-z",
   ]);
 
+  // With -z renames carry separate old and new paths. Never parse displayed path text.
   const commitsRaw = [];
-  let cur = null;
-  for (const line of rawLog.split("\n")) {
-    if (line.startsWith("@@@")) {
-      if (cur) commitsRaw.push(cur);
-      const parts = line.slice(3).split("|");
-      cur = {
-        hash: parts[0],
-        short: parts[1],
-        ts: parseInt(parts[2], 10),
-        authorRaw: parts[3] || "",
-        emailRaw: parts[4] || "",
-        subject: parts.slice(5).join("|"),
-        files: [],
-      };
-    } else if (cur && line.includes("\t")) {
-      const segs = line.split("\t");
-      if (segs.length >= 3) {
-        const a = segs[0] === "-" ? 0 : parseInt(segs[0], 10) || 0;
-        const d = segs[1] === "-" ? 0 : parseInt(segs[1], 10) || 0;
-        cur.files.push([a, d, segs.slice(2).join("\t")]);
-      }
+  const fields = rawLog.split("\0");
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (!field) continue;
+    if (field.startsWith("@@@")) {
+      commitsRaw.push({
+        hash: field.slice(3), short: fields[++i], ts: Number(fields[++i]),
+        authorRaw: fields[++i], emailRaw: fields[++i], subject: fields[++i], files: [],
+      });
+      continue;
     }
+    const match = field.match(/^\n?([\d-]+)\t([\d-]+)\t([\s\S]*)$/);
+    if (!match) throw new Error("Unexpected git numstat record");
+    const [, a, d, path] = match;
+    const oldP = path ? null : fields[++i];
+    const newP = path || fields[++i];
+    commitsRaw.at(-1).files.push([Number(a) || 0, Number(d) || 0, oldP, newP]);
   }
-  if (cur) commitsRaw.push(cur);
 
   // Collect all (commit:path) specs needed for incremental complexity analysis in ONE batch git call
   const blobSpecs = [];
   for (const c of commitsRaw) {
-    for (const [, , rawP] of c.files) {
-      const [, newP] = parseRename(rawP);
+    for (const [, , , newP] of c.files) {
       if (isComplexityTracked(newP)) {
         blobSpecs.push(`${c.hash}:${newP}`);
       }
@@ -368,6 +353,7 @@ async function main() {
   }
   const tBatch = Date.now();
   const blobs = batchReadGitBlobs(blobSpecs);
+  const go = analyzeGoSources(blobs, { historical: true });
   console.error(`[health] Batch-read ${blobs.size} tracked blobs in ${((Date.now() - tBatch) / 1000).toFixed(2)}s`);
 
   const ciMap = args.skipCI ? {} : await fetchRealCIDurations(args.repoSlug, args.ciCache, args.ciLimit);
@@ -404,8 +390,7 @@ async function main() {
     let touchedPkg = false;
     let touchedStore = false;
 
-    for (const [a, d, rawP] of c.files) {
-      const [oldP, newP] = parseRename(rawP);
+    for (const [a, d, oldP, newP] of c.files) {
       let nextVal;
       if (oldP !== null && fileLines.has(oldP)) {
         nextVal = Math.max(0, fileLines.get(oldP) + a - d);
@@ -422,12 +407,13 @@ async function main() {
       }
 
       if (isComplexityTracked(newP)) {
-        const buf = blobs.get(`${c.hash}:${newP}`) ?? null;
+        const key = `${c.hash}:${newP}`;
+        const buf = blobs.get(key);
         if (!buf) {
           fileAnalysis.delete(newP);
           dupTracker.updateFile(newP, null);
         } else {
-          const info = analyzeSourceBuffer(newP, buf);
+          const info = analyzeSourceBuffer(newP, buf, go.get(key));
           fileAnalysis.set(newP, info);
           if (!BOOT_DOCS.has(newP)) {
             commitWorksetBytes += info.bytes;
@@ -538,7 +524,7 @@ async function main() {
       authors[aid] = {
         id: aid,
         name: c.authorRaw || aid,
-        handle: c.emailRaw || "",
+        handle: "",
         avatar: "",
         color: "#c47f17",
         initials: (c.authorRaw || aid).slice(0, 1).toUpperCase(),
@@ -666,7 +652,7 @@ async function main() {
   const tplPath = path.join(__dirname, "template.html");
   const tpl = fs.readFileSync(tplPath, "utf8");
   const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
-  const rendered = tpl.replace("__INLINE_METRICS__", safeJson);
+  const rendered = tpl.replace("__INLINE_METRICS__", () => safeJson);
   fs.writeFileSync(path.join(args.outDir, "index.html"), rendered, "utf8");
 
   const elapsed = ((Date.now() - t0) / 1000).toFixed(2);

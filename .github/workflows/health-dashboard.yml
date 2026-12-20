@@ -32,6 +32,12 @@ jobs:
           ref: main
           fetch-depth: 0
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

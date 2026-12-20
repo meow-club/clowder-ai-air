@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import {
   DuplicationTracker,
   analyzeCouplingGraph,
   extractDupShingles,
-  extractGoInternalImports,
+  analyzeGoSources,
 } from "./analyzer.mjs";
 import {
   DEFAULT_LIMITS,
@@ -54,6 +55,89 @@ function tsxComponent(states, effects = 0, extraLines = 0) {
   lines.push("  return null;", "}");
   return lines.join("\n") + "\n";
 }
+
+test("real Git paths survive quoting, renames and dashboard embedding", (t) => {
+  const src = "web/src/新 文件.ts";
+  const repo = makeTempRepo({ [src]: "void 0;\n".repeat(801) });
+  t.after(repo.cleanup);
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgSign=false", ...args,
+  ], { cwd: repo.dir });
+  git("init", "-q");
+  git("config", "core.quotePath", "true");
+  const violations = () => evaluateRatchet(scanWorkspace(repo.dir), {}).violations;
+  assert.equal(violations()[0].target, src);
+  git("add", src);
+  git("commit", "-qm", "subject $& $$ </script>");
+  const dst = "web/src/改名.ts";
+  git("mv", src, dst);
+  git("commit", "-qm", "rename");
+  assert.equal(violations()[0].target, dst);
+
+  const scripts = path.join(repo.dir, "scripts/health");
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const f of ["collect.mjs", "analyzer.mjs", "template.html", "scan.go"]) {
+    fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
+  }
+  execFileSync(process.execPath, ["scripts/health/collect.mjs", "--skip-ci"], {
+    cwd: repo.dir, stdio: "pipe",
+  });
+  const read = (f) => fs.readFileSync(path.join(repo.dir, "dist/health", f), "utf8");
+  const metrics = read("metrics.json");
+  assert.ok(!metrics.includes("fixture@example.invalid"));
+  const data = JSON.parse(metrics);
+  assert.deepEqual(data.commits.map(c => [c.maxFile, c.webBiz]), [[src, 801], [dst, 801]]);
+  assert.deepEqual(JSON.parse(read("index.html").match(/const INLINE_DATA = (.*);/)[1]), data);
+});
+
+test("Go counts physical function spans and raw imports, excluding following declarations", (t) => {
+  const repo = makeTempRepo({
+    "internal/a/a.go": [
+      "package a",
+      'import _ `example.org/old/internal/b`',
+      "func Short() {}",
+      'var _ = []int{\n' + ' 1,\n'.repeat(160) + '}',
+      "func OK() {\n" + " println(1)\n".repeat(147) + "}",
+      "var F = func() {\n" + " println(1)\n".repeat(148) + "}",
+      "",
+    ].join("\n"),
+  });
+  t.after(repo.cleanup);
+  const scan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.deepEqual([...scan.edgeSet], ["internal/a->internal/b"]);
+  assert.deepEqual([...scan.goFuncs.values()].map(f => f.loc), [149, 150]);
+  assert.deepEqual(evaluateRatchet(scan, {}).violations.map(v => v.actual), [150]);
+  fs.writeFileSync(path.join(repo.dir, repo.files[0]), "package a\nfunc broken(");
+  assert.throws(() => scanWorkspace(repo.dir, { files: repo.files }), /internal\/a\/a.go:/);
+});
+
+test("only hook calls count, including generics, aliases and namespace access", (t) => {
+  const repo = makeTempRepo({
+    "web/src/Limit.tsx": tsxComponent(24) + '// useState()\nconst label = "useEffect()";',
+    "web/src/Over.tsx": [
+      'import React, {useState as state} from "react";',
+      'function C() {',
+      '  state<Record<string, number>>({});\n'.repeat(24),
+      '  React.useState(0);',
+      '  React.useEffect(() => {});',
+      '}',
+    ].join("\n"),
+  });
+  t.after(repo.cleanup);
+  const scan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.deepEqual([...scan.webComponents.values()].map(c => [c.states, c.effects]), [[24, 0], [25, 1]]);
+  assert.deepEqual(evaluateRatchet(scan, {}).violations.map(v => v.actual), [25]);
+});
+
+test("document limits compare bytes before rounding KB for display", (t) => {
+  const repo = makeTempRepo({ "AGENTS.md": "a".repeat(14 * 1024), "DESIGN.md": "b".repeat(10 * 1024) });
+  t.after(repo.cleanup);
+  const check = () => evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), {});
+  assert.equal(check().passed, true);
+  fs.appendFileSync(path.join(repo.dir, "AGENTS.md"), "x");
+  assert.deepEqual(check().violations.map(v => v.rule), ["agents-md-size", "boot-docs-size"]);
+});
 
 test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, state overload, edges, AGENTS bloat, and debt", () => {
   const repo = makeTempRepo({
@@ -401,7 +485,7 @@ test("coupling analyzer ignores comments/strings and separates net cross-module 
     ")",
     'const doc = "github.com/meow-club/clowder-ai-air/internal/notanimport"',
   ];
-  assert.deepEqual(extractGoInternalImports(srcLines), ["internal/procutil", "internal/store"]);
+  assert.deepEqual(analyzeGoSources(new Map([["a.go", srcLines.join("\n")]])).get("a.go").Imports, ["internal/procutil", "internal/store"]);
 
   const graph = analyzeCouplingGraph(
     new Set([

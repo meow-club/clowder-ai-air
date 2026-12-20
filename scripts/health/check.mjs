@@ -19,6 +19,7 @@ import {
   DuplicationTracker,
   analyzeCouplingGraph,
   analyzeSourceBuffer,
+  analyzeGoSources,
   classifyFile,
   computeComplexityIndex,
   countDebtMarkers,
@@ -44,13 +45,10 @@ export const DEFAULT_LIMITS = {
 function listWorkspaceFiles(rootDir) {
   const out = execFileSync(
     "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard"],
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { cwd: rootDir, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }
   );
-  return out
-    .split("\n")
-    .map((s) => s.trim())
-    .filter((s) => s && fs.existsSync(path.join(rootDir, s)));
+  return out.split("\0").filter(Boolean);
 }
 
 /**
@@ -70,13 +68,15 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   let debtMarkers = 0;
   const debtByFile = new Map();
 
+  const sources = new Map();
   for (const rel of files) {
     const abs = path.join(rootDir, rel);
     let stat;
     try {
       stat = fs.statSync(abs);
       if (!stat.isFile()) continue;
-    } catch {
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
       continue;
     }
 
@@ -100,7 +100,12 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       continue;
     }
 
-    const info = analyzeSourceBuffer(rel, buf);
+    sources.set(rel, buf);
+  }
+
+  const go = analyzeGoSources(sources);
+  for (const [rel, buf] of sources) {
+    const info = analyzeSourceBuffer(rel, buf, go.get(rel));
     if (!info) continue;
     if (info.debtCount > 0) {
       debtMarkers += info.debtCount;
@@ -152,13 +157,13 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const couplingEdges = couplingGraph.coupling;
   const totalCouplingEdges = couplingGraph.totalEdges;
   const maxChainDepth = couplingGraph.maxDepth;
-  const bootKB = Number((bootBytes / 1024).toFixed(1));
-  const agentsKB = Number((agentsBytes / 1024).toFixed(1));
+  const bootKB = bootBytes / 1024;
+  const agentsKB = agentsBytes / 1024;
   const complexity = computeComplexityIndex({
     wFileLoc,
     longFuncs: longFuncsCount,
     coupling: couplingEdges,
-    bootKB,
+    bootKB: Number(bootKB.toFixed(1)),
   });
 
   const pkgHubs = [...new Set([...pkgFanIn.keys(), ...pkgFanOut.keys()])]
@@ -533,8 +538,13 @@ export function buildHotspotReport(scan, { top = 15, dir = "" } = {}) {
   };
 }
 
+// Round only for presentation. The gate compares exact KiB, including one-byte overruns.
+function displaySummary(s) {
+  return { ...s, agentsKB: s.agentsKB.toFixed(1), bootKB: s.bootKB.toFixed(1) };
+}
+
 function formatGithubSummary(scan, result, ratchet) {
-  const s = scan.summary;
+  const s = displaySummary(scan.summary);
   const lim = ratchet.limits || DEFAULT_LIMITS;
   const lines = [
     "## Anti-Rot & AI Complexity Gate",
@@ -613,7 +623,7 @@ function runCli() {
       console.log(JSON.stringify(report, null, 2));
       return;
     }
-    const s = report.summary;
+    const s = displaySummary(report.summary);
     console.log(
       `Clowder-L Complexity Radar${report.filterDir ? ` [${report.filterDir}]` : ""} (${Date.now() - t0}ms)\n` +
       `  系统复杂度 ${s.complexity.toFixed(2)}x | 加权文件长 ${s.wFileLoc} 行 | Go长函数 ${s.longFuncs} | 净耦合 ${s.couplingEdges} 边 (总${s.totalCouplingEdges}边·深${s.maxChainDepth}层) | 相似重复 ${(s.dupRate ?? 0).toFixed(1)}% (${s.dupLines ?? 0}行) | AGENTS.md ${s.agentsKB} KB / 开机文档 ${s.bootKB} KB | 放水标记 ${s.debtMarkers}\n`
@@ -675,14 +685,14 @@ function runCli() {
 
   // Default: hard ratchet check
   const result = evaluateRatchet(scan, ratchet);
-  const s = scan.summary;
+  const s = displaySummary(scan.summary);
 
   if (opts.githubSummary && process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatGithubSummary(scan, result, ratchet), "utf8");
   }
 
   if (opts.json) {
-    console.log(JSON.stringify({ summary: s, ...result }, null, 2));
+    console.log(JSON.stringify({ summary: scan.summary, ...result }, null, 2));
     if (!result.passed) process.exit(1);
     return;
   }

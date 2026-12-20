@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
 /**
  * Shared static anti-rot & AI system-complexity analyzer (single source of truth).
  * Used by both `collect.mjs` (historical monitor page) and `check.mjs` (ratchet guard + Agent hotspot CLI).
@@ -94,92 +97,39 @@ export function analyzeCouplingGraph(edgeSet) {
   };
 }
 
-/**
- * Extract real Go import paths targeting `internal/<pkg>` from Go source lines.
- * Ignores comments and string literals outside import declarations.
- */
-export function extractGoInternalImports(lines) {
-  const pkgs = [];
-  let inBlockComment = false;
-  let inImportBlock = false;
+// Run the standard Go parser once per scan, including for historical dashboards.
+export function analyzeGoSources(buffers, { historical = false } = {}) {
+  const keys = [...buffers.keys()].filter(k => k.endsWith(".go") && buffers.get(k));
+  if (!keys.length) return new Map();
+  const script = fileURLToPath(new URL("./scan.go", import.meta.url));
+  const output = execFileSync("go", ["run", script], {
+    input: keys.map(k => JSON.stringify(buffers.get(k).toString("utf8"))).join("\n"),
+    encoding: "utf8", maxBuffer: 128 * 1024 * 1024,
+  }).trimEnd().split("\n");
+  if (output.length !== keys.length) throw new Error("Incomplete Go analysis");
+  return new Map(keys.map((key, i) => {
+    const result = JSON.parse(output[i]);
+    if (result.ParseError && !historical) throw new Error(`${key}: ${result.ParseError}`);
+    return [key, result];
+  }));
+}
 
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-    // Strip block comments and line comments outside string quotes.
-    let clean = "";
-    let inStr = false;
-    let inRaw = false;
-    for (let j = 0; j < line.length; j++) {
-      const ch = line[j];
-      const next = line[j + 1];
-      if (inBlockComment) {
-        if (ch === "*" && next === "/") {
-          inBlockComment = false;
-          j++;
-        }
-        continue;
-      }
-      if (inRaw) {
-        clean += ch;
-        if (ch === "`") inRaw = false;
-        continue;
-      }
-      if (inStr) {
-        clean += ch;
-        if (ch === "\\" && j + 1 < line.length) {
-          clean += next;
-          j++;
-        } else if (ch === '"') {
-          inStr = false;
-        }
-        continue;
-      }
-      if (ch === "/" && next === "/") break;
-      if (ch === "/" && next === "*") {
-        inBlockComment = true;
-        j++;
-        continue;
-      }
-      if (ch === '"') inStr = true;
-      else if (ch === "`") inRaw = true;
-      clean += ch;
+// Count direct hook calls, including React.useState and named import aliases.
+// Keep the guard usable before the web dependency install in CI.
+function countHooks(text) {
+  const names = new Map([["useState", "states"], ["useEffect", "effects"]]);
+  const counts = { states: 0, effects: 0 };
+  const code = text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g, " ");
+  for (const [, specs] of code.matchAll(/\bimport\s*(?:\w+\s*,\s*)?\{([^}]*)\}\s*from\b/g)) {
+    for (const [, hook, alias] of specs.matchAll(/\b(useState|useEffect)\s+as\s+([\w$]+)/g)) {
+      names.set(alias, names.get(hook));
     }
-
-    const trimmed = clean.trim();
-    if (!trimmed) continue;
-
-    if (inImportBlock) {
-      const closeIdx = trimmed.indexOf(")");
-      const segment = closeIdx >= 0 ? trimmed.slice(0, closeIdx) : trimmed;
-      const m = segment.match(/"[^"]+\/internal\/([^"/]+)(?:\/[^"]*)?"/);
-      if (m) pkgs.push(`internal/${m[1]}`);
-      if (closeIdx >= 0) inImportBlock = false;
-      continue;
-    }
-
-    if (/^package\b/.test(trimmed)) continue;
-
-    if (/^import\s*\(/.test(trimmed)) {
-      const rest = trimmed.replace(/^import\s*\(/, "");
-      const closeIdx = rest.indexOf(")");
-      const segment = closeIdx >= 0 ? rest.slice(0, closeIdx) : rest;
-      const m = segment.match(/"[^"]+\/internal\/([^"/]+)(?:\/[^"]*)?"/);
-      if (m) pkgs.push(`internal/${m[1]}`);
-      if (closeIdx < 0) inImportBlock = true;
-      continue;
-    }
-
-    if (/^import\b/.test(trimmed)) {
-      const m = trimmed.match(/"[^"]+\/internal\/([^"/]+)(?:\/[^"]*)?"/);
-      if (m) pkgs.push(`internal/${m[1]}`);
-      continue;
-    }
-
-    // First top-level non-import declaration ends the Go import section.
-    if (/^(?:func|type|var|const)\b/.test(trimmed)) break;
   }
-
-  return pkgs;
+  for (const [, id] of code.matchAll(/(?<![\w$])([\w$]+)\s*(?=[(<])/g)) {
+    const field = names.get(id);
+    if (field) counts[field]++;
+  }
+  return counts;
 }
 
 export const DEBT_MARKER_RE = /(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|t\.Skip)/g;
@@ -511,7 +461,7 @@ export function countDebtMarkers(text) {
 /**
  * Analyze a single file buffer for AI complexity, hotspots, imports, and debt markers.
  */
-export function analyzeSourceBuffer(filePath, buf) {
+export function analyzeSourceBuffer(filePath, buf, go) {
   if (!buf) return null;
   const bytes = buf.length;
   if (BOOT_DOCS.has(filePath)) {
@@ -539,71 +489,26 @@ export function analyzeSourceBuffer(filePath, buf) {
   const debtCount = isDebtTracked(filePath) ? countDebtMarkers(text) : 0;
 
   if (filePath.endsWith(".go") && !filePath.endsWith("_test.go")) {
-    const starts = [];
-    for (let i = 0; i < lines.length; i++) {
-      if (/^func\s+/.test(lines[i])) starts.push(i);
+    const seen = new Map();
+    for (const fn of go.Functions ?? []) {
+      const displayName = fn.DisplayName;
+      const n = (seen.get(displayName) ?? 0) + 1;
+      seen.set(displayName, n);
+      goFuncDetails.push({
+        key: `${filePath}::${displayName}${n > 1 ? "#" + n : ""}`,
+        name: fn.Name, displayName, line: fn.Line, endLine: fn.EndLine,
+        loc: fn.EndLine - fn.Line + 1, branches: fn.Branches,
+      });
     }
-    const seenFuncKeys = new Map();
-    for (let k = 0; k < starts.length; k++) {
-      const st = starts[k];
-      const en = k + 1 < starts.length ? starts[k + 1] : lines.length;
-      const flen = en - st;
-      if (flen >= 100) {
-        longFuncs++;
-        const sig = lines[st].replace(/^func\s+/, "").replace(/\{.*$/, "").trim();
-        const recvMatch = sig.match(/^\(([^)]+)\)\s*([A-Za-z_][A-Za-z0-9_]*)/);
-        let name = "";
-        let keyName = "";
-        if (recvMatch) {
-          const recvTokens = recvMatch[1].trim().split(/\s+/);
-          const recvType = recvTokens[recvTokens.length - 1].replace(/^\*/, "");
-          name = recvMatch[2];
-          keyName = `${recvType}.${name}`;
-        } else {
-          const fnMatch = sig.match(/^([A-Za-z_][A-Za-z0-9_]*)/);
-          name = fnMatch ? fnMatch[1] : sig.slice(0, 32);
-          keyName = name;
-        }
-        const dup = seenFuncKeys.get(keyName) || 0;
-        seenFuncKeys.set(keyName, dup + 1);
-        const uniqueKey = dup > 0 ? `${keyName}#${dup + 1}` : keyName;
-
-        let branches = 0;
-        for (let ln = st; ln < en; ln++) {
-          const line = lines[ln];
-          if (/\b(if|for|case|switch)\b/.test(line)) branches++;
-        }
-
-        goFuncDetails.push({
-          key: `${filePath}::${uniqueKey}`,
-          name,
-          displayName: keyName,
-          line: st + 1,
-          endLine: en,
-          loc: flen,
-          branches,
-        });
-      }
-    }
-
+    longFuncs = goFuncDetails.length;
     if (filePath.startsWith("internal/")) {
-      const srcPkg = filePath.split("/").slice(0, 2).join("/");
-      const seen = new Set();
-      for (const dstPkg of extractGoInternalImports(lines)) {
-        if (dstPkg !== srcPkg) {
-          const key = `${srcPkg}->${dstPkg}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            edges.push(key);
-          }
-        }
+      const src = topModule(filePath);
+      for (const dst of new Set(go.Imports)) {
+        if (dst !== src) edges.push(`${src}->${dst}`);
       }
     }
   } else if (filePath.endsWith(".ts") || filePath.endsWith(".tsx")) {
-    const mState = text.match(/\buseState\b/g);
-    const mEff = text.match(/\buseEffect\b/g);
-    states = mState ? mState.length : 0;
-    effects = mEff ? mEff.length : 0;
+    ({ states, effects } = countHooks(text));
   }
 
   const dup = extractDupShingles(lines);
