@@ -6,6 +6,8 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -22,6 +24,42 @@ type browserChoice struct {
 	TabID  string `json:"tabId"`
 	Title  string `json:"title"`
 	Pinned bool   `json:"pinned"`
+}
+
+type browserEvictionCandidate struct {
+	TabID  string
+	Title  string
+	URL    string
+	Pinned bool
+	Used   time.Time
+}
+
+// selectBrowserEvictionChoices orders active tabs by unpinned-first then LRU,
+// returning the single oldest unpinned tab when available or all pinned choices.
+func selectBrowserEvictionChoices(candidates []browserEvictionCandidate) []browserChoice {
+	if len(candidates) == 0 {
+		return nil
+	}
+	ordered := append([]browserEvictionCandidate(nil), candidates...)
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].Pinned != ordered[j].Pinned {
+			return !ordered[i].Pinned
+		}
+		return ordered[i].Used.Before(ordered[j].Used)
+	})
+	limit := len(ordered)
+	if !ordered[0].Pinned {
+		limit = 1
+	}
+	choices := make([]browserChoice, 0, limit)
+	for _, c := range ordered[:limit] {
+		title := c.Title
+		if title == "" {
+			title = c.URL
+		}
+		choices = append(choices, browserChoice{TabID: c.TabID, Title: title, Pinned: c.Pinned})
+	}
+	return choices
 }
 
 type browserState struct {

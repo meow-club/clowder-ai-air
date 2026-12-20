@@ -1,7 +1,7 @@
 import { Check, Code2, Copy, Download, Eye, Maximize2 } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../lib/i18n";
-import { ZoomableLightbox } from "./MediaLightbox";
+import { SvgInlineFrame, SvgZoomLightbox, downloadSvgFile } from "./MediaLightbox";
 import { prepareSvgForCanvas } from "./svgNormalize";
 
 interface MermaidBlockProps {
@@ -149,14 +149,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
   };
 
   const handleDownloadSvg = () => {
-    if (!svg) return;
-    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "diagram.svg";
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSvgFile(svg, "diagram.svg");
   };
 
   const handleCanvasClick = () => {
@@ -221,25 +214,13 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
       </div>
 
       {showingPreview ? (
-        <div
+        <SvgInlineFrame
           className="md-mermaid-canvas"
+          html={inlineSvg.html}
+          width={inlineSvg.width}
+          height={inlineSvg.height}
           onClick={handleCanvasClick}
-          title={L("点击放大查看", "Click to zoom")}
-        >
-          <div
-            className="md-svg-frame"
-            style={
-              inlineSvg.width && inlineSvg.height
-                ? {
-                    width: `min(100%, ${inlineSvg.width}px)`,
-                    aspectRatio: `${inlineSvg.width} / ${inlineSvg.height}`,
-                  }
-                : undefined
-            }
-            // Mermaid runs with securityLevel: "strict"
-            dangerouslySetInnerHTML={{ __html: inlineSvg.html }}
-          />
-        </div>
+        />
       ) : (
         <pre className="md-code-pre">
           <code>{code}</code>
@@ -253,30 +234,12 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
       )}
 
       {zoomOpen && zoomSvg && (
-        <ZoomableLightbox
+        <SvgZoomLightbox
           title={L("Mermaid 图表", "Mermaid Diagram")}
-          naturalWidth={zoomSvg.width}
-          naturalHeight={zoomSvg.height}
+          svg={zoomSvg}
+          onDownload={handleDownloadSvg}
           onClose={() => setZoomOpen(false)}
-          extraControls={
-            <button
-              type="button"
-              className="md-head-btn"
-              onClick={handleDownloadSvg}
-              title={L("导出 SVG", "Export SVG")}
-            >
-              <Download size={13} />
-              <span>{L("导出", "Export")}</span>
-            </button>
-          }
-        >
-          {({ width, height }) => (
-            <div
-              className={`md-zoom-svg${width && height ? "" : " is-unsized"}`}
-              dangerouslySetInnerHTML={{ __html: zoomSvg.html }}
-            />
-          )}
-        </ZoomableLightbox>
+        />
       )}
     </div>
   );

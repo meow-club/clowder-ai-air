@@ -1,16 +1,8 @@
-import { Maximize2, Minus, Plus, X } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from "react";
+import { Download, Maximize2, Minus, Plus, X } from "lucide-react";
+import { useCallback, useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../../lib/i18n";
-import { computeFitScale } from "./svgNormalize";
+import { MAX_STAGE_ZOOM, MIN_STAGE_ZOOM, useZoomPanStage } from "./useZoomPanStage";
 import "./MediaLightbox.css";
 
 export interface LightboxShellProps {
@@ -83,14 +75,7 @@ export function LightboxShell({
   return createPortal(content, document.body);
 }
 
-const MIN_ZOOM = 0.2;
-const MAX_ZOOM = 5;
-const ZOOM_STEP = 1.25;
 const STAGE_PADDING = 48;
-
-function clampZoom(v: number): number {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(v * 1000) / 1000));
-}
 
 export interface ZoomableLightboxProps {
   title: string;
@@ -119,114 +104,37 @@ export function ZoomableLightbox({
   children,
 }: ZoomableLightboxProps) {
   const { L } = useI18n();
-  const stageRef = useRef<HTMLDivElement>(null);
-  const [fitScale, setFitScale] = useState(1);
-  const [manualScale, setManualScale] = useState<number | null>(null);
-  const [canPan, setCanPan] = useState(false);
-  const [dragging, setDragging] = useState(false);
-
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    scrollLeft: number;
-    scrollTop: number;
-  } | null>(null);
-
-  // Pending scroll anchor adjustment applied right after zoom state renders.
-  const pendingAnchorRef = useRef<{
-    ratio: number;
-    anchorX: number;
-    anchorY: number;
-    prevScrollLeft: number;
-    prevScrollTop: number;
-  } | null>(null);
-
-  const effectiveScale = manualScale ?? fitScale;
-  const scaledWidth =
-    naturalWidth && naturalWidth > 0 ? Math.max(1, Math.round(naturalWidth * effectiveScale)) : null;
-  const scaledHeight =
-    naturalHeight && naturalHeight > 0
-      ? Math.max(1, Math.round(naturalHeight * effectiveScale))
-      : null;
-
-  const recalcFit = useCallback(() => {
-    const stage = stageRef.current;
-    if (!stage || !naturalWidth || !naturalHeight) return;
-    const availW = Math.max(120, stage.clientWidth - STAGE_PADDING);
-    const availH = Math.max(120, stage.clientHeight - STAGE_PADDING);
-    const next = computeFitScale(naturalWidth, naturalHeight, availW, availH, {
-      minScale: MIN_ZOOM,
-      maxFitScale: 1,
-    });
-    setFitScale((prev) => (Math.abs(prev - next) < 0.002 ? prev : next));
-  }, [naturalWidth, naturalHeight]);
-
-  useLayoutEffect(() => {
-    recalcFit();
-    const stage = stageRef.current;
-    if (!stage) return;
-    const ro = new ResizeObserver(recalcFit);
-    ro.observe(stage);
-    return () => ro.disconnect();
-  }, [recalcFit]);
-
-  // Apply focal-point scroll preservation and update pannable indicator after layout.
-  useLayoutEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const pending = pendingAnchorRef.current;
-    if (pending) {
-      pendingAnchorRef.current = null;
-      const nextLeft = (pending.prevScrollLeft + pending.anchorX) * pending.ratio - pending.anchorX;
-      const nextTop = (pending.prevScrollTop + pending.anchorY) * pending.ratio - pending.anchorY;
-      stage.scrollLeft = Math.max(0, nextLeft);
-      stage.scrollTop = Math.max(0, nextTop);
-    }
-    setCanPan(
-      stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2,
-    );
-  }, [scaledWidth, scaledHeight, fitScale]);
-
-  const zoomTo = useCallback(
-    (nextScale: number, anchor?: { x: number; y: number }) => {
-      const clamped = clampZoom(nextScale);
-      const stage = stageRef.current;
-      if (stage && effectiveScale > 0 && Math.abs(clamped - effectiveScale) > 0.001) {
-        pendingAnchorRef.current = {
-          ratio: clamped / effectiveScale,
-          anchorX: anchor ? anchor.x : stage.clientWidth / 2,
-          anchorY: anchor ? anchor.y : stage.clientHeight / 2,
-          prevScrollLeft: stage.scrollLeft,
-          prevScrollTop: stage.scrollTop,
-        };
-      }
-      setManualScale(clamped);
-    },
-    [effectiveScale],
+  const computeAvailableSize = useCallback(
+    (stage: HTMLDivElement) => ({
+      width: Math.max(120, stage.clientWidth - STAGE_PADDING),
+      height: Math.max(120, stage.clientHeight - STAGE_PADDING),
+    }),
+    [],
   );
 
-  const handleZoomIn = useCallback(() => {
-    zoomTo(effectiveScale * ZOOM_STEP);
-  }, [effectiveScale, zoomTo]);
-
-  const handleZoomOut = useCallback(() => {
-    zoomTo(effectiveScale / ZOOM_STEP);
-  }, [effectiveScale, zoomTo]);
-
-  const handleFit = useCallback(() => {
-    setManualScale(null);
-  }, []);
-
-  const handleToggleFitOrActual = useCallback(() => {
-    if (Math.abs(effectiveScale - 1) > 0.02) {
-      zoomTo(1);
-    } else if (Math.abs(fitScale - 1) > 0.02) {
-      setManualScale(null);
-    } else {
-      zoomTo(1.6);
-    }
-  }, [effectiveScale, fitScale, zoomTo]);
+  const {
+    stageRef,
+    effectiveScale,
+    scaledWidth,
+    scaledHeight,
+    canPan,
+    dragging,
+    isAtFit,
+    pct,
+    zoomTo,
+    handleZoomIn,
+    handleZoomOut,
+    handleFit,
+    handleToggleFitOrActual,
+    handlePointerDown,
+    handlePointerMove,
+    endDrag,
+  } = useZoomPanStage({
+    naturalWidth,
+    naturalHeight,
+    computeAvailableSize,
+    wheelRequiresModifier: true,
+  });
 
   // Keyboard zoom shortcuts (+, -, 0 fit, 1 actual size)
   useEffect(() => {
@@ -250,62 +158,6 @@ export function ZoomableLightbox({
     return () => window.removeEventListener("keydown", onKey);
   }, [handleZoomIn, handleZoomOut, handleFit, zoomTo]);
 
-  // Ctrl / Cmd + wheel zooms smoothly around cursor; plain wheel scrolls normally.
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const rect = stage.getBoundingClientRect();
-      const factor = Math.exp(-e.deltaY * 0.0025);
-      zoomTo(effectiveScale * factor, {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      });
-    };
-    stage.addEventListener("wheel", onWheel, { passive: false });
-    return () => stage.removeEventListener("wheel", onWheel);
-  }, [effectiveScale, zoomTo]);
-
-  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !canPan) return;
-    const stage = stageRef.current;
-    if (!stage) return;
-    e.preventDefault();
-    stage.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      scrollLeft: stage.scrollLeft,
-      scrollTop: stage.scrollTop,
-    };
-    setDragging(true);
-  };
-
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    const stage = stageRef.current;
-    if (!drag || !stage || drag.pointerId !== e.pointerId) return;
-    stage.scrollLeft = drag.scrollLeft - (e.clientX - drag.startX);
-    stage.scrollTop = drag.scrollTop - (e.clientY - drag.startY);
-  };
-
-  const endDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    const stage = stageRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    dragRef.current = null;
-    setDragging(false);
-    if (stage?.hasPointerCapture(e.pointerId)) {
-      stage.releasePointerCapture(e.pointerId);
-    }
-  };
-
-  const isAtFit = manualScale === null || Math.abs(effectiveScale - fitScale) < 0.015;
-  const pct = Math.round(effectiveScale * 100);
-
   const stageClass = [
     "md-zoom-stage",
     canPan ? "is-pannable" : "",
@@ -325,7 +177,7 @@ export function ZoomableLightbox({
             type="button"
             className="md-head-btn"
             onClick={handleZoomOut}
-            disabled={effectiveScale <= MIN_ZOOM + 0.001}
+            disabled={effectiveScale <= MIN_STAGE_ZOOM + 0.001}
             title={L("缩小 (-)", "Zoom out (-)")}
           >
             <Minus size={13} />
@@ -345,7 +197,7 @@ export function ZoomableLightbox({
             type="button"
             className="md-head-btn"
             onClick={handleZoomIn}
-            disabled={effectiveScale >= MAX_ZOOM - 0.001}
+            disabled={effectiveScale >= MAX_STAGE_ZOOM - 0.001}
             title={L("放大 (+)", "Zoom in (+)")}
           >
             <Plus size={13} />
@@ -397,5 +249,87 @@ export function ZoomableLightbox({
         </div>
       </div>
     </LightboxShell>
+  );
+}
+
+/**
+ * Triggers a browser download for an SVG markup string, ensuring `xmlns` is present.
+ */
+export function downloadSvgFile(svgMarkup: string, filename: string): void {
+  if (!svgMarkup) return;
+  const withXmlns = /xmlns=/.test(svgMarkup)
+    ? svgMarkup
+    : svgMarkup.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  const blob = new Blob([withXmlns], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export interface SvgInlineFrameProps {
+  className: string;
+  html: string;
+  width: number | null;
+  height: number | null;
+  onClick: () => void;
+}
+
+export function SvgInlineFrame({ className, html, width, height, onClick }: SvgInlineFrameProps) {
+  const { L } = useI18n();
+  return (
+    <div className={className} onClick={onClick} title={L("点击放大查看", "Click to zoom")}>
+      <div
+        className="md-svg-frame"
+        style={
+          width && height
+            ? {
+                width: `min(100%, ${width}px)`,
+                aspectRatio: `${width} / ${height}`,
+              }
+            : undefined
+        }
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    </div>
+  );
+}
+
+export interface SvgZoomLightboxProps {
+  title: string;
+  svg: { html: string; width: number | null; height: number | null };
+  onDownload: () => void;
+  onClose: () => void;
+}
+
+export function SvgZoomLightbox({ title, svg, onDownload, onClose }: SvgZoomLightboxProps) {
+  const { L } = useI18n();
+  return (
+    <ZoomableLightbox
+      title={title}
+      naturalWidth={svg.width}
+      naturalHeight={svg.height}
+      onClose={onClose}
+      extraControls={
+        <button
+          type="button"
+          className="md-head-btn"
+          onClick={onDownload}
+          title={L("导出 SVG", "Export SVG")}
+        >
+          <Download size={13} />
+          <span>{L("导出", "Export")}</span>
+        </button>
+      }
+    >
+      {({ width, height }) => (
+        <div
+          className={`md-zoom-svg${width && height ? "" : " is-unsized"}`}
+          dangerouslySetInnerHTML={{ __html: svg.html }}
+        />
+      )}
+    </ZoomableLightbox>
   );
 }

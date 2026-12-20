@@ -21,7 +21,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
   type TouchEvent as ReactTouchEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -32,16 +31,8 @@ import type { LightboxImageItem } from "../../lib/topicImages";
 import { SaveWorkButton } from "../SaveWork";
 import { useFileActions } from "../FileContextMenu";
 import { RelayImage, useRelayMediaUrl } from "../RelayImage";
-import { computeFitScale } from "./svgNormalize";
+import { MAX_STAGE_ZOOM, MIN_STAGE_ZOOM, useZoomPanStage } from "./useZoomPanStage";
 import "./ImageLightbox.css";
-
-const MIN_ZOOM = 0.2;
-const MAX_ZOOM = 5;
-const ZOOM_STEP = 1.25;
-
-function clampZoom(v: number): number {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(v * 1000) / 1000));
-}
 
 export interface ImageLightboxProps {
   src: string;
@@ -87,25 +78,11 @@ export function ImageLightbox({
   const [activeIndex, setActiveIndex] = useState(resolvedInitialIndex);
   const [copied, setCopied] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
-  const [fitScale, setFitScale] = useState(1);
-  const [manualScale, setManualScale] = useState<number | null>(null);
-  const [canPan, setCanPan] = useState(false);
-  const [dragging, setDragging] = useState(false);
   const [desktopTopInset, setDesktopTopInset] = useState(0);
 
-  const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const suppressCloseClickRef = useRef(false);
-
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    scrollLeft: number;
-    scrollTop: number;
-    moved: boolean;
-  } | null>(null);
 
   const touchSwipeRef = useRef<{
     startX: number;
@@ -113,13 +90,58 @@ export function ImageLightbox({
     multiTouch: boolean;
   } | null>(null);
 
-  const pendingAnchorRef = useRef<{
-    ratio: number;
-    anchorX: number;
-    anchorY: number;
-    prevScrollLeft: number;
-    prevScrollTop: number;
-  } | null>(null);
+  const safeIndex = Math.max(0, Math.min(activeIndex, galleryItems.length - 1));
+  const activeItem = galleryItems[safeIndex] ?? { src, alt, fileRef };
+  const isMulti = galleryItems.length > 1;
+  const hasPrev = safeIndex > 0;
+  const hasNext = safeIndex < galleryItems.length - 1;
+
+  const computeAvailableSize = useCallback(
+    (stage: HTMLDivElement) => {
+      const narrow = stage.clientWidth <= 640;
+      const padX = narrow ? 32 : isMulti ? 156 : 72;
+      const padY = narrow ? 20 : 36;
+      return {
+        width: narrow
+          ? Math.max(120, stage.clientWidth - padX)
+          : Math.max(120, Math.min(stage.clientWidth - padX, 1140)),
+        height: Math.max(120, stage.clientHeight - padY),
+      };
+    },
+    [isMulti],
+  );
+
+  const handleDragMovedEnd = useCallback(() => {
+    suppressCloseClickRef.current = true;
+    window.setTimeout(() => {
+      suppressCloseClickRef.current = false;
+    }, 0);
+  }, []);
+
+  const {
+    stageRef,
+    effectiveScale,
+    scaledWidth,
+    scaledHeight,
+    canPan,
+    dragging,
+    isAtFit,
+    pct,
+    zoomTo,
+    handleZoomIn,
+    handleZoomOut,
+    handleFit,
+    handleToggleFitOrActual,
+    handlePointerDown,
+    handlePointerMove,
+    endDrag,
+  } = useZoomPanStage({
+    naturalWidth: naturalSize?.width ?? null,
+    naturalHeight: naturalSize?.height ?? null,
+    computeAvailableSize,
+    wheelRequiresModifier: false,
+    onDragMovedEnd: handleDragMovedEnd,
+  });
 
   // Keep the desktop titlebar (macOS traffic lights / Windows caption buttons / drag region)
   // unobstructed by starting the lightbox overlay cleanly beneath `.desktop-titlebar`.
@@ -137,15 +159,9 @@ export function ImageLightbox({
   // Sync activeIndex when caller switches opening target
   useEffect(() => {
     setActiveIndex(resolvedInitialIndex);
-    setManualScale(null);
+    handleFit();
     setCopied(false);
-  }, [resolvedInitialIndex, src]);
-
-  const safeIndex = Math.max(0, Math.min(activeIndex, galleryItems.length - 1));
-  const activeItem = galleryItems[safeIndex] ?? { src, alt, fileRef };
-  const isMulti = galleryItems.length > 1;
-  const hasPrev = safeIndex > 0;
-  const hasNext = safeIndex < galleryItems.length - 1;
+  }, [handleFit, resolvedInitialIndex, src]);
 
   const fileActions = useFileActions();
   const { resolvedUrl } = useRelayMediaUrl(activeItem.src);
@@ -153,9 +169,9 @@ export function ImageLightbox({
 
   useEffect(() => {
     setNaturalSize(null);
-    setManualScale(null);
+    handleFit();
     setCopied(false);
-  }, [effectiveSrc]);
+  }, [effectiveSrc, handleFit]);
 
   // Recover dimensions immediately if image was already browser-cached before onLoad fires.
   useLayoutEffect(() => {
@@ -192,98 +208,6 @@ export function ImageLightbox({
       }
     }
   }, [galleryItems, isMulti, safeIndex]);
-
-  const effectiveScale = manualScale ?? fitScale;
-  const scaledWidth =
-    naturalSize && naturalSize.width > 0
-      ? Math.max(1, Math.round(naturalSize.width * effectiveScale))
-      : null;
-  const scaledHeight =
-    naturalSize && naturalSize.height > 0
-      ? Math.max(1, Math.round(naturalSize.height * effectiveScale))
-      : null;
-
-  const recalcFit = useCallback(() => {
-    const stage = stageRef.current;
-    if (!stage || !naturalSize?.width || !naturalSize?.height) return;
-    const narrow = stage.clientWidth <= 640;
-    const padX = narrow ? 32 : isMulti ? 156 : 72;
-    const padY = narrow ? 20 : 36;
-    const availW = narrow
-      ? Math.max(120, stage.clientWidth - padX)
-      : Math.max(120, Math.min(stage.clientWidth - padX, 1140));
-    const availH = Math.max(120, stage.clientHeight - padY);
-    const next = computeFitScale(naturalSize.width, naturalSize.height, availW, availH, {
-      minScale: MIN_ZOOM,
-      maxFitScale: 1,
-    });
-    setFitScale((prev) => (Math.abs(prev - next) < 0.002 ? prev : next));
-  }, [isMulti, naturalSize]);
-
-  useLayoutEffect(() => {
-    recalcFit();
-    const stage = stageRef.current;
-    if (!stage) return;
-    const ro = new ResizeObserver(recalcFit);
-    ro.observe(stage);
-    return () => ro.disconnect();
-  }, [recalcFit]);
-
-  useLayoutEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const pending = pendingAnchorRef.current;
-    if (pending) {
-      pendingAnchorRef.current = null;
-      const nextLeft = (pending.prevScrollLeft + pending.anchorX) * pending.ratio - pending.anchorX;
-      const nextTop = (pending.prevScrollTop + pending.anchorY) * pending.ratio - pending.anchorY;
-      stage.scrollLeft = Math.max(0, nextLeft);
-      stage.scrollTop = Math.max(0, nextTop);
-    }
-    setCanPan(
-      stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2,
-    );
-  }, [scaledWidth, scaledHeight, fitScale]);
-
-  const zoomTo = useCallback(
-    (nextScale: number, anchor?: { x: number; y: number }) => {
-      const clamped = clampZoom(nextScale);
-      const stage = stageRef.current;
-      if (stage && effectiveScale > 0 && Math.abs(clamped - effectiveScale) > 0.001) {
-        pendingAnchorRef.current = {
-          ratio: clamped / effectiveScale,
-          anchorX: anchor ? anchor.x : stage.clientWidth / 2,
-          anchorY: anchor ? anchor.y : stage.clientHeight / 2,
-          prevScrollLeft: stage.scrollLeft,
-          prevScrollTop: stage.scrollTop,
-        };
-      }
-      setManualScale(clamped);
-    },
-    [effectiveScale],
-  );
-
-  const handleZoomIn = useCallback(() => {
-    zoomTo(effectiveScale * ZOOM_STEP);
-  }, [effectiveScale, zoomTo]);
-
-  const handleZoomOut = useCallback(() => {
-    zoomTo(effectiveScale / ZOOM_STEP);
-  }, [effectiveScale, zoomTo]);
-
-  const handleFit = useCallback(() => {
-    setManualScale(null);
-  }, []);
-
-  const handleToggleFitOrActual = useCallback(() => {
-    if (Math.abs(effectiveScale - 1) > 0.02) {
-      zoomTo(1);
-    } else if (Math.abs(fitScale - 1) > 0.02) {
-      setManualScale(null);
-    } else {
-      zoomTo(1.6);
-    }
-  }, [effectiveScale, fitScale, zoomTo]);
 
   const handlePrev = useCallback(() => {
     setActiveIndex((prev) => (prev > 0 ? prev - 1 : prev));
@@ -332,70 +256,6 @@ export function ImageLightbox({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose, isMulti, handlePrev, handleNext, handleZoomIn, handleZoomOut, handleFit, zoomTo]);
-
-  // Direct mouse-wheel / trackpad-pinch zoom around cursor on the image stage.
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const rect = stage.getBoundingClientRect();
-      const factor = Math.exp(-e.deltaY * 0.0025);
-      zoomTo(effectiveScale * factor, {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      });
-    };
-    stage.addEventListener("wheel", onWheel, { passive: false });
-    return () => stage.removeEventListener("wheel", onWheel);
-  }, [effectiveScale, zoomTo]);
-
-  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !canPan) return;
-    const stage = stageRef.current;
-    if (!stage) return;
-    e.preventDefault();
-    stage.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      scrollLeft: stage.scrollLeft,
-      scrollTop: stage.scrollTop,
-      moved: false,
-    };
-    setDragging(true);
-  };
-
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    const stage = stageRef.current;
-    if (!drag || !stage || drag.pointerId !== e.pointerId) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) > 4) {
-      drag.moved = true;
-    }
-    stage.scrollLeft = drag.scrollLeft - dx;
-    stage.scrollTop = drag.scrollTop - dy;
-  };
-
-  const endDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    const stage = stageRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    if (drag.moved) {
-      suppressCloseClickRef.current = true;
-      window.setTimeout(() => {
-        suppressCloseClickRef.current = false;
-      }, 0);
-    }
-    dragRef.current = null;
-    setDragging(false);
-    if (stage?.hasPointerCapture(e.pointerId)) {
-      stage.releasePointerCapture(e.pointerId);
-    }
-  };
 
   const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
     if (!isMulti || canPan) {
@@ -482,8 +342,6 @@ export function ImageLightbox({
     : original;
   const displayTitle = activeItem.alt || L("图片预览", "Image preview");
   const downloadHref = buildSafeDownloadHref(effectiveSrc);
-  const isAtFit = manualScale === null || Math.abs(effectiveScale - fitScale) < 0.015;
-  const pct = Math.round(effectiveScale * 100);
 
   const stageClass = [
     "img-lb-stage",
@@ -520,7 +378,7 @@ export function ImageLightbox({
             type="button"
             className="img-lb-btn img-lb-hide-mobile"
             onClick={handleZoomOut}
-            disabled={effectiveScale <= MIN_ZOOM + 0.001}
+            disabled={effectiveScale <= MIN_STAGE_ZOOM + 0.001}
             title={L("缩小 (-)", "Zoom out (-)")}
             aria-label={L("缩小", "Zoom out")}
           >
@@ -539,7 +397,7 @@ export function ImageLightbox({
             type="button"
             className="img-lb-btn img-lb-hide-mobile"
             onClick={handleZoomIn}
-            disabled={effectiveScale >= MAX_ZOOM - 0.001}
+            disabled={effectiveScale >= MAX_STAGE_ZOOM - 0.001}
             title={L("放大 (+)", "Zoom in (+)")}
             aria-label={L("放大", "Zoom in")}
           >

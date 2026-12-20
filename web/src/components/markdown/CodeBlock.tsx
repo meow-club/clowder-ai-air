@@ -14,7 +14,7 @@ import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, Eye, Maximize2 } 
 import { memo, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../../lib/i18n";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
-import { ZoomableLightbox } from "./MediaLightbox";
+import { SvgInlineFrame, SvgZoomLightbox, downloadSvgFile } from "./MediaLightbox";
 import { MermaidBlock } from "./MermaidBlock";
 import { prepareSvgForCanvas } from "./svgNormalize";
 
@@ -99,17 +99,7 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
   };
 
   const handleDownloadSvg = () => {
-    if (!sanitizedSvg) return;
-    const withXmlns = /\bxmlns\s*=/.test(sanitizedSvg)
-      ? sanitizedSvg
-      : sanitizedSvg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-    const blob = new Blob([withXmlns], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "graphic.svg";
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSvgFile(sanitizedSvg, "graphic.svg");
   };
 
   const handleCanvasClick = () => {
@@ -167,24 +157,13 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
       </div>
 
       {showPreview ? (
-        <div
+        <SvgInlineFrame
           className="md-svg-canvas"
+          html={inlineSvg.html}
+          width={inlineSvg.width}
+          height={inlineSvg.height}
           onClick={handleCanvasClick}
-          title={L("点击放大查看", "Click to zoom")}
-        >
-          <div
-            className="md-svg-frame"
-            style={
-              inlineSvg.width && inlineSvg.height
-                ? {
-                    width: `min(100%, ${inlineSvg.width}px)`,
-                    aspectRatio: `${inlineSvg.width} / ${inlineSvg.height}`,
-                  }
-                : undefined
-            }
-            dangerouslySetInnerHTML={{ __html: inlineSvg.html }}
-          />
-        </div>
+        />
       ) : (
         <pre className="md-code-pre">
           <code>{code}</code>
@@ -192,30 +171,12 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
       )}
 
       {zoomOpen && zoomSvg && (
-        <ZoomableLightbox
+        <SvgZoomLightbox
           title={L("SVG 预览", "SVG Preview")}
-          naturalWidth={zoomSvg.width}
-          naturalHeight={zoomSvg.height}
+          svg={zoomSvg}
+          onDownload={handleDownloadSvg}
           onClose={() => setZoomOpen(false)}
-          extraControls={
-            <button
-              type="button"
-              className="md-head-btn"
-              onClick={handleDownloadSvg}
-              title={L("导出 SVG", "Export SVG")}
-            >
-              <Download size={13} />
-              <span>{L("导出", "Export")}</span>
-            </button>
-          }
-        >
-          {({ width, height }) => (
-            <div
-              className={`md-zoom-svg${width && height ? "" : " is-unsized"}`}
-              dangerouslySetInnerHTML={{ __html: zoomSvg.html }}
-            />
-          )}
-        </ZoomableLightbox>
+        />
       )}
     </div>
   );

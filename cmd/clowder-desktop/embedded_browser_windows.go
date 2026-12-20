@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"log"
-	"sort"
 	"syscall"
 	"time"
 	"unsafe"
@@ -98,25 +97,17 @@ func (t *browserTab) dispose() {
 }
 
 func (h *browserHost) choices() []browserChoice {
-	var choices []browserChoice
+	candidates := make([]browserEvictionCandidate, 0, len(h.tabs))
 	for _, t := range h.tabs {
-		title := t.Title
-		if title == "" {
-			title = t.URL
-		}
-		choices = append(choices, browserChoice{t.TabID, title, t.pinned})
+		candidates = append(candidates, browserEvictionCandidate{
+			TabID:  t.TabID,
+			Title:  t.Title,
+			URL:    t.URL,
+			Pinned: t.pinned,
+			Used:   t.used,
+		})
 	}
-	sort.Slice(choices, func(i, j int) bool {
-		a, b := choices[i], choices[j]
-		if a.Pinned != b.Pinned {
-			return !a.Pinned
-		}
-		return h.tabs[a.TabID].used.Before(h.tabs[b.TabID].used)
-	})
-	if len(choices) > 0 && !choices[0].Pinned {
-		return choices[:1]
-	}
-	return choices
+	return selectBrowserEvictionChoices(candidates)
 }
 
 func (h *browserHost) hide() {
