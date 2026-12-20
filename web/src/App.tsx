@@ -2995,6 +2995,7 @@ export function App() {
                   onFocusLoopHandled={() => setFocusCompanionLoopId(null)}
                   focusRhythm={focusCompanionRhythm}
                   onFocusRhythmHandled={() => setFocusCompanionRhythm(false)}
+                  onOpenMemberSettings={openMemberSettings}
                   onOrganizeNow={handleOrganizeCompanion}
                   onSnapshotChange={(next) => setCompanion(next)}
                   onQuoteLoop={(lp) => {

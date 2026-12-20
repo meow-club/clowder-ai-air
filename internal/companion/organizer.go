@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -17,7 +19,7 @@ import (
 
 const (
 	organizerTickEvery      = 2 * time.Minute
-	organizerTimeout        = 4 * time.Minute
+	organizerTimeout        = 8 * time.Minute
 	maxDeltaMsgs            = 90
 	backlogTriggerMsgs      = 30
 	earlyOrganizeCooldown   = 30 * time.Minute
@@ -92,7 +94,8 @@ func (m *Manager) tick(ctx context.Context) {
 	m.mu.Lock()
 	cfg := m.cfg
 	loops := append([]OpenLoop{}, m.loops...)
-	busy := m.organizing
+	startedAt := m.startedAt
+	busy := m.organizing || now.Before(m.retryAfter)
 	hasBacklog := m.hasPendingBacklog
 	m.mu.Unlock()
 
@@ -101,6 +104,7 @@ func (m *Manager) tick(ctx context.Context) {
 	}
 
 	dueLoop := hasDuePendingLoop(loops, now)
+	restarted := false
 	intervalDue := true
 	cooldownOK := true
 	if cfg.LastOrganizedAt != "" {
@@ -109,6 +113,7 @@ func (m *Manager) tick(ctx context.Context) {
 			if interval < time.Hour {
 				interval = time.Hour
 			}
+			restarted = prev.Before(startedAt)
 			elapsed := now.Sub(prev)
 			intervalDue = elapsed >= interval
 			cooldownOK = elapsed >= earlyOrganizeCooldown
@@ -141,14 +146,13 @@ func (m *Manager) tick(ctx context.Context) {
 		dueTriggered := dueLoop && cooldownOK
 		backlogTriggered := pendingCount >= backlogTriggerMsgs && cooldownOK
 		continueBacklog := hasBacklog && pendingCount > 0
-		if !dueTriggered && !backlogTriggered && !continueBacklog {
+		restartTriggered := restarted && cooldownOK && pendingCount > 0 && slices.ContainsFunc(loops, func(lp OpenLoop) bool { return lp.Status != "done" })
+		if !restartTriggered && !dueTriggered && !backlogTriggered && !continueBacklog {
 			return
 		}
 	}
 
-	if _, err := m.OrganizeNow(ctx, false); err != nil {
-		applog.Warn("companion", "auto_organize_failed", "err", err)
-	}
+	_, _ = m.OrganizeNow(ctx, false)
 }
 
 func hasDuePendingLoop(loops []OpenLoop, now time.Time) bool {
@@ -166,9 +170,11 @@ func hasDuePendingLoop(loops []OpenLoop, now time.Time) bool {
 // OrganizeNow runs one delta-triggered (with full-history searchable) organize pass via the Main Cat.
 func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeResult, runErr error) {
 	if m.store == nil || m.runners == nil {
+		m.publishUpdated(context.Background())
 		return OrganizeResult{}, errors.New("companion organizer dependencies are not configured")
 	}
 	if _, err := m.EnsureReady(ctx); err != nil {
+		m.publishUpdated(context.Background())
 		return OrganizeResult{}, err
 	}
 
@@ -177,6 +183,13 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 		m.mu.Unlock()
 		return OrganizeResult{Skipped: true, SkipReason: "正在整理中，请稍候"}, nil
 	}
+	if !manual && m.nowFn().Before(m.retryAfter) {
+		m.mu.Unlock()
+		return OrganizeResult{Skipped: true}, nil
+	}
+	start := m.nowFn()
+	version, startedAt := m.version, m.startedAt
+	var scannedAt string
 	m.organizing = true
 	m.runUpdatedID = map[string]bool{}
 	m.runUpdatedProfileID = map[string]bool{}
@@ -216,10 +229,21 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 		m.runLoopsUpdated = nil
 		m.runLoopsClosed = nil
 		m.runSentSay = false
-		if runErr != nil {
+		interrupted := ctx.Err()
+		switch {
+		case interrupted != nil:
+			if runErr == nil {
+				runErr = interrupted
+			}
+		case runErr != nil:
 			m.cfg.LastOrganizeError = runErr.Error()
-			m.hasPendingBacklog = false
-		} else if !res.Skipped {
+			m.retryAfter = now.Add(earlyOrganizeCooldown)
+		case !res.Skipped:
+			m.retryAfter = time.Time{}
+			m.hasPendingBacklog = res.HasMore
+			if scannedAt != "" {
+				m.cfg.LastScannedCreatedAt = scannedAt
+			}
 			m.cfg.LastOrganizedAt = now.UTC().Format(time.RFC3339)
 			m.cfg.LastOrganizeError = ""
 			m.cfg.RecentlyUpdatedIDs = updated
@@ -233,8 +257,15 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 			m.cfg.LastOrganizeSummary = summary
 			res.Summary = summary
 		}
-		_ = m.saveConfigLocked()
+		if interrupted == nil && !res.Skipped {
+			_ = m.saveConfigLocked()
+		}
 		m.mu.Unlock()
+		if interrupted != nil {
+			applog.Info("companion", "organize_interrupted", "elapsed", now.Sub(start), "err", interrupted)
+		} else if runErr != nil && !manual {
+			applog.Warn("companion", "auto_organize_failed", "elapsed", now.Sub(start), "err", runErr)
+		}
 		m.publishUpdated(context.Background())
 	}()
 
@@ -259,9 +290,6 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 	}
 	dueLoop := hasDuePendingLoop(loops, m.nowFn())
 	if len(deltaMsgs) == 0 && !dueLoop {
-		m.mu.Lock()
-		m.hasPendingBacklog = false
-		m.mu.Unlock()
 		res = OrganizeResult{Skipped: true, SkipReason: "暂无新对话或到期挂念"}
 		return res, nil
 	}
@@ -319,6 +347,7 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 	allAgents, _ := m.store.ListResolvedAgents(ctx)
 	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, cfg, mems, loops, allAgents, deltaMsgs, loopTopicMsgs)
 
+	userPrompt = organizerContext(loc, version, startedAt, cfg.LastOrganizedAt, loops) + userPrompt
 	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)
 	defer cancel()
 
@@ -365,13 +394,8 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 		runErr = err
 		return OrganizeResult{}, err
 	}
-	for ev := range handle.Events() {
-		if ev.Kind == runtime.EventError && ev.Err != "" {
-			runErr = errors.New(ev.Err)
-		}
-	}
-	if runErr != nil {
-		return OrganizeResult{}, runErr
+	if err := organizerResult(runCtx, handle.Events()); err != nil {
+		return OrganizeResult{}, err
 	}
 
 	newWatermark := since
@@ -385,13 +409,9 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 		}
 	}
 	res.HasMore = hasMore
-
-	m.mu.Lock()
 	if !newWatermark.IsZero() && newWatermark.After(since) {
-		m.cfg.LastScannedCreatedAt = newWatermark.UTC().Format(time.RFC3339Nano)
+		scannedAt = newWatermark.UTC().Format(time.RFC3339Nano)
 	}
-	m.hasPendingBacklog = hasMore
-	m.mu.Unlock()
 	return res, nil
 }
 
@@ -468,7 +488,7 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 	sys.WriteString("1. **无依据绝不瞎编**：没有明确对话证据的记忆与猫猫画像必须保持原样或留空，严禁凑字数写空泛客套话或按模型名称硬猜能力。\n")
 	sys.WriteString("2. **尊重锁定**：标为 `[锁定·只读]` 的记忆或成员画像绝对不要修改。\n")
 	sys.WriteString("3. **终态原地重写**：每条记忆和猫猫画像都要精炼、删旧留新，严格控制在字数上限内；猫猫画像既要写擅长方向与真实短板，也可沉淀这只猫真实的性格口吻与 2–3 条带原话体温的相处片段/共同梗（不要压成干巴巴的规则总结）。\n")
-	sys.WriteString("4. **逐条核查并闭环待跟进挂念**：每轮整理必须逐条核对「当前待跟进挂念」与下方附带的来源话题最新进展及跨话题增量消息——若对应事项已合入、完成、取消或不再需要跟进，**必须立刻调用** `clowder companion loop done <id>` 闭环；若已有新推进但尚未结案，必须调用 `clowder companion loop update <id> --desc \"最新进展\"` 原地刷新描述（必要时调整 `--due`）；新增与具体话题相关的挂念时，务必传 `--topic <话题ID>` 绑定来源话题以便后续每轮自动定点核销。\n")
+	sys.WriteString("4. 按仓库、PR、来源和最新要求核对实际交付目标。跨话题同一目标只保留一条，补齐后关闭重复项。同话题独立任务分开。合入或取消即关开发项，不为泛泛等重启、顺手观察或等反馈建项或续期。明确要求的部署、实测、定时提醒、复现和后续修复独立保留。摘要不全或冲突时用 clowder session read 查原文。**逐条核查并闭环待跟进挂念**：每轮整理必须逐条核对「当前待跟进挂念」与下方附带的来源话题最新进展及跨话题增量消息——若对应事项已合入、完成、取消或不再需要跟进，**必须立刻调用** `clowder companion loop done <id>` 闭环；若已有新推进但尚未结案，必须调用 `clowder companion loop update <id> --desc \"最新进展\"` 原地刷新描述（必要时调整 `--due`）；新增与具体话题相关的挂念时，务必传 `--topic <话题ID>` 绑定来源话题以便后续每轮自动定点核销。\n")
 	sys.WriteString("5. **差量触发，全史可查**：如发现有趣线索（例如反复出现的借口、跨项目共同目标、过往身体不适或某只猫的典型强项/踩坑），可以自由调用 `clowder session search \"关键词\"` 和 `clowder session read <ref>` 翻查历史旧话题交叉印证。\n")
 	sys.WriteString("6. **默认闭嘴门禁**：绝大多数整理回合只需要静默更新记忆/画像/挂念即可结束！**仅当**存在到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
 	sys.WriteString("# 可用 CLI 命令\n")
@@ -570,8 +590,7 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 							role = tm.AgentID
 						}
 					}
-					snip := strings.ReplaceAll(strings.TrimSpace(tm.Content), "\n", " ")
-					snip = truncateRunes(snip, maxMsgSnippetRunes)
+					snip := organizerSnippet(tm.Content)
 					fmt.Fprintf(&usr, "    - [%s] %s：%s\n",
 						effectiveMessageTime(tm).In(time.Local).Format("01-02 15:04"),
 						role, snip)
@@ -595,15 +614,14 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 					role = dm.AgentID
 				}
 			}
-			snip := strings.ReplaceAll(strings.TrimSpace(dm.Content), "\n", " ")
-			snip = truncateRunes(snip, maxMsgSnippetRunes)
+			snip := organizerSnippet(dm.Content)
 			fmt.Fprintf(&usr, "- [%s]「%s」(topic:%s) %s：%s\n",
 				effectiveMessageTime(dm).In(time.Local).Format("01-02 15:04"),
 				dm.TopicTitle, dm.TopicID, role, snip)
 		}
 	}
 
-	usr.WriteString("\n请按上述纪律执行整理：先逐条核查待跟进挂念（已结案立刻 `loop done`，有进展及时 `loop update`），再按需调用 `clowder companion ...` 与 `clowder agent profile set ...` 命令（若近期对话里有某位未锁定成员的协作实证，顺手沉淀其猫猫画像），完成后简短输出一行总结即可。")
+	usr.WriteString("\n先核销再新增，无变化不写。独立命令可在一次工具调用中顺序执行，逐项检查结果，部分失败不得报全成功。请按上述纪律执行整理：先逐条核查待跟进挂念（已结案立刻 `loop done`，有进展及时 `loop update`），再按需调用 `clowder companion ...` 与 `clowder agent profile set ...` 命令（若近期对话里有某位未锁定成员的协作实证，顺手沉淀其猫猫画像），完成后简短输出一行总结即可。")
 	return sys.String(), usr.String()
 }
 
@@ -615,7 +633,7 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 	sys.WriteString("1. **Never fabricate**: Leave memories and member profiles untouched or empty when there is no concrete conversational evidence. Never pad with generic fluff or guess strengths from model names.\n")
 	sys.WriteString("2. **Respect locks**: Never modify memories or member profiles marked `[Locked · Read-only]`.\n")
 	sys.WriteString("3. **Rewrite in place**: Keep each memory and profile crisp, current-state only, and within its character limit; include real strengths and pitfalls, and capture authentic personality/tone plus 2–3 verbatim-warmth shared moments or running jokes when backed by real conversation (do not flatten them into dry rules).\n")
-	sys.WriteString("4. **Audit & close pending follow-ups**: On every pass, check each pending follow-up against its attached source-topic latest updates and the delta messages—if the task is merged, completed, canceled, or no longer relevant, **immediately run** `clowder companion loop done <id>`; if progress moved forward without finishing, run `clowder companion loop update <id> --desc \"latest status\"` (and adjust `--due` if needed). When creating a topic-related follow-up, always bind `--topic <topicId>` so future passes automatically inspect that topic.\n")
+	sys.WriteString("4. Match deliverables by repo, PR, source and latest instructions. Consolidate cross-topic duplicates before closing extras. Keep distinct tasks separate. Close merged or canceled development work. Never create or renew passive restart, observation or feedback checks. Keep explicitly requested deployments, tests, reminders, reproductions and fixes separate. Use clowder session read for incomplete or conflicting evidence. **Audit & close pending follow-ups**: On every pass, check each pending follow-up against its attached source-topic latest updates and the delta messages—if the task is merged, completed, canceled, or no longer relevant, **immediately run** `clowder companion loop done <id>`; if progress moved forward without finishing, run `clowder companion loop update <id> --desc \"latest status\"` (and adjust `--due` if needed). When creating a topic-related follow-up, always bind `--topic <topicId>` so future passes automatically inspect that topic.\n")
 	sys.WriteString("5. **Delta-triggered, full history searchable**: When you spot an intriguing pattern, feel free to call `clowder session search \"keyword\"` and `clowder session read <ref>` to verify against older topics.\n")
 	sys.WriteString("6. **Stay quiet by default**: Most runs should only silently update memories/profiles/follow-ups. Call `clowder companion say` **only** when a follow-up is due, you catch a clear recurring pattern, or you have a genuinely sharp cross-project insight—keep it short and natural (1–3 sentences), never preachy or performative.\n")
 	sys.WriteString("7. **Language**: Write new/updated memories, member profiles, follow-ups, and any proactive message in English by default (unless preserving quoted user terms).\n\n")
@@ -718,8 +736,7 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 							role = tm.AgentID
 						}
 					}
-					snip := strings.ReplaceAll(strings.TrimSpace(tm.Content), "\n", " ")
-					snip = truncateRunes(snip, maxMsgSnippetRunes)
+					snip := organizerSnippet(tm.Content)
 					fmt.Fprintf(&usr, "    - [%s] %s: %s\n",
 						effectiveMessageTime(tm).In(time.Local).Format("01-02 15:04"),
 						role, snip)
@@ -743,14 +760,88 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 					role = dm.AgentID
 				}
 			}
-			snip := strings.ReplaceAll(strings.TrimSpace(dm.Content), "\n", " ")
-			snip = truncateRunes(snip, maxMsgSnippetRunes)
+			snip := organizerSnippet(dm.Content)
 			fmt.Fprintf(&usr, "- [%s] \"%s\" (topic:%s) %s: %s\n",
 				effectiveMessageTime(dm).In(time.Local).Format("01-02 15:04"),
 				dm.TopicTitle, dm.TopicID, role, snip)
 		}
 	}
 
-	usr.WriteString("\nExecute the pass following the rules above: first audit every pending follow-up (close completed ones with `loop done`, refresh ongoing ones with `loop update`), then call the needed `clowder companion ...` and `clowder agent profile set ...` commands (also update unlocked member profiles whenever recent conversations give concrete evidence), and output a brief one-line summary.")
+	usr.WriteString("\nClose before adding. Skip unchanged writes. Independent commands may run sequentially in one tool call. Check each result and report partial failures. Execute the pass following the rules above: first audit every pending follow-up (close completed ones with `loop done`, refresh ongoing ones with `loop update`), then call the needed `clowder companion ...` and `clowder agent profile set ...` commands (also update unlocked member profiles whenever recent conversations give concrete evidence), and output a brief one-line summary.")
 	return sys.String(), usr.String()
+}
+
+func organizerSnippet(s string) string {
+	s = strings.TrimSpace(strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s))
+	n := utf8.RuneCountInString(s)
+	if n <= maxMsgSnippetRunes {
+		return s
+	}
+	const head = maxMsgSnippetRunes / 3
+	var pos, end int
+	for i := range s {
+		if pos == head {
+			end = i
+		}
+		if pos == n-(maxMsgSnippetRunes-head-1) {
+			return strings.TrimSpace(s[:end]) + "…" + strings.TrimSpace(s[i:])
+		}
+		pos++
+	}
+	return s
+}
+
+func organizerContext(loc i18n.Locale, version string, startedAt time.Time, last string, loops []OpenLoop) string {
+	var b strings.Builder
+	label := func(zh, en string) string {
+		if i18n.IsEnglish(loc) {
+			return en
+		}
+		return zh
+	}
+	if version != "" {
+		fmt.Fprintln(&b, label("本机版本", "Local version"), version)
+	}
+	if !startedAt.IsZero() {
+		fmt.Fprintln(&b, label("服务启动时间（不代表已部署或验证）", "Service started (does not prove deployment or verification)"), startedAt.Format(time.RFC3339))
+	}
+	since, _ := time.Parse(time.RFC3339, last)
+	type closedLoop struct {
+		loop OpenLoop
+		at   time.Time
+	}
+	var closed []closedLoop
+	for _, lp := range loops {
+		if lp.Status != "done" {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, lp.UpdatedAt); err == nil && !at.Before(since) {
+			closed = append(closed, closedLoop{lp, at})
+		}
+	}
+	if len(closed) > 0 {
+		sort.SliceStable(closed, func(i, j int) bool { return closed[i].at.After(closed[j].at) })
+		fmt.Fprintln(&b, label("近期已关闭，除非明确提出新要求，否则不要重建", "Recently closed. Do not recreate without an explicit new request."))
+		for _, item := range closed[:min(20, len(closed))] {
+			lp := item.loop
+			fmt.Fprintf(&b, "- %s [%s %s] %s\n", lp.ID, lp.SourceTopicID, lp.SourceTopicTitle, lp.Title)
+		}
+	}
+	return b.String()
+}
+
+func organizerResult(ctx context.Context, events <-chan runtime.Event) error {
+	var runErr error
+	for ev := range events {
+		if ev.Kind == runtime.EventError && ev.Err != "" {
+			runErr = errors.New(ev.Err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		if runErr != nil {
+			return fmt.Errorf("%s: %w", runErr.Error(), err)
+		}
+		return err
+	}
+	return runErr
 }
