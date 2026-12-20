@@ -565,6 +565,10 @@
   }
 }
 
+.usage-trend-body[aria-busy="true"] {
+  visibility: hidden;
+}
+
 .usage-trend-plot {
   position: relative;
   height: var(--trend-height);
@@ -584,6 +588,10 @@
 
 .usage-trend-plot .usage-tooltip-row {
   align-items: center;
+}
+
+.usage-trend-plot .usage-tooltip-row + .usage-tooltip-row {
+  margin-top: 3px;
 }
 
 .usage-trend-total {

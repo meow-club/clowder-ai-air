@@ -15,7 +15,7 @@ export function trendSeries(series: UsageSplitSeries[], metric: TrendMetric) {
 
   const tail = sorted.splice(6);
   sorted.push({
-    key: tail[0].key, label: String(tail.length), color: "#94a3b8", isOther: true,
+    key: "__other__", label: String(tail.length), color: "#94a3b8", isOther: true,
     total: tail.reduce((sum, s) => sum + s.total, 0),
     points: tail[0].points.map((_, i) => tail.reduce((sum, s) => sum + s.points[i], 0)),
     tokens: tail.reduce((sum, s) => sum + s.tokens, 0),

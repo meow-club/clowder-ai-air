@@ -505,7 +505,6 @@ export function UsagePage({ quotaTarget, onQuotaLocated, agents: knownAgents = [
     setCached(VIEW_CACHE_KEYS.usageSettings, saved);
     setSettings(saved);
     void loadSummary();
-    if (tab === "requests") void loadLedger();
   };
 
   const handleSaveModelPrice = async (model: string, price: UsageModelPrice | null) => {
@@ -1942,25 +1941,27 @@ function RequestsTab({
 
       {/* Request Ledger Table */}
       <section>
-        <div className="usage-pager" style={{ marginBottom: 6 }}>
-          <span>
-            {L("共 ", "Total ")}
-            <strong>{fmtExact(totalRows)}</strong>
-            {L(" 条调用", " calls")}
-            {ledger
-              ? L(
-                  ` · 总 Token ${fmtNum(ledger.totals.totalTokens)} · 估算 ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
-                  ` · ${fmtNum(ledger.totals.totalTokens)} tokens · Est. ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
-                )
-              : ""}
-          </span>
-          {loading && <span>{L("加载中…", "Loading…")}</span>}
-        </div>
+        {!ledgerError && (
+          <div className="usage-pager" style={{ marginBottom: 6 }}>
+            <span>
+              {L("共 ", "Total ")}
+              <strong>{fmtExact(totalRows)}</strong>
+              {L(" 条调用", " calls")}
+              {ledger
+                ? L(
+                    ` · 总 Token ${fmtNum(ledger.totals.totalTokens)} · 估算 ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
+                    ` · ${fmtNum(ledger.totals.totalTokens)} tokens · Est. ${fmtMoney(ledger.totals.costUsd, currency, usdToCny)}`,
+                  )
+                : ""}
+            </span>
+            {loading && <span>{L("加载中…", "Loading…")}</span>}
+          </div>
+        )}
 
         {ledgerError ? (
           <div role="alert" className="usage-empty" style={{ overflowWrap: "anywhere" }}>
             {L("调用明细加载失败", "Failed to load requests")} · {ledgerError}{" "}
-            <button type="button" className="usage-seg" onClick={onRetry}>{L("重试", "Retry")}</button>
+            <button type="button" className="usage-pill-btn" onClick={onRetry}>{L("重试", "Retry")}</button>
           </div>
         ) : loading && !ledger ? null : rows.length === 0 ? (
           <div className="usage-empty">{L("没有符合筛选条件的调用记录", "No matching request records")}</div>
@@ -2463,7 +2464,7 @@ function SplitTrendSection({
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      setSize({ width, height });
+      if (width > 0 && height > 0) setSize({ width, height });
     });
     observer.observe(plot.current!);
     return () => observer.disconnect();
@@ -2488,11 +2489,12 @@ function SplitTrendSection({
 
   const ticks = useMemo(() => trendTicks(buckets.map(b => bucketTotal(b, metric)),
     style === "line" ? series.map(s => s.points) : [], metric !== "cost"), [buckets, metric, series, style]);
-  const format = (v: number) => metric === "cost" ? fmtMoney(v, currency, usdToCny) : fmtExact(v);
+  const format = (v: number) => metric === "cost" ? fmtMoney(v, currency, usdToCny)
+    : metric === "tokens" ? fmtNum(v) : fmtExact(v);
   const axis = (v: number) => metric === "cost" ? format(v) : fmtNum(v);
   const left = Math.max(42, ...ticks.map(t => axis(t).length * 7 + 10));
   const width = Math.max(1, size.width - left - 6);
-  const bottom = size.height - 22;
+  const bottom = Math.max(10, size.height - 22);
   const slot = width / buckets.length;
   const bar = Math.min(28, slot * 0.72);
   const x = (i: number) => left + slot * (i + 0.5);
@@ -2507,7 +2509,7 @@ function SplitTrendSection({
       <>
         <div className="usage-legend-left">
           <span className="usage-legend-swatch" style={{ background: s.color }} />
-          {splitBy === "agent" && !s.isOther && (
+          {ledger.splitBy === "agent" && !s.isOther && (
             <AgentAvatar size={AVATAR_SIZE.compact} agent={agentById.get(s.key) ?? {
               name: label, displayName: label, adapter: "", color: s.color, avatar: "",
             }} />
@@ -2583,7 +2585,7 @@ function SplitTrendSection({
         </div>
       </div>
 
-      <div className="usage-trend-body">
+      <div className="usage-trend-body" aria-busy={splitBy !== ledger.splitBy}>
         <div className="usage-trend-plot" ref={plot}>
           <svg width="100%" height="100%" viewBox={`0 0 ${size.width} ${size.height}`}
             onPointerLeave={() => { if (!pinned) setActive(null); }}>
