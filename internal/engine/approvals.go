@@ -197,6 +197,11 @@ func (e *Engine) CreateApproval(ctx context.Context, in CreateApprovalInput) (st
 		if wakePolicy == "" {
 			wakePolicy = store.ApprovalWakeAlways
 		}
+		normalized, err := e.normalizeDecisionPayload(ctx, payloadJSON)
+		if err != nil {
+			return store.Approval{}, err
+		}
+		payloadJSON = normalized
 
 	case store.ApprovalKindAction:
 		if actionType == "" {
@@ -316,6 +321,67 @@ func (e *Engine) CreateApproval(ctx context.Context, in CreateApprovalInput) (st
 		"action", created.ActionType,
 	)
 	return created, nil
+}
+
+// normalizeDecisionPayload validates the decision card payload, strips any
+// client-supplied workRefs, resolves `works` references against the works
+// library and pins each to its latest published version at card creation time.
+func (e *Engine) normalizeDecisionPayload(ctx context.Context, payloadJSON string) (string, error) {
+	raw := strings.TrimSpace(payloadJSON)
+	if raw == "" {
+		raw = "{}"
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+		return "", errors.New("拍板卡 payload 必须是 JSON 对象")
+	}
+	delete(obj, "workRefs")
+
+	if rawWorks, hasWorks := obj["works"]; hasWorks {
+		if trimmed := strings.TrimSpace(string(rawWorks)); trimmed == "null" {
+			return "", errors.New("拍板卡 works 必须是作品标识字符串数组")
+		}
+		var works []string
+		if err := json.Unmarshal(rawWorks, &works); err != nil {
+			return "", errors.New("拍板卡 works 必须是作品标识字符串数组")
+		}
+		seen := make(map[string]bool, len(works))
+		refs := make([]store.WorkCardRef, 0, len(works))
+		for _, rawKey := range works {
+			key := strings.TrimSpace(rawKey)
+			if key == "" {
+				return "", errors.New("挂载作品标识不能为空")
+			}
+			work, err := e.store.GetWork(ctx, key)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return "", fmt.Errorf("挂载作品 %q 不存在", key)
+				}
+				return "", fmt.Errorf("查询挂载作品 %q: %w", key, err)
+			}
+			if work.Latest == nil || work.Latest.Version <= 0 {
+				return "", fmt.Errorf("挂载作品 %q 尚无可用版本", key)
+			}
+			if seen[work.ID] {
+				continue
+			}
+			seen[work.ID] = true
+			refs = append(refs, store.NewWorkCardRef(work, *work.Latest))
+		}
+		delete(obj, "works")
+		if len(refs) > 0 {
+			refsJSON, err := json.Marshal(refs)
+			if err != nil {
+				return "", err
+			}
+			obj["workRefs"] = refsJSON
+		}
+	}
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }
 
 // ResolveApproval atomically settles a pending approval, runs its registered server-side

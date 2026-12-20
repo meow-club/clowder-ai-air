@@ -111,6 +111,185 @@ func TestAskAndScheduleProposeCLI(t *testing.T) {
 	}
 }
 
+func TestAskCLIWorkAttachmentOrderAndPinning(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli-ask-works.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "mock-cli",
+		Name:        "mock-cli",
+		DisplayName: "斑斑",
+		Adapter:     "mock",
+		Model:       "mock-v1",
+		Available:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "CLI 挂稿测试"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := server.New(st, eng, reg)
+	t.Cleanup(func() { srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	publish := func(p store.PublishWorkParams) store.Work {
+		t.Helper()
+		p.Kind = store.WorkKindHTML
+		p.MimeType = "text/html; charset=utf-8"
+		if p.FileName == "" {
+			p.FileName = "index.html"
+		}
+		w, _, err := st.PublishWork(ctx, p, func(string, int) (string, int64, error) {
+			return "snapshot", 10, nil
+		})
+		if err != nil {
+			t.Fatalf("publish %s: %v", p.Slug, err)
+		}
+		return w
+	}
+	publish(store.PublishWorkParams{Slug: "ask-ux", Title: "交互稿 v1", Note: "初版"})
+	publish(store.PublishWorkParams{Slug: "ask-ux", Title: "交互稿 v2", FileName: "ux-v2.html", Note: "定稿"})
+	spec := publish(store.PublishWorkParams{Slug: "ask-spec", Title: "方案文档"})
+
+	decodeRefs := func(a store.Approval) []store.WorkCardRef {
+		t.Helper()
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(a.PayloadJSON), &obj); err != nil {
+			t.Fatalf("decode payloadJson %q: %v", a.PayloadJSON, err)
+		}
+		if _, ok := obj["works"]; ok {
+			t.Fatalf("works must not persist in payloadJson: %s", a.PayloadJSON)
+		}
+		var refs []store.WorkCardRef
+		if raw, ok := obj["workRefs"]; ok {
+			if err := json.Unmarshal(raw, &refs); err != nil {
+				t.Fatalf("decode workRefs: %v", err)
+			}
+		}
+		return refs
+	}
+
+	// Title appears before --work flags; reorderFlagsFirst must keep --work from
+	// being swallowed into the question title.
+	var askOut bytes.Buffer
+	err = runAskCLI([]string{
+		"这轮方案怎么定？",
+		"--work", "ask-ux",
+		"--work", spec.ID,
+		"--work", "ask-ux",
+		"--api", ts.URL,
+		"--topic", tp.ID,
+		"--from", "mock-cli",
+		"--option", "方案A（推荐）",
+		"--option", "方案B",
+		"--summary", "资料随卡",
+		"--json",
+	}, dbPath, &askOut)
+	if err != nil {
+		t.Fatalf("runAskCLI with --work failed: %v (%s)", err, askOut.String())
+	}
+	var askRes store.Approval
+	if err := json.Unmarshal(askOut.Bytes(), &askRes); err != nil {
+		t.Fatalf("decode ask JSON: %v (%s)", err, askOut.String())
+	}
+	if askRes.Title != "这轮方案怎么定？" || askRes.Kind != store.ApprovalKindDecision {
+		t.Fatalf("unexpected title/kind after --work reorder: %+v", askRes)
+	}
+	refs := decodeRefs(askRes)
+	if len(refs) != 2 {
+		t.Fatalf("expected 2 deduped workRefs, got %+v", refs)
+	}
+	if refs[0].Slug != "ask-ux" || refs[0].Version != 2 || refs[0].Title != "交互稿 v2" || refs[0].FileName != "ux-v2.html" {
+		t.Fatalf("expected first ref pinned to ask-ux v2, got %+v", refs[0])
+	}
+	if refs[1].WorkID != spec.ID || refs[1].Version != 1 || refs[1].Slug != "ask-spec" {
+		t.Fatalf("expected second ref ask-spec v1, got %+v", refs[1])
+	}
+
+	// --work before the positional title also parses into the same payload contract.
+	var preOut bytes.Buffer
+	err = runAskCLI([]string{
+		"--api", ts.URL,
+		"--topic", tp.ID,
+		"--from", "mock-cli",
+		"--option", "同意",
+		"--work=ask-spec",
+		"前置参数的问题",
+		"--json",
+	}, dbPath, &preOut)
+	if err != nil {
+		t.Fatalf("runAskCLI with leading --work failed: %v (%s)", err, preOut.String())
+	}
+	var preRes store.Approval
+	if err := json.Unmarshal(preOut.Bytes(), &preRes); err != nil {
+		t.Fatalf("decode leading --work JSON: %v (%s)", err, preOut.String())
+	}
+	if preRes.Title != "前置参数的问题" {
+		t.Fatalf("unexpected title for leading --work: %+v", preRes)
+	}
+	preRefs := decodeRefs(preRes)
+	if len(preRefs) != 1 || preRefs[0].WorkID != spec.ID || preRefs[0].Version != 1 {
+		t.Fatalf("unexpected leading --work refs: %+v", preRefs)
+	}
+
+	// Without --work, existing plain decision cards keep no payload workRefs.
+	var plainOut bytes.Buffer
+	err = runAskCLI([]string{
+		"--api", ts.URL,
+		"--topic", tp.ID,
+		"--from", "mock-cli",
+		"--option", "同意",
+		"--json",
+		"不挂稿的问题",
+	}, dbPath, &plainOut)
+	if err != nil {
+		t.Fatalf("runAskCLI without --work failed: %v (%s)", err, plainOut.String())
+	}
+	var plainRes store.Approval
+	if err := json.Unmarshal(plainOut.Bytes(), &plainRes); err != nil {
+		t.Fatalf("decode plain ask JSON: %v (%s)", err, plainOut.String())
+	}
+	if plainRefs := decodeRefs(plainRes); len(plainRefs) != 0 {
+		t.Fatalf("expected no workRefs without --work, got %+v", plainRefs)
+	}
+
+	// Unknown work slug must fail and not persist an approval.
+	before, err := st.ListApprovals(ctx, store.ApprovalFilter{TopicID: tp.ID, Status: "pending", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var badOut bytes.Buffer
+	err = runAskCLI([]string{
+		"--api", ts.URL,
+		"--topic", tp.ID,
+		"--from", "mock-cli",
+		"--option", "同意",
+		"--work", "missing-slug-cli",
+		"--json",
+		"坏稿问题",
+	}, dbPath, &badOut)
+	if err == nil || !strings.Contains(err.Error(), "missing-slug-cli") {
+		t.Fatalf("expected missing work error, got err=%v out=%s", err, badOut.String())
+	}
+	after, err := st.ListApprovals(ctx, store.ApprovalFilter{TopicID: tp.ID, Status: "pending", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("failed ask must not persist approval: before=%d after=%d", len(before), len(after))
+	}
+}
+
 func TestScheduleCheckCLIProposeTestAndRun(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "cli-sched-check.db")
 	st, err := store.Open(dbPath)

@@ -258,7 +258,7 @@ func buildSystemPromptForOSEn(self store.Agent, topic store.Topic, allAgents []s
 			b.WriteString("\n# Decisions, Approvals & @Human (Only when human input is needed)\n")
 			b.WriteString("- Do **not** call these for routine replies, progress reports, or completed work—just reply normally.\n")
 			fmt.Fprintf(&b, "- **Structured decision card** (when clear options exist)%s:\n", winShellNote)
-			fmt.Fprintf(&b, "  `%s ask \"Short question\" --option \"Option 1 (Recommended)\" --option \"Option 2\" [--summary \"Context\"]`\n", cliCmd)
+			fmt.Fprintf(&b, "  `%s ask \"Short question\" --option \"Option 1 (Recommended)\" --option \"Option 2\" [--summary \"Context\"] [--work <slug|id>]...`\n", cliCmd)
 			b.WriteString("- **Schedules or side-effect proposals** (always gated for human approval):\n")
 			fmt.Fprintf(&b, "  `%s schedule propose --name \"Name\" --cron \"0 9 * * *\" --prompt \"Instruction\" [--check \"script\"]` or `%s approve propose --action \"<type>\" --title \"Title\" --payload '{...}'`\n", cliCmd, cliCmd)
 			b.WriteString("- **Free-form human input needed** (surfaces in Inbox):\n")

@@ -36,6 +36,8 @@ func runAskCLI(args []string, defaultDB string, out io.Writer) error {
 	var rawOpts stringSliceFlag
 	fs.Var(&rawOpts, "option", `Selectable option (repeatable; use "Label::Description" for details)`)
 	fs.Var(&rawOpts, "opt", "Alias for --option")
+	var rawWorks stringSliceFlag
+	fs.Var(&rawWorks, "work", "Attach a published work by slug or ID (repeatable)")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
 		"-api": true, "--api": true,
@@ -44,6 +46,7 @@ func runAskCLI(args []string, defaultDB string, out io.Writer) error {
 		"-summary": true, "--summary": true,
 		"-option": true, "--option": true,
 		"-opt": true, "--opt": true,
+		"-work": true, "--work": true,
 	}, map[string]bool{
 		"-no-note": true, "--no-note": true,
 		"-json": true, "--json": true,
@@ -53,7 +56,7 @@ func runAskCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if title == "" {
-		fmt.Fprintln(out, `usage: clowder ask "<question>" --option "选项一（推荐）" --option "选项二::补充说明" [--summary "..."] [--no-note] [--json]`)
+		fmt.Fprintln(out, `usage: clowder ask "<question>" --option "选项一（推荐）" --option "选项二::补充说明" [--summary "..."] [--work <slug|id>]... [--no-note] [--json]`)
 		return fmt.Errorf("missing question title")
 	}
 
@@ -89,6 +92,11 @@ func runAskCLI(args []string, defaultDB string, out io.Writer) error {
 		"summary":     strings.TrimSpace(*summary),
 		"options":     opts,
 		"allowNote":   allowNote,
+	}
+	if len(rawWorks) > 0 {
+		works := make([]string, len(rawWorks))
+		copy(works, rawWorks)
+		body["payload"] = map[string]any{"works": works}
 	}
 	created, err := postApprovalRequest(apiBase, body)
 	if err != nil {

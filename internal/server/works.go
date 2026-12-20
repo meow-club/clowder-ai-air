@@ -406,15 +406,7 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 	// Anchor the work card directly onto the agent's active reply message (merging same-turn
 	// v1→v2 iterations in place); fall back to a standalone system card when published outside a turn.
 	if topicID != "" && !silent {
-		cardRef := store.WorkCardRef{
-			WorkID:   work.ID,
-			Slug:     work.Slug,
-			Title:    work.Title,
-			Kind:     work.Kind,
-			Version:  ver.Version,
-			FileName: ver.FileName,
-			Note:     ver.Note,
-		}
+		cardRef := store.NewWorkCardRef(work, ver)
 		attached := false
 		activeMsgID, activeCh, turnActive := s.engine.ActiveTurnInfo(topicID, agentID)
 		if activeMsgID != "" {

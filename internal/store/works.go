@@ -249,6 +249,20 @@ func (s *Store) PublishWork(
 	return w, ver, nil
 }
 
+// NewWorkCardRef builds the compact work pointer pinned to a specific published
+// version, shared by message cards and decision-card materials.
+func NewWorkCardRef(work Work, version WorkVersion) WorkCardRef {
+	return WorkCardRef{
+		WorkID:   work.ID,
+		Slug:     work.Slug,
+		Title:    work.Title,
+		Kind:     work.Kind,
+		Version:  version.Version,
+		FileName: version.FileName,
+		Note:     version.Note,
+	}
+}
+
 // SetWorkVersionMessageID binds the published version to the topic notification message ID.
 func (s *Store) SetWorkVersionMessageID(ctx context.Context, versionID, messageID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE work_versions SET message_id = ? WHERE id = ?`, strings.TrimSpace(messageID), strings.TrimSpace(versionID))
