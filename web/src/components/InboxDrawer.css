@@ -200,7 +200,14 @@
   white-space: nowrap;
 }
 
+.inbox-item:has(.inbox-item-dismiss) .inbox-item-meta {
+  padding-right: 6em;
+}
+
 .inbox-item-dismiss {
+  position: absolute;
+  right: 10px;
+  bottom: 9px;
   opacity: 0;
   height: 20px;
   padding: 0 6px;

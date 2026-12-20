@@ -508,7 +508,7 @@ export function WorkPreviewSurface({
       })
       .catch((e) => {
         if (!cancelled) {
-          if (fallbackRef) { setError(String(e)); return; }
+          if (fallbackRef) { setError(e instanceof Error ? e.message : String(e)); return; }
           const msg = e instanceof Error ? e.message : String(e);
           setTextContent(
             work.kind === "html" && htmlMode === "preview"
@@ -578,18 +578,13 @@ export function WorkPreviewSurface({
             <>
               <h3>{L("无法打开作品", "Unable to open work")}</h3>
               <p>
-                {error ||
+                {(fallbackRef && error && /not found/i.test(error) ? null : error) ||
                   (media.failed
                     ? L("文件加载失败", "Failed to load file")
                     : L("作品不存在或已被删除", "This work does not exist or has been deleted"))}
               </p>
-              {fallbackRef && <p>{fallbackRef.title} · {getWorkKindLabel(fallbackRef.kind, resolvedLocale)}{fallbackRef.agentName && " · " + fallbackRef.agentName} · v{fallbackRef.version}</p>}
-              <button type="button" className="work-act-btn" onClick={() => setRetry(n => n + 1)}>
-                {L("重试", "Retry")}
-              </button>
-              {onReturn && <button type="button" className="work-act-btn" onClick={onFeedback ?? onReturn}>
-                {onFeedback ? L("返回原卡反馈补稿", "Request a replacement") : L("返回原卡", "Back to card")}
-              </button>}
+              <WorkRecovery fallbackRef={fallbackRef} onReturn={onReturn} onFeedback={onFeedback}
+                onRetry={() => setRetry(n => n + 1)} />
             </>
           )}
         </div>
@@ -1276,4 +1271,25 @@ export function WorkPreviewSurface({
 
 export function WorkMediaIcon({ mimeType }: { mimeType?: string }) {
   return mimeType?.startsWith("video/") ? <Film size={20} /> : <Music size={20} />;
+}
+
+export function WorkRecovery({ fallbackRef, onReturn, onFeedback, onRetry }: {
+  fallbackRef?: WorkCardRef;
+  onReturn?: () => void;
+  onFeedback?: () => void;
+  onRetry: () => void;
+}) {
+  const { L, resolvedLocale } = useI18n();
+  return <>
+    {fallbackRef && <p>{fallbackRef.title} · {getWorkKindLabel(fallbackRef.kind, resolvedLocale)}{fallbackRef.agentName && " · " + fallbackRef.agentName} · v{fallbackRef.version}</p>}
+    {fallbackRef && <p>{L("已锁定发卡时的版本，不会自动打开最新版。", "This card is pinned to the original version and won’t open the latest version automatically.")}</p>}
+    <div className={fallbackRef ? "approval-recovery" : undefined}>
+      <button type="button" className="work-act-btn" onClick={onRetry}>
+        {L("重试", "Retry")}
+      </button>
+      {onReturn && <button type="button" className={onFeedback ? "work-act-btn is-primary" : "work-act-btn"} onClick={onFeedback ?? onReturn}>
+        {onFeedback ? L("返回原卡反馈补稿", "Request a replacement") : L("返回原卡", "Back to card")}
+      </button>}
+    </div>
+  </>;
 }

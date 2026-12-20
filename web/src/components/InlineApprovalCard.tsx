@@ -14,10 +14,11 @@ import {
 import { useI18n } from "../lib/i18n";
 import "./InlineApprovalCard.css";
 
-interface Props {
-  hostId?: string;
-  hostName?: string;
-  onFillComposer?: (text: string) => void;
+// Inbox cards can belong to another topic, even on the active host.
+type Props = (
+  | { hostId: string; hostName?: string; onFillComposer?: never }
+  | { hostId?: never; hostName?: never; onFillComposer?: (text: string) => void }
+) & {
   approval: Approval;
   agents: Agent[];
   onResolve: (

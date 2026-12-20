@@ -136,6 +136,29 @@ test("InlineApprovalCard renders inline custom row, skip/submit footer, and sett
     assert.doesNotMatch(noNoteHtml, /<textarea/);
     assert.match(noNoteHtml, /aria-pressed="true"/);
 
+    const { WorkRecovery } = await vite.ssrLoadModule("/src/components/WorkPreviewSurface.tsx");
+    const recovery = (onFeedback?: () => void) => renderToStaticMarkup(createElement(WorkRecovery, {
+      fallbackRef: { workId: "wk_2", kind: "html", title: "Design", version: 2 },
+      onRetry() {}, onReturn() {}, onFeedback,
+    }));
+    assert.match(recovery(), /Design.*v2.*(锁定|pinned)/s);
+    assert.doesNotMatch(recovery(), /is-primary/);
+    assert.match(recovery(() => {}), /is-primary/);
+
+    const { ApprovalHistoryWorks } = await vite.ssrLoadModule("/src/components/ApprovalWorks.tsx");
+    const history = renderToStaticMarkup(createElement(ApprovalHistoryWorks, {
+      approval: makeDecisionApproval({
+        status: "approved",
+        payloadJson: JSON.stringify({ workRefs: [
+          { workId: "wk_2", fileName: "ux.html", kind: "html", version: 2, title: "Design", agentName: "UX" },
+          { workId: "wk_3", fileName: "doc.pdf", kind: "doc", version: 1, title: "Notes" },
+        ] }),
+      }),
+      agents: TEST_AGENTS,
+    }));
+    assert.match(history, /Design.*UX.*v2.*Notes.*v1/s);
+    assert.doesNotMatch(history, /undefined/);
+
     const attached = renderToStaticMarkup(createElement(InlineApprovalCard, {
       approval: makeDecisionApproval({ payloadJson: JSON.stringify({
         workRefs: [{ workId: "wk_1", kind: "html", version: 3, title: "Preview" }],

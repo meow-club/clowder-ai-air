@@ -18,16 +18,28 @@
   cursor: pointer;
 }
 .approval-works button:hover { background: var(--hover); }
-.approval-works span {
+.approval-works svg, .approval-works small { flex-shrink: 0; }
+.approval-work-info {
+  display: grid;
   flex: 1;
+  min-width: 0;
+  gap: 2px;
   text-align: left;
+}
+.approval-work-info > span:last-child {
+  font-size: 0.85714rem;
+  color: var(--ink-2);
+}
+.approval-work-info > span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.approval-works small, .approval-source {
-  color: var(--subtle);
-  background: var(--hover);
+.approval-works small {
+  color: var(--ink-2);
+  background: var(--subtle);
+  font-size: 0.78571rem;
+  font-variant-numeric: tabular-nums;
   padding: 2px 6px;
   border-radius: 6px;
 }
@@ -39,4 +51,24 @@
   padding: 0;
   border: 0;
   cursor: pointer;
+}
+.approval-source {
+  padding: 6px 14px;
+  color: var(--ink-2);
+  background: var(--subtle);
+  border-bottom: 1px solid var(--hairline);
+}
+.approval-history-row .approval-works {
+  padding-inline: 12px;
+  box-sizing: border-box;
+}
+.approval-recovery {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.approval-recovery .work-act-btn {
+  border: 1px solid var(--hairline);
+  padding: 6px 12px;
 }

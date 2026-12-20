@@ -1,12 +1,13 @@
-import { createContext } from "react";
-import { ArrowUpRight, FileText, FileCode } from "lucide-react";
+import { createContext, useState } from "react";
+import { ArrowUpRight } from "lucide-react";
 import type { Agent, Approval, WorkCardRef } from "../lib/api";
 import { approvalWorks } from "../lib/approvalCard";
 import { relayClient } from "../lib/relayClient";
 import { useI18n } from "../lib/i18n";
 import { workQuote } from "../lib/works";
 import { LightboxShell } from "./markdown/MediaLightbox";
-import { WorkPreviewSurface } from "./WorkPreviewSurface";
+import { workFormat } from "./MessageWorkCard";
+import { getWorkKindLabel, WorkPreviewSurface } from "./WorkPreviewSurface";
 import "./ApprovalWorks.css";
 
 export const InboxFeedback = createContext<{
@@ -19,13 +20,19 @@ export function ApprovalWorks({ approval, onOpen }: {
   approval?: Approval;
   onOpen: (ref: WorkCardRef) => void;
 }) {
+  const { resolvedLocale } = useI18n();
   const refs = approval && approvalWorks(approval);
   if (!refs?.length) return null;
   return <div className="approval-works">
     {refs.map(ref => {
-      const Icon = ref.kind === "html" ? FileCode : FileText;
+      const [, Icon, tone] = workFormat(ref, resolvedLocale);
       return <button type="button" key={ref.workId} title={ref.title} onClick={() => onOpen(ref)}>
-        <Icon size={16} /><span>{ref.title}</span><small>v{ref.version}</small><ArrowUpRight size={14} />
+        <span className="msg-work-icon" style={{ color: "var(--" + tone + ")" }}><Icon size={18} /></span>
+        <span className="approval-work-info">
+          <span>{ref.title}</span>
+          <span>{getWorkKindLabel(ref.kind, resolvedLocale)}{ref.agentName && " · " + ref.agentName}</span>
+        </span>
+        <small>v{ref.version}</small><ArrowUpRight size={14} />
       </button>;
     })}
   </div>;
@@ -52,4 +59,16 @@ export function ApprovalPreview({ item, agents, hostId, hostName, onClose, onFee
         onClose();
       }} />
   </LightboxShell>;
+}
+
+export function ApprovalHistoryWorks({ approval, agents, hostId }: {
+  approval: Approval;
+  agents: Agent[];
+  hostId?: string;
+}) {
+  const [item, setItem] = useState<WorkCardRef | null>(null);
+  return <>
+    <ApprovalWorks approval={approval} onOpen={setItem} />
+    {item && <ApprovalPreview item={item} agents={agents} hostId={hostId} onClose={() => setItem(null)} />}
+  </>;
 }
