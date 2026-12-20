@@ -952,8 +952,6 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
       : replyRefPrefix;
   const hasFooterActions =
     m.status !== "streaming" && (hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage));
-  const trailingTextHostsFooter =
-    hasFooterActions && m.senderType === "agent" && trailingBlock?.kind === "text";
   const footerActions = hasFooterActions ? (
     <div className="msg-footer-actions">
       {m.content && (
@@ -1181,16 +1179,13 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               firstView={firstUnreadView}
               searchHit={searchHit}
               onToggle={onToggleBody}
-              footerSlot={isTrailingBlock && trailingTextHostsFooter ? footerActions : undefined}
             >
               {body}
             </CollapsibleMessageBody>
           );
         })}
 
-        {hasFooterActions && !trailingTextHostsFooter && (
-          <div className="msg-footer">{footerActions}</div>
-        )}
+        {hasFooterActions && <div className="msg-footer">{footerActions}</div>}
 
         {isWaitingFirstToken && (
           <div className="msg-wait-dots" role="status" aria-label={L("正在生成回复", "Generating reply")}>
