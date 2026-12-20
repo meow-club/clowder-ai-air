@@ -2494,7 +2494,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       </span>
                     </button>
                     {pending ? (
-                      <InlineApprovalCard
+                      <InlineApprovalCard hostId={entry.hostId} hostName={entry.hostName} onFillComposer={handleFillComposer}
                         approval={apr}
                         agents={entry.hostId === activeHost?.deviceId ? agents : []}
                         onResolve={(_, body) => handleResolveInboxApproval(entry, body)}

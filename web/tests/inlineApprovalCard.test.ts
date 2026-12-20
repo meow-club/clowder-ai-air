@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { Agent, Approval, ApprovalOption } from "../src/lib/api.ts";
 import {
+  approvalWorks, appendReplacementRequest, hasPinnedWork,
   buildDecisionSkipSubmission,
   classifyApprovalState,
   resolveDecisionForm,
@@ -135,6 +136,15 @@ test("InlineApprovalCard renders inline custom row, skip/submit footer, and sett
     assert.doesNotMatch(noNoteHtml, /<textarea/);
     assert.match(noNoteHtml, /aria-pressed="true"/);
 
+    const attached = renderToStaticMarkup(createElement(InlineApprovalCard, {
+      approval: makeDecisionApproval({ payloadJson: JSON.stringify({
+        workRefs: [{ workId: "wk_1", kind: "html", version: 3, title: "Preview" }],
+      }) }),
+      agents: TEST_AGENTS,
+      onResolve: async () => {},
+    }));
+    assert.match(attached, /inline-apr-summary.*Preview.*v3.*inline-apr-opt/s);
+
     const settled = renderToStaticMarkup(createElement(InlineApprovalCard, {
       approval: makeDecisionApproval({
         status: "approved", chosenOption: TEST_OPTIONS[1].label, decisionReason: "保留草稿",
@@ -185,4 +195,25 @@ test("InlineApprovalCard renders inline custom row, skip/submit footer, and sett
   } finally {
     await vite.close();
   }
+});
+
+test("decision materials preserve pinned order and tolerate old cards", () => {
+  const workRefs = ["b", "a"].map(workId => ({ workId, title: workId, kind: "html", version: 2 }));
+  const payloadJson = JSON.stringify({ workRefs });
+  assert.deepEqual(approvalWorks(makeDecisionApproval({ payloadJson })), workRefs);
+  assert.deepEqual(approvalWorks(makeActionApproval({ payloadJson })), []);
+  for (const payloadJson of ["", "{}", "{", '{"workRefs":[null,{}]}']) {
+    assert.deepEqual(approvalWorks(makeDecisionApproval({ payloadJson })), []);
+  }
+});
+
+test("missing pins never select a newer or republished work", () => {
+  const ref = { workId: "wk_1", version: 1 };
+  const versions = [{ version: 2 }, { version: 1 }];
+  assert.ok(hasPinnedWork({ id: "wk_1", versions }, ref));
+  assert.ok(!hasPinnedWork({ id: "wk_1", versions: versions.slice(0, 1) }, ref));
+  assert.ok(!hasPinnedWork({ id: "wk_2", versions }, ref));
+  const draft = appendReplacementRequest("draft", "UX v1");
+  assert.equal(draft, "draft\nUX v1");
+  assert.equal(appendReplacementRequest(draft, "UX v1"), draft);
 });

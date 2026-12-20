@@ -1,9 +1,12 @@
-import { useMemo, useState } from "react";
+import { InboxFeedback, ApprovalWorks, ApprovalPreview } from "./ApprovalWorks";
+import type { WorkCardRef } from "../lib/api";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckSquare, Pencil, ShieldCheck, X } from "lucide-react";
 import type { Agent, Approval } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import {
   DECISION_NOTE_MAX_RUNES,
+  appendReplacementRequest,
   buildDecisionSkipSubmission,
   classifyApprovalState,
   resolveDecisionForm,
@@ -12,6 +15,9 @@ import { useI18n } from "../lib/i18n";
 import "./InlineApprovalCard.css";
 
 interface Props {
+  hostId?: string;
+  hostName?: string;
+  onFillComposer?: (text: string) => void;
   approval: Approval;
   agents: Agent[];
   onResolve: (
@@ -24,7 +30,9 @@ export function InlineApprovalCard(props: Props) {
   return <ApprovalCard key={props.approval.id} {...props} />;
 }
 
-function ApprovalCard({ approval, agents, onResolve }: Props) {
+function ApprovalCard({ approval, agents, onResolve, hostId, hostName, onFillComposer }: Props) {
+  const [preview, setPreview] = useState<WorkCardRef | null>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
   const { L } = useI18n();
   const agent = useMemo(
     () => (approval.agentId ? agents.find((a) => a.id === approval.agentId) : undefined),
@@ -37,6 +45,20 @@ function ApprovalCard({ approval, agents, onResolve }: Props) {
     return (opts.find((o) => o.recommended) ?? opts[0])?.id ?? "";
   });
   const [customNote, setCustomNote] = useState("");
+  const feedback = useContext(InboxFeedback);
+  function requestReplacement(item: WorkCardRef) {
+    const name = item.title + " v" + item.version;
+    const line = L("请补发《" + name + "》", "Please resend " + name);
+    setCustomNote(old => appendReplacementRequest(old, line));
+    setPreview(null);
+    requestAnimationFrame(() => noteRef.current?.focus());
+  }
+  useEffect(() => {
+    if (feedback?.approvalId === approval.id) {
+      requestReplacement(feedback.item);
+      feedback.consume();
+    }
+  }, [feedback, approval.id]);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [submittingAction, setSubmittingAction] = useState<
@@ -154,6 +176,10 @@ function ApprovalCard({ approval, agents, onResolve }: Props) {
       </div>
 
       {approval.summary && <div className="inline-apr-summary">{approval.summary}</div>}
+      <ApprovalWorks approval={approval} onOpen={setPreview} />
+      {preview && <ApprovalPreview item={preview} agents={agents} hostId={hostId} hostName={hostName}
+        onFillComposer={onFillComposer} onClose={() => setPreview(null)}
+        onFeedback={isPending && approval.allowNote ? () => requestReplacement(preview) : undefined} />}
 
       {previewRows.length > 0 && (
         <div className="inline-apr-kv">
@@ -208,7 +234,7 @@ function ApprovalCard({ approval, agents, onResolve }: Props) {
               )}
               <label className="inline-apr-note-row">
                 <Pencil className="inline-apr-note-ico" size={13} />
-                <textarea
+                <textarea ref={noteRef}
                   rows={1}
                   className="inline-apr-note-input"
                   aria-label={L("补充意见或直接回复", "Comment or reply")}

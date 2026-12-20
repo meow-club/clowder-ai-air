@@ -120,3 +120,9 @@ test("InboxDrawer renders as floating portal popover and App closes it on naviga
     assert.match(match[0], /setInboxOpen\(false\)/, `${fnName} must close inbox popover`);
   }
 });
+
+test("inbox entries keep the attached version from the originating decision", () => {
+  const payloadJson = JSON.stringify({ workRefs: [{ workId: "wk_1", version: 1 }] });
+  const [entry] = buildInboxPendingEntries([makeApproval({ kind: "decision", payloadJson })], []);
+  assert.equal(entry.approval?.payloadJson, payloadJson);
+});

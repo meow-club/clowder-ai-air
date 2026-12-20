@@ -253,13 +253,14 @@ func (s *Store) PublishWork(
 // version, shared by message cards and decision-card materials.
 func NewWorkCardRef(work Work, version WorkVersion) WorkCardRef {
 	return WorkCardRef{
-		WorkID:   work.ID,
-		Slug:     work.Slug,
-		Title:    work.Title,
-		Kind:     work.Kind,
-		Version:  version.Version,
-		FileName: version.FileName,
-		Note:     version.Note,
+		AgentName: version.AgentName,
+		WorkID:    work.ID,
+		Slug:      work.Slug,
+		Title:     work.Title,
+		Kind:      work.Kind,
+		Version:   version.Version,
+		FileName:  version.FileName,
+		Note:      version.Note,
 	}
 }
 

@@ -1,0 +1,42 @@
+.approval-works {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(240px, 48%)), 1fr));
+  gap: 8px;
+  margin-block: 8px;
+  width: 100%;
+}
+.approval-works button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+.approval-works button:hover { background: var(--hover); }
+.approval-works span {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.approval-works small, .approval-source {
+  color: var(--subtle);
+  background: var(--hover);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.inbox-item-jump {
+  width: 100%;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}

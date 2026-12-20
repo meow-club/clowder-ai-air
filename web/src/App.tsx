@@ -1,3 +1,4 @@
+import { ApprovalPreview, InboxFeedback } from "./components/ApprovalWorks";
 import { SaveWorkProvider } from "./components/SaveWork";
 import { ExternalLinkToast } from "./components/ExternalLinkToast";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -263,6 +264,11 @@ export function App() {
   const [friendsSnapshot, setFriendsSnapshot] = useState<FriendsSnapshot | null>(null);
   const [pluginNavKey, setPluginNavKey] = useState<string | null>(null);
   const activeSidebarSlot = usePluginSlots("sidebar_nav").find((slot) => slot.key === pluginNavKey) ?? null;
+  const [inboxWork, setInboxWork] = useState<{
+    item: import("./lib/api").WorkCardRef;
+    approval?: import("./lib/api").Approval;
+  } | null>(null);
+  const [feedback, setFeedback] = useState<React.ContextType<typeof InboxFeedback>>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const inboxButtonRef = useRef<HTMLButtonElement | null>(null);
   const [activeInboxKey, setActiveInboxKey] = useState<string | null>(null);
@@ -2707,6 +2713,7 @@ export function App() {
             }}
           >
             <OpenVisualContext.Provider value={openVisualTab}>
+            <InboxFeedback.Provider value={feedback}>
             <ChatPane
               readingWidth={readingWidth}
               onReadingWidth={setReadingWidth}
@@ -2871,6 +2878,7 @@ export function App() {
                 await refreshTopics();
               }}
             />
+            </InboxFeedback.Provider>
             </OpenVisualContext.Provider>
             {showCompanion && companion ? (
               companionPanelOpen && (
@@ -3119,7 +3127,7 @@ export function App() {
       </main>
 
       {inboxOpen && (
-        <InboxDrawer
+        <InboxDrawer previewOpen={!!inboxWork} onPreview={(item, approval) => setInboxWork({ item, approval })}
           pendingApprovals={pendingApprovals}
           handledApprovals={handledApprovals}
           topics={topics}
@@ -3142,6 +3150,17 @@ export function App() {
           onClose={() => setInboxOpen(false)}
         />
       )}
+
+      {inboxWork && <ApprovalPreview item={inboxWork.item} agents={agents} onClose={() => setInboxWork(null)}
+        onFeedback={inboxWork.approval?.allowNote ? () => {
+          const a = inboxWork.approval!;
+          setFeedback({ approvalId: a.id, item: inboxWork.item, consume: () => setFeedback(null) });
+          setInboxWork(null);
+          setInboxOpen(false);
+          openTopicById(a.topicId);
+          setSceneExpanded(false);
+          setFocusMessageId(a.cardMessageId || a.sourceMessageId || null);
+        } : undefined} />}
 
       {settingsOpen && (
         <SettingsModal
