@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   subscribeGlobalEvents,
@@ -26,15 +26,8 @@ import { MagpieImportModal, type MagpieModalState } from "./library/MagpieImport
 import { McpTab } from "./library/McpTab";
 import { ProjectsTab } from "./library/ProjectsTab";
 import { SkillsTab } from "./library/SkillsTab";
-import {
-  PROBLEM_CODE_SKILL_UNMANAGED,
-  libraryProblemKey,
-  loadDismissedProblemKeys,
-  pruneDismissedProblemKeys,
-  saveDismissedProblemKeys,
-  type LibraryNotice,
-  type LibraryTab,
-} from "./library/helpers";
+import { type LibraryNotice, type LibraryTab } from "./library/helpers";
+import { useLibraryProblems } from "./library/useLibraryProblems";
 import "./LibraryView.css";
 import "./LibraryRouter.css";
 import "./LibraryModals.css";
@@ -67,8 +60,16 @@ export function LibraryView({
   const [notice, setNotice] = useState<LibraryNotice | null>(null);
   const [draftResetSeq, setDraftResetSeq] = useState(0);
   const [magpieModal, setMagpieModal] = useState<MagpieModalState | null>(null);
-  const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() => loadDismissedProblemKeys());
   const bannerRef = useRef<HTMLElement | null>(null);
+
+  const {
+    visibleProblems,
+    problemCount,
+    showReopenButton,
+    syncPrunedDismissed,
+    handleDismissProblems,
+    handleReopenProblems,
+  } = useLibraryProblems(data, tab, setTab, bannerRef);
 
   const applyView = useCallback(
     (v: LibraryViewData, resetDrafts = false) => {
@@ -88,20 +89,14 @@ export function LibraryView({
       };
       setCached(VIEW_CACHE_KEYS.library, normalized);
       setData(normalized);
-      setDismissedKeys((prev) => {
-        const { next, changed } = pruneDismissedProblemKeys(prev, normalized.problems ?? []);
-        if (changed) {
-          saveDismissedProblemKeys(next);
-        }
-        return next;
-      });
+      syncPrunedDismissed(normalized.problems ?? []);
       const total = normalized.instrSets.length + normalized.skills.length + normalized.mcp.length;
       onSummaryChange?.(total);
       if (resetDrafts) {
         setDraftResetSeq((seq) => seq + 1);
       }
     },
-    [onSummaryChange],
+    [onSummaryChange, syncPrunedDismissed],
   );
 
   const load = useCallback(
@@ -212,51 +207,6 @@ export function LibraryView({
       setBusy(false);
     }
   };
-
-  const problems = data?.problems ?? [];
-  const problemCount = problems.length;
-  const visibleProblems = useMemo(
-    () => problems.filter((p) => !dismissedKeys.has(libraryProblemKey(p))),
-    [problems, dismissedKeys],
-  );
-  const hasSkillConflict = useMemo(
-    () => problems.some((p) => p.code === PROBLEM_CODE_SKILL_UNMANAGED),
-    [problems],
-  );
-  const hasVisibleNonConflict = useMemo(
-    () => visibleProblems.some((p) => p.code !== PROBLEM_CODE_SKILL_UNMANAGED),
-    [visibleProblems],
-  );
-  const hiddenCount = problemCount - visibleProblems.length;
-  const bannerShowingHere =
-    visibleProblems.length > 0 && (tab === "skills" || hasVisibleNonConflict);
-  const showReopenButton =
-    problemCount > 0 && (hiddenCount > 0 || !bannerShowingHere || (hasSkillConflict && tab !== "skills"));
-
-  const handleDismissProblems = useCallback(() => {
-    const next = new Set(dismissedKeys);
-    for (const p of problems) {
-      next.add(libraryProblemKey(p));
-    }
-    saveDismissedProblemKeys(next);
-    setDismissedKeys(next);
-  }, [dismissedKeys, problems]);
-
-  const handleReopenProblems = useCallback(() => {
-    const next = new Set(dismissedKeys);
-    for (const p of problems) {
-      next.delete(libraryProblemKey(p));
-    }
-    saveDismissedProblemKeys(next);
-    setDismissedKeys(next);
-    if (hasSkillConflict) {
-      setTab("skills");
-    }
-    window.requestAnimationFrame(() => {
-      bannerRef.current?.focus();
-      bannerRef.current?.scrollIntoView({ block: "nearest" });
-    });
-  }, [dismissedKeys, hasSkillConflict, problems]);
 
   return (
     <div className="lib-island">

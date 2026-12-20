@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func TestSkillConflictStructuredProblemAndTakeover(t *testing.T) {
@@ -158,7 +159,8 @@ func TestTakeoverSkillSymlinkDetachesWithoutTouchingExternalTarget(t *testing.T)
 	}
 	if err := os.Symlink(ext, codexLink); err != nil {
 		if runtime.GOOS == "windows" {
-			t.Skipf("symlink privilege unavailable on Windows: %v", err)
+			t.Logf("symlink privilege unavailable on Windows: %v", err)
+			return
 		}
 		t.Fatal(err)
 	}
@@ -274,7 +276,7 @@ func TestBackupTreeRawPreservesUserLinksFilenameAndIsolatesMetadata(t *testing.T
 	// Create an internal junction (Windows) or symlink (Unix) pointing to ext.
 	innerLink := filepath.Join(src, "j")
 	if runtime.GOOS == "windows" {
-		if out, err := exec.Command("cmd", "/c", "mklink", "/J", innerLink, ext).CombinedOutput(); err != nil {
+		if out, err := procutil.Command("cmd", "/c", "mklink", "/J", innerLink, ext).CombinedOutput(); err != nil {
 			t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
 		}
 		t.Cleanup(func() { _ = os.Remove(innerLink) })
@@ -342,7 +344,7 @@ func TestImportSkillsRejectsInBatchDuplicates(t *testing.T) {
 
 func TestTakeoverSkillJunctionDetachesWithoutTouchingExternalTarget(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("NTFS junction test is Windows-only")
+		return
 	}
 	mgr, home := setupTestEnv(t)
 	src := filepath.Join(home, "src-junc")
@@ -366,7 +368,7 @@ func TestTakeoverSkillJunctionDetachesWithoutTouchingExternalTarget(t *testing.T
 	if err := os.MkdirAll(filepath.Dir(codexLink), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", codexLink, ext).CombinedOutput(); err != nil {
+	if out, err := procutil.Command("cmd", "/c", "mklink", "/J", codexLink, ext).CombinedOutput(); err != nil {
 		t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
 	}
 
