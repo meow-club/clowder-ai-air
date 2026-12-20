@@ -121,16 +121,23 @@ function isNonCrossGroupTargetAllowed(
   if (!isPointInRect(clientX, clientY, container.getBoundingClientRect())) {
     return false;
   }
+  const isPinnedSource = cur.zoneId === "unit:__global__:pin" || cur.zoneId.endsWith(":pin");
   const hit =
     typeof document !== "undefined" && typeof document.elementFromPoint === "function"
       ? (document.elementFromPoint(clientX, clientY) as HTMLElement | null)
       : null;
   if (hit) {
     if (!container.contains(hit)) return false;
-    if (hit.closest(".sb-pinned-section")) return false;
+    const inPinned = Boolean(hit.closest(".sb-pinned-section"));
+    if (isPinnedSource ? !inPinned : inPinned) return false;
     if (cur.kind === "group" && cur.projectId) {
       const projEl = hit.closest<HTMLElement>("[data-project-id]");
       if (!projEl || projEl.dataset.projectId !== cur.projectId) return false;
+    }
+  } else if (isPinnedSource) {
+    const pinnedEl = container.querySelector<HTMLElement>(".sb-pinned-section");
+    if (!pinnedEl || !isPointInRect(clientX, clientY, pinnedEl.getBoundingClientRect())) {
+      return false;
     }
   } else if (cur.kind === "group" && cur.projectId) {
     const owner = container.querySelector<HTMLElement>(

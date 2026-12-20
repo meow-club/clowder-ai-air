@@ -17,7 +17,7 @@ import { SidebarUnitsList } from "./sidebar/SidebarUnitsList";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
 import { useSidebarState } from "./sidebar/useSidebarState";
-import { useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
+import { useSidebarScrollGutter, useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
 import { SidebarViewMenu, getSortLabel } from "./SidebarViewMenu";
 import {
   TopicContextMenu,
@@ -363,6 +363,7 @@ export function Sidebar({
     (id) => (onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic()),
     state.expandProjectSection,
   );
+  useSidebarScrollGutter(sidebarRef, listRef, width, !manual.batchList);
 
   const showMainSection =
     state.filterActive ||

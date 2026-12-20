@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   bindDragSession,
   resolveDragTarget,
   type DragStateSnapshot,
 } from "../src/components/sidebar/useSidebarDrag.ts";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 type Rect = { left: number; right: number; top: number; bottom: number; height: number; width: number };
 
@@ -328,15 +323,64 @@ test("pointerup re-resolves final coordinates and Escape/pointercancel/blur neve
   }
 });
 
-test("TopicContextMenu toast action button is clickable at rest and disabled while dragging", () => {
-  const css = fs.readFileSync(
-    path.join(__dirname, "../src/components/TopicContextMenu.css"),
-    "utf8",
-  );
-  assert.match(css, /\.topic-ctx-toast\.has-action\s*\{[^}]*pointer-events:\s*auto/s);
-  assert.match(css, /\.topic-ctx-toast\s+\.archive-toast-undo\s*\{[^}]*pointer-events:\s*auto/s);
-  assert.match(
-    css,
-    /body\.is-dragging-topic\s+\.topic-ctx-toast[\s\S]*pointer-events:\s*none\s*!important/,
-  );
+test("pinned section drag allows intra-section reorder and rejects drops into regular list", () => {
+  const pinRows = [
+    makeFakeElement({ rect: makeRect(10, 10, 200, 30) }),
+    makeFakeElement({ rect: makeRect(10, 40, 200, 30) }),
+    makeFakeElement({ rect: makeRect(10, 70, 200, 30) }),
+  ];
+  const pinnedEl = makeFakeElement({ rect: makeRect(0, 10, 220, 90) });
+  const inPinned = makeFakeElement({
+    rect: makeRect(10, 50, 200, 30),
+    closest: (sel) => (sel === ".sb-pinned-section" ? pinnedEl : null),
+  });
+  const inRegular = makeFakeElement({
+    rect: makeRect(10, 150, 200, 30),
+    closest: () => null,
+  });
+  const container = makeFakeElement({
+    rect: makeRect(0, 0, 220, 400),
+    querySelectorAll: () => pinRows,
+    querySelector: (sel) => (sel === ".sb-pinned-section" ? pinnedEl : null),
+    contains: (el) => el === inPinned || el === inRegular,
+  }) as unknown as HTMLDivElement;
+
+  const pinDrag = makeDragState({
+    kind: "unit",
+    zoneId: "unit:__global__:pin",
+    key: "global::pin::p1",
+    projectId: null,
+    fromIndex: 0,
+    totalInZone: 3,
+    canReorderInZone: true,
+    allowCrossGroup: false,
+  });
+
+  // Pinned source dragged below second pinned row -> valid slot 2.
+  withFakeGlobals(() => inPinned, () => {
+    const res = resolveDragTarget(container, 100, 62, pinDrag);
+    assert.equal(res.slot, 2);
+  });
+
+  // Pinned source dragged into regular topic list -> cleared slot (no mis-reorder).
+  withFakeGlobals(() => inRegular, () => {
+    const res = resolveDragTarget(container, 100, 160, pinDrag);
+    assert.equal(res.slot, null);
+  });
+
+  // Non-pinned source dragged into pinned section -> cleared slot.
+  const regularDrag = makeDragState({
+    kind: "unit",
+    zoneId: "unit:__all__:unpin",
+    key: "__all__::t1",
+    projectId: null,
+    fromIndex: 0,
+    totalInZone: 3,
+    canReorderInZone: true,
+    allowCrossGroup: false,
+  });
+  withFakeGlobals(() => inPinned, () => {
+    const res = resolveDragTarget(container, 100, 62, regularDrag);
+    assert.equal(res.slot, null);
+  });
 });

@@ -6,6 +6,29 @@ import {
 } from "../../lib/sidebarView";
 import type { TopicFilterState } from "../../lib/topicFilter";
 
+export function useSidebarScrollGutter(
+  sidebarRef: RefObject<HTMLElement | null>,
+  listRef: RefObject<HTMLDivElement | null>,
+  width: number | undefined,
+  active: boolean,
+) {
+  useLayoutEffect(() => {
+    const sbEl = sidebarRef.current;
+    const listEl = listRef.current;
+    if (!active || !sbEl || !listEl) return;
+    const syncGutter = () => {
+      const gutter = Math.max(0, Math.round(listEl.offsetWidth - listEl.clientWidth));
+      sbEl.style.setProperty("--sb-scroll-gutter", `${gutter}px`);
+    };
+    syncGutter();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncGutter);
+    ro.observe(listEl);
+    ro.observe(sbEl);
+    return () => ro.disconnect();
+  }, [sidebarRef, listRef, width, active]);
+}
+
 export function useSidebarViewMenu({
   sidebarRef,
   listRef,
@@ -52,22 +75,6 @@ export function useSidebarViewMenu({
         : next,
     );
   }, [filterBtnRef, sidebarRef, popRef]);
-
-  useLayoutEffect(() => {
-    const sbEl = sidebarRef.current;
-    const listEl = listRef.current;
-    if (!sbEl || !listEl) return;
-    const syncGutter = () => {
-      const gutter = Math.max(0, Math.round(listEl.offsetWidth - listEl.clientWidth));
-      sbEl.style.setProperty("--sb-scroll-gutter", `${gutter}px`);
-    };
-    syncGutter();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(syncGutter);
-    ro.observe(listEl);
-    ro.observe(sbEl);
-    return () => ro.disconnect();
-  }, [sidebarRef, listRef, width]);
 
   useLayoutEffect(() => {
     if (!filterOpen) return;
