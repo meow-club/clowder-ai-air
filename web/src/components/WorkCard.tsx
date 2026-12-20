@@ -1,3 +1,5 @@
+import "./WorkCard.css";
+import { workDocPreview } from "../lib/workFileKind";
 import { FileText, Film, Globe, Music } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work } from "../lib/api";
@@ -102,24 +104,24 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
   }
 
   if (work.kind === "doc") {
-    const isPdf =
-      latest?.fileName.toLowerCase().endsWith(".pdf") ||
-      latest?.mimeType.toLowerCase().includes("pdf");
+    const { lead, body, isPdf } = workDocPreview(latest?.fileName, latest?.mimeType, latest?.excerpt);
+    const size = formatWorkSize(latest?.sizeBytes ?? 0);
     return (
       <div className="work-doc-thumb">
-        <div className="work-doc-thumb-head">
-          <FileText size={13} style={{ color: "var(--amber)", flexShrink: 0 }} />
-          <span>{latest?.fileName || work.title}</span>
-        </div>
-        {latest?.excerpt ? (
-          <div className="work-doc-thumb-excerpt">{latest.excerpt}</div>
-        ) : (
-          <div className="work-doc-thumb-excerpt" style={{ color: "var(--ink-3)" }}>
-            {isPdf
-              ? L(`PDF 文档 · ${formatWorkSize(latest?.sizeBytes ?? 0)}`, `PDF · ${formatWorkSize(latest?.sizeBytes ?? 0)}`)
-              : formatWorkSize(latest?.sizeBytes ?? 0)}
+        <div className="work-doc-thumb-page">
+          {lead && <div className="work-doc-thumb-lead">{lead}</div>}
+          {body && <div className="work-doc-thumb-copy">{body}</div>}
+          <div className={body ? "work-doc-thumb-foot" : "work-doc-thumb-head"}>
+            <FileText size={13} style={{ color: "var(--amber)", flexShrink: 0 }} />
+            <span>{latest?.fileName || work.title}</span>
+            {body && <small>{size}</small>}
           </div>
-        )}
+          {!body && (
+            <div className="work-doc-thumb-size">
+              {isPdf ? L("PDF 文档 · " + size, "PDF · " + size) : size}
+            </div>
+          )}
+        </div>
       </div>
     );
   }

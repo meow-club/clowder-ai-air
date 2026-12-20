@@ -328,3 +328,103 @@ func TestWorksSavePreviewSilently(t *testing.T) {
 		t.Fatalf("unexpected timeline: %v %v", messages, err)
 	}
 }
+
+func TestDocExcerpt(t *testing.T) {
+	for _, char := range []string{"猫", "🐈"} {
+		for cut := 0; cut < len(char); cut++ {
+			data := []byte("# 标题\n" + strings.Repeat(" ", 4096-cut-len("# 标题\n")) + char)[:4096]
+			if got := extractDocExcerpt(data, true, true); got != "标题" {
+				t.Errorf("%s cut %d: %q", char, cut, got)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		raw, want string
+		md        bool
+	}{
+		{"a\x00b", "", true}, {"a\xffb", "", true}, {"a\xe4", "", true},
+		{"\ufeff---\r\na: b\r\n...\r\n# 标题\r> - [x] **完成** [链接](u) ![图](p)", "标题\n完成 链接 图", true},
+		{"---\n1) __正文__ ~~旧~~ *斜体* `x`", "正文 旧 斜体 x", true},
+		{"~~~js\ncode\n~~~\n正文", "正文", true}, {"```go\na := b * c\n```", "a := b * c", true},
+		{"| 名字 | 数量 |\n|:---|---:|\n| 猫 | 3 |", "名字 · 数量\n猫 · 3", true},
+		{"# **标题**\r\n\n- 文本", "# **标题**\n- 文本", false},
+	} {
+		if got := extractDocExcerpt([]byte(tc.raw), false, tc.md); got != tc.want {
+			t.Errorf("%q: %q", tc.raw, got)
+		}
+	}
+}
+
+func TestWorksLegacyExcerpt(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "clowder.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	eng.SetCLIEnv(ts.URL, "clowder", db)
+	root, err := eng.WorksRootDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, name := range []string{"legacy.md", "missing.md", "binary.docx", "binary.pdf"} {
+		w, _, err := st.PublishWork(ctx, store.PublishWorkParams{Slug: name, FileName: name, MimeType: "text/plain", Kind: store.WorkKindDoc}, func(id string, v int) (string, int64, error) {
+			dir := filepath.Join(root, id, "v1")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return "", 0, err
+			}
+			data := []byte("# 标题\n正文")
+			var err error
+			if name != "missing.md" {
+				err = os.WriteFile(filepath.Join(dir, name), data, 0600)
+			}
+			return id + "/v1/" + name, int64(len(data)), err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name != "legacy.md" {
+			continue
+		}
+		for _, method := range []string{"GET", "PATCH"} {
+			req, err := http.NewRequest(method, ts.URL+"/api/v1/works/"+w.ID, strings.NewReader(`{"title":"新标题"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			var got store.Work
+			if err := json.NewDecoder(res.Body).Decode(&got); err != nil || got.Latest == nil || got.Latest.Excerpt != "标题\n正文" || len(got.Versions) != 1 || got.Versions[0].Excerpt != got.Latest.Excerpt {
+				t.Fatalf("%s %d %+v %v", method, res.StatusCode, got, err)
+			}
+		}
+		saved, err := st.GetWork(ctx, w.ID)
+		if err != nil || saved.Latest.Excerpt != "" {
+			t.Fatalf("stored %+v %v", saved, err)
+		}
+	}
+	res, err := http.Get(ts.URL + "/api/v1/works")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var list struct{ Works []store.Work }
+	if err := json.NewDecoder(res.Body).Decode(&list); err != nil || len(list.Works) != 4 {
+		t.Fatalf("%+v %v", list, err)
+	}
+	for _, w := range list.Works {
+		if (w.Latest.FileName == "legacy.md") != (w.Latest.Excerpt != "") {
+			t.Errorf("%+v", w.Latest)
+		}
+	}
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isOfficeDocument, resolveWorkFileKind as kind } from "../src/lib/workFileKind.ts";
+import { workDocPreview, isOfficeDocument, resolveWorkFileKind as kind } from "../src/lib/workFileKind.ts";
 
 const OFFICE = "application/vnd.openxmlformats-officedocument.";
 const cases: Array<[string, string, string]> = [
@@ -41,4 +41,12 @@ test("Office fallback offers plugin settings for current and legacy formats only
   for (const name of ["文档.pdf", "归档.zip", "docx", "file.docx.exe", "目录.ppt/photo.jpg"]) {
     assert.equal(isOfficeDocument(name), false);
   }
+});
+
+test("document cards preserve old paragraphs and separate multiline excerpts", () => {
+  assert.deepEqual(workDocPreview("a.md", "", " 标题\n\n正文\n结尾 "), { lead: "标题", body: "正文\n结尾", isPdf: false });
+  assert.deepEqual(workDocPreview("a.md", "", "旧摘要"), { lead: "", body: "旧摘要", isPdf: false });
+  assert.equal(workDocPreview("a.txt", "", "**原文**").body, "**原文**");
+  assert.equal(workDocPreview("a.md", "", "  ").body, "");
+  assert.deepEqual(workDocPreview("a.pdf", "", "binary"), { lead: "", body: "", isPdf: true });
 });
