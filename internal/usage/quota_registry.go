@@ -35,6 +35,7 @@ type QuotaSpec struct {
 	DelegatedNote string
 	// InvalidateProviders lists cache keys cleared when this harness switches accounts.
 	InvalidateProviders []string
+	AccountBacked       bool
 	// Probe fetches live quota windows for QuotaModeDirect entries.
 	Probe func(qs *QuotaService, ctx context.Context, now time.Time) (QuotaCard, bool)
 }
@@ -48,7 +49,7 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			ProviderID:          "codex",
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"codex"},
-			Probe:               (*QuotaService).probeCodex,
+			AccountBacked:       true,
 		},
 		{
 			SpecID:              "antigravity",
@@ -56,21 +57,21 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			Aliases:             []string{"antigravity"},
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"agy"},
-			Probe:               (*QuotaService).probeAgy,
+			AccountBacked:       true,
 		},
 		{
 			SpecID:              "claude",
 			ProviderID:          "claude",
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"claude"},
-			Probe:               (*QuotaService).probeClaude,
+			AccountBacked:       true,
 		},
 		{
 			ProviderID:          "google-ai-ultra",
 			Aliases:             []string{"google_ai_ultra", "googleaiultra"},
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"google-ai-ultra"},
-			Probe:               (*QuotaService).probeGoogleAIUltra,
+			AccountBacked:       true,
 		},
 		{
 			// Standalone Zhipu / Z.ai GLM Coding Plan (discovered from env or Pi auth.json).
@@ -84,7 +85,7 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			ProviderID:          "kimi",
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"kimi"},
-			Probe:               (*QuotaService).probeKimi,
+			AccountBacked:       true,
 		},
 		{
 			ProviderID:          "opencode-go",
@@ -99,28 +100,28 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			Aliases:             []string{"dsh"},
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"deepseek", "opencode-go"},
-			Probe:               (*QuotaService).probeDeepSeek,
+			AccountBacked:       true,
 		},
 		{
 			SpecID:              "devin",
 			ProviderID:          "devin",
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"devin"},
-			Probe:               (*QuotaService).probeDevin,
+			AccountBacked:       true,
 		},
 		{
 			SpecID:              "grok",
 			ProviderID:          "grok",
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"grok"},
-			Probe:               (*QuotaService).probeGrok,
+			AccountBacked:       true,
 		},
 		{
 			SpecID:              "gemini",
 			ProviderID:          "gemini",
 			Mode:                QuotaModeDirect,
 			InvalidateProviders: []string{"gemini"},
-			Probe:               (*QuotaService).probeGemini,
+			AccountBacked:       true,
 		},
 		{
 			SpecID:              "pi",

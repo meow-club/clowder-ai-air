@@ -959,6 +959,9 @@ func (m *Manager) DeleteProviderKey(ctx context.Context, providerID, keyID strin
 
 // ProbeProviderKey tests connectivity and fetches real-time balance (when supported, e.g. DeepSeek / OpenRouter).
 func (m *Manager) ProbeProviderKey(ctx context.Context, providerID, keyID string) (APIProviderView, error) {
+	return m.probeProviderKey(ctx, providerID, keyID, false)
+}
+func (m *Manager) probeProviderKey(ctx context.Context, providerID, keyID string, reuse bool) (APIProviderView, error) {
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	m.seedProvidersFromHostLocked(&v)
@@ -983,7 +986,42 @@ func (m *Manager) ProbeProviderKey(ctx context.Context, providerID, keyID string
 		return APIProviderView{}, fmt.Errorf("未找到服务商或 Key (%s/%s)", providerID, keyID)
 	}
 
-	probe := m.probeProviderKeyHTTP(ctx, prov, key.APIKey)
+	var probe APIProviderKeyProbe
+	var matched Account
+	if prov.Preset == "deepseek" && isOfficialDeepSeekURL(prov.BaseURL) {
+		for _, a := range v.Accounts {
+			var auth dshStoredAuth
+			if a.Adapter == AdapterDeepSeek && json.Unmarshal(a.Auth, &auth) == nil && auth.APIKey == key.APIKey && auth.APIKey != "" {
+				matched = a
+				break
+			}
+		}
+	}
+	if matched.ID != "" {
+		start := time.Now()
+		var view AccountView
+		if reuse {
+			// ProbeAll already completed the account batch. Reuse even a failed
+			// result with an old ReadAt instead of probing the same key twice.
+			m.mu.Lock()
+			view = toAccountView(matched, false, m.quotas[matched.ID])
+			m.mu.Unlock()
+		} else {
+			var err error
+			view, err = m.ProbeQuota(ctx, matched.ID)
+			if err != nil {
+				return APIProviderView{}, err
+			}
+		}
+		if q := view.Quota; q != nil {
+			probe = APIProviderKeyProbe{ReadAt: q.ReadAt, Balance: q.Balance, Error: q.Error, Invalid: view.Lapsed != "", LatencyMs: time.Since(start).Milliseconds()}
+			if q.Error == "" {
+				probe.Status = fmt.Sprintf("连通 · %dms", probe.LatencyMs)
+			}
+		}
+	} else {
+		probe = m.probeProviderKeyHTTP(ctx, prov, key.APIKey)
+	}
 
 	m.mu.Lock()
 	m.providerProbes[providerKeyProbeCacheKey(providerID, keyID)] = probe
@@ -1021,6 +1059,14 @@ func (m *Manager) probeProviderKeyHTTP(ctx context.Context, prov APIProvider, ap
 			result.Invalid = errors.Is(err, usage.ErrGoInvalidKey)
 			result.Error = usage.OpenCodeGoErrorMessage(err)
 			return result
+		}
+		m.mu.Lock()
+		notify := m.directQuotaObserver
+		m.mu.Unlock()
+		if notify != nil {
+			if active, baseURL := m.ActiveAPIProviderKey(prov.Preset); active == apiKey && usage.IsOpenCodeGoURL(baseURL) {
+				notify(card)
+			}
 		}
 		result.Status = fmt.Sprintf("连通 · %dms", result.LatencyMs)
 		for _, w := range card.Windows {

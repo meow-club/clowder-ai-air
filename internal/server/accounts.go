@@ -45,7 +45,12 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 	if s.quotas != nil {
 		s.quotas.SetAPIProviderKeyProvider(mgr.ActiveAPIProviderKey)
 		mgr.OnProviderChange(s.refreshProviderQuota)
-		s.quotas.SetAntigravityAuthProvider(mgr.ActiveAntigravityAuthRaw)
+		mgr.SetDirectQuotaObserver(func(card usage.QuotaCard) { s.quotas.SeedDirectCard(card, time.Now().UTC()) })
+		s.quotas.SetAccountQuotaSource(accountQuotaSource{mgr})
+		runtime.SetClaudeRateLimitObserver(mgr.ObserveClaudeRateLimit)
+		mgr.SetQuotaObserver(func(view accounts.AccountView) {
+			s.quotas.RecordAccountCard(accountViewToQuotaCard(view, adapterToUsageProvider(view.Adapter), ""))
+		})
 	}
 	if s.engine != nil {
 		s.engine.SetBeforeRunHook(func(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, error) {
@@ -174,10 +179,15 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
 	var snap accounts.ListSnapshot
-	if q == "1" || q == "true" {
+	if r.URL.Query().Get("snapshot") == "1" {
+		snap = mgr.Snapshot()
+	} else if q == "1" || q == "true" {
 		snap = mgr.ListFresh(r.Context())
 	} else {
 		snap = mgr.List(r.Context())
+	}
+	if s.quotas != nil && r.URL.Query().Get("snapshot") != "1" {
+		s.quotas.TriggerAccountRefresh()
 	}
 	snap = localizeAccountsSnapshot(snap, s.store.GetResolvedLocale(r.Context()))
 	writeJSON(w, http.StatusOK, snap)
@@ -254,7 +264,6 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
 				_, _ = mgr.ProbeQuota(ctx, imported.ID)
-				s.publishEnrichedUsageQuotas(context.Background())
 			}()
 			return imported.Alias, nil
 		},
@@ -421,9 +430,8 @@ func (s *Server) handleRefreshAccountQuota(w http.ResponseWriter, r *http.Reques
 	if view.Lapsed == "" {
 		s.ClearAdapterAuthFailures(view.Adapter)
 	}
-	s.recordVaultAccountSnapshot(r.Context(), view)
+
 	s.publishAgentsChanged(r.Context(), nil)
-	s.publishEnrichedUsageQuotas(r.Context())
 	loc := s.store.GetResolvedLocale(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account":  localizeAccountView(view, loc),
@@ -438,7 +446,6 @@ func (s *Server) handleRefreshAllAccountsQuota(w http.ResponseWriter, r *http.Re
 	}
 	snap := localizeAccountsSnapshot(mgr.ProbeAll(r.Context()), s.store.GetResolvedLocale(r.Context()))
 	s.publishAgentsChanged(r.Context(), nil)
-	s.publishEnrichedUsageQuotas(r.Context())
 	writeJSON(w, http.StatusOK, snap)
 }
 
@@ -610,11 +617,6 @@ func (s *Server) handleProbeAPIProviderKey(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
-	}
-	for _, k := range view.Keys {
-		if k.ID == keyID && k.Probe != nil && k.Probe.Error == "" {
-			s.refreshProviderQuota(view.Preset)
-		}
 	}
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{

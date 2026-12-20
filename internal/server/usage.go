@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
@@ -111,15 +111,6 @@ func filterQuotaCards(cards []usage.QuotaCard, providerQuery, accountID string) 
 	return out
 }
 
-func (s *Server) recordVaultAccountSnapshot(ctx context.Context, view accounts.AccountView) {
-	if s.quotas == nil || view.Quota == nil || view.Quota.Error != "" {
-		return
-	}
-	prov := adapterToUsageProvider(view.Adapter)
-	card := accountViewToQuotaCard(view, prov, "")
-	s.quotas.RecordCardSnapshots(ctx, card, time.Now().UTC())
-}
-
 func (s *Server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	force := q.Get("refresh") == "1" || q.Get("refresh") == "true"
@@ -131,11 +122,7 @@ func (s *Server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := strings.TrimSpace(q.Get("provider"))
 	accountID := strings.TrimSpace(q.Get("accountId"))
-	if force {
-		s.probeVaultQuotasForRefresh(r.Context(), provider, accountID)
-	}
-	res := s.quotas.GetQuotas(r.Context(), force && accountID == "", provider, days)
-	res = s.enrichAndLocalizeQuotas(r.Context(), res, !force)
+	res := s.quotaResponse(r.Context(), force, provider, accountID, days)
 	res.Cards = filterQuotaCards(res.Cards, provider, accountID)
 	writeJSON(w, http.StatusOK, res)
 }
@@ -151,30 +138,19 @@ func (s *Server) handleRefreshUsageQuotas(w http.ResponseWriter, r *http.Request
 	provider := strings.TrimSpace(q.Get("provider"))
 	accountID := strings.TrimSpace(q.Get("accountId"))
 
-	var res usage.QuotasResponse
-	if accountID != "" && s.accounts != nil {
-		// Single-account refresh: probe that vault account once (works identically for
-		// both active and secondary accounts, avoiding double upstream probes and keeping
-		// Settings -> Accounts and Usage Quotas in lockstep).
-		if view, err := s.accounts.ProbeQuota(r.Context(), accountID); err == nil {
-			s.recordVaultAccountSnapshot(r.Context(), view)
-		}
-		res = s.quotas.GetQuotas(r.Context(), false, "", days)
-	} else {
-		s.probeVaultQuotasForRefresh(r.Context(), provider, "")
-		res = s.quotas.GetQuotas(r.Context(), true, provider, days)
-	}
-	res = s.enrichAndLocalizeQuotas(r.Context(), res, false)
-	if s.engine != nil {
-		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
-			Type: "usage_quotas_updated",
-			Data: res,
-		})
-	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, s.quotaResponse(r.Context(), true, provider, accountID, days))
 }
 
-const secondaryQuotaTTL = 5 * time.Minute
+func (s *Server) quotaResponse(ctx context.Context, force bool, provider, id string, days int) usage.QuotasResponse {
+	var res usage.QuotasResponse
+	if force && id != "" && s.accounts != nil {
+		_, _ = s.accounts.ProbeQuota(ctx, id)
+		res = s.quotas.Snapshot(ctx, days)
+	} else {
+		res = s.quotas.GetQuotas(ctx, force, provider, days)
+	}
+	return usage.LocalizeQuotasResponse(res, s.store.GetResolvedLocale(ctx))
+}
 
 func adapterToUsageProvider(adapter string) string {
 	switch strings.ToLower(strings.TrimSpace(adapter)) {
@@ -292,7 +268,7 @@ func accountViewToQuotaCard(acc accounts.AccountView, provider, fallbackName str
 		if acc.Quota.ReadAt != nil {
 			card.ReadAt = acc.Quota.ReadAt
 		}
-		if strings.TrimSpace(acc.Quota.Error) != "" {
+		if acc.Lapsed == "" && strings.TrimSpace(acc.Quota.Error) != "" {
 			card.Error = strings.TrimSpace(acc.Quota.Error)
 		}
 		if len(acc.Quota.Windows) > 0 {
@@ -313,333 +289,55 @@ func accountViewToQuotaCard(acc accounts.AccountView, provider, fallbackName str
 	return card
 }
 
-func (s *Server) probeVaultQuotasForRefresh(ctx context.Context, onlyProvider, accountID string) {
-	if s.accounts == nil {
-		return
-	}
-	if accountID != "" {
-		if view, err := s.accounts.ProbeQuota(ctx, accountID); err == nil {
-			s.recordVaultAccountSnapshot(ctx, view)
+type accountQuotaSource struct{ mgr *accounts.Manager }
+
+func (a accountQuotaSource) AccountQuotaCards() []usage.QuotaCard {
+	snap := a.mgr.Snapshot()
+	caps := quotaCapabilities(snap)
+	cards := make([]usage.QuotaCard, 0, len(snap.Accounts))
+	for _, acc := range snap.Accounts {
+		if accountEligibleForUsageQuota(acc, caps) {
+			cards = append(cards, accountViewToQuotaCard(acc, adapterToUsageProvider(acc.Adapter), caps[acc.Adapter].Label))
 		}
-		return
 	}
-	snap := s.accounts.List(ctx)
+	return cards
+}
+
+func quotaCapabilities(snap accounts.ListSnapshot) map[string]accounts.AdapterCapability {
 	caps := make(map[string]accounts.AdapterCapability, len(snap.Adapters))
 	for _, c := range snap.Adapters {
 		caps[c.ID] = c
 	}
-	onlyNorm := normalizeUsageProviderQuery(onlyProvider)
-	var targets []string
-	for _, acc := range snap.Accounts {
-		if acc.Active || acc.Lapsed != "" {
-			continue
-		}
-		if !accountEligibleForUsageQuota(acc, caps) {
-			continue
-		}
-		prov := adapterToUsageProvider(acc.Adapter)
-		if onlyNorm != "" && prov != onlyNorm {
-			continue
-		}
-		targets = append(targets, acc.ID)
-	}
-	if len(targets) == 0 {
-		return
-	}
-	var wg sync.WaitGroup
-	for _, id := range targets {
-		id := id
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if view, err := s.accounts.ProbeQuota(ctx, id); err == nil {
-				s.recordVaultAccountSnapshot(ctx, view)
-			}
-		}()
-	}
-	wg.Wait()
+	return caps
 }
 
-func (s *Server) triggerSecondaryQuotaProbe(ids []string) {
-	if s.accounts == nil || len(ids) == 0 {
-		return
-	}
-	s.secondaryQuotaMu.Lock()
-	if s.secondaryQuotaInFlight == nil {
-		s.secondaryQuotaInFlight = map[string]bool{}
-	}
-	var toProbe []string
-	for _, id := range ids {
-		if !s.secondaryQuotaInFlight[id] {
-			s.secondaryQuotaInFlight[id] = true
-			toProbe = append(toProbe, id)
+func (a accountQuotaSource) RefreshAccountQuotas(ctx context.Context, provider, accountID string, force bool, ttl time.Duration, activeOnly bool) {
+	snap := a.mgr.List(ctx)
+	caps := quotaCapabilities(snap)
+	provider = normalizeUsageProviderQuery(provider)
+	var ids []string
+	for _, acc := range snap.Accounts {
+		if acc.Lapsed != "" || (activeOnly && !acc.Active) || !accountEligibleForUsageQuota(acc, caps) {
+			continue
 		}
-	}
-	s.secondaryQuotaMu.Unlock()
-	if len(toProbe) == 0 {
-		return
-	}
-
-	s.lifeMu.Lock()
-	if s.lifeClosed {
-		s.lifeMu.Unlock()
-		s.secondaryQuotaMu.Lock()
-		for _, id := range toProbe {
-			delete(s.secondaryQuotaInFlight, id)
+		if provider != "" && provider != adapterToUsageProvider(acc.Adapter) || accountID != "" && accountID != acc.ID {
+			continue
 		}
-		s.secondaryQuotaMu.Unlock()
-		return
+		ids = append(ids, acc.ID)
 	}
-	parent := s.lifeCtx
-	if parent == nil {
-		parent = context.Background()
-	}
-	s.bgWG.Add(1)
-	s.lifeMu.Unlock()
-
-	go func() {
-		defer s.bgWG.Done()
-		defer func() {
-			s.secondaryQuotaMu.Lock()
-			for _, id := range toProbe {
-				delete(s.secondaryQuotaInFlight, id)
-			}
-			s.secondaryQuotaMu.Unlock()
-		}()
-		ctx, cancel := context.WithTimeout(parent, 25*time.Second)
-		defer cancel()
-		var wg sync.WaitGroup
-		for _, id := range toProbe {
-			id := id
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if view, err := s.accounts.ProbeQuota(ctx, id); err == nil {
-					s.recordVaultAccountSnapshot(ctx, view)
-				}
-			}()
-		}
-		wg.Wait()
-		if ctx.Err() != nil {
-			return
-		}
-		s.publishEnrichedUsageQuotas(ctx)
-	}()
+	a.mgr.ProbeBatch(ctx, ids, force, ttl)
 }
 
 func (s *Server) publishEnrichedUsageQuotas(ctx context.Context) {
 	if s.engine == nil || s.quotas == nil {
 		return
 	}
-	res := s.quotas.GetQuotas(ctx, false, "", usage.DefaultQuotaHistoryDays)
-	res = s.enrichAndLocalizeQuotas(ctx, res, false)
+	res := s.quotas.Snapshot(ctx, usage.DefaultQuotaHistoryDays)
+	res = usage.LocalizeQuotasResponse(res, s.store.GetResolvedLocale(ctx))
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 		Type: "usage_quotas_updated",
 		Data: res,
 	})
-}
-
-func (s *Server) enrichAndLocalizeQuotas(ctx context.Context, res usage.QuotasResponse, triggerBgProbe bool) usage.QuotasResponse {
-	res = s.enrichQuotasWithAccounts(ctx, res, triggerBgProbe)
-	return usage.LocalizeQuotasResponse(res, s.store.GetResolvedLocale(ctx))
-}
-
-func (s *Server) enrichQuotasWithAccounts(ctx context.Context, res usage.QuotasResponse, triggerBgProbe bool) usage.QuotasResponse {
-	if s.accounts == nil {
-		return res
-	}
-	snap := s.accounts.List(ctx)
-	if len(snap.Accounts) == 0 {
-		return res
-	}
-	caps := make(map[string]accounts.AdapterCapability, len(snap.Adapters))
-	for _, c := range snap.Adapters {
-		caps[c.ID] = c
-	}
-
-	// Group eligible vault accounts by usage provider ID (active first, then secondary).
-	byProv := map[string][]accounts.AccountView{}
-	provOrder := make([]string, 0, len(snap.Adapters))
-	seenProv := map[string]bool{}
-	for _, acc := range snap.Accounts {
-		if !accountEligibleForUsageQuota(acc, caps) {
-			continue
-		}
-		prov := adapterToUsageProvider(acc.Adapter)
-		if !seenProv[prov] {
-			seenProv[prov] = true
-			provOrder = append(provOrder, prov)
-		}
-		byProv[prov] = append(byProv[prov], acc)
-	}
-	if len(byProv) == 0 {
-		return res
-	}
-	for prov, list := range byProv {
-		// Ensure active account is first within each provider group.
-		ordered := make([]accounts.AccountView, 0, len(list))
-		for _, a := range list {
-			if a.Active {
-				ordered = append(ordered, a)
-			}
-		}
-		for _, a := range list {
-			if !a.Active {
-				ordered = append(ordered, a)
-			}
-		}
-		byProv[prov] = ordered
-	}
-
-	now := time.Now().UTC()
-	var staleSecondaryIDs []string
-	out := make([]usage.QuotaCard, 0, len(res.Cards)+len(snap.Accounts))
-	consumedProv := map[string]bool{}
-
-	for _, card := range res.Cards {
-		prov := strings.ToLower(strings.TrimSpace(card.Provider))
-		vaultAccs := byProv[prov]
-		if len(vaultAccs) == 0 {
-			out = append(out, card)
-			continue
-		}
-		consumedProv[prov] = true
-
-		// Attach metadata from the matching vault account.
-		// Prefer active account when email matches OR when the live host is using an
-		// overriding token (e.g. Claude setup-token alongside an inactive ~/.claude.json OAuth).
-		matchedIdx := -1
-		cardAcctLower := strings.ToLower(strings.TrimSpace(card.Account))
-		if cardAcctLower != "" {
-			for i, acc := range vaultAccs {
-				if acc.Active && (strings.EqualFold(acc.Email, cardAcctLower) || strings.EqualFold(acc.User, cardAcctLower)) {
-					matchedIdx = i
-					break
-				}
-			}
-		}
-		if matchedIdx < 0 && card.Provider == "claude" {
-			for i, acc := range vaultAccs {
-				if acc.Active && acc.AuthKind == accounts.AuthKindSetupToken {
-					matchedIdx = i
-					break
-				}
-			}
-		}
-		if matchedIdx < 0 && cardAcctLower != "" {
-			for i, acc := range vaultAccs {
-				if strings.EqualFold(acc.Email, cardAcctLower) || strings.EqualFold(acc.User, cardAcctLower) {
-					matchedIdx = i
-					break
-				}
-			}
-		}
-		if matchedIdx < 0 {
-			for i, acc := range vaultAccs {
-				if acc.Active {
-					matchedIdx = i
-					break
-				}
-			}
-		}
-		if matchedIdx < 0 && len(vaultAccs) == 1 && (prov == "deepseek" || prov == "kimi") {
-			matchedIdx = 0
-		}
-		if matchedIdx >= 0 {
-			acc := vaultAccs[matchedIdx]
-			active := acc.Active
-			card.AccountID = acc.ID
-			card.Active = &active
-			if strings.TrimSpace(card.Account) == "" {
-				if strings.TrimSpace(acc.Email) != "" {
-					card.Account = strings.TrimSpace(acc.Email)
-				} else {
-					card.Account = strings.TrimSpace(acc.User)
-				}
-			}
-			if accAlias := strings.TrimSpace(acc.Alias); accAlias != "" &&
-				accAlias != strings.TrimSpace(card.Account) &&
-				accAlias != strings.TrimSpace(acc.User) &&
-				accAlias != strings.TrimSpace(acc.Email) {
-				card.Alias = accAlias
-			}
-			// If the vault account has a NEWER probe reading (e.g. refreshed from Settings -> Accounts
-			// or single-card Usage refresh), overlay its fresh windows/balance/error onto the live card.
-			if acc.Quota != nil && acc.Quota.ReadAt != nil && (card.ReadAt == nil || acc.Quota.ReadAt.After(*card.ReadAt)) {
-				freshCard := accountViewToQuotaCard(acc, prov, card.Name)
-				if len(freshCard.Windows) > 0 || freshCard.Balance != "" || freshCard.Error != "" {
-					card.Windows = freshCard.Windows
-					card.Balance = freshCard.Balance
-					card.Held = freshCard.Held
-					card.ReadAt = freshCard.ReadAt
-					card.Error = freshCard.Error
-					if freshCard.Plan != "" {
-						card.Plan = freshCard.Plan
-					}
-					if freshCard.Until != nil {
-						card.Until = freshCard.Until
-					}
-				}
-			}
-			vaultPlan := strings.TrimSpace(acc.Plan)
-			if acc.Quota != nil && strings.TrimSpace(acc.Quota.Plan) != "" {
-				vaultPlan = strings.TrimSpace(acc.Quota.Plan)
-			}
-			if vaultPlan != "" {
-				if strings.TrimSpace(card.Plan) == "" ||
-					strings.EqualFold(
-						strings.ReplaceAll(strings.TrimSpace(card.Plan), " ", ""),
-						strings.ReplaceAll(vaultPlan, " ", ""),
-					) {
-					card.Plan = vaultPlan
-				}
-			}
-			if card.Until == nil {
-				if acc.Quota != nil && acc.Quota.Until != nil && acc.Quota.Until.After(now) {
-					card.Until = acc.Quota.Until
-				} else if acc.Until != nil && acc.Until.After(now) {
-					card.Until = acc.Until
-				}
-			}
-		}
-		out = append(out, card)
-
-		// Append all remaining accounts for the same provider immediately after the live card.
-		for i, acc := range vaultAccs {
-			if i == matchedIdx {
-				continue
-			}
-			if acc.Lapsed == "" && (acc.Quota == nil || acc.Quota.ReadAt == nil || now.Sub(*acc.Quota.ReadAt) >= secondaryQuotaTTL) {
-				staleSecondaryIDs = append(staleSecondaryIDs, acc.ID)
-			}
-			out = append(out, accountViewToQuotaCard(acc, prov, card.Name))
-		}
-	}
-
-	// Include any quota-supporting vault accounts whose provider had no live card from
-	// QuotaService (e.g. vault-only isolated OAuth or setup-token accounts after restart)
-	// and queue stale ones for background probing.
-	for _, prov := range provOrder {
-		if consumedProv[prov] {
-			continue
-		}
-		for _, acc := range byProv[prov] {
-			if acc.Lapsed == "" && (acc.Quota == nil || acc.Quota.ReadAt == nil || now.Sub(*acc.Quota.ReadAt) >= secondaryQuotaTTL) {
-				staleSecondaryIDs = append(staleSecondaryIDs, acc.ID)
-			}
-			out = append(out, accountViewToQuotaCard(acc, prov, caps[acc.Adapter].Label))
-		}
-	}
-
-	if res.Days > 0 && s.quotas != nil {
-		s.quotas.AttachCardHistory(ctx, out, res.Days, now)
-	}
-	res.Cards = out
-	if triggerBgProbe && len(staleSecondaryIDs) > 0 {
-		res.Refreshing = true
-		s.triggerSecondaryQuotaProbe(staleSecondaryIDs)
-	}
-	return res
 }
 
 func (s *Server) handleGetUsageSettings(w http.ResponseWriter, r *http.Request) {

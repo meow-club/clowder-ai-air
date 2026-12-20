@@ -130,6 +130,7 @@ interface SettingsModalProps {
   replyFoldMode: ReplyFoldMode;
   onRetryBadge?: () => void;
   notificationPrefs: NotificationPrefs;
+  onOpenTrend?: (id: string) => void;
   initialProvider?: import("../lib/api").ProviderFocus;
   initialTab?: SettingsTab;
   initialPluginId?: string;
@@ -186,6 +187,7 @@ export function SettingsModal({
   replyFoldMode,
   onRetryBadge,
   notificationPrefs,
+  onOpenTrend,
   initialProvider,
   initialTab = "general",
   initialPluginId,
@@ -1098,6 +1100,7 @@ export function SettingsModal({
             />
           ) : tab === "accounts" ? (
             <AccountsSettingsTab
+              onOpenTrend={onOpenTrend}
               onOpenCLITools={(id) => handleSelectTab("cli", id)}
               agents={agents}
               initialProvider={accountsFocusAdapter ? undefined : initialProvider}

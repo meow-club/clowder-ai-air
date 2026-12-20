@@ -23,7 +23,8 @@ import {
   type Agent,
   type LoginFlowSnapshot,
 } from "../lib/api";
-import { resetQuotaProbes, startQuotaProbes } from "../lib/accountQuotaProbe";
+import { focusQuotaCard, quotaTime, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
+import { subscribeGlobalEvents } from "../lib/api";
 import { tr, useI18n } from "../lib/i18n";
 import {
   hasInteractiveMenuCue,
@@ -45,6 +46,7 @@ import "./HarnessLoginModal.css";
 
 interface AccountsSettingsTabProps {
   agents: Agent[];
+  onOpenTrend?: (id: string) => void;
   initialProvider?: import("../lib/api").ProviderFocus;
   initialAdapter?: string;
   onOpenCLITools: (id: string) => void;
@@ -201,6 +203,7 @@ function groupWindows(windows: AccountQuotaWindow[]) {
 
 function QuotaDetails({ windows, compact = false }: { windows: AccountQuotaWindow[]; compact?: boolean }) {
   const { L } = useI18n();
+  const remaining = useQuotaDisplay();
   const groups = groupWindows(windows);
   return (
     <div className="acct-quota-list">
@@ -209,18 +212,18 @@ function QuotaDetails({ windows, compact = false }: { windows: AccountQuotaWindo
           {items[0].group && <div className="acct-q-group-label">{key}</div>}
           {items.map((w) => {
             const textOnly = w.display && w.usedPercent === 0;
-            const pace = computeQuotaPace(w, false);
-            const pct = Math.round(w.usedPercent * 10) / 10 + "%";
+            const pace = computeQuotaPace(w, remaining);
+            const pct = (remaining ? L("剩余 ", "Remaining ") : L("已用 ", "Used ")) + Math.round((remaining ? 100 - w.usedPercent : w.usedPercent) * 10) / 10 + "%";
             return (
               <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
                 <div className="acct-q-head">
                   <span className="acct-q-name">{w.name}</span>
                   {w.resetsAt && <span className="acct-q-reset" title={fmtResetShort(w.resetsAt, false)}>· {fmtResetShort(w.resetsAt, compact)}</span>}
-                  <span className="acct-q-pct" title={textOnly ? undefined : L("已用 " + pct, pct + " used")}>
-                    {textOnly ? w.display : compact ? pct : L("已用 " + pct, pct + " used")}
+                  <span className="acct-q-pct" title={textOnly ? undefined : pct}>
+                    {textOnly ? w.display : pct}
                   </span>
                 </div>
-                {!textOnly && <QuotaBar fillPct={w.usedPercent} tone={barTone(w.usedPercent)} pace={pace} haloColor="var(--subtle)" />}
+                {!textOnly && <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={barTone(w.usedPercent)} pace={pace} haloColor="var(--subtle)" />}
               </div>
             );
           })}
@@ -232,6 +235,7 @@ function QuotaDetails({ windows, compact = false }: { windows: AccountQuotaWindo
 
 function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
   const { L } = useI18n();
+  const remaining = useQuotaDisplay();
   const peaks = Array.from(groupWindows(windows), ([key, items]) => {
     const peak = items.reduce((a, b) => a.usedPercent >= b.usedPercent ? a : b);
     return [key, peak] as const;
@@ -239,12 +243,12 @@ function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
   return (
     <div className="acct-summary">
       {peaks.map(([key, w]) => (
-        <span key={key} className="acct-mini" data-used={w.usedPercent > 0} title={key + " · " + w.name + L(" 已用", " used")}>
+        <span key={key} className="acct-mini" data-used={w.usedPercent > 0} title={key + " · " + w.name}>
           {key.replace(/ models$/i, "").replace("Claude and GPT", "Claude & GPT")}
           {w.display && !w.usedPercent ? w.display : (
             <>
-              <QuotaBar fillPct={w.usedPercent} tone={barTone(w.usedPercent)} pace={null} />
-              <b>{Math.round(w.usedPercent * 10) / 10}%</b>
+              <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={barTone(w.usedPercent)} pace={null} />
+              <b>{remaining ? L("剩余 ", "Remaining ") : L("已用 ", "Used ")}{Math.round((remaining ? 100 - w.usedPercent : w.usedPercent) * 10) / 10}%</b>
             </>
           )}
         </span>
@@ -255,6 +259,7 @@ function QuotaSummary({ windows }: { windows: AccountQuotaWindow[] }) {
 
 export function AccountsSettingsTab({
   agents,
+  onOpenTrend,
   initialProvider,
   initialAdapter,
   onOpenCLITools,
@@ -275,7 +280,7 @@ export function AccountsSettingsTab({
   const [managedAccId, setManagedAccId] = useState<string>("");
   const [aliasDraft, setAliasDraft] = useState("");
   const [busySwitchId, setBusySwitchId] = useState<string>("");
-  const [autoProbeBusyId, setAutoProbeBusyId] = useState<string>("");
+  const remaining = useQuotaDisplay();
   const [busyRefreshIds, setBusyRefreshIds] = useState<Set<string>>(() => new Set());
   const [busyRefreshAll, setBusyRefreshAll] = useState(false);
   const [busyRemoveId, setBusyRemoveId] = useState<string>("");
@@ -326,11 +331,21 @@ export function AccountsSettingsTab({
         const data = await fetchCached(
           VIEW_CACHE_KEYS.accounts,
           () => api.listAccounts(forceRefresh),
-          { force: forceRefresh },
+          { force: true },
         );
         setSnap(data);
         const focus = pendingProvider.current;
         pendingProvider.current = undefined;
+        if (focus?.kind === "add") {
+          setAddEntityKind("account");
+          setAddOpen(true);
+          return;
+        }
+        if (focus?.kind === "account") {
+          const account = data.accounts.find(a => a.id === focus.id);
+          if (account) setSelection({ kind: "adapter", id: account.adapter });
+          return;
+        }
         const provider = focus && (data.providers?.find((p) => p.id === focus.id)
           ?? data.providers?.find((p) => p.preset === focus.preset));
         if (provider) {
@@ -467,19 +482,26 @@ export function AccountsSettingsTab({
     setConfirmRemoveId("");
   }, [managedAcc?.id, managedAcc?.alias]);
 
-  const mountedRef = useRef(false);
+  const focusId = useRef(initialProvider?.kind === "account" ? initialProvider.id : "");
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+    if (focusId.current && focusQuotaCard("account-" + focusId.current)) focusId.current = "";
+  }, [platformAccounts]);
 
-  // Revalidate the queue on list changes, but let in-flight probes finish while mounted.
   useEffect(() => {
-    if (!currentCap?.supportsQuota || platformAccounts.length === 0) return;
-    return startQuotaProbes(platformAccounts, mountedRef, applySnap, setAutoProbeBusyId);
-  }, [currentCap?.supportsQuota, platformAccounts, applySnap]);
+    let request = 0;
+    const unsubscribe = subscribeGlobalEvents({
+      onUsageQuotasUpdated: async () => {
+        const current = ++request;
+        try {
+          const next = await api.listAccounts(false, true);
+          if (current === request) applySnap(next);
+        } catch (error) {
+          if (current === request) setErrMsg(String(error));
+        }
+      },
+    });
+    return () => { request++; unsubscribe(); };
+  }, [applySnap]);
 
   const followingAgents = useMemo(() => {
     if (!currentAdapterId) return [];
@@ -620,7 +642,6 @@ export function AccountsSettingsTab({
     setBusyRefreshAll(true);
     setErrMsg("");
     try {
-      resetQuotaProbes();
       const next = await api.refreshAllAccountsQuota();
       applySnap(next);
       showNotice(L("已刷新全部账号额度", "Refreshed all account quotas"));
@@ -1018,6 +1039,9 @@ export function AccountsSettingsTab({
       <div className="settings-head">
         <span>{L("账号与密钥", "Accounts & API Keys")}</span>
         <div className="acct-head-actions">
+          <button type="button" className="btn ghost btn-sm" onClick={toggleQuotaDisplay}>
+            {remaining ? L("显示剩余", "Remaining") : L("显示已用", "Used")}
+          </button>
           <button
             type="button"
             className="btn ghost btn-sm"
@@ -1357,7 +1381,7 @@ export function AccountsSettingsTab({
                     }`;
 
                     return (
-                      <div key={acc.id} className="acct-card">
+                      <div key={acc.id} id={"account-" + acc.id} className="acct-card">
                         <div className="acct-card-main">
                           <div className="acct-card-top">
                             <div className="acct-card-who" onClick={canFold(acc) ? toggle : undefined}>
@@ -1455,12 +1479,12 @@ export function AccountsSettingsTab({
                                   type="button"
                                   className="icon-btn acct-card-icon-btn"
                                   title={L("刷新此号状态", "Refresh account status")}
-                                  disabled={autoProbeBusyId === acc.id || busyRefreshIds.has(acc.id)}
+                                  disabled={busyRefreshAll || busyRefreshIds.has(acc.id)}
                                   onClick={() => void handleRefreshOne(acc.id)}
                                 >
                                   <RefreshCw
                                     size={12}
-                                    className={autoProbeBusyId === acc.id || busyRefreshIds.has(acc.id) ? "is-spinning" : ""}
+                                    className={busyRefreshAll || busyRefreshIds.has(acc.id) ? "is-spinning" : ""}
                                   />
                                 </button>
                               )}
@@ -1488,11 +1512,19 @@ export function AccountsSettingsTab({
                                 )
                               ) : acc.quota?.error ? (
                                 <div className="acct-quota-hint is-err">{acc.quota.error}</div>
-                              ) : autoProbeBusyId === acc.id || busyRefreshIds.has(acc.id) ? (
+                              ) : busyRefreshAll || busyRefreshIds.has(acc.id) ? (
                                 <div className="acct-quota-hint">{L("正在查询最新状态...", "Checking latest status...")}</div>
                               ) : (
-                                <div className="acct-quota-hint">{sourceText}</div>
+                                <div className="acct-quota-hint">{currentCap.supportsQuota ? L("暂无缓存", "No cached quota") : sourceText}</div>
                               )}
+                              {currentCap.supportsQuota && <div className="acct-quota-footer">
+                                {acc.quota?.readAt && <span>{L("更新于 ", "Updated ")}{quotaTime(acc.quota.readAt)}</span>}
+                                {busyRefreshAll || busyRefreshIds.has(acc.id) ? L("更新中…", "Updating…") : acc.quota?.error && <>
+                                  {canFold(acc) && <span title={acc.quota.error}>{L("网络异常，保留旧值", "Refresh failed, showing previous values")}</span>}
+                                  <button type="button" onClick={() => void handleRefreshOne(acc.id)}>{L("重试", "Retry")}</button>
+                                </>}
+                                {canFold(acc) && onOpenTrend && <button type="button" className="acct-trend-link" onClick={() => onOpenTrend(acc.id)}>{L("用量趋势", "Usage trend")}</button>}
+                              </div>}
                             </>
                           )}
                         </div>

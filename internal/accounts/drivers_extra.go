@@ -1243,6 +1243,14 @@ func readKimiFromDir(dir string) (Account, bool) {
 func (kimiDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
 	acc, ok := readKimiFromDir(m.kimiHomeFn())
 	if !ok {
+		if key := firstNonEmptyStr(strings.TrimSpace(os.Getenv("KIMI_API_KEY")), strings.TrimSpace(os.Getenv("MOONSHOT_API_KEY"))); key != "" {
+			user := "kimi-" + shortHash([]byte(key))
+			blob, _ := json.Marshal(kimiStoredAuth{APIKey: key})
+			acc = Account{ID: stableAccountID(AdapterKimi, user), Adapter: AdapterKimi, User: user, Plan: "Kimi Code", AuthKind: AuthKindAPIKey, InPool: true, SeenAt: time.Now().UTC(), Auth: blob}
+			ok = true
+		}
+	}
+	if !ok {
 		return nil, ""
 	}
 	acc.Source = "live"
@@ -1611,9 +1619,6 @@ type dshStoredAuth struct {
 
 func (deepseekDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
 	dir := m.dshHomeFn()
-	if dir == "" {
-		return nil, ""
-	}
 	makeAPIKeyAccount := func(key string) ([]Account, string) {
 		user := "dsh-" + shortHash([]byte(key))
 		blob, _ := json.Marshal(dshStoredAuth{APIKey: key})
@@ -1630,21 +1635,26 @@ func (deepseekDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string
 			Auth:     blob,
 		}}, accID
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, ".env")); err == nil {
-		for _, ln := range strings.Split(string(raw), "\n") {
-			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
-			if ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" {
-				key := strings.Trim(strings.TrimSpace(v), `"'`)
-				if key != "" {
-					return makeAPIKeyAccount(key)
+	if dir != "" {
+		if raw, err := os.ReadFile(filepath.Join(dir, ".env")); err == nil {
+			for _, ln := range strings.Split(string(raw), "\n") {
+				k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
+				if ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" {
+					key := strings.Trim(strings.TrimSpace(v), `"'`)
+					if key != "" {
+						return makeAPIKeyAccount(key)
+					}
 				}
 			}
 		}
-	}
-	if raw, err := os.ReadFile(filepath.Join(dir, ".credentials.yaml")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-		if key := clowderruntime.ExtractDSHAPIKeyFromCredentialsYAML(raw); key != "" {
-			return makeAPIKeyAccount(key)
+		if raw, err := os.ReadFile(filepath.Join(dir, ".credentials.yaml")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			if key := clowderruntime.ExtractDSHAPIKeyFromCredentialsYAML(raw); key != "" {
+				return makeAPIKeyAccount(key)
+			}
 		}
+	}
+	if key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); key != "" {
+		return makeAPIKeyAccount(key)
 	}
 	return nil, ""
 }

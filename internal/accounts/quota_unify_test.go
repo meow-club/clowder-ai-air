@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"encoding/json"
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -270,4 +271,93 @@ func TestAntigravityModelGroupAutoSwitchScoping(t *testing.T) {
 		t.Fatalf("expected Claude model NOT exhausted when Claude and GPT models group is at 10%%")
 	}
 	_ = os.ErrNotExist
+}
+
+func TestClaudePassiveHostOnlyAndRateLimitKeepsTimestamp(t *testing.T) {
+	m, _, dir, _ := newIsolatedTestManager(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"cl-access-1","refreshToken":"cl-ref-1","expiresAt":4102444800000}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.claudeProfilePathFn(), []byte(`{"oauthAccount":{"emailAddress":"me@example.com"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	host := m.List(ctx).Accounts[0]
+	standby, err := m.AddClaudeSetupToken(ctx, "sk-ant-oat01-AbCdEfGh1234567890", "standby")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ObserveClaudeRateLimit(clowderruntime.ClaudeRateLimitInfo{RateLimitType: "five_hour", Utilization: 0.32})
+	var stamp *time.Time
+	for _, a := range m.Snapshot().Accounts {
+		if a.ID == standby.ID && a.Quota != nil && len(a.Quota.Windows) > 0 {
+			t.Fatal("standby received host event")
+		}
+		if a.ID == host.ID && a.Quota != nil && len(a.Quota.Windows) == 1 && a.Quota.Windows[0].UsedPercent == 32 {
+			stamp = a.Quota.ReadAt
+		}
+	}
+	if stamp == nil {
+		t.Fatal("missing host reading")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
+	defer srv.Close()
+	m.claudeBaseURL = srv.URL
+	a, err := m.ProbeQuota(ctx, host.ID)
+	if err != nil || a.Quota == nil || a.Quota.Error == "" || a.Quota.ReadAt == nil || !a.Quota.ReadAt.Equal(*stamp) || len(a.Quota.Windows) != 1 || a.Quota.Windows[0].UsedPercent != 32 {
+		t.Fatalf("lost last reading: %+v %v", a.Quota, err)
+	}
+}
+
+func TestQuotaEnvironmentFallback(t *testing.T) {
+	m, _, _, _ := newIsolatedTestManager(t)
+	t.Setenv("DEEPSEEK_API_KEY", "ds-test")
+	t.Setenv("KIMI_API_KEY", "")
+	t.Setenv("MOONSHOT_API_KEY", "moon-test")
+	found := map[string]bool{}
+	for _, a := range m.List(context.Background()).Accounts {
+		found[a.Adapter] = a.Active
+	}
+	if !found[AdapterDeepSeek] || !found[AdapterKimi] {
+		t.Fatalf("missing environment accounts: %v", found)
+	}
+}
+
+func TestCodexQuota401PersistsRotatedCredentials(t *testing.T) {
+	m, home, _, _ := newIsolatedTestManager(t)
+	path := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(path, makeCodexAuthJSON("test@example.com", "pro", "acct", "old", "original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"rotated"}`))
+		case r.Header.Get("Authorization") == "Bearer new":
+			_, _ = w.Write([]byte(`{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":15,"limit_window_seconds":18000,"reset_after_seconds":3600}}}`))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+	m.codexBaseURL = srv.URL
+	m.codexTokenURL = srv.URL + "/token"
+	ctx := context.Background()
+	for _, a := range m.List(ctx).Accounts {
+		if a.Adapter != AdapterCodex {
+			continue
+		}
+		v, err := m.ProbeQuota(ctx, a.ID)
+		if err != nil || v.Quota == nil || len(v.Quota.Windows) == 0 || v.Quota.Windows[0].UsedPercent != 15 {
+			t.Fatalf("refresh failed: %+v %v", v.Quota, err)
+		}
+		for _, file := range []string{path, filepath.Join(filepath.Dir(home), "accounts.json")} {
+			b, err := os.ReadFile(file)
+			if err != nil || !strings.Contains(string(b), "rotated") {
+				t.Fatalf("rotation missing from %s: %v", file, err)
+			}
+		}
+		return
+	}
+	t.Fatal("missing Codex account")
 }

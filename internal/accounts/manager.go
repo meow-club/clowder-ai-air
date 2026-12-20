@@ -21,16 +21,19 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
-	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 // Manager owns the single-holder multi-account credential vault (<dataDir>/accounts.json),
 // live host synchronization, atomic switching, Magpie import, per-account quota probing,
 // and optional auto-switch across every built-in CLI registered in runtime.BuiltinSpecs().
 type Manager struct {
-	vaultPath string
+	vaultPath           string
+	probeInFlight       map[string]*quotaFlight
+	quotaObserver       func(AccountView)
+	directQuotaObserver func(usage.QuotaCard)
 
 	mu                  sync.Mutex
 	quotas              map[string]AccountQuota
@@ -142,7 +145,7 @@ func NewManager(vaultPath string) *Manager {
 		capsCacheTTL:         15 * time.Second,
 		drivers:              drivers,
 		adapterOrder:         order,
-		httpClient:           netproxy.NewHTTPClient(12 * time.Second),
+		httpClient:           usage.NewQuotaHTTPClient(),
 		codexBaseURL:         defaultCodexBaseURL,
 		claudeBaseURL:        defaultClaudeBaseURL,
 		kimiBaseURL:          defaultKimiBaseURL,
@@ -206,7 +209,7 @@ func specSignature(specs []clowderruntime.AdapterSpec) string {
 func (m *Manager) invalidateLiveCacheLocked() {
 	m.liveSyncedAt = time.Time{}
 	m.liveSyncSpecSig = ""
-	m.cachedLiveIDs = nil
+	// Keep the last identity for read-only event snapshots. liveSyncedAt invalidates List.
 	m.cachedDismissedLive = nil
 }
 
@@ -551,6 +554,7 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 	}
 	m.lastDismissedLive = dismissedCounts
 	m.lastLiveFoundIDs = foundByAdapter
+	m.cachedLiveIDs = liveIDs
 	return liveIDs, changedAdapters, changed
 }
 
@@ -661,16 +665,18 @@ func (m *Manager) CheckAgentAccountReadiness(adapter, accountID string) AgentAcc
 
 // List returns the secret-free snapshot, reusing the short-TTL live host discovery cache when fresh.
 func (m *Manager) List(ctx context.Context) ListSnapshot {
-	return m.list(ctx, false)
+	return m.list(ctx, false, false)
 }
 
 // ListFresh bypasses the short-TTL live host discovery and capability caches and rescans the host.
 func (m *Manager) ListFresh(ctx context.Context) ListSnapshot {
 	m.InvalidateCache()
-	return m.list(ctx, true)
+	return m.list(ctx, true, false)
 }
 
-func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
+func (m *Manager) Snapshot() ListSnapshot { return m.list(context.Background(), false, true) }
+
+func (m *Manager) list(ctx context.Context, forceRefresh, snapshot bool) ListSnapshot {
 	specs := clowderruntime.AllSpecs()
 	sig := specSignature(specs)
 
@@ -685,7 +691,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
 		time.Since(m.liveSyncedAt) < m.liveSyncTTL &&
 		m.liveSyncSpecSig == sig &&
 		m.cachedLiveIDs != nil
-	if useCached {
+	if snapshot || useCached {
 		liveIDs = make(map[string]string, len(m.cachedLiveIDs))
 		for k, val := range m.cachedLiveIDs {
 			liveIDs[k] = val
@@ -1283,103 +1289,189 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 	return res, nil
 }
 
-// ProbeQuota fetches live rate-limit/balance windows for a single account ID via its driver.
+type quotaFlight struct {
+	done chan struct{}
+	view AccountView
+	err  error
+}
+type quotaJob struct {
+	*quotaFlight
+	acc    Account
+	active bool
+	drv    AccountDriver
+	q      AccountQuota
+	lapsed bool
+}
+
+func (m *Manager) SetDirectQuotaObserver(fn func(usage.QuotaCard)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.directQuotaObserver = fn
+}
+
+func (m *Manager) SetQuotaObserver(fn func(AccountView)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.quotaObserver = fn
+}
+
 func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error) {
+	return m.ProbeQuotaWithOptions(ctx, id, true, 0)
+}
+func (m *Manager) ProbeQuotaWithOptions(ctx context.Context, id string, force bool, ttl time.Duration) (AccountView, error) {
+	return m.probeAccounts(ctx, []string{id}, force, ttl)
+}
+func (m *Manager) ProbeBatch(ctx context.Context, ids []string, force bool, ttl time.Duration) {
+	if len(ids) > 0 {
+		m.probeAccounts(ctx, ids, force, ttl)
+	}
+}
+
+// Reserve all targets before starting network I/O. Only the owner of each
+// flight commits its result, so overlapping batches can wait without deadlock.
+func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, ttl time.Duration) (AccountView, error) {
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
+	live, adapters, changed := m.syncLiveLocked(ctx, &v)
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}
-	idx := findAccountIndex(v.Accounts, id, "")
-	if idx < 0 {
-		m.mu.Unlock()
-		m.notifySwitchAdapters(changedAdapters)
-		return AccountView{}, fmt.Errorf("未找到账号 %q", id)
+	if m.probeInFlight == nil {
+		m.probeInFlight = make(map[string]*quotaFlight)
 	}
-	acc := v.Accounts[idx]
-	isActive := liveIDs[acc.Adapter] == acc.ID
-	drv, ok := m.Driver(acc.Adapter)
-	m.mu.Unlock()
-	m.notifySwitchAdapters(changedAdapters)
-	if !ok {
-		return AccountView{}, fmt.Errorf("暂不支持查询 %s 额度", acc.Adapter)
-	}
-
-	now := time.Now().UTC()
-	q, markLapsed := drv.ProbeQuota(ctx, m, acc, isActive, now)
-	updatedAuth := cloneRaw(q.UpdatedAuth)
-	q.UpdatedAuth = nil
-
-	var writeBackLive *Account
-	m.mu.Lock()
-	v = m.readVaultLocked()
-	if i := findAccountIndex(v.Accounts, acc.ID, ""); i >= 0 {
-		if len(bytes.TrimSpace(updatedAuth)) > 0 {
-			v.Accounts[i].Auth = updatedAuth
-			v.Accounts[i].UpdatedAt = now
-		}
-		if em := strings.TrimSpace(q.Email); em != "" && strings.Contains(em, "@") {
-			if strings.TrimSpace(v.Accounts[i].Email) == "" {
-				v.Accounts[i].Email = em
-			}
-			if strings.HasPrefix(v.Accounts[i].User, v.Accounts[i].Adapter+"-") {
-				v.Accounts[i].User = em
-			}
-		}
-		if markLapsed {
-			v.Accounts[i].Lapsed = q.Error
-		} else if q.Error == "" {
-			v.Accounts[i].Lapsed = ""
-			if q.Plan != "" {
-				v.Accounts[i].Plan = q.Plan
-			}
-			if q.Until != nil {
-				v.Accounts[i].Until = q.Until
-			}
-		}
-		if q.Error != "" && !markLapsed {
-			if prev, had := m.quotas[acc.ID]; had && len(prev.Windows) > 0 && len(q.Windows) == 0 {
-				prev.Error = q.Error
-				q = prev
-			}
-		}
-		qPersist := q
-		qPersist.UpdatedAuth = nil
-		v.Accounts[i].LastQuota = &qPersist
-		_ = m.writeVaultLocked(v)
-		acc = v.Accounts[i]
-		if len(bytes.TrimSpace(updatedAuth)) > 0 && isActive {
-			accCopy := acc
-			writeBackLive = &accCopy
-		}
-	}
-	m.quotas[acc.ID] = q
-	m.mu.Unlock()
-
-	if writeBackLive != nil {
-		if _, curLiveID := drv.ReadLive(ctx, m); curLiveID == writeBackLive.ID {
-			_ = drv.WriteLive(ctx, m, *writeBackLive)
-		}
-	}
-
-	return toAccountView(acc, isActive, q), nil
-}
-
-// ProbeAll concurrently refreshes quota readings for all non-lapsed accounts.
-func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
-	snap := m.ListFresh(ctx)
-	var wg sync.WaitGroup
-	for _, a := range snap.Accounts {
-		if a.Lapsed != "" {
+	var jobs []*quotaJob
+	var waits []*quotaFlight
+	var view AccountView
+	var err error
+	for _, id := range ids {
+		i := findAccountIndex(v.Accounts, id, "")
+		if i < 0 {
+			err = fmt.Errorf("未找到账号 %q", id)
 			continue
 		}
-		wg.Add(1)
-		go func(id string) {
-			defer wg.Done()
-			_, _ = m.ProbeQuota(ctx, id)
-		}(a.ID)
+		acc := v.Accounts[i]
+		if f := m.probeInFlight[acc.ID]; f != nil {
+			waits = append(waits, f)
+			continue
+		}
+		active := live[acc.Adapter] == acc.ID
+		if q := m.quotas[acc.ID]; !force && q.ReadAt != nil && time.Since(*q.ReadAt) < ttl {
+			view = toAccountView(acc, active, q)
+			continue
+		}
+		drv, ok := m.Driver(acc.Adapter)
+		if !ok {
+			err = fmt.Errorf("暂不支持查询 %s 额度", acc.Adapter)
+			continue
+		}
+		f := &quotaFlight{done: make(chan struct{})}
+		m.probeInFlight[acc.ID] = f
+		jobs = append(jobs, &quotaJob{quotaFlight: f, acc: acc, active: active, drv: drv})
 	}
+	m.mu.Unlock()
+	m.notifySwitchAdapters(adapters)
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		wg.Add(1)
+		go func() { defer wg.Done(); j.q, j.lapsed = j.drv.ProbeQuota(ctx, m, j.acc, j.active, time.Now().UTC()) }()
+	}
+	wg.Wait()
+	if len(jobs) > 0 {
+		m.mu.Lock()
+		v = m.readVaultLocked()
+		for _, j := range jobs {
+			i := findAccountIndex(v.Accounts, j.acc.ID, "")
+			if i < 0 {
+				j.err = fmt.Errorf("未找到账号 %q", j.acc.ID)
+				continue
+			}
+			acc, q, markLapsed := j.acc, j.q, j.lapsed
+			now := time.Now().UTC()
+			updatedAuth := q.UpdatedAuth
+			q.UpdatedAuth = nil
+			if len(bytes.TrimSpace(updatedAuth)) > 0 {
+				v.Accounts[i].Auth = updatedAuth
+				v.Accounts[i].UpdatedAt = now
+			}
+			if em := strings.TrimSpace(q.Email); em != "" && strings.Contains(em, "@") {
+				if strings.TrimSpace(v.Accounts[i].Email) == "" {
+					v.Accounts[i].Email = em
+				}
+				if strings.HasPrefix(v.Accounts[i].User, v.Accounts[i].Adapter+"-") {
+					v.Accounts[i].User = em
+				}
+			}
+			if markLapsed {
+				v.Accounts[i].Lapsed = q.Error
+			} else if q.Error == "" {
+				v.Accounts[i].Lapsed = ""
+				if q.Plan != "" {
+					v.Accounts[i].Plan = q.Plan
+				}
+				if q.Until != nil {
+					v.Accounts[i].Until = q.Until
+				}
+			}
+			if q.Error != "" && !markLapsed {
+				if prev, had := m.quotas[acc.ID]; had && (len(prev.Windows) > 0 || prev.Balance != "") && len(q.Windows) == 0 {
+					prev.Error = q.Error
+					q = prev
+				}
+			}
+			qPersist := q
+			qPersist.UpdatedAuth = nil
+			v.Accounts[i].LastQuota = &qPersist
+
+			m.quotas[acc.ID] = q
+			j.acc = v.Accounts[i]
+			j.view = toAccountView(j.acc, j.active, q)
+		}
+		writeErr := m.writeVaultLocked(v)
+		observe := m.quotaObserver
+		for _, j := range jobs {
+			if j.err == nil {
+				j.err = writeErr
+			}
+			delete(m.probeInFlight, j.acc.ID)
+			close(j.done)
+		}
+		m.mu.Unlock()
+		for _, j := range jobs {
+			view, err = j.view, j.err
+			if err != nil {
+				continue
+			}
+			if len(j.q.UpdatedAuth) > 0 && j.active {
+				if _, cur := j.drv.ReadLive(ctx, m); cur == j.acc.ID {
+					_ = j.drv.WriteLive(ctx, m, j.acc)
+				}
+			}
+			if observe != nil {
+				observe(view)
+			}
+		}
+	}
+	for _, f := range waits {
+		select {
+		case <-ctx.Done():
+			return AccountView{}, ctx.Err()
+		case <-f.done:
+			view, err = f.view, f.err
+		}
+	}
+	return view, err
+}
+
+func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
+	snap := m.ListFresh(ctx)
+	var ids []string
+	for _, a := range snap.Accounts {
+		if a.Lapsed == "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	m.ProbeBatch(ctx, ids, true, 0)
+	var wg sync.WaitGroup
 	for _, p := range snap.Providers {
 		for _, k := range p.Keys {
 			if !k.Active {
@@ -1388,7 +1480,7 @@ func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
 			wg.Add(1)
 			go func(pid, kid string) {
 				defer wg.Done()
-				_, _ = m.ProbeProviderKey(ctx, pid, kid)
+				_, _ = m.probeProviderKey(ctx, pid, kid, true)
 			}(p.ID, k.ID)
 		}
 	}
@@ -1429,7 +1521,7 @@ func (m *Manager) MaybeAutoSwitchForModel(ctx context.Context, adapter, modelHin
 	now := time.Now().UTC()
 	if !force {
 		if activeQuota.ReadAt == nil || now.Sub(*activeQuota.ReadAt) > 2*time.Minute {
-			if refreshed, err := m.ProbeQuota(ctx, activeID); err == nil && refreshed.Quota != nil {
+			if refreshed, err := m.ProbeQuotaWithOptions(ctx, activeID, false, 2*time.Minute); err == nil && refreshed.Quota != nil {
 				activeQuota = *refreshed.Quota
 			}
 		}

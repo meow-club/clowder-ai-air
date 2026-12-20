@@ -392,6 +392,7 @@ export function App() {
     removeTopicWorkbench(topicId);
   }, []);
 
+  const [quotaTarget, setQuotaTarget] = useState<string>();
   const [settingsProvider, setSettingsProvider] = useState<import("./lib/api").ProviderFocus>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
@@ -2644,6 +2645,8 @@ export function App() {
           />
         ) : usageOpen ? (
           <UsagePage
+            quotaTarget={quotaTarget}
+            onQuotaLocated={() => setQuotaTarget(undefined)}
             onOpenAccountSettings={(target) => {
               setSettingsProvider(target);
               setSettingsInitialTab("accounts");
@@ -3146,6 +3149,7 @@ export function App() {
       {settingsOpen && (
         <SettingsModal
           onRegisterProject={handleRegisterProjectPath}
+          onOpenTrend={(id) => { setSettingsOpen(false); setSettingsProvider(undefined); setQuotaTarget(id); openUsageView(); }}
           onOpenWorks={() => { setSettingsOpen(false); openWorkLibrary(); }}
           onMigrationStarted={handleMigrationStarted}
           agents={agents}

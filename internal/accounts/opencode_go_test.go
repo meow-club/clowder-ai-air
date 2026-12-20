@@ -3,12 +3,14 @@ package accounts
 import (
 	"context"
 	"encoding/json"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -119,5 +121,45 @@ func TestOpenCodeGoProbeErrors(t *testing.T) {
 		if err != nil || probe.Invalid != (code == 401) || probe.Error == "" || strings.Contains(string(raw), "oc_sk_private_key") {
 			t.Fatalf("incorrect probe result for %d", code)
 		}
+	}
+}
+
+type goProbeRedirect struct{ endpoint string }
+
+func (r goProbeRedirect) RoundTrip(req *http.Request) (*http.Response, error) {
+	next, err := http.NewRequestWithContext(req.Context(), req.Method, r.endpoint+req.URL.Path, nil)
+	if err != nil {
+		return nil, err
+	}
+	next.Header = req.Header.Clone()
+	return http.DefaultTransport.RoundTrip(next)
+}
+
+func TestOpenCodeGoProbeSharesReading(t *testing.T) {
+	m, _ := newIsolatedProviderManager(t)
+	ctx := context.Background()
+	p, err := m.CreateProvider(ctx, CreateAPIProviderRequest{Preset: "opencode-go", APIKey: "oc_sk_0123456789"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path != "/inference/go/v1/usage" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		io.WriteString(w, `{"usage":{"rolling":{"percent":31},"weekly":{"percent":42},"monthly":{"percent":50}}}`)
+	}))
+	defer srv.Close()
+	m.httpClient = &http.Client{Transport: goProbeRedirect{srv.URL}}
+	var card usage.QuotaCard
+	m.SetDirectQuotaObserver(func(c usage.QuotaCard) { card = c })
+	view, err := m.ProbeProviderKey(ctx, p.ID, p.Keys[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := view.Keys[0].Probe
+	if requests.Load() != 1 || card.Provider != "opencode-go" || len(card.Windows) != 3 || card.Windows[0].UsedPercent != 31 || probe == nil || !card.ReadAt.Equal(*probe.ReadAt) {
+		t.Fatalf("requests=%d card=%+v probe=%+v", requests.Load(), card, probe)
 	}
 }
