@@ -20,6 +20,68 @@ export function deriveMentionHandle(displayName: string): string {
   return displayName.trim().replace(/\s+/g, "-");
 }
 
+function normalizeMemberNameKey(raw: string): string {
+  return raw.trim().replace(/^@+/, "").trim().toLowerCase();
+}
+
+export function findDuplicateMemberName(
+  candidate: Pick<Agent, "id" | "name" | "displayName">,
+  existingAgents: readonly Pick<Agent, "id" | "name" | "displayName">[],
+): string | null {
+  const candEntries: Array<{ key: string; label: string }> = [];
+  const seenCand = new Set<string>();
+  for (const raw of [candidate.displayName, candidate.name]) {
+    const label = raw.trim().replace(/^@+/, "").trim();
+    const key = normalizeMemberNameKey(raw);
+    if (!key || seenCand.has(key)) continue;
+    seenCand.add(key);
+    candEntries.push({ key, label });
+  }
+  if (candEntries.length === 0) return null;
+
+  for (const other of existingAgents) {
+    if (candidate.id && other.id === candidate.id) continue;
+    const otherKeys = new Set(
+      [other.displayName, other.name].map(normalizeMemberNameKey).filter(Boolean),
+    );
+    for (const entry of candEntries) {
+      if (otherKeys.has(entry.key)) {
+        return entry.label;
+      }
+    }
+  }
+  return null;
+}
+
+export function pickUniqueMemberName(
+  baseName: string,
+  existingAgents: readonly Pick<Agent, "name" | "displayName">[],
+): { displayName: string; name: string; usedBase: boolean } {
+  const base = baseName.trim() || "Member";
+  const used = new Set<string>();
+  for (const a of existingAgents) {
+    const dk = normalizeMemberNameKey(a.displayName);
+    const nk = normalizeMemberNameKey(a.name);
+    if (dk) used.add(dk);
+    if (nk) used.add(nk);
+  }
+  const isFree = (display: string) => {
+    const handle = deriveMentionHandle(display);
+    return !used.has(normalizeMemberNameKey(display)) && !used.has(normalizeMemberNameKey(handle));
+  };
+  if (isFree(base)) {
+    return { displayName: base, name: deriveMentionHandle(base), usedBase: true };
+  }
+  for (let n = 2; n < 10000; n++) {
+    const display = `${base} ${n}`;
+    if (isFree(display)) {
+      return { displayName: display, name: deriveMentionHandle(display), usedBase: false };
+    }
+  }
+  const fallback = `${base} ${Date.now()}`;
+  return { displayName: fallback, name: deriveMentionHandle(fallback), usedBase: false };
+}
+
 export function parseMemberAliases(aliasesText: string): string[] {
   return aliasesText
     .split(/[,，\s]+/)
@@ -31,6 +93,7 @@ export function buildMemberUpdatePayload(
   draft: Agent,
   aliasesText: string,
   saved?: Agent,
+  existingAgents?: readonly Pick<Agent, "id" | "name" | "displayName">[],
 ): { ok: true; payload: MemberSavePayload } | { ok: false; error: string } {
   const displayName = draft.displayName.trim();
   const rawName = draft.name.trim();
@@ -39,6 +102,24 @@ export function buildMemberUpdatePayload(
   }
   const name = rawName || deriveMentionHandle(displayName);
   const resolvedDisplay = displayName || name;
+
+  const nameEdited =
+    !saved || resolvedDisplay !== saved.displayName || name !== saved.name;
+  if (existingAgents && nameEdited) {
+    const dup = findDuplicateMemberName(
+      { id: draft.id, name, displayName: resolvedDisplay },
+      existingAgents,
+    );
+    if (dup) {
+      return {
+        ok: false,
+        error: tr(
+          `成员名称「${dup}」已存在，请换一个名称`,
+          `Member name "${dup}" already exists. Please choose another name.`,
+        ),
+      };
+    }
+  }
 
   const basePayload: MemberSavePayload = {
     avatar: draft.avatar,
@@ -53,8 +134,6 @@ export function buildMemberUpdatePayload(
   };
 
   if (saved) {
-    const nameEdited =
-      resolvedDisplay !== saved.displayName || name !== saved.name;
     if (!saved.customName && !nameEdited) {
       // Omit name/displayName when user did not touch name on a default-following member
       // so cross-tab locale/style switches never accidentally lock a stale default name.

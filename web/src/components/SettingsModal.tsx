@@ -56,6 +56,7 @@ import {
   buildMemberUpdatePayload,
   deriveMentionHandle,
   hasMemberChanges,
+  pickUniqueMemberName,
   reorderAgentIds,
   supportsFast,
 } from "../lib/memberDraft";
@@ -318,7 +319,12 @@ export function SettingsModal({
       if (deletedAgentIdsRef.current.has(agentId)) return;
 
       const saved = savedAgentByIdRef.current.get(agentId);
-      const parsed = buildMemberUpdatePayload(targetDraft, targetAliasesText, saved);
+      const parsed = buildMemberUpdatePayload(
+        targetDraft,
+        targetAliasesText,
+        saved,
+        Array.from(savedAgentByIdRef.current.values()),
+      );
       if (!parsed.ok) {
         if (mountedRef.current && activeAgentIdRef.current === agentId) {
           clearMemberNoticeTimer();
@@ -399,7 +405,12 @@ export function SettingsModal({
       return;
     }
     const saved = savedAgentByIdRef.current.get(latest.draft.id);
-    const parsed = buildMemberUpdatePayload(latest.draft, latest.aliasesText, saved);
+    const parsed = buildMemberUpdatePayload(
+      latest.draft,
+      latest.aliasesText,
+      saved,
+      Array.from(savedAgentByIdRef.current.values()),
+    );
     if (parsed.ok && (!saved || hasMemberChanges(parsed.payload, saved))) {
       void persistMember(latest.draft, latest.aliasesText);
     }
@@ -921,13 +932,12 @@ export function SettingsModal({
     const preset = findCatCafePreset(presets, h.id);
     const baseName =
       uiStyle === "catcafe" && preset ? preset.nickname : h.label.split(" ")[0];
-    const displayName = count === 0 ? baseName : `${baseName} ${count + 1}`;
-    const handle = deriveMentionHandle(displayName);
+    const picked = pickUniqueMemberName(baseName, agents);
     try {
       const created = await api.createAgent({
-        name: handle,
-        displayName,
-        customName: count > 0,
+        name: picked.name,
+        displayName: picked.displayName,
+        customName: count > 0 || !picked.usedBase,
         avatar: "",
         color: h.color || getHarnessInfo(h.id).color,
         adapter: h.id,

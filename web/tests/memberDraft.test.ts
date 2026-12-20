@@ -5,8 +5,10 @@ import {
   applyAgentOrder,
   buildMemberUpdatePayload,
   deriveMentionHandle,
+  findDuplicateMemberName,
   hasMemberChanges,
   parseMemberAliases,
+  pickUniqueMemberName,
   reorderAgentIds,
   supportsFast,
 } from "../src/lib/memberDraft.ts";
@@ -129,4 +131,78 @@ test("missing model tier metadata is distinct from an explicit empty list", () =
   for (const tier of ["priority", "fast"]) {
     assert.equal(supportsFast({ id: "m", serviceTiers: [tier] }), true);
   }
+});
+
+test("findDuplicateMemberName and buildMemberUpdatePayload block duplicate names while allowing distinct prefixes", () => {
+  const banban = makeAgent({ id: "antigravity", name: "斑斑", displayName: "斑斑", adapter: "antigravity" });
+  const feng = makeAgent({ id: "fb14f044", name: "斑斑·丰", displayName: "斑斑·丰", customName: true, adapter: "antigravity" });
+  const existing = [banban, feng];
+
+  // Prefix-sharing distinct names are allowed.
+  assert.equal(findDuplicateMemberName(feng, existing), null);
+
+  // Exact duplicate displayName or handle (case-insensitive / @-stripped) is caught.
+  assert.equal(
+    findDuplicateMemberName({ id: "fb14f044", name: "斑斑", displayName: "斑斑" }, existing),
+    "斑斑",
+  );
+  assert.equal(
+    findDuplicateMemberName({ id: "new-cat", name: "@斑斑·丰", displayName: "其他名字" }, existing),
+    "斑斑·丰",
+  );
+
+  // Renaming 斑斑·丰 to 斑斑 fails immediately in buildMemberUpdatePayload.
+  const dupRes = buildMemberUpdatePayload(
+    { ...feng, name: "斑斑", displayName: "斑斑" },
+    "",
+    feng,
+    existing,
+  );
+  assert.equal(dupRes.ok, false);
+  if (!dupRes.ok) {
+    assert.match(dupRes.error, /斑斑/);
+  }
+
+  // Editing an unrelated field (model) on legacy duplicate data is not blocked.
+  const legacyDupA = makeAgent({ id: "dup-a", name: "小黑", displayName: "小黑" });
+  const legacyDupB = makeAgent({ id: "dup-b", name: "小黑", displayName: "小黑" });
+  const modelEdit = buildMemberUpdatePayload(
+    { ...legacyDupA, model: "claude-opus-4-6" },
+    "",
+    legacyDupA,
+    [legacyDupA, legacyDupB],
+  );
+  assert.equal(modelEdit.ok, true);
+});
+
+test("pickUniqueMemberName skips taken names and fills numbering gaps cleanly", () => {
+  const existing = [
+    makeAgent({ id: "a1", name: "斑斑", displayName: "斑斑" }),
+    makeAgent({ id: "a3", name: "斑斑-3", displayName: "斑斑 3" }),
+  ];
+
+  // Free base name uses base directly.
+  assert.deepEqual(pickUniqueMemberName("砚砚", existing), {
+    displayName: "砚砚",
+    name: "砚砚",
+    usedBase: true,
+  });
+
+  // Fills gap "斑斑 2" when "斑斑" and "斑斑 3" exist.
+  assert.deepEqual(pickUniqueMemberName("斑斑", existing), {
+    displayName: "斑斑 2",
+    name: "斑斑-2",
+    usedBase: false,
+  });
+
+  // Advances to "斑斑 4" once "斑斑 2" is also occupied.
+  const withTwo = [
+    ...existing,
+    makeAgent({ id: "a2", name: "斑斑-2", displayName: "斑斑 2" }),
+  ];
+  assert.deepEqual(pickUniqueMemberName("斑斑", withTwo), {
+    displayName: "斑斑 4",
+    name: "斑斑-4",
+    usedBase: false,
+  });
 });

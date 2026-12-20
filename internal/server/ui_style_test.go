@@ -271,3 +271,121 @@ func TestUIStyleAPIAndAgentIdentityLifecycle(t *testing.T) {
 		t.Fatalf("style-only update must preserve locale=en: code=%d snap=%+v", code, snap)
 	}
 }
+
+func TestAgentNameUniquenessGuard(t *testing.T) {
+	restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+	defer restoreHost()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "unique-agent-name.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "antigravity", Name: "Antigravity", DisplayName: "Antigravity", Adapter: "antigravity", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	doJSON := func(method, url string, payload map[string]any) (int, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(method, url, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, url, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Creating a custom member whose name matches the default Cat Cafe nickname "斑斑" must fail with 409.
+	if code, _ := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "斑斑",
+		"displayName": "斑斑",
+		"customName":  true,
+		"adapter":     "antigravity",
+		"available":   true,
+	}); code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate resolved name 斑斑, got %d", code)
+	}
+
+	// 2. Creating a second default-following antigravity member (customName=false) also resolves to "斑斑" -> 409.
+	if code, _ := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "Antigravity",
+		"displayName": "Antigravity",
+		"customName":  false,
+		"adapter":     "antigravity",
+		"available":   true,
+	}); code != http.StatusConflict {
+		t.Fatalf("expected 409 for second default antigravity member, got %d", code)
+	}
+
+	// 3. Creating a distinct prefix-sharing member "斑斑·丰" succeeds.
+	code, created := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "斑斑·丰",
+		"displayName": "斑斑·丰",
+		"customName":  true,
+		"adapter":     "antigravity",
+		"available":   true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201 for 斑斑·丰, got %d (%v)", code, created)
+	}
+	fengID, _ := created["id"].(string)
+
+	// 4. Creating another member with same name (with surrounding spaces) fails with 409.
+	if code, _ := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        " 斑斑·丰 ",
+		"displayName": " 斑斑·丰 ",
+		"customName":  true,
+		"adapter":     "codex",
+		"available":   true,
+	}); code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate 斑斑·丰, got %d", code)
+	}
+
+	// 5. Renaming 斑斑·丰 to 斑斑 fails with 409.
+	if code, _ := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/"+fengID, map[string]any{
+		"name":        "斑斑",
+		"displayName": "斑斑",
+		"customName":  true,
+		"adapter":     "antigravity",
+		"available":   true,
+	}); code != http.StatusConflict {
+		t.Fatalf("expected 409 renaming 斑斑·丰 to 斑斑, got %d", code)
+	}
+
+	// 6. Resetting 斑斑·丰 back to default name while 斑斑 exists fails with 409.
+	if code, _ := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/"+fengID, map[string]any{
+		"adapter":          "antigravity",
+		"available":        true,
+		"resetDefaultName": true,
+	}); code != http.StatusConflict {
+		t.Fatalf("expected 409 resetting 斑斑·丰 to occupied default name, got %d", code)
+	}
+
+	// 7. Updating an unrelated field on 斑斑·丰 (model) succeeds.
+	if code, _ := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/"+fengID, map[string]any{
+		"name":        "斑斑·丰",
+		"displayName": "斑斑·丰",
+		"customName":  true,
+		"adapter":     "antigravity",
+		"model":       "gemini-4-neon",
+		"available":   true,
+	}); code != http.StatusOK {
+		t.Fatalf("expected 200 updating model on 斑斑·丰, got %d", code)
+	}
+}

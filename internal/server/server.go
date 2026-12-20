@@ -1096,15 +1096,85 @@ func normalizeAgentTier(a *store.Agent) error {
 	return nil
 }
 
+var errAgentNameConflict = errors.New("agent name conflict")
+
+type agentNameConflictError struct {
+	msg string
+}
+
+func (e agentNameConflictError) Error() string { return e.msg }
+func (e agentNameConflictError) Unwrap() error { return errAgentNameConflict }
+
+func normalizeAgentNameKey(raw string) string {
+	return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")))
+}
+
+func agentIdentityKeys(a store.Agent) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range []string{a.DisplayName, a.Name} {
+		if k := normalizeAgentNameKey(raw); k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func (s *Server) validateAgentNameUnique(ctx context.Context, candidate store.Agent, excludeID string, style store.UIStyle, loc i18n.Locale) error {
+	resolvedCand := store.ResolveAgentForStyleAndLocale(candidate, style, loc)
+	candKeys := agentIdentityKeys(resolvedCand)
+	if len(candKeys) == 0 {
+		return nil
+	}
+	existing, err := s.store.ListAgents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, other := range existing {
+		if excludeID != "" && other.ID == excludeID {
+			continue
+		}
+		resolvedOther := store.ResolveAgentForStyleAndLocale(other, style, loc)
+		otherKeys := map[string]bool{}
+		for _, k := range agentIdentityKeys(resolvedOther) {
+			otherKeys[k] = true
+		}
+		for _, ck := range candKeys {
+			if otherKeys[ck] {
+				label := strings.TrimSpace(resolvedCand.DisplayName)
+				if normalizeAgentNameKey(label) != ck {
+					label = strings.TrimSpace(resolvedCand.Name)
+				}
+				if label == "" {
+					label = ck
+				}
+				return agentNameConflictError{
+					msg: i18n.Pick(loc,
+						fmt.Sprintf("成员名称「%s」已存在，请换一个名称", label),
+						fmt.Sprintf("Member name %q already exists. Please choose another name.", label),
+					),
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	var in store.Agent
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if strings.TrimSpace(in.Name) == "" {
+	in.Name = strings.TrimSpace(in.Name)
+	in.DisplayName = strings.TrimSpace(in.DisplayName)
+	if in.Name == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("name is required"))
 		return
+	}
+	if in.DisplayName == "" {
+		in.DisplayName = in.Name
 	}
 	if _, err := s.runners.Get(in.Adapter); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1126,12 +1196,21 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			in.DisplayName = minName
 		}
 	}
+	style, _ := s.store.GetUIStyle(r.Context())
+	loc := s.store.GetResolvedLocale(r.Context())
+	if err := s.validateAgentNameUnique(r.Context(), in, "", style, loc); err != nil {
+		if errors.Is(err, errAgentNameConflict) {
+			writeErr(w, http.StatusConflict, err)
+		} else {
+			writeErr(w, http.StatusInternalServerError, err)
+		}
+		return
+	}
 	created, err := s.store.CreateAgent(r.Context(), in)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	style, _ := s.store.GetUIStyle(r.Context())
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, s.resolveAgentWithReadiness(r.Context(), created, style))
 }
@@ -1296,9 +1375,13 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	patch.Profile = existing.Profile
 	if !hasNameField || strings.TrimSpace(patch.Name) == "" {
 		patch.Name = existing.Name
+	} else {
+		patch.Name = strings.TrimSpace(patch.Name)
 	}
 	if !hasDisplayNameField || strings.TrimSpace(patch.DisplayName) == "" {
 		patch.DisplayName = existing.DisplayName
+	} else {
+		patch.DisplayName = strings.TrimSpace(patch.DisplayName)
 	}
 	if patch.Color == "" {
 		patch.Color = existing.Color
@@ -1358,6 +1441,20 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		patch.CustomName = true
+	}
+
+	resolvedPatch := store.ResolveAgentForStyleAndLocale(patch, style, loc)
+	nameChanged := normalizeAgentNameKey(resolvedPatch.Name) != normalizeAgentNameKey(resolvedExisting.Name) ||
+		normalizeAgentNameKey(resolvedPatch.DisplayName) != normalizeAgentNameKey(resolvedExisting.DisplayName)
+	if nameChanged {
+		if err := s.validateAgentNameUnique(r.Context(), patch, existing.ID, style, loc); err != nil {
+			if errors.Is(err, errAgentNameConflict) {
+				writeErr(w, http.StatusConflict, err)
+			} else {
+				writeErr(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
 	}
 
 	updated, err := s.store.UpdateAgent(r.Context(), patch)
